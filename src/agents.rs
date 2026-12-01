@@ -197,6 +197,18 @@ pub const STARTER_CONFIG: &str = r##"# tsk configuration
 # [dispatch]
 # worktrees = "~/code/worktrees"
 
+# `ctrl+t` on the board (or `tsk spawn T12`) opens a new terminal window in the
+# task's project folder and runs an agent there on the task: no worktree, no
+# branch, and no Herdr or Rex.
+#   terminal  the terminal's command, as a list of strings. tsk adds the
+#             agent's launcher after it, so end it with the terminal's
+#             "run this command" flag. {dir} is the project folder, {number}
+#             and {title} the task, {agent} the profile
+#   agent     the profile that runs a task with no agent assigned
+# [spawn]
+# terminal = ["ghostty", "--working-directory={dir}", "--title=T{number} {title}", "-e"]
+# agent = "claude"
+
 # The group and sort a fresh board starts from (`g` and `s` change them for
 # the session only). `group` and `sort` set the desk; `project_group` and
 # `project_sort` set every project board. `messages` shows or hides the agent
@@ -343,6 +355,16 @@ pub const DEFAULT_PROMPT: &str = "You were dispatched to T{number} ({title}) in 
 6. On a relaunch, first read whichever record closed last (`closed_at`) in `tsk list {number} --json`: the `replies` of the last `past_blocks` entry, or the `feedback` and failed `checks` of the last `past_reviews` entry when it was `sent_back`.
 7. A message `[tsk T{number} sent back] …` is review feedback, with any failed checks: address it, then set review again.
 8. Never set the task to done; the person who reviews it does.";
+
+/// Prompt `tsk spawn` sends a profile that does not define its own template. The agent runs
+/// in the project folder itself, so nothing here assumes a worktree, a branch, or git.
+pub const SPAWN_PROMPT: &str = "You were started on T{number} ({title}) in {worktree}, the project folder itself: no worktree or branch was made for you, and other work may be in progress here.
+
+1. Run `tsk guide`, then `tsk list {number} --json`. The task notes are your brief.
+2. Read the project's agent instructions (AGENTS.md or CLAUDE.md) if present. They decide how you branch, commit, and deliver.
+3. Set the task started: `tsk status {number} started --no-dispatch`.
+4. Set the task to review with what you did and what to check: `tsk status {number} review --on {on} --done \"…\" --check \"…\"`, one `--check` per thing to verify, adding `--next` for what comes after. When you need a decision, block it with your question: `tsk status {number} blocked --on {on} --why \"…\"`, adding `--needs` and one `--option` per choice, then stop. If your notes name someone else to hand it to, use that name instead of {on}.
+5. Never set the task to done; the person who reviews it does.";
 
 /// All agent profiles loaded from one state directory.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -542,9 +564,19 @@ impl AgentProfile {
         context: &RenderContext<'_>,
         project: Option<&ProjectSettings>,
     ) -> RenderedLaunch {
+        self.render_with(DEFAULT_PROMPT, context, project)
+    }
+
+    /// [`Self::render`] with `default` as the prompt of a profile that sets none.
+    pub fn render_with(
+        &self,
+        default: &str,
+        context: &RenderContext<'_>,
+        project: Option<&ProjectSettings>,
+    ) -> RenderedLaunch {
         let on = project.map_or(crate::domain::OWNER, ProjectSettings::on);
         let template = [
-            Some(self.prompt.as_deref().unwrap_or(DEFAULT_PROMPT)),
+            Some(self.prompt.as_deref().unwrap_or(default)),
             project.and_then(|project| project.prompt_append.as_deref()),
             self.prompt_append.as_deref(),
         ]
@@ -962,6 +994,75 @@ impl BoardDefaults {
             }
         }
         Ok(defaults)
+    }
+}
+
+/// How `tsk spawn` opens a terminal window: `[spawn]` in `config.toml`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SpawnSettings {
+    /// The terminal's command, placeholders unfilled; the launcher goes after it.
+    pub terminal: Option<Vec<String>>,
+    /// The profile that runs a task with no agent assigned.
+    pub agent: Option<String>,
+}
+
+impl SpawnSettings {
+    /// Read `[spawn]` from `<state_dir>/config.toml`. A missing file, table, or key is the
+    /// default; only the `[spawn]` table is validated, so a broken profile never blocks it.
+    pub fn load(state_dir: impl AsRef<Path>) -> Result<Self, AgentLoadError> {
+        let path = state_dir.as_ref().join(CONFIG_FILE);
+        let content = match fs::read_to_string(&path) {
+            Ok(content) => content,
+            Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(source) => return Err(AgentLoadError::Io { path, source }),
+        };
+        Self::parse(&content)
+    }
+
+    fn parse(content: &str) -> Result<Self, AgentLoadError> {
+        let document: DocumentMut =
+            content
+                .parse()
+                .map_err(|source| AgentLoadError::MalformedToml {
+                    source: Box::new(source),
+                })?;
+        let invalid = |message: String| AgentLoadError::InvalidDocument {
+            message: format!("[spawn] {message}"),
+        };
+        let Some(spawn) = document.get("spawn") else {
+            return Ok(Self::default());
+        };
+        let table = spawn
+            .as_table_like()
+            .ok_or_else(|| invalid("must be a table".into()))?;
+        if let Some(key) = table
+            .iter()
+            .map(|(key, _)| key)
+            .find(|key| !matches!(*key, "terminal" | "agent"))
+        {
+            return Err(invalid(format!("unknown key {key:?}")));
+        }
+        let terminal = match table.get("terminal") {
+            None => None,
+            Some(item) => {
+                let words = item
+                    .as_array()
+                    .map(|array| array.iter().map(|word| word.as_str()).collect::<Vec<_>>())
+                    .filter(|words| words.first().is_some_and(|program| program.is_some()))
+                    .and_then(|words| words.into_iter().collect::<Option<Vec<_>>>())
+                    .filter(|words| !words[0].trim().is_empty())
+                    .ok_or_else(|| {
+                        invalid("terminal must be a list of strings, the program first".into())
+                    })?;
+                Some(words.into_iter().map(str::to_string).collect())
+            }
+        };
+        let agent = match table.get("agent").map(|item| item.as_str()) {
+            None => None,
+            Some(None) => return Err(invalid("agent must be a string".into())),
+            Some(Some(name)) => Some(name.trim().trim_start_matches('@').to_string()),
+        };
+        Ok(Self { terminal, agent })
     }
 }
 

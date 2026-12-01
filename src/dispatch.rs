@@ -4801,7 +4801,7 @@ pub fn agent_name(number: u64, assignee: &str) -> String {
     name.trim_end_matches('-').to_string()
 }
 
-fn rendered_steps(task: &Task) -> String {
+pub(crate) fn rendered_steps(task: &Task) -> String {
     task.steps
         .iter()
         .map(|step| format!("[{}] {}", if step.done { 'x' } else { ' ' }, step.text))

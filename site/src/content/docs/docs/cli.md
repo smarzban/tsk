@@ -24,6 +24,7 @@ tsk list
 | [`tsk checks`](#checks) | Mark a review check open, passed, or failed |
 | [`tsk reply`](#reply) | Answer a block, or give feedback on a review |
 | [`tsk dispatch`](#dispatch) | Launch a task's assigned agent in its own worktree |
+| [`tsk spawn`](#spawn) | Run an agent on a task in a new terminal, in the project folder |
 | [`tsk clean`](#clean) | Remove a dispatched task's worktree and merged branch |
 | [`tsk archive`](#archive) / [`unarchive`](#unarchive) | Hide a task, or put it back |
 | [`tsk project`](#project) | Archive, unarchive, or title a project |
@@ -548,6 +549,33 @@ env: TSK_AGENT (values not shown)
 not dispatched yet: worktree and branch are what a dispatch would pick
 prompt:
 You were dispatched to T12 (Fix the parser) in worktree …
+```
+
+## spawn
+
+Opens a new terminal window in the task's project folder and runs an agent there on the task. It needs no Herdr or Rex, and makes no worktree or branch. [Spawn in a terminal](/docs/dispatch/#spawn-in-a-terminal) explains the terminal setting and the prompt.
+
+```text
+tsk spawn <task> [--agent <profile>] [--state-dir <dir>]
+tsk spawn <task> --show-prompt [--agent <profile>] [--state-dir <dir>]
+```
+
+| Flag | Meaning |
+| --- | --- |
+| `--agent <profile>` | Run this profile. Without it: the task's agent assignee, else [`[spawn] agent`](/docs/storage/#spawn-terminal) |
+| `--show-prompt` | Print the terminal command, the agent command, and the prompt a spawn would use. Opens nothing |
+
+- Spawn needs `[spawn] terminal` in [`config.toml`](/docs/storage/#spawn-terminal) and a task in a project whose folder exists. The project need not be a Git repository.
+- It saves nothing: the status, the assignee, and any dispatch stay as they are. The prompt asks the agent to set the task `started`.
+- Any status works, and spawning the same task twice opens two windows.
+- Output is `spawned @omp on T12 in <project folder>`.
+- A terminal that cannot start, or exits with an error at once, refuses with `terminal-failed`.
+- Spawn does not run on Windows.
+
+**Refusals (exit 1):** `unknown-task`, `soft-deleted-task`, `desk-task`, `missing-project`, `no-agent`, `unknown-agent`, `no-terminal`, `agent-config`, `terminal-failed`, `unsafe-state-dir`, and on Windows `unsupported-platform`. A store that cannot be read exits 3 with `store-error`.
+
+```sh
+tsk spawn T12 --agent omp
 ```
 
 ## clean

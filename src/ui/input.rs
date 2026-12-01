@@ -343,6 +343,9 @@ pub enum BoardIntent {
     PrimaryVerb,
     /// Palette-only explicit relaunch of an existing dispatch.
     DispatchAgain,
+    /// `ctrl+t` — open a new terminal in the cursor task's project folder and run an agent on
+    /// the task there ([`crate::spawn`]). No worktree, no host, and nothing saved.
+    SpawnAgent,
     /// Cleanup modal choices. y removes safely, n completes only, Esc cancels both.
     ConfirmCleanup,
     KeepCleanup,
@@ -642,6 +645,13 @@ const NORMAL_KEYMAP: &[NormalKeyEntry] = &[
         help_label: "start",
         modifier: NormalModifier::Ctrl,
     },
+    NormalKeyEntry {
+        code: KeyCode::Char('t'),
+        intent: BoardIntent::SpawnAgent,
+        help_chord: "t",
+        help_label: "spawn an agent in a new terminal",
+        modifier: NormalModifier::Ctrl,
+    },
     // `@` opens the assignee picker, an input surface like `t`: nothing changes until its
     // Enter, so it stays bare rather than taking the verb modifier.
     NormalKeyEntry {
@@ -928,6 +938,7 @@ fn board_help_group(intent: &BoardIntent) -> HelpGroup {
         | BoardIntent::PeekDetail
         | BoardIntent::CollapseDetail => HelpGroup::Navigation,
         BoardIntent::PrimaryVerb
+        | BoardIntent::SpawnAgent
         | BoardIntent::OpenAssigneePicker
         | BoardIntent::SetStatus(_)
         | BoardIntent::Complete
@@ -2382,6 +2393,7 @@ fn map_task_page(key: KeyEvent) -> Option<BoardIntent> {
         KeyCode::Char('q') if verb => Some(BoardIntent::Quit),
         KeyCode::Enter if !extra => Some(BoardIntent::OpenTaskPage),
         KeyCode::Char('s') if verb => Some(BoardIntent::PrimaryVerb),
+        KeyCode::Char('t') if verb => Some(BoardIntent::SpawnAgent),
         KeyCode::Char('a') if verb => Some(BoardIntent::BeginAddStep),
         KeyCode::Char('d') if verb => Some(BoardIntent::Complete),
         KeyCode::Char('n') if verb => Some(BoardIntent::SetStatus(HumanStatus::Ready)),

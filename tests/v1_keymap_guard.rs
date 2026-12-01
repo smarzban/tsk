@@ -36,6 +36,7 @@ fn normal_mode_keymap_equals_the_readme_and_queue_board_v1_set() {
         (KeyCode::Char('h'), BoardIntent::CollapseDetail, false),
         (KeyCode::Esc, BoardIntent::CloseLayer, false),
         (KeyCode::Char('s'), BoardIntent::PrimaryVerb, true),
+        (KeyCode::Char('t'), BoardIntent::SpawnAgent, true),
         (KeyCode::Char('@'), BoardIntent::OpenAssigneePicker, false),
         (KeyCode::Char('r'), BoardIntent::BeginReply, false),
         (KeyCode::Char('d'), BoardIntent::Complete, true),
@@ -96,8 +97,8 @@ fn normal_mode_keymap_equals_the_readme_and_queue_board_v1_set() {
             assert_eq!(ctrl(key), Some(intent), "ctrl+{key:?}");
             // A bare mutating letter is dead unless the same letter carries a bare route
             // of its own (`d` opens the done drawer, `g` groups, `s` sorts, `f` folds, `r` opens
-            // the reply box under a blocked row).
-            if !matches!(key, KeyCode::Char('d' | 'g' | 's' | 'f' | 'r')) {
+            // the reply box under a blocked row, `t` filters by thread).
+            if !matches!(key, KeyCode::Char('d' | 'g' | 's' | 'f' | 'r' | 't')) {
                 assert_eq!(normal(key), None, "bare mutating key {key:?} must be dead");
             }
         } else {

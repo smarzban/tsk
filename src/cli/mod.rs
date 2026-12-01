@@ -113,6 +113,7 @@ fn run_verb<R: Read>(
         Some("status") => run_status(args),
         Some("reply") => run_reply(args),
         Some("dispatch") => run_dispatch(args),
+        Some("spawn") => run_spawn(args),
         Some("clean") => run_clean(args),
         Some("edit") => run_edit(args),
         Some("trash") => run_trash(args),
@@ -128,7 +129,7 @@ fn run_verb<R: Read>(
             run_archive(args, verb, archive)
         }
         _ => presenter::usage(
-            "expected add, steps, checks, list, status, reply, dispatch, clean, edit, trash, backup, restore, archive, unarchive, or project command",
+            "expected add, steps, checks, list, status, reply, dispatch, spawn, clean, edit, trash, backup, restore, archive, unarchive, or project command",
         ),
     }
 }
@@ -157,6 +158,7 @@ fn run_help(args: Vec<String>) -> CliOutput {
             "status" => presenter::status_help(),
             "reply" => presenter::reply_help(),
             "dispatch" => presenter::dispatch_help(),
+            "spawn" => presenter::spawn_help(),
             "clean" => presenter::clean_help(),
             "edit" => presenter::edit_help(),
             "trash" => presenter::trash_help(),
@@ -229,6 +231,38 @@ fn run_dispatch(args: Vec<String>) -> CliOutput {
     match dispatch::run(task, input.again, input.base, input.state_dir) {
         Ok(result) => presenter::dispatched(result),
         Err(error) => presenter::dispatch_rejected(error, task),
+    }
+}
+
+fn run_spawn(args: Vec<String>) -> CliOutput {
+    let input = match parser::parse_flag_spawn(&args) {
+        Ok(input) => input,
+        Err(reason) => return presenter::spawn_usage(&reason),
+    };
+    if input.help {
+        return presenter::spawn_help();
+    }
+    let Some(task) = input.task else {
+        return presenter::spawn_usage("task number is required");
+    };
+    let state_dir = input
+        .state_dir
+        .unwrap_or_else(crate::store::default_state_dir);
+    let plan = crate::spawn::plan_in(
+        &state_dir,
+        |candidate| task.matches(candidate),
+        input.agent.as_deref(),
+    );
+    let spawned = plan.and_then(|plan| {
+        if !input.show_prompt {
+            crate::spawn::run(&plan, &state_dir, &mut crate::spawn::open_terminal)?;
+        }
+        Ok(plan)
+    });
+    match spawned {
+        Ok(plan) if input.show_prompt => presenter::spawn_preview(plan),
+        Ok(plan) => presenter::spawned(plan),
+        Err(error) => presenter::spawn_rejected(error, task),
     }
 }
 

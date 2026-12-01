@@ -12,6 +12,10 @@ first added in the same Unreleased section is not an entry: edit that entry inst
 
 ## Unreleased
 
+### Added
+
+- `ctrl+t` and `tsk spawn T12` run an agent on a task in a new terminal window in the project folder, without Herdr or Rex ([spawn](https://gettsk.sh/docs/dispatch/#spawn-in-a-terminal)).
+
 ## v0.14.1
 
 ### Added
