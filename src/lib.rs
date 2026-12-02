@@ -19,6 +19,7 @@ pub mod save_recovery;
 pub mod scope;
 pub mod setup;
 pub mod setup_agent;
+pub mod spawn;
 pub mod store;
 #[cfg(all(test, unix))]
 #[path = "../tests/support/stub.rs"]

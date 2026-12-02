@@ -353,11 +353,12 @@ Press `:` on the board or a task page and type to find an action. Matching takes
 | Set assignee, set base, set after (wait for)… | A task is selected |
 | Set waiting on… | A task with an open block or review is selected or marked |
 | Dispatch again | A task with a dispatch record is selected |
+| Spawn agent in terminal | A task is selected |
 | Chain marked tasks in order | Two or more tasks are marked |
 | Move step up, move step down | A task-page step is selected |
 | Retry save, cancel save | A save has failed |
 
-A task list has focus unless the Projects view or a task page does. **Set assignee**, **set waiting on…**, **set base**, and **set after** act on the marked set when there is one. **Set waiting on…** needs an open block or review on every task it acts on. **Set status: started** works like `ctrl+s`, so a task assigned to an agent dispatches. **Dispatch again** clears the marks and [relaunches](/docs/dispatch/#relaunch) the cursor task. It is not offered for a task assigned to you or a person.
+A task list has focus unless the Projects view or a task page does. **Set assignee**, **set waiting on…**, **set base**, and **set after** act on the marked set when there is one. **Set waiting on…** needs an open block or review on every task it acts on. **Set status: started** works like `ctrl+s`, so a task assigned to an agent dispatches. **Dispatch again** clears the marks and [relaunches](/docs/dispatch/#relaunch) the cursor task. It is not offered for a task assigned to you or a person. **Spawn agent in terminal** works like `ctrl+t`: it [opens a terminal](/docs/dispatch/#spawn-in-a-terminal) in the cursor task's project folder.
 
 ## Help
 

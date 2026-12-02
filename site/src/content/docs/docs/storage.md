@@ -150,6 +150,25 @@ worktrees = "~/code/worktrees"   # the default is worktrees in the state directo
 - A task already dispatched keeps its worktree where it is. Cleanup removes it from there.
 - A relaunch after cleanup recreates the worktree under the current setting.
 
+### Spawn terminal
+
+The `[spawn]` table says how [`ctrl+t` and `tsk spawn`](/docs/dispatch/#spawn-in-a-terminal) open a terminal window:
+
+```toml
+[spawn]
+terminal = ["ghostty", "--working-directory={dir}", "--title=T{number} {title}", "-e"]
+agent = "omp"
+```
+
+| Key | Value |
+| --- | --- |
+| `terminal` | The terminal's command, as a list of strings. tsk adds the agent's launcher (`/bin/sh <file>`) after it, so end it with the terminal's run-a-command flag. Without it, a spawn refuses with `no-terminal` |
+| `agent` | The [profile](#agent-profiles) that runs a task with no agent assigned |
+
+- `terminal` can use `{dir}` (the project folder), `{number}`, `{title}`, and `{agent}`. Each item is one argument: nothing is parsed by a shell.
+- The terminal starts in the project folder, detached from the board, so it stays open when the board quits.
+- The agent starts through the same one-shot [launcher](#project-settings) as a dispatch, with your login shell's environment and `TSK_AGENT` set.
+
 ### Merge method
 
 `m` on the [cleanup card](/docs/dispatch/#merge-the-pull-request), and `--merge` on [`tsk status … done`](/docs/cli/#status) and [`tsk clean`](/docs/cli/#clean), merge the task's pull request with the GitHub CLI. The `[merge]` table picks how:
@@ -191,9 +210,10 @@ An unknown key or a bad value in one table never blocks the others. A file that 
 | Mistake | What happens |
 | --- | --- |
 | Unknown top-level key or table | Ignored, so a file written for a newer tsk still loads |
-| Unknown key inside `[agent.<name>]`, `[project."<path>"]`, `[dispatch]`, `[merge]`, `[board]`, or `[[backup]]` | That table is an error |
+| Unknown key inside `[agent.<name>]`, `[project."<path>"]`, `[dispatch]`, `[spawn]`, `[merge]`, `[board]`, or `[[backup]]` | That table is an error |
 | Broken profile or `[project."<path>"]` | The board opens without profiles and shows the error on its status row. `tsk add` and `tsk edit` with an assignee exit 2 without saving |
 | Broken `[dispatch]`, or a `worktrees` folder that puts worktrees inside the project | Only dispatch and `--show-prompt` refuse, with `agent-config`. Cleanup still works |
+| Broken `[spawn]`, or a profile `env` name that is not a variable name | Only a spawn refuses, with `agent-config` |
 | Broken `[merge]` | Only merging refuses: the cleanup card says why, and the CLI refuses with `merge-config` |
 | Broken `[board]` | The board opens at the default layout and shows the error on its status row. A bad `me` leaves the layout alone and names you `you` |
 | Broken `[[backup]]` | No backup runs. Every full board open shows `backup off:` and the error on its status row. `tsk backup`, `tsk backup list`, and `tsk restore` exit 1 with the error |

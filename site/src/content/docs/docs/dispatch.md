@@ -103,6 +103,23 @@ Names come from the task number and title. For T12 `Fix login timeout`, assigned
 
 The task page shows the worktree, the branch, and where the dispatch started, such as `from origin/main @ 3333b79`.
 
+## Spawn in a terminal
+
+A spawn runs an agent on a task without Herdr or Rex: it opens a new window of your own terminal in the task's project folder and starts the agent there. Press `ctrl+t` on a task, choose palette **spawn agent in terminal**, or run [`tsk spawn T12`](/docs/cli/#spawn).
+
+| | Dispatch | Spawn |
+| --- | --- | --- |
+| Needs | Herdr or Rex, a Git project, an agent assignee | [`[spawn] terminal`](/docs/storage/#spawn-terminal), a project folder |
+| Runs in | A new worktree on a new branch | The project folder, on whatever is checked out |
+| Agent | The assignee | The assignee when it is an agent, else `[spawn] agent`; `--agent` picks another |
+| Saves | The dispatch record, and `started` | Nothing |
+
+- The agent gets the profile's `prompt`, or a spawn prompt that asks it to set the task started, read the project's agent instructions, and hand back with a review or a block. `prompt_append` and [project settings](/docs/storage/#project-settings) apply as in a dispatch.
+- In a profile's own prompt, `{worktree}` is the project folder, `{branch}` the branch checked out there, and `{base}` empty.
+- tsk keeps no record of the window: it never relaunches, checks, or closes it, and [`tsk reply --send`](/docs/cli/#reply) cannot reach its agent.
+- A desk task refuses, as it has no folder. A task assigned to you or a person runs `[spawn] agent`.
+- `ctrl+t` acts on the cursor task only, never on a marked set.
+
 ## Base branch
 
 A dispatch starts from the task's base branch, or from the repository's default branch (`origin/HEAD`) when none is set. It never starts from whatever your board or terminal has checked out.

@@ -124,6 +124,7 @@ covers them all.
 | `→` / `←` or `l` / `h` | Narrow pane: peek at a task, close the peek. Wide pane: move between board and task |
 | `+` | Add a task |
 | `ctrl+s` | Start an open, ready, or blocked task |
+| `ctrl+t` | Spawn an agent on the task in a new terminal, in its project folder |
 | `ctrl+n` | Pick a task: move it to ready |
 | `ctrl+o` | Send a task back to the open inbox |
 | `ctrl+b` | Block a task with a reason, or unblock it back to ready |

@@ -144,6 +144,10 @@ const DISPATCH_USAGE: &[&str] = &[
     "tsk dispatch <task> [--again] [--base <branch>] [--state-dir <dir>]",
     "tsk dispatch <task> --show-prompt [--base <branch>] [--state-dir <dir>]",
 ];
+const SPAWN_USAGE: &[&str] = &[
+    "tsk spawn <task> [--agent <profile>] [--state-dir <dir>]",
+    "tsk spawn <task> --show-prompt [--agent <profile>] [--state-dir <dir>]",
+];
 const CLEAN_USAGE: &[&str] = &["tsk clean <task> [--merge] [--json] [--state-dir <dir>]"];
 const PROJECT_USAGE: &[&str] = &[
     "tsk project archive <name> [--state-dir <dir>]",
@@ -215,6 +219,7 @@ pub fn top_level_help() -> String {
         "  checks   mark a review check open, passed, or failed\n",
         "  reply    answer a block, or give feedback on a review\n",
         "  dispatch launch a task's assigned agent in its own worktree\n",
+        "  spawn    run an agent on a task in a new terminal, in the project folder\n",
         "  clean    remove a dispatched task's worktree and merged branch\n\n",
         "Board\n",
         "  archive    hide a task from the working views\n",
@@ -1755,6 +1760,44 @@ pub fn dispatch_help() -> CliOutput {
     })
 }
 
+pub fn spawn_help() -> CliOutput {
+    help(HelpDoc {
+        usage: lines(SPAWN_USAGE),
+        purpose: "Open a new terminal window in the task's project folder and run an agent there on the task. No worktree, no branch, no Herdr or Rex; the task's status is left to the agent.".into(),
+        groups: vec![
+            group("Arguments", &[("<task>", "a task number or UUID")]),
+            group(
+                "Options",
+                &[
+                    (
+                        "--agent <profile>",
+                        "run this profile; the default is the task's agent, then [spawn] agent",
+                    ),
+                    (
+                        "--show-prompt",
+                        "print the terminal, command, and prompt a spawn would use; open nothing",
+                    ),
+                    ("--state-dir <dir>", "use another board store"),
+                ],
+            ),
+        ],
+        examples: vec![
+            "tsk spawn T12".into(),
+            "tsk spawn T12 --agent omp".into(),
+            "tsk spawn T12 --show-prompt".into(),
+        ],
+        refusals: vec![
+            "unknown-task, soft-deleted-task, desk-task, missing-project".into(),
+            "no-agent, unknown-agent, no-terminal, agent-config, terminal-failed".into(),
+            "unsafe-state-dir; Windows: unsupported-platform".into(),
+        ],
+        exit: format!(
+            "{} (code store-error)",
+            exit_line("terminal opened", Some("spawn refused, nothing opened"), true)
+        ),
+    })
+}
+
 pub fn clean_help() -> CliOutput {
     help(HelpDoc {
         usage: lines(CLEAN_USAGE),
@@ -1966,18 +2009,7 @@ pub fn prompt_preview(preview: PromptPreview) -> CliOutput {
         .argv
         .split_last()
         .expect("a rendered launch ends with its prompt");
-    let command = command
-        .iter()
-        .map(|argument| {
-            let argument = terminal_text(argument);
-            if argument.is_empty() || argument.contains(char::is_whitespace) {
-                format!("'{}'", argument.replace('\'', "'\\''"))
-            } else {
-                argument
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(" ");
+    let command = command_line(command);
     let mut stdout = format!(
         "T{} for @{}, nothing launched\ncommand: {command}\nenv: {} (values not shown)\n",
         preview.number,
@@ -2000,6 +2032,76 @@ pub fn prompt_preview(preview: PromptPreview) -> CliOutput {
         stderr: String::new(),
         code: 0,
     }
+}
+
+/// A command as one line: arguments that are empty or hold whitespace in single quotes.
+fn command_line(argv: &[String]) -> String {
+    argv.iter()
+        .map(|argument| {
+            let argument = terminal_text(argument);
+            if argument.is_empty() || argument.contains(char::is_whitespace) {
+                format!("'{}'", argument.replace('\'', "'\\''"))
+            } else {
+                argument
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+pub fn spawned(plan: crate::spawn::SpawnPlan) -> CliOutput {
+    CliOutput {
+        stdout: format!(
+            "spawned @{} on T{} in {}\n",
+            terminal_text(&plan.agent),
+            plan.number,
+            terminal_text(&plan.project.to_string_lossy())
+        ),
+        stderr: String::new(),
+        code: 0,
+    }
+}
+
+/// `tsk spawn --show-prompt`: the terminal and agent command lines, the `env` names, then the
+/// prompt verbatim.
+pub fn spawn_preview(plan: crate::spawn::SpawnPlan) -> CliOutput {
+    let (prompt, command) = plan
+        .launch
+        .argv
+        .split_last()
+        .expect("a rendered launch ends with its prompt");
+    let env_names = plan.launch.env.keys().cloned().collect::<Vec<_>>();
+    let mut stdout = format!(
+        "T{} for @{} in {}, nothing opened\nterminal: {}\ncommand: {}\nenv: {} (values not shown)\nprompt:\n",
+        plan.number,
+        terminal_text(&plan.agent),
+        terminal_text(&plan.project.to_string_lossy()),
+        command_line(&plan.terminal),
+        command_line(command),
+        terminal_text(&env_names.join(", ")),
+    );
+    for line in prompt.split('\n') {
+        stdout.push_str(&terminal_text(line));
+        stdout.push('\n');
+    }
+    CliOutput {
+        stdout,
+        stderr: String::new(),
+        code: 0,
+    }
+}
+
+pub fn spawn_usage(reason: &str) -> CliOutput {
+    usage_error("spawn", reason, SPAWN_USAGE)
+}
+
+pub fn spawn_rejected(error: crate::spawn::SpawnError, task: TaskAddress) -> CliOutput {
+    let store = matches!(error, crate::spawn::SpawnError::Store(_));
+    let detail = match &error {
+        crate::spawn::SpawnError::UnknownTask => format!("{} is not on the board", task.display()),
+        other => other.to_string(),
+    };
+    verb_rejected("spawn", error.code(), store, &detail)
 }
 
 pub fn dispatch_usage(reason: &str) -> CliOutput {

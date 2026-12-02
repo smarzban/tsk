@@ -127,6 +127,72 @@ pub fn parse_flag_dispatch(args: &[String]) -> Result<FlagDispatch, String> {
     Ok(parsed)
 }
 
+/// Parsed `spawn` input.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FlagSpawn {
+    pub task: Option<TaskAddress>,
+    /// `--agent <profile>`: run this profile, whoever the task is assigned to.
+    pub agent: Option<String>,
+    pub show_prompt: bool,
+    pub state_dir: Option<PathBuf>,
+    pub help: bool,
+}
+
+pub fn parse_flag_spawn(args: &[String]) -> Result<FlagSpawn, String> {
+    if args.get(1).map(String::as_str) != Some("spawn") {
+        return Err("expected spawn command".into());
+    }
+    let mut parsed = FlagSpawn {
+        task: None,
+        agent: None,
+        show_prompt: false,
+        state_dir: None,
+        help: false,
+    };
+    let mut index = 2;
+    while let Some(flag) = args.get(index).map(String::as_str) {
+        let value = |name: &str| match args.get(index + 1) {
+            Some(value) if !value.starts_with('-') => Ok(value.clone()),
+            _ => Err(format!("missing value for {name}")),
+        };
+        match flag {
+            "--show-prompt" => {
+                parsed.show_prompt = true;
+                index += 1;
+            }
+            flag if flag.starts_with("--agent=") => {
+                parsed.agent = Some(flag["--agent=".len()..].to_owned());
+                index += 1;
+            }
+            "--agent" => {
+                parsed.agent = Some(value(flag)?);
+                index += 2;
+            }
+            "--help" => {
+                parsed.help = true;
+                index += 1;
+            }
+            flag if flag.starts_with("--state-dir=") => {
+                parsed.state_dir = Some(PathBuf::from(&flag["--state-dir=".len()..]));
+                index += 1;
+            }
+            "--state-dir" => {
+                parsed.state_dir = Some(PathBuf::from(value(flag)?));
+                index += 2;
+            }
+            flag if flag.starts_with('-') => return Err(format!("unknown spawn argument {flag}")),
+            value => {
+                if parsed.task.is_some() {
+                    return Err(format!("unexpected spawn argument {value}"));
+                }
+                parsed.task = Some(parse_task_address(value)?);
+                index += 1;
+            }
+        }
+    }
+    Ok(parsed)
+}
+
 /// Parsed `clean` input.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FlagClean {

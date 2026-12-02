@@ -17,6 +17,7 @@ Status, edit, delete, and archive keys take `ctrl`. Bare letters move, open, and
 | Add a task | `+` |
 | Edit title | `ctrl+e` |
 | Start, a blocked task too; an assigned task [dispatches](/docs/dispatch/#dispatch) to its agent | `ctrl+s` |
+| Spawn an agent on the task [in a new terminal](/docs/dispatch/#spawn-in-a-terminal), in its project folder | `ctrl+t` |
 | Set ready | `ctrl+n` |
 | Set open (back to the inbox) | `ctrl+o` |
 | Mark done | `ctrl+d` |

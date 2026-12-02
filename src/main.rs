@@ -34,6 +34,7 @@ fn main() -> ExitCode {
         | Surface::Status
         | Surface::Reply
         | Surface::Dispatch
+        | Surface::Spawn
         | Surface::Clean
         | Surface::Edit
         | Surface::Trash

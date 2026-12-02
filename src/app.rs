@@ -3343,6 +3343,31 @@ fn with_released(message: String, note: Option<String>) -> String {
     }
 }
 
+/// `ctrl+t`, or the palette's **spawn agent in terminal**: open a new terminal in the cursor
+/// task's project folder and run an agent on the task there. Nothing is saved; the status row
+/// says what opened, or why nothing did.
+fn spawn_board_agent(
+    store: &TaskStore,
+    domain: &DomainState,
+    model: &mut BoardModel,
+    target: Option<uuid::Uuid>,
+) {
+    let Some(target) = target else {
+        model.set_message(crate::spawn::SpawnError::UnknownTask.to_string());
+        return;
+    };
+    let spawned = crate::spawn::plan_loaded(domain, target, store.path(), None).and_then(|plan| {
+        crate::spawn::run(&plan, store.path(), &mut crate::spawn::open_terminal).map(|()| plan)
+    });
+    model.set_message(match spawned {
+        Ok(plan) => format!(
+            "spawned @{} on T{} in a new terminal",
+            plan.agent, plan.number
+        ),
+        Err(error) => error.to_string(),
+    });
+}
+
 /// The board's single-task launch: `ctrl+s` on an assigned task never dispatched, `y` on the
 /// relaunch card (`again`), or the palette's **dispatch again**. Launches `target` through
 /// the real host and saves its record with `started`. A start that moved the status is
@@ -4627,7 +4652,8 @@ fn handle_board_intent_with_host(
     } else {
         intent
     };
-    let dispatch_target = if intent == BoardIntent::DispatchAgain {
+    let dispatch_target = if matches!(intent, BoardIntent::DispatchAgain | BoardIntent::SpawnAgent)
+    {
         model.selected_id()
     } else {
         None
@@ -4930,6 +4956,11 @@ fn handle_board_intent_with_host(
                 host,
             );
         }
+        return Ok(false);
+    }
+
+    if intent == BoardIntent::SpawnAgent && !save_recovery.is_pending() {
+        spawn_board_agent(store, domain, model, dispatch_target);
         return Ok(false);
     }
 
