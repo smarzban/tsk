@@ -141,6 +141,7 @@ On a blocked page or a review:
 | Unblock, or send the review back, with nothing typed | `ctrl+s` |
 | Approve the review | `ctrl+d` |
 | Change who it [waits on](/docs/task-page/#waiting-on) | `w`, or `Enter` on the top line |
+| Launch the agent a review waits on as [reviewer](/docs/task-page/#launch-a-reviewer) | `ctrl+w` |
 | Cycle the selected check: open → passed → failed → open | `Enter` |
 | Show / fold the passed checks | `Enter` on the `N passed` line |
 

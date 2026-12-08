@@ -741,6 +741,13 @@ pub(super) fn page_section_open(model: &BoardModel) -> bool {
     page_block_task(model).is_some()
 }
 
+/// The page's task, when the page shows its REVIEW section.
+pub(super) fn page_review_task(model: &BoardModel) -> Option<uuid::Uuid> {
+    page_block_task(model)
+        .filter(|task| task.block.as_ref().is_some_and(|block| block.is_review()))
+        .map(|task| task.id)
+}
+
 /// The review checks in page order: the checks shown in place, then the ones folded under their
 /// `N passed` line. The page's frozen fold decides which fold; without one for this round, the
 /// passed checks do (a fresh paint).

@@ -12,7 +12,10 @@ use crate::domain::{AgentHost, Dispatch, DomainState, HumanStatus, Task, TaskSco
 
 mod host;
 pub mod pr;
+pub mod review;
 pub mod rex;
+
+pub use review::LabelledPane;
 
 pub use host::HostKind;
 use host::{herdr_worktree_directory, worktree_path};
@@ -831,6 +834,29 @@ pub trait DispatchHost {
     /// liveness and replies match). Hosts that name agents afterwards do nothing here.
     fn label_pane(&mut self, _pane_id: &str, _label: &str) -> Result<(), String> {
         Ok(())
+    }
+    /// The pane labelled exactly `label` in workspace `workspace_id`, if any, with whether a
+    /// program runs in it ([`review::launch_reviewer_with_host`]).
+    fn labelled_pane(
+        &mut self,
+        _workspace_id: &str,
+        _label: &str,
+    ) -> Result<Option<LabelledPane>, RootPaneError> {
+        Err(RootPaneError::Failed("this host cannot list panes".into()))
+    }
+    /// Split a new pane labelled `label` beside `anchor`, its shell in `cwd`, without taking
+    /// focus: the new pane's id.
+    fn open_pane_beside(
+        &mut self,
+        _anchor: &str,
+        _label: &str,
+        _cwd: &Path,
+    ) -> Result<String, String> {
+        Err("this host cannot open a pane".into())
+    }
+    /// Close one pane, leaving the rest of its workspace open.
+    fn close_pane(&mut self, _pane_id: &str) -> Result<(), String> {
+        Err("this host cannot close a pane".into())
     }
     fn run_in_pane(&mut self, pane_id: &str, command: &str) -> Result<(), String>;
     /// Whether this host starts the agent as a new tab's command (Rex) rather than typing
@@ -1731,6 +1757,103 @@ impl DispatchHost for SystemDispatchHost {
             return rex::label_block(&self.rex, pane_id, label);
         }
         Ok(())
+    }
+
+    fn labelled_pane(
+        &mut self,
+        workspace_id: &str,
+        label: &str,
+    ) -> Result<Option<LabelledPane>, RootPaneError> {
+        if self.rex() {
+            return Err(RootPaneError::Failed(review::REX_NOT_BUILT.into()));
+        }
+        let output = Command::new("herdr")
+            .args(["pane", "list", "--workspace", workspace_id])
+            .output()
+            .map_err(|error| format!("could not run herdr: {error}"))?;
+        if !output.status.success()
+            && herdr_error_code(&output.stderr).as_deref() == Some("workspace_not_found")
+        {
+            return Err(RootPaneError::WorkspaceGone(format!(
+                "herdr workspace {workspace_id} not found"
+            )));
+        }
+        let value = herdr_json(output)?;
+        let Some(pane) = value
+            .pointer("/result/panes")
+            .and_then(Value::as_array)
+            .and_then(|panes| {
+                panes
+                    .iter()
+                    .find(|pane| pane.get("label").and_then(Value::as_str) == Some(label))
+            })
+        else {
+            return Ok(None);
+        };
+        let pane_id = pane
+            .get("pane_id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| format!("herdr pane {label} has no id"))?
+            .to_string();
+        let cwd = ["foreground_cwd", "cwd"]
+            .iter()
+            .find_map(|key| pane.get(*key).and_then(Value::as_str))
+            .map(PathBuf::from);
+        // A detected agent runs; otherwise ask what holds the pane's foreground.
+        let busy = pane.get("agent").is_some_and(|agent| !agent.is_null()) || {
+            let output = Command::new("herdr")
+                .args(["pane", "process-info", "--pane", &pane_id])
+                .output()
+                .map_err(|error| format!("could not run herdr: {error}"))?;
+            review::foreground_busy(&herdr_json(output)?)?
+        };
+        Ok(Some(LabelledPane { pane_id, busy, cwd }))
+    }
+
+    fn open_pane_beside(
+        &mut self,
+        anchor: &str,
+        label: &str,
+        cwd: &Path,
+    ) -> Result<String, String> {
+        if self.rex() {
+            return Err(review::REX_NOT_BUILT.into());
+        }
+        let output = Command::new("herdr")
+            .args(["pane", "split", anchor, "--direction", "right", "--cwd"])
+            .arg(cwd)
+            .arg("--no-focus")
+            .output()
+            .map_err(|error| format!("could not run herdr: {error}"))?;
+        let pane = herdr_json(output)?
+            .pointer("/result/pane/pane_id")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .ok_or_else(|| "herdr pane split named no pane".to_string())?;
+        let renamed = Command::new("herdr")
+            .args(["pane", "rename", &pane, label])
+            .output()
+            .map_err(|error| format!("could not run herdr: {error}"))
+            .and_then(herdr_json);
+        match renamed {
+            Ok(_) => Ok(pane),
+            // An unlabelled pane is never found again: close it rather than leave it.
+            Err(error) => Err(match self.close_pane(&pane) {
+                Ok(()) => error,
+                Err(left) => format!("{error}; pane {pane} left open ({left})"),
+            }),
+        }
+    }
+
+    fn close_pane(&mut self, pane_id: &str) -> Result<(), String> {
+        if self.rex() {
+            return Err(review::REX_NOT_BUILT.into());
+        }
+        let output = Command::new("herdr")
+            .args(["pane", "close", pane_id])
+            .output()
+            .map_err(|error| format!("could not run herdr: {error}"))?;
+        herdr_json(output).map(drop)
     }
 
     fn run_in_pane(&mut self, pane_id: &str, command: &str) -> Result<(), String> {

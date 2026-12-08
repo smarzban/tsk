@@ -12,6 +12,10 @@ first added in the same Unreleased section is not an entry: edit that entry inst
 
 ## Unreleased
 
+### Added
+
+- `ctrl+w` on a review waiting on an agent launches it as a reviewer beside the builder, in Herdr. The task stays in review ([launch a reviewer](https://gettsk.sh/docs/task-page/#launch-a-reviewer)).
+
 ## v0.14.1
 
 ### Added
