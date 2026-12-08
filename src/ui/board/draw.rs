@@ -2018,6 +2018,9 @@ fn section_action_keys(
         keys.push("ctrl+b unblock".to_string());
     }
     keys.push("w waiting on".to_string());
+    if let (true, crate::domain::BlockOn::Agent(name)) = (review, &block.on) {
+        keys.push(format!("ctrl+w launch @{name}"));
+    }
     keys
 }
 

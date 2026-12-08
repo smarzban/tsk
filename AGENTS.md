@@ -67,6 +67,7 @@ same PR, never leave them apart.
 | `src/backup.rs` | git backups and the versions `tsk restore` picks from |
 | `src/agents.rs` | `config.toml` profile loader, prompt/argv rendering, starter seed |
 | `src/dispatch.rs`, `src/dispatch/pr.rs` | dispatch and cleanup engine behind a `DispatchHost` seam (git, herdr, Rex, and `gh` calls), cleanup guardrails, pull request merge |
+| `src/dispatch/review.rs` | reviewer launch (`ctrl+w` on a review page): the waiting-on agent in a labelled pane beside the builder; saves nothing |
 | `src/git_base.rs` | dispatch base branches, resolved in the task's repository |
 | `src/context.rs`, `src/scope.rs` | invocation context from Herdr and the cwd, project path resolution |
 | `src/save_recovery.rs` | retry or cancel of one failed save |

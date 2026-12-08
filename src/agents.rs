@@ -1226,6 +1226,29 @@ fn parse_review_on(value: &str) -> Result<Option<String>, String> {
     })
 }
 
+impl AgentProfile {
+    /// This profile's command with `prompt` as its last argument. The profile's own `prompt`
+    /// and `prompt_append`, and the project's `prompt_append`, are left out: they brief a
+    /// builder, and a reviewer launch has its own instructions.
+    pub fn render_with_prompt(
+        &self,
+        prompt: &str,
+        context: &RenderContext<'_>,
+        on: &str,
+    ) -> RenderedLaunch {
+        let mut argv = self
+            .command
+            .iter()
+            .map(|argument| render_template(argument, context, on))
+            .collect::<Vec<_>>();
+        argv.push(render_template(prompt, context, on));
+        RenderedLaunch {
+            argv,
+            env: self.env.clone(),
+        }
+    }
+}
+
 fn render_template(template: &str, context: &RenderContext<'_>, on: &str) -> String {
     let number = context.number.to_string();
     let replacements = [

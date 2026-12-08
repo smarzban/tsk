@@ -1300,6 +1300,14 @@ fn board_keyboard_intent(
     {
         return Some(BoardIntent::OpenOnPicker);
     }
+    // `ctrl+w` on a page showing its REVIEW section launches the agent it waits on as reviewer.
+    if mode == BoardInputMode::TaskPage
+        && key.code == KeyCode::Char('w')
+        && key.modifiers == KeyModifiers::CONTROL
+        && model.page_review_task().is_some()
+    {
+        return Some(BoardIntent::LaunchReviewer);
+    }
     // `ctrl+s` on a page showing its BLOCKED or REVIEW section unblocks, or sends the review
     // back, the way the reply box's `ctrl+s` does with nothing typed.
     if mode == BoardInputMode::TaskPage
@@ -4553,6 +4561,49 @@ fn board_background_step(
     land_bulk_dispatch_with_host(store, domain, model, save_recovery, name_agent)
 }
 
+/// `ctrl+w` on a review page: launch the agent the open round waits on as its reviewer,
+/// decided against the durable record so a round handed elsewhere meanwhile is honoured.
+/// Saves nothing; the status row says what happened.
+fn launch_reviewer(
+    store: &TaskStore,
+    domain: &mut DomainState,
+    model: &mut BoardModel,
+    host_kind: HostKind,
+    host: &mut impl DispatchHost,
+    name_agent: &mut dyn FnMut(dispatch::AgentNaming),
+) -> io::Result<()> {
+    let Some(id) = model.page_review_task() else {
+        return Ok(());
+    };
+    let Some(baseline) = load_baseline(store, model)? else {
+        return Ok(());
+    };
+    domain.merge_tasks_from_disk(&baseline);
+    model.sync_from_domain(domain);
+    let Some(task) = domain.get(id) else {
+        return Ok(());
+    };
+    let number = task.number.unwrap_or_default();
+    let profiles = match AgentProfiles::load(store.path()) {
+        Ok(profiles) => profiles,
+        Err(error) => {
+            model.set_message(format!("no reviewer launched: {error}"));
+            return Ok(());
+        }
+    };
+    let message =
+        match dispatch::review::launch_reviewer_with_host(task, &profiles, host_kind, host) {
+            Ok(launch) => {
+                let message = dispatch::review::launched_message(&launch);
+                name_agent(launch.naming);
+                message
+            }
+            Err(error) => error.message(number),
+        };
+    model.set_message(message);
+    Ok(())
+}
+
 /// The real dispatch host for a board: launchers live beside the board's own store.
 fn board_dispatch_host(store: &TaskStore) -> SystemDispatchHost {
     SystemDispatchHost::detected(store.path())
@@ -4615,6 +4666,12 @@ fn handle_board_intent_with_host(
     };
     if let BoardIntent::CopyTaskNumber(id) = intent {
         copy_task_number(domain, model, id);
+        return Ok(false);
+    }
+    if intent == BoardIntent::LaunchReviewer {
+        if !save_recovery.is_pending() {
+            launch_reviewer(store, domain, model, host_kind, host, name_agent)?;
+        }
         return Ok(false);
     }
     // `ctrl+s` on a page showing its BLOCKED or REVIEW section is the reply box's `ctrl+s` on an
@@ -12767,6 +12824,10 @@ mod quick_assign_tests {
         disk_at_launch: Vec<DomainState>,
         /// Fail the next save of this store handle once a launch begins.
         fail_save_at_launch: Option<TaskStore>,
+        /// Reviewer panes opened beside an anchor: (anchor, label, cwd).
+        opened_panes: Vec<(String, String, PathBuf)>,
+        /// Every (pane, line) typed into a pane.
+        typed: Vec<(String, String)>,
     }
 
     impl DispatchHost for FakeHost {
@@ -12855,9 +12916,29 @@ mod quick_assign_tests {
             Ok(format!("{workspace}:p1"))
         }
 
-        fn run_in_pane(&mut self, _: &str, _: &str) -> Result<(), String> {
+        fn run_in_pane(&mut self, pane: &str, line: &str) -> Result<(), String> {
             self.ran += 1;
+            self.typed.push((pane.into(), line.into()));
             Ok(())
+        }
+
+        fn labelled_pane(
+            &mut self,
+            _: &str,
+            _: &str,
+        ) -> Result<Option<crate::dispatch::LabelledPane>, crate::dispatch::RootPaneError> {
+            Ok(None)
+        }
+
+        fn open_pane_beside(
+            &mut self,
+            anchor: &str,
+            label: &str,
+            cwd: &Path,
+        ) -> Result<String, String> {
+            self.opened_panes
+                .push((anchor.into(), label.into(), cwd.to_path_buf()));
+            Ok(format!("{anchor}-review"))
         }
 
         fn pane_has_agent(&mut self, _: &str) -> Result<bool, String> {
@@ -12939,7 +13020,154 @@ mod quick_assign_tests {
             disk_at_launch: Vec::new(),
             fail_save_at_launch: None,
             cleanup: false,
+            opened_panes: Vec::new(),
+            typed: Vec::new(),
         }
+    }
+
+    /// Task `id` built by `builder` in a worktree that exists (the state dir), in review with
+    /// its round waiting on `on`, its page open.
+    fn reviewed_by(
+        temp: &Temp,
+        domain: &mut DomainState,
+        model: &mut BoardModel,
+        id: uuid::Uuid,
+        on: crate::domain::BlockOn,
+    ) {
+        domain
+            .assign(id, Some("builder".into()))
+            .expect("assign builder");
+        temp.store.reload_merge_save(domain).expect("save");
+        domain
+            .record_dispatch(
+                id,
+                crate::domain::Dispatch {
+                    argv: vec!["true".into()],
+                    worktree: temp.dir.to_string_lossy().into_owned(),
+                    branch: "tsk/t1-built".into(),
+                    base: Some("refs/remotes/origin/main".into()),
+                    base_ref: Some("refs/remotes/origin/main".into()),
+                    base_commit: None,
+                    base_remote: Some("origin".into()),
+                    host: crate::domain::AgentHost::Herdr,
+                    session: "w0".into(),
+                    at: std::time::SystemTime::now(),
+                    cleaned: false,
+                },
+            )
+            .expect("record launch");
+        temp.store.reload_merge_save(domain).expect("save");
+        review_page(temp, domain, model, id, &["tests pass"]);
+        domain.set_on(id, on).expect("on");
+        temp.store.reload_merge_save(domain).expect("save");
+        model.sync_from_domain(domain);
+    }
+
+    /// `ctrl+w` on a review waiting on an agent opens that agent beside the builder, in the
+    /// builder's worktree, and saves nothing: status, assignee, dispatch, and round stay.
+    #[test]
+    fn ctrl_w_launches_the_waiting_on_agent_as_reviewer_and_saves_nothing() {
+        let temp = Temp::new("review-launch", &["builder", "pi"]);
+        let (mut domain, mut model, ids) = board(&temp, &["review me"]);
+        reviewed_by(
+            &temp,
+            &mut domain,
+            &mut model,
+            ids[0],
+            crate::domain::BlockOn::Agent("pi".into()),
+        );
+        let number = domain
+            .get(ids[0])
+            .and_then(|task| task.number)
+            .expect("number");
+        let (screen, _) = board_screen(&model, 100, 40);
+        assert!(screen.contains("ctrl+w launch @pi"), "footer: {screen}");
+        let before = temp.store.load().expect("load");
+        let mut host = fake_host(&temp);
+        let intent = page_key(
+            &temp,
+            &mut domain,
+            &mut model,
+            &mut host,
+            KeyCode::Char('w'),
+            KeyModifiers::CONTROL,
+        );
+        assert_eq!(intent, BoardIntent::LaunchReviewer);
+        let label = format!("review-t{number}-pi");
+        assert_eq!(
+            host.opened_panes,
+            [("w0:p1".to_string(), label.clone(), temp.dir.clone())]
+        );
+        assert_eq!(host.typed.len(), 1, "one launch line");
+        assert_eq!(host.typed[0].0, "w0:p1-review");
+        assert_eq!(
+            model.message(),
+            Some(format!("@pi reviewing T{number} · in pane {label} beside the builder").as_str())
+        );
+        let after = temp.store.load().expect("load");
+        assert_eq!(
+            after.get(ids[0]),
+            before.get(ids[0]),
+            "the launch saves nothing"
+        );
+        let task = after.get(ids[0]).expect("task");
+        assert_eq!(task.status, HumanStatus::Review);
+        assert_eq!(task.assignee.as_deref(), Some("builder"));
+    }
+
+    /// A review waiting on you launches nothing and says how to hand it to an agent; a blocked
+    /// page leaves `ctrl+w` unmapped.
+    #[test]
+    fn ctrl_w_refuses_a_review_on_you_and_does_nothing_on_a_block() {
+        let temp = Temp::new("review-launch-you", &["builder", "pi"]);
+        let (mut domain, mut model, ids) = board(&temp, &["review me"]);
+        reviewed_by(
+            &temp,
+            &mut domain,
+            &mut model,
+            ids[0],
+            crate::domain::BlockOn::You,
+        );
+        let number = domain
+            .get(ids[0])
+            .and_then(|task| task.number)
+            .expect("number");
+        let (screen, _) = board_screen(&model, 100, 40);
+        assert!(!screen.contains("ctrl+w"), "no launch hint: {screen}");
+        let mut host = fake_host(&temp);
+        page_key(
+            &temp,
+            &mut domain,
+            &mut model,
+            &mut host,
+            KeyCode::Char('w'),
+            KeyModifiers::CONTROL,
+        );
+        assert!(host.opened_panes.is_empty() && host.typed.is_empty());
+        assert_eq!(
+            model.message(),
+            Some(
+                format!(
+                    "T{number}'s review waits on you, not an agent · w to pick an agent reviewer"
+                )
+                .as_str()
+            )
+        );
+
+        domain
+            .block(ids[0], crate::domain::BlockDraft::default(), "builder")
+            .expect("block");
+        temp.store.reload_merge_save(&mut domain).expect("save");
+        model.sync_from_domain(&domain);
+        assert!(model.page_section_open(), "the BLOCKED section shows");
+        assert_eq!(
+            board_keyboard_intent(
+                &model,
+                model.input_mode(),
+                KeyEvent::new(KeyCode::Char('w'), KeyModifiers::CONTROL)
+            ),
+            None
+        );
     }
 
     /// The dispatched agent of task `id` runs, under its dispatch name, in workspace `w0`'s

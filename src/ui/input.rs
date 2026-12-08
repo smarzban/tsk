@@ -139,6 +139,10 @@ pub enum BoardIntent {
     /// (`Enter` on its top line), or the selected task or marked set (palette **set waiting
     /// on…**).
     OpenOnPicker,
+    /// `ctrl+w` on a review page: launch the agent the review waits on as an independent
+    /// reviewer, beside the builder in its workspace ([`crate::dispatch::review`]). Saves
+    /// nothing.
+    LaunchReviewer,
     /// Palette **chain in order**: each marked task runs after the one marked before it.
     ChainAfter,
     /// Open the steps section's one-line editor empty to add an step (page `a`). With a
@@ -1108,6 +1112,12 @@ fn help_bindings() -> Vec<HelpBinding> {
             "w (blocked / review)",
             "change who it waits on (task page)",
             "hand off waiting on blocked review",
+        ),
+        help_binding(
+            HelpGroup::TaskActions,
+            "ctrl+w (review)",
+            "launch the reviewer it waits on",
+            "review agent reviewer launch independent",
         ),
         help_binding(
             HelpGroup::TaskActions,

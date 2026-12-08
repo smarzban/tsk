@@ -167,6 +167,7 @@ From the page:
 | Send back, with nothing typed | `ctrl+s` |
 | Approve | `ctrl+d` |
 | Change who it [waits on](#waiting-on) | `w`, or `Enter` on the top line |
+| [Launch the agent it waits on as reviewer](#launch-a-reviewer) | `ctrl+w` |
 | Edit done, checks, next, and on (top line selected), or your selected feedback | `ctrl+e` |
 | Delete your selected feedback | `ctrl+x` |
 
@@ -185,6 +186,31 @@ In the box:
 - Saved feedback waits for the send-back.
 - The empty box reads `feedback to @claude…`. Like the reply box, it belongs to the round it opened on.
 - Editing the checks keeps the state of every check whose text is unchanged.
+
+### Launch a reviewer
+
+Have a second agent review a dispatched task's work. Hand the review to an agent profile with `w`, then press `ctrl+w` on the review page. The footer shows `ctrl+w launch @pi` when the review waits on an agent.
+
+The reviewer opens in a new pane beside the builder, in the task's Herdr workspace and worktree. The status row says `@pi reviewing T12 · in pane review-t12-pi beside the builder`.
+
+- The task stays in review. Its assignee, dispatch, and review round stay as they are, and nothing is saved.
+- The reviewer reads the task and the round, reviews the branch without changing it, and marks each check.
+- It adds each finding as feedback, signed `@pi`, then hands the review back to you. A project's `review_on` [setting](/docs/storage/#project-settings) hands it there instead.
+- The profile's command and `env` apply. Its `prompt` and `prompt_append` do not: the reviewer gets its own instructions.
+- A send-back delivers your feedback and the failed checks. The reviewer's feedback stays on the round, and the builder can read it with `tsk list T12 --json`.
+
+`ctrl+w` launches nothing, and the status row says why, when:
+
+| Situation | What to do |
+| --- | --- |
+| The review waits on you, a person, or a task | `w`, then pick an agent profile |
+| The task was never dispatched, or its worktree was cleaned up | Nothing to review in place |
+| The task's workspace is closed | Relaunch the builder with palette **dispatch again** |
+| The reviewer's pane still runs something | Wait for it, or close the pane |
+| The reviewer's pane holds a shell outside the worktree | Close the pane |
+| Outside Herdr, in Rex, or on Windows | Not available yet |
+
+A pane the reviewer left as a bare shell in the worktree is reused. If the launch fails, a pane it opened closes again.
 
 ## Waiting on
 

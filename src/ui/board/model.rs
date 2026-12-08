@@ -2756,6 +2756,11 @@ impl BoardModel {
         super::block::page_section_open(self)
     }
 
+    /// The page's task while the page shows its REVIEW section: `ctrl+w` launches its reviewer.
+    pub fn page_review_task(&self) -> Option<uuid::Uuid> {
+        super::block::page_review_task(self)
+    }
+
     /// Open the empty reply (feedback) box on the page's BLOCKED or REVIEW section.
     pub fn open_page_reply_box(&mut self) -> bool {
         super::block::begin_reply(self, "", None)
