@@ -441,15 +441,6 @@ test("every GitHub link carries the star count, refreshed by one script", async 
   ]);
 });
 
-test("copy handlers strip both Unix and PowerShell prompts and restore original labels", async () => {
-  const landing = await read("../public/landing.js");
-  const docsCopy = await read("../public/docs-copy.js");
-  assert.match(landing, /PS>/);
-  assert.match(landing, /btn\.dataset\.label/);
-  assert.match(docsCopy, /btn\.textContent = ok \? "copied"/);
-  assert.match(docsCopy, /btn\.dataset\.label/);
-});
-
 test("landing CLI sample and dispatch band stay accurate", async () => {
   const page = await read("../src/pages/index.astro");
   assert.match(page, /32 Draft release notes #release · steps 0\/1/);

@@ -70,13 +70,17 @@ test("hero install switcher, Windows copy stripping, and pin tour work cleanly",
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
   await page.goto("http://127.0.0.1:4180/");
 
-  // Every :goto link must point to a real section ID in page order.
+  // Every :goto link must point to a real section ID in document order.
   const gotoTargets = await page.evaluate(() => {
     const links = [...document.querySelectorAll(".goto-menu a")];
     return links.map((a) => {
       const id = a.getAttribute("href")?.replace(/^#/, "") || "";
       const target = document.getElementById(id);
-      return { id, exists: Boolean(target), top: target?.offsetTop ?? -1 };
+      return {
+        id,
+        exists: Boolean(target),
+        top: target ? target.getBoundingClientRect().top + window.scrollY : -1,
+      };
     });
   });
   expect(gotoTargets.map((t) => t.id)).toEqual([
@@ -102,23 +106,37 @@ test("hero install switcher, Windows copy stripping, and pin tour work cleanly",
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(
     "irm https://www.gettsk.sh/install.ps1 | iex",
   );
-  // Rapid second click must still restore original "copy" label.
+  // Rapid second click during "copied" must still restore "copy" and stay "copy"
+  // even after the second 1.4s timer expires (old bug overwrote back to "copied").
+  await page.waitForTimeout(250);
   await heroCopy.click();
-  await expect(heroCopy).toHaveText("copy", { timeout: 3000 });
+  await expect(heroCopy).toHaveText("copied");
+  await page.waitForTimeout(1600);
+  await expect(heroCopy).toHaveText("copy");
 
-  // Switch hero install to agent tab and verify bootstrap prompt copies verbatim.
+  // Switch hero install to agent tab and wait for "copied" before reading clipboard.
   await page.locator('[data-hero-method="agent"]').click();
   await expect(page.locator("[data-hero-shell-prompt]")).toBeHidden();
   await heroCopy.click();
+  await expect(heroCopy).toHaveText("copied");
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(
     "Use tsk for my task board. Run `tsk guide` and follow it; if tsk is not installed, read https://gettsk.sh/docs/agents.md and ask me before installing.",
   );
 
-  // Hero pin tour keeps stable .pin-card height (zero layout shift).
+  // Hero pin tour switches visible callout panel with zero height shift.
   const card = page.locator("#pin-card");
+  const panel1 = card.locator('[data-pin-panel="1"]');
+  const panel2 = card.locator('[data-pin-panel="2"]');
+  await expect(panel1).toHaveAttribute("aria-hidden", "false");
+  await expect(panel2).toHaveAttribute("aria-hidden", "true");
   const h1 = (await card.boundingBox()).height;
   await page.locator('[data-pin-step="1"]').click();
   await expect(page.locator("[data-pin-n]")).toHaveText("2");
+  await expect(panel1).toHaveAttribute("aria-hidden", "true");
+  await expect(panel1).not.toHaveClass(/\bis-on\b/);
+  await expect(panel2).toHaveAttribute("aria-hidden", "false");
+  await expect(panel2).toHaveClass(/\bis-on\b/);
+  await expect(panel2).toContainText("NEEDS YOU.");
   const h2 = (await card.boundingBox()).height;
   expect(Math.abs(h2 - h1)).toBeLessThan(1);
 
@@ -130,7 +148,27 @@ test("hero install switcher, Windows copy stripping, and pin tour work cleanly",
   );
 });
 
-test("docs copy for agent shows copied feedback and restores label", async ({
+test("Windows visitors automatically get the PowerShell install tab in the hero", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "userAgentData", {
+      value: { platform: "Windows" },
+      configurable: true,
+    });
+  });
+  await page.goto("http://127.0.0.1:4180/");
+  await expect(page.locator('[data-hero-method="ps1"]')).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await expect(page.locator("[data-hero-shell-prompt]")).toHaveText("PS> ");
+  await expect(page.locator("[data-hero-shell-cmd]")).toHaveText(
+    "irm https://www.gettsk.sh/install.ps1 | iex",
+  );
+});
+
+test("docs copy for agent shows copied feedback, failure feedback, and restores label", async ({
   page,
   context,
 }) => {
@@ -140,19 +178,68 @@ test("docs copy for agent shows copied feedback and restores label", async ({
   await btn.click();
   await expect(btn).toHaveText("copied");
   await expect(btn).toHaveText("copy for agent", { timeout: 3000 });
+
+  // Denied clipboard write shows "copy failed" and restores the original label.
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, "clipboard", {
+      value: {
+        writeText: () => Promise.reject(new Error("denied")),
+      },
+      configurable: true,
+    });
+  });
+  await btn.click();
+  await expect(btn).toHaveText("copy failed");
+  await expect(btn).toHaveText("copy for agent", { timeout: 3000 });
 });
 
-test("demo reset, agent simulation, and task-page palette shortcut work", async ({
+test("demo reset, agent simulation, palette commands, and preview inbox work", async ({
   page,
 }) => {
   await page.goto("http://127.0.0.1:4180/");
-  // Open task page and verify : opens the command palette.
   await page.locator("#board-demo").focus();
-  await page.keyboard.press("Enter");
+
+  // Palette "edit notes" on main board opens notes editor directly.
   await page.keyboard.press(":");
   await expect(page.getByRole("dialog", { name: "command" })).toBeVisible();
+  await page.keyboard.type("edno");
+  await expect(page.locator(".tsk-pal-row").first()).toContainText(
+    "edit notes",
+  );
+  await page.keyboard.press("Enter");
+  await expect(page.locator("textarea#tsk-edit")).toBeVisible();
   await page.keyboard.press("Escape");
+
+  // Palette "move step down" / "move step up" reorders steps on an open task page.
+  await page.keyboard.press("Tab");
+  const steps = page.locator("[data-step] .tsk-step-text");
+  const firstBefore = (await steps.nth(0).textContent()).trim();
+  const secondBefore = (await steps.nth(1).textContent()).trim();
+  await page.keyboard.press(":");
+  await page.keyboard.type("stepdown");
+  await expect(page.locator(".tsk-pal-row").first()).toContainText(
+    "move step down",
+  );
+  await page.keyboard.press("Enter");
+  await expect(steps.nth(0)).toHaveText(secondBefore);
+  await expect(steps.nth(1)).toHaveText(firstBefore);
   await page.keyboard.press("Escape");
+
+  // Projects Overview offers "sort by…" in palette and preview shows + folds inbox.
+  await page.locator('[data-tab="projects"]').click();
+  await page.locator("#board-demo").focus();
+  await page.keyboard.press(":");
+  await page.keyboard.type("sort");
+  await expect(page.locator(".tsk-pal-row").first()).toContainText("sort by…");
+  await page.keyboard.press("Escape");
+  await page.locator('[data-project-row="launchpad"]').click();
+  const previewInbox = page.locator("[data-preview-inbox]");
+  await expect(previewInbox).toBeVisible();
+  await expect(previewInbox).toContainText("▾");
+  await previewInbox.dblclick();
+  await expect(previewInbox).toContainText("▸");
+  await previewInbox.dblclick();
+  await expect(previewInbox).toContainText("▾");
 
   // Switch to beside your agent, verify identical demo height, run example, and reset.
   const fullHeight = (await page.locator("[data-split]").boundingBox()).height;

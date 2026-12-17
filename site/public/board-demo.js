@@ -569,13 +569,24 @@ import { parseCapture } from "./capture.js";
       state.stage = "rail";
     }
   }
-  function openFullPage() {
+  function openFullPage(editField = null) {
     if (!state.selectedId) return;
     if (state.stage !== "page") {
       state.stageOrigin = state.stage;
       steps.trailOpen = false;
     }
     state.stage = "page";
+    if (editField) {
+      const task = selectedTask();
+      if (!task) return;
+      state.editField = editField;
+      state.editDraft =
+        editField === "title"
+          ? task.title
+          : editField === "notes"
+            ? task.notes || ""
+            : "";
+    }
   }
   function leaveTaskPage() {
     steps.reset();
@@ -2551,14 +2562,14 @@ import { parseCapture } from "./capture.js";
           id: "step-up",
           label: "move step up",
           run: () => {
-            activeSteps.move(activeTask, -1);
+            activeSteps.shift(activeTask, -1);
           },
         },
         {
           id: "step-down",
           label: "move step down",
           run: () => {
-            activeSteps.move(activeTask, 1);
+            activeSteps.shift(activeTask, 1);
           },
         },
       );
@@ -6648,13 +6659,28 @@ import { parseCapture } from "./capture.js";
     }, 900);
   });
   let lastWidth = root.clientWidth;
+  let lastHeight = root.clientHeight;
   let lastCols = terminalColumns();
   let resizeFrame = 0;
+  let scrollbarFrame = 0;
   new ResizeObserver(() => {
     const nextWidth = root.clientWidth;
+    const nextHeight = root.clientHeight;
     const nextCols = terminalColumns();
-    if (nextWidth === lastWidth && nextCols === lastCols) return;
+    if (nextWidth === lastWidth && nextCols === lastCols) {
+      if (nextHeight !== lastHeight) {
+        lastHeight = nextHeight;
+        if (!scrollbarFrame) {
+          scrollbarFrame = window.requestAnimationFrame(() => {
+            scrollbarFrame = 0;
+            refreshPageScrollbars();
+          });
+        }
+      }
+      return;
+    }
     lastWidth = nextWidth;
+    lastHeight = nextHeight;
     lastCols = nextCols;
     if (resizeFrame) return;
     resizeFrame = window.requestAnimationFrame(() => {
