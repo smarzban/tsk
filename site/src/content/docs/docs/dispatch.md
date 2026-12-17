@@ -1,6 +1,13 @@
 ---
 title: Dispatch
-description: Hand a task to an agent in its own worktree and a Herdr workspace or Rex tab, then merge and clean up.
+description: "Dispatch hands a tsk task to a coding agent in its own Git branch, worktree, and Herdr workspace or Rex tab, then tidies them up when you complete it."
+head:
+  - tag: title
+    content: "tsk dispatch: hand a task to an agent in its own worktree"
+  - tag: meta
+    attrs:
+      property: og:title
+      content: "tsk dispatch: hand a task to an agent in its own worktree"
 ---
 
 Dispatch hands a task to a coding agent. The agent gets its own Git branch, worktree, and a Herdr workspace or Rex tab. When you complete the task, tsk tidies them up.

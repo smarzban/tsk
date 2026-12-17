@@ -14,6 +14,7 @@ import {
   htmlUrlForSlug,
   newestCommitIso,
   serializeJsonLd,
+  SKILL_PAGES,
   slugFromDocsId,
   sourceFileName,
   stripFrontmatter,
@@ -402,7 +403,11 @@ test("agents_page_notice_plus_skill_body_matches_source", async () => {
   const body = stripFrontmatter(generated).replace(/\s+$/, "");
   assert.match(generated, /^title:\s*tsk for agents/m);
   assert.doesNotMatch(body, /^# /m);
-  assert.equal(body, `${NOTICE}\n\n${skillBody}`);
+  // The questions follow the workflow, so an agent reading the page meets the workflow first.
+  const tail = SKILL_PAGES.agents.tail;
+  assert.match(tail, /^## How do I share a to-do list with Claude Code or Codex between sessions\?$/m);
+  assert.match(tail, /^## How do I track coding agents' work across projects\?$/m);
+  assert.equal(body, `${NOTICE}\n\n${skillBody}\n\n${tail}`);
 });
 
 // Agents load skills with a real YAML parser: one invalid frontmatter line drops the skill.
@@ -487,6 +492,62 @@ test("npm_start_and_deploy_paths_watch_the_skill", async () => {
   assert.match(vercelYml, /skills\/\*\*/);
   const vercelJson = JSON.parse(await read(join(siteRoot, "vercel.json")));
   assert.match(String(vercelJson.ignoreCommand), /\.\.\/skills/);
+});
+
+function decodeEntities(text) {
+  return text
+    .replaceAll("&#39;", "'")
+    .replaceAll("&quot;", '"')
+    .replaceAll("&lt;", "<")
+    .replaceAll("&gt;", ">")
+    .replaceAll("&amp;", "&");
+}
+
+function metaContents(html, key, value) {
+  const tags = [...html.matchAll(/<meta\b[^>]*>/g)].map((match) => match[0]);
+  return tags
+    .filter((tag) => tag.includes(`${key}="${value}"`))
+    .map((tag) => decodeEntities(tag.match(/content="([^"]*)"/)?.[1] ?? ""));
+}
+
+// Search results show the <title> and description: each page has one of each, in range, and
+// docs pages take their <title> from the frontmatter head override, never `<H1> | tsk`.
+test("every_sitemap_page_has_one_search_title_and_a_unique_description", async () => {
+  ensureDist();
+  const sitemap = await read(join(distDir, "sitemap-0.xml"));
+  const paths = [...sitemap.matchAll(/<loc>https?:\/\/[^/]+(\/[^<]*)<\/loc>/g)].map((m) => m[1]);
+  assert.ok(paths.length >= 13, `sitemap lists ${paths.length} pages`);
+  const descriptions = new Set();
+  for (const path of paths) {
+    const html = await read(join(distDir, path, "index.html"));
+    const titles = [...html.matchAll(/<title>([^<]*)<\/title>/g)].map((m) => decodeEntities(m[1]));
+    assert.equal(titles.length, 1, `${path} has ${titles.length} <title> tags`);
+    const [title] = titles;
+    assert.ok(title.includes("tsk"), `${path} title lacks tsk: ${title}`);
+    assert.ok(title.length >= 45 && title.length <= 60, `${path} title is ${title.length}: ${title}`);
+    assert.deepEqual(metaContents(html, "property", "og:title"), [title], `${path} og:title`);
+    const description = metaContents(html, "name", "description");
+    assert.equal(description.length, 1, `${path} description tags`);
+    assert.ok(
+      description[0].length >= 120 && description[0].length <= 160,
+      `${path} description is ${description[0].length}`,
+    );
+    assert.ok(!descriptions.has(description[0]), `${path} repeats a description`);
+    descriptions.add(description[0]);
+  }
+  for (const fileName of await docsFiles()) {
+    const slug = fileName.replace(/\.(md|mdx)$/, "");
+    const source = await read(join(docsDir, fileName));
+    const heading = source.match(/^title:\s*(.+)$/m)?.[1]?.replace(/^"|"$/g, "");
+    const headTitle = source.match(/^ {4}content:\s*(.+)$/m)?.[1];
+    assert.ok(headTitle, `${fileName} needs a frontmatter head title`);
+    const html = await read(
+      join(distDir, "docs", slug === "index" ? "" : slug, "index.html"),
+    );
+    assert.equal(html.match(/<title>([^<]*)<\/title>/)?.[1], decodeEntities(JSON.parse(headTitle)));
+    const h1 = html.match(/<h1[^>]*>([\s\S]*?)<\/h1>/)?.[1]?.replace(/<[^>]+>/g, "").trim();
+    assert.equal(decodeEntities(h1), heading, `${slug} H1 stays the frontmatter title`);
+  }
 });
 
 async function distFiles(dir = distDir) {

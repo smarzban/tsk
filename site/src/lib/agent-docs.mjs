@@ -40,23 +40,53 @@ export const SOURCE_REPO_BASE = "https://github.com/smarzban/tsk/blob/main";
 export const AGENTS_SKILL_REPO_PATH = "skills/tsk-cli/SKILL.md";
 export const COORDINATOR_SKILL_REPO_PATH = "skills/tsk-coordinator/SKILL.md";
 
+// Answers to the questions agents and search engines ask about tsk, on /docs/agents/.
+const AGENTS_QUESTIONS = [
+  "## How do I share a to-do list with Claude Code or Codex between sessions?",
+  "",
+  "`tsk setup claude` and `tsk setup codex` install the tsk skill. Both agents then read and write one task board through the `tsk` CLI. Tasks live in a store on disk, not in a session. A new session runs `tsk list T12 --json` and gets the task in full: notes, steps, and who did what.",
+  "",
+  "## How do I track coding agents' work across projects?",
+  "",
+  "The desk view of the board gathers blocked, review, and started tasks from every live project. NEEDS YOU lists what waits on the user, and IN MOTION holds started work. A started task with a live dispatch shows `◉`. From the CLI, `tsk list --all --group project --json` lists live tasks in every project, grouped by project.",
+].join("\n");
+
 // Docs pages generated from a skill (scripts/sync-agents-page.mjs), keyed by slug.
+// `title` is the H1 and sidebar label; `headTitle` is the browser and og:title.
+// `lead` comes before the skill body and `tail`, when set, after it.
 export const SKILL_PAGES = {
   agents: {
     skillPath: AGENTS_SKILL_REPO_PATH,
     title: "tsk for agents",
+    headTitle: "tsk for agents: a shared task list for Claude Code and Codex",
     description:
-      "The agent workflow printed by tsk guide, including what to do if tsk is not installed.",
+      "The workflow tsk guide prints for coding agents, from reading a task and ticking steps to handing it back for review or blocking with a question.",
     lead: DEFINITION_SENTENCE,
+    tail: AGENTS_QUESTIONS,
   },
   coordinator: {
     skillPath: COORDINATOR_SKILL_REPO_PATH,
     title: "Coordinator skill",
+    headTitle: "tsk coordinator skill: one agent runs your builder agents",
     description:
-      "How an agent runs builder agents, review, and live tests for you, with the tsk-coordinator skill that tsk setup installs.",
+      "The tsk-coordinator skill, installed by tsk setup, lets one agent run builder agents for you through planning, review gates, live tests, and reports.",
     lead: "This skill turns your agent into a coordinator of builder agents. `tsk setup` installs it beside the tsk skill, which supplies the board commands.",
   },
 };
+
+// Frontmatter lines that set the page's <title> and og:title apart from its H1.
+export function headTitleFrontmatter(headTitle) {
+  const value = JSON.stringify(headTitle);
+  return [
+    "head:",
+    "  - tag: title",
+    `    content: ${value}`,
+    "  - tag: meta",
+    "    attrs:",
+    "      property: og:title",
+    `      content: ${value}`,
+  ];
+}
 
 export function slugFromDocsId(id) {
   const value = String(id);

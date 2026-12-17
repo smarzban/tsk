@@ -1,6 +1,13 @@
 ---
 title: Keys
-description: Every keyboard shortcut, by surface.
+description: "Every key tsk binds, by surface: the board, cards, the task page, text editing, quick-add, pickers, search, the palette, help, and the wide slider."
+head:
+  - tag: title
+    content: "tsk keys: every keyboard shortcut, surface by surface"
+  - tag: meta
+    attrs:
+      property: og:title
+      content: "tsk keys: every keyboard shortcut, surface by surface"
 ---
 
 Every key tsk binds, by surface. Press `?` on the board or the task page for the same list, searchable. Clicks are on [Mouse](/docs/board/#mouse).

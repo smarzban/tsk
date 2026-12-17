@@ -449,3 +449,34 @@ test("landing CLI sample and dispatch band stay accurate", async () => {
   assert.doesNotMatch(page, /id="coming-soon"/);
   assert.match(page, /href="\/docs\/dispatch\/"/);
 });
+
+test("landing keeps the approved open source copy", async () => {
+  const page = await read("../src/pages/index.astro");
+  assert.match(page, /<title>tsk · a task board for you and your agents, in Herdr or Rex<\/title>/);
+  assert.match(page, /name="twitter:title" content="tsk · a task board for you and your agents, in Herdr or Rex"/);
+  assert.match(page, /It lives in the pane you already have open\. No browser tab, no account, no sync service\./);
+  assert.match(page, /MIT · free and open source · <a href="#demo">Try the board ↓<\/a>/);
+  assert.match(page, /tsk is free and open source under the MIT license, built by Saeed Marzban\./);
+  const foot = page.match(/<footer class="site-foot">[\s\S]*?<\/footer>/)[0];
+  assert.match(foot, /· a TUI for you, a CLI for them · v\{VERSION\} · Free and open source \(MIT\) · Built by Saeed Marzban/);
+  assert.doesNotMatch(page, /—/);
+});
+
+test("landing Herdr board section stays visible and links the Add to Herdr anchor", async () => {
+  const page = await read("../src/pages/index.astro");
+  const at = page.indexOf('<h3 class="side-title install-sub" id="herdr-board">Use tsk as a task board in Herdr</h3>');
+  assert.ok(at > page.indexOf('id="install"'), "the Herdr heading sits in the install band");
+  // Every install tab panel is closed before the Herdr and Rex block, so no hidden panel holds it.
+  const block = page.lastIndexOf('<div class="host-boards">', at);
+  assert.ok(block >= 0 && page.indexOf("</div>", block) > at, "the Herdr heading sits in the host-boards block");
+  const sincePanel = page.slice(page.lastIndexOf('<div class="tabpanel"', block), block);
+  assert.equal((sincePanel.match(/<div\b/g) || []).length, (sincePanel.match(/<\/div>/g) || []).length);
+  const note = page.slice(at, page.indexOf("</p>", at));
+  assert.match(note, /href="\/docs\/install\/#add-to-herdr"/);
+  const rex = page.indexOf('<h3 class="side-title install-sub" id="rex-board">Use tsk as a task board in Rex</h3>');
+  assert.ok(rex > at && rex < page.indexOf("</div>", block), "the Rex board heading shares the Herdr block");
+  assert.match(page.slice(rex, page.indexOf("</p>", rex)), /href="\/docs\/install\/#add-to-rex"/);
+  const install = await read("../src/content/docs/docs/install.md");
+  assert.match(install, /^## Add to Herdr\n\ntsk ships as the `herdr-tsk` plugin for Herdr 0\.9 or newer\./m);
+  assert.match(install, /^## Add to Rex$/m, "the #add-to-rex link needs its heading");
+});

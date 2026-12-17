@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { SITE, SKILL_PAGES, stripFrontmatter } from "../src/lib/agent-docs.mjs";
+import { headTitleFrontmatter, SITE, SKILL_PAGES, stripFrontmatter } from "../src/lib/agent-docs.mjs";
 
 const siteRoot = dirname(fileURLToPath(new URL("../package.json", import.meta.url)));
 const repoRoot = dirname(siteRoot);
@@ -24,12 +24,14 @@ for (const [slug, page] of Object.entries(SKILL_PAGES)) {
   const text = [
     "---",
     `title: ${page.title}`,
-    `description: ${page.description}`,
+    `description: ${JSON.stringify(page.description)}`,
+    ...headTitleFrontmatter(page.headTitle),
     "---",
     "",
     page.lead,
     "",
     body,
+    ...(page.tail ? ["", page.tail] : []),
     "",
   ].join("\n");
   // Tests run this beside parallel readers of the docs: skip an unchanged page, and replace

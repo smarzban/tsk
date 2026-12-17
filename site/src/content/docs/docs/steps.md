@@ -1,6 +1,13 @@
 ---
 title: Steps
-description: Add, check, rename, reorder, and remove a task's checklist steps.
+description: "Add, check, rename, reorder, and remove the steps on a tsk task, a flat ordered checklist where checking every step does not complete the task."
+head:
+  - tag: title
+    content: "Steps in tsk: add, check, rename, and reorder a checklist"
+  - tag: meta
+    attrs:
+      property: og:title
+      content: "Steps in tsk: add, check, rename, and reorder a checklist"
 ---
 
 Steps are a task's flat, ordered checklist, on the [task page](/docs/task-page/). Checking every step does not complete the task. Step keys: [Task page keys](/docs/keys/#task-page).

@@ -2337,6 +2337,10 @@ html[data-theme="light"] .pane {
   color: var(--ink-2);
 }
 
+.install-sub {
+  margin-top: 1.75rem;
+}
+
 .reqs {
   list-style: none;
   margin: 1.75rem 0 0;
