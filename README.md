@@ -9,7 +9,7 @@ A terminal task board for you and your agents: one shared queue, a TUI for you, 
 | Runs in | Open the board | Quick capture | Dispatch agents |
 | --- | --- | --- | --- |
 | [Herdr](https://herdr.dev) | `prefix+t` | `prefix+a` | ✓ |
-| [Rex](https://www.superlogical.com/rex/) | `alt+t` | `alt+a` | ✓ |
+| [Rex](https://www.superlogical.com/rex) | `alt+t` | `alt+a` | ✓ |
 | Any terminal: T3 Code, Cursor, VS Code, Ghostty, iTerm2 | `tsk` | `tsk capture` | — |
 
 Keep the next task, the work in progress, and the things waiting on you in view.
@@ -70,7 +70,7 @@ uninstall are in the [install guide](https://gettsk.sh/docs/install/).
 
 ### Add to Herdr
 
-[Install Herdr](https://herdr.dev/docs/install/) first, then:
+[Install Herdr](https://herdr.dev/tui/docs/install/) first, then:
 
 ```sh
 tsk setup herdr
@@ -79,7 +79,7 @@ herdr server reload-config
 
 ### Add to Rex
 
-With [Rex](https://www.superlogical.com/rex/) running, `tsk setup rex` binds `alt+t` to the
+With [Rex](https://www.superlogical.com/rex) running, `tsk setup rex` binds `alt+t` to the
 board and `alt+a` to quick capture. [Rex setup](https://gettsk.sh/docs/install/#add-to-rex).
 
 ### Give your agent the skill

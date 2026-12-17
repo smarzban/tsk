@@ -28,11 +28,18 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           persist-credentials: false
+          fetch-depth: 0 # docs-dates reads each page's last commit
 
       - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: "22"
           package-manager-cache: false # Keep deployment dependency caching disabled.
+
+      - name: Record docs dates
+        # The upload carries no .git, so the Vercel build reads these dates
+        # for TechArticle dateModified and the markdown twins.
+        working-directory: site
+        run: node scripts/docs-dates.mjs --strict
 
       - name: Install Vercel CLI
         run: npm install -g vercel@58.11.0

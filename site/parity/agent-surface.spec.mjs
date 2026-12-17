@@ -19,7 +19,7 @@ test("docs_cli_shows_markdown_link_and_copy_for_agent_writes_read_url", async ({
   );
   await row.getByRole("button", { name: "copy for agent" }).click();
   const copied = await page.evaluate(() => navigator.clipboard.readText());
-  expect(copied).toBe("Read https://gettsk.sh/docs/cli.md and follow it.");
+  expect(copied).toBe("Read https://www.gettsk.sh/docs/cli.md and follow it.");
   const colors = await row.evaluate((el) => {
     const probe = document.createElement("span");
     probe.style.color = "var(--sl-color-gray-3)";

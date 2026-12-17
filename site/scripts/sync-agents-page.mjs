@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { SKILL_PAGES, stripFrontmatter } from "../src/lib/agent-docs.mjs";
+import { SITE, SKILL_PAGES, stripFrontmatter } from "../src/lib/agent-docs.mjs";
 
 const siteRoot = dirname(fileURLToPath(new URL("../package.json", import.meta.url)));
 const repoRoot = dirname(siteRoot);
@@ -17,7 +17,9 @@ for (const [slug, page] of Object.entries(SKILL_PAGES)) {
   const body = stripFrontmatter(skill)
     .replace(/^﻿/, "")
     .replace(/^# [^\n]+\n+/, "")
-    .replace(/\s+$/, "");
+    .replace(/\s+$/, "")
+    // The skills link docs on the bare host, which redirects; pages link the canonical one.
+    .replaceAll("https://gettsk.sh/docs/", `${SITE}/docs/`);
   const dest = join(destDir, `${slug}.md`);
   const text = [
     "---",

@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { readFile, readdir } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import test from "node:test";
 import yaml from "js-yaml";
@@ -16,6 +17,7 @@ import {
   slugFromDocsId,
   sourceFileName,
   stripFrontmatter,
+  techArticleJsonLd,
   twinUrlForSlug,
 } from "../src/lib/agent-docs.mjs";
 
@@ -54,7 +56,7 @@ test("markdown_twin_formatter_prefixes_title_html_source_and_updated", () => {
     [
       "# CLI",
       "",
-      "- html: https://gettsk.sh/docs/cli/",
+      "- html: https://www.gettsk.sh/docs/cli/",
       "- source: https://github.com/smarzban/tsk/blob/main/site/src/content/docs/docs/cli.md",
       "- updated: 2026-09-09T00:00:00.000Z",
       "",
@@ -62,8 +64,8 @@ test("markdown_twin_formatter_prefixes_title_html_source_and_updated", () => {
       "",
     ].join("\n"),
   );
-  assert.equal(htmlUrlForSlug("index"), "https://gettsk.sh/docs/");
-  assert.equal(twinUrlForSlug("index"), "https://gettsk.sh/docs/index.md");
+  assert.equal(htmlUrlForSlug("index"), "https://www.gettsk.sh/docs/");
+  assert.equal(twinUrlForSlug("index"), "https://www.gettsk.sh/docs/index.md");
   assert.equal(slugFromDocsId("docs/cli"), "cli");
   assert.equal(slugFromDocsId("docs/index"), "index");
   assert.equal(sourceFileName("src/content/docs/docs/index.mdx"), "index.mdx");
@@ -76,18 +78,39 @@ test("serializeJsonLd_escapes_script_breakout_and_round_trips", () => {
   assert.equal(JSON.parse(raw).headline, "</script><script>alert(1)</script>");
 });
 
-test("newestCommitIso_falls_back_to_mtime_when_git_history_is_missing", () => {
+test("newestCommitIso_is_null_not_mtime_for_a_file_with_no_commit_or_recorded_date", () => {
   const dir = mkdtempSync(join(tmpdir(), "tsk-twin-"));
   const filePath = join(dir, "orphan.md");
   writeFileSync(filePath, "hi\n");
   try {
-    const iso = newestCommitIso(filePath);
-    assert.match(iso, /^\d{4}-\d{2}-\d{2}T/);
-    const mtimeIso = statSync(filePath).mtime.toISOString();
-    assert.equal(iso, mtimeIso);
+    assert.equal(newestCommitIso(filePath), null);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("without_git_history_docs_dates_come_from_the_recorded_file_not_the_build_time", () => {
+  // The Vercel build has no .git: GIT_DIR at a missing path reproduces that.
+  ensureDist();
+  const dates = JSON.parse(readFileSync(join(siteRoot, "src/docs-dates.json"), "utf8"));
+  const script = `
+    const m = await import("./src/lib/agent-docs.mjs");
+    console.log(JSON.stringify({
+      full: m.hasFullGitHistory(),
+      cli: m.newestCommitIso("src/content/docs/docs/cli.md"),
+      skill: m.twinSource("agents", "src/content/docs/docs/agents.md").updatedIso,
+    }));`;
+  const result = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
+    cwd: siteRoot,
+    encoding: "utf8",
+    env: { ...process.env, GIT_DIR: join(tmpdir(), "tsk-no-such-git-dir") },
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const seen = JSON.parse(result.stdout);
+  assert.equal(seen.full, false);
+  assert.equal(seen.cli, dates["site/src/content/docs/docs/cli.md"]);
+  assert.equal(seen.skill, dates["skills/tsk-cli/SKILL.md"]);
+  assert.equal(seen.cli, newestCommitIso(join(docsDir, "cli.md")));
 });
 
 test("dist_has_a_markdown_twin_for_every_docs_entry_with_matching_body", async () => {
@@ -105,7 +128,7 @@ test("dist_has_a_markdown_twin_for_every_docs_entry_with_matching_body", async (
     assert.equal(afterHeader, body, `${fileName} twin body mismatch`);
     const title = source.match(/^title:\s*(.+)$/m)?.[1]?.replace(/^"|"$/g, "");
     assert.match(twin, new RegExp(`^# ${title}\\n`));
-    assert.match(twin, /- html: https:\/\/gettsk\.sh\/docs\//);
+    assert.match(twin, /- html: https:\/\/www\.gettsk\.sh\/docs\//);
     const skillSources = {
       agents: "skills/tsk-cli/SKILL.md",
       coordinator: "skills/tsk-coordinator/SKILL.md",
@@ -198,7 +221,7 @@ test("robots_txt_allows_star_and_listed_crawlers_and_names_the_sitemap", async (
       `missing allow for ${agent}`,
     );
   }
-  assert.match(robots, /Sitemap: https:\/\/gettsk\.sh\/sitemap-index\.xml/);
+  assert.match(robots, /^Sitemap: https:\/\/www\.gettsk\.sh\/sitemap-index\.xml$/m);
 });
 
 test("every_docs_entry_has_description_and_an_answer_first_paragraph", async () => {
@@ -251,7 +274,7 @@ test("llms_txt_is_under_60_lines_starts_with_definition_sentence_and_has_no_key_
 test("every_llms_txt_gettsk_sh_link_except_agents_md_resolves_in_dist", async () => {
   ensureDist();
   const text = await read(join(siteRoot, "public/llms.txt"));
-  const links = [...text.matchAll(/https:\/\/gettsk\.sh(\/[^\s)]+)/g)].map((match) => match[1]);
+  const links = [...text.matchAll(/https:\/\/www\.gettsk\.sh(\/[^\s)]+)/g)].map((match) => match[1]);
   assert.ok(links.length > 0, "expected gettsk.sh links");
   for (const path of links) {
     const filePath = join(distDir, path.replace(/^\//, ""));
@@ -292,6 +315,15 @@ test("landing_jsonld_is_software_application_with_required_fields", async () => 
   const version = (await read(join(siteRoot, "src/version.mjs"))).match(/VERSION = '([^']+)'/)?.[1];
   assert.equal(app.softwareVersion, version);
   assert.equal(String(app.offers?.price), "0");
+  assert.equal(app.url, "https://www.gettsk.sh/");
+  assert.equal(app.description, DEFINITION_SENTENCE);
+  assert.equal(app.image, "https://www.gettsk.sh/og.png");
+  assert.deepEqual(app.author, {
+    "@type": "Person",
+    name: "Saeed Marzban",
+    url: "https://github.com/smarzban",
+    sameAs: ["https://github.com/smarzban", "https://x.com/smarzban"],
+  });
 });
 
 test("docs_jsonld_is_tech_article_with_headline_description_date_and_is_part_of", async () => {
@@ -311,13 +343,22 @@ test("docs_jsonld_is_tech_article_with_headline_description_date_and_is_part_of"
     assert.ok(article, `${slug} missing TechArticle json-ld`);
     assert.equal(article.headline, title);
     assert.equal(article.description, description);
-    assert.match(String(article.dateModified), /^\d{4}-\d{2}-\d{2}T/);
-    assert.equal(article.isPartOf?.url, "https://gettsk.sh/");
-    // Rich Results test flagged author and image as missing (optional). Both are real.
-    assert.equal(article.author?.["@type"], "Organization");
-    assert.equal(article.author?.name, "tsk");
-    assert.equal(article.author?.url, "https://gettsk.sh/");
-    assert.equal(article.image, "https://gettsk.sh/og.png");
+    // The source's last commit, never the build time.
+    const sourcePath = ["agents", "coordinator"].includes(slug)
+      ? join(repoRoot, `skills/tsk-${slug === "agents" ? "cli" : "coordinator"}/SKILL.md`)
+      : join(docsDir, fileName);
+    assert.equal(article.dateModified, newestCommitIso(sourcePath), `${slug} dateModified`);
+    assert.equal(article.isPartOf?.url, "https://www.gettsk.sh/");
+    assert.deepEqual(article.author, {
+      "@type": "Person",
+      name: "Saeed Marzban",
+      url: "https://github.com/smarzban",
+      sameAs: ["https://github.com/smarzban", "https://x.com/smarzban"],
+    });
+    assert.equal(article.image, "https://www.gettsk.sh/og.png");
+    // Starlight declares summary_large_image, so the card needs an image.
+    assert.match(html, /<meta property="og:image" content="https:\/\/www\.gettsk\.sh\/og\.png">/);
+    assert.match(html, /<meta name="twitter:image" content="https:\/\/www\.gettsk\.sh\/og\.png">/);
   }
 });
 
@@ -356,7 +397,8 @@ test("agents_page_notice_plus_skill_body_matches_source", async () => {
   const skill = await read(join(repoRoot, "skills/tsk-cli/SKILL.md"));
   const skillBody = stripFrontmatter(skill)
     .replace(/^# [^\n]+\n+/, "")
-    .replace(/\s+$/, "");
+    .replace(/\s+$/, "")
+    .replaceAll("https://gettsk.sh/docs/", "https://www.gettsk.sh/docs/");
   const body = stripFrontmatter(generated).replace(/\s+$/, "");
   assert.match(generated, /^title:\s*tsk for agents/m);
   assert.doesNotMatch(body, /^# /m);
@@ -387,7 +429,8 @@ test("coordinator_page_lead_plus_skill_body_matches_source", async () => {
   const skill = await read(join(repoRoot, "skills/tsk-coordinator/SKILL.md"));
   const skillBody = stripFrontmatter(skill)
     .replace(/^# [^\n]+\n+/, "")
-    .replace(/\s+$/, "");
+    .replace(/\s+$/, "")
+    .replaceAll("https://gettsk.sh/docs/", "https://www.gettsk.sh/docs/");
   const body = stripFrontmatter(generated).replace(/\s+$/, "");
   assert.match(generated, /^title:\s*Coordinator skill/m);
   assert.doesNotMatch(body, /^# /m);
@@ -444,4 +487,197 @@ test("npm_start_and_deploy_paths_watch_the_skill", async () => {
   assert.match(vercelYml, /skills\/\*\*/);
   const vercelJson = JSON.parse(await read(join(siteRoot, "vercel.json")));
   assert.match(String(vercelJson.ignoreCommand), /\.\.\/skills/);
+});
+
+async function distFiles(dir = distDir) {
+  const out = [];
+  for (const entry of await readdir(dir, { withFileTypes: true })) {
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) out.push(...(await distFiles(path)));
+    else out.push(path);
+  }
+  return out;
+}
+
+test("seo_urls_in_built_pages_sitemaps_robots_and_llms_use_the_www_host", async () => {
+  ensureDist();
+  const offenders = [];
+  const check = (file, label, url) => {
+    if (/^https:\/\/gettsk\.sh(\/|$)/.test(url)) offenders.push(`${file}: ${label} ${url}`);
+  };
+  for (const file of await distFiles()) {
+    const rel = file.slice(distDir.length + 1);
+    if (rel.endsWith(".html")) {
+      const html = await read(file);
+      for (const [, rel2, href] of html.matchAll(/<link rel="(canonical|alternate)"[^>]*href="([^"]+)"/g)) check(rel, rel2, href);
+      for (const [, prop, content] of html.matchAll(/<meta (?:property|name)="((?:og|twitter):[a-z:]+)" content="([^"]+)"/g)) check(rel, prop, content);
+      for (const blob of jsonLdBlocks(html)) {
+        for (const [, url] of JSON.stringify(blob).matchAll(/"(https:\/\/[^"]+)"/g)) check(rel, "json-ld", url);
+      }
+    } else if (/^sitemap.*\.xml$/.test(rel)) {
+      const xml = await read(file);
+      const locs = [...xml.matchAll(/<loc>([^<]+)<\/loc>/g)].map((m) => m[1]);
+      assert.ok(locs.length > 0, `${rel} has no <loc>`);
+      for (const loc of locs) {
+        assert.match(loc, /^https:\/\/www\.gettsk\.sh\//, `${rel} <loc>`);
+      }
+    } else if (rel === "robots.txt") {
+      for (const [, url] of (await read(file)).matchAll(/^Sitemap: (\S+)$/gm)) check(rel, "Sitemap", url);
+    } else if (rel === "llms.txt" || rel === "llms-full.txt" || /^docs\/[^/]+\.md$/.test(rel)) {
+      // Install commands are product copy and keep their own host; every link is canonical.
+      for (const [, url] of (await read(file)).matchAll(/(https:\/\/gettsk\.sh\/[^\s)`]*)/g)) {
+        if (!/\/install\.(sh|ps1)$/.test(url)) offenders.push(`${rel}: ${url}`);
+      }
+    }
+  }
+  assert.deepEqual(offenders, []);
+});
+
+test("docs_paths_without_a_trailing_slash_redirect_once_and_files_never_do", async () => {
+  const { getTransformedRoutes } = await import("@vercel/routing-utils");
+  const config = JSON.parse(await read(join(siteRoot, "vercel.json")));
+  const redirects = getTransformedRoutes(config).routes.filter((route) => route.status);
+  const resolve = (path) => {
+    const hit = redirects.find((route) => new RegExp(route.src).test(path));
+    if (!hit) return null;
+    const match = path.match(new RegExp(hit.src));
+    return {
+      status: hit.status,
+      location: hit.headers.Location.replace(/\$(\d)/g, (_, n) => match[Number(n)]),
+    };
+  };
+  const slugs = (await docsFiles()).map((name) => name.replace(/\.(md|mdx)$/, "")).filter((s) => s !== "index");
+  for (const path of ["/docs", ...slugs.map((slug) => `/docs/${slug}`)]) {
+    const target = resolve(path);
+    assert.deepEqual(target, { status: 308, location: `${path}/` }, path);
+    assert.equal(resolve(target.location), null, `${target.location} must not redirect again`);
+    ensureDist();
+    assert.equal(existsSync(join(distDir, target.location, "index.html")), true, `${target.location} is not built`);
+  }
+  for (const path of ["/", "/docs/cli.md", "/docs/index.md", "/install.sh", "/install.ps1", "/llms.txt", "/llms-full.txt", "/og.png", "/robots.txt", "/sitemap-index.xml", "/_vercel/insights/view"]) {
+    assert.equal(resolve(path), null, `${path} must not redirect`);
+  }
+});
+
+test("every_route_sends_the_security_headers", async () => {
+  const config = JSON.parse(await read(join(siteRoot, "vercel.json")));
+  const all = config.headers.find((entry) => entry.source === "/(.*)");
+  assert.ok(all, "expected a catch-all headers entry");
+  const headers = Object.fromEntries(all.headers.map(({ key, value }) => [key, value]));
+  assert.equal(headers["X-Content-Type-Options"], "nosniff");
+  assert.equal(headers["Referrer-Policy"], "strict-origin-when-cross-origin");
+  assert.match(headers["Strict-Transport-Security"], /^max-age=\d+; includeSubDomains$/);
+  const csp = Object.fromEntries(
+    headers["Content-Security-Policy"].split(";").map((part) => {
+      const [name, ...values] = part.trim().split(/\s+/);
+      return [name, values];
+    }),
+  );
+  assert.deepEqual(csp["frame-ancestors"], ["'none'"]);
+  assert.deepEqual(csp["object-src"], ["'none'"]);
+  assert.deepEqual(csp["base-uri"], ["'self'"]);
+  // The board demo, docs search (WebAssembly), Vercel analytics, fonts, and the star count.
+  assert.ok(csp["script-src"].includes("'self'") && csp["script-src"].includes("'wasm-unsafe-eval'"));
+  assert.ok(!csp["script-src"].includes("'unsafe-inline'"), "inline scripts are allowed by hash only");
+  // Every inline script the build emits, and nothing else, is allowed by its hash.
+  ensureDist();
+  const built = new Set();
+  for (const file of await distFiles()) {
+    if (!file.endsWith(".html")) continue;
+    for (const [, attrs, body] of (await read(file)).matchAll(/<script([^>]*)>([\s\S]*?)<\/script>/g)) {
+      if (/\bsrc=|application\/ld\+json/.test(attrs)) continue;
+      built.add(`'sha256-${createHash("sha256").update(body).digest("base64")}'`);
+    }
+  }
+  const allowed = new Set(csp["script-src"].filter((value) => value.startsWith("'sha256-")));
+  assert.deepEqual(
+    [...built].filter((hash) => !allowed.has(hash)),
+    [],
+    "add these inline-script hashes to script-src in vercel.json",
+  );
+  assert.deepEqual(
+    [...allowed].filter((hash) => !built.has(hash)),
+    [],
+    "remove these stale hashes from script-src in vercel.json",
+  );
+  assert.ok(csp["style-src"].includes("https://fonts.googleapis.com"));
+  assert.ok(csp["font-src"].includes("https://fonts.gstatic.com"));
+  assert.ok(csp["connect-src"].includes("https://api.github.com"));
+});
+
+test("outbound_herdr_and_rex_links_point_at_their_final_urls", async () => {
+  ensureDist();
+  const stale = ["https://herdr.dev/docs/", "https://www.superlogical.com/rex/"];
+  for (const file of [...(await distFiles()), join(repoRoot, "README.md")]) {
+    if (!/\.(html|md|txt)$/.test(file)) continue;
+    const text = await read(file);
+    for (const url of stale) assert.ok(!text.includes(url), `${file} links ${url}`);
+  }
+});
+
+test("markdown_twin_formatter_omits_the_updated_line_when_no_date_is_known", () => {
+  const rendered = formatTwin({
+    title: "CLI",
+    slug: "cli",
+    sourcePath: "site/src/content/docs/docs/cli.md",
+    updatedIso: null,
+    body: "Body.\n",
+  });
+  assert.doesNotMatch(rendered, /updated/);
+  assert.match(rendered, /- source: [^\n]+\n\nBody\.\n$/);
+});
+
+function runDocsDates(args, env = {}) {
+  return spawnSync(process.execPath, ["scripts/docs-dates.mjs", ...args], {
+    cwd: siteRoot,
+    encoding: "utf8",
+    env: { ...process.env, ...env },
+  });
+}
+
+test("docs_dates_script_records_git_dates_keeps_the_file_without_git_and_strict_refuses", () => {
+  const datesPath = join(siteRoot, "src/docs-dates.json");
+  // With full history it writes every docs source's last commit date.
+  const full = runDocsDates(["--strict"]);
+  assert.equal(full.status, 0, full.stderr);
+  const dates = JSON.parse(readFileSync(datesPath, "utf8"));
+  assert.equal(dates["site/src/content/docs/docs/cli.md"], newestCommitIso(join(docsDir, "cli.md")));
+  assert.equal(dates["skills/tsk-cli/SKILL.md"], newestCommitIso(join(repoRoot, "skills/tsk-cli/SKILL.md")));
+  assert.equal(dates["skills/tsk-coordinator/SKILL.md"], newestCommitIso(join(repoRoot, "skills/tsk-coordinator/SKILL.md")));
+  // The Vercel build has no .git: the prebuild keeps the file CI uploaded.
+  const before = readFileSync(datesPath, "utf8");
+  const noGit = { GIT_DIR: join(tmpdir(), "tsk-no-such-git-dir") };
+  const kept = runDocsDates([], noGit);
+  assert.equal(kept.status, 0, kept.stderr);
+  assert.match(kept.stdout, /keeping the existing dates file/);
+  assert.equal(readFileSync(datesPath, "utf8"), before);
+  // The deploy step must not go on without dates.
+  const strict = runDocsDates(["--strict"], noGit);
+  assert.equal(strict.status, 1);
+  assert.equal(readFileSync(datesPath, "utf8"), before);
+});
+
+test("vercel_deploy_records_docs_dates_from_full_history_before_deploying", async () => {
+  const workflow = yaml.load(await read(join(repoRoot, ".github/workflows/vercel.yml")));
+  const steps = workflow.jobs.deploy.steps;
+  const checkout = steps.find((step) => String(step.uses).startsWith("actions/checkout@"));
+  assert.equal(checkout?.with?.["fetch-depth"], 0, "the checkout needs full history");
+  const record = steps.findIndex(
+    (step) => step["working-directory"] === "site" && /node scripts\/docs-dates\.mjs --strict/.test(String(step.run)),
+  );
+  const deploy = steps.findIndex((step) => /vercel deploy/.test(String(step.run)));
+  assert.ok(record >= 0, "missing the docs-dates --strict step");
+  assert.ok(deploy > record, "docs dates must be recorded before vercel deploy");
+  assert.ok(steps.indexOf(checkout) < record);
+});
+
+test("tech_article_leaves_date_modified_out_when_no_date_is_known", () => {
+  const dated = techArticleJsonLd({ headline: "CLI", description: "d", dateModified: "2026-09-09T00:00:00.000Z" });
+  assert.equal(dated.dateModified, "2026-09-09T00:00:00.000Z");
+  for (const dateModified of [null, undefined]) {
+    const article = techArticleJsonLd({ headline: "CLI", description: "d", dateModified });
+    assert.equal("dateModified" in article, false);
+    assert.equal(article["@type"], "TechArticle");
+    assert.equal(article.author.name, "Saeed Marzban");
+  }
 });
