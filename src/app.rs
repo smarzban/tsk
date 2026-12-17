@@ -12767,6 +12767,10 @@ mod quick_assign_tests {
         disk_at_launch: Vec<DomainState>,
         /// Fail the next save of this store handle once a launch begins.
         fail_save_at_launch: Option<TaskStore>,
+        /// Pane labels and cwds by pane, as Herdr keeps them across a server restart.
+        anchors: std::collections::HashMap<String, crate::dispatch::PaneAnchor>,
+        /// Every rename: (pane, name).
+        renames: Vec<(String, String)>,
     }
 
     impl DispatchHost for FakeHost {
@@ -12878,6 +12882,20 @@ mod quick_assign_tests {
             }
         }
 
+        fn pane_anchor(&mut self, pane: &str) -> Result<crate::dispatch::PaneAnchor, String> {
+            Ok(self.anchors.get(pane).cloned().unwrap_or_default())
+        }
+
+        fn rename_agent(
+            &mut self,
+            pane: &str,
+            name: &str,
+        ) -> Result<(), crate::dispatch::RenameError> {
+            self.renames.push((pane.into(), name.into()));
+            self.names.insert(pane.into(), name.into());
+            Ok(())
+        }
+
         fn prompt_agent(
             &mut self,
             pane: &str,
@@ -12939,6 +12957,8 @@ mod quick_assign_tests {
             disk_at_launch: Vec::new(),
             fail_save_at_launch: None,
             cleanup: false,
+            anchors: Default::default(),
+            renames: Vec::new(),
         }
     }
 
@@ -16297,6 +16317,60 @@ mod quick_assign_tests {
             );
             assert_eq!(model.message(), Some(not_in_pane), "{case}");
             assert_eq!(model.dispatch_prompt(), None, "{case}: the start stays");
+            let saved = temp.store.load().expect("reload");
+            assert_eq!(
+                saved.get(ids[0]).expect("task").status,
+                HumanStatus::Started,
+                "{case}"
+            );
+        }
+    }
+
+    /// A Herdr server restart left the dispatched agent unnamed in its labelled pane: the
+    /// board's unblock and send-back name it again and deliver; a pane labelled for another
+    /// assignee gets nothing.
+    #[test]
+    fn the_board_delivers_to_an_agent_a_herdr_restart_left_unnamed_and_only_that_one() {
+        for (unblock, assignee) in [
+            (true, "builder"),
+            (false, "builder"),
+            (true, "reviewer"),
+            (false, "reviewer"),
+        ] {
+            let temp = Temp::new("reply-restarted", &["builder"]);
+            let (mut domain, mut model, ids) = board(&temp, &["herdr restarted"]);
+            dispatched_before(&temp, &mut domain, &mut model, ids[0], HumanStatus::Started);
+            let intent = if unblock {
+                reply_on_blocked(&temp, &mut domain, &mut model, ids[0], "postgres");
+                BoardIntent::ReplySaveUnblock
+            } else {
+                in_review_with_a_failed_check(&temp, &mut domain, &mut model, ids[0]);
+                saved_entries(&temp, &mut domain, &mut model, ids[0], &["fix the peak"]);
+                BoardIntent::SetStatus(HumanStatus::Started)
+            };
+            let number = domain.get(ids[0]).and_then(|task| task.number).expect("n");
+            let mut host = fake_host(&temp);
+            host.agent = Some(true);
+            host.anchors.insert(
+                "w0:p1".into(),
+                crate::dispatch::PaneAnchor {
+                    label: Some(crate::dispatch::agent_name(number, assignee)),
+                    cwd: Some("/tmp/tsk-start-earlier".into()),
+                },
+            );
+            handle(&temp, &mut domain, &mut model, intent, &mut host);
+            let case = format!("unblock {unblock}, label for {assignee}");
+            let message = model.message().expect("status row");
+            if assignee == "builder" {
+                let ours = crate::dispatch::agent_name(number, "builder");
+                assert_eq!(host.renames, [("w0:p1".to_string(), ours)], "{case}");
+                assert_eq!(host.prompts.len(), 1, "{case}");
+                assert!(message.contains(" sent to @builder"), "{case}: {message}");
+            } else {
+                assert!(host.renames.is_empty(), "{case}");
+                assert!(host.prompts.is_empty(), "{case}");
+                assert!(message.contains("@builder is not in its pane"), "{case}: {message}");
+            }
             let saved = temp.store.load().expect("reload");
             assert_eq!(
                 saved.get(ids[0]).expect("task").status,

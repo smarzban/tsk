@@ -247,7 +247,8 @@ mod tests {
     use crate::cli::parser::TaskAddress;
     use crate::cli::status::{StartFlags, StartOutcome};
     use crate::dispatch::{
-        CreatedWorktree, Delivery, DispatchHost, HostKind, PaneAgent, PromptError, RootPaneError,
+        CreatedWorktree, Delivery, DispatchHost, HostKind, PaneAgent, PaneAnchor, PromptError,
+        RenameError, RootPaneError,
     };
     use crate::domain::{
         BlockDraft, Dispatch, DomainState, HumanStatus, ProvenanceOrigin, ReviewDraft, TaskScope,
@@ -350,6 +351,10 @@ mod tests {
         /// While the prompt is in flight, the owner unblocks the task, the agent blocks it
         /// again, and the owner replies the same text: a new record, same reply index.
         reopen_at_prompt: bool,
+        /// The label and cwd of pane `w0:p1`, as Herdr keeps them across a restart.
+        anchor: PaneAnchor,
+        /// Every name a rename gave the agent.
+        renames: Vec<String>,
     }
 
     impl DispatchHost for Host {
@@ -389,6 +394,20 @@ mod tests {
                 }),
                 Some(_) => Ok(PaneAgent::Absent),
             }
+        }
+
+        fn pane_anchor(&mut self, pane: &str) -> Result<PaneAnchor, String> {
+            Ok(if pane == "w0:p1" {
+                self.anchor.clone()
+            } else {
+                PaneAnchor::default()
+            })
+        }
+
+        fn rename_agent(&mut self, _: &str, name: &str) -> Result<(), RenameError> {
+            self.renames.push(name.into());
+            self.name = Some(name.into());
+            Ok(())
         }
 
         fn prompt_agent(&mut self, pane: &str, text: &str) -> Result<(), PromptError> {
@@ -498,6 +517,47 @@ mod tests {
             ],
             "each reply was durable before its prompt"
         );
+        assert_eq!(temp.status(number), HumanStatus::Blocked);
+    }
+
+    /// After a Herdr server restart the agent is back unnamed: a reply reaches it only when
+    /// its pane still carries this task's label and sits in the recorded worktree.
+    #[test]
+    fn send_names_again_an_agent_a_herdr_restart_left_unnamed_and_only_that_one() {
+        let temp = Temp::new("restarted");
+        let number = temp.blocked(true);
+        let ours = crate::dispatch::agent_name(number, "builder");
+        let restored = |label: &str, cwd: &str| Host {
+            agent: Some(true),
+            name: None,
+            anchor: PaneAnchor {
+                label: Some(label.into()),
+                cwd: Some(cwd.into()),
+            },
+            ..Host::default()
+        };
+        let mut host = restored(&ours, "/tmp/tsk-cli-reply-earlier");
+        let outcome = send(&temp, number, "you", HostKind::Herdr, &mut host);
+        assert_eq!(outcome.line(), "sent to @builder");
+        assert_eq!(host.renames, [ours.clone()]);
+        assert_eq!(
+            host.prompts,
+            [(
+                "w0:p1".to_string(),
+                format!("[tsk T{number} reply] use postgres")
+            )]
+        );
+
+        let reassigned = crate::dispatch::agent_name(number, "reviewer");
+        for mut host in [
+            restored(&reassigned, "/tmp/tsk-cli-reply-earlier"),
+            restored(&ours, "/tmp/tsk-cli-reply-elsewhere"),
+        ] {
+            let outcome = send(&temp, number, "you", HostKind::Herdr, &mut host);
+            assert_eq!(outcome.line(), "not sent: @builder is not in its pane");
+            assert!(host.renames.is_empty());
+            assert!(host.prompts.is_empty());
+        }
         assert_eq!(temp.status(number), HumanStatus::Blocked);
     }
 

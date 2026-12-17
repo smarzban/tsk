@@ -121,6 +121,17 @@ impl HostKind {
         }
     }
 
+    /// Label the pane of the agent just named `naming.name` with that name (Herdr only: the
+    /// label outlives a server restart that clears the name). Rex labels its block at launch.
+    pub(super) fn label_named_pane(self, naming: &AgentNaming) -> Result<(), String> {
+        match self {
+            Self::Herdr => {
+                super::herdr_label_pane(&naming.pane_id, &naming.name, super::HERDR_LABEL_TIMEOUT)
+            }
+            Self::Rex | Self::Standalone => Ok(()),
+        }
+    }
+
     /// One attempt to give the agent in `naming.pane_id` its name, bounded by `left`.
     pub(super) fn rename_agent(self, naming: &AgentNaming, left: Duration) -> Rename {
         match self {
