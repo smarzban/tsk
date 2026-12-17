@@ -29,6 +29,7 @@ for (const [slug, page] of Object.entries(SKILL_PAGES)) {
     page.lead,
     "",
     body,
+    ...(page.tail ? ["", page.tail] : []),
     "",
   ].join("\n");
   // Tests run this beside parallel readers of the docs: skip an unchanged page, and replace

@@ -39,6 +39,7 @@ const AGENTS_QUESTIONS = [
 
 // Docs pages generated from a skill (scripts/sync-agents-page.mjs), keyed by slug.
 // `title` is the H1 and sidebar label; `headTitle` is the browser and og:title.
+// `lead` comes before the skill body and `tail`, when set, after it.
 export const SKILL_PAGES = {
   agents: {
     skillPath: AGENTS_SKILL_REPO_PATH,
@@ -46,7 +47,8 @@ export const SKILL_PAGES = {
     headTitle: "tsk for agents: a shared task list for Claude Code and Codex",
     description:
       "The workflow tsk guide prints for coding agents, from reading a task and ticking steps to handing it back for review or blocking with a question.",
-    lead: `${DEFINITION_SENTENCE}\n\n${AGENTS_QUESTIONS}`,
+    lead: DEFINITION_SENTENCE,
+    tail: AGENTS_QUESTIONS,
   },
   coordinator: {
     skillPath: COORDINATOR_SKILL_REPO_PATH,
