@@ -807,14 +807,15 @@ pub trait DispatchHost {
     fn root_pane(&mut self, workspace_id: &str) -> Result<String, RootPaneError>;
     /// Where a relaunch runs the agent in the recorded workspace on `worktree`: the pane it
     /// types into, or (a host that [`Self::launches_as_command`]) the exited agent's pane to
-    /// [`Self::replace_agent_pane`]. Such a host types only into a bare shell there.
+    /// [`Self::replace_agent_pane`]. Such a host types only into a bare shell there. A host
+    /// that types answers [`Self::agent_pane`], the pane the start route checked.
     fn reusable_pane(
         &mut self,
         workspace_id: &str,
-        _agent: &str,
+        agent: &str,
         _worktree: &Path,
     ) -> Result<Reuse, RootPaneError> {
-        self.root_pane(workspace_id).map(Reuse::Type)
+        self.agent_pane(workspace_id, agent).map(Reuse::Type)
     }
     /// Open a new pane running `command` in `worktree`, labelled `label`, in the session of the
     /// exited agent's `pane_id`, then close that pane: `(new pane id, why the old pane stayed
@@ -1705,7 +1706,7 @@ impl DispatchHost for SystemDispatchHost {
         if self.rex() {
             return rex::reusable_pane(&self.rex, workspace_id, Some(agent), worktree);
         }
-        self.root_pane(workspace_id).map(Reuse::Type)
+        self.agent_pane(workspace_id, agent).map(Reuse::Type)
     }
 
     fn replace_agent_pane(
@@ -3721,8 +3722,8 @@ pub enum Delivery {
     AgentWaiting,
     /// Herdr failed, before or during the send.
     Unreachable(String),
-    /// The pane's agent is not the one tsk dispatched (another agent, or an unnamed one tsk
-    /// cannot prove is its `t<n>-<profile>`); nothing was sent.
+    /// The pane's agent is not the one tsk dispatched (another agent, or an unnamed one not in
+    /// the pane labelled `t<n>-<profile>` inside the worktree); nothing was sent.
     NotInPane,
     /// tsk runs outside any host; nothing was sent.
     NoHost,
@@ -3743,8 +3744,8 @@ pub fn delivery_text(number: u64, label: &str, reply: Option<&str>) -> String {
 /// when `check` found one. The live agent must carry the name dispatch gave it
 /// ([`agent_name`]), both in `check` and again just before the send, so an answer never
 /// reaches another agent that took over the pane. A Herdr agent that lost its name (a server
-/// restart clears it) is named again first, only when [`heal_agent_name`] proves it is
-/// this dispatch's. `None` when no delivery applies (no live dispatch). Sends at most once and
+/// restart clears it) is named again first, only when [`heal_agent_name`] finds it in the
+/// pane labelled for this dispatch, inside its worktree. `None` when no delivery applies (no live dispatch). Sends at most once and
 /// never retries.
 pub fn deliver_reply(
     task: &Task,
@@ -3798,9 +3799,10 @@ pub fn deliver_reply(
 }
 
 /// Name the unnamed Herdr agent in `pane` `expected` again, after a server restart cleared
-/// the name, only when it is provably this dispatch's agent: its pane carries the label
+/// the name, only when it sits where this dispatch's agent was: its pane carries the label
 /// `expected`, which tsk sets only once the agent held that name, and works inside the
-/// recorded worktree. The rename is one attempt (a name another agent holds refuses), and
+/// recorded worktree. Like Rex's block label, this trusts the labelled pane: it cannot tell
+/// the resumed agent from another unnamed agent started by hand in that same pane. The rename is one attempt (a name another agent holds refuses), and
 /// the pane is read once more to confirm the name before anything is sent.
 fn heal_agent_name(
     record: &Dispatch,
@@ -3840,12 +3842,16 @@ fn backfill_pane_label(pane: &str, expected: &str, host: &mut impl DispatchHost)
     }
 }
 
-/// Whether `inner` is `outer` or inside it, both resolved first (Herdr reports a canonical
-/// cwd, while the record keeps the path as dispatch made it). A path that cannot be resolved
-/// is never inside.
+/// Whether `inner` is `outer` or inside it, both existing directories, resolved first (Herdr
+/// reports a canonical cwd, while the record keeps the path as dispatch made it). A path that
+/// is gone, such as a deleted worktree a stale cwd still names, is never inside.
 fn path_within(inner: &Path, outer: &Path) -> bool {
-    let (Ok(inner), Ok(outer)) = (canonical_cleanup_path(inner), canonical_cleanup_path(outer))
-    else {
+    let resolve = |path: &Path| {
+        path.canonicalize()
+            .ok()
+            .filter(|resolved| resolved.is_dir())
+    };
+    let (Some(inner), Some(outer)) = (resolve(inner), resolve(outer)) else {
         return false;
     };
     if cfg!(windows) {
@@ -11693,7 +11699,8 @@ mod herdr_outcome_tests {
 }
 
 /// A Herdr server restart clears every agent's name but keeps pane labels: delivery finds the
-/// agent's pane by its label and names a provably-ours unnamed agent again before it sends.
+/// agent's pane by its label and names an unnamed agent in that pane, inside the worktree,
+/// again before it sends.
 #[cfg(test)]
 mod herdr_restart_tests {
     use std::collections::VecDeque;
@@ -11720,6 +11727,7 @@ mod herdr_restart_tests {
                 NEXT.fetch_add(1, Ordering::SeqCst)
             ));
             fs::create_dir_all(dir.join("worktree/src")).expect("worktree");
+            fs::create_dir_all(dir.join("worktree-other")).expect("sibling");
             fs::create_dir_all(dir.join("elsewhere")).expect("elsewhere");
             Self(dir)
         }
@@ -11879,7 +11887,7 @@ mod herdr_restart_tests {
     }
 
     #[test]
-    fn an_unnamed_agent_tsk_cannot_prove_is_its_own_never_receives_anything() {
+    fn an_unnamed_agent_outside_its_labelled_pane_or_worktree_never_receives_anything() {
         let scratch = Scratch::new();
         let task = dispatched(&scratch.worktree(), AgentHost::Herdr);
         let worktree = scratch.worktree();
@@ -12029,6 +12037,76 @@ mod herdr_restart_tests {
             Some(Delivery::NotInPane)
         );
         assert!(host.labels.is_empty());
+    }
+
+    #[test]
+    fn a_deleted_worktree_a_stale_cwd_still_names_is_never_inside() {
+        let scratch = Scratch::new();
+        let gone = scratch.0.join("gone");
+        assert!(!path_within(&gone, &gone));
+        assert!(!path_within(&gone.join("src"), &gone));
+        assert!(path_within(&scratch.worktree(), &scratch.worktree()));
+
+        // The delivery refuses before any rename.
+        let task = dispatched(&gone, AgentHost::Herdr);
+        let mut host = restored(&task, &gone);
+        assert_eq!(
+            deliver_reply(&task, &unnamed(), "unblocked", Some("yes"), &mut host),
+            Some(Delivery::NotInPane)
+        );
+        assert!(host.renames.is_empty() && host.prompts.is_empty());
+    }
+
+    /// A host that answers `herdr pane list` for `w2` and finds the agent's pane by label, as
+    /// the system host does.
+    struct Listed(serde_json::Value);
+
+    impl DispatchHost for Listed {
+        fn is_git_repo(&mut self, _: &Path) -> Result<bool, String> {
+            Ok(true)
+        }
+        fn create_worktree(
+            &mut self,
+            _: &Path,
+            _: &str,
+            _: Option<&str>,
+            _: &str,
+        ) -> Result<CreatedWorktree, String> {
+            Err("unused".into())
+        }
+        fn root_pane(&mut self, _: &str) -> Result<String, RootPaneError> {
+            herdr_agent_pane(&self.0, None).ok_or_else(|| "no pane".to_string().into())
+        }
+        fn agent_pane(&mut self, _: &str, agent: &str) -> Result<String, RootPaneError> {
+            herdr_agent_pane(&self.0, Some(agent)).ok_or_else(|| "no pane".to_string().into())
+        }
+        fn run_in_pane(&mut self, _: &str, _: &str) -> Result<(), String> {
+            Err("unused".into())
+        }
+    }
+
+    #[test]
+    fn a_relaunch_types_into_the_labelled_pane_the_start_route_checked() {
+        let worktree = Path::new("/w");
+        // The labelled pane moved off index 0 (a pane swap).
+        let mut host = Listed(json!({"result": {"panes": [
+            {"pane_id": "w2:p2"},
+            {"pane_id": "w2:p1", "label": "t12-claude"},
+        ]}}));
+        assert_eq!(
+            host.reusable_pane("w2", "t12-claude", worktree),
+            Ok(Reuse::Type("w2:p1".into()))
+        );
+        assert_eq!(host.agent_pane("w2", "t12-claude"), Ok("w2:p1".into()));
+        // No pane carries the name (a dispatch from before labels): the root pane.
+        let mut host = Listed(json!({"result": {"panes": [
+            {"pane_id": "w2:p1"},
+            {"pane_id": "w2:p2", "label": "dev server"},
+        ]}}));
+        assert_eq!(
+            host.reusable_pane("w2", "t12-claude", worktree),
+            Ok(Reuse::Type("w2:p1".into()))
+        );
     }
 
     #[test]

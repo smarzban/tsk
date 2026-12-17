@@ -1007,13 +1007,12 @@ mod start_tests {
         }
     }
 
-    /// Moves task `number`'s dispatch record to a worktree path that is absolute on every
-    /// platform, so the heal's cwd check can resolve it; returns that path.
-    fn absolute_worktree(store: &TaskStore, number: u64) -> String {
-        let worktree = std::env::temp_dir()
-            .join("tsk-cli-start-earlier")
-            .to_string_lossy()
-            .into_owned();
+    /// Moves task `number`'s dispatch record to a real worktree directory under `root`, so the
+    /// heal's cwd check can resolve it; returns that path.
+    fn absolute_worktree(store: &TaskStore, root: &Path, number: u64) -> String {
+        let worktree = root.join("worktree");
+        std::fs::create_dir_all(&worktree).expect("worktree");
+        let worktree = worktree.to_string_lossy().into_owned();
         let mut state = store.load().expect("load");
         let task = state
             .tasks()
@@ -1043,7 +1042,7 @@ mod start_tests {
         ] {
             let temp = Temp::new("restarted");
             let number = temp.task(true, true, HumanStatus::Review);
-            let worktree = absolute_worktree(&temp.store(), number);
+            let worktree = absolute_worktree(&temp.store(), &temp.0, number);
             let mut host = Host {
                 agent: Some(true),
                 anchor: crate::dispatch::PaneAnchor {

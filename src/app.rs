@@ -16340,8 +16340,9 @@ mod quick_assign_tests {
             let temp = Temp::new("reply-restarted", &["builder"]);
             let (mut domain, mut model, ids) = board(&temp, &["herdr restarted"]);
             dispatched_before(&temp, &mut domain, &mut model, ids[0], HumanStatus::Started);
-            // An absolute worktree on every platform, for the cwd check to resolve.
-            let worktree = std::env::temp_dir().join("tsk-start-earlier");
+            // A real worktree directory, for the cwd check to resolve.
+            let worktree = temp.dir.join("worktree");
+            std::fs::create_dir_all(&worktree).expect("worktree");
             let mut record = domain
                 .get(ids[0])
                 .and_then(|t| t.dispatch.clone())

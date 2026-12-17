@@ -527,9 +527,12 @@ mod tests {
         let temp = Temp::new("restarted");
         let number = temp.blocked(true);
         let ours = crate::dispatch::agent_name(number, "builder");
-        // An absolute worktree on every platform, for the cwd check to resolve.
-        let worktree = std::env::temp_dir().join("tsk-cli-reply-earlier");
-        let elsewhere = std::env::temp_dir().join("tsk-cli-reply-elsewhere");
+        // Real directories, for the cwd check to resolve.
+        let worktree = temp.0.join("worktree");
+        let elsewhere = temp.0.join("elsewhere");
+        for dir in [&worktree, &elsewhere] {
+            std::fs::create_dir_all(dir).expect("dir");
+        }
         let (worktree, elsewhere) = (
             worktree.to_string_lossy().into_owned(),
             elsewhere.to_string_lossy().into_owned(),

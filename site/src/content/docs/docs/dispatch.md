@@ -117,6 +117,8 @@ Before it sends a reply or feedback to an unnamed agent, tsk checks:
 
 When both hold, tsk names the agent again and sends. Otherwise nothing is sent, and the status row says the agent is not in its pane.
 
+tsk trusts the labelled pane: an unnamed agent you start there yourself also gets the message.
+
 A task dispatched with an older tsk has no pane name until tsk next sends it something. If Herdr restarted before that, name the agent once yourself:
 
 ```sh
