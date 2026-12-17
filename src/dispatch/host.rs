@@ -27,8 +27,8 @@ use super::{
 pub enum HostKind {
     /// Inside Herdr (`HERDR_ENV=1`): dispatch can open workspaces and launch agents.
     Herdr,
-    /// Inside a Rex terminal (`REX_SESSION` set, outside Herdr): dispatch opens a tab in that
-    /// Rex session.
+    /// Inside a Rex terminal (`REX_BLOCK` or `REX_SESSION` set, outside Herdr): dispatch opens
+    /// a tab in the session that terminal is in.
     Rex,
     /// No host: dispatch refuses, a start is a plain status change, cleanup leaves
     /// workspaces alone.
@@ -36,31 +36,44 @@ pub enum HostKind {
 }
 
 impl HostKind {
-    /// The host of this process, from its environment. The one place tsk reads `HERDR_ENV`
-    /// and `REX_SESSION`.
+    /// The host of this process, from its environment. The one place tsk reads `HERDR_ENV`,
+    /// `REX_BLOCK`, and `REX_SESSION`. Environment only: the board asks on every loop.
     pub fn detect() -> Self {
         Self::from_env(
             std::env::var("HERDR_ENV").ok().as_deref(),
+            std::env::var("REX_BLOCK").ok().as_deref(),
             std::env::var("REX_SESSION").ok().as_deref(),
         )
     }
 
-    /// The Rex session this process runs in (`REX_SESSION`), where a Rex dispatch opens its
-    /// tab. `None` when unset or blank.
-    pub fn rex_session() -> Option<String> {
-        std::env::var("REX_SESSION")
-            .ok()
-            .filter(|session| !session.trim().is_empty())
+    /// Where in Rex this process runs (`REX_BLOCK`, `REX_SESSION`), which decides the session a
+    /// Rex dispatch opens its tab in. Blank values count as unset.
+    pub fn rex_here() -> super::rex::RexHere {
+        let var = |name: &str| {
+            std::env::var(name)
+                .ok()
+                .filter(|value| !value.trim().is_empty())
+        };
+        super::rex::RexHere {
+            block: var("REX_BLOCK"),
+            session: var("REX_SESSION"),
+        }
     }
 
-    /// The host named by `HERDR_ENV` and `REX_SESSION`. Rex sets `REX_SESSION` in every
-    /// terminal it opens; `REX_SERVER` and `REX_BIN_DIR` can be exported from a profile, so
-    /// they say nothing about this terminal. Herdr wins when both are set: Herdr running in a
-    /// Rex tab passes `REX_*` down to its panes, and the innermost multiplexer owns the pane.
-    pub fn from_env(herdr_env: Option<&str>, rex_session: Option<&str>) -> Self {
+    /// The host named by `HERDR_ENV`, `REX_BLOCK`, and `REX_SESSION`. Rex 1.0.1 sets `REX_BLOCK`
+    /// and no `REX_SESSION` in the terminals it opens; tsk reads either; `REX_SERVER` and
+    /// `REX_BIN_DIR` can be exported from a profile, so they say nothing about this terminal.
+    /// Herdr wins when both are set: Herdr running in a Rex tab passes `REX_*` down to its
+    /// panes, and the innermost multiplexer owns the pane.
+    pub fn from_env(
+        herdr_env: Option<&str>,
+        rex_block: Option<&str>,
+        rex_session: Option<&str>,
+    ) -> Self {
+        let set = |value: Option<&str>| value.is_some_and(|value| !value.trim().is_empty());
         if herdr_env == Some("1") {
             Self::Herdr
-        } else if rex_session.is_some_and(|session| !session.trim().is_empty()) {
+        } else if set(rex_block) || set(rex_session) {
             Self::Rex
         } else {
             Self::Standalone

@@ -360,7 +360,7 @@ The check sends no task data, and a failed check stays silent. Quick capture and
 | `TSK_STATE_DIR` | Override the [state directory](#location) |
 | `TSK_MODE=capture` | Open [quick capture](/docs/capture/) instead of the board |
 | `TSK_AGENT` | Set automatically inside a dispatched agent so CLI writes carry its profile name |
-| `HERDR_ENV`, `REX_SESSION` | Set by Herdr (`HERDR_ENV=1`) or Rex to enable [dispatch](/docs/dispatch/) and cleanup (Herdr takes precedence when both are set) |
+| `HERDR_ENV`, `REX_BLOCK`, `REX_SESSION` | Set by Herdr (`HERDR_ENV=1`) or Rex to enable [dispatch](/docs/dispatch/) and cleanup (Herdr takes precedence when both are set) |
 | `TSK_NO_UPDATE_CHECK` | Turn off the release check and update notice |
 | `TSK_UPDATE_CURL=/path/to/curl` | macOS and Linux: absolute path to `curl` for update checks and `tsk update` (default `/usr/bin/curl`). Windows uses a built-in HTTPS client |
 

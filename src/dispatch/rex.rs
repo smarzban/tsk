@@ -8,6 +8,11 @@
 //! keeps `<session>/<window>`. A record from before tabs keeps a bare session id: the whole
 //! session is the agent's, as it was then, and only such a record ever closes a session.
 //!
+//! A tab moved to another session (`rex window move --to`) keeps its window and block ids, so
+//! every lookup of a recorded tab goes through [`locate_window`]: the recorded session first,
+//! then a server-wide lookup by window id. The record itself keeps the session it was opened
+//! in. Only a readable answer that no session holds the tab reads as gone.
+//!
 //! Liveness reads the agent's block in the tab, matched by label pattern, never by tab label.
 //! A missing session, tab, or block is gone. Otherwise the agent's own report
 //! (`program_status`, OSC 7501) decides, cross-checked against the foreground process, because
@@ -40,6 +45,12 @@ pub(super) const PENDING_PREFIX: &str = "rex-pending:";
 /// Whether `id` has the shape of a Rex session id. The dispatch record's host decides which
 /// host owns a dispatch; this only keeps text that is not a session id (which Rex could
 /// resolve as a session label) out of a Rex target argument.
+/// Whether `id` is a full Rex session id with something after `session:`, and no `/`.
+fn is_full_session_id(id: &str) -> bool {
+    id.strip_prefix("session:")
+        .is_some_and(|rest| !rest.is_empty() && !rest.contains('/'))
+}
+
 fn is_session_id(id: &str) -> bool {
     id.starts_with("session:") || id.starts_with(PENDING_PREFIX)
 }
@@ -315,8 +326,9 @@ fn split_pane(pane: &str) -> Result<(&str, &str), String> {
 
 /// Open the task's tab in `session` with the agent's block: `(tab id, pane id)`.
 ///
-/// When Rex names the tab but no block, the tab is closed again, or the agent runs in a
-/// worktree the failed launch is about to remove. When Rex answers success but names no tab,
+/// When Rex names the tab but no block, the tab is closed again (wherever it moved), or the
+/// agent runs in a worktree the failed launch is about to remove. A tab that will not close is
+/// [`OpenSessionError::Uncertain`], so the worktree stays for whatever runs in it. When Rex answers success but names no tab,
 /// nothing can be closed: the outcome is [`OpenSessionError::Uncertain`], and the worktree
 /// stays for the agent that may run there.
 pub fn open_tab(
@@ -347,34 +359,73 @@ pub fn open_tab(
     let window = window.as_str();
     let tab = tab_id(session, window);
     let Some(block) = value.pointer("/block_ids/0").and_then(Value::as_str) else {
-        let closed = close_window(program, session, window)
-            .err()
-            .map(|error| format!("; could not close it: {error}"))
-            .unwrap_or_default();
-        return Err(format!("rex session.new_window returned no block for {tab}{closed}").into());
+        return Err(match close_tab(program, session, window) {
+            Ok(()) => OpenSessionError::Failed(format!(
+                "rex session.new_window returned no block for {tab}"
+            )),
+            Err(error) => OpenSessionError::Uncertain(format!(
+                "rex session.new_window returned no block for {tab}, and it could not be closed \
+                 ({error}); the worktree stays for anything running there"
+            )),
+        });
     };
     Ok((tab, pane_id(session, block)))
 }
 
-/// The session a new tab opens in: the recorded tab's session `near` while it is still open
-/// (a relaunch after the tab was closed), else `here`, the session tsk runs in (`REX_SESSION`).
-/// A record from before tabs owned its whole session, so its relaunch opens in `here`.
-pub fn tab_session(
-    program: &Path,
-    near: Option<&str>,
-    here: Option<&str>,
-) -> Result<String, String> {
+/// Where in Rex tsk runs: the terminal block (`REX_BLOCK`, which Rex 1.0.1 sets) and the
+/// session (`REX_SESSION`, which Rex 1.0.1 does not set). Both may be set; the block decides, since
+/// a tab moved to another session keeps its blocks but not a `REX_SESSION` read before.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RexHere {
+    pub block: Option<String>,
+    pub session: Option<String>,
+}
+
+/// The session a new tab opens in, for a relaunch after the recorded tab `near` closed: its
+/// recorded session while that is still open, else the session tsk runs in
+/// ([`here_session`]). A recorded tab still open anywhere with a block in it refuses: its agent
+/// may run there, so no second tab opens on the same worktree. One with no block left opens
+/// the new tab beside it. A record from before tabs owned its whole session, so its relaunch
+/// opens where tsk runs.
+pub fn tab_session(program: &Path, near: Option<&str>, here: &RexHere) -> Result<String, String> {
     let recorded = near
         .and_then(|near| workspace(near).ok())
-        .filter(|at| at.window.is_some())
-        .map(|at| at.session);
-    if let Some(session) = recorded {
-        if session_windows(program, session)?.is_some() {
-            return Ok(session.to_string());
+        .filter(|at| at.window.is_some());
+    if let Some(at) = recorded {
+        if let Some((open, blocks)) = workspace_blocks(program, at)? {
+            if blocks.is_empty() {
+                return Ok(open);
+            }
+            return Err(format!(
+                "rex {} is still open in {open}; tsk opens no second tab on its worktree",
+                described(at)
+            ));
+        }
+        if session_windows(program, at.session)?.is_some() {
+            return Ok(at.session.to_string());
         }
     }
-    here.filter(|here| !here.trim().is_empty())
-        .map(str::to_string)
+    here_session(program, here)
+}
+
+/// The session tsk runs in: the one holding `REX_BLOCK` now, else `REX_SESSION`. A block Rex
+/// no longer has refuses rather than falling back to `REX_SESSION`, which may be stale.
+pub fn here_session(program: &Path, here: &RexHere) -> Result<String, String> {
+    let set = |value: &Option<String>| {
+        value
+            .as_deref()
+            .filter(|value| !value.trim().is_empty())
+            .map(str::to_string)
+    };
+    if let Some(block) = set(&here.block) {
+        return block_session(program, &block)?.ok_or_else(|| {
+            format!(
+                "the Rex block tsk runs in ({block}) is no longer open: run tsk in an open Rex \
+                 pane"
+            )
+        });
+    }
+    set(&here.session)
         .ok_or_else(|| "no Rex session to open the tab in: run tsk in a Rex pane".to_string())
 }
 
@@ -437,36 +488,171 @@ fn session_windows(program: &Path, session: &str) -> Result<Option<Vec<String>>,
         .map(Some)
 }
 
-/// The blocks of the recorded workspace: the tab's own, or a legacy record's whole session.
-/// `None` when the session or the tab is gone.
-fn workspace_blocks(program: &Path, at: Workspace) -> Result<Option<Vec<Value>>, String> {
-    let Some(window) = at.window else {
-        return session_blocks(program, at.session);
-    };
-    let Some(windows) = session_windows(program, at.session)? else {
-        return Ok(None);
-    };
-    if !windows.iter().any(|id| id == window) {
-        return Ok(None);
-    }
-    let Some(blocks) = session_blocks(program, at.session)? else {
-        return Ok(None);
-    };
-    // A block that names no tab may be the agent's: dropping it reads the tab as empty.
-    if blocks
-        .iter()
-        .any(|block| block.get("window_id").and_then(Value::as_str).is_none())
+/// The session that holds the recorded tab `window` now: `session`, where it was opened, while
+/// it is still there, else wherever Rex finds it ([`window_session`]). `None` only when a
+/// readable answer says no session holds it.
+pub fn locate_window(
+    program: &Path,
+    session: &str,
+    window: &str,
+) -> Result<Option<String>, String> {
+    if session_windows(program, session)?
+        .is_some_and(|windows| windows.iter().any(|id| id == window))
     {
-        return Err(format!(
-            "rex block ls gave no readable tab for a block in {}",
-            at.session
-        ));
+        return Ok(Some(session.to_string()));
     }
-    Ok(Some(
-        blocks
+    window_session(program, window)
+}
+
+/// The session holding `window` anywhere on the server, `None` when Rex answers that none
+/// does. Any other answer is an error, never `None`: a tab read as gone gets a second agent,
+/// or its worktree removed under a running agent.
+fn window_session(program: &Path, window: &str) -> Result<Option<String>, String> {
+    let Some(target) = resolve(program, "window", window)? else {
+        return Ok(None);
+    };
+    let unreadable = || format!("rex target.resolve gave no readable session for {window}");
+    if target.get("window_id").and_then(Value::as_str) != Some(window) {
+        return Err(unreadable());
+    }
+    target
+        .get("session_id")
+        .and_then(Value::as_str)
+        .filter(|session| is_full_session_id(session))
+        .map(|session| Some(session.to_string()))
+        .ok_or_else(unreadable)
+}
+
+/// The session holding the terminal block `block`, `None` when Rex answers it is not open.
+fn block_session(program: &Path, block: &str) -> Result<Option<String>, String> {
+    let Some(target) = resolve(program, "block", block)? else {
+        return Ok(None);
+    };
+    let unreadable = || format!("rex target.resolve gave no readable session for {block}");
+    if target.get("block_id").and_then(Value::as_str) != Some(block) {
+        return Err(unreadable());
+    }
+    target
+        .get("session_id")
+        .and_then(Value::as_str)
+        .filter(|session| is_full_session_id(session))
+        .map(|session| Some(session.to_string()))
+        .ok_or_else(unreadable)
+}
+
+/// Ask Rex for the one `kind` (`window` or `block`) with the full id `id`, in every session:
+/// its target, or `None` when Rex answers there is none. The call carries no caller context
+/// and runs without `REX_BLOCK` and `REX_SESSION`, so it never narrows to the session tsk runs
+/// in. A Rex without `target.resolve` is asked session by session.
+fn resolve(program: &Path, kind: &str, id: &str) -> Result<Option<Value>, String> {
+    let request = json!({"kinds": [kind], "queries": [id]}).to_string();
+    let output = rex_unscoped(program, &["api", "call", "target.resolve", &request])?;
+    if method_missing(&output) {
+        return resolve_by_listing(program, kind, id);
+    }
+    let unreadable = || format!("rex target.resolve gave no single answer for {id}");
+    let value = rex_json(output)?;
+    let result = match value.get("results").and_then(Value::as_array) {
+        Some(results) if results.len() == 1 => &results[0],
+        _ => return Err(unreadable()),
+    };
+    // Rex echoes each query: an answer about anything else says nothing about `id`.
+    if result.get("query").and_then(Value::as_str) != Some(id) {
+        return Err(unreadable());
+    }
+    match result.get("status").and_then(Value::as_str) {
+        Some("not_found") => Ok(None),
+        Some("resolved") => result
+            .get("target")
+            .filter(|target| target.get("kind").and_then(Value::as_str) == Some(kind))
+            .cloned()
+            .map(Some)
+            .ok_or_else(unreadable),
+        // `ambiguous`, or a status this tsk does not know: never read as none.
+        _ => Err(unreadable()),
+    }
+}
+
+/// [`resolve`] on a Rex without `target.resolve`: every session's windows (or blocks) are
+/// listed. A session that closes meanwhile is skipped.
+fn resolve_by_listing(program: &Path, kind: &str, id: &str) -> Result<Option<Value>, String> {
+    let unreadable = || "rex session ls gave no readable sessions".to_string();
+    let sessions = rex_json(rex(program, &["session", "ls", "--json"])?)?
+        .get("sessions")
+        .and_then(Value::as_array)
+        .ok_or_else(unreadable)?
+        .iter()
+        .map(|session| {
+            session
+                .get("session_id")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .ok_or_else(unreadable)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut found = Vec::new();
+    for session in sessions {
+        let held = if kind == "window" {
+            session_windows(program, &session)?
+                .is_some_and(|windows| windows.iter().any(|window| window == id))
+        } else {
+            session_blocks(program, &session)?.is_some_and(|blocks| {
+                blocks
+                    .iter()
+                    .any(|block| block.get("block_id").and_then(Value::as_str) == Some(id))
+            })
+        };
+        if held {
+            found.push(json!({"kind": kind, "session_id": session, format!("{kind}_id"): id}));
+        }
+    }
+    match found.len() {
+        0 => Ok(None),
+        1 => Ok(found.pop()),
+        _ => Err(format!("rex lists {id} in more than one session")),
+    }
+}
+
+/// The blocks of the recorded workspace, with the session that holds them now: the tab's own
+/// (wherever it moved), or a legacy record's whole session. `None` when the session or the tab
+/// is gone. A tab that moves while its blocks are read is looked up again, once.
+fn workspace_blocks(program: &Path, at: Workspace) -> Result<Option<(String, Vec<Value>)>, String> {
+    let Some(window) = at.window else {
+        return Ok(
+            session_blocks(program, at.session)?.map(|blocks| (at.session.to_string(), blocks))
+        );
+    };
+    for _ in 0..2 {
+        let Some(session) = locate_window(program, at.session, window)? else {
+            return Ok(None);
+        };
+        let Some(blocks) = session_blocks(program, &session)? else {
+            continue;
+        };
+        // A block that names no tab may be the agent's: dropping it reads the tab as empty.
+        if blocks
+            .iter()
+            .any(|block| block.get("window_id").and_then(Value::as_str).is_none())
+        {
+            return Err(format!(
+                "rex block ls gave no readable tab for a block in {session}"
+            ));
+        }
+        let ours: Vec<Value> = blocks
             .into_iter()
             .filter(|block| block.get("window_id").and_then(Value::as_str) == Some(window))
-            .collect(),
+            .collect();
+        // No block in the tab: it may have moved between the two reads.
+        if !ours.is_empty()
+            || session_windows(program, &session)?
+                .is_some_and(|windows| windows.iter().any(|id| id == window))
+        {
+            return Ok(Some((session, ours)));
+        }
+    }
+    Err(format!(
+        "rex tab {} moved while tsk read it; try again",
+        tab_id(at.session, window)
     ))
 }
 
@@ -549,10 +735,10 @@ enum Leftover {
 /// block. A block that closes meanwhile is skipped; a tab that closes meanwhile is gone. A
 /// block Rex cannot answer for refuses: it may be the agent.
 fn without_agent(program: &Path, at: Workspace) -> Result<Leftover, RootPaneError> {
-    let session = at.session;
-    let blocks = workspace_blocks(program, at)
+    let (session, blocks) = workspace_blocks(program, at)
         .map_err(RootPaneError::Failed)?
         .ok_or_else(|| RootPaneError::WorkspaceGone(format!("rex {} not found", described(at))))?;
+    let session = session.as_str();
     let mut anchor = None;
     for entry in &blocks {
         let Some(block) = entry.get("block_id").and_then(Value::as_str) else {
@@ -618,10 +804,10 @@ fn find_agent_block(
     }
     // Not a session or tab id: a lookup by that text could match a Rex label.
     let at = workspace(workspace_id)?;
-    let session = at.session;
-    let blocks = workspace_blocks(program, at)
+    let (session, blocks) = workspace_blocks(program, at)
         .map_err(RootPaneError::Failed)?
         .ok_or_else(|| RootPaneError::WorkspaceGone(format!("rex {} not found", described(at))))?;
+    let session = session.as_str();
     let labelled = |wanted: &dyn Fn(&str) -> bool| {
         blocks
             .iter()
@@ -917,6 +1103,19 @@ pub fn reusable_pane(
     agent: Option<&str>,
     worktree: &Path,
 ) -> Result<Reuse, RootPaneError> {
+    reusable_pane_once(program, workspace_id, agent, worktree, false)
+}
+
+/// [`reusable_pane`]. An agent block found and then gone before its program is read may have
+/// moved with its tab: the tab is looked up again, once, and read again where it is. A tab that
+/// keeps moving refuses; only a tab no session holds is gone.
+fn reusable_pane_once(
+    program: &Path,
+    workspace_id: &str,
+    agent: Option<&str>,
+    worktree: &Path,
+    again: bool,
+) -> Result<Reuse, RootPaneError> {
     let Some(pane) = find_agent_block(program, workspace_id, agent)? else {
         return match without_agent(program, workspace(workspace_id)?)? {
             Leftover::Empty => Err(RootPaneError::WorkspaceGone(format!(
@@ -929,7 +1128,22 @@ pub fn reusable_pane(
             }
         };
     };
-    match pane_program(program, &pane)? {
+    let program_now = match pane_program(program, &pane) {
+        Err(RootPaneError::WorkspaceGone(reason)) => {
+            if !workspace_exists(program, workspace_id).map_err(RootPaneError::Failed)? {
+                return Err(RootPaneError::WorkspaceGone(reason));
+            }
+            if again {
+                return Err(RootPaneError::Failed(format!(
+                    "rex {} {workspace_id} moved while tsk read it; try again",
+                    noun(workspace_id)
+                )));
+            }
+            return reusable_pane_once(program, workspace_id, agent, worktree, true);
+        }
+        other => other?,
+    };
+    match program_now {
         BlockProgram::Shell { cwd } => {
             let here = cwd.as_deref().is_some_and(|cwd| {
                 let canonical =
@@ -1035,8 +1249,7 @@ pub fn workspace_exists(program: &Path, workspace_id: &str) -> Result<bool, Stri
     }
     let at = workspace(workspace_id)?;
     match at.window {
-        Some(window) => Ok(session_windows(program, at.session)?
-            .is_some_and(|windows| windows.iter().any(|id| id == window))),
+        Some(window) => Ok(locate_window(program, at.session, window)?.is_some()),
         None => Ok(session_blocks(program, at.session)?.is_some()),
     }
 }
@@ -1050,7 +1263,7 @@ pub fn close_workspace(program: &Path, workspace_id: &str) -> Result<(), String>
     }
     let at = workspace(workspace_id)?;
     match at.window {
-        Some(window) => close_window(program, at.session, window),
+        Some(window) => close_tab(program, at.session, window),
         None => Err(format!(
             "rex session {} is a dispatch from before tabs; close it yourself if its work is done",
             at.session
@@ -1066,7 +1279,7 @@ pub fn close_task_workspace(program: &Path, workspace_id: &str, number: u64) -> 
     }
     let at = workspace(workspace_id)?;
     match at.window {
-        Some(window) => close_window(program, at.session, window),
+        Some(window) => close_tab(program, at.session, window),
         None => close_legacy_session(program, at.session, number),
     }
 }
@@ -1109,12 +1322,37 @@ fn close_legacy_session(program: &Path, session: &str, number: u64) -> Result<()
     ))
 }
 
-/// Close one tab of `session`. A tab or session already gone is closed.
-fn close_window(program: &Path, session: &str, window: &str) -> Result<(), String> {
+/// Close the recorded tab `window`, opened in `session`, wherever it is now. One that no
+/// session holds is closed. A close that finds the tab gone looks it up again before believing
+/// it: a tab moved meanwhile would otherwise keep its agent running in a worktree cleanup is
+/// about to remove.
+fn close_tab(program: &Path, session: &str, window: &str) -> Result<(), String> {
+    let Some(mut now) = locate_window(program, session, window)? else {
+        return Ok(());
+    };
+    for _ in 0..2 {
+        if close_window_in(program, &now, window)? {
+            return Ok(());
+        }
+        match window_session(program, window)? {
+            None => return Ok(()),
+            Some(moved) => now = moved,
+        }
+    }
+    Err(format!(
+        "rex tab {} kept moving while tsk closed it; close it yourself",
+        tab_id(session, window)
+    ))
+}
+
+/// Close the tab `window` in `session`: `false` when Rex finds no such tab there.
+fn close_window_in(program: &Path, session: &str, window: &str) -> Result<bool, String> {
     let request = json!({"session_id": session, "window_id": window}).to_string();
     let output = rex(program, &["api", "call", "session.close_window", &request])?;
-    if output.status.success() || not_found(&output) {
-        Ok(())
+    if output.status.success() {
+        Ok(true)
+    } else if not_found(&output) {
+        Ok(false)
     } else {
         Err(rex_failure(&output))
     }
@@ -1139,6 +1377,22 @@ fn rex(program: &Path, args: &[&str]) -> Result<Output, String> {
         .args(args)
         .output()
         .map_err(|error| format!("could not run rex: {error}"))
+}
+
+/// [`rex`] without `REX_BLOCK` and `REX_SESSION`, for a lookup that must not narrow to the
+/// session tsk runs in.
+fn rex_unscoped(program: &Path, args: &[&str]) -> Result<Output, String> {
+    Command::new(program)
+        .args(args)
+        .env_remove("REX_BLOCK")
+        .env_remove("REX_SESSION")
+        .output()
+        .map_err(|error| format!("could not run rex: {error}"))
+}
+
+/// Whether Rex refused an API method it does not have (an older server).
+fn method_missing(output: &Output) -> bool {
+    !output.status.success() && String::from_utf8_lossy(&output.stderr).contains("method_not_found")
 }
 
 fn not_found(output: &Output) -> bool {
@@ -1184,16 +1438,35 @@ mod tests {
     fn host_kind_prefers_herdr_then_rex() {
         use super::super::HostKind;
         assert_eq!(
-            HostKind::from_env(Some("1"), Some("session:a")),
+            HostKind::from_env(Some("1"), None, Some("session:a")),
             HostKind::Herdr
         );
-        assert_eq!(HostKind::from_env(None, Some("session:a")), HostKind::Rex);
         assert_eq!(
-            HostKind::from_env(Some("0"), Some("session:a")),
+            HostKind::from_env(Some("1"), Some("block:a"), None),
+            HostKind::Herdr
+        );
+        assert_eq!(
+            HostKind::from_env(None, None, Some("session:a")),
             HostKind::Rex
         );
-        assert_eq!(HostKind::from_env(None, Some(" ")), HostKind::Standalone);
-        assert_eq!(HostKind::from_env(None, None), HostKind::Standalone);
+        assert_eq!(
+            HostKind::from_env(Some("0"), None, Some("session:a")),
+            HostKind::Rex
+        );
+        // Rex 1.0.1 sets only REX_BLOCK in its terminals.
+        assert_eq!(
+            HostKind::from_env(None, Some("block:a"), None),
+            HostKind::Rex
+        );
+        assert_eq!(
+            HostKind::from_env(None, Some("block:a"), Some("session:a")),
+            HostKind::Rex
+        );
+        assert_eq!(
+            HostKind::from_env(None, Some(" "), Some(" ")),
+            HostKind::Standalone
+        );
+        assert_eq!(HostKind::from_env(None, None, None), HostKind::Standalone);
         assert!(HostKind::Rex.is_hosted());
     }
 
