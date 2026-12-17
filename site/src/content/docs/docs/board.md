@@ -364,7 +364,7 @@ Press `:` on the board or a task page and type to find an action. Matching takes
 
 | Available actions | When |
 | --- | --- |
-| Add task, undo, show / hide done drawer, show all keys, quit | Always (except during a failed save, when only retry and cancel are shown) |
+| Add task, undo, show / hide done drawer, show all keys, quit | Always |
 | Group by…, sort by…, fold / unfold group, hide agent messages | A task list has focus |
 | Sort by… | The Projects view has focus |
 | Set project title… | A project tab or a Projects view row has focus |
@@ -375,6 +375,8 @@ Press `:` on the board or a task page and type to find an action. Matching takes
 | Chain marked tasks in order | Two or more tasks are marked |
 | Move step up, move step down | A task-page step is selected |
 | Retry save, cancel save | A save has failed |
+
+While a save has failed, the palette shows only retry save and cancel save.
 
 A task list has focus unless the Projects view or a task page does:
 
