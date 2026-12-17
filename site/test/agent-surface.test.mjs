@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { readFile, readdir } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -13,6 +13,7 @@ import {
   formatTwin,
   htmlUrlForSlug,
   newestCommitIso,
+  newestCommitIsoAcross,
   serializeJsonLd,
   SKILL_PAGES,
   slugFromDocsId,
@@ -28,6 +29,19 @@ const docsDir = join(siteRoot, "src/content/docs/docs");
 const distDir = join(siteRoot, "dist");
 
 const read = (path) => readFile(path, "utf8");
+
+const GENERATORS = ["site/src/lib/agent-docs.mjs", "site/scripts/sync-agents-page.mjs"];
+const SKILL_OF = { agents: "skills/tsk-cli/SKILL.md", coordinator: "skills/tsk-coordinator/SKILL.md" };
+
+// A generated page's date, straight from git: the newest commit touching its skill or a generator.
+function generatedPageIso(slug) {
+  const result = spawnSync("git", ["log", "-1", "--format=%ct", "--", SKILL_OF[slug], ...GENERATORS], {
+    cwd: repoRoot,
+    encoding: "utf8",
+  });
+  assert.equal(result.status, 0, result.stderr);
+  return new Date(Number(result.stdout.trim()) * 1000).toISOString();
+}
 
 // `npm test` builds dist before any test file starts. A build from inside one file would
 // rewrite generated docs sources while parallel files read them, and a dist left from an
@@ -110,7 +124,7 @@ test("without_git_history_docs_dates_come_from_the_recorded_file_not_the_build_t
   const seen = JSON.parse(result.stdout);
   assert.equal(seen.full, false);
   assert.equal(seen.cli, dates["site/src/content/docs/docs/cli.md"]);
-  assert.equal(seen.skill, dates["skills/tsk-cli/SKILL.md"]);
+  assert.equal(seen.skill, generatedPageIso("agents"));
   assert.equal(seen.cli, newestCommitIso(join(docsDir, "cli.md")));
 });
 
@@ -344,11 +358,10 @@ test("docs_jsonld_is_tech_article_with_headline_description_date_and_is_part_of"
     assert.ok(article, `${slug} missing TechArticle json-ld`);
     assert.equal(article.headline, title);
     assert.equal(article.description, description);
-    // The source's last commit, never the build time.
-    const sourcePath = ["agents", "coordinator"].includes(slug)
-      ? join(repoRoot, `skills/tsk-${slug === "agents" ? "cli" : "coordinator"}/SKILL.md`)
-      : join(docsDir, fileName);
-    assert.equal(article.dateModified, newestCommitIso(sourcePath), `${slug} dateModified`);
+    // The source's last commit, never the build time. A generated page's source is its skill
+    // and the generators that wrap it.
+    const expected = SKILL_OF[slug] ? generatedPageIso(slug) : newestCommitIso(join(docsDir, fileName));
+    assert.equal(article.dateModified, expected, `${slug} dateModified`);
     assert.equal(article.isPartOf?.url, "https://www.gettsk.sh/");
     assert.deepEqual(article.author, {
       "@type": "Person",
@@ -450,7 +463,7 @@ test("coordinator_markdown_twin_points_source_and_updated_at_the_skill", async (
     twin,
     /- source: https:\/\/github.com\/smarzban\/tsk\/blob\/main\/skills\/tsk-coordinator\/SKILL.md/,
   );
-  const expected = newestCommitIso(join(repoRoot, "skills/tsk-coordinator/SKILL.md"));
+  const expected = generatedPageIso("coordinator");
   assert.match(twin, new RegExp(`- updated: ${expected.replaceAll(".", "\\.")}`));
 });
 
@@ -478,7 +491,7 @@ test("agents_markdown_twin_points_source_and_updated_at_the_skill", async () => 
     twin,
     /- source: https:\/\/github.com\/smarzban\/tsk\/blob\/main\/skills\/tsk-cli\/SKILL.md/,
   );
-  const expected = newestCommitIso(join(repoRoot, "skills/tsk-cli/SKILL.md"));
+  const expected = generatedPageIso("agents");
   assert.match(twin, new RegExp(`- updated: ${expected.replaceAll(".", "\\.")}`));
 });
 
@@ -688,6 +701,61 @@ test("markdown_twin_formatter_omits_the_updated_line_when_no_date_is_known", () 
   assert.match(rendered, /- source: [^\n]+\n\nBody\.\n$/);
 });
 
+test("generated_pages_take_the_newest_date_across_skill_and_generators_other_pages_their_own", () => {
+  // No git, as on Vercel: every date comes from a hand-written manifest, so each file in turn
+  // can be the newest.
+  const root = mkdtempSync(join(tmpdir(), "tsk-gen-dates-"));
+  const siteDir = join(root, "site");
+  const moduleUrl = new URL("../src/lib/agent-docs.mjs", import.meta.url).href;
+  const sources = [SKILL_OF.agents, SKILL_OF.coordinator, ...GENERATORS];
+  const old = "2026-01-01T00:00:00.000Z";
+  const newest = "2026-06-01T00:00:00.000Z";
+  const cliDate = "2026-02-01T00:00:00.000Z";
+  try {
+    for (const winner of [SKILL_OF.agents, ...GENERATORS]) {
+      mkdirSync(join(siteDir, "src"), { recursive: true });
+      const dates = { "site/src/content/docs/docs/cli.md": cliDate };
+      for (const path of sources) dates[path] = path === winner ? newest : old;
+      writeFileSync(join(siteDir, "src/docs-dates.json"), JSON.stringify(dates));
+      const script = `
+        const m = await import(${JSON.stringify(moduleUrl)});
+        console.log(JSON.stringify({
+          agents: m.twinSource("agents", "src/content/docs/docs/agents.md"),
+          coordinator: m.twinSource("coordinator", "src/content/docs/docs/coordinator.md").updatedIso,
+          cli: m.twinSource("cli", "src/content/docs/docs/cli.md"),
+        }));`;
+      const result = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
+        cwd: siteDir,
+        encoding: "utf8",
+        env: { ...process.env, GIT_DIR: join(tmpdir(), "tsk-no-such-git-dir") },
+      });
+      assert.equal(result.status, 0, result.stderr);
+      const seen = JSON.parse(result.stdout);
+      assert.equal(seen.agents.updatedIso, newest, `agents with ${winner} newest`);
+      assert.equal(seen.agents.sourcePath, SKILL_OF.agents);
+      // The coordinator skill is old here, so its page follows a newer generator, never the agents skill.
+      assert.equal(seen.coordinator, winner === SKILL_OF.agents ? old : newest, `coordinator with ${winner} newest`);
+      assert.equal(seen.cli.updatedIso, cliDate, `cli with ${winner} newest`);
+      assert.equal(seen.cli.sourcePath, "site/src/content/docs/docs/cli.md");
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("newest_commit_iso_across_ignores_undated_files_and_is_null_when_none_is_dated", () => {
+  const dir = mkdtempSync(join(tmpdir(), "tsk-across-"));
+  const orphan = join(dir, "orphan.md");
+  writeFileSync(orphan, "hi\n");
+  try {
+    assert.equal(newestCommitIsoAcross([orphan]), null);
+    const cli = join(docsDir, "cli.md");
+    assert.equal(newestCommitIsoAcross([orphan, cli]), newestCommitIso(cli));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 function runDocsDates(args, env = {}) {
   return spawnSync(process.execPath, ["scripts/docs-dates.mjs", ...args], {
     cwd: siteRoot,
@@ -705,6 +773,9 @@ test("docs_dates_script_records_git_dates_keeps_the_file_without_git_and_strict_
   assert.equal(dates["site/src/content/docs/docs/cli.md"], newestCommitIso(join(docsDir, "cli.md")));
   assert.equal(dates["skills/tsk-cli/SKILL.md"], newestCommitIso(join(repoRoot, "skills/tsk-cli/SKILL.md")));
   assert.equal(dates["skills/tsk-coordinator/SKILL.md"], newestCommitIso(join(repoRoot, "skills/tsk-coordinator/SKILL.md")));
+  for (const path of GENERATORS) {
+    assert.equal(dates[path], newestCommitIso(join(repoRoot, path)), path);
+  }
   // The Vercel build has no .git: the prebuild keeps the file CI uploaded.
   const before = readFileSync(datesPath, "utf8");
   const noGit = { GIT_DIR: join(tmpdir(), "tsk-no-such-git-dir") };

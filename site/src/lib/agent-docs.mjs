@@ -187,13 +187,28 @@ export function serializeJsonLd(value) {
   return JSON.stringify(value).replace(/</g, "\\u003c");
 }
 
-// Repo-relative paths of every docs source, for scripts/docs-dates.mjs.
+// The files that turn a skill into its docs page: their copy (lead, tail, descriptions)
+// is page content too, so a change to them changes the page.
+export const SKILL_PAGE_GENERATOR_PATHS = [
+  "site/src/lib/agent-docs.mjs",
+  "site/scripts/sync-agents-page.mjs",
+];
+
+// The newest of the files' last commits, or null when none has a date.
+export function newestCommitIsoAcross(filePaths) {
+  const dates = filePaths.map((filePath) => newestCommitIso(filePath)).filter(Boolean);
+  return dates.length ? dates.reduce((a, b) => (Date.parse(b) > Date.parse(a) ? b : a)) : null;
+}
+
+// Repo-relative paths of every file a docs page is dated from, for scripts/docs-dates.mjs:
+// each authored page's markdown, each skill, and the skill pages' generators.
 export function docsSourcePaths(docsFileNames) {
   return [
     ...docsFileNames
       .filter((name) => !SKILL_PAGES[name.replace(/\.(md|mdx)$/, "")])
       .map((name) => `site/src/content/docs/docs/${name}`),
     ...Object.values(SKILL_PAGES).map((page) => page.skillPath),
+    ...SKILL_PAGE_GENERATOR_PATHS,
   ];
 }
 
@@ -202,7 +217,9 @@ export function twinSource(slug, filePath) {
   if (skillPage) {
     return {
       sourcePath: skillPage.skillPath,
-      updatedIso: newestCommitIso(resolve(REPO_ROOT, skillPage.skillPath)),
+      updatedIso: newestCommitIsoAcross(
+        [skillPage.skillPath, ...SKILL_PAGE_GENERATOR_PATHS].map((path) => resolve(REPO_ROOT, path)),
+      ),
     };
   }
   return {

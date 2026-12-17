@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-// Record each docs source's last commit date in src/docs-dates.json (gitignored).
+// Record the last commit date of each file a docs page is dated from (its markdown, or a
+// skill and the skill pages' generators) in src/docs-dates.json (gitignored).
 // Needs full git history: CI runs it after a full checkout, before `vercel deploy`
 // uploads the tree without .git. Elsewhere it keeps the file it finds.
 
