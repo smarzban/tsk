@@ -10,7 +10,7 @@
   --sl-color-white: #ebe7dc;
   --sl-color-gray-1: #d9d5ca;
   --sl-color-gray-2: #aca89e;
-  --sl-color-gray-3: #7d7a72;
+  --sl-color-gray-3: #8a867d;
   --sl-color-gray-4: #4a4843;
   --sl-color-gray-5: #36363b;
   --sl-color-gray-6: #1d1d20;
@@ -22,16 +22,17 @@
   --sl-color-hairline-light: #2a2a2e;
   --sl-color-hairline-shade: #1d1d20;
   --sl-color-text-accent: #f2a93b;
+  --tsk-tooltip-fg: #121214;
 }
 
 [data-theme="light"] {
   --sl-color-accent-low: #f3e2c6;
-  --sl-color-accent: #a85f00;
+  --sl-color-accent: #9c5600;
   --sl-color-accent-high: #6b3c00;
   --sl-color-white: #151517;
   --sl-color-gray-1: #2b2a27;
   --sl-color-gray-2: #4d4b46;
-  --sl-color-gray-3: #8b887f;
+  --sl-color-gray-3: #69665e;
   --sl-color-gray-4: #b5b1a6;
   --sl-color-gray-5: #d9d5ca;
   --sl-color-gray-6: #ebe7de;
@@ -43,7 +44,8 @@
   --sl-color-hairline: #d9d5ca;
   --sl-color-hairline-light: #d9d5ca;
   --sl-color-hairline-shade: #ebe7de;
-  --sl-color-text-accent: #a85f00;
+  --sl-color-text-accent: #9c5600;
+  --tsk-tooltip-fg: #ffffff;
 }
 
 /* ── tablet: one column, menu button, like a phone ─────────────────────── */
@@ -273,4 +275,8 @@ footer .meta {
 .docs-agent-row a:hover,
 .docs-agent-row button:hover {
   text-decoration: underline;
+}
+
+.docs-agent-row button.is-done {
+  color: var(--sl-color-accent);
 }

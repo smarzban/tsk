@@ -5,7 +5,9 @@ description: Find tasks, switch projects, and keep work moving.
 
 The board is where you see and move your tasks. This page covers its views, sections, and tools. [Keys](/docs/keys/) lists every shortcut, and [Dispatch](/docs/dispatch/) covers handing tasks to agents.
 
-Click, or use the keyboard. The footer lists the actions for the cursor or the marked set, and each one is clickable. It ends with `: commands` and `? help`; clicking `: commands` opens the command palette. The task page has its own [action bar](/docs/task-page/#what-the-page-shows). In a narrow pane the footer shortens its labels, then drops whole actions, but keeps the main action, the way out, `: commands`, and `? help`. Only a pane too narrow even for those drops `: commands`.
+Click, or use the keyboard. The footer lists the actions for the cursor or the marked set, and each one is clickable. It ends with `: commands` and `? help`; clicking `: commands` opens the command palette.
+
+The task page has its own [action bar](/docs/task-page/#what-the-page-shows). In a narrow pane the footer shortens its labels, then drops whole actions. It keeps the main action, the way out, `: commands`, and `? help`, dropping `: commands` only when the pane is too narrow for all four.
 
 ## Views
 
@@ -22,7 +24,7 @@ In Herdr, `prefix+t` opens or focuses the board in the current workspace ([Add t
 ## Quit and go back
 
 - `Esc` closes the current layer: a peek, picker, search, task page, or the right column of a wide split. At the full-board root it quits, on any tab.
-- `ctrl+q` quits from anywhere except text entry. `ctrl+c` quits from the board, a task page, and Help.
+- `ctrl+q` quits from anywhere except text entry. `ctrl+c` quits from the board, a task page, Help, and the archived-project launch card.
 - Unsaved drafts must be saved or cancelled first, and a [failed save](#save-failures) resolved.
 
 In multi-select, `Esc` clears the marks first. The full order is under [Esc and quit](/docs/keys/#esc-and-quit).
@@ -65,7 +67,12 @@ A project shows under its folder name until you give it a title. A title replace
 2. Edit the name in place. The footer shows the project's full path.
 3. Press `Enter` to save, or `Esc` to cancel. Saving an empty name removes the title.
 
-Titles are unique, ignoring case. A taken title is refused on the status row, such as `title Site A is used by ~/sites/a/wp-content`, and the editor stays open. A title is at most 80 characters, has no `/` (or `\` on Windows) or control characters, and is not `desk` or `global`. A project with no tasks yet, such as a `here` row before its first task, cannot take one. `ctrl+u` undoes a title change. `-p` accepts a title wherever it accepts a project name ([scope](/docs/cli/#scope)), and so does quick-add's `!p` for a one-word title.
+Titles are unique, ignoring case. A taken title refuses on the status row (for example `title Site A is used by ~/sites/a/wp-content`) and keeps the editor open.
+
+- At most 80 characters, with no `/` (or `\` on Windows), no control characters, and neither `desk` nor `global`.
+- A project with no tasks yet (such as a `here` row before its first task) cannot take a title.
+- `ctrl+u` undoes a title change.
+- `-p` accepts a title wherever it accepts a project name ([scope](/docs/cli/#scope)). Quick-add's `!p` accepts a one-word title.
 
 ## Search
 
@@ -91,7 +98,7 @@ A **thread** groups related tasks, such as `release` or `login-fix`, and can spa
 | Projects view | `v` opens one thread or one assignee across all projects |
 
 - On a project board, the threads tab lists `all`, the threads, then **Without a thread**.
-- The `@assignees` tab lists `all`, then `@you` when a task is yours, each profile as `@name`, the other names on tasks (people, and profiles since removed), then `unassigned`.
+- The `@assignees` tab lists `all`, then `@you` when a task is yours, and each profile as `@name`. Other names on tasks (people, or removed profiles) follow, then `unassigned`.
 - Choices from different tabs combine: `#release @claude` shows release tasks assigned to claude. `all` clears its own tab.
 
 The desk's tabs work the same way, and its projects tab also offers `desk`. The desk filter lasts for the session. A project board's filter clears when you leave that board. A thread or `@name` view lists matching tasks from every project and the desk, grouped by status. There is no `unassigned` view.
@@ -109,9 +116,9 @@ Press `g` to group, `s` to sort, or click the `group: none ▾` and `sort: recen
 
 Neither offers what the view already fixes: a project board has no project choice, a thread view no thread, an `@name` view no assignee.
 
-Grouping adds dim sub-headers inside NEEDS YOU, IN MOTION, ON DECK, and the inbox, such as `▾ #release · 2` or `▾ unassigned · 1`. Each sub-header counts its rows. The group whose newest row changed status most recently comes first. The done drawer and its archived group never group.
+Grouping adds dim sub-headers inside NEEDS YOU, IN MOTION, ON DECK, and the inbox, such as `▾ #release · 2` or `▾ unassigned · 1`. Each sub-header counts its rows, and the group whose newest row changed status most recently comes first. On the desk, grouping by project leaves ON DECK and the inbox ungrouped because they hold only desk tasks. The done drawer and its archived group never group or sort.
 
-Sorting reorders rows inside each group, or inside each section when ungrouped. **recent** is the section's normal order. The others sort by project (desk last), thread (unthreaded last), title, assignee (yours first, unassigned last), or due day (earliest first, undated last). Notices still lead.
+Sorting reorders rows inside each group, or inside each live section when ungrouped. **recent** is the section's normal order. The others sort by project (desk last), thread (unthreaded last), title, assignee (yours first, unassigned last), or due day (earliest first, undated last). Notices still lead. Done and archived rows keep newest-change-first order.
 
 The desk, project boards, thread views, and `@name` views each keep their own choice for the session. The desk and project boards start from the board defaults in [`config.toml`](/docs/storage/#configuration), if set; everything else starts ungrouped and sorted by recent. Session changes are never written back.
 
@@ -128,7 +135,7 @@ Every sub-header is a cursor stop. You can fold the group under the cursor, or e
 | Section | Holds |
 | --- | --- |
 | **NEEDS YOU** | `blocked` on you, or on a task that is done or deleted; `review` on you |
-| **IN MOTION** | `started`; `blocked` on another task or something else; `review` on an agent or something else |
+| **IN MOTION** | `started`, `blocked` on another task or something else, or `review` on an agent or something else |
 | **ON DECK** | `ready`, then `open` in the **inbox** |
 | Done drawer | `done` |
 
@@ -146,7 +153,7 @@ On the desk, ON DECK holds only desk tasks. On a project board, it holds that pr
 
 NEEDS YOU, IN MOTION, and the done drawer put the most recent status change on top. ON DECK lists ready tasks oldest pick first, so a task you set ready joins the end. The inbox keeps capture order, oldest first. Editing a task or ticking a step never moves it.
 
-The status shortcuts set open, ready, started, done, blocked, and review ([Keys](/docs/keys/#board)). Repeating the current status does nothing, except block and review: on a blocked or in-review task, they return it to ready. A done task can go straight back to ready or open.
+The status shortcuts set open, ready, started, done, blocked, and review ([Keys](/docs/keys/#board)). Repeating the current status does nothing, except block and review: on a blocked or in-review task, they return it to ready. `ctrl+s` refuses a single `review` or `done` task on the board; a done task can go straight back to ready or open.
 
 Status never changes on its own when steps are ticked or an agent stops. The one automatic change is a ready task starting when its last [prerequisite](#after) is done.
 
@@ -171,23 +178,27 @@ A row addressed to you carries a dim **live line** under it, starting `└─`, 
 | --- | --- |
 | Blocked on you | Their newest reply after yours, else the block's needs or why: `@claude: the client id from the provider · 2h` |
 | In review on you | Their newest reply after yours, else what was done: `@claude: Built the widget; empty input now handled. · 40m` |
-| Blocked on a task that is now done or deleted | `T202 is done · unblock it · 1h` |
+| Blocked on a task that is now done or deleted | `T202 is done · unblock it · 1h`, or `T202 was deleted · unblock it · 1h` |
 
 The age is how old the message is, and the asker is left out when it is you. A block or review with nothing said has no live line. Neither do rows waiting elsewhere, started and done rows, or notices. When a blocking task is done, the blocked task returns to NEEDS YOU, but its status does not change.
 
-Press `z` to hide every live line, so each task takes one row. A row whose line is hidden ends its label with `✉`. The peek and the task page still show the message. Press `z` again to bring the lines back. The palette names the same toggle **hide agent messages**, or **show agent messages** while they are hidden. The choice lasts for the session; `[board] messages` in [`config.toml`](/docs/storage/#board-defaults) sets how the board opens.
+Press `z` to hide every live line so each task takes one row. A row with a hidden message ends its label with `✉`. The peek and task page still show the message, and pressing `z` again brings the lines back.
+
+The palette names this toggle **hide agent messages**, or **show agent messages** while hidden. The choice lasts for the session; `[board] messages` in [`config.toml`](/docs/storage/#board-defaults) sets how the board opens.
 
 ### Peek
 
 Below 110 columns, a click or `→` opens a **peek** under the row. A wider pane opens the details beside the board instead ([Wide layout](#wide-layout)). The peek shows up to five wrapped note lines, then a footer: `@assignee · ⎇ <base> · #thread · project`, without what is unset or already said.
 
-A blocked task's peek shows the block instead of notes: who it waits on, the why, then the options or needs. A review's peek shows what was done and every check: `○` open, `✓` passed, `✗` failed. A task with prerequisites lists them with their status, such as `after T202 · started`, then the tasks waiting on it, such as `before T205`. The [task page](/docs/task-page/) shows everything.
+A blocked task's peek shows the block instead of notes: who it waits on, the why, and the options or needs. A review's peek shows what was done and each check (`○` open, `✓` passed, `✗` failed).
+
+A task with prerequisites lists them with their status (`after T202 · started`), followed by tasks waiting on it (`before T205`). The [task page](/docs/task-page/) shows everything.
 
 ## Multi-select
 
 `shift+M` turns on multi-select. Mark tasks with `Space`, `shift+↑`/`shift+↓`, or a click; marked rows show `▪`.
 
-With tasks marked, these act on the whole set as one save and one undo step: status changes, delete, archive, assignee, base, after, and waiting on. `Enter`, editing, task-page actions, and relaunch stay on the cursor.
+With tasks marked, status changes, delete, archive, assignee, base, after, and waiting on act on the whole set in one save and one undo step. `Enter`, editing, task-page actions, and relaunch stay on the cursor.
 
 - Starting a set that would launch agents opens [one card first](/docs/dispatch/#start-a-marked-set).
 - Starting moves only open, ready, and blocked tasks. It skips marked done tasks, and the status row counts them.
@@ -223,7 +234,9 @@ Two or more entries are numbered, one per line. Each reply goes out once: one al
 
 tsk sends only to the agent it dispatched, named like `t12-claude`. The status row says how it went, for example `started · reply sent to @claude`.
 
-When nothing was sent, the status row says why: the agent is waiting on a prompt, cannot be reached, or is not in its pane. Outside Herdr or Rex nothing is sent. In Rex, tsk sends only to an agent that reports its status and is not waiting on a prompt. Your reply stays on the task either way, and nothing relaunches or retries.
+When nothing was sent, the status row says why: the agent is waiting on a prompt, unreachable, or not in its pane. Nothing is sent outside Herdr or Rex.
+
+In Rex, tsk sends only to an agent that reports its status and is not waiting on a prompt. Your reply stays saved on the task either way, and nothing relaunches or retries.
 
 ## After
 
@@ -266,16 +279,21 @@ After an upgrade, one `What's new in tsk` notice can appear in NEEDS YOU, in rev
 | Action | Result |
 | --- | --- |
 | Click a tab, selector, or the `group:` or `sort:` control | Change view, or open its choices |
+| Click the search field | Focus search |
 | Click a task | Peek it in a narrow pane; open its details beside the board in a wide one |
 | Click the same task again, in a narrow pane | Close its peek |
 | Double-click a task | Open it full screen |
 | Click a `T` or `N` number | Copy the id |
 | Click a task or its number in multi-select | Toggle its mark |
 | Click a header | Select it |
+| Click the `DONE` section header | Close the done drawer |
 | Double-click a sub-header | Open what it names |
 | Double-click a header that opens nothing: `no thread`, `unassigned`, `desk` on the desk, the inbox, archived | Fold or unfold it |
+| Click the narrow left rail in wide Task or Projects Rail view | Slide back to Split (or switch project in Projects Rail) |
+| Click `[x]` or outside a popup (palette, pickers, Help) | Close it |
+| Click `ctrl+u undo` in a delete notice | Undo the delete |
 | Click a footer action | Run it |
-| Wheel, or drag a scrollbar | Scroll |
+| Wheel, or drag a scrollbar | Scroll (including the command palette) |
 | Drag across text | Select it; it is copied on release |
 
 ## Wide layout
@@ -331,7 +349,8 @@ Launching the board inside an archived project asks whether to restore it. Keepi
 - block and review cards, and every other status change,
 - a start that dispatched, leaving the agent running,
 - step changes on the task page,
-- assignee, base, after, and waiting-on changes.
+- assignee, base, after, and waiting-on changes,
+- project title changes, and removing a person name from the assignee picker.
 
 A marked set is one undo step. Undo keeps the last 50 actions and never stops an agent.
 
@@ -345,7 +364,7 @@ Press `:` on the board or a task page and type to find an action. Matching takes
 
 | Available actions | When |
 | --- | --- |
-| Add task, undo, show / hide done drawer, show all keys, quit | Always |
+| Add task, undo, show / hide done drawer, show all keys, quit | Always (except during a failed save, when only retry and cancel are shown) |
 | Group by…, sort by…, fold / unfold group, hide agent messages | A task list has focus |
 | Sort by… | The Projects view has focus |
 | Set project title… | A project tab or a Projects view row has focus |
@@ -357,7 +376,12 @@ Press `:` on the board or a task page and type to find an action. Matching takes
 | Move step up, move step down | A task-page step is selected |
 | Retry save, cancel save | A save has failed |
 
-A task list has focus unless the Projects view or a task page does. **Set assignee**, **set waiting on…**, **set base**, and **set after** act on the marked set when there is one. **Set waiting on…** needs an open block or review on every task it acts on. **Set status: started** works like `ctrl+s`, so a task assigned to an agent dispatches. **Dispatch again** clears the marks and [relaunches](/docs/dispatch/#relaunch) the cursor task. It is not offered for a task assigned to you or a person.
+A task list has focus unless the Projects view or a task page does:
+
+- **Set assignee**, **set waiting on…**, **set base**, and **set after** act on the marked set when there is one. **Set waiting on…** needs an open block or review on every targeted task.
+- **Set status: started** dispatches an assigned task and also moves `review` and `done` tasks to `started` (reopening `done` without launching).
+- **Set status: blocked** and **set status: review** always set that status rather than toggling back to `ready`.
+- **Dispatch again** clears the marks and [relaunches](/docs/dispatch/#relaunch) the cursor task. It is not offered for a task assigned to you or a person.
 
 ## Help
 

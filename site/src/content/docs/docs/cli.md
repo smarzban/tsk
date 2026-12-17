@@ -37,7 +37,7 @@ tsk list
 - `tsk --help` lists the commands. `tsk help <command>` and `tsk <command> --help` print the same reference for one command: usage, flags, examples, refusals, and exit codes. Help wraps at 80 columns.
 - `tsk --version` (or `-V`) prints `tsk <version>`. It takes no command.
 - Every command that reads or writes tasks takes `--state-dir <dir>` to use another store. `setup`, `update`, and `guide` do not.
-- A flag value that starts with `-` needs the `=` form: `--title="-fix parser"`, `--notes="-5 degrees"`. [`tsk reply`](#reply) and [`tsk steps`](#steps) take `--` before such text instead.
+- A flag value starting with `-` needs the `=` form (`--title="-fix parser"`, `--notes="-5 degrees"`). [`tsk reply`](#reply) and [`tsk steps`](#steps) take `--` before such text instead.
 - Human output escapes terminal control characters stored in tasks. JSON keeps the text as stored.
 
 ## Statuses
@@ -72,7 +72,7 @@ Rows the board paints as `N1`, `N2`… are notices: starter tasks and release no
 
 - A bare name for `add` must match exactly one project the board knows: one with tasks, an archived one, or the repository you are in. Otherwise it refuses with `unknown-project`.
 - Only an absolute path to an existing directory creates a new project. Relative and missing paths refuse.
-- `tsk list -p <name>` lists nothing for an unknown name. A name that two or more projects share refuses with `unknown-project` and lists their paths, a titled one as `Title (path)`: pass one of them instead.
+- `tsk list -p <name>` lists nothing for an unknown name. When two or more projects share a name, it refuses with `unknown-project` and prints their paths (`Title (path)` when titled); pass a path instead.
 - A title matches before a basename, so `-p atlas` names the project titled `atlas` even when another project's folder is `atlas`.
 
 ## add
@@ -98,7 +98,7 @@ tsk add [--file <path|->] [--state-dir <dir>]
 | `--file <path>`, `--file -` | Read a JSON plan from a file, or from stdin |
 | `--json` | Print the result as one JSON object |
 
-An add is safe to repeat. A live task with the same title, project, thread, assignee, and base counts as already there, even when done or archived: the add changes nothing and reports `existing`. Adding into an archived project refuses with `project-archived`.
+An add is safe to repeat. A live task with the same title, project, thread, assignee, base, and due date counts as already there, even when done or archived. The add changes nothing and reports `existing`. Adding into an archived project refuses with `project-archived`.
 
 Output is `added <title>`, or `task already exists`. An assignee that is not a profile adds a line, so a typo shows: `assigned T12 to @dana (not an agent profile)`. With `--json`:
 
@@ -163,7 +163,7 @@ tsk list [<task>] [-p <project> | --desk | --all] [--thread <name> | --no-thread
 | `<task>` | That task in full, wherever it is, including done and archived. A deleted task shows until it moves to [trash](#trash). Takes no other filter |
 | `--thread <name>` | Tasks on that thread. With `--all`, across every project and the desk |
 | `--no-thread` | Tasks without a thread |
-| `--assignee <name>` | Tasks assigned to that name. `me` lists yours |
+| `--assignee <name>` | Tasks assigned to that name. `me`, `you`, or your [`[board] me`](/docs/storage/#board-defaults) name lists yours |
 | `--open`, `--ready` | Only that status |
 | `--done` | Done tasks |
 | `--archived` | Archived tasks, and tasks in archived projects, in any status |
@@ -174,9 +174,13 @@ tsk list [<task>] [-p <project> | --desk | --all] [--thread <name> | --no-thread
 
 `--group` and `--sort` work like the board's [group and sort](/docs/board/#group-and-sort). They never arrange by something every row shares: `project` needs `--all`, and `thread` and `assignee` do not combine with a thread or assignee filter.
 
-These are usage errors (exit 2): `--group` or `--sort` with `--done`, `--archived`, or `--deleted`; two scope flags or two status filters; `--thread` with `--no-thread`; a value flag given twice; and an unknown task address.
+These are usage errors (exit 2):
 
-**Refusals:** none. Bad flags and an unknown task address are usage errors, exit 2 ([exit contract](#exit-contract)).
+- `--group` or `--sort` with `--done`, `--archived`, or `--deleted`
+- two scope flags, two status filters, or `--thread` with `--no-thread`
+- a value flag given twice, or an unknown task address
+
+**Refusals:** `unknown-project` (exit 1) when `-p <name>` is ambiguous. Bad flags and an unknown task address are usage errors, exit 2 ([exit contract](#exit-contract)).
 
 ```sh
 tsk list --all --thread release --json
@@ -216,14 +220,14 @@ tsk list --all --thread release --json
 
 A task waits while any `after` entry has `done: false`.
 
-`tsk list T12 --json` returns the task in full: the fields above plus these.
+`tsk list T12 --json` returns a one-element JSON array containing the task in full: the fields above plus these.
 
 | Field | Value |
 | --- | --- |
 | `notes` | Notes, or `null` |
 | `steps` | Each step's `id`, `done`, `short_id` (for [`tsk steps`](#steps)), and `text` |
-| `dispatch` | Present once dispatched: `argv`, `worktree`, `branch`, `base`, `base_ref`, `base_commit`, `base_remote`, `host` (`herdr` or `rex`), `session` (the Herdr workspace, or the Rex tab as `<session>/<window>`), `at`, and `cleaned: true` once cleaned. A Herdr dispatch also carries `herdr_workspace_id` |
-| `past_blocks`, `past_reviews` | Closed blocks and rounds, oldest first. Each adds `closed_at` and `closed_by` |
+| `dispatch` | Present once dispatched: `argv`, `worktree`, `branch`, `host` (`herdr` or `rex`), `session` (Herdr workspace, or Rex `<session>/<window>`), `at`, and `cleaned: true` once cleaned. Includes `base`, `base_ref`, `base_commit`, `base_remote` when set, and `herdr_workspace_id` on Herdr |
+| `past_blocks`, `past_reviews` | Closed blocks and rounds, oldest first. Each adds `closed_at` and `closed_by`. Absent when empty |
 | `activity` | Every event on the task, newest first, below |
 
 Times such as `at` are `[seconds, nanoseconds]` since the Unix epoch.
@@ -284,7 +288,7 @@ tsk status <task> review [--done <text>] [--check <text>]... [--next <text>] [--
 
 `<status>` is `open`, `ready`, `started` (or `start`), `blocked`, `review`, or `done`. The command sets that status directly, and repeating it is safe. Output is `status T12 <status> <title>`, sometimes followed by a second line that says what else happened.
 
-When an agent dispatched by tsk runs the command, it acts as that agent: blocks, reviews, and replies carry its profile name, and its own start never launches another copy. Everyone else acts as `you`. See [storage](/docs/storage/) for the `TSK_AGENT` variable behind this.
+When an agent dispatched by tsk runs the command, it acts as that agent. Blocks, reviews, and replies carry its profile name, and its own start never launches another copy. Everyone else acts as `you`. See [storage](/docs/storage/) for the `TSK_AGENT` variable behind this.
 
 **Refusals:** codes and exits in the [exit contract](#exit-contract), by status and flag.
 
@@ -301,7 +305,7 @@ tsk status T12 ready
 | Unassigned, already started, done, or archived | Sets the status |
 | Assigned, never dispatched | [Dispatches](#dispatch) it and prints `dispatched T12 to @claude in <worktree>` |
 | Assigned, never dispatched, but outside Herdr or Rex, or on the desk | Sets the status and prints `no launch: <reason>` |
-| Dispatched, agent still running, the host cannot tell, or outside Herdr or Rex | Sets the status. When you start it from `blocked` or `review`, it also tries to send the agent your replies or feedback, and a second line says whether they went |
+| Dispatched, agent still running, the host cannot tell, or outside Herdr or Rex | Sets the status. Starting from `blocked` or `review` also tries to send your replies or feedback, with a second line saying whether they went |
 | Dispatched in the other host (Herdr or Rex) | Sets the status. Replies and feedback are not sent: only that host reaches the agent |
 | Dispatched, agent gone | Refuses with `agent-gone` |
 | Runs after a task that is not done | Refuses with `after-not-done`, unless `--force` |
@@ -316,7 +320,7 @@ A launch that fails leaves the task unstarted. `ready` on a blocked task whose d
 
 ### Done
 
-`done` closes the task. Each `ready` task that [runs after](/docs/board/#after) it, and now has every prerequisite done, starts the way `started` starts it. A second line says what happened, such as `T13 dispatched to @claude · T12 done`. The done stands even when such a start fails.
+`done` closes the task. Each `ready` task that [runs after](/docs/board/#after) it, and now has every prerequisite done, starts the way `started` starts it. A second line says what happened, such as `T205 dispatched to @claude · T12 done`. The done stands even when such a start fails.
 
 | Flag | Meaning |
 | --- | --- |
@@ -333,6 +337,8 @@ A launch that fails leaves the task unstarted. `ready` on a blocked task whose d
 | `pr-base-mismatch` | The pull request targets another branch than the dispatch base | Nothing |
 | `merge-config` | The `[merge]` setting is invalid | Nothing |
 | `merge-failed` | GitHub refused, the head is not the local branch tip, or a merge queue only accepted it | Nothing |
+
+Cleanup and task refusals from [`tsk clean`](#clean) also apply ([exit contract](#exit-contract)).
 
 After a merge, a failure still exits non-zero: 3 when saving done failed, 1 for a cleanup refusal. If done was not saved, the pull request is merged and the task is not done: run `tsk status T12 done --clean`. A pull request that is already merged refuses `--merge` with `pr-not-open`; clean it with `tsk clean T12`.
 
@@ -409,7 +415,7 @@ tsk edit <task> [--title <title>] [--notes <notes> | --append-notes <text>] [--a
 | `--on <who>` | Change who the open block or review waits on, as for [block](#block) and [review](#review) `--on` |
 
 - `--due` takes a calendar day that exists: `2028-02-29` is accepted, `2027-02-29` is not. A one-digit month or day works too: `2020-8-8` is stored as `2020-08-08`. A time, a time zone, or a word such as `tomorrow` refuses with `invalid-due`. A due date changes neither the status nor `--after`.
-- `--after` takes tasks in any project. It refuses the task itself, a task not on the board, or a done one (`invalid-after`), and a link that would close a loop (`after-loop`). There is no `--before`: set the other task's `--after`.
+- `--after` takes tasks in any project. It refuses the task itself, missing tasks, or done tasks (`invalid-after`), and links that form a loop (`after-loop`). There is no `--before`: set the other task's `--after`.
 - `--on` keeps the round, its text, checks, and replies. A task with no open block or review refuses with `not-blocked`.
 - Output is `edited T12 <title>`, plus `assigned T12 to @dana (not an agent profile)` for a person. Repeating the same values is safe.
 - `--append-notes` is not safe to repeat: a second run adds the text again. Read the task before retrying an uncertain result.
@@ -522,7 +528,7 @@ tsk dispatch <task> --show-prompt [--base <branch>] [--state-dir <dir>]
 - A task dispatched in the other host (Herdr or Rex) refuses `--again` with `other-host` until its dispatch is cleaned. Relaunch it from that host.
 - Output is `dispatched T12 to @claude in <worktree>`.
 - A refusal changes nothing. A launch that fails removes what it created ([Dispatch](/docs/dispatch/#dispatch)).
-- Exit 3 after a launch means its record was not saved. tsk then takes the launch back, and the message says `launch undone` or names what stayed. When it says `the agent may still run`, look for the agent in Herdr (`herdr agent get t12-claude`) or the Rex tab `t12-claude`, and read the task before retrying. The same holds for a `tsk status T12 started` that dispatched.
+- Exit 3 after a launch means its record was not saved. tsk takes the launch back and prints `launch undone` or names what stayed. If it says `the agent may still run`, check Herdr (`herdr agent get t12-claude`) or the Rex tab `t12-claude`, and read the task before retrying. The same holds for `tsk status T12 started`.
 - On Windows dispatch is a preview ([Windows](/docs/dispatch/#windows-preview)).
 
 **Refusals:** codes and exits in the [exit contract](#exit-contract).
@@ -665,7 +671,7 @@ tsk trash restore <task> [--state-dir <dir>]
 
 A deleted task first stays on the board, where undo brings it back. It moves to trash later ([deleted tasks](/docs/storage/#deleted-tasks)). A task that is not in trash refuses: `T12 is not in trash`. `tsk list --deleted` shows both kinds.
 
-Output is `restored T12 <title>`. When another task already holds that number, the task takes the next free one: `restored T52 <title> (was T12: another task holds that number)`.
+Output is `restored T12 <title>`. When another task already holds that number, the task takes the next free one: `restored T205 <title> (was T12: another task holds that number)`.
 
 **Refusals:** a message with no code, exit 1 ([exit contract](#exit-contract)).
 
@@ -730,7 +736,8 @@ Registers tsk with Herdr or Rex, or installs the agent skills: `tsk-cli` and the
 ```text
 tsk setup [--json]
 tsk setup herdr [--check]
-tsk setup rex [--check] [--board-key <key>] [--capture-key <key>]
+tsk setup rex --check
+tsk setup rex [--board-key <key>] [--capture-key <key>]
 tsk setup agents [--yes [--force]] [--json]
 tsk setup <agent> [--force] [--json]
 tsk setup --skill-dir <path> [--force] [--json]
@@ -752,7 +759,7 @@ tsk setup --detected-ids | --skill-states
 | --- | --- |
 | `claude` | `~/.claude/skills/` |
 | `pi` | `~/.pi/agent/skills/` |
-| `omp` | The active OMP profile's skills directory, normally `~/.omp/agent/skills/` |
+| `omp` | The active OMP profile's skills directory (via `OMP_PROFILE`, `PI_PROFILE`, `PI_CONFIG_DIR`, or `PI_CODING_AGENT_DIR`), normally `~/.omp/agent/skills/` |
 | `cursor` | `~/.cursor/skills/` |
 | `grok` | `~/.grok/skills/` |
 | `codex` | `~/.agents/skills/` |
@@ -760,7 +767,7 @@ tsk setup --detected-ids | --skill-states
 
 `tsk setup herdr` adds `prefix+t` (board) and `prefix+a` (quick capture) to the Herdr config:
 
-- The config is `HERDR_CONFIG_PATH`, else `$XDG_CONFIG_HOME/herdr/config.toml`, else `~/.config/herdr/config.toml`. On Windows it is `%APPDATA%\herdr\config.toml`.
+- The config is `HERDR_CONFIG_PATH`, else `$XDG_CONFIG_HOME/herdr/config.toml`, else `~/.config/herdr/config.toml`. On Windows it is `HERDR_CONFIG_PATH`, else `%APPDATA%\herdr\config.toml`.
 - A plugin command you already bound to another key keeps that key.
 - A shortcut that clashes with yours asks first. Without a terminal to ask in, setup stops before writing anything.
 
@@ -777,7 +784,7 @@ For the skill:
 - Setup refuses a symlinked skills root, skill folder, or skill file.
 - Each install prints one line per agent: its skills directory, then the skills written there.
 - `--json` prints a machine-readable report.
-- For installers, `--detected-ids` prints the detected agent ids on one line. `--skill-states` prints `embedded <version>`, then one tab-separated `id state version path` line per detected agent, where the state is `missing`, `current`, `outdated`, or `blocked-symlink`. The version and path are the `tsk-cli` skill's. The state covers both skills: a missing coordinator skill reads `outdated`.
+- For installers, `--detected-ids` prints the detected agent ids on one line. `--skill-states` prints `embedded<TAB><version>`, then one tab-separated `id state version path` line per detected agent (`missing`, `current`, `outdated`, or `blocked-symlink`). The version and path come from `tsk-cli`, and a missing coordinator skill reads `outdated`.
 
 **Refusals:** `skill-exists` and failed setups exit 1, invalid arguments exit 2.
 
@@ -826,7 +833,7 @@ tsk guide
 | `2` | Invalid arguments or input, or an invalid assignee profile in `config.toml`. Nothing saved | Fix the command or `config.toml` |
 | `3` | Store error. The write may have saved | Read the task back before retrying |
 
-A refusal prints `tsk <command>: <code>: <message>` on stderr, such as `tsk status: unknown-task: T99 is not on the board`. Branch on the code; the message may change.
+A refusal prints `tsk <command>: <code>: <message>` on stderr, such as `tsk status: unknown-task: T202 is not on the board`. Branch on the code; the message may change.
 
 | Command | Refusal codes |
 | --- | --- |
@@ -841,7 +848,7 @@ A refusal prints `tsk <command>: <code>: <message>` on stderr, such as `tsk stat
 | `checks` | `unknown-task`, `soft-deleted-task`, `not-in-review`, `unknown-check` |
 | `reply` | `unknown-task`, `soft-deleted-task`, `not-blocked`, `empty-reply`, `text-too-long` |
 | `dispatch` | `unknown-task`, `soft-deleted-task`, `done-task`, `archived-task`, `no-assignee`, `unknown-agent`, `agent-config`, `already-dispatched`, `other-host`, `no-host`, `needs-git-project`, `unknown-base`, `no-default-base`, `host-failed`, `unsafe-state-dir`; on Windows `unsupported-platform` |
-| `clean` | `unknown-task`, `not-dispatched`, `already-cleaned`, `dirty-worktree`, `worktree-mismatch`, `other-host`, `host-failed`; on Windows `files-in-use`, `path-too-long`, `removal-timed-out`, `partly-removed`; with `--merge` also `gh-unavailable`, `no-pr`, `pr-not-open`, `pr-base-mismatch`, `merge-failed`, `merge-config` |
+| `clean` | `unknown-task`, `not-dispatched`, `already-cleaned`, `dirty-worktree`, `worktree-mismatch`, `other-host`, `host-failed`. Windows: `files-in-use`, `path-too-long`, `removal-timed-out`, `partly-removed`. With `--merge`: `gh-unavailable`, `no-pr`, `pr-not-open`, `pr-base-mismatch`, `merge-failed`, `merge-config` |
 | `archive`, `unarchive` | `unknown-task`, `soft-deleted-task` |
 | `project title` | `unknown-project`, `title-taken`, `invalid-title` |
 

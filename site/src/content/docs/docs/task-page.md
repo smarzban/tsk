@@ -60,7 +60,7 @@ The footer shows the same fields in the same order. Clicking a field during an e
 
 In view mode, three fields save at once:
 
-- `@`, or a click on the footer's `@name` or `+ assign`, opens the assignee picker. During an edit, `@` opens the Assignee field's list instead.
+- `@`, or a click on the footer's `@name` or `+ assign`, opens the assignee picker. During a task edit with no text or footer field focused (or on a step), `@` opens the Assignee field's list instead.
 - A click on the footer's `⎇` slot, or **set base** in the palette, opens the base picker.
 - A click on the footer's `after` slot, or **set after (wait for)…** in the palette, opens the task picker.
 
@@ -93,7 +93,7 @@ you · 1m      Go with 2.
 ────────────────────────────────────────────────
 ```
 
-- The top line says who raised the block, who it waits on, and for how long, like the peek: `@claude blocked on you · 2h`, `@claude blocked on T202 · 5m`, or `T202 is done · unblock it · 1h`.
+- The top line names who raised the block, who it waits on, and its age: `@claude blocked on you · 2h`, `@claude blocked on T202 · 5m`, `T202 is done · unblock it · 1h`, or `T202 was deleted · unblock it · 1h`.
 - Below it come the why, the needs, the numbered options, and the replies. Each reply shows `you` or the agent profile, and its age. A deleted reply leaves a dim `deleted` stub.
 - The last line lists only the keys that work at the cursor. A block that waits on another task or on something else shows `ctrl+b unblock` there.
 - When the block closes, it moves to the paper trail.
@@ -120,7 +120,7 @@ In the box:
 | Cancel | `Esc` |
 
 - A saved reply waits. Unblocking sends every reply the agent has not received yet.
-- Unblocking moves an unassigned task to ready. An assigned task starts: it dispatches, asks before relaunching a gone agent, or sends the replies to its running agent. [Dispatch](/docs/dispatch/#dispatch).
+- Unblocking moves an unassigned task—or one assigned to you or a person—to `ready`. A task assigned to an agent profile starts instead: it dispatches, asks before relaunching a gone agent, or sends the replies to its running agent. [Dispatch](/docs/dispatch/#dispatch).
 - `ctrl+s` outside the box, with nothing typed, unblocks the same way.
 - `r` on a blocked board row opens the same box under the row.
 - The box belongs to the block it opened on. If that block closes or is replaced elsewhere, saving refuses and keeps your draft.
@@ -147,7 +147,7 @@ w waiting on
 ───────────────────────────────────────────────────────────────────────────────────
 ```
 
-- The top line says who asked for the review, who it is on, and for how long: `@claude needs your review · 40m`, or `@claude needs a review from @pi · 1m`.
+- The top line names who asked for the review, who reviews it, and its age (`@claude needs your review · 40m` or `@claude needs a review from @pi · 1m`).
 - Below it come what was done, what is next, the checks, and your feedback. Checks are `✓` passed, `✗` failed, or `○` open.
 - Passed checks fold into a dim `N passed ▸` line. A check you pass stays in place until the page opens again, or until you fold the line.
 - The page opens on the first open check.
@@ -194,7 +194,7 @@ Hand an open block or review to someone else without touching the rest of it. On
 2. `←` / `→` or `↑` / `↓` move through the choices. Type to filter, or to give a name.
 3. `Enter` saves. `Esc` changes nothing.
 
-A typed name reads like an [assignee name](/docs/dispatch/#assignee-names): `you` and `me` are you, a profile's name is that agent, and anything else is kept as typed, such as `coordinator`. On a block, a task number such as `T202` makes it wait on that task.
+A typed name follows [assignee name](/docs/dispatch/#assignee-names) rules: `you` and `me` mean you, a profile name picks that agent, and any other text stays as typed (such as `ops`). On a block, a task number such as `T202` makes it wait on that task.
 
 - The block or review round stays the same: its text, checks, and replies are kept.
 - The top line keeps its sentence and its age, and names the new one: `@claude blocked on you · 42s` becomes `@claude blocked on @pi · 48s`.
@@ -204,7 +204,7 @@ A typed name reads like an [assignee name](/docs/dispatch/#assignee-names): `you
 
 ## Paper trail
 
-Below the steps, the paper trail lists who did what to the task, newest first. It opens collapsed as `PAPER TRAIL · 14 ▸`. Press `g`, or `Enter` on the heading, to expand it.
+Below the steps, the paper trail lists who did what to the task, newest first. It opens collapsed as `PAPER TRAIL · 14 ▸`. Press `g`, press `Enter` on the heading, or click the heading to expand it.
 
 - An agent's entries name its profile, such as `@claude`. Yours read `you`, or your [configured name](/docs/storage/#board-defaults).
 - The same entry by the same author within a minute groups into one: `3 steps checked`.
@@ -226,7 +226,7 @@ Below the steps, the paper trail lists who did what to the task, newest first. I
 | A closed block | `blocked on you · need creds · 1 reply ▸` |
 | A closed review round | `review round 2 · sent back · 1 failed ▸` |
 
-An expanded block shows who blocked it and when, the why, the needs, the options, every reply, and who closed it. An expanded review round shows who set it, who it was on, what was done, each check, what is next, and the feedback.
+An expanded block shows who blocked it and when, the why, the needs, the options, every reply, and who closed it. An expanded review round shows who set it, who it was on, what was done, each check, what is next, every feedback entry, and who closed it.
 
 ## Notes markdown
 

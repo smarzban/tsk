@@ -76,7 +76,7 @@ test("demo capture keeps an absolute project path verbatim", () => {
 test("the shared theme script is loaded once from the Starlight head", async () => {
   const config = await read("../astro.config.mjs");
   const themeSelect = await read("../src/components/ThemeSelect.astro");
-  assert.match(config, /attrs: \{ src: ['"]\/theme\.js['"] \}/);
+  assert.match(config, /attrs: \{ src: ['"]\/theme\.js['"], defer: true \}/);
   assert.doesNotMatch(themeSelect, /theme\.js/);
 });
 
@@ -187,7 +187,7 @@ test("demo matches the quick-add, peek, and group-toggle contracts", async () =>
 test("the saved theme survives a visit to the docs", async () => {
   const config = await read("../astro.config.mjs");
   const init = config.indexOf("var k='tsk-theme'");
-  const loader = config.indexOf("attrs: { src: '/theme.js' }");
+  const loader = config.indexOf("attrs: { src: '/theme.js', defer: true }");
   assert.ok(init > 0 && loader > init, "the inline theme init must run before theme.js");
   const theme = await read("../public/theme.js");
   assert.match(theme, /saved = localStorage\.getItem\(KEY\)/);
@@ -305,9 +305,10 @@ test("landing header uses a goto menu plus docs and github", async () => {
   assert.match(page, /href: '#demo', label: 'demo'/);
   assert.doesNotMatch(page, /href: '#keys'/);
   assert.doesNotMatch(page, /id="keys"/);
-  assert.ok(page.indexOf('id="why"') < page.indexOf('id="demo"'));
-  assert.ok(page.indexOf('id="demo"') < page.indexOf('id="board"'));
-  assert.ok(page.indexOf('id="board"') < page.indexOf('id="status"'));
+  assert.ok(page.indexOf('id="workflow"') < page.indexOf('id="demo"'));
+  assert.ok(page.indexOf('id="demo"') < page.indexOf('id="dispatch"'));
+  assert.ok(page.indexOf('id="dispatch"') < page.indexOf('id="status"'));
+  assert.doesNotMatch(page, /id="board"/);
   assert.doesNotMatch(page, /class="nav-demo"/);
   assert.doesNotMatch(page, /class="nav-icon"/);
   assert.match(page, /class="nav-text" href="\/docs\/">docs</);
@@ -392,7 +393,8 @@ test("landing agents section points at markdown twins", async () => {
   assert.match(page, /https:\/\/gettsk\.sh\/docs\/cli\.md/);
   assert.match(page, /https:\/\/gettsk\.sh\/docs\/agents\.md/);
   assert.doesNotMatch(page, /gettsk\.sh\/llms\.txt/);
-  assert.match(page, /class="cli-side"[\s\S]*tsk setup grok/);
+  assert.match(page, /class="cli-side"[\s\S]*data-setup-cycle/);
+  assert.match(page, /SETUP_AGENTS = \[[^\]]*'grok'/);
   assert.match(page, /class="cli-main"[\s\S]*id="agents"/);
   assert.doesNotMatch(page, /Hand it to your agent/);
   assert.match(page, /id="agents" aria-labelledby="agents-heading"/);
@@ -437,4 +439,22 @@ test("every GitHub link carries the star count, refreshed by one script", async 
   assert.deepEqual([0, 223, 999, 1000, 1290, 9999, 12345].map(formatStars), [
     "0", "223", "999", "1k", "1.2k", "9.9k", "12k",
   ]);
+});
+
+test("copy handlers strip both Unix and PowerShell prompts and restore original labels", async () => {
+  const landing = await read("../public/landing.js");
+  const docsCopy = await read("../public/docs-copy.js");
+  assert.match(landing, /PS>/);
+  assert.match(landing, /btn\.dataset\.label/);
+  assert.match(docsCopy, /btn\.textContent = ok \? "copied"/);
+  assert.match(docsCopy, /btn\.dataset\.label/);
+});
+
+test("landing CLI sample and dispatch band stay accurate", async () => {
+  const page = await read("../src/pages/index.astro");
+  assert.match(page, /32 Draft release notes #release · steps 0\/1/);
+  assert.match(page, /title, project, thread, assignee, base, and due/);
+  assert.match(page, /id="dispatch"/);
+  assert.doesNotMatch(page, /id="coming-soon"/);
+  assert.match(page, /href="\/docs\/dispatch\/"/);
 });

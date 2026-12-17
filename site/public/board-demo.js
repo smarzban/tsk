@@ -69,8 +69,7 @@ import { parseCapture } from "./capture.js";
         thread: "auth",
         assignee: "claude",
         dispatch: {
-          worktree:
-            "~/.tsk/worktrees/launchpad/tsk-t12-rotate-refresh-tokens",
+          worktree: "~/.tsk/worktrees/launchpad/tsk-t12-rotate-refresh-tokens",
           branch: "tsk/t12-rotate-refresh-tokens",
           base: "origin/main",
           baseCommit: "4f9c2e1",
@@ -504,6 +503,7 @@ import { parseCapture } from "./capture.js";
     peekId: null,
     drawer: false,
     archivedOpen: false,
+    inboxOpen: true,
     page: false,
     editField: null,
     editDraft: "",
@@ -1208,11 +1208,12 @@ import { parseCapture } from "./capture.js";
   function foldAllGroups(form = state) {
     const { rows, layout, archivedId, drawer } = foldContext(form);
     const groups = rows.filter((row) => row.kind === "group");
-    const hasInbox = form === state && rows.some((row) => row.kind === "inbox");
+    const hasInbox = rows.some((row) => row.kind === "inbox");
     const hasArchived = drawer && rows.some((row) => row.kind === "archived");
+    const inboxId = form === preview ? "nav:preview-inbox" : "nav:inbox";
     const fold =
       groups.some((row) => !row.collapsed) ||
-      (hasInbox && state.inboxOpen) ||
+      (hasInbox && form.inboxOpen) ||
       (hasArchived && form.archivedOpen);
     clearMarks(form);
     form.peekId = null;
@@ -1227,9 +1228,9 @@ import { parseCapture } from "./capture.js";
       for (const key of [...layout.folded])
         if (key.startsWith("inbox:")) layout.folded.delete(key);
     if (hasInbox) {
-      if (fold && state.inboxOpen && taskById(id)?.status === "open")
-        state.selectedId = "nav:inbox";
-      state.inboxOpen = !fold;
+      if (fold && form.inboxOpen && taskById(id)?.status === "open")
+        form.selectedId = inboxId;
+      form.inboxOpen = !fold;
     }
     if (hasArchived) {
       if (fold && form.archivedOpen && taskById(id)?.archived)
@@ -1241,7 +1242,7 @@ import { parseCapture } from "./capture.js";
   // or null off a header.
   function headerFolded(row, form = state) {
     if (row?.kind === "group") return row.collapsed;
-    if (row?.kind === "inbox") return !state.inboxOpen;
+    if (row?.kind === "inbox") return !form.inboxOpen;
     if (row?.kind === "archived") return !form.archivedOpen;
     return null;
   }
@@ -1255,7 +1256,7 @@ import { parseCapture } from "./capture.js";
       const { layout } = foldContext(form);
       if (fold) layout.folded.add(row.collapseKey);
       else layout.folded.delete(row.collapseKey);
-    } else if (row.kind === "inbox") state.inboxOpen = !fold;
+    } else if (row.kind === "inbox") form.inboxOpen = !fold;
     else form.archivedOpen = !fold;
     return true;
   }
@@ -1293,7 +1294,12 @@ import { parseCapture } from "./capture.js";
   }
 
   // The project orders, as the picker lists them, and the Projects view header's words.
-  const PROJECT_SORTS = ["name A–Z", "name Z–A", "newest first", "oldest first"];
+  const PROJECT_SORTS = [
+    "name A–Z",
+    "name Z–A",
+    "newest first",
+    "oldest first",
+  ];
   const PROJECT_SORT_WORDS = {
     "name A–Z": "name",
     "name Z–A": "name Z–A",
@@ -1305,7 +1311,9 @@ import { parseCapture } from "./capture.js";
   function sortProjects(names) {
     const first = (name) =>
       Math.min(
-        ...state.tasks.filter((t) => t.project === name).map((t) => t.createdAt),
+        ...state.tasks
+          .filter((t) => t.project === name)
+          .map((t) => t.createdAt),
       );
     const byName = (a, b) =>
       byteOrder(a.toLowerCase(), b.toLowerCase()) || byteOrder(a, b);
@@ -1452,6 +1460,7 @@ import { parseCapture } from "./capture.js";
       motion: live.filter(inMotion).sort(byStatusChange),
       need: live.filter(needsYou).sort(byStatusChange),
       ready: live.filter((task) => task.status === "ready").sort(byCreated),
+      inbox: live.filter((task) => task.status === "open").sort(byCreated),
       done: done.filter((task) => task.status === "done").sort(byStatusChange),
     };
   }
@@ -1492,9 +1501,19 @@ import { parseCapture } from "./capture.js";
       pushHeader("IN MOTION", v.motion.length);
       arranged(v.motion, "motion");
     }
-    if (v.ready.length || !preview.searchQuery.trim())
-      pushHeader("ON DECK", v.ready.length);
+    if (v.ready.length || v.inbox.length || !preview.searchQuery.trim())
+      pushHeader("ON DECK", v.ready.length + v.inbox.length);
     arranged(v.ready, "deck");
+    if (v.inbox.length) {
+      rows.push({
+        kind: "inbox",
+        label: "inbox",
+        count: v.inbox.length,
+        selectable: true,
+        id: "nav:preview-inbox",
+      });
+      if (preview.inboxOpen) arranged(v.inbox, "inbox");
+    }
     if (preview.drawer) {
       if (v.done.length) pushHeader("DONE", v.done.length);
       v.done.forEach((task) => pushTask(task));
@@ -1693,13 +1712,13 @@ import { parseCapture } from "./capture.js";
   }
 
   let renderColumns = null;
+  const measureCtx = document.createElement("canvas").getContext("2d");
+
   function terminalColumns() {
     if (renderColumns !== null) return renderColumns;
     const style = getComputedStyle(root);
-    const canvas = document.createElement("canvas");
-    const context = canvas.getContext("2d");
-    context.font = `${style.fontSize} ${style.fontFamily}`;
-    const cell = context.measureText("0").width;
+    measureCtx.font = `${style.fontSize} ${style.fontFamily}`;
+    const cell = measureCtx.measureText("0").width;
     const padding =
       parseFloat(style.paddingLeft) + parseFloat(style.paddingRight);
     return Math.round((root.clientWidth - padding) / cell);
@@ -2424,47 +2443,45 @@ import { parseCapture } from "./capture.js";
       ? previewSetStatus(status)
       : setStatus(status);
 
+  function matchesSubsequence(text, query) {
+    if (!query) return true;
+    const hay = text.toLowerCase();
+    let i = 0;
+    for (const ch of query) {
+      i = hay.indexOf(ch, i);
+      if (i < 0) return false;
+      i += 1;
+    }
+    return true;
+  }
+
   function paletteCommands() {
     const q = state.paletteQ.trim().toLowerCase();
+    const previewActive = projectsPreviewFocused() || projectsPreviewPage();
+    const activeTask = previewActive ? previewTask() : selectedTask();
+    const activeSteps = previewActive ? previewSteps : steps;
+    const activeDrawer = previewActive ? preview.drawer : state.drawer;
     const all = [
-      {
-        id: "open",
-        label: "set status: open",
-        run: () => paletteStatus("open"),
-      },
-      {
-        id: "ready",
-        label: "set status: ready",
-        run: () => paletteStatus("ready"),
-      },
-      {
-        id: "started",
-        label: "set status: started",
-        run: () => paletteStatus("started"),
-      },
-      {
-        id: "blocked",
-        label: "set status: blocked",
-        run: () => paletteStatus("blocked"),
-      },
-      {
-        id: "review",
-        label: "set status: review",
-        run: () => paletteStatus("review"),
-      },
-      {
-        id: "done",
-        label: "set status: done",
-        run: () => paletteStatus("done"),
-      },
-      { id: "desk", label: "go desk", run: () => goTab("desk") },
-      { id: "projects", label: "go projects", run: () => goTab("projects") },
-      {
-        id: "project",
-        label: "go last project",
-        run: () => goTab("project"),
-      },
       { id: "capture", label: "add task", run: () => openQuickAdd() },
+      {
+        id: "undo",
+        label: "undo",
+        run: () => (previewActive ? previewUndoDelete() : undoDelete()),
+      },
+      {
+        id: "drawer",
+        label: activeDrawer ? "hide done drawer" : "show done drawer",
+        run: () => {
+          if (previewActive) {
+            clearMarks(preview);
+            preview.drawer = !preview.drawer;
+            ensurePreviewSelection();
+          } else {
+            clearMarks();
+            state.drawer = !state.drawer;
+          }
+        },
+      },
       {
         id: "help",
         label: "show all keys",
@@ -2475,6 +2492,86 @@ import { parseCapture } from "./capture.js";
       },
       { id: "reset", label: "reset demo", run: resetDemo },
     ];
+    if (activeTask && (!projectsOverview() || previewActive)) {
+      all.push(
+        {
+          id: "open",
+          label: "set status: open",
+          run: () => paletteStatus("open"),
+        },
+        {
+          id: "ready",
+          label: "set status: ready",
+          run: () => paletteStatus("ready"),
+        },
+        {
+          id: "started",
+          label: "set status: started",
+          run: () => paletteStatus("started"),
+        },
+        {
+          id: "blocked",
+          label: "set status: blocked",
+          run: () => paletteStatus("blocked"),
+        },
+        {
+          id: "review",
+          label: "set status: review",
+          run: () => paletteStatus("review"),
+        },
+        {
+          id: "done",
+          label: "set status: done",
+          run: () => paletteStatus("done"),
+        },
+        {
+          id: "notes",
+          label: "edit notes",
+          run: () => {
+            if (previewActive) openPreviewTaskPage("notes");
+            else openFullPage("notes");
+          },
+        },
+        {
+          id: "delete",
+          label: "delete task",
+          run: () =>
+            previewActive ? previewDeleteSelected() : deleteSelected(),
+        },
+      );
+    }
+    if (
+      (taskFocus() || projectsPreviewPage()) &&
+      activeTask &&
+      activeSteps.selected &&
+      !activeSteps.editor
+    ) {
+      all.push(
+        {
+          id: "step-up",
+          label: "move step up",
+          run: () => {
+            activeSteps.move(activeTask, -1);
+          },
+        },
+        {
+          id: "step-down",
+          label: "move step down",
+          run: () => {
+            activeSteps.move(activeTask, 1);
+          },
+        },
+      );
+    }
+    all.push(
+      { id: "desk", label: "go desk", run: () => goTab("desk") },
+      { id: "projects", label: "go projects", run: () => goTab("projects") },
+      {
+        id: "project",
+        label: "go last project",
+        run: () => goTab("project"),
+      },
+    );
     if (!projectsOverview() || projectsPreviewFocused()) {
       all.push(
         {
@@ -2501,11 +2598,20 @@ import { parseCapture } from "./capture.js";
           run: toggleMessages,
         },
       );
+    } else if (projectsOverview()) {
+      all.push({
+        id: "sort-by",
+        label: "sort by…",
+        run: () => openLayoutPicker("sort"),
+      });
     }
     if (!state.focusProject && state.tab === "projects") {
       all.push({ id: "groups", label: "toggle groups", run: toggleAllGroups });
     }
-    return all.filter((c) => !q || c.label.includes(q) || c.id.includes(q));
+    return all.filter(
+      (c) =>
+        !q || matchesSubsequence(c.label, q) || matchesSubsequence(c.id, q),
+    );
   }
 
   // Put a task back exactly as `saved` was: fields added since (a status time, a trail
@@ -2893,6 +2999,7 @@ import { parseCapture } from "./capture.js";
     preview.peekId = null;
     preview.drawer = false;
     preview.archivedOpen = false;
+    preview.inboxOpen = true;
     preview.page = false;
     preview.editField = null;
     preview.editDraft = "";
@@ -3239,7 +3346,7 @@ import { parseCapture } from "./capture.js";
       return false;
     }
     const id = `n${state.nextId++}`;
-    const now = Date.now();
+    const now = clock();
     const task = {
       id,
       number: state.nextNumber++,
@@ -3625,7 +3732,24 @@ import { parseCapture } from "./capture.js";
         "delete step, press twice (task page)",
         "remove checklist",
       ],
-      ["create & edit", "+", "add task", "task capture create quick-add"],
+      [
+        "create & edit",
+        "+",
+        "add task (!p !t !a !b !d !w)",
+        "task capture create quick-add due after",
+      ],
+      [
+        "create & edit",
+        "enter / shift+enter",
+        "add task / add another (quick-add)",
+        "quick-add capture",
+      ],
+      [
+        "create & edit",
+        "tab (quick-add)",
+        "expand to full draft with notes",
+        "quick-add details",
+      ],
       ["create & edit", "e", "edit title", "task editing rename"],
       [
         "create & edit",
@@ -3667,6 +3791,18 @@ import { parseCapture } from "./capture.js";
       ["views & find", "1", "open desk", "switch view navigate board"],
       ["views & find", "2", "open last project", "switch view navigate board"],
       ["views & find", "3", "open projects", "switch view navigate board"],
+      [
+        "pickers & editing",
+        "s (project picker)",
+        "cycle project sort order",
+        "picker sort name newest oldest",
+      ],
+      [
+        "pickers & editing",
+        "tab / ← / →",
+        "switch filter / view tabs",
+        "picker threads projects assignees",
+      ],
       ["pickers & editing", "tab", "go to next field (editing)", "form move"],
       [
         "pickers & editing",
@@ -3889,6 +4025,7 @@ import { parseCapture } from "./capture.js";
       return `<div class="tsk-overlay"><div class="dim">no task</div><div class="dim">  select a task to preview it here</div></div>`;
     }
     pageSteps.bind(task);
+    const statusLabel = task.archived ? "archived" : task.status;
     const stateSlot = pageSteps.editor
       ? "editing step"
       : pageSteps.dirty
@@ -3896,8 +4033,8 @@ import { parseCapture } from "./capture.js";
         : editing
           ? `editing ${editing}`
           : narrow
-            ? task.status
-            : `${task.status} · ${project}`;
+            ? statusLabel
+            : `${statusLabel} · ${project}`;
     const headTitle =
       editing === "title"
         ? `<input class="tsk-field" id="${editId}" value="${esc(editDraft)}" />`
@@ -3961,9 +4098,20 @@ import { parseCapture } from "./capture.js";
     // Match the TUI's pinned, wrapped footer, including bases without a repo/default lookup.
     const base =
       task.base || (task.project && !fixture ? "main (default)" : "default");
+    const afterIds = (task.after || []).filter((n) => liveTask(n));
+    const beforeIds = beforeNumbers(task);
     const parts = [
       task.assignee && { field: "assignee", text: `@${task.assignee}` },
       { field: "base", text: `⎇ ${base}` },
+      task.due && { field: "due", text: `due ${task.due}` },
+      afterIds.length && {
+        field: "after",
+        text: `after ${taskList(afterIds)}`,
+      },
+      beforeIds.length && {
+        field: "before",
+        text: `before ${taskList(beforeIds)}`,
+      },
       (task.thread || editing === "thread") && {
         field: "thread",
         text: task.thread ? `#${task.thread}` : "thread",
@@ -4045,6 +4193,11 @@ import { parseCapture } from "./capture.js";
       .map((row) => {
         if (row.kind === "section")
           return `<div class="tsk-sec"><span class="sec">${esc(row.label)}</span><span class="rule" aria-hidden="true"></span><span class="count">${row.count}</span></div>`;
+        if (row.kind === "inbox") {
+          const mark = preview.inboxOpen ? "▾" : "▸";
+          const selected = row.id === preview.selectedId;
+          return `<button type="button" class="tsk-group tsk-inbox" data-preview-inbox="1"><span>${mark}</span> <span class="sec">${selected ? "<strong>inbox</strong>" : "inbox"}</span> · <span class="count">${row.count}</span></button>`;
+        }
         if (row.kind === "archived") {
           const mark = preview.archivedOpen ? "▾" : "▸";
           const selected = row.id === preview.selectedId;
@@ -4273,6 +4426,11 @@ import { parseCapture } from "./capture.js";
           const selected = row.id === state.selectedId;
           return `<button type="button" class="tsk-group tsk-inbox" data-inbox-header="1"><span>${mark}</span> <span class="sec">${selected ? "<strong>inbox</strong>" : "inbox"}</span> · <span class="count">${row.count}</span></button>`;
         }
+        if (row.kind === "inbox") {
+          const mark = preview.inboxOpen ? "▾" : "▸";
+          const selected = row.id === preview.selectedId;
+          return `<button type="button" class="tsk-group tsk-inbox" data-preview-inbox="1"><span>${mark}</span> <span class="sec">${selected ? "<strong>inbox</strong>" : "inbox"}</span> · <span class="count">${row.count}</span></button>`;
+        }
         if (row.kind === "archived") {
           const mark = state.archivedOpen ? "▾" : "▸";
           const selected = row.id === state.selectedId;
@@ -4422,7 +4580,7 @@ import { parseCapture } from "./capture.js";
                 ? esc(state.refuse)
                 : verbBar(
                     [
-                      verb("ctrl+enter", "save", 0, "save-expanded"),
+                      verb("shift+enter", "save", 0, "save-expanded"),
                       verb("tab", "next field", 1, "next-field"),
                       verb("esc", "one-line draft", 0, "collapse"),
                     ],
@@ -4430,7 +4588,7 @@ import { parseCapture } from "./capture.js";
                   )
             }</div>`
           : state.overlay === "search"
-            ? `<div class="tsk-input-row"><span class="tsk-prompt">/</span><input class="tsk-field" id="tsk-project-search" value="${esc(searchOwner().searchQuery)}" placeholder="${projectsOverview() && !projectsPreviewFocused() ? "search projects" : "search tasks"}" autocomplete="off" /><span class="cursor">█</span></div>
+            ? `<div class="tsk-input-row"><span class="tsk-prompt">/</span><input class="tsk-field" id="tsk-project-search" value="${esc(searchOwner().searchQuery)}" placeholder="${projectsOverview() && !projectsPreviewFocused() ? "search projects…" : "search tasks…"}" autocomplete="off" /><span class="cursor">█</span></div>
              <div class="foot dim tsk-verbs">${verbBar(
                [
                  verb("enter", "pin", 0, "pin"),
@@ -5043,7 +5201,7 @@ import { parseCapture } from "./capture.js";
       render();
       return true;
     }
-    if (bare && e.key === "z") {
+    if (bare && (e.key === "z" || e.key === "D")) {
       e.preventDefault();
       clearMarks(preview);
       preview.drawer = !preview.drawer;
@@ -5198,7 +5356,7 @@ import { parseCapture } from "./capture.js";
           render();
           return;
         }
-        if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+        if ((e.shiftKey || e.ctrlKey || e.metaKey) && e.key === "Enter") {
           e.preventDefault();
           saveExpandedDraft();
           render();
@@ -5582,7 +5740,8 @@ import { parseCapture } from "./capture.js";
         const name = opts[state.pickerI];
         state.projectSort =
           PROJECT_SORTS[
-            (PROJECT_SORTS.indexOf(state.projectSort) + 1) % PROJECT_SORTS.length
+            (PROJECT_SORTS.indexOf(state.projectSort) + 1) %
+              PROJECT_SORTS.length
           ];
         state.pickerI = Math.max(0, pickerOptions().indexOf(name));
         render();
@@ -5595,19 +5754,9 @@ import { parseCapture } from "./capture.js";
       taskPageActive &&
       !e.altKey &&
       !e.ctrlKey &&
-      [
-        "j",
-        "k",
-        "ArrowDown",
-        "ArrowUp",
-        "1",
-        "2",
-        "3",
-        "+",
-        "z",
-        "D",
-        ":",
-      ].includes(e.key)
+      ["j", "k", "ArrowDown", "ArrowUp", "1", "2", "3", "+", "z", "D"].includes(
+        e.key,
+      )
     ) {
       e.preventDefault();
       return;
@@ -5938,7 +6087,7 @@ import { parseCapture } from "./capture.js";
     // Any click off a fold header disarms a pending header double-click.
     if (
       !e.target.closest(
-        "[data-collapse], [data-preview-collapse], [data-inbox-header], [data-archived-header], [data-preview-archived]",
+        "[data-collapse], [data-preview-collapse], [data-inbox-header], [data-archived-header], [data-preview-inbox], [data-preview-archived]",
       )
     )
       lastGroupClick = { key: null, at: 0 };
@@ -6120,6 +6269,14 @@ import { parseCapture } from "./capture.js";
     if (previewGroupHeader && projectsPreviewActive()) {
       if (state.stage === "split") stageRight();
       groupHeaderClick(previewGroupHeader.dataset.previewCollapse, preview);
+      render();
+      return;
+    }
+    const previewInboxHeader = e.target.closest("[data-preview-inbox]");
+    if (previewInboxHeader && projectsPreviewActive()) {
+      if (state.stage === "split") stageRight();
+      headerClick((item) => item.kind === "inbox", preview);
+      ensurePreviewSelection();
       render();
       return;
     }
@@ -6417,7 +6574,101 @@ import { parseCapture } from "./capture.js";
     if (state.overlay !== "quick") state.overlay = null;
     render();
   });
-  new ResizeObserver(() => render()).observe(root);
+  frame.addEventListener("tsk:reset", () => {
+    resetDemo();
+    render();
+  });
+  let agentSimStep = 0;
+  frame.addEventListener("tsk:agent-sim", () => {
+    const existing = state.tasks.find(
+      (t) => t.title === "Make webhook delivery idempotent" && !t.archived,
+    );
+    const now = clock();
+    if (!existing || agentSimStep % 3 === 0) {
+      const id = `n${state.nextId++}`;
+      const num = state.nextNumber++;
+      state.tasks.unshift({
+        id,
+        number: num,
+        title: "Verify webhook retry backoff on 429s",
+        notes:
+          "Added by coding agent via `tsk add`: confirm exponential backoff and jitter when upstream returns 429.",
+        status: "open",
+        project: "launchpad",
+        thread: "api",
+        assignee: "claude",
+        steps: [
+          { id: `${id}-s1`, text: "Simulate 429 burst in tests", done: false },
+          { id: `${id}-s2`, text: "Cap retry window at 30s", done: false },
+        ],
+        archived: false,
+        createdAt: now,
+        updatedAt: now,
+      });
+      openProject("launchpad");
+      state.inboxOpen = true;
+      state.selectedId = id;
+      state.flashId = id;
+      state.message = `agent ran tsk add · T${num} landed in inbox`;
+    } else if (agentSimStep % 3 === 1) {
+      existing.status = "started";
+      existing.updatedAt = now;
+      if (existing.steps?.[0]) existing.steps[0].done = true;
+      openProject("launchpad");
+      state.selectedId = existing.id;
+      state.flashId = existing.id;
+      state.message = `agent ran tsk status T${existing.number} started · step 1 checked`;
+    } else {
+      existing.status = "review";
+      existing.updatedAt = now;
+      existing.block = {
+        kind: "review",
+        done: "Deduplicated webhook events and added concurrent retry test",
+        checks: [
+          {
+            text: "Duplicate deliveries apply side effects once",
+            state: "open",
+          },
+          { text: "Concurrent retries stay idempotent", state: "open" },
+        ],
+        round: 1,
+        by: "claude",
+        at: now,
+      };
+      goTab("desk");
+      state.selectedId = existing.id;
+      state.flashId = existing.id;
+      state.message = `agent ran tsk status T${existing.number} review · moved to NEEDS YOU`;
+    }
+    agentSimStep += 1;
+    render();
+    window.setTimeout(() => {
+      state.flashId = null;
+      render();
+    }, 900);
+  });
+  let lastWidth = root.clientWidth;
+  let lastCols = terminalColumns();
+  let resizeFrame = 0;
+  new ResizeObserver(() => {
+    const nextWidth = root.clientWidth;
+    const nextCols = terminalColumns();
+    if (nextWidth === lastWidth && nextCols === lastCols) return;
+    lastWidth = nextWidth;
+    lastCols = nextCols;
+    if (resizeFrame) return;
+    resizeFrame = window.requestAnimationFrame(() => {
+      resizeFrame = 0;
+      render();
+    });
+  }).observe(root);
+  document.fonts?.ready?.then(() => {
+    const nextCols = terminalColumns();
+    if (nextCols !== lastCols) {
+      lastCols = nextCols;
+      render();
+    }
+  });
   frame.addEventListener("focusin", () => frame.classList.add("is-focused"));
   frame.addEventListener("focusout", (e) => {
     if (!frame.contains(e.relatedTarget)) frame.classList.remove("is-focused");

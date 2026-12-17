@@ -13,37 +13,68 @@ const ICON_DOCS =
 const ICON_GITHUB =
   '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 .3a12 12 0 0 0-3.8 23.4c.6.1.8-.3.8-.6v-2c-3.3.7-4-1.6-4-1.6-.6-1.4-1.4-1.8-1.4-1.8-1-.7.1-.7.1-.7 1.2.1 1.8 1.2 1.8 1.2 1 1.8 2.8 1.3 3.5 1 .1-.8.4-1.3.7-1.6-2.7-.3-5.5-1.3-5.5-5.9 0-1.3.5-2.4 1.2-3.2-.1-.3-.5-1.5.1-3.2 0 0 1-.3 3.3 1.2a11.5 11.5 0 0 1 6 0c2.3-1.5 3.3-1.2 3.3-1.2.7 1.7.2 2.9.1 3.2.8.8 1.2 1.9 1.2 3.2 0 4.6-2.8 5.6-5.5 5.9.4.4.8 1.1.8 2.2v3.3c0 .3.2.7.8.6A12 12 0 0 0 12 .3z"/></svg>';
 const PAGE_JUMPS = [
-  { href: '#install', label: 'install' },
+  { href: '#workflow', label: 'workflow' },
   { href: '#demo', label: 'demo' },
-  { href: '#board', label: 'board' },
+  { href: '#dispatch', label: 'dispatch' },
+  { href: '#status', label: 'status' },
   { href: '#cli', label: 'cli' },
   { href: '#agents', label: 'agents' },
+  { href: '#install', label: 'install' },
 ];
+const AGENT_BOOTSTRAP =
+  'Use tsk for my task board. Run `tsk guide` and follow it; if tsk is not installed, read https://gettsk.sh/docs/agents.md and ask me before installing.';
+const HERO_INSTALLS = [
+  {
+    id: 'sh',
+    label: 'sh',
+    prompt: '$',
+    cmd: 'curl -fsSL https://gettsk.sh/install.sh | sh',
+  },
+  {
+    id: 'agent',
+    label: 'agent',
+    prompt: '',
+    cmd: AGENT_BOOTSTRAP,
+  },
+  {
+    id: 'brew',
+    label: 'brew',
+    prompt: '$',
+    cmd: 'brew install smarzban/tap/tsk',
+  },
+  {
+    id: 'ps1',
+    label: 'windows',
+    prompt: 'PS>',
+    cmd: 'irm https://www.gettsk.sh/install.ps1 | iex',
+  },
+];
+const SETUP_AGENTS = ['claude', 'codex', 'cursor', 'pi', 'opencode', 'grok', 'omp'];
 const BOARD_PINS = [
   {
     n: 1,
     title: 'Three tabs, always on screen.',
-    body: '<b>desk</b> gathers work across every project. The middle tab is your selected project; <kbd>p</kbd> picks a different one. <b>projects</b> is the index of them all. <kbd>1</kbd>, <kbd>2</kbd>, <kbd>3</kbd> jump between them; the active tab is underlined.',
+    body: '<b>desk</b> gathers work across every project. The middle tab is your selected project (<kbd>p</kbd> switches it), and <b>projects</b> is the full index. Press <kbd>1</kbd>, <kbd>2</kbd>, or <kbd>3</kbd> to jump between them.',
   },
   {
     n: 2,
     title: 'NEEDS YOU.',
-    body: 'Work blocked on you or waiting for your review comes first. The <b>desk</b> gathers it from every project; a project board shows its own. A dim line under the row carries the asker\'s words (<code>@claude: the client id from the provider · 2h</code>). Work waiting on someone else sits in IN MOTION as <code>□</code>, labelled <code>waiting on T202</code>.',
+    body: 'Work blocked on you or awaiting your review comes first, with the asker\'s words right under the row (<code>@claude: the client id from the provider · 2h</code>). Work waiting on someone else sits in IN MOTION as <code>□</code>, labelled <code>waiting on T202</code>.',
   },
   {
     n: 3,
     title: 'A task.',
-    body: 'A selection arrow, the status glyph, a dim <code>T</code> number you can click to copy, then the title, wrapped and never cut.',
+    body: 'A selection arrow, status glyph, clickable <code>T</code> number to copy the ID, and a title that wraps instead of truncating.',
   },
   {
     n: 4,
     title: 'Peek.',
-    body: 'Below 110 columns, <kbd>→</kbd>, <kbd>l</kbd>, or a click shows up to five wrapped note lines under the task. Wide, those keys or a click open the task page beside the board instead. <kbd>←</kbd> or <kbd>h</kbd> closes it; <kbd>Enter</kbd> opens the full page.',
+    body: 'Below 110 columns, <kbd>→</kbd>, <kbd>l</kbd>, or a click shows up to five wrapped note lines under the row. At 110 columns or wider, it opens the task page beside the board. <kbd>←</kbd> or <kbd>h</kbd> closes it; <kbd>Enter</kbd> opens full screen.',
   },
   {
     n: 5,
     title: 'Your loose backlog.',
-    body: 'On the <b>desk</b>, ON DECK holds only tasks without a project: picked <code>ready</code> tasks first, then the <code>inbox</code> of <code>open</code> tasks. Each project keeps its backlog on its own board.',
+    body: 'On the <b>desk</b>, ON DECK holds tasks without a project: picked <code>ready</code> tasks first, then the <code>open</code> inbox. Each project keeps its own backlog on its tab.',
   },
 ];
 const pinLabel = (n) => {
@@ -116,7 +147,7 @@ const softwareApplication = {
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
-      href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:ital,wght@0,400;0,500;0,700;0,800;1,400&display=swap"
+      href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:ital,wght@0,400..800;1,400&display=swap"
       rel="stylesheet"
     />
     <link rel="icon" href="/icon-dark.svg" type="image/svg+xml" />
@@ -206,13 +237,26 @@ const softwareApplication = {
               A task board<br />for you and<br />your agents<span class="block-cursor" aria-hidden="true"></span>
             </h1>
             <p class="lede">
-              One board where you both plan, pick up work, and move it through
-              <b>open</b>, <b>ready</b>, <b>started</b>, <b>blocked</b>, <b>review</b>, <b>done</b>.
-              You and your agents can create, edit, and complete tasks.
+              One board where you both plan, pick up work, and ship it together.
+              You and your agents can create, edit, review, and complete tasks.
             </p>
-            <div class="hero-install">
+            <div class="hero-install" data-hero-install>
+              <div class="hero-install-tabs" role="group" aria-label="Install method">
+                {HERO_INSTALLS.map((item, idx) => (
+                  <button
+                    type="button"
+                    class="hero-install-tab"
+                    data-hero-method={item.id}
+                    data-hero-prompt={item.prompt}
+                    data-hero-cmd={item.cmd}
+                    aria-pressed={idx === 0 ? 'true' : 'false'}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
               <div class="shell-wrap">
-                <pre class="shell" data-copy-source><span class="prompt">$</span> curl -fsSL https://gettsk.sh/install.sh | sh</pre>
+                <pre class="shell" data-copy-source data-hero-shell><span class="prompt" data-hero-shell-prompt>$ </span><span data-hero-shell-cmd>curl -fsSL https://gettsk.sh/install.sh | sh</span></pre>
                 <button type="button" class="copy" data-copy aria-label="Copy install command">copy</button>
               </div>
               <p class="hero-install-meta">
@@ -238,8 +282,8 @@ const softwareApplication = {
                 <span class="l">▸ <span class="glyph">▲</span> <span class="tid">T31</span> <span class="sel-text">Review the release checklist</span></span>
                 <button type="button" class="pin" data-pin="3" aria-label={pinLabel(3)} aria-controls="pin-card" aria-expanded="false">3</button>
               </div>
-              <div class="s-row s-peek"><span class="l dim">  │ Steps live on the task page. Notes wrap, never truncate.</span></div>
-              <div class="s-row s-peek"><span class="l dim">  └─ tsk</span>
+              <div class="s-row s-peek"><span class="l dim">    │ Steps live on the task page. Notes wrap, never truncate.</span></div>
+              <div class="s-row s-peek"><span class="l dim">    └─ tsk</span>
                 <button type="button" class="pin" data-pin="4" aria-label={pinLabel(4)} aria-controls="pin-card" aria-expanded="false">4</button>
               </div>
               <div class="s-row s-task">
@@ -264,7 +308,7 @@ const softwareApplication = {
               <div class="s-row s-task">
                 <span class="l"><span class="glyph">○</span> <span class="tid">T18</span> Global backlog note</span>
               </div>
-              <div class="s-row s-sub"><span class="sec">inbox</span><span class="count">2</span></div>
+              <div class="s-row s-sub"><span class="l"><span class="sec">▾ inbox</span><span class="dim"> · </span><span class="count">2</span></span></div>
               <div class="s-row s-task">
                 <span class="l"><span class="glyph">◌</span> <span class="tid">T24</span> Capture the loose idea</span>
               </div>
@@ -280,70 +324,66 @@ const softwareApplication = {
                 <span class="l meta">enter open · ctrl+d done · ctrl+b block · : commands · ? help</span>
               </div>
             </div>
-            {BOARD_PINS.map((pin) => (
-              <template data-pin-copy={pin.n}>
-                <b>{pin.title}</b>{" "}<Fragment set:html={pin.body} />
-              </template>
-            ))}
             <div class="pin-card" id="pin-card" aria-live="polite">
               <span class="pin-card-n" data-pin-n>1</span>
-              <div class="pin-card-body" data-pin-body>
-                <b>{BOARD_PINS[0].title}</b>{" "}<Fragment set:html={BOARD_PINS[0].body} />
+              <div class="pin-card-stack">
+                {BOARD_PINS.map((pin, idx) => (
+                  <div
+                    class:list={['pin-card-body', idx === 0 && 'is-on']}
+                    data-pin-panel={pin.n}
+                    aria-hidden={idx === 0 ? 'false' : 'true'}
+                  >
+                    <b>{pin.title}</b>{" "}<Fragment set:html={pin.body} />
+                  </div>
+                ))}
+              </div>
+              <div class="pin-card-nav" aria-label="Callout controls">
+                <button type="button" class="pin-step" data-pin-step="-1" aria-label="Previous callout">‹</button>
+                <span class="pin-step-count" data-pin-count>1/5</span>
+                <button type="button" class="pin-step" data-pin-step="1" aria-label="Next callout">›</button>
               </div>
             </div>
           </div>
         </div>
       </section>
 
-      <!-- ───────────────────────────── why ────────────────────────────── -->
-      <section class="band band-alt" id="why" aria-labelledby="why-heading">
+      <!-- ─────────────────────────── workflow ─────────────────────────── -->
+      <section class="band band-alt" id="workflow" aria-labelledby="workflow-heading">
         <div class="band-inner" data-reveal>
           <header class="band-head">
-            <span class="index">01 <span class="index-label">why</span></span>
-            <h2 id="why-heading">Not another to-do app.</h2>
+            <span class="index">01 <span class="index-label">workflow</span></span>
+            <h2 id="workflow-heading">From a thought to done.</h2>
             <p class="band-lede">
-              tsk is the shared surface between a developer and the agents working beside
-              them. It lives in the pane you already have open. No browser tab, no account,
-              no sync service.
+              Capture work in your terminal, hand it to an agent, and review what comes back on one shared board.
             </p>
           </header>
 
-          <div class="pillars">
-            <article class="pillar">
-              <h3>Capture never leaves the list.</h3>
+          <ol class="dispatch-steps" aria-label="How tsk works">
+            <li>
+              <span class="dim">01</span>
+              <h3>Capture it.</h3>
               <p>
-                <kbd>+</kbd> opens one line on the status row. <kbd>Enter</kbd> adds the task,
-                <kbd>shift+Enter</kbd> adds it and keeps the line open, <kbd>Tab</kbd> opens the full
-                draft. Six tokens in the title set the project, thread, assignee, base branch, due day,
-                and the tasks it runs after: <code>!p</code> <code>!t</code> <code>!a</code> <code>!b</code> <code>!d</code> <code>!w</code>.
+                Press <kbd>+</kbd>, type a title, then hit <kbd>Enter</kbd>. Add notes and steps
+                when you need them.
               </p>
-              <pre class="mini" aria-label="Quick-add example"><span class="prompt">+</span> Fix the flaky bench <span class="tok">!p</span> tsk <span class="tok">!t</span> ci<span class="cursor" aria-hidden="true">█</span>
-<span class="dim">enter add · tab notes · esc close</span></pre>
-            </article>
-
-            <article class="pillar">
-              <h3>Nothing completes itself.</h3>
+            </li>
+            <li>
+              <span class="dim">02</span>
+              <h3>Give them a task number.</h3>
               <p>
-                Every status change, archive, and delete needs <kbd>Ctrl</kbd>. Bare keys move,
-                open, and filter, so a stray keystroke cannot finish or delete work. Undo is one
-                chord away: <kbd>ctrl+u</kbd>.
+                Your agent reads the task and updates it from the CLI. In Herdr or Rex, start an
+                assigned task in a Git project to launch its agent in a separate worktree.
               </p>
-              <pre class="mini" aria-label="Verb bar"><span class="dim">enter</span> open · <span class="dim">ctrl+d</span> done · <span class="dim">ctrl+n</span> next ·
-<span class="dim">ctrl+o</span> inbox · <span class="dim">ctrl+b</span> block · <span class="dim">:</span> commands · <span class="dim">?</span> help</pre>
-            </article>
-
-            <article class="pillar">
-              <h3>One store. Everyone at the table.</h3>
+            </li>
+            <li>
+              <span class="dim">03</span>
+              <h3>See what needs your attention.</h3>
               <p>
-                You, the Herdr and Rex quick-capture popups, and your agents edit the same store. An agent
-                drops a plan in as JSON, the new tasks land in the inbox, and the open board
-                shows them live.
+                Questions and reviews rise to the top. Check the changes, ask for another pass, or
+                finish the task and clean up the merged worktree.
               </p>
-              <pre class="mini" aria-label="Three ways in"><span class="prompt">$</span> cat plan.json | tsk add
-<span class="dim">&#123;"created":[…],"existing":[],"failed":[]&#125;</span>
-<span class="prompt">$</span> herdr plugin action invoke quick-capture --plugin herdr-tsk</pre>
-            </article>
-          </div>
+            </li>
+          </ol>
         </div>
       </section>
 
@@ -351,7 +391,15 @@ const softwareApplication = {
       <section class="stage" id="demo" aria-labelledby="demo-heading">
 
         <div class="stage-inner">
-          <div class="demo-invitation"><h2 id="demo-heading">Try it. This board is yours to play with.</h2><p>Double-click a task to open it, check off a step, press + to add one, or press shift+M to mark several. Changes stay in this page; refresh to start over.</p></div>
+          <div class="demo-invitation">
+            <h2 id="demo-heading">Try it. This board is yours to play with.</h2>
+            <p class="demo-invitation-desktop">
+              Double-click a task to open it, tick a step, press <kbd>+</kbd> to add one, or press <kbd>shift+M</kbd> to mark several. Changes stay in this page; use <b>reset</b> anytime to start over.
+            </p>
+            <p class="demo-invitation-touch">
+              Tap a task to peek, double-tap to open it, or tap any action in the footer below. Changes stay in this page; tap <b>reset</b> to start over.
+            </p>
+          </div>
           <div
             class="pane"
             id="board-demo"
@@ -367,13 +415,17 @@ const softwareApplication = {
               </div>
               <span class="pane-cols" data-cols aria-live="polite"></span>
               <span class="pane-hint">
-                drag the divider · <kbd>j</kbd><kbd>k</kbd> move · <kbd>h</kbd><kbd>l</kbd> close or open ·
+                <span class="pane-hint-divider">drag the divider · </span><kbd>j</kbd><kbd>k</kbd> move · <kbd>h</kbd><kbd>l</kbd> close or open ·
                 <kbd>+</kbd> add · <kbd>?</kbd> help
               </span>
+              <button type="button" class="pane-reset" data-demo-reset aria-label="Reset demo board">reset</button>
             </div>
             <div class="split is-full" data-split>
-              <aside class="agent" aria-label="A coding agent session beside the board, static example">
-                <div class="agent-bar"><span><b>coding agent</b> · ~/work/launchpad</span><span>static example</span></div>
+              <aside class="agent" aria-label="A coding agent session beside the board">
+                <div class="agent-bar">
+                  <span><b>coding agent</b> · ~/work/launchpad</span>
+                  <button type="button" class="agent-sim" data-agent-sim>run example</button>
+                </div>
                 <div class="agent-body">
                   <p class="agent-line you">webhook retries are applying the same event twice. investigate and add a task.</p>
                   <p class="agent-line say">The handler applies side effects before recording the event ID. Concurrent retries can both get through.</p>
@@ -402,55 +454,26 @@ const softwareApplication = {
         </div>
       </section>
 
-      <!-- ──────────────────────────── board ───────────────────────────── -->
-      <section class="band" id="board" aria-labelledby="board-heading">
+      <!-- ─────────────────────────── dispatch ─────────────────────────── -->
+      <section class="band" id="dispatch" aria-labelledby="dispatch-heading">
         <div class="band-inner" data-reveal>
           <header class="band-head">
-            <span class="index">02 <span class="index-label">board</span></span>
-            <h2 id="board-heading">One list, ordered by urgency.</h2>
+            <span class="index">02 <span class="index-label">dispatch</span></span>
+            <h2 id="dispatch-heading">From task to implementation.</h2>
             <p class="band-lede">
-              Inside Git, the board opens on the repo’s project. Outside Git, it opens on the
-              <b>desk</b>, with the current directory one tab away. The <b>desk</b> shows what needs
-              you across projects, work in motion, and your loose backlog. <b>projects</b> is a
-              searchable index of them all. Filter a board with <kbd>t</kbd>; follow a thread or
-              assignee across projects with <kbd>v</kbd> on the index.
+              Assign a task to an agent and dispatch it into its own Git worktree and Herdr workspace
+              or Rex tab. Review the pull request, then clean up when you mark the task done.
             </p>
           </header>
-
-          <div class="stages">
-            <div class="stages-head">
-              <h3>Wide: the four-stage slider.</h3>
-              <p>At 110 columns and up, the board and the task page share the screen. Arrow keys slide between four stages.</p>
-            </div>
-            <ol class="stage-strip" aria-label="The four stages: board, split, rail, page">
-              <li>
-                <div class="frame f-0" aria-hidden="true"><i class="b is-focus"></i></div>
-                <div class="stage-name"><b>Board</b></div>
-                <div class="stage-focus">full width · board has focus</div>
-              </li>
-              <li>
-                <div class="frame f-a" aria-hidden="true"><i class="b is-focus"></i><i class="r"></i><i class="t"></i></div>
-                <div class="stage-name"><b>Split</b></div>
-                <div class="stage-focus">board 40%, task page beside it · board has focus</div>
-              </li>
-              <li>
-                <div class="frame f-g" aria-hidden="true"><i class="b is-dim"></i><i class="r"></i><i class="t is-focus"></i></div>
-                <div class="stage-name"><b>Rail</b></div>
-                <div class="stage-focus">dim 32-column rail, task page · task has focus</div>
-              </li>
-              <li>
-                <div class="frame f-f" aria-hidden="true"><i class="t is-focus"></i></div>
-                <div class="stage-name"><b>Page</b></div>
-                <div class="stage-focus">full width · task has focus</div>
-              </li>
-            </ol>
-            <p class="stages-keys">
-              <span><kbd>→</kbd> / <kbd>l</kbd> one stage right</span>
-              <span><kbd>←</kbd> / <kbd>h</kbd> one stage left</span>
-              <span><kbd>Enter</kbd> jump to the page and remember where you were</span>
-              <span><kbd>Esc</kbd> go back there</span>
-            </p>
-          </div>
+          <ol class="dispatch-steps" aria-label="Agent dispatch workflow">
+            <li><span class="dim">01</span><h3>Assign an agent.</h3><p>Pick an agent profile for the task. The agent works from its notes and steps.</p></li>
+            <li><span class="dim">02</span><h3>Start it.</h3><p>Starting an assigned task launches its agent in its own Herdr workspace or Rex tab and Git worktree.</p></li>
+            <li><span class="dim">03</span><h3>Review and clean.</h3><p>Review the pull request, then complete the task. Cleanup removes a merged worktree and never touches unmerged or uncommitted work.</p></li>
+          </ol>
+          <p class="dispatch-availability">
+            Runs in Herdr or Rex, from the board or <code>tsk dispatch</code>. Windows support is a preview.
+            <a href="/docs/dispatch/">Dispatch guide →</a>
+          </p>
         </div>
       </section>
 
@@ -468,41 +491,53 @@ const softwareApplication = {
           </header>
 
           <ol class="rail" aria-label="Task statuses">
-            <li>
-              <span class="rail-glyph" aria-hidden="true">◌</span>
-              <span class="rail-name">open</span>
-              <span class="rail-how">inbox</span>
-              <kbd>ctrl+o</kbd>
+            <li data-rail-status="open">
+              <button type="button" class="rail-btn" data-rail-pick="open">
+                <span class="rail-glyph" aria-hidden="true">◌</span>
+                <span class="rail-name">open</span>
+                <span class="rail-how">inbox</span>
+                <kbd>ctrl+o</kbd>
+              </button>
             </li>
-            <li>
-              <span class="rail-glyph" aria-hidden="true">○</span>
-              <span class="rail-name">ready</span>
-              <span class="rail-how">on deck</span>
-              <kbd>ctrl+n</kbd>
+            <li data-rail-status="ready">
+              <button type="button" class="rail-btn" data-rail-pick="ready">
+                <span class="rail-glyph" aria-hidden="true">○</span>
+                <span class="rail-name">ready</span>
+                <span class="rail-how">on deck</span>
+                <kbd>ctrl+n</kbd>
+              </button>
             </li>
-            <li>
-              <span class="rail-glyph" aria-hidden="true">●</span>
-              <span class="rail-name">started</span>
-              <span class="rail-how">in motion</span>
-              <kbd>ctrl+s</kbd>
+            <li data-rail-status="started">
+              <button type="button" class="rail-btn" data-rail-pick="started">
+                <span class="rail-glyph" aria-hidden="true">●</span>
+                <span class="rail-name">started</span>
+                <span class="rail-how">in motion</span>
+                <kbd>ctrl+s</kbd>
+              </button>
             </li>
-            <li>
-              <span class="rail-glyph" aria-hidden="true">■</span>
-              <span class="rail-name">blocked</span>
-              <span class="rail-how">waiting</span>
-              <kbd>ctrl+b</kbd>
+            <li data-rail-status="blocked">
+              <button type="button" class="rail-btn" data-rail-pick="blocked">
+                <span class="rail-glyph" aria-hidden="true">■</span>
+                <span class="rail-name">blocked</span>
+                <span class="rail-how">waiting</span>
+                <kbd>ctrl+b</kbd>
+              </button>
             </li>
-            <li>
-              <span class="rail-glyph" aria-hidden="true">▲</span>
-              <span class="rail-name">review</span>
-              <span class="rail-how">check it</span>
-              <kbd>ctrl+r</kbd>
+            <li data-rail-status="review">
+              <button type="button" class="rail-btn" data-rail-pick="review">
+                <span class="rail-glyph" aria-hidden="true">▲</span>
+                <span class="rail-name">review</span>
+                <span class="rail-how">check it</span>
+                <kbd>ctrl+r</kbd>
+              </button>
             </li>
-            <li>
-              <span class="rail-glyph" aria-hidden="true">✓</span>
-              <span class="rail-name">done</span>
-              <span class="rail-how">in the drawer</span>
-              <kbd>ctrl+d</kbd>
+            <li data-rail-status="done">
+              <button type="button" class="rail-btn" data-rail-pick="done">
+                <span class="rail-glyph" aria-hidden="true">✓</span>
+                <span class="rail-name">done</span>
+                <span class="rail-how">in the drawer</span>
+                <kbd>ctrl+d</kbd>
+              </button>
             </li>
           </ol>
 
@@ -547,7 +582,7 @@ const softwareApplication = {
 <span class="dim">status T32 started Draft release notes</span>
 <span class="prompt">$</span> tsk list
 <span class="dim">STARTED
- - 32 Draft release notes #release</span>
+ - 32 Draft release notes #release · steps 0/1</span>
 <span class="prompt">$</span> cat plan.json | tsk add
 <span class="dim">&#123;"created":[…],"existing":[…],"failed":[]&#125;</span></pre>
 
@@ -555,7 +590,7 @@ const softwareApplication = {
                 <h3 class="side-title" id="agents-heading">Paste this into your agent</h3>
                 <div class="agent-handoff">
                   <div class="shell-wrap">
-                    <pre class="shell" data-copy-source>Use tsk for my task board. Run `tsk guide` and follow it; if tsk is not installed, read https://gettsk.sh/docs/agents.md and ask me before installing.</pre>
+                    <pre class="shell" data-copy-source>{AGENT_BOOTSTRAP}</pre>
                     <button type="button" class="copy" data-copy aria-label="Copy bootstrap prompt">copy</button>
                   </div>
                 </div>
@@ -567,19 +602,11 @@ const softwareApplication = {
             </div>
 
             <div class="cli-side">
-              <h3 class="side-title">Exit contract</h3>
-              <table class="exits">
-                <tbody>
-                  <tr><th scope="row">0</th><td>success, including a task that already existed</td></tr>
-                  <tr><th scope="row">1</th><td>refused. A plan may have saved other items: retry only the failed ones.</td></tr>
-                  <tr><th scope="row">2</th><td>bad arguments, input, or agent config. Nothing saved.</td></tr>
-                  <tr><th scope="row">3</th><td>storage error. A write may have landed: <code>tsk list</code> before retrying.</td></tr>
-                </tbody>
-              </table>
+              <h3 class="side-title">Agent setup</h3>
               <ul class="agent-paths" aria-label="Agent surfaces">
-                <li class="shell-wrap">
+                <li class="shell-wrap" data-setup-cycle={SETUP_AGENTS.join(',')}>
                   <span class="agent-path-k">skill</span>
-                  <pre class="shell" data-copy-source>tsk setup grok</pre>
+                  <pre class="shell" data-copy-source>tsk setup <span class="setup-agent" data-setup-agent>{SETUP_AGENTS[0]}</span></pre>
                   <button type="button" class="copy" data-copy aria-label="Copy skill command">copy</button>
                 </li>
                 <li class="shell-wrap">
@@ -589,7 +616,7 @@ const softwareApplication = {
                 </li>
               </ul>
               <p class="side-note">
-                Adds are idempotent on title, project, thread, assignee, and base.
+                Adds are idempotent on title, project, thread, assignee, base, and due.
                 <a href="/docs/cli/">CLI reference →</a>
               </p>
             </div>
@@ -673,25 +700,6 @@ const softwareApplication = {
           </div>
         </div>
       </section>
-      <section class="band" id="coming-soon" aria-labelledby="coming-soon-heading">
-        <div class="band-inner" data-reveal>
-          <header class="band-head">
-            <span class="index">06 <span class="index-label">agents</span></span>
-            <p class="coming-announcement">Assign · dispatch · clean up</p>
-            <h2 id="coming-soon-heading">From task to implementation.</h2>
-            <p class="band-lede">
-              Assign a task to an agent, dispatch it into its own Git worktree and Herdr workspace or Rex tab,
-              then review the pull request and clean up when you complete the task.
-            </p>
-          </header>
-          <ol class="coming-steps" aria-label="Agent workflow">
-            <li><span class="dim">01</span><h3>Assign an agent.</h3><p>Pick an agent profile for the task. The agent works from its notes and steps.</p></li>
-            <li><span class="dim">02</span><h3>Start it.</h3><p>Starting an assigned task launches its agent in its own Herdr workspace or Rex tab and Git worktree.</p></li>
-            <li><span class="dim">03</span><h3>Review and clean.</h3><p>Review the pull request, then complete the task. Cleanup removes a merged worktree and never touches unmerged or uncommitted work.</p></li>
-          </ol>
-          <p class="coming-availability">Runs in Herdr or Rex, from the board or <code>tsk dispatch</code>. Windows support is a preview.</p>
-        </div>
-      </section>
     </main>
 
     <footer class="site-foot">
@@ -715,9 +723,9 @@ const softwareApplication = {
       </div>
     </footer>
 
-    <script is:inline src="/theme.js"></script>
-    <script is:inline src="/landing.js"></script>
-    <script is:inline src="/github-stars.js"></script>
+    <script is:inline src="/theme.js" defer></script>
+    <script is:inline src="/landing.js" defer></script>
+    <script is:inline src="/github-stars.js" defer></script>
     <script is:inline type="module" src="/board-demo.js"></script>
   </body>
 </html>

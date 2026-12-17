@@ -123,8 +123,8 @@ In view mode, before you start an edit:
 | Add a step below the selected one, else at the end | `ctrl+a` |
 | Move the selected step up / down | `alt+↑` / `alt+↓` |
 | Edit the title, or the selected step, block, review, or reply | `ctrl+e` |
-| Mark the selected step for removal, then remove it | `ctrl+x` |
-| Delete your selected reply; with nothing selected, delete the task | `ctrl+x` |
+| Mark the selected step for removal, then remove it | `ctrl+x` or `ctrl+Delete` |
+| Delete your selected reply; with nothing selected, delete the task | `ctrl+x` or `ctrl+Delete` |
 | Assign to an agent, you, or a person | `@` |
 | Expand / collapse the paper trail | `g`, or `Enter` on its heading |
 | Expand / fold a closed block or review round | `Enter` |
@@ -176,7 +176,7 @@ On a blocked page or a review:
 In the step editor, `ctrl+d` and `ctrl+o` still act on the task, and `ctrl+x` stages the step's removal until the task edit is saved. In a new step's row, `ctrl+x` discards that row, as `Esc` does.
 
 - Field order: [Edit](/docs/task-page/#edit).
-- The word and line keys work in every text field: Title, Notes, steps, Thread, Due, and quick-add.
+- The word and line keys work in every text field: Title, Notes, steps, Thread, Due, quick-add, cards, the reply box, and the project title editor.
 - A word is a run of non-space characters, as with Option+arrow in macOS. In Notes, word moves cross line breaks and a word delete stops at one.
 - In Notes, `ctrl+u` at a line start joins the line above, and `ctrl+k` at a line end joins the next line.
 - Search, the palette, Help, and the pickers you type into have no cursor. There, `alt+Backspace` and `ctrl+w` delete the query's last word, and `ctrl+u` and `ctrl+k` do nothing. The assignee picker's `ctrl+u` is the exception: it puts back a removed name.
@@ -199,7 +199,7 @@ Some terminals send a plain line feed for `shift+Enter`, such as Ghostty with `k
 | Open notes and details | `Tab` |
 | Cancel the line, or return from details | `Esc` |
 
-In the Herdr or Rex popup, `shift+Enter` saves and closes it. `Esc` or `ctrl+c` discards the popup, after first closing an open step editor or picker. [Capture](/docs/capture/).
+In the Herdr, Rex, or `tsk capture` popup, the full draft opens with Title focused: `Enter` moves from Title to Notes, and `shift+Enter` saves and closes the popup. `Esc` or `ctrl+c` discards the popup, after first closing an open step editor or picker. [Capture](/docs/capture/).
 
 ## Pickers, search, palette, help
 
@@ -207,21 +207,22 @@ In the Herdr or Rex popup, `shift+Enter` saves and closes it. `Esc` or `ctrl+c` 
 | --- | --- |
 | Project picker (`p`) | `↑` / `↓` or `j` / `k` select · `Tab` or `←` / `→` switch tabs · `s` [changes the order](/docs/board/#sort-the-projects) · `Enter` opens · `Esc` or `q` closes |
 | Project picker, archive | `ctrl+f` archives the selected project · on the archived tab, `ctrl+f` or `ctrl+u` restores |
-| Project picker or Projects view, title | `ctrl+e` edits the selected project's [title](/docs/board/#project-titles) · `Enter` saves · `Esc` cancels · `ctrl+u` in the picker undoes a title change |
+| Project picker or Projects view, title | `ctrl+e` edits the selected project's [title](/docs/board/#project-titles) · `Enter` or `shift+Enter` saves · `Esc` cancels · `ctrl+u` in the picker undoes a title change |
 | Archived project's board | `ctrl+u` restores · `Esc`, `p`, or `1`–`3` leaves |
 | Filter and view pickers (`t`, `v`) | type to filter · `↑` / `↓` select · `Tab` or `←` / `→` switch tabs, `shift+Tab` back · `Enter` chooses · `Esc` closes |
 | Group, sort, assignee, and base pickers | type to filter · `↑` / `↓` or `Tab` / `shift+Tab` select · `Enter` applies · `Esc` closes with no change |
 | Assignee and waiting-on pickers, **type a name…** | the row shows what you typed, such as `@dana` · `Enter` applies it |
 | Assignee picker, a person selected | `ctrl+x` [removes the name](/docs/dispatch/#remove-a-name-from-the-list) from the list · `ctrl+u` puts it back |
 | Waiting-on picker | as the assignee picker, and `←` / `→` also move |
-| [After picker](/docs/board/#task-picker) | type a number or words · `↑` / `↓` select · `Enter` pins a match or unpins a pinned task · `ctrl+x` unpins every task · `shift+Enter` saves the pinned tasks · `Esc` closes with no change |
+| [After picker](/docs/board/#task-picker) | type to filter · `↑` / `↓` select · `Enter` pin or unpin · `ctrl+x` unpin all · `shift+Enter` save · `Esc` cancel |
+| Form dropdown (Scope or Assignee while editing) | `↑` / `↓` or `j` / `k` select · `Enter` choose · `Esc` cancel · `?` help |
 | Board search (`/`) | type or paste · `Backspace` · `Enter` pins the query · `Esc` clears and closes |
 | Palette (`:`) | type to filter · `↑` / `↓` or `Tab` / `shift+Tab` select · `Enter` runs · `Esc` closes |
 | Help (`?`) | type to filter by key or action · `↑` / `↓`, page keys, or the wheel scroll · `Esc` clears the search, then closes |
-| Failed save | `r` or `Enter` retries · `c` or `Esc` cancels |
+| Failed save | `r` or `Enter` retries · `c` or `Esc` cancels · `↑` / `↓` or `j` / `k` scroll · `?` help |
 
-- The base and after pickers have no key. Open them from the palette (**set base**, **set after (wait for)…**), the task page footer, or the edit form's Base and After fields.
-- `h`, `j`, `k`, `l`, `?`, and `/` are text wherever you type: text fields, search, the palette, Help, and the pickers you type into.
+- The base and after pickers have no shortcut. Open them from the palette (**set base**, **set after**), the task page footer, or the edit form's Base and After fields.
+- `h`, `j`, `k`, `l`, `?`, and `/` are text wherever you type: text fields, search, the palette, Help, and the pickers you type into. On non-text surfaces (decision cards, failed save, project picker, form dropdown, and footer fields), `?` opens Help.
 
 ## Wide slider
 
@@ -252,15 +253,16 @@ With the right board focused, board keys act on that board.
 | --- | --- |
 | Close the top layer: a picker, the palette, Help, search, the peek, the task page, or the right column | `Esc` |
 | Quit at the board root, with no confirmation | `Esc` |
-| Quit from any surface except text entry | `ctrl+q` |
-| Quit from the board, the task page, quick-add details, Help, or the archived-project card | `ctrl+c` |
-| Cancel a field, an edit, the block or review card, or the reply box | `Esc` or `ctrl+c` |
+| Quit the board from any surface except text entry and failed save | `ctrl+q` |
+| Quit from the board, the task page, Help, or the archived-project card | `ctrl+c` |
+| Cancel a field, an edit, quick-add details, the block or review card, or the reply box | `Esc` or `ctrl+c` |
 | Redraw the whole screen and turn mouse and paste reporting back on, from any surface | `ctrl+l` |
 
 - With tasks marked, `Esc` first leaves multi-select and clears the marks. In a picker you type into, a card, or the reply box, it closes that first and keeps them.
 - At the board root, `Esc` quits from any tab. It does not go back to the desk. With the cursor on the inbox or archived header, it does nothing.
 - On an archived project's board, `Esc` returns to the desk.
 - In a wide split, `Esc` closes the right column once no editor or overlay is open. If narrowing the terminal hides the right column, `Esc` quits at once.
-- `ctrl+q` does not quit from a text field, board search, the quick-add line, the palette, the block or review card, or the reply box.
+- `ctrl+q` does not quit from a text field, board search, the quick-add line, the palette, the block or review card, the reply box, a failed save, or the standalone capture popup (`tsk capture` / Herdr / Rex). It does quit from list pickers on the board.
+- In quick-add details on the board, `ctrl+c` cancels the field back to the quick-add line rather than quitting. In the standalone capture popup, `ctrl+c` discards and exits.
 - Press `ctrl+l` if the board shows only scattered text or ignores clicks, for example after the terminal hid and reopened its pane.
 - Unsaved work blocks quitting and closing the Projects view's right board. Save or cancel the draft first. During a failed save, retry or cancel it first.
