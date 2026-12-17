@@ -474,8 +474,9 @@ test("landing Herdr board section stays visible and links the Add to Herdr ancho
   const note = page.slice(at, page.indexOf("</p>", at));
   assert.match(note, /href="\/docs\/install\/#add-to-herdr"/);
   const rex = page.indexOf('<h3 class="side-title install-sub" id="rex-board">Use tsk as a task board in Rex</h3>');
-  assert.ok(rex > at, "the Rex board heading shares the Herdr block");
+  assert.ok(rex > at && rex < page.indexOf("</div>", block), "the Rex board heading shares the Herdr block");
   assert.match(page.slice(rex, page.indexOf("</p>", rex)), /href="\/docs\/install\/#add-to-rex"/);
   const install = await read("../src/content/docs/docs/install.md");
   assert.match(install, /^## Add to Herdr\n\ntsk ships as the `herdr-tsk` plugin for Herdr 0\.9 or newer\./m);
+  assert.match(install, /^## Add to Rex$/m, "the #add-to-rex link needs its heading");
 });
