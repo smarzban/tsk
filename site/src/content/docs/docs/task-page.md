@@ -1,6 +1,13 @@
 ---
 title: Task page
-description: Read a task in full, edit its fields, and answer blocks and reviews.
+description: "The tsk task page shows one task in full, with notes, steps, the open block or review, and the paper trail, and is where you edit fields and reply."
+head:
+  - tag: title
+    content: "The tsk task page: notes, steps, blocks, reviews, and trail"
+  - tag: meta
+    attrs:
+      property: og:title
+      content: "The tsk task page: notes, steps, blocks, reviews, and trail"
 ---
 
 The task page shows one task in full: notes, steps, metadata, any open block or review, and its paper trail. Edit the task here, and answer an agent's question or review. Every key on the page: [Task page keys](/docs/keys/#task-page).

@@ -1,6 +1,13 @@
 ---
 title: Storage
-description: Where tsk keeps tasks and settings, config.toml, git backups and restore, deleted tasks, and the update check.
+description: "Where tsk keeps tasks and settings: ~/.tsk on macOS and Linux, config.toml, git backups to a private repository, restore, deleted tasks, the update check."
+head:
+  - tag: title
+    content: "tsk storage: files, config.toml, git backups, and restore"
+  - tag: meta
+    attrs:
+      property: og:title
+      content: "tsk storage: files, config.toml, git backups, and restore"
 ---
 
 Where tsk keeps your tasks and settings, how to configure it, and how to back it up. The board, the CLI, and the Herdr and Rex shortcuts share one store.

@@ -13,6 +13,7 @@ import {
   htmlUrlForSlug,
   newestCommitIso,
   serializeJsonLd,
+  SKILL_PAGES,
   slugFromDocsId,
   sourceFileName,
   stripFrontmatter,
@@ -360,7 +361,11 @@ test("agents_page_notice_plus_skill_body_matches_source", async () => {
   const body = stripFrontmatter(generated).replace(/\s+$/, "");
   assert.match(generated, /^title:\s*tsk for agents/m);
   assert.doesNotMatch(body, /^# /m);
-  assert.equal(body, `${NOTICE}\n\n${skillBody}`);
+  const lead = SKILL_PAGES.agents.lead;
+  assert.ok(lead.startsWith(`${NOTICE}\n\n`));
+  assert.match(lead, /^## How do I share a to-do list with Claude Code or Codex between sessions\?$/m);
+  assert.match(lead, /^## How do I track coding agents' work across projects\?$/m);
+  assert.equal(body, `${lead}\n\n${skillBody}`);
 });
 
 // Agents load skills with a real YAML parser: one invalid frontmatter line drops the skill.

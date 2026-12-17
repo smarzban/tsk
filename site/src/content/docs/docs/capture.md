@@ -1,6 +1,13 @@
 ---
 title: Capture
-description: Add a task from the board, a Herdr or Rex popup, or the terminal.
+description: "Add a task without leaving your work: quick-add on the tsk board, the Herdr or Rex popup, tsk capture in a terminal, and title tokens such as !p."
+head:
+  - tag: title
+    content: "Capture a task in tsk: quick-add, Herdr or Rex popup, CLI"
+  - tag: meta
+    attrs:
+      property: og:title
+      content: "Capture a task in tsk: quick-add, Herdr or Rex popup, CLI"
 ---
 
 Add a task without leaving your work: quick-add on the board, the Herdr or Rex popup, or `tsk capture`. New tasks land in the **inbox** with status `open`. Every key: [Quick-add keys](/docs/keys/#quick-add).

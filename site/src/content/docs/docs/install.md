@@ -1,6 +1,13 @@
 ---
 title: Install
-description: Install tsk, connect Herdr or Rex, give your agent the skill, and upgrade or remove tsk.
+description: "Install tsk on macOS, Linux, or Windows 10/11 with one command, connect it to Herdr or Rex, give your agent the skill, then upgrade or remove it."
+head:
+  - tag: title
+    content: "Install tsk on macOS, Linux, or Windows, with Herdr or Rex"
+  - tag: meta
+    attrs:
+      property: og:title
+      content: "Install tsk on macOS, Linux, or Windows, with Herdr or Rex"
 ---
 
 Install tsk on macOS, Linux, or Windows 10/11, on ARM64 or x86-64. Then connect it to Herdr or Rex and give your agent the skill. Windows builds are checksum-verified but not code-signed, and are not in a Windows package manager yet.
@@ -43,6 +50,8 @@ It installs `tsk.exe` in `%LOCALAPPDATA%\Programs\tsk\bin` and adds that directo
 Homebrew never asks. Its formula prints `tsk setup herdr` and `tsk setup agents` for you to run. Run `tsk setup rex` yourself for Rex.
 
 ## Add to Herdr
+
+tsk ships as the `herdr-tsk` plugin for Herdr 0.9 or newer. Run `tsk setup herdr` and `herdr server reload-config`, then press `prefix+t` for a workspace's board and `prefix+a` for quick capture. Every workspace shares one local store, and starting an assigned project task dispatches its agent into a Git worktree and Herdr workspace.
 
 [Install Herdr](https://herdr.dev/docs/install/) 0.9 or newer, then:
 

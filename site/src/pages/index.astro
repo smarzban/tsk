@@ -104,28 +104,28 @@ const softwareApplication = {
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="color-scheme" content="dark light" />
-    <title>tsk · a task board for you and your agents</title>
+    <title>tsk · a task board for you and your agents, in Herdr or Rex</title>
     <meta
       name="description"
-      content="tsk is a terminal task board for you and your agents: one shared queue, a TUI for you, a CLI for them."
+      content="tsk is a free, open source terminal task board for you and your coding agents, with a TUI for you and a CLI for them, in Herdr, Rex, or any terminal."
     />
     <link rel="canonical" href={`${SITE}/`} />
     <meta property="og:type" content="website" />
     <meta property="og:site_name" content="tsk" />
-    <meta property="og:title" content="tsk · a task board for you and your agents" />
+    <meta property="og:title" content="tsk · a task board for you and your agents, in Herdr or Rex" />
     <meta
       property="og:description"
-      content="One board in your terminal where you and your agents plan and move work. You and your agents can create, edit, and complete tasks."
+      content="tsk is a free, open source terminal task board for you and your coding agents, with a TUI for you and a CLI for them, in Herdr, Rex, or any terminal."
     />
     <meta property="og:url" content={`${SITE}/`} />
     <meta property="og:image" content={`${SITE}/og.png`} />
     <meta property="og:image:width" content="1200" />
     <meta property="og:image:height" content="630" />
     <meta name="twitter:card" content="summary_large_image" />
-    <meta name="twitter:title" content="tsk · a task board for you and your agents" />
+    <meta name="twitter:title" content="tsk · a task board for you and your agents, in Herdr or Rex" />
     <meta
       name="twitter:description"
-      content="One board in your terminal where you and your agents plan and move work. You and your agents can create, edit, and complete tasks."
+      content="tsk is a free, open source terminal task board for you and your coding agents, with a TUI for you and a CLI for them, in Herdr, Rex, or any terminal."
     />
     <meta name="twitter:image" content={`${SITE}/og.png`} />
     <script is:inline>
@@ -239,6 +239,7 @@ const softwareApplication = {
             <p class="lede">
               One board where you both plan, pick up work, and ship it together.
               You and your agents can create, edit, review, and complete tasks.
+              It lives in the pane you already have open. No browser tab, no account, no sync service.
             </p>
             <div class="hero-install" data-hero-install>
               <div class="hero-install-tabs" role="group" aria-label="Install method">
@@ -260,7 +261,7 @@ const softwareApplication = {
                 <button type="button" class="copy" data-copy aria-label="Copy install command">copy</button>
               </div>
               <p class="hero-install-meta">
-                macOS · Linux · Windows · MIT · <a href="#demo">Try the board ↓</a>
+                macOS · Linux · Windows · MIT · free and open source · <a href="#demo">Try the board ↓</a>
                 · <a href="/docs/install/">install guide →</a>
               </p>
             </div>
@@ -631,6 +632,8 @@ const softwareApplication = {
             <span class="index">05 <span class="index-label">install</span></span>
             <h2 id="install-heading">Install it. Open the board.</h2>
             <p class="band-lede">
+              tsk is a terminal task board for you and your agents: one shared queue, a TUI for you, a CLI for them.
+              tsk is free and open source under the MIT license, built by Saeed Marzban.
               One binary, standalone or in Herdr or Rex. Tasks live in <code>~/.tsk</code> on macOS and
               Linux, or <code>%LOCALAPPDATA%\tsk</code> on Windows. Back them up to a private
               GitHub repository with <code>tsk backup setup</code>.
@@ -692,6 +695,15 @@ const softwareApplication = {
               </p>
             </div>
 
+            <h3 class="side-title install-sub" id="herdr-board">Use tsk as a task board in Herdr</h3>
+            <p class="install-note">
+              tsk ships as <a href="/docs/install/#add-to-herdr">the <code>herdr-tsk</code> plugin for Herdr 0.9 or newer</a>.
+              Run <code>tsk setup herdr</code> and <code>herdr server reload-config</code>, then press
+              <code>prefix+t</code> for a workspace's board and <code>prefix+a</code> for quick capture.
+              Every workspace shares one local store, and starting an assigned project task dispatches
+              its agent into a Git worktree and Herdr workspace.
+            </p>
+
             <ul class="reqs" aria-label="Requirements">
               <li><span class="dim">plugin mode</span> Herdr 0.9 or newer; Windows is a preview</li>
               <li><span class="dim">rex keys</span> macOS or Linux</li>
@@ -706,7 +718,7 @@ const softwareApplication = {
       <div class="foot-inner">
         <p>
           <span class="wordmark wordmark-foot"><Wordmark /></span>
-          <span class="dim">· a TUI for you, a CLI for them · v{VERSION} · MIT</span>
+          <span class="dim">· a TUI for you, a CLI for them · v{VERSION} · Free and open source (MIT) · Built by Saeed Marzban</span>
         </p>
         <p class="foot-links">
           <a href="/docs/" aria-label="Documentation" title="docs">

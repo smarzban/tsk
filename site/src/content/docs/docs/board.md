@@ -1,6 +1,13 @@
 ---
 title: Board
-description: Find tasks, switch projects, and keep work moving.
+description: "Use the tsk board: the desk, project, and projects views, the NEEDS YOU, IN MOTION, and ON DECK sections, search, filters, multi-select, and archive."
+head:
+  - tag: title
+    content: "The tsk board: views, sections, search, filters, and archive"
+  - tag: meta
+    attrs:
+      property: og:title
+      content: "The tsk board: views, sections, search, filters, and archive"
 ---
 
 The board is where you see and move your tasks. This page covers its views, sections, and tools. [Keys](/docs/keys/) lists every shortcut, and [Dispatch](/docs/dispatch/) covers handing tasks to agents.

@@ -1,6 +1,13 @@
 ---
 title: CLI
-description: Commands, arguments, output, and retry rules for the shared task board.
+description: "Reference for the tsk command: add, list, status, edit, steps, dispatch, backup, and the rest, with flags, JSON output, refusal codes, and exit codes."
+head:
+  - tag: title
+    content: "tsk CLI reference: commands, flags, output, and exit codes"
+  - tag: meta
+    attrs:
+      property: og:title
+      content: "tsk CLI reference: commands, flags, output, and exit codes"
 ---
 
 The `tsk` command reads and changes the same tasks as the board, and a running board shows each change. This page is the reference for every command, flag, output, and exit code. Agents start with [tsk for agents](/docs/agents/), the workflow `tsk guide` prints.
