@@ -232,7 +232,7 @@ You can unblock a dispatched task whose agent still runs, or send its review bac
 
 Two or more entries are numbered, one per line. Each reply goes out once: one already sent with [`tsk reply --send`](/docs/cli/#reply) is skipped. Saving a reply without unblocking sends nothing.
 
-tsk sends only to the agent it dispatched, named like `t12-claude`. The status row says how it went, for example `started · reply sent to @claude`.
+tsk sends only to the agent it dispatched, named like `t12-claude`. After a Herdr restart clears that name, tsk names the agent again when it can prove it is the same one ([after a Herdr restart](/docs/dispatch/#after-a-herdr-restart)). The status row says how it went, for example `started · reply sent to @claude`.
 
 When nothing was sent, the status row says why: the agent is waiting on a prompt, unreachable, or not in its pane. Nothing is sent outside Herdr or Rex.
 

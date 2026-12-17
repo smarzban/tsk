@@ -92,18 +92,36 @@ Names come from the task number and title. For T12 `Fix login timeout`, assigned
 | Branch | `tsk/t12-fix-login-timeout` |
 | Worktree directory | `tsk-t12-fix-login-timeout` |
 | Herdr workspace | `T12 Fix login timeout` |
-| Herdr agent, Rex tab and its pane | `t12-claude` |
+| Herdr agent and its pane, Rex tab and its pane | `t12-claude` |
 
 - The title part keeps whole words within 30 characters.
 - The worktree directory keeps only ASCII letters and digits.
 - When a name is taken, tsk appends `-2`, `-3`, and so on.
 - The worktree goes under `<worktrees>/<repo>/`, such as `~/.tsk/worktrees/app/tsk-t12-fix-login-timeout`. `<worktrees>` is the `worktrees` folder in the [state directory](/docs/storage/#location), or the folder set in [`[dispatch]`](/docs/storage/#worktree-location).
 - tsk names the agent once Herdr detects it, so `herdr agent get t12-claude` finds it. If Herdr detects no agent within 30 seconds, it stays unnamed.
+- Once the agent has its name, tsk gives its Herdr pane the same name. The pane name outlives a [Herdr restart](#after-a-herdr-restart); the agent name does not.
 - In Rex, the tab opens in the session you dispatch from, without taking focus. The tab and its pane carry the agent name from the start. tsk finds the agent by its pane name, so renaming the tab is safe.
 - In Rex, the pane stays open after the agent exits, so an error it printed stays readable. Cleanup closes the tab, never the session.
 - A Rex dispatch made before tabs keeps its own session: tsk checks and relaunches into that whole session. Cleanup closes that session only while it holds one tab with the task's agent and no other task's pane. Otherwise it closes nothing: close the session yourself once its work is done, and cleanup finishes.
 
 The task page shows the worktree, the branch, and where the dispatch started, such as `from origin/main @ 3333b79`.
+
+### After a Herdr restart
+
+With `resume_agents_on_restore = true`, Herdr brings a dispatched agent back after its server restarts, but without its name. tsk finds the agent again by its pane name.
+
+Before it sends a reply or feedback to an unnamed agent, tsk checks:
+
+- the pane carries this task's agent name, such as `t12-claude`;
+- the pane works inside the task's worktree.
+
+When both hold, tsk names the agent again and sends. Otherwise nothing is sent, and the status row says the agent is not in its pane.
+
+A task dispatched with an older tsk has no pane name until tsk next sends it something. If Herdr restarted before that, name the agent once yourself:
+
+```sh
+herdr agent rename <pane id> t12-claude
+```
 
 ## Base branch
 
