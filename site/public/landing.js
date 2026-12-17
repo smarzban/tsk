@@ -447,12 +447,15 @@
     gotoSummary.setAttribute("aria-expanded", "false");
     gotoSummary.setAttribute("aria-haspopup", "true");
     menu?.addEventListener("click", (e) => {
-      if (e.target.closest("a")) close();
+      if (e.target instanceof Element && e.target.closest("a")) {
+        window.setTimeout(close, 0);
+      }
     });
     goto.addEventListener("focusout", (e) => {
       if (
         goto.open &&
-        !(e.relatedTarget instanceof Node && goto.contains(e.relatedTarget))
+        e.relatedTarget instanceof Node &&
+        !goto.contains(e.relatedTarget)
       ) {
         close();
       }

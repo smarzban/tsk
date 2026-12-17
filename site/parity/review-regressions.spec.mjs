@@ -290,3 +290,63 @@ test("demo reset, agent simulation, palette commands, and preview inbox work", a
     "Verify webhook retry backoff on 429s",
   );
 });
+
+test(":goto menu links navigate on click and keyboard, and close on Tab or outside click", async ({
+  page,
+}) => {
+  await page.goto("http://127.0.0.1:4180/");
+  const goto = page.locator("[data-goto]");
+  const summary = page.locator(".goto-chip");
+
+  // Mouse click on a :goto link must navigate to the target section and close the menu.
+  // Also guard against macOS WebKit/Firefox where mousedown on <a> (or menu padding)
+  // blurs <summary> with relatedTarget === null before click fires on the link.
+  await summary.click();
+  await expect(goto).toHaveJSProperty("open", true);
+  const menuBox = await page.locator(".goto-menu").boundingBox();
+  await page.mouse.click(menuBox.x + 4, menuBox.y + 2);
+  await expect(goto).toHaveJSProperty("open", true);
+  await page.locator('.goto-menu a[href="#install"]').click();
+  await expect(page).toHaveURL(/#install$/);
+  await expect(goto).toHaveJSProperty("open", false);
+  await expect
+    .poll(() => page.evaluate(() => window.scrollY))
+    .toBeGreaterThan(200);
+
+  // Explicit null-relatedTarget focusout (Safari/Firefox macOS mousedown on <a>)
+  // must keep the menu open so the subsequent click navigates.
+  await summary.click();
+  await expect(goto).toHaveJSProperty("open", true);
+  await summary.evaluate((el) => el.blur());
+  await expect(goto).toHaveJSProperty("open", true);
+  await page.locator('.goto-menu a[href="#agents"]').click();
+  await expect(page).toHaveURL(/#agents$/);
+  await expect(goto).toHaveJSProperty("open", false);
+
+  // Keyboard ':' opens menu, ArrowDown moves focus, Enter navigates and closes.
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await page.locator("h1").click();
+  await page.keyboard.press(":");
+  await expect(goto).toHaveJSProperty("open", true);
+  await page.keyboard.press("ArrowDown"); // #demo
+  await page.keyboard.press("ArrowDown"); // #dispatch
+  await page.keyboard.press("Enter");
+  await expect(page).toHaveURL(/#dispatch$/);
+  await expect(goto).toHaveJSProperty("open", false);
+  await expect
+    .poll(() => page.evaluate(() => window.scrollY))
+    .toBeGreaterThan(200);
+
+  // Tabbing past the last link closes the menu without blocking outside navigation.
+  await summary.click();
+  await expect(goto).toHaveJSProperty("open", true);
+  await page.locator('.goto-menu a[href="#install"]').focus();
+  await page.keyboard.press("Tab");
+  await expect(goto).toHaveJSProperty("open", false);
+
+  // Clicking outside the menu still closes it.
+  await summary.click();
+  await expect(goto).toHaveJSProperty("open", true);
+  await page.locator("h1").click();
+  await expect(goto).toHaveJSProperty("open", false);
+});
