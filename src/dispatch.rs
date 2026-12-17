@@ -8242,10 +8242,7 @@ mod tests {
 
     /// A task in a real repository dispatched into the stub Rex: state, id, the host, its root.
     #[cfg(unix)]
-    fn rex_dispatched(
-        name: &str,
-        profiles: &AgentProfiles,
-    ) -> (DomainState, Uuid, SystemDispatchHost, PathBuf, PathBuf) {
+    fn rex_dispatched(name: &str, profiles: &AgentProfiles) -> RexDispatched {
         rex_dispatched_from(
             name,
             profiles,
@@ -8259,6 +8256,10 @@ mod tests {
         .expect("dispatch")
     }
 
+    /// A Rex dispatch in a stub: state, id, the host, its root, the project.
+    #[cfg(unix)]
+    type RexDispatched = (DomainState, Uuid, SystemDispatchHost, PathBuf, PathBuf);
+
     /// [`rex_dispatched`] from the Rex terminal `here`, with `setup` run on the stub's root
     /// before the dispatch.
     #[cfg(unix)]
@@ -8267,8 +8268,7 @@ mod tests {
         profiles: &AgentProfiles,
         here: rex::RexHere,
         setup: impl FnOnce(&Path),
-    ) -> Result<(DomainState, Uuid, SystemDispatchHost, PathBuf, PathBuf), (DispatchError, PathBuf)>
-    {
+    ) -> Result<RexDispatched, (DispatchError, PathBuf)> {
         let (root, project) = rex_repo(name);
         let mut state = DomainState::new();
         let id = state
