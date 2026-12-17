@@ -101,6 +101,7 @@ Names come from the task number and title. For T12 `Fix login timeout`, assigned
 - tsk names the agent once Herdr detects it, so `herdr agent get t12-claude` finds it. If Herdr detects no agent within 30 seconds, it stays unnamed.
 - Once the agent has its name, tsk gives its Herdr pane the same name. The pane name outlives a [Herdr restart](#after-a-herdr-restart); the agent name does not.
 - In Rex, the tab opens in the session you dispatch from, without taking focus. The tab and its pane carry the agent name from the start. tsk finds the agent by its pane name, so renaming the tab is safe.
+- A Rex tab you move to another session with `rex window move --to` stays the agent's tab. Checks, replies, relaunch, and cleanup find it there.
 - In Rex, the pane stays open after the agent exits, so an error it printed stays readable. Cleanup closes the tab, never the session.
 - A Rex dispatch made before tabs keeps its own session: tsk checks and relaunches into that whole session. Cleanup closes that session only while it holds one tab with the task's agent and no other task's pane. Otherwise it closes nothing: close the session yourself once its work is done, and cleanup finishes.
 
