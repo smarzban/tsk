@@ -232,7 +232,7 @@ You can unblock a dispatched task whose agent still runs, or send its review bac
 
 Two or more entries are numbered, one per line. Each reply goes out once: one already sent with [`tsk reply --send`](/docs/cli/#reply) is skipped. Saving a reply without unblocking sends nothing.
 
-tsk sends only to the agent it dispatched, named like `t12-claude`. The status row says how it went, for example `started · reply sent to @claude`.
+tsk sends only to the agent it dispatched, named like `t12-claude`. After a Herdr restart clears that name, tsk names the agent again when its pane still carries that name and sits in the task's worktree ([after a Herdr restart](/docs/dispatch/#after-a-herdr-restart)). The status row says how it went, for example `started · reply sent to @claude`.
 
 When nothing was sent, the status row says why: the agent is waiting on a prompt, unreachable, or not in its pane. Nothing is sent outside Herdr or Rex.
 
@@ -376,7 +376,7 @@ Press `:` on the board or a task page and type to find an action. Matching takes
 | Move step up, move step down | A task-page step is selected |
 | Retry save, cancel save | A save has failed |
 
-While a save has failed, the palette shows only retry save and cancel save.
+While a save has failed, the palette shows only retry and cancel.
 
 A task list has focus unless the Projects view or a task page does:
 
