@@ -60,8 +60,8 @@ impl HostKind {
         }
     }
 
-    /// The host named by `HERDR_ENV`, `REX_BLOCK`, and `REX_SESSION`. Rex sets `REX_BLOCK` in
-    /// every terminal it opens (releases before 1.0.1 set `REX_SESSION`); `REX_SERVER` and
+    /// The host named by `HERDR_ENV`, `REX_BLOCK`, and `REX_SESSION`. Rex 1.0.1 sets `REX_BLOCK`
+    /// and no `REX_SESSION` in the terminals it opens; tsk reads either; `REX_SERVER` and
     /// `REX_BIN_DIR` can be exported from a profile, so they say nothing about this terminal.
     /// Herdr wins when both are set: Herdr running in a Rex tab passes `REX_*` down to its
     /// panes, and the innermost multiplexer owns the pane.

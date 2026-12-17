@@ -42,7 +42,7 @@ With tsk, run `tsk guide` first: the tsk skill owns every command. This skill ne
    - In Rex, keep builders in your own session: dispatch from your own pane (the tab opens in
      the session tsk runs in), or open the tab yourself without taking focus:
      `rex window new -s "$REX_BLOCK" t12-claude --focus=false -c <worktree> -- <agent> "<prompt>"`.
-     Never a new session. Rex before 1.0.1 sets `$REX_SESSION` instead of `$REX_BLOCK`.
+     Never a new session. Where `$REX_BLOCK` is unset, use `$REX_SESSION`.
    - In neither: create the worktree and start the agent yourself, e.g. one terminal tab per agent.
    - The prompt only points at the brief: "T12: read `tsk list T12 --json`."
    - After prompting, confirm the agent is working: read its pane or terminal. A dialog can

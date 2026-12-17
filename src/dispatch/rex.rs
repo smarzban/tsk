@@ -361,8 +361,8 @@ pub fn open_tab(
     Ok((tab, pane_id(session, block)))
 }
 
-/// Where in Rex tsk runs: the terminal block (`REX_BLOCK`, set by Rex 1.0.1 and later) and the
-/// session (`REX_SESSION`, set by earlier releases). Both may be set; the block decides, since
+/// Where in Rex tsk runs: the terminal block (`REX_BLOCK`, which Rex 1.0.1 sets) and the
+/// session (`REX_SESSION`, which Rex 1.0.1 does not set). Both may be set; the block decides, since
 /// a tab moved to another session keeps its blocks but not a `REX_SESSION` read before.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RexHere {
