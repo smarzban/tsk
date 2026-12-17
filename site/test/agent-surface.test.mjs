@@ -607,9 +607,65 @@ test("every_route_sends_the_security_headers", async () => {
 test("outbound_herdr_and_rex_links_point_at_their_final_urls", async () => {
   ensureDist();
   const stale = ["https://herdr.dev/docs/", "https://www.superlogical.com/rex/"];
-  for (const file of await distFiles()) {
+  for (const file of [...(await distFiles()), join(repoRoot, "README.md")]) {
     if (!/\.(html|md|txt)$/.test(file)) continue;
     const text = await read(file);
     for (const url of stale) assert.ok(!text.includes(url), `${file} links ${url}`);
   }
+});
+
+test("markdown_twin_formatter_omits_the_updated_line_when_no_date_is_known", () => {
+  const rendered = formatTwin({
+    title: "CLI",
+    slug: "cli",
+    sourcePath: "site/src/content/docs/docs/cli.md",
+    updatedIso: null,
+    body: "Body.\n",
+  });
+  assert.doesNotMatch(rendered, /updated/);
+  assert.match(rendered, /- source: [^\n]+\n\nBody\.\n$/);
+});
+
+function runDocsDates(args, env = {}) {
+  return spawnSync(process.execPath, ["scripts/docs-dates.mjs", ...args], {
+    cwd: siteRoot,
+    encoding: "utf8",
+    env: { ...process.env, ...env },
+  });
+}
+
+test("docs_dates_script_records_git_dates_keeps_the_file_without_git_and_strict_refuses", () => {
+  const datesPath = join(siteRoot, "src/docs-dates.json");
+  // With full history it writes every docs source's last commit date.
+  const full = runDocsDates(["--strict"]);
+  assert.equal(full.status, 0, full.stderr);
+  const dates = JSON.parse(readFileSync(datesPath, "utf8"));
+  assert.equal(dates["site/src/content/docs/docs/cli.md"], newestCommitIso(join(docsDir, "cli.md")));
+  assert.equal(dates["skills/tsk-cli/SKILL.md"], newestCommitIso(join(repoRoot, "skills/tsk-cli/SKILL.md")));
+  assert.equal(dates["skills/tsk-coordinator/SKILL.md"], newestCommitIso(join(repoRoot, "skills/tsk-coordinator/SKILL.md")));
+  // The Vercel build has no .git: the prebuild keeps the file CI uploaded.
+  const before = readFileSync(datesPath, "utf8");
+  const noGit = { GIT_DIR: join(tmpdir(), "tsk-no-such-git-dir") };
+  const kept = runDocsDates([], noGit);
+  assert.equal(kept.status, 0, kept.stderr);
+  assert.match(kept.stdout, /keeping the existing dates file/);
+  assert.equal(readFileSync(datesPath, "utf8"), before);
+  // The deploy step must not go on without dates.
+  const strict = runDocsDates(["--strict"], noGit);
+  assert.equal(strict.status, 1);
+  assert.equal(readFileSync(datesPath, "utf8"), before);
+});
+
+test("vercel_deploy_records_docs_dates_from_full_history_before_deploying", async () => {
+  const workflow = yaml.load(await read(join(repoRoot, ".github/workflows/vercel.yml")));
+  const steps = workflow.jobs.deploy.steps;
+  const checkout = steps.find((step) => String(step.uses).startsWith("actions/checkout@"));
+  assert.equal(checkout?.with?.["fetch-depth"], 0, "the checkout needs full history");
+  const record = steps.findIndex(
+    (step) => step["working-directory"] === "site" && /node scripts\/docs-dates\.mjs --strict/.test(String(step.run)),
+  );
+  const deploy = steps.findIndex((step) => /vercel deploy/.test(String(step.run)));
+  assert.ok(record >= 0, "missing the docs-dates --strict step");
+  assert.ok(deploy > record, "docs dates must be recorded before vercel deploy");
+  assert.ok(steps.indexOf(checkout) < record);
 });
