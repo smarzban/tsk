@@ -12,7 +12,11 @@ const links = [
 ---
 
 <nav class="docs-links" aria-label="Site">
-  {links.map(({ label, href, stars }) => <a href={href}>{label}{stars && <GitHubStars />}</a>)}
+  {links.map(({ label, href, stars }) => (
+    <a href={href} rel={href.startsWith('http') ? 'noopener noreferrer' : undefined}>
+      {label}{stars && <GitHubStars />}
+    </a>
+  ))}
 </nav>
 
 <style>

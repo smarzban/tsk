@@ -24,52 +24,65 @@
     reveal.forEach((el) => el.classList.add("is-in"));
   }
 
-  // ── status cycle: one row walking through the six human states ──────────
+  // ── status cycle + interactive status rail ──────────────────────────────
   const cycle = document.querySelector("[data-cycle]");
   if (cycle) {
     const steps = [
       {
+        status: "open",
         sec: "inbox",
         glyph: "◌",
         key: "ctrl+n",
         next: "ready",
       },
       {
+        status: "ready",
         sec: "ON DECK",
         glyph: "○",
         key: "ctrl+s",
         next: "started",
       },
       {
+        status: "started",
         sec: "IN MOTION",
         glyph: "●",
         key: "ctrl+b",
         next: "blocked",
       },
       {
+        status: "blocked",
         sec: "NEEDS YOU",
         glyph: "■",
         key: "ctrl+b",
         next: "ready",
       },
       {
+        status: "ready",
         sec: "ON DECK",
         glyph: "○",
         key: "ctrl+r",
         next: "review",
       },
       {
+        status: "review",
         sec: "NEEDS YOU",
         glyph: "▲",
         key: "ctrl+d",
         next: "done",
       },
-      { sec: "DONE", glyph: "✓", key: "ctrl+o", next: "open" },
+      {
+        status: "done",
+        sec: "DONE",
+        glyph: "✓",
+        key: "ctrl+o",
+        next: "open",
+      },
     ];
     const sec = cycle.querySelector("[data-cycle-sec]");
     const glyph = cycle.querySelector("[data-cycle-glyph]");
     const key = cycle.querySelector("[data-cycle-key]");
     const next = cycle.querySelector("[data-cycle-next]");
+    const railItems = [...document.querySelectorAll("[data-rail-status]")];
     let i = 0;
     const paint = () => {
       const s = steps[i];
@@ -77,30 +90,59 @@
       glyph.textContent = s.glyph;
       key.textContent = s.key;
       next.textContent = s.next;
+      railItems.forEach((li) => {
+        const active = li.dataset.railStatus === s.status;
+        li.classList.toggle("is-active", active);
+        const btn = li.querySelector("[data-rail-pick]");
+        if (btn) btn.setAttribute("aria-pressed", active ? "true" : "false");
+      });
       cycle.classList.remove("is-tick");
       // restart the tick animation
       void cycle.offsetWidth;
       cycle.classList.add("is-tick");
     };
     paint();
-    if (!reduced) {
-      let timer = null;
-      const start = () => {
-        if (timer) return;
-        timer = window.setInterval(() => {
-          i = (i + 1) % steps.length;
+    let timer = null;
+    let inView = !("IntersectionObserver" in window);
+    const start = () => {
+      if (reduced || timer || document.hidden) return;
+      timer = window.setInterval(() => {
+        i = (i + 1) % steps.length;
+        paint();
+      }, 2200);
+    };
+    const stop = () => {
+      if (!timer) return;
+      window.clearInterval(timer);
+      timer = null;
+    };
+    const restart = () => {
+      stop();
+      if (inView) start();
+    };
+    railItems.forEach((li) => {
+      const btn = li.querySelector("[data-rail-pick]");
+      if (!btn) return;
+      btn.addEventListener("click", () => {
+        const idx = steps.findIndex(
+          (step) => step.status === btn.dataset.railPick,
+        );
+        if (idx >= 0) {
+          i = idx;
           paint();
-        }, 2200);
-      };
-      const stop = () => {
-        if (!timer) return;
-        window.clearInterval(timer);
-        timer = null;
-      };
+          restart();
+        }
+      });
+    });
+    if (!reduced) {
       if ("IntersectionObserver" in window) {
         const io = new IntersectionObserver(
           (entries) => {
-            entries.forEach((e) => (e.isIntersecting ? start() : stop()));
+            entries.forEach((e) => {
+              inView = e.isIntersecting;
+              if (inView) start();
+              else stop();
+            });
           },
           { threshold: 0.2 },
         );
@@ -110,6 +152,104 @@
       }
       document.addEventListener("visibilitychange", () => {
         if (document.hidden) stop();
+        else if (inView) start();
+      });
+    }
+  }
+
+  // ── hero install switcher (sh · brew · windows · agent) ─────────────────
+  const heroInstall = document.querySelector("[data-hero-install]");
+  if (heroInstall) {
+    const methodButtons = [
+      ...heroInstall.querySelectorAll("[data-hero-method]"),
+    ];
+    const shellEl = heroInstall.querySelector("[data-hero-shell]");
+    const promptEl = heroInstall.querySelector("[data-hero-shell-prompt]");
+    const cmdEl = heroInstall.querySelector("[data-hero-shell-cmd]");
+    const pickMethod = (id) => {
+      const hit = methodButtons.find((b) => b.dataset.heroMethod === id);
+      if (!hit || !promptEl || !cmdEl) return;
+      methodButtons.forEach((b) =>
+        b.setAttribute("aria-pressed", b === hit ? "true" : "false"),
+      );
+      const prompt = hit.dataset.heroPrompt || "";
+      promptEl.textContent = prompt ? `${prompt} ` : "";
+      promptEl.hidden = !prompt;
+      cmdEl.textContent = hit.dataset.heroCmd || "";
+      shellEl?.classList.toggle("is-prompt-text", !prompt);
+    };
+    methodButtons.forEach((btn) =>
+      btn.addEventListener("click", () => pickMethod(btn.dataset.heroMethod)),
+    );
+    const platform =
+      navigator.userAgentData?.platform || navigator.userAgent || "";
+    if (/win/i.test(platform)) pickMethod("ps1");
+  }
+
+  // ── cycling agent name in `tsk setup <agent>` ───────────────────────────
+  const setupRow = document.querySelector("[data-setup-cycle]");
+  const setupAgent = setupRow?.querySelector("[data-setup-agent]");
+  if (setupRow && setupAgent) {
+    const agents = (setupRow.dataset.setupCycle || "")
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (agents.length > 1 && !reduced) {
+      let idx = 0;
+      let timer = null;
+      let paused = false;
+      let inView = !("IntersectionObserver" in window);
+      const step = () => {
+        idx = (idx + 1) % agents.length;
+        setupAgent.textContent = agents[idx];
+        setupAgent.classList.remove("is-tick");
+        void setupAgent.offsetWidth;
+        setupAgent.classList.add("is-tick");
+      };
+      const start = () => {
+        if (timer || paused || document.hidden || !inView) return;
+        timer = window.setInterval(step, 2000);
+      };
+      const stop = () => {
+        if (!timer) return;
+        window.clearInterval(timer);
+        timer = null;
+      };
+      setupRow.addEventListener("mouseenter", () => {
+        paused = true;
+        stop();
+      });
+      setupRow.addEventListener("mouseleave", () => {
+        paused = false;
+        start();
+      });
+      setupRow.addEventListener("focusin", () => {
+        paused = true;
+        stop();
+      });
+      setupRow.addEventListener("focusout", (e) => {
+        if (!setupRow.contains(e.relatedTarget)) {
+          paused = false;
+          start();
+        }
+      });
+      if ("IntersectionObserver" in window) {
+        new IntersectionObserver(
+          (entries) => {
+            entries.forEach((e) => {
+              inView = e.isIntersecting;
+              if (inView) start();
+              else stop();
+            });
+          },
+          { threshold: 0.2 },
+        ).observe(setupRow);
+      } else {
+        start();
+      }
+      document.addEventListener("visibilitychange", () => {
+        if (document.hidden) stop();
+        else start();
       });
     }
   }
@@ -150,14 +290,16 @@
     const divider = split.querySelector("[data-divider]");
     const cols = document.querySelector("[data-cols]");
     const toggles = [...document.querySelectorAll("[data-layout]")];
+    const resetBtn = document.querySelector("[data-demo-reset]");
+    const agentSimBtn = document.querySelector("[data-agent-sim]");
     const DIVIDER = 9;
     const BESIDE_COLUMNS = 78;
+    const measureCtx = document.createElement("canvas").getContext("2d");
 
     const charWidth = () => {
       const style = getComputedStyle(board);
-      const context = document.createElement("canvas").getContext("2d");
-      context.font = `${style.fontSize} ${style.fontFamily}`;
-      return context.measureText("0").width;
+      measureCtx.font = `${style.fontSize} ${style.fontFamily}`;
+      return measureCtx.measureText("0").width;
     };
     const boardPadding = () => {
       const cs = getComputedStyle(board);
@@ -187,6 +329,7 @@
       const beside = name === "beside";
       split.classList.toggle("is-beside", beside);
       split.classList.toggle("is-full", !beside);
+      frame.classList.toggle("is-beside", beside);
       toggles.forEach((t) =>
         t.setAttribute(
           "aria-pressed",
@@ -204,6 +347,17 @@
         }),
       );
     };
+
+    if (resetBtn) {
+      resetBtn.addEventListener("click", () => {
+        frame.dispatchEvent(new CustomEvent("tsk:reset"));
+      });
+    }
+    if (agentSimBtn) {
+      agentSimBtn.addEventListener("click", () => {
+        frame.dispatchEvent(new CustomEvent("tsk:agent-sim"));
+      });
+    }
 
     const readout = () => {
       if (!cols) return;
@@ -269,6 +423,12 @@
     }
 
     frame.addEventListener("tsk:ready", () => setLayout(currentLayout));
+    document.fonts?.ready?.then(() => {
+      if (split.classList.contains("is-beside") && !split.dataset.userSized) {
+        setAgent(agentForBoardColumns(BESIDE_COLUMNS));
+      }
+      readout();
+    });
     setLayout("full");
   }
 
@@ -276,6 +436,8 @@
   const goto = document.querySelector("[data-goto]");
   const gotoSummary = goto && goto.querySelector(".goto-chip");
   if (goto && gotoSummary) {
+    const menu = goto.querySelector(".goto-menu");
+    const menuLinks = () => [...(menu?.querySelectorAll("a") || [])];
     const close = () => {
       goto.open = false;
     };
@@ -284,8 +446,37 @@
     });
     gotoSummary.setAttribute("aria-expanded", "false");
     gotoSummary.setAttribute("aria-haspopup", "true");
-    goto.querySelector(".goto-menu")?.addEventListener("click", (e) => {
-      if (e.target.closest("a")) close();
+    menu?.addEventListener("click", (e) => {
+      if (e.target instanceof Element && e.target.closest("a")) {
+        window.setTimeout(close, 0);
+      }
+    });
+    goto.addEventListener("focusout", (e) => {
+      if (
+        goto.open &&
+        e.relatedTarget instanceof Node &&
+        !goto.contains(e.relatedTarget)
+      ) {
+        close();
+      }
+    });
+    menu?.addEventListener("keydown", (e) => {
+      const links = menuLinks();
+      const idx = links.indexOf(document.activeElement);
+      if (idx < 0 || !links.length) return;
+      if (e.key === "ArrowDown" || e.key === "j") {
+        e.preventDefault();
+        links[(idx + 1) % links.length].focus();
+      } else if (e.key === "ArrowUp" || e.key === "k") {
+        e.preventDefault();
+        links[(idx - 1 + links.length) % links.length].focus();
+      } else if (e.key === "Home") {
+        e.preventDefault();
+        links[0].focus();
+      } else if (e.key === "End") {
+        e.preventDefault();
+        links[links.length - 1].focus();
+      }
     });
     document.addEventListener("click", (e) => {
       if (!goto.open) return;
@@ -310,7 +501,7 @@
       }
       e.preventDefault();
       goto.open = true;
-      const first = goto.querySelector(".goto-menu a");
+      const first = menuLinks()[0];
       if (first instanceof HTMLElement) first.focus();
     });
   }
@@ -319,18 +510,23 @@
   const pinRoot = document.querySelector("[data-board-pins]");
   if (pinRoot) {
     const pins = [...pinRoot.querySelectorAll("[data-pin]")];
+    const panels = [...pinRoot.querySelectorAll("[data-pin-panel]")];
+    const stepButtons = [...pinRoot.querySelectorAll("[data-pin-step]")];
     const nEl = pinRoot.querySelector("[data-pin-n]");
-    const bodyEl = pinRoot.querySelector("[data-pin-body]");
-    const copies = new Map();
-    pinRoot.querySelectorAll("[data-pin-copy]").forEach((tpl) => {
-      copies.set(tpl.dataset.pinCopy, tpl.innerHTML);
-    });
-    let sticky = "1";
+    const countEl = pinRoot.querySelector("[data-pin-count]");
+    const order = pins.map((btn) => btn.dataset.pin);
+    let sticky = order[0] || "1";
+    let current = sticky;
     const paint = (n) => {
-      const html = copies.get(n);
-      if (!html || !nEl || !bodyEl) return;
+      if (!order.includes(n) || !nEl) return;
+      current = n;
       nEl.textContent = n;
-      bodyEl.innerHTML = html;
+      if (countEl) countEl.textContent = `${n}/${order.length}`;
+      panels.forEach((panel) => {
+        const on = panel.dataset.pinPanel === n;
+        panel.classList.toggle("is-on", on);
+        panel.setAttribute("aria-hidden", on ? "false" : "true");
+      });
       pins.forEach((btn) => {
         const on = btn.dataset.pin === n;
         btn.classList.toggle("is-on", on);
@@ -342,10 +538,28 @@
       if (stick) sticky = n;
       paint(n);
     };
+    const step = (delta) => {
+      const idx = order.indexOf(current);
+      if (idx < 0) return;
+      const next = order[(idx + delta + order.length) % order.length];
+      show(next, true);
+    };
     pins.forEach((btn) => {
       btn.addEventListener("mouseenter", () => show(btn.dataset.pin, false));
       btn.addEventListener("focus", () => show(btn.dataset.pin, false));
       btn.addEventListener("click", () => show(btn.dataset.pin, true));
+      btn.addEventListener("keydown", (e) => {
+        if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
+        e.preventDefault();
+        step(e.key === "ArrowRight" ? 1 : -1);
+        const target = pins.find((p) => p.dataset.pin === current);
+        if (target) target.focus();
+      });
+    });
+    stepButtons.forEach((btn) => {
+      btn.addEventListener("click", () =>
+        step(Number.parseInt(btn.dataset.pinStep, 10) || 1),
+      );
     });
     pinRoot.addEventListener("mouseleave", () => paint(sticky));
     pinRoot.addEventListener("focusout", (e) => {
@@ -355,15 +569,17 @@
   }
 
   // ── copy buttons ─────────────────────────────────────────────────────────
+  const copyTimers = new WeakMap();
   document.querySelectorAll("[data-copy]").forEach((btn) => {
+    btn.dataset.label = btn.textContent;
     btn.addEventListener("click", async () => {
       const wrap = btn.closest(".shell-wrap");
       const pre = wrap && wrap.querySelector("[data-copy-source]");
       if (!pre) return;
-      // Strip the "$ " prompts so the paste runs as-is.
+      // Strip "$ " and "PS> " prompts so pasted commands run as-is.
       const text = pre.innerText
         .split("\n")
-        .map((line) => line.replace(/^\$\s?/, ""))
+        .map((line) => line.replace(/^(?:\$|PS>)\s?/, ""))
         .filter((line) => line.trim().length)
         .join("\n");
       let ok = false;
@@ -373,13 +589,18 @@
       } catch (_) {
         ok = false;
       }
-      const label = btn.textContent;
+      const prev = copyTimers.get(btn);
+      if (prev) window.clearTimeout(prev);
       btn.textContent = ok ? "copied" : "select to copy";
       btn.classList.toggle("is-done", ok);
-      window.setTimeout(() => {
-        btn.textContent = label;
-        btn.classList.remove("is-done");
-      }, 1400);
+      copyTimers.set(
+        btn,
+        window.setTimeout(() => {
+          btn.textContent = btn.dataset.label;
+          btn.classList.remove("is-done");
+          copyTimers.delete(btn);
+        }, 1400),
+      );
     });
   });
 })();

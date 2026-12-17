@@ -24,8 +24,8 @@ function codeTheme(name, type, palette) {
   });
 }
 
-const codeDark = codeTheme('tsk-dark', 'dark', { bg: '#171719', ink: '#ebe7dc', ink2: '#aca89e', dim: '#66635c' });
-const codeLight = codeTheme('tsk-light', 'light', { bg: '#faf8f3', ink: '#151517', ink2: '#4d4b46', dim: '#8b887f' });
+const codeDark = codeTheme('tsk-dark', 'dark', { bg: '#171719', ink: '#ebe7dc', ink2: '#aca89e', dim: '#8a867d' });
+const codeLight = codeTheme('tsk-light', 'light', { bg: '#faf8f3', ink: '#151517', ink2: '#4d4b46', dim: '#69665e' });
 
 export default defineConfig({
   site: 'https://gettsk.sh',
@@ -75,7 +75,7 @@ export default defineConfig({
             inlineButtonBackground: 'var(--sl-color-gray-5)',
             inlineButtonBorder: 'var(--sl-color-gray-5)',
             tooltipSuccessBackground: 'var(--sl-color-accent)',
-            tooltipSuccessForeground: '#121214',
+            tooltipSuccessForeground: 'var(--tsk-tooltip-fg)',
           },
         },
       },
@@ -124,11 +124,11 @@ export default defineConfig({
         },
         {
           tag: 'script',
-          attrs: { src: '/theme.js' },
+          attrs: { src: '/theme.js', defer: true },
         },
         {
           tag: 'script',
-          attrs: { src: '/docs-copy.js' },
+          attrs: { src: '/docs-copy.js', defer: true },
         },
         {
           tag: 'link',
@@ -146,7 +146,7 @@ export default defineConfig({
           tag: 'link',
           attrs: {
             rel: 'stylesheet',
-            href: 'https://fonts.googleapis.com/css2?family=JetBrains+Mono:ital,wght@0,400;0,500;0,700;0,800;1,400&display=swap',
+            href: 'https://fonts.googleapis.com/css2?family=JetBrains+Mono:ital,wght@0,400..800;1,400&display=swap',
           },
         },
         {

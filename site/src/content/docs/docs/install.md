@@ -88,7 +88,7 @@ More: [Rex setup details](#rex-setup-details).
 | Skill | Teaches your agent to |
 | --- | --- |
 | `tsk-cli` | Read and update the board |
-| `tsk-coordinator` | Run builder agents for you: brief them, review their pull requests, and live-test. [Coordinator skill](/docs/coordinator/) |
+| `tsk-coordinator` | Run builder agents for you: assign tasks, review pull requests, and run live tests. [Coordinator skill](/docs/coordinator/) |
 
 ```sh
 tsk setup        # find your agents and ask once
@@ -123,7 +123,7 @@ After it replaces the binary, `tsk update` refreshes what you already set up:
 
 - **Herdr plugin:** re-registered without asking when both plugin shortcuts are bound, on any keys. Reload Herdr's config afterwards. If Herdr is installed but not set up, it asks as a first install does.
 - **Rex keys:** rewritten without asking when the Rex config loads them, keeping your keys. If Rex is installed but not set up, it asks as a first install does.
-- **Agent skills:** outdated skills are updated. In a terminal it asks once, for example `tsk skill installed for claude (v1.2.0), codex (v1.2.0); update to v1.3.0? [Y/n]`; without one it updates them unattended. An agent with the tsk skill also gets the coordinator skill. It never adds a skill for an agent that had none, unless no agent has one: then it offers the first-install ask.
+- **Agent skills:** outdated skills are updated. In a terminal it asks once (for example `tsk skill installed for claude (v1.2.0), codex (v1.2.0); update to v1.3.0? [Y/n]`), and without a terminal it updates unattended. An agent with the tsk skill also gets the coordinator skill. It never adds a skill for an agent that had none, unless no agent has one: then it offers the first-install ask.
 - A refresh that fails leaves the new binary in place and prints the `tsk setup` command to run.
 
 Close and reopen running boards to use the new binary.
@@ -202,7 +202,7 @@ Done. Run tsk in a project directory to open the board.
 - After Herdr setup ran, the first line ends `, or press prefix+t in Herdr.` instead. After only Rex setup ran, it names the board key setup bound, such as `, or press alt+t in Rex.`
 - `Herdr plugin:` appears when Herdr is installed but its setup was declined, skipped, or failed.
 - `Rex keys:` appears the same way for Rex.
-- `Agent skills:` appears when agents were found but the skill prompt was declined or skipped.
+- `Agent skills:` appears when agents were found but the skill prompt was declined, skipped, or failed.
 - With `TSK_INSTALL_DIR`, the installer never runs the new binary. It prints `Custom install directory: setup was not run. When you are ready:`, then the setup rows with the binary's full path.
 
 ## Herdr setup details
