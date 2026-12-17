@@ -2150,7 +2150,8 @@ fn timed_out_final_worktree_listing_keeps_the_branch_with_a_clear_reason() {
 }
 
 /// `tsk dispatch` hands naming to a detached `tsk --name-agent` helper, which keeps asking
-/// Herdr through slow detection after the caller has moved on, then exits.
+/// Herdr through slow detection after the caller has moved on, labels the named agent's pane
+/// with its name (the label outlives a Herdr restart), then exits.
 #[cfg(unix)]
 #[test]
 fn the_detached_naming_helper_names_a_slow_agent_on_its_own() {
@@ -2199,7 +2200,49 @@ fn the_detached_naming_helper_names_a_slow_agent_on_its_own() {
     assert!(status.success());
     assert_eq!(
         fs::read_to_string(&log).unwrap(),
-        "agent rename p1 t12-claude\n".repeat(3)
+        "agent rename p1 t12-claude\n".repeat(3) + "pane rename p1 t12-claude\n"
+    );
+    fs::remove_dir_all(dir).unwrap();
+}
+
+/// A name another agent holds leaves the agent unnamed, and its pane is never labelled with
+/// that name: the label must only ever point at the agent that carried it.
+#[cfg(unix)]
+#[test]
+fn the_naming_helper_never_labels_the_pane_when_the_name_is_taken() {
+    let dir = std::env::temp_dir().join(format!(
+        "tsk-cli-name-agent-taken-{}-{}",
+        std::process::id(),
+        SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
+    let bin = dir.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let log = dir.join("calls");
+    stub::write_stub(
+        &bin.join("herdr"),
+        format!(
+            "#!/bin/sh\necho \"$*\" >> '{log}'\necho '{{\"error\":{{\"code\":\"agent_name_taken\",\"message\":\"agent name t12-claude is already used\"}}}}' >&2\nexit 1\n",
+            log = log.display()
+        ),
+        0o700,
+    );
+    let naming = tsk_tui::dispatch::AgentNaming {
+        pane_id: "p1".into(),
+        name: "t12-claude".into(),
+    };
+    let mut command =
+        tsk_tui::dispatch::agent_naming_command(Path::new(env!("CARGO_BIN_EXE_tsk")), &naming);
+    let path = format!(
+        "{}:{}",
+        bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    command.env("PATH", path);
+    let status = command.status().expect("helper");
+    assert!(status.success());
+    assert_eq!(
+        fs::read_to_string(&log).unwrap(),
+        "agent rename p1 t12-claude\n"
     );
     fs::remove_dir_all(dir).unwrap();
 }

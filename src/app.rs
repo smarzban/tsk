@@ -16369,7 +16369,10 @@ mod quick_assign_tests {
             } else {
                 assert!(host.renames.is_empty(), "{case}");
                 assert!(host.prompts.is_empty(), "{case}");
-                assert!(message.contains("@builder is not in its pane"), "{case}: {message}");
+                assert!(
+                    message.contains("@builder is not in its pane"),
+                    "{case}: {message}"
+                );
             }
             let saved = temp.store.load().expect("reload");
             assert_eq!(

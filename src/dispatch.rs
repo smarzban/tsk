@@ -3764,9 +3764,9 @@ pub fn deliver_reply(
         AgentCheck::NoHost => Some(Delivery::NoHost),
         AgentCheck::OtherHost(host) => Some(Delivery::OtherHost(*host)),
         AgentCheck::Unreachable { reason } => Some(Delivery::Unreachable(reason.clone())),
-        AgentCheck::Running { name: Some(name), .. } if *name != expected => {
-            Some(Delivery::NotInPane)
-        }
+        AgentCheck::Running {
+            name: Some(name), ..
+        } if *name != expected => Some(Delivery::NotInPane),
         AgentCheck::Running { name: None, .. } if herdr.is_none() => Some(Delivery::NotInPane),
         AgentCheck::Running { pane, .. } => {
             // The route was read before the save: confirm the pane still holds this agent.
@@ -11869,7 +11869,11 @@ mod herdr_restart_tests {
             assert_eq!(delivery, Some(Delivery::Sent), "{cwd:?}");
             assert_eq!(host.renames, [expected(&task)]);
             assert_eq!(host.prompts.len(), 1);
-            assert!(host.prompts[0].ends_with("unblocked] yes"), "{:?}", host.prompts);
+            assert!(
+                host.prompts[0].ends_with("unblocked] yes"),
+                "{:?}",
+                host.prompts
+            );
             assert!(host.labels.is_empty(), "the label was already there");
         }
     }
@@ -12039,7 +12043,10 @@ mod herdr_restart_tests {
             Some("w2:p2".into())
         );
         // A dispatch from before labels, or another task's name: the root pane.
-        assert_eq!(herdr_agent_pane(&list, Some("t13-pi")), Some("w2:p1".into()));
+        assert_eq!(
+            herdr_agent_pane(&list, Some("t13-pi")),
+            Some("w2:p1".into())
+        );
         assert_eq!(herdr_agent_pane(&list, None), Some("w2:p1".into()));
         let empty = json!({"result": {"type": "pane_list", "panes": []}});
         assert_eq!(herdr_agent_pane(&empty, Some("t12-claude")), None);
@@ -12068,7 +12075,10 @@ mod herdr_restart_tests {
         assert_eq!(rename_outcome(true, b""), Ok(()));
         for code in ["agent_name_taken", "agent_not_found"] {
             assert!(
-                matches!(rename_outcome(false, &error(code)), Err(RenameError::Refused(_))),
+                matches!(
+                    rename_outcome(false, &error(code)),
+                    Err(RenameError::Refused(_))
+                ),
                 "{code}"
             );
         }
@@ -12088,7 +12098,11 @@ mod herdr_restart_tests {
             });
             (result, labelled)
         };
-        assert_eq!(label_after(Ok(())), (Ok(()), 1), "a failed label is ignored");
+        assert_eq!(
+            label_after(Ok(())),
+            (Ok(()), 1),
+            "a failed label is ignored"
+        );
         for refusal in ["herdr: agent_name_taken", "timed out", "agent_not_found"] {
             assert_eq!(label_after(Err(refusal.into())), (Err(refusal.into()), 0));
         }
@@ -12105,7 +12119,10 @@ mod herdr_restart_tests {
             label_after(result).1
         };
         assert_eq!(
-            named(vec![Rename::Undetected("no agent".into()), Rename::Final(Ok(()))]),
+            named(vec![
+                Rename::Undetected("no agent".into()),
+                Rename::Final(Ok(()))
+            ]),
             1
         );
         assert_eq!(

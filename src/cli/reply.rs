@@ -539,7 +539,7 @@ mod tests {
         let mut host = restored(&ours, "/tmp/tsk-cli-reply-earlier");
         let outcome = send(&temp, number, "you", HostKind::Herdr, &mut host);
         assert_eq!(outcome.line(), "sent to @builder");
-        assert_eq!(host.renames, [ours.clone()]);
+        assert_eq!(host.renames, std::slice::from_ref(&ours));
         assert_eq!(
             host.prompts,
             [(
