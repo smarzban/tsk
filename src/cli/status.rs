@@ -1007,6 +1007,28 @@ mod start_tests {
         }
     }
 
+    /// Moves task `number`'s dispatch record to a worktree path that is absolute on every
+    /// platform, so the heal's cwd check can resolve it; returns that path.
+    fn absolute_worktree(store: &TaskStore, number: u64) -> String {
+        let worktree = std::env::temp_dir()
+            .join("tsk-cli-start-earlier")
+            .to_string_lossy()
+            .into_owned();
+        let mut state = store.load().expect("load");
+        let task = state
+            .tasks()
+            .iter()
+            .find(|task| task.number == Some(number))
+            .expect("task");
+        let (id, mut record) = (task.id, task.dispatch.clone().expect("record"));
+        record.worktree = worktree.clone();
+        state
+            .record_dispatch_with_status(id, record, false)
+            .expect("record");
+        store.reload_merge_save(&mut state).expect("save");
+        worktree
+    }
+
     /// After a Herdr server restart the agent is back unnamed in its labelled pane: the
     /// send-back names it again and delivers. A pane labelled for another assignee does not.
     #[test]
@@ -1021,11 +1043,12 @@ mod start_tests {
         ] {
             let temp = Temp::new("restarted");
             let number = temp.task(true, true, HumanStatus::Review);
+            let worktree = absolute_worktree(&temp.store(), number);
             let mut host = Host {
                 agent: Some(true),
                 anchor: crate::dispatch::PaneAnchor {
                     label: Some(crate::dispatch::agent_name(number, assignee)),
-                    cwd: Some("/tmp/tsk-cli-start-earlier".into()),
+                    cwd: Some(worktree),
                 },
                 ..Host::default()
             };

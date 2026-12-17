@@ -527,6 +527,24 @@ mod tests {
         let temp = Temp::new("restarted");
         let number = temp.blocked(true);
         let ours = crate::dispatch::agent_name(number, "builder");
+        // An absolute worktree on every platform, for the cwd check to resolve.
+        let worktree = std::env::temp_dir().join("tsk-cli-reply-earlier");
+        let elsewhere = std::env::temp_dir().join("tsk-cli-reply-elsewhere");
+        let (worktree, elsewhere) = (
+            worktree.to_string_lossy().into_owned(),
+            elsewhere.to_string_lossy().into_owned(),
+        );
+        {
+            let store = TaskStore::new(&temp.0);
+            let mut state = store.load().expect("load");
+            let task = state.tasks()[0].clone();
+            let mut record = task.dispatch.expect("record");
+            record.worktree = worktree.clone();
+            state
+                .record_dispatch_with_status(task.id, record, false)
+                .expect("record");
+            store.reload_merge_save(&mut state).expect("save");
+        }
         let restored = |label: &str, cwd: &str| Host {
             agent: Some(true),
             name: None,
@@ -536,7 +554,7 @@ mod tests {
             },
             ..Host::default()
         };
-        let mut host = restored(&ours, "/tmp/tsk-cli-reply-earlier");
+        let mut host = restored(&ours, &worktree);
         let outcome = send(&temp, number, "you", HostKind::Herdr, &mut host);
         assert_eq!(outcome.line(), "sent to @builder");
         assert_eq!(host.renames, std::slice::from_ref(&ours));
@@ -550,8 +568,8 @@ mod tests {
 
         let reassigned = crate::dispatch::agent_name(number, "reviewer");
         for mut host in [
-            restored(&reassigned, "/tmp/tsk-cli-reply-earlier"),
-            restored(&ours, "/tmp/tsk-cli-reply-elsewhere"),
+            restored(&reassigned, &worktree),
+            restored(&ours, &elsewhere),
         ] {
             let outcome = send(&temp, number, "you", HostKind::Herdr, &mut host);
             assert_eq!(outcome.line(), "not sent: @builder is not in its pane");

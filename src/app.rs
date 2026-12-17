@@ -16340,6 +16340,17 @@ mod quick_assign_tests {
             let temp = Temp::new("reply-restarted", &["builder"]);
             let (mut domain, mut model, ids) = board(&temp, &["herdr restarted"]);
             dispatched_before(&temp, &mut domain, &mut model, ids[0], HumanStatus::Started);
+            // An absolute worktree on every platform, for the cwd check to resolve.
+            let worktree = std::env::temp_dir().join("tsk-start-earlier");
+            let mut record = domain
+                .get(ids[0])
+                .and_then(|t| t.dispatch.clone())
+                .expect("rec");
+            record.worktree = worktree.to_string_lossy().into_owned();
+            domain
+                .record_dispatch_with_status(ids[0], record, false)
+                .expect("record");
+            temp.store.reload_merge_save(&mut domain).expect("save");
             let intent = if unblock {
                 reply_on_blocked(&temp, &mut domain, &mut model, ids[0], "postgres");
                 BoardIntent::ReplySaveUnblock
@@ -16355,7 +16366,7 @@ mod quick_assign_tests {
                 "w0:p1".into(),
                 crate::dispatch::PaneAnchor {
                     label: Some(crate::dispatch::agent_name(number, assignee)),
-                    cwd: Some("/tmp/tsk-start-earlier".into()),
+                    cwd: Some(worktree.to_string_lossy().into_owned()),
                 },
             );
             handle(&temp, &mut domain, &mut model, intent, &mut host);
