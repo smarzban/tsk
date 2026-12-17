@@ -2719,3 +2719,126 @@ fn a_merge_whose_cleanup_is_refused_still_reports_the_merge_and_the_done_in_json
     assert_eq!(task_on_disk(&state_dir).status, HumanStatus::Done);
     assert!(repo.worktree.exists());
 }
+
+/// A Rex 1.0.1 terminal sets `REX_BLOCK`: the real binary detects Rex from it, opens the tab in
+/// the session holding that block (over a stale `REX_SESSION`), and asks Rex where that block
+/// is without passing its own `REX_BLOCK` or `REX_SESSION` on, which would narrow the lookup to
+/// one session.
+#[cfg(unix)]
+#[test]
+fn a_rex_block_terminal_dispatches_into_the_blocks_session_with_an_unscoped_lookup() {
+    let root = std::env::temp_dir().join(format!(
+        "tsk-cli-dispatch-rex-block-{}-{}",
+        std::process::id(),
+        SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
+    let project = root.join("repo");
+    let state_dir = root.join("state");
+    let bin = root.join("bin");
+    for dir in [&project, &state_dir, &bin] {
+        fs::create_dir_all(dir).expect("mkdir");
+    }
+    for args in [
+        &["init", "-q", "-b", "main"][..],
+        &[
+            "-c",
+            "user.email=t@t",
+            "-c",
+            "user.name=t",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "init",
+        ][..],
+    ] {
+        let output = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&project)
+            .args(args)
+            .output()
+            .expect("git");
+        assert!(output.status.success(), "{args:?}: {output:?}");
+    }
+    // The stub logs every call; a lookup that inherits the caller's Rex location fails loudly.
+    stub::write_stub(
+        &bin.join("rex"),
+        format!(
+            "#!/bin/sh\ndir='{}'\nprintf '%s\\n' \"$*\" >> \"$dir/rex.log\"\n\
+             case \"$1 $2 $3\" in\n\
+             'api call target.resolve')\n\
+             if [ -n \"${{REX_BLOCK+x}}\" ] || [ -n \"${{REX_SESSION+x}}\" ]; then\n\
+             printf 'REX_BLOCK=%s REX_SESSION=%s\\n' \"${{REX_BLOCK-}}\" \"${{REX_SESSION-}}\" \
+             >> \"$dir/inherited.log\"; echo 'Error: scoped lookup' >&2; exit 1; fi\n\
+             printf '%s' '{{\"results\":[{{\"query\":\"block:me\",\"status\":\"resolved\",\
+             \"target\":{{\"kind\":\"block\",\"session_id\":\"session:mine\",\
+             \"window_id\":\"window:mine\",\"block_id\":\"block:me\"}}}}]}}' ;;\n\
+             'api call session.new_window')\n\
+             printf '%s' '{{\"window_id\":\"window:w\",\"block_ids\":[\"block:b\"],\"revision\":1}}' ;;\n\
+             *) printf '{{}}' ;;\nesac\n",
+            root.display()
+        ),
+        0o755,
+    );
+    fs::write(
+        state_dir.join("config.toml"),
+        "[agent.implementer]\ncommand = [\"true\"]\n",
+    )
+    .expect("profiles");
+    let store = TaskStore::new(&state_dir);
+    let mut state = DomainState::new();
+    state
+        .create_assigned(
+            "Rex block",
+            None,
+            TaskScope::Project {
+                path: project.to_string_lossy().into_owned(),
+            },
+            ProvenanceOrigin::Manual,
+            None,
+            Some("implementer".into()),
+        )
+        .expect("task");
+    store.save(&state).expect("save");
+
+    let path = format!(
+        "{}:{}",
+        bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_tsk"))
+        .args(["dispatch", "1", "--base", "main", "--state-dir"])
+        .arg(&state_dir)
+        .env("PATH", path)
+        .env("REX_BLOCK", "block:me")
+        .env("REX_SESSION", "session:stale")
+        .env("TSK_NO_UPDATE_CHECK", "1")
+        .env_remove("HERDR_ENV")
+        .env_remove("TSK_AGENT")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .expect("run tsk");
+    let log = fs::read_to_string(root.join("rex.log")).unwrap_or_default();
+    let inherited = fs::read_to_string(root.join("inherited.log")).unwrap_or_default();
+    assert!(
+        inherited.is_empty(),
+        "target.resolve ran with the caller's Rex location: {inherited}"
+    );
+    assert!(
+        output.status.success(),
+        "{}\n{log}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let window = log
+        .lines()
+        .find(|line| line.contains("session.new_window"))
+        .expect("a new tab");
+    assert!(
+        window.contains("\"session_id\":\"session:mine\""),
+        "{window}"
+    );
+    let saved = store.load().expect("reload");
+    let record = saved.tasks()[0].dispatch.clone().expect("dispatch record");
+    assert_eq!(record.session, "session:mine/window:w");
+    fs::remove_dir_all(root).expect("cleanup");
+}
