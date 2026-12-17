@@ -225,21 +225,54 @@ test("demo reset, agent simulation, palette commands, and preview inbox work", a
   await expect(steps.nth(1)).toHaveText(firstBefore);
   await page.keyboard.press("Escape");
 
-  // Projects Overview offers "sort by…" in palette and preview shows + folds inbox.
+  // Palette "show done drawer" / "hide done drawer" toggles the done drawer.
+  await page.keyboard.press(":");
+  await page.keyboard.type("shdd");
+  await expect(page.locator(".tsk-pal-row").first()).toContainText(
+    "show done drawer",
+  );
+  await page.keyboard.press("Enter");
+  await expect(page.locator(".tsk-sec", { hasText: "DONE" })).toBeVisible();
+  await page.keyboard.press(":");
+  await page.keyboard.type("hidd");
+  await expect(page.locator(".tsk-pal-row").first()).toContainText(
+    "hide done drawer",
+  );
+  await page.keyboard.press("Enter");
+  await expect(page.locator(".tsk-sec", { hasText: "DONE" })).toHaveCount(0);
+
+  // Projects Overview omits task-only commands, offers "sort by…", and preview
+  // shows/hides open inbox tasks on fold and Shift+F without folding desk inbox.
   await page.locator('[data-tab="projects"]').click();
   await page.locator("#board-demo").focus();
   await page.keyboard.press(":");
+  await expect(
+    page.locator(".tsk-pal-row", { hasText: "edit notes" }),
+  ).toHaveCount(0);
+  await expect(
+    page.locator(".tsk-pal-row", { hasText: "delete task" }),
+  ).toHaveCount(0);
   await page.keyboard.type("sort");
   await expect(page.locator(".tsk-pal-row").first()).toContainText("sort by…");
   await page.keyboard.press("Escape");
   await page.locator('[data-project-row="launchpad"]').click();
-  const previewInbox = page.locator("[data-preview-inbox]");
+  const preview = page.locator(".tsk-project-preview");
+  const previewInbox = preview.locator("[data-preview-inbox]");
   await expect(previewInbox).toBeVisible();
   await expect(previewInbox).toContainText("▾");
+  await expect(preview).toContainText("Trace worker queue saturation");
   await previewInbox.dblclick();
   await expect(previewInbox).toContainText("▸");
+  await expect(preview).not.toContainText("Trace worker queue saturation");
   await previewInbox.dblclick();
   await expect(previewInbox).toContainText("▾");
+  await expect(preview).toContainText("Trace worker queue saturation");
+  // Shift+F on focused preview folds preview inbox while keeping desk inbox open.
+  await page.keyboard.press("Shift+F");
+  await expect(previewInbox).toContainText("▸");
+  await expect(preview).not.toContainText("Trace worker queue saturation");
+  await page.locator('[data-tab="desk"]').click();
+  await expect(page.locator("[data-inbox-header]")).toContainText("▾");
 
   // Switch to beside your agent, verify identical demo height, run example, and reset.
   const fullHeight = (await page.locator("[data-split]").boundingBox()).height;
