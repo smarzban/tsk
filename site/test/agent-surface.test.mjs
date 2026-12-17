@@ -4,6 +4,7 @@ import { readFile, readdir } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import test from "node:test";
 import yaml from "js-yaml";
@@ -576,6 +577,28 @@ test("every_route_sends_the_security_headers", async () => {
   assert.deepEqual(csp["base-uri"], ["'self'"]);
   // The board demo, docs search (WebAssembly), Vercel analytics, fonts, and the star count.
   assert.ok(csp["script-src"].includes("'self'") && csp["script-src"].includes("'wasm-unsafe-eval'"));
+  assert.ok(!csp["script-src"].includes("'unsafe-inline'"), "inline scripts are allowed by hash only");
+  // Every inline script the build emits, and nothing else, is allowed by its hash.
+  ensureDist();
+  const built = new Set();
+  for (const file of await distFiles()) {
+    if (!file.endsWith(".html")) continue;
+    for (const [, attrs, body] of (await read(file)).matchAll(/<script([^>]*)>([\s\S]*?)<\/script>/g)) {
+      if (/\bsrc=|application\/ld\+json/.test(attrs)) continue;
+      built.add(`'sha256-${createHash("sha256").update(body).digest("base64")}'`);
+    }
+  }
+  const allowed = new Set(csp["script-src"].filter((value) => value.startsWith("'sha256-")));
+  assert.deepEqual(
+    [...built].filter((hash) => !allowed.has(hash)),
+    [],
+    "add these inline-script hashes to script-src in vercel.json",
+  );
+  assert.deepEqual(
+    [...allowed].filter((hash) => !built.has(hash)),
+    [],
+    "remove these stale hashes from script-src in vercel.json",
+  );
   assert.ok(csp["style-src"].includes("https://fonts.googleapis.com"));
   assert.ok(csp["font-src"].includes("https://fonts.gstatic.com"));
   assert.ok(csp["connect-src"].includes("https://api.github.com"));

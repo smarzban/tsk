@@ -31,6 +31,14 @@ export default defineConfig({
   site: 'https://www.gettsk.sh',
   // Keep inter-tag whitespace: the landing copy relies on spaces between text and inline tags.
   compressHTML: false,
+  vite: {
+    build: {
+      // Bundled scripts ship as files, never inline. Vercel's build bakes a per-project
+      // analytics config into one, so an inline copy would not match the CSP hashes in
+      // vercel.json, which cover only the fixed is:inline scripts.
+      assetsInlineLimit: (filePath) => (filePath.endsWith('.js') ? false : undefined),
+    },
+  },
   markdown: {
     rehypePlugins: [rehypeKbd],
   },
