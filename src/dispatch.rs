@@ -8143,7 +8143,8 @@ mod tests {
     /// Rex without the method); `session ls` answers from `sessions.json`. A session named in
     /// `away` is one the tab moved out of: its tab and block lists are empty, and any other
     /// call naming it finds nothing. `close-moves` makes the next `session.close_window` find
-    /// nothing, as if the tab moved just before.
+    /// nothing, as if the tab moved just before; `process-moves` makes the next `process` call
+    /// find nothing and moves the tab out of `session:stub` (`away`).
     /// Every call is logged to `rex.log`, one per line.
     #[cfg(unix)]
     fn rex_stub(root: &Path, label: &str) -> PathBuf {
@@ -8177,7 +8178,8 @@ mod tests {
              target.resolve) if [ -e \"$dir/resolve-missing\" ]; then echo \
              'Error: no handler for method (status=404 code=method_not_found)' >&2; exit 3; fi; \
              if [ -e \"$dir/resolve.json\" ]; then serve resolve; else \
-             printf '{\"results\":[{\"query\":\"q\",\"status\":\"not_found\"}]}'; fi ;;\n\
+             q=\"$(printf '%s' \"$4\" | sed 's/.*\"queries\":\\[\"\\([^\"]*\\)\".*/\\1/')\"; \
+             printf '{\"results\":[{\"query\":\"%s\",\"status\":\"not_found\"}]}' \"$q\"; fi ;;\n\
              session.new_split) if [ -e \"$dir/split-fails\" ]; then \
              echo 'Error: server busy' >&2; exit 1; fi; \
              if [ -e \"$dir/split-unreadable\" ]; then printf 'not json'; exit 0; fi; printf '%s' \
@@ -8190,7 +8192,10 @@ mod tests {
              'window ls') serve windows ;;\n\
              'session ls') serve sessions ;;\n\
              'block call') case \"$7\" in program_status) serve status ;;\n\
-             process) if [ -e \"$dir/process-$6.json\" ]; then cat \"$dir/process-$6.json\"; \
+             process) if [ -e \"$dir/process-moves\" ]; then rm \"$dir/process-moves\"; \
+             printf 'session:stub' > \"$dir/away\"; \
+             echo 'Error: block target not found' >&2; exit 3; fi; \
+             if [ -e \"$dir/process-$6.json\" ]; then cat \"$dir/process-$6.json\"; \
              else serve process; fi ;; *) printf '{}' ;; esac ;;\n\
              esac\n",
         )
@@ -9243,6 +9248,19 @@ mod tests {
                     .to_string(),
             ),
             ("not-json", "not json".to_string()),
+            (
+                "other-query",
+                r#"{"results":[{"query":"window:x","status":"not_found"}]}"#.to_string(),
+            ),
+            (
+                "no-query",
+                r#"{"results":[{"status":"not_found"}]}"#.to_string(),
+            ),
+            (
+                "bare-session",
+                r#"{"results":[{"query":"window:w","status":"resolved","target":{"kind":"window","session_id":"session:","window_id":"window:w"}}]}"#
+                    .to_string(),
+            ),
         ] {
             let (mut state, id, mut host, root, _) = rex_dispatched(case, &profiles);
             let worktree =
@@ -9673,6 +9691,115 @@ mod tests {
         assert!(!log.contains("session kill"), "{log}");
         assert!(!log.contains("set_block_label"), "{log}");
         assert_eq!(state.get(id).unwrap().dispatch, None, "nothing recorded");
+        fs::remove_dir_all(root).expect("cleanup");
+        fs::remove_dir_all(path).expect("cleanup");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_rex_tab_moving_during_a_relaunch_check_never_gets_a_second_agent() {
+        let (path, profiles) = profiles();
+        let (mut state, id, mut host, root, _) = rex_dispatched("relaunch-moves", &profiles);
+        let number = state.get(id).and_then(|task| task.number).expect("number");
+        // The agent block is found in its session; the tab moves before its program is read.
+        fs::write(
+            root.join("resolve.json"),
+            serde_json::json!({"results": [{"query": "window:w", "status": "resolved", "target": {
+                "kind": "window", "session_id": "session:there", "window_id": "window:w",
+            }}]})
+            .to_string(),
+        )
+        .expect("resolve");
+        rex_reports(&root, &[], "login", None);
+        fs::write(root.join("process-moves"), "").expect("moves");
+        fs::write(root.join("rex.log"), "").expect("log");
+        let error = run_with_host(&mut state, id, &profiles, true, HostKind::Rex, &mut host)
+            .expect_err("refused");
+        assert!(
+            error
+                .to_string()
+                .contains(&format!("t{number}-implementer still runs in rex tab")),
+            "{error}"
+        );
+        let log = rex_log(&root);
+        assert!(
+            log.contains("block call -s session:there -b block:b process"),
+            "read again where it moved: {log}"
+        );
+        assert!(
+            !log.contains("new_window") && !log.contains("new_split") && !log.contains("write"),
+            "{log}"
+        );
+        fs::remove_dir_all(root).expect("cleanup");
+        fs::remove_dir_all(path).expect("cleanup");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_new_rex_tab_never_opens_beside_the_recorded_tab_while_it_holds_a_block() {
+        let (path, profiles) = profiles();
+        let (_, _, _, root, _) = rex_dispatched("tab-session-open", &profiles);
+        let rex = root.join("rex");
+        let here = rex::RexHere {
+            block: None,
+            session: Some("session:here".into()),
+        };
+        // Open in its own session, with the agent's block: refused.
+        let error = rex::tab_session(&rex, Some(STUB_TAB), &here).expect_err("refused");
+        assert!(error.contains("still open in session:stub"), "{error}");
+        // Moved to another session: refused there too.
+        rex_move_tab(&root);
+        let error = rex::tab_session(&rex, Some(STUB_TAB), &here).expect_err("refused");
+        assert!(error.contains("still open in session:there"), "{error}");
+        // Closed, its session open: the new tab opens in the recorded session.
+        fs::remove_file(root.join("away")).expect("rm");
+        fs::remove_file(root.join("resolve.json")).expect("rm");
+        rex_layout(
+            &root,
+            &["window:mine"],
+            &[("block:dev", "dev", "window:mine")],
+        );
+        assert_eq!(
+            rex::tab_session(&rex, Some(STUB_TAB), &here).as_deref(),
+            Ok("session:stub")
+        );
+        fs::remove_dir_all(root).expect("cleanup");
+        fs::remove_dir_all(path).expect("cleanup");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_new_rex_tab_without_a_block_that_will_not_close_keeps_its_worktree() {
+        let (path, profiles) = profiles();
+        let (mut state, _, mut host, root, project) = rex_dispatched("no-block-stuck", &profiles);
+        let id = another_rex_task(&mut state, &project);
+        fs::write(root.join("window-no-block"), "").expect("marker");
+        fs::write(root.join("kill-fails"), "").expect("close fails");
+        let error = run_with_host_base(
+            &mut state,
+            id,
+            &profiles,
+            false,
+            HostKind::Rex,
+            Some("main"),
+            &mut host,
+        )
+        .expect_err("no agent block");
+        assert!(error.to_string().contains("could not be closed"), "{error}");
+        assert_eq!(state.get(id).unwrap().dispatch, None, "nothing recorded");
+        let worktrees = Command::new("git")
+            .arg("-C")
+            .arg(&project)
+            .args(["worktree", "list", "--porcelain"])
+            .output()
+            .expect("git");
+        assert_eq!(
+            String::from_utf8_lossy(&worktrees.stdout)
+                .matches("worktree ")
+                .count(),
+            3,
+            "the project, the first task and this one stay"
+        );
         fs::remove_dir_all(root).expect("cleanup");
         fs::remove_dir_all(path).expect("cleanup");
     }
