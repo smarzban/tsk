@@ -382,8 +382,12 @@ migration or design work they imply. What the behaviour *is* lives in the docs
   - uncertainty (the host cannot answer, outside Herdr or Rex) never launches;
   - a gone agent asks (board) or refuses `agent-gone` (CLI).
 
-  Outside Herdr or Rex (neither `HERDR_ENV=1` nor a non-empty `REX_SESSION`) `tsk dispatch`
+  Outside Herdr or Rex (neither `HERDR_ENV=1` nor a non-empty `REX_BLOCK` or `REX_SESSION`) `tsk dispatch`
   refuses; a start there, or on a desk task, is plain and says why (`dispatch::launch_unavailable`).
+- A Rex record keeps the session its tab opened in, never rewritten on a read (launcher and
+  removal-mark files key on it). Every recorded-tab lookup goes through `rex::locate_window`,
+  which follows a moved tab by window id; only a readable "no session holds it" reads as gone.
+  `REX_BLOCK` wins over `REX_SESSION`, resolved to a session only when a tab opens.
 - Dispatch sets `started` in the same save as the record; a failed launch leaves the task
   unstarted. Only a single-task start that dispatched is undoable (`UndoEntry::Start`:
   status only, the agent keeps running).

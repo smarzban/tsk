@@ -494,6 +494,7 @@ fn dispatch_outside_any_host_refuses_with_no_host() {
         .env_remove("TSK_AGENT")
         .env_remove("HERDR_ENV")
         .env_remove("REX_SESSION")
+        .env_remove("REX_BLOCK")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -535,6 +536,7 @@ fn an_assigned_start_outside_herdr_starts_plainly_and_says_why() {
             .env_remove("TSK_AGENT")
             .env_remove("HERDR_ENV")
             .env_remove("REX_SESSION")
+            .env_remove("REX_BLOCK")
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -626,6 +628,7 @@ fn reply_send(dir: &std::path::Path, text: &str, env: &[(&str, &str)], herdr: bo
         .env_remove("TSK_AGENT")
         .env_remove("HERDR_ENV")
         .env_remove("REX_SESSION")
+        .env_remove("REX_BLOCK")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
