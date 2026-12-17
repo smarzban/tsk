@@ -8,7 +8,7 @@ The human works the board in a TUI; agents read and write the same tasks with th
 
 - macOS and Linux: `curl -fsSL https://gettsk.sh/install.sh | sh`, or `brew install smarzban/tap/tsk`.
 - Windows 10/11, ARM64 or x86-64: `irm https://www.gettsk.sh/install.ps1 | iex` in PowerShell.
-- Setup: `tsk setup herdr` connects Herdr, `tsk setup rex` binds Rex (`alt+t` board, `alt+a` capture), `tsk setup` installs agent skills, and `tsk update` upgrades. Details: https://gettsk.sh/docs/install.md
+- Setup: `tsk setup herdr` connects Herdr, `tsk setup rex` binds Rex (`alt+t` board, `alt+a` capture), `tsk setup` installs agent skills, and `tsk update` upgrades. Details: https://www.gettsk.sh/docs/install.md
 
 ## Concepts
 
@@ -35,25 +35,25 @@ The human works the board in a TUI; agents read and write the same tasks with th
 - When you need the human: `tsk status T12 blocked --why "…" --option "…"`, then stop. `tsk reply T12 "…"` answers a block or adds review feedback.
 - `tsk dispatch T12` launches an assigned project task's agent in Herdr or Rex. `tsk dispatch T12 --show-prompt` prints the prompt it would send. `tsk clean T12` removes its worktree and merged branch, and closes its Herdr workspace or Rex tab; never clean the worktree you run in.
 - Inside a dispatched agent, `TSK_AGENT` names the profile as the author of each change.
-- Guide: https://gettsk.sh/docs/agents.md
-- Coordinating other agents (task delegation, review gate, live tests): https://gettsk.sh/docs/coordinator.md
+- Guide: https://www.gettsk.sh/docs/agents.md
+- Coordinating other agents (task delegation, review gate, live tests): https://www.gettsk.sh/docs/coordinator.md
 
 ## Docs
 
-- Overview: https://gettsk.sh/docs/index.md
-- Install: https://gettsk.sh/docs/install.md
-- Board: https://gettsk.sh/docs/board.md
-- Dispatch: https://gettsk.sh/docs/dispatch.md
-- Keys: https://gettsk.sh/docs/keys.md
-- Capture: https://gettsk.sh/docs/capture.md
-- Task page: https://gettsk.sh/docs/task-page.md
-- Steps: https://gettsk.sh/docs/steps.md
-- tsk for agents: https://gettsk.sh/docs/agents.md
-- Coordinator skill: https://gettsk.sh/docs/coordinator.md
-- CLI: https://gettsk.sh/docs/cli.md
-- Storage: https://gettsk.sh/docs/storage.md
+- Overview: https://www.gettsk.sh/docs/index.md
+- Install: https://www.gettsk.sh/docs/install.md
+- Board: https://www.gettsk.sh/docs/board.md
+- Dispatch: https://www.gettsk.sh/docs/dispatch.md
+- Keys: https://www.gettsk.sh/docs/keys.md
+- Capture: https://www.gettsk.sh/docs/capture.md
+- Task page: https://www.gettsk.sh/docs/task-page.md
+- Steps: https://www.gettsk.sh/docs/steps.md
+- tsk for agents: https://www.gettsk.sh/docs/agents.md
+- Coordinator skill: https://www.gettsk.sh/docs/coordinator.md
+- CLI: https://www.gettsk.sh/docs/cli.md
+- Storage: https://www.gettsk.sh/docs/storage.md
 
 ## Optional
 
-- Every docs page in one file: https://gettsk.sh/llms-full.txt
+- Every docs page in one file: https://www.gettsk.sh/llms-full.txt
 - Source: https://github.com/smarzban/tsk

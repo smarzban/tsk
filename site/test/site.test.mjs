@@ -52,7 +52,7 @@ test("crate, plugin, lockfile, and site share one release version", async () => 
 
 test("the Astro site and sitemap build on the canonical URL", async () => {
   const config = await read("../astro.config.mjs");
-  assert.match(config, /site: 'https:\/\/gettsk\.sh'/);
+  assert.match(config, /site: 'https:\/\/www\.gettsk\.sh'/);
 });
 
 test("Vercel ignores unchanged files relative to the site root", async () => {
