@@ -130,6 +130,7 @@ fn run_outside_any_host<const N: usize>(args: [&str; N]) -> tsk_tui::cli::CliOut
         .args(&args[1..])
         .env_remove("HERDR_ENV")
         .env_remove("REX_SESSION")
+        .env_remove("REX_BLOCK")
         .env_remove("TSK_AGENT")
         .stdin(std::process::Stdio::null())
         .output()
