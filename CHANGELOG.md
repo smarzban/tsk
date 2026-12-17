@@ -12,6 +12,10 @@ first added in the same Unreleased section is not an entry: edit that entry inst
 
 ## Unreleased
 
+### Fixed
+
+- Herdr: replies and feedback reach a dispatched agent that a Herdr restart resumed without its name ([after a Herdr restart](https://gettsk.sh/docs/dispatch/#after-a-herdr-restart)). Thanks @spzSource for the report (#312).
+
 ## v0.14.1
 
 ### Added

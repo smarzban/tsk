@@ -592,7 +592,7 @@ mod start_tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
-    use crate::dispatch::CreatedWorktree;
+    use crate::dispatch::{CreatedWorktree, PromptError};
     use crate::domain::{Dispatch, ProvenanceOrigin, TaskScope};
 
     static SEQ: AtomicUsize = AtomicUsize::new(0);
@@ -714,6 +714,12 @@ mod start_tests {
         restore_on_launch: Option<(PathBuf, Vec<u8>)>,
         /// Every workspace whose worktree was removed.
         removed: Vec<String>,
+        /// The label and cwd of the agent's pane, as Herdr keeps them across a restart.
+        anchor: crate::dispatch::PaneAnchor,
+        /// The agent's live name once a rename gave it one; unnamed before.
+        renamed: Option<String>,
+        /// Every prompt submitted.
+        prompts: Vec<String>,
     }
 
     impl DispatchHost for Host {
@@ -784,6 +790,33 @@ mod start_tests {
 
         fn pane_has_agent(&mut self, _: &str) -> Result<bool, String> {
             self.agent.ok_or_else(|| "herdr did not answer".to_string())
+        }
+
+        fn pane_agent(&mut self, pane: &str) -> Result<crate::dispatch::PaneAgent, String> {
+            match self.pane_has_agent(pane)? {
+                true => Ok(crate::dispatch::PaneAgent::Present {
+                    name: self.renamed.clone(),
+                }),
+                false => Ok(crate::dispatch::PaneAgent::Absent),
+            }
+        }
+
+        fn pane_anchor(&mut self, _: &str) -> Result<crate::dispatch::PaneAnchor, String> {
+            Ok(self.anchor.clone())
+        }
+
+        fn rename_agent(
+            &mut self,
+            _: &str,
+            name: &str,
+        ) -> Result<(), crate::dispatch::RenameError> {
+            self.renamed = Some(name.into());
+            Ok(())
+        }
+
+        fn prompt_agent(&mut self, _: &str, text: &str) -> Result<(), PromptError> {
+            self.prompts.push(text.into());
+            Ok(())
         }
     }
 
@@ -971,6 +1004,61 @@ mod start_tests {
             };
             assert_eq!(line, expected, "{agent:?}");
             assert_eq!(host.ran, 0, "{agent:?}");
+        }
+    }
+
+    /// Moves task `number`'s dispatch record to a real worktree directory under `root`, so the
+    /// heal's cwd check can resolve it; returns that path.
+    fn absolute_worktree(store: &TaskStore, root: &Path, number: u64) -> String {
+        let worktree = root.join("worktree");
+        std::fs::create_dir_all(&worktree).expect("worktree");
+        let worktree = worktree.to_string_lossy().into_owned();
+        let mut state = store.load().expect("load");
+        let task = state
+            .tasks()
+            .iter()
+            .find(|task| task.number == Some(number))
+            .expect("task");
+        let (id, mut record) = (task.id, task.dispatch.clone().expect("record"));
+        record.worktree = worktree.clone();
+        state
+            .record_dispatch_with_status(id, record, false)
+            .expect("record");
+        store.reload_merge_save(&mut state).expect("save");
+        worktree
+    }
+
+    /// After a Herdr server restart the agent is back unnamed in its labelled pane: the
+    /// send-back names it again and delivers. A pane labelled for another assignee does not.
+    #[test]
+    fn a_send_back_reaches_an_agent_a_herdr_restart_left_unnamed() {
+        for (assignee, line, prompts) in [
+            ("builder", "started · feedback sent to @builder", 1),
+            (
+                "reviewer",
+                "started · feedback not sent: @builder is not in its pane; feedback kept on the task",
+                0,
+            ),
+        ] {
+            let temp = Temp::new("restarted");
+            let number = temp.task(true, true, HumanStatus::Review);
+            let worktree = absolute_worktree(&temp.store(), &temp.0, number);
+            let mut host = Host {
+                agent: Some(true),
+                anchor: crate::dispatch::PaneAnchor {
+                    label: Some(crate::dispatch::agent_name(number, assignee)),
+                    cwd: Some(worktree),
+                },
+                ..Host::default()
+            };
+            let outcome = temp.start(number, PLAIN, "you", &mut host).expect("start");
+            let StartOutcome::Delivered(_, said) = outcome else {
+                panic!("{assignee}: {outcome:?}");
+            };
+            assert_eq!(said, line, "{assignee}");
+            assert_eq!(host.prompts.len(), prompts, "{assignee}");
+            assert_eq!(host.ran, 0, "never relaunches");
+            assert_eq!(temp.status(number), HumanStatus::Started);
         }
     }
 
