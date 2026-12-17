@@ -1,7 +1,7 @@
 ---
 name: tsk-coordinator
 description: 'Coordinate a multi-agent build: plan the work, brief builder agents, gate every pull request with an independent review, live-test before merge, and report to the user. Works with any agent and tracker, tuned for the tsk board. Use when asked to coordinate builders or workers, run parallel agents, "move the plan along", or work through a task list on your own.'
-version: 1.8.0
+version: 1.9.0
 ---
 
 # tsk-coordinator: run builders for the user
@@ -41,8 +41,8 @@ With tsk, run `tsk guide` first: the tsk skill owns every command. This skill ne
      `config.toml` yet: ask the user to add one, or start the builder yourself.
    - In Rex, keep builders in your own session: dispatch from your own pane (the tab opens in
      the session tsk runs in), or open the tab yourself without taking focus:
-     `rex window new -s "$REX_SESSION" t12-claude --focus=false -c <worktree> -- <agent> "<prompt>"`.
-     Never a new session.
+     `rex window new -s "$REX_BLOCK" t12-claude --focus=false -c <worktree> -- <agent> "<prompt>"`.
+     Never a new session. Rex before 1.0.1 sets `$REX_SESSION` instead of `$REX_BLOCK`.
    - In neither: create the worktree and start the agent yourself, e.g. one terminal tab per agent.
    - The prompt only points at the brief: "T12: read `tsk list T12 --json`."
    - After prompting, confirm the agent is working: read its pane or terminal. A dialog can
@@ -89,7 +89,7 @@ If the board lacks something that would help, tell the user.
    skill. Name the focus areas: security boundaries, public writes, deploy compatibility. Do not
    review your own builder's work when a reviewer is set up. In Rex, start the reviewer as a pane
    in the builder's tab, without taking focus:
-   `rex split -s "$REX_SESSION" -b <builder block> --focus=false -c <worktree> -- <reviewer>`.
+   `rex split -s "$REX_BLOCK" -b <builder block> --focus=false -c <worktree> -- <reviewer>`.
 2. Triage each finding by likelihood × impact, with a one-line reason:
 
    | Keep | Drop |

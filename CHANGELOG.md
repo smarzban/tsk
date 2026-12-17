@@ -14,6 +14,8 @@ first added in the same Unreleased section is not an entry: edit that entry inst
 
 ### Fixed
 
+- Rex 1.0.1: tsk detects Rex from `REX_BLOCK`, so dispatch works in its terminals (#314).
+- Rex: a dispatched tab moved to another session stays the agent's tab, so relaunch and cleanup never treat its running agent as gone ([names](https://gettsk.sh/docs/dispatch/#names)) (#314).
 - Herdr: replies and feedback reach a dispatched agent that a Herdr restart resumed without its name ([after a Herdr restart](https://gettsk.sh/docs/dispatch/#after-a-herdr-restart)). Thanks @spzSource for the report (#312).
 
 ## v0.14.1
