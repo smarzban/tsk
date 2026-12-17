@@ -139,6 +139,20 @@ export function newestCommitIso(filePath) {
   return docsDates()[repoPath(filePath)] ?? null;
 }
 
+// A docs page's TechArticle. With no known date it leaves dateModified out rather than guess.
+export function techArticleJsonLd({ headline, description, dateModified }) {
+  return {
+    "@context": "https://schema.org",
+    "@type": "TechArticle",
+    headline,
+    description,
+    ...(dateModified ? { dateModified } : {}),
+    author: AUTHOR,
+    image: OG_IMAGE,
+    isPartOf: { "@type": "WebSite", url: `${SITE}/` },
+  };
+}
+
 export function serializeJsonLd(value) {
   return JSON.stringify(value).replace(/</g, "\\u003c");
 }

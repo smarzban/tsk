@@ -17,6 +17,7 @@ import {
   slugFromDocsId,
   sourceFileName,
   stripFrontmatter,
+  techArticleJsonLd,
   twinUrlForSlug,
 } from "../src/lib/agent-docs.mjs";
 
@@ -668,4 +669,15 @@ test("vercel_deploy_records_docs_dates_from_full_history_before_deploying", asyn
   assert.ok(record >= 0, "missing the docs-dates --strict step");
   assert.ok(deploy > record, "docs dates must be recorded before vercel deploy");
   assert.ok(steps.indexOf(checkout) < record);
+});
+
+test("tech_article_leaves_date_modified_out_when_no_date_is_known", () => {
+  const dated = techArticleJsonLd({ headline: "CLI", description: "d", dateModified: "2026-09-09T00:00:00.000Z" });
+  assert.equal(dated.dateModified, "2026-09-09T00:00:00.000Z");
+  for (const dateModified of [null, undefined]) {
+    const article = techArticleJsonLd({ headline: "CLI", description: "d", dateModified });
+    assert.equal("dateModified" in article, false);
+    assert.equal(article["@type"], "TechArticle");
+    assert.equal(article.author.name, "Saeed Marzban");
+  }
 });

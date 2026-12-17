@@ -2,11 +2,10 @@
 import Head from '@astrojs/starlight/components/Head.astro';
 import SharedHead from './SharedHead.astro';
 import {
-  AUTHOR,
   OG_IMAGE,
   serializeJsonLd,
-  SITE,
   slugFromDocsId,
+  techArticleJsonLd,
   twinSource,
   twinUrlForSlug,
 } from '../lib/agent-docs.mjs';
@@ -18,16 +17,11 @@ const href = isDocsPage ? twinUrlForSlug(slug) : '';
 const dateModified =
   isDocsPage && entry.filePath ? twinSource(slug, entry.filePath).updatedIso : undefined;
 const techArticle = isDocsPage
-  ? {
-      '@context': 'https://schema.org',
-      '@type': 'TechArticle',
+  ? techArticleJsonLd({
       headline: entry.data.title,
       description: entry.data.description,
-      ...(dateModified ? { dateModified } : {}),
-      author: AUTHOR,
-      image: OG_IMAGE,
-      isPartOf: { '@type': 'WebSite', url: `${SITE}/` },
-    }
+      dateModified,
+    })
   : null;
 ---
 
