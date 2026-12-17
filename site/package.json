@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "node scripts/generate-apple-touch.mjs && node scripts/sync-agents-page.mjs && astro dev",
     "start": "npm run dev",
-    "prebuild": "node scripts/generate-apple-touch.mjs && node scripts/sync-agents-page.mjs",
+    "prebuild": "node scripts/generate-apple-touch.mjs && node scripts/sync-agents-page.mjs && node scripts/docs-dates.mjs",
     "build": "astro build",
     "preview": "astro preview",
     "astro": "astro",

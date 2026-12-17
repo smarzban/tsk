@@ -39,3 +39,7 @@ public/apple-touch-icon-light.png
 
 # a page sync interrupted before its rename
 src/content/docs/docs/*.tmp
+
+# last commit date per docs source; written by scripts/docs-dates.mjs
+src/docs-dates.json
+src/docs-dates.json.tmp

@@ -53,7 +53,7 @@ Homebrew never asks. Its formula prints `tsk setup herdr` and `tsk setup agents`
 
 tsk ships as the `herdr-tsk` plugin for Herdr 0.9 or newer. Run `tsk setup herdr` and `herdr server reload-config`, then press `prefix+t` for a workspace's board and `prefix+a` for quick capture. Every workspace shares one local store, and starting an assigned project task dispatches its agent into a Git worktree and Herdr workspace.
 
-[Install Herdr](https://herdr.dev/docs/install/) 0.9 or newer, then:
+[Install Herdr](https://herdr.dev/tui/docs/install/) 0.9 or newer, then:
 
 ```sh
 tsk setup herdr
@@ -65,7 +65,7 @@ herdr server reload-config
 | `prefix+t` | Open the board in this workspace, or focus it across tabs |
 | `prefix+a` | Quick capture |
 
-- Use your configured Herdr prefix. See the [Herdr keyboard guide](https://herdr.dev/docs/keyboard/).
+- Use your configured Herdr prefix. See the [Herdr keyboard guide](https://herdr.dev/tui/docs/keyboard/).
 - Focusing an open board keeps its view. Other workspaces keep their own boards.
 - Herdr's Windows plugin support is a preview.
 
@@ -73,7 +73,7 @@ More: [Herdr setup details](#herdr-setup-details).
 
 ## Add to Rex
 
-With [Rex](https://www.superlogical.com/rex/) running on macOS or Linux:
+With [Rex](https://www.superlogical.com/rex) running on macOS or Linux:
 
 ```sh
 tsk setup rex

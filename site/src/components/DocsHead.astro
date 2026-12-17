@@ -2,9 +2,10 @@
 import Head from '@astrojs/starlight/components/Head.astro';
 import SharedHead from './SharedHead.astro';
 import {
+  OG_IMAGE,
   serializeJsonLd,
-  SITE,
   slugFromDocsId,
+  techArticleJsonLd,
   twinSource,
   twinUrlForSlug,
 } from '../lib/agent-docs.mjs';
@@ -15,22 +16,20 @@ const slug = isDocsPage ? slugFromDocsId(entry.id) : '';
 const href = isDocsPage ? twinUrlForSlug(slug) : '';
 const dateModified =
   isDocsPage && entry.filePath ? twinSource(slug, entry.filePath).updatedIso : undefined;
-const techArticle =
-  isDocsPage && dateModified
-    ? {
-        '@context': 'https://schema.org',
-        '@type': 'TechArticle',
-        headline: entry.data.title,
-        description: entry.data.description,
-        dateModified,
-        author: { '@type': 'Organization', name: 'tsk', url: `${SITE}/` },
-        image: `${SITE}/og.png`,
-        isPartOf: { '@type': 'WebSite', url: `${SITE}/` },
-      }
-    : null;
+const techArticle = isDocsPage
+  ? techArticleJsonLd({
+      headline: entry.data.title,
+      description: entry.data.description,
+      dateModified,
+    })
+  : null;
 ---
 
 <Head />
+<meta property="og:image" content={OG_IMAGE} />
+<meta property="og:image:width" content="1200" />
+<meta property="og:image:height" content="630" />
+<meta name="twitter:image" content={OG_IMAGE} />
 <SharedHead />
 <script is:inline src="/github-stars.js" defer></script>
 {isDocsPage && <link rel="alternate" type="text/markdown" href={href} />}

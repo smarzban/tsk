@@ -4,9 +4,9 @@ import GitHubStars from '../components/GitHubStars.astro';
 import SharedHead from '../components/SharedHead.astro';
 import '../styles/landing.css';
 
-import { serializeJsonLd } from '../lib/agent-docs.mjs';
+import { AUTHOR, serializeJsonLd } from '../lib/agent-docs.mjs';
 import { VERSION } from '../version.mjs';
-const SITE = 'https://gettsk.sh';
+const SITE = 'https://www.gettsk.sh';
 const REPO = 'https://github.com/smarzban/tsk';
 const ICON_DOCS =
   '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5.2C10.4 4.1 8.2 3.5 5.6 3.5c-1 0-2 .1-3.1.3v14.4c1-.2 2-.3 3.1-.3 2.5 0 4.7.6 6.4 1.9 1.7-1.3 3.9-1.9 6.4-1.9 1.1 0 2.1.1 3.1.3V3.8c-1.1-.2-2.1-.3-3.1-.3-2.6 0-4.8.6-6.4 1.7zm-.9 12.4c-1.5-.9-3.4-1.3-5.5-1.3-.5 0-1 0-1.5.1V5.4c.5-.1 1-.1 1.5-.1 2.2 0 4.1.5 5.5 1.5v10.8zm1.8-10.8c1.4-1 3.3-1.5 5.5-1.5.5 0 1 0 1.5.1v11c-.5-.1-1-.1-1.5-.1-2.1 0-4 .4-5.5 1.3V6.8z"/></svg>';
@@ -81,10 +81,16 @@ const pinLabel = (n) => {
   const pin = BOARD_PINS.find((p) => p.n === n);
   return pin ? `${n}. ${pin.title}` : String(n);
 };
+const DESCRIPTION =
+  'tsk is a terminal task board for you and your agents: one shared queue, a TUI for you, a CLI for them.';
 const softwareApplication = {
   '@context': 'https://schema.org',
   '@type': 'SoftwareApplication',
   name: 'tsk',
+  url: `${SITE}/`,
+  description: DESCRIPTION,
+  image: `${SITE}/og.png`,
+  author: AUTHOR,
   applicationCategory: 'DeveloperApplication',
   operatingSystem: 'macOS, Linux, Windows 10, Windows 11',
   license: 'https://opensource.org/licenses/MIT',
