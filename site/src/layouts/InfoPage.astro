@@ -1,6 +1,6 @@
 ---
 /**
- * Shell for the plain prose pages outside the docs (/about/, /privacy/): the
+ * Shell for the plain prose pages outside the docs (/about/, /privacy/, /compare/): the
  * landing page's head, top bar, and footer around one article.
  */
 import Wordmark from '../components/Wordmark.astro';
@@ -22,10 +22,12 @@ interface Props {
   path: string;
   heading: string;
   updated: string;
+  /** Date the page's third-party facts were last checked, shown beside Updated. */
+  checked?: string;
   jsonLd: Record<string, unknown>;
 }
 
-const { title, description, path, heading, updated, jsonLd } = Astro.props;
+const { title, description, path, heading, updated, checked, jsonLd } = Astro.props;
 const url = `${SITE}${path}`;
 ---
 
@@ -106,7 +108,14 @@ const url = `${SITE}${path}`;
     <main id="main" class="info">
       <article class="info-body">
         <h1>{heading}</h1>
-        <p class="info-updated">Updated <time datetime={updated}>{updated}</time></p>
+        <p class="info-updated">
+          Updated <time datetime={updated}>{updated}</time>
+          {checked && (
+            <>
+              {' · '}Facts checked <time datetime={checked}>{checked}</time>
+            </>
+          )}
+        </p>
         <slot />
       </article>
     </main>

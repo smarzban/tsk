@@ -56,4 +56,4 @@ The human works the board in a TUI; agents read and write the same tasks with th
 ## Optional
 
 - Every docs page in one file: https://www.gettsk.sh/llms-full.txt
-- Source (MIT): https://github.com/smarzban/tsk · About: https://www.gettsk.sh/about/ · Privacy: https://www.gettsk.sh/privacy/
+- Source (MIT): https://github.com/smarzban/tsk · About: https://www.gettsk.sh/about/ · Privacy: https://www.gettsk.sh/privacy/ · Compare: https://www.gettsk.sh/compare/

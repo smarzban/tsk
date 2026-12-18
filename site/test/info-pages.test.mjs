@@ -41,10 +41,14 @@ function articleText(html) {
 const PAGES = [
   { path: "/about/", h1: "About tsk" },
   { path: "/privacy/", h1: "Privacy: what gettsk.sh and tsk collect" },
+  {
+    path: "/compare/",
+    h1: "Best terminal task boards and CLI task managers for coding agents \\(2026\\)",
+  },
 ];
 const UPDATED = "2026-12-18";
 
-test("about and privacy are canonical, in the sitemap, and dated", async () => {
+test("about, privacy, and compare are canonical, in the sitemap, and dated", async () => {
   ensureDist();
   const sitemap = await read(join(distDir, "sitemap-0.xml"));
   for (const { path, h1 } of PAGES) {
@@ -52,7 +56,7 @@ test("about and privacy are canonical, in the sitemap, and dated", async () => {
     const html = await read(join(distDir, path, "index.html"));
     assert.match(html, new RegExp(`<link rel="canonical" href="https://www\\.gettsk\\.sh${path}">`));
     assert.match(html, new RegExp(`<h1>${h1}</h1>`));
-    assert.match(html, new RegExp(`Updated <time datetime="${UPDATED}">${UPDATED}</time>`));
+    assert.match(html, new RegExp(`Updated <time datetime="${UPDATED}">${UPDATED}</time>`), `${path} updated date`);
     const ld = jsonLdBlocks(html);
     assert.equal(ld.length, 1, `${path} has one JSON-LD block`);
     assert.equal(ld[0].url, `https://www.gettsk.sh${path}`);
@@ -80,7 +84,7 @@ test("about page JSON-LD is an AboutPage by the same Person as the rest of the s
   }
 });
 
-test("about and privacy copy keeps the agreed voice", async () => {
+test("about, privacy, and compare copy keeps the agreed voice", async () => {
   ensureDist();
   for (const { path } of PAGES) {
     const html = await read(join(distDir, path, "index.html"));
@@ -104,7 +108,7 @@ async function htmlPages(dir = distDir) {
   return out;
 }
 
-test("every page's footer links about and privacy", async () => {
+test("every page's footer links about, privacy, and compare", async () => {
   ensureDist();
   const pages = await htmlPages();
   assert.ok(pages.length >= 16, `only ${pages.length} pages built`);
@@ -117,6 +121,7 @@ test("every page's footer links about and privacy", async () => {
     assert.ok(foot, `${rel} has no site footer`);
     assert.match(foot, /href="\/about\/"/, `${rel} footer links /about/`);
     assert.match(foot, /href="\/privacy\/"/, `${rel} footer links /privacy/`);
+    assert.match(foot, /href="\/compare\/"/, `${rel} footer links /compare/`);
   }
 });
 
@@ -161,7 +166,7 @@ test("privacy page matches the app's update check", async () => {
   assert.match(text, /waits six hours/);
 });
 
-test("about and privacy load analytics, the theme toggle, and the star refresh", async () => {
+test("about, privacy, and compare load analytics, the theme toggle, and the star refresh", async () => {
   ensureDist();
   for (const { path } of PAGES) {
     const html = await read(join(distDir, path, "index.html"));
@@ -188,8 +193,9 @@ test("docs footer keeps Starlight's edit link, last updated, and pagination", as
   assert.match(html, /Last updated/);
 });
 
-test("llms.txt lists about and privacy", async () => {
+test("llms.txt lists about, privacy, and compare", async () => {
   const text = await read(join(siteRoot, "public/llms.txt"));
+  assert.match(text, /https:\/\/www\.gettsk\.sh\/compare\/(\s|$)/);
   assert.match(text, /https:\/\/www\.gettsk\.sh\/about\/(\s|$)/);
   assert.match(text, /https:\/\/www\.gettsk\.sh\/privacy\/(\s|$)/);
 });
@@ -200,4 +206,49 @@ test("privacy page keeps the host unnamed and makes no retention claim", async (
   assert.doesNotMatch(text, /vercel/i);
   assert.doesNotMatch(text, /\bretain|\bretention|\bkept for\b|\b\d+ (days|months)\b/i);
   assert.match(text, /not encrypted, so keep the repository private/);
+});
+
+const COMPARED = ["tsk", "Backlog.md", "Beads", "Kanbn", "Taskwarrior", "dstask", "Dooit", "taskbook"];
+
+test("compare table lists exactly the approved tools, each linked and licensed", async () => {
+  ensureDist();
+  const html = await read(join(distDir, "compare/index.html"));
+  const table = html.match(/<h2 id="comparison">[\s\S]*?<table>([\s\S]*?)<\/table>/)?.[1];
+  assert.ok(table, "compare page has a comparison table");
+  const head = [...table.matchAll(/<th scope="col">([^<]+)<\/th>/g)].map((m) => m[1]);
+  assert.deepEqual(head, ["Tool", "Interface", "Where tasks live", "Agent support", "License"]);
+  const rows = [...table.matchAll(/<th scope="row"><a href="(https:[^"]+)"[^>]*>([^<]+)<\/a><\/th>/g)];
+  assert.deepEqual(rows.map((m) => m[2].trim()), COMPARED);
+  assert.equal([...table.matchAll(/<td>MIT<\/td>/g)].length, COMPARED.length);
+  assert.match(html, /<div class="table-scroll" role="region"/);
+  const ld = jsonLdBlocks(html)[0];
+  assert.deepEqual(ld.mainEntity.itemListElement.map((item) => item.name), COMPARED);
+});
+
+test("compare page keeps to the agreed scope, structure, and links", async () => {
+  ensureDist();
+  const html = await read(join(distDir, "compare/index.html"));
+  const text = articleText(html);
+  for (const dropped of [/Vibe Kanban/i, /OpenKanban/i, /Ouijit/i, /Claude Code Tasks/i]) {
+    assert.doesNotMatch(text, dropped);
+  }
+  assert.match(text, /Linear\/Notion alternative that stays in the terminal/);
+  assert.match(html, new RegExp(`Facts checked <time datetime="${UPDATED}">${UPDATED}</time>`));
+  for (const id of [
+    "what-is-the-best-task-manager-for-coding-agents",
+    "best-cli-or-tui-task-managers",
+    "terminal-kanban-without-browser-or-sync",
+    "when-is-tsk-not-the-right-choice",
+  ]) {
+    assert.match(html, new RegExp(`<h2 id="${id}">`), `compare has #${id}`);
+  }
+  const article = html.match(/<article class="info-body">([\s\S]*?)<\/article>/)[1];
+  for (const href of ["/", "/docs/", "/docs/agents/", "/docs/install/", "/docs/storage/"]) {
+    assert.ok(article.includes(`href="${href}"`), `compare article links ${href}`);
+  }
+  const lede = article.match(/<p class="info-lede">([\s\S]*?)<\/p>/)?.[1];
+  assert.ok(lede, "compare has an opening paragraph");
+  const words = lede.replace(/<[^>]+>/g, " ").trim().split(/\s+/).length;
+  assert.ok(words < 60, `opening paragraph is ${words} words`);
+  for (const name of COMPARED) assert.ok(lede.includes(name), `opening names ${name}`);
 });

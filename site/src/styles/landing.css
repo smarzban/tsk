@@ -2702,7 +2702,7 @@ html[data-theme="light"] .pane {
   font-size: 0.82rem;
 }
 
-/* ── info pages (/about/, /privacy/) ─────────────────────────────────────── */
+/* ── info pages (/about/, /privacy/, /compare/) ─────────────────────────────────────── */
 
 .info {
   padding: clamp(2rem, 6vw, 4rem) var(--gutter) clamp(2.5rem, 7vw, 5rem);
@@ -2784,6 +2784,33 @@ html[data-theme="light"] .pane {
 
 .info-body td code {
   white-space: nowrap;
+}
+
+/* A wide table scrolls inside its own box; the page never scrolls sideways. */
+.info-body .table-scroll {
+  margin: 0 0 1rem;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+}
+
+.info-body .table-scroll table {
+  min-width: 44rem;
+  margin: 0;
+  overflow-wrap: normal;
+}
+
+.info-body .table-scroll:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.info-body ul {
+  margin: 0 0 1rem;
+  padding-left: 1.25rem;
+}
+
+.info-body li {
+  margin: 0 0 0.4rem;
 }
 
 /* ── motion ──────────────────────────────────────────────────────────────── */

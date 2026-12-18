@@ -16,7 +16,7 @@
       "permanent": true
     },
     {
-      "source": "/:page(about|privacy)",
+      "source": "/:page(about|privacy|compare)",
       "destination": "/:page/",
       "permanent": true
     }
