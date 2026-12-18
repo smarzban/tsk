@@ -1,0 +1,78 @@
+---
+import InfoPage from '../layouts/InfoPage.astro';
+import { AUTHOR, SITE } from '../lib/agent-docs.mjs';
+
+const UPDATED = '2026-12-18';
+const REPO = 'https://github.com/smarzban/tsk';
+const TITLE = 'About tsk: terminal task board built by Saeed Marzban';
+const DESCRIPTION =
+  'tsk is a free, open-source (MIT) terminal task board for you and your coding agents, built by Saeed Marzban. Source, license, issues, and install guide.';
+
+const jsonLd = {
+  '@context': 'https://schema.org',
+  '@type': 'AboutPage',
+  name: 'About tsk',
+  url: `${SITE}/about/`,
+  description: DESCRIPTION,
+  dateModified: UPDATED,
+  isPartOf: { '@type': 'WebSite', url: `${SITE}/` },
+  author: AUTHOR,
+  about: {
+    '@type': 'SoftwareApplication',
+    name: 'tsk',
+    url: `${SITE}/`,
+    applicationCategory: 'DeveloperApplication',
+    operatingSystem: 'macOS, Linux, Windows 10, Windows 11',
+    license: `${REPO}/blob/main/LICENSE`,
+    codeRepository: REPO,
+    author: AUTHOR,
+  },
+};
+---
+
+<InfoPage
+  title={TITLE}
+  description={DESCRIPTION}
+  path="/about/"
+  heading="About tsk"
+  updated={UPDATED}
+  jsonLd={jsonLd}
+>
+  <p>
+    <code>tsk</code> is a free, open-source (MIT) terminal task board for you and your coding
+    agents: one shared queue, a TUI for you, a CLI for them. It runs standalone or inside Herdr
+    or Rex on macOS, Linux, and Windows.
+  </p>
+  <p>
+    Your tasks live in a store on your own disk. There is no account, no tsk server, and no sync
+    service.
+  </p>
+
+  <h2 id="who-builds-tsk">Who builds tsk?</h2>
+  <p>
+    tsk is built by Saeed Marzban. Find Saeed on
+    <a href="https://github.com/smarzban" rel="noopener noreferrer">GitHub</a> and on
+    <a href="https://x.com/smarzban" rel="noopener noreferrer">X</a>, as @smarzban on both.
+  </p>
+  <p>
+    Pull requests and bug reports are welcome. Start with the
+    <a href={`${REPO}/blob/main/CONTRIBUTING.md`} rel="noopener noreferrer">contributing guide</a>.
+  </p>
+
+  <h2 id="where-is-the-source-code">Where is the source code?</h2>
+  <p>
+    All of it is on GitHub at <a href={REPO} rel="noopener noreferrer">smarzban/tsk</a>, under the
+    <a href={`${REPO}/blob/main/LICENSE`} rel="noopener noreferrer">MIT license</a>. Report a bug
+    or ask for a feature in <a href={`${REPO}/issues`} rel="noopener noreferrer">GitHub issues</a>.
+  </p>
+
+  <h2 id="how-do-i-install-tsk">How do I install tsk?</h2>
+  <p>
+    The <a href="/docs/install/">install guide</a> covers the one-line installer, Homebrew,
+    Windows, and adding tsk to Herdr or Rex.
+  </p>
+
+  <p class="info-aside">
+    What the website and the app collect: <a href="/privacy/">Privacy</a>.
+  </p>
+</InfoPage>

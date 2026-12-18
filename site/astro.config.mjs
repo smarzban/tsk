@@ -78,6 +78,7 @@ export default defineConfig({
         Banner: './src/components/Empty.astro',
         DraftContentNotice: './src/components/Empty.astro',
         FallbackContentNotice: './src/components/Empty.astro',
+        Footer: './src/components/DocsFooter.astro',
         Head: './src/components/DocsHead.astro',
         Hero: './src/components/DocsHero.astro',
         LanguageSelect: './src/components/Empty.astro',
