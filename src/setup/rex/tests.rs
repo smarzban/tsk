@@ -473,6 +473,10 @@ fn require_detection_ignores_long_comments() {
     assert!(!requires_tsk("--[[ old setup\n  require(\"tsk\")\n--]]\n"));
     assert!(requires_tsk("--[[ keys ]] require(\"tsk\")\n"));
     assert!(requires_tsk("--[=[\nnotes\n]=]\nrequire(\"tsk\")\n"));
+    // Comment markers inside a string literal open nothing.
+    assert!(requires_tsk("local s = \"--[[\"\nrequire(\"tsk\")\n"));
+    assert!(requires_tsk("local s = '--[[ \\' --'\nrequire 'tsk'\n"));
+    assert!(requires_tsk("local s = [[ --[[ ]]\nrequire(\"tsk\")\n"));
     // `--[` without a second bracket is a line comment, not a block.
     assert!(requires_tsk("--[ note\nrequire(\"tsk\")\n"));
 }

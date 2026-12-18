@@ -181,32 +181,71 @@ fn is_managed(text: &str) -> bool {
     text.starts_with(MARKER)
 }
 
+/// The level of a Lua long bracket opening at the start of `text` (`[[` is 0, `[==[` is 2).
+fn long_bracket_level(text: &str) -> Option<usize> {
+    let open = text.strip_prefix('[')?;
+    let level = open.len() - open.trim_start_matches('=').len();
+    open[level..].starts_with('[').then_some(level)
+}
+
+/// The byte length of a long-bracket body plus its close (`]]`, `]==]`), or the rest of
+/// `body` when it never closes.
+fn long_bracket_end(body: &str, level: usize) -> usize {
+    let close = format!("]{}]", "=".repeat(level));
+    body.find(&close)
+        .map_or(body.len(), |end| end + close.len())
+}
+
 /// `text` with Lua comments blanked out: `--` to the end of the line, and long-bracket
 /// blocks (`--[[ ]]`, `--[==[ ]==]`) to their matching close. Newlines inside a block stay,
-/// so code after a block keeps its own line. Strings are not parsed; `--` inside a string
-/// literal on a `require` line is past the module name and harmless here.
+/// so code after a block keeps its own line. String literals, quoted or long-bracket, are
+/// kept as written, so a comment marker inside one opens nothing.
 fn strip_lua_comments(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
-    while let Some(at) = rest.find("--") {
+    while let Some(at) = rest.find(['-', '"', '\'', '[']) {
         out.push_str(&rest[..at]);
-        let after = &rest[at + 2..];
-        let level = after
-            .strip_prefix('[')
-            .map(|open| open.len() - open.trim_start_matches('=').len())
-            .filter(|&level| after[1 + level..].starts_with('['));
-        rest = match level {
-            Some(level) => {
-                let body = &after[level + 2..];
-                let close = format!("]{}]", "=".repeat(level));
-                let end = body
-                    .find(&close)
-                    .map_or(body.len(), |end| end + close.len());
-                out.extend(body[..end].chars().filter(|&c| c == '\n'));
-                &body[end..]
+        let tail = &rest[at..];
+        let taken = if let Some(after) = tail.strip_prefix("--") {
+            let skipped = match long_bracket_level(after) {
+                Some(level) => {
+                    let body = &after[level + 2..];
+                    let end = level + 2 + long_bracket_end(body, level);
+                    out.extend(after[..end].chars().filter(|&c| c == '\n'));
+                    end
+                }
+                None => after.find('\n').unwrap_or(after.len()),
+            };
+            rest = &after[skipped..];
+            continue;
+        } else if let Some(level) = long_bracket_level(tail) {
+            level + 2 + long_bracket_end(&tail[level + 2..], level)
+        } else if let Some(quote) = tail.chars().next().filter(|c| matches!(c, '"' | '\'')) {
+            // To the closing quote, past backslash escapes; an unclosed one ends at the line.
+            let mut chars = tail.char_indices().skip(1);
+            let mut end = tail.len();
+            while let Some((index, ch)) = chars.next() {
+                match ch {
+                    '\\' => {
+                        chars.next();
+                    }
+                    '\n' => {
+                        end = index;
+                        break;
+                    }
+                    c if c == quote => {
+                        end = index + 1;
+                        break;
+                    }
+                    _ => {}
+                }
             }
-            None => &after[after.find('\n').unwrap_or(after.len())..],
+            end
+        } else {
+            1
         };
+        out.push_str(&tail[..taken]);
+        rest = &tail[taken..];
     }
     out.push_str(rest);
     out
