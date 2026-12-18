@@ -61,7 +61,16 @@
       ]
     },
     {
-      "source": "/pagefind/(index|fragment)/(.*)",
+      "source": "/pagefind/index/(.*)\\.pf_index",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=31536000, immutable"
+        }
+      ]
+    },
+    {
+      "source": "/pagefind/fragment/(.*)\\.pf_fragment",
       "headers": [
         {
           "key": "Cache-Control",

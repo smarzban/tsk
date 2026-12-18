@@ -12,9 +12,10 @@ const VOID_TAGS = new Set([
 
 // Structural/block tags whose adjacent inter-tag whitespace is collapsed by HTML/CSS.
 // Inline elements (a, span, b, strong, em, code, kbd, button, svg, input, textarea, etc.)
-// are intentionally excluded so spaces between inline elements or text are never dropped.
+// and body-allowed <script>/<style> are intentionally excluded so spaces between inline
+// content are never dropped.
 const BLOCK_TAGS = new Set([
-  'html', 'head', 'body', 'meta', 'link', 'title', 'base', 'style', 'script', 'noscript', 'template',
+  'html', 'head', 'body', 'meta', 'link', 'title', 'base', 'noscript', 'template',
   'header', 'footer', 'main', 'section', 'nav', 'aside', 'article', 'address', 'hgroup', 'search',
   'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'p', 'div', 'blockquote', 'figure', 'figcaption', 'hr', 'br',
   'pre', 'form', 'fieldset', 'legend', 'details', 'summary', 'dialog',
@@ -22,7 +23,7 @@ const BLOCK_TAGS = new Set([
   'table', 'caption', 'colgroup', 'col', 'thead', 'tbody', 'tfoot', 'tr', 'th', 'td',
 ]);
 
-const RAW_BLOCK_TAGS = new Set(['script', 'style', 'title']);
+const RAW_BLOCK_TAGS = new Set(['title']);
 
 function isAsciiWs(code) {
   return code === 32 || code === 9 || code === 10 || code === 13 || code === 12;
@@ -39,6 +40,25 @@ function isTagNameChar(code) {
     code === 45 || // -
     code === 58    // :
   );
+}
+
+function isTagDelimiter(code) {
+  return code === 62 || code === 47 || isAsciiWs(code);
+}
+
+function toAsciiLower(str) {
+  return str.replace(/[A-Z]/g, (c) => String.fromCharCode(c.charCodeAt(0) + 32));
+}
+
+function matchesAsciiCaseInsensitive(html, pos, lowerNeedle) {
+  const n = lowerNeedle.length;
+  if (pos + n > html.length) return false;
+  for (let k = 0; k < n; k++) {
+    let c = html.charCodeAt(pos + k);
+    if (c >= 65 && c <= 90) c += 32;
+    if (c !== lowerNeedle.charCodeAt(k)) return false;
+  }
+  return true;
 }
 
 function scanOpenTag(html, start, nameEnd) {
@@ -72,7 +92,7 @@ function scanOpenTag(html, start, nameEnd) {
       j++;
       continue;
     }
-    const attrName = html.slice(attrStart, j).toLowerCase();
+    const attrName = toAsciiLower(html.slice(attrStart, j));
 
     while (j < len && isAsciiWs(html.charCodeAt(j))) j++;
     let attrVal = '';
@@ -104,26 +124,122 @@ function scanOpenTag(html, start, nameEnd) {
   return { end: j, selfClosing, hasScreenClass };
 }
 
-function findRawCloseEnd(html, lower, from, tag) {
-  const needle = `</${tag}`;
-  let idx = lower.indexOf(needle, from);
-  while (idx !== -1) {
-    const after = idx + needle.length;
-    if (after >= html.length) return html.length;
-    const c = html.charCodeAt(after);
-    if (c === 62 || c === 47 || isAsciiWs(c)) {
-      const gt = html.indexOf('>', after);
-      return gt === -1 ? html.length : gt + 1;
+// HTML5 script data / escaped / double-escaped state machine (WHATWG §13.2.5.4–31).
+// Uses direct ASCII matching on `html` so UTF-16 indices never drift on Unicode
+// characters like İ whose locale/Unicode lowercasing expands to two code units.
+function findScriptCloseEnd(html, from) {
+  const len = html.length;
+  let state = 0; // 0 = normal, 1 = escaped, 2 = double-escaped
+  let dashes = 0;
+  let j = from;
+
+  while (j < len) {
+    const ch = html.charCodeAt(j);
+
+    if (state === 0) {
+      if (ch === 60) { // <
+        if (html.startsWith('<!--', j)) {
+          state = 1;
+          dashes = 2;
+          j += 4;
+          continue;
+        }
+        if (matchesAsciiCaseInsensitive(html, j, '</script')) {
+          const after = j + 8;
+          if (after >= len) return len;
+          if (isTagDelimiter(html.charCodeAt(after))) {
+            const gt = html.indexOf('>', after);
+            return gt === -1 ? len : gt + 1;
+          }
+        }
+      }
+      j++;
+      continue;
     }
-    idx = lower.indexOf(needle, after);
+
+    if (ch === 45) { // -
+      if (dashes < 2) dashes++;
+      j++;
+      continue;
+    }
+
+    if (ch === 62 && dashes === 2) { // --> (or <!--> / <!--->)
+      state = 0;
+      dashes = 0;
+      j++;
+      continue;
+    }
+
+    dashes = 0;
+
+    if (ch === 60) { // <
+      if (state === 1) {
+        if (matchesAsciiCaseInsensitive(html, j, '</script')) {
+          const after = j + 8;
+          if (after >= len) return len;
+          if (isTagDelimiter(html.charCodeAt(after))) {
+            const gt = html.indexOf('>', after);
+            return gt === -1 ? len : gt + 1;
+          }
+        } else if (matchesAsciiCaseInsensitive(html, j, '<script')) {
+          const after = j + 7;
+          if (after < len && isTagDelimiter(html.charCodeAt(after))) {
+            state = 2;
+            j = after + 1;
+            continue;
+          }
+        }
+      } else if (matchesAsciiCaseInsensitive(html, j, '</script')) {
+        const after = j + 8;
+        if (after < len && isTagDelimiter(html.charCodeAt(after))) {
+          state = 1;
+          j = after + 1;
+          continue;
+        }
+      }
+    }
+
+    j++;
   }
-  return html.length;
+
+  return len;
+}
+
+function findRawCloseEnd(html, from, tag) {
+  if (tag === 'script') return findScriptCloseEnd(html, from);
+  const needle = `</${tag}`;
+  const len = html.length;
+  let pos = html.indexOf('<', from);
+  while (pos !== -1) {
+    if (matchesAsciiCaseInsensitive(html, pos, needle)) {
+      const after = pos + needle.length;
+      if (after >= len) return len;
+      if (isTagDelimiter(html.charCodeAt(after))) {
+        const gt = html.indexOf('>', after);
+        return gt === -1 ? len : gt + 1;
+      }
+    }
+    pos = html.indexOf('<', pos + 1);
+  }
+  return len;
+}
+
+function findCommentEnd(html, i) {
+  const len = html.length;
+  if (html.startsWith('<!-->', i)) return i + 5;
+  if (html.startsWith('<!--->', i)) return i + 6;
+  const start = i + 4;
+  const endStd = html.indexOf('-->', start);
+  const endBang = html.indexOf('--!>', start);
+  if (endStd === -1 && endBang === -1) return len;
+  if (endStd === -1) return endBang + 4;
+  if (endBang === -1) return endStd + 3;
+  return endStd < endBang ? endStd + 3 : endBang + 4;
 }
 
 function tokenize(html) {
   const tokens = [];
   const len = html.length;
-  let lower = null;
   let i = 0;
 
   while (i < len) {
@@ -137,17 +253,9 @@ function tokenize(html) {
       i = lt;
     }
 
-    // Comment: <!-- ... -->
+    // Comment: <!-- ... --> or <!-- ... --!> (plus abrupt <!--> / <!--->)
     if (html.startsWith('<!--', i)) {
-      let end;
-      if (html.startsWith('<!-->', i)) {
-        end = i + 5;
-      } else if (html.startsWith('<!--->', i)) {
-        end = i + 6;
-      } else {
-        const close = html.indexOf('-->', i + 4);
-        end = close === -1 ? len : close + 3;
-      }
+      const end = findCommentEnd(html, i);
       tokens.push({ type: 'comment', raw: html.slice(i, end) });
       i = end;
       continue;
@@ -176,7 +284,7 @@ function tokenize(html) {
     if (nextCode === 47 && isAsciiLetter(html.charCodeAt(i + 2))) {
       let j = i + 3;
       while (j < len && isTagNameChar(html.charCodeAt(j))) j++;
-      const tag = html.slice(i + 2, j).toLowerCase();
+      const tag = toAsciiLower(html.slice(i + 2, j));
       const gt = html.indexOf('>', j);
       const end = gt === -1 ? len : gt + 1;
       tokens.push({ type: 'close', tag, raw: html.slice(i, end) });
@@ -188,12 +296,11 @@ function tokenize(html) {
     if (isAsciiLetter(nextCode)) {
       let j = i + 2;
       while (j < len && isTagNameChar(html.charCodeAt(j))) j++;
-      const tag = html.slice(i + 1, j).toLowerCase();
+      const tag = toAsciiLower(html.slice(i + 1, j));
       const { end: openEnd, selfClosing, hasScreenClass } = scanOpenTag(html, i, j);
 
       if (RAW_TAGS.has(tag)) {
-        if (lower === null) lower = html.toLowerCase();
-        const closeEnd = findRawCloseEnd(html, lower, openEnd, tag);
+        const closeEnd = findRawCloseEnd(html, openEnd, tag);
         tokens.push({ type: 'raw', tag, raw: html.slice(i, closeEnd) });
         i = closeEnd;
         continue;
@@ -220,6 +327,20 @@ function tokenize(html) {
   return tokens;
 }
 
+function wouldFuseText(before, after) {
+  if (!before || !after) return false;
+  // Prevent fusing an unfinished character reference across a stripped comment
+  // (e.g. `&<!-- x -->amp;` -> `&amp;` or `&#<!-- x -->65;` -> `&#65;`).
+  if (/&(?:#[xX]?[0-9a-fA-F]*|[a-zA-Z0-9]*)$/.test(before) && /^[#;a-zA-Z0-9]/.test(after)) {
+    return true;
+  }
+  // Prevent fusing a bare `<`, `<!`, or `</` with following text into markup.
+  if (/<[!/]?$/.test(before)) {
+    return true;
+  }
+  return false;
+}
+
 function isBlockBoundary(tok) {
   if (!tok) return true;
   if (tok.type === 'doctype') return true;
@@ -232,7 +353,7 @@ function isBlockBoundary(tok) {
  * Safely minifies HTML while preserving:
  * - all inline <script>, <style>, <textarea>, and <title> contents verbatim (CSP hashes intact)
  * - all whitespace inside <pre>, <code>, <textarea>, <template>, and `.screen` elements
- * - all spaces separating text from inline elements or separating adjacent inline elements
+ * - all spaces separating text from inline elements, <script>/<style> in flow, or <foreignObject> HTML
  * - all attribute quoting verbatim
  */
 export function minifyHtml(html) {
@@ -242,26 +363,48 @@ export function minifyHtml(html) {
   const filtered = [];
   const stack = [];
   let preserveDepth = 0;
-  let svgDepth = 0;
+  let headDepth = 0;
   let svgTextDepth = 0;
 
-  for (const tok of rawTokens) {
+  for (let idx = 0; idx < rawTokens.length; idx++) {
+    const tok = rawTokens[idx];
+
     if (tok.type === 'comment') {
-      if (preserveDepth > 0) filtered.push(tok);
+      if (preserveDepth > 0) {
+        filtered.push(tok);
+        continue;
+      }
+      const prev = filtered[filtered.length - 1];
+      if (prev && prev.type === 'text') {
+        let nextIdx = idx + 1;
+        while (nextIdx < rawTokens.length && rawTokens[nextIdx].type === 'comment') nextIdx++;
+        const next = nextIdx < rawTokens.length ? rawTokens[nextIdx] : null;
+        if (next && next.type === 'text' && wouldFuseText(prev.raw, next.raw)) {
+          filtered.push(tok);
+          continue;
+        }
+      }
       continue;
     }
 
     if (tok.type === 'open') {
       filtered.push(tok);
+      const currentNs = stack.length > 0 ? stack[stack.length - 1].ns : 'html';
       const entersSvg = tok.tag === 'svg';
-      const inSvgNow = svgDepth > 0 || entersSvg;
-      const isSelfClosed = VOID_TAGS.has(tok.tag) || (inSvgNow && tok.selfClosing);
+      const inSvgSyntax = currentNs === 'svg' || entersSvg;
+      const isSelfClosed = VOID_TAGS.has(tok.tag) || (inSvgSyntax && tok.selfClosing);
       if (!isSelfClosed) {
+        const ns = entersSvg
+          ? 'svg'
+          : currentNs === 'svg' && tok.tag === 'foreignobject'
+            ? 'html'
+            : currentNs;
         const isPreserve = PRESERVE_TAGS.has(tok.tag) || tok.hasScreenClass;
-        const isSvgText = inSvgNow && SVG_TEXT_TAGS.has(tok.tag);
-        stack.push({ tag: tok.tag, isPreserve, isSvg: entersSvg, isSvgText });
+        const isHead = ns === 'html' && tok.tag === 'head';
+        const isSvgText = ns === 'svg' && SVG_TEXT_TAGS.has(tok.tag);
+        stack.push({ tag: tok.tag, ns, isPreserve, isHead, isSvgText });
         if (isPreserve) preserveDepth++;
-        if (entersSvg) svgDepth++;
+        if (isHead) headDepth++;
         if (isSvgText) svgTextDepth++;
       }
       continue;
@@ -273,7 +416,7 @@ export function minifyHtml(html) {
           while (stack.length > s) {
             const popped = stack.pop();
             if (popped.isPreserve) preserveDepth--;
-            if (popped.isSvg) svgDepth--;
+            if (popped.isHead) headDepth--;
             if (popped.isSvgText) svgTextDepth--;
           }
           break;
@@ -284,13 +427,21 @@ export function minifyHtml(html) {
     }
 
     if (tok.type === 'text') {
+      const currentNs = stack.length > 0 ? stack[stack.length - 1].ns : 'html';
       const preserve = preserveDepth > 0;
-      const inSvg = svgDepth > 0 && svgTextDepth === 0;
+      const inHead = headDepth > 0;
+      const inSvg = currentNs === 'svg' && svgTextDepth === 0;
       const prev = filtered[filtered.length - 1];
-      if (prev && prev.type === 'text' && prev.preserve === preserve && prev.inSvg === inSvg) {
+      if (
+        prev &&
+        prev.type === 'text' &&
+        prev.preserve === preserve &&
+        prev.inHead === inHead &&
+        prev.inSvg === inSvg
+      ) {
         prev.raw += tok.raw;
       } else {
-        filtered.push({ type: 'text', raw: tok.raw, preserve, inSvg });
+        filtered.push({ type: 'text', raw: tok.raw, preserve, inHead, inSvg });
       }
       continue;
     }
@@ -315,6 +466,10 @@ export function minifyHtml(html) {
       if (!/^[ \t\r\n\f]+$/.test(tok.raw)) {
         out.push(tok.raw.replace(/[ \t\r\n\f]+/g, ' '));
       }
+      continue;
+    }
+
+    if (tok.inHead && /^[ \t\r\n\f]+$/.test(tok.raw)) {
       continue;
     }
 

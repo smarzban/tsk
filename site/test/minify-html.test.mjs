@@ -144,6 +144,76 @@ test("minifyHtml strips comments, block indentation, and SVG inter-tag whitespac
   );
 });
 
+test("minifyHtml handles Unicode İ before scripts and HTML5 script double-escaped state", () => {
+  // 'İ' (\u0130) expands to two UTF-16 code units under String.prototype.toLowerCase();
+  // ASCII-only matching keeps script/style slicing indices exact.
+  const unicodeDoc = `<p>İstanbul İİİ</p>\n<script>const city = "İstanbul";</script>\n<style>.x { content: "İ"; }</style>\n<p>After</p>`;
+  const unicodeOut = minifyHtml(unicodeDoc);
+  assert.equal(
+    unicodeOut,
+    `<p>İstanbul İİİ</p><script>const city = "İstanbul";</script> <style>.x { content: "İ"; }</style><p>After</p>`,
+  );
+  assert.equal(
+    unicodeOut.match(/<script>([\s\S]*?)<\/script>/)?.[1],
+    `const city = "İstanbul";`,
+  );
+
+  // HTML5 script data double-escaped state: `<!--<script></script>` inside a script
+  // must not terminate the outer <script> element prematurely.
+  const doubleEscapedBody = `const a = "<!--<script></script>-->"; const b = "<!--<SCRIPT></SCRIPT>";`;
+  const scriptDoc = `<div>\n  <script>${doubleEscapedBody}</script>\n  <!-- drop me -->\n  <p>ok</p>\n</div>`;
+  const scriptOut = minifyHtml(scriptDoc);
+  assert.equal(scriptOut, `<div><script>${doubleEscapedBody}</script><p>ok</p></div>`);
+  assert.equal(minifyHtml(scriptOut), scriptOut, "idempotent");
+});
+
+test("minifyHtml preserves inline whitespace around script/style and inside SVG foreignObject", () => {
+  assert.equal(
+    minifyHtml(`<p>Open <script>console.log(1)</script><strong>the board</strong>.</p>`),
+    `<p>Open <script>console.log(1)</script><strong>the board</strong>.</p>`,
+  );
+  assert.equal(
+    minifyHtml(`<p>Open <style>.x{color:red}</style><strong>the board</strong>.</p>`),
+    `<p>Open <style>.x{color:red}</style><strong>the board</strong>.</p>`,
+  );
+  // Head scripts/styles still have inter-element whitespace stripped cleanly.
+  assert.equal(
+    minifyHtml(`<head>\n  <meta charset="utf-8" />\n  <script>1</script>\n  <style>a{}</style>\n</head>`),
+    `<head><meta charset="utf-8" /><script>1</script><style>a{}</style></head>`,
+  );
+  // Inside <svg><foreignObject>, HTML inline spacing is preserved while outer/nested SVG strips inter-tag whitespace.
+  assert.equal(
+    minifyHtml(`<svg>\n  <foreignObject><span>a</span> <span>b</span></foreignObject>\n  <path d="M0 0"/>\n</svg>`),
+    `<svg><foreignObject><span>a</span> <span>b</span></foreignObject><path d="M0 0"/></svg>`,
+  );
+  assert.equal(
+    minifyHtml(`<svg><FOREIGNOBJECT><span>a</span>\n  <svg>\n    <path d="M0 0"/>\n  </svg>\n  <span>b</span></FOREIGNOBJECT></svg>`),
+    `<svg><FOREIGNOBJECT><span>a</span> <svg><path d="M0 0"/></svg> <span>b</span></FOREIGNOBJECT></svg>`,
+  );
+});
+
+test("minifyHtml handles --!> comments, abrupt comments, and prevents entity/markup fusion", () => {
+  assert.equal(minifyHtml(`<p>Before<!-- x --!>After</p>`), `<p>BeforeAfter</p>`);
+  assert.equal(minifyHtml(`<p>A<!-->B<!--->C</p>`), `<p>ABC</p>`);
+
+  // Must not fuse `&` + `amp;` into `&amp;`, or `&#` + `65;`, or `<` + `b>`.
+  const entityCases = [
+    `<p>&<!-- x -->amp;</p>`,
+    `<p>&am<!-- x -->p;</p>`,
+    `<p>&#<!-- x -->65;</p>`,
+    `<p>&amp<!-- x -->;</p>`,
+    `<p>&<!-- x --!>amp;</p>`,
+    `<p>&<!-->amp;</p>`,
+    `<p><<!-- x -->b>literal</b></p>`,
+  ];
+  for (const sample of entityCases) {
+    const out = minifyHtml(sample);
+    assert.equal(out, sample, `must not fuse across comment in ${sample}`);
+    assert.equal(minifyHtml(out), out, `idempotent for ${sample}`);
+  }
+  assert.equal(minifyHtml(`<p>&<!-- a --><!-- b -->amp;</p>`), `<p>&<!-- a -->amp;</p>`);
+});
+
 test("theme-init script syncs tsk-theme and starlight-theme with dark fallback", () => {
   assert.ok(THEME_INIT_SCRIPT.includes("var k='tsk-theme'"));
 
@@ -261,6 +331,8 @@ test("vercel.json Cache-Control rules cover static search/image assets and skip 
     "/sitemap-index.xml",
     "/sitemap-0.xml",
     "/pagefind/pagefind-entry.json",
+    "/pagefind/index/manifest.json",
+    "/pagefind/fragment/extra.txt",
   ]) {
     assert.equal(cacheControlFor(uncached), null, `${uncached} must not receive a long-lived Cache-Control header`);
   }
