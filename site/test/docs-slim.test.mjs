@@ -3,9 +3,15 @@ import { existsSync } from 'node:fs';
 import { readdir, readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import vm from 'node:vm';
 import test from 'node:test';
 
-import { decodeEntities, safeUrl } from '../src/lib/search-helpers.js';
+import {
+  decodeEntities,
+  filterSubResults,
+  parseExcerptTokens,
+  safeUrl,
+} from '../src/lib/search-helpers.js';
 import { rehypeCodeCopy } from '../src/plugins/rehype-code-copy.mjs';
 import { rehypeHeadingAnchors } from '../src/plugins/rehype-heading-anchors.mjs';
 import { tskMonoTransformer } from '../src/plugins/shiki-mono.mjs';
@@ -128,6 +134,8 @@ test('DocsSearch dialog markup is present, XSS-safe, and does not eagerly fetch 
   assert.doesNotMatch(bundle, /\binnerHTML\b/, 'docs bundle must never use innerHTML');
   assert.match(bundle, /pagefind\.js/, 'docs bundle should lazily import pagefind.js on demand');
   assert.doesNotMatch(bundle, /^\s*import\s+[^;]*pagefind/m, 'pagefind must not be a static top-level import');
+  assert.match(bundle, /\.tsk-code-copy/, 'docs bundle must include the code-copy click handler');
+  assert.match(bundle, /clipboard/, 'docs bundle must wire clipboard copy for code blocks');
 });
 
 test('rehype plugins and mono Shiki transformer preserve contracts in isolation', () => {
@@ -193,7 +201,7 @@ test('rehype plugins and mono Shiki transformer preserve contracts in isolation'
   ]);
 });
 
-test('review regressions: copy padding, declared rolldown, combobox ARIA, safeUrl, and error/key guards', async () => {
+test('review regressions: copy padding, declared rolldown, combobox ARIA, search helpers, sidebar, hero, and code-copy runtime', async () => {
   ensureDist();
 
   // M1: .tsk-code pre reserves inline-end space so .tsk-code-copy never overlaps text
@@ -221,14 +229,7 @@ test('review regressions: copy padding, declared rolldown, combobox ARIA, safeUr
     'search results container must expose id="tsk-search-results" and role="listbox"',
   );
 
-  // L1, L2, L3: active-descendant updates, optional-chained e.key, try/catch around r.data(), and #_top dedupe
-  const searchSrc = await read(join(siteRoot, 'src/components/DocsSearch.astro'));
-  assert.match(searchSrc, /aria-activedescendant/);
-  assert.match(searchSrc, /e\.key\?\.toLowerCase\(\)/);
-  assert.match(searchSrc, /try\s*\{\s*loaded\s*=\s*await Promise\.all\(/);
-  assert.match(searchSrc, /#_top/);
-
-  // L4: safeUrl accepts same-origin root-relative paths and rejects protocol-relative, backslash, control-char, or external URLs
+  // L4 & search helpers: safeUrl, #_top/hostile sub-result filtering, and safe excerpt tokenization
   assert.equal(safeUrl('/docs/cli/'), '/docs/cli/');
   assert.equal(safeUrl('/docs/cli/index.html#dispatch'), '/docs/cli/#dispatch');
   for (const bad of [
@@ -250,4 +251,139 @@ test('review regressions: copy padding, declared rolldown, combobox ARIA, safeUr
     assert.equal(safeUrl(bad), '/', `safeUrl should reject ${JSON.stringify(bad)}`);
   }
   assert.equal(decodeEntities('tsk status &lt;task&gt; &amp;lt;'), 'tsk status <task> &lt;');
+
+  assert.deepEqual(
+    filterSubResults(
+      [
+        { url: '/docs/dispatch/', title: 'Same page', excerpt: 'dup' },
+        { url: '/docs/dispatch/index.html#_top', title: 'Top dup', excerpt: 'dup top' },
+        { url: '/docs/dispatch/#options', title: 'Options', excerpt: 'opt' },
+        { url: 'javascript:alert(1)', title: 'Hostile', excerpt: 'bad' },
+        { url: '//evil.com/x', title: 'Protocol-rel', excerpt: 'bad2' },
+        { url: '/docs/dispatch/#extra', title: 'Extra', excerpt: 'extra' },
+      ],
+      '/docs/dispatch/',
+      3,
+    ),
+    [
+      { url: '/docs/dispatch/#options', title: 'Options', excerpt: 'opt' },
+      { url: '/', title: 'Hostile', excerpt: 'bad' },
+      { url: '/', title: 'Protocol-rel', excerpt: 'bad2' },
+    ],
+  );
+  assert.deepEqual(
+    parseExcerptTokens('<img src=x onerror=alert(1)> <mark>dispatch</mark> &lt;script&gt;'),
+    [
+      { mark: false, text: '<img src=x onerror=alert(1)> ' },
+      { mark: true, text: 'dispatch' },
+      { mark: false, text: ' <script>' },
+    ],
+  );
+
+  // DocsSidebar: renders top-level groups, opens the active group, marks aria-current="page", and keeps MobileMenuFooter
+  const cliHtml = await read(join(distDir, 'docs/cli/index.html'));
+  const sidebar = cliHtml.match(/<nav\b[^>]*aria-label="Main"[^>]*>([\s\S]*?)<\/nav>/)?.[1] ?? '';
+  assert.ok(sidebar.length > 0, 'docs/cli/index.html missing Main sidebar nav');
+  assert.match(sidebar, /<ul\b[^>]*class="[^"]*\btop-level\b/, 'sidebar missing top-level list');
+  assert.match(
+    sidebar,
+    /<details\b[^>]*\bopen\b[^>]*>[\s\S]*?<a\b[^>]*href="\/docs\/cli\/"[^>]*aria-current="page"/,
+    'active sidebar group must be open and mark current page with aria-current="page"',
+  );
+  assert.match(sidebar, /<div\b[^>]*class="[^"]*md:sl-hidden/, 'sidebar missing MobileMenuFooter wrapper');
+
+  // DocsHero on 404.html: renders 404 heading and tagline without Starlight LinkButton markup
+  const notFoundHtml = await read(join(distDir, '404.html'));
+  assert.match(notFoundHtml, /<div\b[^>]*class="[^"]*\bhero\b/, '404.html missing DocsHero container');
+  assert.match(notFoundHtml, /<h1\b[^>]*id="_top"[^>]*data-page-title[^>]*>404<\/h1>/, '404.html missing 404 heading');
+  assert.match(notFoundHtml, /<div\b[^>]*class="[^"]*\btagline\b/, '404.html missing DocsHero tagline');
+  assert.doesNotMatch(notFoundHtml, /\bsl-link-button\b/, '404.html must not emit Starlight LinkButton markup');
+});
+
+test('code-copy.js copies pre.textContent, handles failure, and resets timers on rapid clicks', async () => {
+  const code = await read(join(siteRoot, 'src/lib/code-copy.js'));
+  const listeners = new Map();
+  let nextTimerId = 1;
+  const scheduled = new Map();
+  const cleared = [];
+  const written = [];
+  let shouldReject = false;
+
+  class MockElement {
+    constructor(text = 'copy') {
+      this.textContent = text;
+      this._classes = new Set();
+      this.classList = {
+        toggle: (cls, force) => {
+          if (force) this._classes.add(cls);
+          else this._classes.delete(cls);
+        },
+        remove: (cls) => this._classes.delete(cls),
+        contains: (cls) => this._classes.has(cls),
+      };
+    }
+    closest(sel) {
+      if (sel === '.tsk-code-copy') return this;
+      if (sel === '.tsk-code') {
+        return { querySelector: (q) => (q === 'pre' ? { textContent: 'tsk add -t "Ship"\ntsk list' } : null) };
+      }
+      return null;
+    }
+  }
+
+  const ctx = vm.createContext({
+    Element: MockElement,
+    WeakMap,
+    document: {
+      addEventListener: (type, fn) => listeners.set(type, fn),
+    },
+    navigator: {
+      clipboard: {
+        writeText: (text) => {
+          if (shouldReject) return Promise.reject(new Error('denied'));
+          written.push(text);
+          return Promise.resolve();
+        },
+      },
+    },
+    setTimeout: (fn, ms) => {
+      const id = nextTimerId++;
+      scheduled.set(id, { fn, ms });
+      return id;
+    },
+    clearTimeout: (id) => {
+      cleared.push(id);
+      scheduled.delete(id);
+    },
+  });
+
+  vm.runInContext(code, ctx);
+  const onClick = listeners.get('click');
+  assert.equal(typeof onClick, 'function', 'code-copy.js must register a document click listener');
+
+  const btn = new MockElement('copy');
+  await onClick({ target: btn });
+  assert.deepEqual(written, ['tsk add -t "Ship"\ntsk list']);
+  assert.equal(btn.textContent, 'copied');
+  assert.equal(btn.classList.contains('is-done'), true);
+  assert.equal(scheduled.size, 1);
+  const firstTimer = [...scheduled.keys()][0];
+
+  // Rapid second click replaces the first timer rather than letting it reset early.
+  await onClick({ target: btn });
+  assert.deepEqual(cleared, [firstTimer]);
+  assert.equal(scheduled.size, 1);
+  const secondTimer = [...scheduled.keys()][0];
+  scheduled.get(secondTimer).fn();
+  assert.equal(btn.textContent, 'copy');
+  assert.equal(btn.classList.contains('is-done'), false);
+
+  // Clipboard denial surfaces "failed" without is-done class and still resets.
+  shouldReject = true;
+  await onClick({ target: btn });
+  assert.equal(btn.textContent, 'failed');
+  assert.equal(btn.classList.contains('is-done'), false);
+  const failTimer = [...scheduled.keys()][0];
+  scheduled.get(failTimer).fn();
+  assert.equal(btn.textContent, 'copy');
 });

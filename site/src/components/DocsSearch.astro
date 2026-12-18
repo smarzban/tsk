@@ -83,26 +83,19 @@
 
 <script>
   import '../lib/code-copy.js';
-  import { decodeEntities, safeUrl } from '../lib/search-helpers.js';
+  import { filterSubResults, parseExcerptTokens, safeUrl } from '../lib/search-helpers.js';
 
   const IDLE_HINT = 'Type to search · ↑↓ move · ↵ open · esc close';
 
   function appendExcerpt(target, html) {
-    if (!html) return;
-    const re = /<mark>([\s\S]*?)<\/mark>/g;
-    let last = 0;
-    let match;
-    while ((match = re.exec(html))) {
-      if (match.index > last) {
-        target.append(document.createTextNode(decodeEntities(html.slice(last, match.index))));
+    for (const token of parseExcerptTokens(html)) {
+      if (token.mark) {
+        const mark = document.createElement('mark');
+        mark.textContent = token.text;
+        target.append(mark);
+      } else {
+        target.append(document.createTextNode(token.text));
       }
-      const mark = document.createElement('mark');
-      mark.textContent = decodeEntities(match[1]);
-      target.append(mark);
-      last = re.lastIndex;
-    }
-    if (last < html.length) {
-      target.append(document.createTextNode(decodeEntities(html.slice(last))));
     }
   }
 
@@ -257,12 +250,7 @@
           group.className = 'tsk-sr-group';
           const pageUrl = safeUrl(data.url);
           const pageTitle = data.meta?.title || pageUrl;
-          const subs = (data.sub_results || [])
-            .filter((s) => {
-              const u = safeUrl(s.url);
-              return u !== pageUrl && u !== `${pageUrl}#_top`;
-            })
-            .slice(0, 3);
+          const subs = filterSubResults(data.sub_results, pageUrl, 3);
           const pageLink = makeItem(
             `tsk-sr-opt-${nextItems.length}`,
             pageUrl,
