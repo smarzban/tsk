@@ -6948,6 +6948,7 @@ impl BoardModel {
                 && task.assigned() == pending.assignee
                 && task.base == pending.base
                 && task.due == pending.due
+                && task.after == pending.after
                 && pending.step_renames.iter().all(|(step_id, text)| {
                     task.steps
                         .iter()
@@ -8032,6 +8033,55 @@ mod tests {
             unmerged: Vec::new(),
             workspaces: Vec::new(),
         }
+    }
+
+    /// A task-page save lands only when every field it staged is in the domain, its `after`
+    /// list included: until then the form and its mode stay, so a lost list is retryable.
+    #[test]
+    fn a_task_edit_save_lands_only_once_its_after_list_has() {
+        let mut domain = DomainState::new();
+        let create = |domain: &mut DomainState, title: &str| {
+            domain
+                .create(
+                    title,
+                    None,
+                    TaskScope::Global,
+                    ProvenanceOrigin::Manual,
+                    None,
+                )
+                .expect("create")
+        };
+        let first = create(&mut domain, "first");
+        let id = create(&mut domain, "second");
+        domain.assign_numbers_for_persistence();
+        let mut model = BoardModel::from_domain(&domain, None);
+        let task = domain.get(id).expect("task").clone();
+        let after = vec![domain
+            .get(first)
+            .and_then(|task| task.number)
+            .expect("number")];
+        model.task_edit_save = Some(TaskEditSave {
+            id,
+            title: task.title.clone(),
+            notes: task.notes.clone(),
+            scope: task.scope.clone(),
+            thread: task.thread.clone(),
+            assignee: task.assigned(),
+            base: task.base.clone(),
+            due: task.due.clone(),
+            after: after.clone(),
+            step_renames: BTreeMap::new(),
+            step_removals: BTreeSet::new(),
+            selected_step: None,
+        });
+        model.sync_from_domain(&domain);
+        assert!(
+            model.task_edit_save.is_some(),
+            "every other field matches, but the after list has not landed"
+        );
+        domain.set_after(id, &after).expect("after");
+        model.sync_from_domain(&domain);
+        assert!(model.task_edit_save.is_none(), "now it has landed");
     }
 
     #[test]

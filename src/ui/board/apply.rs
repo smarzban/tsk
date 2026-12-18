@@ -4868,7 +4868,8 @@ fn confirm_edit(
         assignee,
         base,
         due,
-        after,
+        // The list as the domain keeps it, so the landing check compares like with like.
+        after: crate::domain::dedupe_after(&after),
         step_renames,
         step_removals,
         selected_step,
