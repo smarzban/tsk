@@ -34,7 +34,7 @@ pub fn status_word(status: HumanStatus) -> &'static str {
 }
 
 /// `numbers` without repeats, first position kept: the form an `after` list is stored in.
-pub fn dedupe(numbers: &[u64]) -> Vec<u64> {
+pub(crate) fn dedupe(numbers: &[u64]) -> Vec<u64> {
     let mut seen = BTreeSet::new();
     numbers
         .iter()
