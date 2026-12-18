@@ -2,8 +2,8 @@
 //! measured through logging stand-ins for `git`, `herdr`, `rex` and `gh` against real git
 //! repositories in a temp dir.
 //!
-//! Every test here is ignored: each puts its stand-ins first on the process's `PATH`, so they
-//! run alone and one at a time:
+//! Every test here is ignored, and runs its measurement again in a child process whose `PATH`
+//! leads with the stand-ins, so the test process's own `PATH` never changes:
 //! `cargo test --lib dispatch::perf_tests -- --ignored --test-threads=1 --nocapture`.
 
 use std::fs;
@@ -16,16 +16,25 @@ use crate::domain::ProvenanceOrigin;
 
 static SEQ: AtomicU64 = AtomicU64::new(0);
 
-/// A temp root whose `bin/` leads `PATH` while it lives, with a `git` that logs each call to
-/// `calls.log` and runs the real one.
+/// Where the child process runs the measurement: the bench root.
+const BENCH_ROOT: &str = "TSK_PERF_BENCH_ROOT";
+
+/// A temp root whose `bin/` leads the measuring child's `PATH`, with a `git` that logs each
+/// call to `calls.log` and runs the real one.
 struct Bench {
     root: PathBuf,
     log: PathBuf,
-    path: Option<std::ffi::OsString>,
 }
 
 impl Bench {
-    fn new(name: &str) -> Self {
+    /// In the test process: run the test `name` again in a child process whose `PATH` leads
+    /// with a new bench's `bin/`, then remove the bench; `None`. In that child: the bench.
+    fn child(name: &str) -> Option<Self> {
+        if let Some(root) = std::env::var_os(BENCH_ROOT) {
+            let root = PathBuf::from(root);
+            let log = root.join("calls.log");
+            return Some(Self { root, log });
+        }
         let root = std::env::temp_dir().join(format!(
             "tsk-perf-{name}-{}-{}",
             std::process::id(),
@@ -33,18 +42,16 @@ impl Bench {
         ));
         let bin = root.join("bin");
         fs::create_dir_all(&bin).expect("bin");
-        let log = root.join("calls.log");
+        let bench = Self {
+            log: root.join("calls.log"),
+            root,
+        };
         let real = Command::new("sh")
             .args(["-c", "command -v git"])
             .output()
             .expect("which git");
         let real = String::from_utf8_lossy(&real.stdout).trim().to_string();
         assert!(!real.is_empty(), "git on PATH");
-        let bench = Self {
-            root,
-            log,
-            path: std::env::var_os("PATH"),
-        };
         bench.script(
             "git",
             &format!(
@@ -53,12 +60,25 @@ impl Bench {
             ),
         );
         let mut path = bin.into_os_string();
-        if let Some(old) = &bench.path {
+        if let Some(old) = std::env::var_os("PATH") {
             path.push(":");
             path.push(old);
         }
-        std::env::set_var("PATH", path);
-        bench
+        let status = Command::new(std::env::current_exe().expect("test binary"))
+            .args([
+                &format!("dispatch::perf_tests::{name}"),
+                "--exact",
+                "--ignored",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env("PATH", path)
+            .env(BENCH_ROOT, &bench.root)
+            .status()
+            .expect("measure");
+        let _ = fs::remove_dir_all(&bench.root);
+        assert!(status.success(), "{name} failed in its child process");
+        None
     }
 
     /// Write an executable `bin/<name>` with `body` after the shebang.
@@ -138,16 +158,6 @@ impl Bench {
         self.git(&project, &["fetch", "-q", "origin"]);
         self.git(&project, &["remote", "set-head", "origin", "main"]);
         project
-    }
-}
-
-impl Drop for Bench {
-    fn drop(&mut self) {
-        match &self.path {
-            Some(path) => std::env::set_var("PATH", path),
-            None => std::env::remove_var("PATH"),
-        }
-        let _ = fs::remove_dir_all(&self.root);
     }
 }
 
@@ -240,9 +250,11 @@ fn bulk_cleanup(state: &DomainState, ids: &[Uuid], host: &mut SystemDispatchHost
 }
 
 #[test]
-#[ignore = "puts stand-ins first on PATH; run alone"]
+#[ignore = "measures host calls; run on demand"]
 fn measure_herdr_reply_delivery() {
-    let bench = Bench::new("herdr-reply");
+    let Some(bench) = Bench::child("measure_herdr_reply_delivery") else {
+        return;
+    };
     for labelled in [true, false] {
         let (state, ids) = tasks(&[Path::new("/repos/app")], 1);
         let id = ids[0];
@@ -293,9 +305,11 @@ fn measure_herdr_reply_delivery() {
 }
 
 #[test]
-#[ignore = "puts stand-ins first on PATH; run alone"]
+#[ignore = "measures host calls; run on demand"]
 fn measure_rex_reply_delivery() {
-    let bench = Bench::new("rex-reply");
+    let Some(bench) = Bench::child("measure_rex_reply_delivery") else {
+        return;
+    };
     let (path, profiles) = profiles();
     let project = bench.repo("repo");
     let (mut state, ids) = tasks(&[&project], 1);
@@ -315,13 +329,15 @@ fn measure_rex_reply_delivery() {
 }
 
 #[test]
-#[ignore = "puts stand-ins first on PATH; run alone"]
+#[ignore = "measures host calls; run on demand"]
 fn measure_rex_batch_dispatch_and_bulk_cleanup() {
+    let Some(bench) = Bench::child("measure_rex_batch_dispatch_and_bulk_cleanup") else {
+        return;
+    };
     for repos in [1usize, 2] {
-        let bench = Bench::new("rex-batch");
         let (path, profiles) = profiles();
         let projects = (0..repos)
-            .map(|index| bench.repo(&format!("repo{index}")))
+            .map(|index| bench.repo(&format!("of{repos}-repo{index}")))
             .collect::<Vec<_>>();
         let refs = projects.iter().map(PathBuf::as_path).collect::<Vec<_>>();
         let per_repo = if repos == 1 { 10 } else { 5 };
@@ -358,9 +374,12 @@ fn measure_rex_batch_dispatch_and_bulk_cleanup() {
 }
 
 #[test]
-#[ignore = "puts stand-ins first on PATH; run alone"]
+#[ignore = "measures host calls; run on demand"]
 fn measure_merge_then_clean_with_delete_branch_on_merge_off() {
-    let bench = Bench::new("merge");
+    let Some(bench) = Bench::child("measure_merge_then_clean_with_delete_branch_on_merge_off")
+    else {
+        return;
+    };
     let project = bench.repo("repo");
     let (mut state, ids) = tasks(&[&project], 1);
     let id = ids[0];

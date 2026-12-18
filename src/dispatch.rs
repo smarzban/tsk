@@ -1173,6 +1173,9 @@ pub struct SystemDispatchHost {
     merged: MergedPrs,
     /// Each repository's `deleteBranchOnMerge`, once gh answered it.
     delete_on_merge: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<PathBuf, bool>>>,
+    /// Set for the length of one batch dispatch or bulk cleanup: what it learned of each
+    /// repository once.
+    probes: Option<RepoProbeCache>,
 }
 
 /// [`SystemDispatchHost::merged`].
@@ -1190,6 +1193,15 @@ impl SystemDispatchHost {
             rex_here: rex::RexHere::default(),
             merged: MergedPrs::default(),
             delete_on_merge: std::sync::Arc::default(),
+            probes: None,
+        }
+    }
+
+    /// A clone for one batch, sharing a fresh [`RepoProbeCache`].
+    fn for_batch(&self) -> Self {
+        Self {
+            probes: Some(RepoProbeCache::default()),
+            ..self.clone()
         }
     }
 
@@ -1445,8 +1457,14 @@ fn windows_absolute(path: &str) -> bool {
 
 impl DispatchHost for SystemDispatchHost {
     fn is_git_repo(&mut self, project: &Path) -> Result<bool, String> {
-        crate::git_base::git_process_output(project, &["rev-parse", "--show-toplevel"])
-            .map(|output| output.status.success())
+        let probe = || {
+            crate::git_base::git_process_output(project, &["rev-parse", "--show-toplevel"])
+                .map(|output| output.status.success())
+        };
+        match &self.probes {
+            Some(probes) => probes.git_repo(project, probe),
+            None => probe(),
+        }
     }
 
     fn resolve_base_choice(
@@ -1454,7 +1472,11 @@ impl DispatchHost for SystemDispatchHost {
         project: &Path,
         explicit: Option<&str>,
     ) -> Result<crate::git_base::ResolvedBase, String> {
-        crate::git_base::resolve(project, explicit)
+        let resolve = || crate::git_base::resolve(project, explicit);
+        match &self.probes {
+            Some(probes) => probes.base(project, explicit, resolve),
+            None => resolve(),
+        }
     }
 
     fn resolve_base_cached(
@@ -1580,7 +1602,8 @@ impl DispatchHost for SystemDispatchHost {
         // GitHub just showed this branch's pull request merged: the branch is deleted only at
         // that PR's head ([`pr::pr_merged_deletion`]), which needs no fresh remote refs.
         let fetch = !self.merge_noted(project, &dispatch.branch);
-        system_inspect_cleanup(project, dispatch, (host_kind, &self.rex), fetch)
+        let probes = self.probes.as_ref();
+        system_inspect_cleanup(project, dispatch, (host_kind, &self.rex), fetch, probes)
     }
 
     fn inspect_cleanup_cached(
@@ -1589,7 +1612,8 @@ impl DispatchHost for SystemDispatchHost {
         dispatch: &Dispatch,
         host_kind: HostKind,
     ) -> Result<CleanupInspection, String> {
-        system_inspect_cleanup(project, dispatch, (host_kind, &self.rex), false)
+        let probes = self.probes.as_ref();
+        system_inspect_cleanup(project, dispatch, (host_kind, &self.rex), false, probes)
     }
 
     fn begin_merge_check(&mut self, project: &Path, dispatch: &Dispatch) -> Option<MergeCheck> {
@@ -1603,7 +1627,7 @@ impl DispatchHost for SystemDispatchHost {
         std::thread::spawn(move || {
             let fetched = crate::git_base::fetch_remote(&project, &remote);
             let failure = fetched.err().map(|reason| (remote, reason));
-            job.complete(match merge_verdict(&project, &dispatch, failure) {
+            job.complete(match merge_verdict(&project, &dispatch, failure, None) {
                 Ok(verdict) => verdict,
                 Err(reason) => MergeVerdict {
                     branch_merged: false,
@@ -1663,7 +1687,7 @@ impl DispatchHost for SystemDispatchHost {
         }
         let tip = String::from_utf8(tip.stdout).map_err(|error| error.to_string())?;
         let tip = tip.trim();
-        if !base_ref_exists(project, base_ref)? {
+        if !base_ref_exists(project, base_ref, self.probes.as_ref())? {
             return Ok(BranchDeletion::Kept(BranchRetentionReason::BaseUnavailable));
         }
         // The worktree is already gone by the time this runs, so a timeout here must retain
@@ -1805,8 +1829,30 @@ impl DispatchHost for SystemDispatchHost {
     }
 
     fn begin_cleanup(&mut self, job: CleanupJob, plan: Vec<CleanupPlanRow>, host_kind: HostKind) {
-        let mut host = self.clone();
-        std::thread::spawn(move || run_cleanup_job(&job, &plan, host_kind, &mut host));
+        let host = self.for_batch();
+        std::thread::spawn(move || {
+            let rows = (0..plan.len()).collect::<Vec<_>>();
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                per_repository(
+                    rows,
+                    |index| plan[*index].project.clone(),
+                    &host,
+                    |index, host| {
+                        let row = &plan[index];
+                        let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            run_cleanup_row(&job, index, row, host_kind, host)
+                        }));
+                        if ran.is_err() {
+                            job.finish(
+                                index,
+                                Err(CleanupError::Host("cleanup failed unexpectedly".into())),
+                            );
+                        }
+                    },
+                );
+            }));
+            job.settle();
+        });
     }
 
     fn root_pane(&mut self, workspace_id: &str) -> Result<String, RootPaneError> {
@@ -2167,8 +2213,26 @@ impl DispatchHost for SystemDispatchHost {
     }
 
     fn begin_launches(&mut self, jobs: Vec<EligibleDispatch>) -> LaunchBatch {
-        let host = self.clone();
-        spawn_launches(jobs, move || host)
+        let host = self.for_batch();
+        let batch = LaunchBatch::new(jobs.len());
+        let landing = batch.clone();
+        std::thread::spawn(move || {
+            per_repository(
+                jobs,
+                |job| job.project.clone(),
+                &host,
+                |job, host| {
+                    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        launch_bulk_job(&job, host)
+                    }))
+                    .unwrap_or_else(|_| {
+                        Err(DispatchError::Host("launch failed unexpectedly".into()))
+                    });
+                    landing.land(job, outcome);
+                },
+            );
+        });
+        batch
     }
 
     fn begin_git_checks(&mut self, projects: Vec<PathBuf>) -> GitChecks {
@@ -2448,6 +2512,7 @@ fn system_inspect_cleanup(
     dispatch: &Dispatch,
     (host_kind, rex): (HostKind, &Path),
     fetch: bool,
+    probes: Option<&RepoProbeCache>,
 ) -> Result<CleanupInspection, String> {
     let worktree = Path::new(&dispatch.worktree);
     restore_checked_aside(worktree)?;
@@ -2520,7 +2585,7 @@ fn system_inspect_cleanup(
         warning,
         unreachable_remote,
         ..
-    } = merge_verdict(project, dispatch, fetch_failure)?;
+    } = merge_verdict(project, dispatch, fetch_failure, probes)?;
     let (workspace_exists, workspace_matches) = host_kind.worktree_workspace(
         rex,
         project,
@@ -2563,10 +2628,11 @@ fn merge_verdict(
     project: &Path,
     dispatch: &Dispatch,
     fetch_failure: Option<(String, String)>,
+    probes: Option<&RepoProbeCache>,
 ) -> Result<MergeVerdict, String> {
     let mut base_available = false;
     let branch_merged = if let Some(base_ref) = dispatch.base_ref.as_deref() {
-        if base_ref_exists(project, base_ref)? {
+        if base_ref_exists(project, base_ref, probes)? {
             base_available = true;
             // Same deadline reasoning as the status read: this still runs before any
             // worktree or branch mutation, so a timeout here refuses safely too.
@@ -2614,17 +2680,191 @@ fn merge_verdict(
 }
 
 /// The recorded `base_ref`, verified verbatim. Missing bases are a retention reason, not a
-/// failure to clean the worktree.
-fn base_ref_exists(project: &Path, base_ref: &str) -> Result<bool, String> {
-    let output = crate::git_base::git_process_output(
-        project,
-        &["show-ref", "--quiet", "--verify", base_ref],
-    )?;
-    match output.status.code() {
-        Some(0) => Ok(true),
-        Some(1) => Ok(false),
-        _ => Err(command_failure("git show-ref", &output)),
+/// failure to clean the worktree. A bulk cleanup asks once per repository and base.
+fn base_ref_exists(
+    project: &Path,
+    base_ref: &str,
+    probes: Option<&RepoProbeCache>,
+) -> Result<bool, String> {
+    let probe = || {
+        let output = crate::git_base::git_process_output(
+            project,
+            &["show-ref", "--quiet", "--verify", base_ref],
+        )?;
+        match output.status.code() {
+            Some(0) => Ok(true),
+            Some(1) => Ok(false),
+            _ => Err(command_failure("git show-ref", &output)),
+        }
+    };
+    match probes {
+        Some(probes) => probes.base_ref(project, base_ref, probe),
+        None => probe(),
     }
+}
+
+/// What one batch dispatch or bulk cleanup learns of a repository once and reuses for every
+/// task in it: whether it is a git repository, the base a dispatch starts from, and whether a
+/// recorded base ref exists. Nothing the batch itself changes (worktree and branch listings,
+/// host workspaces) and nothing that guards work against loss (a worktree's status, a branch's
+/// tip, whether it is checked out) is kept: those are read fresh every time. A failed probe is
+/// not kept either, so the next task asks again.
+#[derive(Debug, Clone, Default)]
+pub struct RepoProbeCache(std::sync::Arc<std::sync::Mutex<RepoProbes>>);
+
+#[derive(Debug, Default)]
+struct RepoProbes {
+    git_repos: std::collections::HashMap<PathBuf, bool>,
+    bases: std::collections::HashMap<(PathBuf, Option<String>), crate::git_base::ResolvedBase>,
+    base_refs: std::collections::HashMap<(PathBuf, String), bool>,
+}
+
+impl RepoProbeCache {
+    /// The cached answer `slot` picks, else `probe`'s, kept when it succeeds. The lock is not
+    /// held while `probe` runs, so repositories probe in parallel; two tasks of one repository
+    /// never do, since one worker runs them in order.
+    fn cached<K, V: Clone>(
+        &self,
+        slot: impl Fn(&mut RepoProbes) -> &mut std::collections::HashMap<K, V>,
+        key: K,
+        probe: impl FnOnce() -> Result<V, String>,
+    ) -> Result<V, String>
+    where
+        K: std::hash::Hash + Eq,
+    {
+        let lock = || {
+            self.0
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+        };
+        if let Some(known) = slot(&mut lock()).get(&key) {
+            return Ok(known.clone());
+        }
+        let answer = probe()?;
+        slot(&mut lock()).insert(key, answer.clone());
+        Ok(answer)
+    }
+
+    fn git_repo(
+        &self,
+        project: &Path,
+        probe: impl FnOnce() -> Result<bool, String>,
+    ) -> Result<bool, String> {
+        self.cached(|probes| &mut probes.git_repos, project.to_path_buf(), probe)
+    }
+
+    fn base(
+        &self,
+        project: &Path,
+        explicit: Option<&str>,
+        probe: impl FnOnce() -> Result<crate::git_base::ResolvedBase, String>,
+    ) -> Result<crate::git_base::ResolvedBase, String> {
+        let key = (project.to_path_buf(), explicit.map(str::to_string));
+        self.cached(|probes| &mut probes.bases, key, probe)
+    }
+
+    fn base_ref(
+        &self,
+        project: &Path,
+        base_ref: &str,
+        probe: impl FnOnce() -> Result<bool, String>,
+    ) -> Result<bool, String> {
+        let key = (project.to_path_buf(), base_ref.to_string());
+        self.cached(|probes| &mut probes.base_refs, key, probe)
+    }
+}
+
+/// Most repositories one batch works in at once.
+const BATCH_WORKERS: usize = 4;
+
+/// Run `work` on every item, grouped by the repository `project` names: each group in order
+/// on one thread, distinct repositories on up to [`BATCH_WORKERS`] threads at once, each with
+/// its own clone of `host`. Git locks a repository's worktree list and refs, so its tasks never
+/// run side by side. Items of one repository run in order on the calling thread. `work`
+/// catches its own panics: a panicking thread would stop its whole group.
+fn per_repository<T, H>(
+    items: Vec<T>,
+    project: impl Fn(&T) -> PathBuf,
+    host: &H,
+    work: impl Fn(T, &mut H) + Sync,
+) where
+    T: Send,
+    H: Clone + Send + Sync,
+{
+    let mut groups: Vec<(PathBuf, Vec<T>)> = Vec::new();
+    let mut paths: Vec<(PathBuf, PathBuf)> = Vec::new();
+    let distinct = {
+        let mut seen = items.iter().map(&project).collect::<Vec<_>>();
+        seen.sort();
+        seen.dedup();
+        seen.len()
+    };
+    for item in items {
+        let path = project(&item);
+        // One project path needs no lookup: everything is one group.
+        let key = if distinct <= 1 {
+            PathBuf::new()
+        } else if let Some((_, key)) = paths.iter().find(|(known, _)| *known == path) {
+            key.clone()
+        } else {
+            let key = repository_key(&path);
+            paths.push((path, key.clone()));
+            key
+        };
+        match groups.iter_mut().find(|(known, _)| *known == key) {
+            Some((_, group)) => group.push(item),
+            None => groups.push((key, vec![item])),
+        }
+    }
+    if groups.len() <= 1 {
+        let mut host = host.clone();
+        for item in groups.into_iter().flat_map(|(_, group)| group) {
+            work(item, &mut host);
+        }
+        return;
+    }
+    let workers = BATCH_WORKERS.min(groups.len());
+    let queue = std::sync::Mutex::new(
+        groups
+            .into_iter()
+            .map(|(_, group)| group)
+            .collect::<std::collections::VecDeque<_>>(),
+    );
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| {
+                let mut host = host.clone();
+                loop {
+                    let next = queue
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .pop_front();
+                    let Some(group) = next else {
+                        break;
+                    };
+                    for item in group {
+                        work(item, &mut host);
+                    }
+                }
+            });
+        }
+    });
+}
+
+/// The repository a project path belongs to: git's common directory, which every worktree of
+/// one repository shares, so two project paths in one repository never run side by side. A
+/// path git cannot answer for is its own repository.
+fn repository_key(project: &Path) -> PathBuf {
+    let common = crate::git_base::git_process_output(project, &["rev-parse", "--git-common-dir"])
+        .ok()
+        .filter(|output| output.status.success())
+        .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
+        .filter(|common| !common.is_empty());
+    let path = match common {
+        Some(common) => project.join(common),
+        None => project.to_path_buf(),
+    };
+    path.canonicalize().unwrap_or(path)
 }
 
 fn herdr_checkout_path(entry: &Value) -> Option<&str> {
@@ -11781,6 +12021,266 @@ mod tests {
             delete_exact_tip(&project, &reference, &late).expect("answered"),
             BranchDeletion::Removed
         );
+        fs::remove_dir_all(root).expect("cleanup");
+    }
+
+    #[test]
+    fn a_batch_probe_is_asked_once_and_a_failed_one_again() {
+        let probes = RepoProbeCache::default();
+        let asked = std::cell::Cell::new(0);
+        let ask = |answer: Result<bool, String>| {
+            asked.set(asked.get() + 1);
+            answer
+        };
+        let repo = Path::new("/repos/app");
+        assert_eq!(
+            probes.git_repo(repo, || ask(Err("timed out".into()))),
+            Err("timed out".into())
+        );
+        assert_eq!(probes.git_repo(repo, || ask(Ok(true))), Ok(true));
+        assert_eq!(probes.git_repo(repo, || ask(Ok(false))), Ok(true));
+        assert_eq!(asked.get(), 2, "the failure was not kept; the answer was");
+        // Another repository, or another base ref, is its own question.
+        assert_eq!(
+            probes.git_repo(Path::new("/repos/web"), || ask(Ok(false))),
+            Ok(false)
+        );
+        assert_eq!(
+            probes.base_ref(repo, "refs/remotes/origin/main", || ask(Ok(true))),
+            Ok(true)
+        );
+        assert_eq!(
+            probes.base_ref(repo, "refs/remotes/origin/dev", || ask(Ok(false))),
+            Ok(false)
+        );
+        assert_eq!(
+            probes.base_ref(repo, "refs/remotes/origin/main", || ask(Ok(false))),
+            Ok(true)
+        );
+        assert_eq!(asked.get(), 5);
+        // A clone shares the answers: every worker of one batch reuses them.
+        assert_eq!(probes.clone().git_repo(repo, || ask(Ok(false))), Ok(true));
+        assert_eq!(asked.get(), 5);
+    }
+
+    /// Distinct repositories run side by side on at most four threads; the tasks of one
+    /// repository never overlap and keep their order, even under two project paths in it.
+    #[cfg(unix)]
+    #[test]
+    fn a_batch_runs_repositories_side_by_side_and_each_repository_in_order() {
+        use std::sync::atomic::AtomicUsize;
+        use std::sync::Mutex;
+        let root = std::env::temp_dir().join(format!(
+            "tsk-dispatch-per-repo-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        // Six plain folders (each its own repository), and one git repository named twice:
+        // by its root and by a subfolder.
+        let mut projects = (0..6)
+            .map(|index| root.join(format!("folder{index}")))
+            .collect::<Vec<_>>();
+        for project in &projects {
+            fs::create_dir_all(project).expect("folder");
+        }
+        let repo = root.join("repo");
+        fs::create_dir_all(repo.join("sub")).expect("repo");
+        git_ok(&repo, &["init", "-q", "-b", "main"]);
+        projects.push(repo.clone());
+        projects.push(repo.join("sub"));
+        let items = projects
+            .iter()
+            .flat_map(|project| (0..3).map(move |step| (project.clone(), step)))
+            .collect::<Vec<_>>();
+        let (active, most) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        let ran: Mutex<Vec<(PathBuf, usize, std::thread::ThreadId, bool)>> = Mutex::new(Vec::new());
+        per_repository(
+            items,
+            |(project, _)| project.clone(),
+            &(),
+            |(project, step), _| {
+                let now = active.fetch_add(1, Ordering::SeqCst) + 1;
+                most.fetch_max(now, Ordering::SeqCst);
+                let thread = std::thread::current().id();
+                ran.lock()
+                    .unwrap()
+                    .push((project.clone(), step, thread, true));
+                std::thread::sleep(Duration::from_millis(15));
+                ran.lock().unwrap().push((project, step, thread, false));
+                active.fetch_sub(1, Ordering::SeqCst);
+            },
+        );
+        let ran = ran.into_inner().unwrap();
+        assert_eq!(ran.len(), projects.len() * 3 * 2);
+        let most = most.load(Ordering::SeqCst);
+        assert!((2..=BATCH_WORKERS).contains(&most), "{most} at once");
+        // Within the git repository, under both its paths: one at a time, in order.
+        let mut open = 0;
+        let mut order = Vec::new();
+        for (project, step, _, start) in &ran {
+            if !project.starts_with(&repo) {
+                continue;
+            }
+            if *start {
+                open += 1;
+                order.push((project.clone(), *step));
+            } else {
+                open -= 1;
+            }
+            assert!(open <= 1, "two tasks of one repository overlapped: {ran:?}");
+        }
+        let expected = [repo.clone(), repo.join("sub")]
+            .into_iter()
+            .flat_map(|project| (0..3).map(move |step| (project.clone(), step)))
+            .collect::<Vec<_>>();
+        assert_eq!(order, expected);
+        let threads = ran
+            .iter()
+            .map(|(_, _, thread, _)| *thread)
+            .collect::<std::collections::HashSet<_>>();
+        assert!(threads.len() > 1 && !threads.contains(&std::thread::current().id()));
+
+        // One repository: in order, on the calling thread.
+        let calling = std::thread::current().id();
+        let seen = Mutex::new(Vec::new());
+        per_repository(
+            vec![1, 2, 3],
+            |_| repo.clone(),
+            &(),
+            |item, _| {
+                seen.lock()
+                    .unwrap()
+                    .push((item, std::thread::current().id()))
+            },
+        );
+        assert_eq!(
+            seen.into_inner().unwrap(),
+            [(1, calling), (2, calling), (3, calling)]
+        );
+        fs::remove_dir_all(root).expect("cleanup");
+    }
+
+    /// A repository with `count` dispatch worktrees made by hand, each on a branch at `main`,
+    /// and their tasks.
+    #[cfg(unix)]
+    fn hand_dispatched(
+        root: &Path,
+        name: &str,
+        count: usize,
+        state: &mut DomainState,
+    ) -> Vec<Uuid> {
+        let project = root.join(name);
+        fs::create_dir_all(&project).expect("project");
+        git_ok(&project, &["init", "-q", "-b", "main"]);
+        git_ok(&project, &["commit", "-q", "--allow-empty", "-m", "init"]);
+        (0..count)
+            .map(|index| {
+                let id = state
+                    .create_assigned(
+                        &format!("Batch {index}"),
+                        None,
+                        TaskScope::Project {
+                            path: project.to_string_lossy().into_owned(),
+                        },
+                        ProvenanceOrigin::Manual,
+                        None,
+                        Some("implementer".into()),
+                    )
+                    .expect("task");
+                let branch = format!("tsk/{name}-{index}");
+                let worktree = root
+                    .join("worktrees")
+                    .join(name)
+                    .join(herdr_worktree_directory(&branch));
+                git_ok(
+                    &project,
+                    &[
+                        "worktree",
+                        "add",
+                        "-q",
+                        "-b",
+                        &branch,
+                        &worktree.to_string_lossy(),
+                    ],
+                );
+                state
+                    .record_dispatch(
+                        id,
+                        Dispatch {
+                            argv: vec!["runner".into()],
+                            worktree: worktree.to_string_lossy().into_owned(),
+                            branch,
+                            base: Some("main".into()),
+                            base_ref: Some("refs/heads/main".into()),
+                            base_commit: None,
+                            base_remote: None,
+                            host: AgentHost::Herdr,
+                            session: format!("w-{name}-{index}"),
+                            at: SystemTime::now(),
+                            cleaned: false,
+                        },
+                    )
+                    .expect("record");
+                id
+            })
+            .collect()
+    }
+
+    /// A bulk cleanup over two repositories, with the batch's shared probes and its repositories
+    /// side by side: every row still reads its worktree's status right before removing it, so
+    /// the one holding work stays, and every other row removes its worktree and merged branch.
+    #[cfg(unix)]
+    #[test]
+    fn a_bulk_cleanup_checks_every_worktree_for_work_however_it_batches() {
+        let root = std::env::temp_dir().join(format!(
+            "tsk-dispatch-bulk-clean-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let mut state = DomainState::new();
+        let mut ids = hand_dispatched(&root, "one", 3, &mut state);
+        ids.extend(hand_dispatched(&root, "two", 3, &mut state));
+        state.assign_numbers_for_persistence();
+        let dirty = [ids[1], ids[5]];
+        for id in dirty {
+            let record = state
+                .get(id)
+                .and_then(|task| task.dispatch.clone())
+                .expect("record");
+            fs::write(Path::new(&record.worktree).join("draft.txt"), "work").expect("draft");
+        }
+        let plan = ids
+            .iter()
+            .map(|id| cleanup_plan(&state, *id, CleanupRefs::Fetch).expect("plan"))
+            .collect::<Vec<_>>();
+        let job = CleanupJob::new(plan.len());
+        let mut host = SystemDispatchHost::in_state_dir(root.join("state"));
+        host.begin_cleanup(job.clone(), plan.clone(), HostKind::Standalone);
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let rows = loop {
+            assert!(Instant::now() < deadline, "the cleanup never settled");
+            if let Some((rows, true)) = job.snapshot() {
+                break rows;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        for ((row, id), planned) in rows.iter().zip(&ids).zip(&plan) {
+            let worktree = Path::new(&planned.record.worktree);
+            if dirty.contains(id) {
+                assert!(
+                    matches!(row, CleanupSlot::Done(Err(CleanupError::DirtyWorktree))),
+                    "{row:?}"
+                );
+                assert!(worktree.join("draft.txt").exists());
+            } else {
+                let CleanupSlot::Done(Ok(result)) = row else {
+                    panic!("{row:?}");
+                };
+                assert_eq!(result.worktree, WorktreeCleanup::Removed);
+                assert_eq!(result.branch, BranchCleanup::Removed);
+                assert!(!worktree.exists());
+            }
+        }
         fs::remove_dir_all(root).expect("cleanup");
     }
 
