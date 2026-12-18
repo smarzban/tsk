@@ -974,9 +974,12 @@ pub fn run(state_dir: &Path, mode: RunMode, now: SystemTime) -> Result<Vec<Targe
             &prepared.machine,
             &prepared.payload(&bytes, config.as_deref()),
         );
+        // Only a background run after a success pushes before fetching. `tsk backup now`
+        // always reaches the remote, and a failure is never met with the same stale push.
+        let optimistic = matches!(mode, RunMode::Due(_)) && record.last_error.is_none();
         record.last_attempt = Some(now_secs);
         let outcome = match target.kind {
-            Kind::Git => backup_to_git(state_dir, &target, machine, copy, now),
+            Kind::Git => backup_to_git(state_dir, &target, machine, copy, now, optimistic),
         }
         .map_err(|error| target_error(&target, error));
         if let Ok(RunOutcome::Written(_)) = outcome {
@@ -1228,20 +1231,30 @@ fn backup_to_git(
     machine: &Machine,
     copy: &Payload<'_>,
     now: SystemTime,
+    optimistic: bool,
 ) -> Result<RunOutcome, String> {
-    // The first push is optimistic: a clone that has already seen its branch pushes without
-    // fetching, and only a push another machine raced fetches and rebuilds.
-    let clone = sync_clone(state_dir, target, Fetch::WhenUnseen)?;
+    // An optimistic first push: a clone that has already seen its branch pushes without
+    // fetching, and only a push another machine raced fetches and rebuilds. That first,
+    // unfetched push is not one of the `PUSH_ATTEMPTS`.
+    let fetch = if optimistic {
+        Fetch::WhenUnseen
+    } else {
+        Fetch::Always
+    };
+    let clone = sync_clone(state_dir, target, fetch)?;
     let base = format!("machines/{}", machine.id);
     let relative = format!("{base}/tsk.json");
     let config_relative = format!("{base}/config.toml");
     let machine_relative = format!("{base}/machine.toml");
     let remote = format!("refs/remotes/origin/{}", clone.branch);
     let mut last_error = String::new();
-    for attempt in 0..PUSH_ATTEMPTS {
+    let mut rejected = 0;
+    let mut current = clone.fetched;
+    for attempt in 0.. {
         let has_remote = if attempt == 0 {
             clone.tracked
         } else {
+            current = true;
             remote_git_ok(&clone, &["fetch", "--quiet", "--prune", "origin"])?;
             git(&clone.dir, &["rev-parse", "--verify", "--quiet", &remote])?
                 .status
@@ -1344,6 +1357,12 @@ fn backup_to_git(
         .any(|sign| stderr.contains(sign));
         if !raced {
             return Err(last_error);
+        }
+        if current {
+            rejected += 1;
+            if rejected == PUSH_ATTEMPTS {
+                break;
+            }
         }
     }
     Err(format!(
@@ -1449,6 +1468,8 @@ struct GitClone {
     branch: String,
     remote: Remote,
     tracked: bool,
+    /// Cloned or fetched by this call: its refs are the remote's as of now.
+    fetched: bool,
 }
 
 /// When [`sync_clone`] fetches an existing clone.
@@ -1475,11 +1496,13 @@ fn sync_clone(state_dir: &Path, target: &Target, fetch: Fetch) -> Result<GitClon
     let dir = repos.join(target.id());
     let remote = Remote::of(&target.location)?;
     let existed = dir.join(".git").is_dir();
+    let mut fetched = !existed;
     if existed {
         // Also rewrites a clone made before credentials stayed out of `.git/config`.
         git_ok(&dir, &["remote", "set-url", "origin", "--", &remote.url])?;
         if fetch == Fetch::Always {
             fetch_clone(&dir, &remote)?;
+            fetched = true;
         }
     } else {
         let _ = fs::remove_dir_all(&dir);
@@ -1504,6 +1527,7 @@ fn sync_clone(state_dir: &Path, target: &Target, fetch: Fetch) -> Result<GitClon
     let mut found = clone_branch(&dir);
     if existed && fetch == Fetch::WhenUnseen && !found.as_ref().is_some_and(|(_, seen)| *seen) {
         fetch_clone(&dir, &remote)?;
+        fetched = true;
         found = clone_branch(&dir);
     }
     let (branch, tracked) = found.unwrap_or_else(|| ("main".to_string(), false));
@@ -1512,6 +1536,7 @@ fn sync_clone(state_dir: &Path, target: &Target, fetch: Fetch) -> Result<GitClon
         branch,
         remote,
         tracked,
+        fetched,
     })
 }
 
@@ -4252,6 +4277,53 @@ every = "daily"
             "{results:?}"
         );
         assert_eq!(commits(&remote), 2);
+    }
+
+    /// `tsk backup now` always reaches the remote: a remote that lost the backup branch gets
+    /// it back even when the store has not changed.
+    #[test]
+    fn a_foreground_run_restores_a_branch_the_remote_lost() {
+        let root = TempDir::new("lost-branch");
+        let remote = bare_repo(&root.0);
+        let state = state_with_target(&root.0, &remote, "");
+        write_store(&state, "a1");
+        run(&state, RunMode::Now, at(DAY)).expect("run");
+        git_in(&remote, &["update-ref", "-d", "refs/heads/trunk"]);
+        assert_eq!(commits(&remote), 0);
+        let results = run(&state, RunMode::Now, at(DAY + 1)).expect("run");
+        assert!(
+            matches!(results[0].1, Ok(RunOutcome::Written(_))),
+            "{results:?}"
+        );
+        assert_eq!(commits(&remote), 1);
+    }
+
+    /// After a failed run the next background run fetches first: whatever left the clone
+    /// stale is not met by the same optimistic push again.
+    #[test]
+    fn a_background_run_after_a_failure_fetches_before_it_pushes() {
+        let root = TempDir::new("after-failure");
+        let remote = bare_repo(&root.0);
+        let state = state_with_target(&root.0, &remote, "every = \"save\"\n");
+        write_store(&state, "a1");
+        run(&state, RunMode::Now, at(DAY)).expect("run");
+        // A failure recorded for the target, as an unreachable remote leaves it.
+        let mut status = load_status(&state);
+        let record = status.targets.values_mut().next().expect("record");
+        record.last_error = Some("git push failed: offline".into());
+        save_status(&state, &status).expect("status");
+        write_store(&state, "a2");
+        let calls = recording_git(Vec::new(), || {
+            let results = run(&state, RunMode::Due(Trigger::Save), at(DAY + HOUR)).expect("run");
+            assert!(
+                matches!(results[0].1, Ok(RunOutcome::Written(_))),
+                "{results:?}"
+            );
+        });
+        let verbs = verbs(&calls);
+        let fetch = verbs.iter().position(|verb| verb == "fetch");
+        let push = verbs.iter().position(|verb| verb == "push");
+        assert!(fetch.is_some() && fetch < push, "{verbs:?}");
     }
 
     #[test]

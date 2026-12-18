@@ -982,6 +982,31 @@ mod tests {
         assert_eq!(output.status.code(), Some(3));
     }
 
+    /// Git's shell starts a long `sleep` that keeps stdout open and exits at once: the call
+    /// returns with what the shell wrote, without waiting for the sleeper.
+    #[test]
+    fn an_exit_returns_while_a_descendant_keeps_stdout_open() {
+        let dir = std::env::temp_dir();
+        let started = Instant::now();
+        let output = output(
+            Command::new("git").current_dir(&dir).args([
+                "-c",
+                "alias.linger=!sleep 30 & echo before; echo after",
+                "linger",
+            ]),
+            "git",
+            Duration::from_secs(60),
+        )
+        .expect("run");
+        let took = started.elapsed();
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout).replace('\r', ""),
+            "before\nafter\n"
+        );
+        assert!(output.status.success());
+        assert!(took < Duration::from_secs(20), "{took:?}");
+    }
+
     #[test]
     fn captures_more_than_a_pipe_buffer() {
         let mut command = Command::new("cmd.exe");
