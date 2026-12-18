@@ -2981,9 +2981,11 @@ impl DomainState {
                             UndoEntry::Assign { .. } => task.last_event_at(TaskEventKind::Assigned),
                             UndoEntry::SetBase { .. } => task.last_event_at(TaskEventKind::BaseSet),
                             UndoEntry::Block { .. } => task.block.as_ref().map(|block| block.at),
-                            UndoEntry::Start { .. } => {
-                                task.last_event_at(TaskEventKind::Dispatched)
-                            }
+                            // A start that launched records `Dispatched`; a plain or
+                            // released start records `StatusSet`. The newer one is the start.
+                            UndoEntry::Start { .. } => task
+                                .last_event_at(TaskEventKind::Dispatched)
+                                .max(task.last_event_at(TaskEventKind::StatusSet)),
                             UndoEntry::SetAfter { .. } => task.last_event_at(TaskEventKind::Edited),
                             UndoEntry::SetOn { .. } => task.last_event_at(TaskEventKind::OnSet),
                             UndoEntry::HideAssignee { .. }
@@ -3129,6 +3131,49 @@ mod tests {
                 None,
             )
             .expect("valid title creates a task")
+    }
+
+    /// Move every event of `id` back by `by`, so a later action is strictly later.
+    fn age_history(state: &mut DomainState, id: Uuid, by: Duration) {
+        let task = state.task_mut(id).expect("task");
+        for event in &mut task.history {
+            event.at -= by;
+        }
+    }
+
+    /// A plain start (no launch) records `StatusSet`, not `Dispatched`. Undoable and later
+    /// than a delete, it finalizes that delete like any later action, also for a task whose
+    /// last dispatch is older than the delete.
+    #[test]
+    fn a_plain_start_after_a_delete_sends_the_delete_to_trash() {
+        for dispatched_before in [false, true] {
+            let mut state = DomainState::new();
+            let gone = create_sample(&mut state);
+            let started = create_sample(&mut state);
+            if dispatched_before {
+                let task = state.task_mut(started).expect("task");
+                let at = task.created_at;
+                record_event(task, TaskEventKind::Dispatched, at, None, None);
+            }
+            state.soft_delete(gone).expect("delete");
+            age_history(&mut state, gone, Duration::from_secs(60));
+            age_history(&mut state, started, Duration::from_secs(120));
+            assert!(
+                state.trash_eligible(SystemTime::now()).is_empty(),
+                "the delete is still the top undo entry"
+            );
+            state.start_batch(&[started]).expect("plain start");
+            let eligible: Vec<Uuid> = state
+                .trash_eligible(SystemTime::now())
+                .into_iter()
+                .map(|(_, task)| task.id)
+                .collect();
+            assert_eq!(
+                eligible,
+                vec![gone],
+                "dispatched before: {dispatched_before}"
+            );
+        }
     }
 
     #[test]
