@@ -18,12 +18,16 @@ pub const OUTPUT_LIMIT: usize = 8 * 1024 * 1024;
 
 /// Run `command` to completion within `timeout`, capturing stdout and stderr. Errors name
 /// `program`: `could not run herdr: …`, `herdr timed out`.
-pub fn output(command: Command, program: &str, timeout: Duration) -> Result<Output, String> {
+pub fn output(command: &mut Command, program: &str, timeout: Duration) -> Result<Output, String> {
     run(command, program, timeout, true, None)
 }
 
 /// [`output`] without capture: stdout and stderr go to the null device.
-pub fn status(command: Command, program: &str, timeout: Duration) -> Result<ExitStatus, String> {
+pub fn status(
+    command: &mut Command,
+    program: &str,
+    timeout: Duration,
+) -> Result<ExitStatus, String> {
     run(command, program, timeout, false, None).map(|output| output.status)
 }
 
@@ -31,7 +35,7 @@ pub fn status(command: Command, program: &str, timeout: Duration) -> Result<Exit
 /// tsk exits (see `git_base::git_process_output_outliving_tsk`): the tree still stops at
 /// `timeout` while tsk waits, and the callback runs once the child has started.
 pub(crate) fn run(
-    command: Command,
+    command: &mut Command,
     program: &str,
     timeout: Duration,
     capture: bool,
@@ -56,7 +60,7 @@ enum Waited {
 }
 
 fn run_limited(
-    mut command: Command,
+    command: &mut Command,
     program: &str,
     timeout: Duration,
     capture: bool,
@@ -783,7 +787,7 @@ mod tests {
     #[test]
     fn captures_both_streams_and_the_exit_status() {
         let output = output(
-            sh("printf out; printf err >&2; exit 3"),
+            &mut sh("printf out; printf err >&2; exit 3"),
             "sh",
             Duration::from_secs(20),
         )
@@ -796,7 +800,7 @@ mod tests {
     #[test]
     fn captures_more_than_a_pipe_buffer_from_each_stream() {
         let output = output(
-            sh("head -c 3000000 /dev/zero; head -c 2000000 /dev/zero >&2"),
+            &mut sh("head -c 3000000 /dev/zero; head -c 2000000 /dev/zero >&2"),
             "sh",
             Duration::from_secs(30),
         )
@@ -810,7 +814,7 @@ mod tests {
     fn output_past_the_limit_stops_the_child_and_fails() {
         let started = Instant::now();
         let result = run_limited(
-            sh("while :; do printf 0123456789; done"),
+            &mut sh("while :; do printf 0123456789; done"),
             "sh",
             Duration::from_secs(30),
             true,
@@ -823,14 +827,15 @@ mod tests {
 
     #[test]
     fn a_status_call_discards_output() {
-        let status = status(sh("echo hi; exit 4"), "sh", Duration::from_secs(20)).expect("run");
+        let status =
+            status(&mut sh("echo hi; exit 4"), "sh", Duration::from_secs(20)).expect("run");
         assert_eq!(status.code(), Some(4));
     }
 
     #[test]
     fn a_missing_program_names_itself() {
         let error = output(
-            Command::new("tsk-no-such-program-anywhere"),
+            &mut Command::new("tsk-no-such-program-anywhere"),
             "tsk-no-such-program-anywhere",
             Duration::from_secs(5),
         )
@@ -849,7 +854,7 @@ mod tests {
         let pid_file = scratch.0.join("pid");
         let started = Instant::now();
         let result = output(
-            sh(&format!(
+            &mut sh(&format!(
                 "sleep 60 & echo $! > '{}'; wait",
                 pid_file.display()
             )),
@@ -878,7 +883,7 @@ mod tests {
         let pid_file = scratch.0.join("pid");
         let started = Instant::now();
         let result = output(
-            sh(&format!(
+            &mut sh(&format!(
                 "echo before; sleep 60 & echo $! > '{}'; echo after",
                 pid_file.display()
             )),
@@ -901,7 +906,7 @@ mod tests {
         let mut started = 0;
         let mut callback = || started += 1;
         let output = run(
-            sh("echo ok"),
+            &mut sh("echo ok"),
             "sh",
             Duration::from_secs(20),
             true,
@@ -921,7 +926,7 @@ mod tests {
     fn captures_both_streams_and_the_exit_status() {
         let mut command = Command::new("cmd.exe");
         command.args(["/d", "/c", "echo out& echo err 1>&2& exit /b 3"]);
-        let output = output(command, "cmd", Duration::from_secs(30)).expect("run");
+        let output = output(&mut command, "cmd", Duration::from_secs(30)).expect("run");
         assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "out");
         assert_eq!(String::from_utf8_lossy(&output.stderr).trim(), "err");
         assert_eq!(output.status.code(), Some(3));
@@ -935,7 +940,7 @@ mod tests {
             "/c",
             "for /l %i in (1,1,20000) do @echo 0123456789012345678901234567890123456789",
         ]);
-        let output = output(command, "cmd", Duration::from_secs(60)).expect("run");
+        let output = output(&mut command, "cmd", Duration::from_secs(60)).expect("run");
         assert_eq!(output.stdout.len(), 20_000 * 42);
     }
 }

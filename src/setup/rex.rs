@@ -72,11 +72,12 @@ fn config_path() -> io::Result<PathBuf> {
 }
 
 fn rex(args: &[&str]) -> io::Result<RexOutput> {
-    let output = Command::new("rex")
-        .arg("--autostart=false")
-        .args(args)
-        .output()
-        .map_err(|e| error(format!("could not run rex: {e}")))?;
+    let output = crate::process::output(
+        Command::new("rex").arg("--autostart=false").args(args),
+        "rex",
+        super::SETUP_CALL_TIMEOUT,
+    )
+    .map_err(error)?;
     Ok(RexOutput {
         ok: output.status.success(),
         stdout: String::from_utf8_lossy(&output.stdout).into_owned(),

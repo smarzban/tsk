@@ -187,17 +187,17 @@ fn run_git_env(
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GCM_INTERACTIVE", "never")
         .envs(envs.iter().copied());
-    crate::process::run(command, "git", timeout, capture, outlive_tsk)
+    crate::process::run(&mut command, "git", timeout, capture, outlive_tsk)
 }
 
 /// Any other program under the same bound as Git: captured output, and at `timeout` its
 /// whole process tree is killed and reaped. Errors name `program`, such as `herdr timed out`.
 pub fn bounded_process_output(
-    command: std::process::Command,
+    mut command: std::process::Command,
     program: &str,
     timeout: std::time::Duration,
 ) -> Result<std::process::Output, String> {
-    crate::process::output(command, program, timeout)
+    crate::process::output(&mut command, program, timeout)
 }
 
 /// Bounded, noninteractive local query, retaining output and nonzero status.
