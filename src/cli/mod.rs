@@ -135,10 +135,7 @@ fn run_verb<R: Read>(
     match args.get(1).map(String::as_str) {
         Some("help") => run_help(args),
         Some("setup") => run_setup(args, &mut stdin, stdin_is_tty),
-        Some("guide") if args.get(2).map(String::as_str) == Some("--help") => {
-            presenter::guide_help()
-        }
-        Some("guide") => guide::run(),
+        Some("guide") => guide::run(args.get(2..).unwrap_or_default()),
         Some("capture") if args.get(2).map(String::as_str) == Some("--help") => {
             presenter::capture_help()
         }

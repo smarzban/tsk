@@ -3689,15 +3689,31 @@ pub fn capture_help() -> CliOutput {
     })
 }
 
+const GUIDE_USAGE: &[&str] = &["tsk guide [worker | refine | dispatch]"];
+
 pub fn guide_help() -> CliOutput {
     help(HelpDoc {
-        usage: vec!["tsk guide".into()],
+        usage: lines(GUIDE_USAGE),
         purpose: "Print the agent workflow: the skill tsk setup installs.".into(),
-        groups: Vec::new(),
-        examples: vec!["tsk guide".into()],
+        groups: vec![group(
+            "Arguments",
+            &[
+                (
+                    "worker",
+                    "only the workflow and exit codes, for an agent on one task",
+                ),
+                ("refine", "only how to refine a task"),
+                ("dispatch", "only dispatch and cleanup, with exit codes"),
+            ],
+        )],
+        examples: vec!["tsk guide".into(), "tsk guide worker".into()],
         refusals: Vec::new(),
         exit: exit_line("agent workflow printed", None, false),
     })
+}
+
+pub fn guide_usage(reason: &str) -> CliOutput {
+    usage_error("guide", reason, GUIDE_USAGE)
 }
 
 pub fn setup_agent_listed(json: bool) -> CliOutput {
