@@ -10744,7 +10744,7 @@ mod tests {
         );
         let (_, command) = again_host.launchers.first().expect("relaunched");
         assert!(
-            command.contains("last `past_blocks` entry"),
+            command.contains("`last_closed`") && command.contains("`replies`"),
             "the relaunched agent is pointed at the closed block: {command}"
         );
         fs::remove_dir_all(path).expect("cleanup");

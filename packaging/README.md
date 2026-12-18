@@ -189,6 +189,10 @@ Homebrew install gets `brew upgrade` guidance instead.
   both plugin commands is refreshed without asking, even under `CI`; otherwise the usual
   ask applies. It reads `tsk setup herdr --check` and `tsk setup --skill-states` for this
   (stable probes; see AGENTS.md, Host integration).
+- Agent skills: both installers grep `tsk setup --help` for `--installed`. A binary that
+  has it gets two first-install questions (`setup agents --yes --cli`, then
+  `--coordinator`) and `tsk setup <id> --installed` on update, which never adds a skill. An
+  older binary keeps the single question and plain `tsk setup <id>`.
 - On Windows, when the running `tsk.exe` is locked, the installer stages the verified
   binary and starts a detached Windows PowerShell helper. The helper waits for
   `TSK_UPDATE_PID` to exit, then replaces `tsk.exe` atomically. The installer refuses while

@@ -15710,7 +15710,7 @@ mod quick_assign_tests {
             .as_ref()
             .and_then(|record| record.argv.last())
             .expect("launch prompt");
-        assert!(prompt.contains("past_reviews"), "{prompt}");
+        assert!(prompt.contains("`last_closed`"), "{prompt}");
         let json = agent_json(temp, domain, id);
         assert!(json.get("past_blocks").is_none(), "{json}");
         let round = json["past_reviews"]

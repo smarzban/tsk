@@ -40,9 +40,12 @@ impl ChecksError {
 /// A check after a successful `set`, whether or not its state changed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChecksResult {
+    pub number: u64,
     pub position: usize,
     pub text: String,
     pub state: CheckState,
+    /// Every check of the open review round after the change, in order.
+    pub checks: Vec<(String, CheckState)>,
 }
 
 /// Apply one checks action under the store lock. A refusal, or a check already in the asked
@@ -95,11 +98,25 @@ fn apply(
         .and_then(|block| block.checks.get(index))
         .map(|check| check.text.clone())
         .expect("a check that was just set exists");
+    let task = domain.get(task_id).expect("task exists");
+    let checks = task
+        .block
+        .as_ref()
+        .map(|block| {
+            block
+                .checks
+                .iter()
+                .map(|check| (check.text.clone(), check.state))
+                .collect()
+        })
+        .unwrap_or_default();
     Ok((
         ChecksResult {
+            number: task.number.expect("loaded tasks have a number"),
             position,
             text,
             state,
+            checks,
         },
         changed,
     ))

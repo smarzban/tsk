@@ -9,7 +9,7 @@ use crate::cli::archive::{
 };
 use crate::cli::checks::{ChecksError, ChecksResult};
 use crate::cli::edit::{EditError, EditResult};
-use crate::cli::list::{ListError, ListResult, ListRow, ListView};
+use crate::cli::list::{ListError, ListFormat, ListOutput, ListResult, ListRow, ListView};
 use crate::cli::parser::TaskAddress;
 use crate::cli::status::{StatusError, StatusResult};
 use crate::cli::steps::{StepLine, StepsError, StepsResult};
@@ -115,36 +115,40 @@ fn group(heading: &str, options: &[(&str, &str)]) -> HelpGroup {
 
 /// Usage lines shared by a command's `--help` and its usage errors, so the two never disagree.
 const ADD_USAGE: &[&str] = &[
-    "tsk add -t <title> [-n <notes>] [-p <project> | --desk] [--thread <name>] [--assignee <name> | --unassign] [--base <branch> | --clear-base] [--due <date>] [--json] [--state-dir <dir>]",
+    "tsk add -t <title> [-n <notes>] [-p <project> | --desk] [--thread <name>] [--assignee <name> | --unassign] [--base <branch> | --clear-base] [--due <date>] [--json] [--compact] [--state-dir <dir>]",
     "tsk add [--file <path|->] [--state-dir <dir>]",
 ];
 const LIST_USAGE: &[&str] = &[
-    "tsk list [<task>] [-p <project> | --desk | --all] [--thread <name> | --no-thread] [--assignee <name>] [--open | --ready | --done | --deleted | --archived] [--group <by>] [--sort <by>] [--json] [--state-dir <dir>]",
+    "tsk list [-p <project> | --desk | --all] [--thread <name> | --no-thread] [--assignee <name>] [--open | --ready | --on-deck | --done | --deleted | --archived] [--status <list>] [--needs-you | --in-motion] [--on <who>] [-q <words>] [--since <when>] [--group <by>] [--sort <by>] [--limit <n>] [--offset <n>] [--json] [--compact] [--fields <keys>] [--format tsv] [--count | --summary] [--state-dir <dir>]",
+    "tsk list <task>... [--json] [--compact] [--include <parts>] [--fields <keys>] [--format tsv] [--state-dir <dir>]",
 ];
 const STATUS_USAGE: &[&str] = &[
-    "tsk status <task> <status> [--state-dir <dir>]",
+    "tsk status <task> <status> [--json] [--compact] [--state-dir <dir>]",
     "tsk status <task> started [--no-dispatch | --again] [--force]",
     "tsk status <task> done [--clean | --merge]",
     "tsk status <task> blocked [--why <text>] [--needs <text>] [--option <text>]... [--on <who>]",
     "tsk status <task> review [--done <text>] [--check <text>]... [--next <text>] [--on <who>]",
 ];
 const EDIT_USAGE: &[&str] = &[
-    "tsk edit <task> [--title <title>] [--notes <notes> | --append-notes <text>] [--assignee <name> | --unassign] [--thread <name> | --clear-thread] [--base <branch> | --clear-base] [--due <date> | --clear-due] [--after <task>]... [--clear-after] [--on <who>] [--state-dir <dir>]",
+    "tsk edit <task> [--title <title>] [--notes <notes> | --append-notes <text>] [--assignee <name> | --unassign] [--thread <name> | --clear-thread] [--base <branch> | --clear-base] [--due <date> | --clear-due] [--after <task>]... [--clear-after] [--on <who>] [--json] [--compact] [--state-dir <dir>]",
 ];
 const STEPS_USAGE: &[&str] = &[
-    "tsk steps <task> add <text> [<place>] [--state-dir <dir>]",
-    "tsk steps <task> toggle <step-short-id> [--state-dir <dir>]",
-    "tsk steps <task> rename <step-short-id> <text> [--state-dir <dir>]",
-    "tsk steps <task> move <step-short-id> <place> [--state-dir <dir>]",
-    "tsk steps <task> remove <step-short-id> [--state-dir <dir>]",
+    "tsk steps <task> add <text> [<place>] [--json] [--compact] [--state-dir <dir>]",
+    "tsk steps <task> toggle <step-short-id> [--json] [--compact] [--state-dir <dir>]",
+    "tsk steps <task> rename <step-short-id> <text> [--json] [--compact] [--state-dir <dir>]",
+    "tsk steps <task> move <step-short-id> <place> [--json] [--compact] [--state-dir <dir>]",
+    "tsk steps <task> remove <step-short-id> [--json] [--compact] [--state-dir <dir>]",
 ];
-const CHECKS_USAGE: &[&str] = &["tsk checks <task> set <n> open|passed|failed [--state-dir <dir>]"];
-const REPLY_USAGE: &[&str] = &["tsk reply <task> <text> [--send] [--state-dir <dir>]"];
+const CHECKS_USAGE: &[&str] =
+    &["tsk checks <task> set <n> open|passed|failed [--json] [--compact] [--state-dir <dir>]"];
+const REPLY_USAGE: &[&str] =
+    &["tsk reply <task> <text> [--send] [--json] [--compact] [--state-dir <dir>]"];
 const DISPATCH_USAGE: &[&str] = &[
-    "tsk dispatch <task> [--again] [--base <branch>] [--state-dir <dir>]",
+    "tsk dispatch <task> [--again] [--base <branch>] [--json] [--compact] [--state-dir <dir>]",
     "tsk dispatch <task> --show-prompt [--base <branch>] [--state-dir <dir>]",
 ];
-const CLEAN_USAGE: &[&str] = &["tsk clean <task> [--merge] [--json] [--state-dir <dir>]"];
+const CLEAN_USAGE: &[&str] =
+    &["tsk clean <task> [--merge] [--json] [--compact] [--state-dir <dir>]"];
 const PROJECT_USAGE: &[&str] = &[
     "tsk project archive <name> [--state-dir <dir>]",
     "tsk project unarchive <name> [--state-dir <dir>]",
@@ -178,17 +182,98 @@ fn usage_block(usage: &[impl AsRef<str>]) -> String {
         .collect()
 }
 
-/// A usage error: the reason, then every usage form of the command (exit 2).
+/// A usage error: the reason, a `hint:` line for a mistyped flag, then every usage form of
+/// the command (exit 2).
 fn usage_error(verb: &str, reason: &str, usage: &[&str]) -> CliOutput {
+    let hint = unknown_flag(reason)
+        .and_then(|flag| flag_hint(verb, flag, usage))
+        .map(|hint| format!("hint: {}\n", terminal_text(&hint)))
+        .unwrap_or_default();
     CliOutput {
         stdout: String::new(),
         stderr: format!(
-            "tsk {verb}: {}\n{}",
+            "tsk {verb}: {}\n{hint}{}",
             human_reason(reason),
             usage_block(usage)
         ),
         code: 2,
     }
+}
+
+/// The flag an `unknown <verb> argument <flag>` refusal names, without any `=<value>`.
+fn unknown_flag(reason: &str) -> Option<&str> {
+    let (_, rest) = reason.split_once("argument ")?;
+    if !reason.starts_with("unknown ") || !rest.starts_with('-') {
+        return None;
+    }
+    Some(rest.split_once('=').map_or(rest, |(flag, _)| flag))
+}
+
+/// A one-line correction for a flag the command does not take: the usual mistakes first,
+/// then the nearest flag the command's usage names, within two edits.
+pub(crate) fn flag_hint(verb: &str, flag: &str, usage: &[&str]) -> Option<String> {
+    let known: Vec<&str> = usage
+        .iter()
+        .flat_map(|line| line.split_whitespace())
+        .map(|token| token.trim_matches(|c: char| matches!(c, '[' | ']' | '|' | '.' | ',')))
+        .filter(|token| token.starts_with('-') && token.len() > 1)
+        .collect();
+    let has = |name: &str| known.contains(&name);
+    let notes = || {
+        if has("-n") {
+            "use -n or --notes for the notes"
+        } else {
+            "use --notes for the notes, or --append-notes to add to them"
+        }
+    };
+    let fixed = match flag {
+        "--description" | "--desc" | "--body" | "--note" | "--details" | "--detail"
+            if has("--notes") || has("-n") =>
+        {
+            Some(notes().to_string())
+        }
+        "--state" | "--status" | "--set-status" | "-s" if verb != "list" => {
+            Some("set a status with tsk status <task> <status>".into())
+        }
+        "--name" | "--summary" if has("--title") || has("-t") => {
+            Some("use -t or --title for the title".into())
+        }
+        "-m" | "--message" | "--msg" | "--comment" | "--text" => match verb {
+            "reply" => Some("the reply text is an argument: tsk reply <task> <text>".into()),
+            "status" => {
+                Some("say why with --why (blocked), or what was done with --done (review)".into())
+            }
+            "steps" => Some("the step text is an argument: tsk steps <task> add <text>".into()),
+            "add" | "edit" => Some(notes().to_string()),
+            _ => None,
+        },
+        _ => None,
+    };
+    fixed.or_else(|| {
+        known
+            .iter()
+            .filter(|name| name.starts_with("--"))
+            .map(|name| (edit_distance(flag, name), *name))
+            .filter(|(distance, _)| *distance <= 2)
+            .min()
+            .map(|(_, name)| format!("did you mean {name}?"))
+    })
+}
+
+/// Levenshtein distance over characters.
+fn edit_distance(left: &str, right: &str) -> usize {
+    let right: Vec<char> = right.chars().collect();
+    let mut row: Vec<usize> = (0..=right.len()).collect();
+    for (i, a) in left.chars().enumerate() {
+        let mut previous = row[0];
+        row[0] = i + 1;
+        for (j, b) in right.iter().enumerate() {
+            let substitute = previous + usize::from(a != *b);
+            previous = row[j + 1];
+            row[j + 1] = substitute.min(row[j] + 1).min(previous + 1);
+        }
+    }
+    row[right.len()]
 }
 
 fn exit_line(success: &str, refusal: Option<&str>, store_io: bool) -> String {
@@ -296,7 +381,10 @@ pub fn add_help() -> CliOutput {
             ),
             group(
                 "Output",
-                &[("--json", "print the result as JSON (a plan always does)")],
+                &[
+                    ("--json", "print the result as JSON (a plan always does)"),
+                    ("--compact", "with --json: leave out null and empty fields"),
+                ],
             ),
         ],
         examples: vec![
@@ -321,13 +409,13 @@ pub fn add_help() -> CliOutput {
 pub fn list_help(_terminal_width: Option<usize>) -> CliOutput {
     help(HelpDoc {
         usage: lines(LIST_USAGE),
-        purpose: "Read the tasks in a scope, or one task in full.".into(),
+        purpose: "Read the tasks in a scope, or tasks in full.".into(),
         groups: vec![
             group(
                 "Arguments",
                 &[(
-                    "<task>",
-                    "a task number or UUID: that task in full, wherever it is; takes no scope, filter, or arrange flag",
+                    "<task>...",
+                    "task numbers or UUIDs: each task in full, in the order given; takes no scope, filter, or arrange flag",
                 )],
             ),
             group(
@@ -348,8 +436,30 @@ pub fn list_help(_terminal_width: Option<usize>) -> CliOutput {
                         "only tasks assigned to this agent profile or person; me for yours",
                     ),
                     ("--open, --ready", "only open, or only ready, tasks"),
+                    ("--on-deck", "the same as --ready"),
                     ("--done, --archived", "done or archived tasks instead"),
                     ("--deleted", "deleted tasks instead"),
+                    (
+                        "--status <list>",
+                        "only these statuses, comma-separated: open, ready, started, blocked, review, done",
+                    ),
+                    ("--needs-you", "only blocked or review tasks waiting on you"),
+                    (
+                        "--in-motion",
+                        "only started tasks, and blocked or review tasks waiting elsewhere",
+                    ),
+                    (
+                        "--on <who>",
+                        "only blocked or review tasks waiting on you, a task (T12), an agent (@pi), or other text",
+                    ),
+                    (
+                        "-q, --search <words>",
+                        "only tasks matching every word, like the board's search",
+                    ),
+                    (
+                        "--since <when>",
+                        "only tasks changed since a time, a day (2026-12-01), or an age (30m, 24h, 7d)",
+                    ),
                 ],
             ),
             group(
@@ -363,6 +473,8 @@ pub fn list_help(_terminal_width: Option<usize>) -> CliOutput {
                         "--sort <by>",
                         "order live tasks: recent, project (with --all), thread, title, assignee, or due (earliest first, undated last)",
                     ),
+                    ("--limit <n>", "at most n tasks"),
+                    ("--offset <n>", "skip the first n tasks"),
                 ],
             ),
             group(
@@ -374,13 +486,39 @@ pub fn list_help(_terminal_width: Option<usize>) -> CliOutput {
             ),
             group(
                 "Output",
-                &[("--json", "print the rows as one JSON array, in listed order")],
+                &[
+                    ("--json", "print the rows as one JSON array, in listed order"),
+                    (
+                        "--compact",
+                        "with --json: leave out ids, nulls, empty lists, and a task in full's history",
+                    ),
+                    (
+                        "--fields <keys>",
+                        "with --json: keep only these keys, comma-separated",
+                    ),
+                    (
+                        "--include <parts>",
+                        "with a task and --json: last-closed, history, history:<n>, past, argv, ids",
+                    ),
+                    (
+                        "--format <f>",
+                        "json, human, or tsv (one line per task: T<n>, status, project, thread, assignee, title)",
+                    ),
+                    ("--count", "print only the number of matching tasks"),
+                    (
+                        "--summary",
+                        "print only the counts per status, and how many need you",
+                    ),
+                ],
             ),
         ],
         examples: vec![
             "tsk list".into(),
             "tsk list T12".into(),
+            "tsk list T12 T13 --json --compact --include last-closed".into(),
             "tsk list --all --json".into(),
+            "tsk list --all --needs-you --format tsv".into(),
+            "tsk list --all --summary --json".into(),
             "tsk list --all --thread release --json".into(),
             "tsk list --all --group project --sort title".into(),
             "tsk list --archived --all".into(),
@@ -477,17 +615,366 @@ pub fn usage(reason: &str) -> CliOutput {
     usage_error("add", reason, ADD_USAGE)
 }
 
-pub fn list(result: ListResult, json: bool, terminal_width: Option<usize>) -> CliOutput {
-    let stdout = if json {
-        list_json(&result)
+pub fn list(
+    results: Vec<ListResult>,
+    output: &ListOutput,
+    terminal_width: Option<usize>,
+) -> CliOutput {
+    let json = output.format == ListFormat::Json;
+    let stdout = if output.count {
+        let count: usize = results.iter().map(|result| result.rows.len()).sum();
+        if json {
+            format!("{}\n", serde_json::json!({ "count": count }))
+        } else {
+            format!("{count}\n")
+        }
+    } else if output.summary {
+        list_summary(&results, json)
     } else {
-        list_human(&result, terminal_width)
+        match output.format {
+            ListFormat::Json => match list_agent_json(&results, output) {
+                Ok(stdout) => stdout,
+                Err(reason) => return list_usage(&reason, terminal_width),
+            },
+            ListFormat::Tsv => list_tsv(&results),
+            ListFormat::Human => results
+                .iter()
+                .map(|result| list_human(result, terminal_width))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        }
     };
     CliOutput {
         stdout,
         stderr: String::new(),
         code: 0,
     }
+}
+
+/// `--summary`: how many tasks match, how many need you, and how many sit in each status.
+fn list_summary(results: &[ListResult], json: bool) -> String {
+    let rows = results.iter().flat_map(|result| &result.rows);
+    let order = [
+        HumanStatus::Open,
+        HumanStatus::Ready,
+        HumanStatus::Started,
+        HumanStatus::Blocked,
+        HumanStatus::Review,
+        HumanStatus::Done,
+    ];
+    let mut counts = [0usize; 6];
+    let (mut total, mut needs_you) = (0, 0);
+    for row in rows {
+        total += 1;
+        needs_you += usize::from(row.needs_you);
+        if let Some(slot) = order.iter().position(|status| *status == row.status) {
+            counts[slot] += 1;
+        }
+    }
+    // Done is listed only when a listing includes done tasks.
+    let shown = |slot: usize| slot < 5 || counts[5] > 0;
+    if json {
+        let by_status: serde_json::Map<String, serde_json::Value> = order
+            .iter()
+            .enumerate()
+            .filter(|(slot, _)| shown(*slot))
+            .map(|(slot, status)| (status_name(*status).to_string(), counts[slot].into()))
+            .collect();
+        return format!(
+            "{}\n",
+            serde_json::json!({ "total": total, "needs_you": needs_you, "by_status": by_status })
+        );
+    }
+    let mut line = format!("{total} tasks · {needs_you} need you");
+    for (slot, status) in order.iter().enumerate().filter(|(slot, _)| shown(*slot)) {
+        line.push_str(&format!(" · {} {}", counts[slot], status_name(*status)));
+    }
+    line.push('\n');
+    line
+}
+
+/// `--format tsv`: `T<n>`, status, project or `desk`, thread, assignee and title per line,
+/// `-` for an empty field. Control characters become spaces, so no field forges a row.
+fn list_tsv(results: &[ListResult]) -> String {
+    let rows: Vec<&ListRow> = results.iter().flat_map(|result| &result.rows).collect();
+    let labels = distinct_scope_labels(rows.iter().map(|row| row.project.clone()), |path| {
+        rows.iter()
+            .find(|row| row.project.as_deref() == Some(path))
+            .and_then(|row| row.project_title.clone())
+    });
+    let field = |text: &str| -> String {
+        let clean: String = text
+            .chars()
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .collect();
+        if clean.is_empty() {
+            "-".into()
+        } else {
+            clean
+        }
+    };
+    let mut out = String::new();
+    for row in rows {
+        let scope = labels
+            .get(&row.project)
+            .map(String::as_str)
+            .unwrap_or("desk");
+        out.push_str(&format!(
+            "T{}\t{}\t{}\t{}\t{}\t{}\n",
+            row.number,
+            status_name(row.status),
+            field(scope),
+            field(row.thread.as_deref().unwrap_or("")),
+            field(row.assignee.as_deref().unwrap_or("")),
+            field(&row.title),
+        ));
+    }
+    out
+}
+
+/// The keys a filtered `--json` row can carry, for `--fields`.
+const ROW_FIELDS: &[&str] = &[
+    "after",
+    "archived",
+    "assignee",
+    "assignee_kind",
+    "base",
+    "before",
+    "block",
+    "due",
+    "group",
+    "id",
+    "number",
+    "project",
+    "project_title",
+    "review",
+    "status",
+    "steps_done",
+    "steps_total",
+    "thread",
+    "title",
+];
+
+/// The keys a task in full can carry, for `--fields`.
+const DIRECT_FIELDS: &[&str] = &[
+    "activity",
+    "activity_count",
+    "after",
+    "assignee",
+    "assignee_kind",
+    "base",
+    "before",
+    "block",
+    "dispatch",
+    "due",
+    "id",
+    "last_closed",
+    "notes",
+    "number",
+    "past_blocks",
+    "past_blocks_count",
+    "past_reviews",
+    "past_reviews_count",
+    "project",
+    "project_title",
+    "review",
+    "status",
+    "steps",
+    "steps_done",
+    "steps_total",
+    "thread",
+    "title",
+];
+
+/// `tsk list --json`: the default schema unless `--compact`, `--fields` or `--include` asks
+/// for less or more. A `--fields` name the output cannot carry is a usage error.
+fn list_agent_json(results: &[ListResult], output: &ListOutput) -> Result<String, String> {
+    let direct = results.iter().any(|result| result.direct.is_some());
+    if !output.compact && output.fields.is_none() && output.include.is_empty() {
+        return Ok(if direct {
+            let rows: Vec<DirectRow<'_>> = results.iter().map(direct_row).collect();
+            format!(
+                "{}\n",
+                serde_json::to_string(&rows).expect("direct list rows are serializable")
+            )
+        } else {
+            list_json(&results[0])
+        });
+    }
+    let valid = if direct { DIRECT_FIELDS } else { ROW_FIELDS };
+    if let Some(fields) = &output.fields {
+        if let Some(unknown) = fields.iter().find(|field| !valid.contains(&field.as_str())) {
+            return Err(format!(
+                "unknown --fields {unknown}, expected some of {}",
+                valid.join(", ")
+            ));
+        }
+    }
+    let mut values: Vec<serde_json::Value> = if direct {
+        results
+            .iter()
+            .map(|result| {
+                let mut value = serde_json::to_value(direct_row(result))
+                    .expect("direct list row is serializable");
+                shape_direct(&mut value, result, output);
+                value
+            })
+            .collect()
+    } else {
+        filtered_rows(&results[0])
+            .iter()
+            .map(|row| {
+                let mut value = serde_json::to_value(row).expect("list row is serializable");
+                if output.compact {
+                    compact_row(&mut value);
+                }
+                value
+            })
+            .collect()
+    };
+    if let Some(fields) = &output.fields {
+        for value in &mut values {
+            if let Some(object) = value.as_object_mut() {
+                object.retain(|key, _| fields.iter().any(|field| field == key));
+            }
+        }
+    }
+    Ok(format!("{}\n", serde_json::Value::Array(values)))
+}
+
+/// `--compact` on a filtered row: no UUID, no `assignee_kind`, no step counts on a task
+/// without steps, and no null or empty value at any depth.
+fn compact_row(value: &mut serde_json::Value) {
+    let Some(object) = value.as_object_mut() else {
+        return;
+    };
+    object.remove("id");
+    object.remove("assignee_kind");
+    if object
+        .get("steps_total")
+        .and_then(serde_json::Value::as_u64)
+        == Some(0)
+    {
+        object.remove("steps_total");
+        object.remove("steps_done");
+    }
+    drop_empty(value);
+}
+
+/// Remove null values and empty arrays from every object, depth first.
+fn drop_empty(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::Object(object) => {
+            for child in object.values_mut() {
+                drop_empty(child);
+            }
+            object.retain(|_, child| match child {
+                serde_json::Value::Null => false,
+                serde_json::Value::Array(items) => !items.is_empty(),
+                _ => true,
+            });
+        }
+        serde_json::Value::Array(items) => items.iter_mut().for_each(drop_empty),
+        _ => {}
+    }
+}
+
+/// A task in full under `--compact` and `--include`. `--compact` leaves out ids, the launch
+/// argv, past records and activity, and counts what it left out; `--include` brings parts back.
+fn shape_direct(value: &mut serde_json::Value, result: &ListResult, output: &ListOutput) {
+    let include = output.include;
+    let direct = result.direct.as_ref().expect("a task in full");
+    let Some(object) = value.as_object_mut() else {
+        return;
+    };
+    if let Some(Some(newest)) = include.history {
+        if let Some(serde_json::Value::Array(activity)) = object.get_mut("activity") {
+            activity.truncate(newest);
+        }
+    }
+    if include.last_closed {
+        if let Some(record) = last_closed_json(&direct.past_blocks) {
+            object.insert("last_closed".into(), record);
+        }
+    }
+    if !output.compact {
+        return;
+    }
+    if !include.ids {
+        object.remove("id");
+        if let Some(serde_json::Value::Array(steps)) = object.get_mut("steps") {
+            for step in steps {
+                if let Some(step) = step.as_object_mut() {
+                    step.remove("id");
+                }
+            }
+        }
+    }
+    object.remove("assignee_kind");
+    if object
+        .get("steps_total")
+        .and_then(serde_json::Value::as_u64)
+        == Some(0)
+    {
+        object.remove("steps_total");
+        object.remove("steps_done");
+    }
+    if !include.argv {
+        if let Some(dispatch) = object
+            .get_mut("dispatch")
+            .and_then(|value| value.as_object_mut())
+        {
+            dispatch.remove("argv");
+        }
+    }
+    let mut counted = |key: &str, keep: bool| {
+        if keep {
+            return;
+        }
+        let count = match object.remove(key) {
+            Some(serde_json::Value::Array(items)) => items.len(),
+            _ => 0,
+        };
+        if count > 0 {
+            object.insert(format!("{key}_count"), count.into());
+        }
+    };
+    counted("past_blocks", include.past);
+    counted("past_reviews", include.past);
+    counted("activity", include.history.is_some());
+    drop_empty(value);
+}
+
+/// The most recently closed block or review round, with its kind, and a review's checks cut
+/// to the failed ones.
+fn last_closed_json(past: &[crate::domain::Block]) -> Option<serde_json::Value> {
+    let record = past
+        .iter()
+        .filter(|record| record.closed_at.is_some())
+        .max_by_key(|record| record.closed_at)?;
+    let mut value = if record.is_review() {
+        serde_json::to_value(ReviewJson::from(record))
+    } else {
+        serde_json::to_value(BlockJson::from(record))
+    }
+    .expect("closed record is serializable");
+    if let Some(object) = value.as_object_mut() {
+        object.insert(
+            "kind".into(),
+            if record.is_review() {
+                "review"
+            } else {
+                "block"
+            }
+            .into(),
+        );
+        if let Some(serde_json::Value::Array(checks)) = object.get_mut("checks") {
+            checks.retain(|check| {
+                check.get("state").and_then(|state| state.as_str()) == Some("failed")
+            });
+        }
+    }
+    Some(value)
 }
 
 /// A dispatch record in `tsk list T12 --json`: the record as stored, plus the Herdr workspace
@@ -510,106 +997,107 @@ impl<'a> From<&'a crate::domain::Dispatch> for DispatchJson<'a> {
     }
 }
 
-/// Filtered listings keep the compact row schema. A directly addressed task
-/// carries its complete readable content in a stable field order.
-fn list_json(result: &ListResult) -> String {
-    if let Some(direct) = result.direct.as_ref() {
-        let row = result
-            .rows
-            .first()
-            .expect("direct task details imply one task row");
-        #[derive(serde::Serialize)]
-        struct DirectRow<'a> {
-            id: uuid::Uuid,
-            number: u64,
-            project: &'a Option<String>,
-            #[serde(skip_serializing_if = "Option::is_none")]
-            project_title: &'a Option<String>,
-            status: HumanStatus,
-            title: &'a str,
-            notes: &'a Option<String>,
-            steps: &'a [StepLine],
-            steps_done: usize,
-            steps_total: usize,
-            assignee: &'a Option<String>,
-            assignee_kind: Option<&'static str>,
-            base: &'a Option<String>,
-            #[serde(skip_serializing_if = "Option::is_none")]
-            due: &'a Option<String>,
-            thread: &'a Option<String>,
-            after: &'a [crate::cli::list::AfterLink],
-            before: &'a [u64],
-            #[serde(skip_serializing_if = "Option::is_none")]
-            dispatch: Option<DispatchJson<'a>>,
-            #[serde(skip_serializing_if = "Option::is_none")]
-            block: Option<BlockJson<'a>>,
-            #[serde(skip_serializing_if = "Vec::is_empty")]
-            past_blocks: Vec<BlockJson<'a>>,
-            #[serde(skip_serializing_if = "Option::is_none")]
-            review: Option<ReviewJson<'a>>,
-            #[serde(skip_serializing_if = "Vec::is_empty")]
-            past_reviews: Vec<ReviewJson<'a>>,
-            activity: Vec<ActivityJson<'a>>,
-        }
-        let blocks = |record: &&crate::domain::Block| !record.is_review();
-        let reviews = |record: &&crate::domain::Block| record.is_review();
-        let direct_row = DirectRow {
-            id: row.id,
-            number: row.number,
-            project: &row.project,
-            project_title: &row.project_title,
-            status: row.status,
-            title: &row.title,
-            notes: &direct.notes,
-            steps: &direct.steps,
-            steps_done: row.steps_done,
-            steps_total: row.steps_total,
-            assignee: &row.assignee,
-            assignee_kind: row.assignee_kind,
-            base: &row.base,
-            due: &row.due,
-            thread: &row.thread,
-            after: &row.after,
-            before: &row.before,
-            dispatch: direct.dispatch.as_ref().map(DispatchJson::from),
-            block: direct.block.as_ref().filter(blocks).map(BlockJson::from),
-            past_blocks: direct
-                .past_blocks
-                .iter()
-                .filter(blocks)
-                .map(BlockJson::from)
-                .collect(),
-            review: direct.block.as_ref().filter(reviews).map(ReviewJson::from),
-            past_reviews: direct
-                .past_blocks
-                .iter()
-                .filter(reviews)
-                .map(ReviewJson::from)
-                .collect(),
-            activity: direct
-                .history
-                .iter()
-                .rev()
-                .map(ActivityJson::from)
-                .collect(),
-        };
-        return format!(
-            "{}\n",
-            serde_json::to_string(&[direct_row]).expect("direct list row is serializable")
-        );
-    }
+/// A directly addressed task: its complete readable content in a stable field order.
+#[derive(serde::Serialize)]
+struct DirectRow<'a> {
+    id: uuid::Uuid,
+    number: u64,
+    project: &'a Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    project_title: &'a Option<String>,
+    status: HumanStatus,
+    title: &'a str,
+    notes: &'a Option<String>,
+    steps: &'a [StepLine],
+    steps_done: usize,
+    steps_total: usize,
+    assignee: &'a Option<String>,
+    assignee_kind: Option<&'static str>,
+    base: &'a Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    due: &'a Option<String>,
+    thread: &'a Option<String>,
+    after: &'a [crate::cli::list::AfterLink],
+    before: &'a [u64],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    dispatch: Option<DispatchJson<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    block: Option<BlockJson<'a>>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    past_blocks: Vec<BlockJson<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    review: Option<ReviewJson<'a>>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    past_reviews: Vec<ReviewJson<'a>>,
+    activity: Vec<ActivityJson<'a>>,
+}
 
-    /// A filtered row, with its open block or review round shaped as in the task in full.
-    #[derive(serde::Serialize)]
-    struct FilteredRow<'a> {
-        #[serde(flatten)]
-        row: &'a crate::cli::list::ListRow,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        block: Option<BlockJson<'a>>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        review: Option<ReviewJson<'a>>,
+fn direct_row(result: &ListResult) -> DirectRow<'_> {
+    let direct = result
+        .direct
+        .as_ref()
+        .expect("a direct result carries its task's details");
+    let row = result
+        .rows
+        .first()
+        .expect("direct task details imply one task row");
+    let blocks = |record: &&crate::domain::Block| !record.is_review();
+    let reviews = |record: &&crate::domain::Block| record.is_review();
+    DirectRow {
+        id: row.id,
+        number: row.number,
+        project: &row.project,
+        project_title: &row.project_title,
+        status: row.status,
+        title: &row.title,
+        notes: &direct.notes,
+        steps: &direct.steps,
+        steps_done: row.steps_done,
+        steps_total: row.steps_total,
+        assignee: &row.assignee,
+        assignee_kind: row.assignee_kind,
+        base: &row.base,
+        due: &row.due,
+        thread: &row.thread,
+        after: &row.after,
+        before: &row.before,
+        dispatch: direct.dispatch.as_ref().map(DispatchJson::from),
+        block: direct.block.as_ref().filter(blocks).map(BlockJson::from),
+        past_blocks: direct
+            .past_blocks
+            .iter()
+            .filter(blocks)
+            .map(BlockJson::from)
+            .collect(),
+        review: direct.block.as_ref().filter(reviews).map(ReviewJson::from),
+        past_reviews: direct
+            .past_blocks
+            .iter()
+            .filter(reviews)
+            .map(ReviewJson::from)
+            .collect(),
+        activity: direct
+            .history
+            .iter()
+            .rev()
+            .map(ActivityJson::from)
+            .collect(),
     }
-    let rows: Vec<FilteredRow<'_>> = result
+}
+
+/// A filtered row, with its open block or review round shaped as in the task in full.
+#[derive(serde::Serialize)]
+struct FilteredRow<'a> {
+    #[serde(flatten)]
+    row: &'a crate::cli::list::ListRow,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    block: Option<BlockJson<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    review: Option<ReviewJson<'a>>,
+}
+
+fn filtered_rows(result: &ListResult) -> Vec<FilteredRow<'_>> {
+    result
         .rows
         .iter()
         .map(|row| {
@@ -624,8 +1112,13 @@ fn list_json(result: &ListResult) -> String {
                     .map(ReviewJson::from),
             }
         })
-        .collect();
-    let value = serde_json::to_value(&rows).expect("list rows are serializable");
+        .collect()
+}
+
+/// A filtered listing in the default schema. `to_value` orders every object's keys
+/// alphabetically, at every depth; scripts and the pinned bytes depend on that order.
+fn list_json(result: &ListResult) -> String {
+    let value = serde_json::to_value(filtered_rows(result)).expect("list rows are serializable");
     format!("{value}\n")
 }
 
@@ -796,6 +1289,8 @@ fn list_human(result: &ListResult, terminal_width: Option<usize>) -> String {
             (Some(HumanStatus::Open), "OPEN"),
             (Some(HumanStatus::Blocked), "BLOCKED"),
             (Some(HumanStatus::Review), "REVIEW"),
+            // Only `--status` with `done` brings done tasks into the live listing.
+            (Some(HumanStatus::Done), "DONE"),
         ],
         ListView::Done => &[(None, "DONE")],
         ListView::Deleted => &[(None, "DELETED")],
@@ -1525,6 +2020,13 @@ pub fn steps_help() -> CliOutput {
                 ],
             ),
             group("Options", &[("--state-dir <dir>", "use another board store")]),
+            group(
+                "Output",
+                &[
+                    ("--json", "print a JSON receipt of the change"),
+                    ("--compact", "with --json: leave out null and empty fields"),
+                ],
+            ),
         ],
         examples: vec![
             "tsk steps T12 add \"Write the failing test\"".into(),
@@ -1545,8 +2047,68 @@ pub fn steps_help() -> CliOutput {
     })
 }
 
-pub fn steps(result: StepsResult) -> CliOutput {
-    let stdout = match result {
+/// A write's `--json` receipt as one line; `compact` leaves out null and empty fields.
+pub(crate) fn receipt(mut value: serde_json::Value, compact: bool) -> String {
+    if compact {
+        drop_empty(&mut value);
+    }
+    format!("{value}\n")
+}
+
+/// `--compact` on a command whose `--json` output already exists: every JSON line of stdout
+/// loses its null and empty fields. Other lines pass through.
+pub fn compact_stdout(mut output: CliOutput) -> CliOutput {
+    output.stdout = output
+        .stdout
+        .lines()
+        .map(
+            |line| match serde_json::from_str::<serde_json::Value>(line) {
+                Ok(value) => receipt(value, true),
+                Err(_) => format!("{line}\n"),
+            },
+        )
+        .collect();
+    output
+}
+
+/// `tsk steps --json`: the action, the step after it, and the task's step counts.
+pub fn steps_json(result: &crate::cli::steps::StepsDone, compact: bool) -> CliOutput {
+    let (action, short_id, text) = match &result.action {
+        StepsResult::Added { short_id, text } => ("add", short_id, text),
+        StepsResult::Toggled { short_id, text, .. } => ("toggle", short_id, text),
+        StepsResult::Renamed { short_id, text } => ("rename", short_id, text),
+        StepsResult::Moved { short_id, text, .. } => ("move", short_id, text),
+        StepsResult::Removed { short_id, text } => ("remove", short_id, text),
+    };
+    let mut step = serde_json::json!({ "short_id": short_id, "text": text });
+    if let Some(done) = result.done {
+        step["done"] = done.into();
+    }
+    if let StepsResult::Moved {
+        position, count, ..
+    } = &result.action
+    {
+        step["position"] = (*position).into();
+        step["of"] = (*count).into();
+    }
+    CliOutput {
+        stdout: receipt(
+            serde_json::json!({
+                "number": result.number,
+                "action": action,
+                "step": step,
+                "steps_done": result.steps_done,
+                "steps_total": result.steps_total,
+            }),
+            compact,
+        ),
+        stderr: String::new(),
+        code: 0,
+    }
+}
+
+pub fn steps(result: crate::cli::steps::StepsDone) -> CliOutput {
+    let stdout = match result.action {
         StepsResult::Added { short_id, text } => {
             format!("added {short_id} {}\n", terminal_text(&text))
         }
@@ -1653,6 +2215,13 @@ pub fn checks_help() -> CliOutput {
                 "Options",
                 &[("--state-dir <dir>", "use another board store")],
             ),
+            group(
+                "Output",
+                &[
+                    ("--json", "print a JSON receipt of the change"),
+                    ("--compact", "with --json: leave out null and empty fields"),
+                ],
+            ),
         ],
         examples: vec![
             "tsk checks T12 set 2 passed".into(),
@@ -1665,6 +2234,31 @@ pub fn checks_help() -> CliOutput {
             true,
         ),
     })
+}
+
+/// `tsk checks --json`: the check that changed and every check of the round after it.
+pub fn checks_json(result: &ChecksResult, compact: bool) -> CliOutput {
+    let checks: Vec<serde_json::Value> = result
+        .checks
+        .iter()
+        .enumerate()
+        .map(|(index, (text, state))| {
+            serde_json::json!({ "index": index + 1, "text": text, "state": state.name() })
+        })
+        .collect();
+    CliOutput {
+        stdout: receipt(
+            serde_json::json!({
+                "number": result.number,
+                "check": result.position,
+                "state": result.state.name(),
+                "checks": checks,
+            }),
+            compact,
+        ),
+        stderr: String::new(),
+        code: 0,
+    }
 }
 
 pub fn checks(result: ChecksResult) -> CliOutput {
@@ -1731,6 +2325,13 @@ pub fn dispatch_help() -> CliOutput {
                     ("--state-dir <dir>", "use another board store"),
                 ],
             ),
+            group(
+                "Output",
+                &[
+                    ("--json", "print a JSON receipt of the change"),
+                    ("--compact", "with --json: leave out null and empty fields"),
+                ],
+            ),
         ],
         examples: vec![
             "tsk dispatch T12".into(),
@@ -1771,7 +2372,13 @@ pub fn clean_help() -> CliOutput {
                     ("--state-dir <dir>", "use another board store"),
                 ],
             ),
-            group("Output", &[("--json", "print the result as one JSON object")]),
+            group(
+                "Output",
+                &[
+                    ("--json", "print the result as one JSON object"),
+                    ("--compact", "with --json: leave out null and empty fields"),
+                ],
+            ),
         ],
         examples: vec![
             "tsk clean T12".into(),
@@ -1944,6 +2551,33 @@ fn verb_rejected(verb: &str, refusal: &str, store: bool, detail: &str) -> CliOut
     }
 }
 
+/// Where a dispatched agent runs, as a receipt's `dispatch` object.
+pub(crate) fn dispatch_receipt(result: &DispatchResult) -> serde_json::Value {
+    serde_json::json!({
+        "assignee": result.assignee,
+        "host": result.record.host,
+        "session": result.record.session,
+        "worktree": result.record.worktree,
+        "branch": result.record.branch,
+        "base": result.record.base,
+    })
+}
+
+/// `tsk dispatch --json`: the task, now started, and where its agent runs.
+pub fn dispatched_json(result: DispatchResult, compact: bool) -> CliOutput {
+    let mut value = dispatch_receipt(&result);
+    value["number"] = result.number.into();
+    value["status"] = "started".into();
+    CliOutput {
+        stdout: receipt(value, compact),
+        stderr: result
+            .warning
+            .map(|warning| format!("tsk dispatch: warning: {}\n", terminal_text(&warning)))
+            .unwrap_or_default(),
+        code: 0,
+    }
+}
+
 pub fn dispatched(result: DispatchResult) -> CliOutput {
     CliOutput {
         stdout: format!(
@@ -2085,6 +2719,13 @@ pub fn status_help() -> CliOutput {
                     ("--flag=<value>", "use = for a value that starts with -"),
                 ],
             ),
+            group(
+                "Output",
+                &[
+                    ("--json", "print a JSON receipt of the change"),
+                    ("--compact", "with --json: leave out null and empty fields"),
+                ],
+            ),
         ],
         examples: vec![
             "tsk status T12 ready".into(),
@@ -2131,6 +2772,13 @@ pub fn reply_help() -> CliOutput {
                     ("--state-dir <dir>", "use another board store"),
                 ],
             ),
+            group(
+                "Output",
+                &[
+                    ("--json", "print a JSON receipt of the change"),
+                    ("--compact", "with --json: leave out null and empty fields"),
+                ],
+            ),
         ],
         examples: vec![
             "tsk reply T12 \"Use postgres\"".into(),
@@ -2160,6 +2808,28 @@ pub fn replied_and_sent(
     output
 }
 
+/// `tsk reply --json`: the task, the record replied on, and with `--send` how delivery went.
+pub fn replied_json(
+    result: &crate::cli::reply::ReplyResult,
+    outcome: Option<&crate::cli::reply::SendOutcome>,
+    compact: bool,
+) -> CliOutput {
+    let mut value = serde_json::json!({
+        "number": result.number,
+        "kind": if result.review { "review" } else { "block" },
+        "by": result.by,
+    });
+    if let Some(outcome) = outcome {
+        value["sent"] = matches!(outcome, crate::cli::reply::SendOutcome::Sent { .. }).into();
+        value["send_note"] = outcome.line().into();
+    }
+    CliOutput {
+        stdout: receipt(value, compact),
+        stderr: String::new(),
+        code: 0,
+    }
+}
+
 pub fn replied(result: crate::cli::reply::ReplyResult) -> CliOutput {
     CliOutput {
         stdout: format!(
@@ -2186,6 +2856,49 @@ pub fn reply_rejected(error: crate::cli::reply::ReplyError, task: TaskAddress) -
         stdout: String::new(),
         stderr: format!("tsk reply: {detail}\n"),
         code,
+    }
+}
+
+/// What else a status change did, for its `--json` receipt.
+#[derive(Default)]
+pub struct StatusExtras {
+    /// Tasks this done released to start.
+    pub released: Vec<u64>,
+    pub dispatch: Option<serde_json::Value>,
+    /// Why an assigned start launched nothing.
+    pub no_launch: Option<String>,
+    /// How delivering the record's replies to the running agent went.
+    pub delivered: Option<String>,
+    /// `--clean`: the cleanup's own receipt, or `null` when nothing was left to clean.
+    pub clean: Option<serde_json::Value>,
+}
+
+/// `tsk status --json`: the task's status before and after, and what else the change did.
+pub fn status_json(result: &StatusResult, extras: StatusExtras, compact: bool) -> CliOutput {
+    let mut value = serde_json::json!({
+        "number": result.number,
+        "status": status_name(result.status),
+        "previous": status_name(result.previous),
+    });
+    if !extras.released.is_empty() {
+        value["released"] = extras.released.into();
+    }
+    if let Some(dispatch) = extras.dispatch {
+        value["dispatch"] = dispatch;
+    }
+    if let Some(reason) = extras.no_launch {
+        value["no_launch"] = reason.into();
+    }
+    if let Some(line) = extras.delivered {
+        value["delivered"] = line.into();
+    }
+    if let Some(clean) = extras.clean {
+        value["clean"] = clean;
+    }
+    CliOutput {
+        stdout: receipt(value, compact),
+        stderr: String::new(),
+        code: 0,
     }
 }
 
@@ -2312,6 +3025,13 @@ pub fn edit_help() -> CliOutput {
                     ),
                 ],
             ),
+            group(
+                "Output",
+                &[
+                    ("--json", "print a JSON receipt of the change"),
+                    ("--compact", "with --json: leave out null and empty fields"),
+                ],
+            ),
         ],
         examples: vec![
             "tsk edit T12 --title \"Fix timeout on slow connections\"".into(),
@@ -2345,6 +3065,35 @@ fn person_line(number: u64, assignee: Option<&crate::domain::Assignee>) -> Strin
             )
         }
         _ => String::new(),
+    }
+}
+
+/// `tsk edit --json`: the fields the command set, the title and status, and each set field's
+/// value after the edit. Notes are named, not repeated.
+pub fn edited_json(result: &EditResult, updated: &[&str], compact: bool) -> CliOutput {
+    let after = &result.after;
+    let mut value = serde_json::json!({
+        "number": result.number,
+        "updated": updated,
+        "title": result.title,
+        "status": after.status.map(status_name),
+    });
+    for field in updated {
+        let field_value = match *field {
+            "assignee" => serde_json::json!(after.assignee),
+            "thread" => serde_json::json!(after.thread),
+            "base" => serde_json::json!(after.base),
+            "due" => serde_json::json!(after.due),
+            "after" => serde_json::json!(after.after),
+            "on" => serde_json::json!(after.on),
+            _ => continue,
+        };
+        value[*field] = field_value;
+    }
+    CliOutput {
+        stdout: receipt(value, compact),
+        stderr: String::new(),
+        code: 0,
     }
 }
 
@@ -2582,13 +3331,22 @@ pub fn archive_help(verb: &str) -> CliOutput {
         )
     };
     help(HelpDoc {
-        usage: vec![format!("tsk {verb} <task> [--state-dir <dir>]")],
+        usage: vec![format!(
+            "tsk {verb} <task> [--json] [--compact] [--state-dir <dir>]"
+        )],
         purpose: purpose.into(),
         groups: vec![
             group("Arguments", &[("<task>", "a task number or UUID")]),
             group(
                 "Options",
                 &[("--state-dir <dir>", "use another board store")],
+            ),
+            group(
+                "Output",
+                &[
+                    ("--json", "print a JSON receipt of the change"),
+                    ("--compact", "with --json: leave out null and empty fields"),
+                ],
             ),
         ],
         examples: vec![format!("tsk {verb} T12"), format!("tsk {antiverb} T12")],
@@ -2598,7 +3356,7 @@ pub fn archive_help(verb: &str) -> CliOutput {
 }
 
 pub fn archive_usage(verb: &str, reason: &str) -> CliOutput {
-    let usage = format!("tsk {verb} <task> [--state-dir <dir>]");
+    let usage = format!("tsk {verb} <task> [--json] [--compact] [--state-dir <dir>]");
     usage_error(verb, reason, &[usage.as_str()])
 }
 
@@ -2708,6 +3466,18 @@ pub fn project_archived(result: ProjectResult, verb: &str) -> CliOutput {
     }
 }
 
+/// `tsk archive --json` / `tsk unarchive --json`.
+pub fn archived_json(result: &ArchiveResult, compact: bool) -> CliOutput {
+    CliOutput {
+        stdout: receipt(
+            serde_json::json!({ "number": result.number, "archived": result.archived }),
+            compact,
+        ),
+        stderr: String::new(),
+        code: 0,
+    }
+}
+
 pub fn archived(result: ArchiveResult, verb: &str) -> CliOutput {
     // The row reads in the past tense: `archived T7 title` / `unarchived T7 title`.
     let past = if verb == "archive" {
@@ -2765,7 +3535,9 @@ pub fn list_rejected(error: ListError, terminal_width: Option<usize>) -> CliOutp
             code: 3,
         },
         // A well-formed address that addresses no task: the invocation is wrong, not the store.
-        ListError::UnknownTask => list_usage("unknown task", terminal_width),
+        ListError::UnknownTask(task) => {
+            list_usage(&format!("unknown task {}", task.display()), terminal_width)
+        }
         ListError::UnknownProject(detail) => CliOutput {
             stdout: String::new(),
             stderr: wrap_list_document(
@@ -2810,7 +3582,7 @@ pub fn setup_help() -> CliOutput {
             .lines()
             .map(|line| line.trim_start_matches("usage:").trim().to_string())
             .collect(),
-        purpose: "Register tsk with Herdr or Rex, or install the agent skill. On a terminal, bare tsk setup offers the skill to every detected agent.".into(),
+        purpose: "Register tsk with Herdr or Rex, or install the agent skills: tsk-cli works the board, tsk-coordinator runs builder agents. On a terminal, bare tsk setup asks about each skill for every detected agent.".into(),
         groups: vec![
             group(
                 "Actions",
@@ -2822,15 +3594,24 @@ pub fn setup_help() -> CliOutput {
                     ),
                     (
                         "agents",
-                        "install or update both skills for every detected agent",
+                        "install or update the skills for every detected agent",
                     ),
                     (
                         "<agent>",
-                        "install both skills for claude, pi, omp, cursor, grok, codex, or opencode",
+                        "install the skills for claude, pi, omp, cursor, grok, codex, or opencode",
                     ),
+                    ("--skill-dir <path>", "install the skills under <path>"),
+                ],
+            ),
+            group(
+                "Skills",
+                &[
+                    ("--cli", "tsk-cli only, the default"),
+                    ("--coordinator", "tsk-coordinator only"),
+                    ("--all", "both skills"),
                     (
-                        "--skill-dir <path>",
-                        "install both skills under <path>: tsk-cli and tsk-coordinator",
+                        "--installed",
+                        "refresh only the skills already installed, never adding one",
                     ),
                 ],
             ),
@@ -2872,10 +3653,12 @@ pub fn setup_help() -> CliOutput {
             "tsk setup herdr".into(),
             "tsk setup rex --board-key ctrl+b>t".into(),
             "tsk setup agents --yes".into(),
-            "tsk setup claude".into(),
+            "tsk setup claude --all".into(),
+            "tsk setup codex --installed".into(),
         ],
         refusals: vec![
             "skill-exists: the installed skill already has this version".into(),
+            "--installed with no tsk skill installed there".into(),
             "a symlinked skills root, skill folder, or skill file".into(),
             "Herdr setup failed".into(),
             "Rex setup failed, or a key is taken and the terminal cannot ask".into(),
@@ -2917,15 +3700,31 @@ pub fn capture_help() -> CliOutput {
     })
 }
 
+const GUIDE_USAGE: &[&str] = &["tsk guide [worker | refine | dispatch]"];
+
 pub fn guide_help() -> CliOutput {
     help(HelpDoc {
-        usage: vec!["tsk guide".into()],
+        usage: lines(GUIDE_USAGE),
         purpose: "Print the agent workflow: the skill tsk setup installs.".into(),
-        groups: Vec::new(),
-        examples: vec!["tsk guide".into()],
+        groups: vec![group(
+            "Arguments",
+            &[
+                (
+                    "worker",
+                    "only the workflow and exit codes, for an agent on one task",
+                ),
+                ("refine", "only how to refine a task"),
+                ("dispatch", "only dispatch and cleanup, with exit codes"),
+            ],
+        )],
+        examples: vec!["tsk guide".into(), "tsk guide worker".into()],
         refusals: Vec::new(),
         exit: exit_line("agent workflow printed", None, false),
     })
+}
+
+pub fn guide_usage(reason: &str) -> CliOutput {
+    usage_error("guide", reason, GUIDE_USAGE)
 }
 
 pub fn setup_agent_listed(json: bool) -> CliOutput {
@@ -2971,10 +3770,11 @@ pub fn setup_agent_written(
     target: &crate::setup_agent::Target,
     outcome: &crate::setup_agent::InstallOutcome,
     json: bool,
+    hint: bool,
 ) -> CliOutput {
     if json {
         let mut payload =
-            setup_agent_payload(outcome.kind(), Some(target.name()), Some(outcome.path()));
+            setup_agent_payload(outcome.kind(), Some(target.name()), Some(&outcome.path()));
         payload["skills_root"] = outcome.skills_root().display().to_string().into();
         payload["skills"] = skill_paths_json(outcome);
         return CliOutput {
@@ -2985,8 +3785,17 @@ pub fn setup_agent_written(
     }
     CliOutput {
         stdout: format!("{}\n", installed_skills_text(outcome)),
-        stderr: String::new(),
+        stderr: coordinator_hint(hint),
         code: 0,
+    }
+}
+
+/// After a default run that left tsk-coordinator out: how to add it.
+fn coordinator_hint(hint: bool) -> String {
+    if hint {
+        "hint: add tsk-coordinator with --coordinator, or both skills with --all\n".into()
+    } else {
+        String::new()
     }
 }
 
@@ -3005,13 +3814,23 @@ pub fn setup_agent_exists(
     }
 }
 
-pub fn setup_agent_batch(result: crate::setup_agent::BatchResult, json: bool) -> CliOutput {
+pub fn setup_agent_batch(
+    result: crate::setup_agent::BatchResult,
+    json: bool,
+    hint: bool,
+) -> CliOutput {
     if json {
         let payload = serde_json::json!({
             "outcome": if result.declined {
                 "declined"
             } else if result.none_detected {
                 "none-detected"
+            } else if result.applied.is_empty()
+                && result.skipped_current.is_empty()
+                && !result.not_installed.is_empty()
+            {
+                // `--installed` with no skill on disk anywhere: nothing is current.
+                "not-installed"
             } else if result.applied.is_empty() {
                 "current"
             } else {
@@ -3025,6 +3844,7 @@ pub fn setup_agent_batch(result: crate::setup_agent::BatchResult, json: bool) ->
                 "skills": skill_paths_json(outcome),
             })).collect::<Vec<_>>(),
             "skipped_current": result.skipped_current,
+            "not_installed": result.not_installed,
             "blocked": result.blocked,
             "declined": result.declined,
             "none_detected": result.none_detected,
@@ -3045,6 +3865,9 @@ pub fn setup_agent_batch(result: crate::setup_agent::BatchResult, json: bool) ->
     for id in &result.skipped_current {
         stdout.push_str(&format!("    {id:<8} current\n"));
     }
+    for id in &result.not_installed {
+        stdout.push_str(&format!("    {id:<8} not installed\n"));
+    }
     for id in &result.blocked {
         stdout.push_str(&format!("    {id:<8} blocked (symlink)\n"));
     }
@@ -3053,7 +3876,11 @@ pub fn setup_agent_batch(result: crate::setup_agent::BatchResult, json: bool) ->
     }
     CliOutput {
         stdout,
-        stderr: batch_blocked_error(&result.blocked),
+        stderr: format!(
+            "{}{}",
+            coordinator_hint(hint),
+            batch_blocked_error(&result.blocked)
+        ),
         code: u8::from(!result.blocked.is_empty()),
     }
 }
@@ -3074,7 +3901,7 @@ fn installed_skills_text(outcome: &crate::setup_agent::InstallOutcome) -> String
     format!(
         "{}  ({})",
         terminal_text(&outcome.skills_root().display().to_string()),
-        crate::setup_agent::skill_names()
+        outcome.skill_names()
     )
 }
 
@@ -3510,10 +4337,13 @@ mod tests {
 
     #[test]
     fn setup_agent_written_escapes_the_printed_path() {
-        let outcome = crate::setup_agent::InstallOutcome::Written(PathBuf::from(
-            "/home/box/.claude/skills\u{001b}]0;x\u{0007}/tsk-cli/SKILL.md",
-        ));
-        let output = setup_agent_written(&crate::setup_agent::Target::Claude, &outcome, false);
+        let outcome = crate::setup_agent::InstallOutcome {
+            root: PathBuf::from("/home/box/.claude/skills\u{001b}]0;x\u{0007}"),
+            written: vec![("tsk-cli", false), ("tsk-coordinator", false)],
+            missing: Vec::new(),
+        };
+        let output =
+            setup_agent_written(&crate::setup_agent::Target::Claude, &outcome, false, false);
         assert!(!output.stdout.contains('\u{001b}'), "{:?}", output.stdout);
         assert!(!output.stdout.contains('\u{0007}'), "{:?}", output.stdout);
         assert!(output
@@ -3526,20 +4356,26 @@ mod tests {
         let result = crate::setup_agent::BatchResult {
             applied: vec![(
                 "pi".into(),
-                crate::setup_agent::InstallOutcome::Written(PathBuf::from(
-                    "/home/box/.pi/agent/skills/tsk-cli/SKILL.md",
-                )),
+                crate::setup_agent::InstallOutcome {
+                    root: PathBuf::from("/home/box/.pi/agent/skills"),
+                    written: vec![("tsk-cli", false)],
+                    missing: vec!["tsk-coordinator"],
+                },
             )],
             skipped_current: vec!["cursor".into()],
+            not_installed: vec!["omp".into()],
             blocked: vec!["grok".into()],
             declined: false,
             none_detected: false,
         };
-        let output = setup_agent_batch(result, false);
+        let output = setup_agent_batch(result, false, true);
         assert_eq!(
             output.stdout,
-            "    pi       /home/box/.pi/agent/skills  (tsk-cli, tsk-coordinator)\n    cursor   current\n    grok     blocked (symlink)\n"
+            "    pi       /home/box/.pi/agent/skills  (tsk-cli)\n    cursor   current\n    omp      not installed\n    grok     blocked (symlink)\n"
         );
+        assert!(output.stderr.starts_with(
+            "hint: add tsk-coordinator with --coordinator, or both skills with --all\n"
+        ));
     }
 
     #[test]
@@ -3547,16 +4383,19 @@ mod tests {
         let result = crate::setup_agent::BatchResult {
             applied: vec![(
                 "cursor".into(),
-                crate::setup_agent::InstallOutcome::Written(PathBuf::from(
-                    "/home/box/.cursor/skills\u{1b}]0;x\u{7}/tsk-cli/SKILL.md",
-                )),
+                crate::setup_agent::InstallOutcome {
+                    root: PathBuf::from("/home/box/.cursor/skills\u{1b}]0;x\u{7}"),
+                    written: vec![("tsk-cli", false)],
+                    missing: Vec::new(),
+                },
             )],
             skipped_current: Vec::new(),
+            not_installed: Vec::new(),
             blocked: Vec::new(),
             declined: false,
             none_detected: false,
         };
-        let output = setup_agent_batch(result, false);
+        let output = setup_agent_batch(result, false, false);
         assert!(!output.stdout.contains('\u{1b}'), "{:?}", output.stdout);
         assert!(!output.stdout.contains('\u{7}'), "{:?}", output.stdout);
         assert!(output.stdout.contains("\\u{001b}]0;x\\u{0007}"));

@@ -343,9 +343,11 @@ do {
                 if ($LASTEXITCODE -ne 0) { $refreshErrors += 'run tsk setup herdr: ' + ($setupOutput -join ' ') }
             }
             if ($SkillTargets -ne '-') {
-                foreach ($id in @($SkillTargets -split ',' | Where-Object { $_ })) {
-                    $setupOutput = @(& $Destination setup $id 2>&1)
-                    if ($LASTEXITCODE -ne 0) { $refreshErrors += 'run tsk setup ' + $id + ': ' + ($setupOutput -join ' ') }
+                foreach ($target in @($SkillTargets -split ',' | Where-Object { $_ })) {
+                    # A target is an agent id, or id:--selector for a release that installs each skill separately.
+                    $setupArgs = @($target -split ':' | Where-Object { $_ })
+                    $setupOutput = @(& $Destination setup @setupArgs 2>&1)
+                    if ($LASTEXITCODE -ne 0) { $refreshErrors += 'run tsk setup ' + ($setupArgs -join ' ') + ': ' + ($setupOutput -join ' ') }
                 }
             }
         } catch {
@@ -478,6 +480,14 @@ function Prepare-DeferredHerdrSetup([string] $Executable) {
     return $true
 }
 
+# True when the release installs tsk-cli and tsk-coordinator separately (--cli, --coordinator,
+# --installed). An older release installs both as one.
+function Test-SkillSplit([string] $Executable) {
+    $help = @(& $Executable setup --help 2>$null)
+    if ($LASTEXITCODE -ne 0) { return $false }
+    return (($help -join "`n") -match '--installed')
+}
+
 function Get-SkillStateRows([string] $Executable) {
     $rows = @(& $Executable setup --skill-states 2>$null)
     if ($LASTEXITCODE -ne 0) { return @() }
@@ -489,6 +499,7 @@ function Invoke-AgentSkillPostInstall([string] $Executable, [bool] $PostInstallS
     if (-not $PostInstallSetup) { return }
 
     $detectedIds = @()
+    $split = Test-SkillSplit $Executable
     if ($UpdateMode) {
         $states = @(Get-SkillStateRows $Executable)
         $embedded = $null
@@ -526,12 +537,15 @@ function Invoke-AgentSkillPostInstall([string] $Executable, [bool] $PostInstallS
                 return
             }
             $updated = @()
+            # --installed refreshes only the skills already there; it never adds one.
+            $selector = @()
+            if ($split) { $selector = @('--installed') }
             foreach ($id in $outdated) {
-                $setupOutput = @(& $Executable setup $id 2>&1)
+                $setupOutput = @(& $Executable setup $id @selector 2>&1)
                 if ($LASTEXITCODE -eq 0) {
                     $updated += $id
                 } else {
-                    Write-SetupFailure "tsk setup $id" $setupOutput
+                    Write-SetupFailure ((@('tsk setup', $id) + $selector) -join ' ') $setupOutput
                     $TskInstallerState.SkillsWrap = 'nudge'
                 }
             }
@@ -559,24 +573,48 @@ function Invoke-AgentSkillPostInstall([string] $Executable, [bool] $PostInstallS
         return
     }
 
-    [Console]::Error.WriteLine('')
-    $answer = Read-InstallerAnswer (('Agents detected: {0}. Install the tsk skill for them? [y/N] ' -f ($detectedIds -join ', ')))
-    if ($answer -notmatch '^(?i:y|yes)$') {
-        $TskInstallerState.SkillsWrap = 'nudge'
+    if (-not $split) {
+        [Console]::Error.WriteLine('')
+        $answer = Read-InstallerAnswer (('Agents detected: {0}. Install the tsk skill for them? [y/N] ' -f ($detectedIds -join ', ')))
+        if ($answer -notmatch '^(?i:y|yes)$') {
+            $TskInstallerState.SkillsWrap = 'nudge'
+            return
+        }
+        Write-Output ''
+        Write-Output 'Running tsk setup agents...'
+        Write-Output ''
+        & $Executable setup agents --yes
+        if ($LASTEXITCODE -ne 0) {
+            Write-SetupFailure 'tsk setup agents --yes' @()
+            $TskInstallerState.SkillsWrap = 'nudge'
+        }
         return
     }
+
+    # Two independent questions, both asked before setup runs.
+    [Console]::Error.WriteLine('')
+    $cliAnswer = Read-InstallerAnswer (('Agents detected: {0}. Install tsk-cli, the skill for the board, for them? [y/N] ' -f ($detectedIds -join ', ')))
+    [Console]::Error.WriteLine('')
+    $coordinatorAnswer = Read-InstallerAnswer 'Install tsk-coordinator, the skill for running builder agents, for them too? [y/N] '
+    $selectors = @()
+    if ($cliAnswer -match '^(?i:y|yes)$') { $selectors += '--cli' } else { $TskInstallerState.SkillsWrap = 'nudge' }
+    if ($coordinatorAnswer -match '^(?i:y|yes)$') { $selectors += '--coordinator' }
+    if ($selectors.Count -eq 0) { return }
     Write-Output ''
     Write-Output 'Running tsk setup agents...'
     Write-Output ''
-    & $Executable setup agents --yes
-    if ($LASTEXITCODE -ne 0) {
-        Write-SetupFailure 'tsk setup agents --yes' @()
-        $TskInstallerState.SkillsWrap = 'nudge'
+    foreach ($selector in $selectors) {
+        & $Executable setup agents --yes $selector
+        if ($LASTEXITCODE -ne 0) {
+            Write-SetupFailure "tsk setup agents --yes $selector" @()
+            $TskInstallerState.SkillsWrap = 'nudge'
+        }
     }
 }
 
 function Prepare-DeferredAgentSkills([string] $Executable) {
     $TskInstallerState.SkillsWrap = ''
+    $split = Test-SkillSplit $Executable
     $states = @(Get-SkillStateRows $Executable)
     $embedded = $null
     $outdated = @()
@@ -614,6 +652,7 @@ function Prepare-DeferredAgentSkills([string] $Executable) {
         }
         [Console]::Out.WriteLine('')
         [Console]::Out.WriteLine(('Agent skill update staged for {0}; it will finish after tsk exits.' -f ($outdated -join ', ')))
+        if ($split) { return (@($outdated | ForEach-Object { $_ + ':--installed' }) -join ',') }
         return ($outdated -join ',')
     }
     if ($embedded -and $installed.Count -gt 0) { return '-' }
@@ -633,15 +672,35 @@ function Prepare-DeferredAgentSkills([string] $Executable) {
         return '-'
     }
 
-    [Console]::Error.WriteLine('')
-    $answer = Read-InstallerAnswer (('Agents detected: {0}. Install the tsk skill for them? [y/N] ' -f ($detectedIds -join ', ')))
-    if ($answer -notmatch '^(?i:y|yes)$') {
-        $TskInstallerState.SkillsWrap = 'nudge'
-        return '-'
+    if (-not $split) {
+        [Console]::Error.WriteLine('')
+        $answer = Read-InstallerAnswer (('Agents detected: {0}. Install the tsk skill for them? [y/N] ' -f ($detectedIds -join ', ')))
+        if ($answer -notmatch '^(?i:y|yes)$') {
+            $TskInstallerState.SkillsWrap = 'nudge'
+            return '-'
+        }
+        [Console]::Out.WriteLine('')
+        [Console]::Out.WriteLine(('Agent skill setup staged for {0}; it will finish after tsk exits.' -f ($detectedIds -join ', ')))
+        return ($detectedIds -join ',')
     }
+
+    [Console]::Error.WriteLine('')
+    $cliAnswer = Read-InstallerAnswer (('Agents detected: {0}. Install tsk-cli, the skill for the board, for them? [y/N] ' -f ($detectedIds -join ', ')))
+    [Console]::Error.WriteLine('')
+    $coordinatorAnswer = Read-InstallerAnswer 'Install tsk-coordinator, the skill for running builder agents, for them too? [y/N] '
+    $targets = @()
+    if ($cliAnswer -match '^(?i:y|yes)$') {
+        $targets += @($detectedIds | ForEach-Object { $_ + ':--cli' })
+    } else {
+        $TskInstallerState.SkillsWrap = 'nudge'
+    }
+    if ($coordinatorAnswer -match '^(?i:y|yes)$') {
+        $targets += @($detectedIds | ForEach-Object { $_ + ':--coordinator' })
+    }
+    if ($targets.Count -eq 0) { return '-' }
     [Console]::Out.WriteLine('')
     [Console]::Out.WriteLine(('Agent skill setup staged for {0}; it will finish after tsk exits.' -f ($detectedIds -join ', ')))
-    return ($detectedIds -join ',')
+    return ($targets -join ',')
 }
 
 function Write-InstallClosing([string] $Executable, [bool] $PostInstallSetup) {

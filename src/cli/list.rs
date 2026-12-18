@@ -17,7 +17,6 @@ use crate::ui::queue::{arrange_rows, GroupBy, SortBy, ThreadFilter};
 /// Parsed `list` input.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ListInput {
-    pub json: bool,
     pub project: Option<String>,
     pub global: bool,
     pub all: bool,
@@ -38,10 +37,168 @@ pub struct ListInput {
     pub group: Option<GroupBy>,
     /// The board's `s` row order inside each group or status heading.
     pub sort: Option<SortBy>,
-    /// One task addressed by UUID or human number: single-task listing with full detail.
-    pub task: Option<TaskAddress>,
+    /// Tasks addressed by UUID or human number, in the order given: each in full detail.
+    pub tasks: Vec<TaskAddress>,
     pub state_dir: Option<PathBuf>,
     pub help: bool,
+    /// `--status a,b`: only these statuses, done included when named.
+    pub statuses: Option<Vec<HumanStatus>>,
+    /// `--needs-you`: the board's NEEDS YOU rows.
+    pub needs_you: bool,
+    /// `--in-motion`: the board's IN MOTION rows.
+    pub in_motion: bool,
+    /// `--on <who>`: an open block or review waiting on this, and the value as typed.
+    pub on: Option<(OnFilter, String)>,
+    /// `--search` / `-q`: the board's content search words.
+    pub search: Option<Vec<String>>,
+    /// `--since`: only tasks changed at or after this time.
+    pub since: Option<std::time::SystemTime>,
+    pub limit: Option<usize>,
+    pub offset: Option<usize>,
+    /// How the result is printed.
+    pub output: ListOutput,
+}
+
+/// How `tsk list` prints its result.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ListOutput {
+    pub format: ListFormat,
+    /// `--compact`: JSON without empty, null and internal fields.
+    pub compact: bool,
+    /// `--fields a,b`: JSON objects keep only these keys.
+    pub fields: Option<Vec<String>>,
+    pub include: ListInclude,
+    /// `--count`: only the number of matching tasks.
+    pub count: bool,
+    /// `--summary`: only the per-status counts of matching tasks.
+    pub summary: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ListFormat {
+    #[default]
+    Human,
+    Json,
+    Tsv,
+}
+
+/// `--include` parts for a task in full under `--json`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ListInclude {
+    pub last_closed: bool,
+    /// `history` (`Some(None)`, every entry) or `history:<n>` (the newest `n`).
+    pub history: Option<Option<usize>>,
+    pub past: bool,
+    pub argv: bool,
+    pub ids: bool,
+}
+
+impl ListInclude {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// Who an open block or review waits on, as `--on` reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OnFilter {
+    You,
+    Task(u64),
+    Agent(String),
+    Other(String),
+    /// A bare name: an agent profile of that name, or other text equal to it.
+    Name(String),
+}
+
+impl OnFilter {
+    fn parse(value: &str) -> Result<Self, String> {
+        let value = value.trim();
+        if value.is_empty() {
+            return Err("missing value for --on".into());
+        }
+        if crate::domain::is_owner_alias(value) {
+            return Ok(Self::You);
+        }
+        if let Some(number) = value.strip_prefix("task:") {
+            return number
+                .parse()
+                .map(Self::Task)
+                .map_err(|_| format!("invalid --on {value}"));
+        }
+        if let Some(name) = value.strip_prefix("agent:").or(value.strip_prefix('@')) {
+            return Ok(Self::Agent(name.to_string()));
+        }
+        if let Some(text) = value.strip_prefix("other:") {
+            return Ok(Self::Other(text.to_string()));
+        }
+        if let Ok(TaskAddress::Number(number)) = parse_task_address(value) {
+            return Ok(Self::Task(number));
+        }
+        Ok(Self::Name(value.to_string()))
+    }
+
+    fn admits(&self, on: &crate::domain::BlockOn, typed: &str) -> bool {
+        use crate::domain::BlockOn;
+        // Text typed at block time stays other text, so `--on task:32` also finds it.
+        if matches!(on, BlockOn::Other(text) if text == typed.trim()) {
+            return true;
+        }
+        match (self, on) {
+            (Self::You, BlockOn::You) => true,
+            (Self::Task(want), BlockOn::Task(number)) => want == number,
+            (Self::Agent(want) | Self::Name(want), BlockOn::Agent(name)) => want == name,
+            (Self::Other(want) | Self::Name(want), BlockOn::Other(text)) => want == text,
+            _ => false,
+        }
+    }
+}
+
+/// The row filters past scope and view: `--status`, `--needs-you`, `--in-motion`, `--on`,
+/// `--search` and `--since`.
+struct RowFilters<'a> {
+    statuses: Option<&'a [HumanStatus]>,
+    needs_you: bool,
+    in_motion: bool,
+    on: Option<&'a (OnFilter, String)>,
+    search: Option<&'a [String]>,
+    since: Option<std::time::SystemTime>,
+}
+
+impl<'a> RowFilters<'a> {
+    fn of(input: &'a ListInput) -> Self {
+        Self {
+            statuses: input.statuses.as_deref(),
+            needs_you: input.needs_you,
+            in_motion: input.in_motion,
+            on: input.on.as_ref(),
+            search: input.search.as_deref(),
+            since: input.since,
+        }
+    }
+
+    fn admits(&self, task: &crate::domain::Task, all: &[crate::domain::Task]) -> bool {
+        self.statuses.is_none_or(|set| set.contains(&task.status))
+            && (!self.needs_you || crate::ui::queue::is_needs_you(task, all))
+            && (!self.in_motion || crate::ui::queue::is_in_motion(task, all))
+            && self.on.is_none_or(|on| {
+                task.block
+                    .as_ref()
+                    .filter(|_| matches!(task.status, HumanStatus::Blocked | HumanStatus::Review))
+                    .is_some_and(|block| on.0.admits(&block.on, &on.1))
+            })
+            && self
+                .search
+                .is_none_or(|words| crate::ui::queue::task_matches(task, words))
+            && self.since.is_none_or(|since| last_change(task) >= since)
+    }
+}
+
+/// When a task last changed: its last write or its newest event, whichever is later.
+fn last_change(task: &crate::domain::Task) -> std::time::SystemTime {
+    task.history
+        .iter()
+        .map(|event| event.at)
+        .fold(task.updated_at, std::cmp::max)
 }
 
 /// The mutually exclusive task set requested by `list`.
@@ -58,7 +215,7 @@ pub(crate) enum ListView {
 pub enum ListError {
     Store(String),
     /// A well-formed task address that addresses no task in the store.
-    UnknownTask,
+    UnknownTask(TaskAddress),
     /// A bare `-p` name that matches more than one project; the refusal message.
     UnknownProject(String),
 }
@@ -89,6 +246,9 @@ pub(crate) struct ListRow {
     /// Checked steps and all steps, for every task; zero when it has none.
     pub(crate) steps_done: usize,
     pub(crate) steps_total: usize,
+    /// Whether the board shows this task under NEEDS YOU, for `--summary`.
+    #[serde(skip)]
+    pub(crate) needs_you: bool,
     /// `archived` / `project archived` mark, set only in the archived view.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) archived: Option<&'static str>,
@@ -147,7 +307,6 @@ pub fn parse(args: &[String]) -> Result<ListInput, String> {
     }
 
     let mut input = ListInput {
-        json: false,
         project: None,
         global: false,
         all: false,
@@ -161,10 +320,21 @@ pub fn parse(args: &[String]) -> Result<ListInput, String> {
         no_thread: false,
         group: None,
         sort: None,
-        task: None,
+        tasks: Vec::new(),
         state_dir: None,
         help: false,
+        statuses: None,
+        needs_you: false,
+        in_motion: false,
+        on: None,
+        search: None,
+        since: None,
+        limit: None,
+        offset: None,
+        output: ListOutput::default(),
     };
+    let mut json = false;
+    let mut format: Option<ListFormat> = None;
     // Single-valued flags refuse a second occurrence instead of keeping the last value.
     let mut seen: Vec<&'static str> = Vec::new();
     let mut once = |name: &'static str| {
@@ -199,8 +369,44 @@ pub fn parse(args: &[String]) -> Result<ListInput, String> {
                 index += 1;
             }
             "--json" => {
-                input.json = true;
+                json = true;
                 index += 1;
+            }
+            "--compact" => {
+                input.output.compact = true;
+                index += 1;
+            }
+            "--count" => {
+                input.output.count = true;
+                index += 1;
+            }
+            "--summary" => {
+                input.output.summary = true;
+                index += 1;
+            }
+            "--needs-you" => {
+                input.needs_you = true;
+                index += 1;
+            }
+            "--in-motion" => {
+                input.in_motion = true;
+                index += 1;
+            }
+            "--on-deck" => {
+                input.ready = true;
+                index += 1;
+            }
+            flag if flag.contains('=')
+                && VALUE_FLAGS.contains(&flag.split_once('=').expect("has =").0) =>
+            {
+                let (name, inline) = flag.split_once('=').expect("has =");
+                set_value_flag(&mut input, &mut format, &mut once, name, inline)?;
+                index += 1;
+            }
+            flag if VALUE_FLAGS.contains(&flag) => {
+                let value = value(flag)?;
+                set_value_flag(&mut input, &mut format, &mut once, flag, &value)?;
+                index += 2;
             }
             "-p" | "--project" => {
                 once("--project")?;
@@ -271,7 +477,7 @@ pub fn parse(args: &[String]) -> Result<ListInput, String> {
                 input.ready = true;
                 index += 1;
             }
-            "--help" => {
+            "--help" | "-h" => {
                 input.help = true;
                 index += 1;
             }
@@ -286,17 +492,17 @@ pub fn parse(args: &[String]) -> Result<ListInput, String> {
                 index += 2;
             }
             flag if !flag.starts_with('-') => {
-                if input.task.is_some() {
-                    return Err(format!("unknown list argument {flag}"));
+                let task = parse_task_address(flag)?;
+                if !input.tasks.contains(&task) {
+                    input.tasks.push(task);
                 }
-                input.task = Some(parse_task_address(flag)?);
                 index += 1;
             }
             _ => return Err(format!("unknown list argument {flag}")),
         }
     }
 
-    if input.task.is_some()
+    if !input.tasks.is_empty()
         && (input.all
             || input.global
             || input.project.is_some()
@@ -309,7 +515,7 @@ pub fn parse(args: &[String]) -> Result<ListInput, String> {
                 .into(),
         );
     }
-    if input.task.is_some() && (input.done || input.deleted) {
+    if !input.tasks.is_empty() && (input.done || input.deleted) {
         return Err("task operand cannot be used with --done or --deleted".into());
     }
     if input.all && (input.global || input.project.is_some()) {
@@ -318,10 +524,10 @@ pub fn parse(args: &[String]) -> Result<ListInput, String> {
     if input.global && input.project.is_some() {
         return Err("--desk cannot be used with --project".into());
     }
-    if input.task.is_some() && (input.done || input.deleted || input.archived) {
+    if !input.tasks.is_empty() && (input.done || input.deleted || input.archived) {
         return Err("task operand cannot be used with --done, --deleted, or --archived".into());
     }
-    if input.task.is_some() && (input.open || input.ready) {
+    if !input.tasks.is_empty() && (input.open || input.ready) {
         return Err("task operand cannot be used with --open or --ready".into());
     }
     if input.done && input.deleted {
@@ -339,7 +545,7 @@ pub fn parse(args: &[String]) -> Result<ListInput, String> {
         );
     }
     let arranged = input.group.is_some() || input.sort.is_some();
-    if input.task.is_some() && arranged {
+    if !input.tasks.is_empty() && arranged {
         return Err("task operand cannot be used with --group or --sort".into());
     }
     if input.thread.is_some() && input.no_thread {
@@ -374,7 +580,357 @@ pub fn parse(args: &[String]) -> Result<ListInput, String> {
     {
         return Err("--group project and --sort project need --all".into());
     }
+    validate_agent_flags(&mut input, json, format)?;
     Ok(input)
+}
+
+/// `tsk list` flags that take a value, also spelled `--flag=<value>`.
+const VALUE_FLAGS: [&str; 10] = [
+    "--status",
+    "--on",
+    "--search",
+    "-q",
+    "--since",
+    "--limit",
+    "--offset",
+    "--fields",
+    "--include",
+    "--format",
+];
+
+fn set_value_flag(
+    input: &mut ListInput,
+    format: &mut Option<ListFormat>,
+    once: &mut impl FnMut(&'static str) -> Result<(), String>,
+    name: &str,
+    value: &str,
+) -> Result<(), String> {
+    match name {
+        "--status" => {
+            once("--status")?;
+            input.statuses = Some(parse_statuses(value)?);
+        }
+        "--on" => {
+            once("--on")?;
+            input.on = Some((OnFilter::parse(value)?, value.to_string()));
+        }
+        "--search" | "-q" => {
+            once("--search")?;
+            let words = crate::ui::queue::search_words(value);
+            if words.is_empty() {
+                return Err("--search needs at least one word".into());
+            }
+            input.search = Some(words);
+        }
+        "--since" => {
+            once("--since")?;
+            input.since = Some(parse_since(value, std::time::SystemTime::now())?);
+        }
+        "--limit" => {
+            once("--limit")?;
+            input.limit = Some(parse_count("--limit", value)?);
+        }
+        "--offset" => {
+            once("--offset")?;
+            input.offset = Some(parse_count("--offset", value)?);
+        }
+        "--fields" => {
+            once("--fields")?;
+            let fields = csv(value);
+            if fields.is_empty() {
+                return Err("--fields needs at least one field name".into());
+            }
+            input.output.fields = Some(fields);
+        }
+        "--include" => {
+            once("--include")?;
+            input.output.include = parse_include(value)?;
+        }
+        _ => {
+            once("--format")?;
+            *format = Some(match value {
+                "json" => ListFormat::Json,
+                "tsv" => ListFormat::Tsv,
+                "human" => ListFormat::Human,
+                _ => {
+                    return Err(format!(
+                        "unknown --format {value}, expected json, tsv, or human"
+                    ))
+                }
+            });
+        }
+    }
+    Ok(())
+}
+
+fn csv(value: &str) -> Vec<String> {
+    value
+        .split(',')
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+fn parse_statuses(value: &str) -> Result<Vec<HumanStatus>, String> {
+    let mut statuses = Vec::new();
+    for word in csv(value) {
+        let status = match word.as_str() {
+            "open" => HumanStatus::Open,
+            "ready" => HumanStatus::Ready,
+            "started" | "start" => HumanStatus::Started,
+            "blocked" => HumanStatus::Blocked,
+            "review" => HumanStatus::Review,
+            "done" => HumanStatus::Done,
+            _ => {
+                return Err(format!(
+                "unknown --status {word}, expected open, ready, started, blocked, review, or done"
+            ))
+            }
+        };
+        if !statuses.contains(&status) {
+            statuses.push(status);
+        }
+    }
+    if statuses.is_empty() {
+        return Err("--status needs at least one status".into());
+    }
+    Ok(statuses)
+}
+
+fn parse_count(name: &str, value: &str) -> Result<usize, String> {
+    value
+        .parse::<usize>()
+        .map_err(|_| format!("{name} needs a whole number, got {value}"))
+}
+
+fn parse_include(value: &str) -> Result<ListInclude, String> {
+    let mut include = ListInclude::default();
+    let parts = csv(value);
+    if parts.is_empty() {
+        return Err("--include needs at least one part".into());
+    }
+    for part in parts {
+        match part.as_str() {
+            "last-closed" => include.last_closed = true,
+            "past" => include.past = true,
+            "argv" => include.argv = true,
+            "ids" => include.ids = true,
+            "history" => include.history = Some(None),
+            other => match other.strip_prefix("history:") {
+                Some(count) => include.history = Some(Some(parse_count("--include history", count)?)),
+                None => {
+                    return Err(format!(
+                        "unknown --include {other}, expected last-closed, history, history:<n>, past, argv, or ids"
+                    ))
+                }
+            },
+        }
+    }
+    Ok(include)
+}
+
+/// Read `--since`: an RFC 3339 time (`2026-12-01T09:30:00Z`), a day (`2026-12-01`, from its
+/// start in UTC), or an age back from `now` (`30m`, `24h`, `7d`).
+pub(crate) fn parse_since(
+    value: &str,
+    now: std::time::SystemTime,
+) -> Result<std::time::SystemTime, String> {
+    use std::time::{Duration, UNIX_EPOCH};
+    let refused = || {
+        format!("invalid --since {value}, expected a time (2026-12-01T09:30:00Z), a day (2026-12-01), or an age (30m, 24h, 7d)")
+    };
+    let unit = value.chars().last().ok_or_else(refused)?;
+    let seconds = match unit {
+        's' => Some(1),
+        'm' => Some(60),
+        'h' => Some(3_600),
+        'd' => Some(86_400),
+        'w' => Some(604_800),
+        _ => None,
+    };
+    if let Some(seconds) = seconds {
+        let amount = &value[..value.len() - 1];
+        if !amount.is_empty() && amount.bytes().all(|byte| byte.is_ascii_digit()) {
+            let amount: u64 = amount.parse().map_err(|_| refused())?;
+            let age = amount.checked_mul(seconds).ok_or_else(refused)?;
+            return Ok(now
+                .checked_sub(Duration::from_secs(age))
+                .unwrap_or(UNIX_EPOCH));
+        }
+    }
+    let (day, time) = match value.split_once(['T', 't', ' ']) {
+        Some((day, time)) => (day, Some(time)),
+        None => (value, None),
+    };
+    let day = crate::domain::parse_due(day).map_err(|_| refused())?;
+    let field = |range: std::ops::Range<usize>| day[range].parse::<i64>().expect("padded digits");
+    let days = days_from_civil(field(0..4), field(5..7), field(8..10));
+    let mut seconds = days * 86_400;
+    let mut nanos = 0u32;
+    if let Some(time) = time {
+        let (clock, offset) = split_offset(time).ok_or_else(refused)?;
+        let (clock, fraction) = match clock.split_once('.') {
+            Some((clock, fraction)) => (clock, Some(fraction)),
+            None => (clock, None),
+        };
+        let parts: Vec<&str> = clock.split(':').collect();
+        let [hour, minute, second] = parts.as_slice() else {
+            return Err(refused());
+        };
+        let two = |text: &str, max: i64| -> Option<i64> {
+            (text.len() == 2 && text.bytes().all(|byte| byte.is_ascii_digit()))
+                .then(|| text.parse::<i64>().expect("digits"))
+                .filter(|number| *number <= max)
+        };
+        let (Some(hour), Some(minute), Some(second)) =
+            (two(hour, 23), two(minute, 59), two(second, 60))
+        else {
+            return Err(refused());
+        };
+        if let Some(fraction) = fraction {
+            if fraction.is_empty() || !fraction.bytes().all(|byte| byte.is_ascii_digit()) {
+                return Err(refused());
+            }
+            let digits: String = fraction
+                .chars()
+                .chain(std::iter::repeat('0'))
+                .take(9)
+                .collect();
+            nanos = digits.parse().expect("nine digits");
+        }
+        seconds += hour * 3_600 + minute * 60 + second - offset;
+    }
+    let seconds = u64::try_from(seconds).map_err(|_| refused())?;
+    Ok(UNIX_EPOCH + Duration::new(seconds, nanos))
+}
+
+/// Split `HH:MM:SS[.f]` from its zone: `Z`, or `+HH:MM` / `-HH:MM` (seconds east of UTC).
+fn split_offset(time: &str) -> Option<(&str, i64)> {
+    if let Some(clock) = time.strip_suffix(['Z', 'z']) {
+        return Some((clock, 0));
+    }
+    let sign_at = time.rfind(['+', '-'])?;
+    let (clock, zone) = time.split_at(sign_at);
+    let sign = if zone.starts_with('-') { -1 } else { 1 };
+    let (hours, minutes) = zone[1..].split_once(':')?;
+    let hours: i64 = hours.parse().ok().filter(|_| hours.len() == 2)?;
+    let minutes: i64 = minutes.parse().ok().filter(|_| minutes.len() == 2)?;
+    Some((clock, sign * (hours * 3_600 + minutes * 60)))
+}
+
+/// Days since the Unix epoch for a civil date (Howard Hinnant's algorithm).
+fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let year = if month <= 2 { year - 1 } else { year };
+    let era = year.div_euclid(400);
+    let yoe = year - era * 400;
+    let month_from_march = (month + 9) % 12;
+    let doy = (153 * month_from_march + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+/// Refuse agent-output and filter flags that do not fit together, and settle the format.
+fn validate_agent_flags(
+    input: &mut ListInput,
+    json: bool,
+    format: Option<ListFormat>,
+) -> Result<(), String> {
+    input.output.format = match (json, format) {
+        (true, Some(ListFormat::Tsv | ListFormat::Human)) => {
+            return Err("--json cannot be used with --format tsv or --format human".into())
+        }
+        (true, _) => ListFormat::Json,
+        (false, format) => format.unwrap_or_default(),
+    };
+    let output = &input.output;
+    let json = output.format == ListFormat::Json;
+    let direct = !input.tasks.is_empty();
+    if output.compact && !json {
+        return Err("--compact needs --json".into());
+    }
+    if output.fields.is_some() && !json {
+        return Err("--fields needs --json".into());
+    }
+    let include_fits = direct && json;
+    if !output.include.is_empty() && !include_fits {
+        return Err("--include needs a task operand and --json".into());
+    }
+    if output.count && output.summary {
+        return Err("--count cannot be used with --summary".into());
+    }
+    if output.count || output.summary {
+        let flag = if output.count { "--count" } else { "--summary" };
+        if direct {
+            return Err(format!("task operand cannot be used with {flag}"));
+        }
+        if output.compact
+            || output.fields.is_some()
+            || output.format == ListFormat::Tsv
+            || input.limit.is_some()
+            || input.offset.is_some()
+        {
+            return Err(format!(
+                "{flag} cannot be used with --compact, --fields, --format tsv, --limit, or --offset"
+            ));
+        }
+    }
+    let filtered = input.statuses.is_some()
+        || input.needs_you
+        || input.in_motion
+        || input.on.is_some()
+        || input.search.is_some()
+        || input.since.is_some()
+        || input.limit.is_some()
+        || input.offset.is_some();
+    if direct && filtered {
+        return Err(
+            "task operand cannot be used with --status, --needs-you, --in-motion, --on, --search, --since, --limit, or --offset"
+                .into(),
+        );
+    }
+    if input.statuses.is_some()
+        && (input.open || input.ready || input.done || input.deleted || input.archived)
+    {
+        return Err(
+            "--status cannot be used with --open, --ready, --on-deck, --done, --deleted, or --archived"
+                .into(),
+        );
+    }
+    let waiting = input.needs_you || input.in_motion || input.on.is_some();
+    if waiting && (input.done || input.deleted || input.archived) {
+        return Err(
+            "--needs-you, --in-motion and --on cannot be used with --done, --deleted, or --archived"
+                .into(),
+        );
+    }
+    if waiting && (input.open || input.ready) {
+        return Err(
+            "--needs-you, --in-motion and --on cannot be used with --open, --ready, or --on-deck"
+                .into(),
+        );
+    }
+    if input.needs_you && input.in_motion {
+        return Err("--needs-you cannot be used with --in-motion".into());
+    }
+    // A --status list that shares no status with the waiting filter matches nothing.
+    if let Some(statuses) = &input.statuses {
+        let any = |wanted: &[HumanStatus]| statuses.iter().any(|status| wanted.contains(status));
+        let waiting_on = [HumanStatus::Blocked, HumanStatus::Review];
+        if (input.needs_you || input.on.is_some()) && !any(&waiting_on) {
+            return Err("--needs-you and --on need --status to include blocked or review".into());
+        }
+        if input.in_motion
+            && !any(&[
+                HumanStatus::Started,
+                HumanStatus::Blocked,
+                HumanStatus::Review,
+            ])
+        {
+            return Err("--in-motion needs --status to include started, blocked, or review".into());
+        }
+    }
+    Ok(())
 }
 
 /// Read `--assignee` for a filter: a name with or without `@`, where `you`, `me`, and your
@@ -414,47 +970,66 @@ fn parse_sort(value: &str) -> Result<SortBy, String> {
     }
 }
 
-/// Load tasks in the requested scope and view, ordered by their displayed status groups.
-pub fn run(input: ListInput) -> Result<ListResult, ListError> {
-    let store = TaskStore::new(input.state_dir.unwrap_or_else(default_state_dir));
+/// Load tasks in the requested scope and view, ordered by their displayed status groups: one
+/// result for a listing, or one per addressed task, in the order given.
+pub fn run(input: ListInput) -> Result<Vec<ListResult>, ListError> {
+    let store = TaskStore::new(input.state_dir.clone().unwrap_or_else(default_state_dir));
     let domain = store
         .load()
         .map_err(|error| ListError::Store(error.to_string()))?;
-    if let Some(task_address) = input.task {
-        // Single-task listing ignores cwd and filters, and includes complete readable detail.
-        let task = domain
-            .tasks()
+    if !input.tasks.is_empty() {
+        // Direct listings ignore cwd and filters, and include complete readable detail.
+        return input
+            .tasks
             .iter()
-            .find(|task| task_address.matches(task))
-            .ok_or(ListError::UnknownTask)?;
-        let view = if task.soft_deleted {
-            ListView::Deleted
-        } else if task.status == HumanStatus::Done {
-            ListView::Done
-        } else {
-            ListView::Open
-        };
-        return Ok(ListResult {
-            rows: vec![row_for(task, &domain)],
-            view,
-            include_scope: false,
-            group: GroupBy::None,
-            sort: SortBy::Recent,
-            direct: Some(DirectTaskDetails {
-                notes: task.notes.clone(),
-                steps: crate::cli::steps::step_lines(&task.steps),
-                dispatch: task.dispatch.clone(),
-                block: task.block.clone(),
-                past_blocks: task.past_blocks.clone(),
-                history: task.history.clone(),
-                trail: crate::activity::paper_trail(task),
-            }),
-        });
+            .map(|address| {
+                domain
+                    .tasks()
+                    .iter()
+                    .find(|task| address.matches(task))
+                    .map(|task| direct_result(task, &domain))
+                    .ok_or(ListError::UnknownTask(*address))
+            })
+            .collect();
     }
+    listing(input, &store, &domain).map(|result| vec![result])
+}
+
+fn direct_result(task: &crate::domain::Task, domain: &DomainState) -> ListResult {
+    let view = if task.soft_deleted {
+        ListView::Deleted
+    } else if task.status == HumanStatus::Done {
+        ListView::Done
+    } else {
+        ListView::Open
+    };
+    ListResult {
+        rows: vec![row_for(task, domain)],
+        view,
+        include_scope: false,
+        group: GroupBy::None,
+        sort: SortBy::Recent,
+        direct: Some(DirectTaskDetails {
+            notes: task.notes.clone(),
+            steps: crate::cli::steps::step_lines(&task.steps),
+            dispatch: task.dispatch.clone(),
+            block: task.block.clone(),
+            past_blocks: task.past_blocks.clone(),
+            history: task.history.clone(),
+            trail: crate::activity::paper_trail(task),
+        }),
+    }
+}
+
+fn listing(
+    input: ListInput,
+    store: &TaskStore,
+    domain: &DomainState,
+) -> Result<ListResult, ListError> {
     let scope = match (input.all, input.project.as_deref()) {
         (true, _) => None,
         (false, Some(project)) => Some(TaskScope::Project {
-            path: resolve_permissive_project_path(project, &domain, Some(&snapshot_from_env()))
+            path: resolve_permissive_project_path(project, domain, Some(&snapshot_from_env()))
                 .map_err(|error| ListError::UnknownProject(error.message(project)))?,
         }),
         (false, None) if input.global => Some(TaskScope::Global),
@@ -477,16 +1052,20 @@ pub fn run(input: ListInput) -> Result<ListResult, ListError> {
         ThreadFilter::All
     };
     if view == ListView::Deleted {
-        return deleted_rows(
-            &store,
-            &domain,
+        let mut result = deleted_rows(
+            store,
+            domain,
             &scope,
             &thread_filter,
             input.assignee.as_deref(),
             input.all,
-        );
+            &RowFilters::of(&input),
+        )?;
+        paginate(&mut result.rows, input.offset, input.limit);
+        return Ok(result);
     }
     let identities = PathIdentityCache::default();
+    let filters = RowFilters::of(&input);
     let mut tasks = domain
         .tasks()
         .iter()
@@ -507,7 +1086,9 @@ pub fn run(input: ListInput) -> Result<ListResult, ListError> {
             ListView::Open => {
                 !task.soft_deleted
                     && !domain.is_hidden(task)
-                    && if input.open {
+                    && if input.statuses.is_some() {
+                        true
+                    } else if input.open {
                         task.status == HumanStatus::Open
                     } else if input.ready {
                         task.status == HumanStatus::Ready
@@ -528,6 +1109,7 @@ pub fn run(input: ListInput) -> Result<ListResult, ListError> {
                         }))
             }
         })
+        .filter(|task| filters.admits(task, domain.tasks()))
         .collect::<Vec<_>>();
     // Same order as the board: status group, then the board's section order within it.
     tasks.sort_by(|a, b| {
@@ -556,7 +1138,7 @@ pub fn run(input: ListInput) -> Result<ListResult, ListError> {
     };
     // Group labels name you as `[board] me` for the text listing; JSON keeps the stored
     // `@you` whatever the config says.
-    let arranged = if input.json {
+    let arranged = if input.output.format != ListFormat::Human {
         crate::domain::with_owner_name(None, arrange)
     } else {
         arrange()
@@ -564,7 +1146,7 @@ pub fn run(input: ListInput) -> Result<ListResult, ListError> {
     let rows = arranged
         .into_iter()
         .map(|(group, task)| {
-            let mut row = row_for(task, &domain);
+            let mut row = row_for(task, domain);
             row.group = group;
             if view == ListView::Archived {
                 // "archived" wins over "project archived".
@@ -577,6 +1159,8 @@ pub fn run(input: ListInput) -> Result<ListResult, ListError> {
             row
         })
         .collect::<Vec<_>>();
+    let mut rows = rows;
+    paginate(&mut rows, input.offset, input.limit);
     Ok(ListResult {
         rows,
         view,
@@ -585,6 +1169,15 @@ pub fn run(input: ListInput) -> Result<ListResult, ListError> {
         sort,
         direct: None,
     })
+}
+
+/// Keep `limit` rows after skipping `offset`, in listed order.
+fn paginate(rows: &mut Vec<ListRow>, offset: Option<usize>, limit: Option<usize>) {
+    let offset = offset.unwrap_or(0).min(rows.len());
+    rows.drain(..offset);
+    if let Some(limit) = limit {
+        rows.truncate(limit);
+    }
 }
 
 /// `--deleted` listing: live soft-deleted tasks plus trash entries, deduped by id
@@ -598,6 +1191,7 @@ fn deleted_rows(
     thread_filter: &ThreadFilter,
     assignee: Option<&str>,
     include_scope: bool,
+    filters: &RowFilters<'_>,
 ) -> Result<ListResult, ListError> {
     let trash = store
         .load_trash()
@@ -610,6 +1204,7 @@ fn deleted_rows(
                 .is_none_or(|scope| in_scope(task, scope, &identities))
             && thread_filter.admits(task)
             && assignee.is_none_or(|assignee| task.assignee.as_deref() == Some(assignee))
+            && filters.admits(task, domain.tasks())
     };
     let mut dated: Vec<(std::time::SystemTime, ListRow)> = domain
         .tasks()
@@ -677,6 +1272,7 @@ fn row_for(task: &crate::domain::Task, domain: &DomainState) -> ListRow {
             .map_or_else(Vec::new, |number| domain.before(number)),
         steps_done: task.steps.iter().filter(|step| step.done).count(),
         steps_total: task.steps.len(),
+        needs_you: crate::ui::queue::is_needs_you(task, domain.tasks()),
         archived: None,
         blocked_why: task
             .block
@@ -758,5 +1354,45 @@ fn in_scope(task: &crate::domain::Task, scope: &TaskScope, identities: &PathIden
             identities.equivalent(path, filter)
         }
         (task_scope, scope) => task_scope == scope,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_since;
+    use std::time::{Duration, UNIX_EPOCH};
+
+    #[test]
+    fn since_reads_times_days_and_ages() {
+        let now = UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+        let at = |secs: u64| UNIX_EPOCH + Duration::from_secs(secs);
+        assert_eq!(parse_since("1970-01-01", now), Ok(at(0)));
+        assert_eq!(parse_since("2026-12-01", now), Ok(at(1_796_083_200)));
+        assert_eq!(
+            parse_since("2026-12-01T09:30:00Z", now),
+            Ok(at(1_796_083_200 + 9 * 3_600 + 30 * 60))
+        );
+        assert_eq!(
+            parse_since("2026-12-01T10:30:00+01:00", now),
+            Ok(at(1_796_083_200 + 9 * 3_600 + 30 * 60))
+        );
+        assert_eq!(
+            parse_since("2026-12-01T09:30:00.5Z", now),
+            Ok(at(1_796_083_200 + 9 * 3_600 + 30 * 60) + Duration::from_millis(500))
+        );
+        assert_eq!(parse_since("30m", now), Ok(at(1_800_000_000 - 1_800)));
+        assert_eq!(parse_since("24h", now), Ok(at(1_800_000_000 - 86_400)));
+        assert_eq!(parse_since("7d", now), Ok(at(1_800_000_000 - 7 * 86_400)));
+        for refused in [
+            "",
+            "d",
+            "7x",
+            "-7d",
+            "2026-02-30",
+            "2026-12-01T25:00:00Z",
+            "soon",
+        ] {
+            assert!(parse_since(refused, now).is_err(), "{refused}");
+        }
     }
 }

@@ -2355,8 +2355,14 @@ fn list_unknown_number_matches_unknown_uuid_refusal() {
     ]);
     assert_eq!(unknown_number.code, unknown_uuid.code);
     assert!(unknown_number.stdout.is_empty());
-    assert_eq!(unknown_number.stderr, unknown_uuid.stderr);
-    assert!(unknown_number.stderr.contains("unknown task"));
+    // The same refusal, each naming the address it could not find.
+    assert_eq!(
+        unknown_number.stderr.replace("T999", "<task>"),
+        unknown_uuid
+            .stderr
+            .replace("00000000-0000-4000-8000-000000000001", "<task>")
+    );
+    assert!(unknown_number.stderr.contains("unknown task T999"));
     assert!(!unknown_number.stderr.contains("invalid task id"));
     let _ = std::fs::remove_dir_all(dir);
 }

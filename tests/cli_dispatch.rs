@@ -196,6 +196,23 @@ fn successful_cli_dispatch_persists_record_and_started_together() {
     )
     .expect("dispatch");
     assert_eq!(result.number, 1);
+    let receipt: serde_json::Value = serde_json::from_str(
+        &tsk_tui::cli::presenter::dispatched_json(result.clone(), true).stdout,
+    )
+    .expect("receipt");
+    assert_eq!(
+        receipt,
+        serde_json::json!({
+            "number": 1,
+            "status": "started",
+            "assignee": "implementer",
+            "host": "herdr",
+            "session": "workspace-1",
+            "worktree": result.record.worktree,
+            "branch": result.record.branch,
+            "base": "main",
+        })
+    );
     let saved = store.load().expect("reload");
     let task = saved.tasks().first().expect("task");
     assert_eq!(task.status, HumanStatus::Started);

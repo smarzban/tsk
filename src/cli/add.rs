@@ -732,6 +732,7 @@ mod tests {
             file: None,
             has_item_flags: true,
             help: false,
+            compact: false,
         };
         assert_eq!(run(input).unwrap_err().code(), "invalid-title");
     }

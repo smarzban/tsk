@@ -70,7 +70,18 @@ impl StepsError {
     }
 }
 
-/// A successful steps mutation.
+/// A successful steps mutation, with the task's step counts after it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StepsDone {
+    pub number: u64,
+    pub action: StepsResult,
+    /// The step's checkbox after the action; `None` once it is removed.
+    pub done: Option<bool>,
+    pub steps_done: usize,
+    pub steps_total: usize,
+}
+
+/// What one steps mutation did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StepsResult {
     Added {
@@ -106,7 +117,7 @@ pub fn run(
     task_address: TaskAddress,
     action: StepsAction,
     state_dir: Option<PathBuf>,
-) -> Result<StepsResult, StepsError> {
+) -> Result<StepsDone, StepsError> {
     let store = TaskStore::new(state_dir.unwrap_or_else(default_state_dir));
     store
         .locked_transition_if_changed(|domain| {
@@ -117,12 +128,39 @@ pub fn run(
                 .map(|task| task.id);
             let outcome = task_id.map_or(Err(StepsError::UnknownTask), |task_id| {
                 apply(domain, task_id, &action)
+                    .map(|(result, changed)| (done_after(domain, task_id, result), changed))
             });
             let changed = outcome.as_ref().is_ok_and(|(_, changed)| *changed);
             let outcome = outcome.map(|(result, _)| result);
             Ok((outcome, changed))
         })
         .map_err(StepsError::Store)?
+}
+
+/// The task's step state right after `action`, read under the same lock.
+fn done_after(domain: &DomainState, task_id: Uuid, action: StepsResult) -> StepsDone {
+    let task = domain.get(task_id).expect("task exists");
+    let short_id = match &action {
+        StepsResult::Added { short_id, .. }
+        | StepsResult::Toggled { short_id, .. }
+        | StepsResult::Renamed { short_id, .. }
+        | StepsResult::Moved { short_id, .. } => Some(short_id.as_str()),
+        StepsResult::Removed { .. } => None,
+    };
+    let done = short_id.and_then(|short_id| {
+        let id = resolve_existing_step(&task.steps, short_id).ok()?;
+        task.steps
+            .iter()
+            .find(|step| step.id == id)
+            .map(|step| step.done)
+    });
+    StepsDone {
+        number: task.number.expect("loaded tasks have a number"),
+        action,
+        done,
+        steps_done: task.steps.iter().filter(|step| step.done).count(),
+        steps_total: task.steps.len(),
+    }
 }
 
 fn apply(

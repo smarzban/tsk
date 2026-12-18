@@ -92,8 +92,9 @@ pull requests, and report back on the board:
 tsk setup
 ```
 
-In a terminal, `tsk setup` finds your agents and asks once. To install for one agent,
-name it: `tsk setup pi`, or `omp`, `claude`, `cursor`, `grok`, `codex`, or `opencode`.
+In a terminal, `tsk setup` finds your agents and asks about each skill. To install
+`tsk-cli` for one agent, name it: `tsk setup pi`, or `omp`, `claude`, `cursor`, `grok`,
+`codex`, or `opencode`. Add `--all` for both skills.
 [Skill directories and options](https://gettsk.sh/docs/cli/#setup).
 
 ### Open the board

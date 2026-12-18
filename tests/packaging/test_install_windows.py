@@ -227,6 +227,23 @@ if (-not $failed) {{ throw 'installer failure did not reach the caller' }}
         self.assertIn("Test-InstallerInteractive", self.source)
         self.assertIn("Read-InstallerAnswer", self.source)
 
+    def test_skill_setup_asks_about_each_skill_and_updates_only_installed_ones(self):
+        unix = (ROOT / "site/public/install.sh").read_text()
+        for text in [
+            "Install tsk-cli, the skill for the board, for them? [y/N] ",
+            "Install tsk-coordinator, the skill for running builder agents, for them too? [y/N] ",
+        ]:
+            self.assertIn(text, self.source)
+            self.assertIn(text, unix)
+        self.assertIn("setup --help", self.source)
+        self.assertIn("-match '--installed'", self.source)
+        self.assertIn("@('--installed')", self.source)
+        self.assertIn("setup agents --yes $selector", self.source)
+        self.assertIn("':--installed'", self.source)
+        self.assertIn("':--cli'", self.source)
+        self.assertIn("':--coordinator'", self.source)
+        self.assertIn("$setupArgs = @($target -split ':'", self.source)
+
     def test_update_skill_prompt_matches_unix_contract(self):
         self.assertIn("update to v{1}? [Y/n] ", self.source)
         self.assertRegex(self.source, r"(?is)setup --skill-states.+outdated.+Read-InstallerAnswer")
@@ -244,7 +261,7 @@ if (-not $failed) {{ throw 'installer failure did not reach the caller' }}
             "if (-not (Test-Path Function:\\Test-InstallerInteractive))", 1
         )[0]
         self.assertLess(helper.index("MoveFileEx($Source, $Destination"), helper.index("$SkillTargets -ne '-'"))
-        self.assertIn("setup $id", helper)
+        self.assertIn("setup @setupArgs", helper)
 
     @unittest.skipUnless(os.name == "nt", "native Windows PowerShell smoke")
     def test_native_machine_selects_matching_archive_including_emulated_powershell(self):
@@ -367,6 +384,7 @@ function Invoke-TskDownload {{ throw 'download should not run' }}
             fake_tsk.write_text(
                 "Add-Content -LiteralPath $env:TSK_REFRESH_LOG -Value ($args -join ' ')\n"
                 "if (($args -join ' ') -eq 'setup herdr --check') { Write-Output 'bound'; exit 0 }\n"
+                "if (($args -join ' ') -eq 'setup --help') { Write-Output '       <skills>: --cli | --coordinator | --all | --installed'; exit 0 }\n"
                 "if (($args -join ' ') -eq 'setup --skill-states') { Write-Output \"embedded`t1.3.0`t-`t-\"; Write-Output \"claude`toutdated`t1.2.0`tC:\\skill\"; exit 0 }\n"
                 "if (($args -join ' ') -eq 'setup --detected-ids') { Write-Output 'claude pi'; exit 0 }\n"
                 "exit 0\n",
@@ -467,15 +485,17 @@ $refreshCalls | Set-Content -LiteralPath '{quote(refresh_log)}' -Encoding UTF8
                 [
                     "setup herdr --check",
                     "setup herdr",
+                    "setup --help",
                     "setup --skill-states",
-                    "setup claude",
+                    "setup claude --installed",
                 ],
             )
             self.assertEqual(
                 prompt_log.read_text(encoding="utf-8", errors="replace").replace("\r\n", "\n").splitlines(),
                 [
                     "Herdr detected. Set up the Herdr plugin now? [y/N] ",
-                    "Agents detected: claude, pi. Install the tsk skill for them? [y/N] ",
+                    "Agents detected: claude, pi. Install tsk-cli, the skill for the board, for them? [y/N] ",
+                    "Install tsk-coordinator, the skill for running builder agents, for them too? [y/N] ",
                 ],
             )
 
