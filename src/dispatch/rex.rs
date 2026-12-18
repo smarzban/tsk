@@ -35,7 +35,9 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
-use super::{CreatedWorktree, OpenSessionError, PaneAgent, PromptError, Reuse, RootPaneError};
+use super::{
+    CreatedWorktree, FoundAgent, OpenSessionError, PaneAgent, PromptError, Reuse, RootPaneError,
+};
 
 /// Rex's exit status for a target that does not exist (`session target … not found`).
 const REX_NOT_FOUND: i32 = 3;
@@ -709,13 +711,42 @@ pub fn agent_block(
     if let Some(pane) = find_agent_block(program, workspace_id, agent)? {
         return Ok(pane);
     }
+    Err(no_agent_block(program, workspace_id, agent)?)
+}
+
+/// [`agent_block`], then [`pane_agent`] on the block it found, reading the block's label and
+/// session from the listing that found it instead of listing the session's blocks again.
+pub fn find_agent(
+    program: &Path,
+    workspace_id: &str,
+    agent: Option<&str>,
+) -> Result<FoundAgent, RootPaneError> {
+    let Some(found) = find_agent_entry(program, workspace_id, agent)? else {
+        return Err(no_agent_block(program, workspace_id, agent)?);
+    };
+    let (read, label) = block_agent(program, &found.session, &found.block, found.label)
+        .map_err(RootPaneError::Failed)?;
+    Ok(FoundAgent {
+        pane: pane_id(&found.session, &found.block),
+        label: label.clone(),
+        agent: seam_agent(read, label),
+    })
+}
+
+/// Why [`agent_block`] found no agent block in an open `workspace_id`: its agent is gone
+/// ([`RootPaneError::WorkspaceGone`]), or another block may be it under another label.
+fn no_agent_block(
+    program: &Path,
+    workspace_id: &str,
+    agent: Option<&str>,
+) -> Result<RootPaneError, RootPaneError> {
     match without_agent(program, workspace(workspace_id)?)? {
-        Leftover::Empty | Leftover::Idle { .. } => Err(RootPaneError::WorkspaceGone(format!(
+        Leftover::Empty | Leftover::Idle { .. } => Ok(RootPaneError::WorkspaceGone(format!(
             "rex {} {workspace_id} has no {} block and nothing else runs there",
             noun(workspace_id),
             agent.unwrap_or("agent")
         ))),
-        Leftover::Busy { block, process } => Err(busy_block(workspace_id, agent, &block, &process)),
+        Leftover::Busy { block, process } => Ok(busy_block(workspace_id, agent, &block, &process)),
     }
 }
 
@@ -805,6 +836,24 @@ fn find_agent_block(
     workspace_id: &str,
     agent: Option<&str>,
 ) -> Result<Option<String>, RootPaneError> {
+    Ok(find_agent_entry(program, workspace_id, agent)?
+        .map(|found| pane_id(&found.session, &found.block)))
+}
+
+/// An agent block as the listing that found it gives it.
+struct AgentEntry {
+    /// The session holding the block now.
+    session: String,
+    block: String,
+    label: Option<String>,
+}
+
+/// [`find_agent_block`], with the block's session and label.
+fn find_agent_entry(
+    program: &Path,
+    workspace_id: &str,
+    agent: Option<&str>,
+) -> Result<Option<AgentEntry>, RootPaneError> {
     if workspace_id.starts_with(PENDING_PREFIX) {
         return Err(RootPaneError::WorkspaceGone(format!(
             "rex tab for {workspace_id} never opened"
@@ -815,13 +864,15 @@ fn find_agent_block(
     let (session, blocks) = workspace_blocks(program, at)
         .map_err(RootPaneError::Failed)?
         .ok_or_else(|| RootPaneError::WorkspaceGone(format!("rex {} not found", described(at))))?;
-    let session = session.as_str();
     let labelled = |wanted: &dyn Fn(&str) -> bool| {
-        blocks
+        let entry = blocks
             .iter()
-            .find(|block| label_of(block).is_some_and(wanted))
-            .and_then(|block| block.get("block_id").and_then(Value::as_str))
-            .map(|block| pane_id(session, block))
+            .find(|block| label_of(block).is_some_and(wanted))?;
+        Some(AgentEntry {
+            session: session.clone(),
+            block: entry.get("block_id").and_then(Value::as_str)?.to_string(),
+            label: label_of(entry).map(str::to_string),
+        })
     };
     let found = match agent {
         Some(agent) => {
@@ -865,7 +916,19 @@ pub fn agent(program: &Path, pane: &str) -> Result<(RexAgent, Option<String>), S
     else {
         return Ok((RexAgent::Gone, None));
     };
-    let label = label_of(found).map(str::to_string);
+    block_agent(program, session, block, label_of(found).map(str::to_string))
+}
+
+/// [`agent`] for `block`, which a listing of `session` just showed labelled `label`.
+fn block_agent(
+    program: &Path,
+    session: &str,
+    block: &str,
+    label: Option<String>,
+) -> Result<(RexAgent, Option<String>), String> {
+    if !is_session_id(session) {
+        return Err(format!("{session} is not a Rex session"));
+    }
     let status = rex(
         program,
         &[
@@ -894,10 +957,16 @@ pub fn agent(program: &Path, pane: &str) -> Result<(RexAgent, Option<String>), S
 
 /// [`agent`] as the dispatch seam reads it, named by the block's label.
 pub fn pane_agent(program: &Path, pane: &str) -> Result<PaneAgent, String> {
-    Ok(match agent(program, pane)? {
-        (RexAgent::Gone, _) => PaneAgent::Absent,
-        (RexAgent::Reported { .. } | RexAgent::Running { .. }, name) => PaneAgent::Present { name },
-    })
+    let (read, label) = agent(program, pane)?;
+    Ok(seam_agent(read, label))
+}
+
+/// What the dispatch seam reads from an agent and its block's label.
+fn seam_agent(read: RexAgent, label: Option<String>) -> PaneAgent {
+    match read {
+        RexAgent::Gone => PaneAgent::Absent,
+        RexAgent::Reported { .. } | RexAgent::Running { .. } => PaneAgent::Present { name: label },
+    }
 }
 
 /// The liveness rule, from `program_status` and `process` results. A `process` result that
@@ -1220,6 +1289,27 @@ pub fn prompt(program: &Path, pane: &str, name: &str, text: &str) -> Result<(), 
     if !matches!(found, RexAgent::Gone) && label.as_deref() != Some(name) {
         return Err(PromptError::NotInPane);
     }
+    send_prompt(program, pane, found, text)
+}
+
+/// [`prompt`] as the one check before a reply's send: a gone agent is not in its pane, the
+/// answer the separate liveness read before the send would give.
+pub fn prompt_if_named(
+    program: &Path,
+    pane: &str,
+    name: &str,
+    text: &str,
+) -> Result<(), PromptError> {
+    let (found, label) = agent(program, pane).map_err(PromptError::Failed)?;
+    if matches!(found, RexAgent::Gone) || label.as_deref() != Some(name) {
+        return Err(PromptError::NotInPane);
+    }
+    send_prompt(program, pane, found, text)
+}
+
+/// Paste `text` and Enter into `pane`, whose agent [`agent`] just read as `found`, unless it
+/// is gone, waits on a prompt, or has never reported.
+fn send_prompt(program: &Path, pane: &str, found: RexAgent, text: &str) -> Result<(), PromptError> {
     match found {
         RexAgent::Gone => return Err(PromptError::Failed(format!("the agent in {pane} is gone"))),
         RexAgent::Reported { state, .. } if state == "blocked" => {

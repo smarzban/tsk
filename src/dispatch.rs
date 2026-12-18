@@ -600,6 +600,17 @@ pub enum PaneAgent {
     },
 }
 
+/// A dispatched agent's pane, found by [`DispatchHost::find_agent`], with what the host
+/// reports in it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FoundAgent {
+    pub pane: String,
+    /// The pane's label, when the lookup that found the pane read one; `None` when it read
+    /// none or did not read labels.
+    pub label: Option<String>,
+    pub agent: PaneAgent,
+}
+
 /// Why a prompt did not reach an agent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PromptError {
@@ -847,6 +858,26 @@ pub trait DispatchHost {
     fn agent_pane(&mut self, workspace_id: &str, _agent: &str) -> Result<String, RootPaneError> {
         self.root_pane(workspace_id)
     }
+    /// The pane of the agent `agent` names in `workspace_id` ([`Self::agent_pane`], or
+    /// [`Self::root_pane`] without a name) and what runs there ([`Self::pane_agent`]). A host
+    /// reuses the listing that found the pane where it can; a failed agent read is
+    /// [`RootPaneError::Failed`].
+    fn find_agent(
+        &mut self,
+        workspace_id: &str,
+        agent: Option<&str>,
+    ) -> Result<FoundAgent, RootPaneError> {
+        let pane = match agent {
+            Some(agent) => self.agent_pane(workspace_id, agent)?,
+            None => self.root_pane(workspace_id)?,
+        };
+        let agent = self.pane_agent(&pane).map_err(RootPaneError::Failed)?;
+        Ok(FoundAgent {
+            pane,
+            label: None,
+            agent,
+        })
+    }
     /// Label the agent's pane `label`. Rex labels the block before a relaunch types into it
     /// (the label liveness and replies match); Herdr labels the pane once the agent there
     /// carries that name, so the label outlives a server restart that clears the name.
@@ -999,6 +1030,19 @@ pub trait DispatchHost {
         Err(PromptError::Failed(
             "agent prompts are not supported".into(),
         ))
+    }
+    /// Read the agent in `pane` once more and submit `text` only while it is `name`, in one
+    /// check: a gone agent or another name is [`PromptError::NotInPane`]. `None` when the host
+    /// checks and sends in two steps ([`Self::pane_agent`], then [`Self::prompt_named`]), which
+    /// [`deliver_reply`] then runs. Never used for a Herdr dispatch, which may need its agent
+    /// named again between the check and the send.
+    fn prompt_if_named(
+        &mut self,
+        _pane: &str,
+        _name: &str,
+        _text: &str,
+    ) -> Option<Result<(), PromptError>> {
+        None
     }
     /// Launch each task in order, off the event loop where the host can. Outcomes land on the
     /// returned batch one by one; nothing is recorded on any task here. The default runs every
@@ -1757,6 +1801,23 @@ impl DispatchHost for SystemDispatchHost {
         })
     }
 
+    fn find_agent(
+        &mut self,
+        workspace_id: &str,
+        agent: Option<&str>,
+    ) -> Result<FoundAgent, RootPaneError> {
+        if self.rex() {
+            return rex::find_agent(&self.rex, workspace_id, agent);
+        }
+        // The pane list that finds the pane carries its label: no `pane get` for it later.
+        let (pane, label) = herdr_agent_pane_labelled(&herdr_pane_list(workspace_id)?, agent)
+            .ok_or_else(|| {
+                RootPaneError::Failed(format!("herdr workspace {workspace_id} has no root pane"))
+            })?;
+        let agent = self.pane_agent(&pane).map_err(RootPaneError::Failed)?;
+        Ok(FoundAgent { pane, label, agent })
+    }
+
     fn label_pane(&mut self, pane_id: &str, label: &str) -> Result<(), String> {
         if self.rex() {
             return rex::label_block(&self.rex, pane_id, label);
@@ -1828,6 +1889,18 @@ impl DispatchHost for SystemDispatchHost {
             return rex::prompt(&self.rex, pane_id, name, text);
         }
         self.prompt_agent(pane_id, text)
+    }
+
+    fn prompt_if_named(
+        &mut self,
+        pane: &str,
+        name: &str,
+        text: &str,
+    ) -> Option<Result<(), PromptError>> {
+        // Rex reads the block's label with its status right before the send anyway: that one
+        // read is the check. Herdr's prompt does not check the name, so it keeps two steps.
+        self.rex()
+            .then(|| rex::prompt_if_named(&self.rex, pane, name, text))
     }
 
     fn prompt_agent(&mut self, pane_id: &str, text: &str) -> Result<(), PromptError> {
@@ -2556,16 +2629,26 @@ fn herdr_pane_list(workspace_id: &str) -> Result<Value, RootPaneError> {
 /// The pane a `herdr pane list` answer gives the agent `agent`: the pane labelled with its
 /// name, else the workspace's root pane (a dispatch from before tsk labelled panes).
 fn herdr_agent_pane(list: &Value, agent: Option<&str>) -> Option<String> {
+    herdr_agent_pane_labelled(list, agent).map(|(pane, _)| pane)
+}
+
+/// [`herdr_agent_pane`], with the label the list gives that pane (`None` for none or empty).
+fn herdr_agent_pane_labelled(
+    list: &Value,
+    agent: Option<&str>,
+) -> Option<(String, Option<String>)> {
     let panes = list.pointer("/result/panes")?.as_array()?;
-    let pane_id = |pane: &Value| pane.get("pane_id")?.as_str().map(str::to_string);
-    agent
-        .and_then(|agent| {
-            panes
-                .iter()
-                .find(|pane| pane.get("label").and_then(Value::as_str) == Some(agent))
-                .and_then(pane_id)
-        })
-        .or_else(|| panes.first().and_then(pane_id))
+    fn label(pane: &Value) -> Option<&str> {
+        pane.get("label").and_then(Value::as_str)
+    }
+    let found = agent
+        .and_then(|agent| panes.iter().find(|pane| label(pane) == Some(agent)))
+        .or_else(|| panes.first())?;
+    let pane = found.get("pane_id")?.as_str()?.to_string();
+    let label = label(found)
+        .filter(|label| !label.is_empty())
+        .map(str::to_string);
+    Some((pane, label))
 }
 
 /// How long a pane label waits on Herdr before giving up: it is best effort.
@@ -3405,7 +3488,12 @@ pub enum AgentCheck {
     /// The host reports an agent in the dispatched agent's pane (Herdr: the pane labelled with
     /// its name, else the workspace's root pane), under its live name (`None` when the agent
     /// is unnamed). Whether it is the dispatched agent is checked before anything is sent.
-    Running { pane: String, name: Option<String> },
+    /// `label` is the pane's label when the lookup that found the pane read one.
+    Running {
+        pane: String,
+        name: Option<String>,
+        label: Option<String>,
+    },
     /// Herdr could not answer; the start was plain.
     Unreachable { reason: String },
     /// The dispatch belongs to another host, which alone can ask after its agent; the start
@@ -3452,21 +3540,21 @@ pub fn start_route_checked(
     if owned_elsewhere(record, host_kind) {
         return (StartRoute::Plain, AgentCheck::OtherHost(record.host));
     }
-    let pane = match task.number {
-        Some(number) => host.agent_pane(&record.session, &agent_name(number, assignee)),
-        None => host.root_pane(&record.session),
-    };
-    let pane = match pane {
-        Ok(pane) => pane,
-        Err(RootPaneError::WorkspaceGone(_)) => return gone,
+    let agent = task.number.map(|number| agent_name(number, assignee));
+    match host.find_agent(&record.session, agent.as_deref()) {
+        Ok(FoundAgent {
+            agent: PaneAgent::Absent,
+            ..
+        })
+        | Err(RootPaneError::WorkspaceGone(_)) => gone,
+        Ok(FoundAgent {
+            pane,
+            label,
+            agent: PaneAgent::Present { name },
+        }) => (StartRoute::Plain, AgentCheck::Running { pane, name, label }),
         Err(RootPaneError::Failed(reason)) => {
-            return (StartRoute::Plain, AgentCheck::Unreachable { reason })
+            (StartRoute::Plain, AgentCheck::Unreachable { reason })
         }
-    };
-    match host.pane_agent(&pane) {
-        Ok(PaneAgent::Absent) => gone,
-        Ok(PaneAgent::Present { name }) => (StartRoute::Plain, AgentCheck::Running { pane, name }),
-        Err(reason) => (StartRoute::Plain, AgentCheck::Unreachable { reason }),
     }
 }
 
@@ -3787,7 +3875,7 @@ pub fn delivery_text(number: u64, label: &str, reply: Option<&str>) -> String {
 pub fn deliver_reply(
     task: &Task,
     check: &AgentCheck,
-    label: &str,
+    label_text: &str,
     reply: Option<&str>,
     host: &mut impl DispatchHost,
 ) -> Option<Delivery> {
@@ -3806,8 +3894,16 @@ pub fn deliver_reply(
             name: Some(name), ..
         } if *name != expected => Some(Delivery::NotInPane),
         AgentCheck::Running { name: None, .. } if herdr.is_none() => Some(Delivery::NotInPane),
-        AgentCheck::Running { pane, .. } => {
-            // The route was read before the save: confirm the pane still holds this agent.
+        AgentCheck::Running { pane, label, .. } => {
+            let text = delivery_text(number, label_text, reply);
+            // The route was read before the save: confirm the pane still holds this agent. A
+            // host that reads the name with the agent's state right before its send does both
+            // in that one read.
+            if herdr.is_none() {
+                if let Some(sent) = host.prompt_if_named(pane, &expected, &text) {
+                    return Some(prompt_delivery(sent));
+                }
+            }
             let healed = match host.pane_agent(pane) {
                 Ok(PaneAgent::Present { name: Some(name) }) if name == expected => false,
                 Ok(PaneAgent::Present { name: None }) => match herdr {
@@ -3820,18 +3916,23 @@ pub fn deliver_reply(
                 Ok(_) => return Some(Delivery::NotInPane),
                 Err(reason) => return Some(Delivery::Unreachable(reason)),
             };
-            let text = delivery_text(number, label, reply);
-            let delivery = match host.prompt_named(pane, &expected, &text) {
-                Ok(()) => Delivery::Sent,
-                Err(PromptError::AgentBlocked) => Delivery::AgentWaiting,
-                Err(PromptError::NotInPane) => Delivery::NotInPane,
-                Err(PromptError::Failed(reason)) => Delivery::Unreachable(reason),
-            };
-            if delivery == Delivery::Sent && herdr.is_some() && !healed {
+            let delivery = prompt_delivery(host.prompt_named(pane, &expected, &text));
+            // The route's pane list already showed a label: no pane to label.
+            if delivery == Delivery::Sent && herdr.is_some() && !healed && label.is_none() {
                 backfill_pane_label(pane, &expected, host);
             }
             Some(delivery)
         }
+    }
+}
+
+/// What a prompt's outcome means for a delivery.
+fn prompt_delivery(sent: Result<(), PromptError>) -> Delivery {
+    match sent {
+        Ok(()) => Delivery::Sent,
+        Err(PromptError::AgentBlocked) => Delivery::AgentWaiting,
+        Err(PromptError::NotInPane) => Delivery::NotInPane,
+        Err(PromptError::Failed(reason)) => Delivery::Unreachable(reason),
     }
 }
 
@@ -9171,7 +9272,7 @@ mod tests {
         let (route, check) = start_route_checked(&task, "you", HostKind::Rex, &mut host);
         assert_eq!(route, StartRoute::Plain);
         assert!(
-            matches!(&check, AgentCheck::Running { pane, name: Some(_) } if pane == "session:there/block:b"),
+            matches!(&check, AgentCheck::Running { pane, name: Some(_), .. } if pane == "session:there/block:b"),
             "{check:?}"
         );
         fs::write(root.join("rex.log"), "").expect("log");
@@ -10093,6 +10194,36 @@ mod tests {
         fs::remove_dir_all(path).expect("cleanup");
     }
 
+    /// A reply to a running Rex agent: the route lists the tab's blocks once and reads the
+    /// agent from that listing; the send reads the block's label and state once more, then
+    /// pastes and submits. Nine Rex calls, each needed.
+    #[cfg(unix)]
+    #[test]
+    fn a_rex_reply_lists_the_tab_once_and_checks_the_agent_once_before_the_send() {
+        let (path, profiles) = profiles();
+        let (state, id, mut host, root, _) = rex_dispatched("reply-calls", &profiles);
+        let task = state.get(id).expect("task").clone();
+        rex_reports(&root, &["idle"], "2.1.318", None);
+        fs::write(root.join("rex.log"), "").expect("log");
+        let (route, check) = start_route_checked(&task, "you", HostKind::Rex, &mut host);
+        assert_eq!(route, StartRoute::Plain);
+        let route_log = rex_log(&root);
+        let delivery = deliver_reply(&task, &check, "unblocked", Some("yes"), &mut host);
+        assert_eq!(delivery, Some(Delivery::Sent));
+        let log = rex_log(&root);
+        let count = |text: &str| log.matches(text).count();
+        assert_eq!(route_log.lines().count(), 4, "{route_log}");
+        assert_eq!(count("window ls"), 1, "{log}");
+        assert_eq!(count("block ls"), 2, "{log}");
+        assert_eq!(count("program_status"), 2, "{log}");
+        assert_eq!(count(" process"), 2, "{log}");
+        assert_eq!(count("block.event"), 1, "{log}");
+        assert_eq!(count("send-key"), 1, "{log}");
+        assert_eq!(log.lines().count(), 9, "{log}");
+        fs::remove_dir_all(root).expect("cleanup");
+        fs::remove_dir_all(path).expect("cleanup");
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_rex_reply_checks_the_block_label_again_right_before_it_sends() {
@@ -10105,8 +10236,29 @@ mod tests {
             matches!(&check, AgentCheck::Running { name: Some(_), .. }),
             "{check:?}"
         );
-        // The route's check and the delivery's first check see this task's agent; another
-        // agent takes the block over before the send.
+        // The route's check sees this task's agent; another agent takes the block over before
+        // the send. The delivery reads the label once, with the agent's status, right before
+        // it would paste: that read refuses.
+        fs::write(
+            root.join("blocks.json"),
+            r#"{"blocks":[{"block_id":"block:b","label":"t99-other","window_id":"window:w"}]}"#,
+        )
+        .expect("blocks");
+        fs::write(root.join("rex.log"), "").expect("log");
+        let delivery = deliver_reply(&task, &check, "unblocked", Some("yes"), &mut host);
+        assert_eq!(delivery, Some(Delivery::NotInPane));
+        let log = rex_log(&root);
+        assert_eq!(log.matches("block ls").count(), 1, "one check: {log}");
+        assert!(!log.contains("block.event"), "{log}");
+        assert!(!log.contains("send-key"), "{log}");
+        // A block taken over just after that read is past checking: what is read is what the
+        // paste goes to, so the label is read nowhere earlier than the send's own check.
+        fs::write(
+            root.join("blocks.json"),
+            r#"{"blocks":[{"block_id":"block:b","label":"t1-implementer","window_id":"window:w"}]}"#
+                .replace("t1-implementer", &agent_name(task.number.expect("n"), "implementer")),
+        )
+        .expect("blocks");
         fs::write(
             root.join("blocks.next"),
             r#"{"blocks":[{"block_id":"block:b","label":"t99-other","window_id":"window:w"}]}"#,
@@ -10114,11 +10266,17 @@ mod tests {
         .expect("next");
         fs::write(root.join("rex.log"), "").expect("log");
         let delivery = deliver_reply(&task, &check, "unblocked", Some("yes"), &mut host);
-        assert_eq!(delivery, Some(Delivery::NotInPane));
+        assert_eq!(delivery, Some(Delivery::Sent));
         let log = rex_log(&root);
-        assert_eq!(log.matches("block ls").count(), 2, "checked twice: {log}");
-        assert!(!log.contains("block.event"), "{log}");
-        assert!(!log.contains("send-key"), "{log}");
+        let (checked, sent) = (
+            log.find("block ls").expect("checked"),
+            log.find("block.event").expect("sent"),
+        );
+        assert!(
+            checked < sent,
+            "the check comes right before the send: {log}"
+        );
+        assert_eq!(log.matches("block ls").count(), 1, "{log}");
         fs::remove_dir_all(root).expect("cleanup");
         fs::remove_dir_all(path).expect("cleanup");
     }
@@ -12314,6 +12472,8 @@ mod herdr_restart_tests {
         renames: Vec<String>,
         labels: Vec<String>,
         prompts: Vec<String>,
+        /// `pane get` reads of the pane's label and cwd.
+        anchor_reads: usize,
     }
 
     impl DispatchHost for Pane {
@@ -12342,6 +12502,7 @@ mod herdr_restart_tests {
             })
         }
         fn pane_anchor(&mut self, _: &str) -> Result<PaneAnchor, String> {
+            self.anchor_reads += 1;
             Ok(self.anchor.clone())
         }
         fn rename_agent(&mut self, _: &str, name: &str) -> Result<(), RenameError> {
@@ -12419,7 +12580,63 @@ mod herdr_restart_tests {
         AgentCheck::Running {
             pane: "w2:p1".into(),
             name: None,
+            label: None,
         }
+    }
+
+    /// The route's pane list shows the pane's label: the send reads no label again, so a
+    /// Herdr reply costs the pane list, two agent reads and the prompt. A pane the route saw
+    /// unlabelled is read fresh before it is labelled, as before.
+    #[test]
+    fn a_reply_to_a_pane_the_route_saw_labelled_reads_its_label_no_more() {
+        let scratch = Scratch::new();
+        let task = dispatched(&scratch.worktree(), AgentHost::Herdr);
+        let running = |label: Option<String>| AgentCheck::Running {
+            pane: "w2:p1".into(),
+            name: Some(expected(&task)),
+            label,
+        };
+        for seen in [Some(expected(&task)), Some("my label".to_string())] {
+            let mut host = Pane {
+                agent: Some(Some(expected(&task))),
+                ..Pane::default()
+            };
+            let delivery = deliver_reply(&task, &running(seen), "unblocked", None, &mut host);
+            assert_eq!(delivery, Some(Delivery::Sent));
+            assert_eq!(host.prompts.len(), 1);
+            assert_eq!(host.anchor_reads, 0, "no label read");
+            assert!(host.labels.is_empty(), "a labelled pane keeps its label");
+        }
+        let mut host = Pane {
+            agent: Some(Some(expected(&task))),
+            ..Pane::default()
+        };
+        let delivery = deliver_reply(&task, &running(None), "unblocked", None, &mut host);
+        assert_eq!(delivery, Some(Delivery::Sent));
+        assert_eq!(host.anchor_reads, 1, "read fresh before labelling");
+        assert_eq!(host.labels, [expected(&task)]);
+    }
+
+    #[test]
+    fn a_herdr_pane_list_gives_the_agent_pane_with_its_label() {
+        let list = serde_json::json!({"result": {"panes": [
+            {"pane_id": "w1:p1", "label": ""},
+            {"pane_id": "w1:p2", "label": "t1-claude"},
+        ]}});
+        assert_eq!(
+            herdr_agent_pane_labelled(&list, Some("t1-claude")),
+            Some(("w1:p2".into(), Some("t1-claude".into())))
+        );
+        // No pane carries the name: the root pane, whose empty label is none.
+        assert_eq!(
+            herdr_agent_pane_labelled(&list, Some("t2-claude")),
+            Some(("w1:p1".into(), None))
+        );
+        assert_eq!(herdr_agent_pane(&list, None), Some("w1:p1".into()));
+        assert_eq!(
+            herdr_agent_pane_labelled(&serde_json::json!({"result": {"panes": []}}), None),
+            None
+        );
     }
 
     #[test]
@@ -12532,6 +12749,7 @@ mod herdr_restart_tests {
         let other = AgentCheck::Running {
             pane: "w2:p1".into(),
             name: Some("t99-other".into()),
+            label: None,
         };
         let mut host = restored(&task, &worktree);
         assert_eq!(
@@ -12552,6 +12770,7 @@ mod herdr_restart_tests {
             let check = AgentCheck::Running {
                 pane: "w2:p1".into(),
                 name: check_name,
+                label: None,
             };
             let mut host = restored(&task, &worktree);
             assert_eq!(
@@ -12570,6 +12789,7 @@ mod herdr_restart_tests {
         let named = AgentCheck::Running {
             pane: "w2:p1".into(),
             name: Some(expected(&task)),
+            label: None,
         };
         for (label, written) in [
             (None, vec![expected(&task)]),
