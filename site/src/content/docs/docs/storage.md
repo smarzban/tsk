@@ -96,12 +96,12 @@ Without `prompt`, tsk sends this default. A profile's own `prompt` replaces it e
 ```text
 You were dispatched to T{number} ({title}) in worktree {worktree} on branch {branch}, based on {base}.
 
-1. Run `tsk guide`, then `tsk list {number} --json`. The task notes are your brief.
+1. Run `tsk guide worker` (skip it if the tsk-cli skill is loaded), then `tsk list {number} --json --compact --include last-closed`. The task notes are your brief.
 2. Read the repo's agent instructions (AGENTS.md or CLAUDE.md) if present.
 3. Work only on {branch}. Run the project's checks before saying you are done.
 4. Push and open a pull request into {base}. Never merge it.
-5. Set the task to review with what you did and what to check: `tsk status {number} review --on {on} --done "…" --check "…"`, one `--check` per thing to verify, adding `--next` for what comes after. When you need a decision, block it with your question: `tsk status {number} blocked --on {on} --why "…"`, adding `--needs` and one `--option` per choice, then stop. If your notes name someone else to hand it to, use that name instead of {on}.
-6. On a relaunch, first read whichever record closed last (`closed_at`) in `tsk list {number} --json`: the `replies` of the last `past_blocks` entry, or the `feedback` and failed `checks` of the last `past_reviews` entry when it was `sent_back`.
+5. Set the task to review with what you did and what to check: `tsk status {number} review --on {on} --done "…" --check "…" --json`, one `--check` per thing to verify, adding `--next` for what comes after. When you need a decision, block it with your question: `tsk status {number} blocked --on {on} --why "…" --json`, adding `--needs` and one `--option` per choice, then stop. If your notes name someone else to hand it to, use that name instead of {on}.
+6. On a relaunch, first read `last_closed` in that JSON, the record that closed last: its `replies`, or its `feedback` and failed `checks` when it was `sent_back`.
 7. A message `[tsk T{number} sent back] …` is review feedback, with any failed checks: address it, then set review again.
 8. Never set the task to done; the person who reviews it does.
 ```

@@ -12,6 +12,19 @@ first added in the same Unreleased section is not an entry: edit that entry inst
 
 ## Unreleased
 
+### Added
+
+- `tsk list` filters and short output for agents: `--needs-you`, `--in-motion`, `--on`, `--status`, `-q`, `--since`, `--limit`, `--compact`, `--fields`, `--format tsv`, `--count`, `--summary`, and several tasks ([list](https://gettsk.sh/docs/cli/#list)).
+- `--json` on `status`, `edit`, `steps`, `checks`, `reply`, `archive`, `unarchive`, and `dispatch` prints a receipt of the change; `--compact` trims it ([receipts](https://gettsk.sh/docs/cli/#receipts)).
+- `tsk guide worker`, `refine`, and `dispatch` print one part of the agent workflow ([guide](https://gettsk.sh/docs/cli/#guide)).
+- `-h` works as `--help` for every command, and an unknown flag prints a one-line hint, such as `did you mean --thread?`.
+
+### Changed
+
+- `tsk setup` asks about `tsk-cli` and `tsk-coordinator` separately. Naming an agent installs `tsk-cli` only; `--coordinator`, `--all`, and `--installed` choose others ([setup](https://gettsk.sh/docs/cli/#setup)).
+- The installer asks about each skill, and `tsk update` refreshes only the skills already installed, so a declined `tsk-coordinator` stays out.
+- The agent skills and the default dispatch prompt are shorter; a dispatched agent reads its task with `--json --compact --include last-closed`.
+
 ### Fixed
 
 - Rex 1.0.1: tsk detects Rex from `REX_BLOCK`, so dispatch works in its terminals. Thanks @materkey for the report (#314).

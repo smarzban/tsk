@@ -208,9 +208,12 @@ The skills' frontmatter `version:` moves **once per release**, not once per edit
 `tsk setup <agent>` rewrites an installed skill only when the version differs, so a skill
 edit without a bump since the last release leaves every installed copy silently stale.
 
-`skills/tsk-cli` and `skills/tsk-coordinator` share one version and install as a unit: an
-edit to either moves both `version:` lines together. The installer probe keeps one row per
-agent, keyed on `tsk-cli`, so old installers keep working.
+`skills/tsk-cli` and `skills/tsk-coordinator` share one version, though `tsk setup`
+installs each on its own (`--cli`, `--coordinator`, `--all`, `--installed`): an edit to
+either moves both `version:` lines together. The installer probe keeps one row per agent so
+old installers keep working; its state counts only installed skills, so a declined
+`tsk-coordinator` never reads `outdated`. The installers probe `tsk setup --help` for
+`--installed` and keep the one-question flow for a release without it.
 
 1. Find the version the last release shipped: `git show vX.Y.Z:skills/tsk-cli/SKILL.md`.
 2. On the first skill change after that release, bump to one minor above it. Never go
