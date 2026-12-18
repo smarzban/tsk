@@ -199,7 +199,9 @@ fn strip_lua_comments(text: &str) -> String {
             Some(level) => {
                 let body = &after[level + 2..];
                 let close = format!("]{}]", "=".repeat(level));
-                let end = body.find(&close).map_or(body.len(), |end| end + close.len());
+                let end = body
+                    .find(&close)
+                    .map_or(body.len(), |end| end + close.len());
                 out.extend(body[..end].chars().filter(|&c| c == '\n'));
                 &body[end..]
             }

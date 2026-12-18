@@ -3487,7 +3487,11 @@ every = "daily"
             matches!(results[0].1, Ok(RunOutcome::Written(_))),
             "{results:?}"
         );
-        assert_eq!(loose(), "0", "the 500th background backup packs loose objects");
+        assert_eq!(
+            loose(),
+            "0",
+            "the 500th background backup packs loose objects"
+        );
         assert_eq!(counter(&state), [0]);
     }
 

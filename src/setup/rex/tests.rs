@@ -467,7 +467,9 @@ fn require_detection_ignores_comments() {
 #[test]
 fn require_detection_ignores_long_comments() {
     assert!(!requires_tsk("--[[\nrequire(\"tsk\")\n]]\n"));
-    assert!(!requires_tsk("--[==[\nrequire 'tsk'\n]]\nrequire 'tsk'\n]==]\n"));
+    assert!(!requires_tsk(
+        "--[==[\nrequire 'tsk'\n]]\nrequire 'tsk'\n]==]\n"
+    ));
     assert!(!requires_tsk("--[[ old setup\n  require(\"tsk\")\n--]]\n"));
     assert!(requires_tsk("--[[ keys ]] require(\"tsk\")\n"));
     assert!(requires_tsk("--[=[\nnotes\n]=]\nrequire(\"tsk\")\n"));
