@@ -465,6 +465,48 @@ fn require_detection_ignores_comments() {
 }
 
 #[test]
+fn require_detection_ignores_long_comments() {
+    assert!(!requires_tsk("--[[\nrequire(\"tsk\")\n]]\n"));
+    assert!(!requires_tsk("--[==[\nrequire 'tsk'\n]]\nrequire 'tsk'\n]==]\n"));
+    assert!(!requires_tsk("--[[ old setup\n  require(\"tsk\")\n--]]\n"));
+    assert!(requires_tsk("--[[ keys ]] require(\"tsk\")\n"));
+    assert!(requires_tsk("--[=[\nnotes\n]=]\nrequire(\"tsk\")\n"));
+    // `--[` without a second bracket is a line comment, not a block.
+    assert!(requires_tsk("--[ note\nrequire(\"tsk\")\n"));
+}
+
+#[test]
+fn window_cells_never_divides_by_an_empty_rect() {
+    let lua = include_str!("../rex.lua");
+    let guard = lua
+        .find("rect[3] <= 0 or rect[4] <= 0")
+        .expect("window_cells guards an empty rect");
+    let divide = lua
+        .find("size.columns / rect[3]")
+        .expect("window_cells divides by the rect");
+    assert!(guard < divide, "the guard must come before the division");
+}
+
+#[cfg(unix)]
+#[test]
+fn the_check_probe_refuses_a_symlinked_managed_file() {
+    let temp = Temp::new();
+    let fake = Fake::new();
+    run(&temp, &fake, Options::default(), false, "").0.unwrap();
+    assert!(rex_setup_present_at(&temp.config()).unwrap());
+
+    let elsewhere = temp.0.join("elsewhere.lua");
+    fs::rename(temp.managed(), &elsewhere).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, temp.managed()).unwrap();
+    // Setup itself refuses this file; the probe must not report it as bound.
+    assert!(rex_setup_present_at(&temp.config()).is_err());
+
+    fs::remove_file(temp.managed()).unwrap();
+    assert!(!rex_setup_present_at(&temp.config()).unwrap());
+    assert!(!rex_setup_present_at(&temp.0.join("missing/init.lua")).unwrap());
+}
+
+#[test]
 fn lua_strings_escape_quotes_backslashes_and_control_bytes() {
     assert_eq!(lua_string("a\"b\\c\nd"), "\"a\\\"b\\\\c\\010d\"");
 }

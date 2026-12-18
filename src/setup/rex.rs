@@ -181,9 +181,38 @@ fn is_managed(text: &str) -> bool {
     text.starts_with(MARKER)
 }
 
+/// `text` with Lua comments blanked out: `--` to the end of the line, and long-bracket
+/// blocks (`--[[ ]]`, `--[==[ ]==]`) to their matching close. Newlines inside a block stay,
+/// so code after a block keeps its own line. Strings are not parsed; `--` inside a string
+/// literal on a `require` line is past the module name and harmless here.
+fn strip_lua_comments(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find("--") {
+        out.push_str(&rest[..at]);
+        let after = &rest[at + 2..];
+        let level = after
+            .strip_prefix('[')
+            .map(|open| open.len() - open.trim_start_matches('=').len())
+            .filter(|&level| after[1 + level..].starts_with('['));
+        rest = match level {
+            Some(level) => {
+                let body = &after[level + 2..];
+                let close = format!("]{}]", "=".repeat(level));
+                let end = body.find(&close).map_or(body.len(), |end| end + close.len());
+                out.extend(body[..end].chars().filter(|&c| c == '\n'));
+                &body[end..]
+            }
+            None => &after[after.find('\n').unwrap_or(after.len())..],
+        };
+    }
+    out.push_str(rest);
+    out
+}
+
 /// Whether a live (uncommented) line of `init.lua` requires the `tsk` module.
 pub fn requires_tsk(init: &str) -> bool {
-    init.lines().any(|line| {
+    strip_lua_comments(init).lines().any(|line| {
         let line = line.trim_start();
         let Some(rest) = line.strip_prefix("require") else {
             return false;
@@ -367,15 +396,23 @@ pub fn rex_setup_present() -> io::Result<bool> {
     if cfg!(windows) {
         return Ok(false);
     }
-    let config = config_path()?;
-    let (dir, init) = resolve_config(&config)?;
-    let read = |path: &Path| match std::fs::read_to_string(path) {
-        Ok(text) => Ok(Some(text)),
+    rex_setup_present_at(&config_path()?)
+}
+
+fn rex_setup_present_at(config: &Path) -> io::Result<bool> {
+    let (dir, init) = resolve_config(config)?;
+    // Read like setup does: no symlinked directory or file, so the probe never reports a
+    // file bound that setup itself would refuse.
+    let read = |dir: &Path, name: &Path| match Dir::open(dir, false) {
+        Ok(dir) => dir.read(name),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e),
     };
-    let managed = read(&dir.join(MANAGED))?;
-    let init = read(&init)?;
+    let managed = read(&dir, Path::new(MANAGED))?;
+    let (Some(init_dir), Some(init_name)) = (init.parent(), init.file_name()) else {
+        return Err(error("Rex config has no parent directory"));
+    };
+    let init = read(init_dir, Path::new(init_name))?;
     Ok(managed.as_deref().is_some_and(is_managed) && init.as_deref().is_some_and(requires_tsk))
 }
 
