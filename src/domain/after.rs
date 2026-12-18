@@ -46,9 +46,16 @@ pub(crate) fn dedupe(numbers: &[u64]) -> Vec<u64> {
 impl DomainState {
     /// The live (not deleted, not a notice) task carrying `number`.
     pub fn task_by_number(&self, number: u64) -> Option<&Task> {
-        self.tasks
+        if let Some(index) = self.built_index() {
+            return index
+                .by_number
+                .get(&number)
+                .map(|&position| &*self.tasks()[position]);
+        }
+        self.tasks()
             .iter()
             .find(|task| task.number == Some(number) && !task.soft_deleted && !task.is_notice())
+            .map(|task| &**task)
     }
 
     /// The prerequisites `task` still waits on, in its own order: live tasks not yet done.
@@ -89,8 +96,13 @@ impl DomainState {
 
     /// The live tasks that run after `number`, by number: the read-only `before` side.
     pub fn before(&self, number: u64) -> Vec<u64> {
+        if let Some(index) = self.built_index() {
+            let mut numbers = index.dependents_of(number).to_vec();
+            numbers.sort_unstable();
+            return numbers;
+        }
         let mut numbers: Vec<u64> = self
-            .tasks
+            .tasks()
             .iter()
             .filter(|task| !task.soft_deleted && !task.is_notice() && task.after.contains(&number))
             .filter_map(|task| task.number)
@@ -314,24 +326,25 @@ impl DomainState {
         if numbers.is_empty() {
             return entries;
         }
-        for task in &mut self.tasks {
-            // A task already deleted keeps its links: undoing that delete must still match its
-            // revision, and trash purge drops them.
-            if ids.contains(&task.id)
-                || task.soft_deleted
-                || !task.after.iter().any(|n| numbers.contains(n))
-            {
-                continue;
-            }
-            let previous = task.after.clone();
-            task.after.retain(|number| !numbers.contains(number));
-            record_event(task, TaskEventKind::Edited, at, None, after_detail());
-            entries.push(UndoEntry::SetAfter {
-                id: task.id,
-                previous,
-                expected_revision: task.revision,
-            });
-        }
+        // A task already deleted keeps its links: undoing that delete must still match its
+        // revision, and trash purge drops them.
+        self.update_tasks_where(
+            |task| {
+                !ids.contains(&task.id)
+                    && !task.soft_deleted
+                    && task.after.iter().any(|n| numbers.contains(n))
+            },
+            |task| {
+                let previous = task.after.clone();
+                task.after.retain(|number| !numbers.contains(number));
+                record_event(task, TaskEventKind::Edited, at, None, after_detail());
+                entries.push(UndoEntry::SetAfter {
+                    id: task.id,
+                    previous,
+                    expected_revision: task.revision,
+                });
+            },
+        );
         entries
     }
 
@@ -342,7 +355,7 @@ impl DomainState {
             .iter()
             .filter_map(|id| self.get(*id).and_then(|task| task.number))
             .collect();
-        self.tasks
+        self.tasks()
             .iter()
             .filter(|task| {
                 !ids.contains(&task.id)
@@ -371,7 +384,7 @@ impl DomainState {
     /// user action, so undo entries that expected the old revision follow it.
     pub(super) fn unlink_removed(&mut self, ids: &BTreeSet<Uuid>) {
         let numbers: BTreeSet<u64> = self
-            .tasks
+            .tasks()
             .iter()
             .filter(|task| ids.contains(&task.id))
             .filter_map(|task| task.number)
@@ -381,20 +394,21 @@ impl DomainState {
         }
         let at = SystemTime::now();
         let mut moved = Vec::new();
-        for task in &mut self.tasks {
-            // A task already deleted keeps its links: undoing that delete must still match its
-            // revision, and trash purge drops them.
-            if ids.contains(&task.id)
-                || task.soft_deleted
-                || !task.after.iter().any(|n| numbers.contains(n))
-            {
-                continue;
-            }
-            let before = task.revision;
-            task.after.retain(|number| !numbers.contains(number));
-            record_event(task, TaskEventKind::Edited, at, None, after_detail());
-            moved.push((task.id, before, task.revision));
-        }
+        // A task already deleted keeps its links: undoing that delete must still match its
+        // revision, and trash purge drops them.
+        self.update_tasks_where(
+            |task| {
+                !ids.contains(&task.id)
+                    && !task.soft_deleted
+                    && task.after.iter().any(|n| numbers.contains(n))
+            },
+            |task| {
+                let before = task.revision;
+                task.after.retain(|number| !numbers.contains(number));
+                record_event(task, TaskEventKind::Edited, at, None, after_detail());
+                moved.push((task.id, before, task.revision));
+            },
+        );
         for (id, before, after) in moved {
             for entry in &mut self.undo_stack {
                 entry.retarget(id, before, after);
@@ -427,7 +441,7 @@ impl DomainState {
             .filter_map(|task| task.number)
             .collect();
         let mut released: Vec<(Uuid, u64, u64)> = self
-            .tasks
+            .tasks()
             .iter()
             .filter(|task| {
                 task.status == HumanStatus::Ready

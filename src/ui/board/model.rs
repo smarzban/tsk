@@ -3282,7 +3282,7 @@ impl BoardModel {
         this_repo: Option<PathBuf>,
         start_in_project: bool,
     ) -> Self {
-        let mut model = Self::from_tasks(state.tasks().to_vec(), this_repo);
+        let mut model = Self::from_tasks(state.cloned_tasks(), this_repo);
         model.archived_projects = state.archived_projects();
         model.project_titles = state.project_titles();
         model.hidden_assignees = state.hidden_assignees().clone();
@@ -3374,7 +3374,7 @@ impl BoardModel {
                 }
             }
         }
-        self.tasks = state.tasks().to_vec();
+        self.tasks = state.cloned_tasks();
         self.archived_projects = state.archived_projects();
         self.project_titles = state.project_titles();
         self.hidden_assignees = state.hidden_assignees().clone();
@@ -8763,7 +8763,7 @@ mod tests {
         let form = BoardForm::task(
             &task,
             Some(&real),
-            domain.tasks(),
+            &domain.cloned_tasks(),
             CaptureField::Title,
             &BTreeSet::new(),
             &[],
@@ -9306,7 +9306,7 @@ mod tests {
         domain.soft_delete(alpha).expect("remove alpha");
         model.sync_from_domain(&domain);
 
-        assert_eq!(model.tasks.as_slice(), domain.tasks());
+        assert_eq!(model.tasks, domain.cloned_tasks());
         assert_eq!(
             model.selected_project_row().map(|row| row.path),
             Some(REPO_B.into())
@@ -9324,7 +9324,7 @@ mod tests {
             .expect("preview seat")
             .set_message("keep this message");
         model.sync_from_domain(&domain);
-        assert_eq!(model.tasks.as_slice(), domain.tasks());
+        assert_eq!(model.tasks, domain.cloned_tasks());
         assert_eq!(
             model.right_seat().and_then(BoardModel::active_project),
             Some(Path::new(REPO_A))

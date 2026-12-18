@@ -222,6 +222,7 @@ mod tests {
             .tasks()
             .iter()
             .filter(|task| task.is_notice())
+            .map(|task| &**task)
             .collect()
     }
 

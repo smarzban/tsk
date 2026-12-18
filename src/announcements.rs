@@ -198,6 +198,7 @@ mod tests {
                     .as_ref()
                     .is_some_and(|notice| notice.catalog_id.starts_with(CATALOG_ID_PREFIX))
             })
+            .map(|task| &**task)
             .collect()
     }
 

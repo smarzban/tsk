@@ -2932,7 +2932,7 @@ mod tests {
             )
             .expect("create");
         state.assign_numbers_for_persistence();
-        let task = state.tasks()[0].clone();
+        let task = state.cloned_tasks().remove(0);
         TrashLine {
             deleted_at: UNIX_EPOCH + Duration::from_secs(secs),
             task,
@@ -3717,8 +3717,10 @@ mod tests {
         );
     }
 
+    type AfterSaveHook = Box<dyn FnOnce(&Path)>;
+
     thread_local! {
-        static AFTER_SAVE_HOOK: std::cell::RefCell<Option<Box<dyn FnOnce(&Path)>>> =
+        static AFTER_SAVE_HOOK: std::cell::RefCell<Option<AfterSaveHook>> =
             const { std::cell::RefCell::new(None) };
     }
 

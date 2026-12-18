@@ -57,7 +57,7 @@ crossterm = "0.29.0"
 # Without default features, the unused calendar widget (`time` and its helpers),
 # `ratatui-macros` and the layout cache (`critical-section`) are not compiled.
 ratatui = { version = "0.30.2", default-features = false, features = ["crossterm"] }
-serde = { version = "1.0", features = ["derive"] }
+serde = { version = "1.0", features = ["derive", "rc"] }
 serde_json = "1.0.151"
 toml_edit = "0.25.13"
 unicode-width = "0.2"

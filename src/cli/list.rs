@@ -176,7 +176,11 @@ impl<'a> RowFilters<'a> {
         }
     }
 
-    fn admits(&self, task: &crate::domain::Task, all: &[crate::domain::Task]) -> bool {
+    fn admits(
+        &self,
+        task: &crate::domain::Task,
+        all: &[std::sync::Arc<crate::domain::Task>],
+    ) -> bool {
         self.statuses.is_none_or(|set| set.contains(&task.status))
             && (!self.needs_you || crate::ui::queue::is_needs_you(task, all))
             && (!self.in_motion || crate::ui::queue::is_in_motion(task, all))
@@ -977,6 +981,8 @@ pub fn run(input: ListInput) -> Result<Vec<ListResult>, ListError> {
     let domain = store
         .load()
         .map_err(|error| ListError::Store(error.to_string()))?;
+    // Read-only from here: every row's `after` and `before` lookups share one index.
+    domain.index();
     if !input.tasks.is_empty() {
         // Direct listings ignore cwd and filters, and include complete readable detail.
         return input
@@ -1110,6 +1116,7 @@ fn listing(
             }
         })
         .filter(|task| filters.admits(task, domain.tasks()))
+        .map(|task| &**task)
         .collect::<Vec<_>>();
     // Same order as the board: status group, then the board's section order within it.
     tasks.sort_by(|a, b| {

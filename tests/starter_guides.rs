@@ -81,6 +81,7 @@ fn notices(state: &DomainState) -> Vec<&Task> {
         .tasks()
         .iter()
         .filter(|task| task.is_notice())
+        .map(|task| &**task)
         .collect()
 }
 

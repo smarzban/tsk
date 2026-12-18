@@ -112,7 +112,7 @@ fn selected_model(dispatched: bool) -> BoardModel {
             )
             .expect("dispatch");
     }
-    let model = BoardModel::from_tasks(domain.tasks().to_vec(), None);
+    let model = BoardModel::from_tasks(domain.cloned_tasks(), None);
     assert!(model.selected_id().is_some(), "a task must be selected");
     model
 }
@@ -132,7 +132,7 @@ fn blocked_model() -> BoardModel {
     domain
         .block(id, BlockDraft::default(), "you")
         .expect("block");
-    let model = BoardModel::from_tasks(domain.tasks().to_vec(), None);
+    let model = BoardModel::from_tasks(domain.cloned_tasks(), None);
     assert!(model.selected_id().is_some(), "a task must be selected");
     model
 }
@@ -151,7 +151,7 @@ fn marked_model() -> BoardModel {
             )
             .expect("seed task");
     }
-    let mut model = BoardModel::from_tasks(domain.tasks().to_vec(), None);
+    let mut model = BoardModel::from_tasks(domain.cloned_tasks(), None);
     for intent in [
         BoardIntent::ToggleMarkMode,
         BoardIntent::MarkToggle,
@@ -177,7 +177,7 @@ fn step_selected_model() -> BoardModel {
         )
         .expect("seed task");
     domain.add_step(id, "a step").expect("seed step");
-    let mut model = BoardModel::from_tasks(domain.tasks().to_vec(), None);
+    let mut model = BoardModel::from_tasks(domain.cloned_tasks(), None);
     for intent in [BoardIntent::OpenTaskPage, BoardIntent::SelectStep(0)] {
         apply_intent(&mut domain, &mut model, intent, None).expect("open the step");
     }

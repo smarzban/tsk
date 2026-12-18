@@ -1562,7 +1562,7 @@ fn the_top_line_keeps_its_sentence_when_the_waiting_on_changes() {
         let task = domain.get(id).expect("task");
         let block = task.block.as_ref().expect("open record");
         let now = block.at + std::time::Duration::from_secs(48);
-        status_line(task, domain.tasks(), now).expect("top line")
+        status_line(task, &domain.cloned_tasks(), now).expect("top line")
     };
     let cases = [
         (

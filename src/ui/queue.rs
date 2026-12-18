@@ -1244,7 +1244,7 @@ pub enum BlockWait {
 
 /// Read a task's block or review round against the whole store. `None` unless the task is
 /// blocked or in review.
-pub fn block_wait(task: &Task, tasks: &[Task]) -> Option<BlockWait> {
+pub fn block_wait<T: std::borrow::Borrow<Task>>(task: &Task, tasks: &[T]) -> Option<BlockWait> {
     if !matches!(task.status, HumanStatus::Blocked | HumanStatus::Review) {
         return None;
     }
@@ -1253,7 +1253,8 @@ pub fn block_wait(task: &Task, tasks: &[Task]) -> Option<BlockWait> {
         Some(BlockOn::Agent(_) | BlockOn::Other(_)) => BlockWait::Elsewhere,
         Some(BlockOn::Task(number)) => match tasks
             .iter()
-            .find(|other| other.number == Some(*number) && !other.is_notice())
+            .map(std::borrow::Borrow::borrow)
+            .find(|other: &&Task| other.number == Some(*number) && !other.is_notice())
         {
             Some(other) if other.soft_deleted => BlockWait::BlockerGone(*number),
             Some(other) if other.status == HumanStatus::Done => BlockWait::BlockerDone(*number),
@@ -1264,7 +1265,7 @@ pub fn block_wait(task: &Task, tasks: &[Task]) -> Option<BlockWait> {
 }
 
 /// NEEDS YOU: blocked or in review, unless the record waits elsewhere.
-pub fn is_needs_you(task: &Task, tasks: &[Task]) -> bool {
+pub fn is_needs_you<T: std::borrow::Borrow<Task>>(task: &Task, tasks: &[T]) -> bool {
     match task.status {
         HumanStatus::Review | HumanStatus::Blocked => {
             block_wait(task, tasks) != Some(BlockWait::Elsewhere)
@@ -1274,7 +1275,7 @@ pub fn is_needs_you(task: &Task, tasks: &[Task]) -> bool {
 }
 
 /// IN MOTION: started, and blocked or in review on another task, an agent or something else.
-pub fn is_in_motion(task: &Task, tasks: &[Task]) -> bool {
+pub fn is_in_motion<T: std::borrow::Borrow<Task>>(task: &Task, tasks: &[T]) -> bool {
     task.status == HumanStatus::Started || block_wait(task, tasks) == Some(BlockWait::Elsewhere)
 }
 

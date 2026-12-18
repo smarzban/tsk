@@ -546,7 +546,7 @@ mod tests {
         {
             let store = TaskStore::new(&temp.0);
             let mut state = store.load().expect("load");
-            let task = state.tasks()[0].clone();
+            let task = state.cloned_tasks().remove(0);
             let mut record = task.dispatch.expect("record");
             record.worktree = worktree.clone();
             state

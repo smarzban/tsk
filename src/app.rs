@@ -6074,7 +6074,7 @@ mod tests {
             Some(selected)
         );
 
-        let before = domain.tasks().to_vec();
+        let before = domain.cloned_tasks();
         let mode = resolve_board_surface(narrow, &mut model);
         let complete = board_keyboard_intent_for_area(
             &model,
@@ -6085,7 +6085,7 @@ mod tests {
         .expect("narrow verb key");
         apply_intent(&mut domain, &mut model, complete, None).expect("narrow verb");
         assert_eq!(
-            domain.tasks(),
+            domain.cloned_tasks(),
             before,
             "hidden preview receives no mutation"
         );
@@ -6118,10 +6118,8 @@ mod tests {
                 None,
             )
             .expect("project task");
-        let mut model = BoardModel::from_tasks(
-            domain.tasks().to_vec(),
-            Some(PathBuf::from("/repos/project")),
-        );
+        let mut model =
+            BoardModel::from_tasks(domain.cloned_tasks(), Some(PathBuf::from("/repos/project")));
         apply_intent(&mut domain, &mut model, BoardIntent::StageRight, None)
             .expect("open task pane");
         assert_eq!(model.wide_stage(), crate::ui::tier::WideStage::Split);
@@ -14695,7 +14693,7 @@ mod quick_assign_tests {
         let (screen, _) = board_screen(&model, 100, 30);
         let live = crate::ui::render::live_line(
             domain.get(ids[0]).expect("task"),
-            domain.tasks(),
+            &domain.cloned_tasks(),
             model.now(),
         )
         .expect("live line");
@@ -15261,8 +15259,9 @@ mod quick_assign_tests {
         assert_eq!(model.reply_draft(), None, "the box closed on landing");
         assert_eq!(host.prompts, [], "shift+enter never sends");
         // The round is still yours to decide: the live line keeps saying so after you reply.
-        let live = crate::ui::render::live_line(task, saved.tasks(), std::time::SystemTime::now())
-            .expect("live line");
+        let live =
+            crate::ui::render::live_line(task, &saved.cloned_tasks(), std::time::SystemTime::now())
+                .expect("live line");
         assert!(live.contains("needs your review"), "{live}");
     }
 

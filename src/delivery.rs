@@ -77,9 +77,13 @@ pub fn is_dismissed(task: &Task) -> bool {
 /// be saved from a record that went stale mid-write and lose a concurrent process's
 /// guide marks or announcement watermark. Reads and writes nothing when no notice is
 /// dismissed or every one is already marked.
-pub fn record_dismissed_notices(store: &TaskStore, tasks: &[Task]) -> io::Result<()> {
+pub fn record_dismissed_notices<T: std::borrow::Borrow<Task>>(
+    store: &TaskStore,
+    tasks: &[T],
+) -> io::Result<()> {
     let dismissed: BTreeSet<&str> = tasks
         .iter()
+        .map(std::borrow::Borrow::borrow)
         .filter(|task| is_dismissed(task))
         .filter_map(|task| task.notice.as_ref())
         .map(|notice| notice.catalog_id.as_str())
