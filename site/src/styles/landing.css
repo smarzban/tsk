@@ -3,6 +3,14 @@
    Dark is the default. Light is a paper inversion of the same tokens.
    ─────────────────────────────────────────────────────────────────────────── */
 
+@font-face {
+  font-family: "JetBrains Mono";
+  font-weight: 400 800;
+  font-style: normal;
+  font-display: swap;
+  src: url("../assets/fonts/jetbrains-mono.woff2") format("woff2");
+}
+
 :root {
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas,
     "Liberation Mono", monospace;

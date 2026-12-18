@@ -2,9 +2,11 @@
 import Wordmark from '../components/Wordmark.astro';
 import GitHubStars from '../components/GitHubStars.astro';
 import SharedHead from '../components/SharedHead.astro';
+import fontUrl from '../assets/fonts/jetbrains-mono.woff2?url';
 import '../styles/landing.css';
 
 import { AUTHOR, serializeJsonLd } from '../lib/agent-docs.mjs';
+import { FAVICON_DATA_URI } from '../lib/favicon.mjs';
 import { VERSION } from '../version.mjs';
 const SITE = 'https://www.gettsk.sh';
 const REPO = 'https://github.com/smarzban/tsk';
@@ -150,25 +152,8 @@ const softwareApplication = {
         } catch (e) {}
       })();
     </script>
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link
-      href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:ital,wght@0,400..800;1,400&display=swap"
-      rel="stylesheet"
-    />
-    <link rel="icon" href="/icon-dark.svg" type="image/svg+xml" />
-    <link
-      rel="icon"
-      href="/icon-dark.svg"
-      type="image/svg+xml"
-      media="(prefers-color-scheme: dark)"
-    />
-    <link
-      rel="icon"
-      href="/icon-light.svg"
-      type="image/svg+xml"
-      media="(prefers-color-scheme: light)"
-    />
+    <link rel="preload" href={fontUrl} as="font" type="font/woff2" crossorigin />
+    <link rel="icon" type="image/svg+xml" href={FAVICON_DATA_URI} />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <link
       rel="apple-touch-icon"

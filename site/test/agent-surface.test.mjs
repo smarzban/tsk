@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { readFile, readdir } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -674,9 +674,21 @@ test("every_route_sends_the_security_headers", async () => {
     [],
     "remove these stale hashes from script-src in vercel.json",
   );
-  assert.ok(csp["style-src"].includes("https://fonts.googleapis.com"));
-  assert.ok(csp["font-src"].includes("https://fonts.gstatic.com"));
+  assert.ok(!csp["style-src"].includes("https://fonts.googleapis.com"));
+  assert.deepEqual(csp["font-src"], ["'self'"]);
   assert.ok(csp["connect-src"].includes("https://api.github.com"));
+  for (const rel of ["index.html", "docs/index.html"]) {
+    const html = await read(join(distDir, rel));
+    assert.doesNotMatch(html, /fonts\.googleapis\.com|fonts\.gstatic\.com/, `${rel} still references Google Fonts`);
+    const preload = html.match(
+      /<link\b(?=[^>]*\brel="preload")(?=[^>]*\bas="font")(?=[^>]*\btype="font\/woff2")(?=[^>]*\bcrossorigin\b)[^>]*\bhref="(\/_astro\/[^"]+\.woff2)"[^>]*>/,
+    );
+    assert.ok(preload, `${rel} must preload a local /_astro/*.woff2 font`);
+    const fontPath = join(distDir, preload[1].slice(1));
+    assert.equal(existsSync(fontPath), true, `missing preloaded font ${fontPath}`);
+    const fontSize = statSync(fontPath).size;
+    assert.ok(fontSize > 0 && fontSize < 12 * 1024, `${preload[1]} is ${fontSize} B (expected < 12 KB)`);
+  }
 });
 
 test("outbound_herdr_and_rex_links_point_at_their_final_urls", async () => {
