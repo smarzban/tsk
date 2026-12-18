@@ -23,16 +23,27 @@
 
   try {
     const cached = JSON.parse(localStorage.getItem(KEY) || "null");
-    if (cached && Number.isInteger(cached.count) && now - cached.at < CACHE_TTL) {
-      show(cached.count);
-      return;
+    if (
+      cached &&
+      Number.isInteger(cached.count) &&
+      cached.count >= 0 &&
+      typeof cached.at === "number" &&
+      Number.isFinite(cached.at)
+    ) {
+      const age = now - cached.at;
+      if (age >= 0 && age < CACHE_TTL) {
+        show(cached.count);
+        return;
+      }
     }
   } catch {}
 
   for (const slot of slots) {
     if (slot.hidden) continue;
-    const at = Number(slot.getAttribute("data-gh-stars-at"));
-    if (Number.isFinite(at) && at > 0 && now - at < BUILD_TTL) {
+    const rawAt = slot.getAttribute("data-gh-stars-at");
+    if (!rawAt || !/^\d+$/.test(rawAt)) continue;
+    const bakedAge = now - Number(rawAt);
+    if (bakedAge >= 0 && bakedAge < BUILD_TTL) {
       return;
     }
   }
@@ -43,7 +54,7 @@
     .then((response) => (response.ok ? response.json() : null))
     .then((repo) => {
       const count = repo && repo.stargazers_count;
-      if (!Number.isInteger(count)) return;
+      if (!Number.isInteger(count) || count < 0) return;
       show(count);
       try {
         localStorage.setItem(KEY, JSON.stringify({ count, at: Date.now() }));

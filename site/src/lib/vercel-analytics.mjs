@@ -1,6 +1,8 @@
-// Build-time resolution of Vercel Web Analytics script URL and data attributes.
-// Mirrors @vercel/analytics loadProps() so the static HTML loads the insights
-// script directly without shipping the client custom-element loader bundle.
+// Build-time resolution of Vercel Web Analytics script URL, attributes, and
+// route marker. Mirrors @vercel/analytics/astro so static HTML preserves route
+// templates (`dp`) without shipping the client custom-element loader bundle.
+import { computeRoute } from '@vercel/analytics';
+
 export const SDK_NAME = '@vercel/analytics/astro';
 export const SDK_VERSION = '2.0.1';
 
@@ -8,6 +10,14 @@ function makeAbsolute(url) {
   return url.startsWith('http://') || url.startsWith('https://') || url.startsWith('/')
     ? url
     : `/${url}`;
+}
+
+function escapeHtmlAttr(value) {
+  return String(value)
+    .replaceAll('&', '&amp;')
+    .replaceAll('"', '&quot;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;');
 }
 
 export function resolveVercelAnalytics({ clientConfig, basePath } = {}) {
@@ -36,8 +46,9 @@ export function resolveVercelAnalytics({ clientConfig, basePath } = {}) {
   const attrs = {
     'data-sdkn': SDK_NAME,
     'data-sdkv': SDK_VERSION,
+    // Manual pageview with route template (`dp`) is queued by public/theme.js.
+    'data-disable-auto-track': '1',
   };
-  if (config.disableAutoTrack) attrs['data-disable-auto-track'] = '1';
   if (config.viewEndpoint) attrs['data-view-endpoint'] = makeAbsolute(config.viewEndpoint);
   if (config.eventEndpoint) attrs['data-event-endpoint'] = makeAbsolute(config.eventEndpoint);
   if (config.sessionEndpoint) {
@@ -51,4 +62,10 @@ export function resolveVercelAnalytics({ clientConfig, basePath } = {}) {
   }
 
   return { src, attrs };
+}
+
+export function renderAnalyticsMarker({ pathname, params } = {}) {
+  const path = pathname ?? '';
+  const route = computeRoute(path, params ?? {});
+  return `<vercel-analytics hidden data-route="${escapeHtmlAttr(route)}" data-path="${escapeHtmlAttr(path)}"></vercel-analytics>`;
 }

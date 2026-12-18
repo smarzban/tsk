@@ -1,12 +1,16 @@
 ---
-import { resolveVercelAnalytics } from '../lib/vercel-analytics.mjs';
+import { renderAnalyticsMarker, resolveVercelAnalytics } from '../lib/vercel-analytics.mjs';
 
 // Access env vars statically so Astro/Vite resolves them at build time on Vercel.
 const { src, attrs } = resolveVercelAnalytics({
   clientConfig: import.meta.env.PUBLIC_VERCEL_OBSERVABILITY_CLIENT_CONFIG,
   basePath: import.meta.env.PUBLIC_VERCEL_OBSERVABILITY_BASEPATH,
 });
+const marker = renderAnalyticsMarker({
+  pathname: Astro.url.pathname,
+  params: Astro.params,
+});
 ---
 
 <script is:inline defer src={src} {...attrs}></script>
-<Fragment set:html="<vercel-analytics hidden></vercel-analytics>" />
+<Fragment set:html={marker} />

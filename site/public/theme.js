@@ -65,4 +65,11 @@
       origin: { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 },
     });
   });
+
+  const vaEl = document.querySelector("vercel-analytics[data-route]");
+  if (vaEl) {
+    const payload = { route: vaEl.dataset.route, path: vaEl.dataset.path };
+    if (typeof window.va === "function") window.va("pageview", payload);
+    else (window.vaq = window.vaq || []).push(["pageview", payload]);
+  }
 })();

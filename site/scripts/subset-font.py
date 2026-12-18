@@ -1,17 +1,17 @@
 #!/usr/bin/env -S uv run --script
 # /// script
 # requires-python = ">=3.11"
-# dependencies = ["fonttools", "brotli"]
+# dependencies = ["fonttools==4.69.1", "brotli==1.2.1"]
 # ///
 """Reproducibly subset Google Fonts JetBrains Mono (variable normal 400..800) for tsk's site.
 
 Source font:
   JetBrains Mono (v2.211 / Google Fonts v24 latin variable woff2, weights 400..800, normal).
   Copyright 2020 The JetBrains Mono Project Authors (https://github.com/JetBrains/JetBrainsMono).
-  Licensed under the SIL Open Font License, Version 1.1 (https://scripts.sil.org/OFL).
+  Licensed under the SIL Open Font License, Version 1.1 (see site/src/assets/fonts/OFL.txt).
 
 Usage:
-  uv run --with fonttools --with brotli site/scripts/subset-font.py
+  uv run --with fonttools==4.69.1 --with brotli==1.2.1 site/scripts/subset-font.py
 """
 
 from __future__ import annotations
