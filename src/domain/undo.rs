@@ -325,7 +325,119 @@ impl UndoEntry {
     }
 }
 
+impl UndoEntry {
+    /// Point every task leaf at `revision_of` its task, so a batch built from several verbs
+    /// on the same task expects the revision the last of them left.
+    fn stamp_final_revisions(&mut self, revision_of: &impl Fn(Uuid) -> Option<Uuid>) {
+        match self {
+            UndoEntry::Batch { entries } => {
+                for entry in entries {
+                    entry.stamp_final_revisions(revision_of);
+                }
+            }
+            UndoEntry::SoftDelete {
+                id,
+                expected_revision,
+            }
+            | UndoEntry::Complete {
+                id,
+                expected_revision,
+                ..
+            }
+            | UndoEntry::Assign {
+                id,
+                expected_revision,
+                ..
+            }
+            | UndoEntry::SetBase {
+                id,
+                expected_revision,
+                ..
+            }
+            | UndoEntry::Block {
+                id,
+                expected_revision,
+                ..
+            }
+            | UndoEntry::Start {
+                id,
+                expected_revision,
+                ..
+            }
+            | UndoEntry::Status {
+                id,
+                expected_revision,
+                ..
+            }
+            | UndoEntry::Steps {
+                id,
+                expected_revision,
+                ..
+            }
+            | UndoEntry::Archive {
+                id,
+                expected_revision,
+                ..
+            }
+            | UndoEntry::SetAfter {
+                id,
+                expected_revision,
+                ..
+            }
+            | UndoEntry::SetOn {
+                id,
+                expected_revision,
+                ..
+            } => {
+                if let Some(revision) = revision_of(*id) {
+                    *expected_revision = revision;
+                }
+            }
+            UndoEntry::HideAssignee { .. }
+            | UndoEntry::ShowAssignee { .. }
+            | UndoEntry::ProjectTitle { .. } => {}
+        }
+    }
+}
+
 impl DomainState {
+    /// Run several undoable verbs as one action: every undo entry `change` pushes folds into
+    /// one [`UndoEntry::Batch`] whose leaves expect each task's final revision, so one undo
+    /// reverses all of it. A change that pushes nothing leaves the stack as it was. On error
+    /// the state is restored and nothing is pushed.
+    pub fn as_one_undo<T>(
+        &mut self,
+        change: impl FnOnce(&mut Self) -> Result<T, DomainError>,
+    ) -> Result<T, DomainError> {
+        let baseline = self.clone();
+        let mark = self.undo_stack.len();
+        match change(self) {
+            Ok(value) => {
+                if self.undo_stack.len() > mark {
+                    let entries: Vec<UndoEntry> = self
+                        .undo_stack
+                        .drain(mark..)
+                        .flat_map(|entry| {
+                            entry
+                                .leaf_entries()
+                                .into_iter()
+                                .cloned()
+                                .collect::<Vec<_>>()
+                        })
+                        .collect();
+                    let mut batch = UndoEntry::Batch { entries };
+                    batch.stamp_final_revisions(&|id| self.get(id).map(|task| task.revision));
+                    self.undo_stack.push(batch);
+                }
+                Ok(value)
+            }
+            Err(error) => {
+                *self = baseline;
+                Err(error)
+            }
+        }
+    }
+
     /// True when `entry` is the top of the undo stack and every task it targets is still at
     /// the revision it recorded, so `undo` would reverse exactly that entry.
     pub(crate) fn undo_entry_is_live_top(&self, entry: &UndoEntry) -> bool {
@@ -369,9 +481,26 @@ impl DomainState {
             return Err(DomainError::StaleProjectUndo(path));
         }
 
+        // A batch may reverse several leaves on one task; like `as_one_change`, the task keeps
+        // the merge base it had before the first, so the save merges the undo as one change.
+        let baselines: Vec<(Uuid, Uuid, Option<Uuid>)> = entry
+            .targets()
+            .into_iter()
+            .filter_map(|(id, _)| {
+                self.get(id)
+                    .map(|task| (id, task.revision, task.merge_base_revision))
+            })
+            .collect();
         self.pop_undo()
             .expect("undo entry remains present after revision checks")
-            .reverse(self)
+            .reverse(self)?;
+        for (id, revision, merge_base) in baselines {
+            let task = self.task_mut(id)?;
+            if task.revision != revision {
+                task.merge_base_revision = merge_base.or(Some(revision));
+            }
+        }
+        Ok(())
     }
 
     /// Whether the top undo entry would apply now: every task it targets is still at the
@@ -427,6 +556,52 @@ mod tests {
             .as_array()
             .expect("undo_stack is an array")
             .len()
+    }
+
+    #[test]
+    fn as_one_undo_folds_several_verbs_on_the_same_tasks_into_one_live_batch() {
+        let mut state = DomainState::new();
+        let first = create_sample(&mut state);
+        let second = create_sample(&mut state);
+        let before = state.undo_len();
+        state
+            .as_one_undo(|state| {
+                state.assign_batch(
+                    &[first, second],
+                    Some(crate::domain::Assignee::person("sam")),
+                )?;
+                state.set_base_batch(&[first, second], Some("main".into()))
+            })
+            .expect("both verbs apply");
+        assert_eq!(state.undo_len(), before + 1, "one undo entry for the set");
+        let Some(UndoEntry::Batch { entries }) = state.last_undo() else {
+            panic!("a batch: {:?}", state.last_undo());
+        };
+        assert_eq!(entries.len(), 4, "two fields on two tasks");
+        assert!(
+            state.top_undo_is_live(),
+            "every leaf expects the final revision"
+        );
+        state.undo().expect("one undo reverses the whole set");
+        for id in [first, second] {
+            let task = state.get(id).expect("task");
+            assert_eq!(task.assignee, None);
+            assert_eq!(task.base, None);
+        }
+    }
+
+    #[test]
+    fn as_one_undo_restores_the_state_when_a_verb_refuses() {
+        let mut state = DomainState::new();
+        let first = create_sample(&mut state);
+        let before = state.undo_len();
+        let refused = state.as_one_undo(|state| {
+            state.set_base_batch(&[first], Some("main".into()))?;
+            state.set_base_batch(&[Uuid::new_v4()], Some("dev".into()))
+        });
+        assert!(refused.is_err());
+        assert_eq!(state.undo_len(), before);
+        assert_eq!(state.get(first).expect("task").base, None);
     }
 
     #[test]

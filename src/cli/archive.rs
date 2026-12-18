@@ -265,3 +265,68 @@ pub fn run_task(
         })
         .map_err(ArchiveCliError::Store)?
 }
+
+/// Archive or unarchive several tasks as one set: every address is checked first, then the
+/// tasks whose flag differs change in one save with one undo entry. Results keep the order
+/// given; a task named twice reports once.
+pub fn run_tasks(
+    targets: &[TaskAddress],
+    archive: bool,
+    state_dir: Option<PathBuf>,
+) -> Result<Vec<ArchiveResult>, ArchiveCliError> {
+    let store = TaskStore::new(state_dir.unwrap_or_else(default_state_dir));
+    store
+        .locked_transition_if_changed(|state: &mut DomainState| {
+            let mut found: Vec<(uuid::Uuid, ArchiveResult, bool)> = Vec::new();
+            for target in targets {
+                let display = display_for(target);
+                let unknown = || {
+                    Ok((
+                        Err(ArchiveCliError::UnknownTask(format!(
+                            "{display} is not on the board"
+                        ))),
+                        false,
+                    ))
+                };
+                let Some(task) = state.tasks().iter().find(|task| target.matches(task)) else {
+                    return unknown();
+                };
+                if task.soft_deleted {
+                    return Ok((
+                        Err(ArchiveCliError::SoftDeleted(format!(
+                            "{display} is deleted"
+                        ))),
+                        false,
+                    ));
+                }
+                let Some(number) = task.number else {
+                    return unknown();
+                };
+                if found.iter().any(|(id, _, _)| *id == task.id) {
+                    continue;
+                }
+                found.push((
+                    task.id,
+                    ArchiveResult {
+                        number,
+                        title: task.title.clone(),
+                        archived: archive,
+                    },
+                    task.archived != archive,
+                ));
+            }
+            // `file_tasks` flips each flag, so only the tasks not already there go in.
+            let flip: Vec<uuid::Uuid> = found
+                .iter()
+                .filter(|(_, _, flip)| *flip)
+                .map(|(id, _, _)| *id)
+                .collect();
+            let changed = match state.file_tasks(&flip, true) {
+                Ok(changed) => changed,
+                Err(error) => return Ok((Err(ArchiveCliError::Store(error.to_string())), false)),
+            };
+            let results = found.into_iter().map(|(_, result, _)| result).collect();
+            Ok((Ok(results), changed))
+        })
+        .map_err(ArchiveCliError::Store)?
+}

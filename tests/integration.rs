@@ -24,6 +24,7 @@ mod cli_after;
 mod cli_archive;
 mod cli_backup;
 mod cli_checks;
+mod cli_compound;
 mod cli_discovery;
 mod cli_dispatch;
 mod cli_due;

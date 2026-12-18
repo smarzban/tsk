@@ -351,6 +351,8 @@ pub fn parse_flag_project(args: &[String]) -> Result<FlagProject, String> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FlagArchive {
     pub task: Option<TaskAddress>,
+    /// Further tasks after the first, archived or unarchived as one set.
+    pub more: Vec<TaskAddress>,
     pub state_dir: Option<PathBuf>,
     pub help: bool,
     /// `--json`: print a JSON receipt of the change.
@@ -367,6 +369,7 @@ pub fn parse_flag_archive(args: &[String], verb: &str) -> Result<FlagArchive, St
 
     let mut parsed = FlagArchive {
         task: None,
+        more: Vec::new(),
         state_dir: None,
         help: false,
         json: false,
@@ -401,10 +404,12 @@ pub fn parse_flag_archive(args: &[String], verb: &str) -> Result<FlagArchive, St
             }
             flag if flag.starts_with('-') => return Err(format!("unknown {verb} argument {flag}")),
             flag => {
+                let task = parse_task_address(flag)?;
                 if parsed.task.is_some() {
-                    return Err(format!("unknown {verb} argument {flag}"));
+                    parsed.more.push(task);
+                } else {
+                    parsed.task = Some(task);
                 }
-                parsed.task = Some(parse_task_address(flag)?);
                 index += 1;
             }
         }
@@ -479,7 +484,13 @@ pub fn parse_flag_trash(args: &[String]) -> Result<FlagTrash, String> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FlagStatus {
     pub task: Option<TaskAddress>,
+    /// Further tasks after the first: `tsk status T12 T205 ready` changes them as one set.
+    pub more: Vec<TaskAddress>,
     pub status: Option<HumanStatus>,
+    /// `--reply`: with `started`, answer the open block or review in the same save.
+    pub reply: Option<String>,
+    /// `--send`: with `--reply`, report how the reply reached the running agent.
+    pub send: bool,
     pub clean: bool,
     /// `--merge`: with `done`, merge the task's pull request first; implies `--clean`.
     pub merge: bool,
@@ -534,7 +545,10 @@ pub fn parse_flag_status(args: &[String]) -> Result<FlagStatus, String> {
 
     let mut parsed = FlagStatus {
         task: None,
+        more: Vec::new(),
         status: None,
+        reply: None,
+        send: false,
         clean: false,
         merge: false,
         again: false,
@@ -567,6 +581,18 @@ pub fn parse_flag_status(args: &[String]) -> Result<FlagStatus, String> {
             continue;
         }
         match flag {
+            flag if flag.starts_with("--reply=") => {
+                parsed.reply = Some(flag["--reply=".len()..].to_owned());
+                index += 1;
+            }
+            "--reply" => {
+                parsed.reply = Some(value(flag)?);
+                index += 2;
+            }
+            "--send" => {
+                parsed.send = true;
+                index += 1;
+            }
             "--clean" => {
                 parsed.clean = true;
                 index += 1;
@@ -610,9 +636,6 @@ pub fn parse_flag_status(args: &[String]) -> Result<FlagStatus, String> {
             }
             flag if flag.starts_with('-') => return Err(format!("unknown status argument {flag}")),
             positional => {
-                if positionals.len() == 2 {
-                    return Err(format!("unexpected status argument {positional}"));
-                }
                 positionals.push(positional);
                 index += 1;
             }
@@ -627,11 +650,39 @@ pub fn parse_flag_status(args: &[String]) -> Result<FlagStatus, String> {
         [task] => {
             parsed.task = Some(parse_task_address(task)?);
         }
-        [task, status] => {
-            parsed.task = Some(parse_task_address(task)?);
+        [tasks @ .., status] => {
+            parsed.task = Some(parse_task_address(tasks[0])?);
+            for task in &tasks[1..] {
+                parsed.more.push(parse_task_address(task)?);
+            }
             parsed.status = Some(parse_human_status(status)?);
         }
-        _ => unreachable!("positionals are capped at two"),
+    }
+    if parsed.send && parsed.reply.is_none() {
+        return Err("--send requires --reply".into());
+    }
+    if parsed.reply.is_some()
+        && parsed.status.is_some()
+        && parsed.status != Some(HumanStatus::Started)
+    {
+        return Err("--reply requires started status".into());
+    }
+    if parsed.reply.is_some() && parsed.again {
+        return Err("--reply cannot be used with --again".into());
+    }
+    if !parsed.more.is_empty() {
+        if parsed.merge || parsed.clean {
+            return Err("--merge and --clean take one task".into());
+        }
+        if parsed.again {
+            return Err("--again takes one task".into());
+        }
+        if parsed.reply.is_some() {
+            return Err("--reply takes one task".into());
+        }
+        if !parsed.block.is_empty() {
+            return Err("block and review flags take one task".into());
+        }
     }
     if parsed.merge && parsed.status.is_some() && parsed.status != Some(HumanStatus::Done) {
         return Err("--merge requires done status".into());
@@ -783,6 +834,8 @@ fn parse_human_status(value: &str) -> Result<HumanStatus, String> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FlagEdit {
     pub task: Option<TaskAddress>,
+    /// Further tasks after the first, edited as one set.
+    pub more: Vec<TaskAddress>,
     pub title: Option<String>,
     pub notes: Option<String>,
     /// `--append-notes`: text added below the stored notes.
@@ -842,6 +895,7 @@ pub fn parse_flag_edit(args: &[String]) -> Result<FlagEdit, String> {
 
     let mut parsed = FlagEdit {
         task: None,
+        more: Vec::new(),
         title: None,
         notes: None,
         append_notes: None,
@@ -984,10 +1038,12 @@ pub fn parse_flag_edit(args: &[String]) -> Result<FlagEdit, String> {
             }
             flag if flag.starts_with('-') => return Err(format!("unknown edit argument {flag}")),
             flag => {
+                let task = parse_task_address(flag)?;
                 if parsed.task.is_some() {
-                    return Err(format!("unknown edit argument {flag}"));
+                    parsed.more.push(task);
+                } else {
+                    parsed.task = Some(task);
                 }
-                parsed.task = Some(parse_task_address(flag)?);
                 index += 1;
             }
         }
@@ -1016,6 +1072,25 @@ pub fn parse_flag_edit(args: &[String]) -> Result<FlagEdit, String> {
         .is_some_and(|text| text.trim().is_empty())
     {
         return Err("--append-notes needs text".into());
+    }
+    if !parsed.more.is_empty() {
+        let single: Vec<&str> = [
+            ("--title", parsed.title.is_some()),
+            ("--notes", parsed.notes.is_some()),
+            ("--append-notes", parsed.append_notes.is_some()),
+            ("--thread", parsed.thread.is_some()),
+            ("--clear-thread", parsed.clear_thread),
+            ("--due", parsed.due.is_some()),
+            ("--clear-due", parsed.clear_due),
+        ]
+        .into_iter()
+        .filter_map(|(flag, set)| set.then_some(flag))
+        .collect();
+        if let Some(flag) = single.first() {
+            return Err(format!(
+                "{flag} takes one task; several tasks take --assignee, --unassign, --base, --clear-base, --after, --clear-after, and --on"
+            ));
+        }
     }
     Ok(parsed)
 }
@@ -1116,7 +1191,10 @@ mod tests {
             parsed,
             FlagStatus {
                 task: Some(TaskAddress::Number(4)),
+                more: Vec::new(),
                 status: Some(HumanStatus::Blocked),
+                reply: None,
+                send: false,
                 clean: false,
                 merge: false,
                 again: false,
@@ -1300,6 +1378,7 @@ mod tests {
             parsed,
             FlagEdit {
                 task: Some(TaskAddress::Number(12)),
+                more: Vec::new(),
                 title: Some("-fix parser".into()),
                 notes: Some("-5 degrees".into()),
                 append_notes: None,
@@ -1696,6 +1775,12 @@ pub struct FlagAdd {
     pub clear_base: bool,
     /// Due day as typed, checked when the task is created.
     pub due: Option<String>,
+    /// `--step`, repeatable: steps the new task starts with, in order.
+    pub steps: Vec<String>,
+    /// `--after`, repeatable: task numbers the new task runs after.
+    pub after: Vec<u64>,
+    /// `--status`: `open` (the default) or `ready`.
+    pub status: Option<HumanStatus>,
     pub global: bool,
     pub json: bool,
     pub state_dir: Option<PathBuf>,
@@ -1704,6 +1789,18 @@ pub struct FlagAdd {
     pub help: bool,
     /// `--compact`: with `--json`, leave out null and empty fields.
     pub compact: bool,
+}
+
+/// Parse one `--status` value for a new task: only `open` or `ready`. A start goes through
+/// `tsk status`, and the other statuses carry records a new task cannot have.
+pub fn parse_add_status(value: &str) -> Result<HumanStatus, String> {
+    match value {
+        "open" => Ok(HumanStatus::Open),
+        "ready" => Ok(HumanStatus::Ready),
+        other => Err(format!(
+            "--status takes open or ready, not {other}; set other statuses with tsk status after the add"
+        )),
+    }
 }
 
 /// Parse `tsk add` arguments, including argv0 and the `add` subcommand.
@@ -1722,6 +1819,9 @@ pub fn parse_flag_add(args: &[String]) -> Result<FlagAdd, String> {
         base: None,
         clear_base: false,
         due: None,
+        steps: Vec::new(),
+        after: Vec::new(),
+        status: None,
         global: false,
         json: false,
         state_dir: None,
@@ -1818,6 +1918,38 @@ pub fn parse_flag_add(args: &[String]) -> Result<FlagAdd, String> {
             }
             "--due" => {
                 parsed.due = Some(value(flag)?);
+                parsed.has_item_flags = true;
+                index += 2;
+            }
+            flag if flag.starts_with("--step=") => {
+                parsed.steps.push(flag["--step=".len()..].to_owned());
+                parsed.has_item_flags = true;
+                index += 1;
+            }
+            "--step" => {
+                parsed.steps.push(value(flag)?);
+                parsed.has_item_flags = true;
+                index += 2;
+            }
+            flag if flag.starts_with("--after=") => {
+                parsed
+                    .after
+                    .push(parse_after_number(&flag["--after=".len()..])?);
+                parsed.has_item_flags = true;
+                index += 1;
+            }
+            "--after" => {
+                parsed.after.push(parse_after_number(&value(flag)?)?);
+                parsed.has_item_flags = true;
+                index += 2;
+            }
+            flag if flag.starts_with("--status=") => {
+                parsed.status = Some(parse_add_status(&flag["--status=".len()..])?);
+                parsed.has_item_flags = true;
+                index += 1;
+            }
+            "--status" => {
+                parsed.status = Some(parse_add_status(&value(flag)?)?);
                 parsed.has_item_flags = true;
                 index += 2;
             }
@@ -1923,9 +2055,6 @@ pub fn parse_flag_steps(args: &[String]) -> Result<FlagSteps, String> {
         };
         match flag {
             positional if literal || !positional.starts_with('-') => {
-                if positionals.len() == 4 {
-                    return Err(format!("unexpected steps argument {positional}"));
-                }
                 positionals.push(positional);
                 index += 1;
             }
@@ -2068,7 +2197,21 @@ pub fn parse_flag_steps(args: &[String]) -> Result<FlagSteps, String> {
                         .ok_or_else(|| "step short id is required".to_owned())?,
                 }
             }
+            "check" | "uncheck" => {
+                let short_ids: Vec<String> =
+                    positionals[2..].iter().map(|id| (*id).to_owned()).collect();
+                if short_ids.is_empty() {
+                    return Err("step short id is required".into());
+                }
+                StepsAction::Check {
+                    short_ids,
+                    done: action == "check",
+                }
+            }
             "rename" => {
+                if let Some(reason) = extra(4) {
+                    return Err(reason);
+                }
                 let short_id = positionals
                     .get(2)
                     .copied()
@@ -2121,9 +2264,6 @@ pub fn parse_flag_checks(args: &[String]) -> Result<FlagChecks, String> {
     while let Some(arg) = args.get(index).map(String::as_str) {
         match arg {
             positional if !positional.starts_with('-') => {
-                if positionals.len() == 4 {
-                    return Err(format!("unexpected checks argument {positional}"));
-                }
                 positionals.push(positional);
                 index += 1;
             }
@@ -2166,24 +2306,55 @@ pub fn parse_flag_checks(args: &[String]) -> Result<FlagChecks, String> {
     if *action != "set" {
         return Err(format!("unknown checks action {action}"));
     }
+    if positionals
+        .get(2)
+        .is_some_and(|operand| operand.contains('='))
+    {
+        let mut pairs: Vec<(usize, CheckState)> = Vec::new();
+        for operand in &positionals[2..] {
+            let (position, state) = operand
+                .split_once('=')
+                .ok_or_else(|| format!("expected <n>=<state>, not {operand}"))?;
+            let position = parse_check_position(position)?;
+            let state = parse_check_state(state)?;
+            if pairs.iter().any(|(seen, _)| *seen == position) {
+                return Err(format!("check {position} given more than once"));
+            }
+            pairs.push((position, state));
+        }
+        parsed.task = Some(parse_task_address(task)?);
+        parsed.action = Some(ChecksAction::SetMany(pairs));
+        return Ok(parsed);
+    }
+    if let Some(extra) = positionals.get(4) {
+        return Err(format!("unexpected checks argument {extra}"));
+    }
     let position = positionals
         .get(2)
         .ok_or_else(|| "check position is required".to_owned())?;
     let state = positionals
         .get(3)
         .ok_or_else(|| "check state is required".to_owned())?;
-    let position = position
-        .parse::<usize>()
-        .ok()
-        .filter(|position| *position >= 1)
-        .ok_or_else(|| "check position must be 1 or more".to_owned())?;
-    let state = match *state {
-        "open" => CheckState::Open,
-        "passed" => CheckState::Passed,
-        "failed" => CheckState::Failed,
-        _ => return Err("check state must be open, passed, or failed".into()),
-    };
+    let position = parse_check_position(position)?;
+    let state = parse_check_state(state)?;
     parsed.task = Some(parse_task_address(task)?);
     parsed.action = Some(ChecksAction::Set { position, state });
     Ok(parsed)
+}
+
+fn parse_check_position(position: &str) -> Result<usize, String> {
+    position
+        .parse::<usize>()
+        .ok()
+        .filter(|position| *position >= 1)
+        .ok_or_else(|| "check position must be 1 or more".to_owned())
+}
+
+fn parse_check_state(state: &str) -> Result<CheckState, String> {
+    match state {
+        "open" => Ok(CheckState::Open),
+        "passed" => Ok(CheckState::Passed),
+        "failed" => Ok(CheckState::Failed),
+        _ => Err("check state must be open, passed, or failed".into()),
+    }
 }

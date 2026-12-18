@@ -39,6 +39,13 @@ pub enum StatusError {
     /// Starting a task that still waits on prerequisites, without `--force`: `T3 runs after
     /// T2 (started)`.
     AfterNotDone(String),
+    /// A start of several tasks, or a start with `--reply`, would launch this assignee's
+    /// agent: that start goes on its own, or with `--no-dispatch`.
+    WouldDispatch(String),
+    /// `--reply` on a task with no open block or review.
+    NotBlocked,
+    /// `--reply` with empty text.
+    EmptyReply,
     Store(String),
 }
 
@@ -52,6 +59,9 @@ impl StatusError {
             Self::AgentGone(_) => "agent-gone",
             Self::Dispatch(error) => error.code(),
             Self::AfterNotDone(_) => "after-not-done",
+            Self::WouldDispatch(_) => "would-dispatch",
+            Self::NotBlocked => "not-blocked",
+            Self::EmptyReply => "empty-reply",
             Self::Store(_) => "store-error",
         }
     }
@@ -473,6 +483,17 @@ impl Closing {
         host_kind: HostKind,
         host: &mut impl DispatchHost,
     ) -> Option<String> {
+        self.deliver_outcome(task, host_kind, host)
+            .map(|(_, _, line)| line)
+    }
+
+    /// [`Self::deliver`], also returning the agent and how the delivery went.
+    fn deliver_outcome(
+        self,
+        task: &Task,
+        host_kind: HostKind,
+        host: &mut impl DispatchHost,
+    ) -> Option<(String, dispatch::Delivery, String)> {
         let closed_now = task.past_blocks.len() == self.closed_before + 1
             && task.past_blocks.last()?.closed_by.as_deref() == Some(OWNER);
         let message = closed_now
@@ -490,13 +511,382 @@ impl Closing {
         } else {
             "started"
         };
-        Some(dispatch::delivery_message(
-            status,
-            assignee,
-            &message.noun,
-            &delivery,
-        ))
+        let line = dispatch::delivery_message(status, assignee, &message.noun, &delivery);
+        Some((assignee.to_string(), delivery, line))
     }
+}
+
+/// What `tsk status T12 T205 <status>` did: each task's change in the order given, what a
+/// done released, and how delivering each closed record's replies went.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ManyStatus {
+    pub results: Vec<StatusResult>,
+    pub released: Vec<dispatch::Released>,
+    /// The status-row line of each delivery tried, by task number.
+    pub delivered: Vec<(u64, String)>,
+    /// Why an assigned start launched nothing, by task number.
+    pub no_launch: Vec<(u64, &'static str)>,
+}
+
+/// `tsk status T12 T205 <status>` through the real host.
+pub fn run_many(
+    targets: &[TaskAddress],
+    status: HumanStatus,
+    flags: StartFlags,
+    state_dir: Option<PathBuf>,
+) -> Result<ManyStatus, (StatusError, TaskAddress)> {
+    let (state_dir, mut host) = crate::cli::dispatch::system_host(state_dir);
+    let outcome = run_many_with_host(
+        targets,
+        status,
+        flags,
+        Some(state_dir),
+        dispatch::HostKind::detect(),
+        &actor_from_env(),
+        &mut host,
+    )?;
+    name_released(&outcome.released);
+    Ok(outcome)
+}
+
+/// Set several tasks to one status as one set: every task is checked first, then they change
+/// in one save with one undo entry, as a marked set does on the board.
+///
+/// - `started` checks each task's prerequisites (unless `--force`) and its start route
+///   (unless `--no-dispatch`): a task whose start would launch its agent refuses the whole set
+///   with `would-dispatch`, a gone agent with `agent-gone`. Nothing launches.
+/// - `done` releases what waited on the set, in the same save, like a single done.
+/// - Leaving a block or review for `started` or `ready` sends its replies to a running agent
+///   after the save, as a single change does.
+pub fn run_many_with_host(
+    targets: &[TaskAddress],
+    status: HumanStatus,
+    flags: StartFlags,
+    state_dir: Option<PathBuf>,
+    host_kind: HostKind,
+    actor: &str,
+    host: &mut impl DispatchHost,
+) -> Result<ManyStatus, (StatusError, TaskAddress)> {
+    let first = targets[0];
+    let state_dir = state_dir.unwrap_or_else(default_state_dir);
+    let store = TaskStore::new(&state_dir);
+    let state = store
+        .load()
+        .map_err(|error| (StatusError::Store(error.to_string()), first))?;
+    let tasks = find_all(&state, targets)?;
+    let mut closings: Vec<(Uuid, Closing)> = Vec::new();
+    let mut no_launch = Vec::new();
+    if status == HumanStatus::Started {
+        for (task, target) in &tasks {
+            if !flags.force && !task.soft_deleted && task.status != HumanStatus::Started {
+                if let Some(waiting) = state.waiting_text(task) {
+                    return Err((StatusError::AfterNotDone(waiting), *target));
+                }
+            }
+        }
+        if !flags.no_dispatch {
+            for (task, target) in &tasks {
+                if task.status == HumanStatus::Started
+                    || task.archived
+                    || task.status == HumanStatus::Done
+                {
+                    continue;
+                }
+                match dispatch::start_route(task, actor, host_kind, host) {
+                    StartRoute::Plain => {
+                        if let Some(closing) = Closing::before(task, actor) {
+                            closings.push((task.id, closing));
+                        }
+                    }
+                    StartRoute::NoLaunch { reason } => {
+                        no_launch.push((task.number.unwrap_or_default(), reason));
+                    }
+                    StartRoute::Dispatch => {
+                        let assignee = task.agent_assignee().unwrap_or_default().to_string();
+                        return Err((StatusError::WouldDispatch(assignee), *target));
+                    }
+                    StartRoute::AgentGone { assignee } => {
+                        return Err((StatusError::AgentGone(assignee), *target));
+                    }
+                }
+            }
+        }
+    } else if status == HumanStatus::Ready {
+        for (task, _) in &tasks {
+            if let Some(closing) = Closing::before(task, actor) {
+                closings.push((task.id, closing));
+            }
+        }
+    }
+    drop(tasks);
+    drop(state);
+    let (results, mut released, launches, token, after) = store
+        .locked_transition_if_changed(|state: &mut DomainState| {
+            let found = match find_all(state, targets) {
+                Ok(found) => found,
+                Err(refused) => return Ok((Err(refused), false)),
+            };
+            let results: Vec<StatusResult> = found
+                .iter()
+                .map(|(task, _)| StatusResult {
+                    number: task.number.expect("found tasks have a number"),
+                    title: task.title.clone(),
+                    status,
+                    previous: task.status,
+                })
+                .collect();
+            let ids: Vec<Uuid> = found.iter().map(|(task, _)| task.id).collect();
+            drop(found);
+            let _ = state.take_completed();
+            let applied = match status {
+                HumanStatus::Done => {
+                    let changing = ids.iter().any(|id| {
+                        state
+                            .get(*id)
+                            .is_some_and(|task| task.status != HumanStatus::Done)
+                    });
+                    state.complete_batch(&ids).map(|()| changing)
+                }
+                HumanStatus::Started => state.start_batch(&ids),
+                other => state.change_status(&ids, other, true),
+            };
+            let changed = match applied {
+                Ok(changed) => changed,
+                Err(error) => {
+                    return Ok((Err((StatusError::Store(error.to_string()), first)), false))
+                }
+            };
+            let released = if changed && status == HumanStatus::Done {
+                dispatch::plan_released_with_host(state, actor, host_kind, None, host)
+            } else {
+                Vec::new()
+            };
+            let launches = state.take_pending_launches();
+            let token = state.restore_token().map(str::to_owned);
+            let after: Vec<Arc<Task>> = ids
+                .iter()
+                .filter_map(|id| state.tasks().iter().find(|task| task.id == *id).cloned())
+                .collect();
+            Ok((Ok((results, released, launches, token, after)), changed))
+        })
+        .map_err(|error| (StatusError::Store(error), first))??;
+    if !launches.is_empty() {
+        released.extend(
+            launch_released_after_done(
+                &store,
+                &state_dir,
+                host_kind,
+                host,
+                launches,
+                token.as_deref(),
+            )
+            .map_err(|error| (error, first))?,
+        );
+        released.sort_by_key(|released| released.number);
+    }
+    let mut delivered = Vec::new();
+    for (id, closing) in closings {
+        let Some(task) = after.iter().find(|task| task.id == id) else {
+            continue;
+        };
+        if let Some(line) = closing.deliver(task, host_kind, host) {
+            delivered.push((task.number.unwrap_or_default(), line));
+        }
+    }
+    Ok(ManyStatus {
+        results,
+        released,
+        delivered,
+        no_launch,
+    })
+}
+
+/// Every task `targets` names, once each in the order given, with the address that named it.
+/// An unknown or deleted task refuses the whole set.
+fn find_all(
+    state: &DomainState,
+    targets: &[TaskAddress],
+) -> Result<Vec<(Arc<Task>, TaskAddress)>, (StatusError, TaskAddress)> {
+    let mut found: Vec<(Arc<Task>, TaskAddress)> = Vec::new();
+    for target in targets {
+        let Some(task) = state.tasks().iter().find(|task| target.matches(task)) else {
+            return Err((StatusError::UnknownTask, *target));
+        };
+        if task.number.is_none() {
+            return Err((StatusError::UnknownTask, *target));
+        }
+        if task.soft_deleted {
+            return Err((StatusError::SoftDeletedTask, *target));
+        }
+        if !found.iter().any(|(seen, _)| seen.id == task.id) {
+            found.push((Arc::clone(task), *target));
+        }
+    }
+    Ok(found)
+}
+
+/// The reply a `tsk status <task> started --reply` stored, and with `--send` how it went.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StartReply {
+    pub by: String,
+    /// Whether the record answered was a review round.
+    pub review: bool,
+    /// The status-row line when the start delivered the record's replies.
+    pub delivered: Option<String>,
+    /// Why the start launched nothing, for an assigned task outside Herdr or Rex.
+    pub no_launch: Option<&'static str>,
+    /// With `--send`: how the reply reached the agent.
+    pub send: Option<crate::cli::reply::SendOutcome>,
+}
+
+/// `tsk status <task> started --reply "…" [--send]` through the real host.
+pub fn run_started_reply(
+    target: TaskAddress,
+    flags: StartFlags,
+    text: &str,
+    send: bool,
+    state_dir: Option<PathBuf>,
+) -> Result<(StatusResult, StartReply), StatusError> {
+    let (state_dir, mut host) = crate::cli::dispatch::system_host(state_dir);
+    run_started_reply_with_host(
+        target,
+        flags,
+        text,
+        send,
+        Some(state_dir),
+        dispatch::HostKind::detect(),
+        &actor_from_env(),
+        &mut host,
+    )
+}
+
+/// Answer the open block or review and start the task in one save, then deliver the closed
+/// record's replies, this one included, the way an unblock or send-back does. A start that
+/// would launch the agent refuses with `would-dispatch`; `--send` reports the delivery and
+/// never sends the reply a second time.
+#[allow(clippy::too_many_arguments)]
+pub fn run_started_reply_with_host(
+    target: TaskAddress,
+    flags: StartFlags,
+    text: &str,
+    send: bool,
+    state_dir: Option<PathBuf>,
+    host_kind: HostKind,
+    actor: &str,
+    host: &mut impl DispatchHost,
+) -> Result<(StatusResult, StartReply), StatusError> {
+    let store = TaskStore::new(state_dir.unwrap_or_else(default_state_dir));
+    let state = store
+        .load()
+        .map_err(|error| StatusError::Store(error.to_string()))?;
+    let task = state
+        .tasks()
+        .iter()
+        .find(|task| target.matches(task))
+        .filter(|task| task.number.is_some())
+        .ok_or(StatusError::UnknownTask)?;
+    if task.soft_deleted {
+        return Err(StatusError::SoftDeletedTask);
+    }
+    if task.block.is_none() {
+        return Err(StatusError::NotBlocked);
+    }
+    if !flags.force {
+        if let Some(waiting) = state.waiting_text(task) {
+            return Err(StatusError::AfterNotDone(waiting));
+        }
+    }
+    let mut closing = None;
+    let mut no_launch = None;
+    let mut skipped = None;
+    if flags.no_dispatch {
+        skipped = Some("--no-dispatch sends nothing");
+    } else if task.archived {
+        skipped = Some("the task is archived");
+    } else {
+        match dispatch::start_route(task, actor, host_kind, host) {
+            StartRoute::Plain => closing = Closing::before(task, actor),
+            StartRoute::NoLaunch { reason } => no_launch = Some(reason),
+            StartRoute::Dispatch => {
+                let assignee = task.agent_assignee().unwrap_or_default().to_string();
+                return Err(StatusError::WouldDispatch(assignee));
+            }
+            StartRoute::AgentGone { assignee } => return Err(StatusError::AgentGone(assignee)),
+        }
+    }
+    let skip_reason = if task.agent_assignee().is_none() {
+        "the task has no agent assignee"
+    } else if actor != OWNER {
+        "only your replies are sent"
+    } else if task.dispatch.is_none() {
+        "never dispatched; a start dispatches it"
+    } else {
+        skipped.unwrap_or("no running agent")
+    };
+    drop(state);
+    let (result, review, after) = store
+        .locked_transition_if_changed(|state: &mut DomainState| {
+            let Some(task) = state.tasks().iter().find(|task| target.matches(task)) else {
+                return Ok((Err(StatusError::UnknownTask), false));
+            };
+            if task.soft_deleted {
+                return Ok((Err(StatusError::SoftDeletedTask), false));
+            }
+            let Some(block) = task.block.as_ref() else {
+                return Ok((Err(StatusError::NotBlocked), false));
+            };
+            let (id, review) = (task.id, block.is_review());
+            let result = StatusResult {
+                number: task.number.expect("found tasks have a number"),
+                title: task.title.clone(),
+                status: HumanStatus::Started,
+                previous: task.status,
+            };
+            let applied = state.as_one_change(id, |state| {
+                state.reply(id, text, actor)?;
+                state.set_status_by(id, HumanStatus::Started, actor)
+            });
+            match applied {
+                Ok(()) => {
+                    let after = state
+                        .tasks()
+                        .iter()
+                        .find(|task| task.id == id)
+                        .cloned()
+                        .expect("the started task exists");
+                    Ok((Ok((result, review, after)), true))
+                }
+                Err(DomainError::NotBlocked(_)) => Ok((Err(StatusError::NotBlocked), false)),
+                Err(DomainError::EmptyReply) => Ok((Err(StatusError::EmptyReply), false)),
+                Err(DomainError::TextTooLong(_)) => {
+                    Ok((Err(StatusError::TextTooLong(BlockField::Reply)), false))
+                }
+                Err(DomainError::UnknownId(_)) => Ok((Err(StatusError::UnknownTask), false)),
+                Err(other) => Ok((Err(StatusError::Store(other.to_string())), false)),
+            }
+        })
+        .map_err(StatusError::Store)??;
+    let outcome = closing.and_then(|closing| closing.deliver_outcome(&after, host_kind, host));
+    let send = send.then(|| match &outcome {
+        Some((assignee, dispatch::Delivery::Sent, _)) => crate::cli::reply::SendOutcome::Sent {
+            assignee: assignee.clone(),
+        },
+        Some((assignee, delivery, _)) => crate::cli::reply::SendOutcome::NotDelivered {
+            assignee: assignee.clone(),
+            delivery: delivery.clone(),
+        },
+        None => crate::cli::reply::SendOutcome::Skipped(skip_reason.to_string()),
+    });
+    Ok((
+        result,
+        StartReply {
+            by: actor.to_string(),
+            review,
+            delivered: outcome.map(|(_, _, line)| line),
+            no_launch,
+            send,
+        },
+    ))
 }
 
 struct Found {
@@ -1457,5 +1847,199 @@ mod start_tests {
                     .as_str()
             )
         );
+    }
+
+    fn many(
+        temp: &Temp,
+        numbers: &[u64],
+        status: HumanStatus,
+        flags: StartFlags,
+        host: &mut Host,
+    ) -> Result<ManyStatus, (StatusError, TaskAddress)> {
+        let targets: Vec<TaskAddress> = numbers.iter().copied().map(TaskAddress::Number).collect();
+        run_many_with_host(
+            &targets,
+            status,
+            flags,
+            Some(temp.0.clone()),
+            HostKind::Herdr,
+            "you",
+            host,
+        )
+    }
+
+    /// A set whose start would launch an agent refuses as a whole: nothing launches and no
+    /// task changes. `--no-dispatch` starts the whole set as one undo.
+    #[test]
+    fn a_multi_start_never_dispatches_and_no_dispatch_starts_the_set_as_one_undo() {
+        let temp = Temp::new("many-start");
+        let plain = temp.task(false, false, HumanStatus::Ready);
+        let assigned = temp.task(true, false, HumanStatus::Ready);
+        let mut host = Host::default();
+        let (error, at) = many(
+            &temp,
+            &[plain, assigned],
+            HumanStatus::Started,
+            PLAIN,
+            &mut host,
+        )
+        .expect_err("the assigned start would launch");
+        assert_eq!(error.code(), "would-dispatch");
+        assert_eq!(at, TaskAddress::Number(assigned));
+        assert_eq!(host.ran, 0, "nothing launches");
+        assert_eq!(temp.status(plain), HumanStatus::Ready, "nothing changes");
+
+        let flags = StartFlags {
+            no_dispatch: true,
+            ..PLAIN
+        };
+        let done = many(
+            &temp,
+            &[plain, assigned],
+            HumanStatus::Started,
+            flags,
+            &mut host,
+        )
+        .expect("plain starts");
+        assert_eq!(done.results.len(), 2);
+        assert_eq!(host.ran, 0);
+        let mut state = temp.store().load().expect("load");
+        assert!(matches!(
+            state.last_undo(),
+            Some(crate::domain::UndoEntry::Batch { entries }) if entries.len() == 2
+        ));
+        state.undo().expect("one undo puts both back");
+        for number in [plain, assigned] {
+            let task = state
+                .tasks()
+                .iter()
+                .find(|task| task.number == Some(number))
+                .expect("task");
+            assert_eq!(task.status, HumanStatus::Ready);
+        }
+    }
+
+    /// A set done releases what waited on it in the same save, like a single done.
+    #[test]
+    fn a_multi_done_releases_what_waited_on_the_set() {
+        let temp = Temp::new("many-done");
+        let first = temp.task(false, false, HumanStatus::Started);
+        let second = temp.task(false, false, HumanStatus::Started);
+        let waiting = temp.task(false, false, HumanStatus::Ready);
+        let mut state = temp.store().load().expect("load");
+        let id = state
+            .tasks()
+            .iter()
+            .find(|task| task.number == Some(waiting))
+            .expect("waiting")
+            .id;
+        state.set_after(id, &[first, second]).expect("after");
+        temp.store().reload_merge_save(&mut state).expect("save");
+        let mut host = Host::default();
+        let done =
+            many(&temp, &[first, second], HumanStatus::Done, PLAIN, &mut host).expect("done");
+        assert_eq!(done.released.len(), 1, "{:?}", done.released);
+        assert_eq!(done.released[0].number, waiting);
+        assert_eq!(temp.status(waiting), HumanStatus::Started);
+        assert_eq!(temp.status(first), HumanStatus::Done);
+        assert_eq!(temp.status(second), HumanStatus::Done);
+    }
+
+    /// `--reply` answers the block and starts the task in one save; the unblock then sends
+    /// the record's replies once, this one included, and `--send` reports that one delivery.
+    #[test]
+    fn a_started_reply_lands_in_one_save_and_is_delivered_once() {
+        let temp = Temp::new("reply-start");
+        let number = temp.task(true, true, HumanStatus::Blocked);
+        let worktree = absolute_worktree(&temp.store(), &temp.0, number);
+        let mut host = Host {
+            agent: Some(true),
+            anchor: crate::dispatch::PaneAnchor {
+                label: Some(crate::dispatch::agent_name(number, "builder")),
+                cwd: Some(worktree),
+            },
+            ..Host::default()
+        };
+        let (result, reply) = run_started_reply_with_host(
+            TaskAddress::Number(number),
+            PLAIN,
+            "use the v2 endpoint",
+            true,
+            Some(temp.0.clone()),
+            HostKind::Herdr,
+            "you",
+            &mut host,
+        )
+        .expect("reply and start");
+        assert_eq!(result.previous, HumanStatus::Blocked);
+        assert_eq!(temp.status(number), HumanStatus::Started);
+        assert_eq!(host.prompts.len(), 1, "one delivery: {:?}", host.prompts);
+        assert!(
+            host.prompts[0].contains("use the v2 endpoint"),
+            "{:?}",
+            host.prompts
+        );
+        assert!(
+            matches!(
+                reply.send,
+                Some(crate::cli::reply::SendOutcome::Sent { .. })
+            ),
+            "{reply:?}"
+        );
+        assert!(!reply.review);
+        assert_eq!(host.ran, 0, "never relaunches");
+        let state = temp.store().load().expect("load");
+        let task = state
+            .tasks()
+            .iter()
+            .find(|task| task.number == Some(number))
+            .expect("task");
+        let record = task.past_blocks.last().expect("the closed block");
+        assert!(record
+            .replies
+            .iter()
+            .any(|reply| reply.text == "use the v2 endpoint"));
+    }
+
+    /// `--reply` on a task with no open block refuses and saves nothing; a start that would
+    /// launch the agent refuses with `would-dispatch`.
+    #[test]
+    fn a_started_reply_refuses_without_an_open_record_or_when_it_would_dispatch() {
+        let temp = Temp::new("reply-refused");
+        let open = temp.task(false, false, HumanStatus::Open);
+        let before = std::fs::read(temp.0.join("tsk.json")).expect("read");
+        let mut host = Host::default();
+        let error = run_started_reply_with_host(
+            TaskAddress::Number(open),
+            PLAIN,
+            "hello",
+            false,
+            Some(temp.0.clone()),
+            HostKind::Herdr,
+            "you",
+            &mut host,
+        )
+        .expect_err("nothing to reply to");
+        assert_eq!(error.code(), "not-blocked");
+        assert_eq!(
+            std::fs::read(temp.0.join("tsk.json")).expect("read"),
+            before
+        );
+
+        let never = temp.task(true, false, HumanStatus::Blocked);
+        let error = run_started_reply_with_host(
+            TaskAddress::Number(never),
+            PLAIN,
+            "hello",
+            false,
+            Some(temp.0.clone()),
+            HostKind::Herdr,
+            "you",
+            &mut host,
+        )
+        .expect_err("the start would dispatch");
+        assert_eq!(error.code(), "would-dispatch");
+        assert_eq!(temp.status(never), HumanStatus::Blocked);
+        assert_eq!(host.ran, 0);
     }
 }

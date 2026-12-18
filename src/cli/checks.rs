@@ -1,4 +1,4 @@
-//! Headless check marking: set one check of a task's open review round by its position.
+//! Headless check marking: set checks of a task's open review round by their positions.
 
 use std::path::PathBuf;
 
@@ -9,10 +9,12 @@ use crate::domain::{CheckState, DomainError, DomainState};
 use crate::store::{default_state_dir, TaskStore};
 
 /// The `checks` action parsed from argv.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ChecksAction {
     /// Set the check at `position` (1-based, in `tsk list <task> --json` order) to `state`.
     Set { position: usize, state: CheckState },
+    /// Set several checks at once (`1=passed 2=failed`): all or nothing, one save.
+    SetMany(Vec<(usize, CheckState)>),
 }
 
 /// A checks failure after parsing and before presenting output.
@@ -46,6 +48,8 @@ pub struct ChecksResult {
     pub state: CheckState,
     /// Every check of the open review round after the change, in order.
     pub checks: Vec<(String, CheckState)>,
+    /// Each check the command set, as `(position, text, state)`, in the order given.
+    pub set: Vec<(usize, String, CheckState)>,
 }
 
 /// Apply one checks action under the store lock. A refusal, or a check already in the asked
@@ -64,7 +68,7 @@ pub fn run(
                 .find(|task| task_address.matches(task))
                 .map(|task| task.id);
             let outcome = task_id.map_or(Err(ChecksError::UnknownTask), |task_id| {
-                apply(domain, task_id, action)
+                apply(domain, task_id, action.clone())
             });
             let changed = outcome.as_ref().is_ok_and(|(_, changed)| *changed);
             Ok((outcome.map(|(result, _)| result), changed))
@@ -77,29 +81,41 @@ fn apply(
     task_id: Uuid,
     action: ChecksAction,
 ) -> Result<(ChecksResult, bool), ChecksError> {
-    let ChecksAction::Set { position, state } = action;
+    let pairs = match action {
+        ChecksAction::Set { position, state } => vec![(position, state)],
+        ChecksAction::SetMany(pairs) => pairs,
+    };
     let task = domain.get(task_id).ok_or(ChecksError::UnknownTask)?;
     if task.soft_deleted {
         return Err(ChecksError::SoftDeletedTask);
     }
-    // The parser refuses 0, so `position - 1` is the check's index.
-    let index = position - 1;
-    let changed = domain
-        .set_check(task_id, index, state)
-        .map_err(|error| match error {
-            DomainError::NotInReview(_) => ChecksError::NotInReview,
-            DomainError::UnknownCheck(_) => ChecksError::UnknownCheck,
-            DomainError::UnknownId(_) => ChecksError::UnknownTask,
-            other => ChecksError::Store(other.to_string()),
-        })?;
-    let text = domain
-        .get(task_id)
-        .and_then(|task| task.block.as_ref())
-        .and_then(|block| block.checks.get(index))
-        .map(|check| check.text.clone())
-        .expect("a check that was just set exists");
+    // Every position is checked before any change, so a refused set persists nothing.
+    let round = task
+        .block
+        .as_ref()
+        .filter(|block| block.is_review())
+        .ok_or(ChecksError::NotInReview)?;
+    if pairs
+        .iter()
+        .any(|(position, _)| round.checks.get(position - 1).is_none())
+    {
+        return Err(ChecksError::UnknownCheck);
+    }
+    let mut changed = false;
+    for (position, state) in &pairs {
+        // The parser refuses 0, so `position - 1` is the check's index.
+        changed |=
+            domain
+                .set_check(task_id, position - 1, *state)
+                .map_err(|error| match error {
+                    DomainError::NotInReview(_) => ChecksError::NotInReview,
+                    DomainError::UnknownCheck(_) => ChecksError::UnknownCheck,
+                    DomainError::UnknownId(_) => ChecksError::UnknownTask,
+                    other => ChecksError::Store(other.to_string()),
+                })?;
+    }
     let task = domain.get(task_id).expect("task exists");
-    let checks = task
+    let checks: Vec<(String, CheckState)> = task
         .block
         .as_ref()
         .map(|block| {
@@ -110,6 +126,11 @@ fn apply(
                 .collect()
         })
         .unwrap_or_default();
+    let set: Vec<(usize, String, CheckState)> = pairs
+        .iter()
+        .map(|(position, state)| (*position, checks[position - 1].0.clone(), *state))
+        .collect();
+    let (position, text, state) = set.first().cloned().expect("at least one check is set");
     Ok((
         ChecksResult {
             number: task.number.expect("loaded tasks have a number"),
@@ -117,6 +138,7 @@ fn apply(
             text,
             state,
             checks,
+            set,
         },
         changed,
     ))

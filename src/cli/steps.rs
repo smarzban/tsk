@@ -1,4 +1,4 @@
-//! Headless step creation, toggling, rename, move, and remove by step short id.
+//! Headless step creation, toggling, checking, rename, move, and remove by step short id.
 
 use std::path::PathBuf;
 
@@ -19,6 +19,11 @@ pub enum StepsAction {
     },
     Toggle {
         short_id: String,
+    },
+    /// Tick (`done`) or untick each step: idempotent, all or nothing.
+    Check {
+        short_ids: Vec<String>,
+        done: bool,
     },
     Rename {
         short_id: String,
@@ -93,6 +98,11 @@ pub enum StepsResult {
         text: String,
         done: bool,
     },
+    /// `check` or `uncheck`: each named step as `(short_id, text)`, now all `done`.
+    Checked {
+        steps: Vec<(String, String)>,
+        done: bool,
+    },
     Renamed {
         short_id: String,
         text: String,
@@ -145,7 +155,7 @@ fn done_after(domain: &DomainState, task_id: Uuid, action: StepsResult) -> Steps
         | StepsResult::Toggled { short_id, .. }
         | StepsResult::Renamed { short_id, .. }
         | StepsResult::Moved { short_id, .. } => Some(short_id.as_str()),
-        StepsResult::Removed { .. } => None,
+        StepsResult::Removed { .. } | StepsResult::Checked { .. } => None,
     };
     let done = short_id.and_then(|short_id| {
         let id = resolve_existing_step(&task.steps, short_id).ok()?;
@@ -225,6 +235,44 @@ fn apply(
                     done,
                 },
                 true,
+            ))
+        }
+        StepsAction::Check { short_ids, done } => {
+            let steps = domain.get(task_id).expect("task exists").steps.clone();
+            // Every id resolves before any change, so one bad id persists nothing.
+            let mut ids: Vec<Uuid> = Vec::with_capacity(short_ids.len());
+            for short_id in short_ids {
+                let id = resolve_existing_step(&steps, short_id)?;
+                if !ids.contains(&id) {
+                    ids.push(id);
+                }
+            }
+            let mut changed = false;
+            for id in &ids {
+                let step = steps
+                    .iter()
+                    .find(|step| step.id == *id)
+                    .expect("resolved step exists");
+                if step.done != *done {
+                    domain.toggle_step(task_id, *id).map_err(map_domain_error)?;
+                    changed = true;
+                }
+            }
+            Ok((
+                StepsResult::Checked {
+                    steps: ids
+                        .iter()
+                        .map(|id| {
+                            let step = steps
+                                .iter()
+                                .find(|step| step.id == *id)
+                                .expect("resolved step exists");
+                            (step_short_id(&steps, *id), step.text.clone())
+                        })
+                        .collect(),
+                    done: *done,
+                },
+                changed,
             ))
         }
         StepsAction::Rename { short_id, text } => {

@@ -262,7 +262,10 @@ fn run_checks(args: Vec<String>) -> CliOutput {
     let (Some(task), Some(action)) = (input.task, input.action) else {
         return presenter::checks_usage("task id and action are required");
     };
+    let many = matches!(action, checks::ChecksAction::SetMany(_));
     match checks::run(task, action, input.state_dir) {
+        Ok(result) if many && input.json => presenter::checks_many_json(&result, input.compact),
+        Ok(result) if many => presenter::checks_many(result),
         Ok(result) if input.json => presenter::checks_json(&result, input.compact),
         Ok(result) => presenter::checks(result),
         Err(error) => presenter::checks_rejected(error, task),
@@ -441,17 +444,33 @@ fn run_status(args: Vec<String>) -> CliOutput {
         });
     };
     let (json, compact) = (input.json, input.compact);
+    let flags = status::StartFlags {
+        again: input.again,
+        no_dispatch: input.no_dispatch,
+        force: input.force,
+    };
+    if !input.more.is_empty() {
+        // A done may release and launch what waited on the set.
+        share_fetch_window(&input.state_dir);
+        let targets: Vec<parser::TaskAddress> = std::iter::once(task).chain(input.more).collect();
+        return match status::run_many(&targets, status, flags, input.state_dir) {
+            Ok(many) if json => presenter::status_many_json(many, compact),
+            Ok(many) => presenter::status_many(many),
+            Err((error, task)) => presenter::status_rejected(error, task),
+        };
+    }
+    if let Some(text) = input.reply {
+        return match status::run_started_reply(task, flags, &text, input.send, input.state_dir) {
+            Ok((result, reply)) => presenter::status_replied(&result, reply, json, compact),
+            Err(error) => presenter::status_rejected(error, task),
+        };
+    }
     let receipt = |result: &status::StatusResult, extras: presenter::StatusExtras| {
         presenter::status_json(result, extras, compact)
     };
     // A start may launch the assigned agent (`--again` and `--no-dispatch` only reach here).
     if status == crate::domain::HumanStatus::Started {
         share_fetch_window(&input.state_dir);
-        let flags = status::StartFlags {
-            again: input.again,
-            no_dispatch: input.no_dispatch,
-            force: input.force,
-        };
         return match status::run_started(task, flags, input.state_dir) {
             Ok(status::StartOutcome::Status(result)) if json => {
                 receipt(&result, presenter::StatusExtras::default())
@@ -716,6 +735,29 @@ fn run_edit(args: Vec<String>) -> CliOutput {
     if matches!(base, Some(Some(_))) {
         share_fetch_window(&input.state_dir);
     }
+    if !input.more.is_empty() {
+        let targets: Vec<parser::TaskAddress> = std::iter::once(task).chain(input.more).collect();
+        let fields = edit::EditFields {
+            title: None,
+            notes: None,
+            append_notes: None,
+            assignee,
+            thread: None,
+            base,
+            due: None,
+            after: if input.clear_after {
+                Some(Vec::new())
+            } else {
+                (!input.after.is_empty()).then_some(input.after)
+            },
+            on: input.on,
+        };
+        return match edit::run_many(&targets, fields, input.state_dir) {
+            Ok(results) if json => presenter::edited_many_json(&results, &updated, compact),
+            Ok(results) => presenter::edited_many(results),
+            Err((error, task)) => presenter::edit_rejected(error, task),
+        };
+    }
     match edit::run(
         task,
         edit::EditFields {
@@ -755,6 +797,14 @@ fn run_archive(args: Vec<String>, verb: &'static str, archive: bool) -> CliOutpu
     let Some(task) = input.task else {
         return presenter::archive_usage(verb, "task number is required");
     };
+    if !input.more.is_empty() {
+        let targets: Vec<parser::TaskAddress> = std::iter::once(task).chain(input.more).collect();
+        return match archive::run_tasks(&targets, archive, input.state_dir) {
+            Ok(results) if input.json => presenter::archived_many_json(&results, input.compact),
+            Ok(results) => presenter::archived_many(results, verb),
+            Err(error) => presenter::archive_rejected(error, verb),
+        };
+    }
     match archive::run_task(task, archive, input.state_dir) {
         Ok(result) if input.json => presenter::archived_json(&result, input.compact),
         Ok(result) => presenter::archived(result, verb),

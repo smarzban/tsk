@@ -416,3 +416,142 @@ fn after_error(error: DomainError) -> EditError {
         other => EditError::InvalidAfter(other.to_string()),
     }
 }
+
+/// Edit several tasks as one set: `assignee`, `base`, `after` and `on` only, since those are
+/// the fields one undo can put back. Every address and value is checked first; the changes
+/// land in one save with one undo entry. A refusal names the task it came from.
+pub fn run_many(
+    targets: &[TaskAddress],
+    fields: EditFields,
+    state_dir: Option<PathBuf>,
+) -> Result<Vec<EditResult>, (EditError, TaskAddress)> {
+    let first = targets[0];
+    let state_dir = state_dir.unwrap_or_else(default_state_dir);
+    let assignee = match fields.assignee.as_ref() {
+        Some(Some(name)) => {
+            let profiles = AgentProfiles::load(&state_dir)
+                .map_err(|error| (EditError::AgentConfig(error.to_string()), first))?;
+            Some(Some(
+                profiles
+                    .resolve_assignee(name)
+                    .map_err(|error| (EditError::AgentConfig(error), first))?,
+            ))
+        }
+        Some(None) => Some(None),
+        None => None,
+    };
+    let profiles = fields
+        .on
+        .as_ref()
+        .map(|_| AgentProfiles::load(&state_dir).unwrap_or_default());
+    let store = TaskStore::new(state_dir);
+    // Fetch before the lock; the transaction below refuses in its own order, from disk.
+    if let Some(Some(base)) = fields.base.as_ref() {
+        if let Ok(state) = store.load() {
+            let mut refreshed: Vec<TaskScope> = Vec::new();
+            for target in targets {
+                if let Some(task) = state.tasks().iter().find(|task| target.matches(task)) {
+                    if !refreshed.contains(&task.scope) {
+                        crate::git_base::refresh_task_base(&task.scope, base);
+                        refreshed.push(task.scope.clone());
+                    }
+                }
+            }
+        }
+    }
+    store
+        .locked_transition_if_changed(|state: &mut DomainState| {
+            Ok(apply_many(
+                state,
+                targets,
+                &assignee,
+                &fields,
+                profiles.as_ref(),
+            ))
+        })
+        .map_err(|error| (EditError::Store(error), first))?
+}
+
+type ManyOutcome = (Result<Vec<EditResult>, (EditError, TaskAddress)>, bool);
+
+fn apply_many(
+    state: &mut DomainState,
+    targets: &[TaskAddress],
+    assignee: &Option<Option<Assignee>>,
+    fields: &EditFields,
+    profiles: Option<&AgentProfiles>,
+) -> ManyOutcome {
+    let mut found: Vec<(Uuid, u64, String, TaskScope, TaskAddress)> = Vec::new();
+    for target in targets {
+        let Some(task) = state.tasks().iter().find(|task| target.matches(task)) else {
+            return (Err((EditError::UnknownTask, *target)), false);
+        };
+        let Some(number) = task.number else {
+            return (Err((EditError::UnknownTask, *target)), false);
+        };
+        if task.soft_deleted {
+            return (Err((EditError::SoftDeletedTask, *target)), false);
+        }
+        if !found.iter().any(|(id, ..)| *id == task.id) {
+            found.push((
+                task.id,
+                number,
+                task.title.clone(),
+                task.scope.clone(),
+                *target,
+            ));
+        }
+    }
+    let mut on_changes = Vec::new();
+    for (id, number, _, scope, target) in &found {
+        if let Some(base) = fields.base.as_ref().and_then(|value| value.as_deref()) {
+            if let Err(error) = crate::git_base::validate_task_base(scope, base, false) {
+                return (Err((EditError::UnknownBase(error), *target)), false);
+            }
+        }
+        if let (Some(value), Some(profiles)) = (fields.on.as_ref(), profiles) {
+            match waiting_on(state, *id, *number, value, profiles) {
+                Ok(on) => on_changes.push((*id, on)),
+                Err(error) => return (Err((error, *target)), false),
+            }
+        }
+    }
+    let ids: Vec<Uuid> = found.iter().map(|(id, ..)| *id).collect();
+    let applied = state.as_one_undo(|state| {
+        let mut changed = false;
+        if let Some(assignee) = assignee {
+            changed |= state.assign_batch(&ids, assignee.clone())?;
+        }
+        if let Some(base) = fields.base.as_ref() {
+            changed |= state.set_base_batch(&ids, base.clone())?;
+        }
+        if let Some(after) = fields.after.as_ref() {
+            changed |= state.set_after_batch(&ids, after)?;
+        }
+        if !on_changes.is_empty() {
+            changed |= state.set_on_batch(&on_changes)?;
+        }
+        Ok(changed)
+    });
+    let changed = match applied {
+        Ok(changed) => changed,
+        Err(error @ DomainError::UnknownId(_)) | Err(error @ DomainError::SoftDeleted(_)) => {
+            return (
+                Err((EditError::Store(error.to_string()), targets[0])),
+                false,
+            )
+        }
+        Err(error) => return (Err((after_error(error), targets[0])), false),
+    };
+    let named = assignee.clone().flatten();
+    let results = found
+        .into_iter()
+        .map(|(id, number, title, ..)| EditResult {
+            number,
+            title,
+            assignee: named.clone(),
+            after: edited_task(state, id),
+        })
+        .collect();
+    (Ok(results), changed)
+}
