@@ -90,7 +90,7 @@ Rows the board paints as `N1`, `N2`… are notices: starter tasks and release no
 Creates one task from flags, or every task in a JSON plan.
 
 ```text
-tsk add -t <title> [-n <notes>] [-p <project> | --desk] [--thread <name>] [--assignee <name> | --unassign] [--base <branch> | --clear-base] [--due <date>] [--json] [--compact] [--state-dir <dir>]
+tsk add -t <title> [-n <notes>] [-p <project> | --desk] [--thread <name>] [--assignee <name> | --unassign] [--base <branch> | --clear-base] [--due <date>] [--step <text>]... [--after <task>]... [--status open|ready] [--json] [--compact] [--state-dir <dir>]
 tsk add [--file <path|->] [--state-dir <dir>]
 ```
 
@@ -105,11 +105,20 @@ tsk add [--file <path|->] [--state-dir <dir>]
 | `--base <branch>` | Dispatch from this existing branch of the project ([base branch](/docs/dispatch/#base-branch)) |
 | `--clear-base` | Dispatch from the project's default branch |
 | `--due <date>` | The day it is due, as `YYYY-MM-DD`. No time of day (`invalid-due`) |
+| `--step <text>` | A step, in order; repeat for more. Empty or control characters refuse (`empty-step-text`, `invalid-step-text`) |
+| `--after <task>` | A task it [runs after](/docs/board/#after); repeat for more. A missing or done task refuses (`invalid-after`) |
+| `--status open\|ready` | The status it starts in: `open` (the default) or `ready`. Any other status is a usage error |
 | `--file <path>`, `--file -` | Read a JSON plan from a file, or from stdin |
 | `--json` | Print the result as one JSON object |
 | `--compact` | With `--json`: leave out null and empty fields |
 
-An add is safe to repeat. A live task with the same title, project, thread, assignee, base, and due date counts as already there, even when done or archived. The add changes nothing and reports `existing`. Adding into an archived project refuses with `project-archived`.
+An add is safe to repeat. A live task with the same title, project, thread, assignee, base, and due date counts as already there, even when done or archived. The add changes nothing, steps and prerequisites included, and reports `existing`. Adding into an archived project refuses with `project-archived`.
+
+One add can carry the steps, prerequisites, and `ready` status that would otherwise take a call each:
+
+```sh
+tsk add -t "Ship the API" --step "routes" --step "tests" --after T12 --status ready --json
+```
 
 Output is `added <title>`, or `task already exists`. An assignee that is not a profile adds a line, so a typo shows: `assigned T12 to @dana (not an agent profile)`. With `--json`:
 
@@ -120,6 +129,9 @@ Output is `added <title>`, or `task already exists`. An assignee that is not a p
 | `project` | Project path, or `null` on the desk |
 | `project_title` | The project's title. Absent when it has none |
 | `assignee`, `assignee_kind` | As in [list](#json-fields) |
+| `status` | `ready`. Absent for an open task |
+| `after` | Task numbers it runs after. Absent when there are none |
+| `steps` | Each step's `short_id`, `text`, and `done`. Absent when there are none |
 
 **Refusals:** codes and exits in the [exit contract](#exit-contract).
 
@@ -134,7 +146,9 @@ A plan is a JSON array of task objects, read from `--file` or piped to `tsk add`
 ```json
 [
   {"title": "Reproduce login timeout", "project": "atlas", "thread": "auth", "assignee": "claude"},
-  {"title": "Draft release notes", "notes": "Include migration steps", "after": [202]}
+  {"title": "Draft release notes", "notes": "Include migration steps", "after": [202]},
+  {"title": "Fix the timeout", "ref": "fix", "after": ["T202"], "steps": ["Write the failing test"]},
+  {"title": "Ship the fix", "after": ["@fix"], "status": "ready"}
 ]
 ```
 
@@ -147,12 +161,19 @@ A plan is a JSON array of task objects, read from `--file` or piped to `tsk add`
 | `assignee` | An assignee name, as for `--assignee`, or `null` |
 | `base` | Dispatch base branch, or `null` for the default branch |
 | `due` | The day it is due, as `YYYY-MM-DD`, or `null` for none |
-| `after` | Tasks this one [runs after](/docs/board/#after), such as `[202]` or `["T202"]`, in any project |
+| `after` | Tasks this one [runs after](/docs/board/#after), such as `[202]` or `["T202"]`, in any project, or `"@<ref>"` for another item of the plan |
+| `ref` | A name other items use in `after` as `"@<ref>"`: letters, digits, `-`, or `_`, once per plan |
+| `steps` | Steps, in order, such as `["Write the failing test"]` |
+| `status` | `open` (the default) or `ready` |
 
-The result is one JSON object with three arrays: `created`, `existing`, and `failed`. Each entry carries the item's index `i`. Created and existing entries add `id`, `number`, and `title`; failed ones add `title`, `code`, and `error`.
+The result is one JSON object with three arrays: `created`, `existing`, and `failed`. Each entry carries the item's index `i`, and its `ref` when it has one. Created and existing entries add `id`, `number`, and `title`; failed ones add `title`, `code`, and `error`.
+
+A whole graph of tasks takes one call: items name each other by `ref`, in any order, and each is created after the items it names.
 
 - Valid items save even when others fail. Retry only the failed items.
-- An item's refusal codes include `invalid-item`, `invalid-thread`, `invalid-assignee`, `invalid-after` (an unknown or done task), and `invalid-due`.
+- An item's refusal codes include `invalid-item`, `invalid-thread`, `invalid-assignee`, `invalid-after` (an unknown or done task), `invalid-due`, `empty-step-text`, and `invalid-step-text`.
+- A `ref` that is not letters, digits, `-`, or `_`, or that two items share, refuses with `invalid-ref`.
+- An `"@<ref>"` that names no item, the item itself, an item that failed, or a loop of items refuses with `invalid-after`. So does each item that runs after it.
 - Item flags and `--file` do not mix. With item flags, piped input is ignored.
 - A leading byte order mark, which Windows PowerShell 5.1 writes, is ignored.
 
@@ -325,8 +346,9 @@ Times such as `at` are `[seconds, nanoseconds]` since the Unix epoch.
 Sets a task's status. Starting an assigned task launches its agent, and done starts the ready tasks that wait on it.
 
 ```text
-tsk status <task> <status> [--json] [--compact] [--state-dir <dir>]
-tsk status <task> started [--no-dispatch | --again] [--force]
+tsk status <task>... <status> [--json] [--compact] [--state-dir <dir>]
+tsk status <task>... started [--no-dispatch | --again] [--force]
+tsk status <task> started --reply <text> [--send]
 tsk status <task> done [--clean | --merge]
 tsk status <task> blocked [--why <text>] [--needs <text>] [--option <text>]... [--on <who>]
 tsk status <task> review [--done <text>] [--check <text>]... [--next <text>] [--on <who>]
@@ -340,6 +362,19 @@ When an agent dispatched by tsk runs the command, it acts as that agent. Blocks,
 
 ```sh
 tsk status T12 ready
+```
+
+### Several tasks
+
+`tsk status T12 T205 ready` sets every task named in one save, as one undo on the board. Every task is checked first: an unknown or deleted task refuses the whole set, and nothing changes.
+
+- Output is one `status` line per task, in the order given. `--json` prints a JSON array of [receipts](#receipts).
+- `done` starts what waited on the set, as a single done does.
+- `started` never launches an agent for a set. A task whose start would launch one refuses the set with `would-dispatch`. Start it on its own, or add `--no-dispatch`.
+- `--again`, `--reply`, `--clean`, `--merge`, and the block and review flags take one task.
+
+```sh
+tsk status T12 T205 T202 done
 ```
 
 ### Start
@@ -363,6 +398,19 @@ tsk status T12 ready
 | `--force` | Start even though tasks it runs after are not done |
 
 A launch that fails leaves the task unstarted. `ready` on a blocked task whose dispatched agent still runs sends that agent your replies, as the board does.
+
+`--reply <text>` answers the open block or review and starts the task in one save. The start then sends the record's replies, this one included, as an unblock or send-back does. A second line says whether they went.
+
+| Flag | Meaning |
+| --- | --- |
+| `--reply <text>` | Answer the open block or review, then start. No open record refuses with `not-blocked` |
+| `--send` | With `--reply`: say whether the agent got it. The reply is never sent twice |
+
+A start with `--reply` that would launch the agent refuses with `would-dispatch`: reply with [`tsk reply`](#reply), then start, or add `--no-dispatch`.
+
+```sh
+tsk status T12 started --reply "Use the v2 endpoint" --send
+```
 
 ### Done
 
@@ -440,7 +488,7 @@ tsk status T12 review --done "Opened PR #42" --check "tests pass" --next "docs"
 Changes a task's title, notes, assignee, thread, dispatch base, due date, the tasks it runs after, or who its open block or review waits on. Scope stays as it is: to move a task, add it again in the right scope and archive the old one.
 
 ```text
-tsk edit <task> [--title <title>] [--notes <notes> | --append-notes <text>] [--assignee <name> | --unassign] [--thread <name> | --clear-thread] [--base <branch> | --clear-base] [--due <date> | --clear-due] [--after <task>]... [--clear-after] [--on <who>] [--json] [--compact] [--state-dir <dir>]
+tsk edit <task>... [--title <title>] [--notes <notes> | --append-notes <text>] [--assignee <name> | --unassign] [--thread <name> | --clear-thread] [--base <branch> | --clear-base] [--due <date> | --clear-due] [--after <task>]... [--clear-after] [--on <who>] [--json] [--compact] [--state-dir <dir>]
 ```
 
 | Flag | Meaning |
@@ -465,6 +513,7 @@ tsk edit <task> [--title <title>] [--notes <notes> | --append-notes <text>] [--a
 - `--on` keeps the round, its text, checks, and replies. A task with no open block or review refuses with `not-blocked`.
 - Output is `edited T12 <title>`, plus `assigned T12 to @dana (not an agent profile)` for a person. Repeating the same values is safe.
 - `--append-notes` is not safe to repeat: a second run adds the text again. Read the task before retrying an uncertain result.
+- Several tasks, such as `tsk edit T12 T205 --assignee claude`, change in one save, as one undo on the board. They take `--assignee`, `--unassign`, `--base`, `--clear-base`, `--after`, `--clear-after`, and `--on`. Other flags take one task. Output is one `edited` line per task; `--json` prints a JSON array.
 
 **Refusals:** codes and exits in the [exit contract](#exit-contract).
 
@@ -474,11 +523,12 @@ tsk edit T205 --after T202 --after T12
 
 ## steps
 
-Adds, toggles, renames, moves, or removes one step. [Steps on the board](/docs/steps/).
+Adds, toggles, renames, moves, or removes one step, or checks or unchecks several. [Steps on the board](/docs/steps/).
 
 ```text
 tsk steps <task> add <text> [<place>] [--json] [--compact] [--state-dir <dir>]
 tsk steps <task> toggle <step-short-id> [--json] [--compact] [--state-dir <dir>]
+tsk steps <task> check|uncheck <step-short-id>... [--json] [--compact] [--state-dir <dir>]
 tsk steps <task> rename <step-short-id> <text> [--json] [--compact] [--state-dir <dir>]
 tsk steps <task> move <step-short-id> <place> [--json] [--compact] [--state-dir <dir>]
 tsk steps <task> remove <step-short-id> [--json] [--compact] [--state-dir <dir>]
@@ -492,11 +542,14 @@ Put `--` before step text that starts with `-`, after any flags: `tsk steps T12 
 | --- | --- | --- |
 | `add` | `added <short-id> <text>` | No: adds another step |
 | `toggle` | `toggled <short-id> [x] <text>` | No: flips it back |
+| `check`, `uncheck` | `checked <short-id> [x] <text>` per step | Yes: a step already so stays as it is |
 | `rename` | `renamed <short-id> <text>` | Yes |
 | `move` | `moved <short-id> to <position>/<count> <text>` | Yes |
 | `remove` | `removed <short-id> <text>` | No: refuses the second time |
 
 A moved step keeps its id and its checked state. Read the task before retrying an uncertain result.
+
+`check` and `uncheck` take one or more steps. Every id is checked first: an unknown or ambiguous one refuses, and no step changes.
 
 **Refusals:** codes and exits in the [exit contract](#exit-contract).
 
@@ -506,17 +559,18 @@ tsk steps T12 add "Write the failing test" --first
 
 ## checks
 
-Marks one check of a task's open review round. [Reviewing on the board](/docs/task-page/#review).
+Marks checks of a task's open review round. [Reviewing on the board](/docs/task-page/#review).
 
 ```text
 tsk checks <task> set <n> open|passed|failed [--json] [--compact] [--state-dir <dir>]
+tsk checks <task> set <n>=<state>... [--json] [--compact] [--state-dir <dir>]
 ```
 
-`<n>` is the check's position in the round, from 1, in the order `tsk list T12 --json` prints `checks`.
+`<n>` is the check's position in the round, from 1, in the order `tsk list T12 --json` prints `checks`. Several `<n>=<state>` pairs, such as `1=passed 3=failed`, set together in one save; one unknown position refuses them all.
 
 | Action | Output | Safe to repeat |
 | --- | --- | --- |
-| `set` | `check <n> <state>: <text>` | Yes: a check already in that state stays as it is |
+| `set` | `check <n> <state>: <text>`, one line per check | Yes: a check already in that state stays as it is |
 
 - The output names the check's text. Running `tsk status T12 review --check …` again replaces the list, so a position read earlier may point at another check.
 - The task's status never changes. Approve or send back on the board, or with [`tsk status`](#status).
@@ -648,10 +702,10 @@ tsk clean T12 --json
 Hides a task from the working views. It keeps its status and number, and `tsk list --archived` still shows it.
 
 ```text
-tsk archive <task> [--json] [--compact] [--state-dir <dir>]
+tsk archive <task>... [--json] [--compact] [--state-dir <dir>]
 ```
 
-Output is `archived T12 <title>`. Repeating it is safe.
+Output is `archived T12 <title>`. Repeating it is safe. Several tasks archive in one save, as one undo on the board, with one line each.
 
 **Refusals:** codes and exits in the [exit contract](#exit-contract).
 
@@ -664,10 +718,10 @@ tsk archive T12
 Puts an archived task back in the working views, in its status.
 
 ```text
-tsk unarchive <task> [--json] [--compact] [--state-dir <dir>]
+tsk unarchive <task>... [--json] [--compact] [--state-dir <dir>]
 ```
 
-Output is `unarchived T12 <title>`. Repeating it is safe.
+Output is `unarchived T12 <title>`. Repeating it is safe. Several tasks unarchive in one save, with one line each.
 
 **Refusals:** codes and exits in the [exit contract](#exit-contract).
 
@@ -889,14 +943,14 @@ tsk guide worker
 
 ## Receipts
 
-`--json` on a command that changes tasks prints one JSON object: what changed. `--compact` leaves out its `null` and empty fields. `--compact` without `--json` is a usage error.
+`--json` on a command that changes tasks prints one JSON object: what changed. Given several tasks, `status`, `edit`, `archive`, and `unarchive` print a JSON array instead, one receipt per task in the order given. `--compact` leaves out `null` and empty fields. `--compact` without `--json` is a usage error.
 
 | Command | Fields |
 | --- | --- |
-| `status` | `number`, `status`, `previous`. When they apply: `released` (tasks a done started), `dispatch` (as for `dispatch`), `no_launch` (why an assigned start launched nothing), `delivered`, and `clean` (the `clean` receipt, or `null`) |
+| `status` | `number`, `status`, `previous`. When they apply: `released` (tasks a done started), `dispatch` (as for `dispatch`), `no_launch` (why an assigned start launched nothing), `delivered`, and `clean` (the `clean` receipt, or `null`). With `--reply`: `reply` (`kind`, `by`); with `--send` also `sent` and `send_note` |
 | `edit` | `number`, `status`, `title`, `updated` (the fields changed), and the new value of each changed `assignee`, `thread`, `base`, `due`, `after`, or `on` |
-| `steps` | `number`, `action`, `step` (`short_id`, `text`, `done`), `steps_done`, `steps_total` |
-| `checks` | `number`, `check`, `state`, and every check's `index`, `text`, and `state` |
+| `steps` | `number`, `action`, `step` (`short_id`, `text`, `done`), `steps_done`, `steps_total`. `check` and `uncheck` give `steps`, a list, in place of `step` |
+| `checks` | `number`, `check`, `state`, and every check's `index`, `text`, and `state`. Pairs give `set` (each `check` and `state`) in place of `check` and `state` |
 | `reply` | `number`, `kind` (`block` or `review`), `by`; with `--send`, `sent` and `send_note` |
 | `dispatch` | `number`, `status`, `assignee`, `host`, `session`, `worktree`, `branch`, `base` |
 | `archive`, `unarchive` | `number`, `archived` |
@@ -923,10 +977,10 @@ A refusal prints `tsk <command>: <code>: <message>` on stderr, such as `tsk stat
 
 | Command | Refusal codes |
 | --- | --- |
-| `add` | `empty-title`, `invalid-title`, `unknown-project`, `project-archived`, `unknown-base`, `invalid-due`; in a plan also `invalid-item`, `invalid-thread`, `invalid-assignee`, `invalid-after` |
+| `add` | `empty-title`, `invalid-title`, `unknown-project`, `project-archived`, `unknown-base`, `invalid-due`, `invalid-after`, `empty-step-text`, `invalid-step-text`; in a plan also `invalid-item`, `invalid-ref`, `invalid-thread`, `invalid-assignee` |
 | `list` | `unknown-project` |
 | `status` | `unknown-task`, `soft-deleted-task`, `text-too-long`, `invalid-blocker` |
-| `status … started` | `after-not-done`, `agent-gone`, and the `dispatch` codes `other-host`, `needs-git-project`, `unknown-agent`, `agent-config`, `unknown-base`, `no-default-base`, `host-failed`, `unsafe-state-dir`; on Windows `unsupported-platform` |
+| `status … started` | `after-not-done`, `agent-gone`, `would-dispatch` (several tasks, or `--reply`); with `--reply` also `not-blocked`, `empty-reply`; and the `dispatch` codes `other-host`, `needs-git-project`, `unknown-agent`, `agent-config`, `unknown-base`, `no-default-base`, `host-failed`, `unsafe-state-dir`; on Windows `unsupported-platform` |
 | `status … done --clean` | The `clean` codes except `not-dispatched` and `already-cleaned` |
 | `status … done --merge` | Every `clean` code, with `--merge` |
 | `edit` | `unknown-task`, `soft-deleted-task`, `empty-title`, `invalid-title`, `unknown-base`, `invalid-due`, `invalid-after`, `after-loop`; with `--on` also `not-blocked`, `invalid-blocker`, `text-too-long` |

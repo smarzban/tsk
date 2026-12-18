@@ -562,11 +562,9 @@ pub fn added(result: FlagAddResult, json: bool) -> CliOutput {
                 "project": project,
                 "assignee": assignee.as_ref().map(|assignee| &assignee.name),
                 "assignee_kind": assignee.as_ref().map(|assignee| assignee.kind.name()),
-                "status": status_name(shape.status),
-                "after": shape.after,
-                "steps": added_steps(&shape),
             }),
             project_title,
+            &shape,
         ),
         FlagAddResult::Existing {
             id,
@@ -585,11 +583,9 @@ pub fn added(result: FlagAddResult, json: bool) -> CliOutput {
                 "project": project,
                 "assignee": assignee.as_ref().map(|assignee| &assignee.name),
                 "assignee_kind": assignee.as_ref().map(|assignee| assignee.kind.name()),
-                "status": status_name(shape.status),
-                "after": shape.after,
-                "steps": added_steps(&shape),
             }),
             project_title,
+            &shape,
         ),
         FlagAddResult::Created {
             number,
@@ -621,10 +617,30 @@ fn added_steps(shape: &crate::cli::add::AddedShape) -> Vec<serde_json::Value> {
         .collect()
 }
 
-/// One add outcome as a JSON line, with `project_title` only when the project has one.
-fn added_json(mut value: serde_json::Value, project_title: Option<String>) -> String {
-    if let (Some(title), Some(object)) = (project_title, value.as_object_mut()) {
-        object.insert("project_title".into(), serde_json::json!(title));
+/// One add outcome as a JSON line, with `project_title` only when the project has one, and
+/// `status`, `after`, and `steps` only when the task is not a plain open task, so a plain add
+/// keeps its receipt byte for byte.
+fn added_json(
+    mut value: serde_json::Value,
+    project_title: Option<String>,
+    shape: &crate::cli::add::AddedShape,
+) -> String {
+    if let Some(object) = value.as_object_mut() {
+        if let Some(title) = project_title {
+            object.insert("project_title".into(), serde_json::json!(title));
+        }
+        if shape.status != HumanStatus::Open {
+            object.insert(
+                "status".into(),
+                serde_json::json!(status_name(shape.status)),
+            );
+        }
+        if !shape.after.is_empty() {
+            object.insert("after".into(), serde_json::json!(shape.after));
+        }
+        if !shape.steps.is_empty() {
+            object.insert("steps".into(), serde_json::json!(added_steps(shape)));
+        }
     }
     format!("{value}\n")
 }

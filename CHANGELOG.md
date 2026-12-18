@@ -18,6 +18,11 @@ first added in the same Unreleased section is not an entry: edit that entry inst
 - `--json` on `status`, `edit`, `steps`, `checks`, `reply`, `archive`, `unarchive`, and `dispatch` prints a receipt of the change; `--compact` trims it ([receipts](https://gettsk.sh/docs/cli/#receipts)).
 - `tsk guide worker`, `refine`, and `dispatch` print one part of the agent workflow ([guide](https://gettsk.sh/docs/cli/#guide)).
 - `-h` works as `--help` for every command, and an unknown flag prints a one-line hint, such as `did you mean --thread?`.
+- `tsk add --step`, `--after`, and `--status open|ready` create a task with its steps and prerequisites in one call ([add](https://gettsk.sh/docs/cli/#add)).
+- JSON plans link their own items with `"ref"` and `"after": ["@ref"]`, and take `steps` and `status` ([plans](https://gettsk.sh/docs/cli/#json-plans)).
+- `tsk steps T12 check|uncheck` ticks several steps, safe to repeat; `tsk checks T12 set 1=passed 2=failed` marks several checks at once ([steps](https://gettsk.sh/docs/cli/#steps)).
+- `tsk status`, `edit`, `archive`, and `unarchive` take several tasks, changed in one save and undone as one ([several tasks](https://gettsk.sh/docs/cli/#several-tasks)).
+- `tsk status T12 started --reply "…"` answers a block or review and starts the task in one call ([start](https://gettsk.sh/docs/cli/#start)).
 
 ### Changed
 

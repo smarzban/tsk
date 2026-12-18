@@ -701,13 +701,16 @@ pub fn run_many_with_host(
     })
 }
 
+/// A task a multi-task verb found, with the address that named it.
+type Named = (Arc<Task>, TaskAddress);
+
 /// Every task `targets` names, once each in the order given, with the address that named it.
 /// An unknown or deleted task refuses the whole set.
 fn find_all(
     state: &DomainState,
     targets: &[TaskAddress],
-) -> Result<Vec<(Arc<Task>, TaskAddress)>, (StatusError, TaskAddress)> {
-    let mut found: Vec<(Arc<Task>, TaskAddress)> = Vec::new();
+) -> Result<Vec<Named>, (StatusError, TaskAddress)> {
+    let mut found: Vec<Named> = Vec::new();
     for target in targets {
         let Some(task) = state.tasks().iter().find(|task| target.matches(task)) else {
             return Err((StatusError::UnknownTask, *target));

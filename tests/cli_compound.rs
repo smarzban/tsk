@@ -163,11 +163,12 @@ fn add_creates_steps_prerequisites_and_ready_in_one_call() {
     assert_eq!(temp.after(number), vec![first]);
     assert_eq!(task["steps"].as_array().map(Vec::len), Some(2));
 
-    // `--compact` leaves out the empty lists of a plain add.
-    let plain = temp.json(&["add", "-t", "Plain", "--desk", "--json", "--compact"]);
-    assert_eq!(plain["status"], "open");
+    // A plain add keeps its receipt: no status, after, or steps keys.
+    let plain = temp.json(&["add", "-t", "Plain", "--desk", "--json"]);
     assert!(
-        plain.get("after").is_none() && plain.get("steps").is_none(),
+        plain.get("status").is_none()
+            && plain.get("after").is_none()
+            && plain.get("steps").is_none(),
         "{plain}"
     );
 }
