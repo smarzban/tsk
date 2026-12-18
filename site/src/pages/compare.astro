@@ -14,7 +14,6 @@ const HEADING = 'Best terminal task boards and CLI task managers for coding agen
 const TOOLS = [
   {
     name: 'tsk',
-    href: 'https://www.gettsk.sh/',
     interface: 'TUI for you, CLI with JSON output for agents',
     where: '~/.tsk (macOS, Linux) or %LOCALAPPDATA%\\tsk (Windows), optional git backup to a private repository',
     agents:
@@ -22,49 +21,42 @@ const TOOLS = [
   },
   {
     name: 'Backlog.md',
-    href: 'https://github.com/MrLesk/Backlog.md',
     interface: 'CLI, terminal kanban board, local web UI',
     where: 'Markdown files in a backlog folder in your repository',
     agents: 'Writes its workflow into AGENTS.md and CLAUDE.md, JSON output for scripts',
   },
   {
     name: 'Beads',
-    href: 'https://github.com/gastownhall/beads',
     interface: 'CLI (bd)',
     where: 'Dolt database in .beads in your repository, syncs through Dolt remotes',
     agents: 'Built for coding agents: setup for Claude Code, Codex, and Cursor, JSON output, MCP server',
   },
   {
     name: 'Kanbn',
-    href: 'https://kanbn.io/',
     interface: 'CLI kanban board, VS Code extension',
     where: 'Markdown files in .kanbn in your repository',
     agents: 'MCP server from a community project (kanbn-mcp)',
   },
   {
     name: 'Taskwarrior',
-    href: 'https://taskwarrior.org/',
     interface: 'CLI',
     where: 'SQLite database in your task directory, optional sync server',
     agents: 'None stated, JSON export',
   },
   {
     name: 'dstask',
-    href: 'https://github.com/naggie/dstask',
     interface: 'CLI',
     where: 'YAML files in a ~/.dstask git repository, syncs with git',
     agents: 'None stated',
   },
   {
     name: 'Dooit',
-    href: 'https://github.com/dooit-org/dooit',
     interface: 'TUI',
     where: 'SQLite database in your user data folder',
     agents: 'None stated',
   },
   {
     name: 'taskbook',
-    href: 'https://taskbook.sh/',
     interface: 'TUI, plus a CLI mode for scripts',
     where: '~/.taskbook on your disk, optional end-to-end encrypted sync server',
     agents: 'MCP server (tb --mcp)',
@@ -87,7 +79,7 @@ const jsonLd = {
       '@type': 'ListItem',
       position: i + 1,
       name: tool.name,
-      url: tool.href,
+      ...(tool.name === 'tsk' && { url: `${SITE}/` }),
     })),
   },
 };
@@ -159,11 +151,7 @@ const jsonLd = {
         {
           TOOLS.map((tool) => (
             <tr>
-              <th scope="row">
-                <a href={tool.href} rel="noopener noreferrer">
-                  {tool.name}
-                </a>
-              </th>
+              <th scope="row">{tool.name}</th>
               <td>{tool.interface}</td>
               <td>{tool.where}</td>
               <td>{tool.agents}</td>

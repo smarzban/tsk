@@ -210,15 +210,15 @@ test("privacy page keeps the host unnamed and makes no retention claim", async (
 
 const COMPARED = ["tsk", "Backlog.md", "Beads", "Kanbn", "Taskwarrior", "dstask", "Dooit", "taskbook"];
 
-test("compare table lists exactly the approved tools, each linked and licensed", async () => {
+test("compare table lists exactly the approved tools, unlinked and licensed", async () => {
   ensureDist();
   const html = await read(join(distDir, "compare/index.html"));
   const table = html.match(/<h2 id="comparison">[\s\S]*?<table class="table-wide">([\s\S]*?)<\/table>/)?.[1];
   assert.ok(table, "compare page has a comparison table");
   const head = [...table.matchAll(/<th scope="col">([^<]+)<\/th>/g)].map((m) => m[1]);
   assert.deepEqual(head, ["Tool", "Interface", "Where tasks live", "Agent support", "License"]);
-  const rows = [...table.matchAll(/<th scope="row"><a href="(https:[^"]+)"[^>]*>([^<]+)<\/a><\/th>/g)];
-  assert.deepEqual(rows.map((m) => m[2].trim()), COMPARED);
+  const rows = [...table.matchAll(/<th scope="row">([^<]+)<\/th>/g)];
+  assert.deepEqual(rows.map((m) => m[1].trim()), COMPARED);
   assert.equal([...table.matchAll(/<tr>/g)].length, COMPARED.length + 1, "only the header and one row per tool");
   assert.equal([...table.matchAll(/<td>MIT<\/td>/g)].length, COMPARED.length);
   assert.match(html, /<div class="table-scroll" role="region"/);
@@ -247,6 +247,13 @@ test("compare page keeps to the agreed scope, structure, and links", async () =>
   for (const href of ["/", "/docs/", "/docs/agents/", "/docs/install/", "/docs/storage/"]) {
     assert.ok(article.includes(`href="${href}"`), `compare article links ${href}`);
   }
+  const external = [...article.matchAll(/href="(https?:[^"]+)"/g)].map((m) => m[1]);
+  assert.deepEqual(external, ["https://github.com/smarzban/tsk/issues"], "compare links no other tool");
+  const ld = jsonLdBlocks(html)[0];
+  assert.deepEqual(
+    ld.mainEntity.itemListElement.filter((item) => item.url).map((item) => item.url),
+    ["https://www.gettsk.sh/"],
+  );
   const lede = article.match(/<p class="info-lede">([\s\S]*?)<\/p>/)?.[1];
   assert.ok(lede, "compare has an opening paragraph");
   const words = lede.replace(/<[^>]+>/g, " ").trim().split(/\s+/).length;
