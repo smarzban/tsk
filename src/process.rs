@@ -242,6 +242,7 @@ mod platform {
             }
         }
         let mut exit = ExitWatch::new(child.id());
+        let mut exited = false;
         loop {
             for pipe in [&mut stdout, &mut stderr] {
                 match pipe.drain(limit) {
@@ -250,7 +251,14 @@ mod platform {
                     Err(error) => return Waited::Failed(error),
                 }
             }
-            match child.try_wait() {
+            // The kernel reports an exit a moment before the child can be reaped (macOS posts
+            // NOTE_EXIT first), and reports it once: after that report, wait for the reap.
+            let reaped = if exited {
+                child.wait().map(Some)
+            } else {
+                child.try_wait()
+            };
+            match reaped {
                 Ok(Some(status)) => {
                     // Everything the child wrote before exiting is already in the pipes.
                     for pipe in [&mut stdout, &mut stderr] {
@@ -277,8 +285,9 @@ mod platform {
                 .into_iter()
                 .filter_map(|pipe| pipe.fd())
                 .collect();
-            if let Err(error) = exit.block(&fds, deadline - now) {
-                return Waited::Failed(error);
+            match exit.block(&fds, deadline - now) {
+                Ok(seen) => exited = seen,
+                Err(error) => return Waited::Failed(error),
             }
         }
     }
@@ -416,8 +425,9 @@ mod platform {
         }
 
         /// Block until a pipe in `fds` is readable or closed, the child exits, or `timeout`
-        /// passes. An interrupted wait returns early; the caller loops.
-        fn block(&mut self, fds: &[RawFd], timeout: Duration) -> io::Result<()> {
+        /// passes. An interrupted wait returns early; the caller loops. `Ok(true)` when the
+        /// kernel reported the child's exit.
+        fn block(&mut self, fds: &[RawFd], timeout: Duration) -> io::Result<bool> {
             match self {
                 #[cfg(target_os = "macos")]
                 Self::Kqueue(queue) => {
@@ -449,7 +459,13 @@ mod platform {
                             events.len() as libc::c_int,
                             &wait,
                         );
-                        interrupted_is_ok(ready)
+                        interrupted_is_ok(ready)?;
+                        let ready = usize::try_from(ready).unwrap_or(0).min(events.len());
+                        Ok(events[..ready].iter().any(|event| {
+                            event.filter == libc::EVFILT_PROC
+                                && event.flags & libc::EV_ERROR == 0
+                                && event.fflags & libc::NOTE_EXIT != 0
+                        }))
                     }
                 }
                 #[cfg(target_os = "linux")]
@@ -464,7 +480,8 @@ mod platform {
                             revents: 0,
                         })
                         .collect();
-                    poll(&mut watched, timeout)
+                    poll(&mut watched, timeout)?;
+                    Ok(watched.last().is_some_and(|pidfd| pidfd.revents != 0))
                 }
                 Self::Interval(interval) => {
                     let mut watched: Vec<libc::pollfd> = fds
@@ -477,7 +494,8 @@ mod platform {
                         .collect();
                     let wait = timeout.min(*interval);
                     *interval = (*interval * 2).min(LAST_INTERVAL);
-                    poll(&mut watched, wait)
+                    poll(&mut watched, wait)?;
+                    Ok(false)
                 }
             }
         }
@@ -899,6 +917,38 @@ mod tests {
         assert!(output.status.success());
         assert!(took < Duration::from_secs(10), "{took:?}");
         assert!(lingering, "the grandchild should still hold stdout");
+    }
+
+    /// Many short Git processes, in parallel, whose stdout a sleeping sibling keeps open: no
+    /// end-of-file arrives, so each return rests on the exit report alone. macOS reports an
+    /// exit a moment before the child can be reaped; a wait that then slept on stalled to
+    /// its deadline.
+    #[test]
+    fn every_exit_is_seen_while_a_grandchild_keeps_stdout_open() {
+        let threads: Vec<_> = (0..8)
+            .map(|thread| {
+                std::thread::spawn(move || {
+                    for round in 0..40 {
+                        let started = Instant::now();
+                        let output = output(
+                            &mut sh("sleep 8 & exec git --version"),
+                            "sh",
+                            Duration::from_secs(20),
+                        )
+                        .expect("run");
+                        assert!(output.status.success());
+                        let took = started.elapsed();
+                        assert!(
+                            took < Duration::from_secs(5),
+                            "thread {thread} round {round} took {took:?}"
+                        );
+                    }
+                })
+            })
+            .collect();
+        for thread in threads {
+            thread.join().expect("thread");
+        }
     }
 
     #[test]
