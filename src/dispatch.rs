@@ -789,6 +789,18 @@ pub trait DispatchHost {
     }
     /// Wait between remote-branch checks after a merge. Only the real host sleeps.
     fn pause(&mut self, _duration: Duration) {}
+    /// Whether GitHub deletes a merged pull request's branch in `project`'s repository
+    /// (`deleteBranchOnMerge`): `None` when the host cannot say.
+    fn delete_branch_on_merge(&mut self, _project: &Path) -> Option<bool> {
+        None
+    }
+    /// Keep `pr`, which GitHub just showed merged, for the next [`Self::pull_request`] of
+    /// `branch` in `project`: the cleanup after a merge then needs neither a fetch nor gh.
+    fn note_merged(&mut self, _project: &Path, _branch: &str, _pr: &PullRequest) {}
+    /// Whether a merged pull request of `branch` waits for its cleanup ([`Self::note_merged`]).
+    fn merge_noted(&self, _project: &Path, _branch: &str) -> bool {
+        false
+    }
     /// Start a cleanup card's PR lookup off the event loop. This default runs inline.
     fn begin_pr_probe(&mut self, project: &Path, branch: &str) -> PrProbe
     where
@@ -1155,7 +1167,17 @@ pub struct SystemDispatchHost {
     /// Where in Rex tsk runs (`REX_BLOCK`, `REX_SESSION`): a dispatch opens its tab in that
     /// session.
     rex_here: rex::RexHere,
+    /// Pull requests a merge just saw merged, by project and branch, until the cleanup after
+    /// it looks them up once ([`DispatchHost::note_merged`]). Shared with the clones that run
+    /// merges and cleanups off the event loop.
+    merged: MergedPrs,
+    /// Each repository's `deleteBranchOnMerge`, once gh answered it.
+    delete_on_merge: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<PathBuf, bool>>>,
 }
+
+/// [`SystemDispatchHost::merged`].
+type MergedPrs =
+    std::sync::Arc<std::sync::Mutex<std::collections::HashMap<(PathBuf, String), PullRequest>>>;
 
 impl SystemDispatchHost {
     pub fn in_state_dir(state_dir: impl Into<PathBuf>) -> Self {
@@ -1166,6 +1188,8 @@ impl SystemDispatchHost {
             rex_pending: std::collections::HashMap::new(),
             rex: PathBuf::from("rex"),
             rex_here: rex::RexHere::default(),
+            merged: MergedPrs::default(),
+            delete_on_merge: std::sync::Arc::default(),
         }
     }
 
@@ -1553,7 +1577,10 @@ impl DispatchHost for SystemDispatchHost {
         dispatch: &Dispatch,
         host_kind: HostKind,
     ) -> Result<CleanupInspection, String> {
-        system_inspect_cleanup(project, dispatch, (host_kind, &self.rex), true)
+        // GitHub just showed this branch's pull request merged: the branch is deleted only at
+        // that PR's head ([`pr::pr_merged_deletion`]), which needs no fresh remote refs.
+        let fetch = !self.merge_noted(project, &dispatch.branch);
+        system_inspect_cleanup(project, dispatch, (host_kind, &self.rex), fetch)
     }
 
     fn inspect_cleanup_cached(
@@ -1664,7 +1691,44 @@ impl DispatchHost for SystemDispatchHost {
     }
 
     fn pull_request(&mut self, project: &Path, branch: &str) -> PrLookup {
-        pr::system_pull_request(&self.gh, project, branch)
+        let noted = self
+            .merged
+            .lock()
+            .ok()
+            .and_then(|mut merged| merged.remove(&(project.to_path_buf(), branch.to_string())));
+        match noted {
+            Some(pr) => Ok(Some(pr)),
+            None => pr::system_pull_request(&self.gh, project, branch),
+        }
+    }
+
+    fn note_merged(&mut self, project: &Path, branch: &str, pr: &PullRequest) {
+        if let Ok(mut merged) = self.merged.lock() {
+            merged.insert((project.to_path_buf(), branch.to_string()), pr.clone());
+        }
+    }
+
+    fn merge_noted(&self, project: &Path, branch: &str) -> bool {
+        self.merged
+            .lock()
+            .is_ok_and(|merged| merged.contains_key(&(project.to_path_buf(), branch.to_string())))
+    }
+
+    fn delete_branch_on_merge(&mut self, project: &Path) -> Option<bool> {
+        let known = |cache: &std::collections::HashMap<PathBuf, bool>| cache.get(project).copied();
+        if let Some(known) = self
+            .delete_on_merge
+            .lock()
+            .ok()
+            .and_then(|cache| known(&cache))
+        {
+            return Some(known);
+        }
+        let answer = pr::system_delete_branch_on_merge(&self.gh, project)?;
+        if let Ok(mut cache) = self.delete_on_merge.lock() {
+            cache.insert(project.to_path_buf(), answer);
+        }
+        Some(answer)
     }
 
     fn merge_pull_request(
@@ -5465,6 +5529,11 @@ mod tests {
         labels: Vec<(String, String)>,
         /// Workspace closes and git worktree removals, in the order they ran.
         events: Vec<&'static str>,
+        /// What fake gh says of the repository's `deleteBranchOnMerge`; unknown when unset.
+        delete_on_merge: Option<bool>,
+        /// Remote-branch checks after a merge, and the waits between them.
+        remote_checks: usize,
+        pauses: usize,
     }
 
     impl DispatchHost for FakeHost {
@@ -5730,7 +5799,16 @@ mod tests {
         }
 
         fn remote_branch_exists(&mut self, _: &Path, _: &str, _: &str) -> Result<bool, String> {
+            self.remote_checks += 1;
             Ok(true)
+        }
+
+        fn pause(&mut self, _: Duration) {
+            self.pauses += 1;
+        }
+
+        fn delete_branch_on_merge(&mut self, _: &Path) -> Option<bool> {
+            self.delete_on_merge
         }
 
         fn root_pane(&mut self, id: &str) -> Result<String, crate::dispatch::RootPaneError> {
@@ -11430,6 +11508,280 @@ mod tests {
             assert_eq!(outcome.remote_branch_left, Some(true));
         }
         fs::remove_dir_all(path).expect("cleanup");
+    }
+
+    /// A repository whose merged branches GitHub keeps needs no grace for it to delete one:
+    /// one look at the remote. A repository that deletes them, or one gh cannot say of, keeps
+    /// the bounded wait.
+    #[test]
+    fn a_merge_waits_for_github_to_delete_the_branch_only_where_it_does() {
+        let (path, profiles) = profiles();
+        let (mut state, id) = task();
+        let mut launch = FakeHost {
+            git: true,
+            ..FakeHost::default()
+        };
+        run_with_host(
+            &mut state,
+            id,
+            &profiles,
+            false,
+            HostKind::Herdr,
+            &mut launch,
+        )
+        .expect("dispatch");
+        let row = merge_row_for(&state, id);
+        for (setting, checks, pauses) in [(Some(false), 1, 0), (Some(true), 4, 3), (None, 4, 3)] {
+            let mut host = FakeHost {
+                pr: Some(pr_lookup(pr::PrState::Open, "abc")),
+                tip: Some("abc".into()),
+                delete_on_merge: setting,
+                ..FakeHost::default()
+            };
+            let outcome = pr::merge_row(&mut host, &row, MergeMethod::Squash).expect("merged");
+            assert_eq!(outcome.remote_branch_left, Some(true), "{setting:?}");
+            assert_eq!(
+                (host.remote_checks, host.pauses),
+                (checks, pauses),
+                "{setting:?}"
+            );
+        }
+        fs::remove_dir_all(path).expect("cleanup");
+    }
+
+    /// `git` in `dir`, which must succeed; its trimmed stdout.
+    #[cfg(unix)]
+    fn git_ok(dir: &Path, args: &[&str]) -> String {
+        let output = Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(["-c", "user.email=t@t", "-c", "user.name=t"])
+            .args(args)
+            .output()
+            .expect("git");
+        assert!(output.status.success(), "{args:?}: {output:?}");
+        String::from_utf8_lossy(&output.stdout).trim().to_string()
+    }
+
+    /// A real repository with a bare `origin`, a dispatch worktree whose branch holds one
+    /// pushed commit (only GitHub's word says it merged, as after a squash), the task with
+    /// its record, and a fake `gh` that logs each call to `gh.log`: its PR is open until
+    /// `gh pr merge` runs, and the repository keeps merged branches.
+    #[cfg(unix)]
+    fn merged_by_gh(name: &str) -> (PathBuf, PathBuf, DomainState, Uuid, SystemDispatchHost) {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!(
+            "tsk-dispatch-merge-{name}-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let (origin, project) = (root.join("origin.git"), root.join("repo"));
+        fs::create_dir_all(&origin).expect("origin");
+        fs::create_dir_all(&project).expect("project");
+        git_ok(&origin, &["init", "-q", "--bare", "-b", "main"]);
+        git_ok(&project, &["init", "-q", "-b", "main"]);
+        git_ok(&project, &["commit", "-q", "--allow-empty", "-m", "init"]);
+        git_ok(
+            &project,
+            &["remote", "add", "origin", &origin.to_string_lossy()],
+        );
+        git_ok(&project, &["push", "-q", "-u", "origin", "main"]);
+        let mut state = DomainState::new();
+        let id = state
+            .create_assigned(
+                "Merge me",
+                None,
+                TaskScope::Project {
+                    path: project.to_string_lossy().into_owned(),
+                },
+                ProvenanceOrigin::Manual,
+                None,
+                Some("implementer".into()),
+            )
+            .expect("task");
+        state.assign_numbers_for_persistence();
+        let branch = "tsk/t1-merge-me".to_string();
+        let worktree = root
+            .join("worktrees/repo")
+            .join(herdr_worktree_directory(&branch));
+        git_ok(
+            &project,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                &branch,
+                &worktree.to_string_lossy(),
+                "origin/main",
+            ],
+        );
+        git_ok(&worktree, &["commit", "-q", "--allow-empty", "-m", "work"]);
+        git_ok(&worktree, &["push", "-q", "origin", &branch]);
+        let tip = git_ok(&worktree, &["rev-parse", "HEAD"]);
+        // Nothing fetched yet: a fetch by the cleanup would leave FETCH_HEAD behind.
+        let _ = fs::remove_file(project.join(".git/FETCH_HEAD"));
+        state
+            .record_dispatch(
+                id,
+                Dispatch {
+                    argv: vec!["runner".into()],
+                    worktree: worktree.to_string_lossy().into_owned(),
+                    branch,
+                    base: Some("origin/main".into()),
+                    base_ref: Some("refs/remotes/origin/main".into()),
+                    base_commit: None,
+                    base_remote: Some("origin".into()),
+                    host: AgentHost::Herdr,
+                    session: "w1".into(),
+                    at: SystemTime::now(),
+                    cleaned: false,
+                },
+            )
+            .expect("record");
+        let gh = root.join("gh");
+        fs::write(
+            &gh,
+            format!(
+                "#!/bin/sh\ndir=\"$(dirname \"$0\")\"\nprintf '%s\\n' \"$*\" >> \"$dir/gh.log\"\n\
+                 case \"$1 $2\" in\n\
+                 'pr view') if [ -e \"$dir/merged\" ]; then state=MERGED; else state=OPEN; fi; \
+                 printf '{{\"number\":42,\"url\":\"u\",\"state\":\"%s\",\"headRefOid\":\"{tip}\",\
+                 \"baseRefName\":\"main\"}}' \"$state\" ;;\n\
+                 'pr merge') touch \"$dir/merged\" ;;\n\
+                 'repo view') printf '{{\"deleteBranchOnMerge\":false}}' ;;\n\
+                 *) exit 1 ;;\n\
+                 esac\n"
+            ),
+        )
+        .expect("gh");
+        fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).expect("chmod");
+        let host = SystemDispatchHost::in_state_dir(root.join("state")).with_gh(&gh);
+        (root, project, state, id, host)
+    }
+
+    #[cfg(unix)]
+    fn merge_it(state: &DomainState, id: Uuid, project: &Path, host: &mut SystemDispatchHost) {
+        let row = MergeRow {
+            task_id: id,
+            number: 1,
+            project: project.to_path_buf(),
+            record: state
+                .get(id)
+                .and_then(|task| task.dispatch.clone())
+                .expect("record"),
+        };
+        let outcome = pr::merge_row(host, &row, MergeMethod::Squash).expect("merged");
+        assert_eq!(
+            outcome.remote_branch_left,
+            Some(true),
+            "the branch stays on origin"
+        );
+    }
+
+    /// `--merge` then cleanup, as `tsk clean T12 --merge` runs them: the merge already saw the
+    /// PR merged, so the cleanup asks gh nothing and fetches nothing, still checks the worktree
+    /// for uncommitted work, and deletes the branch only at the merged head.
+    #[cfg(unix)]
+    #[test]
+    fn a_cleanup_after_a_merge_reuses_the_merged_pr_and_still_checks_the_worktree() {
+        let (root, project, mut state, id, mut host) = merged_by_gh("reuse");
+        merge_it(&state, id, &project, &mut host);
+        let log = fs::read_to_string(root.join("gh.log")).expect("gh log");
+        assert_eq!(log.matches("pr view").count(), 2, "{log}");
+        assert_eq!(log.matches("repo view").count(), 1, "{log}");
+        assert_eq!(log.matches("pr merge").count(), 1, "{log}");
+
+        // Uncommitted work refuses, whatever the merge said.
+        let record = state
+            .get(id)
+            .and_then(|task| task.dispatch.clone())
+            .expect("record");
+        let worktree = PathBuf::from(&record.worktree);
+        fs::write(worktree.join("notes.txt"), "draft").expect("draft");
+        assert_eq!(
+            clean_with_host(&mut state, id, HostKind::Standalone, &mut host)
+                .expect_err("dirty")
+                .code(),
+            CleanupError::DirtyWorktree.code()
+        );
+        assert!(worktree.exists());
+
+        fs::remove_file(worktree.join("notes.txt")).expect("tidy");
+        let result =
+            clean_with_host(&mut state, id, HostKind::Standalone, &mut host).expect("cleaned");
+        assert_eq!(result.worktree, WorktreeCleanup::Removed);
+        assert_eq!(result.branch, BranchCleanup::Removed);
+        assert!(!worktree.exists());
+        let log = fs::read_to_string(root.join("gh.log")).expect("gh log");
+        assert_eq!(log.matches("pr view").count(), 2, "no third lookup: {log}");
+        assert!(
+            !project.join(".git/FETCH_HEAD").exists(),
+            "the cleanup fetched nothing"
+        );
+        let branches = git_ok(&project, &["branch", "--list", &record.branch]);
+        assert!(branches.is_empty(), "{branches}");
+        fs::remove_dir_all(root).expect("cleanup");
+    }
+
+    /// A commit added to the branch after the merge is never deleted: the cleanup compares the
+    /// branch with the merged head and keeps it.
+    #[cfg(unix)]
+    #[test]
+    fn a_commit_added_after_the_merge_keeps_the_branch() {
+        let (root, project, mut state, id, mut host) = merged_by_gh("race");
+        merge_it(&state, id, &project, &mut host);
+        let record = state
+            .get(id)
+            .and_then(|task| task.dispatch.clone())
+            .expect("record");
+        let worktree = PathBuf::from(&record.worktree);
+        git_ok(&worktree, &["commit", "-q", "--allow-empty", "-m", "late"]);
+        let late = git_ok(&worktree, &["rev-parse", "HEAD"]);
+        let result =
+            clean_with_host(&mut state, id, HostKind::Standalone, &mut host).expect("cleaned");
+        assert_eq!(result.branch, BranchCleanup::Kept);
+        assert_eq!(
+            result.branch_reason,
+            Some(BranchRetentionReason::PrMergedNewerCommits)
+        );
+        assert_eq!(
+            git_ok(
+                &project,
+                &["rev-parse", &format!("refs/heads/{}", record.branch)]
+            ),
+            late
+        );
+        fs::remove_dir_all(root).expect("cleanup");
+    }
+
+    /// The branch deletion is pinned to the tip it checked: a branch that moved since is kept.
+    #[cfg(unix)]
+    #[test]
+    fn a_branch_deleted_at_its_checked_tip_survives_a_commit_made_since() {
+        let (root, project, state, id, _) = merged_by_gh("pinned");
+        let record = state
+            .get(id)
+            .and_then(|task| task.dispatch.clone())
+            .expect("record");
+        let reference = format!("refs/heads/{}", record.branch);
+        let checked = git_ok(&project, &["rev-parse", &reference]);
+        git_ok(
+            &PathBuf::from(&record.worktree),
+            &["commit", "-q", "--allow-empty", "-m", "late"],
+        );
+        let late = git_ok(&project, &["rev-parse", &reference]);
+        assert_eq!(
+            delete_exact_tip(&project, &reference, &checked).expect("answered"),
+            BranchDeletion::Kept(BranchRetentionReason::Advanced)
+        );
+        assert_eq!(git_ok(&project, &["rev-parse", &reference]), late);
+        // At the tip it has now, it goes.
+        assert_eq!(
+            delete_exact_tip(&project, &reference, &late).expect("answered"),
+            BranchDeletion::Removed
+        );
+        fs::remove_dir_all(root).expect("cleanup");
     }
 
     #[test]
