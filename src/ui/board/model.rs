@@ -2481,6 +2481,7 @@ impl BoardModel {
             self.cleanup_prompt = None;
             self.dispatch_prompt = None;
             self.block_card = None;
+            self.launch_card = None;
             if cleanup {
                 self.clear_message();
             }
@@ -8033,6 +8034,25 @@ mod tests {
             unmerged: Vec::new(),
             workspaces: Vec::new(),
         }
+    }
+
+    /// Closing the popup closes the launch card with it: a card left behind would still
+    /// paint and take the arrows while the board reads as `Normal`.
+    #[test]
+    fn closing_the_popup_closes_the_launch_card() {
+        let mut model = BoardModel::from_domain(&DomainState::new(), None);
+        model.launch_card = Some(super::super::launch_card::LaunchPrompt::new(
+            PathBuf::from("/repos/archived"),
+            None,
+        ));
+        model.popup = BoardPopup::LaunchCard;
+        assert_eq!(model.input_mode(), BoardInputMode::LaunchCard);
+        model.close_popup();
+        assert_eq!(model.input_mode(), BoardInputMode::Normal);
+        assert!(
+            model.launch_card().is_none(),
+            "the card closed with the popup"
+        );
     }
 
     /// A task-page save lands only when every field it staged is in the domain, its `after`
