@@ -17,7 +17,7 @@ import { fileURLToPath } from 'node:url';
 import { rolldown } from 'rolldown';
 
 const DOCS_CHUNK_RE =
-  /^(DocsSearch|MobileMenuToggle|MobileTableOfContents|TableOfContents|Page)\.astro_astro_type_script_index_\d+_lang\.[^.]+\.js$/;
+  /^(DocsHead|DocsSearch|MobileMenuToggle|MobileTableOfContents|TableOfContents|Page)\.astro_astro_type_script_index_\d+_lang\.[^.]+\.js$/;
 const MODULE_SCRIPT_RE = /<script type="module" src="\/_astro\/([^"]+\.js)"><\/script>/g;
 const PRINT_LINK_RE = /<link rel="stylesheet" href="\/_astro\/(print\.[^"]+\.css)" media="print"\s*\/?>/g;
 const VIRTUAL_ENTRY = '\0tsk-docs-bundle';
@@ -88,7 +88,11 @@ export function optimizeDocs() {
         const supersededFiles = new Set([...droppedChunks, ...printCssFiles]);
 
         if (entryChunks.size > 0) {
-          const ordered = [...entryChunks].sort();
+          const ordered = [...entryChunks].sort((a, b) => {
+            const aHead = a.startsWith('DocsHead.') ? 0 : 1;
+            const bHead = b.startsWith('DocsHead.') ? 0 : 1;
+            return aHead - bHead || a.localeCompare(b);
+          });
           const entrySource = ordered
             .map((name) => `import ${JSON.stringify(join(astroDir, name))};`)
             .join('\n');

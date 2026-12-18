@@ -188,7 +188,8 @@
 
 .sl-markdown-content .tsk-code pre {
   margin: 0;
-  padding: 1rem 1.25rem;
+  padding-block: 1rem;
+  padding-inline: 1.25rem 4.5rem;
   border: 1px solid var(--sl-color-gray-5);
   border-radius: 4px;
   background: var(--sl-color-bg-nav);
@@ -217,7 +218,7 @@
 .tsk-code-copy {
   position: absolute;
   top: 0.5rem;
-  right: 0.5rem;
+  inset-inline-end: 0.5rem;
   padding: 0.22rem 0.5rem;
   border: 1px solid var(--sl-color-gray-5);
   border-radius: 3px;

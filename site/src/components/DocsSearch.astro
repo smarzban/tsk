@@ -54,6 +54,10 @@
         <input
           type="search"
           class="tsk-search-input"
+          role="combobox"
+          aria-autocomplete="list"
+          aria-controls="tsk-search-results"
+          aria-expanded="false"
           placeholder="Search docs…"
           autocomplete="off"
           autocorrect="off"
@@ -66,26 +70,22 @@
         </button>
       </div>
       <div class="tsk-search-status" role="status" aria-live="polite"></div>
-      <div class="tsk-search-results" role="listbox" aria-label="Search results"></div>
+      <div
+        id="tsk-search-results"
+        class="tsk-search-results"
+        role="listbox"
+        aria-label="Search results"
+      >
+      </div>
     </div>
   </dialog>
 </tsk-search>
 
 <script>
   import '../lib/code-copy.js';
+  import { decodeEntities, safeUrl } from '../lib/search-helpers.js';
 
   const IDLE_HINT = 'Type to search · ↑↓ move · ↵ open · esc close';
-
-  function decodeEntities(str) {
-    return str
-      .replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCodePoint(parseInt(h, 16)))
-      .replace(/&#(\d+);/g, (_, d) => String.fromCodePoint(Number(d)))
-      .replace(/&lt;/g, '<')
-      .replace(/&gt;/g, '>')
-      .replace(/&quot;/g, '"')
-      .replace(/&apos;/g, "'")
-      .replace(/&amp;/g, '&');
-  }
 
   function appendExcerpt(target, html) {
     if (!html) return;
@@ -106,13 +106,6 @@
     }
   }
 
-  function safeUrl(url) {
-    if (typeof url === 'string' && (url.startsWith('/') || /^https?:\/\//i.test(url))) {
-      return url.replace(/\/index\.html(#.*)?$/, '/$1');
-    }
-    return '/';
-  }
-
   function isEditable(el) {
     return (
       el instanceof HTMLElement &&
@@ -129,7 +122,7 @@
       const dialog = this.querySelector('dialog');
       const input = this.querySelector('.tsk-search-input');
       const status = this.querySelector('.tsk-search-status');
-      const resultsEl = this.querySelector('.tsk-search-results');
+      const resultsEl = this.querySelector('#tsk-search-results');
       if (!openBtn || !dialog || !input || !status || !resultsEl) return;
 
       const isApple = /(Mac|iPhone|iPod|iPad)/i.test(navigator.platform || navigator.userAgent);
@@ -161,20 +154,34 @@
       const setActive = (index) => {
         if (active >= 0 && items[active]) {
           items[active].classList.remove('is-active');
-          items[active].removeAttribute('aria-selected');
+          items[active].setAttribute('aria-selected', 'false');
         }
         active = items.length ? ((index % items.length) + items.length) % items.length : -1;
         if (active >= 0 && items[active]) {
           items[active].classList.add('is-active');
           items[active].setAttribute('aria-selected', 'true');
+          input.setAttribute('aria-activedescendant', items[active].id);
           items[active].scrollIntoView({ block: 'nearest' });
+        } else {
+          input.removeAttribute('aria-activedescendant');
         }
       };
 
-      const makeItem = (href, title, excerpt, cls, pathText) => {
+      const clearResults = (message) => {
+        resultsEl.replaceChildren();
+        items = [];
+        active = -1;
+        input.setAttribute('aria-expanded', 'false');
+        input.removeAttribute('aria-activedescendant');
+        status.textContent = message;
+      };
+
+      const makeItem = (id, href, title, excerpt, cls, pathText) => {
         const a = document.createElement('a');
+        a.id = id;
         a.className = `tsk-sr-item ${cls}`;
         a.setAttribute('role', 'option');
+        a.setAttribute('aria-selected', 'false');
         a.href = safeUrl(href);
 
         const head = document.createElement('span');
@@ -204,10 +211,7 @@
         const mySeq = ++seq;
         const q = input.value.trim();
         if (!q) {
-          resultsEl.replaceChildren();
-          items = [];
-          active = -1;
-          status.textContent = IDLE_HINT;
+          clearResults(IDLE_HINT);
           return;
         }
         status.textContent = 'Searching…';
@@ -216,10 +220,7 @@
           pf = await loadPagefind();
         } catch {
           if (mySeq !== seq) return;
-          resultsEl.replaceChildren();
-          items = [];
-          active = -1;
-          status.textContent = 'Search index unavailable.';
+          clearResults('Search index unavailable.');
           return;
         }
         if (mySeq !== seq) return;
@@ -229,20 +230,24 @@
           search = await pf.debouncedSearch(q);
         } catch {
           if (mySeq !== seq) return;
-          status.textContent = 'Search failed.';
+          clearResults('Search failed.');
           return;
         }
         if (!search || mySeq !== seq) return;
 
         if (search.results.length === 0) {
-          resultsEl.replaceChildren();
-          items = [];
-          active = -1;
-          status.textContent = `No results for “${q}”`;
+          clearResults(`No results for “${q}”`);
           return;
         }
 
-        const loaded = await Promise.all(search.results.slice(0, 8).map((r) => r.data()));
+        let loaded;
+        try {
+          loaded = await Promise.all(search.results.slice(0, 8).map((r) => r.data()));
+        } catch {
+          if (mySeq !== seq) return;
+          clearResults('Search failed.');
+          return;
+        }
         if (mySeq !== seq) return;
 
         const frag = document.createDocumentFragment();
@@ -256,6 +261,7 @@
             .filter((s) => safeUrl(s.url) !== pageUrl)
             .slice(0, 3);
           const pageLink = makeItem(
+            `tsk-sr-opt-${nextItems.length}`,
             pageUrl,
             pageTitle,
             subs.length ? '' : data.excerpt,
@@ -265,7 +271,13 @@
           group.append(pageLink);
           nextItems.push(pageLink);
           for (const sub of subs) {
-            const subLink = makeItem(sub.url, sub.title || pageTitle, sub.excerpt, 'tsk-sr-sub');
+            const subLink = makeItem(
+              `tsk-sr-opt-${nextItems.length}`,
+              sub.url,
+              sub.title || pageTitle,
+              sub.excerpt,
+              'tsk-sr-sub',
+            );
             group.append(subLink);
             nextItems.push(subLink);
           }
@@ -275,6 +287,7 @@
         resultsEl.replaceChildren(frag);
         items = nextItems;
         active = -1;
+        input.setAttribute('aria-expanded', String(items.length > 0));
         setActive(0);
         const total = search.results.length;
         status.textContent = `${total} result${total === 1 ? '' : 's'}`;
@@ -284,6 +297,7 @@
         if (dialog.open) return;
         dialog.showModal();
         document.body.setAttribute('data-search-modal-open', '');
+        input.setAttribute('aria-expanded', String(items.length > 0));
         input.focus();
         input.select();
         if (!input.value.trim()) {
@@ -303,7 +317,11 @@
       };
 
       const close = () => {
-        if (dialog.open) dialog.close();
+        if (!dialog.open) return;
+        dialog.close();
+        document.body.removeAttribute('data-search-modal-open');
+        input.setAttribute('aria-expanded', 'false');
+        input.removeAttribute('aria-activedescendant');
       };
 
       openBtn.addEventListener('click', open);
@@ -311,6 +329,8 @@
 
       dialog.addEventListener('close', () => {
         document.body.removeAttribute('data-search-modal-open');
+        input.setAttribute('aria-expanded', 'false');
+        input.removeAttribute('aria-activedescendant');
       });
 
       dialog.addEventListener('click', (e) => {
@@ -343,7 +363,8 @@
       });
 
       window.addEventListener('keydown', (e) => {
-        if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        const key = e.key?.toLowerCase();
+        if ((e.metaKey || e.ctrlKey) && key === 'k') {
           if (!dialog.open && isEditable(e.target)) return;
           e.preventDefault();
           dialog.open ? close() : open();

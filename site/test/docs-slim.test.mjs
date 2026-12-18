@@ -5,6 +5,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
+import { decodeEntities, safeUrl } from '../src/lib/search-helpers.js';
 import { rehypeCodeCopy } from '../src/plugins/rehype-code-copy.mjs';
 import { rehypeHeadingAnchors } from '../src/plugins/rehype-heading-anchors.mjs';
 import { tskMonoTransformer } from '../src/plugins/shiki-mono.mjs';
@@ -190,4 +191,58 @@ test('rehype plugins and mono Shiki transformer preserve contracts in isolation'
     { type: 'text', value: ' add' },
     { type: 'element', tagName: 'span', properties: { className: ['sc'] }, children: [{ type: 'text', value: ' # note' }] },
   ]);
+});
+
+test('review regressions: copy padding, declared rolldown, combobox ARIA, safeUrl, and error/key guards', async () => {
+  ensureDist();
+
+  // M1: .tsk-code pre reserves inline-end space so .tsk-code-copy never overlaps text
+  const css = await read(join(siteRoot, 'src/styles/starlight.css'));
+  assert.match(
+    css,
+    /\.sl-markdown-content \.tsk-code pre\s*\{[^}]*padding-inline:\s*1\.25rem\s+4\.5rem;/,
+    'code blocks must reserve inline-end padding for the copy button',
+  );
+
+  // M2: rolldown is explicitly declared in site/package.json devDependencies
+  const pkg = JSON.parse(await read(join(siteRoot, 'package.json')));
+  assert.ok(pkg.devDependencies?.rolldown, 'rolldown must be declared in site/package.json devDependencies');
+
+  // L1: combobox ARIA contract on rendered search input and listbox
+  const docsHtml = await read(join(distDir, 'docs/index.html'));
+  assert.match(
+    docsHtml,
+    /<input[^>]*class="tsk-search-input"[^>]*role="combobox"[^>]*aria-autocomplete="list"[^>]*aria-controls="tsk-search-results"[^>]*aria-expanded="false"/,
+    'search input must expose combobox ARIA attributes',
+  );
+  assert.match(
+    docsHtml,
+    /<div id="tsk-search-results"[^>]*role="listbox"/,
+    'search results container must expose id="tsk-search-results" and role="listbox"',
+  );
+
+  // L1, L2, L3: active-descendant updates, optional-chained e.key, and try/catch around r.data()
+  const searchSrc = await read(join(siteRoot, 'src/components/DocsSearch.astro'));
+  assert.match(searchSrc, /aria-activedescendant/);
+  assert.match(searchSrc, /e\.key\?\.toLowerCase\(\)/);
+  assert.match(searchSrc, /try\s*\{\s*loaded\s*=\s*await Promise\.all\(/);
+
+  // L4: safeUrl accepts same-origin root-relative paths and rejects protocol-relative / external schemes
+  assert.equal(safeUrl('/docs/cli/'), '/docs/cli/');
+  assert.equal(safeUrl('/docs/cli/index.html#dispatch'), '/docs/cli/#dispatch');
+  for (const bad of [
+    '//evil.com/phish',
+    '///evil.com',
+    'https://evil.com/docs/',
+    'http://evil.com/docs/',
+    'javascript:alert(1)',
+    'data:text/html,<h1>x</h1>',
+    'docs/cli/',
+    '',
+    null,
+    undefined,
+  ]) {
+    assert.equal(safeUrl(bad), '/', `safeUrl should reject ${String(bad)}`);
+  }
+  assert.equal(decodeEntities('tsk status &lt;task&gt; &amp;lt;'), 'tsk status <task> &lt;');
 });
