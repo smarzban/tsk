@@ -3,8 +3,9 @@
 //! A call gets captured output through pipes and a deadline. At the deadline its whole process
 //! tree is killed and reaped. The wait blocks in the kernel until the child exits, a pipe has
 //! data, or the deadline passes: `kqueue` on macOS, `poll` with a pidfd on Linux, and
-//! `WaitForSingleObject` with reader threads on Windows. Elsewhere, or when the kernel refuses
-//! a pidfd, `poll` wakes on pipe data and re-checks the child on a short, growing interval.
+//! `WaitForMultipleObjects` on the child and an output-limit event, with reader threads, on
+//! Windows. Elsewhere, or when the kernel refuses a pidfd, `poll` wakes on pipe data and
+//! re-checks the child on a short, growing interval.
 //!
 //! The call returns once the child exits, never waiting for end-of-file: a descendant that
 //! inherited stdout (Git's background auto-gc, an ssh control master) cannot hold it open.
@@ -110,9 +111,10 @@ fn run_limited(
 
 fn stop_tree(child: &mut Child, tree: &ProcessTree) {
     #[cfg(unix)]
-    // SAFETY: a plain syscall. The child leads its own process group (`process_group(0)`),
-    // and a group id is never reused while any member lives, so this signals only the
-    // child's tree, never the caller's group.
+    // SAFETY: a plain syscall. The child leads its own process group (`process_group(0)`)
+    // and is not reaped yet: the wait reaps only on its way to `Waited::Exited`, which never
+    // comes here. A group id is never reused while any member lives, a zombie leader
+    // included, so this signals only the child's tree, never the caller's group.
     unsafe {
         libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL);
     }
@@ -251,30 +253,11 @@ mod platform {
                     Err(error) => return Waited::Failed(error),
                 }
             }
-            // The kernel reports an exit a moment before the child can be reaped (macOS posts
-            // NOTE_EXIT first), and reports it once: after that report, wait for the reap.
-            let reaped = if exited {
-                child.wait().map(Some)
-            } else {
-                child.try_wait()
-            };
-            match reaped {
-                Ok(Some(status)) => {
-                    // Everything the child wrote before exiting is already in the pipes.
-                    for pipe in [&mut stdout, &mut stderr] {
-                        match pipe.drain(limit) {
-                            Ok(false) => {}
-                            Ok(true) => return Waited::Overflow,
-                            Err(error) => return Waited::Failed(error),
-                        }
-                    }
-                    return Waited::Exited(Output {
-                        status,
-                        stdout: stdout.bytes,
-                        stderr: stderr.bytes,
-                    });
-                }
-                Ok(None) => {}
+            // The kernel reports an exit a moment before the child can be waited for (macOS
+            // posts NOTE_EXIT first), and reports it once: after that report, block until it can.
+            match has_exited(child.id(), exited) {
+                Ok(true) => return finish(child, &mut stdout, &mut stderr, limit),
+                Ok(false) => {}
                 Err(error) => return Waited::Failed(error),
             }
             let now = Instant::now();
@@ -292,14 +275,63 @@ mod platform {
         }
     }
 
+    /// Whether the child exited, without reaping it: until the reap its pid and process group
+    /// stay its own, so stopping its tree cannot signal an unrelated process. `block` waits
+    /// for the exit.
+    pub(super) fn has_exited(pid: u32, block: bool) -> io::Result<bool> {
+        let flags = libc::WEXITED | libc::WNOWAIT | if block { 0 } else { libc::WNOHANG };
+        loop {
+            // SAFETY: `siginfo_t` is plain data, zeroed so a pid left unset reads as "still
+            // running". WNOWAIT leaves the child waitable, so `Child::wait` still reaps it.
+            let pid_seen = unsafe {
+                let mut info: libc::siginfo_t = std::mem::zeroed();
+                if libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, flags) == -1 {
+                    let error = io::Error::last_os_error();
+                    if error.kind() == io::ErrorKind::Interrupted {
+                        continue;
+                    }
+                    return Err(error);
+                }
+                info.si_pid()
+            };
+            return Ok(pid_seen != 0);
+        }
+    }
+
+    /// The end of a wait for a child that exited and is not yet reaped: take what the pipes
+    /// hold, then reap. Any failure returns before the reap.
+    pub(super) fn finish(
+        child: &mut Child,
+        stdout: &mut Pipe,
+        stderr: &mut Pipe,
+        limit: usize,
+    ) -> Waited {
+        // Everything the child wrote before exiting is already in the pipes.
+        for pipe in [&mut *stdout, &mut *stderr] {
+            match pipe.drain(limit) {
+                Ok(false) => {}
+                Ok(true) => return Waited::Overflow,
+                Err(error) => return Waited::Failed(error),
+            }
+        }
+        match child.wait() {
+            Ok(status) => Waited::Exited(Output {
+                status,
+                stdout: std::mem::take(&mut stdout.bytes),
+                stderr: std::mem::take(&mut stderr.bytes),
+            }),
+            Err(error) => Waited::Failed(error),
+        }
+    }
+
     /// One captured stream. `None` once it reached end-of-file (or was never captured).
-    struct Pipe {
+    pub(super) struct Pipe {
         reader: Option<File>,
         bytes: Vec<u8>,
     }
 
     impl Pipe {
-        fn new(pipe: Option<OwnedFd>) -> Self {
+        pub(super) fn new(pipe: Option<OwnedFd>) -> Self {
             Self {
                 reader: pipe.map(File::from),
                 bytes: Vec::new(),
@@ -532,38 +564,58 @@ mod platform {
     use std::sync::{mpsc, Arc};
     use std::thread::JoinHandle;
     use std::time::{Duration, Instant};
-    use windows_sys::Win32::Foundation::{HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT};
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, HANDLE, WAIT_EVENT, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    };
     use windows_sys::Win32::System::Pipes::PeekNamedPipe;
-    use windows_sys::Win32::System::Threading::WaitForSingleObject;
+    use windows_sys::Win32::System::Threading::{CreateEventW, SetEvent, WaitForMultipleObjects};
     use windows_sys::Win32::System::IO::CancelIoEx;
+
+    /// The wait's result when the output-limit event, the second handle waited on, is set.
+    const OVERFLOWED: WAIT_EVENT = WAIT_OBJECT_0 + 1;
 
     /// How often a stop request is repeated while a reader has not yet acknowledged it:
     /// a cancel sent just before the reader enters its next read finds nothing to cancel.
     const STOP_RETRY: Duration = Duration::from_millis(5);
 
     pub(super) fn wait(child: &mut Child, deadline: Instant, limit: usize) -> Waited {
+        let overflowed = match Overflowed::new() {
+            Some(event) => Arc::new(event),
+            None => return Waited::Failed(std::io::Error::last_os_error()),
+        };
         let (done, finished) = mpsc::channel();
         let readers: Vec<Reader> = [
             child
                 .stdout
                 .take()
-                .map(|pipe| Reader::start(pipe, limit, done.clone())),
+                .map(|pipe| Reader::start(pipe, limit, done.clone(), Arc::clone(&overflowed))),
             child
                 .stderr
                 .take()
-                .map(|pipe| Reader::start(pipe, limit, done.clone())),
+                .map(|pipe| Reader::start(pipe, limit, done.clone(), Arc::clone(&overflowed))),
         ]
         .into_iter()
         .flatten()
         .collect();
         drop(done);
-        let process = child.as_raw_handle() as HANDLE;
+        let handles = [child.as_raw_handle() as HANDLE, overflowed.0];
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
             let millis = left.as_millis().min(u128::from(u32::MAX - 1)) as u32;
-            // SAFETY: `process` is the child's handle, which `child` keeps open.
-            match unsafe { WaitForSingleObject(process, millis) } {
+            // SAFETY: `child` keeps its process handle open, and `overflowed` its event, for
+            // the whole call; the array outlives it.
+            match unsafe {
+                WaitForMultipleObjects(handles.len() as u32, handles.as_ptr(), 0, millis)
+            } {
                 WAIT_OBJECT_0 => break,
+                // A reader passed the limit while the child still runs: stop now, not at the
+                // deadline.
+                OVERFLOWED => {
+                    for reader in &readers {
+                        reader.request_stop();
+                    }
+                    return Waited::Overflow;
+                }
                 WAIT_TIMEOUT if Instant::now() >= deadline => {
                     for reader in &readers {
                         reader.request_stop();
@@ -617,6 +669,40 @@ mod platform {
         })
     }
 
+    /// A manual-reset event a reader sets once its pipe passes the limit, waking the wait.
+    /// Each reader holds a share, so the handle closes only after the last thread is done
+    /// with it, even when the wait returned first.
+    struct Overflowed(HANDLE);
+
+    // SAFETY: an event handle may be set and waited on from any thread.
+    unsafe impl Send for Overflowed {}
+    // SAFETY: see `Send`; setting an event needs no exclusive access.
+    unsafe impl Sync for Overflowed {}
+
+    impl Overflowed {
+        fn new() -> Option<Self> {
+            // SAFETY: a plain Win32 call: default security, manual reset, unset, unnamed.
+            let handle = unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) };
+            (!handle.is_null()).then_some(Self(handle))
+        }
+
+        fn set(&self) {
+            // SAFETY: the handle came from CreateEventW and stays open while `self` lives.
+            unsafe {
+                SetEvent(self.0);
+            }
+        }
+    }
+
+    impl Drop for Overflowed {
+        fn drop(&mut self) {
+            // SAFETY: the handle came from CreateEventW and is closed only here.
+            unsafe {
+                CloseHandle(self.0);
+            }
+        }
+    }
+
     /// A thread reading one pipe. It owns the pipe until joined, so the handle stays valid
     /// for [`Reader::request_stop`] while the thread runs.
     /// What a reader thread hands back: the bytes it kept (`Err` past the limit), and its
@@ -630,7 +716,12 @@ mod platform {
     }
 
     impl Reader {
-        fn start<P>(mut pipe: P, limit: usize, done: mpsc::Sender<()>) -> Self
+        fn start<P>(
+            mut pipe: P,
+            limit: usize,
+            done: mpsc::Sender<()>,
+            overflowed: Arc<Overflowed>,
+        ) -> Self
         where
             P: Read + AsRawHandle + Send + 'static,
         {
@@ -644,8 +735,11 @@ mod platform {
                 let mut chunk = vec![0u8; 16 * 1024];
                 let mut keep = |bytes: &mut Vec<u8>, read: &[u8]| {
                     // Past the limit the pipe is still drained, so the child never blocks on a
-                    // full pipe, but nothing more is kept.
+                    // full pipe, but nothing more is kept, and the wait stops the child.
                     if bytes.len() + read.len() > limit {
+                        if !overflow {
+                            overflowed.set();
+                        }
                         overflow = true;
                     } else {
                         bytes.extend_from_slice(read);
@@ -844,6 +938,54 @@ mod tests {
     }
 
     #[test]
+    fn a_child_that_exits_past_the_limit_fails() {
+        let result = run_limited(
+            &mut sh("printf '%10000s' x"),
+            "sh",
+            Duration::from_secs(30),
+            true,
+            None,
+            1_000,
+        );
+        assert_eq!(result, Err("sh output exceeded capture limit".into()));
+    }
+
+    /// Output past the limit found after the exit fails while the child is still a zombie:
+    /// once reaped, its pid could belong to another process by the time the tree is stopped.
+    #[test]
+    fn output_past_the_limit_after_an_exit_fails_before_the_reap() {
+        let mut child = sh("printf '%10000s' x")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn");
+        let pid = child.id();
+        assert!(platform::has_exited(pid, true).expect("wait"));
+        let mut stdout = platform::Pipe::new(child.stdout.take().map(Into::into));
+        let mut stderr = platform::Pipe::new(child.stderr.take().map(Into::into));
+        let waited = platform::finish(&mut child, &mut stdout, &mut stderr, 1_000);
+        assert!(matches!(waited, Waited::Overflow));
+        assert!(
+            alive(pid as libc::pid_t),
+            "reaped before the overflow was reported"
+        );
+        child.wait().expect("reap");
+    }
+
+    #[test]
+    fn an_exit_is_seen_without_reaping_the_child() {
+        let mut child = sh("exit 4").spawn().expect("spawn");
+        let pid = child.id();
+        assert!(platform::has_exited(pid, true).expect("wait"));
+        assert!(platform::has_exited(pid, false).expect("probe"));
+        assert_eq!(child.wait().expect("reap").code(), Some(4));
+        let mut running = sh("sleep 30").spawn().expect("spawn");
+        assert!(!platform::has_exited(running.id(), false).expect("probe"));
+        running.kill().expect("kill");
+        running.wait().expect("reap");
+    }
+
+    #[test]
     fn a_status_call_discards_output() {
         let status =
             status(&mut sh("echo hi; exit 4"), "sh", Duration::from_secs(20)).expect("run");
@@ -1017,5 +1159,28 @@ mod tests {
         ]);
         let output = output(&mut command, "cmd", Duration::from_secs(60)).expect("run");
         assert_eq!(output.stdout.len(), 20_000 * 42);
+    }
+
+    /// A child writing without end fails at the output limit, long before its deadline.
+    #[test]
+    fn a_runaway_child_stops_at_the_output_limit_not_the_timeout() {
+        let mut command = Command::new("cmd.exe");
+        command.args([
+            "/d",
+            "/c",
+            "for /l %i in (0,0,1) do @echo 0123456789012345678901234567890123456789",
+        ]);
+        let started = Instant::now();
+        let result = run_limited(
+            &mut command,
+            "cmd",
+            Duration::from_secs(60),
+            true,
+            None,
+            100_000,
+        );
+        let took = started.elapsed();
+        assert_eq!(result, Err("cmd output exceeded capture limit".into()));
+        assert!(took < Duration::from_secs(10), "{took:?}");
     }
 }
