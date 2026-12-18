@@ -123,6 +123,7 @@
       openBtn.setAttribute('aria-keyshortcuts', isApple ? '/ Meta+K' : '/ Control+K');
 
       let pfPromise = null;
+      let pfAttempt = 0;
       let seq = 0;
       let items = [];
       let active = -1;
@@ -130,7 +131,8 @@
       const loadPagefind = () => {
         if (!pfPromise) {
           const base = (import.meta.env.BASE_URL || '/').replace(/\/$/, '');
-          const url = base + '/pagefind/' + 'pagefind.js';
+          const retry = ++pfAttempt > 1 ? `?r=${pfAttempt}` : '';
+          const url = base + '/pagefind/' + 'pagefind.js' + retry;
           pfPromise = import(/* @vite-ignore */ url)
             .then(async (pf) => {
               await pf.init();

@@ -287,17 +287,21 @@ test('review regressions: copy padding, declared rolldown, combobox ARIA, search
   assert.match(sidebar, /<ul\b[^>]*class="[^"]*\btop-level\b/, 'sidebar missing top-level list');
   assert.match(
     sidebar,
-    /<details\b[^>]*\bopen\b[^>]*>[\s\S]*?<a\b[^>]*href="\/docs\/cli\/"[^>]*aria-current="page"/,
+    /<details\b[^>]*\bopen\b[^>]*>(?:(?!<\/details>)[\s\S])*?<a\b[^>]*href="\/docs\/cli\/"[^>]*aria-current="page"/,
     'active sidebar group must be open and mark current page with aria-current="page"',
   );
   assert.match(sidebar, /<div\b[^>]*class="[^"]*md:sl-hidden/, 'sidebar missing MobileMenuFooter wrapper');
 
-  // DocsHero on 404.html: renders 404 heading and tagline without Starlight LinkButton markup
+  // DocsHero on 404.html: renders 404 heading and tagline without Starlight LinkButton markup or CSS
   const notFoundHtml = await read(join(distDir, '404.html'));
   assert.match(notFoundHtml, /<div\b[^>]*class="[^"]*\bhero\b/, '404.html missing DocsHero container');
   assert.match(notFoundHtml, /<h1\b[^>]*id="_top"[^>]*data-page-title[^>]*>404<\/h1>/, '404.html missing 404 heading');
   assert.match(notFoundHtml, /<div\b[^>]*class="[^"]*\btagline\b/, '404.html missing DocsHero tagline');
   assert.doesNotMatch(notFoundHtml, /\bsl-link-button\b/, '404.html must not emit Starlight LinkButton markup');
+  const commonCssHref = notFoundHtml.match(/href="(\/_astro\/common\.[^"]+\.css)"/)?.[1];
+  assert.ok(commonCssHref, '404.html missing common docs stylesheet');
+  const commonCss = await read(join(distDir, commonCssHref.slice(1)));
+  assert.doesNotMatch(commonCss, /\.sl-link-button\b/, 'docs CSS must not bundle Starlight LinkButton styles');
 });
 
 test('code-copy.js copies pre.textContent, handles failure, and resets timers on rapid clicks', async () => {

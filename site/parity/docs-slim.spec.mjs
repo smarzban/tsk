@@ -135,7 +135,9 @@ test("docs search sanitizes hostile results, drops stale responses, and recovers
     }
   `;
 
-  await page.route("**/pagefind/pagefind.js", (route) => {
+  const loadUrls = [];
+  await page.route("**/pagefind/pagefind.js*", (route) => {
+    loadUrls.push(route.request().url());
     if (failLoad) {
       return route.fulfill({ status: 500, contentType: "text/plain", body: "unavailable" });
     }
@@ -151,12 +153,15 @@ test("docs search sanitizes hostile results, drops stale responses, and recovers
   const status = page.locator(".tsk-search-status");
   const input = page.locator(".tsk-search-input");
   await expect(status).toHaveText("Search index unavailable.");
+  expect(loadUrls).toHaveLength(1);
 
-  // Allow pagefind.js to succeed on retry.
+  // Allow pagefind.js to succeed on retry with cache-busting query (?r=2).
   failLoad = false;
   await input.fill("hostile");
   const links = page.locator("#tsk-search-results a");
   await expect(links).toHaveCount(5);
+  expect(loadUrls).toHaveLength(2);
+  expect(loadUrls[1]).toContain("?r=2");
   const hrefs = await links.evaluateAll((els) => els.map((el) => el.getAttribute("href")));
   expect(hrefs).toEqual(["/", "/docs/dispatch/", "/", "/", "/docs/dispatch/#options"]);
   expect(await page.locator("#tsk-search-results img, #tsk-search-results script").count()).toBe(0);
