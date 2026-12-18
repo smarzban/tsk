@@ -140,6 +140,14 @@ pub fn run(
         on: fields.on.zip(profiles),
     };
     let store = TaskStore::new(state_dir);
+    // Fetch before the lock; the transaction below refuses in its own order, from disk.
+    if let Some(Some(base)) = edit.base.as_ref() {
+        if let Ok(state) = store.load() {
+            if let Some(task) = state.tasks().iter().find(|task| target.matches(task)) {
+                crate::git_base::refresh_task_base(&task.scope, base);
+            }
+        }
+    }
     store
         .locked_transition_if_changed(|state: &mut DomainState| {
             let found = state
@@ -235,7 +243,7 @@ fn apply(
         .unwrap_or_else(|| found.thread.clone());
     let next_base = fields.base.clone().unwrap_or_else(|| found.base.clone());
     if let Some(base) = fields.base.as_ref().and_then(|value| value.as_deref()) {
-        if let Err(error) = crate::git_base::validate_task_base(&found.scope, base, true) {
+        if let Err(error) = crate::git_base::validate_task_base(&found.scope, base, false) {
             return (Err(EditError::UnknownBase(error)), false);
         }
     }

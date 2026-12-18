@@ -42,6 +42,14 @@ struct BackupInput {
 }
 
 /// Split `--state-dir` and `--help` out of `args[2..]`, leaving the rest in order.
+/// Whether `tsk backup` or `tsk restore` asks for its help, by its own parser.
+pub(super) fn help_requested(args: &[String]) -> bool {
+    match args.get(1).map(String::as_str) {
+        Some("backup") => parse_backup(args).is_ok_and(|input| input.help),
+        _ => common_flags(args).is_ok_and(|(_, _, help)| help),
+    }
+}
+
 fn common_flags(args: &[String]) -> Result<(Vec<String>, Option<PathBuf>, bool), String> {
     let mut rest = Vec::new();
     let mut state_dir = None;

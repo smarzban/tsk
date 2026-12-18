@@ -9,6 +9,7 @@ mod thread;
 pub(crate) mod time_serde;
 mod undo;
 
+pub(crate) use after::dedupe as dedupe_after;
 pub use after::status_word;
 pub use block::*;
 pub use due::*;

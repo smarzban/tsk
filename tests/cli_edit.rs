@@ -600,6 +600,48 @@ fn edit_fetches_a_new_remote_base_before_validation() {
     );
 }
 
+/// Refreshing a base's remote is network I/O: `tsk edit` does it before taking the store's
+/// lock, so a slow remote never blocks every other `tsk` writer.
+#[cfg(unix)]
+#[test]
+fn edit_fetches_a_base_outside_the_store_lock() {
+    let dir = temp_state_dir("fetch-unlocked");
+    let _guard = TempDirGuard(dir.clone());
+    let remote = dir.join("remote");
+    let local = dir.join("local");
+    init_git_project(&remote);
+    assert!(Command::new("git")
+        .args(["clone", "-q"])
+        .arg(&remote)
+        .arg(&local)
+        .status()
+        .unwrap()
+        .success());
+    let mut domain = DomainState::new();
+    domain
+        .create(
+            "unlocked edit",
+            None,
+            TaskScope::Project {
+                path: local.to_string_lossy().into_owned(),
+            },
+            ProvenanceOrigin::Manual,
+            None,
+        )
+        .unwrap();
+    TaskStore::new(&dir).save(&domain).unwrap();
+    let records = crate::lock_probe::record_lock_during_fetch(&local, &dir);
+    assert!(Command::new("git")
+        .current_dir(&remote)
+        .args(["branch", "unlocked-edit"])
+        .status()
+        .unwrap()
+        .success());
+    let output = edit(&dir, &["T1", "--base", "origin/unlocked-edit"]);
+    assert_eq!(output.code, 0, "{output:?}");
+    assert_eq!(crate::lock_probe::lock_records(&records), ["free"]);
+}
+
 /// `tsk edit --on` changes who the open block or review waits on, in place: same record, one
 /// `on_set` event, and the name rule (a profile is an agent, a task number on a block is a
 /// task, anything else is text).

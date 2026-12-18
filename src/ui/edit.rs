@@ -7,11 +7,14 @@
 //! then window around the cursor) and [`place_edit_cursor`] (the terminal's own cursor).
 //! Everything both surfaces need identically lives here rather than in either of them.
 
+use std::borrow::Cow;
+
 use ratatui::layout::{Position, Rect};
-use ratatui::text::Line;
 use ratatui::Frame;
 
-use super::{present_line, split_line_breaks, terminal_text};
+use super::{
+    display_width, escape_terminal_text, escaped_char_width, present_line, split_line_breaks,
+};
 
 /// An editable field value carrying a logical cursor.
 ///
@@ -349,6 +352,15 @@ pub(crate) fn field_viewport(value: &str, cursor: usize, width: usize) -> (Strin
         return (String::new(), 0);
     }
 
+    // Printable ASCII is one cell a character, so a run's width is its length and the window
+    // follows by arithmetic, with the same answer the measuring loops below would give.
+    if value.bytes().all(|byte| (b' '..=b'~').contains(&byte)) {
+        let cursor = cursor.min(value.len());
+        let start = cursor.saturating_sub(width - 1);
+        let end = (start + width).min(value.len());
+        return (value[start..end].to_string(), cursor - start);
+    }
+
     // Byte offset of every character index, plus the value's length, so a run can be
     // measured as a borrowed slice of `value` rather than rebuilt as a fresh `String`.
     let mut byte_of: Vec<usize> = value.char_indices().map(|(offset, _)| offset).collect();
@@ -359,7 +371,7 @@ pub(crate) fn field_viewport(value: &str, cursor: usize, width: usize) -> (Strin
     // Each run is measured whole, never summed from per-character widths. Both loops below
     // advance one index per measurement, so the number of measurements stays linear in the
     // value's length, and measuring a borrowed slice allocates nothing.
-    let run_width = |from: usize, to: usize| Line::from(&value[byte_of[from]..byte_of[to]]).width();
+    let run_width = |from: usize, to: usize| display_width(&value[byte_of[from]..byte_of[to]]);
 
     // One column is reserved for the cursor cell itself, so the run before the cursor may
     // occupy at most `width - 1`. Advance to the smallest start that fits: minimal scroll.
@@ -425,16 +437,20 @@ pub(crate) fn flatten_line_breaks(text: &str) -> String {
 /// per row for the row the cursor is on; a caller with one row of its own passes the whole
 /// draft here, and every break in it escapes like any other control character.
 pub(crate) fn escaped_line_window(draft: &EditBuffer, width: usize) -> (String, u16) {
-    let escaped = terminal_text(draft.value());
-    let escaped_cursor = terminal_text(
-        &draft
-            .value()
-            .chars()
-            .take(draft.cursor())
-            .collect::<String>(),
-    )
-    .chars()
-    .count();
+    let escaped = escape_terminal_text(draft.value());
+    // Escaped characters before the cursor: an escape is ASCII, so its bytes are its chars.
+    let escaped_cursor = draft
+        .value()
+        .chars()
+        .take(draft.cursor())
+        .map(|character| {
+            if character.is_control() {
+                escaped_char_width(character)
+            } else {
+                1
+            }
+        })
+        .sum();
     let (window, column) = field_viewport(&escaped, escaped_cursor, width);
 
     (window, u16::try_from(column).unwrap_or(u16::MAX))
@@ -503,11 +519,6 @@ pub(crate) fn escaped_draft_rows(
     )
 }
 
-/// One character's width in terminal cells, measured the same way the painter measures a row.
-fn char_cells(character: char) -> usize {
-    Line::from(character.to_string()).width()
-}
-
 /// One wrapped row of a value: the escaped text as painted, plus everything cursor
 /// mapping and vertical navigation need to translate between raw character positions
 /// and painted cells.
@@ -528,9 +539,6 @@ pub(crate) struct WrappedRow {
     pub starts_line: bool,
     /// The row closes a logical line: the next row begins a new line.
     pub ends_line: bool,
-    /// Width of the break following a line-closing row: 0 mid-line, 1 for a lone
-    /// `\n`/`\r`, 2 for a consumed `\r\n` pair.
-    pub break_width: usize,
     /// Insertion index just past this row: `last_raw + 1`, or past the whole break
     /// when the row closes its line (a pair counts as two).
     pub end_cursor: usize,
@@ -565,137 +573,216 @@ impl WrappedRow {
     }
 }
 
-/// Wrap `value` into rows of at most `width` display cells, preferring word
-/// boundaries: a row that cannot fit the next character breaks after its last
-/// whitespace character, and only a run with no whitespace at all (or a single
+/// One row of [`WrapRows`]: where it sits in the raw value and what it paints, with nothing
+/// copied. `text` is the raw slice; painters escape it ([`super::escape_terminal_text`]).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct WrapSpan<'a> {
+    /// The raw characters living on this row, unescaped.
+    pub text: &'a str,
+    /// Raw scalar index of the row's first character, or the line's start for a blank row.
+    pub first_raw: usize,
+    /// Number of raw characters on the row; 0 only for a blank line's row.
+    pub chars: usize,
+    /// Painted width in terminal cells, after escaping.
+    pub width: usize,
+    pub starts_line: bool,
+    pub ends_line: bool,
+    /// Width of the break after a line-closing row: 0 mid-line, 1 for a lone `\n`/`\r`, 2
+    /// for a consumed `\r\n` pair.
+    pub break_width: usize,
+}
+
+impl WrapSpan<'_> {
+    fn last_raw(&self) -> usize {
+        self.first_raw + self.chars.saturating_sub(1)
+    }
+
+    fn end_cursor(&self) -> usize {
+        self.first_raw + self.chars + if self.ends_line { self.break_width } else { 0 }
+    }
+}
+
+/// The one wrap engine: walks `value` and yields its rows of at most `width` display cells,
+/// preferring word boundaries. A row that cannot fit the next character breaks after its
+/// last whitespace character, and only a run with no whitespace at all (or a single
 /// character wider than the whole allocation) hard-breaks at the cell edge.
 ///
-/// Splitting on breaks happens first and escaping second, over the crate's one
-/// definition of a break ([`super::split_line_breaks`]); wrapping measures
-/// accumulated DISPLAY WIDTH, not scalar count, so double-width glyphs move whole
-/// to the next row instead of being clipped away.
-pub(crate) fn wrap_text(value: &str, width: usize) -> Vec<WrappedRow> {
-    let mut out: Vec<WrappedRow> = Vec::new();
-    if width == 0 {
-        return out;
-    }
-    let chars: Vec<char> = value.chars().collect();
-    // Cut into logical lines over chars, consuming a `\r\n` pair as one break:
-    // the same lines [`super::split_line_breaks`] yields, kept as char slices so
-    // raw cursor indices survive without byte/char translation.
-    let mut lines: Vec<&[char]> = Vec::new();
-    let mut from = 0usize;
-    let mut scan = 0usize;
-    while scan < chars.len() {
-        if chars[scan] == '\r' || chars[scan] == '\n' {
-            lines.push(&chars[from..scan]);
-            scan += if chars[scan] == '\r' && chars.get(scan + 1) == Some(&'\n') {
-                2
-            } else {
-                1
-            };
-            from = scan;
-        } else {
-            scan += 1;
-        }
-    }
-    lines.push(&chars[from..]);
+/// Splitting on breaks happens first and escaping second, over the crate's one definition of
+/// a break ([`super::split_line_breaks`]); wrapping measures accumulated DISPLAY WIDTH of the
+/// escaped characters, not scalar count, so double-width glyphs move whole to the next row
+/// instead of being clipped away. [`wrap_text`], [`wrap_text_lines`] and
+/// [`wrap_text_line_count`] are views of this one iterator.
+pub(crate) struct WrapRows<'a> {
+    value: &'a str,
+    width: usize,
+    /// Byte range of the current logical line, and the width of the break after it.
+    line_end: usize,
+    break_width: usize,
+    /// Byte and raw scalar index where the next row starts.
+    row_byte: usize,
+    row_raw: usize,
+    line_has_row: bool,
+    done: bool,
+}
 
-    let mut line_start = 0usize;
-    for line in &lines {
-        let line_opened_at = out.len();
-        // (raw index, character) pairs in line order.
-        let items: Vec<(usize, char)> = line
-            .iter()
-            .enumerate()
-            .map(|(offset, character)| (line_start + offset, *character))
-            .collect();
-        let mut next = 0usize;
-        while next < items.len() {
-            // Pass one finds this row's exclusive end: fill until the next
-            // character would overflow, then prefer the last whitespace already
-            // scanned -- a run with none hard-breaks, excluding the overflowing
-            // character. A single character wider than the whole allocation keeps
-            // its own row (an empty row is never flushed); the painter clips it.
-            let mut end = next;
-            let mut used = 0usize;
-            let mut soft_break: Option<usize> = None;
-            while end < items.len() {
-                let character = items[end].1;
-                let add: usize = terminal_text(&character.to_string())
-                    .chars()
-                    .map(char_cells)
-                    .sum();
-                if used + add > width && end > next {
-                    end = soft_break.unwrap_or(end);
-                    break;
-                }
-                used += add;
-                if character.is_whitespace() {
-                    soft_break = Some(end + 1);
-                }
-                end += 1;
-                if used > width {
-                    break;
-                }
+impl<'a> WrapRows<'a> {
+    pub(crate) fn new(value: &'a str, width: usize) -> Self {
+        let mut rows = Self {
+            value,
+            width,
+            line_end: 0,
+            break_width: 0,
+            row_byte: 0,
+            row_raw: 0,
+            line_has_row: false,
+            done: width == 0,
+        };
+        rows.open_line(0);
+        rows
+    }
+
+    /// Start the logical line at byte `from`: find its end and the break that closes it.
+    fn open_line(&mut self, from: usize) {
+        self.row_byte = from;
+        self.line_has_row = false;
+        match self.value[from..].find(['\r', '\n']) {
+            Some(offset) => {
+                self.line_end = from + offset;
+                self.break_width = if self.value[self.line_end..].starts_with("\r\n") {
+                    2
+                } else {
+                    1
+                };
             }
-            // Pass two builds the escaped text, per-character cell offsets, and the
-            // row's PAINTED width: pass one's `used` keeps scanning past the soft
-            // break it rewinds to, so only the text actually emitted here is a
-            // truthful width for `cursor_at` and past-end columns.
-            let mut text = String::new();
-            let mut cell_of: Vec<usize> = Vec::new();
-            let mut column = 0usize;
-            for (_, character) in &items[next..end] {
-                cell_of.push(column);
-                for painted in terminal_text(&character.to_string()).chars() {
-                    text.push(painted);
-                    column += char_cells(painted);
-                }
+            None => {
+                self.line_end = self.value.len();
+                self.break_width = 0;
             }
-            let last_raw = items[end - 1].0;
-            out.push(WrappedRow {
-                text,
-                first_raw: items[next].0,
-                last_raw,
-                cell_of,
-                width: column,
-                starts_line: next == 0,
-                ends_line: false,
-                break_width: 0,
-                end_cursor: last_raw + 1,
-            });
-            next = end;
         }
-        if out.len() == line_opened_at {
-            // A blank logical line paints its own empty row.
-            out.push(WrappedRow {
-                text: String::new(),
-                first_raw: line_start,
-                last_raw: line_start,
-                cell_of: Vec::new(),
+    }
+
+    /// The row just yielded closed its line: move past the break, or finish.
+    fn close_line(&mut self) {
+        if self.line_end == self.value.len() {
+            self.done = true;
+        } else {
+            // A break is ASCII, so its bytes and its scalars count the same.
+            self.row_raw += self.break_width;
+            self.open_line(self.line_end + self.break_width);
+        }
+    }
+}
+
+impl<'a> Iterator for WrapRows<'a> {
+    type Item = WrapSpan<'a>;
+
+    fn next(&mut self) -> Option<WrapSpan<'a>> {
+        if self.done {
+            return None;
+        }
+        if self.row_byte == self.line_end {
+            // Only a line with no row yet reaches here: a blank line paints its own empty row.
+            let span = WrapSpan {
+                text: "",
+                first_raw: self.row_raw,
+                chars: 0,
                 width: 0,
                 starts_line: true,
-                ends_line: false,
-                break_width: 0,
-                end_cursor: line_start,
-            });
+                ends_line: true,
+                break_width: self.break_width,
+            };
+            self.close_line();
+            return Some(span);
         }
-        // Close the line: mark its last row and advance past content plus break.
-        let end = line_start + line.len();
-        let break_width = if end < chars.len() {
-            usize::from(chars[end] == '\r' && chars.get(end + 1) == Some(&'\n')) + 1
-        } else {
-            0
+        // Fill until the next character would overflow, then prefer the last whitespace
+        // already scanned; a run with none hard-breaks before the overflowing character. A
+        // single character wider than the whole allocation keeps its own row (an empty row is
+        // never yielded); the painter clips it.
+        let start = self.row_byte;
+        let mut end = start;
+        let mut chars = 0usize;
+        let mut used = 0usize;
+        // (end byte, chars, width) just past the last whitespace on the row.
+        let mut soft_break: Option<(usize, usize, usize)> = None;
+        for (offset, character) in self.value[start..self.line_end].char_indices() {
+            let add = super::escaped_char_width(character);
+            if used + add > self.width && chars > 0 {
+                if let Some((soft_end, soft_chars, soft_used)) = soft_break {
+                    (end, chars, used) = (soft_end, soft_chars, soft_used);
+                }
+                break;
+            }
+            used += add;
+            chars += 1;
+            end = start + offset + character.len_utf8();
+            if character.is_whitespace() {
+                soft_break = Some((end, chars, used));
+            }
+            if used > self.width {
+                break;
+            }
+        }
+        let span = WrapSpan {
+            text: &self.value[start..end],
+            first_raw: self.row_raw,
+            chars,
+            width: used,
+            starts_line: !self.line_has_row,
+            ends_line: end == self.line_end,
+            break_width: if end == self.line_end {
+                self.break_width
+            } else {
+                0
+            },
         };
-        if let Some(last) = out.last_mut() {
-            last.ends_line = true;
-            last.break_width = break_width;
-            last.end_cursor = end + break_width;
+        self.row_byte = end;
+        self.row_raw += chars;
+        self.line_has_row = true;
+        if span.ends_line {
+            self.close_line();
         }
-        line_start = end + break_width;
+        Some(span)
     }
-    out
+}
+
+/// Wrap `value` into rows of at most `width` display cells, with everything cursor mapping
+/// needs. The rows are [`WrapRows`]' rows; see it for the wrapping rule.
+pub(crate) fn wrap_text(value: &str, width: usize) -> Vec<WrappedRow> {
+    WrapRows::new(value, width)
+        .map(|span| {
+            let mut text = String::with_capacity(span.text.len());
+            let mut cell_of = Vec::with_capacity(span.chars);
+            let mut column = 0usize;
+            for character in span.text.chars() {
+                cell_of.push(column);
+                super::push_escaped(&mut text, character);
+                column += super::escaped_char_width(character);
+            }
+            WrappedRow {
+                text,
+                first_raw: span.first_raw,
+                last_raw: span.last_raw(),
+                cell_of,
+                width: span.width,
+                starts_line: span.starts_line,
+                ends_line: span.ends_line,
+                end_cursor: span.end_cursor(),
+            }
+        })
+        .collect()
+}
+
+/// The painted text of [`wrap_text`]'s rows, borrowed from `value` wherever a row holds no
+/// control character. For callers that only paint.
+pub(crate) fn wrap_text_lines(value: &str, width: usize) -> Vec<Cow<'_, str>> {
+    WrapRows::new(value, width)
+        .map(|span| super::escape_terminal_text(span.text))
+        .collect()
+}
+
+/// How many rows [`wrap_text`] would produce, without building them.
+pub(crate) fn wrap_text_line_count(value: &str, width: usize) -> usize {
+    WrapRows::new(value, width).count()
 }
 
 /// Map a raw cursor index onto the wrapped layout: the row it paints on and the

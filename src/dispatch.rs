@@ -1445,7 +1445,7 @@ impl DispatchHost for SystemDispatchHost {
             return Ok(CreatedWorktree {
                 path: worktree.to_path_buf(),
                 branch: String::new(),
-                workspace_id: format!("{}{}", rex::PENDING_PREFIX, worktree.display()),
+                workspace_id: rex::pending_id(worktree),
                 root_pane_id: String::new(),
             });
         }
@@ -2853,6 +2853,11 @@ pub fn clean_planned_with_host(
         )
     };
     host.remove_launcher(&preview.record.session);
+    // A Rex launcher is written under the worktree's provisional id before its tab exists;
+    // it is still there when the tab opened but the launcher never reached its own `rm`.
+    if preview.record.host == AgentHost::Rex {
+        host.remove_launcher(&rex::pending_id(Path::new(&preview.record.worktree)));
+    }
     host.mark_removal(&preview.record.session, false);
     let (branch, branch_reason) = match deletion {
         BranchDeletion::Removed => (BranchCleanup::Removed, None),
@@ -10256,6 +10261,37 @@ mod tests {
         };
         run_with_host(&mut state, id, &profiles, false, on, &mut fake).expect("dispatch");
         (path, profiles, state, id)
+    }
+
+    /// A Rex launch writes its launcher before the tab exists, under the worktree's
+    /// provisional id, then records the tab's session. A launcher whose login stage never
+    /// ran still holds the profile's `env` values: cleanup removes it under both ids.
+    #[test]
+    fn cleaning_a_rex_dispatch_removes_its_provisional_launcher() {
+        let (path, _, mut state, id) = dispatched_on(HostKind::Rex);
+        let record = state
+            .get(id)
+            .and_then(|task| task.dispatch.clone())
+            .expect("record");
+        let mut host = FakeHost {
+            cleanup: Some(clean_inspection()),
+            ..FakeHost::default()
+        };
+        clean_with_host(&mut state, id, HostKind::Rex, &mut host).expect("cleaned");
+        assert_eq!(
+            host.removed_launchers,
+            [
+                "session:s1".to_string(),
+                format!("rex-pending:{}", record.worktree)
+            ]
+        );
+        let record_after = state.get(id).and_then(|task| task.dispatch.clone());
+        assert_eq!(
+            record_after.map(|record| record.session),
+            Some("session:s1".to_string()),
+            "the record keeps the session its tab opened in"
+        );
+        fs::remove_dir_all(path).expect("cleanup");
     }
 
     #[test]

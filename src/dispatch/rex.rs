@@ -42,6 +42,12 @@ const REX_NOT_FOUND: i32 = 3;
 /// Prefix of the provisional workspace id a Rex worktree carries until its tab exists.
 pub(super) const PENDING_PREFIX: &str = "rex-pending:";
 
+/// The provisional id of the worktree at `worktree`: the launch writes its launcher under it
+/// before the tab exists, and cleanup finds that launcher again by it.
+pub(super) fn pending_id(worktree: &Path) -> String {
+    format!("{PENDING_PREFIX}{}", worktree.display())
+}
+
 /// Whether `id` has the shape of a Rex session id. The dispatch record's host decides which
 /// host owns a dispatch; this only keeps text that is not a session id (which Rex could
 /// resolve as a session label) out of a Rex target argument.
@@ -112,7 +118,7 @@ pub fn create_worktree(
     Ok(CreatedWorktree {
         path: path.to_path_buf(),
         branch: branch.to_string(),
-        workspace_id: format!("{PENDING_PREFIX}{}", path.display()),
+        workspace_id: pending_id(path),
         root_pane_id: String::new(),
     })
 }

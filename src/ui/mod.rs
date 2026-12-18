@@ -14,20 +14,70 @@ pub mod selection;
 pub mod text_select;
 pub mod tier;
 
+#[cfg(test)]
+mod text_parity_tests;
+
+use std::borrow::Cow;
+
+use unicode_width::UnicodeWidthStr;
+
 /// Render untrusted values without allowing C0/C1 terminal control sequences through.
 pub fn terminal_text(value: &str) -> String {
-    value
-        .chars()
-        .flat_map(|character| {
-            if character.is_control() {
-                format!("\\u{{{:04x}}}", character as u32)
-                    .chars()
-                    .collect::<Vec<_>>()
-            } else {
-                vec![character]
-            }
-        })
-        .collect()
+    escape_terminal_text(value).into_owned()
+}
+
+/// [`terminal_text`] without the copy when `value` holds no control character, which is
+/// almost always: the escaped form is borrowed straight from `value`.
+pub(crate) fn escape_terminal_text(value: &str) -> Cow<'_, str> {
+    if !value.chars().any(char::is_control) {
+        return Cow::Borrowed(value);
+    }
+    let mut out = String::with_capacity(value.len() + 8);
+    for character in value.chars() {
+        push_escaped(&mut out, character);
+    }
+    Cow::Owned(out)
+}
+
+/// Push one character as [`terminal_text`] paints it.
+pub(crate) fn push_escaped(out: &mut String, character: char) {
+    use std::fmt::Write;
+    if character.is_control() {
+        let _ = write!(out, "\\u{{{:04x}}}", character as u32);
+    } else {
+        out.push(character);
+    }
+}
+
+/// Cells one character takes once [`terminal_text`] has escaped it.
+pub(crate) fn escaped_char_width(character: char) -> usize {
+    if character.is_control() {
+        // `\u{` + at least four hex digits + `}`: ASCII, one cell each.
+        let digits = (u32::BITS - (character as u32).leading_zeros()).div_ceil(4) as usize;
+        4 + digits.max(4)
+    } else {
+        char_display_width(character)
+    }
+}
+
+/// Display width of `text` in terminal cells: exactly what `ratatui`'s `Line::from(text).width()`
+/// reports, without building the `Line`. Printable ASCII is one cell a byte; anything else is
+/// measured as ratatui measures it, per line of `str::lines`, so a line break takes no cell.
+pub(crate) fn display_width(text: &str) -> usize {
+    if text.bytes().all(|byte| (b' '..=b'~').contains(&byte)) {
+        return text.len();
+    }
+    text.lines().map(UnicodeWidthStr::width).sum()
+}
+
+/// Display width of one character, as `Line::from(character.to_string()).width()` reports
+/// it. The string measure, not `UnicodeWidthChar`, so the two never disagree on a control
+/// character.
+pub(crate) fn char_display_width(character: char) -> usize {
+    if (' '..='~').contains(&character) {
+        return 1;
+    }
+    display_width(character.encode_utf8(&mut [0u8; 4]))
 }
 
 /// Safely present a one-line value within its terminal display width.
@@ -35,21 +85,19 @@ pub fn terminal_text(value: &str) -> String {
 /// This deliberately preserves the existing control-character treatment and does
 /// not reinterpret Unicode bidi or format controls.
 pub(crate) fn present_line(value: &str, max_width: usize) -> String {
-    use ratatui::text::Line;
-
-    let safe = terminal_text(value);
-    if Line::from(safe.as_str()).width() <= max_width {
-        return safe;
+    let safe = escape_terminal_text(value);
+    if display_width(&safe) <= max_width {
+        return safe.into_owned();
     }
     if max_width == 0 {
         return String::new();
     }
 
-    let content_width = max_width.saturating_sub(Line::from("…").width());
+    let content_width = max_width.saturating_sub(char_display_width('…'));
     let mut out = String::new();
     let mut width: usize = 0;
     for character in safe.chars() {
-        let character_width = Line::from(character.to_string()).width();
+        let character_width = char_display_width(character);
         if width.saturating_add(character_width) > content_width {
             break;
         }

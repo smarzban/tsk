@@ -7,6 +7,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+#[cfg(unix)]
+#[path = "support/lock_probe.rs"]
+mod lock_probe;
+
 use tsk_tui::cli::{parser, run_with};
 use tsk_tui::domain::{DomainState, HumanStatus, ProvenanceOrigin, TaskScope};
 use tsk_tui::store::TaskStore;
@@ -2898,6 +2902,75 @@ fn flag_and_plan_add_fetch_new_remote_base_before_validation() {
             .tasks()
             .iter()
             .any(|task| task.base.as_deref() == Some(base.as_str())));
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Refreshing a base's remote is network I/O: flag and plan adds do it before taking the
+/// store's lock, so a slow remote never blocks every other `tsk` writer.
+#[cfg(unix)]
+#[test]
+fn flag_and_plan_add_fetch_a_base_outside_the_store_lock() {
+    let _env = env_lock();
+    let dir = temp_state_dir("fetch-unlocked");
+    let remote = dir.join("remote");
+    let local = dir.join("local");
+    init_git_project(&remote);
+    assert!(Command::new("git")
+        .args(["clone", "-q"])
+        .arg(&remote)
+        .arg(&local)
+        .status()
+        .unwrap()
+        .success());
+    let records = lock_probe::record_lock_during_fetch(&local, &dir);
+    for (index, branch) in ["unlocked-flag", "unlocked-plan"].iter().enumerate() {
+        assert!(Command::new("git")
+            .current_dir(&remote)
+            .args(["branch", branch])
+            .status()
+            .unwrap()
+            .success());
+        let base = format!("origin/{branch}");
+        let output = if index == 0 {
+            run_with(
+                [
+                    "tsk",
+                    "add",
+                    "--state-dir",
+                    &state_dir_arg(&dir),
+                    "-p",
+                    &local.to_string_lossy(),
+                    "-t",
+                    "unlocked flag",
+                    "--base",
+                    &base,
+                ],
+                Cursor::new(Vec::<u8>::new()),
+                true,
+            )
+        } else {
+            let plan =
+                serde_json::json!([{"title": "unlocked plan", "project": local, "base": base}]);
+            run_with(
+                [
+                    "tsk",
+                    "add",
+                    "--state-dir",
+                    &state_dir_arg(&dir),
+                    "--file",
+                    "-",
+                ],
+                Cursor::new(serde_json::to_vec(&plan).unwrap()),
+                true,
+            )
+        };
+        assert_eq!(output.code, 0, "{output:?}");
+        assert_eq!(
+            lock_probe::lock_records(&records),
+            vec!["free"; index + 1],
+            "one fetch per add, with the store unlocked"
+        );
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
