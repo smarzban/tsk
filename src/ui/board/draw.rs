@@ -2748,7 +2748,7 @@ fn draw_board_hits(frame: &mut Frame, model: &BoardModel) -> render::QueueHitMap
     };
     let frame_model = QueueFrameModel {
         tasks: model.snapshot.tasks(),
-        project_titles: &model.snapshot.project_titles(),
+        project_titles: model.snapshot.project_titles(),
         project_title_edit: model
             .project_title_edit()
             .filter(|_| model.project_picker.is_none())
@@ -2885,7 +2885,7 @@ fn draw_wide_board(
                     model.this_repo.as_deref(),
                     model.snapshot.tasks(),
                     CaptureField::Title,
-                    &model.snapshot.archived_projects(),
+                    model.snapshot.archived_projects(),
                     &model.agent_names,
                 )
             })
@@ -2945,7 +2945,7 @@ fn draw_wide_board(
 
     let board_frame = QueueFrameModel {
         tasks: model.snapshot.tasks(),
-        project_titles: &model.snapshot.project_titles(),
+        project_titles: model.snapshot.project_titles(),
         project_title_edit: model
             .project_title_edit()
             .filter(|_| model.project_picker.is_none())
@@ -3216,7 +3216,7 @@ fn draw_projects_wide_board(
     let outer_verbs = board_verb_items(model);
     let outer_frame = QueueFrameModel {
         tasks: model.snapshot.tasks(),
-        project_titles: &model.snapshot.project_titles(),
+        project_titles: model.snapshot.project_titles(),
         project_title_edit: model
             .project_title_edit()
             .filter(|_| model.project_picker.is_none())
@@ -3264,7 +3264,7 @@ fn draw_projects_wide_board(
         let verbs = right_verbs.as_ref()?;
         Some(QueueFrameModel {
             tasks: right.snapshot.tasks(),
-            project_titles: &right.snapshot.project_titles(),
+            project_titles: right.snapshot.project_titles(),
             project_title_edit: None,
             title_edit_path: None,
             view,

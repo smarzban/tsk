@@ -3341,7 +3341,7 @@ impl BoardModel {
         match &task.scope {
             TaskScope::Global => false,
             TaskScope::Project { path } => {
-                archived_path_contains(&self.snapshot.archived_projects(), path)
+                archived_path_contains(self.snapshot.archived_projects(), path)
             }
         }
     }
@@ -3797,12 +3797,12 @@ impl BoardModel {
 
     fn is_archived_project_path(&self, path: &Path) -> bool {
         let path = path.to_string_lossy();
-        archived_path_contains(&self.snapshot.archived_projects(), &path)
+        archived_path_contains(self.snapshot.archived_projects(), &path)
     }
 
     /// The names projects show under on this board: title, else folder name.
     pub fn project_names(&self) -> crate::scope::ProjectNames<'_> {
-        crate::scope::ProjectNames::new(&self.snapshot.project_titles())
+        crate::scope::ProjectNames::new(self.snapshot.project_titles())
     }
 
     /// The name the project at `path` shows under: its title, else its folder name.
@@ -4374,7 +4374,7 @@ impl BoardModel {
         let mut view = if self.projects_overview() {
             queue::query_board(
                 self.snapshot.tasks(),
-                &self.snapshot.archived_projects(),
+                self.snapshot.archived_projects(),
                 self.this_repo.as_deref(),
                 self.effective_lens(),
                 self.drawer_open,
@@ -4383,7 +4383,7 @@ impl BoardModel {
         } else {
             queue::query_board_search(
                 self.snapshot.tasks(),
-                &self.snapshot.archived_projects(),
+                self.snapshot.archived_projects(),
                 self.this_repo.as_deref(),
                 self.effective_lens(),
                 self.drawer_open,
@@ -9490,7 +9490,7 @@ mod tests {
             right.this_repo.as_deref(),
             right.snapshot.tasks(),
             CaptureField::Title,
-            &right.snapshot.archived_projects(),
+            right.snapshot.archived_projects(),
             &right.agent_names,
         );
         form.editing = true;

@@ -1011,7 +1011,7 @@ fn apply_board_intent(
                 snapshot,
                 model.this_repo.as_deref(),
                 model.snapshot.tasks(),
-                &model.snapshot.archived_projects(),
+                model.snapshot.archived_projects(),
             );
             form.title = crate::ui::edit::seeded_draft(&lifted.title);
             form.scope = scope;
@@ -1693,7 +1693,7 @@ fn apply_board_intent(
                         model.this_repo.as_deref(),
                         model.snapshot.tasks(),
                         focus,
-                        &model.snapshot.archived_projects(),
+                        model.snapshot.archived_projects(),
                         &model.agent_names,
                     );
                     // A direct board edit is a real edit session too, so its confirmed task
@@ -3653,7 +3653,7 @@ fn apply_board_intent(
                         model.this_repo.as_deref(),
                         model.snapshot.tasks(),
                         CaptureField::Title,
-                        &model.snapshot.archived_projects(),
+                        model.snapshot.archived_projects(),
                         &model.agent_names,
                     );
                     form.block.trail_expanded = trail_expanded;
@@ -4369,7 +4369,7 @@ fn open_task_page_on(domain: &DomainState, model: &mut BoardModel, id: Uuid) {
         model.this_repo.as_deref(),
         model.snapshot.tasks(),
         CaptureField::Title,
-        &model.snapshot.archived_projects(),
+        model.snapshot.archived_projects(),
         &model.agent_names,
     );
     model.form = Some(form);

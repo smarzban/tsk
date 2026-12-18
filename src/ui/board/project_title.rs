@@ -104,7 +104,7 @@ impl BoardModel {
         self.snapshot.tasks().iter().any(|task| {
             matches!(&task.scope, TaskScope::Project { path: scope } if paths_equivalent(scope, path))
         }) || self.project_names().title(path).is_some()
-            || crate::scope::archived_path_contains(&self.snapshot.archived_projects(), path)
+            || crate::scope::archived_path_contains(self.snapshot.archived_projects(), path)
     }
 
     /// Open the project picker with `path` highlighted.
