@@ -22,8 +22,8 @@ const GH_VIEW_TIMEOUT: Duration = Duration::from_secs(20);
 const GH_MERGE_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Longest one row of a board `m` can take: the lookup, the merge, the lookup confirming it,
-/// the repository's branch-deletion setting, and the remote-branch checks with their waits. A quit waits this long per merging row,
-/// then for cleanup.
+/// the repository's branch-deletion setting, and the remote-branch checks with their waits. A
+/// quit waits this long per merging row, then for cleanup.
 pub const MERGE_ROW_BOUND: Duration = Duration::from_secs(
     3 * GH_VIEW_TIMEOUT.as_secs()
         + GH_MERGE_TIMEOUT.as_secs()
