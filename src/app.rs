@@ -115,7 +115,9 @@ fn load_board_inner(
     let state = store.load()?;
     let snapshot = load_snapshot(&state);
     let mut model = BoardModel::from_domain_for_snapshot(&state, &snapshot);
-    let (profiles, profiles_error) = match crate::agents::AgentProfiles::load(&state_dir) {
+    // One read of `config.toml` for every setting the open needs.
+    let config = crate::agents::ConfigDocument::read(&state_dir);
+    let (profiles, profiles_error) = match config.agent_profiles() {
         Ok(profiles) => {
             model.set_agent_profiles(&profiles);
             (profiles, None)
@@ -126,11 +128,11 @@ fn load_board_inner(
         ),
     };
     // `[board] me`: how your handle reads on this board. The board renders on this thread.
-    let owner = crate::agents::OwnerName::load(&state_dir, &profiles);
+    let owner = config.owner_name(&profiles);
     crate::domain::set_owner_name(owner.name);
     // A bad `[board]` opens the board at the built-in layout; a profile error, which
     // blocks assigning, keeps the status row.
-    let board_error = match crate::agents::BoardDefaults::load(&state_dir) {
+    let board_error = match config.board_defaults() {
         Ok(defaults) => {
             model.set_layout_defaults(defaults);
             None

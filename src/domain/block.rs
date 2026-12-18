@@ -12,36 +12,78 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 /// The author name of the board's owner, for blocks, replies and closers.
 pub const OWNER: &str = "you";
 
+/// This thread's name for you: settled, or still to be read the first time it is needed.
+enum OwnerSlot {
+    Settled(Option<String>),
+    Pending(Box<dyn FnOnce() -> Option<String>>),
+}
+
 thread_local! {
-    static OWNER_NAME: std::cell::RefCell<Option<String>> =
-        const { std::cell::RefCell::new(None) };
+    static OWNER_NAME: std::cell::RefCell<OwnerSlot> =
+        const { std::cell::RefCell::new(OwnerSlot::Settled(None)) };
 }
 
 /// The name your handle shows: `[board] me` from `config.toml`, else `you`. It changes only how
 /// your handle reads; stored data and JSON always say `you`.
 pub fn owner_name() -> String {
+    let pending = OWNER_NAME.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        match std::mem::replace(&mut *slot, OwnerSlot::Settled(None)) {
+            OwnerSlot::Pending(resolve) => Some(resolve),
+            settled => {
+                *slot = settled;
+                None
+            }
+        }
+    });
+    if let Some(resolve) = pending {
+        // Resolved outside the borrow, so the resolver may itself ask for the name.
+        let name = resolve();
+        OWNER_NAME.with(|slot| *slot.borrow_mut() = OwnerSlot::Settled(name));
+    }
     OWNER_NAME
-        .with(|name| name.borrow().clone())
+        .with(|slot| match &*slot.borrow() {
+            OwnerSlot::Settled(name) => name.clone(),
+            OwnerSlot::Pending(_) => None,
+        })
         .unwrap_or_else(|| OWNER.to_string())
 }
 
 /// Show this thread's handles for you as `name` (`None`: `you`). The board and the CLI set it
 /// once at startup, like [`super::acting_as`] sets the actor; tests set it on their own thread.
 pub fn set_owner_name(name: Option<String>) {
-    OWNER_NAME.with(|owner| *owner.borrow_mut() = name);
+    OWNER_NAME.with(|owner| *owner.borrow_mut() = OwnerSlot::Settled(name));
 }
 
 /// Run `work` with this thread's handles for you shown as `name`, then put the previous name
-/// back. The CLI wraps every verb in it with the store's `[board] me`.
+/// back.
 pub fn with_owner_name<T>(name: Option<String>, work: impl FnOnce() -> T) -> T {
-    struct Restore(Option<String>);
+    with_owner_slot(OwnerSlot::Settled(name), work)
+}
+
+/// [`with_owner_name`] with the name read by `resolve` the first time a handle is shown, so
+/// work that never shows one never reads it. The CLI wraps every verb in it with the store's
+/// `[board] me`.
+pub fn with_owner_name_lazy<T>(
+    resolve: impl FnOnce() -> Option<String> + 'static,
+    work: impl FnOnce() -> T,
+) -> T {
+    with_owner_slot(OwnerSlot::Pending(Box::new(resolve)), work)
+}
+
+fn with_owner_slot<T>(slot: OwnerSlot, work: impl FnOnce() -> T) -> T {
+    struct Restore(Option<OwnerSlot>);
     impl Drop for Restore {
         fn drop(&mut self) {
-            OWNER_NAME.with(|owner| *owner.borrow_mut() = self.0.take());
+            if let Some(previous) = self.0.take() {
+                OWNER_NAME.with(|owner| *owner.borrow_mut() = previous);
+            }
         }
     }
     let _restore =
-        Restore(OWNER_NAME.with(|owner| std::mem::replace(&mut *owner.borrow_mut(), name)));
+        Restore(Some(OWNER_NAME.with(|owner| {
+            std::mem::replace(&mut *owner.borrow_mut(), slot)
+        })));
     work()
 }
 
