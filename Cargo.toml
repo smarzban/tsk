@@ -54,12 +54,22 @@ path = "tests/queue_board_bench.rs"
 # Windows dispatch launchers embed every value base64-encoded; tests render them everywhere.
 base64 = "0.22.1"
 crossterm = "0.29.0"
-ratatui = "0.30.2"
+# Only the crossterm backend: the default calendar widget, macros, layout cache and
+# underline colour are unused and pull in `time` and friends.
+ratatui = { version = "0.30.2", default-features = false, features = ["crossterm"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0.151"
 toml_edit = "0.25.13"
 unicode-width = "0.2"
 uuid = { version = "1.24", features = ["v4", "serde"] }
+
+[profile.release]
+strip = "symbols"
+lto = "thin"
+codegen-units = 1
+# Keep unwind: load-bearing for std::panic::catch_unwind in dispatch::spawn_launches,
+# terminal restore in ratatui::run, and background update-check Landing Drop guard.
+panic = "unwind"
 
 [target.'cfg(unix)'.dependencies]
 # Cargo.lock pins the resolved version; a caret range here keeps another crate's newer

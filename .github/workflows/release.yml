@@ -66,6 +66,9 @@ jobs:
       TAG: ${{ inputs.tag }}
       TARGET: ${{ matrix.target }}
       MACOSX_DEPLOYMENT_TARGET: "11.0"
+      # Shipped artifacts get fat LTO; Cargo.toml's thin LTO keeps local and CI builds fast.
+      # An env override keeps the target/<triple>/release/ output path.
+      CARGO_PROFILE_RELEASE_LTO: "fat"
     steps:
       - name: Validate tag syntax
         shell: bash
@@ -80,6 +83,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@ebb3d1676050bfd0971c36c1e215b5751473994d # 1.96.0
         with:
           targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          key: ${{ matrix.target }}
       - name: Install musl compiler
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install --yes musl-tools

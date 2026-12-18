@@ -70,7 +70,17 @@ jobs:
           cache-dependency-path: scripts/parity-requirements.txt
       - run: python -m pip install -r ../scripts/parity-requirements.txt
       - run: npm ci
-      - run: npx playwright install --with-deps chromium
+      - name: Cache Playwright browsers
+        id: playwright-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ runner.os }}-playwright-${{ hashFiles('site/package-lock.json') }}
+      # The cache holds the browser only; a fresh runner still needs its system packages.
+      - if: steps.playwright-cache.outputs.cache-hit != 'true'
+        run: npx playwright install --with-deps chromium
+      - if: steps.playwright-cache.outputs.cache-hit == 'true'
+        run: npx playwright install-deps chromium
       - run: npm run test:parity
       - name: Release-binary PTY smoke
         run: python ../scripts/parity-pty-smoke.py
