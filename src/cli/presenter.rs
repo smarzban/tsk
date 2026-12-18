@@ -115,7 +115,7 @@ fn group(heading: &str, options: &[(&str, &str)]) -> HelpGroup {
 
 /// Usage lines shared by a command's `--help` and its usage errors, so the two never disagree.
 const ADD_USAGE: &[&str] = &[
-    "tsk add -t <title> [-n <notes>] [-p <project> | --desk] [--thread <name>] [--assignee <name> | --unassign] [--base <branch> | --clear-base] [--due <date>] [--json] [--state-dir <dir>]",
+    "tsk add -t <title> [-n <notes>] [-p <project> | --desk] [--thread <name>] [--assignee <name> | --unassign] [--base <branch> | --clear-base] [--due <date>] [--json] [--compact] [--state-dir <dir>]",
     "tsk add [--file <path|->] [--state-dir <dir>]",
 ];
 const LIST_USAGE: &[&str] = &[
@@ -123,29 +123,32 @@ const LIST_USAGE: &[&str] = &[
     "tsk list <task>... [--json] [--compact] [--include <parts>] [--fields <keys>] [--format tsv] [--state-dir <dir>]",
 ];
 const STATUS_USAGE: &[&str] = &[
-    "tsk status <task> <status> [--state-dir <dir>]",
+    "tsk status <task> <status> [--json] [--compact] [--state-dir <dir>]",
     "tsk status <task> started [--no-dispatch | --again] [--force]",
     "tsk status <task> done [--clean | --merge]",
     "tsk status <task> blocked [--why <text>] [--needs <text>] [--option <text>]... [--on <who>]",
     "tsk status <task> review [--done <text>] [--check <text>]... [--next <text>] [--on <who>]",
 ];
 const EDIT_USAGE: &[&str] = &[
-    "tsk edit <task> [--title <title>] [--notes <notes> | --append-notes <text>] [--assignee <name> | --unassign] [--thread <name> | --clear-thread] [--base <branch> | --clear-base] [--due <date> | --clear-due] [--after <task>]... [--clear-after] [--on <who>] [--state-dir <dir>]",
+    "tsk edit <task> [--title <title>] [--notes <notes> | --append-notes <text>] [--assignee <name> | --unassign] [--thread <name> | --clear-thread] [--base <branch> | --clear-base] [--due <date> | --clear-due] [--after <task>]... [--clear-after] [--on <who>] [--json] [--compact] [--state-dir <dir>]",
 ];
 const STEPS_USAGE: &[&str] = &[
-    "tsk steps <task> add <text> [<place>] [--state-dir <dir>]",
-    "tsk steps <task> toggle <step-short-id> [--state-dir <dir>]",
-    "tsk steps <task> rename <step-short-id> <text> [--state-dir <dir>]",
-    "tsk steps <task> move <step-short-id> <place> [--state-dir <dir>]",
-    "tsk steps <task> remove <step-short-id> [--state-dir <dir>]",
+    "tsk steps <task> add <text> [<place>] [--json] [--compact] [--state-dir <dir>]",
+    "tsk steps <task> toggle <step-short-id> [--json] [--compact] [--state-dir <dir>]",
+    "tsk steps <task> rename <step-short-id> <text> [--json] [--compact] [--state-dir <dir>]",
+    "tsk steps <task> move <step-short-id> <place> [--json] [--compact] [--state-dir <dir>]",
+    "tsk steps <task> remove <step-short-id> [--json] [--compact] [--state-dir <dir>]",
 ];
-const CHECKS_USAGE: &[&str] = &["tsk checks <task> set <n> open|passed|failed [--state-dir <dir>]"];
-const REPLY_USAGE: &[&str] = &["tsk reply <task> <text> [--send] [--state-dir <dir>]"];
+const CHECKS_USAGE: &[&str] =
+    &["tsk checks <task> set <n> open|passed|failed [--json] [--compact] [--state-dir <dir>]"];
+const REPLY_USAGE: &[&str] =
+    &["tsk reply <task> <text> [--send] [--json] [--compact] [--state-dir <dir>]"];
 const DISPATCH_USAGE: &[&str] = &[
-    "tsk dispatch <task> [--again] [--base <branch>] [--state-dir <dir>]",
+    "tsk dispatch <task> [--again] [--base <branch>] [--json] [--compact] [--state-dir <dir>]",
     "tsk dispatch <task> --show-prompt [--base <branch>] [--state-dir <dir>]",
 ];
-const CLEAN_USAGE: &[&str] = &["tsk clean <task> [--merge] [--json] [--state-dir <dir>]"];
+const CLEAN_USAGE: &[&str] =
+    &["tsk clean <task> [--merge] [--json] [--compact] [--state-dir <dir>]"];
 const PROJECT_USAGE: &[&str] = &[
     "tsk project archive <name> [--state-dir <dir>]",
     "tsk project unarchive <name> [--state-dir <dir>]",
@@ -297,7 +300,10 @@ pub fn add_help() -> CliOutput {
             ),
             group(
                 "Output",
-                &[("--json", "print the result as JSON (a plan always does)")],
+                &[
+                    ("--json", "print the result as JSON (a plan always does)"),
+                    ("--compact", "with --json: leave out null and empty fields"),
+                ],
             ),
         ],
         examples: vec![
@@ -1933,6 +1939,13 @@ pub fn steps_help() -> CliOutput {
                 ],
             ),
             group("Options", &[("--state-dir <dir>", "use another board store")]),
+            group(
+                "Output",
+                &[
+                    ("--json", "print a JSON receipt of the change"),
+                    ("--compact", "with --json: leave out null and empty fields"),
+                ],
+            ),
         ],
         examples: vec![
             "tsk steps T12 add \"Write the failing test\"".into(),
@@ -1953,8 +1966,68 @@ pub fn steps_help() -> CliOutput {
     })
 }
 
-pub fn steps(result: StepsResult) -> CliOutput {
-    let stdout = match result {
+/// A write's `--json` receipt as one line; `compact` leaves out null and empty fields.
+pub(crate) fn receipt(mut value: serde_json::Value, compact: bool) -> String {
+    if compact {
+        drop_empty(&mut value);
+    }
+    format!("{value}\n")
+}
+
+/// `--compact` on a command whose `--json` output already exists: every JSON line of stdout
+/// loses its null and empty fields. Other lines pass through.
+pub fn compact_stdout(mut output: CliOutput) -> CliOutput {
+    output.stdout = output
+        .stdout
+        .lines()
+        .map(
+            |line| match serde_json::from_str::<serde_json::Value>(line) {
+                Ok(value) => receipt(value, true),
+                Err(_) => format!("{line}\n"),
+            },
+        )
+        .collect();
+    output
+}
+
+/// `tsk steps --json`: the action, the step after it, and the task's step counts.
+pub fn steps_json(result: &crate::cli::steps::StepsDone, compact: bool) -> CliOutput {
+    let (action, short_id, text) = match &result.action {
+        StepsResult::Added { short_id, text } => ("add", short_id, text),
+        StepsResult::Toggled { short_id, text, .. } => ("toggle", short_id, text),
+        StepsResult::Renamed { short_id, text } => ("rename", short_id, text),
+        StepsResult::Moved { short_id, text, .. } => ("move", short_id, text),
+        StepsResult::Removed { short_id, text } => ("remove", short_id, text),
+    };
+    let mut step = serde_json::json!({ "short_id": short_id, "text": text });
+    if let Some(done) = result.done {
+        step["done"] = done.into();
+    }
+    if let StepsResult::Moved {
+        position, count, ..
+    } = &result.action
+    {
+        step["position"] = (*position).into();
+        step["of"] = (*count).into();
+    }
+    CliOutput {
+        stdout: receipt(
+            serde_json::json!({
+                "number": result.number,
+                "action": action,
+                "step": step,
+                "steps_done": result.steps_done,
+                "steps_total": result.steps_total,
+            }),
+            compact,
+        ),
+        stderr: String::new(),
+        code: 0,
+    }
+}
+
+pub fn steps(result: crate::cli::steps::StepsDone) -> CliOutput {
+    let stdout = match result.action {
         StepsResult::Added { short_id, text } => {
             format!("added {short_id} {}\n", terminal_text(&text))
         }
@@ -2061,6 +2134,13 @@ pub fn checks_help() -> CliOutput {
                 "Options",
                 &[("--state-dir <dir>", "use another board store")],
             ),
+            group(
+                "Output",
+                &[
+                    ("--json", "print a JSON receipt of the change"),
+                    ("--compact", "with --json: leave out null and empty fields"),
+                ],
+            ),
         ],
         examples: vec![
             "tsk checks T12 set 2 passed".into(),
@@ -2073,6 +2153,31 @@ pub fn checks_help() -> CliOutput {
             true,
         ),
     })
+}
+
+/// `tsk checks --json`: the check that changed and every check of the round after it.
+pub fn checks_json(result: &ChecksResult, compact: bool) -> CliOutput {
+    let checks: Vec<serde_json::Value> = result
+        .checks
+        .iter()
+        .enumerate()
+        .map(|(index, (text, state))| {
+            serde_json::json!({ "index": index + 1, "text": text, "state": state.name() })
+        })
+        .collect();
+    CliOutput {
+        stdout: receipt(
+            serde_json::json!({
+                "number": result.number,
+                "check": result.position,
+                "state": result.state.name(),
+                "checks": checks,
+            }),
+            compact,
+        ),
+        stderr: String::new(),
+        code: 0,
+    }
 }
 
 pub fn checks(result: ChecksResult) -> CliOutput {
@@ -2139,6 +2244,13 @@ pub fn dispatch_help() -> CliOutput {
                     ("--state-dir <dir>", "use another board store"),
                 ],
             ),
+            group(
+                "Output",
+                &[
+                    ("--json", "print a JSON receipt of the change"),
+                    ("--compact", "with --json: leave out null and empty fields"),
+                ],
+            ),
         ],
         examples: vec![
             "tsk dispatch T12".into(),
@@ -2179,7 +2291,13 @@ pub fn clean_help() -> CliOutput {
                     ("--state-dir <dir>", "use another board store"),
                 ],
             ),
-            group("Output", &[("--json", "print the result as one JSON object")]),
+            group(
+                "Output",
+                &[
+                    ("--json", "print the result as one JSON object"),
+                    ("--compact", "with --json: leave out null and empty fields"),
+                ],
+            ),
         ],
         examples: vec![
             "tsk clean T12".into(),
@@ -2352,6 +2470,33 @@ fn verb_rejected(verb: &str, refusal: &str, store: bool, detail: &str) -> CliOut
     }
 }
 
+/// Where a dispatched agent runs, as a receipt's `dispatch` object.
+pub(crate) fn dispatch_receipt(result: &DispatchResult) -> serde_json::Value {
+    serde_json::json!({
+        "assignee": result.assignee,
+        "host": result.record.host,
+        "session": result.record.session,
+        "worktree": result.record.worktree,
+        "branch": result.record.branch,
+        "base": result.record.base,
+    })
+}
+
+/// `tsk dispatch --json`: the task, now started, and where its agent runs.
+pub fn dispatched_json(result: DispatchResult, compact: bool) -> CliOutput {
+    let mut value = dispatch_receipt(&result);
+    value["number"] = result.number.into();
+    value["status"] = "started".into();
+    CliOutput {
+        stdout: receipt(value, compact),
+        stderr: result
+            .warning
+            .map(|warning| format!("tsk dispatch: warning: {}\n", terminal_text(&warning)))
+            .unwrap_or_default(),
+        code: 0,
+    }
+}
+
 pub fn dispatched(result: DispatchResult) -> CliOutput {
     CliOutput {
         stdout: format!(
@@ -2493,6 +2638,13 @@ pub fn status_help() -> CliOutput {
                     ("--flag=<value>", "use = for a value that starts with -"),
                 ],
             ),
+            group(
+                "Output",
+                &[
+                    ("--json", "print a JSON receipt of the change"),
+                    ("--compact", "with --json: leave out null and empty fields"),
+                ],
+            ),
         ],
         examples: vec![
             "tsk status T12 ready".into(),
@@ -2539,6 +2691,13 @@ pub fn reply_help() -> CliOutput {
                     ("--state-dir <dir>", "use another board store"),
                 ],
             ),
+            group(
+                "Output",
+                &[
+                    ("--json", "print a JSON receipt of the change"),
+                    ("--compact", "with --json: leave out null and empty fields"),
+                ],
+            ),
         ],
         examples: vec![
             "tsk reply T12 \"Use postgres\"".into(),
@@ -2568,6 +2727,28 @@ pub fn replied_and_sent(
     output
 }
 
+/// `tsk reply --json`: the task, the record replied on, and with `--send` how delivery went.
+pub fn replied_json(
+    result: &crate::cli::reply::ReplyResult,
+    outcome: Option<&crate::cli::reply::SendOutcome>,
+    compact: bool,
+) -> CliOutput {
+    let mut value = serde_json::json!({
+        "number": result.number,
+        "kind": if result.review { "review" } else { "block" },
+        "by": result.by,
+    });
+    if let Some(outcome) = outcome {
+        value["sent"] = matches!(outcome, crate::cli::reply::SendOutcome::Sent { .. }).into();
+        value["send_note"] = outcome.line().into();
+    }
+    CliOutput {
+        stdout: receipt(value, compact),
+        stderr: String::new(),
+        code: 0,
+    }
+}
+
 pub fn replied(result: crate::cli::reply::ReplyResult) -> CliOutput {
     CliOutput {
         stdout: format!(
@@ -2594,6 +2775,49 @@ pub fn reply_rejected(error: crate::cli::reply::ReplyError, task: TaskAddress) -
         stdout: String::new(),
         stderr: format!("tsk reply: {detail}\n"),
         code,
+    }
+}
+
+/// What else a status change did, for its `--json` receipt.
+#[derive(Default)]
+pub struct StatusExtras {
+    /// Tasks this done released to start.
+    pub released: Vec<u64>,
+    pub dispatch: Option<serde_json::Value>,
+    /// Why an assigned start launched nothing.
+    pub no_launch: Option<String>,
+    /// How delivering the record's replies to the running agent went.
+    pub delivered: Option<String>,
+    /// `--clean`: the cleanup's own receipt, or `null` when nothing was left to clean.
+    pub clean: Option<serde_json::Value>,
+}
+
+/// `tsk status --json`: the task's status before and after, and what else the change did.
+pub fn status_json(result: &StatusResult, extras: StatusExtras, compact: bool) -> CliOutput {
+    let mut value = serde_json::json!({
+        "number": result.number,
+        "status": status_name(result.status),
+        "previous": status_name(result.previous),
+    });
+    if !extras.released.is_empty() {
+        value["released"] = extras.released.into();
+    }
+    if let Some(dispatch) = extras.dispatch {
+        value["dispatch"] = dispatch;
+    }
+    if let Some(reason) = extras.no_launch {
+        value["no_launch"] = reason.into();
+    }
+    if let Some(line) = extras.delivered {
+        value["delivered"] = line.into();
+    }
+    if let Some(clean) = extras.clean {
+        value["clean"] = clean;
+    }
+    CliOutput {
+        stdout: receipt(value, compact),
+        stderr: String::new(),
+        code: 0,
     }
 }
 
@@ -2720,6 +2944,13 @@ pub fn edit_help() -> CliOutput {
                     ),
                 ],
             ),
+            group(
+                "Output",
+                &[
+                    ("--json", "print a JSON receipt of the change"),
+                    ("--compact", "with --json: leave out null and empty fields"),
+                ],
+            ),
         ],
         examples: vec![
             "tsk edit T12 --title \"Fix timeout on slow connections\"".into(),
@@ -2753,6 +2984,35 @@ fn person_line(number: u64, assignee: Option<&crate::domain::Assignee>) -> Strin
             )
         }
         _ => String::new(),
+    }
+}
+
+/// `tsk edit --json`: the fields the command set, the title and status, and each set field's
+/// value after the edit. Notes are named, not repeated.
+pub fn edited_json(result: &EditResult, updated: &[&str], compact: bool) -> CliOutput {
+    let after = &result.after;
+    let mut value = serde_json::json!({
+        "number": result.number,
+        "updated": updated,
+        "title": result.title,
+        "status": after.status.map(status_name),
+    });
+    for field in updated {
+        let field_value = match *field {
+            "assignee" => serde_json::json!(after.assignee),
+            "thread" => serde_json::json!(after.thread),
+            "base" => serde_json::json!(after.base),
+            "due" => serde_json::json!(after.due),
+            "after" => serde_json::json!(after.after),
+            "on" => serde_json::json!(after.on),
+            _ => continue,
+        };
+        value[*field] = field_value;
+    }
+    CliOutput {
+        stdout: receipt(value, compact),
+        stderr: String::new(),
+        code: 0,
     }
 }
 
@@ -2990,13 +3250,22 @@ pub fn archive_help(verb: &str) -> CliOutput {
         )
     };
     help(HelpDoc {
-        usage: vec![format!("tsk {verb} <task> [--state-dir <dir>]")],
+        usage: vec![format!(
+            "tsk {verb} <task> [--json] [--compact] [--state-dir <dir>]"
+        )],
         purpose: purpose.into(),
         groups: vec![
             group("Arguments", &[("<task>", "a task number or UUID")]),
             group(
                 "Options",
                 &[("--state-dir <dir>", "use another board store")],
+            ),
+            group(
+                "Output",
+                &[
+                    ("--json", "print a JSON receipt of the change"),
+                    ("--compact", "with --json: leave out null and empty fields"),
+                ],
             ),
         ],
         examples: vec![format!("tsk {verb} T12"), format!("tsk {antiverb} T12")],
@@ -3006,7 +3275,7 @@ pub fn archive_help(verb: &str) -> CliOutput {
 }
 
 pub fn archive_usage(verb: &str, reason: &str) -> CliOutput {
-    let usage = format!("tsk {verb} <task> [--state-dir <dir>]");
+    let usage = format!("tsk {verb} <task> [--json] [--compact] [--state-dir <dir>]");
     usage_error(verb, reason, &[usage.as_str()])
 }
 
@@ -3111,6 +3380,18 @@ pub fn project_archived(result: ProjectResult, verb: &str) -> CliOutput {
     };
     CliOutput {
         stdout: format!("{past} project {}\n", terminal_text(&result.name)),
+        stderr: String::new(),
+        code: 0,
+    }
+}
+
+/// `tsk archive --json` / `tsk unarchive --json`.
+pub fn archived_json(result: &ArchiveResult, compact: bool) -> CliOutput {
+    CliOutput {
+        stdout: receipt(
+            serde_json::json!({ "number": result.number, "archived": result.archived }),
+            compact,
+        ),
         stderr: String::new(),
         code: 0,
     }

@@ -18,6 +18,8 @@ pub struct StatusResult {
     pub number: u64,
     pub title: String,
     pub status: HumanStatus,
+    /// The status before this change (the same when it was already set).
+    pub previous: HumanStatus,
 }
 
 /// A status failure after parsing and before presenting output.
@@ -341,6 +343,7 @@ pub fn run_started_with_host(
     {
         return plain(state_dir);
     }
+    let previous = task.status;
     let closing = Closing::before(task, actor);
     let again = match dispatch::start_route(task, actor, host_kind, host) {
         StartRoute::Plain => {
@@ -374,6 +377,7 @@ pub fn run_started_with_host(
         number: result.number,
         title: result.title.clone(),
         status: HumanStatus::Started,
+        previous,
     };
     Ok(StartOutcome::Dispatched(status, Box::new(result)))
 }
@@ -502,6 +506,7 @@ fn apply(
         number,
         title: found.title,
         status,
+        previous: found.current,
     };
     let outcome = if status == HumanStatus::Blocked && !flags.is_empty() {
         let draft = match block_draft(state, flags, on, number) {

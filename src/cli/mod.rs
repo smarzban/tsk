@@ -206,10 +206,14 @@ fn run_steps(args: Vec<String>) -> CliOutput {
     if input.help {
         return presenter::steps_help();
     }
+    if input.compact && !input.json {
+        return presenter::steps_usage("--compact needs --json");
+    }
     let (Some(task), Some(action)) = (input.task, input.action) else {
         return presenter::steps_usage("task id and action are required");
     };
     match steps::run(task, action, input.state_dir) {
+        Ok(result) if input.json => presenter::steps_json(&result, input.compact),
         Ok(result) => presenter::steps(result),
         Err(error) => presenter::steps_rejected(error, task),
     }
@@ -223,10 +227,14 @@ fn run_checks(args: Vec<String>) -> CliOutput {
     if input.help {
         return presenter::checks_help();
     }
+    if input.compact && !input.json {
+        return presenter::checks_usage("--compact needs --json");
+    }
     let (Some(task), Some(action)) = (input.task, input.action) else {
         return presenter::checks_usage("task id and action are required");
     };
     match checks::run(task, action, input.state_dir) {
+        Ok(result) if input.json => presenter::checks_json(&result, input.compact),
         Ok(result) => presenter::checks(result),
         Err(error) => presenter::checks_rejected(error, task),
     }
@@ -240,6 +248,12 @@ fn run_dispatch(args: Vec<String>) -> CliOutput {
     if input.help {
         return presenter::dispatch_help();
     }
+    if input.compact && !input.json {
+        return presenter::dispatch_usage("--compact needs --json");
+    }
+    if input.json && input.show_prompt {
+        return presenter::dispatch_usage("--json cannot be used with --show-prompt");
+    }
     let Some(task) = input.task else {
         return presenter::dispatch_usage("task number is required");
     };
@@ -251,6 +265,7 @@ fn run_dispatch(args: Vec<String>) -> CliOutput {
     }
     share_fetch_window(&input.state_dir);
     match dispatch::run(task, input.again, input.base, input.state_dir) {
+        Ok(result) if input.json => presenter::dispatched_json(result, input.compact),
         Ok(result) => presenter::dispatched(result),
         Err(error) => presenter::dispatch_rejected(error, task),
     }
@@ -264,20 +279,27 @@ fn run_clean(args: Vec<String>) -> CliOutput {
     if input.help {
         return presenter::clean_help();
     }
+    if input.compact && !input.json {
+        return presenter::clean_usage("--compact needs --json");
+    }
     let Some(task) = input.task else {
         return presenter::clean_usage("task number is required");
     };
     share_fetch_window(&input.state_dir);
-    if input.merge {
+    let output = if input.merge {
         let (state_dir, mut host) = dispatch::system_host(input.state_dir);
         let host_kind = crate::dispatch::HostKind::detect();
-        return merge_done_clean_with_host(
-            task, state_dir, "clean", input.json, host_kind, &mut host,
-        );
-    }
-    match clean::run(task, input.state_dir) {
-        Ok(result) => presenter::cleaned(result, input.json),
-        Err(error) => presenter::clean_rejected(error, task),
+        merge_done_clean_with_host(task, state_dir, "clean", input.json, host_kind, &mut host)
+    } else {
+        match clean::run(task, input.state_dir) {
+            Ok(result) => presenter::cleaned(result, input.json),
+            Err(error) => presenter::clean_rejected(error, task),
+        }
+    };
+    if input.compact {
+        presenter::compact_stdout(output)
+    } else {
+        output
     }
 }
 
@@ -379,12 +401,19 @@ fn run_status(args: Vec<String>) -> CliOutput {
     if input.help {
         return presenter::status_help();
     }
+    if input.compact && !input.json {
+        return presenter::status_usage("--compact needs --json");
+    }
     let (Some(task), Some(status)) = (input.task, input.status) else {
         return presenter::status_usage(if input.task.is_none() {
             "task number is required"
         } else {
             "status is required"
         });
+    };
+    let (json, compact) = (input.json, input.compact);
+    let receipt = |result: &status::StatusResult, extras: presenter::StatusExtras| {
+        presenter::status_json(result, extras, compact)
     };
     // A start may launch the assigned agent (`--again` and `--no-dispatch` only reach here).
     if status == crate::domain::HumanStatus::Started {
@@ -395,15 +424,48 @@ fn run_status(args: Vec<String>) -> CliOutput {
             force: input.force,
         };
         return match status::run_started(task, flags, input.state_dir) {
+            Ok(status::StartOutcome::Status(result)) if json => {
+                receipt(&result, presenter::StatusExtras::default())
+            }
             Ok(status::StartOutcome::Status(result)) => presenter::status(result),
+            Ok(status::StartOutcome::NoLaunch(result, reason)) if json => receipt(
+                &result,
+                presenter::StatusExtras {
+                    no_launch: Some(reason.to_string()),
+                    ..Default::default()
+                },
+            ),
             Ok(status::StartOutcome::NoLaunch(result, reason)) => {
                 let mut output = presenter::status(result);
                 output.stdout.push_str(&format!("no launch: {reason}\n"));
                 output
             }
+            Ok(status::StartOutcome::Dispatched(result, dispatched)) if json => {
+                let mut output = receipt(
+                    &result,
+                    presenter::StatusExtras {
+                        dispatch: Some(presenter::dispatch_receipt(&dispatched)),
+                        ..Default::default()
+                    },
+                );
+                if let Some(warning) = dispatched.warning {
+                    output.stderr = format!(
+                        "tsk status: warning: {}\n",
+                        crate::ui::terminal_text(&warning)
+                    );
+                }
+                output
+            }
             Ok(status::StartOutcome::Dispatched(result, dispatched)) => {
                 presenter::status_dispatched(result, *dispatched)
             }
+            Ok(status::StartOutcome::Delivered(result, line)) if json => receipt(
+                &result,
+                presenter::StatusExtras {
+                    delivered: Some(line),
+                    ..Default::default()
+                },
+            ),
             Ok(status::StartOutcome::Delivered(result, line)) => {
                 let mut output = presenter::status(result);
                 output.stdout.push_str(&crate::ui::terminal_text(&line));
@@ -417,7 +479,14 @@ fn run_status(args: Vec<String>) -> CliOutput {
         share_fetch_window(&input.state_dir);
         let (state_dir, mut host) = dispatch::system_host(input.state_dir);
         let host_kind = crate::dispatch::HostKind::detect();
-        return merge_done_clean_with_host(task, state_dir, "status", false, host_kind, &mut host);
+        // With `--json` the receipt is the one `tsk clean --merge --json` prints.
+        let output =
+            merge_done_clean_with_host(task, state_dir, "status", json, host_kind, &mut host);
+        return if compact {
+            presenter::compact_stdout(output)
+        } else {
+            output
+        };
     }
     let state_dir = input.state_dir.clone();
     let outcome = if status == crate::domain::HumanStatus::Done {
@@ -426,6 +495,13 @@ fn run_status(args: Vec<String>) -> CliOutput {
     } else if status == crate::domain::HumanStatus::Ready {
         // Leaving a block for ready sends its replies to the running agent.
         return match status::run_ready(task, input.state_dir) {
+            Ok((result, line)) if json => receipt(
+                &result,
+                presenter::StatusExtras {
+                    delivered: line,
+                    ..Default::default()
+                },
+            ),
             Ok((result, line)) => {
                 let mut output = presenter::status(result);
                 if let Some(line) = line {
@@ -441,10 +517,24 @@ fn run_status(args: Vec<String>) -> CliOutput {
     };
     match outcome {
         Ok((result, released)) => {
-            let mut output = presenter::status(result);
-            if let Some(line) = crate::dispatch::released_message(&released) {
-                output.stdout.push_str(&crate::ui::terminal_text(&line));
-                output.stdout.push('\n');
+            let mut extras = presenter::StatusExtras {
+                released: released.iter().map(|released| released.number).collect(),
+                ..Default::default()
+            };
+            let mut output = if json {
+                CliOutput {
+                    stdout: String::new(),
+                    stderr: String::new(),
+                    code: 0,
+                }
+            } else {
+                presenter::status(result.clone())
+            };
+            if !json {
+                if let Some(line) = crate::dispatch::released_message(&released) {
+                    output.stdout.push_str(&crate::ui::terminal_text(&line));
+                    output.stdout.push('\n');
+                }
             }
             // The done and the start are durable: a lost record or rollback is a warning.
             for warning in crate::dispatch::released_warnings(&released) {
@@ -456,10 +546,17 @@ fn run_status(args: Vec<String>) -> CliOutput {
             if input.clean {
                 share_fetch_window(&state_dir);
                 match clean::run(task, state_dir) {
-                    Ok(result) => output
+                    Ok(cleaned) if json => {
+                        let cleaned = presenter::cleaned(cleaned, true).stdout;
+                        extras.clean = serde_json::from_str(&cleaned).ok();
+                    }
+                    Ok(cleaned) => output
                         .stdout
-                        .push_str(&presenter::cleaned(result, false).stdout),
+                        .push_str(&presenter::cleaned(cleaned, false).stdout),
                     // `--clean` means clean what is there: no live dispatch is success.
+                    Err(CleanupError::NotDispatched | CleanupError::AlreadyCleaned) if json => {
+                        extras.clean = Some(Value::Null);
+                    }
                     Err(CleanupError::NotDispatched | CleanupError::AlreadyCleaned) => {
                         output.stdout.push_str("nothing to clean\n")
                     }
@@ -469,6 +566,13 @@ fn run_status(args: Vec<String>) -> CliOutput {
                         output.code = refused.code;
                     }
                 }
+            }
+            if json {
+                let stderr = std::mem::take(&mut output.stderr);
+                let code = output.code;
+                output = receipt(&result, extras);
+                output.stderr = stderr;
+                output.code = code;
             }
             output
         }
@@ -484,6 +588,9 @@ fn run_reply(args: Vec<String>) -> CliOutput {
     if input.help {
         return presenter::reply_help();
     }
+    if input.compact && !input.json {
+        return presenter::reply_usage("--compact needs --json");
+    }
     let (Some(task), Some(text)) = (input.task, input.text) else {
         return presenter::reply_usage(if input.task.is_none() {
             "task number is required"
@@ -493,11 +600,15 @@ fn run_reply(args: Vec<String>) -> CliOutput {
     };
     if input.send {
         return match reply::run_send(task, &text, input.state_dir) {
+            Ok((result, outcome)) if input.json => {
+                presenter::replied_json(&result, Some(&outcome), input.compact)
+            }
             Ok((result, outcome)) => presenter::replied_and_sent(result, &outcome),
             Err(error) => presenter::reply_rejected(error, task),
         };
     }
     match reply::run(task, &text, input.state_dir) {
+        Ok(result) if input.json => presenter::replied_json(&result, None, input.compact),
         Ok(result) => presenter::replied(result),
         Err(error) => presenter::reply_rejected(error, task),
     }
@@ -511,9 +622,29 @@ fn run_edit(args: Vec<String>) -> CliOutput {
     if input.help {
         return presenter::edit_help();
     }
+    if input.compact && !input.json {
+        return presenter::edit_usage("--compact needs --json");
+    }
     let Some(task) = input.task else {
         return presenter::edit_usage("task number is required");
     };
+    let updated: Vec<&str> = [
+        ("title", input.title.is_some()),
+        (
+            "notes",
+            input.notes.is_some() || input.append_notes.is_some(),
+        ),
+        ("assignee", input.assignee.is_some() || input.unassign),
+        ("thread", input.thread.is_some() || input.clear_thread),
+        ("base", input.base.is_some() || input.clear_base),
+        ("due", input.due.is_some() || input.clear_due),
+        ("after", !input.after.is_empty() || input.clear_after),
+        ("on", input.on.is_some()),
+    ]
+    .into_iter()
+    .filter_map(|(field, set)| set.then_some(field))
+    .collect();
+    let (json, compact) = (input.json, input.compact);
     if input.title.is_none()
         && input.notes.is_none()
         && input.append_notes.is_none()
@@ -575,6 +706,7 @@ fn run_edit(args: Vec<String>) -> CliOutput {
         },
         input.state_dir,
     ) {
+        Ok(result) if json => presenter::edited_json(&result, &updated, compact),
         Ok(result) => presenter::edited(result),
         Err(error) => presenter::edit_rejected(error, task),
     }
@@ -588,10 +720,14 @@ fn run_archive(args: Vec<String>, verb: &'static str, archive: bool) -> CliOutpu
     if input.help {
         return presenter::archive_help(verb);
     }
+    if input.compact && !input.json {
+        return presenter::archive_usage(verb, "--compact needs --json");
+    }
     let Some(task) = input.task else {
         return presenter::archive_usage(verb, "task number is required");
     };
     match archive::run_task(task, archive, input.state_dir) {
+        Ok(result) if input.json => presenter::archived_json(&result, input.compact),
         Ok(result) => presenter::archived(result, verb),
         Err(error) => presenter::archive_rejected(error, verb),
     }
@@ -669,7 +805,19 @@ fn run_add<R: Read>(args: Vec<String>, stdin: &mut R, stdin_is_tty: bool) -> Cli
     if input.help {
         return presenter::add_help();
     }
+    if input.compact && !input.json {
+        return presenter::usage("--compact needs --json");
+    }
+    let compact = input.compact;
+    let output = add_output(input, stdin, stdin_is_tty);
+    if compact {
+        presenter::compact_stdout(output)
+    } else {
+        output
+    }
+}
 
+fn add_output<R: Read>(input: parser::FlagAdd, stdin: &mut R, stdin_is_tty: bool) -> CliOutput {
     share_fetch_window(&input.state_dir);
     if input.has_item_flags {
         if input.title.is_none() {

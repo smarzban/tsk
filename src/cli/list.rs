@@ -682,9 +682,11 @@ fn parse_statuses(value: &str) -> Result<Vec<HumanStatus>, String> {
             "blocked" => HumanStatus::Blocked,
             "review" => HumanStatus::Review,
             "done" => HumanStatus::Done,
-            _ => return Err(format!(
+            _ => {
+                return Err(format!(
                 "unknown --status {word}, expected open, ready, started, blocked, review, or done"
-            )),
+            ))
+            }
         };
         if !statuses.contains(&status) {
             statuses.push(status);

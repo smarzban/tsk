@@ -19,6 +19,8 @@ pub struct ReplyResult {
     pub index: usize,
     /// The record (block or review round) the reply was stored on.
     pub record: BlockKey,
+    /// Whether that record is a review round.
+    pub review: bool,
 }
 
 /// A reply failure after parsing and before presenting output.
@@ -227,6 +229,10 @@ fn apply(
                     .and_then(|task| task.block.as_ref())
                     .map(|block| block.key())
                     .expect("a stored reply has its record"),
+                review: state
+                    .get(id)
+                    .and_then(|task| task.block.as_ref())
+                    .is_some_and(|block| block.is_review()),
             }),
             true,
         ),

@@ -60,6 +60,10 @@ pub struct FlagDispatch {
     pub show_prompt: bool,
     pub state_dir: Option<PathBuf>,
     pub help: bool,
+    /// `--json`: print a JSON receipt of the change.
+    pub json: bool,
+    /// `--compact`: with `--json`, leave out null and empty fields.
+    pub compact: bool,
 }
 
 pub fn parse_flag_dispatch(args: &[String]) -> Result<FlagDispatch, String> {
@@ -73,6 +77,8 @@ pub fn parse_flag_dispatch(args: &[String]) -> Result<FlagDispatch, String> {
         show_prompt: false,
         state_dir: None,
         help: false,
+        json: false,
+        compact: false,
     };
     let mut index = 2;
     while let Some(flag) = args.get(index).map(String::as_str) {
@@ -96,6 +102,14 @@ pub fn parse_flag_dispatch(args: &[String]) -> Result<FlagDispatch, String> {
             "--base" => {
                 parsed.base = Some(value(flag)?);
                 index += 2;
+            }
+            "--json" => {
+                parsed.json = true;
+                index += 1;
+            }
+            "--compact" => {
+                parsed.compact = true;
+                index += 1;
             }
             "--help" => {
                 parsed.help = true;
@@ -136,6 +150,8 @@ pub struct FlagClean {
     pub json: bool,
     pub state_dir: Option<PathBuf>,
     pub help: bool,
+    /// `--compact`: with `--json`, leave out null and empty fields.
+    pub compact: bool,
 }
 
 pub fn parse_flag_clean(args: &[String]) -> Result<FlagClean, String> {
@@ -148,6 +164,7 @@ pub fn parse_flag_clean(args: &[String]) -> Result<FlagClean, String> {
         json: false,
         state_dir: None,
         help: false,
+        compact: false,
     };
     let mut index = 2;
     while let Some(flag) = args.get(index).map(String::as_str) {
@@ -162,6 +179,10 @@ pub fn parse_flag_clean(args: &[String]) -> Result<FlagClean, String> {
             }
             "--merge" => {
                 parsed.merge = true;
+                index += 1;
+            }
+            "--compact" => {
+                parsed.compact = true;
                 index += 1;
             }
             "--help" => {
@@ -332,6 +353,10 @@ pub struct FlagArchive {
     pub task: Option<TaskAddress>,
     pub state_dir: Option<PathBuf>,
     pub help: bool,
+    /// `--json`: print a JSON receipt of the change.
+    pub json: bool,
+    /// `--compact`: with `--json`, leave out null and empty fields.
+    pub compact: bool,
 }
 
 /// Parse `tsk archive <task>` / `tsk unarchive <task>` arguments, including argv0.
@@ -344,6 +369,8 @@ pub fn parse_flag_archive(args: &[String], verb: &str) -> Result<FlagArchive, St
         task: None,
         state_dir: None,
         help: false,
+        json: false,
+        compact: false,
     };
     let mut index = 2;
     while let Some(flag) = args.get(index).map(String::as_str) {
@@ -352,6 +379,14 @@ pub fn parse_flag_archive(args: &[String], verb: &str) -> Result<FlagArchive, St
             _ => Err(format!("missing value for {name}")),
         };
         match flag {
+            "--json" => {
+                parsed.json = true;
+                index += 1;
+            }
+            "--compact" => {
+                parsed.compact = true;
+                index += 1;
+            }
             "--help" => {
                 parsed.help = true;
                 index += 1;
@@ -456,6 +491,10 @@ pub struct FlagStatus {
     pub force: bool,
     pub state_dir: Option<PathBuf>,
     pub help: bool,
+    /// `--json`: print a JSON receipt of the change.
+    pub json: bool,
+    /// `--compact`: with `--json`, leave out null and empty fields.
+    pub compact: bool,
     /// Block reason flags, accepted only with `blocked`.
     pub block: BlockFlags,
 }
@@ -503,6 +542,8 @@ pub fn parse_flag_status(args: &[String]) -> Result<FlagStatus, String> {
         force: false,
         state_dir: None,
         help: false,
+        json: false,
+        compact: false,
         block: BlockFlags::default(),
     };
     let mut positionals: Vec<&str> = Vec::new();
@@ -545,6 +586,14 @@ pub fn parse_flag_status(args: &[String]) -> Result<FlagStatus, String> {
             }
             "--force" => {
                 parsed.force = true;
+                index += 1;
+            }
+            "--json" => {
+                parsed.json = true;
+                index += 1;
+            }
+            "--compact" => {
+                parsed.compact = true;
                 index += 1;
             }
             "--help" => {
@@ -656,6 +705,10 @@ pub struct FlagReply {
     /// `--send`: also deliver the reply to the task's running agent.
     pub send: bool,
     pub help: bool,
+    /// `--json`: print a JSON receipt of the change.
+    pub json: bool,
+    /// `--compact`: with `--json`, leave out null and empty fields.
+    pub compact: bool,
 }
 
 /// Parse `tsk reply <task> <text>` arguments, including argv0. A text that begins with `-`
@@ -670,6 +723,8 @@ pub fn parse_flag_reply(args: &[String]) -> Result<FlagReply, String> {
         state_dir: None,
         send: false,
         help: false,
+        json: false,
+        compact: false,
     };
     let mut positionals: Vec<&str> = Vec::new();
     let mut index = 2;
@@ -686,6 +741,8 @@ pub fn parse_flag_reply(args: &[String]) -> Result<FlagReply, String> {
         match arg {
             "--" => literal = true,
             "--help" => parsed.help = true,
+            "--json" => parsed.json = true,
+            "--compact" => parsed.compact = true,
             "--send" => parsed.send = true,
             flag if flag.starts_with("--state-dir=") => {
                 parsed.state_dir = Some(PathBuf::from(&flag["--state-dir=".len()..]));
@@ -748,6 +805,10 @@ pub struct FlagEdit {
     pub on: Option<String>,
     pub state_dir: Option<PathBuf>,
     pub help: bool,
+    /// `--json`: print a JSON receipt of the change.
+    pub json: bool,
+    /// `--compact`: with `--json`, leave out null and empty fields.
+    pub compact: bool,
 }
 
 /// Parse one `--assignee` value: a name by the thread rules, with or without a leading `@`.
@@ -797,6 +858,8 @@ pub fn parse_flag_edit(args: &[String]) -> Result<FlagEdit, String> {
         on: None,
         state_dir: None,
         help: false,
+        json: false,
+        compact: false,
     };
     let mut index = 2;
     while let Some(flag) = args.get(index).map(String::as_str) {
@@ -897,6 +960,14 @@ pub fn parse_flag_edit(args: &[String]) -> Result<FlagEdit, String> {
             }
             "--clear-after" => {
                 parsed.clear_after = true;
+                index += 1;
+            }
+            "--json" => {
+                parsed.json = true;
+                index += 1;
+            }
+            "--compact" => {
+                parsed.compact = true;
                 index += 1;
             }
             "--help" => {
@@ -1053,6 +1124,8 @@ mod tests {
                 force: false,
                 state_dir: Some(std::path::PathBuf::from("/tmp/dir")),
                 help: false,
+                json: false,
+                compact: false,
                 block: super::BlockFlags::default(),
             }
         );
@@ -1243,6 +1316,8 @@ mod tests {
                 on: None,
                 state_dir: None,
                 help: false,
+                json: false,
+                compact: false,
             }
         );
     }
@@ -1627,6 +1702,8 @@ pub struct FlagAdd {
     pub file: Option<PathBuf>,
     pub has_item_flags: bool,
     pub help: bool,
+    /// `--compact`: with `--json`, leave out null and empty fields.
+    pub compact: bool,
 }
 
 /// Parse `tsk add` arguments, including argv0 and the `add` subcommand.
@@ -1651,6 +1728,7 @@ pub fn parse_flag_add(args: &[String]) -> Result<FlagAdd, String> {
         file: None,
         has_item_flags: false,
         help: false,
+        compact: false,
     };
     let mut index = 2;
     while let Some(flag) = args.get(index).map(String::as_str) {
@@ -1752,6 +1830,10 @@ pub fn parse_flag_add(args: &[String]) -> Result<FlagAdd, String> {
                 parsed.json = true;
                 index += 1;
             }
+            "--compact" => {
+                parsed.compact = true;
+                index += 1;
+            }
             "--help" => {
                 parsed.help = true;
                 index += 1;
@@ -1799,6 +1881,10 @@ pub struct FlagSteps {
     pub action: Option<StepsAction>,
     pub state_dir: Option<PathBuf>,
     pub help: bool,
+    /// `--json`: print a JSON receipt of the change.
+    pub json: bool,
+    /// `--compact`: with `--json`, leave out null and empty fields.
+    pub compact: bool,
 }
 
 /// Parse `tsk steps` arguments, including argv0 and the `steps` subcommand.
@@ -1815,6 +1901,8 @@ pub fn parse_flag_steps(args: &[String]) -> Result<FlagSteps, String> {
         action: None,
         state_dir: None,
         help: false,
+        json: false,
+        compact: false,
     };
     let mut positionals: Vec<&str> = Vec::new();
     let mut placement: Option<(String, StepPlacement)> = None;
@@ -1843,6 +1931,14 @@ pub fn parse_flag_steps(args: &[String]) -> Result<FlagSteps, String> {
             }
             "--" => {
                 literal = true;
+                index += 1;
+            }
+            "--json" => {
+                parsed.json = true;
+                index += 1;
+            }
+            "--compact" => {
+                parsed.compact = true;
                 index += 1;
             }
             "--help" => {
@@ -1999,6 +2095,10 @@ pub struct FlagChecks {
     pub action: Option<ChecksAction>,
     pub state_dir: Option<PathBuf>,
     pub help: bool,
+    /// `--json`: print a JSON receipt of the change.
+    pub json: bool,
+    /// `--compact`: with `--json`, leave out null and empty fields.
+    pub compact: bool,
 }
 
 /// Parse `tsk checks` arguments, including argv0 and the `checks` subcommand. Flags may appear
@@ -2013,6 +2113,8 @@ pub fn parse_flag_checks(args: &[String]) -> Result<FlagChecks, String> {
         action: None,
         state_dir: None,
         help: false,
+        json: false,
+        compact: false,
     };
     let mut positionals: Vec<&str> = Vec::new();
     let mut index = 2;
@@ -2023,6 +2125,14 @@ pub fn parse_flag_checks(args: &[String]) -> Result<FlagChecks, String> {
                     return Err(format!("unexpected checks argument {positional}"));
                 }
                 positionals.push(positional);
+                index += 1;
+            }
+            "--json" => {
+                parsed.json = true;
+                index += 1;
+            }
+            "--compact" => {
+                parsed.compact = true;
                 index += 1;
             }
             "--help" => {

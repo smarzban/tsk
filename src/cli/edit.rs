@@ -40,6 +40,35 @@ pub struct EditResult {
     pub title: String,
     /// What `--assignee` resolved to, for the line that names a person.
     pub assignee: Option<Assignee>,
+    /// The task's fields after the edit, for `--json`.
+    pub after: EditedTask,
+}
+
+/// The fields an edit can change, as they stand after it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EditedTask {
+    pub status: Option<crate::domain::HumanStatus>,
+    pub assignee: Option<String>,
+    pub thread: Option<String>,
+    pub base: Option<String>,
+    pub due: Option<String>,
+    pub after: Vec<u64>,
+    /// Who an open block or review waits on, in its wire spelling.
+    pub on: Option<String>,
+}
+
+fn edited_task(state: &DomainState, id: Uuid) -> EditedTask {
+    state
+        .get(id)
+        .map_or_else(EditedTask::default, |task| EditedTask {
+            status: Some(task.status),
+            assignee: task.assignee.clone(),
+            thread: task.thread.clone(),
+            base: task.base.clone(),
+            due: task.due.clone(),
+            after: task.after.clone(),
+            on: task.block.as_ref().map(|block| block.on.wire()),
+        })
 }
 
 /// An edit failure after parsing and before presenting output.
@@ -284,6 +313,7 @@ fn apply(
                 number,
                 title: found.title,
                 assignee,
+                after: edited_task(state, found.id),
             }),
             false,
         );
@@ -330,6 +360,7 @@ fn apply(
                 number,
                 title: next_title,
                 assignee,
+                after: edited_task(state, found.id),
             }),
             true,
         ),
