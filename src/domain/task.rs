@@ -3,6 +3,9 @@
 //! Human status remains the source of truth.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use super::DomainIndex;
 use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
@@ -765,7 +768,10 @@ pub struct DomainState {
     /// The next `N` number for notice rows. Absent from v2 documents, so it defaults.
     #[serde(default = "default_next_notice_number")]
     pub next_notice_number: u64,
-    pub(super) tasks: Vec<Task>,
+    /// Shared copy-on-write: cloning the state shares every task, and a mutation copies only
+    /// the task it changes. Reached through [`Self::tasks`] and the mutable accessors, which
+    /// drop the index.
+    tasks: Vec<Arc<Task>>,
     /// Per-project records keyed by scope path. Always serialized: an empty map
     /// writes `"projects": {}` so the v2 wire shape is pinned.
     #[serde(default)]
@@ -799,6 +805,17 @@ pub struct DomainState {
     /// from a store. Transient: a merge-save refuses a state loaded before a whole-store restore.
     #[serde(skip)]
     restore_token: Option<String>,
+    /// The live document's signature right after this state was merge-saved: a store watch
+    /// that finds it on disk is looking at this state's own write. Transient.
+    #[serde(skip)]
+    merge_saved: Option<crate::store::StoreSignature>,
+    /// Lookups over `tasks` and `projects`, built on first use and dropped by every mutable
+    /// access to either. Transient.
+    #[serde(skip)]
+    index: std::sync::OnceLock<Arc<DomainIndex>>,
+    /// Bumped by every mutable access to `tasks` or `projects`. Transient.
+    #[serde(skip)]
+    version: u64,
 }
 
 impl Default for DomainState {
@@ -822,6 +839,9 @@ impl DomainState {
             completed: Vec::new(),
             pending_launches: Vec::new(),
             restore_token: None,
+            merge_saved: None,
+            index: std::sync::OnceLock::new(),
+            version: 0,
         }
     }
 
@@ -836,6 +856,19 @@ impl DomainState {
 
     pub(crate) fn set_restore_token(&mut self, token: String) {
         self.restore_token = Some(token);
+    }
+
+    /// The live document's signature right after this state's last merge-save, taken under the
+    /// store lock. `None` when this state was never merge-saved.
+    pub fn merge_saved_signature(&self) -> Option<crate::store::StoreSignature> {
+        self.merge_saved
+    }
+
+    pub(crate) fn set_merge_saved_signature(
+        &mut self,
+        signature: Option<crate::store::StoreSignature>,
+    ) {
+        self.merge_saved = signature;
     }
 
     /// Inspect the top undo entry without consuming it.
@@ -854,8 +887,87 @@ impl DomainState {
         self.undo_stack.pop()
     }
 
-    pub fn tasks(&self) -> &[Task] {
+    pub fn tasks(&self) -> &[Arc<Task>] {
         &self.tasks
+    }
+
+    /// This state with no index built, so every lookup scans.
+    #[cfg(test)]
+    pub(super) fn clone_without_index(&self) -> Self {
+        let mut copy = self.clone();
+        copy.index = std::sync::OnceLock::new();
+        copy
+    }
+
+    /// Owned copies of every task, for a view that keeps its own list.
+    pub fn cloned_tasks(&self) -> Vec<Task> {
+        self.tasks.iter().map(|task| Task::clone(task)).collect()
+    }
+
+    /// The task list for a change: drops the index, so every later lookup sees the change.
+    pub(super) fn tasks_mut(&mut self) -> &mut Vec<Arc<Task>> {
+        self.invalidate_index();
+        &mut self.tasks
+    }
+
+    /// One task for a change, copied first when another state still shares it.
+    pub(super) fn task_at_mut(&mut self, position: usize) -> &mut Task {
+        self.invalidate_index();
+        Arc::make_mut(&mut self.tasks[position])
+    }
+
+    /// Changes each task `change` reports changed, copying only those. `change` gets a read-only
+    /// view first, then the copy to change, so a pass that leaves most tasks alone copies none
+    /// of them.
+    pub(super) fn update_tasks_where(
+        &mut self,
+        mut wants: impl FnMut(&Task) -> bool,
+        mut change: impl FnMut(&mut Task),
+    ) {
+        let mut changed = false;
+        for task in &mut self.tasks {
+            if wants(task) {
+                change(Arc::make_mut(task));
+                changed = true;
+            }
+        }
+        if changed {
+            self.invalidate_index();
+        }
+    }
+
+    fn invalidate_index(&mut self) {
+        self.version = self.version.wrapping_add(1);
+        self.index.take();
+    }
+
+    /// A counter that moves on every change to the tasks or projects, for caches keyed on it.
+    pub fn version(&self) -> u64 {
+        self.version
+    }
+
+    /// Lookups by id, by number, and of what waits on each number, built on first use after a
+    /// change and shared by every clone of this state until either changes.
+    pub fn index(&self) -> Arc<DomainIndex> {
+        Arc::clone(self.index.get_or_init(|| {
+            let archived = self.projects.values().any(|record| record.archived);
+            Arc::new(DomainIndex::build(&self.tasks, archived))
+        }))
+    }
+
+    /// The index when one is already built. Lookups that run between changes use it when it
+    /// is there and scan otherwise, so a loop that changes and reads in turn never rebuilds it
+    /// on every step; read-heavy callers build it first with [`Self::index`].
+    pub(super) fn built_index(&self) -> Option<&DomainIndex> {
+        self.index.get().map(|index| &**index)
+    }
+
+    /// A task's position in `tasks`, through the index when one is built.
+    fn position(&self, id: Uuid) -> Option<usize> {
+        match self.index.get() {
+            Some(index) => index.by_id.get(&id).copied(),
+            None => self.tasks.iter().position(|task| task.id == id),
+        }
     }
 
     /// Per-project records keyed by scope path. Empty when no project is archived.
@@ -947,6 +1059,7 @@ impl DomainState {
     /// Change one project record in place, creating it when absent and dropping it when
     /// it ends up carrying nothing.
     fn update_project_record(&mut self, key: &str, change: impl FnOnce(&mut ProjectRecord)) {
+        self.invalidate_index();
         let mut record = self.projects.remove(key).unwrap_or(ProjectRecord {
             archived: false,
             title: None,
@@ -1148,7 +1261,7 @@ impl DomainState {
 
     /// Lookup by id. Soft-deleted tasks remain findable.
     pub fn get(&self, id: Uuid) -> Option<&Task> {
-        self.tasks.iter().find(|t| t.id == id)
+        self.position(id).map(|position| &*self.tasks[position])
     }
 
     /// Create a task with human status `open`, provenance, and an optional normalized thread.
@@ -1170,7 +1283,7 @@ impl DomainState {
 
         let now = SystemTime::now();
         let id = Uuid::new_v4();
-        self.tasks.push(Task {
+        self.tasks_mut().push(Arc::new(Task {
             id,
             number: None,
             notice: None,
@@ -1196,7 +1309,7 @@ impl DomainState {
             archived: false,
             created_at: now,
             updated_at: now,
-        });
+        }));
         Ok(id)
     }
 
@@ -2730,23 +2843,35 @@ impl DomainState {
     }
 
     pub(super) fn task_mut(&mut self, id: Uuid) -> Result<&mut Task, DomainError> {
+        let position = self.position(id).ok_or(DomainError::UnknownId(id))?;
+        Ok(self.task_at_mut(position))
+    }
+
+    /// Each task's position by id, for a pass that looks up many tasks while it changes them.
+    fn positions(&self) -> std::collections::HashMap<Uuid, usize> {
         self.tasks
-            .iter_mut()
-            .find(|t| t.id == id)
-            .ok_or(DomainError::UnknownId(id))
+            .iter()
+            .enumerate()
+            .map(|(position, task)| (task.id, position))
+            .collect()
     }
 
     /// Merge a fresh disk snapshot into local presentation state. Disk wins divergent tasks
     /// because this method has no mutation baseline and must not guess with wall-clock
     /// timestamps.
     pub fn merge_tasks_from_disk(&mut self, other: &DomainState) {
+        let mut positions = self.positions();
+        let tasks = self.tasks_mut();
         for incoming in &other.tasks {
-            match self.tasks.iter_mut().find(|task| task.id == incoming.id) {
-                Some(existing) if existing.revision != incoming.revision => {
-                    *existing = incoming.clone()
+            match positions.get(&incoming.id) {
+                Some(&position) if tasks[position].revision != incoming.revision => {
+                    tasks[position] = Arc::clone(incoming);
                 }
                 Some(_) => {}
-                None => self.tasks.push(incoming.clone()),
+                None => {
+                    positions.insert(incoming.id, tasks.len());
+                    tasks.push(Arc::clone(incoming));
+                }
             }
         }
         self.merge_project_records(&other.projects);
@@ -2760,14 +2885,18 @@ impl DomainState {
     /// from; otherwise the caller receives a typed save failure instead of overwriting a newer
     /// concurrent mutation.
     pub(crate) fn merge_for_save(&mut self, disk: &DomainState) -> Result<(), String> {
+        let mut positions = self.positions();
+        let tasks = self.tasks_mut();
         for incoming in &disk.tasks {
-            let Some(local) = self.tasks.iter_mut().find(|task| task.id == incoming.id) else {
-                self.tasks.push(incoming.clone());
+            let Some(&position) = positions.get(&incoming.id) else {
+                positions.insert(incoming.id, tasks.len());
+                tasks.push(Arc::clone(incoming));
                 continue;
             };
+            let local = &mut tasks[position];
             if local.revision == incoming.revision || local.merge_base_revision.is_none() {
                 // This local copy did not mutate the task, so fresh disk state wins.
-                *local = incoming.clone();
+                *local = Arc::clone(incoming);
             } else if local.merge_base_revision == Some(incoming.revision) {
                 // The disk still holds exactly the version this local mutation was based on.
             } else {
@@ -2788,6 +2917,7 @@ impl DomainState {
     /// has not confirmed through a save yet must survive the merge: a plain union would
     /// resurrect a record the process just removed (and an archive could be lost).
     fn merge_project_records(&mut self, disk: &BTreeMap<String, ProjectRecord>) {
+        self.invalidate_index();
         self.projects = disk.clone();
         let intents = std::mem::take(&mut self.project_intents);
         for (path, intent) in &intents {
@@ -2823,9 +2953,17 @@ impl DomainState {
     fn drop_tasks_trashed_elsewhere(&mut self, disk: &DomainState) {
         let disk_ids: BTreeSet<Uuid> = disk.tasks.iter().map(|task| task.id).collect();
         let before = self.tasks.len();
-        self.tasks.retain(|task| {
-            disk_ids.contains(&task.id) || !task.soft_deleted || task.merge_base_revision.is_some()
-        });
+        if self.tasks.iter().any(|task| {
+            !(disk_ids.contains(&task.id)
+                || !task.soft_deleted
+                || task.merge_base_revision.is_some())
+        }) {
+            self.tasks_mut().retain(|task| {
+                disk_ids.contains(&task.id)
+                    || !task.soft_deleted
+                    || task.merge_base_revision.is_some()
+            });
+        }
         if self.tasks.len() != before {
             self.undo_stack.retain(|entry| {
                 entry
@@ -2858,7 +2996,8 @@ impl DomainState {
             .collect();
         missing.sort_by_key(|&index| (self.tasks[index].created_at, self.tasks[index].id));
         for index in missing {
-            self.tasks[index].number = Some(self.next_task_number);
+            let number = self.next_task_number;
+            self.task_at_mut(index).number = Some(number);
             self.next_task_number = self
                 .next_task_number
                 .checked_add(1)
@@ -2886,11 +3025,13 @@ impl DomainState {
             .collect();
         missing_notices.sort_by_key(|&index| (self.tasks[index].created_at, self.tasks[index].id));
         for index in missing_notices {
-            let notice = self.tasks[index]
+            let number = self.next_notice_number;
+            let notice = self
+                .task_at_mut(index)
                 .notice
                 .as_mut()
                 .expect("missing-notice index was filtered for notice rows");
-            notice.number = Some(self.next_notice_number);
+            notice.number = Some(number);
             self.next_notice_number = self
                 .next_notice_number
                 .checked_add(1)
@@ -2901,17 +3042,34 @@ impl DomainState {
     pub(crate) fn sync_numbers_from_persisted(&mut self, persisted: &DomainState) {
         self.next_task_number = persisted.next_task_number;
         self.next_notice_number = persisted.next_notice_number;
-        for task in &mut self.tasks {
-            let persisted_task = persisted.get(task.id);
-            task.number = persisted_task.and_then(|persisted_task| persisted_task.number);
-            task.notice = persisted_task.and_then(|persisted_task| persisted_task.notice.clone());
-        }
+        let index = persisted.index();
+        let persisted_task = |id: Uuid| {
+            index
+                .by_id
+                .get(&id)
+                .map(|&position| &*persisted.tasks[position])
+        };
+        self.update_tasks_where(
+            |task| {
+                let persisted_task = persisted_task(task.id);
+                task.number != persisted_task.and_then(|persisted_task| persisted_task.number)
+                    || task.notice.as_ref()
+                        != persisted_task.and_then(|persisted_task| persisted_task.notice.as_ref())
+            },
+            |task| {
+                let persisted_task = persisted_task(task.id);
+                task.number = persisted_task.and_then(|persisted_task| persisted_task.number);
+                task.notice =
+                    persisted_task.and_then(|persisted_task| persisted_task.notice.clone());
+            },
+        );
     }
 
     pub(crate) fn clear_merge_bases(&mut self) {
-        for task in &mut self.tasks {
-            task.merge_base_revision = None;
-        }
+        self.update_tasks_where(
+            |task| task.merge_base_revision.is_some(),
+            |task| task.merge_base_revision = None,
+        );
         self.project_intents.clear();
         self.hidden_intents.clear();
     }
@@ -3017,7 +3175,7 @@ impl DomainState {
                     .is_ok_and(|age| age > TRASH_AFTER);
                 let later_action = entry_times.iter().any(|time| *time > deleted_at);
                 (aged || !targeted.contains(&task.id) || later_action)
-                    .then(|| (deleted_at, task.clone()))
+                    .then(|| (deleted_at, Task::clone(task)))
             })
             .collect()
     }
@@ -3026,11 +3184,14 @@ impl DomainState {
     /// copy of every task whose revision differs and its undo stack, so a link the purge
     /// unlinked keeps the revision that went to disk instead of being unlinked again.
     pub(crate) fn adopt_trash_purge(&mut self, saved: &DomainState, trashed: &BTreeSet<Uuid>) {
-        self.tasks.retain(|task| !trashed.contains(&task.id));
-        for task in &mut self.tasks {
-            if let Some(persisted) = saved.get(task.id) {
+        let index = saved.index();
+        let tasks = self.tasks_mut();
+        tasks.retain(|task| !trashed.contains(&task.id));
+        for task in tasks.iter_mut() {
+            if let Some(&position) = index.by_id.get(&task.id) {
+                let persisted = &saved.tasks[position];
                 if persisted.revision != task.revision {
-                    *task = persisted.clone();
+                    *task = Arc::clone(persisted);
                 }
             }
         }
@@ -3040,7 +3201,7 @@ impl DomainState {
     /// Remove the given tasks and every undo entry targeting one of them.
     pub(crate) fn remove_tasks(&mut self, ids: &BTreeSet<Uuid>) {
         self.unlink_removed(ids);
-        self.tasks.retain(|task| !ids.contains(&task.id));
+        self.tasks_mut().retain(|task| !ids.contains(&task.id));
         self.undo_stack.retain(|entry| {
             entry
                 .targets()
@@ -3053,7 +3214,7 @@ impl DomainState {
     /// history event, a new revision, `updated_at` now. Number and history are kept.
     pub(crate) fn insert_restored(&mut self, task: Task) {
         let id = task.id;
-        self.tasks.push(task);
+        self.tasks_mut().push(Arc::new(task));
         self.restore(id).expect("the task was just inserted");
     }
 

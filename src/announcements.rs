@@ -15,8 +15,14 @@ pub struct Announcement {
     pub notes: String,
 }
 
-pub fn catalog() -> Result<Vec<Announcement>, String> {
-    parse_catalog(CATALOG_TOML)
+/// The bundled catalog, parsed on first use.
+pub fn catalog() -> Result<&'static [Announcement], String> {
+    static CATALOG: std::sync::OnceLock<Result<Vec<Announcement>, String>> =
+        std::sync::OnceLock::new();
+    CATALOG
+        .get_or_init(|| parse_catalog(CATALOG_TOML))
+        .as_deref()
+        .map_err(Clone::clone)
 }
 
 /// Parse a catalog: `[[announcement]]` tables with exactly `id`, `title`, and `notes`.
@@ -99,7 +105,7 @@ pub fn is_fresh_install(store: &TaskStore) -> bool {
 ///
 /// `fresh_install` must be computed with [`is_fresh_install`] before guide seeding.
 pub fn seed_on_open(store: &TaskStore, fresh_install: bool) -> Result<usize, String> {
-    seed(store, &catalog()?, fresh_install)
+    seed(store, catalog()?, fresh_install)
 }
 
 fn seed(store: &TaskStore, catalog: &[Announcement], fresh_install: bool) -> Result<usize, String> {
@@ -198,6 +204,7 @@ mod tests {
                     .as_ref()
                     .is_some_and(|notice| notice.catalog_id.starts_with(CATALOG_ID_PREFIX))
             })
+            .map(|task| &**task)
             .collect()
     }
 
@@ -210,7 +217,7 @@ mod tests {
     #[test]
     fn the_bundled_catalog_parses_and_ends_with_a_changelog_link() {
         let entries = catalog().expect("bundled catalog");
-        for entry in &entries {
+        for entry in entries {
             assert!(
                 entry
                     .notes

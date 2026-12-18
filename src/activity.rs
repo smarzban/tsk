@@ -4,6 +4,7 @@
 //! Entries come from the task's events (who and what, when the store recorded it) and its
 //! closed blocks and review rounds, which expand in place on the page.
 
+use std::borrow::Cow;
 use std::time::{Duration, SystemTime};
 
 use crate::domain::{
@@ -52,6 +53,36 @@ pub fn author(by: &str) -> String {
 
 /// The task's paper trail, newest first, with consecutive repeats grouped.
 pub fn paper_trail(task: &Task) -> Vec<TrailEntry> {
+    trail_groups(task)
+        .into_iter()
+        .map(|(row, newest, _, count)| match row {
+            Raw::Event(event, text) => TrailEntry {
+                at: newest,
+                by: event.by.clone(),
+                text: grouped_text(text, count),
+                record: None,
+            },
+            Raw::Record(index) => {
+                let block = &task.past_blocks[index];
+                TrailEntry {
+                    at: newest,
+                    by: block.closed_by.clone(),
+                    text: record_summary(block),
+                    record: Some(index),
+                }
+            }
+        })
+        .collect()
+}
+
+/// How many entries [`paper_trail`] has, without writing their text.
+pub fn paper_trail_count(task: &Task) -> usize {
+    trail_groups(task).len()
+}
+
+/// The trail's rows, newest first, each with its newest and oldest time and how many
+/// consecutive repeats it stands for. Each event's text is worked out once.
+fn trail_groups(task: &Task) -> Vec<(Raw<'_>, SystemTime, SystemTime, usize)> {
     // Raw rows oldest first: events in recording order, and each closed record just before the
     // status change that closed it (the first one at or after its close), so the trail reads the
     // change first and then what it closed.
@@ -70,8 +101,8 @@ pub fn paper_trail(task: &Task) -> Vec<TrailEntry> {
                 raw.push((closed, Raw::Record(index)));
             }
         }
-        if event_text(event).is_some() {
-            raw.push((event.at, Raw::Event(event)));
+        if let Some(text) = event_text(event) {
+            raw.push((event.at, Raw::Event(event, text)));
         }
     }
     raw.extend(records.map(|(closed, index)| (closed, Raw::Record(index))));
@@ -89,25 +120,6 @@ pub fn paper_trail(task: &Task) -> Vec<TrailEntry> {
         groups.push((row, at, at, 1));
     }
     groups
-        .into_iter()
-        .map(|(row, newest, _, count)| match row {
-            Raw::Event(event) => TrailEntry {
-                at: newest,
-                by: event.by.clone(),
-                text: grouped_text(event, count),
-                record: None,
-            },
-            Raw::Record(index) => {
-                let block = &task.past_blocks[index];
-                TrailEntry {
-                    at: newest,
-                    by: block.closed_by.clone(),
-                    text: record_summary(block),
-                    record: Some(index),
-                }
-            }
-        })
-        .collect()
 }
 
 /// Kinds that can close a block or review round.
@@ -121,26 +133,24 @@ fn changes_status(kind: TaskEventKind) -> bool {
     )
 }
 
-#[derive(Clone, Copy)]
 enum Raw<'a> {
-    Event(&'a TaskEvent),
+    Event(&'a TaskEvent, Cow<'static, str>),
     Record(usize),
 }
 
 /// Two rows group when they are the same event by the same author saying the same thing.
 fn repeats(first: &Raw<'_>, next: &Raw<'_>) -> bool {
     match (first, next) {
-        (Raw::Event(a), Raw::Event(b)) => {
-            a.kind == b.kind && a.by == b.by && event_text(a) == event_text(b)
+        (Raw::Event(a, a_text), Raw::Event(b, b_text)) => {
+            a.kind == b.kind && a.by == b.by && a_text == b_text
         }
         _ => false,
     }
 }
 
-fn grouped_text(event: &TaskEvent, count: usize) -> String {
-    let text = event_text(event).unwrap_or_default();
+fn grouped_text(text: Cow<'static, str>, count: usize) -> String {
     if count == 1 {
-        return text;
+        return text.into_owned();
     }
     match text.strip_prefix("step ") {
         Some(verb) => format!("{count} steps {verb}"),
@@ -161,44 +171,50 @@ fn status_word(status: HumanStatus) -> &'static str {
 
 /// What one event says on the trail, or `None` for one the trail leaves out: edits to an open
 /// block or review round (its closed record carries them) and an edit that changed no field.
-pub fn event_text(event: &TaskEvent) -> Option<String> {
+pub fn event_text(event: &TaskEvent) -> Option<Cow<'static, str>> {
     let detail = event.detail.as_ref();
     let status = || {
         detail.and_then(|detail| match (detail.from, detail.to) {
-            (Some(from), Some(to)) => Some(format!("{} → {}", status_word(from), status_word(to))),
+            (Some(from), Some(to)) => Some(Cow::Owned(format!(
+                "{} → {}",
+                status_word(from),
+                status_word(to)
+            ))),
             _ => None,
         })
     };
     Some(match event.kind {
-        TaskEventKind::Created => "created".to_string(),
+        TaskEventKind::Created => Cow::Borrowed("created"),
         TaskEventKind::StatusSet => match detail.and_then(|detail| detail.after) {
             // A start its last prerequisite's completion made.
-            Some(after) => format!("started · after T{after}"),
-            None => status().unwrap_or_else(|| "status changed".to_string()),
+            Some(after) => Cow::Owned(format!("started · after T{after}")),
+            None => status().unwrap_or(Cow::Borrowed("status changed")),
         },
-        TaskEventKind::Completed => status().unwrap_or_else(|| "done".to_string()),
-        TaskEventKind::Reopened => status().unwrap_or_else(|| "reopened".to_string()),
+        TaskEventKind::Completed => status().unwrap_or(Cow::Borrowed("done")),
+        TaskEventKind::Reopened => status().unwrap_or(Cow::Borrowed("reopened")),
         TaskEventKind::Edited => match detail {
-            None => "edited".to_string(),
+            None => Cow::Borrowed("edited"),
             Some(detail) if detail.fields.is_empty() => return None,
-            Some(detail) => format!("{} edited", field_list(&detail.fields)),
+            Some(detail) => Cow::Owned(format!("{} edited", field_list(&detail.fields))),
         },
         TaskEventKind::Assigned => match detail {
-            None => "assignee changed".to_string(),
+            None => Cow::Borrowed("assignee changed"),
             Some(detail) => match detail.assignee.as_deref() {
-                Some(name) => format!("assigned @{}", crate::domain::display_name(name)),
-                None => "unassigned".to_string(),
+                Some(name) => {
+                    Cow::Owned(format!("assigned @{}", crate::domain::display_name(name)))
+                }
+                None => Cow::Borrowed("unassigned"),
             },
         },
         TaskEventKind::BaseSet => match detail {
-            None => "base changed".to_string(),
+            None => Cow::Borrowed("base changed"),
             Some(detail) => match detail.base.as_deref() {
-                Some(base) => format!("base ⎇ {base}"),
-                None => "base cleared".to_string(),
+                Some(base) => Cow::Owned(format!("base ⎇ {base}")),
+                None => Cow::Borrowed("base cleared"),
             },
         },
         TaskEventKind::Dispatched => match detail {
-            None => "dispatched".to_string(),
+            None => Cow::Borrowed("dispatched"),
             Some(detail) => {
                 let mut text = if detail.relaunch {
                     "relaunched".to_string()
@@ -220,32 +236,32 @@ pub fn event_text(event: &TaskEvent) -> Option<String> {
                 if let Some(after) = detail.after {
                     text.push_str(&format!(" · after T{after}"));
                 }
-                text
+                Cow::Owned(text)
             }
         },
         TaskEventKind::Cleaned => match detail.and_then(|detail| detail.outcome) {
-            None => "cleaned".to_string(),
-            Some(CleanupOutcome::Removed) => "cleaned · worktree and branch removed".to_string(),
+            None => Cow::Borrowed("cleaned"),
+            Some(CleanupOutcome::Removed) => Cow::Borrowed("cleaned · worktree and branch removed"),
             Some(CleanupOutcome::BranchKept) => {
-                "cleaned · worktree removed, branch kept".to_string()
+                Cow::Borrowed("cleaned · worktree removed, branch kept")
             }
-            Some(CleanupOutcome::Missing) => "cleaned · worktree already gone".to_string(),
+            Some(CleanupOutcome::Missing) => Cow::Borrowed("cleaned · worktree already gone"),
         },
         TaskEventKind::OnSet => {
             match detail.and_then(|detail| detail.on_from.as_ref().zip(detail.on_to.as_ref())) {
-                Some((from, to)) => format!("on: {} → {}", from.label(), to.label()),
-                None => "waiting on changed".to_string(),
+                Some((from, to)) => Cow::Owned(format!("on: {} → {}", from.label(), to.label())),
+                None => Cow::Borrowed("waiting on changed"),
             }
         }
-        TaskEventKind::SoftDeleted => "deleted".to_string(),
-        TaskEventKind::Restored => "restored".to_string(),
-        TaskEventKind::Archived => "archived".to_string(),
-        TaskEventKind::Unarchived => "unarchived".to_string(),
-        TaskEventKind::StepAdded => "step added".to_string(),
-        TaskEventKind::StepChecked => "step checked".to_string(),
-        TaskEventKind::StepUnchecked => "step unchecked".to_string(),
-        TaskEventKind::StepRenamed => "step renamed".to_string(),
-        TaskEventKind::StepRemoved => "step removed".to_string(),
+        TaskEventKind::SoftDeleted => Cow::Borrowed("deleted"),
+        TaskEventKind::Restored => Cow::Borrowed("restored"),
+        TaskEventKind::Archived => Cow::Borrowed("archived"),
+        TaskEventKind::Unarchived => Cow::Borrowed("unarchived"),
+        TaskEventKind::StepAdded => Cow::Borrowed("step added"),
+        TaskEventKind::StepChecked => Cow::Borrowed("step checked"),
+        TaskEventKind::StepUnchecked => Cow::Borrowed("step unchecked"),
+        TaskEventKind::StepRenamed => Cow::Borrowed("step renamed"),
+        TaskEventKind::StepRemoved => Cow::Borrowed("step removed"),
         TaskEventKind::BlockEdited
         | TaskEventKind::Replied
         | TaskEventKind::ReplyEdited
@@ -408,10 +424,42 @@ mod tests {
     };
 
     fn texts(task: &Task) -> Vec<String> {
-        paper_trail(task)
-            .into_iter()
-            .map(|entry| entry.text)
-            .collect()
+        let trail = paper_trail(task);
+        assert_eq!(
+            paper_trail_count(task),
+            trail.len(),
+            "the count matches the trail"
+        );
+        trail.into_iter().map(|entry| entry.text).collect()
+    }
+
+    #[test]
+    fn the_count_matches_the_trail_through_grouping_and_closed_records() {
+        let mut state = DomainState::new();
+        let id = new_task(&mut state);
+        assert_eq!(paper_trail_count(state.get(id).expect("task")), 1);
+        for step in ["one", "two", "three"] {
+            state.add_step(id, step).expect("step");
+        }
+        state.set_status(id, HumanStatus::Ready).expect("ready");
+        state
+            .block(
+                id,
+                BlockDraft {
+                    why: Some("Which database?".into()),
+                    ..BlockDraft::default()
+                },
+                OWNER,
+            )
+            .expect("block");
+        state.set_status(id, HumanStatus::Started).expect("start");
+        let task = state.get(id).expect("task");
+        assert_eq!(paper_trail_count(task), paper_trail(task).len());
+        assert!(
+            paper_trail(task).iter().any(|entry| entry.record.is_some()),
+            "a closed record is on the trail"
+        );
+        assert!(texts(task).contains(&"3 steps added".to_string()));
     }
 
     fn new_task(state: &mut DomainState) -> uuid::Uuid {

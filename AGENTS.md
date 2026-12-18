@@ -62,7 +62,7 @@ same PR, never leave them apart.
 | `src/ui/` | chrome: `input`, `mouse`, `render`, `edit` (the one wrap engine), `markdown`, `queue` (board sections), `tier` (width tiers, wide stage) |
 | `src/ui/board/` | board model · apply · commands · chrome · draw; `block` (block and review cards), `cleanup_card`, `dispatch_card`, `launch_card`, `selector` (shared option cursor) |
 | `src/cli/` | headless verbs, `parser`, `router`, `presenter` |
-| `src/store.rs`, `src/domain/` | `tsk.json` format, migrations, trash; `domain/` holds `after`, `block` (blocks, reviews, replies), `undo`, `events` |
+| `src/store.rs`, `src/domain/` | `tsk.json` format, migrations, trash; `domain/` holds `after`, `block` (blocks, reviews, replies), `undo`, `events`, `index` |
 | `src/activity.rs` | paper trail entries for the task page and `tsk list T12` |
 | `src/backup.rs` | git backups and the versions `tsk restore` picks from |
 | `src/agents.rs` | `config.toml` profile loader, prompt/argv rendering, starter seed |
@@ -304,6 +304,9 @@ migration or design work they imply. What the behaviour *is* lives in the docs
   a `vN → vN+1` step to `MIGRATIONS` in `src/store.rs`. `deny_unknown_fields` stays on
   `Task` and `DomainState` so an older binary refuses a newer file instead of dropping
   fields. Migrated loads write `tsk.json.v<N>` beside the live file on first save.
+- `DomainState` tasks are private `Arc<Task>`s behind accessors. Every change goes through
+  one that drops the cached `DomainIndex` (`tasks_mut`, `task_at_mut`, `update_tasks_where`,
+  `task_mut`); a direct write would leave lookups and dependents stale.
 - Trash (`trash.jsonl`) is durable before the live document loses a task, is rewritten
   atomically, and readers dedupe by id and skip torn lines. Nothing on the board reads it.
 - A bulk verb on a marked set is one domain transaction, one save, and one undo entry

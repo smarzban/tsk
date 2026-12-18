@@ -2544,7 +2544,11 @@ fn merge_repo(repo: &CleanupRepo) -> (PathBuf, String) {
 
 #[cfg(unix)]
 fn task_on_disk(state_dir: &Path) -> tsk_tui::domain::Task {
-    TaskStore::new(state_dir).load().unwrap().tasks()[0].clone()
+    TaskStore::new(state_dir)
+        .load()
+        .unwrap()
+        .cloned_tasks()
+        .remove(0)
 }
 
 #[cfg(unix)]

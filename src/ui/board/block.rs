@@ -884,22 +884,28 @@ fn trail_stops(model: &BoardModel) -> Vec<BlockTarget> {
     let Some(task) = page_trail_task(model).filter(|_| !editing) else {
         return Vec::new();
     };
+    let expanded = model
+        .form
+        .as_ref()
+        .is_some_and(|form| form.block.trail_expanded);
+    if !expanded {
+        // Collapsed, the trail is one stop when it has any entry: no entry text is needed.
+        return if crate::activity::paper_trail_count(task) == 0 {
+            Vec::new()
+        } else {
+            vec![BlockTarget::TrailHeading]
+        };
+    }
     let entries = crate::activity::paper_trail(task);
     if entries.is_empty() {
         return Vec::new();
     }
     let mut stops = vec![BlockTarget::TrailHeading];
-    if model
-        .form
-        .as_ref()
-        .is_some_and(|form| form.block.trail_expanded)
-    {
-        stops.extend(
-            entries
-                .iter()
-                .filter_map(|entry| entry.record.map(BlockTarget::Trail)),
-        );
-    }
+    stops.extend(
+        entries
+            .iter()
+            .filter_map(|entry| entry.record.map(BlockTarget::Trail)),
+    );
     stops
 }
 

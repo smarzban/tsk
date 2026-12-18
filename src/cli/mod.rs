@@ -62,12 +62,19 @@ where
             .collect::<Vec<_>>(),
     );
     // Every change a verb makes is recorded as made by the agent `TSK_AGENT` names, or you.
-    // Your handle reads as the store's `[board] me`, which typed names also accept.
-    let owner = owner_name(&args);
-    crate::domain::with_owner_name(owner, || {
-        crate::domain::acting_as(&crate::domain::actor_from_env(), || {
-            run_verb(args, &mut stdin, stdin_is_tty, terminal_width)
-        })
+    // Your handle reads as the store's `[board] me`, which typed names also accept. It is read
+    // the first time a verb needs it, and every setting a verb reads shares one read of
+    // `config.toml`.
+    let state_dir = verb_state_dir(&args);
+    crate::agents::with_config_cache(|| {
+        crate::domain::with_owner_name_lazy(
+            move || owner_name(&state_dir),
+            || {
+                crate::domain::acting_as(&crate::domain::actor_from_env(), || {
+                    run_verb(args, &mut stdin, stdin_is_tty, terminal_width)
+                })
+            },
+        )
     })
 }
 
@@ -109,9 +116,8 @@ pub fn verb_help_requested(args: &[String]) -> bool {
     }
 }
 
-/// `[board] me` from the store the verb will use: its `--state-dir`, else the default.
-/// Settings errors are the board's to show; here they only fall back to `you`.
-fn owner_name(args: &[String]) -> Option<String> {
+/// The store the verb will use: its `--state-dir`, else the default.
+fn verb_state_dir(args: &[String]) -> std::path::PathBuf {
     let mut words = args.iter().skip(2).take_while(|word| *word != "--");
     let mut state_dir = None;
     while let Some(word) = words.next() {
@@ -121,9 +127,15 @@ fn owner_name(args: &[String]) -> Option<String> {
             state_dir = words.next().map(std::path::PathBuf::from);
         }
     }
-    let state_dir = state_dir.unwrap_or_else(crate::store::default_state_dir);
-    let profiles = crate::agents::AgentProfiles::load(&state_dir).unwrap_or_default();
-    crate::agents::OwnerName::load(&state_dir, &profiles).name
+    state_dir.unwrap_or_else(crate::store::default_state_dir)
+}
+
+/// `[board] me` from that store. Settings errors are the board's to show; here they only fall
+/// back to `you`.
+fn owner_name(state_dir: &std::path::Path) -> Option<String> {
+    let config = crate::agents::ConfigDocument::read(state_dir);
+    let profiles = config.agent_profiles().unwrap_or_default();
+    config.owner_name(&profiles).name
 }
 
 fn run_verb<R: Read>(
@@ -987,5 +999,115 @@ fn run_setup<R: Read>(args: Vec<String>, stdin: &mut R, stdin_is_tty: bool) -> C
             Err(crate::setup_agent::Error::Usage(reason)) => presenter::setup_error(&reason, 2),
             Err(error) => presenter::setup_error(&error.to_string(), 1),
         },
+    }
+}
+
+#[cfg(test)]
+mod config_read_tests {
+    use super::{run_with, CliOutput};
+    use crate::agents::config_reads;
+
+    fn temp_state_dir() -> std::path::PathBuf {
+        static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "tsk-cli-config-reads-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("state dir");
+        dir
+    }
+
+    fn run_counting(args: &[&str]) -> (CliOutput, usize) {
+        let before = config_reads();
+        let output = run_with(args.iter().copied(), std::io::empty(), false);
+        (output, config_reads() - before)
+    }
+
+    #[test]
+    fn verbs_read_config_toml_at_most_once_and_only_when_they_need_it() {
+        let dir = temp_state_dir();
+        std::fs::write(
+            dir.join("config.toml"),
+            "[board]\nme = \"sam\"\n\n[agent.pi]\ncommand = [\"pi\"]\n",
+        )
+        .expect("config");
+        let state = dir.to_str().expect("utf-8 path");
+        for args in [
+            vec![
+                "tsk",
+                "add",
+                "-t",
+                "Write the docs",
+                "--desk",
+                "--state-dir",
+                state,
+            ],
+            vec![
+                "tsk",
+                "add",
+                "-t",
+                "Ship it",
+                "--desk",
+                "--assignee",
+                "pi",
+                "--state-dir",
+                state,
+            ],
+            vec![
+                "tsk",
+                "status",
+                "T1",
+                "blocked",
+                "--why",
+                "waiting",
+                "--on",
+                "pi",
+                "--state-dir",
+                state,
+            ],
+            vec![
+                "tsk",
+                "edit",
+                "T1",
+                "--assignee",
+                "pi",
+                "--state-dir",
+                state,
+            ],
+            vec!["tsk", "list", "--state-dir", state],
+        ] {
+            let (output, reads) = run_counting(&args);
+            assert_eq!(output.code, 0, "{args:?}: {}", output.stderr);
+            assert!(reads <= 1, "{args:?} read config.toml {reads} times");
+        }
+        for args in [
+            vec!["tsk", "list", "--help"],
+            vec!["tsk", "status", "--help"],
+            vec!["tsk", "list", "--json", "--state-dir", state],
+            vec![
+                "tsk",
+                "list",
+                "--all",
+                "--json",
+                "--compact",
+                "--state-dir",
+                state,
+            ],
+            vec!["tsk", "steps", "T1", "add", "a step", "--state-dir", state],
+            vec!["tsk", "archive", "T2", "--state-dir", state],
+        ] {
+            let (output, reads) = run_counting(&args);
+            assert_eq!(output.code, 0, "{args:?}: {}", output.stderr);
+            assert_eq!(reads, 0, "{args:?} never needs config.toml");
+        }
+        let (output, _) = run_counting(&["tsk", "list", "T1", "--state-dir", state]);
+        assert!(
+            output.stdout.contains("sam"),
+            "the lazily read name still shows: {}",
+            output.stdout
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

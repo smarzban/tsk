@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use toml_edit::{DocumentMut, TableLike};
+use toml_edit::TableLike;
 
 use crate::domain::{
     normalize_thread, resolve_assignee, resolve_on, thread_refusal_message, Assignee, BlockKind,
@@ -345,6 +345,183 @@ pub const DEFAULT_PROMPT: &str = "You were dispatched to T{number} ({title}) in 
 7. A message `[tsk T{number} sent back] …` is review feedback, with any failed checks: address it, then set review again.
 8. Never set the task to done; the person who reviews it does.";
 
+/// `config.toml`, read and parsed once for every setting taken from it.
+///
+/// Each extractor checks only its own table, so a bad table never breaks another setting. A
+/// missing file is every setting's default; an unreadable or malformed one is reported by the
+/// extractors that report errors, the way each setting's own `load` always has.
+#[derive(Debug, Clone)]
+pub struct ConfigDocument {
+    path: PathBuf,
+    state: std::rc::Rc<ConfigState>,
+}
+
+#[derive(Debug)]
+enum ConfigState {
+    Missing,
+    Unreadable(io::ErrorKind, String),
+    Malformed(toml_edit::TomlError),
+    Parsed(toml_edit::Document<String>),
+}
+
+/// The document's identity on disk, so a cached read is reused only while the file is unchanged.
+type ConfigStamp = Option<(u64, Option<SystemTime>, u64)>;
+
+thread_local! {
+    /// Reads cached by [`with_config_cache`] while its work runs; `None` outside it.
+    static CONFIG_CACHE: std::cell::RefCell<Option<Vec<(PathBuf, ConfigStamp, ConfigDocument)>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+thread_local! {
+    static CONFIG_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many times this thread read `config.toml` from disk.
+#[cfg(test)]
+pub(crate) fn config_reads() -> usize {
+    CONFIG_READS.with(std::cell::Cell::get)
+}
+
+/// Run `work` with `config.toml` read at most once per state directory: every setting asked for
+/// inside it shares one read and parse while the file stays unchanged. The CLI wraps each
+/// verb in it; the board reads afresh at each action, so an edit made meanwhile applies.
+pub fn with_config_cache<T>(work: impl FnOnce() -> T) -> T {
+    struct Restore(Option<Vec<(PathBuf, ConfigStamp, ConfigDocument)>>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            CONFIG_CACHE.with(|cache| *cache.borrow_mut() = self.0.take());
+        }
+    }
+    let _restore = Restore(CONFIG_CACHE.with(|cache| cache.borrow_mut().replace(Vec::new())));
+    work()
+}
+
+fn config_stamp(path: &Path) -> ConfigStamp {
+    let metadata = fs::metadata(path).ok()?;
+    #[cfg(unix)]
+    let inode = std::os::unix::fs::MetadataExt::ino(&metadata);
+    #[cfg(not(unix))]
+    let inode = 0;
+    Some((metadata.len(), metadata.modified().ok(), inode))
+}
+
+impl ConfigDocument {
+    /// Read `<state_dir>/config.toml`, or reuse this verb's read of it (see
+    /// [`with_config_cache`]).
+    pub fn read(state_dir: impl AsRef<Path>) -> Self {
+        let path = state_dir.as_ref().join(CONFIG_FILE);
+        let caching = CONFIG_CACHE.with(|cache| cache.borrow().is_some());
+        if !caching {
+            return Self::read_from_disk(path);
+        }
+        let stamp = config_stamp(&path);
+        let cached = CONFIG_CACHE.with(|cache| {
+            cache.borrow().as_ref().and_then(|entries| {
+                entries
+                    .iter()
+                    .find(|(cached, cached_stamp, _)| *cached == path && *cached_stamp == stamp)
+                    .map(|(_, _, document)| document.clone())
+            })
+        });
+        if let Some(document) = cached {
+            return document;
+        }
+        let document = Self::read_from_disk(path.clone());
+        CONFIG_CACHE.with(|cache| {
+            if let Some(entries) = cache.borrow_mut().as_mut() {
+                entries.retain(|(cached, _, _)| *cached != path);
+                entries.push((path, stamp, document.clone()));
+            }
+        });
+        document
+    }
+
+    fn read_from_disk(path: PathBuf) -> Self {
+        #[cfg(test)]
+        CONFIG_READS.with(|reads| reads.set(reads.get() + 1));
+        let state = match fs::read_to_string(&path) {
+            Ok(content) => Self::parse_state(content),
+            Err(source) if source.kind() == io::ErrorKind::NotFound => ConfigState::Missing,
+            Err(source) => ConfigState::Unreadable(source.kind(), source.to_string()),
+        };
+        Self {
+            path,
+            state: std::rc::Rc::new(state),
+        }
+    }
+
+    /// A document from text, as if read from `config.toml`.
+    pub fn parse(content: &str) -> Self {
+        Self {
+            path: PathBuf::from(CONFIG_FILE),
+            state: std::rc::Rc::new(Self::parse_state(content.to_string())),
+        }
+    }
+
+    fn parse_state(content: String) -> ConfigState {
+        match toml_edit::Document::parse(content) {
+            Ok(document) => ConfigState::Parsed(document),
+            Err(error) => ConfigState::Malformed(error),
+        }
+    }
+
+    /// The parsed document: `None` for a missing file, an error for an unreadable or malformed one.
+    fn table(&self) -> Result<Option<&toml_edit::Table>, AgentLoadError> {
+        match &*self.state {
+            ConfigState::Missing => Ok(None),
+            ConfigState::Unreadable(kind, message) => Err(AgentLoadError::Io {
+                path: self.path.clone(),
+                source: io::Error::new(*kind, message.clone()),
+            }),
+            ConfigState::Malformed(error) => Err(AgentLoadError::MalformedToml {
+                source: Box::new(error.clone()),
+            }),
+            ConfigState::Parsed(document) => Ok(Some(document.as_table())),
+        }
+    }
+
+    /// `[agent.<name>]` profiles and `[project."<path>"]` settings.
+    pub fn agent_profiles(&self) -> Result<AgentProfiles, AgentLoadError> {
+        self.table()?
+            .map_or_else(|| Ok(AgentProfiles::default()), AgentProfiles::from_table)
+    }
+
+    /// `[board] me`, checked against `profiles`. A malformed file is no name: the profile
+    /// loader reports it.
+    pub fn owner_name(&self, profiles: &AgentProfiles) -> OwnerName {
+        match self.table() {
+            Ok(Some(table)) => OwnerName::from_table(table, profiles),
+            Ok(None) | Err(AgentLoadError::MalformedToml { .. }) => OwnerName::default(),
+            Err(error) => OwnerName {
+                name: None,
+                error: Some(error.to_string()),
+            },
+        }
+    }
+
+    /// `[merge] method`.
+    pub fn merge_method(&self) -> Result<MergeMethod, AgentLoadError> {
+        self.table()?
+            .map_or_else(|| Ok(MergeMethod::default()), MergeMethod::from_table)
+    }
+
+    /// `[board]` layout defaults.
+    pub fn board_defaults(&self) -> Result<BoardDefaults, AgentLoadError> {
+        self.table()?
+            .map_or_else(|| Ok(BoardDefaults::default()), BoardDefaults::from_table)
+    }
+
+    /// `[dispatch]` settings.
+    pub fn dispatch_settings(&self) -> Result<DispatchSettings, AgentLoadError> {
+        self.table()?.map_or_else(
+            || Ok(DispatchSettings::default()),
+            DispatchSettings::from_table,
+        )
+    }
+}
+
 /// All agent profiles loaded from one state directory.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AgentProfiles {
@@ -356,22 +533,15 @@ pub struct AgentProfiles {
 impl AgentProfiles {
     /// Load profiles from `<state_dir>/config.toml`. A missing file is an empty profile set.
     pub fn load(state_dir: impl AsRef<Path>) -> Result<Self, AgentLoadError> {
-        let path = state_dir.as_ref().join(CONFIG_FILE);
-        let content = match fs::read_to_string(&path) {
-            Ok(content) => content,
-            Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
-            Err(source) => return Err(AgentLoadError::Io { path, source }),
-        };
-        Self::parse(&content)
+        ConfigDocument::read(state_dir).agent_profiles()
     }
 
+    #[cfg(test)]
     fn parse(content: &str) -> Result<Self, AgentLoadError> {
-        let document: DocumentMut =
-            content
-                .parse()
-                .map_err(|source| AgentLoadError::MalformedToml {
-                    source: Box::new(source),
-                })?;
+        ConfigDocument::parse(content).agent_profiles()
+    }
+
+    fn from_table(document: &toml_edit::Table) -> Result<Self, AgentLoadError> {
         let projects = match document.get("project") {
             None => Vec::new(),
             Some(item) => parse_projects(item)?,
@@ -456,18 +626,15 @@ impl OwnerName {
     /// Read `[board] me` from `<state_dir>/config.toml`, checked against `profiles`. A missing
     /// file, table, or key is no name; a refused name keeps `you` and says why.
     pub fn load(state_dir: impl AsRef<Path>, profiles: &AgentProfiles) -> Self {
-        let path = state_dir.as_ref().join(CONFIG_FILE);
-        match fs::read_to_string(&path) {
-            Ok(content) => Self::parse(&content, profiles),
-            Err(source) if source.kind() == io::ErrorKind::NotFound => Self::default(),
-            Err(source) => Self {
-                name: None,
-                error: Some(AgentLoadError::Io { path, source }.to_string()),
-            },
-        }
+        ConfigDocument::read(state_dir).owner_name(profiles)
     }
 
+    #[cfg(test)]
     fn parse(content: &str, profiles: &AgentProfiles) -> Self {
+        ConfigDocument::parse(content).owner_name(profiles)
+    }
+
+    fn from_table(document: &toml_edit::Table, profiles: &AgentProfiles) -> Self {
         let refuse = |message: String| Self {
             name: None,
             error: Some(
@@ -476,10 +643,6 @@ impl OwnerName {
                 }
                 .to_string(),
             ),
-        };
-        let Ok(document) = content.parse::<DocumentMut>() else {
-            // The profile loader reports a malformed file.
-            return Self::default();
         };
         let Some(item) = document
             .get("board")
@@ -802,22 +965,15 @@ impl MergeMethod {
     /// Read `[merge] method` from `<state_dir>/config.toml`. A missing file or table is the
     /// default; only the `[merge]` table is validated, so a broken profile never blocks it.
     pub fn load(state_dir: impl AsRef<Path>) -> Result<Self, AgentLoadError> {
-        let path = state_dir.as_ref().join(CONFIG_FILE);
-        let content = match fs::read_to_string(&path) {
-            Ok(content) => content,
-            Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
-            Err(source) => return Err(AgentLoadError::Io { path, source }),
-        };
-        Self::parse(&content)
+        ConfigDocument::read(state_dir).merge_method()
     }
 
+    #[cfg(test)]
     fn parse(content: &str) -> Result<Self, AgentLoadError> {
-        let document: DocumentMut =
-            content
-                .parse()
-                .map_err(|source| AgentLoadError::MalformedToml {
-                    source: Box::new(source),
-                })?;
+        ConfigDocument::parse(content).merge_method()
+    }
+
+    fn from_table(document: &toml_edit::Table) -> Result<Self, AgentLoadError> {
         let invalid = |message: String| AgentLoadError::InvalidDocument {
             message: format!("[merge] {message}"),
         };
@@ -866,22 +1022,15 @@ impl BoardDefaults {
     /// default (ungrouped, recent); only the `[board]` table is validated, so a broken
     /// profile never blocks it.
     pub fn load(state_dir: impl AsRef<Path>) -> Result<Self, AgentLoadError> {
-        let path = state_dir.as_ref().join(CONFIG_FILE);
-        let content = match fs::read_to_string(&path) {
-            Ok(content) => content,
-            Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
-            Err(source) => return Err(AgentLoadError::Io { path, source }),
-        };
-        Self::parse(&content)
+        ConfigDocument::read(state_dir).board_defaults()
     }
 
+    #[cfg(test)]
     fn parse(content: &str) -> Result<Self, AgentLoadError> {
-        let document: DocumentMut =
-            content
-                .parse()
-                .map_err(|source| AgentLoadError::MalformedToml {
-                    source: Box::new(source),
-                })?;
+        ConfigDocument::parse(content).board_defaults()
+    }
+
+    fn from_table(document: &toml_edit::Table) -> Result<Self, AgentLoadError> {
         let invalid = |message: String| AgentLoadError::InvalidDocument {
             message: format!("[board] {message}"),
         };
@@ -977,22 +1126,15 @@ impl DispatchSettings {
     /// Read `[dispatch]` from `<state_dir>/config.toml`. A missing file, table, or key is the
     /// default; only the `[dispatch]` table is validated, so a broken profile never blocks it.
     pub fn load(state_dir: impl AsRef<Path>) -> Result<Self, AgentLoadError> {
-        let path = state_dir.as_ref().join(CONFIG_FILE);
-        let content = match fs::read_to_string(&path) {
-            Ok(content) => content,
-            Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
-            Err(source) => return Err(AgentLoadError::Io { path, source }),
-        };
-        Self::parse(&content)
+        ConfigDocument::read(state_dir).dispatch_settings()
     }
 
+    #[cfg(test)]
     fn parse(content: &str) -> Result<Self, AgentLoadError> {
-        let document: DocumentMut =
-            content
-                .parse()
-                .map_err(|source| AgentLoadError::MalformedToml {
-                    source: Box::new(source),
-                })?;
+        ConfigDocument::parse(content).dispatch_settings()
+    }
+
+    fn from_table(document: &toml_edit::Table) -> Result<Self, AgentLoadError> {
         let invalid = |message: String| AgentLoadError::InvalidDocument {
             message: format!("[dispatch] {message}"),
         };
@@ -1301,6 +1443,61 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn one_read_serves_every_setting_and_a_rewrite_is_read_again() {
+        let dir = TempDir::new("config-cache");
+        dir.write("[board]\nme = \"sam\"\ngroup = \"thread\"\n\n[merge]\nmethod = \"squash\"\n");
+        let before = config_reads();
+        with_config_cache(|| {
+            let profiles = AgentProfiles::load(dir.path()).expect("profiles");
+            assert_eq!(
+                OwnerName::load(dir.path(), &profiles).name.as_deref(),
+                Some("sam")
+            );
+            assert_eq!(
+                BoardDefaults::load(dir.path()).unwrap().group,
+                GroupBy::Thread
+            );
+            assert_eq!(MergeMethod::load(dir.path()).unwrap(), MergeMethod::Squash);
+            assert_eq!(config_reads() - before, 1, "one read for every setting");
+
+            // A replace, as every writer does it: a new file under the same name.
+            let staged = dir.path().join("config.toml.new");
+            fs::write(&staged, "[merge]\nmethod = \"rebase\"\n").expect("stage");
+            fs::rename(&staged, dir.path().join("config.toml")).expect("replace");
+            assert_eq!(MergeMethod::load(dir.path()).unwrap(), MergeMethod::Rebase);
+            assert_eq!(config_reads() - before, 2, "a changed file is read again");
+        });
+        MergeMethod::load(dir.path()).unwrap();
+        assert_eq!(
+            config_reads() - before,
+            3,
+            "outside the scope every load reads"
+        );
+    }
+
+    #[test]
+    fn a_bad_table_leaves_the_other_settings_readable() {
+        let config = ConfigDocument::parse(
+            "[board]\nme = \"sam\"\n\n[merge]\nmethod = \"fast\"\n\n[agent.pi]\ncommand = [\"pi\"]\n",
+        );
+        assert!(config.merge_method().is_err());
+        let profiles = config.agent_profiles().expect("profiles unaffected");
+        assert_eq!(profiles.names().collect::<Vec<_>>(), ["pi"]);
+        assert_eq!(config.owner_name(&profiles).name.as_deref(), Some("sam"));
+        assert_eq!(config.board_defaults().unwrap(), BoardDefaults::default());
+
+        let malformed = ConfigDocument::parse("[board\n");
+        assert!(matches!(
+            malformed.agent_profiles(),
+            Err(AgentLoadError::MalformedToml { .. })
+        ));
+        assert_eq!(
+            malformed.owner_name(&AgentProfiles::default()),
+            OwnerName::default()
+        );
     }
 
     #[test]

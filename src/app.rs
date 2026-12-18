@@ -115,7 +115,9 @@ fn load_board_inner(
     let state = store.load()?;
     let snapshot = load_snapshot(&state);
     let mut model = BoardModel::from_domain_for_snapshot(&state, &snapshot);
-    let (profiles, profiles_error) = match crate::agents::AgentProfiles::load(&state_dir) {
+    // One read of `config.toml` for every setting the open needs.
+    let config = crate::agents::ConfigDocument::read(&state_dir);
+    let (profiles, profiles_error) = match config.agent_profiles() {
         Ok(profiles) => {
             model.set_agent_profiles(&profiles);
             (profiles, None)
@@ -126,11 +128,11 @@ fn load_board_inner(
         ),
     };
     // `[board] me`: how your handle reads on this board. The board renders on this thread.
-    let owner = crate::agents::OwnerName::load(&state_dir, &profiles);
+    let owner = config.owner_name(&profiles);
     crate::domain::set_owner_name(owner.name);
     // A bad `[board]` opens the board at the built-in layout; a profile error, which
     // blocks assigning, keeps the status row.
-    let board_error = match crate::agents::BoardDefaults::load(&state_dir) {
+    let board_error = match config.board_defaults() {
         Ok(defaults) => {
             model.set_layout_defaults(defaults);
             None
@@ -1050,6 +1052,13 @@ pub fn revalidate_board_from_store(
     let Some(signature) = watch.poll(store) else {
         return false;
     };
+    // The document on disk is `domain`'s own merge-save: the merge under that save's lock
+    // already put everything it holds into `domain`, so there is nothing to read.
+    if signature.is_some() && domain.merge_saved_signature() == signature {
+        model.sync_from_domain(domain);
+        watch.record(signature);
+        return false;
+    }
     let Ok(disk) = store.load() else {
         return false;
     };
@@ -5257,6 +5266,78 @@ mod idle_store_revalidation_tests {
         }
     }
 
+    /// The board's own merge-save does not come back as a disk change on the next idle tick:
+    /// the merge under that save's lock already gave `domain` everything the document holds.
+    /// Another state's save is still read, even through the board's own store handle.
+    #[test]
+    fn idle_tick_skips_the_boards_own_merge_save_but_reads_another_states() {
+        let dir = temp_store_dir("own-save");
+        let store = TaskStore::new(&dir);
+        store.save(&DomainState::new()).unwrap();
+        let mut domain = store.load().unwrap();
+        let mut model = BoardModel::from_domain(&domain, Some(std::path::PathBuf::from(THIS_REPO)));
+        let mut watch = StoreWatch::seeded(&store);
+        let save_recovery = SaveRecovery::<DomainState>::new();
+
+        let own = domain
+            .create(
+                "Saved by this board",
+                None,
+                project_scope(),
+                ProvenanceOrigin::Manual,
+                None,
+            )
+            .unwrap();
+        store.reload_merge_save(&mut domain).unwrap();
+        let merged = revalidate_board_from_store(
+            &store,
+            &mut domain,
+            &mut model,
+            &mut watch,
+            &save_recovery,
+        );
+        assert!(
+            !merged,
+            "the board's own save is not a disk change to merge"
+        );
+        assert!(
+            model.visible_ids().contains(&own),
+            "the view still shows the saved task"
+        );
+        let quiet = revalidate_board_from_store(
+            &store,
+            &mut domain,
+            &mut model,
+            &mut watch,
+            &save_recovery,
+        );
+        assert!(!quiet, "the watch caught up with the board's own save");
+
+        let mut other = store.load().unwrap();
+        let foreign = other
+            .create(
+                "Another state",
+                None,
+                project_scope(),
+                ProvenanceOrigin::Manual,
+                None,
+            )
+            .unwrap();
+        store.reload_merge_save(&mut other).unwrap();
+        let merged = revalidate_board_from_store(
+            &store,
+            &mut domain,
+            &mut model,
+            &mut watch,
+            &save_recovery,
+        );
+        assert!(
+            merged,
+            "another state's save is a change this board has not seen"
+        );
+        assert!(domain.get(foreign).is_some());
+    }
+
     /// an open, idle board picks up a task a *separate* store writer (the standalone
     /// quick-capture popup, per the manifest) saved to the same `tsk.json`, with no
     /// persisting intent run on this board at all.
@@ -5993,7 +6074,7 @@ mod tests {
             Some(selected)
         );
 
-        let before = domain.tasks().to_vec();
+        let before = domain.cloned_tasks();
         let mode = resolve_board_surface(narrow, &mut model);
         let complete = board_keyboard_intent_for_area(
             &model,
@@ -6004,7 +6085,7 @@ mod tests {
         .expect("narrow verb key");
         apply_intent(&mut domain, &mut model, complete, None).expect("narrow verb");
         assert_eq!(
-            domain.tasks(),
+            domain.cloned_tasks(),
             before,
             "hidden preview receives no mutation"
         );
@@ -6037,10 +6118,8 @@ mod tests {
                 None,
             )
             .expect("project task");
-        let mut model = BoardModel::from_tasks(
-            domain.tasks().to_vec(),
-            Some(PathBuf::from("/repos/project")),
-        );
+        let mut model =
+            BoardModel::from_tasks(domain.cloned_tasks(), Some(PathBuf::from("/repos/project")));
         apply_intent(&mut domain, &mut model, BoardIntent::StageRight, None)
             .expect("open task pane");
         assert_eq!(model.wide_stage(), crate::ui::tier::WideStage::Split);
@@ -14614,7 +14693,7 @@ mod quick_assign_tests {
         let (screen, _) = board_screen(&model, 100, 30);
         let live = crate::ui::render::live_line(
             domain.get(ids[0]).expect("task"),
-            domain.tasks(),
+            &domain.cloned_tasks(),
             model.now(),
         )
         .expect("live line");
@@ -15180,8 +15259,9 @@ mod quick_assign_tests {
         assert_eq!(model.reply_draft(), None, "the box closed on landing");
         assert_eq!(host.prompts, [], "shift+enter never sends");
         // The round is still yours to decide: the live line keeps saying so after you reply.
-        let live = crate::ui::render::live_line(task, saved.tasks(), std::time::SystemTime::now())
-            .expect("live line");
+        let live =
+            crate::ui::render::live_line(task, &saved.cloned_tasks(), std::time::SystemTime::now())
+                .expect("live line");
         assert!(live.contains("needs your review"), "{live}");
     }
 

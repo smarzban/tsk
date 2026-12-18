@@ -108,7 +108,7 @@ fn fixture_with_titles(first: &str, second: &str) -> (DomainState, BoardModel) {
     domain
         .set_status(ready, HumanStatus::Ready)
         .expect("ready T15");
-    let mut tasks = domain.tasks().to_vec();
+    let mut tasks = domain.cloned_tasks();
     tasks[0].number = Some(12);
     tasks[1].number = Some(15);
     let model = BoardModel::from_tasks(tasks, Some(PathBuf::from(REPO)));
@@ -353,7 +353,7 @@ fn project_preview_wrapped_titles_carry_the_live_line_gutter_in_split_and_rail()
         )
         .expect("create plain task");
     // Board rows carry their numbers; the gutter sits in the identifier's indent.
-    let mut tasks = domain.tasks().to_vec();
+    let mut tasks = domain.cloned_tasks();
     tasks[0].number = Some(5);
     tasks[1].number = Some(6);
     let mut model = BoardModel::from_tasks(tasks, None);
@@ -1168,7 +1168,7 @@ fn title_edit_window_matches_the_painted_header_room_with_a_long_identifier() {
     // A 7-char identifier (T123456): the draft must be windowed to exactly the cells the
     // painter gives the title, so a long draft never truncates the caret with an ellipsis.
     let (mut domain, model) = fixture();
-    let mut tasks = domain.tasks().to_vec();
+    let mut tasks = domain.cloned_tasks();
     let id = model.selected_id().expect("selection");
     for task in &mut tasks {
         if task.id == id {
@@ -2777,7 +2777,7 @@ fn wide_task_column_header_derives_the_notice_n_identifier_and_its_copy_hit() {
         )
         .expect("seed notice");
     // The model carries the persisted N number; the domain shares the id.
-    let mut tasks = domain.tasks().to_vec();
+    let mut tasks = domain.cloned_tasks();
     tasks[0].notice = Some(Notice {
         catalog_id: "guide.wide".into(),
         number: Some(2),
@@ -2987,7 +2987,7 @@ fn rail_keeps_the_done_drawer_and_selects_the_open_done_task() {
         .set_status(archived, HumanStatus::Done)
         .expect("finish archived");
     domain.archive_task(archived).expect("archive");
-    let mut tasks = domain.tasks().to_vec();
+    let mut tasks = domain.cloned_tasks();
     for (task, number) in tasks.iter_mut().zip([3, 4, 5]) {
         task.number = Some(number);
     }

@@ -23,8 +23,21 @@ pub struct DeliveryDocument {
     pub announcement_watermark: u64,
 }
 
+#[cfg(test)]
+thread_local! {
+    static LOADS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many times this thread read the record.
+#[cfg(test)]
+pub(crate) fn loads() -> usize {
+    LOADS.with(std::cell::Cell::get)
+}
+
 /// The record on disk; a missing or unreadable file reads as nothing delivered.
 pub fn load(dir: &Path) -> DeliveryDocument {
+    #[cfg(test)]
+    LOADS.with(|loads| loads.set(loads.get() + 1));
     fs::read_to_string(dir.join(DELIVERY_FILE))
         .ok()
         .and_then(|data| serde_json::from_str(&data).ok())
@@ -77,9 +90,13 @@ pub fn is_dismissed(task: &Task) -> bool {
 /// be saved from a record that went stale mid-write and lose a concurrent process's
 /// guide marks or announcement watermark. Reads and writes nothing when no notice is
 /// dismissed or every one is already marked.
-pub fn record_dismissed_notices(store: &TaskStore, tasks: &[Task]) -> io::Result<()> {
+pub fn record_dismissed_notices<T: std::borrow::Borrow<Task>>(
+    store: &TaskStore,
+    tasks: &[T],
+) -> io::Result<()> {
     let dismissed: BTreeSet<&str> = tasks
         .iter()
+        .map(std::borrow::Borrow::borrow)
         .filter(|task| is_dismissed(task))
         .filter_map(|task| task.notice.as_ref())
         .map(|notice| notice.catalog_id.as_str())
