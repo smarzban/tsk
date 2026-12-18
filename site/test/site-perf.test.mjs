@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
-import { existsSync, statSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { readFile, readdir } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import vm from "node:vm";
 import test from "node:test";
 import sharp from "sharp";
@@ -34,8 +36,19 @@ test("subsetted font ships OFL.txt beside source asset and pins subsetter depend
   assert.equal(existsSync(join(distDir, "OFL.txt")), false, "OFL.txt must not be published into dist root");
 
   const script = await read(join(siteRoot, "scripts/subset-font.py"));
-  assert.match(script, /fonttools==4\.69\.1/);
-  assert.match(script, /brotli==1\.2\.1/);
+  const pep723 = script.match(/^# \/\/\/ script\r?\n([\s\S]*?)^# \/\/\//m);
+  assert.ok(pep723, "subset-font.py missing PEP 723 metadata block");
+  const depsLine = pep723[1].match(/^#\s*dependencies\s*=\s*(\[[^\n]+\])/m);
+  assert.ok(depsLine, "subset-font.py PEP 723 block missing dependencies list");
+  const deps = JSON.parse(depsLine[1]);
+  assert.ok(
+    deps.some((d) => /^fonttools==\d+(?:\.\d+)+$/.test(d)),
+    `PEP 723 dependencies must pin fonttools with ==version, got ${JSON.stringify(deps)}`,
+  );
+  assert.ok(
+    deps.some((d) => /^brotli==\d+(?:\.\d+)+$/.test(d)),
+    `PEP 723 dependencies must pin brotli with ==version, got ${JSON.stringify(deps)}`,
+  );
   assert.match(script, /OFL\.txt/);
 });
 
@@ -137,6 +150,14 @@ test("vercel analytics SSR resolves local defaults, basePath, production clientC
   assert.equal(
     renderAnalyticsMarker({ pathname: "/docs/board/", params: { slug: "docs/board" } }),
     '<vercel-analytics hidden data-route="/[slug]/" data-path="/docs/board/"></vercel-analytics>',
+  );
+  assert.equal(
+    renderAnalyticsMarker({ pathname: '/docs/a&b"c<d>e/', params: { slug: 'a&b"c<d>e' } }),
+    '<vercel-analytics hidden data-route="/docs/[slug]/" data-path="/docs/a&amp;b&quot;c&lt;d&gt;e/"></vercel-analytics>',
+  );
+  assert.equal(
+    renderAnalyticsMarker({ pathname: '/docs/a&b"c<d>e/', params: {} }),
+    '<vercel-analytics hidden data-route="/docs/a&amp;b&quot;c&lt;d&gt;e/" data-path="/docs/a&amp;b&quot;c&lt;d&gt;e/"></vercel-analytics>',
   );
 });
 
@@ -357,6 +378,123 @@ test("github-stars skips network fetch for fresh build-time counts and caches in
   assert.equal(zeroFetch.domSlots[0].hidden, false);
   assert.equal(zeroFetch.domSlots[0]._countEl.textContent, "0");
   assert.equal(JSON.parse(zeroFetch.store.get("tsk-gh-stars")).count, 0);
+});
+
+test("built HTML star slots and SSR builds wire data-gh-stars-at and Vercel observability env vars", async () => {
+  const starSpanRe = /<span\b[^>]*\bdata-gh-stars(?=[ \t\r\n/>=])[^>]*>/g;
+
+  for (const rel of ["index.html", "docs/index.html"]) {
+    const html = await read(join(distDir, rel));
+    const spans = [...html.matchAll(starSpanRe)].map((m) => m[0]);
+    assert.ok(spans.length > 0, `${rel} missing [data-gh-stars] slots`);
+    for (const span of spans) {
+      const isHidden = /\bhidden(?:\b|=)/.test(span);
+      const atMatch = span.match(/\bdata-gh-stars-at="([^"]*)"/);
+      if (isHidden) {
+        assert.equal(atMatch, null, `${rel} hidden star slot must not emit data-gh-stars-at: ${span}`);
+      } else {
+        assert.ok(atMatch && /^\d{13}$/.test(atMatch[1]), `${rel} visible star slot missing 13-digit ms data-gh-stars-at: ${span}`);
+      }
+    }
+  }
+
+  const tmp = mkdtempSync(join(tmpdir(), "tsk-site-perf-"));
+  const astroBin = join(siteRoot, "node_modules/astro/bin/astro.mjs");
+  try {
+    const shimPath = join(tmp, "mock-stars-fetch.mjs");
+    writeFileSync(
+      shimPath,
+      [
+        'const origFetch = globalThis.fetch;',
+        'globalThis.fetch = async (input, init) => {',
+        '  const url = typeof input === "string" ? input : input?.url;',
+        '  if (url === "https://api.github.com/repos/smarzban/tsk") {',
+        '    if (process.env.TSK_TEST_MOCK_STARS === "fail") {',
+        '      return new Response("{}", { status: 503 });',
+        '    }',
+        '    return new Response(JSON.stringify({ stargazers_count: 420 }), {',
+        '      status: 200,',
+        '      headers: { "content-type": "application/json" },',
+        '    });',
+        '  }',
+        '  return origFetch(input, init);',
+        '};',
+      ].join("\n"),
+    );
+
+    const baseNodeOpts = process.env.NODE_OPTIONS ? `${process.env.NODE_OPTIONS} ` : "";
+    const shimNodeOpts = `${baseNodeOpts}--import=${pathToFileURL(shimPath).href}`;
+    const envCommon = { ...process.env, NODE_OPTIONS: shimNodeOpts };
+    delete envCommon.PUBLIC_VERCEL_OBSERVABILITY_CLIENT_CONFIG;
+    delete envCommon.PUBLIC_VERCEL_OBSERVABILITY_BASEPATH;
+
+    const outConfig = join(tmp, "out-config");
+    const beforeMs = Date.now();
+    execFileSync(process.execPath, [astroBin, "build", "--outDir", outConfig], {
+      cwd: siteRoot,
+      stdio: "pipe",
+      env: {
+        ...envCommon,
+        PUBLIC_VERCEL_OBSERVABILITY_CLIENT_CONFIG: JSON.stringify({
+          analytics: {
+            dsn: "prj_test_123",
+            endpoint: "/_vercel/insights",
+            scriptSrc: "/obs/script.js",
+          },
+        }),
+      },
+    });
+    const afterMs = Date.now();
+
+    for (const rel of ["index.html", "docs/index.html"]) {
+      const html = await read(join(outConfig, rel));
+      const head = headHtml(html);
+      assert.match(
+        head,
+        /<script\b(?=[^>]*\bdefer\b)(?=[^>]*\bsrc="\/obs\/script\.js")(?=[^>]*\bdata-dsn="prj_test_123")(?=[^>]*\bdata-endpoint="\/_vercel\/insights")(?=[^>]*\bdata-disable-auto-track="1")[^>]*><\/script>/,
+        `${rel} did not wire PUBLIC_VERCEL_OBSERVABILITY_CLIENT_CONFIG into SharedHead`,
+      );
+      const spans = [...html.matchAll(starSpanRe)].map((m) => m[0]);
+      assert.ok(spans.length > 0, `${rel} missing [data-gh-stars] slots in mocked build`);
+      for (const span of spans) {
+        assert.doesNotMatch(span, /\bhidden(?:\b|=)/, `${rel} mocked star slot should be visible: ${span}`);
+        const atMatch = span.match(/\bdata-gh-stars-at="(\d{13})"/);
+        assert.ok(atMatch, `${rel} mocked star slot missing 13-digit ms data-gh-stars-at: ${span}`);
+        const ts = Number(atMatch[1]);
+        assert.ok(
+          ts >= beforeMs - 1000 && ts <= afterMs + 1000,
+          `${rel} data-gh-stars-at=${ts} outside build window [${beforeMs}, ${afterMs}]`,
+        );
+      }
+      assert.ok(html.includes(">420<"), `${rel} mocked star count not rendered`);
+    }
+
+    const outBasePath = join(tmp, "out-basepath");
+    execFileSync(process.execPath, [astroBin, "build", "--outDir", outBasePath], {
+      cwd: siteRoot,
+      stdio: "pipe",
+      env: {
+        ...envCommon,
+        TSK_TEST_MOCK_STARS: "fail",
+        PUBLIC_VERCEL_OBSERVABILITY_BASEPATH: "/custom-obs/",
+      },
+    });
+    const bpHtml = await read(join(outBasePath, "index.html"));
+    const bpHead = headHtml(bpHtml);
+    assert.match(
+      bpHead,
+      /<script\b(?=[^>]*\bdefer\b)(?=[^>]*\bsrc="\/custom-obs\/insights\/script\.js")(?=[^>]*\bdata-endpoint="\/custom-obs\/insights")(?=[^>]*\bdata-disable-auto-track="1")[^>]*><\/script>/,
+      "index.html did not wire PUBLIC_VERCEL_OBSERVABILITY_BASEPATH into SharedHead",
+    );
+    const bpSpans = [...bpHtml.matchAll(starSpanRe)].map((m) => m[0]);
+    assert.ok(bpSpans.length > 0, "basepath build missing [data-gh-stars] slots");
+    for (const span of bpSpans) {
+      assert.match(span, /\bhidden(?:\b|=)/, `failed star fetch should hide slot: ${span}`);
+      assert.doesNotMatch(span, /\bdata-gh-stars-at=/, `hidden slot must not emit data-gh-stars-at: ${span}`);
+    }
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
 });
 
 test("optimized PNG assets preserve dimensions and stay compact", async () => {
