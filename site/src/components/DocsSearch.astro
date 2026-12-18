@@ -258,7 +258,10 @@
           const pageUrl = safeUrl(data.url);
           const pageTitle = data.meta?.title || pageUrl;
           const subs = (data.sub_results || [])
-            .filter((s) => safeUrl(s.url) !== pageUrl)
+            .filter((s) => {
+              const u = safeUrl(s.url);
+              return u !== pageUrl && u !== `${pageUrl}#_top`;
+            })
             .slice(0, 3);
           const pageLink = makeItem(
             `tsk-sr-opt-${nextItems.length}`,

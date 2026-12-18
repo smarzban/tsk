@@ -14,8 +14,20 @@ export function decodeEntities(str) {
 }
 
 export function safeUrl(url) {
-  if (typeof url === 'string' && url.startsWith('/') && !url.startsWith('//')) {
-    return url.replace(/\/index\.html(#.*)?$/, '/$1');
+  if (
+    typeof url !== 'string' ||
+    !url.startsWith('/') ||
+    /^\/[\\/]/.test(url) ||
+    /[\x00-\x1f\x7f]/.test(url)
+  ) {
+    return '/';
   }
-  return '/';
+  try {
+    if (new URL(url, 'https://tsk.invalid').origin !== 'https://tsk.invalid') {
+      return '/';
+    }
+  } catch {
+    return '/';
+  }
+  return url.replace(/\/index\.html(#.*)?$/, '/$1');
 }

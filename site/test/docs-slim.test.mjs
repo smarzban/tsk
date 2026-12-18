@@ -221,18 +221,23 @@ test('review regressions: copy padding, declared rolldown, combobox ARIA, safeUr
     'search results container must expose id="tsk-search-results" and role="listbox"',
   );
 
-  // L1, L2, L3: active-descendant updates, optional-chained e.key, and try/catch around r.data()
+  // L1, L2, L3: active-descendant updates, optional-chained e.key, try/catch around r.data(), and #_top dedupe
   const searchSrc = await read(join(siteRoot, 'src/components/DocsSearch.astro'));
   assert.match(searchSrc, /aria-activedescendant/);
   assert.match(searchSrc, /e\.key\?\.toLowerCase\(\)/);
   assert.match(searchSrc, /try\s*\{\s*loaded\s*=\s*await Promise\.all\(/);
+  assert.match(searchSrc, /#_top/);
 
-  // L4: safeUrl accepts same-origin root-relative paths and rejects protocol-relative / external schemes
+  // L4: safeUrl accepts same-origin root-relative paths and rejects protocol-relative, backslash, control-char, or external URLs
   assert.equal(safeUrl('/docs/cli/'), '/docs/cli/');
   assert.equal(safeUrl('/docs/cli/index.html#dispatch'), '/docs/cli/#dispatch');
   for (const bad of [
     '//evil.com/phish',
     '///evil.com',
+    '/\\evil.com/x',
+    '/\t/evil.com/x',
+    '/\n/evil.com/x',
+    '/\r/evil.com/x',
     'https://evil.com/docs/',
     'http://evil.com/docs/',
     'javascript:alert(1)',
@@ -242,7 +247,7 @@ test('review regressions: copy padding, declared rolldown, combobox ARIA, safeUr
     null,
     undefined,
   ]) {
-    assert.equal(safeUrl(bad), '/', `safeUrl should reject ${String(bad)}`);
+    assert.equal(safeUrl(bad), '/', `safeUrl should reject ${JSON.stringify(bad)}`);
   }
   assert.equal(decodeEntities('tsk status &lt;task&gt; &amp;lt;'), 'tsk status <task> &lt;');
 });
