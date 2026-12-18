@@ -174,10 +174,11 @@ pub(super) fn follows_path_rule(project: &Path, branch: &str, worktree: &Path) -
 /// that now names another checkout, or none, is never closed. A Herdr that cannot answer
 /// leaves it open, for the close to fail and say why.
 fn herdr_workspace_open_on(workspace_id: &str, worktree: &Path) -> bool {
-    let Ok(output) = Command::new("herdr")
-        .args(["workspace", "get", workspace_id])
-        .output()
-    else {
+    let Ok(output) = crate::process::output(
+        Command::new("herdr").args(["workspace", "get", workspace_id]),
+        "herdr",
+        super::HERDR_CALL_TIMEOUT,
+    ) else {
         return true;
     };
     if !output.status.success() {
@@ -197,12 +198,14 @@ fn herdr_worktree_workspace(
     worktree: &Path,
 ) -> Result<(bool, bool), String> {
     // Herdr refuses `worktree list` outside a Git work tree, whatever `--cwd` says.
-    let listed = Command::new("herdr")
-        .args(["worktree", "list", "--cwd"])
-        .arg(project)
-        .current_dir(project)
-        .output()
-        .map_err(|error| format!("could not run herdr: {error}"))?;
+    let listed = crate::process::output(
+        Command::new("herdr")
+            .args(["worktree", "list", "--cwd"])
+            .arg(project)
+            .current_dir(project),
+        "herdr",
+        super::HERDR_CALL_TIMEOUT,
+    )?;
     let value = herdr_json(listed)?;
     let workspace = value
         .pointer("/result/worktrees")

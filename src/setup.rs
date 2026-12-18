@@ -664,12 +664,18 @@ fn require_min_herdr(version_output: &str) -> io::Result<()> {
     Ok(())
 }
 
+/// How long one `herdr` or `rex` call during setup may take before setup fails.
+pub(crate) const SETUP_CALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
 fn herdr(args: &[&str], config: &Path) -> io::Result<String> {
-    let output = Command::new("herdr")
-        .args(args)
-        .env("HERDR_CONFIG_PATH", config)
-        .output()
-        .map_err(|e| error(format!("could not run herdr: {e}")))?;
+    let output = crate::process::output(
+        Command::new("herdr")
+            .args(args)
+            .env("HERDR_CONFIG_PATH", config),
+        "herdr",
+        SETUP_CALL_TIMEOUT,
+    )
+    .map_err(error)?;
     if !output.status.success() {
         // Herdr's stdout and stderr are multi-line by nature (usage dumps, diagnostics).
         // Escape control characters per line here so the text is safe to print; the

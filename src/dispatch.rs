@@ -1426,10 +1426,11 @@ impl DispatchHost for SystemDispatchHost {
         if let Some(base) = base {
             command.args(["--base", base]);
         }
-        let output = command
-            .args(["--label", label])
-            .output()
-            .map_err(|error| format!("could not run herdr: {error}"))?;
+        let output = crate::process::output(
+            command.args(["--label", label]),
+            "herdr",
+            HERDR_WORKTREE_TIMEOUT,
+        )?;
         created_worktree_from_value(herdr_json(output)?)
     }
 
@@ -1449,14 +1450,16 @@ impl DispatchHost for SystemDispatchHost {
                 root_pane_id: String::new(),
             });
         }
-        let output = Command::new("herdr")
-            .args(["worktree", "open", "--cwd"])
-            .arg(project)
-            .arg("--path")
-            .arg(worktree)
-            .args(["--label", label, "--no-focus"])
-            .output()
-            .map_err(|error| format!("could not run herdr: {error}"))?;
+        let output = crate::process::output(
+            Command::new("herdr")
+                .args(["worktree", "open", "--cwd"])
+                .arg(project)
+                .arg("--path")
+                .arg(worktree)
+                .args(["--label", label, "--no-focus"]),
+            "herdr",
+            HERDR_WORKTREE_TIMEOUT,
+        )?;
         created_worktree_from_value(herdr_json(output)?)
     }
 
@@ -1558,10 +1561,11 @@ impl DispatchHost for SystemDispatchHost {
             self.rex_pending.remove(workspace_id);
             return Ok(());
         }
-        let output = Command::new("herdr")
-            .args(["worktree", "remove", "--workspace", workspace_id])
-            .output()
-            .map_err(|error| format!("could not run herdr: {error}"))?;
+        let output = crate::process::output(
+            Command::new("herdr").args(["worktree", "remove", "--workspace", workspace_id]),
+            "herdr",
+            HERDR_WORKTREE_TIMEOUT,
+        )?;
         herdr_json(output).map(|_| ())
     }
 
@@ -1764,10 +1768,11 @@ impl DispatchHost for SystemDispatchHost {
         if self.rex() {
             return Ok(PaneAnchor::default());
         }
-        let output = Command::new("herdr")
-            .args(["pane", "get", pane_id])
-            .output()
-            .map_err(|error| format!("could not run herdr: {error}"))?;
+        let output = crate::process::output(
+            Command::new("herdr").args(["pane", "get", pane_id]),
+            "herdr",
+            HERDR_CALL_TIMEOUT,
+        )?;
         herdr_json(output).map(|value| pane_anchor_of(&value))
     }
 
@@ -1777,10 +1782,12 @@ impl DispatchHost for SystemDispatchHost {
                 "a Rex agent is named by its block label".into(),
             ));
         }
-        let output = Command::new("herdr")
-            .args(["agent", "rename", pane_id, name])
-            .output()
-            .map_err(|error| RenameError::Failed(format!("could not run herdr: {error}")))?;
+        let output = crate::process::output(
+            Command::new("herdr").args(["agent", "rename", pane_id, name]),
+            "herdr",
+            HERDR_CALL_TIMEOUT,
+        )
+        .map_err(RenameError::Failed)?;
         rename_outcome(output.status.success(), &output.stderr)
     }
 
@@ -1789,11 +1796,13 @@ impl DispatchHost for SystemDispatchHost {
             // Only a relaunch types here, into the bare shell a Rex server restart left.
             return rex::type_line(&self.rex, pane_id, command);
         }
-        let output = Command::new("herdr")
-            .args(["pane", "run", pane_id])
-            .arg(command)
-            .output()
-            .map_err(|error| format!("could not run herdr: {error}"))?;
+        let output = crate::process::output(
+            Command::new("herdr")
+                .args(["pane", "run", pane_id])
+                .arg(command),
+            "herdr",
+            HERDR_CALL_TIMEOUT,
+        )?;
         herdr_json(output).map(|_| ())
     }
 
@@ -1806,10 +1815,11 @@ impl DispatchHost for SystemDispatchHost {
         if self.rex() {
             return rex::pane_agent(&self.rex, pane_id);
         }
-        let output = Command::new("herdr")
-            .args(["agent", "get", pane_id])
-            .output()
-            .map_err(|error| format!("could not run herdr: {error}"))?;
+        let output = crate::process::output(
+            Command::new("herdr").args(["agent", "get", pane_id]),
+            "herdr",
+            HERDR_CALL_TIMEOUT,
+        )?;
         pane_agent_outcome(output.status.success(), &output.stdout, &output.stderr)
     }
 
@@ -1826,11 +1836,14 @@ impl DispatchHost for SystemDispatchHost {
                 "a Rex agent is prompted by name only".into(),
             ));
         }
-        let output = Command::new("herdr")
-            .args(["agent", "prompt", pane_id])
-            .arg(text)
-            .output()
-            .map_err(|error| PromptError::Failed(format!("could not run herdr: {error}")))?;
+        let output = crate::process::output(
+            Command::new("herdr")
+                .args(["agent", "prompt", pane_id])
+                .arg(text),
+            "herdr",
+            HERDR_CALL_TIMEOUT,
+        )
+        .map_err(PromptError::Failed)?;
         prompt_outcome(output.status.success(), &output.stderr)
     }
 
@@ -1920,10 +1933,11 @@ impl DispatchHost for SystemDispatchHost {
         if self.rex() {
             return rex::close_workspace(&self.rex, workspace_id);
         }
-        let output = Command::new("herdr")
-            .args(["workspace", "close", workspace_id])
-            .output()
-            .map_err(|error| format!("could not run herdr: {error}"))?;
+        let output = crate::process::output(
+            Command::new("herdr").args(["workspace", "close", workspace_id]),
+            "herdr",
+            HERDR_CALL_TIMEOUT,
+        )?;
         herdr_json(output).map(|_| ())
     }
 
@@ -2524,10 +2538,11 @@ fn command_failure(name: &str, output: &Output) -> String {
 /// `herdr pane list --workspace <id>`. Only Herdr's own `workspace_not_found` is
 /// [`RootPaneError::WorkspaceGone`].
 fn herdr_pane_list(workspace_id: &str) -> Result<Value, RootPaneError> {
-    let output = Command::new("herdr")
-        .args(["pane", "list", "--workspace", workspace_id])
-        .output()
-        .map_err(|error| format!("could not run herdr: {error}"))?;
+    let output = crate::process::output(
+        Command::new("herdr").args(["pane", "list", "--workspace", workspace_id]),
+        "herdr",
+        HERDR_CALL_TIMEOUT,
+    )?;
     if !output.status.success()
         && herdr_error_code(&output.stderr).as_deref() == Some("workspace_not_found")
     {
@@ -2555,6 +2570,14 @@ fn herdr_agent_pane(list: &Value, agent: Option<&str>) -> Option<String> {
 
 /// How long a pane label waits on Herdr before giving up: it is best effort.
 const HERDR_LABEL_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// How long any other Herdr query or pane command may take. A server that cannot answer in
+/// this long fails the call instead of freezing tsk.
+pub(crate) const HERDR_CALL_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Herdr's worktree create, open and remove run Git checkouts and deletes underneath. The
+/// bound is generous: a kill mid-checkout leaves half a worktree behind.
+pub(crate) const HERDR_WORKTREE_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 
 /// `herdr pane rename <pane> <label>`, bounded by `left`.
 fn herdr_label_pane(pane_id: &str, label: &str, left: Duration) -> Result<(), String> {

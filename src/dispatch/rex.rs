@@ -31,6 +31,7 @@
 
 use std::path::Path;
 use std::process::{Command, Output};
+use std::time::Duration;
 
 use serde_json::{json, Value};
 
@@ -89,13 +90,16 @@ pub fn create_worktree(
         std::fs::create_dir_all(parent)
             .map_err(|error| format!("could not create {}: {error}", parent.display()))?;
     }
-    let existing = Command::new("git")
-        .arg("-C")
-        .arg(project)
-        .args(["rev-parse", "--verify", "--quiet"])
-        .arg(format!("refs/heads/{branch}"))
-        .output()
-        .map_err(|error| format!("could not run git: {error}"))?;
+    let existing = crate::git_base::git_process_output_timeout(
+        project,
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("refs/heads/{branch}"),
+        ],
+        REX_CALL_TIMEOUT,
+    )?;
     let mut command = Command::new("git");
     command.arg("-C").arg(project).args(["worktree", "add"]);
     if existing.status.success() {
@@ -106,9 +110,7 @@ pub fn create_worktree(
             command.arg(base);
         }
     }
-    let output = command
-        .output()
-        .map_err(|error| format!("could not run git: {error}"))?;
+    let output = crate::process::output(&mut command, "git", super::HERDR_WORKTREE_TIMEOUT)?;
     if !output.status.success() {
         return Err(format!(
             "git worktree add failed: {}",
@@ -1378,22 +1380,24 @@ fn kill_session(program: &Path, session: &str) -> Result<(), String> {
     }
 }
 
+/// How long one Rex CLI call may take before it fails instead of freezing tsk.
+const REX_CALL_TIMEOUT: Duration = Duration::from_secs(15);
+
 fn rex(program: &Path, args: &[&str]) -> Result<Output, String> {
-    Command::new(program)
-        .args(args)
-        .output()
-        .map_err(|error| format!("could not run rex: {error}"))
+    crate::process::output(Command::new(program).args(args), "rex", REX_CALL_TIMEOUT)
 }
 
 /// [`rex`] without `REX_BLOCK` and `REX_SESSION`, for a lookup that must not narrow to the
 /// session tsk runs in.
 fn rex_unscoped(program: &Path, args: &[&str]) -> Result<Output, String> {
-    Command::new(program)
-        .args(args)
-        .env_remove("REX_BLOCK")
-        .env_remove("REX_SESSION")
-        .output()
-        .map_err(|error| format!("could not run rex: {error}"))
+    crate::process::output(
+        Command::new(program)
+            .args(args)
+            .env_remove("REX_BLOCK")
+            .env_remove("REX_SESSION"),
+        "rex",
+        REX_CALL_TIMEOUT,
+    )
 }
 
 /// Whether Rex refused an API method it does not have (an older server).

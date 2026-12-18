@@ -51,27 +51,191 @@ pub fn validate_branch_fresh(project: &Path, base: &str) -> Result<(), String> {
 }
 
 fn refresh_explicit_remote(project: &Path, base: &str) -> Option<(String, Result<(), String>)> {
-    if base.is_empty() || base.starts_with('-') || base == "HEAD" || base.ends_with("/HEAD") {
-        return None;
-    }
+    let refs = base_refs(project, base);
+    refresh_known(project, base, &refs, &mut Remotes::new(project))
+        .map(|refreshed| (refreshed.remote, refreshed.result))
+}
+
+/// What refreshing a base's remote did. `moved` is false only when the fetch window was
+/// still fresh, so refs read before the call still stand; a fetch run or joined may have
+/// moved them.
+struct Refreshed {
+    remote: String,
+    result: Result<(), String>,
+    moved: bool,
+}
+
+/// Refresh the remote an explicit base names, given its refs as read from disk.
+fn refresh_known(
+    project: &Path,
+    base: &str,
+    refs: &BaseRefs,
+    remotes: &mut Remotes<'_>,
+) -> Option<Refreshed> {
     // Exact local branches retain precedence even when their names look remote.
-    if git_status(
-        project,
-        &["show-ref", "--verify", &format!("refs/heads/{base}")],
-    )
-    .is_ok_and(|status| status.success())
-    {
+    if !resolvable(base) || refs.local.is_some() {
         return None;
     }
-    let remote = remote_for_ref(project, base)?;
+    let remote = remotes.remote_for(base)?;
     // The fetch window only covers refs already on disk: a branch named before tsk has
     // seen it (pushed seconds ago) always gets a real fetch.
-    let result = if branch_ref(project, base).is_ok() {
-        fetch_remote(project, &remote)
+    let need = if refs.remote.is_some() {
+        FetchNeed::Refs
     } else {
-        fetch_remote_now(project, &remote)
+        FetchNeed::Now
     };
-    Some((remote, result))
+    let gated = gated_fetch_remote_detail(project, &remote, need);
+    Some(Refreshed {
+        moved: !matches!(gated, Ok(Gated::Window)),
+        result: gated.map(drop),
+        remote,
+    })
+}
+
+/// Whether `name` is a branch name Git accepts, by the rules of
+/// `git check-ref-format --branch`: no empty, `.`-leading or `.lock`-ending component, no
+/// `..` or `@{`, no control character, space, `~ ^ : ? * [ \`, no leading `-` or `/`, no
+/// trailing `/` or `.`, and not `HEAD`. (`@` alone is a valid branch name: Git's rule against
+/// it applies to a whole refname, not to `refs/heads/@`.)
+pub fn is_valid_branch_ref(name: &str) -> bool {
+    if name.is_empty()
+        || name.starts_with('-')
+        || name == "HEAD"
+        || name.contains("..")
+        || name.contains("@{")
+        || name.ends_with('.')
+    {
+        return false;
+    }
+    if name
+        .bytes()
+        .any(|byte| byte < 0x20 || byte == 0x7f || b" ~^:?*[\\".contains(&byte))
+    {
+        return false;
+    }
+    name.split('/').all(|component| {
+        !component.is_empty() && !component.starts_with('.') && !component.ends_with(".lock")
+    })
+}
+
+/// A name a base may take: a valid branch name that is not a remote's `HEAD`.
+fn resolvable(base: &str) -> bool {
+    is_valid_branch_ref(base) && !base.ends_with("/HEAD")
+}
+
+/// One ref as `git for-each-ref` reports it. A symbolic ref reports its target's object.
+#[derive(Debug, Clone, Default)]
+struct RefRow {
+    name: String,
+    symref: String,
+    kind: String,
+    object: String,
+    upstream: String,
+    upstream_remote: String,
+}
+
+/// Read exactly the refs named, in one Git call. A ref that is missing, dangling or
+/// unreadable is absent. Names must be valid refnames: for-each-ref takes patterns, and
+/// rows are kept only for exact names, so a prefix or glob match never counts.
+fn read_refs(project: &Path, names: &[&str]) -> Vec<RefRow> {
+    const FORMAT: &str = "--format=%(refname)%09%(symref)%09%(objecttype)%09%(objectname)%09%(upstream)%09%(upstream:remotename)";
+    let mut args = vec!["for-each-ref", FORMAT];
+    args.extend_from_slice(names);
+    let Ok(text) = git_output(project, &args) else {
+        return Vec::new();
+    };
+    text.lines()
+        .filter_map(|line| {
+            let mut fields = line.split('\t').map(str::to_string);
+            let mut field = || fields.next().unwrap_or_default();
+            let row = RefRow {
+                name: field(),
+                symref: field(),
+                kind: field(),
+                object: field(),
+                upstream: field(),
+                upstream_remote: field(),
+            };
+            names.contains(&row.name.as_str()).then_some(row)
+        })
+        .collect()
+}
+
+/// The two refs an explicit base may name, from one read.
+#[derive(Debug, Default)]
+struct BaseRefs {
+    local: Option<RefRow>,
+    remote: Option<RefRow>,
+}
+
+fn base_refs(project: &Path, base: &str) -> BaseRefs {
+    if !resolvable(base) {
+        return BaseRefs::default();
+    }
+    let (local, remote) = (format!("refs/heads/{base}"), format!("refs/remotes/{base}"));
+    let mut refs = BaseRefs::default();
+    for row in read_refs(project, &[&local, &remote]) {
+        if row.name == local {
+            refs.local = Some(row);
+        } else {
+            refs.remote = Some(row);
+        }
+    }
+    refs
+}
+
+/// The branch a base names: the local branch first, then the remote-tracking one.
+fn pick(base: &str, refs: BaseRefs) -> Result<RefRow, String> {
+    refs.local
+        .or(refs.remote)
+        .ok_or_else(|| format!("unknown base branch {base}"))
+}
+
+/// `reference`'s commit: the read row's object when it is a commit, else Git's own answer
+/// (and refusal) for `<reference>^{commit}`.
+fn commit_of(project: &Path, reference: &str, row: Option<&RefRow>) -> Result<String, String> {
+    match row.filter(|row| row.kind == "commit" && !row.object.is_empty()) {
+        Some(row) => Ok(row.object.clone()),
+        None => git_output(
+            project,
+            &["rev-parse", "--verify", &format!("{reference}^{{commit}}")],
+        ),
+    }
+}
+
+/// The configured remotes, listed once per resolution and only when a name needs them.
+struct Remotes<'a> {
+    project: &'a Path,
+    names: Option<Option<Vec<String>>>,
+}
+
+impl<'a> Remotes<'a> {
+    fn new(project: &'a Path) -> Self {
+        Self {
+            project,
+            names: None,
+        }
+    }
+
+    /// As [`remote_for_ref`]. A name without `/` belongs to no remote, so asks Git nothing.
+    fn remote_for(&mut self, reference: &str) -> Option<String> {
+        let short = reference.strip_prefix("refs/remotes/").unwrap_or(reference);
+        if !short.contains('/') {
+            return None;
+        }
+        let project = self.project;
+        self.names
+            .get_or_insert_with(|| {
+                git_output(project, &["remote"])
+                    .ok()
+                    .map(|text| text.lines().map(str::to_string).collect())
+            })
+            .as_ref()?
+            .iter()
+            .filter(|remote| short.starts_with(&format!("{remote}/")))
+            .min_by_key(|remote| remote.len())
+            .cloned()
+    }
 }
 
 const LOCAL_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(250);
@@ -159,168 +323,6 @@ fn fetch_deadline() -> std::time::Duration {
     NETWORK_TIMEOUT
 }
 
-/// A file rather than a pipe: a verbose Git process cannot block while we poll its
-/// deadline, nor can a descendant holding stdout open stall a reader-thread join.
-struct Capture {
-    // Fields drop in declaration order: close the file before removing it on Windows.
-    file: std::fs::File,
-    _path: CapturePath,
-}
-struct CapturePath(std::path::PathBuf);
-impl Drop for CapturePath {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
-    }
-}
-impl Capture {
-    fn new() -> Result<Self, String> {
-        let path = std::env::temp_dir().join(format!("tsk-git-{}", uuid::Uuid::new_v4()));
-        let mut options = std::fs::OpenOptions::new();
-        options.read(true).write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let file = options.open(&path).map_err(|error| error.to_string())?;
-        Ok(Self {
-            file,
-            _path: CapturePath(path),
-        })
-    }
-    fn read(&mut self) -> Result<Vec<u8>, String> {
-        use std::io::{Read, Seek, SeekFrom};
-        const LIMIT: u64 = 8 * 1024 * 1024;
-        self.file
-            .seek(SeekFrom::Start(0))
-            .map_err(|error| error.to_string())?;
-        let mut bytes = Vec::new();
-        self.file
-            .by_ref()
-            .take(LIMIT + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|error| error.to_string())?;
-        if bytes.len() as u64 > LIMIT {
-            return Err("git output exceeded capture limit".into());
-        }
-        Ok(bytes)
-    }
-}
-fn stop_tree(child: &mut std::process::Child, tree: &ProcessTree) {
-    #[cfg(unix)]
-    // SAFETY: our child was spawned into its own process group. This also stops
-    // Git's SSH/credential children, never processes in the caller's group.
-    unsafe {
-        libc::kill(-(child.id() as i32), libc::SIGKILL);
-    }
-    tree.kill();
-    let _ = child.kill();
-    let _ = child.wait();
-}
-
-/// Everything a spawned process starts, so a timeout stops the whole tree. On Unix the
-/// process group does this; on Windows a Job Object holds the child from just after spawn
-/// (a grandchild started in that instant escapes it). Closing the job's last handle kills
-/// whatever is still in it, so a crashed tsk leaves no stuck Git behind either, unless the
-/// tree is meant to outlive tsk.
-struct ProcessTree {
-    #[cfg(windows)]
-    job: Option<job::Job>,
-}
-
-impl ProcessTree {
-    fn contain(_child: &std::process::Child, _outlive_tsk: bool) -> Self {
-        Self {
-            #[cfg(windows)]
-            job: job::Job::contain(_child, !_outlive_tsk),
-        }
-    }
-
-    fn kill(&self) {
-        #[cfg(windows)]
-        if let Some(job) = &self.job {
-            job.kill();
-        }
-    }
-
-    /// The process exited on its own: let anything it detached on purpose (Git's background
-    /// auto-gc) outlive the job instead of dying with its handle.
-    fn release(self) {
-        #[cfg(windows)]
-        if let Some(job) = self.job {
-            job.release();
-        }
-    }
-}
-
-#[cfg(windows)]
-mod job {
-    use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
-    use windows_sys::Win32::System::JobObjects::{
-        AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
-        SetInformationJobObject, TerminateJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-    };
-
-    pub(super) struct Job(HANDLE);
-
-    impl Job {
-        pub(super) fn contain(child: &std::process::Child, kill_on_close: bool) -> Option<Self> {
-            // SAFETY: plain Win32 calls on handles we own; the limit structure outlives the
-            // call that reads it, and `Job` closes the job handle exactly once.
-            unsafe {
-                let handle = CreateJobObjectW(std::ptr::null(), std::ptr::null());
-                if handle.is_null() {
-                    return None;
-                }
-                let job = Self(handle);
-                if kill_on_close && !job.limit(JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE) {
-                    return None;
-                }
-                if AssignProcessToJobObject(handle, child.as_raw_handle() as HANDLE) == 0 {
-                    return None;
-                }
-                Some(job)
-            }
-        }
-
-        fn limit(&self, flags: u32) -> bool {
-            // SAFETY: see `contain`.
-            unsafe {
-                let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
-                limits.BasicLimitInformation.LimitFlags = flags;
-                SetInformationJobObject(
-                    self.0,
-                    JobObjectExtendedLimitInformation,
-                    std::ptr::addr_of!(limits).cast(),
-                    std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
-                ) != 0
-            }
-        }
-
-        pub(super) fn kill(&self) {
-            // SAFETY: see `contain`.
-            unsafe {
-                TerminateJobObject(self.0, 1);
-            }
-        }
-
-        pub(super) fn release(self) {
-            self.limit(0);
-        }
-    }
-
-    impl Drop for Job {
-        fn drop(&mut self) {
-            // SAFETY: the handle came from CreateJobObjectW and is closed only here.
-            unsafe {
-                CloseHandle(self.0);
-            }
-        }
-    }
-}
-
 fn run_git(
     project: &Path,
     args: &[&str],
@@ -339,6 +341,8 @@ fn run_git_env(
     // Some: the Git tree outlives tsk, and the callback runs once it has started.
     outlive_tsk: Option<&mut dyn FnMut()>,
 ) -> Result<std::process::Output, String> {
+    #[cfg(test)]
+    GIT_CALLS.with(|calls| calls.set(calls.get() + 1));
     let mut command = std::process::Command::new("git");
     command
         .arg("-C")
@@ -347,85 +351,17 @@ fn run_git_env(
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GCM_INTERACTIVE", "never")
         .envs(envs.iter().copied());
-    run_bounded(command, "git", timeout, capture, outlive_tsk)
+    crate::process::run(&mut command, "git", timeout, capture, outlive_tsk)
 }
 
 /// Any other program under the same bound as Git: captured output, and at `timeout` its
 /// whole process tree is killed and reaped. Errors name `program`, such as `herdr timed out`.
 pub fn bounded_process_output(
-    command: std::process::Command,
-    program: &str,
-    timeout: std::time::Duration,
-) -> Result<std::process::Output, String> {
-    run_bounded(command, program, timeout, true, None)
-}
-
-fn run_bounded(
     mut command: std::process::Command,
     program: &str,
     timeout: std::time::Duration,
-    capture: bool,
-    outlive_tsk: Option<&mut dyn FnMut()>,
 ) -> Result<std::process::Output, String> {
-    use std::process::Stdio;
-    use std::time::{Duration, Instant};
-    let deadline = Instant::now() + timeout;
-    let mut stdout = capture.then(Capture::new).transpose()?;
-    let mut stderr = capture.then(Capture::new).transpose()?;
-    command.stdin(Stdio::null());
-    for (stream, is_stdout) in [(&stdout, true), (&stderr, false)] {
-        let io = match stream {
-            Some(output) => {
-                Stdio::from(output.file.try_clone().map_err(|error| error.to_string())?)
-            }
-            None => Stdio::null(),
-        };
-        if is_stdout {
-            command.stdout(io);
-        } else {
-            command.stderr(io);
-        }
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        command.process_group(0);
-    }
-    let mut child = command
-        .spawn()
-        .map_err(|error| format!("could not run {program}: {error}"))?;
-    let tree = ProcessTree::contain(&child, outlive_tsk.is_some());
-    if let Some(started) = outlive_tsk {
-        started();
-    }
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Err(error) => {
-                stop_tree(&mut child, &tree);
-                return Err(format!("could not wait for {program}: {error}"));
-            }
-            Ok(None) if Instant::now() >= deadline => {
-                stop_tree(&mut child, &tree);
-                return Err(format!("{program} timed out"));
-            }
-            Ok(None) => std::thread::sleep(Duration::from_millis(5)),
-        }
-    };
-    tree.release();
-    Ok(std::process::Output {
-        status,
-        stdout: stdout
-            .as_mut()
-            .map(Capture::read)
-            .transpose()?
-            .unwrap_or_default(),
-        stderr: stderr
-            .as_mut()
-            .map(Capture::read)
-            .transpose()?
-            .unwrap_or_default(),
-    })
+    crate::process::output(&mut command, program, timeout)
 }
 
 /// Bounded, noninteractive local query, retaining output and nonzero status.
@@ -473,29 +409,30 @@ pub fn git_status(project: &Path, args: &[&str]) -> Result<std::process::ExitSta
 }
 
 fn branch_ref(project: &Path, base: &str) -> Result<String, String> {
-    if base.is_empty() || base.starts_with('-') || base == "HEAD" || base.ends_with("/HEAD") {
-        return Err(format!("unknown base branch {base}"));
-    }
-    for namespace in ["refs/heads/", "refs/remotes/"] {
-        let reference = format!("{namespace}{base}");
-        if git_status(project, &["check-ref-format", &reference])
-            .is_ok_and(|status| status.success())
-            && git_status(project, &["show-ref", "--verify", &reference])
-                .is_ok_and(|status| status.success())
-        {
-            return Ok(reference);
-        }
-    }
-    Err(format!("unknown base branch {base}"))
+    pick(base, base_refs(project, base)).map(|row| row.name)
 }
 
 /// Local metadata only, safe to call from a background footer cache without a fetch.
 pub fn default_branch_name(project: &Path) -> Option<String> {
-    default_ref(project).ok().and_then(|reference| {
-        reference
-            .strip_prefix("refs/remotes/origin/")
-            .map(str::to_string)
-    })
+    default_row(project)
+        .map(|row| row.symref)
+        .ok_or(())
+        .or_else(|()| default_ref(project))
+        .ok()
+        .and_then(|reference| {
+            reference
+                .strip_prefix("refs/remotes/origin/")
+                .map(str::to_string)
+        })
+}
+
+/// `refs/remotes/origin/HEAD` and the commit its target names, from one read. `None` when
+/// it is missing, dangling or not symbolic: [`default_ref`] then gives the exact refusal.
+fn default_row(project: &Path) -> Option<RefRow> {
+    const HEAD: &str = "refs/remotes/origin/HEAD";
+    read_refs(project, &[HEAD])
+        .into_iter()
+        .find(|row| !row.symref.is_empty())
 }
 
 fn default_ref(project: &Path) -> Result<String, String> {
@@ -671,7 +608,30 @@ fn write_stamp(dir: &Path, names: &[String], now: std::time::SystemTime) {
     }
 }
 
+/// How a gated fetch was served. `head`: the remote default was refreshed too.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Gated {
+    Fetched {
+        head: bool,
+    },
+    /// Took the result of a fetch that finished while this caller waited.
+    Joined,
+    /// Inside the window: no fetch ran, refs on disk are as they were.
+    Window,
+}
+
+impl Gated {
+    fn outcome(self) -> FetchOutcome {
+        match self {
+            Self::Fetched { head: true } => FetchOutcome::Fetched,
+            Self::Fetched { head: false } => FetchOutcome::FetchedStaleHead,
+            Self::Joined | Self::Window => FetchOutcome::Reused,
+        }
+    }
+}
+
 /// The fetch window's decision, with the network call and clock injected for tests.
+#[cfg(test)]
 fn gated_fetch(
     key: &FetchKey,
     stamps: Option<&Path>,
@@ -679,6 +639,16 @@ fn gated_fetch(
     need: FetchNeed,
     fetch: impl FnOnce() -> Result<bool, String>,
 ) -> Result<FetchOutcome, String> {
+    gated_fetch_detail(key, stamps, now, need, fetch).map(Gated::outcome)
+}
+
+fn gated_fetch_detail(
+    key: &FetchKey,
+    stamps: Option<&Path>,
+    now: impl Fn() -> std::time::SystemTime,
+    need: FetchNeed,
+    fetch: impl FnOnce() -> Result<bool, String>,
+) -> Result<Gated, String> {
     let arrived = std::time::Instant::now();
     let slot = fetch_slot(key);
     let mut slot = slot.lock().unwrap_or_else(|poison| poison.into_inner());
@@ -688,9 +658,7 @@ fn gated_fetch(
                 Err(reason) => return Err(reason.clone()),
                 // A joined fetch that left the default stale does not serve a caller that
                 // needs the default: it fetches again below.
-                Ok(head) if *head || need != FetchNeed::RefsAndHead => {
-                    return Ok(FetchOutcome::Reused)
-                }
+                Ok(head) if *head || need != FetchNeed::RefsAndHead => return Ok(Gated::Joined),
                 Ok(_) => {}
             }
         }
@@ -709,7 +677,7 @@ fn gated_fetch(
         }
     };
     if fresh {
-        return Ok(FetchOutcome::Reused);
+        return Ok(Gated::Window);
     }
     let result = fetch();
     if let Ok(head) = result {
@@ -725,13 +693,7 @@ fn gated_fetch(
         }
     }
     slot.last_attempt = Some((std::time::Instant::now(), result.clone()));
-    result.map(|head| {
-        if head {
-            FetchOutcome::Fetched
-        } else {
-            FetchOutcome::FetchedStaleHead
-        }
-    })
+    result.map(|head| Gated::Fetched { head })
 }
 
 /// Whether `remote` needs no fetch now: it was fetched inside the window, or the repository
@@ -767,12 +729,6 @@ pub fn fetch_remote_outcome(project: &Path, remote: &str) -> Result<FetchOutcome
     gated_fetch_remote(project, remote, FetchNeed::Refs)
 }
 
-/// Fetch even inside the window (still joining a fetch already running), for a ref the
-/// caller needs that the cached refs do not have.
-fn fetch_remote_now(project: &Path, remote: &str) -> Result<(), String> {
-    gated_fetch_remote(project, remote, FetchNeed::Now).map(|_| ())
-}
-
 /// Default-base resolution: the window counts only when its fetch also refreshed
 /// `<remote>/HEAD`.
 fn fetch_remote_with_head(project: &Path, remote: &str) -> Result<FetchOutcome, String> {
@@ -784,11 +740,19 @@ fn gated_fetch_remote(
     remote: &str,
     need: FetchNeed,
 ) -> Result<FetchOutcome, String> {
+    gated_fetch_remote_detail(project, remote, need).map(Gated::outcome)
+}
+
+fn gated_fetch_remote_detail(
+    project: &Path,
+    remote: &str,
+    need: FetchNeed,
+) -> Result<Gated, String> {
     if remote.is_empty() || remote.starts_with('-') || remote == "." {
         return Err("invalid remote".into());
     }
     let key = fetch_key(project, remote);
-    gated_fetch(
+    gated_fetch_detail(
         &key,
         stamp_dir().as_deref(),
         std::time::SystemTime::now,
@@ -850,6 +814,12 @@ fn follow_head_env(
         ),
         (format!("GIT_CONFIG_VALUE_{index}"), "always".into()),
     ])
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Git processes this thread started, for tests that pin how many a resolution costs.
+    static GIT_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]
@@ -939,45 +909,67 @@ fn resolve_with(
     fetch: bool,
 ) -> Result<ResolvedBase, String> {
     let mut warning = None;
+    let mut remotes = Remotes::new(project);
     let selected_remote;
-    let reference = if let Some(base) = explicit {
+    // The commit is taken from the same read as the ref whenever no fetch ran after it.
+    let (reference, commit) = if let Some(base) = explicit {
+        let mut refs = base_refs(project, base);
         let refreshed = fetch
-            .then(|| refresh_explicit_remote(project, base))
+            .then(|| refresh_known(project, base, &refs, &mut remotes))
             .flatten();
-        if let Some((remote, Err(reason))) = &refreshed {
-            warning = Some(format!("{reason}; using cached {remote} ref"));
+        if let Some(refreshed) = &refreshed {
+            if let Err(reason) = &refreshed.result {
+                warning = Some(format!("{reason}; using cached {} ref", refreshed.remote));
+            }
+            if refreshed.moved {
+                refs = base_refs(project, base);
+            }
         }
-        let local = branch_ref(project, base)?;
-        let (upstream, remote) = if local.starts_with("refs/heads/") {
-            let upstream = git_output(project, &["for-each-ref", "--format=%(upstream)", &local])
-                .ok()
-                .filter(|value| !value.is_empty());
-            let remote = git_output(
-                project,
-                &["for-each-ref", "--format=%(upstream:remotename)", &local],
-            )
-            .ok()
-            .filter(|value| !value.is_empty() && value != ".");
-            match upstream.filter(|reference| reference.starts_with("refs/remotes/")) {
+        let row = pick(base, refs)?;
+        let (upstream, remote) = if row.name.starts_with("refs/heads/") {
+            let remote =
+                Some(row.upstream_remote.clone()).filter(|value| !value.is_empty() && value != ".");
+            match Some(row.upstream.clone())
+                .filter(|reference| reference.starts_with("refs/remotes/"))
+            {
                 Some(upstream) if remote.is_some() => (Some(upstream), remote),
                 _ => (None, None),
             }
         } else {
-            (None, remote_for_ref(project, &local))
+            (None, remotes.remote_for(&row.name))
         };
-        let target = upstream.unwrap_or(local);
         selected_remote = remote;
+        let mut moved = false;
         if let Some(remote) = selected_remote.as_deref().filter(|_| fetch) {
             if refreshed
                 .as_ref()
-                .is_none_or(|(fetched, _)| fetched != remote)
+                .is_none_or(|refreshed| refreshed.remote != remote)
             {
-                if let Err(reason) = fetch_remote(project, remote) {
-                    warning = Some(format!("{reason}; using cached {remote} ref"));
+                match gated_fetch_remote_detail(project, remote, FetchNeed::Refs) {
+                    Ok(gated) => moved = gated != Gated::Window,
+                    Err(reason) => {
+                        moved = true;
+                        warning = Some(format!("{reason}; using cached {remote} ref"));
+                    }
                 }
             }
         }
-        target
+        match upstream {
+            Some(upstream) => {
+                let read = read_refs(project, &[&upstream]);
+                let commit = commit_of(project, &upstream, read.first())?;
+                (upstream, commit)
+            }
+            None if moved => {
+                let read = read_refs(project, &[&row.name]);
+                let commit = commit_of(project, &row.name, read.first())?;
+                (row.name, commit)
+            }
+            None => {
+                let commit = commit_of(project, &row.name, Some(&row))?;
+                (row.name, commit)
+            }
+        }
     } else {
         selected_remote = Some("origin".into());
         // Refresh origin/HEAD with the branches: an existing local symbolic ref can be stale
@@ -992,12 +984,18 @@ fn resolve_with(
                 warning = Some("could not refresh origin/HEAD; using cached default ref".into());
             }
         }
-        default_ref(project)?
+        match default_row(project) {
+            Some(row) => {
+                let commit = commit_of(project, &row.symref, Some(&row))?;
+                (row.symref, commit)
+            }
+            None => {
+                let reference = default_ref(project)?;
+                let commit = commit_of(project, &reference, None)?;
+                (reference, commit)
+            }
+        }
     };
-    let commit = git_output(
-        project,
-        &["rev-parse", "--verify", &format!("{reference}^{{commit}}")],
-    )?;
     let mut short = reference
         .strip_prefix("refs/heads/")
         .or_else(|| reference.strip_prefix("refs/remotes/"))
@@ -1005,7 +1003,7 @@ fn resolve_with(
         .to_string();
     // Preserve an exact local namespace when its name could be mistaken for a remote
     // ref during cleanup (a local branch named origin/main is legal).
-    if reference.starts_with("refs/heads/") && remote_for_ref(project, &short).is_some() {
+    if reference.starts_with("refs/heads/") && remotes.remote_for(&short).is_some() {
         short = reference.clone();
     }
     Ok(ResolvedBase {
@@ -1576,5 +1574,364 @@ mod tests {
         assert_eq!(outcome, Ok(FetchOutcome::Fetched));
         assert_eq!(calls(&counter), 1, "no separate set-head round trip");
         assert_eq!(origin_head(&repos), "refs/remotes/origin/trunk");
+    }
+
+    /// A clone whose names collide on purpose: a remote with `main` and `feature`, a local
+    /// branch literally named `origin/feature` (on `main`'s commit), a local-only `solo`, a
+    /// `dotted` branch whose upstream is the local `main` (remote `.`), and nested remotes
+    /// `a` and `a/b`. Commits print as `c1` (main), `c2` (feature) and `c3` (solo).
+    struct Characterized {
+        repos: Repos,
+        commits: Vec<(String, &'static str)>,
+    }
+
+    fn characterized() -> Characterized {
+        static SEQ: AtomicUsize = AtomicUsize::new(0);
+        let root = std::env::temp_dir().join(format!(
+            "tsk-resolve-repos-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let (remote, local) = (root.join("remote"), root.join("local"));
+        std::fs::create_dir_all(&remote).unwrap();
+        let commit = |dir: &Path, message: &str| {
+            git(dir, &["commit", "-q", "--allow-empty", "-m", message]);
+            git(dir, &["rev-parse", "HEAD"])
+        };
+        git(&remote, &["init", "-q", "-b", "main"]);
+        git(&remote, &["config", "user.email", "test@example.com"]);
+        git(&remote, &["config", "user.name", "test"]);
+        let c1 = commit(&remote, "c1");
+        git(&remote, &["checkout", "-q", "-b", "feature"]);
+        let c2 = commit(&remote, "c2");
+        git(&remote, &["checkout", "-q", "main"]);
+        git(
+            &root,
+            &[
+                "clone",
+                "-q",
+                remote.to_str().unwrap(),
+                local.to_str().unwrap(),
+            ],
+        );
+        git(&local, &["config", "user.email", "test@example.com"]);
+        git(&local, &["config", "user.name", "test"]);
+        git(&local, &["checkout", "-q", "-b", "solo"]);
+        let c3 = commit(&local, "c3");
+        git(&local, &["checkout", "-q", "main"]);
+        git(&local, &["branch", "--track", "dotted", "main"]);
+        git(&local, &["branch", "origin/feature", "main"]);
+        // `git remote add` refuses nested names; configuration takes them.
+        for nested in ["a", "a/b"] {
+            git(
+                &local,
+                &[
+                    "config",
+                    &format!("remote.{nested}.url"),
+                    remote.to_str().unwrap(),
+                ],
+            );
+            git(
+                &local,
+                &[
+                    "config",
+                    &format!("remote.{nested}.fetch"),
+                    &format!("+refs/heads/*:refs/remotes/{nested}/*"),
+                ],
+            );
+            git(&local, &["fetch", "-q", nested]);
+        }
+        Characterized {
+            repos: Repos { root, local },
+            commits: vec![(c1, "c1"), (c2, "c2"), (c3, "c3")],
+        }
+    }
+
+    fn shown(result: Result<ResolvedBase, String>, commits: &[(String, &str)]) -> String {
+        match result {
+            Ok(base) => {
+                let commit = base.commit.as_deref().map(|sha| {
+                    commits
+                        .iter()
+                        .find(|(known, _)| known == sha)
+                        .map_or(sha, |(_, name)| name)
+                });
+                format!(
+                    "{} {} {} {} {}",
+                    base.reference,
+                    base.full_ref,
+                    commit.unwrap_or("-"),
+                    base.remote.as_deref().unwrap_or("-"),
+                    base.warning.as_deref().unwrap_or("-")
+                )
+            }
+            Err(error) => format!("error: {error}"),
+        }
+    }
+
+    const RESOLVED: &[(Option<&str>, &str)] = &[
+        (None, "origin/main refs/remotes/origin/main c1 origin -"),
+        (
+            Some("main"),
+            "origin/main refs/remotes/origin/main c1 origin -",
+        ),
+        (
+            Some("origin/main"),
+            "origin/main refs/remotes/origin/main c1 origin -",
+        ),
+        (
+            Some("origin/feature"),
+            "refs/heads/origin/feature refs/heads/origin/feature c1 - -",
+        ),
+        (Some("solo"), "solo refs/heads/solo c3 - -"),
+        (Some("dotted"), "dotted refs/heads/dotted c1 - -"),
+        (Some("a/main"), "a/main refs/remotes/a/main c1 a -"),
+        (Some("a/b/main"), "a/b/main refs/remotes/a/b/main c1 a -"),
+        (
+            Some("a/b/feature"),
+            "a/b/feature refs/remotes/a/b/feature c2 a -",
+        ),
+        (Some("feature"), "error: unknown base branch feature"),
+        (Some("nope"), "error: unknown base branch nope"),
+        (
+            Some("origin/nope"),
+            "error: unknown base branch origin/nope",
+        ),
+        (Some(""), "error: unknown base branch "),
+        (Some("-x"), "error: unknown base branch -x"),
+        (Some("HEAD"), "error: unknown base branch HEAD"),
+        (
+            Some("origin/HEAD"),
+            "error: unknown base branch origin/HEAD",
+        ),
+        (Some("bad..name"), "error: unknown base branch bad..name"),
+        (Some("fo o"), "error: unknown base branch fo o"),
+        (Some("main.lock"), "error: unknown base branch main.lock"),
+        (Some("main/"), "error: unknown base branch main/"),
+        (Some("@"), "error: unknown base branch @"),
+        (Some("main@{1}"), "error: unknown base branch main@{1}"),
+        (
+            Some("origin/main^"),
+            "error: unknown base branch origin/main^",
+        ),
+    ];
+
+    /// Pins every field and refusal of the cached resolution, so a change to how refs are
+    /// read cannot change what a dispatch is told.
+    #[test]
+    fn cached_resolution_keeps_its_fields_precedence_and_refusals() {
+        let fixture = characterized();
+        for (base, expected) in RESOLVED {
+            assert_eq!(
+                shown(
+                    resolve_cached(&fixture.repos.local, *base),
+                    &fixture.commits
+                ),
+                *expected,
+                "base {base:?}"
+            );
+        }
+    }
+
+    /// The same names through the fetching path, against a reachable local remote: no
+    /// warnings, and the same answers.
+    #[test]
+    fn fetching_resolution_gives_the_cached_answers() {
+        let fixture = characterized();
+        for (base, expected) in RESOLVED {
+            assert_eq!(
+                shown(resolve(&fixture.repos.local, *base), &fixture.commits),
+                *expected,
+                "base {base:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_dangling_or_missing_origin_head_keeps_its_refusal() {
+        let fixture = characterized();
+        let local = &fixture.repos.local;
+        git(
+            local,
+            &[
+                "symbolic-ref",
+                "refs/remotes/origin/HEAD",
+                "refs/remotes/origin/gone",
+            ],
+        );
+        assert_eq!(
+            shown(resolve_cached(local, None), &fixture.commits),
+            "error: fatal: Needed a single revision"
+        );
+        assert_eq!(default_branch_name(local).as_deref(), Some("gone"));
+        git(
+            local,
+            &["symbolic-ref", "--delete", "refs/remotes/origin/HEAD"],
+        );
+        let refusal =
+            "error: repo has no origin default branch; set origin/HEAD or choose an explicit base";
+        assert_eq!(
+            shown(resolve_cached(local, None), &fixture.commits),
+            refusal
+        );
+        assert_eq!(default_branch_name(local), None);
+        // A plain ref where the symbolic one belongs is no default either.
+        git(local, &["update-ref", "refs/remotes/origin/HEAD", "HEAD"]);
+        assert_eq!(
+            shown(resolve_cached(local, None), &fixture.commits),
+            refusal
+        );
+    }
+
+    /// What a resolution costs in Git processes, warm (inside the fetch window).
+    #[test]
+    fn resolution_process_counts() {
+        let fixture = characterized();
+        let local = &fixture.repos.local;
+        let count = |base: Option<&str>, fetch: bool| {
+            // Warm the fetch window first, as a picker or an earlier dispatch would.
+            let _ = resolve_with(local, base, fetch);
+            GIT_CALLS.with(|calls| calls.set(0));
+            resolve_with(local, base, fetch).unwrap();
+            GIT_CALLS.with(std::cell::Cell::get)
+        };
+        let counts = [
+            count(Some("origin/main"), true),
+            count(Some("origin/main"), false),
+            count(None, true),
+            count(None, false),
+            count(Some("main"), true),
+            count(Some("solo"), true),
+        ];
+        // origin/main: `for-each-ref` and `git remote`; the default base: one `for-each-ref`;
+        // main: its row and its upstream's row; solo: one row, no remote lookup for a
+        // name without `/`.
+        assert_eq!(counts, [2, 2, 1, 1, 2, 1], "{counts:?}");
+    }
+
+    /// A branch pushed after the refs were first read is found: the fetch it forces moves
+    /// refs on disk, so the resolution reads them again.
+    #[test]
+    fn a_branch_pushed_after_the_first_read_resolves_after_its_fetch() {
+        let fixture = characterized();
+        let local = &fixture.repos.local;
+        resolve(local, Some("origin/main")).unwrap(); // fills the fetch window
+        let remote = fixture.repos.root.join("remote");
+        git(&remote, &["branch", "late", "feature"]);
+        assert_eq!(
+            shown(resolve(local, Some("origin/late")), &fixture.commits),
+            "origin/late refs/remotes/origin/late c2 origin -"
+        );
+    }
+
+    /// The pure-Rust check agrees with `git check-ref-format --branch` on every name here,
+    /// run outside any repository so Git expands nothing.
+    #[cfg(unix)]
+    #[test]
+    fn branch_name_validity_matches_git() {
+        let outside = std::env::temp_dir().join(format!(
+            "tsk-refname-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&outside).unwrap();
+        let corpus = [
+            "main",
+            "feature/x",
+            "a/b/c",
+            "release-1.0",
+            "v1.2.3",
+            "fix_bug",
+            "ünïcode/分支",
+            "a.b",
+            "a-",
+            "a/-b",
+            "x@y",
+            "a@",
+            "@a",
+            "a{b}",
+            "a}b",
+            "a$b",
+            "a#b",
+            "a'b",
+            "a\"b",
+            "a!b",
+            "a|b",
+            "a;b",
+            "a,b",
+            "a=b",
+            "a+b",
+            "a%b",
+            "a&b",
+            "a(b)",
+            "a<b>",
+            "origin/HEAD",
+            "HEADS",
+            "refs/heads/x",
+            "a.lock.b",
+            "lock",
+            "x/lockx",
+            "a\u{a0}b",
+            "a\u{3000}b",
+            "@",
+            "@{",
+            "a@{b",
+            "a@{-1}",
+            "a..b",
+            "..",
+            "...",
+            ".a",
+            "a/.b",
+            "a/./b",
+            "a/../b",
+            "a.",
+            "a/b.",
+            "a/",
+            "/a",
+            "/",
+            "a//b",
+            "a.lock",
+            "a/b.lock",
+            "a/b.lock/c",
+            "a.lock/b",
+            "a b",
+            "a~1",
+            "a^",
+            "a^{}",
+            "a:b",
+            "a?",
+            "a*",
+            "a/*",
+            "a[",
+            "a]",
+            "a\\b",
+            "a\tb",
+            "a\u{7f}b",
+            "a\u{1}b",
+            "-a",
+            "--",
+            "HEAD",
+            "",
+        ];
+        let mut disagreements = Vec::new();
+        for name in corpus {
+            let git = std::process::Command::new("git")
+                .args(["check-ref-format", "--branch", name])
+                .current_dir(&outside)
+                .env("GIT_CEILING_DIRECTORIES", &outside)
+                .output()
+                .unwrap()
+                .status
+                .success();
+            if git != is_valid_branch_ref(name) {
+                disagreements.push((name, git));
+            }
+        }
+        let _ = std::fs::remove_dir_all(&outside);
+        assert_eq!(
+            disagreements,
+            Vec::<(&str, bool)>::new(),
+            "(name, git's answer)"
+        );
     }
 }

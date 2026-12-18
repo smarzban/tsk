@@ -24,6 +24,7 @@ first added in the same Unreleased section is not an entry: edit that entry inst
 - `tsk setup` asks about `tsk-cli` and `tsk-coordinator` separately. Naming an agent installs `tsk-cli` only; `--coordinator`, `--all`, and `--installed` choose others ([setup](https://gettsk.sh/docs/cli/#setup)).
 - The installer asks about each skill, and `tsk update` refreshes only the skills already installed, so a declined `tsk-coordinator` stays out.
 - The agent skills and the default dispatch prompt are shorter; a dispatched agent reads its task with `--json --compact --include last-closed`.
+- Every Herdr, Rex and Git call has a time limit, so a stuck one fails instead of hanging tsk. Dispatch base branches resolve faster, and backups run fewer Git commands.
 
 ### Fixed
 
