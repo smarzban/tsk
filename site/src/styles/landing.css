@@ -2782,6 +2782,10 @@ html[data-theme="light"] .pane {
   font-weight: 600;
 }
 
+.info-body td code {
+  white-space: nowrap;
+}
+
 /* ── motion ──────────────────────────────────────────────────────────────── */
 
 @keyframes blink {
