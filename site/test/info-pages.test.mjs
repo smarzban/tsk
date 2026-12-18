@@ -160,3 +160,44 @@ test("privacy page matches the app's update check", async () => {
   assert.match(text, /more than a day old/);
   assert.match(text, /waits six hours/);
 });
+
+test("about and privacy load analytics, the theme toggle, and the star refresh", async () => {
+  ensureDist();
+  for (const { path } of PAGES) {
+    const html = await read(join(distDir, path, "index.html"));
+    const head = html.match(/<head>([\s\S]*?)<\/head>/)?.[1] ?? "";
+    assert.match(head, /<script\b[^>]*\bsrc="\/_vercel\/insights\/script\.js"[^>]*><\/script>/, `${path} analytics script`);
+    assert.ok(
+      head.includes(`<vercel-analytics hidden data-route="${path}" data-path="${path}"></vercel-analytics>`),
+      `${path} analytics route marker`,
+    );
+    assert.match(html, /data-theme-toggle/);
+    assert.match(html, /data-gh-stars\b/);
+    const srcs = [...html.matchAll(/<script type="module" src="(\/_astro\/[^"]+\.js)"><\/script>/g)].map((m) => m[1]);
+    const bundles = (await Promise.all(srcs.map((src) => read(join(distDir, src.slice(1)))))).join("\n");
+    assert.ok(bundles.includes("tsk-theme") && bundles.includes("vaq"), `${path} bundles theme.js and the pageview`);
+    assert.ok(bundles.includes("api.github.com/repos/smarzban/tsk"), `${path} bundles github-stars.js`);
+  }
+});
+
+test("docs footer keeps Starlight's edit link, last updated, and pagination", async () => {
+  ensureDist();
+  const html = await read(join(distDir, "docs/storage/index.html"));
+  assert.match(html, /class="pagination-links\b/);
+  assert.match(html, /href="https:\/\/github\.com\/smarzban\/tsk\/edit\/main\/site\/[^"]+"/);
+  assert.match(html, /Last updated/);
+});
+
+test("llms.txt lists about and privacy", async () => {
+  const text = await read(join(siteRoot, "public/llms.txt"));
+  assert.match(text, /https:\/\/www\.gettsk\.sh\/about\/(\s|$)/);
+  assert.match(text, /https:\/\/www\.gettsk\.sh\/privacy\/(\s|$)/);
+});
+
+test("privacy page keeps the host unnamed and makes no retention claim", async () => {
+  ensureDist();
+  const text = articleText(await read(join(distDir, "privacy/index.html")));
+  assert.doesNotMatch(text, /vercel/i);
+  assert.doesNotMatch(text, /\bretain|\bretention|\bkept for\b|\b\d+ (days|months)\b/i);
+  assert.match(text, /not encrypted, so keep the repository private/);
+});
