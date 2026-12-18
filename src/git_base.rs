@@ -339,6 +339,8 @@ fn run_git_env(
     // Some: the Git tree outlives tsk, and the callback runs once it has started.
     outlive_tsk: Option<&mut dyn FnMut()>,
 ) -> Result<std::process::Output, String> {
+    #[cfg(test)]
+    GIT_CALLS.with(|calls| calls.set(calls.get() + 1));
     let mut command = std::process::Command::new("git");
     command
         .arg("-C")
@@ -850,6 +852,12 @@ fn follow_head_env(
         ),
         (format!("GIT_CONFIG_VALUE_{index}"), "always".into()),
     ])
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Git processes this thread started, for tests that pin how many a resolution costs.
+    static GIT_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]
@@ -1576,5 +1584,235 @@ mod tests {
         assert_eq!(outcome, Ok(FetchOutcome::Fetched));
         assert_eq!(calls(&counter), 1, "no separate set-head round trip");
         assert_eq!(origin_head(&repos), "refs/remotes/origin/trunk");
+    }
+
+    /// A clone whose names collide on purpose: a remote with `main` and `feature`, a local
+    /// branch literally named `origin/feature` (on `main`'s commit), a local-only `solo`, a
+    /// `dotted` branch whose upstream is the local `main` (remote `.`), and nested remotes
+    /// `a` and `a/b`. Commits print as `c1` (main), `c2` (feature) and `c3` (solo).
+    struct Characterized {
+        repos: Repos,
+        commits: Vec<(String, &'static str)>,
+    }
+
+    fn characterized() -> Characterized {
+        static SEQ: AtomicUsize = AtomicUsize::new(0);
+        let root = std::env::temp_dir().join(format!(
+            "tsk-resolve-repos-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let (remote, local) = (root.join("remote"), root.join("local"));
+        std::fs::create_dir_all(&remote).unwrap();
+        let commit = |dir: &Path, message: &str| {
+            git(dir, &["commit", "-q", "--allow-empty", "-m", message]);
+            git(dir, &["rev-parse", "HEAD"])
+        };
+        git(&remote, &["init", "-q", "-b", "main"]);
+        git(&remote, &["config", "user.email", "test@example.com"]);
+        git(&remote, &["config", "user.name", "test"]);
+        let c1 = commit(&remote, "c1");
+        git(&remote, &["checkout", "-q", "-b", "feature"]);
+        let c2 = commit(&remote, "c2");
+        git(&remote, &["checkout", "-q", "main"]);
+        git(
+            &root,
+            &[
+                "clone",
+                "-q",
+                remote.to_str().unwrap(),
+                local.to_str().unwrap(),
+            ],
+        );
+        git(&local, &["config", "user.email", "test@example.com"]);
+        git(&local, &["config", "user.name", "test"]);
+        git(&local, &["checkout", "-q", "-b", "solo"]);
+        let c3 = commit(&local, "c3");
+        git(&local, &["checkout", "-q", "main"]);
+        git(&local, &["branch", "--track", "dotted", "main"]);
+        git(&local, &["branch", "origin/feature", "main"]);
+        // `git remote add` refuses nested names; configuration takes them.
+        for nested in ["a", "a/b"] {
+            git(
+                &local,
+                &[
+                    "config",
+                    &format!("remote.{nested}.url"),
+                    remote.to_str().unwrap(),
+                ],
+            );
+            git(
+                &local,
+                &[
+                    "config",
+                    &format!("remote.{nested}.fetch"),
+                    &format!("+refs/heads/*:refs/remotes/{nested}/*"),
+                ],
+            );
+            git(&local, &["fetch", "-q", nested]);
+        }
+        Characterized {
+            repos: Repos { root, local },
+            commits: vec![(c1, "c1"), (c2, "c2"), (c3, "c3")],
+        }
+    }
+
+    fn shown(result: Result<ResolvedBase, String>, commits: &[(String, &str)]) -> String {
+        match result {
+            Ok(base) => {
+                let commit = base.commit.as_deref().map(|sha| {
+                    commits
+                        .iter()
+                        .find(|(known, _)| known == sha)
+                        .map_or(sha, |(_, name)| name)
+                });
+                format!(
+                    "{} {} {} {} {}",
+                    base.reference,
+                    base.full_ref,
+                    commit.unwrap_or("-"),
+                    base.remote.as_deref().unwrap_or("-"),
+                    base.warning.as_deref().unwrap_or("-")
+                )
+            }
+            Err(error) => format!("error: {error}"),
+        }
+    }
+
+    const RESOLVED: &[(Option<&str>, &str)] = &[
+        (None, "origin/main refs/remotes/origin/main c1 origin -"),
+        (
+            Some("main"),
+            "origin/main refs/remotes/origin/main c1 origin -",
+        ),
+        (
+            Some("origin/main"),
+            "origin/main refs/remotes/origin/main c1 origin -",
+        ),
+        (
+            Some("origin/feature"),
+            "refs/heads/origin/feature refs/heads/origin/feature c1 - -",
+        ),
+        (Some("solo"), "solo refs/heads/solo c3 - -"),
+        (Some("dotted"), "dotted refs/heads/dotted c1 - -"),
+        (Some("a/main"), "a/main refs/remotes/a/main c1 a -"),
+        (Some("a/b/main"), "a/b/main refs/remotes/a/b/main c1 a -"),
+        (
+            Some("a/b/feature"),
+            "a/b/feature refs/remotes/a/b/feature c2 a -",
+        ),
+        (Some("feature"), "error: unknown base branch feature"),
+        (Some("nope"), "error: unknown base branch nope"),
+        (
+            Some("origin/nope"),
+            "error: unknown base branch origin/nope",
+        ),
+        (Some(""), "error: unknown base branch "),
+        (Some("-x"), "error: unknown base branch -x"),
+        (Some("HEAD"), "error: unknown base branch HEAD"),
+        (
+            Some("origin/HEAD"),
+            "error: unknown base branch origin/HEAD",
+        ),
+        (Some("bad..name"), "error: unknown base branch bad..name"),
+        (Some("fo o"), "error: unknown base branch fo o"),
+        (Some("main.lock"), "error: unknown base branch main.lock"),
+        (Some("main/"), "error: unknown base branch main/"),
+        (Some("@"), "error: unknown base branch @"),
+        (Some("main@{1}"), "error: unknown base branch main@{1}"),
+        (
+            Some("origin/main^"),
+            "error: unknown base branch origin/main^",
+        ),
+    ];
+
+    /// Pins every field and refusal of the cached resolution, so a change to how refs are
+    /// read cannot change what a dispatch is told.
+    #[test]
+    fn cached_resolution_keeps_its_fields_precedence_and_refusals() {
+        let fixture = characterized();
+        for (base, expected) in RESOLVED {
+            assert_eq!(
+                shown(
+                    resolve_cached(&fixture.repos.local, *base),
+                    &fixture.commits
+                ),
+                *expected,
+                "base {base:?}"
+            );
+        }
+    }
+
+    /// The same names through the fetching path, against a reachable local remote: no
+    /// warnings, and the same answers.
+    #[test]
+    fn fetching_resolution_gives_the_cached_answers() {
+        let fixture = characterized();
+        for (base, expected) in RESOLVED {
+            assert_eq!(
+                shown(resolve(&fixture.repos.local, *base), &fixture.commits),
+                *expected,
+                "base {base:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_dangling_or_missing_origin_head_keeps_its_refusal() {
+        let fixture = characterized();
+        let local = &fixture.repos.local;
+        git(
+            local,
+            &[
+                "symbolic-ref",
+                "refs/remotes/origin/HEAD",
+                "refs/remotes/origin/gone",
+            ],
+        );
+        assert_eq!(
+            shown(resolve_cached(local, None), &fixture.commits),
+            "error: fatal: Needed a single revision"
+        );
+        assert_eq!(default_branch_name(local).as_deref(), Some("gone"));
+        git(
+            local,
+            &["symbolic-ref", "--delete", "refs/remotes/origin/HEAD"],
+        );
+        let refusal =
+            "error: repo has no origin default branch; set origin/HEAD or choose an explicit base";
+        assert_eq!(
+            shown(resolve_cached(local, None), &fixture.commits),
+            refusal
+        );
+        assert_eq!(default_branch_name(local), None);
+        // A plain ref where the symbolic one belongs is no default either.
+        git(local, &["update-ref", "refs/remotes/origin/HEAD", "HEAD"]);
+        assert_eq!(
+            shown(resolve_cached(local, None), &fixture.commits),
+            refusal
+        );
+    }
+
+    /// What a resolution costs in Git processes, warm (inside the fetch window).
+    #[test]
+    fn resolution_process_counts() {
+        let fixture = characterized();
+        let local = &fixture.repos.local;
+        let count = |base: Option<&str>, fetch: bool| {
+            // Warm the fetch window first, as a picker or an earlier dispatch would.
+            let _ = resolve_with(local, base, fetch);
+            GIT_CALLS.with(|calls| calls.set(0));
+            resolve_with(local, base, fetch).unwrap();
+            GIT_CALLS.with(std::cell::Cell::get)
+        };
+        let counts = [
+            count(Some("origin/main"), true),
+            count(Some("origin/main"), false),
+            count(None, true),
+            count(None, false),
+            count(Some("main"), true),
+            count(Some("solo"), true),
+        ];
+        assert_eq!(counts, [12, 6, 2, 2, 6, 7], "{counts:?}");
     }
 }
