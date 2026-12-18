@@ -56,10 +56,11 @@ where
     I: IntoIterator<Item = S>,
     R: Read,
 {
-    let args = args
-        .into_iter()
-        .map(|argument| argument.as_ref().to_owned())
-        .collect::<Vec<_>>();
+    let args = help_alias(
+        args.into_iter()
+            .map(|argument| argument.as_ref().to_owned())
+            .collect::<Vec<_>>(),
+    );
     // Every change a verb makes is recorded as made by the agent `TSK_AGENT` names, or you.
     // Your handle reads as the store's `[board] me`, which typed names also accept.
     let owner = owner_name(&args);
@@ -68,6 +69,20 @@ where
             run_verb(args, &mut stdin, stdin_is_tty, terminal_width)
         })
     })
+}
+
+/// `-h` is `--help` for `tsk` and every command. After `--` it stays literal text, so a reply
+/// or step can still read `-h`.
+pub fn help_alias(mut args: Vec<String>) -> Vec<String> {
+    if args.get(1).map(String::as_str) == Some(router::NAME_AGENT_FLAG) {
+        return args;
+    }
+    for arg in args.iter_mut().skip(1).take_while(|arg| *arg != "--") {
+        if arg == "-h" {
+            *arg = "--help".into();
+        }
+    }
+    args
 }
 
 /// Whether a verb that opens the store is asking only for its help, read by that verb's own
@@ -168,6 +183,11 @@ fn share_fetch_window(state_dir: &Option<std::path::PathBuf>) {
 fn run_help(args: Vec<String>) -> CliOutput {
     match args.get(2..).unwrap_or(&[]) {
         [] => CliOutput {
+            stdout: presenter::top_level_help(),
+            stderr: String::new(),
+            code: 0,
+        },
+        [flag] if flag == "--help" => CliOutput {
             stdout: presenter::top_level_help(),
             stderr: String::new(),
             code: 0,

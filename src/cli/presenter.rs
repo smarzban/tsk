@@ -182,17 +182,98 @@ fn usage_block(usage: &[impl AsRef<str>]) -> String {
         .collect()
 }
 
-/// A usage error: the reason, then every usage form of the command (exit 2).
+/// A usage error: the reason, a `hint:` line for a mistyped flag, then every usage form of
+/// the command (exit 2).
 fn usage_error(verb: &str, reason: &str, usage: &[&str]) -> CliOutput {
+    let hint = unknown_flag(reason)
+        .and_then(|flag| flag_hint(verb, flag, usage))
+        .map(|hint| format!("hint: {}\n", terminal_text(&hint)))
+        .unwrap_or_default();
     CliOutput {
         stdout: String::new(),
         stderr: format!(
-            "tsk {verb}: {}\n{}",
+            "tsk {verb}: {}\n{hint}{}",
             human_reason(reason),
             usage_block(usage)
         ),
         code: 2,
     }
+}
+
+/// The flag an `unknown <verb> argument <flag>` refusal names, without any `=<value>`.
+fn unknown_flag(reason: &str) -> Option<&str> {
+    let (_, rest) = reason.split_once("argument ")?;
+    if !reason.starts_with("unknown ") || !rest.starts_with('-') {
+        return None;
+    }
+    Some(rest.split_once('=').map_or(rest, |(flag, _)| flag))
+}
+
+/// A one-line correction for a flag the command does not take: the usual mistakes first,
+/// then the nearest flag the command's usage names, within two edits.
+pub(crate) fn flag_hint(verb: &str, flag: &str, usage: &[&str]) -> Option<String> {
+    let known: Vec<&str> = usage
+        .iter()
+        .flat_map(|line| line.split_whitespace())
+        .map(|token| token.trim_matches(|c: char| matches!(c, '[' | ']' | '|' | '.' | ',')))
+        .filter(|token| token.starts_with('-') && token.len() > 1)
+        .collect();
+    let has = |name: &str| known.contains(&name);
+    let notes = || {
+        if has("-n") {
+            "use -n or --notes for the notes"
+        } else {
+            "use --notes for the notes, or --append-notes to add to them"
+        }
+    };
+    let fixed = match flag {
+        "--description" | "--desc" | "--body" | "--note" | "--details" | "--detail"
+            if has("--notes") || has("-n") =>
+        {
+            Some(notes().to_string())
+        }
+        "--state" | "--status" | "--set-status" | "-s" if verb != "list" => {
+            Some("set a status with tsk status <task> <status>".into())
+        }
+        "--name" | "--summary" if has("--title") || has("-t") => {
+            Some("use -t or --title for the title".into())
+        }
+        "-m" | "--message" | "--msg" | "--comment" | "--text" => match verb {
+            "reply" => Some("the reply text is an argument: tsk reply <task> <text>".into()),
+            "status" => {
+                Some("say why with --why (blocked), or what was done with --done (review)".into())
+            }
+            "steps" => Some("the step text is an argument: tsk steps <task> add <text>".into()),
+            "add" | "edit" => Some(notes().to_string()),
+            _ => None,
+        },
+        _ => None,
+    };
+    fixed.or_else(|| {
+        known
+            .iter()
+            .filter(|name| name.starts_with("--"))
+            .map(|name| (edit_distance(flag, name), *name))
+            .filter(|(distance, _)| *distance <= 2)
+            .min()
+            .map(|(_, name)| format!("did you mean {name}?"))
+    })
+}
+
+/// Levenshtein distance over characters.
+fn edit_distance(left: &str, right: &str) -> usize {
+    let right: Vec<char> = right.chars().collect();
+    let mut row: Vec<usize> = (0..=right.len()).collect();
+    for (i, a) in left.chars().enumerate() {
+        let mut previous = row[0];
+        row[0] = i + 1;
+        for (j, b) in right.iter().enumerate() {
+            let substitute = previous + usize::from(a != *b);
+            previous = row[j + 1];
+            row[j + 1] = substitute.min(row[j] + 1).min(previous + 1);
+        }
+    }
+    row[right.len()]
 }
 
 fn exit_line(success: &str, refusal: Option<&str>, store_io: bool) -> String {

@@ -95,7 +95,7 @@ pub fn route<S: AsRef<str>>(
             let surface = match arg {
                 "--find-board-pane" => Surface::FindBoardPane,
                 "--find-board-tab" => Surface::FindBoardTab,
-                "--help" => Surface::GlobalHelp,
+                "--help" | "-h" => Surface::GlobalHelp,
                 "--version" | "-V" => Surface::Version,
                 _ => return Surface::Usage,
             };

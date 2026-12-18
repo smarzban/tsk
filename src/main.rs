@@ -6,7 +6,7 @@ use std::process::ExitCode;
 use tsk_tui::cli::router::{route, Surface};
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().collect();
+    let args = tsk_tui::cli::help_alias(std::env::args().collect());
     // Saves and board opens of this binary may start a detached `tsk backup run`.
     tsk_tui::backup::enable_background_backups();
     match route(&args, std::env::var(tsk_tui::app::MODE_ENV).ok().as_deref()) {
