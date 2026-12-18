@@ -1,28 +1,5 @@
 (() => {
-  // Mark JS availability before the first paint of any [data-reveal] band:
-  // without this class every band stays fully visible (no-JS fallback).
-  document.documentElement.classList.add("js");
-
   const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-
-  // ── reveal on scroll ─────────────────────────────────────────────────────
-  const reveal = document.querySelectorAll("[data-reveal]");
-  if ("IntersectionObserver" in window && !reduced) {
-    const io = new IntersectionObserver(
-      (entries) => {
-        for (const entry of entries) {
-          if (entry.isIntersecting) {
-            entry.target.classList.add("is-in");
-            io.unobserve(entry.target);
-          }
-        }
-      },
-      { threshold: 0.12, rootMargin: "0px 0px -6% 0px" },
-    );
-    reveal.forEach((el) => io.observe(el));
-  } else {
-    reveal.forEach((el) => el.classList.add("is-in"));
-  }
 
   // ── status cycle + interactive status rail ──────────────────────────────
   const cycle = document.querySelector("[data-cycle]");

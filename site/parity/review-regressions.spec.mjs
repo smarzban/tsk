@@ -359,6 +359,18 @@ test("landing demo invitation swaps desktop and touch hints by pointer coarsenes
   await expect(page.locator(".demo-invitation-desktop")).toBeVisible();
   await expect(page.locator(".demo-invitation-touch")).toBeHidden();
 
+  // Every landing band renders immediately without scroll-reveal hiding.
+  const bands = await page.locator(".band-inner").evaluateAll((els) =>
+    els.map((el) => {
+      const style = getComputedStyle(el);
+      return { opacity: style.opacity, transform: style.transform };
+    }),
+  );
+  expect(bands.length).toBeGreaterThanOrEqual(5);
+  for (const band of bands) {
+    expect(band).toEqual({ opacity: "1", transform: "none" });
+  }
+
   const touchContext = await browser.newContext({
     hasTouch: true,
     viewport: { width: 390, height: 844 },
