@@ -213,7 +213,7 @@ const COMPARED = ["tsk", "Backlog.md", "Beads", "Kanbn", "Taskwarrior", "dstask"
 test("compare table lists exactly the approved tools, each linked and licensed", async () => {
   ensureDist();
   const html = await read(join(distDir, "compare/index.html"));
-  const table = html.match(/<h2 id="comparison">[\s\S]*?<table>([\s\S]*?)<\/table>/)?.[1];
+  const table = html.match(/<h2 id="comparison">[\s\S]*?<table class="table-wide">([\s\S]*?)<\/table>/)?.[1];
   assert.ok(table, "compare page has a comparison table");
   const head = [...table.matchAll(/<th scope="col">([^<]+)<\/th>/g)].map((m) => m[1]);
   assert.deepEqual(head, ["Tool", "Interface", "Where tasks live", "Agent support", "License"]);

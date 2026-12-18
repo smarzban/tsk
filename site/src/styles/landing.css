@@ -2794,9 +2794,16 @@ html[data-theme="light"] .pane {
 }
 
 .info-body .table-scroll table {
-  min-width: 44rem;
   margin: 0;
   overflow-wrap: normal;
+}
+
+.info-body .table-scroll .table-wide {
+  min-width: 44rem;
+}
+
+.info-body .table-pick td:last-child {
+  white-space: nowrap;
 }
 
 .info-body .table-scroll:focus-visible {
