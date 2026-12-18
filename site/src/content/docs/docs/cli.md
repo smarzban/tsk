@@ -129,7 +129,7 @@ Output is `added <title>`, or `task already exists`. An assignee that is not a p
 | `project` | Project path, or `null` on the desk |
 | `project_title` | The project's title. Absent when it has none |
 | `assignee`, `assignee_kind` | As in [list](#json-fields) |
-| `status` | `ready`. Absent for an open task |
+| `status` | The task's status. Absent when it is `open` |
 | `after` | Task numbers it runs after. Absent when there are none |
 | `steps` | Each step's `short_id`, `text`, and `done`. Absent when there are none |
 

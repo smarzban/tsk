@@ -2281,6 +2281,45 @@ mod tests {
     }
 
     #[test]
+    fn a_long_lived_state_saves_after_every_undo_saved_or_not() {
+        let dir = temp_dir("undo-save-cycle");
+        let _guard = TempDirGuard(dir.clone());
+        let store = TaskStore::new(&dir);
+        let mut board = DomainState::new();
+        let id = board
+            .create(
+                "task",
+                None,
+                TaskScope::Global,
+                ProvenanceOrigin::Manual,
+                None,
+            )
+            .unwrap();
+        store.reload_merge_save(&mut board).unwrap();
+
+        // Change, save, undo, save: the undo starts from a saved task.
+        board.complete(id).unwrap();
+        store.reload_merge_save(&mut board).unwrap();
+        board.undo().unwrap();
+        store.reload_merge_save(&mut board).unwrap();
+        assert_eq!(
+            store.load().unwrap().get(id).unwrap().status,
+            crate::domain::HumanStatus::Open
+        );
+
+        // Change, undo, save: the undo starts from an unsaved change.
+        board.complete(id).unwrap();
+        board.undo().unwrap();
+        store.reload_merge_save(&mut board).unwrap();
+        board.complete(id).unwrap();
+        store.reload_merge_save(&mut board).unwrap();
+        assert_eq!(
+            store.load().unwrap().get(id).unwrap().status,
+            crate::domain::HumanStatus::Done
+        );
+    }
+
+    #[test]
     fn default_state_dir_respects_env_and_avoids_shared_tmp() {
         let _lock = env_lock();
         let marker = temp_dir("state-env");
