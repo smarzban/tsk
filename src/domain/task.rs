@@ -799,6 +799,10 @@ pub struct DomainState {
     /// from a store. Transient: a merge-save refuses a state loaded before a whole-store restore.
     #[serde(skip)]
     restore_token: Option<String>,
+    /// The live document's signature right after this state was merge-saved: a store watch
+    /// that finds it on disk is looking at this state's own write. Transient.
+    #[serde(skip)]
+    merge_saved: Option<crate::store::StoreSignature>,
 }
 
 impl Default for DomainState {
@@ -822,6 +826,7 @@ impl DomainState {
             completed: Vec::new(),
             pending_launches: Vec::new(),
             restore_token: None,
+            merge_saved: None,
         }
     }
 
@@ -836,6 +841,19 @@ impl DomainState {
 
     pub(crate) fn set_restore_token(&mut self, token: String) {
         self.restore_token = Some(token);
+    }
+
+    /// The live document's signature right after this state's last merge-save, taken under the
+    /// store lock. `None` when this state was never merge-saved.
+    pub fn merge_saved_signature(&self) -> Option<crate::store::StoreSignature> {
+        self.merge_saved
+    }
+
+    pub(crate) fn set_merge_saved_signature(
+        &mut self,
+        signature: Option<crate::store::StoreSignature>,
+    ) {
+        self.merge_saved = signature;
     }
 
     /// Inspect the top undo entry without consuming it.

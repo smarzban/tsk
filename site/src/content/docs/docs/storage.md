@@ -45,6 +45,8 @@ Where tsk keeps your tasks and settings, how to configure it, and how to back it
 | `cleanups/` | Marks of worktree removals under way. After an interrupted removal, the next cleanup refuses and says how to finish by hand |
 | `worktrees/` | [Dispatch](/docs/dispatch/#names) worktrees, one folder per repository, unless [`[dispatch]`](#worktree-location) moves them. Never backed up |
 
+`tsk.json` is plain JSON with each task on a line of its own, so a change to one task is a one-line diff in a [git backup](#git-backups).
+
 ## Configuration
 
 `config.toml` in the state directory holds agent profiles, project settings, the worktree location, the merge method, board defaults, and [backup targets](#settings).

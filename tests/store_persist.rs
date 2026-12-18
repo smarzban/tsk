@@ -52,7 +52,7 @@ fn platform_current_fixture() -> Vec<u8> {
         let state: DomainState =
             serde_json::from_str(include_str!("fixtures/current_store_v7.json"))
                 .expect("v7 fixture");
-        serde_json::to_vec_pretty(&state).expect("encode platform fixture")
+        tsk_tui::store::document_bytes(&state).expect("encode platform fixture")
     }
 }
 

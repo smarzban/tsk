@@ -25,6 +25,8 @@ first added in the same Unreleased section is not an entry: edit that entry inst
 - The installer asks about each skill, and `tsk update` refreshes only the skills already installed, so a declined `tsk-coordinator` stays out.
 - The agent skills and the default dispatch prompt are shorter; a dispatched agent reads its task with `--json --compact --include last-closed`.
 - Every Herdr, Rex and Git call has a time limit, so a stuck one fails instead of hanging tsk. Dispatch base branches resolve faster, and backups run fewer Git commands.
+- `tsk.json` keeps each task on one line, about half its former size, so a git backup shows a change to one task as a one-line diff ([files](https://gettsk.sh/docs/storage/#files)).
+- Saves and reads are faster on large boards: commands that only read no longer wait for each other, and the board skips rereading its own saves.
 
 ### Fixed
 

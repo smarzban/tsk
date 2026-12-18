@@ -378,6 +378,19 @@ pub struct TaskStore {
     probe: std::sync::Arc<SaveProbe>,
 }
 
+/// What a load under the exclusive lock saw of the live document, so a save under the same
+/// lock needs no second read: `None` for no file, else the document's format version.
+type DiskVersion = Option<u32>;
+
+/// What a save knows about the live document it replaces.
+#[derive(Debug, Clone, Copy)]
+enum KnownDisk {
+    /// Nothing: read the live document's version before replacing it.
+    Unknown,
+    /// Loaded under the lock this save holds, so the document is unchanged since.
+    Loaded(DiskVersion),
+}
+
 /// Test-only view into a store handle's durable writes.
 #[cfg(test)]
 #[derive(Debug, Default)]
@@ -470,9 +483,15 @@ impl TaskStore {
     }
 
     /// Load domain state. Missing file yields an empty state (first run).
+    ///
+    /// Read-only, so it takes the shared lock: concurrent readers do not wait on each other,
+    /// and every writer still waits for them. Loose state files are tightened here too; temp
+    /// files are swept only by writers.
     pub fn load(&self) -> Result<DomainState, StoreError> {
-        let _guard = self.lock_exclusive()?;
-        self.load_unlocked()
+        let _guard = self.lock_shared()?;
+        self.tighten_state_files();
+        self.load_with_token(STORE_FORMAT_VERSION, migrate)
+            .map(|(state, _)| state)
     }
 
     /// Persist domain state with atomic write (unique temp in same dir + rename).
@@ -481,17 +500,18 @@ impl TaskStore {
     /// another process may have written since this state was loaded.
     pub fn save(&self, state: &DomainState) -> Result<(), StoreError> {
         check_format_version(state.format_version())?;
-        let _guard = self.lock_exclusive()?;
+        let guard = self.lock_exclusive()?;
         let mut durable = state.clone();
         durable.assign_numbers_for_persistence();
         durable.clear_merge_bases();
-        self.save_unlocked(&mut durable)
+        self.save_unlocked(&mut durable, &guard, KnownDisk::Unknown)
+            .map(drop)
     }
 
     /// Read the trash lines, skipping any line that fails to parse (a torn tail
-    /// after a crash). Takes the exclusive lock so a read never races a rewrite.
+    /// after a crash). Takes the shared lock so a read never races a rewrite.
     pub fn load_trash(&self) -> Result<Vec<TrashLine>, StoreError> {
-        let _guard = self.lock_exclusive()?;
+        let _guard = self.lock_shared()?;
         self.load_trash_unlocked()
     }
 
@@ -530,8 +550,8 @@ impl TaskStore {
         target: TrashTarget,
         filesystem: &F,
     ) -> Result<TrashRestore, TrashError> {
-        let _guard = self.lock_exclusive().map_err(TrashError::Store)?;
-        let mut state = self.load_unlocked().map_err(TrashError::Store)?;
+        let guard = self.lock_exclusive().map_err(TrashError::Store)?;
+        let (mut state, disk) = self.load_unlocked().map_err(TrashError::Store)?;
         let lines = self.load_trash_unlocked().map_err(TrashError::Store)?;
         let index = lines
             .iter()
@@ -557,7 +577,7 @@ impl TaskStore {
         state.assign_numbers_for_persistence();
         state.prune_undo_for_persistence();
         state.clear_merge_bases();
-        self.save_unlocked_with(&mut state, filesystem)
+        self.save_unlocked_with(&mut state, filesystem, &guard, KnownDisk::Loaded(disk))
             .map_err(TrashError::Store)?;
         // Deferred cleanup: the restore is complete, a failed rewrite leaves a stale line
         // that readers hide and the next trash rewrite removes.
@@ -578,12 +598,12 @@ impl TaskStore {
         &self,
         transition: impl FnOnce(&mut DomainState) -> Result<T, String>,
     ) -> Result<T, String> {
-        let _guard = self.lock_exclusive().map_err(|error| error.to_string())?;
-        let mut state = self.load_unlocked().map_err(|error| error.to_string())?;
+        let guard = self.lock_exclusive().map_err(|error| error.to_string())?;
+        let (mut state, disk) = self.load_unlocked().map_err(|error| error.to_string())?;
         let result = transition(&mut state)?;
         state.assign_numbers_for_persistence();
         state.clear_merge_bases();
-        self.save_unlocked(&mut state)
+        self.save_unlocked(&mut state, &guard, KnownDisk::Loaded(disk))
             .map_err(|error| error.to_string())?;
         Ok(result)
     }
@@ -596,13 +616,13 @@ impl TaskStore {
         &self,
         transition: impl FnOnce(&mut DomainState) -> Result<(T, bool), String>,
     ) -> Result<T, String> {
-        let _guard = self.lock_exclusive().map_err(|error| error.to_string())?;
-        let mut state = self.load_unlocked().map_err(|error| error.to_string())?;
+        let guard = self.lock_exclusive().map_err(|error| error.to_string())?;
+        let (mut state, disk) = self.load_unlocked().map_err(|error| error.to_string())?;
         let (result, changed) = transition(&mut state)?;
         if changed {
             state.assign_numbers_for_persistence();
             state.clear_merge_bases();
-            self.save_unlocked(&mut state)
+            self.save_unlocked(&mut state, &guard, KnownDisk::Loaded(disk))
                 .map_err(|error| error.to_string())?;
         }
         Ok(result)
@@ -622,14 +642,14 @@ impl TaskStore {
             &mut crate::delivery::DeliveryDocument,
         ) -> Result<(T, bool, bool), String>,
     ) -> Result<T, String> {
-        let _guard = self.lock_exclusive().map_err(|error| error.to_string())?;
-        let mut state = self.load_unlocked().map_err(|error| error.to_string())?;
+        let guard = self.lock_exclusive().map_err(|error| error.to_string())?;
+        let (mut state, disk) = self.load_unlocked().map_err(|error| error.to_string())?;
         let mut record = crate::delivery::load(self.path());
         let (result, state_changed, record_changed) = transition(&mut state, &mut record)?;
         if state_changed {
             state.assign_numbers_for_persistence();
             state.clear_merge_bases();
-            self.save_unlocked(&mut state)
+            self.save_unlocked(&mut state, &guard, KnownDisk::Loaded(disk))
                 .map_err(|error| error.to_string())?;
         }
         if record_changed {
@@ -686,8 +706,8 @@ impl TaskStore {
         merged: impl FnOnce(&mut DomainState) -> T,
     ) -> Result<T, StoreError> {
         check_format_version(local.format_version())?;
-        let _guard = self.lock_exclusive()?;
-        let disk = self.load_unlocked()?;
+        let guard = self.lock_exclusive()?;
+        let (disk, disk_version) = self.load_unlocked()?;
         check_format_version(disk.format_version())?;
         if local
             .restore_token()
@@ -702,18 +722,27 @@ impl TaskStore {
         let mut durable = local.clone();
         durable.assign_numbers_for_persistence();
         durable.clear_merge_bases();
-        self.save_unlocked_with(&mut durable, filesystem)?;
+        let signature = self.save_unlocked_with(
+            &mut durable,
+            filesystem,
+            &guard,
+            KnownDisk::Loaded(disk_version),
+        )?;
+        // Under the lock: the signature names exactly the document `local` now holds.
+        local.set_merge_saved_signature(signature);
         // A task that moved to trash during the save must leave the caller's local
         // state too, along with any undo entry targeting it: otherwise a stale undo
         // would resurrect it (its number was cleared by the persisted sync) under a
         // fresh task number.
         // The purge already unlinked `after` lists on the saved copy: take those tasks rather
         // than unlinking again under fresh revisions the disk never saw.
+        let saved: std::collections::HashSet<Uuid> =
+            durable.tasks().iter().map(|task| task.id).collect();
         let trashed: std::collections::BTreeSet<Uuid> = local
             .tasks()
             .iter()
             .map(|task| task.id)
-            .filter(|id| durable.get(*id).is_none())
+            .filter(|id| !saved.contains(id))
             .collect();
         if !trashed.is_empty() {
             local.adopt_trash_purge(&durable, &trashed);
@@ -723,7 +752,10 @@ impl TaskStore {
         Ok(result)
     }
 
-    fn load_unlocked(&self) -> Result<DomainState, StoreError> {
+    /// Load under the exclusive lock this caller holds: sweep orphan temps, tighten, then read.
+    /// Also returns what the load saw of the live document, so a save under the same lock
+    /// skips reading it again.
+    fn load_unlocked(&self) -> Result<(DomainState, DiskVersion), StoreError> {
         self.load_unlocked_supported(STORE_FORMAT_VERSION, migrate)
     }
 
@@ -734,13 +766,22 @@ impl TaskStore {
         &self,
         supported: u32,
         migrations: fn(serde_json::Value, u32) -> Result<serde_json::Value, StoreError>,
-    ) -> Result<DomainState, StoreError> {
+    ) -> Result<(DomainState, DiskVersion), StoreError> {
         self.sweep_orphan_temps();
         self.tighten_state_files();
+        self.load_with_token(supported, migrations)
+    }
+
+    /// The document and the restore token, under whichever lock the caller holds.
+    fn load_with_token(
+        &self,
+        supported: u32,
+        migrations: fn(serde_json::Value, u32) -> Result<serde_json::Value, StoreError>,
+    ) -> Result<(DomainState, DiskVersion), StoreError> {
         let token = self.restore_token()?;
-        let mut state = self.load_document(supported, migrations)?;
+        let (mut state, disk) = self.load_document(supported, migrations)?;
         state.set_restore_token(token);
-        Ok(state)
+        Ok((state, disk))
     }
 
     /// The restore token on disk, empty before the first restore.
@@ -752,50 +793,77 @@ impl TaskStore {
         }
     }
 
+    /// Read the live document once and parse it straight into the current format. Only a
+    /// document that does not parse, or that parses at another version, falls back to reading
+    /// its version: an unversioned or newer document is refused, an older one migrates.
     fn load_document(
         &self,
         supported: u32,
         migrations: fn(serde_json::Value, u32) -> Result<serde_json::Value, StoreError>,
-    ) -> Result<DomainState, StoreError> {
-        let file = self.state_file();
-        if !file.exists() {
-            return Ok(DomainState::new());
-        }
-        let data = fs::read_to_string(&file)?;
-        let found = peek_format_version(&data)?;
+    ) -> Result<(DomainState, DiskVersion), StoreError> {
+        let data = match fs::read(self.state_file()) {
+            Ok(data) => data,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return Ok((DomainState::new(), None));
+            }
+            Err(error) => return Err(error.into()),
+        };
+        let parse_error = match serde_json::from_slice::<DomainState>(&data) {
+            Ok(state) if state.format_version() == supported => {
+                return Ok((state, Some(supported)));
+            }
+            Ok(_) => None,
+            Err(error) => Some(error),
+        };
+        let found = peek_format_version(document_text(&data)?)?;
         // Pre-versioned (0) and newer-than-supported documents are both refused.
         if found == 0 || found > supported {
             return Err(StoreError::UnsupportedFormat { found, supported });
         }
         if found < supported {
-            let document: serde_json::Value = serde_json::from_str(&data)?;
+            let document: serde_json::Value = serde_json::from_slice(&data)?;
             let migrated = migrations(document, found)?;
-            return Ok(serde_json::from_value(migrated)?);
+            return Ok((serde_json::from_value(migrated)?, Some(found)));
         }
-        let state = serde_json::from_str(&data)?;
-        Ok(state)
+        Err(parse_error.map_or(
+            StoreError::UnsupportedFormat { found, supported },
+            StoreError::from,
+        ))
     }
 
-    fn save_unlocked(&self, state: &mut DomainState) -> Result<(), StoreError> {
-        self.save_unlocked_with(state, &StdFilesystem)
+    fn save_unlocked(
+        &self,
+        state: &mut DomainState,
+        guard: &StoreLockGuard,
+        known: KnownDisk,
+    ) -> Result<Option<StoreSignature>, StoreError> {
+        self.save_unlocked_with(state, &StdFilesystem, guard, known)
     }
 
     fn save_unlocked_with<F: AtomicFilesystem>(
         &self,
         state: &mut DomainState,
         filesystem: &F,
-    ) -> Result<(), StoreError> {
-        self.save_unlocked_supported(state, filesystem, STORE_FORMAT_VERSION)
+        guard: &StoreLockGuard,
+        known: KnownDisk,
+    ) -> Result<Option<StoreSignature>, StoreError> {
+        self.save_unlocked_supported(state, filesystem, STORE_FORMAT_VERSION, guard, known)
     }
 
     /// Save path parameterized for tests: refuse an in-memory state or a live file
     /// above `supported`, but accept a live file below it after backing it up.
+    ///
+    /// `guard` is the exclusive lock the caller holds. A successful save marks it, so the
+    /// git backup starts once that lock is released, never while a writer waits on it.
+    /// Returns the replaced document's signature, taken under that lock.
     fn save_unlocked_supported<F: AtomicFilesystem>(
         &self,
         state: &mut DomainState,
         filesystem: &F,
         supported: u32,
-    ) -> Result<(), StoreError> {
+        guard: &StoreLockGuard,
+        known: KnownDisk,
+    ) -> Result<Option<StoreSignature>, StoreError> {
         #[cfg(test)]
         if self
             .probe
@@ -813,37 +881,43 @@ impl TaskStore {
         self.sweep_orphan_temps();
         self.tighten_state_files();
         let file = self.state_file();
-        if file.exists() {
-            match peek_format_version(&fs::read_to_string(&file)?) {
-                Ok(0) => {
-                    return Err(StoreError::UnsupportedFormat {
-                        found: 0,
-                        supported,
-                    });
-                }
-                Ok(version) if version > supported => {
-                    return Err(StoreError::UnsupportedFormat {
-                        found: version,
-                        supported,
-                    });
-                }
-                Ok(version) => {
-                    if version != supported {
-                        retain_version_backup(&file, version)?;
-                    }
-                    retain_last_good(&file)?;
-                }
-                // A corrupt live document is replaced. Leave any last-good copy alone.
-                Err(StoreError::Json(_)) => {}
-                Err(error) => return Err(error),
+        let disk = match known {
+            KnownDisk::Loaded(disk) => Ok(disk),
+            KnownDisk::Unknown if file.exists() => {
+                peek_format_version(&fs::read_to_string(&file)?).map(Some)
             }
+            KnownDisk::Unknown => Ok(None),
+        };
+        match disk {
+            Ok(None) => {}
+            Ok(Some(0)) => {
+                return Err(StoreError::UnsupportedFormat {
+                    found: 0,
+                    supported,
+                });
+            }
+            Ok(Some(version)) if version > supported => {
+                return Err(StoreError::UnsupportedFormat {
+                    found: version,
+                    supported,
+                });
+            }
+            Ok(Some(version)) => {
+                if version != supported {
+                    retain_version_backup(&file, version)?;
+                }
+                retain_last_good(&file)?;
+            }
+            // A corrupt live document is replaced. Leave any last-good copy alone.
+            Err(StoreError::Json(_)) => {}
+            Err(error) => return Err(error),
         }
         let tmp = self.unique_tmp_path();
-        let data = serde_json::to_string_pretty(state)?;
+        let data = document_bytes(state)?;
         // A save is successful only after the replacement and containing directory are synced.
         let write_result = (|| -> Result<(), StoreError> {
             let mut temp_file = filesystem.create_file(&tmp)?;
-            filesystem.write_all(&mut temp_file, data.as_bytes())?;
+            filesystem.write_all(&mut temp_file, &data)?;
             filesystem.sync_file(&temp_file)?;
             drop(temp_file);
             filesystem.rename(&tmp, &file)?;
@@ -859,11 +933,9 @@ impl TaskStore {
                 .saves
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         }
-        if write_result.is_ok() {
-            // Best effort and off the save path: at most a detached child is started.
-            crate::backup::after_save(&self.path);
-        }
-        write_result
+        write_result?;
+        guard.saved.set(true);
+        Ok(self.state_signature())
     }
 
     /// Hold a shared lock on `board.lock` for as long as the guard lives. Every board and
@@ -1101,13 +1173,25 @@ impl TaskStore {
 
     /// Exclusive lock held for the duration of load-modify-save critical sections.
     fn lock_exclusive(&self) -> Result<StoreLockGuard, StoreError> {
+        let file = self.open_lock()?;
+        file.lock()?;
+        Ok(StoreLockGuard::new(file, &self.path))
+    }
+
+    /// Shared lock for read-only sections: readers share it, writers wait for every reader.
+    fn lock_shared(&self) -> Result<StoreLockGuard, StoreError> {
+        let file = self.open_lock()?;
+        file.lock_shared()?;
+        Ok(StoreLockGuard::new(file, &self.path))
+    }
+
+    fn open_lock(&self) -> Result<File, StoreError> {
         fsperm::ensure_private_dir(&self.path)?;
         let lock_path = self.path.join(LOCK_FILE);
         let file = fsperm::open_lock_file(&lock_path)?;
         // Creation above used 0600; tighten one an older, looser version left behind.
         fsperm::tighten_file(&lock_path);
-        file.lock()?;
-        Ok(StoreLockGuard { file })
+        Ok(file)
     }
 
     /// Remove leftover temp files. Safe only under the exclusive lock.
@@ -1351,14 +1435,35 @@ impl std::fmt::Display for RestoreError {
     }
 }
 
-/// RAII exclusive lock on the store lock file (released on drop via `File::unlock`).
+/// RAII lock on the store lock file (released on drop via `File::unlock`).
+///
+/// A save under the lock marks it; once the lock is released, the drop starts any git backup
+/// that save made due, so a backup check never holds up the next writer.
 struct StoreLockGuard {
     file: File,
+    state_dir: PathBuf,
+    saved: std::cell::Cell<bool>,
+}
+
+impl StoreLockGuard {
+    fn new(file: File, state_dir: &Path) -> Self {
+        Self {
+            file,
+            state_dir: state_dir.to_path_buf(),
+            saved: std::cell::Cell::new(false),
+        }
+    }
 }
 
 impl Drop for StoreLockGuard {
     fn drop(&mut self) {
         let _ = self.file.unlock();
+        if self.saved.get() {
+            #[cfg(test)]
+            tests::run_after_save_hook(&self.state_dir);
+            // Best effort: at most a detached child is started.
+            crate::backup::after_save(&self.state_dir);
+        }
     }
 }
 
@@ -1430,6 +1535,16 @@ pub fn default_state_dir() -> PathBuf {
     }
     // Last resort: relative per-process dir (still not shared /tmp/tsk-state).
     PathBuf::from(".tsk-state")
+}
+
+/// A document's bytes as text, refused the way reading it as a string would be.
+fn document_text(data: &[u8]) -> Result<&str, StoreError> {
+    std::str::from_utf8(data).map_err(|_| {
+        StoreError::Io(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "stream did not contain valid UTF-8",
+        ))
+    })
 }
 
 fn peek_format_version(data: &str) -> Result<u32, StoreError> {
@@ -1553,6 +1668,116 @@ impl From<io::Error> for StoreError {
 impl From<serde_json::Error> for StoreError {
     fn from(value: serde_json::Error) -> Self {
         StoreError::Json(value)
+    }
+}
+
+/// The live document as written: top-level keys one per line, each task, project and undo
+/// entry on a line of its own, everything inside them compact. A change to one task shows as a
+/// one-line diff, and the file is plain JSON any reader parses.
+pub fn document_bytes(state: &DomainState) -> Result<Vec<u8>, StoreError> {
+    let mut data = Vec::with_capacity(64 * 1024);
+    let mut serializer =
+        serde_json::Serializer::with_formatter(&mut data, TaskLineFormatter::default());
+    state.serialize(&mut serializer)?;
+    data.push(b'\n');
+    Ok(data)
+}
+
+/// [`document_bytes`]'s layout: containers at the top two levels break one member per line,
+/// deeper ones stay on one line.
+#[derive(Default)]
+struct TaskLineFormatter {
+    depth: usize,
+    has_value: bool,
+}
+
+impl TaskLineFormatter {
+    /// The deepest container level that breaks its members onto lines.
+    const BROKEN_DEPTH: usize = 2;
+
+    fn newline_indent<W: ?Sized + io::Write>(&self, writer: &mut W) -> io::Result<()> {
+        writer.write_all(b"\n")?;
+        for _ in 0..self.depth {
+            writer.write_all(b"  ")?;
+        }
+        Ok(())
+    }
+
+    fn begin<W: ?Sized + io::Write>(&mut self, writer: &mut W, open: &[u8]) -> io::Result<()> {
+        self.depth += 1;
+        self.has_value = false;
+        writer.write_all(open)
+    }
+
+    fn end<W: ?Sized + io::Write>(&mut self, writer: &mut W, close: &[u8]) -> io::Result<()> {
+        let broken = self.depth <= Self::BROKEN_DEPTH;
+        self.depth -= 1;
+        if broken && self.has_value {
+            self.newline_indent(writer)?;
+        }
+        writer.write_all(close)
+    }
+
+    fn member<W: ?Sized + io::Write>(&mut self, writer: &mut W, first: bool) -> io::Result<()> {
+        if !first {
+            writer.write_all(b",")?;
+        }
+        if self.depth <= Self::BROKEN_DEPTH {
+            self.newline_indent(writer)?;
+        }
+        Ok(())
+    }
+}
+
+impl serde_json::ser::Formatter for TaskLineFormatter {
+    fn begin_array<W: ?Sized + io::Write>(&mut self, writer: &mut W) -> io::Result<()> {
+        self.begin(writer, b"[")
+    }
+
+    fn end_array<W: ?Sized + io::Write>(&mut self, writer: &mut W) -> io::Result<()> {
+        self.end(writer, b"]")
+    }
+
+    fn begin_array_value<W: ?Sized + io::Write>(
+        &mut self,
+        writer: &mut W,
+        first: bool,
+    ) -> io::Result<()> {
+        self.member(writer, first)
+    }
+
+    fn end_array_value<W: ?Sized + io::Write>(&mut self, _writer: &mut W) -> io::Result<()> {
+        self.has_value = true;
+        Ok(())
+    }
+
+    fn begin_object<W: ?Sized + io::Write>(&mut self, writer: &mut W) -> io::Result<()> {
+        self.begin(writer, b"{")
+    }
+
+    fn end_object<W: ?Sized + io::Write>(&mut self, writer: &mut W) -> io::Result<()> {
+        self.end(writer, b"}")
+    }
+
+    fn begin_object_key<W: ?Sized + io::Write>(
+        &mut self,
+        writer: &mut W,
+        first: bool,
+    ) -> io::Result<()> {
+        self.member(writer, first)
+    }
+
+    fn begin_object_value<W: ?Sized + io::Write>(&mut self, writer: &mut W) -> io::Result<()> {
+        if self.depth <= Self::BROKEN_DEPTH {
+            writer.write_all(b": ")
+        } else {
+            writer.write_all(b":")
+        }
+    }
+
+    fn end_object_value<W: ?Sized + io::Write>(&mut self, _writer: &mut W) -> io::Result<()> {
+        self.has_value = true;
+        Ok(())
     }
 }
 
@@ -1683,14 +1908,25 @@ mod tests {
         ];
 
         let filesystem = RecordingFilesystem::new(None);
+        let guard = store.lock_exclusive().expect("lock");
         store
-            .save_unlocked_with(&mut DomainState::new(), &filesystem)
+            .save_unlocked_with(
+                &mut DomainState::new(),
+                &filesystem,
+                &guard,
+                KnownDisk::Unknown,
+            )
             .expect("all durable stages succeed");
         assert_eq!(filesystem.events(), expected);
 
         for (index, stage) in expected.iter().copied().enumerate() {
             let filesystem = RecordingFilesystem::new(Some(stage));
-            let error = store.save_unlocked_with(&mut DomainState::new(), &filesystem);
+            let error = store.save_unlocked_with(
+                &mut DomainState::new(),
+                &filesystem,
+                &guard,
+                KnownDisk::Unknown,
+            );
             assert!(
                 matches!(error, Err(StoreError::Io(_))),
                 "{stage:?} failure must be reported as a store I/O error"
@@ -2962,9 +3198,11 @@ mod tests {
             .expect("create");
         state.soft_delete(id).expect("soft delete");
         state.pop_undo();
+        let guard = store.lock_exclusive().expect("lock");
         store
-            .save_unlocked_with(&mut state, &StdFilesystem)
+            .save_unlocked_with(&mut state, &StdFilesystem, &guard, KnownDisk::Unknown)
             .expect("save with eligible delete");
+        drop(guard);
 
         let content = fs::read_to_string(trash_path(&dir)).expect("read trash");
         let parsed: Vec<TrashLine> = content
@@ -3018,9 +3256,11 @@ mod tests {
             .expect("later action makes the delete eligible");
 
         let filesystem = RecordingFilesystem::new(Some(SaveStage::TrashFileSync));
+        let guard = store.lock_exclusive().expect("lock");
         let error = store
-            .save_unlocked_with(&mut state, &filesystem)
+            .save_unlocked_with(&mut state, &filesystem, &guard, KnownDisk::Unknown)
             .expect_err("the injected trash sync failure must fail the save");
+        drop(guard);
         assert!(matches!(error, StoreError::Io(_)), "{error}");
 
         assert_eq!(
@@ -3474,6 +3714,246 @@ mod tests {
         assert!(
             migrate_with(serde_json::json!({"format_version": 1}), 1, failing).is_err(),
             "a failing step must surface its error"
+        );
+    }
+
+    thread_local! {
+        static AFTER_SAVE_HOOK: std::cell::RefCell<Option<Box<dyn FnOnce(&Path)>>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    /// Run the hook a test set for the next point where a save starts its git backup.
+    pub(super) fn run_after_save_hook(state_dir: &Path) {
+        if let Some(hook) = AFTER_SAVE_HOOK.with(|slot| slot.borrow_mut().take()) {
+            hook(state_dir);
+        }
+    }
+
+    #[test]
+    fn a_save_starts_its_backup_only_after_the_store_lock_is_released() {
+        let dir = temp_dir("after-save-unlocked");
+        let _guard = TempDirGuard(dir.clone());
+        let store = TaskStore::new(&dir);
+        store.save(&DomainState::new()).expect("seed");
+        let mut state = store.load().expect("load");
+        state
+            .create(
+                "backed up",
+                None,
+                TaskScope::Global,
+                ProvenanceOrigin::Manual,
+                None,
+            )
+            .expect("create");
+        let free = std::rc::Rc::new(std::cell::Cell::new(None));
+        let seen = std::rc::Rc::clone(&free);
+        AFTER_SAVE_HOOK.with(|slot| {
+            *slot.borrow_mut() = Some(Box::new(move |state_dir: &Path| {
+                let lock = fsperm::open_lock_file(&state_dir.join(LOCK_FILE)).expect("open lock");
+                let taken = lock.try_lock().is_ok();
+                let _ = lock.unlock();
+                seen.set(Some(taken));
+            }));
+        });
+
+        store.reload_merge_save(&mut state).expect("merge-save");
+
+        assert_eq!(
+            free.get(),
+            Some(true),
+            "the backup starts once the save's lock is free for the next writer"
+        );
+    }
+
+    #[test]
+    fn read_only_loads_share_the_lock_with_other_readers() {
+        let dir = temp_dir("shared-read");
+        let _guard = TempDirGuard(dir.clone());
+        let store = TaskStore::new(&dir);
+        store.save(&DomainState::new()).expect("seed");
+        let reader = store.lock_shared().expect("another reader holds the lock");
+
+        let (done, finished) = std::sync::mpsc::channel();
+        let other = TaskStore::new(&dir);
+        std::thread::spawn(move || {
+            let loaded = other.load().is_ok() && other.load_trash().is_ok();
+            let _ = done.send(loaded);
+        });
+
+        assert_eq!(
+            finished.recv_timeout(Duration::from_secs(10)),
+            Ok(true),
+            "load and load_trash run while another reader holds the lock"
+        );
+        drop(reader);
+    }
+
+    #[test]
+    fn load_refuses_format_versions_it_cannot_read() {
+        let refused = [
+            serde_json::json!("7"),
+            serde_json::json!(-1),
+            serde_json::json!(4_294_967_296_u64),
+            serde_json::json!(7.5),
+            serde_json::Value::Null,
+        ];
+        for format_version in refused {
+            let dir = temp_dir("format-not-u32");
+            let _guard = TempDirGuard(dir.clone());
+            write_state_json(
+                &dir,
+                serde_json::json!({
+                    "format_version": format_version,
+                    "tasks": [],
+                    "undo_stack": []
+                }),
+            );
+            let error = TaskStore::new(&dir)
+                .load()
+                .expect_err("a version that is not a u32 is refused");
+            assert!(
+                error.to_string().contains("format_version must be a u32"),
+                "{format_version}: {error}"
+            );
+        }
+        for (format_version, found) in [(serde_json::json!(0), 0), (serde_json::json!(8), 8)] {
+            let dir = temp_dir("format-unsupported");
+            let _guard = TempDirGuard(dir.clone());
+            write_state_json(
+                &dir,
+                serde_json::json!({
+                    "format_version": format_version,
+                    "next_task_number": 1,
+                    "tasks": [],
+                    "projects": {},
+                    "undo_stack": []
+                }),
+            );
+            let error = TaskStore::new(&dir)
+                .load()
+                .expect_err("an unversioned or newer store is refused");
+            assert!(
+                matches!(error, StoreError::UnsupportedFormat { found: f, supported: 7 } if f == found),
+                "{error}"
+            );
+        }
+        let dir = temp_dir("format-not-utf8");
+        let _guard = TempDirGuard(dir.clone());
+        fs::create_dir_all(&dir).expect("mkdir");
+        fs::write(
+            dir.join(STATE_FILE),
+            b"{\"format_version\": 7, \"x\": \"\xff\"}",
+        )
+        .expect("write");
+        let error = TaskStore::new(&dir).load().expect_err("not UTF-8");
+        assert!(
+            matches!(&error, StoreError::Io(io) if io.kind() == io::ErrorKind::InvalidData),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn merge_save_after_a_migrated_load_keeps_the_version_backup() {
+        let dir = temp_dir("migrated-merge-save");
+        let _guard = TempDirGuard(dir.clone());
+        let store = TaskStore::new(&dir);
+        let original = round_tripped_current_state("migrate me");
+        let mut original_value = serde_json::to_value(&original).expect("encode state");
+        original_value["format_version"] = serde_json::json!(5);
+        let original_bytes = serde_json::to_vec_pretty(&original_value).expect("encode v5");
+        fs::create_dir_all(&dir).expect("mkdir");
+        fs::write(dir.join(STATE_FILE), &original_bytes).expect("seed v5 file");
+
+        let mut state = store.load().expect("v5 loads through the chain");
+        state
+            .create(
+                "after migration",
+                None,
+                TaskScope::Global,
+                ProvenanceOrigin::Manual,
+                None,
+            )
+            .expect("create");
+        store.reload_merge_save(&mut state).expect("merge-save");
+
+        assert_eq!(
+            fs::read(dir.join("tsk.json.v5")).expect("version backup"),
+            original_bytes,
+            "the merge-save backs up the pre-migration document it loaded"
+        );
+        assert_eq!(
+            fs::read(dir.join(BACKUP_FILE)).expect("last good"),
+            original_bytes
+        );
+        let live = TaskStore::new(&dir).load().expect("reload");
+        assert_eq!(live.tasks().len(), 2);
+    }
+
+    #[test]
+    fn saved_document_keeps_each_task_on_a_line_of_its_own() {
+        let dir = temp_dir("task-lines");
+        let _guard = TempDirGuard(dir.clone());
+        let store = TaskStore::new(&dir);
+        let mut state = DomainState::new();
+        let ids: Vec<Uuid> = ["first", "second", "third"]
+            .into_iter()
+            .map(|title| {
+                let id = state
+                    .create(
+                        title,
+                        Some("notes".into()),
+                        TaskScope::Global,
+                        ProvenanceOrigin::Manual,
+                        None,
+                    )
+                    .expect("create");
+                state.add_step(id, "a step").expect("step");
+                id
+            })
+            .collect();
+        store.save(&state).expect("save");
+        let before = fs::read_to_string(dir.join(STATE_FILE)).expect("read");
+        let task_line = |text: &str, id: Uuid| -> String {
+            let found: Vec<&str> = text
+                .lines()
+                .filter(|line| line.contains(&format!("{{\"id\":\"{id}\"")))
+                .collect();
+            assert_eq!(found.len(), 1, "one line per task:\n{text}");
+            let line = found[0].trim().trim_end_matches(',');
+            let task: Task = serde_json::from_str(line).expect("the line is the whole task");
+            assert_eq!(task.id, id);
+            found[0].to_string()
+        };
+        let lines_before: Vec<String> = ids.iter().map(|id| task_line(&before, *id)).collect();
+
+        let mut state = store.load().expect("load");
+        state
+            .edit(
+                ids[1],
+                "second, renamed",
+                Some("notes".into()),
+                TaskScope::Global,
+                None,
+            )
+            .expect("edit");
+        store.reload_merge_save(&mut state).expect("save");
+        let after = fs::read_to_string(dir.join(STATE_FILE)).expect("read");
+
+        assert_eq!(task_line(&after, ids[0]), lines_before[0]);
+        assert_ne!(task_line(&after, ids[1]), lines_before[1]);
+        assert_eq!(task_line(&after, ids[2]), lines_before[2]);
+        let changed = before
+            .lines()
+            .zip(after.lines())
+            .filter(|(old, new)| old != new)
+            .count();
+        assert_eq!(
+            changed, 1,
+            "an edit to one task is a one-line diff:\n{before}\n---\n{after}"
+        );
+        assert!(
+            after.starts_with("{\n  \"format_version\": 7,\n"),
+            "{after}"
         );
     }
 

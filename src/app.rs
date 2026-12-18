@@ -1050,6 +1050,13 @@ pub fn revalidate_board_from_store(
     let Some(signature) = watch.poll(store) else {
         return false;
     };
+    // The document on disk is `domain`'s own merge-save: the merge under that save's lock
+    // already put everything it holds into `domain`, so there is nothing to read.
+    if signature.is_some() && domain.merge_saved_signature() == signature {
+        model.sync_from_domain(domain);
+        watch.record(signature);
+        return false;
+    }
     let Ok(disk) = store.load() else {
         return false;
     };
@@ -5255,6 +5262,78 @@ mod idle_store_revalidation_tests {
         TaskScope::Project {
             path: THIS_REPO.to_string(),
         }
+    }
+
+    /// The board's own merge-save does not come back as a disk change on the next idle tick:
+    /// the merge under that save's lock already gave `domain` everything the document holds.
+    /// Another state's save is still read, even through the board's own store handle.
+    #[test]
+    fn idle_tick_skips_the_boards_own_merge_save_but_reads_another_states() {
+        let dir = temp_store_dir("own-save");
+        let store = TaskStore::new(&dir);
+        store.save(&DomainState::new()).unwrap();
+        let mut domain = store.load().unwrap();
+        let mut model = BoardModel::from_domain(&domain, Some(std::path::PathBuf::from(THIS_REPO)));
+        let mut watch = StoreWatch::seeded(&store);
+        let save_recovery = SaveRecovery::<DomainState>::new();
+
+        let own = domain
+            .create(
+                "Saved by this board",
+                None,
+                project_scope(),
+                ProvenanceOrigin::Manual,
+                None,
+            )
+            .unwrap();
+        store.reload_merge_save(&mut domain).unwrap();
+        let merged = revalidate_board_from_store(
+            &store,
+            &mut domain,
+            &mut model,
+            &mut watch,
+            &save_recovery,
+        );
+        assert!(
+            !merged,
+            "the board's own save is not a disk change to merge"
+        );
+        assert!(
+            model.visible_ids().contains(&own),
+            "the view still shows the saved task"
+        );
+        let quiet = revalidate_board_from_store(
+            &store,
+            &mut domain,
+            &mut model,
+            &mut watch,
+            &save_recovery,
+        );
+        assert!(!quiet, "the watch caught up with the board's own save");
+
+        let mut other = store.load().unwrap();
+        let foreign = other
+            .create(
+                "Another state",
+                None,
+                project_scope(),
+                ProvenanceOrigin::Manual,
+                None,
+            )
+            .unwrap();
+        store.reload_merge_save(&mut other).unwrap();
+        let merged = revalidate_board_from_store(
+            &store,
+            &mut domain,
+            &mut model,
+            &mut watch,
+            &save_recovery,
+        );
+        assert!(
+            merged,
+            "another state's save is a change this board has not seen"
+        );
+        assert!(domain.get(foreign).is_some());
     }
 
     /// an open, idle board picks up a task a *separate* store writer (the standalone

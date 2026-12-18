@@ -68,6 +68,10 @@ fn tighten_private_dir(path: &Path) -> io::Result<()> {
             "state directory must be a directory, not a symlink",
         ));
     }
+    // Already private: the chmod below would leave the mode as it is.
+    if already_tightened(path_metadata.permissions().mode(), 0o700) {
+        return Ok(());
+    }
 
     // Apply chmod through a verified open handle. This prevents a final-path
     // symlink, or a directory swapped between metadata and open, from redirecting
@@ -267,6 +271,12 @@ fn same_file_identity(a: &fs::Metadata, b: &fs::Metadata) -> bool {
     a.file_type().is_file() && b.file_type().is_file()
 }
 
+/// Whether tightening `mode` to the bits in `keep` would leave it unchanged.
+#[cfg(unix)]
+fn already_tightened(mode: u32, keep: u32) -> bool {
+    mode & 0o7777 == mode & keep
+}
+
 /// Tighten an existing file to owner-only (`0600`) on Unix by stripping
 /// group/other bits, never granting owner bits the file did not have. Missing
 /// paths and other platforms are no-ops; only regular files are touched, never
@@ -281,6 +291,10 @@ pub fn tighten_file(path: &Path) {
             return;
         };
         if !path_metadata.file_type().is_file() {
+            return;
+        }
+        // Already private: skip the open and the chmod, which would leave the mode as it is.
+        if already_tightened(path_metadata.permissions().mode(), 0o600) {
             return;
         }
         let Ok(file) = File::open(path) else {
@@ -318,6 +332,49 @@ mod tests {
             let _ = fs::set_permissions(self.0.join("target"), fs::Permissions::from_mode(0o700));
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    fn ctime_nanos(path: &Path) -> (i64, i64) {
+        use std::os::unix::fs::MetadataExt;
+        let metadata = fs::symlink_metadata(path).expect("metadata");
+        (metadata.ctime(), metadata.ctime_nsec())
+    }
+
+    #[test]
+    fn tightening_an_already_private_path_leaves_it_untouched() {
+        let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let root =
+            std::env::temp_dir().join(format!("tsk-fsperm-noop-{}-{seq}", std::process::id()));
+        fs::create_dir_all(&root).expect("mkdir root");
+        let _guard = TempDirGuard(root.clone());
+        let dir = root.join("state");
+        fs::create_dir(&dir).expect("mkdir state");
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).expect("chmod dir");
+        let file = dir.join("tsk.json");
+        fs::write(&file, b"{}").expect("write");
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).expect("chmod file");
+        let (dir_before, file_before) = (ctime_nanos(&dir), ctime_nanos(&file));
+        // A chmod, even to the same mode, moves the change time past this pause.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+
+        tighten_file(&file);
+        ensure_private_dir(&dir).expect("private dir");
+
+        assert_eq!(
+            ctime_nanos(&file),
+            file_before,
+            "a private file is not chmodded"
+        );
+        assert_eq!(
+            ctime_nanos(&dir),
+            dir_before,
+            "a private dir is not chmodded"
+        );
+
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).expect("loosen");
+        tighten_file(&file);
+        let mode = fs::metadata(&file).expect("metadata").permissions().mode();
+        assert_eq!(mode & 0o777, 0o600, "a loose file is still tightened");
     }
 
     #[test]
