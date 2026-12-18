@@ -1,31 +1,28 @@
 // @ts-check
 import { defineConfig } from 'astro/config';
+import { rehypeHeadingIds, unified } from '@astrojs/markdown-remark';
 import sitemap from '@astrojs/sitemap';
 import starlight from '@astrojs/starlight';
-import { ExpressiveCodeTheme } from '@astrojs/starlight/expressive-code';
 
+import { optimizeDocs } from './src/integrations/optimize-docs.mjs';
+import { rehypeCodeCopy } from './src/plugins/rehype-code-copy.mjs';
+import { rehypeHeadingAnchors } from './src/plugins/rehype-heading-anchors.mjs';
 import { rehypeKbd } from './src/plugins/rehype-kbd.mjs';
+import { tskMonoTheme, tskMonoTransformer } from './src/plugins/shiki-mono.mjs';
 
-// Code blocks stay mono like the landing page: ink, a dimmer ink, and weight. No hue.
-function codeTheme(name, type, palette) {
-  return new ExpressiveCodeTheme({
-    name,
-    type,
-    colors: {
-      'editor.background': palette.bg,
-      'editor.foreground': palette.ink,
-    },
-    tokenColors: [
-      { scope: ['comment', 'punctuation.definition.comment'], settings: { foreground: palette.dim } },
-      { scope: ['string', 'string.quoted', 'punctuation.definition.string'], settings: { foreground: palette.ink2 } },
-      { scope: ['constant.other.option', 'variable.parameter'], settings: { foreground: palette.ink2 } },
-      { scope: ['keyword', 'support.function', 'entity.name.function', 'support.type.property-name'], settings: { foreground: palette.ink, fontStyle: 'bold' } },
-    ],
-  });
-}
-
-const codeDark = codeTheme('tsk-dark', 'dark', { bg: '#171719', ink: '#ebe7dc', ink2: '#aca89e', dim: '#8a867d' });
-const codeLight = codeTheme('tsk-light', 'light', { bg: '#faf8f3', ink: '#151517', ink2: '#4d4b46', dim: '#69665e' });
+const stripUnusedStarlightCss = {
+  name: 'tsk-strip-unused-starlight-css',
+  enforce: 'pre',
+  load(id) {
+    if (id === '\0vite/preload-helper.js') {
+      return 'export const __vitePreload = (fn) => fn();';
+    }
+    if (id.split('?')[0].replaceAll('\\', '/').endsWith('@astrojs/starlight/style/asides.css')) {
+      return '';
+    }
+    return null;
+  },
+};
 
 export default defineConfig({
   site: 'https://www.gettsk.sh',
@@ -33,6 +30,7 @@ export default defineConfig({
   compressHTML: false,
   prefetch: false,
   vite: {
+    plugins: [stripUnusedStarlightCss],
     build: {
       // Bundled scripts ship as files, never inline. Vercel's build bakes a per-project
       // analytics config into one, so an inline copy would not match the CSP hashes in
@@ -41,7 +39,13 @@ export default defineConfig({
     },
   },
   markdown: {
-    rehypePlugins: [rehypeKbd],
+    processor: unified({
+      rehypePlugins: [rehypeKbd, rehypeCodeCopy, rehypeHeadingIds, rehypeHeadingAnchors],
+    }),
+    shikiConfig: {
+      theme: tskMonoTheme,
+      transformers: [tskMonoTransformer],
+    },
   },
   integrations: [
     sitemap({
@@ -63,37 +67,24 @@ export default defineConfig({
       },
       lastUpdated: true,
       customCss: ['./src/styles/starlight.css'],
-      expressiveCode: {
-        themes: [codeDark, codeLight],
-        useStarlightDarkModeSwitch: true,
-        useStarlightUiThemeColors: false,
-        defaultProps: { wrap: true, preserveIndent: true },
-        styleOverrides: {
-          borderRadius: '4px',
-          borderColor: 'var(--sl-color-gray-5)',
-          codeFontFamily: 'var(--sl-font)',
-          codeFontSize: '0.82rem',
-          codeLineHeight: '1.7',
-          codePaddingBlock: '1rem',
-          codePaddingInline: '1.25rem',
-          frames: {
-            shadowColor: 'transparent',
-            editorBackground: 'var(--sl-color-bg-nav)',
-            terminalBackground: 'var(--sl-color-bg-nav)',
-            inlineButtonForeground: 'var(--sl-color-gray-2)',
-            inlineButtonBackground: 'var(--sl-color-gray-5)',
-            inlineButtonBorder: 'var(--sl-color-gray-5)',
-            tooltipSuccessBackground: 'var(--sl-color-accent)',
-            tooltipSuccessForeground: 'var(--tsk-tooltip-fg)',
-          },
-        },
+      expressiveCode: false,
+      markdown: {
+        headingLinks: false,
       },
       components: {
+        Banner: './src/components/Empty.astro',
+        DraftContentNotice: './src/components/Empty.astro',
+        FallbackContentNotice: './src/components/Empty.astro',
         Head: './src/components/DocsHead.astro',
+        Hero: './src/components/DocsHero.astro',
+        LanguageSelect: './src/components/Empty.astro',
         PageTitle: './src/components/DocsPageTitle.astro',
+        Search: './src/components/DocsSearch.astro',
+        Sidebar: './src/components/DocsSidebar.astro',
         SiteTitle: './src/components/DocsTitle.astro',
-        ThemeSelect: './src/components/ThemeSelect.astro',
         SocialIcons: './src/components/DocsLinks.astro',
+        ThemeProvider: './src/components/Empty.astro',
+        ThemeSelect: './src/components/ThemeSelect.astro',
       },
       sidebar: [
         {
@@ -153,5 +144,6 @@ export default defineConfig({
         },
       ],
     }),
+    optimizeDocs(),
   ],
 });
