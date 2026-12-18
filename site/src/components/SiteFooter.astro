@@ -1,6 +1,6 @@
 ---
 /**
- * The footer of the landing page and the about and privacy pages. Needs
+ * The footer of the landing page and the about, privacy, and compare pages. Needs
  * src/styles/landing.css and src/scripts/github-stars.js on the page.
  */
 import Wordmark from './Wordmark.astro';
@@ -23,6 +23,7 @@ const ICON_GITHUB =
     <p class="foot-links">
       <a class="foot-text" href="/about/">about</a>
       <a class="foot-text" href="/privacy/">privacy</a>
+      <a class="foot-text" href="/compare/">compare</a>
       <a href="/docs/" aria-label="Documentation" title="docs">
         <Fragment set:html={ICON_DOCS} />
       </a>

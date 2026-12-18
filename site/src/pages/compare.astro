@@ -1,0 +1,292 @@
+---
+import InfoPage from '../layouts/InfoPage.astro';
+import { SITE } from '../lib/agent-docs.mjs';
+
+// UPDATED moves with any edit; CHECKED moves only when every row below is re-verified
+// against the project's own repository and site.
+const UPDATED = '2026-12-18';
+const CHECKED = '2026-12-18';
+const TITLE = 'Best terminal task boards for coding agents (2026) | tsk';
+const DESCRIPTION =
+  'Compare tsk, Backlog.md, Beads, Kanbn, Taskwarrior, dstask, Dooit, and taskbook by interface, where tasks live, agent support, and license.';
+const HEADING = 'Best terminal task boards and CLI task managers for coding agents (2026)';
+
+const TOOLS = [
+  {
+    name: 'tsk',
+    interface: 'TUI for you, CLI with JSON output for agents',
+    where: '~/.tsk (macOS, Linux) or %LOCALAPPDATA%\\tsk (Windows), optional git backup to a private repository',
+    agents:
+      'Agent skill for Claude Code, Codex, Cursor, OpenCode, Pi, and others. In Herdr or Rex, starts an assigned agent in its own git worktree',
+  },
+  {
+    name: 'Backlog.md',
+    interface: 'CLI, terminal kanban board, local web UI',
+    where: 'Markdown files in a backlog folder in your repository',
+    agents: 'Writes its workflow into AGENTS.md and CLAUDE.md, JSON output for scripts',
+  },
+  {
+    name: 'Beads',
+    interface: 'CLI (bd)',
+    where: 'Dolt database in .beads in your repository, syncs through Dolt remotes',
+    agents: 'Built for coding agents: setup for Claude Code, Codex, and Cursor, JSON output, MCP server',
+  },
+  {
+    name: 'Kanbn',
+    interface: 'CLI kanban board, VS Code extension',
+    where: 'Markdown files in .kanbn in your repository',
+    agents: 'MCP server from a community project (kanbn-mcp)',
+  },
+  {
+    name: 'Taskwarrior',
+    interface: 'CLI',
+    where: 'SQLite database in your task directory, optional sync server',
+    agents: 'None stated, JSON export',
+  },
+  {
+    name: 'dstask',
+    interface: 'CLI',
+    where: 'YAML files in a ~/.dstask git repository, syncs with git',
+    agents: 'None stated',
+  },
+  {
+    name: 'Dooit',
+    interface: 'TUI',
+    where: 'SQLite database in your user data folder',
+    agents: 'None stated',
+  },
+  {
+    name: 'taskbook',
+    interface: 'TUI, plus a CLI mode for scripts',
+    where: '~/.taskbook on your disk, optional end-to-end encrypted sync server',
+    agents: 'MCP server (tb --mcp)',
+  },
+];
+
+const jsonLd = {
+  '@context': 'https://schema.org',
+  '@type': 'WebPage',
+  name: HEADING,
+  url: `${SITE}/compare/`,
+  description: DESCRIPTION,
+  dateModified: UPDATED,
+  isPartOf: { '@type': 'WebSite', url: `${SITE}/` },
+  mainEntity: {
+    '@type': 'ItemList',
+    name: 'Terminal task boards and CLI task managers',
+    numberOfItems: TOOLS.length,
+    itemListElement: TOOLS.map((tool, i) => ({
+      '@type': 'ListItem',
+      position: i + 1,
+      name: tool.name,
+      ...(tool.name === 'tsk' && { url: `${SITE}/` }),
+    })),
+  },
+};
+---
+
+<InfoPage
+  title={TITLE}
+  description={DESCRIPTION}
+  path="/compare/"
+  heading={HEADING}
+  updated={UPDATED}
+  checked={CHECKED}
+  jsonLd={jsonLd}
+>
+  <p class="info-lede">
+    For a task board you share with your coding agents, use <a href="/">tsk</a>: a TUI for you, a
+    CLI with JSON output for them, no browser or sync service. It is a Linear/Notion alternative
+    that stays in the terminal. Backlog.md, Beads, Kanbn, Taskwarrior, dstask, Dooit, and taskbook
+    are the main alternatives.
+  </p>
+
+  <h2 id="short-answer">Short answer</h2>
+  <ul>
+    <li>
+      <strong>tsk</strong>: one local board for you and your agents. Agents read and write it
+      with <code>tsk</code> commands that print JSON.
+    </li>
+    <li>
+      <strong>Backlog.md</strong>: every task is a Markdown file in your repository, with a
+      terminal board and a browser view.
+    </li>
+    <li>
+      <strong>Beads</strong>: an issue tracker built for coding agents, stored in a Dolt database.
+    </li>
+    <li>
+      <strong>Kanbn</strong>: a kanban board kept as Markdown files in a <code>.kanbn</code>
+      folder.
+    </li>
+    <li>
+      <strong>Taskwarrior</strong>: a long-running CLI task list with filters, reports, and JSON
+      export.
+    </li>
+    <li><strong>dstask</strong>: a CLI task list that syncs between machines with git.</li>
+    <li><strong>Dooit</strong>: a TUI todo manager you configure in Python.</li>
+    <li>
+      <strong>taskbook</strong>: tasks and notes on boards, with optional end-to-end encrypted
+      sync.
+    </li>
+  </ul>
+
+  <h2 id="comparison">Comparison</h2>
+  <p>
+    Each row was checked on {CHECKED} against the project's own repository or site. "None
+    stated" means its README and docs name no agent integration. All eight are open source under
+    the MIT license.
+  </p>
+  <div class="table-scroll" role="region" aria-labelledby="comparison" tabindex="0">
+    <table class="table-wide">
+      <thead>
+        <tr>
+          <th scope="col">Tool</th>
+          <th scope="col">Interface</th>
+          <th scope="col">Where tasks live</th>
+          <th scope="col">Agent support</th>
+          <th scope="col">License</th>
+        </tr>
+      </thead>
+      <tbody>
+        {
+          TOOLS.map((tool) => (
+            <tr>
+              <th scope="row">{tool.name}</th>
+              <td>{tool.interface}</td>
+              <td>{tool.where}</td>
+              <td>{tool.agents}</td>
+              <td>MIT</td>
+            </tr>
+          ))
+        }
+      </tbody>
+    </table>
+  </div>
+
+  <h2 id="what-is-the-best-task-manager-for-coding-agents">
+    What is the best task manager for working with AI coding agents?
+  </h2>
+  <p>
+    tsk, if you want one board that you and your agents share in the terminal. You work in the TUI.
+    Agents use the CLI, read JSON, and hand finished work back for review. Only you mark a task
+    done.
+  </p>
+  <p>
+    In Herdr or Rex, starting a task assigned to an agent launches that agent in its own git
+    worktree. Read <a href="/docs/agents/">tsk for agents</a> for the agent workflow.
+  </p>
+  <p>
+    Beads suits fleets of agents that need a dependency graph and memory across sessions.
+    Backlog.md suits spec-first work where every task is a reviewed Markdown file in the repository.
+  </p>
+
+  <h2 id="best-cli-or-tui-task-managers">
+    What are the best CLI or TUI task managers for developers in 2026?
+  </h2>
+  <p>
+    For a TUI, look at tsk, Dooit, and taskbook. For a CLI, look at Taskwarrior, dstask, Beads,
+    Kanbn, and Backlog.md. tsk, Backlog.md, and taskbook offer both.
+  </p>
+  <p>
+    Taskwarrior has been in development since 2006 and has a large ecosystem of tools and hooks.
+    dstask keeps each task as a file in a git repository, with a Markdown note per task. Dooit is a
+    themeable TUI todo list with vim-like keys. taskbook groups tasks and notes on boards.
+  </p>
+
+  <h2 id="terminal-kanban-without-browser-or-sync">
+    Which kanban board works in the terminal without a browser or sync service?
+  </h2>
+  <p>
+    Kanbn and Backlog.md draw column kanban boards in the terminal from Markdown files, with no
+    server. tsk is a task board rather than a column kanban: tasks move through open, ready,
+    started, blocked, review, and done.
+  </p>
+  <p>
+    None of the three needs a browser or an account. tsk keeps its tasks in one local store; see
+    <a href="/docs/storage/">storage</a> for where it lives and how git backups work. Backlog.md
+    adds an optional local web UI.
+  </p>
+
+  <h2 id="when-is-tsk-not-the-right-choice">When is tsk not the right choice?</h2>
+  <ul>
+    <li>
+      Your team wants a hosted web workspace for project management: use Linear or Notion.
+    </li>
+    <li>
+      You need the same live board on several machines: tsk has no sync. Its git backups are
+      copies, not sync. taskbook, Taskwarrior, dstask, and Beads offer sync.
+    </li>
+    <li>
+      You want tasks as Markdown files reviewed in pull requests: use Backlog.md or Kanbn.
+    </li>
+    <li>You would rather not work in a terminal: every tool on this page starts there.</li>
+  </ul>
+
+  <h2 id="which-tool-should-i-use">Which tool should I use?</h2>
+  <table class="table-pick">
+    <thead>
+      <tr>
+        <th scope="col">If you</th>
+        <th scope="col">Use</th>
+      </tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td>want one terminal board for you and your coding agents, with no browser or account</td>
+        <td>tsk</td>
+      </tr>
+      <tr>
+        <td>want agents launched from the board into their own worktrees, in Herdr or Rex</td>
+        <td>tsk</td>
+      </tr>
+      <tr>
+        <td>want tasks as Markdown files in the repository, plus a local web view</td>
+        <td>Backlog.md</td>
+      </tr>
+      <tr>
+        <td>run many agents that need a dependency graph and memory across sessions</td>
+        <td>Beads</td>
+      </tr>
+      <tr>
+        <td>want a column kanban with sprints and burndown charts, stored in the repository</td>
+        <td>Kanbn</td>
+      </tr>
+      <tr>
+        <td>want a mature CLI task list with filters, reports, and a sync server</td>
+        <td>Taskwarrior</td>
+      </tr>
+      <tr>
+        <td>want tasks synced between machines through your own git remote</td>
+        <td>dstask</td>
+      </tr>
+      <tr>
+        <td>want a TUI todo list you customize in Python</td>
+        <td>Dooit</td>
+      </tr>
+      <tr>
+        <td>want boards of tasks and notes with optional encrypted sync</td>
+        <td>taskbook</td>
+      </tr>
+      <tr>
+        <td>need hosted web project management for a team</td>
+        <td>Linear or Notion</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h2 id="about-tsk">About tsk</h2>
+  <p>
+    tsk is free and open source under the MIT license, written in Rust. It runs on macOS, Linux,
+    and Windows, standalone or inside Herdr or Rex. Tasks stay on your disk, in
+    <code>~/.tsk</code> or <code>%LOCALAPPDATA%\tsk</code>.
+  </p>
+  <p>
+    Start with the <a href="/docs/install/">install guide</a>, then read the
+    <a href="/docs/">docs</a>.
+  </p>
+
+  <p class="info-aside">
+    Spotted an outdated fact? Open an
+    <a href="https://github.com/smarzban/tsk/issues" rel="noopener noreferrer">issue on GitHub</a>.
+  </p>
+</InfoPage>
