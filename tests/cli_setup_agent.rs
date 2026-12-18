@@ -168,6 +168,22 @@ fn installed_refreshes_only_the_skills_on_disk() {
     let _ = fs::remove_dir_all(root);
 }
 
+/// `site/public/install.sh` and `install.ps1` grep `tsk setup --help` for `--installed` to
+/// choose the two-question flow; losing it silently falls back to the one-question flow.
+#[test]
+fn setup_help_names_the_installed_selector_the_installers_probe_for() {
+    let help = cli_non_tty(&["tsk", "setup", "--help"]);
+    assert_eq!(help.code, 0, "{help:?}");
+    assert!(help.stdout.contains("--installed"), "{}", help.stdout);
+    for installer in [
+        include_str!("../site/public/install.sh"),
+        include_str!("../site/public/install.ps1"),
+    ] {
+        assert!(installer.contains("setup --help"));
+        assert!(installer.contains("'--installed'"));
+    }
+}
+
 #[test]
 fn skill_selectors_pair_only_with_an_unattended_install() {
     for args in [
