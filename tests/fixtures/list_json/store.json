@@ -1,0 +1,2111 @@
+{
+  "format_version": 7,
+  "next_task_number": 45,
+  "next_notice_number": 1,
+  "tasks": [
+    {
+      "id": "f8d91577-774c-4e92-84d3-be8b369266ba",
+      "number": 1,
+      "revision": "241e1625-802b-4569-a954-2c50cc0e54d4",
+      "title": "Atlas task 1: fix the login timeout path",
+      "notes": "Notes for task 1. Some context line.",
+      "thread": "auth",
+      "status": "open",
+      "scope": {
+        "project": {
+          "path": "/tmp/tsk-p3base/proj-atlas"
+        }
+      },
+      "provenance": "capture",
+      "history": [
+        {
+          "kind": "created",
+          "at": [
+            1797625947,
+            991472000
+          ],
+          "by": "you"
+        }
+      ],
+      "soft_deleted": false,
+      "created_at": [
+        1797625947,
+        991472000
+      ],
+      "updated_at": [
+        1797625947,
+        991472000
+      ]
+    },
+    {
+      "id": "1884a221-1f5f-4de0-adad-5dd531d312ac",
+      "number": 2,
+      "revision": "b8c4dd8b-9595-401d-b863-0fe47192f21a",
+      "title": "Web task 2: polish the landing copy",
+      "notes": null,
+      "assignee": "you",
+      "assignee_kind": "person",
+      "due": "2027-01-12",
+      "status": "open",
+      "scope": {
+        "project": {
+          "path": "/tmp/tsk-p3base/proj-web"
+        }
+      },
+      "provenance": "capture",
+      "history": [
+        {
+          "kind": "created",
+          "at": [
+            1797625948,
+            4087000
+          ],
+          "by": "you"
+        }
+      ],
+      "soft_deleted": false,
+      "created_at": [
+        1797625948,
+        4087000
+      ],
+      "updated_at": [
+        1797625948,
+        4087000
+      ]
+    },
+    {
+      "id": "2d7b67a0-56f2-4f92-8edb-bc83abcfe04a",
+      "number": 3,
+      "revision": "4534c7f8-fc48-436a-862e-56913451efd6",
+      "title": "Atlas task 3: speed up the search index",
+      "notes": null,
+      "status": "ready",
+      "scope": {
+        "project": {
+          "path": "/tmp/tsk-p3base/proj-atlas"
+        }
+      },
+      "provenance": "capture",
+      "history": [
+        {
+          "kind": "created",
+          "at": [
+            1797625948,
+            16748000
+          ],
+          "by": "you"
+        },
+        {
+          "kind": "status_set",
+          "at": [
+            1797625948,
+            541785000
+          ],
+          "by": "you",
+          "detail": {
+            "from": "open",
+            "to": "ready"
+          }
+        }
+      ],
+      "soft_deleted": false,
+      "created_at": [
+        1797625948,
+        16748000
+      ],
+      "updated_at": [
+        1797625948,
+        541785000
+      ]
+    },
+    {
+      "id": "c88e881c-f01e-4bbf-948e-e7abfba2b3bf",
+      "number": 4,
+      "revision": "2358d30a-e744-4f4e-a646-37974dec2109",
+      "title": "Desk chore number 4 with a realistic title",
+      "notes": null,
+      "status": "started",
+      "scope": "global",
+      "provenance": "capture",
+      "history": [
+        {
+          "kind": "created",
+          "at": [
+            1797625948,
+            29760000
+          ],
+          "by": "you"
+        },
+        {
+          "kind": "status_set",
+          "at": [
+            1797625948,
+            603702000
+          ],
+          "by": "you",
+          "detail": {
+            "from": "open",
+            "to": "started"
+          }
+        }
+      ],
+      "soft_deleted": false,
+      "created_at": [
+        1797625948,
+        29760000
+      ],
+      "updated_at": [
+        1797625948,
+        603702000
+      ]
+    },
+    {
+      "id": "72b8eef3-7e2f-45f1-9e43-9307f1dcb442",
+      "number": 5,
+      "revision": "db2f132f-d51e-44f2-af45-8fc2d0a00b06",
+      "title": "Atlas task 5: fix the login timeout path",
+      "notes": "Notes for task 5. Some context line.",
+      "thread": "auth",
+      "status": "open",
+      "scope": {
+        "project": {
+          "path": "/tmp/tsk-p3base/proj-atlas"
+        }
+      },
+      "provenance": "capture",
+      "history": [
+        {
+          "kind": "created",
+          "at": [
+            1797625948,
+            42335000
+          ],
+          "by": "you"
+        }
+      ],
+      "soft_deleted": false,
+      "created_at": [
+        1797625948,
+        42335000
+      ],
+      "updated_at": [
+        1797625948,
+        42335000
+      ]
+    },
+    {
+      "id": "71130b50-93f0-4c6e-88d7-a8313bba476a",
+      "number": 6,
+      "revision": "a55cfc2a-c67c-4da7-9600-fef19f958df5",
+      "title": "Web task 6: polish the landing copy",
+      "notes": null,
+      "assignee": "you",
+      "assignee_kind": "person",
+      "due": "2027-01-16",
+      "status": "open",
+      "scope": {
+        "project": {
+          "path": "/tmp/tsk-p3base/proj-web"
+        }
+      },
+      "provenance": "capture",
+      "history": [
+        {
+          "kind": "created",
+          "at": [
+            1797625948,
+            55376000
+          ],
+          "by": "you"
+        }
+      ],
+      "soft_deleted": false,
+      "created_at": [
+        1797625948,
+        55376000
+      ],
+      "updated_at": [
+        1797625948,
+        55376000
+      ]
+    },
+    {
+      "id": "05508a09-0e21-4332-b815-807163eef314",
+      "number": 7,
+      "revision": "7e2039fd-423b-4886-9bcc-06970636e894",
+      "title": "Atlas task 7: speed up the search index",
+      "notes": null,
+      "status": "ready",
+      "scope": {
+        "project": {
+          "path": "/tmp/tsk-p3base/proj-atlas"
+        }
+      },
+      "provenance": "capture",
+      "history": [
+        {
+          "kind": "created",
+          "at": [
+            1797625948,
+            67347000
+          ],
+          "by": "you"
+        },
+        {
+          "kind": "status_set",
+          "at": [
+            1797625948,
+            554543000
+          ],
+          "by": "you",
+          "detail": {
+            "from": "open",
+            "to": "ready"
+          }
+        }
+      ],
+      "soft_deleted": false,
+      "created_at": [
+        1797625948,
+        67347000
+      ],
+      "updated_at": [
+        1797625948,
+        554543000
+      ]
+    },
+    {
+      "id": "e7396653-406c-4a36-85d2-d639afde3414",
+      "number": 8,
+      "revision": "b5c1361c-66f2-42c8-a2b7-ecb531a701a8",
+      "title": "Desk chore number 8 with a realistic title",
+      "notes": null,
+      "status": "started",
+      "scope": "global",
+      "provenance": "capture",
+      "history": [
+        {
+          "kind": "created",
+          "at": [
+            1797625948,
+            80356000
+          ],
+          "by": "you"
+        },
+        {
+          "kind": "status_set",
+          "at": [
+            1797625948,
+            616658000
+          ],
+          "by": "you",
+          "detail": {
+            "from": "open",
+            "to": "started"
+          }
+        }
+      ],
+      "soft_deleted": false,
+      "created_at": [
+        1797625948,
+        80356000
+      ],
+      "updated_at": [
+        1797625948,
+        616658000
+      ]
+    },
+    {
+      "id": "8db85b6d-ba36-4412-980a-5912690a53c3",
+      "number": 9,
+      "revision": "9b46c183-2aed-4517-8172-786dd7280b39",
+      "title": "Atlas task 9: fix the login timeout path",
+      "notes": "Notes for task 9. Some context line.",
+      "thread": "auth",
+      "status": "open",
+      "scope": {
+        "project": {
+          "path": "/tmp/tsk-p3base/proj-atlas"
+        }
+      },
+      "provenance": "capture",
+      "history": [
+        {
+          "kind": "created",
+          "at": [
+            1797625948,
+            93537000
+          ],
+          "by": "you"
+        }
+      ],
+      "soft_deleted": false,
+      "created_at": [
+        1797625948,
+        93537000
+      ],
+      "updated_at": [
+        1797625948,
+        93537000
+      ]
+    },
+    {
+      "id": "82ae0c29-f8bf-4f5f-9855-5ad4e54d5a18",
+      "number": 10,
+      "revision": "55c1197b-6f6a-4e5b-b4cd-a972792fcb45",
+      "title": "Web task 10: polish the landing copy",
+      "notes": null,
+      "assignee": "you",
+      "assignee_kind": "person",
+      "due": "2027-01-10",
+      "status": "open",
+      "scope": {
+        "project": {
+          "path": "/tmp/tsk-p3base/proj-web"
+        }
+      },
+      "provenance": "capture",
+      "history": [
+        {
+          "kind": "created",
+          "at": [
+            1797625948,
+            105109000
+          ],
+          "by": "you"
+        }
+      ],
+      "soft_deleted": false,
+      "created_at": [
+        1797625948,
+        105109000
+      ],
+      "updated_at": [
+        1797625948,
+        105109000
+      ]
+    },
+    {
+      "id": "4cdf3bb4-623c-420a-b8fd-bb8656aedab5",
+      "number": 11,
+      "revision": "78b883aa-191b-47c8-be70-e97f2f38aaa4",
+      "title": "Atlas task 11: speed up the search index",
+      "notes": null,
+      "status": "ready",
+      "scope": {
+        "project": {
+          "path": "/tmp/tsk-p3base/proj-atlas"
+        }
+      },
+      "provenance": "capture",
+      "history": [
+        {
+          "kind": "created",
+          "at": [
+            1797625948,
+            117400000
+          ],
+          "by": "you"
+        },
+        {
+          "kind": "status_set",
+          "at": [
+            1797625948,
+            565928000
+          ],
+          "by": "you",
+          "detail": {
+            "from": "open",
+            "to": "ready"
+          }
+        }
+      ],
+      "soft_deleted": false,
+      "created_at": [
+        1797625948,
+        117400000
+      ],
+      "updated_at": [
+        1797625948,
+        565928000
+      ]
+    },
+    {
+      "id": "3e0bb71b-f0ca-409c-bb06-3b6a37896daa",
+      "number": 12,
+      "revision": "174f4fed-2831-4b1e-9f3c-650c013f4bc8",
+      "title": "Desk chore number 12 with a realistic title",
+      "notes": null,
+      "status": "started",
+      "scope": "global",
+      "provenance": "capture",
+      "history": [
+        {
+          "kind": "created",
+          "at": [
+            1797625948,
+            129315000
+          ],
+          "by": "you"
+        },
+        {
+          "kind": "status_set",
+          "at": [
+            1797625948,
+            629784000
+          ],
+          "by": "you",
+          "detail": {
+            "from": "open",
+            "to": "started"
+          }
+        }
+      ],
+      "soft_deleted": false,
+      "created_at": [
+        1797625948,
+        129315000
+      ],
+      "updated_at": [
+        1797625948,
+        629784000
+      ]
+    },
+    {
+      "id": "44ec6b1b-e970-43ae-b6b1-3829ca6808d1",
+      "number": 13,
+      "revision": "099519d0-eb99-4e34-9bf8-eb02277d7cc8",
+      "title": "Atlas task 13: fix the login timeout path",
+      "notes": "Notes for task 13. Some context line.",
+      "thread": "auth",
+      "status": "open",
+      "scope": {
+        "project": {
+          "path": "/tmp/tsk-p3base/proj-atlas"
+        }
+      },
+      "provenance": "capture",
+      "history": [
+        {
+          "kind": "created",
+          "at": [
+            1797625948,
+            141533000
+          ],
+          "by": "you"
+        }
+      ],
+      "soft_deleted": false,
+      "created_at": [
+        1797625948,
+        141533000
+      ],
+      "updated_at": [
+        1797625948,
+        141533000
+      ]
+    },
+    {
+      "id": "61e9b414-0b10-4b86-9e59-2c4004d35485",
+      "number": 14,
+      "revision": "2de15ff1-4487-455c-8918-3820cd79bddd",
+      "title": "Web task 14: polish the landing copy",
+      "notes": null,
+      "assignee": "you",
+      "assignee_kind": "person",
+      "due": "2027-01-14",
+      "status": "open",
+      "scope": {
+        "project": {
+          "path": "/tmp/tsk-p3base/proj-web"
+        }
+      },
+      "provenance": "capture",
+      "history": [
+        {
+          "kind": "created",
+          "at": [
+            1797625948,
+            153384000
+          ],
+          "by": "you"
+        }
+      ],
+      "soft_deleted": false,
+      "created_at": [
+        1797625948,
+        153384000
+      ],
+      "updated_at": [
+        1797625948,
+        153384000
+      ]
+    },
+    {
+      "id": "1ac29c07-f412-4547-8ddb-57575c22e842",
+      "number": 15,
+      "revision": "68a1d603-383d-46c7-993f-f97b6f524015",
+      "title": "Atlas task 15: speed up the search index",
+      "notes": null,
+      "status": "ready",
+      "scope": {
+        "project": {
+          "path": "/tmp/tsk-p3base/proj-atlas"
+        }
+      },
+      "provenance": "capture",
+      "history": [
+        {
+          "kind": "created",
+          "at": [
+            1797625948,
+            164296000
+          ],
+          "by": "you"
+        },
+        {
+          "kind": "status_set",
+          "at": [
+            1797625948,
+            579656000
+          ],
+          "by": "you",
+          "detail": {
+            "from": "open",
+            "to": "ready"
+          }
+        }
+      ],
+      "soft_deleted": false,
+      "created_at": [
+        1797625948,
+        164296000
+      ],
+      "updated_at": [
+        1797625948,
+        579656000
+      ]
+    },
+    {
+      "id": "1d211305-3918-4e1d-beb9-e9184eeb12bf",
+      "number": 16,
+      "revision": "3c7f8007-d068-4d64-a201-1c53bc0a2f9d",
+      "title": "Desk chore number 16 with a realistic title",
+      "notes": null,
+      "status": "open",
+      "scope": "global",
+      "provenance": "capture",
+      "history": [
+        {
+          "kind": "created",
+          "at": [
+            1797625948,
+            176330000
+          ],
+          "by": "you"
+        }
+      ],
+      "soft_deleted": false,
+      "created_at": [
+        1797625948,
+        176330000
+      ],
+      "updated_at": [
+        1797625948,
+        176330000
+      ]
+    },
+    {
+      "id": "b91a6ab4-40ea-4e9a-9c00-c08bb122d991",
+      "number": 17,
+      "revision": "a95a3ae3-681b-448c-94b8-8a327756e165",
+      "title": "Atlas task 17: fix the login timeout path",
+      "notes": "Notes for task 17. Some context line.",
+      "thread": "auth",
+      "status": "open",
+      "scope": {
+        "project": {
+          "path": "/tmp/tsk-p3base/proj-atlas"
+        }
+      },
+      "provenance": "capture",
+      "history": [
+        {
+          "kind": "created",
+          "at": [
+            1797625948,
+            189321000
+          ],
+          "by": "you"
+        }
+      ],
+      "soft_deleted": false,
+      "created_at": [
+        1797625948,
+        189321000
+      ],
+      "updated_at": [
+        1797625948,
+        189321000
+      ]
+    },
+    {
+      "id": "ea03dba5-a26d-4800-a634-d3dc1323b8cf",
+      "number": 18,
+      "revision": "9d934e9c-ba96-444a-a07c-1d65df9888fa",
+      "title": "Web task 18: polish the landing copy",
+      "notes": null,
+      "assignee": "you",
+      "assignee_kind": "person",
+      "due": "2027-01-18",
+      "status": "open",
+      "scope": {
+        "project": {
+          "path": "/tmp/tsk-p3base/proj-web"
+        }
+      },
+      "provenance": "capture",
+      "history": [
+        {
+          "kind": "created",
+          "at": [
+            1797625948,
+            201206000
+          ],
+          "by": "you"
+        }
+      ],
+      "soft_deleted": false,
+      "created_at": [
+        1797625948,
+        201206000
+      ],
+      "updated_at": [
+        1797625948,
+        201206000
+      ]
+    },
+    {
+      "id": "1b9ea7d6-e523-49b5-8e64-86d061febd03",
+      "number": 19,
+      "revision": "5589250d-5aad-436b-b3b8-10ed6d4ee863",
+      "title": "Atlas task 19: speed up the search index",
+      "notes": null,
+      "status": "ready",
+      "scope": {
+        "project": {
+          "path": "/tmp/tsk-p3base/proj-atlas"
+        }
+      },
+      "provenance": "capture",
+      "history": [
+        {
+          "kind": "created",
+          "at": [
+            1797625948,
+            213126000
+          ],
+          "by": "you"
+        },
+        {
+          "kind": "status_set",
+          "at": [
+            1797625948,
+            590725000
+          ],
+          "by": "you",
+          "detail": {
+            "from": "open",
+            "to": "ready"
+          }
+        }
+      ],
+      "soft_deleted": false,
+      "created_at": [
+        1797625948,
+        213126000
+      ],
+      "updated_at": [
+        1797625948,
+        590725000
+      ]
+    },
+    {
+      "id": "1e054a1e-4333-4c20-9d59-28573da945d8",
+      "number": 20,
+      "revision": "51218136-c752-4459-a325-65b841b72f49",
+      "title": "Desk chore number 20 with a realistic title",
+      "notes": null,
+      "status": "done",
+      "scope": "global",
+      "provenance": "capture",
+      "history": [
+        {
+          "kind": "created",
+          "at": [
+            1797625948,
+            225150000
+          ],
+          "by": "you"
+        },
+        {
+          "kind": "status_set",
+          "at": [
+            1797625948,
+            642325000
+          ],
+          "by": "you",
+          "detail": {
+            "from": "open",
+            "to": "done"
+          }
+        }
+      ],
+      "soft_deleted": false,
+      "created_at": [
+        1797625948,
+        225150000
+      ],
+      "updated_at": [
+        1797625948,
+        642325000
+      ]
+    },
+    {
+      "id": "26434ade-8a6d-4791-aad1-ab004e9da305",
+      "number": 21,
+      "revision": "c50ef428-4363-4631-8cd0-0069b2c27481",
+      "title": "Atlas task 21: fix the login timeout path",
+      "notes": "Notes for task 21. Some context line.",
+      "thread": "auth",
+      "status": "done",
+      "scope": {
+        "project": {
+          "path": "/tmp/tsk-p3base/proj-atlas"
+        }
+      },
+      "provenance": "capture",
+      "history": [
+        {
+          "kind": "created",
+          "at": [
+            1797625948,
+            238069000
+          ],
+          "by": "you"
+        },
+        {
+          "kind": "status_set",
+          "at": [
+            1797625948,
+            654430000
+          ],
+          "by": "you",
+          "detail": {
+            "from": "open",
+            "to": "done"
+          }
+        }
+      ],
+      "soft_deleted": false,
+      "created_at": [
+        1797625948,
+        238069000
+      ],
+      "updated_at": [
+        1797625948,
+        654430000
+      ]
+    },
+    {
+      "id": "688b59d3-d5f0-4ee1-8e42-ecb130028b4e",
+      "number": 22,
+      "revision": "1f7e5266-5be7-4c0b-bc70-64efbb6d9219",
+      "title": "Web task 22: polish the landing copy",
+      "notes": null,
+      "assignee": "you",
+      "assignee_kind": "person",
+      "due": "2027-01-12",
+      "status": "done",
+      "scope": {
+        "project": {
+          "path": "/tmp/tsk-p3base/proj-web"
+        }
+      },
+      "provenance": "capture",
+      "history": [
+        {
+          "kind": "created",
+          "at": [
+            1797625948,
+            249288000
+          ],
+          "by": "you"
+        },
+        {
+          "kind": "status_set",
+          "at": [
+            1797625948,
+            667138000
+          ],
+          "by": "you",
+          "detail": {
+            "from": "open",
+            "to": "done"
+          }
+        }
+      ],
+      "soft_deleted": false,
+      "created_at": [
+        1797625948,
+        249288000
+      ],
+      "updated_at": [
+        1797625948,
+        667138000
+      ]
+    },
+    {
+      "id": "574bb8bb-aded-4478-aaa7-4f89dcc00c5c",
+      "number": 23,
+      "revision": "c01f4bd2-2910-4ee1-927e-069ca5f6a576",
+      "title": "Atlas task 23: speed up the search index",
+      "notes": null,
+      "status": "done",
+      "scope": {
+        "project": {
+          "path": "/tmp/tsk-p3base/proj-atlas"
+        }
+      },
+      "provenance": "capture",
+      "history": [
+        {
+          "kind": "created",
+          "at": [
+            1797625948,
+            262345000
+          ],
+          "by": "you"
+        },
+        {
+          "kind": "status_set",
+          "at": [
+            1797625948,
+            678407000
+          ],
+          "by": "you",
+          "detail": {
+            "from": "open",
+            "to": "done"
+          }
+        }
+      ],
+      "soft_deleted": false,
+      "created_at": [
+        1797625948,
+        262345000
+      ],
+      "updated_at": [
+        1797625948,
+        678407000
+      ]
+    },
+    {
+      "id": "4c56053b-4bd3-48b2-8902-e8848930693b",
+      "number": 24,
+      "revision": "ba5d452d-f81a-4214-94c8-be7b0a3f6e7c",
+      "title": "Desk chore number 24 with a realistic title",
+      "notes": null,
+      "status": "done",
+      "scope": "global",
+      "provenance": "capture",
+      "history": [
+        {
+          "kind": "created",
+          "at": [
+            1797625948,
+            274272000
+          ],
+          "by": "you"
+        },
+        {
+          "kind": "status_set",
+          "at": [
+            1797625948,
+            691606000
+          ],
+          "by": "you",
+          "detail": {
+            "from": "open",
+            "to": "done"
+          }
+        }
+      ],
+      "soft_deleted": false,
+      "created_at": [
+        1797625948,
+        274272000
+      ],
+      "updated_at": [
+        1797625948,
+        691606000
+      ]
+    },
+    {
+      "id": "9930a489-b846-4bea-904f-f81bc3a1623d",
+      "number": 25,
+      "revision": "fabf8bef-9379-4dd2-ab89-0045337bf4c2",
+      "title": "Atlas task 25: fix the login timeout path",
+      "notes": "Notes for task 25. Some context line.",
+      "thread": "auth",
+      "status": "done",
+      "scope": {
+        "project": {
+          "path": "/tmp/tsk-p3base/proj-atlas"
+        }
+      },
+      "provenance": "capture",
+      "history": [
+        {
+          "kind": "created",
+          "at": [
+            1797625948,
+            286262000
+          ],
+          "by": "you"
+        },
+        {
+          "kind": "status_set",
+          "at": [
+            1797625948,
+            703632000
+          ],
+          "by": "you",
+          "detail": {
+            "from": "open",
+            "to": "done"
+          }
+        }
+      ],
+      "soft_deleted": false,
+      "created_at": [
+        1797625948,
+        286262000
+      ],
+      "updated_at": [
+        1797625948,
+        703632000
+      ]
+    },
+    {
+      "id": "121520f3-c4a4-4af8-a36e-8f973d204e27",
+      "number": 26,
+      "revision": "2d0c7991-6500-4977-96f2-1a275adfe771",
+      "title": "Web task 26: polish the landing copy",
+      "notes": null,
+      "assignee": "you",
+      "assignee_kind": "person",
+      "due": "2027-01-16",
+      "status": "done",
+      "scope": {
+        "project": {
+          "path": "/tmp/tsk-p3base/proj-web"
+        }
+      },
+      "provenance": "capture",
+      "history": [
+        {
+          "kind": "created",
+          "at": [
+            1797625948,
+            298305000
+          ],
+          "by": "you"
+        },
+        {
+          "kind": "status_set",
+          "at": [
+            1797625948,
+            714687000
+          ],
+          "by": "you",
+          "detail": {
+            "from": "open",
+            "to": "done"
+          }
+        }
+      ],
+      "soft_deleted": false,
+      "created_at": [
+        1797625948,
+        298305000
+      ],
+      "updated_at": [
+        1797625948,
+        714687000
+      ]
+    },
+    {
+      "id": "05423b74-97b7-483b-9457-b63b9434f1b1",
+      "number": 27,
+      "revision": "5215e9e1-bc9a-4e52-8996-6024c0069c60",
+      "title": "Atlas task 27: speed up the search index",
+      "notes": null,
+      "status": "done",
+      "scope": {
+        "project": {
+          "path": "/tmp/tsk-p3base/proj-atlas"
+        }
+      },
+      "provenance": "capture",
+      "history": [
+        {
+          "kind": "created",
+          "at": [
+            1797625948,
+            310603000
+          ],
+          "by": "you"
+        },
+        {
+          "kind": "status_set",
+          "at": [
+            1797625948,
+            727575000
+          ],
+          "by": "you",
+          "detail": {
+            "from": "open",
+            "to": "done"
+          }
+        }
+      ],
+      "soft_deleted": false,
+      "created_at": [
+        1797625948,
+        310603000
+      ],
+      "updated_at": [
+        1797625948,
+        727575000
+      ]
+    },
+    {
+      "id": "f9012495-4967-4a3e-802d-5c81c92d35d2",
+      "number": 28,
+      "revision": "39c433f9-02c1-4df4-975f-848533cb0095",
+      "title": "Desk chore number 28 with a realistic title",
+      "notes": null,
+      "status": "done",
+      "scope": "global",
+      "provenance": "capture",
+      "history": [
+        {
+          "kind": "created",
+          "at": [
+            1797625948,
+            321473000
+          ],
+          "by": "you"
+        },
+        {
+          "kind": "status_set",
+          "at": [
+            1797625948,
+            738500000
+          ],
+          "by": "you",
+          "detail": {
+            "from": "open",
+            "to": "done"
+          }
+        }
+      ],
+      "soft_deleted": false,
+      "created_at": [
+        1797625948,
+        321473000
+      ],
+      "updated_at": [
+        1797625948,
+        738500000
+      ]
+    },
+    {
+      "id": "7669ae59-7960-40f9-b49a-c4e07eaf0b22",
+      "number": 29,
+      "revision": "5ddbf397-6e5d-4439-b068-2d1802485961",
+      "title": "Atlas task 29: fix the login timeout path",
+      "notes": "Notes for task 29. Some context line.",
+      "thread": "auth",
+      "status": "done",
+      "scope": {
+        "project": {
+          "path": "/tmp/tsk-p3base/proj-atlas"
+        }
+      },
+      "provenance": "capture",
+      "history": [
+        {
+          "kind": "created",
+          "at": [
+            1797625948,
+            333439000
+          ],
+          "by": "you"
+        },
+        {
+          "kind": "status_set",
+          "at": [
+            1797625948,
+            749561000
+          ],
+          "by": "you",
+          "detail": {
+            "from": "open",
+            "to": "done"
+          }
+        }
+      ],
+      "soft_deleted": false,
+      "created_at": [
+        1797625948,
+        333439000
+      ],
+      "updated_at": [
+        1797625948,
+        749561000
+      ]
+    },
+    {
+      "id": "666bd0a2-51fb-42ea-8354-90ec934f6248",
+      "number": 30,
+      "revision": "6243a9d8-adb1-44c4-872b-6820f889e063",
+      "title": "Web task 30: polish the landing copy",
+      "notes": null,
+      "assignee": "you",
+      "assignee_kind": "person",
+      "due": "2027-01-10",
+      "status": "blocked",
+      "block": {
+        "why": "Which database?",
+        "needs": "a decision",
+        "options": [
+          "postgres",
+          "sqlite"
+        ],
+        "by": "you",
+        "at": [
+          1797625948,
+          760510000
+        ],
+        "replies": [
+          {
+            "by": "you",
+            "at": [
+              1797625948,
+              773518000
+            ],
+            "text": "Use postgres."
+          }
+        ]
+      },
+      "scope": {
+        "project": {
+          "path": "/tmp/tsk-p3base/proj-web"
+        }
+      },
+      "provenance": "capture",
+      "history": [
+        {
+          "kind": "created",
+          "at": [
+            1797625948,
+            345163000
+          ],
+          "by": "you"
+        },
+        {
+          "kind": "status_set",
+          "at": [
+            1797625948,
+            760510000
+          ],
+          "by": "you",
+          "detail": {
+            "from": "open",
+            "to": "blocked"
+          }
+        },
+        {
+          "kind": "replied",
+          "at": [
+            1797625948,
+            773518000
+          ],
+          "by": "you"
+        }
+      ],
+      "soft_deleted": false,
+      "created_at": [
+        1797625948,
+        345163000
+      ],
+      "updated_at": [
+        1797625948,
+        773518000
+      ]
+    },
+    {
+      "id": "936ffa16-2666-4c3b-a91e-3cc1bbaf2670",
+      "number": 31,
+      "revision": "d8d5e1e2-c5a0-434a-8e09-6a0f92e7ce61",
+      "title": "Atlas task 31: speed up the search index",
+      "notes": null,
+      "status": "blocked",
+      "block": {
+        "why": "Waiting on T32",
+        "on": "other:task:32",
+        "by": "you",
+        "at": [
+          1797625948,
+          785685000
+        ]
+      },
+      "scope": {
+        "project": {
+          "path": "/tmp/tsk-p3base/proj-atlas"
+        }
+      },
+      "provenance": "capture",
+      "history": [
+        {
+          "kind": "created",
+          "at": [
+            1797625948,
+            356276000
+          ],
+          "by": "you"
+        },
+        {
+          "kind": "status_set",
+          "at": [
+            1797625948,
+            785685000
+          ],
+          "by": "you",
+          "detail": {
+            "from": "open",
+            "to": "blocked"
+          }
+        }
+      ],
+      "soft_deleted": false,
+      "created_at": [
+        1797625948,
+        356276000
+      ],
+      "updated_at": [
+        1797625948,
+        785685000
+      ]
+    },
+    {
+      "id": "a426fa21-0cdc-460d-8841-a1bfc3e739c6",
+      "number": 32,
+      "revision": "48f62cad-acbd-4e9b-96b1-fa8bfaf50d9f",
+      "title": "Desk chore number 32 with a realistic title",
+      "notes": null,
+      "status": "open",
+      "scope": "global",
+      "provenance": "capture",
+      "history": [
+        {
+          "kind": "created",
+          "at": [
+            1797625948,
+            369318000
+          ],
+          "by": "you"
+        }
+      ],
+      "soft_deleted": false,
+      "created_at": [
+        1797625948,
+        369318000
+      ],
+      "updated_at": [
+        1797625948,
+        369318000
+      ]
+    },
+    {
+      "id": "02549295-27cf-44e8-830d-f25f680b943d",
+      "number": 33,
+      "revision": "02a31a1a-1a34-4091-b6ed-a92c97f7d5ce",
+      "title": "Atlas task 33: fix the login timeout path",
+      "notes": "Notes for task 33. Some context line.",
+      "thread": "auth",
+      "status": "review",
+      "block": {
+        "kind": "review",
+        "done": "Shipped the fix",
+        "checks": [
+          {
+            "text": "tests pass"
+          },
+          {
+            "text": "docs updated"
+          }
+        ],
+        "next": "merge it",
+        "round": 1,
+        "by": "you",
+        "at": [
+          1797625948,
+          797543000
+        ]
+      },
+      "scope": {
+        "project": {
+          "path": "/tmp/tsk-p3base/proj-atlas"
+        }
+      },
+      "provenance": "capture",
+      "history": [
+        {
+          "kind": "created",
+          "at": [
+            1797625948,
+            380391000
+          ],
+          "by": "you"
+        },
+        {
+          "kind": "status_set",
+          "at": [
+            1797625948,
+            797543000
+          ],
+          "by": "you",
+          "detail": {
+            "from": "open",
+            "to": "review"
+          }
+        }
+      ],
+      "soft_deleted": false,
+      "created_at": [
+        1797625948,
+        380391000
+      ],
+      "updated_at": [
+        1797625948,
+        797543000
+      ]
+    },
+    {
+      "id": "64783ede-70b5-4006-973a-aac76c3af82a",
+      "number": 34,
+      "revision": "7a586b4d-03f4-4bd3-86b2-e294c674f267",
+      "title": "Web task 34: polish the landing copy",
+      "notes": null,
+      "assignee": "you",
+      "assignee_kind": "person",
+      "due": "2027-01-14",
+      "status": "review",
+      "block": {
+        "kind": "review",
+        "done": "Draft ready",
+        "round": 1,
+        "on": "other:other:design",
+        "by": "you",
+        "at": [
+          1797625948,
+          809466000
+        ]
+      },
+      "scope": {
+        "project": {
+          "path": "/tmp/tsk-p3base/proj-web"
+        }
+      },
+      "provenance": "capture",
+      "history": [
+        {
+          "kind": "created",
+          "at": [
+            1797625948,
+            392285000
+          ],
+          "by": "you"
+        },
+        {
+          "kind": "status_set",
+          "at": [
+            1797625948,
+            809466000
+          ],
+          "by": "you",
+          "detail": {
+            "from": "open",
+            "to": "review"
+          }
+        }
+      ],
+      "soft_deleted": false,
+      "created_at": [
+        1797625948,
+        392285000
+      ],
+      "updated_at": [
+        1797625948,
+        809466000
+      ]
+    },
+    {
+      "id": "4da64d4a-fd05-422d-bac0-3efbd424fe63",
+      "number": 35,
+      "revision": "e4eea3cc-f1ea-4bb5-b71b-331e4fcf705d",
+      "title": "Atlas task 35: speed up the search index",
+      "notes": null,
+      "after": [
+        3,
+        7
+      ],
+      "status": "open",
+      "scope": {
+        "project": {
+          "path": "/tmp/tsk-p3base/proj-atlas"
+        }
+      },
+      "provenance": "capture",
+      "history": [
+        {
+          "kind": "created",
+          "at": [
+            1797625948,
+            405453000
+          ],
+          "by": "you"
+        },
+        {
+          "kind": "edited",
+          "at": [
+            1797625948,
+            821481000
+          ],
+          "by": "you",
+          "detail": {
+            "fields": [
+              "after"
+            ]
+          }
+        }
+      ],
+      "soft_deleted": false,
+      "created_at": [
+        1797625948,
+        405453000
+      ],
+      "updated_at": [
+        1797625948,
+        821481000
+      ]
+    },
+    {
+      "id": "96ab01d3-d0c3-4d45-895b-6b5d6085e396",
+      "number": 36,
+      "revision": "39cceb1d-f908-4f09-a0cb-ee87ae181d30",
+      "title": "Desk chore number 36 with a realistic title",
+      "notes": null,
+      "status": "open",
+      "scope": "global",
+      "provenance": "capture",
+      "history": [
+        {
+          "kind": "created",
+          "at": [
+            1797625948,
+            417085000
+          ],
+          "by": "you"
+        },
+        {
+          "kind": "archived",
+          "at": [
+            1797625948,
+            833586000
+          ],
+          "by": "you"
+        }
+      ],
+      "soft_deleted": false,
+      "archived": true,
+      "created_at": [
+        1797625948,
+        417085000
+      ],
+      "updated_at": [
+        1797625948,
+        833586000
+      ]
+    },
+    {
+      "id": "4a277859-1fc5-4e74-9ef8-c6db6c87da0f",
+      "number": 37,
+      "revision": "bf706cd8-958f-4cce-91bd-83f4cdb7d080",
+      "title": "Atlas task 37: fix the login timeout path",
+      "notes": "Notes for task 37. Some context line.",
+      "thread": "auth",
+      "status": "open",
+      "scope": {
+        "project": {
+          "path": "/tmp/tsk-p3base/proj-atlas"
+        }
+      },
+      "provenance": "capture",
+      "history": [
+        {
+          "kind": "created",
+          "at": [
+            1797625948,
+            429333000
+          ],
+          "by": "you"
+        }
+      ],
+      "soft_deleted": false,
+      "created_at": [
+        1797625948,
+        429333000
+      ],
+      "updated_at": [
+        1797625948,
+        429333000
+      ]
+    },
+    {
+      "id": "6db2704c-3507-4cff-9fa2-d96d86ac496e",
+      "number": 38,
+      "revision": "0a7b89ec-6c3c-47b5-85f6-fef490958377",
+      "title": "Web task 38: polish the landing copy",
+      "notes": null,
+      "assignee": "you",
+      "assignee_kind": "person",
+      "due": "2027-01-18",
+      "status": "open",
+      "scope": {
+        "project": {
+          "path": "/tmp/tsk-p3base/proj-web"
+        }
+      },
+      "provenance": "capture",
+      "history": [
+        {
+          "kind": "created",
+          "at": [
+            1797625948,
+            441199000
+          ],
+          "by": "you"
+        }
+      ],
+      "soft_deleted": false,
+      "created_at": [
+        1797625948,
+        441199000
+      ],
+      "updated_at": [
+        1797625948,
+        441199000
+      ]
+    },
+    {
+      "id": "38d6d18e-5450-4f9d-ae7f-fb4b87dd04ff",
+      "number": 39,
+      "revision": "91422688-fc05-4895-8af0-9eb6e2e6a171",
+      "title": "Atlas task 39: speed up the search index",
+      "notes": null,
+      "status": "open",
+      "scope": {
+        "project": {
+          "path": "/tmp/tsk-p3base/proj-atlas"
+        }
+      },
+      "provenance": "capture",
+      "history": [
+        {
+          "kind": "created",
+          "at": [
+            1797625948,
+            454282000
+          ],
+          "by": "you"
+        }
+      ],
+      "soft_deleted": false,
+      "created_at": [
+        1797625948,
+        454282000
+      ],
+      "updated_at": [
+        1797625948,
+        454282000
+      ]
+    },
+    {
+      "id": "71d32f2f-3913-4e96-98c1-1f5ae5af8447",
+      "number": 40,
+      "revision": "a1017c97-9a50-4c49-98a9-f2106a759ea9",
+      "title": "Desk chore number 40 with a realistic title",
+      "notes": null,
+      "status": "open",
+      "scope": "global",
+      "provenance": "capture",
+      "history": [
+        {
+          "kind": "created",
+          "at": [
+            1797625948,
+            467235000
+          ],
+          "by": "you"
+        }
+      ],
+      "soft_deleted": false,
+      "created_at": [
+        1797625948,
+        467235000
+      ],
+      "updated_at": [
+        1797625948,
+        467235000
+      ]
+    },
+    {
+      "id": "43833987-76bb-4eb7-8f4f-24394b4aef75",
+      "number": 41,
+      "revision": "f0095dfd-f427-44f9-a93d-7bd9dddf6178",
+      "title": "Atlas task 41: fix the login timeout path",
+      "notes": "Long notes for the rich task. It carries context, links, and a plan.",
+      "thread": "auth",
+      "after": [
+        3
+      ],
+      "status": "review",
+      "block": {
+        "kind": "review",
+        "done": "Fixed smoke",
+        "checks": [
+          {
+            "text": "unit tests",
+            "state": "passed"
+          },
+          {
+            "text": "smoke"
+          }
+        ],
+        "round": 2,
+        "by": "you",
+        "at": [
+          1797625949,
+          25137000
+        ]
+      },
+      "past_blocks": [
+        {
+          "why": "Which API version?",
+          "needs": "the version",
+          "options": [
+            "v1",
+            "v2"
+          ],
+          "by": "you",
+          "at": [
+            1797625948,
+            951523000
+          ],
+          "replies": [
+            {
+              "by": "you",
+              "at": [
+                1797625948,
+                964500000
+              ],
+              "text": "v2 please"
+            }
+          ],
+          "closed_at": [
+            1797625948,
+            975869000
+          ],
+          "closed_by": "you"
+        },
+        {
+          "kind": "review",
+          "done": "Built it",
+          "checks": [
+            {
+              "text": "unit tests"
+            },
+            {
+              "text": "smoke"
+            }
+          ],
+          "next": "merge",
+          "round": 1,
+          "by": "you",
+          "at": [
+            1797625948,
+            989972000
+          ],
+          "replies": [
+            {
+              "by": "you",
+              "at": [
+                1797625949,
+                2022000
+              ],
+              "text": "Fix the smoke failure first"
+            }
+          ],
+          "closed_at": [
+            1797625949,
+            14419000
+          ],
+          "closed_by": "you",
+          "resolution": "sent_back"
+        }
+      ],
+      "scope": {
+        "project": {
+          "path": "/tmp/tsk-p3base/proj-atlas"
+        }
+      },
+      "provenance": "capture",
+      "history": [
+        {
+          "kind": "created",
+          "at": [
+            1797625948,
+            480466000
+          ],
+          "by": "you"
+        },
+        {
+          "kind": "edited",
+          "at": [
+            1797625948,
+            850626000
+          ],
+          "by": "you",
+          "detail": {
+            "fields": [
+              "notes"
+            ]
+          }
+        },
+        {
+          "kind": "step_added",
+          "at": [
+            1797625948,
+            863615000
+          ],
+          "by": "you"
+        },
+        {
+          "kind": "step_added",
+          "at": [
+            1797625948,
+            876404000
+          ],
+          "by": "you"
+        },
+        {
+          "kind": "step_added",
+          "at": [
+            1797625948,
+            887478000
+          ],
+          "by": "you"
+        },
+        {
+          "kind": "step_added",
+          "at": [
+            1797625948,
+            900603000
+          ],
+          "by": "you"
+        },
+        {
+          "kind": "step_added",
+          "at": [
+            1797625948,
+            912801000
+          ],
+          "by": "you"
+        },
+        {
+          "kind": "step_added",
+          "at": [
+            1797625948,
+            925608000
+          ],
+          "by": "you"
+        },
+        {
+          "kind": "edited",
+          "at": [
+            1797625948,
+            938710000
+          ],
+          "by": "you",
+          "detail": {
+            "fields": [
+              "after"
+            ]
+          }
+        },
+        {
+          "kind": "status_set",
+          "at": [
+            1797625948,
+            951523000
+          ],
+          "by": "you",
+          "detail": {
+            "from": "open",
+            "to": "blocked"
+          }
+        },
+        {
+          "kind": "replied",
+          "at": [
+            1797625948,
+            964500000
+          ],
+          "by": "you"
+        },
+        {
+          "kind": "status_set",
+          "at": [
+            1797625948,
+            975869000
+          ],
+          "by": "you",
+          "detail": {
+            "from": "blocked",
+            "to": "started"
+          }
+        },
+        {
+          "kind": "status_set",
+          "at": [
+            1797625948,
+            989972000
+          ],
+          "by": "you",
+          "detail": {
+            "from": "started",
+            "to": "review"
+          }
+        },
+        {
+          "kind": "replied",
+          "at": [
+            1797625949,
+            2022000
+          ],
+          "by": "you"
+        },
+        {
+          "kind": "status_set",
+          "at": [
+            1797625949,
+            14419000
+          ],
+          "by": "you",
+          "detail": {
+            "from": "review",
+            "to": "started"
+          }
+        },
+        {
+          "kind": "status_set",
+          "at": [
+            1797625949,
+            25137000
+          ],
+          "by": "you",
+          "detail": {
+            "from": "started",
+            "to": "review"
+          }
+        },
+        {
+          "kind": "check_set",
+          "at": [
+            1797625949,
+            37381000
+          ],
+          "by": "you"
+        }
+      ],
+      "steps": [
+        {
+          "id": "505deb51-38bc-4654-be5f-2dd4ffb71f60",
+          "text": "Step one of the rich task",
+          "done": false
+        },
+        {
+          "id": "d43ac8b9-4768-49fa-b67e-091933a0446e",
+          "text": "Step two of the rich task",
+          "done": false
+        },
+        {
+          "id": "598c2363-aaf2-49e3-b1b8-a6c3cd10f087",
+          "text": "Step three of the rich task",
+          "done": false
+        },
+        {
+          "id": "726bec3c-ee03-48d8-bc22-e150ea7b8458",
+          "text": "Step four of the rich task",
+          "done": false
+        },
+        {
+          "id": "262d7829-0c08-40d1-8431-9b5a1d27aa7a",
+          "text": "Step five of the rich task",
+          "done": false
+        },
+        {
+          "id": "d1baacc8-571c-401e-b87e-a8d37b48c3e0",
+          "text": "Step six of the rich task",
+          "done": false
+        }
+      ],
+      "soft_deleted": false,
+      "created_at": [
+        1797625948,
+        480466000
+      ],
+      "updated_at": [
+        1797625949,
+        37381000
+      ]
+    },
+    {
+      "id": "5acb09b3-babe-495d-8f10-50df563dcedb",
+      "number": 42,
+      "revision": "cd85734c-404b-4a3b-81b4-fa0cc682c8d6",
+      "title": "Web task 42: polish the landing copy",
+      "notes": null,
+      "assignee": "you",
+      "assignee_kind": "person",
+      "due": "2027-01-12",
+      "status": "open",
+      "scope": {
+        "project": {
+          "path": "/tmp/tsk-p3base/proj-web"
+        }
+      },
+      "provenance": "capture",
+      "history": [
+        {
+          "kind": "created",
+          "at": [
+            1797625948,
+            492356000
+          ],
+          "by": "you"
+        }
+      ],
+      "soft_deleted": false,
+      "created_at": [
+        1797625948,
+        492356000
+      ],
+      "updated_at": [
+        1797625948,
+        492356000
+      ]
+    },
+    {
+      "id": "493258ed-5119-4d85-bb31-e56df7d9965f",
+      "number": 43,
+      "revision": "40bd170f-5491-4e42-83e7-4e51968e2562",
+      "title": "Atlas task 43: speed up the search index",
+      "notes": null,
+      "status": "open",
+      "scope": {
+        "project": {
+          "path": "/tmp/tsk-p3base/proj-atlas"
+        }
+      },
+      "provenance": "capture",
+      "history": [
+        {
+          "kind": "created",
+          "at": [
+            1797625948,
+            504472000
+          ],
+          "by": "you"
+        }
+      ],
+      "soft_deleted": false,
+      "created_at": [
+        1797625948,
+        504472000
+      ],
+      "updated_at": [
+        1797625948,
+        504472000
+      ]
+    },
+    {
+      "id": "63e25981-bda6-452a-a5e5-c760feac6d8a",
+      "number": 44,
+      "revision": "0a807a62-0218-48b3-81d0-dcd58ea58256",
+      "title": "Desk chore number 44 with a realistic title",
+      "notes": null,
+      "status": "open",
+      "scope": "global",
+      "provenance": "capture",
+      "history": [
+        {
+          "kind": "created",
+          "at": [
+            1797625948,
+            516341000
+          ],
+          "by": "you"
+        }
+      ],
+      "soft_deleted": false,
+      "created_at": [
+        1797625948,
+        516341000
+      ],
+      "updated_at": [
+        1797625948,
+        516341000
+      ]
+    }
+  ],
+  "projects": {
+    "/tmp/tsk-p3base/proj-atlas": {
+      "archived": false,
+      "title": "Atlas"
+    }
+  },
+  "undo_stack": [
+    {
+      "project_title": {
+        "path": "/tmp/tsk-p3base/proj-atlas",
+        "previous": null,
+        "title": "Atlas"
+      }
+    }
+  ]
+}

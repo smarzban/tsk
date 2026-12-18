@@ -30,6 +30,7 @@ mod cli_due;
 mod cli_edit;
 mod cli_guide;
 mod cli_help;
+mod cli_list_agent;
 mod cli_router_process;
 mod cli_status;
 mod cli_steps;
