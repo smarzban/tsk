@@ -7682,6 +7682,7 @@ mod tests {
         let header = model
             .queue_view()
             .sections
+            .clone()
             .into_iter()
             .flat_map(|section| section.groups)
             .find(|group| group.label == "#ship")
@@ -8083,6 +8084,7 @@ mod tests {
                 let header = model
                     .queue_view()
                     .sections
+                    .clone()
                     .into_iter()
                     .flat_map(|section| section.groups)
                     .find(|group| group.label == label)
@@ -8141,6 +8143,7 @@ mod tests {
         let groups: Vec<_> = model
             .queue_view()
             .sections
+            .clone()
             .into_iter()
             .flat_map(|section| section.groups)
             .collect();

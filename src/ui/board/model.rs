@@ -3,6 +3,7 @@
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -36,6 +37,8 @@ use super::commands::CommandSurface;
 use super::dispatch_card::DispatchChoice;
 use super::selector::{CardCursor, OptionCard, OptionSelector};
 pub use super::snapshot::BoardSnapshot;
+pub use super::view_cache::VisibleIds;
+use super::view_cache::{DerivedViewCache, ViewInputsRef};
 
 /// Visible board title. Also the herdr pane title.
 pub const BOARD_TITLE: &str = "Tasks";
@@ -1155,6 +1158,8 @@ pub struct BoardModel {
     /// domain state and with a preview seat. A titled project shows its title wherever the
     /// board names it; archived paths let the lens query hide tasks without the records.
     pub(super) snapshot: Arc<BoardSnapshot>,
+    /// The last queue view and visible rows, reused while their inputs are unchanged.
+    view_cache: DerivedViewCache,
     /// Person names removed from the assignee picker, from the store.
     pub(super) hidden_assignees: BTreeSet<String>,
     /// Defined profile names loaded once for this session.
@@ -2346,6 +2351,7 @@ impl BoardModel {
         let mut model = Self {
             clock: None,
             snapshot,
+            view_cache: DerivedViewCache::default(),
             hidden_assignees: BTreeSet::new(),
             agent_names: Vec::new(),
             this_repo: this_repo.clone(),
@@ -3383,7 +3389,8 @@ impl BoardModel {
             self.undo_hint = None;
         }
         if let Some(previous_path) = previous_project_path.as_deref() {
-            let projects = self.queue_view().projects;
+            let view = self.queue_view();
+            let projects = &view.projects;
             if let Some(index) = projects
                 .iter()
                 .position(|row| paths_equivalent(&row.path, previous_path))
@@ -3516,7 +3523,8 @@ impl BoardModel {
                 // different row after that project disappeared. Re-anchor the cursor to the
                 // seat when its row still exists; otherwise keep the clamped cursor above.
                 if let Some(seat_path) = seat_path.as_deref() {
-                    let projects = self.queue_view().projects;
+                    let view = self.queue_view();
+                    let projects = &view.projects;
                     if let Some(index) = projects
                         .iter()
                         .position(|row| paths_equivalent(&row.path, &seat_path.to_string_lossy()))
@@ -3526,7 +3534,7 @@ impl BoardModel {
                 }
             }
         }
-        let visible: BTreeSet<Uuid> = self.visible_ids().into_iter().collect();
+        let visible = self.visible_ids();
         self.marked_ids.retain(|id| visible.contains(id));
         let marked = &self.marked_ids;
         self.mark_order.retain(|id| marked.contains(id));
@@ -4331,8 +4339,38 @@ impl BoardModel {
         self.project_picker = Some(picker);
     }
 
-    /// Queue sections + counts for the current session destination.
-    pub fn queue_view(&self) -> QueueView {
+    /// The inputs [`Self::queue_view`] reads besides the snapshot's tasks and projects.
+    fn view_inputs(&self) -> ViewInputsRef<'_> {
+        let layout = self.layout();
+        ViewInputsRef {
+            snapshot: self.snapshot.id(),
+            this_repo: self.this_repo.as_ref(),
+            location: &self.board_location,
+            projects_view: &self.projects_view,
+            drawer_open: self.drawer_open,
+            filter: &self.filter,
+            desk_filter: &self.desk_filter,
+            search_query: &self.search_query,
+            group: layout.group,
+            sort: layout.sort,
+            project_sort: self.project_sort,
+        }
+    }
+
+    /// Queue sections + counts for the current session destination, built once per change
+    /// of its inputs and shared between callers.
+    pub fn queue_view(&self) -> Rc<QueueView> {
+        self.view_cache
+            .view(self.view_inputs(), || self.build_queue_view())
+    }
+
+    /// How many queue views this board has built: a cache hit builds none.
+    #[cfg(test)]
+    pub(crate) fn queue_view_builds(&self) -> u64 {
+        self.view_cache.view_builds()
+    }
+
+    fn build_queue_view(&self) -> QueueView {
         let mut view = if self.projects_overview() {
             queue::query_board(
                 self.snapshot.tasks(),
@@ -4519,9 +4557,10 @@ impl BoardModel {
     pub(super) fn group_at(&self, id: Uuid) -> Option<queue::QueueGroup> {
         self.queue_view()
             .sections
-            .into_iter()
-            .flat_map(|section| section.groups)
+            .iter()
+            .flat_map(|section| &section.groups)
             .find(|group| group.header_id == id || group.task_ids.contains(&id))
+            .cloned()
     }
 
     /// Whether the selection rests on a group sub-header.
@@ -4696,7 +4735,7 @@ impl BoardModel {
 
     /// The index rows the current query leaves visible (owned copy: rows are small).
     pub fn project_rows(&self) -> Vec<ProjectRow> {
-        self.queue_view().projects
+        self.queue_view().projects.clone()
     }
 
     /// The index cursor, clamped to the rows the current query leaves visible.
@@ -4707,9 +4746,11 @@ impl BoardModel {
 
     /// The index row the cursor rests on.
     pub fn selected_project_row(&self) -> Option<ProjectRow> {
-        let projects = self.queue_view().projects;
-        let cursor = self.projects_selected.min(projects.len().saturating_sub(1));
-        projects.into_iter().nth(cursor)
+        let view = self.queue_view();
+        let cursor = self
+            .projects_selected
+            .min(view.projects.len().saturating_sub(1));
+        view.projects.get(cursor).cloned()
     }
 
     pub(super) fn move_projects_cursor(&mut self, forward: bool) -> bool {
@@ -6344,7 +6385,7 @@ impl BoardModel {
         let kind = self
             .queue_view()
             .sections
-            .into_iter()
+            .iter()
             .find(|section| section.task_ids.contains(&id))
             .map(|section| section.kind)?;
         match kind {
@@ -6410,7 +6451,7 @@ impl BoardModel {
         let kind = self
             .queue_view()
             .sections
-            .into_iter()
+            .iter()
             .find(|section| section.task_ids.contains(&id))
             .map(|section| section.kind)?;
         match kind {
@@ -6477,27 +6518,36 @@ impl BoardModel {
     }
 
     /// Visible task ids from the queue section query (flat section order).
-    pub fn visible_ids(&self) -> Vec<Uuid> {
-        visible_row_ids(
-            &self.queue_view(),
+    pub fn visible_ids(&self) -> VisibleIds {
+        let folded = &self.layout().folded;
+        self.view_cache.rows(
+            self.view_inputs(),
             self.archived_collapsed,
             self.inbox_collapsed,
-            &self.layout().folded,
+            folded,
+            || {
+                visible_row_ids(
+                    &self.queue_view(),
+                    self.archived_collapsed,
+                    self.inbox_collapsed,
+                    folded,
+                )
+            },
         )
     }
 
     /// Visible tasks in queue section order.
     pub fn visible_tasks(&self) -> Vec<&Task> {
         self.visible_ids()
-            .into_iter()
-            .filter_map(|id| self.snapshot.task(id))
+            .iter()
+            .filter_map(|&id| self.snapshot.task(id))
             .collect()
     }
 
     /// Selected index into the visible list (derived from the id pin).
     pub fn selected_index(&self) -> Option<usize> {
         let id = self.selection_id?;
-        self.visible_ids().iter().position(|&row| row == id)
+        self.visible_ids().position(id)
     }
 
     /// Selected task id, if any. Header rows are chrome, not a task: with one
@@ -7743,7 +7793,7 @@ impl BoardModel {
     /// Honors collapse state via [`Self::visible_ids`]: a seeded row must be one the
     /// renderer painted, or verbs would mutate a task the user cannot see.
     pub(super) fn seed_selection(&mut self) {
-        let visible: HashSet<Uuid> = self.visible_ids().into_iter().collect();
+        let visible = self.visible_ids();
         let view = self.queue_view();
         for kind in [
             SectionKind::NeedsYou,
@@ -7778,7 +7828,8 @@ impl BoardModel {
             // selectable rows left, so rest on the first rather than on nothing.
             let first_header = self
                 .visible_ids()
-                .into_iter()
+                .iter()
+                .copied()
                 .find(|id| queue::is_group_header_id(*id));
             self.retarget_selection(first_header, SelectionRetarget::Reanchor);
         }
@@ -7887,15 +7938,10 @@ impl BoardModel {
         let requested = if ids.is_empty() {
             None
         } else {
-            Some(
-                match self
-                    .selection_id
-                    .and_then(|id| ids.iter().position(|&row| row == id))
-                {
-                    Some(i) => ids[(i + 1) % ids.len()],
-                    None => ids[0],
-                },
-            )
+            Some(match self.selection_id.and_then(|id| ids.position(id)) {
+                Some(i) => ids[(i + 1) % ids.len()],
+                None => ids[0],
+            })
         };
         if !self.retarget_selection(requested, SelectionRetarget::Explicit) {
             return false;
@@ -7910,15 +7956,10 @@ impl BoardModel {
         let requested = if ids.is_empty() {
             None
         } else {
-            Some(
-                match self
-                    .selection_id
-                    .and_then(|id| ids.iter().position(|&row| row == id))
-                {
-                    Some(0) | None => ids[ids.len() - 1],
-                    Some(i) => ids[i - 1],
-                },
-            )
+            Some(match self.selection_id.and_then(|id| ids.position(id)) {
+                Some(0) | None => ids[ids.len() - 1],
+                Some(i) => ids[i - 1],
+            })
         };
         if !self.retarget_selection(requested, SelectionRetarget::Explicit) {
             return false;
@@ -8041,6 +8082,159 @@ mod tests {
             unmerged: Vec::new(),
             workspaces: Vec::new(),
         }
+    }
+
+    /// A 60-task board over two projects and the desk, every status represented.
+    fn view_cache_domain() -> DomainState {
+        let mut domain = DomainState::new();
+        for i in 0..60u64 {
+            let scope = if i % 7 == 0 {
+                TaskScope::Global
+            } else {
+                TaskScope::Project {
+                    path: format!("/repos/cache-{}", i % 2),
+                }
+            };
+            let id = domain
+                .create(
+                    format!("cache task {i}"),
+                    None,
+                    scope,
+                    ProvenanceOrigin::Manual,
+                    None,
+                )
+                .expect("create");
+            let status = [
+                HumanStatus::Ready,
+                HumanStatus::Started,
+                HumanStatus::Review,
+                HumanStatus::Done,
+            ][(i % 4) as usize];
+            if status != HumanStatus::Ready {
+                domain.set_status(id, status).expect("status");
+            }
+        }
+        domain
+    }
+
+    fn paint(model: &BoardModel) {
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).expect("terminal");
+        terminal
+            .draw(|frame| {
+                let _ = super::super::draw_board(frame, model);
+            })
+            .expect("draw");
+    }
+
+    /// Opening the board builds one queue view per distinct destination it passes through,
+    /// and painting the first frame reuses it instead of building it again.
+    #[test]
+    fn cold_start_builds_the_queue_view_once_and_the_first_frame_reuses_it() {
+        let domain = view_cache_domain();
+        let model = BoardModel::from_domain(&domain, Some(PathBuf::from("/repos/cache-1")));
+        let opened = model.queue_view_builds();
+        // The desk the session starts on, then the project the invocation opens.
+        assert_eq!(opened, 2, "one build per destination, not one per caller");
+        paint(&model);
+        paint(&model);
+        assert_eq!(
+            model.queue_view_builds(),
+            opened,
+            "painting reuses the view"
+        );
+    }
+
+    /// Selection moves change no queue input, so a run of them, each followed by a paint,
+    /// builds no view at all.
+    #[test]
+    fn navigation_builds_no_queue_view() {
+        let mut domain = view_cache_domain();
+        let mut model = BoardModel::from_domain(&domain, Some(PathBuf::from("/repos/cache-1")));
+        paint(&model);
+        let before = model.queue_view_builds();
+        let first = model.selection_id;
+        for _ in 0..25 {
+            super::super::apply_intent(&mut domain, &mut model, BoardIntent::SelectNext, None)
+                .expect("next");
+            paint(&model);
+        }
+        assert_ne!(model.selection_id, first, "the selection moved");
+        for _ in 0..5 {
+            super::super::apply_intent(&mut domain, &mut model, BoardIntent::SelectPrev, None)
+                .expect("prev");
+            paint(&model);
+        }
+        assert_eq!(model.queue_view_builds(), before);
+    }
+
+    /// A sync is a new snapshot: the next lookup builds a view that shows the change, and the
+    /// one after reuses it.
+    #[test]
+    fn sync_from_domain_rebuilds_the_view_once_and_shows_the_change() {
+        let mut domain = view_cache_domain();
+        let mut model = BoardModel::from_domain(&domain, Some(PathBuf::from("/repos/cache-1")));
+        let _ = model.queue_view();
+        let before = model.queue_view_builds();
+        let id = domain
+            .create(
+                "arrived from disk",
+                None,
+                TaskScope::Project {
+                    path: "/repos/cache-1".into(),
+                },
+                ProvenanceOrigin::Manual,
+                None,
+            )
+            .expect("create");
+        model.sync_from_domain(&domain);
+        assert!(model.visible_ids().contains(&id), "the new task is listed");
+        let after_sync = model.queue_view_builds();
+        assert!(after_sync > before, "a new snapshot builds a new view");
+        let _ = model.queue_view();
+        let _ = model.visible_ids();
+        paint(&model);
+        assert_eq!(model.queue_view_builds(), after_sync);
+    }
+
+    /// Every session input the view reads invalidates it: changing one gives the view a
+    /// fresh build that matches what an uncached board would show.
+    #[test]
+    fn each_view_input_change_rebuilds_the_view() {
+        let domain = view_cache_domain();
+        let mut model = BoardModel::from_domain(&domain, Some(PathBuf::from("/repos/cache-1")));
+        let check = |model: &BoardModel, what: &str, before: u64| {
+            let view = model.queue_view();
+            assert_eq!(
+                model.queue_view_builds(),
+                before + 1,
+                "{what} rebuilt the view"
+            );
+            assert_eq!(*view, model.build_queue_view(), "{what} view is fresh");
+            model.queue_view_builds()
+        };
+        let mut builds = {
+            let _ = model.queue_view();
+            model.queue_view_builds()
+        };
+        model.drawer_open = !model.drawer_open;
+        builds = check(&model, "drawer", builds);
+        model.search_query = "task 1".into();
+        builds = check(&model, "search", builds);
+        model.project_layout.group = GroupBy::Thread;
+        builds = check(&model, "group", builds);
+        model.project_layout.sort = SortBy::Thread;
+        builds = check(&model, "sort", builds);
+        model.filter = BoardFilter::thread(ThreadFilter::Named("x".into()));
+        builds = check(&model, "filter", builds);
+        model.board_location = BoardLocation::Desk;
+        builds = check(&model, "location", builds);
+        model.desk_filter.project = ProjectFilter::Desk;
+        builds = check(&model, "desk filter", builds);
+        model.board_location = BoardLocation::Projects;
+        builds = check(&model, "projects", builds);
+        model.project_sort = ProjectSort::Newest;
+        let _ = check(&model, "project sort", builds);
     }
 
     /// Closing the popup closes the launch card with it: a card left behind would still

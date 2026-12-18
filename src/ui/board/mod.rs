@@ -12,6 +12,7 @@ mod model;
 mod project_title;
 mod selector;
 mod snapshot;
+mod view_cache;
 
 pub use apply::{
     apply_intent, board_intent_may_persist, ctrl_s_starts, ROW_DOUBLE_CLICK_WINDOW,
