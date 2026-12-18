@@ -277,3 +277,133 @@ fn keypress_to_repaint_p99_under_16ms_during_navigation_at_80x24_with_100_tasks(
          {MEASURED_FRAMES} frames ({profile} profile)"
     );
 }
+
+/// A store fixture: notes, three steps, and a status change or two per task, so each task
+/// carries the history a long-lived board accumulates.
+fn build_store_fixture(n: usize) -> DomainState {
+    let mut domain = DomainState::new();
+    let notes = "Context for the change: what the reviewer should check, the edge cases \
+                 found while building it, and the follow-up that is out of scope here.";
+    for i in 0..n {
+        let scope = if i % 7 == 0 {
+            TaskScope::Global
+        } else {
+            TaskScope::Project {
+                path: format!("/repos/project-{}", i % 5),
+            }
+        };
+        let id = domain
+            .create(
+                format!("store bench task {i}"),
+                Some(notes.to_string()),
+                scope,
+                ProvenanceOrigin::Manual,
+                None,
+            )
+            .expect("create store fixture task");
+        for step in 0..3 {
+            domain
+                .add_step(id, format!("step {step} of task {i}"))
+                .expect("add store fixture step");
+        }
+        domain
+            .set_status(id, HumanStatus::Started)
+            .expect("start store fixture task");
+        if i % 3 == 0 {
+            domain
+                .set_status(id, HumanStatus::Done)
+                .expect("finish store fixture task");
+        }
+    }
+    domain
+}
+
+/// A fresh state dir under the system temp dir, unique per call.
+fn bench_state_dir(label: &str) -> PathBuf {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static COUNTER: AtomicUsize = AtomicUsize::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "tsk-store-bench-{label}-{}-{}",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::SeqCst)
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("bench state dir");
+    dir
+}
+
+fn median(samples: &mut [Duration]) -> Duration {
+    samples.sort();
+    samples[samples.len() / 2]
+}
+
+/// Store load, merge-save and clone on a 1,000-task store. Reports numbers only: the store has
+/// no latency bound to check, so this bench compares builds.
+///
+/// cargo test --release --test queue_board_bench store_ -- --ignored --nocapture
+///
+/// `TSK_STORE_BENCH_KEEP=<dir>` also writes the fixture store there, for timing the binary.
+#[test]
+#[ignore = "timing bench: run in release, see module docs"]
+fn store_load_save_clone_with_1000_tasks() {
+    use tsk_tui::store::TaskStore;
+    const TASKS: usize = 1_000;
+    const RUNS: usize = 31;
+
+    let fixture = build_store_fixture(TASKS);
+    let dir = bench_state_dir("store");
+    let store = TaskStore::new(&dir);
+    store.save(&fixture).expect("seed fixture store");
+    if let Some(keep) = std::env::var_os("TSK_STORE_BENCH_KEEP") {
+        let keep = PathBuf::from(keep);
+        std::fs::create_dir_all(&keep).expect("keep dir");
+        TaskStore::new(&keep)
+            .save(&fixture)
+            .expect("seed kept store");
+    }
+    let size = std::fs::metadata(dir.join("tsk.json"))
+        .expect("tsk.json written")
+        .len();
+
+    let mut loads = Vec::with_capacity(RUNS);
+    for _ in 0..RUNS {
+        let start = Instant::now();
+        let state = store.load().expect("load");
+        loads.push(start.elapsed());
+        assert_eq!(state.tasks().len(), TASKS);
+    }
+
+    let mut saves = Vec::with_capacity(RUNS);
+    let mut state = store.load().expect("load");
+    for i in 0..RUNS {
+        let id = state.tasks()[i].id;
+        state
+            .add_step(id, format!("bench save {i}"))
+            .expect("mutate before save");
+        let start = Instant::now();
+        store.reload_merge_save(&mut state).expect("merge-save");
+        saves.push(start.elapsed());
+    }
+
+    let mut clones = Vec::with_capacity(RUNS);
+    for _ in 0..RUNS {
+        let start = Instant::now();
+        let copy = state.clone();
+        clones.push(start.elapsed());
+        assert_eq!(copy.tasks().len(), TASKS);
+    }
+
+    let profile = if cfg!(debug_assertions) {
+        "debug"
+    } else {
+        "release"
+    };
+    println!(
+        "[bench] store ({profile} profile, {TASKS} tasks, median of {RUNS}): tsk.json={size} bytes \
+         load={:?} reload_merge_save={:?} clone={:?}",
+        median(&mut loads),
+        median(&mut saves),
+        median(&mut clones),
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
