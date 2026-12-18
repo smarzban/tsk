@@ -910,7 +910,7 @@ pub fn run(state_dir: &Path, mode: RunMode, now: SystemTime) -> Result<Vec<Targe
             let results: Vec<TargetRun> = targets
                 .into_iter()
                 .map(|target| {
-                    let reached = sync_clone(state_dir, &target)
+                    let reached = sync_clone(state_dir, &target, Fetch::Always)
                         .map(|_| RunOutcome::NoStore)
                         .map_err(|error| target_error(&target, error));
                     let record = status.targets.entry(target.key()).or_default();
@@ -925,38 +925,24 @@ pub fn run(state_dir: &Path, mode: RunMode, now: SystemTime) -> Result<Vec<Targe
         }
         Err(error) => return Err(format!("could not read tsk.json: {error}")),
     };
-    // A damaged store is never copied over good backups.
-    let invalid = crate::store::check_document(&bytes)
-        .err()
-        .map(|error| format!("store does not parse, not backed up: {error}"));
     let config = match fs::read_to_string(state_dir.join("config.toml")) {
         Ok(config) => sanitized_config(&config),
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
         Err(error) => return Err(format!("could not read config.toml: {error}")),
     };
-    let machine = Machine {
-        id: machine_id(state_dir).map_err(|error| error.to_string())?,
-        hostname: hostname(),
-    };
-    let copy = Payload {
-        store: &bytes,
-        config: config.as_deref().map(str::as_bytes),
-        machine_toml: format!(
-            "# Written by tsk backup: which machine these files come from.\nhostname = {:?}\ntsk_version = {:?}\n",
-            machine.hostname,
-            env!("CARGO_PKG_VERSION")
-        ),
-        summary: Summary {
-            tasks: count_tasks(&bytes),
-            format: crate::store::format_version(&bytes),
-        },
-    };
-    let mut hashed = bytes.clone();
-    hashed.extend_from_slice(b"\0config.toml\0");
-    hashed.extend_from_slice(config.as_deref().unwrap_or_default().as_bytes());
-    let hash = format!("{:016x}", fnv1a(&hashed));
+    // The change check comes first: a run whose targets are not due, or already hold this
+    // store, never parses it.
+    let hash = format!(
+        "{:016x}",
+        Fnv1a::new()
+            .update(&bytes)
+            .update(b"\0config.toml\0")
+            .update(config.as_deref().unwrap_or_default().as_bytes())
+            .finish()
+    );
     let mut status = load_status(state_dir);
     let now_secs = unix_secs(now);
+    let mut prepared: Option<Prepared> = None;
     let mut results = Vec::new();
     for target in targets {
         let record = status.targets.entry(target.key()).or_default();
@@ -968,23 +954,29 @@ pub fn run(state_dir: &Path, mode: RunMode, now: SystemTime) -> Result<Vec<Targe
                 results.push((target, Ok(RunOutcome::NotDue)));
                 continue;
             }
-        }
-        if let Some(error) = &invalid {
-            record.last_attempt = Some(now_secs);
-            record.last_error = Some(error.clone());
-            results.push((target, Err(error.clone())));
-            continue;
-        }
-        if let RunMode::Due(_) = mode {
             if record.last_hash.as_deref() == Some(hash.as_str()) && record.last_error.is_none() {
                 record.last_success = Some(now_secs);
                 results.push((target, Ok(RunOutcome::UpToDate)));
                 continue;
             }
         }
+        let prepared = match &mut prepared {
+            Some(prepared) => prepared,
+            None => prepared.insert(Prepared::of(state_dir, &bytes)?),
+        };
+        if let Some(error) = &prepared.invalid {
+            record.last_attempt = Some(now_secs);
+            record.last_error = Some(error.clone());
+            results.push((target, Err(error.clone())));
+            continue;
+        }
+        let (machine, copy) = (
+            &prepared.machine,
+            &prepared.payload(&bytes, config.as_deref()),
+        );
         record.last_attempt = Some(now_secs);
         let outcome = match target.kind {
-            Kind::Git => backup_to_git(state_dir, &target, &machine, &copy, now),
+            Kind::Git => backup_to_git(state_dir, &target, machine, copy, now),
         }
         .map_err(|error| target_error(&target, error));
         if let Ok(RunOutcome::Written(_)) = outcome {
@@ -1012,6 +1004,46 @@ pub fn run(state_dir: &Path, mode: RunMode, now: SystemTime) -> Result<Vec<Targe
     save_status(state_dir, &status)
         .map_err(|error| format!("could not record backup status: {error}"))?;
     Ok(results)
+}
+
+/// What a run works out from the store only once some target needs a copy written: whether
+/// it parses (a damaged store is never copied over good backups), this machine, and the
+/// store's summary for the commit message.
+struct Prepared {
+    invalid: Option<String>,
+    machine: Machine,
+    summary: (Option<usize>, Option<u32>),
+}
+
+impl Prepared {
+    fn of(state_dir: &Path, bytes: &[u8]) -> Result<Self, String> {
+        Ok(Self {
+            invalid: crate::store::check_document(bytes)
+                .err()
+                .map(|error| format!("store does not parse, not backed up: {error}")),
+            machine: Machine {
+                id: machine_id(state_dir).map_err(|error| error.to_string())?,
+                hostname: hostname(),
+            },
+            summary: (count_tasks(bytes), crate::store::format_version(bytes)),
+        })
+    }
+
+    fn payload<'a>(&self, store: &'a [u8], config: Option<&'a str>) -> Payload<'a> {
+        Payload {
+            store,
+            config: config.map(str::as_bytes),
+            machine_toml: format!(
+                "# Written by tsk backup: which machine these files come from.\nhostname = {:?}\ntsk_version = {:?}\n",
+                self.machine.hostname,
+                env!("CARGO_PKG_VERSION")
+            ),
+            summary: Summary {
+                tasks: self.summary.0,
+                format: self.summary.1,
+            },
+        }
+    }
 }
 
 fn trigger_flag(state_dir: &Path, trigger: Trigger) -> PathBuf {
@@ -1197,20 +1229,24 @@ fn backup_to_git(
     copy: &Payload<'_>,
     now: SystemTime,
 ) -> Result<RunOutcome, String> {
-    let clone = sync_clone(state_dir, target)?;
+    // The first push is optimistic: a clone that has already seen its branch pushes without
+    // fetching, and only a push another machine raced fetches and rebuilds.
+    let clone = sync_clone(state_dir, target, Fetch::WhenUnseen)?;
     let base = format!("machines/{}", machine.id);
     let relative = format!("{base}/tsk.json");
     let config_relative = format!("{base}/config.toml");
     let machine_relative = format!("{base}/machine.toml");
+    let remote = format!("refs/remotes/origin/{}", clone.branch);
     let mut last_error = String::new();
     for attempt in 0..PUSH_ATTEMPTS {
-        if attempt > 0 {
+        let has_remote = if attempt == 0 {
+            clone.tracked
+        } else {
             remote_git_ok(&clone, &["fetch", "--quiet", "--prune", "origin"])?;
-        }
-        let remote = format!("refs/remotes/origin/{}", clone.branch);
-        let has_remote = git(&clone.dir, &["rev-parse", "--verify", "--quiet", &remote])?
-            .status
-            .success();
+            git(&clone.dir, &["rev-parse", "--verify", "--quiet", &remote])?
+                .status
+                .success()
+        };
         if has_remote {
             git_ok(
                 &clone.dir,
@@ -1227,13 +1263,16 @@ fn backup_to_git(
             )?;
         }
         write_in_clone(&clone.dir, &relative, copy.store)?;
-        git_ok(&clone.dir, &["add", "--", &relative])?;
+        let mut paths = vec![relative.as_str()];
         if let Some(config) = copy.config {
             write_in_clone(&clone.dir, &config_relative, config)?;
-            git_ok(&clone.dir, &["add", "--", &config_relative])?;
+            paths.push(&config_relative);
         }
         write_in_clone(&clone.dir, &machine_relative, copy.machine_toml.as_bytes())?;
-        git_ok(&clone.dir, &["add", "--", &machine_relative])?;
+        paths.push(&machine_relative);
+        let mut add = vec!["add", "--"];
+        add.extend_from_slice(&paths);
+        git_ok(&clone.dir, &add)?;
         let staged = git(
             &clone.dir,
             &[
@@ -1246,7 +1285,8 @@ fn backup_to_git(
                 &machine_relative,
             ],
         )?;
-        if !staged.status.success() {
+        let committed = !staged.status.success();
+        if committed {
             let message = commit_message(machine, &copy.summary, now);
             git_ok(
                 &clone.dir,
@@ -1261,13 +1301,11 @@ fn backup_to_git(
                 ],
             )?;
         }
+        // `checkout -B` put HEAD on the remote branch, so HEAD is ahead exactly when this run
+        // committed. A branch the remote does not have yet may hold an earlier run's commit
+        // whose push failed: it is ahead whenever it exists.
         let ahead = if has_remote {
-            git_ok(
-                &clone.dir,
-                &["rev-list", "--count", &format!("{remote}..HEAD")],
-            )?
-            .trim()
-                != "0"
+            committed
         } else {
             git(&clone.dir, &["rev-parse", "--verify", "--quiet", "HEAD"])?
                 .status
@@ -1404,15 +1442,24 @@ fn write_in_clone(clone: &Path, relative: &str, bytes: &[u8]) -> Result<(), Stri
     Ok(())
 }
 
-/// A git target's local clone, fetched, and the branch backups go to.
+/// A git target's local clone and the branch backups go to. `tracked`: the clone has the
+/// remote's copy of that branch (`refs/remotes/origin/<branch>`).
 struct GitClone {
     dir: PathBuf,
     branch: String,
     remote: Remote,
+    tracked: bool,
 }
 
-/// Clone the target under `backup-repos/<id>` the first time, fetch it after. The branch is
-/// the remote's default, or `main` for an empty repository.
+/// When [`sync_clone`] fetches an existing clone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Fetch {
+    Always,
+    /// Only when the clone has not seen its branch on the remote yet; a backup's first push
+    /// then goes out without a fetch, and a rejected one fetches before it retries.
+    WhenUnseen,
+}
+
 /// Where target clones live, absolute: git runs with `-C` in one directory and is handed
 /// paths for another, so a relative state directory would resolve twice.
 fn repos_dir(state_dir: &Path) -> PathBuf {
@@ -1420,19 +1467,19 @@ fn repos_dir(state_dir: &Path) -> PathBuf {
     std::path::absolute(&repos).unwrap_or(repos)
 }
 
-fn sync_clone(state_dir: &Path, target: &Target) -> Result<GitClone, String> {
+/// Clone the target under `backup-repos/<id>` the first time, fetch it after as `fetch`
+/// says. The branch is the remote's default, or `main` for an empty repository.
+fn sync_clone(state_dir: &Path, target: &Target, fetch: Fetch) -> Result<GitClone, String> {
     let repos = repos_dir(state_dir);
     fsperm::ensure_private_dir(&repos).map_err(|error| error.to_string())?;
     let dir = repos.join(target.id());
     let remote = Remote::of(&target.location)?;
-    if dir.join(".git").is_dir() {
+    let existed = dir.join(".git").is_dir();
+    if existed {
         // Also rewrites a clone made before credentials stayed out of `.git/config`.
         git_ok(&dir, &["remote", "set-url", "origin", "--", &remote.url])?;
-        let mut command = remote_command(&dir, &remote);
-        command.args(["fetch", "--quiet", "--prune", "origin"]);
-        let output = run_git(command, GIT_TIMEOUT)?;
-        if !output.status.success() {
-            return Err(git_failure("fetch", &output));
+        if fetch == Fetch::Always {
+            fetch_clone(&dir, &remote)?;
         }
     } else {
         let _ = fs::remove_dir_all(&dir);
@@ -1454,51 +1501,87 @@ fn sync_clone(state_dir: &Path, target: &Target) -> Result<GitClone, String> {
             return Err(git_failure("clone", &output));
         }
     }
-    let branch = git(
-        &dir,
-        &[
-            "symbolic-ref",
-            "--quiet",
-            "--short",
-            "refs/remotes/origin/HEAD",
-        ],
-    )
-    .ok()
-    .filter(|output| output.status.success())
-    .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
-    .and_then(|name| name.strip_prefix("origin/").map(str::to_string))
-    .or_else(|| {
-        ["main", "master"].into_iter().find_map(|name| {
-            git(
-                &dir,
-                &[
-                    "rev-parse",
-                    "--verify",
-                    "--quiet",
-                    &format!("refs/remotes/origin/{name}"),
-                ],
-            )
-            .ok()
-            .filter(|output| output.status.success())
-            .map(|_| name.to_string())
-        })
-    })
-    // An empty remote: `git clone` set the clone's HEAD to the remote's unborn default branch
-    // (`master` from a Git for Windows `init --bare`, `main` on GitHub), so the first push
-    // lands where the remote's HEAD already points.
-    .or_else(|| {
-        git(&dir, &["symbolic-ref", "--quiet", "--short", "HEAD"])
-            .ok()
-            .filter(|output| output.status.success())
-            .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
-            .filter(|name| !name.is_empty())
-    })
-    .unwrap_or_else(|| "main".to_string());
+    let mut found = clone_branch(&dir);
+    if existed && fetch == Fetch::WhenUnseen && !found.as_ref().is_some_and(|(_, seen)| *seen) {
+        fetch_clone(&dir, &remote)?;
+        found = clone_branch(&dir);
+    }
+    let (branch, tracked) = found.unwrap_or_else(|| ("main".to_string(), false));
     Ok(GitClone {
         dir,
         branch,
         remote,
+        tracked,
     })
+}
+
+fn fetch_clone(dir: &Path, remote: &Remote) -> Result<(), String> {
+    let mut command = remote_command(dir, remote);
+    command.args(["fetch", "--quiet", "--prune", "origin"]);
+    let output = run_git(command, GIT_TIMEOUT)?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        Err(git_failure("fetch", &output))
+    }
+}
+
+/// The clone's `refs/remotes/origin/*`, each with the ref it points to when symbolic, from
+/// one read. Unreadable refs read as none.
+fn origin_refs(dir: &Path) -> Vec<(String, String)> {
+    git_ok(
+        dir,
+        &[
+            "for-each-ref",
+            "--format=%(refname)%09%(symref)",
+            "refs/remotes/origin/",
+        ],
+    )
+    .map(|text| {
+        text.lines()
+            .map(|line| {
+                let (name, symref) = line.split_once('\t').unwrap_or((line, ""));
+                (name.to_string(), symref.to_string())
+            })
+            .collect()
+    })
+    .unwrap_or_default()
+}
+
+/// The branch backups go to, and whether the clone has the remote's copy of it: the
+/// remote's default as the clone knows it (`origin/HEAD`, else `main` or `master`), from one
+/// read of `refs/remotes/origin/*`. `None` when nothing names one.
+fn clone_branch(dir: &Path) -> Option<(String, bool)> {
+    let refs = origin_refs(dir);
+    let has = |name: &str| {
+        refs.iter()
+            .any(|(reference, _)| *reference == format!("refs/remotes/origin/{name}"))
+    };
+    refs.iter()
+        .find(|(reference, _)| reference == "refs/remotes/origin/HEAD")
+        .and_then(|(_, symref)| symref.strip_prefix("refs/remotes/origin/"))
+        .filter(|name| !name.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            ["main", "master"]
+                .into_iter()
+                .find(|name| has(name))
+                .map(str::to_string)
+        })
+        // An empty remote: `git clone` set the clone's HEAD to the remote's unborn default
+        // branch (`master` from a Git for Windows `init --bare`, `main` on GitHub), so the
+        // first push lands where the remote's HEAD already points.
+        .or_else(|| {
+            git(dir, &["symbolic-ref", "--quiet", "--short", "HEAD"])
+                .ok()
+                .filter(|output| output.status.success())
+                .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
+                .filter(|name| !name.is_empty())
+        })
+        .map(|name| {
+            let seen = has(&name);
+            (name, seen)
+        })
 }
 
 /// Every git call a backup makes. It runs in a detached child with no terminal, so it must
@@ -1544,9 +1627,12 @@ fn git_command(dir: &Path) -> Command {
             }
         }
     });
+    // Git's messages are matched (a raced push's "non-fast-forward"), so they must not be
+    // translated.
     command
         .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GCM_INTERACTIVE", "never");
+        .env("GCM_INTERACTIVE", "never")
+        .env("LC_ALL", "C");
     if std::env::var_os("GIT_SSH_COMMAND").is_none() {
         command.env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes");
     }
@@ -1787,7 +1873,7 @@ pub fn list_versions(state_dir: &Path, all: bool) -> Result<Listing, String> {
 }
 
 fn git_versions(state_dir: &Path, target: &Target, all: bool) -> Result<Vec<Version>, String> {
-    let clone = sync_clone(state_dir, target)?;
+    let clone = sync_clone(state_dir, target, Fetch::Always)?;
     let remote = format!("refs/remotes/origin/{}", clone.branch);
     if !git(&clone.dir, &["rev-parse", "--verify", "--quiet", &remote])?
         .status
@@ -1900,7 +1986,7 @@ pub fn repo_contents(state_dir: &Path, location: &str) -> Result<RepoContents, S
     let target = Target::new(location.to_string());
     with_run_lock(state_dir, true, || {
         Ok((|| {
-            let clone = sync_clone(state_dir, &target)?;
+            let clone = sync_clone(state_dir, &target, Fetch::Always)?;
             let remote = format!("refs/remotes/origin/{}", clone.branch);
             if !git(&clone.dir, &["rev-parse", "--verify", "--quiet", &remote])?
                 .status
@@ -2116,11 +2202,27 @@ fn with_run_lock<T>(
 
 /// 64-bit FNV-1a: change detection and short ids, not security.
 fn fnv1a(bytes: &[u8]) -> u64 {
-    let mut hash: u64 = 0xcbf29ce484222325;
-    for byte in bytes {
-        hash = (hash ^ u64::from(*byte)).wrapping_mul(0x100000001b3);
+    Fnv1a::new().update(bytes).finish()
+}
+
+/// [`fnv1a`] over several slices in turn, as if they were one, without joining them.
+struct Fnv1a(u64);
+
+impl Fnv1a {
+    fn new() -> Self {
+        Self(0xcbf29ce484222325)
     }
-    hash
+
+    fn update(mut self, bytes: &[u8]) -> Self {
+        for byte in bytes {
+            self.0 = (self.0 ^ u64::from(*byte)).wrapping_mul(0x100000001b3);
+        }
+        self
+    }
+
+    fn finish(self) -> u64 {
+        self.0
+    }
 }
 
 fn first_line(text: &str) -> &str {
@@ -3985,5 +4087,179 @@ every = "daily"
             });
             assert_eq!(calls, Vec::<Vec<String>>::new(), "{url}");
         }
+    }
+
+    /// Each recorded git call's verb: its first argument after `-C <dir>` and `-c <setting>`.
+    fn verbs(calls: &[Vec<String>]) -> Vec<String> {
+        calls
+            .iter()
+            .filter_map(|args| {
+                let mut args = args.iter();
+                while let Some(arg) = args.next() {
+                    if arg == "-C" || arg == "-c" {
+                        args.next();
+                    } else {
+                        return Some(arg.clone());
+                    }
+                }
+                None
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_streamed_hash_is_the_hash_of_the_joined_bytes() {
+        let (store, config) = (b"{\"tasks\":[]}".as_slice(), b"[[backup]]\n".as_slice());
+        let mut joined = store.to_vec();
+        joined.extend_from_slice(b"\0config.toml\0");
+        joined.extend_from_slice(config);
+        assert_eq!(
+            Fnv1a::new()
+                .update(store)
+                .update(b"\0config.toml\0")
+                .update(config)
+                .finish(),
+            fnv1a(&joined)
+        );
+        // FNV-1a's published vectors: a `last_hash` an earlier build recorded still matches.
+        assert_eq!(fnv1a(b""), 0xcbf29ce484222325);
+        assert_eq!(fnv1a(b"a"), 0xaf63dc4c8601ec8c);
+    }
+
+    /// A background run with nothing due touches no git and never works the store out: it
+    /// does not even create this machine's id.
+    #[test]
+    fn a_run_with_nothing_due_runs_no_git_and_never_prepares_the_store() {
+        let root = TempDir::new("not-due");
+        let remote = bare_repo(&root.0);
+        let state = state_with_target(&root.0, &remote, "every = \"save\"\n");
+        write_store(&state, "a1");
+        let calls = recording_git(Vec::new(), || {
+            let results = run(&state, RunMode::Due(Trigger::Open), at(DAY)).expect("run");
+            assert_eq!(results[0].1, Ok(RunOutcome::NotDue));
+        });
+        assert_eq!(calls, Vec::<Vec<String>>::new());
+        assert!(!state.join(MACHINE_ID_FILE).exists());
+        // Due and unchanged since the last backup: still no git.
+        run(&state, RunMode::Due(Trigger::Save), at(DAY + 1)).expect("run");
+        let calls = recording_git(Vec::new(), || {
+            let results = run(&state, RunMode::Due(Trigger::Save), at(DAY + 2)).expect("run");
+            assert_eq!(results[0].1, Ok(RunOutcome::UpToDate));
+        });
+        assert_eq!(calls, Vec::<Vec<String>>::new());
+    }
+
+    /// A clone that has seen its branch pushes first, without a fetch, and stages every
+    /// file in one `git add`.
+    #[test]
+    fn a_backup_pushes_without_fetching_first() {
+        let root = TempDir::new("optimistic");
+        let remote = bare_repo(&root.0);
+        let state = state_with_target(&root.0, &remote, "");
+        write_store(&state, "a1");
+        run(&state, RunMode::Now, at(DAY)).expect("run");
+        write_store(&state, "a2");
+        let calls = recording_git(Vec::new(), || {
+            let results = run(&state, RunMode::Due(Trigger::Save), at(DAY + 1)).expect("run");
+            assert!(
+                matches!(results[0].1, Ok(RunOutcome::Written(_))),
+                "{results:?}"
+            );
+        });
+        // `symbolic-ref`: the remote was empty when cloned, so its branch comes from the
+        // clone's own HEAD. A clone of a remote with a default branch skips it.
+        assert_eq!(
+            verbs(&calls),
+            [
+                "remote",
+                "for-each-ref",
+                "symbolic-ref",
+                "checkout",
+                "add",
+                "diff",
+                "commit",
+                "push"
+            ],
+            "{calls:?}"
+        );
+        assert_eq!(commits(&remote), 2);
+    }
+
+    /// Two machines on one target: the second's clone is behind, so its optimistic push is
+    /// rejected; it fetches, rebuilds its commit on the new head and pushes again.
+    #[test]
+    fn a_push_another_machine_raced_fetches_and_lands() {
+        let root = TempDir::new("raced");
+        let remote = bare_repo(&root.0);
+        let states: Vec<PathBuf> = (0..2)
+            .map(|n| {
+                let dir = root.0.join(format!("machine{n}"));
+                fs::create_dir_all(&dir).expect("dir");
+                state_with_target(&dir, &remote, "")
+            })
+            .collect();
+        for (n, state) in states.iter().enumerate() {
+            write_store(state, &format!("first {n}"));
+            run(state, RunMode::Now, at(DAY + n as u64)).expect("run");
+        }
+        // Machine 0 moves the remote on; machine 1 has not fetched since.
+        write_store(&states[0], "second 0");
+        run(&states[0], RunMode::Now, at(DAY + 2)).expect("run");
+        write_store(&states[1], "second 1");
+        let calls = recording_git(Vec::new(), || {
+            let results = run(&states[1], RunMode::Due(Trigger::Save), at(DAY + 3)).expect("run");
+            assert!(
+                matches!(results[0].1, Ok(RunOutcome::Written(_))),
+                "{results:?}"
+            );
+        });
+        let verbs = verbs(&calls);
+        let first_push = verbs.iter().position(|verb| verb == "push").expect("push");
+        let fetch = verbs
+            .iter()
+            .position(|verb| verb == "fetch")
+            .expect("fetch");
+        assert!(first_push < fetch, "{verbs:?}");
+        assert_eq!(
+            verbs.iter().filter(|verb| *verb == "push").count(),
+            2,
+            "{verbs:?}"
+        );
+        assert_eq!(commits(&remote), 4);
+        let tree = git_in(&remote, &["ls-tree", "-r", "--name-only", "HEAD"]);
+        assert_eq!(tree.matches("/tsk.json").count(), 2, "{tree}");
+    }
+
+    /// A commit whose push failed is pushed by the next run even when the store has not
+    /// changed since.
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_push_is_retried_by_the_next_run_of_an_unchanged_store() {
+        let root = TempDir::new("failed-push");
+        let remote = bare_repo(&root.0);
+        let state = state_with_target(&root.0, &remote, "every = \"save\"\n");
+        write_store(&state, "a1");
+        run(&state, RunMode::Now, at(DAY)).expect("run");
+        let hook = remote.join("hooks/pre-receive");
+        crate::test_stub::write_stub(&hook, "#!/bin/sh\nexit 1\n", 0o755);
+        write_store(&state, "a2");
+        let results = run(&state, RunMode::Due(Trigger::Save), at(DAY + 1)).expect("run");
+        assert!(results[0].1.is_err(), "{results:?}");
+        fs::remove_file(&hook).expect("hook");
+        let results = run(&state, RunMode::Due(Trigger::Save), at(DAY + 2 * HOUR)).expect("run");
+        assert!(
+            matches!(results[0].1, Ok(RunOutcome::Written(_))),
+            "{results:?}"
+        );
+        assert_eq!(commits(&remote), 2);
+    }
+
+    #[test]
+    fn backup_git_runs_untranslated() {
+        let root = TempDir::new("locale");
+        let command = git_command(&root.0);
+        assert!(command
+            .get_envs()
+            .any(|(key, value)| key == "LC_ALL" && value == Some(std::ffi::OsStr::new("C"))));
     }
 }
