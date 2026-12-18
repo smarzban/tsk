@@ -41,6 +41,12 @@ const techArticle = isDocsPage
 <meta property="og:image:height" content="630" />
 <meta name="twitter:image" content={OG_IMAGE} />
 <SharedHead />
-<script is:inline src="/github-stars.js" defer></script>
+<script>
+  // `?docs` keeps theme + github-stars inside this entry so neither `/` nor `/docs/*`
+  // pays an extra HTTP round-trip for a ~1 KB shared chunk.
+  import '../scripts/theme.js?docs';
+  import '../scripts/github-stars.js?docs';
+  import '../scripts/docs-copy.js';
+</script>
 {isDocsPage && <link rel="alternate" type="text/markdown" href={href} />}
 {techArticle && <script type="application/ld+json" set:html={serializeJsonLd(techArticle)} />}

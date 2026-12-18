@@ -186,7 +186,7 @@ In the same PR:
 
 - [ ] The page under `site/src/content/docs/docs/` that owns the fact
       ([one owner per fact](#one-owner-per-fact)).
-- [ ] The landing page (`site/src/pages/index.astro`) and demo (`site/public/board-demo.js`),
+- [ ] The landing page (`site/src/pages/index.astro`) and demo (`site/src/scripts/board-demo.js`),
       when they show it.
 - [ ] `site/public/llms.txt`.
 - [ ] The README, when the claim lives there.
