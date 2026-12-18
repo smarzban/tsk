@@ -5,10 +5,12 @@ import sitemap from '@astrojs/sitemap';
 import starlight from '@astrojs/starlight';
 
 import { optimizeDocs } from './src/integrations/optimize-docs.mjs';
+import { minifyHtmlIntegration } from './src/plugins/minify-html.mjs';
 import { rehypeCodeCopy } from './src/plugins/rehype-code-copy.mjs';
 import { rehypeHeadingAnchors } from './src/plugins/rehype-heading-anchors.mjs';
 import { rehypeKbd } from './src/plugins/rehype-kbd.mjs';
 import { tskMonoTheme, tskMonoTransformer } from './src/plugins/shiki-mono.mjs';
+import { THEME_INIT_SCRIPT } from './src/lib/theme-init.mjs';
 
 const stripUnusedStarlightCss = {
   name: 'tsk-strip-unused-starlight-css',
@@ -50,6 +52,7 @@ export default defineConfig({
   integrations: [
     sitemap({
       filter: (page) => !page.endsWith('.md'),
+      namespaces: { news: false, xhtml: false, image: false, video: false },
     }),
     starlight({
       title: 'tsk',
@@ -120,7 +123,11 @@ export default defineConfig({
           // Paint the saved theme before anything renders. Must run before theme.js,
           // whose fallback would otherwise overwrite the saved choice.
           tag: 'script',
-          content: `(function(){var k='tsk-theme';var t=null;try{t=localStorage.getItem(k)||localStorage.getItem('starlight-theme');}catch(e){}if(t!=='light'&&t!=='dark')t='dark';document.documentElement.dataset.theme=t;document.documentElement.style.colorScheme=t;try{localStorage.setItem(k,t);localStorage.setItem('starlight-theme',t);}catch(e){}})();`,
+          content: THEME_INIT_SCRIPT.includes("var k='tsk-theme'")
+            ? THEME_INIT_SCRIPT
+            : (() => {
+                throw new Error("theme-init script must declare var k='tsk-theme'");
+              })(),
         },
         {
           tag: 'link',
@@ -145,5 +152,6 @@ export default defineConfig({
       ],
     }),
     optimizeDocs(),
+    minifyHtmlIntegration(),
   ],
 });
