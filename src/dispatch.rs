@@ -5231,6 +5231,9 @@ fn free_branch(
     )))
 }
 
+#[cfg(all(test, unix))]
+mod perf_tests;
+
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -5657,7 +5660,7 @@ mod tests {
         }
     }
 
-    fn profiles() -> (PathBuf, AgentProfiles) {
+    pub(super) fn profiles() -> (PathBuf, AgentProfiles) {
         let path = std::env::temp_dir().join(format!(
             "tsk-dispatch-profiles-{}-{}",
             std::process::id(),
@@ -8175,7 +8178,7 @@ mod tests {
     /// find nothing and moves the tab out of `session:stub` (`away`).
     /// Every call is logged to `rex.log`, one per line.
     #[cfg(unix)]
-    fn rex_stub(root: &Path, label: &str) -> PathBuf {
+    pub(super) fn rex_stub(root: &Path, label: &str) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
         let stub = root.join("rex");
         fs::write(
@@ -8250,7 +8253,7 @@ mod tests {
     /// What the stub's block runs: `foreground` in `cwd`, with these program_status states
     /// reported by it.
     #[cfg(unix)]
-    fn rex_reports(root: &Path, states: &[&str], foreground: &str, cwd: Option<&Path>) {
+    pub(super) fn rex_reports(root: &Path, states: &[&str], foreground: &str, cwd: Option<&Path>) {
         let records = states
             .iter()
             .map(|state| {
