@@ -1,12 +1,13 @@
 //! Headless replies to a task's open block or review round (feedback).
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use uuid::Uuid;
 
 use crate::cli::parser::TaskAddress;
 use crate::dispatch::{self, Delivery, DispatchHost, HostKind, StartRoute};
-use crate::domain::{actor_from_env, BlockKey, DomainError, DomainState, OWNER};
+use crate::domain::{actor_from_env, BlockKey, DomainError, DomainState, Task, OWNER};
 use crate::store::{default_state_dir, TaskStore};
 
 /// A stored reply.
@@ -116,15 +117,9 @@ pub fn run_send_with_host(
     host_kind: HostKind,
     host: &mut impl DispatchHost,
 ) -> Result<(ReplyResult, SendOutcome), ReplyError> {
-    let result = run_as(target, text, state_dir.clone(), by)?;
     let store = TaskStore::new(state_dir.unwrap_or_else(default_state_dir));
-    let outcome = match store.load() {
-        Ok(state) => match state.tasks().iter().find(|task| target.matches(task)) {
-            Some(task) => send(task, text, &result.by, host_kind, host),
-            None => SendOutcome::Skipped("the task is gone".into()),
-        },
-        Err(error) => SendOutcome::Skipped(format!("could not read the board: {error}")),
-    };
+    let (result, task) = store_reply(&store, target, text, by)?;
+    let outcome = send(&task, text, &result.by, host_kind, host);
     if matches!(outcome, SendOutcome::Sent { .. }) {
         // Best effort on purpose: if this fails, the record's close sends the reply once
         // more, never loses it. Bound to the record the reply was stored on, since the lock
@@ -147,7 +142,7 @@ pub fn run_send_with_host(
 }
 
 fn send(
-    task: &crate::domain::Task,
+    task: &Task,
     text: &str,
     by: &str,
     host_kind: HostKind,
@@ -193,6 +188,17 @@ fn run_as(
     by: &str,
 ) -> Result<ReplyResult, ReplyError> {
     let store = TaskStore::new(state_dir.unwrap_or_else(default_state_dir));
+    store_reply(&store, target, text, by).map(|(result, _)| result)
+}
+
+/// Store one reply and return the task as that transition saved it, so `--send` reads the
+/// task it delivers from without loading the store again.
+fn store_reply(
+    store: &TaskStore,
+    target: TaskAddress,
+    text: &str,
+    by: &str,
+) -> Result<(ReplyResult, Arc<Task>), ReplyError> {
     store
         .locked_transition_if_changed(|state: &mut DomainState| {
             let found = state
@@ -200,7 +206,18 @@ fn run_as(
                 .iter()
                 .find(|task| target.matches(task))
                 .map(|task| (task.id, task.number, task.title.clone(), task.soft_deleted));
-            Ok(apply(state, found, text, by))
+            let id = found.as_ref().map(|found| found.0);
+            let (result, changed) = apply(state, found, text, by);
+            let result = result.and_then(|result| {
+                let task = state
+                    .tasks()
+                    .iter()
+                    .find(|task| Some(task.id) == id)
+                    .cloned()
+                    .ok_or(ReplyError::UnknownTask)?;
+                Ok((result, task))
+            });
+            Ok((result, changed))
         })
         .map_err(ReplyError::Store)?
 }
@@ -843,6 +860,61 @@ mod tests {
                 )]
             );
         }
+    }
+
+    /// A verb that delivers reads the task its own transition saved: `ready` reads the store
+    /// once, a start once for its route and once to change, a `--send` once to store the
+    /// reply and once to mark it sent.
+    #[test]
+    fn a_delivering_verb_reads_the_store_only_where_it_must() {
+        let reads_of = |work: &mut dyn FnMut()| {
+            let before = crate::store::document_reads();
+            work();
+            crate::store::document_reads() - before
+        };
+        let quiet = |temp: &Temp, number: u64| Host {
+            state: None,
+            ..running(temp, number)
+        };
+
+        let temp = Temp::new("reads-ready");
+        let number = temp.blocked(true);
+        saved_replies(&temp, number, &["use postgres"]);
+        let mut host = quiet(&temp, number);
+        let reads = reads_of(&mut || {
+            let (_, line) = crate::cli::status::run_ready_with_host(
+                TaskAddress::Number(number),
+                Some(temp.0.clone()),
+                HostKind::Herdr,
+                "you",
+                &mut host,
+            )
+            .expect("ready");
+            assert_eq!(line.as_deref(), Some("ready · reply sent to @builder"));
+        });
+        assert_eq!(reads, 1, "ready");
+
+        let temp = Temp::new("reads-start");
+        let number = temp.blocked(true);
+        saved_replies(&temp, number, &["use postgres"]);
+        let mut host = quiet(&temp, number);
+        let reads = reads_of(&mut || {
+            let outcome = start(&temp, number, "you", &mut host);
+            assert!(
+                matches!(outcome, StartOutcome::Delivered(..)),
+                "{outcome:?}"
+            );
+        });
+        assert_eq!(reads, 2, "start");
+
+        let temp = Temp::new("reads-send");
+        let number = temp.blocked(true);
+        let mut host = quiet(&temp, number);
+        let reads = reads_of(&mut || {
+            let outcome = send(&temp, number, "you", HostKind::Herdr, &mut host);
+            assert_eq!(outcome.line(), "sent to @builder");
+        });
+        assert_eq!(reads, 2, "send");
     }
 
     /// `tsk status N ready` on a blocked task sends the block's replies, as the board's

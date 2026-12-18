@@ -147,11 +147,11 @@ pub const CATALOG: [Guide; 4] = [
 /// dismissal or watermark write. Marks only ever accumulate, so a record already naming
 /// every catalog id skips the lock entirely.
 pub fn seed_on_open(store: &TaskStore) -> Result<usize, String> {
-    if CATALOG.iter().all(|guide| {
-        delivery::load(store.path())
-            .guides
-            .contains(guide.catalog_id)
-    }) {
+    let delivered = delivery::load(store.path()).guides;
+    if CATALOG
+        .iter()
+        .all(|guide| delivered.contains(guide.catalog_id))
+    {
         return Ok(0);
     }
     store.locked_transition_with_delivery(|state, record| {
@@ -224,6 +224,24 @@ mod tests {
             .filter(|task| task.is_notice())
             .map(|task| &**task)
             .collect()
+    }
+
+    #[test]
+    fn a_fully_delivered_record_is_read_once_and_skips_the_lock() {
+        let store = temp_store("delivered-once");
+        let record = delivery::DeliveryDocument {
+            guides: catalog_ids(),
+            ..Default::default()
+        };
+        delivery::save(store.path(), &record).expect("record");
+        let before = delivery::loads();
+        assert_eq!(seed_on_open(&store), Ok(0));
+        assert_eq!(
+            delivery::loads() - before,
+            1,
+            "one read decides every guide"
+        );
+        assert!(!store.state_file().exists(), "nothing was seeded or saved");
     }
 
     fn catalog_ids() -> BTreeSet<String> {

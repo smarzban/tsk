@@ -399,6 +399,17 @@ pub(crate) struct SaveProbe {
     fail_next: std::sync::atomic::AtomicBool,
 }
 
+#[cfg(test)]
+thread_local! {
+    static DOCUMENT_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many times this thread read the live document, for tests that bound a verb's reads.
+#[cfg(test)]
+pub(crate) fn document_reads() -> usize {
+    DOCUMENT_READS.with(std::cell::Cell::get)
+}
+
 impl TaskStore {
     /// `path` is the plugin state directory (not the JSON file itself).
     pub fn new(path: impl Into<PathBuf>) -> Self {
@@ -801,6 +812,8 @@ impl TaskStore {
         supported: u32,
         migrations: fn(serde_json::Value, u32) -> Result<serde_json::Value, StoreError>,
     ) -> Result<(DomainState, DiskVersion), StoreError> {
+        #[cfg(test)]
+        DOCUMENT_READS.with(|reads| reads.set(reads.get() + 1));
         let data = match fs::read(self.state_file()) {
             Ok(data) => data,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {

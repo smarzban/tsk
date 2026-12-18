@@ -23,8 +23,21 @@ pub struct DeliveryDocument {
     pub announcement_watermark: u64,
 }
 
+#[cfg(test)]
+thread_local! {
+    static LOADS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many times this thread read the record.
+#[cfg(test)]
+pub(crate) fn loads() -> usize {
+    LOADS.with(std::cell::Cell::get)
+}
+
 /// The record on disk; a missing or unreadable file reads as nothing delivered.
 pub fn load(dir: &Path) -> DeliveryDocument {
+    #[cfg(test)]
+    LOADS.with(|loads| loads.set(loads.get() + 1));
     fs::read_to_string(dir.join(DELIVERY_FILE))
         .ok()
         .and_then(|data| serde_json::from_str(&data).ok())

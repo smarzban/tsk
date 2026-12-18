@@ -1,13 +1,14 @@
 //! Headless human-status changes.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use crate::agents::AgentProfiles;
 use crate::cli::parser::{BlockFlags, TaskAddress};
 use crate::dispatch::{self, DispatchError, DispatchHost, DispatchResult, HostKind, StartRoute};
 use crate::domain::{
     actor_from_env, BlockDraft, BlockField, BlockKind, BlockOn, BlockPatch, DomainError,
-    DomainState, HumanStatus, ReviewDraft, ReviewPatch, OWNER,
+    DomainState, HumanStatus, ReviewDraft, ReviewPatch, Task, OWNER,
 };
 use crate::store::{default_state_dir, TaskStore};
 use uuid::Uuid;
@@ -78,6 +79,24 @@ fn run_as(
     state_dir: Option<PathBuf>,
     actor: &str,
 ) -> Result<StatusResult, StatusError> {
+    run_as_seen(target, status, block, state_dir, actor).map(|(result, _)| result)
+}
+
+/// The task as one status transition found it and as it left it, read under that
+/// transition's lock so a caller never loads the store again to see either.
+struct Seen {
+    before: Arc<Task>,
+    after: Arc<Task>,
+}
+
+/// [`run_as`], also returning what the transition [`Seen`] of the task.
+fn run_as_seen(
+    target: TaskAddress,
+    status: HumanStatus,
+    block: BlockFlags,
+    state_dir: Option<PathBuf>,
+    actor: &str,
+) -> Result<(StatusResult, Option<Seen>), StatusError> {
     let state_dir = state_dir.unwrap_or_else(default_state_dir);
     // `--on` by the name rule: a block or review handed to an agent names its profile. A
     // malformed config never blocks the status change: the name is then kept as plain text.
@@ -89,19 +108,28 @@ fn run_as(
     let store = TaskStore::new(state_dir);
     store
         .locked_transition_if_changed(|state: &mut DomainState| {
-            let found = state
+            let before = state
                 .tasks()
                 .iter()
                 .find(|task| target.matches(task))
-                .map(|task| Found {
-                    id: task.id,
-                    number: task.number,
-                    title: task.title.clone(),
-                    current: task.status,
-                    soft_deleted: task.soft_deleted,
-                    open: task.block.as_ref().map(|block| block.kind),
-                });
-            Ok(apply(state, found, status, &block, on.clone(), actor))
+                .cloned();
+            let found = before.as_deref().map(|task| Found {
+                id: task.id,
+                number: task.number,
+                title: task.title.clone(),
+                current: task.status,
+                soft_deleted: task.soft_deleted,
+                open: task.block.as_ref().map(|block| block.kind),
+            });
+            let (result, changed) = apply(state, found, status, &block, on.clone(), actor);
+            let seen = before.and_then(|before| {
+                let after = state.tasks().iter().find(|task| task.id == before.id)?;
+                Some(Seen {
+                    after: Arc::clone(after),
+                    before,
+                })
+            });
+            Ok((result.map(|result| (result, seen)), changed))
         })
         .map_err(StatusError::Store)?
 }
@@ -301,19 +329,6 @@ pub fn run_started_with_host(
     actor: &str,
     host: &mut impl DispatchHost,
 ) -> Result<StartOutcome, StatusError> {
-    if !flags.force {
-        let store = TaskStore::new(state_dir.clone().unwrap_or_else(default_state_dir));
-        let state = store
-            .load()
-            .map_err(|error| StatusError::Store(error.to_string()))?;
-        if let Some(task) = state.tasks().iter().find(|task| {
-            target.matches(task) && !task.soft_deleted && task.status != HumanStatus::Started
-        }) {
-            if let Some(waiting) = state.waiting_text(task) {
-                return Err(StatusError::AfterNotDone(waiting));
-            }
-        }
-    }
     let plain = |state_dir| {
         run_as(
             target,
@@ -324,13 +339,26 @@ pub fn run_started_with_host(
         )
         .map(StartOutcome::Status)
     };
-    if flags.no_dispatch {
+    if flags.force && flags.no_dispatch {
         return plain(state_dir);
     }
+    // One read serves both the prerequisite check and the dispatch route.
     let store = TaskStore::new(state_dir.clone().unwrap_or_else(default_state_dir));
     let state = store
         .load()
         .map_err(|error| StatusError::Store(error.to_string()))?;
+    if !flags.force {
+        if let Some(task) = state.tasks().iter().find(|task| {
+            target.matches(task) && !task.soft_deleted && task.status != HumanStatus::Started
+        }) {
+            if let Some(waiting) = state.waiting_text(task) {
+                return Err(StatusError::AfterNotDone(waiting));
+            }
+        }
+    }
+    if flags.no_dispatch {
+        return plain(state_dir);
+    }
     let Some(task) = state.tasks().iter().find(|task| target.matches(task)) else {
         return plain(state_dir);
     };
@@ -347,15 +375,19 @@ pub fn run_started_with_host(
     let closing = Closing::before(task, actor);
     let again = match dispatch::start_route(task, actor, host_kind, host) {
         StartRoute::Plain => {
-            let result = plain(state_dir.clone())?;
-            return Ok(match (result, closing) {
-                (StartOutcome::Status(result), Some(closing)) => {
-                    match closing.deliver(&store, target, host_kind, host) {
-                        Some(line) => StartOutcome::Delivered(result, line),
-                        None => StartOutcome::Status(result),
-                    }
-                }
-                (result, _) => result,
+            let (result, seen) = run_as_seen(
+                target,
+                HumanStatus::Started,
+                BlockFlags::default(),
+                state_dir,
+                actor,
+            )?;
+            let line = closing
+                .zip(seen)
+                .and_then(|(closing, seen)| closing.deliver(&seen.after, host_kind, host));
+            return Ok(match line {
+                Some(line) => StartOutcome::Delivered(result, line),
+                None => StartOutcome::Status(result),
             });
         }
         StartRoute::NoLaunch { reason } => {
@@ -406,22 +438,16 @@ pub fn run_ready_with_host(
     actor: &str,
     host: &mut impl DispatchHost,
 ) -> Result<(StatusResult, Option<String>), StatusError> {
-    let store = TaskStore::new(state_dir.clone().unwrap_or_else(default_state_dir));
-    let closing = store.load().ok().and_then(|state| {
-        state
-            .tasks()
-            .iter()
-            .find(|task| target.matches(task))
-            .and_then(|task| Closing::before(task, actor))
-    });
-    let result = run_as(
+    let (result, seen) = run_as_seen(
         target,
         HumanStatus::Ready,
         BlockFlags::default(),
         state_dir,
         actor,
     )?;
-    let line = closing.and_then(|closing| closing.deliver(&store, target, host_kind, host));
+    let line = seen.and_then(|seen| {
+        Closing::before(&seen.before, actor)?.deliver(&seen.after, host_kind, host)
+    });
     Ok((result, line))
 }
 
@@ -432,7 +458,7 @@ struct Closing {
 }
 
 impl Closing {
-    fn before(task: &crate::domain::Task, actor: &str) -> Option<Self> {
+    fn before(task: &Task, actor: &str) -> Option<Self> {
         (actor == OWNER && task.block.is_some() && task.dispatch.is_some()).then_some(Self {
             closed_before: task.past_blocks.len(),
         })
@@ -443,13 +469,10 @@ impl Closing {
     /// left for ready sends only when it holds replies.
     fn deliver(
         self,
-        store: &TaskStore,
-        target: TaskAddress,
+        task: &Task,
         host_kind: HostKind,
         host: &mut impl DispatchHost,
     ) -> Option<String> {
-        let state = store.load().ok()?;
-        let task = state.tasks().iter().find(|task| target.matches(task))?;
         let closed_now = task.past_blocks.len() == self.closed_before + 1
             && task.past_blocks.last()?.closed_by.as_deref() == Some(OWNER);
         let message = closed_now
