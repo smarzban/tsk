@@ -17,6 +17,19 @@ first added in the same Unreleased section is not an entry: edit that entry inst
 - Rex 1.0.1: tsk detects Rex from `REX_BLOCK`, so dispatch works in its terminals. Thanks @materkey for the report (#314).
 - Rex: a dispatched tab moved to another session stays the agent's tab, so relaunch and cleanup never treat its running agent as gone ([names](https://gettsk.sh/docs/dispatch/#names)).
 - Herdr: replies and feedback reach a dispatched agent that a Herdr restart resumed without its name ([after a Herdr restart](https://gettsk.sh/docs/dispatch/#after-a-herdr-restart)). Thanks @spzSource for the report (#312).
+- Agent skill setup detects an agent CLI installed on `PATH` as a symlink, as Homebrew, npm and most version managers install them.
+- `tsk <verb> --help` prints its help without `HOME` set.
+- `tsk add` and `tsk edit` with `--base` fetch its remote before locking the board, so a slow fetch never holds up board saves.
+- A deleted task moves to the trash on schedule even when a plain task start followed the delete.
+- Closing a popup also closes the launch card.
+- A list-picker filter that hides the selected task moves the cursor to its nearest visible neighbour.
+- Task page: a save that changes the after list confirms only once that list is stored.
+- Task page: line and word editing chords do nothing on the Assignee, Base and After rows.
+- Expanded quick-add: a click places the cursor in the field it landed on, measured from that field.
+- Rex: cleanup removes the first-launch script, which holds the agent profile's `env` values, when a failed launch left it behind.
+- `tsk setup rex` treats a `require "tsk"` inside a `--[[ ]]` block comment as commented out, and `--check` refuses a symlinked `tsk.lua` as setup does.
+- Rex: opening quick capture beside a zero-size window falls back to the default size.
+- Backups with `every = "save"` pack the backup clone every 500 backups, so its disk use stays bounded without a manual `tsk backup`.
 
 ## v0.14.1
 
