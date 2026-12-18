@@ -28,6 +28,16 @@ pub fn validate_task_base(
     }
 }
 
+/// Refresh the remote a task base names, as `validate_task_base(.., true)` does first, and
+/// nothing else. The CLI runs this before taking the store's lock, because a fetch is
+/// network I/O, then validates under the lock without fetching. A failed fetch is not a
+/// refusal: validation reads whatever refs are on disk.
+pub fn refresh_task_base(scope: &crate::domain::TaskScope, base: &str) {
+    if let crate::domain::TaskScope::Project { path } = scope {
+        let _ = refresh_explicit_remote(Path::new(path), base);
+    }
+}
+
 /// Only exact local or remote branch names are accepted, not revisions or tags.
 pub fn validate_branch(project: &Path, base: &str) -> Result<(), String> {
     branch_ref(project, base).map(|_| ())
