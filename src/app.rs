@@ -14693,7 +14693,7 @@ mod quick_assign_tests {
         let (screen, _) = board_screen(&model, 100, 30);
         let live = crate::ui::render::live_line(
             domain.get(ids[0]).expect("task"),
-            &domain.cloned_tasks(),
+            domain.tasks(),
             model.now(),
         )
         .expect("live line");
@@ -15259,9 +15259,8 @@ mod quick_assign_tests {
         assert_eq!(model.reply_draft(), None, "the box closed on landing");
         assert_eq!(host.prompts, [], "shift+enter never sends");
         // The round is still yours to decide: the live line keeps saying so after you reply.
-        let live =
-            crate::ui::render::live_line(task, &saved.cloned_tasks(), std::time::SystemTime::now())
-                .expect("live line");
+        let live = crate::ui::render::live_line(task, saved.tasks(), std::time::SystemTime::now())
+            .expect("live line");
         assert!(live.contains("needs your review"), "{live}");
     }
 

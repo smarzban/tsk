@@ -687,9 +687,8 @@ pub(super) fn finish_block_card_save(model: &mut BoardModel) {
     };
     let landed = pending.iter().all(|(id, block)| {
         model
-            .tasks
-            .iter()
-            .find(|task| task.id == *id)
+            .snapshot
+            .task(*id)
             .is_some_and(|task| task.block.as_ref() == Some(block))
     });
     if !landed {
@@ -730,9 +729,8 @@ fn page_block_task(model: &BoardModel) -> Option<&Task> {
     }
     let id = form.task_id()?;
     model
-        .tasks
-        .iter()
-        .find(|task| task.id == id)
+        .snapshot
+        .task(id)
         .filter(|task| has_open_section(task))
 }
 
@@ -867,11 +865,7 @@ fn select_block_target(model: &mut BoardModel, target: Option<BlockTarget>) {
 pub(crate) fn page_trail_task(model: &BoardModel) -> Option<&Task> {
     let form = model.form.as_ref().filter(|form| form.is_task())?;
     let id = form.task_id()?;
-    model
-        .tasks
-        .iter()
-        .find(|task| task.id == id)
-        .filter(|task| !task.is_notice())
+    model.snapshot.task(id).filter(|task| !task.is_notice())
 }
 
 /// The PAPER TRAIL's Tab stops: its heading, then the closed records it shows, newest first,
@@ -1064,12 +1058,7 @@ pub(super) fn freeze_check_fold(model: &mut BoardModel) {
     else {
         return;
     };
-    let Some(fresh) = model
-        .tasks
-        .iter()
-        .find(|task| task.id == id)
-        .and_then(CheckFold::fresh)
-    else {
+    let Some(fresh) = model.snapshot.task(id).and_then(CheckFold::fresh) else {
         return;
     };
     if let Some(form) = model.form.as_mut() {
@@ -1105,9 +1094,8 @@ pub(super) fn begin_row_reply(model: &mut BoardModel) -> bool {
         return false;
     };
     let Some(editor) = model
-        .tasks
-        .iter()
-        .find(|task| task.id == id)
+        .snapshot
+        .task(id)
         .filter(|task| has_open_section(task) && !task.archived)
         .and_then(|task| {
             task.block
@@ -1432,9 +1420,8 @@ pub(super) fn finish_reply_save(model: &mut BoardModel) {
         return;
     };
     let landed = model
-        .tasks
-        .iter()
-        .find(|task| task.id == pending.task)
+        .snapshot
+        .task(pending.task)
         .and_then(|task| {
             if pending.unblock {
                 task.block
@@ -1474,9 +1461,8 @@ pub(super) fn flag_stale_row_reply(model: &mut BoardModel) {
         return;
     }
     let current = model
-        .tasks
-        .iter()
-        .find(|task| task.id == row.task)
+        .snapshot
+        .task(row.task)
         .and_then(|task| task.block.as_ref())
         .map(Block::key);
     if current.as_ref() != Some(&row.editor.block) {

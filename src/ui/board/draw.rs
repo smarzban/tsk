@@ -293,9 +293,8 @@ fn block_card_overlay<'a>(
     use crate::ui::board::{BlockCardField, OnKind};
     let identifier = |id: &uuid::Uuid| {
         model
-            .tasks
-            .iter()
-            .find(|task| task.id == *id)
+            .snapshot
+            .task(*id)
             .and_then(|task| task.board_identifier())
     };
     let review = card.kind() == crate::domain::BlockKind::Review;
@@ -685,7 +684,7 @@ pub fn board_verb_items(model: &BoardModel) -> Vec<VerbEntry<'static>> {
             .as_ref()
             .filter(|form| form.is_task())
             .and_then(|form| form.task_id())
-            .and_then(|id| model.tasks.iter().find(|t| t.id == id))
+            .and_then(|id| model.snapshot.task(id))
     } else {
         None
     };
@@ -755,9 +754,7 @@ pub fn board_verb_items(model: &BoardModel) -> Vec<VerbEntry<'static>> {
     // remaining status verbs stay on their keys and in `:`. On an archived row `ctrl+u`
     // restores that row instead, so the seat stands down there rather than name the wrong
     // action.
-    let selected_task = model
-        .selected_id()
-        .and_then(|id| model.tasks.iter().find(|t| t.id == id));
+    let selected_task = model.selected_id().and_then(|id| model.snapshot.task(id));
     if undo_seat && !selected_task.is_some_and(|task| task.archived) {
         let mut armed = vec![UNDO];
         if let Some(task) = selected_task {
@@ -899,9 +896,7 @@ fn build_task_page_overlay<'a>(
     column: bool,
 ) -> QueueOverlay<'a> {
     let width = geo.row_width as usize;
-    let bound_task = form
-        .task_id()
-        .and_then(|id| model.tasks.iter().find(|task| task.id == id));
+    let bound_task = form.task_id().and_then(|id| model.snapshot.task(id));
     // The section consumes extracted, word-wrapped step views, never the raw storage. The
     // reserved width is the scrollbar-safe content width less the step glyph and trailing
     // pad, matching Notes' no-truncation behavior.
@@ -1077,7 +1072,7 @@ fn build_task_page_overlay<'a>(
         },
     };
     let glyph = bound_task
-        .map(|task| render::task_status_glyph(task, &model.tasks))
+        .map(|task| render::task_status_glyph(task, model.snapshot.tasks()))
         .unwrap_or_else(|| render::status_glyph(status));
 
     // Meta footer: assignee · base · thread · scope. The PAPER TRAIL carries when the task was
@@ -1189,7 +1184,7 @@ fn build_task_page_overlay<'a>(
     };
     let before_segment = bound_task
         .filter(|_| !capture_form)
-        .map(|task| render::before_numbers(task, &model.tasks))
+        .map(|task| render::before_numbers(task, model.snapshot.tasks()))
         .filter(|before| !before.is_empty())
         .map(|before| {
             format!(
@@ -1750,7 +1745,7 @@ fn block_page_rows(
         |rows: &mut Vec<BlockPageRow>| rows.push(row(String::new(), BlockRowKind::Plain, false));
 
     let review = block.is_review();
-    let top = render::status_line(task, &model.tasks, now)
+    let top = render::status_line(task, model.snapshot.tasks(), now)
         .unwrap_or_else(|| if review { "needs review" } else { "blocked" }.to_string());
     push(
         &mut rows,
@@ -2013,7 +2008,7 @@ fn section_action_keys(
     if review {
         keys.push("ctrl+s send back".to_string());
         keys.push("ctrl+d approve".to_string());
-    } else if block_wait(task, &model.tasks) == Some(BlockWait::You) {
+    } else if block_wait(task, model.snapshot.tasks()) == Some(BlockWait::You) {
         keys.push("ctrl+s reply and unblock".to_string());
     } else {
         keys.push("ctrl+b unblock".to_string());
@@ -2061,9 +2056,8 @@ fn pack_keys(keys: &[String], width: usize) -> Vec<String> {
 fn row_reply_paint(model: &BoardModel) -> Option<render::RowReplyPaint<'_>> {
     let row = model.row_reply.as_ref()?;
     let block = model
-        .tasks
-        .iter()
-        .find(|task| task.id == row.task)
+        .snapshot
+        .task(row.task)
         .and_then(|task| task.block.as_ref());
     let context = match block {
         Some(block) if block.is_review() => [
@@ -2753,8 +2747,8 @@ fn draw_board_hits(frame: &mut Frame, model: &BoardModel) -> render::QueueHitMap
         },
     };
     let frame_model = QueueFrameModel {
-        tasks: &model.tasks,
-        project_titles: &model.project_titles,
+        tasks: model.snapshot.tasks(),
+        project_titles: &model.snapshot.project_titles(),
         project_title_edit: model
             .project_title_edit()
             .filter(|_| model.project_picker.is_none())
@@ -2854,7 +2848,7 @@ fn draw_wide_board(
     let density = responsive.density;
     let queue_view = model.queue_view();
     let selection_id = model.saved_task.or(model.selection_id);
-    let selected_task = selection_id.and_then(|id| model.tasks.iter().find(|task| task.id == id));
+    let selected_task = selection_id.and_then(|id| model.snapshot.task(id));
     let surface = board_surface(model);
     let (status_owned, status_undo_offset, status_undo_width) = status_row_content(model);
     let verbs = board_verb_items(model);
@@ -2889,9 +2883,9 @@ fn draw_wide_board(
                 BoardForm::task(
                     task,
                     model.this_repo.as_deref(),
-                    &model.tasks,
+                    model.snapshot.tasks(),
                     CaptureField::Title,
-                    &model.archived_projects,
+                    &model.snapshot.archived_projects(),
                     &model.agent_names,
                 )
             })
@@ -2907,7 +2901,7 @@ fn draw_wide_board(
     };
     let header_task = task_form.and_then(|form| {
         form.task_id()
-            .and_then(|id| model.tasks.iter().find(|task| task.id == id))
+            .and_then(|id| model.snapshot.task(id))
             .map(|task| (form, task))
     });
     let header_identifier = header_task.and_then(|(_, task)| task.board_identifier());
@@ -2916,7 +2910,8 @@ fn draw_wide_board(
     let header_title: Option<(String, Option<u16>)> = header_task.map(|(form, task)| {
         if editing_title {
             let width = task_geo.map(|geo| geo.row_width as usize).unwrap_or(0);
-            let glyph_w = render::display_width(render::task_status_glyph(task, &model.tasks));
+            let glyph_w =
+                render::display_width(render::task_status_glyph(task, model.snapshot.tasks()));
             let id_w = header_identifier
                 .as_deref()
                 .map(render::display_width)
@@ -2938,7 +2933,7 @@ fn draw_wide_board(
         .as_ref()
         .map(|(title, cursor)| render::TaskColumnHeader {
             glyph: header_task
-                .map(|(_, task)| render::task_status_glyph(task, &model.tasks))
+                .map(|(_, task)| render::task_status_glyph(task, model.snapshot.tasks()))
                 .unwrap_or("○"),
             identifier: header_identifier.as_deref(),
             identifier_task: header_task.and_then(|(form, _)| form.task_id()),
@@ -2949,8 +2944,8 @@ fn draw_wide_board(
         });
 
     let board_frame = QueueFrameModel {
-        tasks: &model.tasks,
-        project_titles: &model.project_titles,
+        tasks: model.snapshot.tasks(),
+        project_titles: &model.snapshot.project_titles(),
         project_title_edit: model
             .project_title_edit()
             .filter(|_| model.project_picker.is_none())
@@ -3167,10 +3162,10 @@ fn draw_projects_wide_board(
     {
         if let Some(form) = right.form.as_ref() {
             if let Some(task_id) = form.task_id() {
-                if let Some(task) = right.tasks.iter().find(|task| task.id == task_id) {
+                if let Some(task) = right.snapshot.task(task_id) {
                     right_header_visible = true;
                     right_header_task = Some(task.id);
-                    right_header_glyph = render::task_status_glyph(task, &right.tasks);
+                    right_header_glyph = render::task_status_glyph(task, right.snapshot.tasks());
                     right_header_identifier = task.board_identifier();
                     right_header_state = task_header_state(right, form, task);
                 }
@@ -3220,8 +3215,8 @@ fn draw_projects_wide_board(
 
     let outer_verbs = board_verb_items(model);
     let outer_frame = QueueFrameModel {
-        tasks: &model.tasks,
-        project_titles: &model.project_titles,
+        tasks: model.snapshot.tasks(),
+        project_titles: &model.snapshot.project_titles(),
         project_title_edit: model
             .project_title_edit()
             .filter(|_| model.project_picker.is_none())
@@ -3268,8 +3263,8 @@ fn draw_projects_wide_board(
         let status = right_status.as_ref()?;
         let verbs = right_verbs.as_ref()?;
         Some(QueueFrameModel {
-            tasks: &right.tasks,
-            project_titles: &right.project_titles,
+            tasks: right.snapshot.tasks(),
+            project_titles: &right.snapshot.project_titles(),
             project_title_edit: None,
             title_edit_path: None,
             view,

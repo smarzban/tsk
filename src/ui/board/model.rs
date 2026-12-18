@@ -35,6 +35,7 @@ use super::cleanup_card::CleanupChoice;
 use super::commands::CommandSurface;
 use super::dispatch_card::DispatchChoice;
 use super::selector::{CardCursor, OptionCard, OptionSelector};
+pub use super::snapshot::BoardSnapshot;
 
 /// Visible board title. Also the herdr pane title.
 pub const BOARD_TITLE: &str = "Tasks";
@@ -599,7 +600,7 @@ impl BoardForm {
     pub(super) fn task(
         task: &Task,
         this_repo: Option<&Path>,
-        tasks: &[Task],
+        tasks: &[Arc<Task>],
         focus: CaptureField,
         archived: &BTreeSet<String>,
         agent_names: &[String],
@@ -629,7 +630,7 @@ impl BoardForm {
     pub(super) fn capture(
         snapshot: Option<InvocationSnapshot>,
         this_repo: Option<&Path>,
-        tasks: &[Task],
+        tasks: &[Arc<Task>],
         archived: &BTreeSet<String>,
     ) -> Self {
         let initial_scope = snapshot
@@ -661,7 +662,7 @@ impl BoardForm {
         focus: CaptureField,
         binding: BoardFormBinding,
         this_repo: Option<&Path>,
-        tasks: &[Task],
+        tasks: &[Arc<Task>],
         archived: &BTreeSet<String>,
     ) -> Self {
         let scope_options = board_form_scope_options(&scope, this_repo, tasks, archived);
@@ -1014,7 +1015,7 @@ pub(super) fn steps_scroll_to_row(form: &mut BoardForm, wrapped_before: usize, a
 fn board_form_scope_options(
     initial_scope: &TaskScope,
     this_repo: Option<&Path>,
-    tasks: &[Task],
+    tasks: &[Arc<Task>],
     archived: &BTreeSet<String>,
 ) -> Vec<TaskScope> {
     let mut options = Vec::new();
@@ -1150,13 +1151,10 @@ struct BasePickerResult {
 /// id-pinned and reanchored via [`selection::reanchor`].
 #[derive(Debug, Clone)]
 pub struct BoardModel {
-    pub(super) tasks: Vec<Task>,
-    /// Scope paths of archived projects, carried from domain state so the lens
-    /// query can filter hidden tasks without re-deriving from records.
-    pub(super) archived_projects: BTreeSet<String>,
-    /// Titled projects (stored path to title), from the store: a titled project shows its
-    /// title wherever the board names it.
-    pub(super) project_titles: BTreeMap<String, String>,
+    /// Tasks, archived project paths, and project titles from the store, shared with the
+    /// domain state and with a preview seat. A titled project shows its title wherever the
+    /// board names it; archived paths let the lens query hide tasks without the records.
+    pub(super) snapshot: Arc<BoardSnapshot>,
     /// Person names removed from the assignee picker, from the store.
     pub(super) hidden_assignees: BTreeSet<String>,
     /// Defined profile names loaded once for this session.
@@ -2340,11 +2338,14 @@ impl BoardModel {
     /// Build a board model with queue-local session state only. The desk is the
     /// default destination; [`Self::from_domain`] applies directory-aware startup.
     pub fn from_tasks(tasks: Vec<Task>, this_repo: Option<PathBuf>) -> Self {
+        Self::from_snapshot(Arc::new(BoardSnapshot::from_tasks(tasks)), this_repo)
+    }
+
+    /// A board over a shared snapshot: no task is copied.
+    pub(crate) fn from_snapshot(snapshot: Arc<BoardSnapshot>, this_repo: Option<PathBuf>) -> Self {
         let mut model = Self {
             clock: None,
-            tasks,
-            archived_projects: BTreeSet::new(),
-            project_titles: BTreeMap::new(),
+            snapshot,
             hidden_assignees: BTreeSet::new(),
             agent_names: Vec::new(),
             this_repo: this_repo.clone(),
@@ -3199,11 +3200,7 @@ impl BoardModel {
         // open in view mode with every draft reset to the durable task.
         if resolution == SaveResolution::Cancelled {
             if let Some(pending) = self.task_edit_save.take() {
-                let task = self
-                    .tasks
-                    .iter()
-                    .find(|task| task.id == pending.id)
-                    .cloned();
+                let task = self.snapshot.task(pending.id).cloned();
                 if let (Some(form), Some(task)) = (self.form.as_mut(), task) {
                     form.title = seeded_draft(&task.title);
                     form.notes = seeded_draft(task.notes.as_deref().unwrap_or_default());
@@ -3282,9 +3279,7 @@ impl BoardModel {
         this_repo: Option<PathBuf>,
         start_in_project: bool,
     ) -> Self {
-        let mut model = Self::from_tasks(state.cloned_tasks(), this_repo);
-        model.archived_projects = state.archived_projects();
-        model.project_titles = state.project_titles();
+        let mut model = Self::from_snapshot(Arc::new(BoardSnapshot::from_domain(state)), this_repo);
         model.hidden_assignees = state.hidden_assignees().clone();
         if let Some(repo) = model.this_repo.clone() {
             if model.is_archived_project_path(&repo) {
@@ -3339,7 +3334,9 @@ impl BoardModel {
         }
         match &task.scope {
             TaskScope::Global => false,
-            TaskScope::Project { path } => archived_path_contains(&self.archived_projects, path),
+            TaskScope::Project { path } => {
+                archived_path_contains(&self.snapshot.archived_projects(), path)
+            }
         }
     }
 
@@ -3359,11 +3356,13 @@ impl BoardModel {
             .projects_overview()
             .then(|| self.selected_project_row().map(|row| row.path))
             .flatten();
-        let previous_id_set: HashSet<Uuid> = self.tasks.iter().map(|task| task.id).collect();
+        let previous_id_set: HashSet<Uuid> =
+            self.snapshot.tasks().iter().map(|task| task.id).collect();
         // Dispatch refreshes origin/HEAD in the task repository. Do not keep a footer
         // cached before that fetch, and do not invalidate on ordinary unchanged reloads.
         let prior_dispatches = self
-            .tasks
+            .snapshot
+            .tasks()
             .iter()
             .filter_map(|task| task.dispatch.as_ref().map(|record| (task.id, record)))
             .collect::<HashMap<_, _>>();
@@ -3374,9 +3373,7 @@ impl BoardModel {
                 }
             }
         }
-        self.tasks = state.cloned_tasks();
-        self.archived_projects = state.archived_projects();
-        self.project_titles = state.project_titles();
+        self.snapshot = Arc::new(BoardSnapshot::from_domain(state));
         self.hidden_assignees = state.hidden_assignees().clone();
         if self
             .undo_hint
@@ -3401,7 +3398,8 @@ impl BoardModel {
             right.sync_from_domain(state);
         }
         let new_ids: Vec<Uuid> = self
-            .tasks
+            .snapshot
+            .tasks()
             .iter()
             .filter(|task| !previous_id_set.contains(&task.id))
             .map(|task| task.id)
@@ -3669,12 +3667,10 @@ impl BoardModel {
             self.set_message(DIRTY_TASK_SWITCH_REFUSAL);
             return false;
         }
-        // A rebind intentionally clones the current task snapshot, which is O(tasks). The
-        // same-path fast return above is load-bearing: cursor movement and background syncs
-        // should keep the existing seat instead of paying that cost or dropping its session.
-        let mut right = BoardModel::from_tasks(self.tasks.clone(), self.this_repo.clone());
-        right.archived_projects = self.archived_projects.clone();
-        right.project_titles = self.project_titles.clone();
+        // A rebind shares the snapshot. The same-path fast return above still matters:
+        // cursor movement and background syncs keep the existing seat's session.
+        let mut right =
+            BoardModel::from_snapshot(Arc::clone(&self.snapshot), self.this_repo.clone());
         right.hidden_assignees = self.hidden_assignees.clone();
         right.agent_names = self.agent_names.clone();
         right.set_layout_defaults(self.layout_defaults);
@@ -3793,12 +3789,12 @@ impl BoardModel {
 
     fn is_archived_project_path(&self, path: &Path) -> bool {
         let path = path.to_string_lossy();
-        archived_path_contains(&self.archived_projects, &path)
+        archived_path_contains(&self.snapshot.archived_projects(), &path)
     }
 
     /// The names projects show under on this board: title, else folder name.
     pub fn project_names(&self) -> crate::scope::ProjectNames<'_> {
-        crate::scope::ProjectNames::new(&self.project_titles)
+        crate::scope::ProjectNames::new(&self.snapshot.project_titles())
     }
 
     /// The name the project at `path` shows under: its title, else its folder name.
@@ -4222,7 +4218,7 @@ impl BoardModel {
             }
         }
         let mut from_tasks: Vec<PathBuf> = Vec::new();
-        for task in &self.tasks {
+        for task in self.snapshot.tasks() {
             if task.soft_deleted {
                 continue;
             }
@@ -4236,7 +4232,7 @@ impl BoardModel {
         queue::sort_projects(
             &mut from_tasks,
             |path| path.to_string_lossy().into_owned(),
-            &self.tasks,
+            self.snapshot.tasks(),
             self.project_sort,
             &self.project_names(),
         );
@@ -4266,11 +4262,16 @@ impl BoardModel {
 
     /// Archived tab entries: the archived projects' scope paths in the project sort.
     pub fn archived_project_options(&self) -> Vec<PathBuf> {
-        let mut paths: Vec<PathBuf> = self.archived_projects.iter().map(PathBuf::from).collect();
+        let mut paths: Vec<PathBuf> = self
+            .snapshot
+            .archived_projects()
+            .iter()
+            .map(PathBuf::from)
+            .collect();
         queue::sort_projects(
             &mut paths,
             |path| path.to_string_lossy().into_owned(),
-            &self.tasks,
+            self.snapshot.tasks(),
             self.project_sort,
             &self.project_names(),
         );
@@ -4334,8 +4335,8 @@ impl BoardModel {
     pub fn queue_view(&self) -> QueueView {
         let mut view = if self.projects_overview() {
             queue::query_board(
-                &self.tasks,
-                &self.archived_projects,
+                self.snapshot.tasks(),
+                &self.snapshot.archived_projects(),
                 self.this_repo.as_deref(),
                 self.effective_lens(),
                 self.drawer_open,
@@ -4343,8 +4344,8 @@ impl BoardModel {
             )
         } else {
             queue::query_board_search(
-                &self.tasks,
-                &self.archived_projects,
+                self.snapshot.tasks(),
+                &self.snapshot.archived_projects(),
                 self.this_repo.as_deref(),
                 self.effective_lens(),
                 self.drawer_open,
@@ -4357,7 +4358,7 @@ impl BoardModel {
         let names = self.project_names();
         queue::arrange_view(
             &mut view,
-            &self.tasks,
+            self.snapshot.tasks(),
             self.effective_lens(),
             layout.group,
             layout.sort,
@@ -4368,7 +4369,7 @@ impl BoardModel {
             queue::sort_projects(
                 &mut view.projects,
                 |row| row.path.clone(),
-                &self.tasks,
+                self.snapshot.tasks(),
                 self.project_sort,
                 &names,
             );
@@ -4746,7 +4747,7 @@ impl BoardModel {
         let mut unthreaded = 0usize;
         let mut unassigned = 0usize;
         let mut open = 0usize;
-        for task in &self.tasks {
+        for task in self.snapshot.tasks() {
             if task.soft_deleted
                 || task.archived
                 || task.status == HumanStatus::Done
@@ -4867,7 +4868,7 @@ impl BoardModel {
         }
         let mut threads: BTreeMap<String, usize> = BTreeMap::new();
         let mut assignees: BTreeMap<String, usize> = BTreeMap::new();
-        for task in &self.tasks {
+        for task in self.snapshot.tasks() {
             if task.soft_deleted
                 || task.archived
                 || task.status == HumanStatus::Done
@@ -4968,7 +4969,7 @@ impl BoardModel {
         let mut assignees: BTreeMap<String, usize> = BTreeMap::new();
         let mut unassigned = 0usize;
         let mut open = 0usize;
-        for task in &self.tasks {
+        for task in self.snapshot.tasks() {
             if task.soft_deleted
                 || task.archived
                 || task.status == HumanStatus::Done
@@ -5302,10 +5303,11 @@ impl BoardModel {
             .collect();
         choices.push(Assignee::you());
         let people: BTreeSet<String> = self
-            .tasks
+            .snapshot
+            .tasks()
             .iter()
             .filter(|task| !task.soft_deleted && !task.is_notice())
-            .filter_map(Task::assigned)
+            .filter_map(|task| task.assigned())
             .filter(|assignee| assignee.is_person() && assignee.name != crate::domain::OWNER)
             .map(|assignee| assignee.name)
             .filter(|name| !self.hidden_assignees.contains(name))
@@ -5616,8 +5618,10 @@ impl BoardModel {
         own: Option<u64>,
     ) {
         let mut candidates: Vec<&Task> = self
-            .tasks
+            .snapshot
+            .tasks()
             .iter()
+            .map(Arc::as_ref)
             .filter(|task| {
                 !task.soft_deleted
                     && !task.is_notice()
@@ -5663,7 +5667,12 @@ impl BoardModel {
             .copied()
             .filter(|number| !listed(*number))
             .map(|number| {
-                let text = match self.tasks.iter().find(|task| task.number == Some(number)) {
+                let text = match self
+                    .snapshot
+                    .tasks()
+                    .iter()
+                    .find(|task| task.number == Some(number))
+                {
                     Some(task) => {
                         let state = if task.soft_deleted {
                             " · deleted"
@@ -5976,7 +5985,7 @@ impl BoardModel {
         let Some(form) = self.form.as_mut() else {
             return;
         };
-        let tasks = &self.tasks;
+        let tasks = self.snapshot.tasks();
         let Some(id) = form.task_id().filter(|id| ids.contains(id)) else {
             return;
         };
@@ -6008,7 +6017,7 @@ impl BoardModel {
             .task_snapshot
             .as_ref()
             .is_none_or(|snapshot| snapshot.base == form.base);
-        if let (true, Some(task)) = (untouched, self.tasks.iter().find(|task| task.id == id)) {
+        if let (true, Some(task)) = (untouched, self.snapshot.task(id)) {
             form.reset_field_to_saved(CaptureField::Base, task);
         }
     }
@@ -6031,7 +6040,7 @@ impl BoardModel {
             .task_snapshot
             .as_ref()
             .is_none_or(|snapshot| snapshot.after == form.after);
-        if let (true, Some(task)) = (untouched, self.tasks.iter().find(|task| task.id == id)) {
+        if let (true, Some(task)) = (untouched, self.snapshot.task(id)) {
             form.reset_field_to_saved(CaptureField::After, task);
         }
     }
@@ -6481,7 +6490,7 @@ impl BoardModel {
     pub fn visible_tasks(&self) -> Vec<&Task> {
         self.visible_ids()
             .into_iter()
-            .filter_map(|id| self.tasks.iter().find(|t| t.id == id))
+            .filter_map(|id| self.snapshot.task(id))
             .collect()
     }
 
@@ -6904,7 +6913,12 @@ impl BoardModel {
         let Some(pending) = self.quick_add_save.as_ref() else {
             return;
         };
-        if !self.tasks.iter().any(|task| task.id == pending.id) {
+        if !self
+            .snapshot
+            .tasks()
+            .iter()
+            .any(|task| task.id == pending.id)
+        {
             return;
         }
         let pending = self.quick_add_save.take().expect("checked quick-add save");
@@ -6940,7 +6954,7 @@ impl BoardModel {
         let Some(pending) = self.task_edit_save.take() else {
             return;
         };
-        let landed = self.tasks.iter().any(|task| {
+        let landed = self.snapshot.tasks().iter().any(|task| {
             task.id == pending.id
                 && task.title == pending.title
                 && task.notes == pending.notes
@@ -6964,11 +6978,7 @@ impl BoardModel {
             self.task_edit_save = Some(pending);
             return;
         }
-        let saved_snapshot = self
-            .tasks
-            .iter()
-            .find(|task| task.id == pending.id)
-            .cloned();
+        let saved_snapshot = self.snapshot.task(pending.id).cloned();
         let selected_step_cursor = pending.selected_step.and_then(|selected_step| {
             saved_snapshot
                 .as_ref()
@@ -7047,7 +7057,7 @@ impl BoardModel {
         let Some(pending) = form.steps.pending_save.clone() else {
             return;
         };
-        let landed = self.tasks.iter().any(|task| {
+        let landed = self.snapshot.tasks().iter().any(|task| {
             task.id == task_id
                 && task
                     .steps
@@ -7057,7 +7067,7 @@ impl BoardModel {
         if !landed {
             return;
         }
-        let saved_snapshot = self.tasks.iter().find(|task| task.id == task_id).cloned();
+        let saved_snapshot = self.snapshot.task(task_id).cloned();
         let form = self.form.as_mut().expect("task form checked above");
         form.steps.pending_save = None;
         form.task_snapshot = saved_snapshot.map(Box::new);
@@ -7084,9 +7094,8 @@ impl BoardModel {
                 refusal: None,
             });
             let new_index = self
-                .tasks
-                .iter()
-                .find(|task| task.id == task_id)
+                .snapshot
+                .task(task_id)
                 .and_then(|task| task.steps.iter().position(|step| step.id == pending.step));
             if let Some(index) = new_index.filter(|_| anchored) {
                 form.steps.cursor = Some(index);
@@ -7110,9 +7119,8 @@ impl BoardModel {
         } else {
             form.steps.editor = None;
             form.steps.cursor = self
-                .tasks
-                .iter()
-                .find(|task| task.id == task_id)
+                .snapshot
+                .task(task_id)
                 .and_then(|task| task.steps.iter().position(|step| step.id == pending.step));
             form.steps.add_selected = false;
             self.input_mode = BoardInputMode::TaskPage;
@@ -7324,9 +7332,8 @@ impl BoardModel {
         let (Some(task_id), Some(index)) = (form.task_id(), form.steps.cursor) else {
             return false;
         };
-        self.tasks
-            .iter()
-            .find(|task| task.id == task_id)
+        self.snapshot
+            .task(task_id)
             .and_then(|task| task.steps.get(index))
             .is_some_and(|step| !form.steps.removals.contains(&step.id))
     }
@@ -7797,13 +7804,13 @@ impl BoardModel {
             && requested != bound
             && self.form.as_ref().is_some_and(BoardForm::is_task)
         {
-            let archived = self.archived_projects.clone();
+            let archived = self.snapshot.archived_projects().clone();
             self.form = requested.and_then(|id| {
-                self.tasks.iter().find(|task| task.id == id).map(|task| {
+                self.snapshot.task(id).map(|task| {
                     BoardForm::task(
                         task,
                         self.this_repo.as_deref(),
-                        &self.tasks,
+                        self.snapshot.tasks(),
                         CaptureField::Title,
                         &archived,
                         &self.agent_names,
@@ -8763,7 +8770,7 @@ mod tests {
         let form = BoardForm::task(
             &task,
             Some(&real),
-            &domain.cloned_tasks(),
+            domain.tasks(),
             CaptureField::Title,
             &BTreeSet::new(),
             &[],
@@ -9283,18 +9290,13 @@ mod tests {
         model.wide_stage = WideStage::Rail;
 
         let right = model.right_seat.as_deref_mut().expect("preview seat");
-        let task = right
-            .tasks
-            .iter()
-            .find(|task| task.id == alpha)
-            .expect("preview task")
-            .clone();
+        let task = right.snapshot.task(alpha).expect("preview task").clone();
         let mut form = BoardForm::task(
             &task,
             right.this_repo.as_deref(),
-            &right.tasks,
+            right.snapshot.tasks(),
             CaptureField::Title,
-            &right.archived_projects,
+            &right.snapshot.archived_projects(),
             &right.agent_names,
         );
         form.editing = true;
@@ -9306,7 +9308,7 @@ mod tests {
         domain.soft_delete(alpha).expect("remove alpha");
         model.sync_from_domain(&domain);
 
-        assert_eq!(model.tasks, domain.cloned_tasks());
+        assert_eq!(model.snapshot.tasks(), domain.tasks());
         assert_eq!(
             model.selected_project_row().map(|row| row.path),
             Some(REPO_B.into())
@@ -9324,7 +9326,7 @@ mod tests {
             .expect("preview seat")
             .set_message("keep this message");
         model.sync_from_domain(&domain);
-        assert_eq!(model.tasks, domain.cloned_tasks());
+        assert_eq!(model.snapshot.tasks(), domain.tasks());
         assert_eq!(
             model.right_seat().and_then(BoardModel::active_project),
             Some(Path::new(REPO_A))

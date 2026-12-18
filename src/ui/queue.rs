@@ -3,6 +3,7 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
+use std::sync::Arc;
 use std::time::SystemTime;
 
 use uuid::Uuid;
@@ -376,7 +377,7 @@ impl ProjectSort {
 pub fn sort_projects<T: Clone>(
     items: &mut [T],
     path_of: impl Fn(&T) -> String,
-    tasks: &[Task],
+    tasks: &[Arc<Task>],
     sort: ProjectSort,
     names: &ProjectNames<'_>,
 ) {
@@ -610,9 +611,14 @@ pub struct QueueView {
     pub group: GroupBy,
 }
 
+/// Shared handles for owned tasks, for callers that hold a plain task list.
+pub fn shared_tasks(tasks: &[Task]) -> Vec<Arc<Task>> {
+    tasks.iter().cloned().map(Arc::new).collect()
+}
+
 /// Derive queue sections for the active board lens.
 pub fn query_lens(
-    tasks: &[Task],
+    tasks: &[Arc<Task>],
     current_repo: Option<&Path>,
     lens: BoardLens<'_>,
     drawer_open: bool,
@@ -631,7 +637,7 @@ pub fn query_lens(
 /// soft-deleted, archived, or belongs to an archived project: no working lens paints it.
 /// `filter` narrows the project board across every status, drawer included.
 pub fn query_board(
-    tasks: &[Task],
+    tasks: &[Arc<Task>],
     archived_projects: &BTreeSet<String>,
     current_repo: Option<&Path>,
     lens: BoardLens<'_>,
@@ -656,7 +662,7 @@ pub fn query_board(
 /// `desk_filter` narrows the desk across every status, drawer included.
 #[allow(clippy::too_many_arguments)]
 pub fn query_board_search(
-    tasks: &[Task],
+    tasks: &[Arc<Task>],
     archived_projects: &BTreeSet<String>,
     current_repo: Option<&Path>,
     lens: BoardLens<'_>,
@@ -816,7 +822,7 @@ fn push_group_rows(out: &mut Vec<Uuid>, section: &QueueSection, folded: &BTreeSe
 }
 
 fn query_desk(
-    tasks: &[Task],
+    tasks: &[Arc<Task>],
     archived_projects: &BTreeSet<String>,
     drawer_open: bool,
     filter: &DeskFilter,
@@ -825,6 +831,7 @@ fn query_desk(
 ) -> QueueView {
     let live: Vec<&Task> = tasks
         .iter()
+        .map(Arc::as_ref)
         .filter(|task| {
             is_live(task, archived_projects, identities)
                 && filter.admits(task, identities)
@@ -834,6 +841,7 @@ fn query_desk(
         .collect();
     let archived_pool: Vec<&Task> = tasks
         .iter()
+        .map(Arc::as_ref)
         .filter(|task| {
             !task_owned_by_archived_project(task, archived_projects, identities)
                 && filter.admits(task, identities)
@@ -896,13 +904,14 @@ struct ProjectCounts {
 /// The projects index: one selectable row per live project with open-work counts.
 /// This is navigation, not a task list: no expanded task sections.
 fn query_projects_index(
-    tasks: &[Task],
+    tasks: &[Arc<Task>],
     archived_projects: &BTreeSet<String>,
     current_repo: Option<&Path>,
     identities: &PathIdentityCache,
 ) -> QueueView {
     let live: Vec<&Task> = tasks
         .iter()
+        .map(Arc::as_ref)
         .filter(|task| is_live(task, archived_projects, identities))
         .collect();
 
@@ -1020,7 +1029,7 @@ fn query_projects_index(
 /// live scope grouped by status only, with project attribution painted beside each row.
 /// Desk tasks keep their desk ownership; nothing moves between projects.
 fn query_cross_view(
-    tasks: &[Task],
+    tasks: &[Arc<Task>],
     archived_projects: &BTreeSet<String>,
     matches_view: impl Fn(&Task) -> bool,
     drawer_open: bool,
@@ -1029,6 +1038,7 @@ fn query_cross_view(
 ) -> QueueView {
     let live: Vec<&Task> = tasks
         .iter()
+        .map(Arc::as_ref)
         .filter(|task| {
             is_live(task, archived_projects, identities)
                 && matches_view(task)
@@ -1038,6 +1048,7 @@ fn query_cross_view(
         .collect();
     let archived_pool: Vec<&Task> = tasks
         .iter()
+        .map(Arc::as_ref)
         .filter(|task| {
             !task_owned_by_archived_project(task, archived_projects, identities)
                 && matches_view(task)
@@ -1082,7 +1093,7 @@ fn query_cross_view(
 }
 
 fn query_project_focus(
-    tasks: &[Task],
+    tasks: &[Arc<Task>],
     archived_projects: &BTreeSet<String>,
     path: &Path,
     drawer_open: bool,
@@ -1092,6 +1103,7 @@ fn query_project_focus(
 ) -> QueueView {
     let live: Vec<&Task> = tasks
         .iter()
+        .map(Arc::as_ref)
         .filter(|task| {
             is_live(task, archived_projects, identities)
                 && task_matches_scope(task, path, identities)
@@ -1142,6 +1154,7 @@ fn query_project_focus(
     append_done(&mut sections, &done_pool, drawer_open);
     let in_scope: Vec<&Task> = tasks
         .iter()
+        .map(Arc::as_ref)
         .filter(|task| task_matches_scope(task, path, identities))
         .filter(|task| !task_owned_by_archived_project(task, archived_projects, identities))
         .filter(|task| {
@@ -1214,7 +1227,7 @@ fn append_archived(sections: &mut Vec<QueueSection>, in_scope: &[&Task], drawer_
     }
 }
 
-fn status_counts(live: &[&Task], tasks: &[Task]) -> StatusCounts {
+fn status_counts(live: &[&Task], tasks: &[Arc<Task>]) -> StatusCounts {
     let in_motion = live.iter().filter(|t| is_in_motion(t, tasks)).count();
     let done = live
         .iter()
@@ -1283,7 +1296,7 @@ fn is_on_deck_status(status: HumanStatus) -> bool {
     matches!(status, HumanStatus::Ready | HumanStatus::Open)
 }
 
-fn split_needs_you<'a>(tasks: &[&'a Task], all: &[Task]) -> (Vec<&'a Task>, Vec<&'a Task>) {
+fn split_needs_you<'a>(tasks: &[&'a Task], all: &[Arc<Task>]) -> (Vec<&'a Task>, Vec<&'a Task>) {
     let mut need = Vec::new();
     let mut rest = Vec::new();
     for task in tasks {
@@ -1427,7 +1440,7 @@ fn section_from(kind: SectionKind, project_label: Option<String>, tasks: &[&Task
 /// each section's own order, so ties keep recent order; notice rows keep leading.
 pub fn arrange_view(
     view: &mut QueueView,
-    tasks: &[Task],
+    tasks: &[Arc<Task>],
     lens: BoardLens<'_>,
     group: GroupBy,
     sort: SortBy,
@@ -1438,7 +1451,7 @@ pub fn arrange_view(
         return;
     }
     let identities = PathIdentityCache::default();
-    let by_id: HashMap<Uuid, &Task> = tasks.iter().map(|task| (task.id, task)).collect();
+    let by_id: HashMap<Uuid, &Task> = tasks.iter().map(|task| (task.id, &**task)).collect();
     for section in &mut view.sections {
         let groupable = matches!(
             section.kind,
@@ -1777,7 +1790,7 @@ mod tests {
         let tasks = vec![project_auth, project_api, other_auth];
 
         let project_view = query_board_search(
-            &tasks,
+            &shared_tasks(&tasks),
             &BTreeSet::new(),
             None,
             BoardLens::Project(Path::new("/repos/app")),
@@ -1789,7 +1802,7 @@ mod tests {
         assert_eq!(project_view.sections[0].task_ids, vec![Uuid::from_u128(1)]);
 
         let thread_view = query_board_search(
-            &tasks,
+            &shared_tasks(&tasks),
             &BTreeSet::new(),
             None,
             BoardLens::ThreadView("auth"),
@@ -1818,7 +1831,7 @@ mod tests {
         tasks[3].title = "unrelated completed".into();
 
         let closed = query_board_search(
-            &tasks,
+            &shared_tasks(&tasks),
             &BTreeSet::new(),
             None,
             BoardLens::Desk,
@@ -1839,7 +1852,7 @@ mod tests {
         );
 
         let open = query_board_search(
-            &tasks,
+            &shared_tasks(&tasks),
             &BTreeSet::new(),
             None,
             BoardLens::Desk,
@@ -1885,7 +1898,7 @@ mod tests {
         // Desk drawer: every scope's archived tasks, newest status change first. A task whose
         // project is archived stays hidden (task 3).
         let home = query_board(
-            &tasks,
+            &shared_tasks(&tasks),
             &gone,
             None,
             BoardLens::Desk,
@@ -1906,7 +1919,7 @@ mod tests {
 
         // Project focus: only that project's archived tasks.
         let focus = query_board(
-            &tasks,
+            &shared_tasks(&tasks),
             &gone,
             None,
             BoardLens::Project(Path::new("/repos/a")),
@@ -1936,7 +1949,7 @@ mod tests {
         // Project board: the thread's only open task is archived, so the filter
         // offers no match and the deck shows the empty hint instead.
         let deck = query_board(
-            &tasks,
+            &shared_tasks(&tasks),
             &BTreeSet::new(),
             None,
             BoardLens::Project(Path::new("/repos/a")),
@@ -1955,7 +1968,7 @@ mod tests {
 
         // Thread view: no sections for the thread at all beyond the hint.
         let view = query_board(
-            &tasks,
+            &shared_tasks(&tasks),
             &BTreeSet::new(),
             None,
             BoardLens::ThreadView("release"),
@@ -1989,7 +2002,7 @@ mod tests {
 
         // Projects index: the archived project paints no row, the live one stays.
         let index = query_board(
-            &tasks,
+            &shared_tasks(&tasks),
             &archived,
             None,
             BoardLens::Projects,
@@ -2004,7 +2017,7 @@ mod tests {
 
         // Thread view: the archived project's thread contributes nothing.
         let view = query_board(
-            &tasks,
+            &shared_tasks(&tasks),
             &archived,
             None,
             BoardLens::ThreadView("release"),
@@ -2021,7 +2034,7 @@ mod tests {
 
         // Desk IN MOTION: the archived project's started task is gone, the global one stays.
         let desk = query_board(
-            &tasks,
+            &shared_tasks(&tasks),
             &archived,
             None,
             BoardLens::Desk,
@@ -2057,7 +2070,7 @@ mod tests {
             ),
         ];
 
-        let view = query_lens(&tasks, None, BoardLens::Desk, false);
+        let view = query_lens(&shared_tasks(&tasks), None, BoardLens::Desk, false);
 
         let motion: Vec<_> = view
             .sections
@@ -2097,7 +2110,7 @@ mod tests {
         // past the newer task's; the section order must not move.
         let tasks = vec![mutated(older, TaskEventKind::StepChecked, 200), newer];
 
-        let view = query_lens(&tasks, None, BoardLens::Desk, false);
+        let view = query_lens(&shared_tasks(&tasks), None, BoardLens::Desk, false);
 
         assert_eq!(
             section_ids(&view, SectionKind::InMotion),
@@ -2127,7 +2140,7 @@ mod tests {
             ),
         ];
 
-        let view = query_lens(&tasks, None, BoardLens::Desk, false);
+        let view = query_lens(&shared_tasks(&tasks), None, BoardLens::Desk, false);
 
         assert_eq!(
             section_ids(&view, SectionKind::InMotion),
@@ -2149,7 +2162,7 @@ mod tests {
             task(3, HumanStatus::Ready, TaskScope::Global, false, 30),
         ];
 
-        let view = query_lens(&tasks, None, BoardLens::Desk, false);
+        let view = query_lens(&shared_tasks(&tasks), None, BoardLens::Desk, false);
 
         assert_eq!(
             section_ids(&view, SectionKind::OnDeck),
@@ -2173,7 +2186,7 @@ mod tests {
             guide,
         ];
 
-        let view = query_lens(&tasks, None, BoardLens::Desk, false);
+        let view = query_lens(&shared_tasks(&tasks), None, BoardLens::Desk, false);
 
         assert_eq!(
             section_ids(&view, SectionKind::OnDeck),
@@ -2200,7 +2213,7 @@ mod tests {
             task(3, HumanStatus::Blocked, TaskScope::Global, false, 30),
         ];
 
-        let view = query_lens(&tasks, None, BoardLens::Desk, false);
+        let view = query_lens(&shared_tasks(&tasks), None, BoardLens::Desk, false);
 
         assert_eq!(
             section_ids(&view, SectionKind::NeedsYou),
@@ -2233,7 +2246,7 @@ mod tests {
         let legacy = task(5, HumanStatus::Blocked, TaskScope::Global, false, 10);
         let mut tasks = vec![blocker, on_task, on_other, on_you, legacy];
 
-        let view = query_lens(&tasks, None, BoardLens::Desk, false);
+        let view = query_lens(&shared_tasks(&tasks), None, BoardLens::Desk, false);
         let mut motion = section_ids(&view, SectionKind::InMotion);
         motion.sort();
         assert_eq!(
@@ -2246,7 +2259,7 @@ mod tests {
         assert_eq!((view.counts.in_motion, view.counts.need), (3, 2));
 
         tasks[0].status = HumanStatus::Done;
-        let view = query_lens(&tasks, None, BoardLens::Desk, false);
+        let view = query_lens(&shared_tasks(&tasks), None, BoardLens::Desk, false);
         assert!(
             section_ids(&view, SectionKind::NeedsYou).contains(&Uuid::from_u128(2)),
             "a done blocker hands the task back to you"
@@ -2276,7 +2289,7 @@ mod tests {
             block_wait(&tasks[2], &tasks),
             Some(BlockWait::BlockerGone(9))
         );
-        let view = query_lens(&tasks, None, BoardLens::Desk, false);
+        let view = query_lens(&shared_tasks(&tasks), None, BoardLens::Desk, false);
         let mut need = section_ids(&view, SectionKind::NeedsYou);
         need.sort();
         assert_eq!(need, vec![Uuid::from_u128(2), Uuid::from_u128(3)]);
@@ -2298,7 +2311,7 @@ mod tests {
         on_you.scope = project("/repos/a");
         let tasks = vec![on_task, on_you];
         let view = query_lens(
-            &tasks,
+            &shared_tasks(&tasks),
             None,
             BoardLens::Project(Path::new("/repos/a")),
             false,
@@ -2328,7 +2341,7 @@ mod tests {
         gone.insert("/repos/gone".to_string());
 
         let view = query_board(
-            &tasks,
+            &shared_tasks(&tasks),
             &gone,
             None,
             BoardLens::Desk,
@@ -2364,7 +2377,7 @@ mod tests {
         ];
 
         let view = query_board(
-            &tasks,
+            &shared_tasks(&tasks),
             &BTreeSet::new(),
             None,
             BoardLens::Project(Path::new("/repos/a")),
@@ -2386,13 +2399,13 @@ mod tests {
     #[test]
     fn empty_deck_is_omitted_when_needs_you_has_rows() {
         let desk_tasks = vec![task(1, HumanStatus::Blocked, TaskScope::Global, false, 10)];
-        let desk = query_lens(&desk_tasks, None, BoardLens::Desk, false);
+        let desk = query_lens(&shared_tasks(&desk_tasks), None, BoardLens::Desk, false);
         assert!(desk.sections.iter().all(|s| s.kind != SectionKind::OnDeck));
         assert!(!desk.sections.iter().any(|s| s.empty_hint));
 
         let project_tasks = vec![task(2, HumanStatus::Review, project("/repos/a"), false, 10)];
         let project = query_board(
-            &project_tasks,
+            &shared_tasks(&project_tasks),
             &BTreeSet::new(),
             None,
             BoardLens::Project(Path::new("/repos/a")),
@@ -2410,7 +2423,7 @@ mod tests {
     fn empty_project_board_keeps_one_hinted_deck_section() {
         let tasks = vec![task(9, HumanStatus::Ready, project("/repos/b"), false, 10)];
         let view = query_board(
-            &tasks,
+            &shared_tasks(&tasks),
             &BTreeSet::new(),
             None,
             BoardLens::Project(Path::new("/repos/a")),
@@ -2433,7 +2446,7 @@ mod tests {
         let other = task(2, HumanStatus::Ready, TaskScope::Global, false, 0);
         for query in ["claude", "@claude", "@CLA"] {
             let view = query_board_search(
-                &[assigned.clone(), other.clone()],
+                &shared_tasks(&[assigned.clone(), other.clone()]),
                 &BTreeSet::new(),
                 None,
                 BoardLens::Desk,
@@ -2488,7 +2501,7 @@ mod tests {
         let lens = BoardLens::Project(Path::new("/a"));
 
         let nav = query_board(
-            &tasks,
+            &shared_tasks(&tasks),
             &BTreeSet::new(),
             None,
             lens,
@@ -2514,7 +2527,7 @@ mod tests {
         assert_eq!(nav.counts.need, 1, "status counts reflect the filtered set");
 
         let without = query_board(
-            &tasks,
+            &shared_tasks(&tasks),
             &BTreeSet::new(),
             None,
             lens,
@@ -2575,7 +2588,7 @@ mod tests {
         ];
 
         let view = query_board(
-            &tasks,
+            &shared_tasks(&tasks),
             &BTreeSet::new(),
             None,
             BoardLens::ThreadView("release"),
@@ -2622,7 +2635,7 @@ mod tests {
             ),
         ];
         let view = query_board(
-            &tasks,
+            &shared_tasks(&tasks),
             &BTreeSet::new(),
             None,
             BoardLens::ThreadView("release"),
@@ -2654,7 +2667,7 @@ mod tests {
         ];
 
         let view = query_board(
-            &tasks,
+            &shared_tasks(&tasks),
             &BTreeSet::new(),
             Some(Path::new("/w/herdr")),
             BoardLens::Projects,
@@ -2693,7 +2706,7 @@ mod tests {
     fn projects_index_lists_the_invocation_project_even_with_no_tasks() {
         let tasks = vec![task(1, HumanStatus::Ready, project("/w/other"), false, 10)];
         let view = query_board(
-            &tasks,
+            &shared_tasks(&tasks),
             &BTreeSet::new(),
             Some(Path::new("/w/fresh")),
             BoardLens::Projects,
@@ -2725,7 +2738,7 @@ mod tests {
         ];
         let archived_projects = BTreeSet::from(["/w/gone".to_string()]);
         let view = query_board(
-            &tasks,
+            &shared_tasks(&tasks),
             &archived_projects,
             None,
             BoardLens::Projects,
@@ -2775,7 +2788,7 @@ mod tests {
         let invoked = link.to_string_lossy().into_owned();
         let tasks = vec![task(1, HumanStatus::Ready, project(&stored), false, 10)];
         let view = query_board(
-            &tasks,
+            &shared_tasks(&tasks),
             &BTreeSet::new(),
             None,
             BoardLens::Project(Path::new(&invoked)),
@@ -2800,10 +2813,10 @@ mod tests {
             task(4, HumanStatus::Ready, TaskScope::Global, false, 50),
         ];
 
-        let closed = query_lens(&tasks, None, BoardLens::Desk, false);
+        let closed = query_lens(&shared_tasks(&tasks), None, BoardLens::Desk, false);
         assert!(closed.sections.iter().all(|s| s.kind != SectionKind::Done));
 
-        let open = query_lens(&tasks, None, BoardLens::Desk, true);
+        let open = query_lens(&shared_tasks(&tasks), None, BoardLens::Desk, true);
         let done: Vec<_> = open
             .sections
             .iter()
@@ -2823,7 +2836,7 @@ mod tests {
         ];
 
         let view = query_board(
-            &tasks,
+            &shared_tasks(&tasks),
             &BTreeSet::new(),
             None,
             BoardLens::Project(Path::new("/repos/a")),
@@ -2849,7 +2862,7 @@ mod tests {
             task(2, HumanStatus::Done, project("/repos/a"), false, 40),
         ];
         let view = query_board(
-            &tasks,
+            &shared_tasks(&tasks),
             &BTreeSet::new(),
             None,
             BoardLens::Project(Path::new("/repos/a")),
@@ -2877,7 +2890,7 @@ mod tests {
         archived.archived = true;
         tasks.push(archived);
         let view = query_board(
-            &tasks,
+            &shared_tasks(&tasks),
             &BTreeSet::new(),
             None,
             BoardLens::Project(Path::new("/repos/a")),
@@ -2916,7 +2929,7 @@ mod tests {
             task(3, HumanStatus::Open, TaskScope::Global, false, 30),
             task(4, HumanStatus::Open, TaskScope::Global, false, 5),
         ];
-        let view = query_lens(&tasks, None, BoardLens::Desk, false);
+        let view = query_lens(&shared_tasks(&tasks), None, BoardLens::Desk, false);
         assert_eq!(
             section_ids(&view, SectionKind::OnDeck),
             vec![Uuid::from_u128(2), Uuid::from_u128(1)],
@@ -2938,7 +2951,7 @@ mod tests {
     #[test]
     fn inbox_heading_is_absent_without_open_and_present_without_ready() {
         let ready_only = vec![task(1, HumanStatus::Ready, TaskScope::Global, false, 10)];
-        let ready_view = query_lens(&ready_only, None, BoardLens::Desk, false);
+        let ready_view = query_lens(&shared_tasks(&ready_only), None, BoardLens::Desk, false);
         assert!(
             ready_view
                 .sections
@@ -2948,7 +2961,7 @@ mod tests {
         );
 
         let open_only = vec![task(2, HumanStatus::Open, TaskScope::Global, false, 10)];
-        let open_view = query_lens(&open_only, None, BoardLens::Desk, false);
+        let open_view = query_lens(&shared_tasks(&open_only), None, BoardLens::Desk, false);
         let deck = open_view
             .sections
             .iter()
@@ -2969,7 +2982,7 @@ mod tests {
             task(1, HumanStatus::Ready, TaskScope::Global, false, 10),
             task(2, HumanStatus::Open, TaskScope::Global, false, 20),
         ];
-        let view = query_lens(&tasks, None, BoardLens::Desk, false);
+        let view = query_lens(&shared_tasks(&tasks), None, BoardLens::Desk, false);
         let expanded = visible_task_ids(&view, false, false);
         assert_eq!(
             expanded,
@@ -2995,7 +3008,7 @@ mod tests {
             task(3, HumanStatus::Ready, project("/repos/a"), false, 30),
             task(4, HumanStatus::Open, project("/repos/a"), false, 40),
         ];
-        let view = query_lens(&tasks, None, BoardLens::Desk, false);
+        let view = query_lens(&shared_tasks(&tasks), None, BoardLens::Desk, false);
         assert_eq!(
             section_ids(&view, SectionKind::OnDeck),
             vec![Uuid::from_u128(1)]
@@ -3008,7 +3021,7 @@ mod tests {
         assert!(!all_listed_ids(&view).contains(&Uuid::from_u128(4)));
     }
 
-    fn desk_view(tasks: &[Task], filter: &DeskFilter) -> QueueView {
+    fn desk_view(tasks: &[Arc<Task>], filter: &DeskFilter) -> QueueView {
         query_board_search(
             tasks,
             &BTreeSet::new(),
@@ -3044,10 +3057,10 @@ mod tests {
             task(3, HumanStatus::Started, TaskScope::Global, false, 20),
             task(4, HumanStatus::Started, project("/r/alpha"), false, 5),
         ];
-        let mut view = desk_view(&tasks, &DeskFilter::default());
+        let mut view = desk_view(&shared_tasks(&tasks), &DeskFilter::default());
         arrange_view(
             &mut view,
-            &tasks,
+            &shared_tasks(&tasks),
             BoardLens::Desk,
             GroupBy::Project,
             SortBy::Recent,
@@ -3099,10 +3112,10 @@ mod tests {
                 Some("api"),
             ),
         ];
-        let mut view = desk_view(&tasks, &DeskFilter::default());
+        let mut view = desk_view(&shared_tasks(&tasks), &DeskFilter::default());
         arrange_view(
             &mut view,
-            &tasks,
+            &shared_tasks(&tasks),
             BoardLens::Desk,
             GroupBy::Thread,
             SortBy::Project,
@@ -3128,10 +3141,10 @@ mod tests {
         let mut open_y = task(4, HumanStatus::Open, TaskScope::Global, false, 40);
         open_y.title = "y open".into();
         let tasks = vec![ready_b, ready_a, open_z, open_y];
-        let mut view = desk_view(&tasks, &DeskFilter::default());
+        let mut view = desk_view(&shared_tasks(&tasks), &DeskFilter::default());
         arrange_view(
             &mut view,
-            &tasks,
+            &shared_tasks(&tasks),
             BoardLens::Desk,
             GroupBy::Project,
             SortBy::Title,
@@ -3172,10 +3185,10 @@ mod tests {
                 Some("ship"),
             ),
         ];
-        let mut view = desk_view(&tasks, &DeskFilter::default());
+        let mut view = desk_view(&shared_tasks(&tasks), &DeskFilter::default());
         arrange_view(
             &mut view,
-            &tasks,
+            &shared_tasks(&tasks),
             BoardLens::Desk,
             GroupBy::Thread,
             SortBy::Recent,
@@ -3205,7 +3218,7 @@ mod tests {
             archived,
         ];
         let mut view = query_board(
-            &tasks,
+            &shared_tasks(&tasks),
             &BTreeSet::new(),
             None,
             BoardLens::Desk,
@@ -3214,7 +3227,7 @@ mod tests {
         );
         arrange_view(
             &mut view,
-            &tasks,
+            &shared_tasks(&tasks),
             BoardLens::Desk,
             GroupBy::Project,
             SortBy::Title,
@@ -3237,10 +3250,10 @@ mod tests {
             task(1, HumanStatus::Started, project("/r/a"), false, 10),
             task(2, HumanStatus::Started, project("/r/b"), false, 20),
         ];
-        let mut view = desk_view(&tasks, &DeskFilter::default());
+        let mut view = desk_view(&shared_tasks(&tasks), &DeskFilter::default());
         arrange_view(
             &mut view,
-            &tasks,
+            &shared_tasks(&tasks),
             BoardLens::Desk,
             GroupBy::Project,
             SortBy::Recent,
@@ -3315,7 +3328,7 @@ mod tests {
             assignee: AssigneeFilter::All,
         };
         assert_eq!(filter.label(&ProjectNames::untitled()), "a #ship");
-        let view = desk_view(&tasks, &filter);
+        let view = desk_view(&shared_tasks(&tasks), &filter);
         assert_eq!(all_listed_ids(&view), vec![Uuid::from_u128(1)]);
         assert_eq!(view.counts.in_motion, 1);
         assert_eq!(view.counts.need, 0);
@@ -3327,7 +3340,7 @@ mod tests {
             assignee: AssigneeFilter::All,
         };
         assert_eq!(
-            all_listed_ids(&desk_view(&tasks, &desk_only)),
+            all_listed_ids(&desk_view(&shared_tasks(&tasks), &desk_only)),
             vec![Uuid::from_u128(4)]
         );
         assert_eq!(

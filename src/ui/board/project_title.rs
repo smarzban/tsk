@@ -101,10 +101,10 @@ impl BoardModel {
 
     /// Whether the store knows the project at `path`: a task carries it, or it has a record.
     fn knows_project(&self, path: &str) -> bool {
-        self.tasks.iter().any(|task| {
+        self.snapshot.tasks().iter().any(|task| {
             matches!(&task.scope, TaskScope::Project { path: scope } if paths_equivalent(scope, path))
         }) || self.project_names().title(path).is_some()
-            || crate::scope::archived_path_contains(&self.archived_projects, path)
+            || crate::scope::archived_path_contains(&self.snapshot.archived_projects(), path)
     }
 
     /// Open the project picker with `path` highlighted.
