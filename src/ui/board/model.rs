@@ -7094,9 +7094,7 @@ impl BoardModel {
                 let rows = if width == 0 {
                     1
                 } else {
-                    crate::ui::edit::wrap_text(&pending.text, width)
-                        .len()
-                        .max(1)
+                    crate::ui::edit::wrap_text_line_count(&pending.text, width).max(1)
                 };
                 let through_new: usize = {
                     let mut counts = form.steps.row_counts.borrow_mut();
