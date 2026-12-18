@@ -325,9 +325,50 @@ maybe_setup_rex() {
     esac
 }
 
+# Sets skill_split when the binary installs tsk-cli and tsk-coordinator separately
+# (`--cli`, `--coordinator`, `--installed`). An older binary installs both as one.
+probe_skill_split() {
+    skill_split=
+    if "$tsk_bin" setup --help 2>/dev/null | grep -q -- '--installed'; then
+        skill_split=1
+    fi
+}
+
+# Asks one question on the terminal and sets answer; returns 1 when there is none. A
+# question read from /dev/tty sets setup_stdin, so setup reads that terminal too.
+ask_terminal() {
+    answer=
+    if [ -t 0 ]; then
+        printf '\n%s' "$1" >&2
+        read -r answer || true
+    elif sh -c 'exec <>/dev/tty' 2>/dev/null; then
+        printf '\n%s' "$1" >&2
+        read -r answer </dev/tty || true
+        setup_stdin=/dev/tty
+    else
+        return 1
+    fi
+}
+
+# Runs `tsk setup agents --yes` with the given skill selector, if any.
+run_agents_setup() {
+    setup_status=0
+    if [ -n "$setup_stdin" ]; then
+        "$tsk_bin" setup agents --yes "$@" <"$setup_stdin" || setup_status=$?
+    else
+        "$tsk_bin" setup agents --yes "$@" || setup_status=$?
+    fi
+    if [ "$setup_status" -ne 0 ]; then
+        printf '\ntsk setup agents --yes%s failed; install succeeded.\n' "${1:+ $*}" >&2
+        skills_wrap=nudge
+    fi
+}
+
 # Update path. Outdated skills are refreshed (asked on a TTY, default yes; unattended
 # otherwise) and named afterwards. Missing skills get the first-install ask only when no
 # skill is installed at all: an update never adds an agent the user did not opt into.
+# `--installed` refreshes only the skills already there, so it never adds tsk-coordinator
+# either; an older binary has no such flag and refreshes both, as it always did.
 # Returns 1 when nothing about the update path applies (no agents detected).
 # Returns 3 when the installed binary predates the probe (no `embedded` line): the caller
 # keeps the plain nudge rather than staying silent about a skill it could not inspect.
@@ -362,10 +403,10 @@ refresh_agent_skills() {
             *)
                 updated=
                 for id in $outdated; do
-                    if setup_error=$("$tsk_bin" setup "$id" </dev/null 2>&1 >/dev/null); then
+                    if setup_error=$("$tsk_bin" setup "$id" ${skill_split:+--installed} </dev/null 2>&1 >/dev/null); then
                         updated="$updated${updated:+ }$id"
                     else
-                        printf '\ntsk setup %s failed; install succeeded.\n' "$id" >&2
+                        printf '\ntsk setup %s failed; install succeeded.\n' "$id${skill_split:+ --installed}" >&2
                         [ -z "$setup_error" ] || printf '%s\n' "$setup_error" | sed 's/^/    /' >&2
                         skills_wrap=nudge
                     fi
@@ -389,6 +430,7 @@ refresh_agent_skills() {
 maybe_setup_agent_skills() {
     [ "$post_install_setup" = 1 ] || return 0
     [ -x "$tsk_bin" ] || return 0
+    probe_skill_split
     detected_ids=
     legacy_detection=1
     if [ -n "$update_mode" ]; then
@@ -412,40 +454,47 @@ maybe_setup_agent_skills() {
         return 0
     fi
 
-    answer=
     setup_stdin=
     id_list=$(printf '%s' "$detected_ids" | sed 's/ /, /g')
-    if [ -t 0 ]; then
-        printf '\n' >&2
-        printf 'Agents detected: %s. Install the tsk skill for them? [y/N] ' "$id_list" >&2
-        read -r answer || true
-    elif sh -c 'exec <>/dev/tty' 2>/dev/null; then
-        printf '\n' >&2
-        printf 'Agents detected: %s. Install the tsk skill for them? [y/N] ' "$id_list" >&2
-        read -r answer </dev/tty || true
-        setup_stdin=/dev/tty
-    else
+    if [ -z "$skill_split" ]; then
+        if ! ask_terminal "Agents detected: $id_list. Install the tsk skill for them? [y/N] "; then
+            skills_wrap=nudge
+            return 0
+        fi
+        case $answer in
+            y|Y|yes|YES)
+                printf '\nRunning tsk setup agents...\n\n'
+                run_agents_setup
+                ;;
+            *)
+                skills_wrap=nudge
+                ;;
+        esac
+        return 0
+    fi
+
+    # Two independent questions, both asked before setup runs: tsk-cli works the board,
+    # tsk-coordinator runs builder agents.
+    if ! ask_terminal "Agents detected: $id_list. Install tsk-cli, the skill for the board, for them? [y/N] "; then
         skills_wrap=nudge
         return 0
     fi
-    case $answer in
-        y|Y|yes|YES)
-            printf '\nRunning tsk setup agents...\n\n'
-            setup_status=0
-            if [ -n "$setup_stdin" ]; then
-                "$tsk_bin" setup agents --yes <"$setup_stdin" || setup_status=$?
-            else
-                "$tsk_bin" setup agents --yes || setup_status=$?
-            fi
-            if [ "$setup_status" -ne 0 ]; then
-                printf '\ntsk setup agents --yes failed; install succeeded.\n' >&2
-                skills_wrap=nudge
-            fi
-            ;;
-        *)
-            skills_wrap=nudge
-            ;;
+    cli_answer=$answer
+    ask_terminal "Install tsk-coordinator, the skill for running builder agents, for them too? [y/N] " || true
+    coordinator_answer=$answer
+    case $cli_answer in
+        y|Y|yes|YES) want_cli=1 ;;
+        *) want_cli= ; skills_wrap=nudge ;;
     esac
+    case $coordinator_answer in
+        y|Y|yes|YES) want_coordinator=1 ;;
+        *) want_coordinator= ;;
+    esac
+    if [ -n "$want_cli$want_coordinator" ]; then
+        printf '\nRunning tsk setup agents...\n\n'
+    fi
+    [ -z "$want_cli" ] || run_agents_setup --cli
+    [ -z "$want_coordinator" ] || run_agents_setup --coordinator
 }
 
 maybe_setup_herdr
