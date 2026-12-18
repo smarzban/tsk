@@ -95,33 +95,93 @@ impl Drop for OmpEnvGuard {
 }
 
 #[test]
-fn skill_dir_writes_full_skill_prints_path_exits_0() {
+fn skill_dir_writes_tsk_cli_by_default_and_tsk_coordinator_on_request() {
     let _lock = env_lock();
     let root = temp_dir("write");
     let skill_dir = root.join("skills");
-    let output = cli(&[
-        "tsk",
-        "setup",
-        "--skill-dir",
-        skill_dir.to_str().expect("utf-8"),
-    ]);
+    let dir = skill_dir.to_str().expect("utf-8");
+    let output = cli(&["tsk", "setup", "--skill-dir", dir]);
     let written = skill_dir.join("tsk-cli").join("SKILL.md");
+    let coordinator = skill_dir.join("tsk-coordinator").join("SKILL.md");
     assert_eq!(output.code, 0);
-    assert!(output.stderr.is_empty());
     assert_eq!(
         output.stdout,
-        format!(
-            "{}  (tsk-cli, tsk-coordinator)\n",
-            skill_dir.to_str().expect("utf-8")
-        ),
-        "stdout should name the skills folder and both skills"
+        format!("{dir}  (tsk-cli)\n"),
+        "stdout should name the skills folder and the skill written"
     );
-    assert!(skill_dir.join("tsk-coordinator").join("SKILL.md").exists());
+    assert_eq!(
+        output.stderr,
+        "hint: add tsk-coordinator with --coordinator, or both skills with --all\n"
+    );
+    assert!(
+        !coordinator.exists(),
+        "the default leaves tsk-coordinator out"
+    );
     assert_eq!(
         fs::read_to_string(&written).expect("read written skill"),
         skill_source()
     );
+
+    let added = cli(&["tsk", "setup", "--skill-dir", dir, "--coordinator"]);
+    assert_eq!(added.code, 0, "{added:?}");
+    assert_eq!(added.stdout, format!("{dir}  (tsk-coordinator)\n"));
+    assert!(added.stderr.is_empty(), "{added:?}");
+    assert_eq!(
+        fs::read_to_string(&coordinator).expect("coordinator"),
+        coordinator_source()
+    );
+    let both = cli(&["tsk", "setup", "--skill-dir", dir, "--all"]);
+    assert_eq!(
+        (both.code, both.stderr.as_str()),
+        (1, "tsk setup: skill-exists\n")
+    );
     let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn installed_refreshes_only_the_skills_on_disk() {
+    let _lock = env_lock();
+    let root = temp_dir("installed");
+    let skill_dir = root.join("skills");
+    let dir = skill_dir.to_str().expect("utf-8");
+    let none = cli(&["tsk", "setup", "--skill-dir", dir, "--installed"]);
+    assert_eq!(none.code, 1, "{none:?}");
+    assert!(
+        none.stderr.contains("no tsk skill installed in"),
+        "{none:?}"
+    );
+    assert!(
+        !skill_dir.exists(),
+        "--installed never writes a first skill"
+    );
+
+    let cli_skill = skill_dir.join("tsk-cli/SKILL.md");
+    fs::create_dir_all(cli_skill.parent().expect("folder")).expect("folder");
+    fs::write(&cli_skill, "---\nname: tsk-cli\nversion: 1.0.0\n---\nold\n").expect("stale");
+    let refreshed = cli(&["tsk", "setup", "--skill-dir", dir, "--installed", "--json"]);
+    assert_eq!(refreshed.code, 0, "{refreshed:?}");
+    let payload: serde_json::Value = serde_json::from_str(refreshed.stdout.trim()).expect("json");
+    assert_eq!(payload["outcome"], "updated");
+    assert_eq!(payload["skills"].as_array().map(Vec::len), Some(1));
+    assert_eq!(fs::read_to_string(&cli_skill).expect("cli"), skill_source());
+    assert!(!skill_dir.join("tsk-coordinator").exists());
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn skill_selectors_pair_only_with_an_unattended_install() {
+    for args in [
+        &["tsk", "setup", "--cli"][..],
+        &["tsk", "setup", "agents", "--all"],
+        &["tsk", "setup", "claude", "--cli", "--all"],
+        &["tsk", "setup", "claude", "--all", "--all"],
+        &["tsk", "setup", "herdr", "--coordinator"],
+        &["tsk", "setup", "--skill-states", "--installed"],
+    ] {
+        let output = cli_non_tty(args);
+        assert_eq!(output.code, 2, "{args:?}: {output:?}");
+        assert!(output.stdout.is_empty(), "{args:?}: {output:?}");
+    }
 }
 
 #[test]
@@ -303,7 +363,7 @@ fn userprofile_only_drives_windows_skill_install_and_listing() {
     std::env::set_var("USERPROFILE", &profile);
 
     let listed = cli_non_tty(&["tsk", "setup"]);
-    let installed = cli(&["tsk", "setup", "claude"]);
+    let installed = cli(&["tsk", "setup", "claude", "--all"]);
 
     match previous_home {
         Some(value) => std::env::set_var("HOME", value),
@@ -327,7 +387,7 @@ fn userprofile_only_drives_windows_skill_install_and_listing() {
         "{listed:?}"
     );
     assert!(
-        listing.contains("tsk-cli, tsk-coordinator skills"),
+        listing.contains("tsk-cli, then tsk-coordinator"),
         "{listed:?}"
     );
     assert_eq!(installed.code, 0, "{installed:?}");
@@ -372,7 +432,7 @@ fn json_emits_written_exists_or_listed() {
     let root = temp_dir("json");
     let skill_dir = root.join("skills");
     let path = skill_dir.to_str().expect("utf-8");
-    let written = cli(&["tsk", "setup", "--skill-dir", path, "--json"]);
+    let written = cli(&["tsk", "setup", "--skill-dir", path, "--all", "--json"]);
     assert_eq!(written.code, 0);
     let written_value: serde_json::Value =
         serde_json::from_str(written.stdout.trim()).expect("written json");
@@ -396,7 +456,7 @@ fn json_emits_written_exists_or_listed() {
         ])
     );
 
-    let exists = cli(&["tsk", "setup", "--skill-dir", path, "--json"]);
+    let exists = cli(&["tsk", "setup", "--skill-dir", path, "--all", "--json"]);
     assert_eq!(exists.code, 1);
     let exists_value: serde_json::Value =
         serde_json::from_str(exists.stdout.trim()).expect("exists json");
@@ -1045,7 +1105,7 @@ fn agents_yes_force_rewrites_a_current_skill() {
     assert_ne!(stale, skill_source());
     fs::write(&skill, &stale).expect("seed stale claude skill");
     fs::write(&cursor_skill, &stale).expect("seed stale cursor skill");
-    // The coordinator skill installs beside it; only both current count as current.
+    // The coordinator skill sits beside it; `--all` covers both.
     for agent in [".claude", ".cursor"] {
         let coordinator = home.join(agent).join("skills/tsk-coordinator/SKILL.md");
         fs::create_dir_all(coordinator.parent().expect("skill dir")).expect("skills dir");
@@ -1056,8 +1116,10 @@ fn agents_yes_force_rewrites_a_current_skill() {
     std::env::set_var("HOME", &home);
     std::env::set_var("PATH", root.join("empty-bin"));
     fs::create_dir_all(root.join("empty-bin")).expect("empty bin");
-    let skipped = cli_non_tty(&["tsk", "setup", "agents", "--yes", "--json"]);
-    let forced = cli_non_tty(&["tsk", "setup", "agents", "--yes", "--force", "--json"]);
+    let skipped = cli_non_tty(&["tsk", "setup", "agents", "--yes", "--all", "--json"]);
+    let forced = cli_non_tty(&[
+        "tsk", "setup", "agents", "--yes", "--all", "--force", "--json",
+    ]);
     let interactive_force = cli_non_tty(&["tsk", "setup", "agents", "--force"]);
     match previous_home {
         Some(value) => std::env::set_var("HOME", value),
@@ -1115,6 +1177,9 @@ fn agents_yes_json_is_machine_readable() {
     std::env::set_var("PATH", root.join("empty-bin"));
     fs::create_dir_all(root.join("empty-bin")).expect("empty bin");
     let output = cli_non_tty(&["tsk", "setup", "agents", "--yes", "--json"]);
+    let probe = cli_non_tty(&["tsk", "setup", "--skill-states"]);
+    let refresh = cli_non_tty(&["tsk", "setup", "agents", "--yes", "--installed", "--json"]);
+    let text = cli_non_tty(&["tsk", "setup", "agents", "--yes", "--coordinator"]);
     match previous_home {
         Some(value) => std::env::set_var("HOME", value),
         None => std::env::remove_var("HOME"),
@@ -1128,11 +1193,32 @@ fn agents_yes_json_is_machine_readable() {
         serde_json::from_str(output.stdout.trim()).expect("batch json");
     assert_eq!(payload["outcome"], "batch");
     assert_eq!(payload["applied"][0]["id"], "claude");
+    assert!(output.stderr.is_empty(), "no hint with --json: {output:?}");
     let skills = payload["applied"][0]["skills"].as_array().expect("skills");
-    assert_eq!(skills.len(), 2, "{payload}");
-    assert!(skills[1]
+    assert_eq!(skills.len(), 1, "tsk-cli only by default: {payload}");
+    assert!(skills[0]
         .as_str()
-        .is_some_and(|path| path.contains("tsk-coordinator")));
+        .is_some_and(|path| path.contains("tsk-cli")));
+    // tsk-coordinator left out: the agent is current, and --installed adds nothing.
+    assert!(
+        probe
+            .stdout
+            .lines()
+            .any(|line| line.starts_with("claude\tcurrent\t")),
+        "{probe:?}"
+    );
+    let refresh: serde_json::Value =
+        serde_json::from_str(refresh.stdout.trim()).expect("refresh json");
+    assert_eq!(refresh["outcome"], "current", "{refresh}");
+    assert_eq!(refresh["skipped_current"], serde_json::json!(["claude"]));
+    assert_eq!(text.code, 0, "{text:?}");
+    assert!(
+        text.stdout.ends_with("  (tsk-coordinator)\n") && text.stderr.is_empty(),
+        "{text:?}"
+    );
+    assert!(home
+        .join(".claude/skills/tsk-coordinator/SKILL.md")
+        .exists());
     let _ = fs::remove_dir_all(root);
 }
 
@@ -1461,8 +1547,8 @@ fn coordinator_symlinks_block_the_agent_and_setup_refuses_them() {
     std::env::set_var("HOME", &home);
     std::env::set_var("PATH", root.join("empty-bin"));
     let probe = cli_non_tty(&["tsk", "setup", "--skill-states"]);
-    let cursor = cli_non_tty(&["tsk", "setup", "cursor"]);
-    let grok = cli_non_tty(&["tsk", "setup", "grok", "--force"]);
+    let cursor = cli_non_tty(&["tsk", "setup", "cursor", "--all"]);
+    let grok = cli_non_tty(&["tsk", "setup", "grok", "--coordinator", "--force"]);
     match previous_home {
         Some(value) => std::env::set_var("HOME", value),
         None => std::env::remove_var("HOME"),
@@ -1481,7 +1567,7 @@ fn coordinator_symlinks_block_the_agent_and_setup_refuses_them() {
             .split('\t')
             .collect();
         assert_eq!(row[1], "blocked-symlink", "{row:?}");
-        assert!(row[3].ends_with("tsk-cli/SKILL.md"), "{row:?}");
+        assert!(row[3].ends_with("tsk-coordinator/SKILL.md"), "{row:?}");
     }
     for output in [&cursor, &grok] {
         assert_ne!(output.code, 0, "{output:?}");
@@ -1516,7 +1602,7 @@ fn setup_json_lists_each_skill_per_agent() {
     std::env::set_var("USERPROFILE", &home);
     std::env::set_var("PATH", root.join("empty-bin"));
     let before = cli_non_tty(&["tsk", "setup", "--json"]);
-    let install = cli_non_tty(&["tsk", "setup", "cursor"]);
+    let install = cli_non_tty(&["tsk", "setup", "cursor", "--all"]);
     let after = cli_non_tty(&["tsk", "setup", "--json"]);
     match previous_home {
         Some(value) => std::env::set_var("HOME", value),

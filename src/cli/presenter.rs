@@ -3582,7 +3582,7 @@ pub fn setup_help() -> CliOutput {
             .lines()
             .map(|line| line.trim_start_matches("usage:").trim().to_string())
             .collect(),
-        purpose: "Register tsk with Herdr or Rex, or install the agent skill. On a terminal, bare tsk setup offers the skill to every detected agent.".into(),
+        purpose: "Register tsk with Herdr or Rex, or install the agent skills: tsk-cli works the board, tsk-coordinator runs builder agents. On a terminal, bare tsk setup asks about each skill for every detected agent.".into(),
         groups: vec![
             group(
                 "Actions",
@@ -3594,15 +3594,24 @@ pub fn setup_help() -> CliOutput {
                     ),
                     (
                         "agents",
-                        "install or update both skills for every detected agent",
+                        "install or update the skills for every detected agent",
                     ),
                     (
                         "<agent>",
-                        "install both skills for claude, pi, omp, cursor, grok, codex, or opencode",
+                        "install the skills for claude, pi, omp, cursor, grok, codex, or opencode",
                     ),
+                    ("--skill-dir <path>", "install the skills under <path>"),
+                ],
+            ),
+            group(
+                "Skills",
+                &[
+                    ("--cli", "tsk-cli only, the default"),
+                    ("--coordinator", "tsk-coordinator only"),
+                    ("--all", "both skills"),
                     (
-                        "--skill-dir <path>",
-                        "install both skills under <path>: tsk-cli and tsk-coordinator",
+                        "--installed",
+                        "refresh only the skills already installed, never adding one",
                     ),
                 ],
             ),
@@ -3644,10 +3653,12 @@ pub fn setup_help() -> CliOutput {
             "tsk setup herdr".into(),
             "tsk setup rex --board-key ctrl+b>t".into(),
             "tsk setup agents --yes".into(),
-            "tsk setup claude".into(),
+            "tsk setup claude --all".into(),
+            "tsk setup codex --installed".into(),
         ],
         refusals: vec![
             "skill-exists: the installed skill already has this version".into(),
+            "--installed with no tsk skill installed there".into(),
             "a symlinked skills root, skill folder, or skill file".into(),
             "Herdr setup failed".into(),
             "Rex setup failed, or a key is taken and the terminal cannot ask".into(),
@@ -3759,10 +3770,11 @@ pub fn setup_agent_written(
     target: &crate::setup_agent::Target,
     outcome: &crate::setup_agent::InstallOutcome,
     json: bool,
+    hint: bool,
 ) -> CliOutput {
     if json {
         let mut payload =
-            setup_agent_payload(outcome.kind(), Some(target.name()), Some(outcome.path()));
+            setup_agent_payload(outcome.kind(), Some(target.name()), Some(&outcome.path()));
         payload["skills_root"] = outcome.skills_root().display().to_string().into();
         payload["skills"] = skill_paths_json(outcome);
         return CliOutput {
@@ -3773,8 +3785,17 @@ pub fn setup_agent_written(
     }
     CliOutput {
         stdout: format!("{}\n", installed_skills_text(outcome)),
-        stderr: String::new(),
+        stderr: coordinator_hint(hint),
         code: 0,
+    }
+}
+
+/// After a default run that left tsk-coordinator out: how to add it.
+fn coordinator_hint(hint: bool) -> String {
+    if hint {
+        "hint: add tsk-coordinator with --coordinator, or both skills with --all\n".into()
+    } else {
+        String::new()
     }
 }
 
@@ -3793,7 +3814,11 @@ pub fn setup_agent_exists(
     }
 }
 
-pub fn setup_agent_batch(result: crate::setup_agent::BatchResult, json: bool) -> CliOutput {
+pub fn setup_agent_batch(
+    result: crate::setup_agent::BatchResult,
+    json: bool,
+    hint: bool,
+) -> CliOutput {
     if json {
         let payload = serde_json::json!({
             "outcome": if result.declined {
@@ -3813,6 +3838,7 @@ pub fn setup_agent_batch(result: crate::setup_agent::BatchResult, json: bool) ->
                 "skills": skill_paths_json(outcome),
             })).collect::<Vec<_>>(),
             "skipped_current": result.skipped_current,
+            "not_installed": result.not_installed,
             "blocked": result.blocked,
             "declined": result.declined,
             "none_detected": result.none_detected,
@@ -3833,6 +3859,9 @@ pub fn setup_agent_batch(result: crate::setup_agent::BatchResult, json: bool) ->
     for id in &result.skipped_current {
         stdout.push_str(&format!("    {id:<8} current\n"));
     }
+    for id in &result.not_installed {
+        stdout.push_str(&format!("    {id:<8} not installed\n"));
+    }
     for id in &result.blocked {
         stdout.push_str(&format!("    {id:<8} blocked (symlink)\n"));
     }
@@ -3841,7 +3870,11 @@ pub fn setup_agent_batch(result: crate::setup_agent::BatchResult, json: bool) ->
     }
     CliOutput {
         stdout,
-        stderr: batch_blocked_error(&result.blocked),
+        stderr: format!(
+            "{}{}",
+            coordinator_hint(hint),
+            batch_blocked_error(&result.blocked)
+        ),
         code: u8::from(!result.blocked.is_empty()),
     }
 }
@@ -3862,7 +3895,7 @@ fn installed_skills_text(outcome: &crate::setup_agent::InstallOutcome) -> String
     format!(
         "{}  ({})",
         terminal_text(&outcome.skills_root().display().to_string()),
-        crate::setup_agent::skill_names()
+        outcome.skill_names()
     )
 }
 
@@ -4298,10 +4331,13 @@ mod tests {
 
     #[test]
     fn setup_agent_written_escapes_the_printed_path() {
-        let outcome = crate::setup_agent::InstallOutcome::Written(PathBuf::from(
-            "/home/box/.claude/skills\u{001b}]0;x\u{0007}/tsk-cli/SKILL.md",
-        ));
-        let output = setup_agent_written(&crate::setup_agent::Target::Claude, &outcome, false);
+        let outcome = crate::setup_agent::InstallOutcome {
+            root: PathBuf::from("/home/box/.claude/skills\u{001b}]0;x\u{0007}"),
+            written: vec![("tsk-cli", false), ("tsk-coordinator", false)],
+            missing: Vec::new(),
+        };
+        let output =
+            setup_agent_written(&crate::setup_agent::Target::Claude, &outcome, false, false);
         assert!(!output.stdout.contains('\u{001b}'), "{:?}", output.stdout);
         assert!(!output.stdout.contains('\u{0007}'), "{:?}", output.stdout);
         assert!(output
@@ -4314,20 +4350,26 @@ mod tests {
         let result = crate::setup_agent::BatchResult {
             applied: vec![(
                 "pi".into(),
-                crate::setup_agent::InstallOutcome::Written(PathBuf::from(
-                    "/home/box/.pi/agent/skills/tsk-cli/SKILL.md",
-                )),
+                crate::setup_agent::InstallOutcome {
+                    root: PathBuf::from("/home/box/.pi/agent/skills"),
+                    written: vec![("tsk-cli", false)],
+                    missing: vec!["tsk-coordinator"],
+                },
             )],
             skipped_current: vec!["cursor".into()],
+            not_installed: vec!["omp".into()],
             blocked: vec!["grok".into()],
             declined: false,
             none_detected: false,
         };
-        let output = setup_agent_batch(result, false);
+        let output = setup_agent_batch(result, false, true);
         assert_eq!(
             output.stdout,
-            "    pi       /home/box/.pi/agent/skills  (tsk-cli, tsk-coordinator)\n    cursor   current\n    grok     blocked (symlink)\n"
+            "    pi       /home/box/.pi/agent/skills  (tsk-cli)\n    cursor   current\n    omp      not installed\n    grok     blocked (symlink)\n"
         );
+        assert!(output.stderr.starts_with(
+            "hint: add tsk-coordinator with --coordinator, or both skills with --all\n"
+        ));
     }
 
     #[test]
@@ -4335,16 +4377,19 @@ mod tests {
         let result = crate::setup_agent::BatchResult {
             applied: vec![(
                 "cursor".into(),
-                crate::setup_agent::InstallOutcome::Written(PathBuf::from(
-                    "/home/box/.cursor/skills\u{1b}]0;x\u{7}/tsk-cli/SKILL.md",
-                )),
+                crate::setup_agent::InstallOutcome {
+                    root: PathBuf::from("/home/box/.cursor/skills\u{1b}]0;x\u{7}"),
+                    written: vec![("tsk-cli", false)],
+                    missing: Vec::new(),
+                },
             )],
             skipped_current: Vec::new(),
+            not_installed: Vec::new(),
             blocked: Vec::new(),
             declined: false,
             none_detected: false,
         };
-        let output = setup_agent_batch(result, false);
+        let output = setup_agent_batch(result, false, false);
         assert!(!output.stdout.contains('\u{1b}'), "{:?}", output.stdout);
         assert!(!output.stdout.contains('\u{7}'), "{:?}", output.stdout);
         assert!(output.stdout.contains("\\u{001b}]0;x\\u{0007}"));

@@ -935,14 +935,26 @@ fn run_setup<R: Read>(args: Vec<String>, stdin: &mut R, stdin_is_tty: bool) -> C
             let mut reader = std::io::BufReader::new(stdin);
             let mut stderr = std::io::stderr();
             match crate::setup_agent::run_interactive_batch(&mut reader, &mut stderr, interactive) {
-                Ok(result) => presenter::setup_agent_batch(result, json),
+                Ok(result) => presenter::setup_agent_batch(result, json, false),
                 Err(crate::setup_agent::Error::Usage(reason)) => presenter::setup_error(&reason, 2),
                 Err(error) => presenter::setup_error(&error.to_string(), 1),
             }
         }
-        Ok(crate::setup_agent::Command::AgentsYes { json, force }) => {
-            match crate::setup_agent::install_detected(force) {
-                Ok(result) => presenter::setup_agent_batch(result, json),
+        Ok(crate::setup_agent::Command::AgentsYes {
+            json,
+            force,
+            select,
+        }) => {
+            let selection = crate::setup_agent::Selection::or_default(select);
+            match crate::setup_agent::install_detected(force, selection) {
+                Ok(result) => {
+                    let hint = select.is_none()
+                        && result
+                            .applied
+                            .iter()
+                            .any(|(_, outcome)| outcome.lacks_coordinator());
+                    presenter::setup_agent_batch(result, json, hint)
+                }
                 Err(crate::setup_agent::Error::Usage(reason)) => presenter::setup_error(&reason, 2),
                 Err(error) => presenter::setup_error(&error.to_string(), 1),
             }
@@ -959,8 +971,16 @@ fn run_setup<R: Read>(args: Vec<String>, stdin: &mut R, stdin_is_tty: bool) -> C
             target,
             force,
             json,
-        }) => match crate::setup_agent::install(&target, force) {
-            Ok(outcome) => presenter::setup_agent_written(&target, &outcome, json),
+            select,
+        }) => match crate::setup_agent::install(
+            &target,
+            force,
+            crate::setup_agent::Selection::or_default(select),
+        ) {
+            Ok(outcome) => {
+                let hint = select.is_none() && outcome.lacks_coordinator();
+                presenter::setup_agent_written(&target, &outcome, json, hint)
+            }
             Err(crate::setup_agent::Error::Exists(path)) => {
                 presenter::setup_agent_exists(&target, &path, json)
             }

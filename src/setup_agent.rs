@@ -12,8 +12,8 @@ const SKILL_FOLDER: &str = "tsk-cli";
 const COORDINATOR_FOLDER: &str = "tsk-coordinator";
 const SKILL_FILE: &str = "SKILL.md";
 
-/// Every skill `tsk setup` installs, tsk-cli first. They share one `version:` and install
-/// as one unit, so the installer probes keep one row per agent, keyed on tsk-cli.
+/// Every skill `tsk setup` installs, tsk-cli first. They share one `version:` but install
+/// separately (`Selection`); the installer probes keep one row per agent.
 const SKILLS: [(&str, &str); 2] = [
     (SKILL_FOLDER, SKILL_MD),
     (COORDINATOR_FOLDER, COORDINATOR_MD),
@@ -22,10 +22,11 @@ const SKILLS: [(&str, &str); 2] = [
 pub const USAGE: &str = "usage: tsk setup [--json]
        tsk setup herdr [--check]
        tsk setup rex [--check] [--board-key <key>] [--capture-key <key>]
-       tsk setup agents [--yes [--force]] [--json]
-       tsk setup <agent> [--force] [--json]
-       tsk setup --skill-dir <path> [--force] [--json]
-       tsk setup --detected-ids | --skill-states";
+       tsk setup agents [--yes [<skills>] [--force]] [--json]
+       tsk setup <agent> [<skills>] [--force] [--json]
+       tsk setup --skill-dir <path> [<skills>] [--force] [--json]
+       tsk setup --detected-ids | --skill-states
+       <skills>: --cli | --coordinator | --all | --installed";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Target {
@@ -109,62 +110,101 @@ pub struct AgentStatus {
     pub skill_path: PathBuf,
     pub present: bool,
     pub installed_version: Option<String>,
-    /// Blocked when any skill is, missing when the tsk skill is, current only when all are.
+    /// Blocked when any skill is, missing when none is installed, outdated when an
+    /// installed one is, else current: a skill left out never makes the agent outdated.
     pub state: SkillState,
     pub skills: Vec<SkillFileStatus>,
 }
 
+/// Which skills one setup run installs or refreshes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Selection {
+    /// tsk-cli only, the default.
+    Cli,
+    /// tsk-coordinator only.
+    Coordinator,
+    /// Both skills.
+    All,
+    /// Only the skills already on disk: an update never adds one the user left out.
+    Installed,
+}
+
+impl Selection {
+    fn flag(arg: &str) -> Option<Self> {
+        match arg {
+            "--cli" => Some(Self::Cli),
+            "--coordinator" => Some(Self::Coordinator),
+            "--all" => Some(Self::All),
+            "--installed" => Some(Self::Installed),
+            _ => None,
+        }
+    }
+
+    /// `None` is no selector flag: tsk-cli only, with a hint about the other skill.
+    pub fn or_default(select: Option<Self>) -> Self {
+        select.unwrap_or(Self::Cli)
+    }
+}
+
+/// One install: the skills it wrote under `root`, and the skills still absent there.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum InstallOutcome {
-    Written(PathBuf),
-    Updated {
-        path: PathBuf,
-        previous: Option<String>,
-    },
+pub struct InstallOutcome {
+    pub root: PathBuf,
+    /// Each skill written, in install order, and whether it replaced a file.
+    pub written: Vec<(&'static str, bool)>,
+    /// Skills not on disk after this run, because the selection left them out.
+    pub missing: Vec<&'static str>,
 }
 
 impl InstallOutcome {
-    pub fn path(&self) -> &Path {
-        match self {
-            Self::Written(path) => path,
-            Self::Updated { path, .. } => path,
-        }
+    /// The first skill written: tsk-cli whenever this run wrote it.
+    pub fn path(&self) -> PathBuf {
+        let name = self.written.first().map_or(SKILL_FOLDER, |(name, _)| name);
+        self.root.join(name).join(SKILL_FILE)
     }
 
     pub fn kind(&self) -> &'static str {
-        match self {
-            Self::Written(_) => "written",
-            Self::Updated { .. } => "updated",
+        if self.written.iter().any(|(_, replaced)| *replaced) {
+            "updated"
+        } else {
+            "written"
         }
     }
 
-    /// The skills directory holding every installed skill: `path()` is always
-    /// `<root>/tsk-cli/SKILL.md`.
+    /// The skills directory holding every written skill.
     pub fn skills_root(&self) -> &Path {
-        self.path()
-            .parent()
-            .and_then(Path::parent)
-            .unwrap_or_else(|| self.path())
+        &self.root
     }
 
-    /// Each installed skill file, tsk-cli first.
+    /// Each written skill file, tsk-cli first.
     pub fn skill_paths(&self) -> Vec<PathBuf> {
-        SKILLS
+        self.written
             .iter()
-            .map(|(name, _)| self.skills_root().join(name).join(SKILL_FILE))
+            .map(|(name, _)| self.root.join(name).join(SKILL_FILE))
             .collect()
     }
-}
 
-/// The installed skills by name, for human output: `tsk-cli, tsk-coordinator`.
-pub fn skill_names() -> String {
-    SKILLS.map(|(name, _)| name).join(", ")
+    /// The written skills by name, for human output: `tsk-cli, tsk-coordinator`.
+    pub fn skill_names(&self) -> String {
+        self.written
+            .iter()
+            .map(|(name, _)| *name)
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
+    /// tsk-coordinator is still absent: the default run suggests `--coordinator`.
+    pub fn lacks_coordinator(&self) -> bool {
+        self.missing.contains(&COORDINATOR_FOLDER)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BatchResult {
     pub applied: Vec<(String, InstallOutcome)>,
     pub skipped_current: Vec<String>,
+    /// With `--installed`: agents with no tsk skill on disk, left alone.
+    pub not_installed: Vec<String>,
     pub blocked: Vec<String>,
     pub declined: bool,
     pub none_detected: bool,
@@ -187,6 +227,7 @@ pub enum Command {
     AgentsYes {
         json: bool,
         force: bool,
+        select: Option<Selection>,
     },
     Herdr,
     /// Installer probe: whether `init.lua` loads the managed `tsk.lua`.
@@ -196,6 +237,7 @@ pub enum Command {
         target: Target,
         force: bool,
         json: bool,
+        select: Option<Selection>,
     },
 }
 
@@ -203,6 +245,8 @@ pub enum Command {
 pub enum Error {
     Usage(String),
     Exists(PathBuf),
+    /// `--installed` found no tsk skill under this skills root.
+    NotInstalled(PathBuf),
     Symlink(PathBuf),
     Home,
     Io(String),
@@ -215,6 +259,7 @@ impl fmt::Display for Error {
         match self {
             Self::Usage(reason) => write!(f, "{reason}"),
             Self::Exists(_) => write!(f, "skill-exists"),
+            Self::NotInstalled(root) => write!(f, "no tsk skill installed in {}", root.display()),
             Self::Symlink(path) => write!(f, "refusing symlink: {}", path.display()),
             Self::Home => {
                 #[cfg(windows)]
@@ -234,7 +279,7 @@ impl fmt::Display for Error {
 
 pub fn parse(args: &[String]) -> Result<Command, Error> {
     let tail = args.get(2..).unwrap_or(&[]);
-    if tail.iter().any(|arg| arg == "--help") {
+    if tail.iter().any(|arg| arg == "--help" || arg == "-h") {
         return Ok(Command::Help);
     }
 
@@ -250,6 +295,7 @@ pub fn parse(args: &[String]) -> Result<Command, Error> {
     let mut check = false;
     let mut agents: Vec<Target> = Vec::new();
     let mut skill_dir: Option<PathBuf> = None;
+    let mut select: Option<Selection> = None;
     let mut index = 0;
     while index < tail.len() {
         let arg = tail[index].as_str();
@@ -296,6 +342,12 @@ pub fn parse(args: &[String]) -> Result<Command, Error> {
             "--detected-ids" => detected_ids = true,
             "--skill-states" => skill_states = true,
             "--check" => check = true,
+            flag if Selection::flag(flag).is_some() => {
+                if select.is_some() {
+                    return Err(usage());
+                }
+                select = Selection::flag(flag);
+            }
             "--skill-dir" => {
                 index += 1;
                 let Some(value) = tail.get(index) else {
@@ -319,6 +371,11 @@ pub fn parse(args: &[String]) -> Result<Command, Error> {
     }
 
     let key_flags = rex_options.board_key.is_some() || rex_options.capture_key.is_some();
+    // A skill selector only pairs with a run that installs without asking.
+    let named = agents.len() + usize::from(skill_dir.is_some());
+    if select.is_some() && (rex || herdr || detected_ids || skill_states || !(yes || named > 0)) {
+        return Err(usage());
+    }
     if rex {
         if herdr
             || agents_cmd
@@ -362,7 +419,6 @@ pub fn parse(args: &[String]) -> Result<Command, Error> {
         });
     }
 
-    let named = agents.len() + usize::from(skill_dir.is_some());
     if herdr {
         if named > 0 || force || json || yes || agents_cmd {
             return Err(usage());
@@ -381,7 +437,11 @@ pub fn parse(args: &[String]) -> Result<Command, Error> {
             return Err(usage());
         }
         if yes {
-            return Ok(Command::AgentsYes { json, force });
+            return Ok(Command::AgentsYes {
+                json,
+                force,
+                select,
+            });
         }
         // `--force` is an unattended intent: it only pairs with `--yes`.
         if force {
@@ -410,6 +470,7 @@ pub fn parse(args: &[String]) -> Result<Command, Error> {
         target,
         force,
         json,
+        select,
     })
 }
 
@@ -473,19 +534,30 @@ fn normalize_version(raw: &str) -> Option<String> {
     Some(format!("{major}.{minor}.{patch}"))
 }
 
-pub fn install(target: &Target, force: bool) -> Result<InstallOutcome, Error> {
+pub fn install(target: &Target, force: bool, select: Selection) -> Result<InstallOutcome, Error> {
     let root = target.skills_root()?;
     if root.as_os_str().is_empty() {
         return Err(usage());
     }
     refuse_symlink(&root)?;
     let embedded = embedded_skill_version();
-    // `Some(installed version)` when the tsk skill file was already there.
-    let mut previous: Option<Option<String>> = None;
+    let mut considered = Vec::new();
+    let mut missing = Vec::new();
     let mut pending = Vec::new();
-    for (index, (name, contents)) in SKILLS.into_iter().enumerate() {
+    for (name, contents) in SKILLS {
         let folder = root.join(name);
         let dest = folder.join(SKILL_FILE);
+        let wanted = match select {
+            Selection::Cli => name == SKILL_FOLDER,
+            Selection::Coordinator => name == COORDINATOR_FOLDER,
+            Selection::All | Selection::Installed => true,
+        };
+        if !wanted {
+            if !path_present(&dest)? {
+                missing.push(name);
+            }
+            continue;
+        }
         refuse_symlink(&folder)?;
         refuse_symlink(&dest)?;
         let installed = if path_present(&dest)? {
@@ -494,33 +566,37 @@ pub fn install(target: &Target, force: bool) -> Result<InstallOutcome, Error> {
         } else {
             None
         };
-        let current = matches!(&installed, Some(Some(version)) if *version == embedded);
-        if index == 0 {
-            previous = installed;
+        if installed.is_none() && select == Selection::Installed {
+            missing.push(name);
+            continue;
         }
+        considered.push(name);
+        let current = matches!(&installed, Some(Some(version)) if *version == embedded);
         if force || !current {
-            pending.push((folder, dest, contents));
+            pending.push((name, folder, dest, contents, installed.is_some()));
         }
     }
-    let primary = root.join(SKILL_FOLDER).join(SKILL_FILE);
+    let Some(first) = considered.first() else {
+        return Err(Error::NotInstalled(root));
+    };
     if pending.is_empty() {
-        return Err(Error::Exists(primary));
+        return Err(Error::Exists(root.join(first).join(SKILL_FILE)));
     }
 
-    for (folder, dest, contents) in pending {
+    let mut written = Vec::new();
+    for (name, folder, dest, contents, replaced) in pending {
         fs::create_dir_all(&folder).map_err(io_error)?;
         refuse_symlink(&root)?;
         refuse_symlink(&folder)?;
         refuse_symlink(&dest)?;
         write_replace(&folder, &dest, contents)?;
+        written.push((name, replaced));
     }
-    match previous {
-        Some(previous) => Ok(InstallOutcome::Updated {
-            path: primary,
-            previous,
-        }),
-        None => Ok(InstallOutcome::Written(primary)),
-    }
+    Ok(InstallOutcome {
+        root,
+        written,
+        missing,
+    })
 }
 
 pub fn detect() -> Result<Vec<AgentStatus>, Error> {
@@ -564,33 +640,42 @@ fn detect_with_search(search: &CliSearchPath) -> Result<Vec<AgentStatus>, Error>
                 state,
             });
         }
-        let primary = &skills[0];
-        let state = if skills
+        let state = agent_state(&skills);
+        // The probe row names the skill that decided the state: the blocked or outdated
+        // one, else the first installed, else tsk-cli.
+        let shown = skills
             .iter()
-            .any(|skill| skill.state == SkillState::Blocked)
-        {
-            SkillState::Blocked
-        } else if primary.state == SkillState::Missing {
-            SkillState::Missing
-        } else if skills
-            .iter()
-            .all(|skill| skill.state == SkillState::Current)
-        {
-            SkillState::Current
+            .find(|skill| skill.state == state)
+            .unwrap_or(&skills[0]);
+        let (skill_path, installed_version) = if state == SkillState::Missing {
+            (skill_path, None)
         } else {
-            SkillState::Outdated
+            (shown.path.clone(), shown.installed_version.clone())
         };
         out.push(AgentStatus {
             id: target.name().to_string(),
             skills_root,
             skill_path,
             present: true,
-            installed_version: primary.installed_version.clone(),
+            installed_version,
             state,
             skills,
         });
     }
     Ok(out)
+}
+
+fn agent_state(skills: &[SkillFileStatus]) -> SkillState {
+    let any = |state| skills.iter().any(|skill| skill.state == state);
+    if any(SkillState::Blocked) {
+        SkillState::Blocked
+    } else if any(SkillState::Outdated) {
+        SkillState::Outdated
+    } else if any(SkillState::Current) {
+        SkillState::Current
+    } else {
+        SkillState::Missing
+    }
 }
 
 pub fn detected_ids() -> Result<Vec<String>, Error> {
@@ -624,43 +709,30 @@ pub fn skill_states_text() -> Result<String, Error> {
     Ok(out)
 }
 
-pub fn install_detected(force: bool) -> Result<BatchResult, Error> {
+pub fn install_detected(force: bool, select: Selection) -> Result<BatchResult, Error> {
     let detected = detect()?;
-    if detected.is_empty() {
-        return Ok(BatchResult {
-            applied: Vec::new(),
-            skipped_current: Vec::new(),
-            blocked: Vec::new(),
-            declined: false,
-            none_detected: true,
-        });
-    }
-    let mut applied = Vec::new();
-    let mut skipped_current = Vec::new();
-    let mut blocked = Vec::new();
+    let mut result = BatchResult {
+        applied: Vec::new(),
+        skipped_current: Vec::new(),
+        not_installed: Vec::new(),
+        blocked: Vec::new(),
+        declined: false,
+        none_detected: detected.is_empty(),
+    };
     for status in detected {
         if status.state == SkillState::Blocked {
-            blocked.push(status.id);
-            continue;
-        }
-        if !force && status.state == SkillState::Current {
-            skipped_current.push(status.id);
+            result.blocked.push(status.id);
             continue;
         }
         let target = named_target(&status.id)?;
-        match install(&target, force) {
-            Ok(outcome) => applied.push((status.id, outcome)),
-            Err(Error::Exists(_)) => skipped_current.push(status.id),
+        match install(&target, force, select) {
+            Ok(outcome) => result.applied.push((status.id, outcome)),
+            Err(Error::Exists(_)) => result.skipped_current.push(status.id),
+            Err(Error::NotInstalled(_)) => result.not_installed.push(status.id),
             Err(error) => return Err(error),
         }
     }
-    Ok(BatchResult {
-        applied,
-        skipped_current,
-        blocked,
-        declined: false,
-        none_detected: false,
-    })
+    Ok(result)
 }
 
 pub fn run_interactive_batch(
@@ -671,6 +743,31 @@ pub fn run_interactive_batch(
     run_interactive_batch_with_search(reader, writer, interactive, &CliSearchPath::from_env())
 }
 
+/// One skill's state in the detected-agents listing: `tsk-cli v1.8.0 → v1.9.0`.
+fn skill_detail(skill: &SkillFileStatus, embedded: &str) -> String {
+    let state = match skill.state {
+        SkillState::Missing => "not installed".to_string(),
+        SkillState::Current => format!("current v{embedded}"),
+        SkillState::Outdated => match &skill.installed_version {
+            Some(v) if v != embedded => format!("v{v} → v{embedded}"),
+            _ => format!("update to v{embedded}"),
+        },
+        SkillState::Blocked => "blocked (symlink)".to_string(),
+    };
+    format!("{} {state}", skill.name)
+}
+
+/// Asks one `[y/N]` question; end of input is `Error::Ended`.
+fn ask(reader: &mut impl BufRead, writer: &mut impl Write, question: &str) -> Result<bool, Error> {
+    let _ = write!(writer, "{question}");
+    let _ = writer.flush();
+    let mut line = String::new();
+    if reader.read_line(&mut line).map_err(io_error)? == 0 {
+        return Err(Error::Ended);
+    }
+    Ok(matches!(line.trim(), "y" | "Y" | "yes" | "YES"))
+}
+
 fn run_interactive_batch_with_search(
     reader: &mut impl BufRead,
     writer: &mut impl Write,
@@ -678,35 +775,37 @@ fn run_interactive_batch_with_search(
     search: &CliSearchPath,
 ) -> Result<BatchResult, Error> {
     let detected = detect_with_search(search)?;
+    let mut result = BatchResult {
+        applied: Vec::new(),
+        skipped_current: Vec::new(),
+        not_installed: Vec::new(),
+        blocked: Vec::new(),
+        declined: false,
+        none_detected: detected.is_empty(),
+    };
     if detected.is_empty() {
         let _ = write!(writer, "{}", list_text());
         let _ = writeln!(
             writer,
             "\nNo agent skill roots detected.\nRun `tsk setup herdr` to register the Herdr plugin."
         );
-        return Ok(BatchResult {
-            applied: Vec::new(),
-            skipped_current: Vec::new(),
-            blocked: Vec::new(),
-            declined: false,
-            none_detected: true,
-        });
+        return Ok(result);
     }
 
     let embedded = embedded_skill_version();
     let _ = writeln!(writer, "Detected agents:");
-    let mut needs_work = Vec::new();
-    let mut current = Vec::new();
-    let mut blocked = Vec::new();
+    // Per skill (tsk-cli, then tsk-coordinator): the agents it is missing or outdated on.
+    let mut needs: [Vec<String>; 2] = [Vec::new(), Vec::new()];
     for status in &detected {
-        let detail = match status.state {
-            SkillState::Missing => "not installed".to_string(),
-            SkillState::Current => format!("current v{embedded}"),
-            SkillState::Outdated => match &status.installed_version {
-                Some(v) if *v != embedded => format!("v{v} → v{embedded}"),
-                _ => format!("update to v{embedded}"),
-            },
-            SkillState::Blocked => "blocked (symlink)".to_string(),
+        let detail = if status.state == SkillState::Blocked {
+            "blocked (symlink)".to_string()
+        } else {
+            status
+                .skills
+                .iter()
+                .map(|skill| skill_detail(skill, &embedded))
+                .collect::<Vec<_>>()
+                .join(", ")
         };
         let _ = writeln!(
             writer,
@@ -714,77 +813,76 @@ fn run_interactive_batch_with_search(
             status.id,
             crate::ui::terminal_text(&status.skills_root.display().to_string())
         );
-        match status.state {
-            SkillState::Missing | SkillState::Outdated => needs_work.push(status.id.clone()),
-            SkillState::Current => current.push(status.id.clone()),
-            SkillState::Blocked => blocked.push(status.id.clone()),
+        if status.state == SkillState::Blocked {
+            result.blocked.push(status.id.clone());
+            continue;
+        }
+        for (slot, skill) in needs.iter_mut().zip(&status.skills) {
+            if matches!(skill.state, SkillState::Missing | SkillState::Outdated) {
+                slot.push(status.id.clone());
+            }
+        }
+        if needs.iter().all(|slot| slot.last() != Some(&status.id)) {
+            result.skipped_current.push(status.id.clone());
         }
     }
 
-    if needs_work.is_empty() {
+    if needs.iter().all(Vec::is_empty) {
         let _ = writeln!(
             writer,
             "All detected agent skills are current (v{embedded})."
         );
-        return Ok(BatchResult {
-            applied: Vec::new(),
-            skipped_current: current,
-            blocked,
-            declined: false,
-            none_detected: false,
-        });
+        return Ok(result);
     }
 
     if !interactive {
         let _ = writeln!(
             writer,
-            "Skipping agent skill setup (no TTY). Run:\n  tsk setup\nor:\n  tsk setup agents --yes"
+            "Skipping agent skill setup (no TTY). Run:\n  tsk setup\nor:\n  tsk setup agents --yes --all"
         );
-        return Ok(BatchResult {
-            applied: Vec::new(),
-            skipped_current: current,
-            blocked,
-            declined: true,
-            none_detected: false,
-        });
+        result.declined = true;
+        return Ok(result);
     }
 
-    let list = needs_work.join(", ");
-    let _ = write!(
-        writer,
-        "Install or update the tsk skills ({}) for {list}? [y/N] ",
-        skill_names()
-    );
-    let _ = writer.flush();
-    let mut line = String::new();
-    if reader.read_line(&mut line).map_err(io_error)? == 0 {
-        return Err(Error::Ended);
+    // Two independent questions, both asked before anything is written.
+    let mut answers = [false, false];
+    for ((answer, slot), (name, _)) in answers.iter_mut().zip(&needs).zip(SKILLS) {
+        if !slot.is_empty() {
+            *answer = ask(
+                reader,
+                writer,
+                &format!("Install or update {name} for {}? [y/N] ", slot.join(", ")),
+            )?;
+        }
     }
-    let answer = line.trim();
-    if !matches!(answer, "y" | "Y" | "yes" | "YES") {
-        let _ = writeln!(writer, "Skipped agent skill setup. Run later:\n  tsk setup");
-        return Ok(BatchResult {
-            applied: Vec::new(),
-            skipped_current: current,
-            blocked,
-            declined: true,
-            none_detected: false,
-        });
+    for ((answer, slot), (name, _)) in answers.iter().zip(&needs).zip(SKILLS) {
+        if !answer && !slot.is_empty() {
+            let flag = if name == SKILL_FOLDER {
+                "--cli"
+            } else {
+                "--coordinator"
+            };
+            let _ = writeln!(
+                writer,
+                "Skipped {name}. Run later:\n  tsk setup agents --yes {flag}"
+            );
+        }
     }
 
-    let mut applied = Vec::new();
-    for id in &needs_work {
-        let target = named_target(id)?;
-        let outcome = install(&target, false)?;
-        applied.push((id.clone(), outcome));
+    for status in &detected {
+        let wants = |index: usize| answers[index] && needs[index].contains(&status.id);
+        let select = match (wants(0), wants(1)) {
+            (true, true) => Selection::All,
+            (true, false) => Selection::Cli,
+            (false, true) => Selection::Coordinator,
+            (false, false) => continue,
+        };
+        let target = named_target(&status.id)?;
+        let outcome = install(&target, false, select)?;
+        result.applied.push((status.id.clone(), outcome));
     }
-    Ok(BatchResult {
-        applied,
-        skipped_current: current,
-        blocked,
-        declined: false,
-        none_detected: false,
-    })
+    result.declined = result.applied.is_empty();
+    Ok(result)
 }
 
 pub fn list_text() -> String {
@@ -807,11 +905,13 @@ pub fn list_text() -> String {
     };
     format!(
         "{USAGE}\n\n\
-         On a TTY, bare `tsk setup` detects agents and asks once to install or update.\n\
-         Each agent gets the {} skills in its skills folder.\n\
+         On a TTY, bare `tsk setup` detects agents and asks about each skill in turn:\n\
+         tsk-cli, then tsk-coordinator. The other forms install tsk-cli by default;\n\
+         --coordinator picks tsk-coordinator, --all both, --installed only the skills\n\
+         already there.\n\
          herdr     register the plugin and shortcuts for this installed binary\n\
          rex       add the board and quick-capture keys to the Rex config\n\
-         agents    detect agents; --yes installs/updates without asking\n\
+         agents    detect agents; --yes installs or updates without asking\n\
          claude    {}\n\
          pi        {}\n\
          omp       {}\n\
@@ -819,9 +919,8 @@ pub fn list_text() -> String {
          grok      {}\n\
          codex     {}\n\
          opencode  {}\n\
-         --skill-dir <path>  write <path>/tsk-cli/SKILL.md and <path>/tsk-coordinator/SKILL.md\n\
+         --skill-dir <path>  write the chosen skills as <path>/<skill>/SKILL.md\n\
          --detected-ids      print detected agent ids (for installers)\n",
-        skill_names(),
         display(".claude/skills"),
         display(".pi/agent/skills"),
         omp_skills_display_path(),
@@ -1342,34 +1441,66 @@ mod tests {
     }
 
     #[test]
-    fn install_writes_both_skills_and_refreshes_a_missing_coordinator() {
-        let root = test_root("both-skills");
+    fn install_writes_only_the_selected_skills() {
+        let root = test_root("select-skills");
         let _ = fs::remove_dir_all(&root);
         let target = Target::SkillDir(root.clone());
-        let outcome = install(&target, false).expect("first install");
-        assert_eq!(outcome.kind(), "written");
-        assert_eq!(outcome.path(), root.join("tsk-cli/SKILL.md"));
+        let cli = root.join("tsk-cli/SKILL.md");
         let coordinator = root.join("tsk-coordinator/SKILL.md");
-        assert_eq!(
-            fs::read_to_string(&coordinator).expect("coordinator"),
-            COORDINATOR_MD
-        );
-        assert!(matches!(install(&target, false), Err(Error::Exists(_))));
 
-        // A tsk skill installed before the coordinator shipped: setup adds the coordinator.
-        fs::remove_dir_all(root.join("tsk-coordinator")).expect("remove");
-        let outcome = install(&target, false).expect("refresh");
-        assert_eq!(outcome.kind(), "updated");
+        // Nothing installed: --installed has nothing to refresh.
+        assert!(matches!(
+            install(&target, false, Selection::Installed),
+            Err(Error::NotInstalled(_))
+        ));
+        let outcome = install(&target, false, Selection::Cli).expect("tsk-cli");
+        assert_eq!(outcome.kind(), "written");
+        assert_eq!(outcome.path(), cli);
+        assert_eq!(outcome.written, vec![("tsk-cli", false)]);
+        assert!(outcome.lacks_coordinator());
+        assert!(!coordinator.exists());
+        assert!(matches!(
+            install(&target, false, Selection::Cli),
+            Err(Error::Exists(_))
+        ));
+        // A current tsk-cli and no tsk-coordinator: --installed never adds it.
+        assert!(matches!(
+            install(&target, false, Selection::Installed),
+            Err(Error::Exists(_))
+        ));
+        assert!(!coordinator.exists());
+
+        let outcome = install(&target, false, Selection::Coordinator).expect("coordinator");
+        assert_eq!(outcome.written, vec![("tsk-coordinator", false)]);
+        assert_eq!(outcome.path(), coordinator);
+        assert!(!outcome.lacks_coordinator());
         assert_eq!(
             fs::read_to_string(&coordinator).expect("coordinator"),
             COORDINATOR_MD
         );
-        assert!(matches!(install(&target, false), Err(Error::Exists(_))));
+        assert!(matches!(
+            install(&target, false, Selection::All),
+            Err(Error::Exists(_))
+        ));
+
+        // An outdated tsk-coordinator alone: --installed refreshes just that one.
+        fs::write(
+            &coordinator,
+            "---\nname: tsk-coordinator\nversion: 1.0.0\n---\n",
+        )
+        .expect("stale");
+        fs::remove_dir_all(root.join("tsk-cli")).expect("remove tsk-cli");
+        let outcome = install(&target, false, Selection::Installed).expect("refresh");
+        assert_eq!(outcome.kind(), "updated");
+        assert_eq!(outcome.written, vec![("tsk-coordinator", true)]);
+        assert!(!cli.exists());
+        let outcome = install(&target, false, Selection::All).expect("all");
+        assert_eq!(outcome.written, vec![("tsk-cli", false)]);
         let _ = fs::remove_dir_all(root);
     }
 
     #[test]
-    fn detect_reports_a_missing_coordinator_as_outdated() {
+    fn detect_reports_a_missing_coordinator_as_current_and_an_outdated_one() {
         let _lock = env_lock();
         let _omp_env = OmpEnvGuard::cleared();
         let root = test_root("detect-coordinator");
@@ -1387,19 +1518,36 @@ mod tests {
         };
         let before = detect_with_search(&search);
         fs::create_dir_all(skills.join("tsk-coordinator")).expect("coordinator");
-        fs::write(skills.join("tsk-coordinator/SKILL.md"), COORDINATOR_MD).expect("skill");
-        let after = detect_with_search(&search);
+        fs::write(
+            skills.join("tsk-coordinator/SKILL.md"),
+            "---\nname: tsk-coordinator\nversion: 1.0.0\n---\n",
+        )
+        .expect("stale skill");
+        let stale = detect_with_search(&search);
+        fs::remove_dir_all(skills.join("tsk-cli")).expect("remove tsk-cli");
+        let coordinator_only = detect_with_search(&search);
+        fs::remove_dir_all(skills.join("tsk-coordinator")).expect("remove coordinator");
+        let none = detect_with_search(&search);
         match previous_home {
             Some(value) => std::env::set_var("HOME", value),
             None => std::env::remove_var("HOME"),
         }
+        // A tsk-coordinator the user left out never makes the agent outdated.
         let before = before.expect("detect");
         assert_eq!(before.len(), 1);
-        assert_eq!(before[0].state, SkillState::Outdated);
+        assert_eq!(before[0].state, SkillState::Current);
         assert_eq!(before[0].installed_version, Some(embedded_skill_version()));
         assert_eq!(before[0].skills[1].state, SkillState::Missing);
-        let after = after.expect("detect");
-        assert_eq!(after[0].state, SkillState::Current);
+        // An installed, outdated one does; the probe row names it.
+        let stale = stale.expect("detect");
+        assert_eq!(stale[0].state, SkillState::Outdated);
+        assert_eq!(stale[0].installed_version.as_deref(), Some("1.0.0"));
+        assert!(stale[0].skill_path.ends_with("tsk-coordinator/SKILL.md"));
+        let coordinator_only = coordinator_only.expect("detect");
+        assert_eq!(coordinator_only[0].state, SkillState::Outdated);
+        let none = none.expect("detect");
+        assert_eq!(none[0].state, SkillState::Missing);
+        assert!(none[0].skill_path.ends_with("tsk-cli/SKILL.md"));
         let _ = fs::remove_dir_all(root);
     }
 
@@ -1532,11 +1680,12 @@ mod tests {
         let _ = fs::remove_dir_all(root);
     }
 
-    #[test]
-    fn interactive_batch_yes_installs_detected_agent() {
+    /// Runs interactive setup for one detected agent (cursor, nothing installed) with
+    /// `input` as the typed answers. Returns the result, the transcript, and the root.
+    fn interactive_run(label: &str, input: &[u8]) -> (Result<BatchResult, Error>, String, PathBuf) {
         let _lock = env_lock();
         let _omp_env = OmpEnvGuard::cleared();
-        let root = test_root("batch-yes");
+        let root = test_root(label);
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(root.join("home/.cursor")).expect("cursor");
         fs::create_dir_all(root.join("empty-bin")).expect("bin");
@@ -1549,7 +1698,7 @@ mod tests {
             #[cfg(windows)]
             extensions: ".COM;.EXE;.BAT;.CMD".into(),
         };
-        let mut reader = Cursor::new(b"y\n".to_vec());
+        let mut reader = Cursor::new(input.to_vec());
         let mut writer = Vec::new();
         let result = run_interactive_batch_with_search(&mut reader, &mut writer, true, &search);
         match previous_home {
@@ -1560,62 +1709,60 @@ mod tests {
             Some(value) => std::env::set_var("USERPROFILE", value),
             None => std::env::remove_var("USERPROFILE"),
         }
-        let result = result.expect("batch");
-        assert!(!result.declined);
-        assert_eq!(result.applied.len(), 1);
-        assert_eq!(result.applied[0].0, "cursor");
-        let dest = root.join("home/.cursor/skills/tsk-cli/SKILL.md");
-        assert_eq!(fs::read_to_string(&dest).expect("written"), SKILL_MD);
-        let coordinator = root.join("home/.cursor/skills/tsk-coordinator/SKILL.md");
-        assert_eq!(
-            fs::read_to_string(&coordinator).expect("written"),
-            COORDINATOR_MD
-        );
-        let transcript = String::from_utf8_lossy(&writer);
-        assert!(
-            transcript.contains(
-                "Install or update the tsk skills (tsk-cli, tsk-coordinator) for cursor?"
-            ),
-            "{transcript}"
-        );
-        let _ = fs::remove_dir_all(root);
+        (result, String::from_utf8_lossy(&writer).into_owned(), root)
     }
 
     #[test]
-    fn interactive_batch_no_skips_write() {
-        let _lock = env_lock();
-        let _omp_env = OmpEnvGuard::cleared();
-        let root = test_root("batch-no");
-        let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(root.join("home/.cursor")).expect("cursor");
-        fs::create_dir_all(root.join("empty-bin")).expect("bin");
-        let previous_home = std::env::var_os("HOME");
-        let previous_userprofile = std::env::var_os("USERPROFILE");
-        std::env::set_var("HOME", root.join("home"));
-        std::env::set_var("USERPROFILE", root.join("home"));
-        let search = CliSearchPath {
-            path: Some(root.join("empty-bin").into_os_string()),
-            #[cfg(windows)]
-            extensions: ".COM;.EXE;.BAT;.CMD".into(),
-        };
-        let mut reader = Cursor::new(b"n\n".to_vec());
-        let mut writer = Vec::new();
-        let result = run_interactive_batch_with_search(&mut reader, &mut writer, true, &search);
-        match previous_home {
-            Some(value) => std::env::set_var("HOME", value),
-            None => std::env::remove_var("HOME"),
+    fn interactive_setup_asks_about_each_skill_independently() {
+        for (input, cli, coordinator) in [
+            (&b"y\ny\n"[..], true, true),
+            (b"y\nn\n", true, false),
+            (b"n\ny\n", false, true),
+            (b"n\nn\n", false, false),
+        ] {
+            let label = format!("batch-{}{}", u8::from(cli), u8::from(coordinator));
+            let (result, transcript, root) = interactive_run(&label, input);
+            let result = result.expect("batch");
+            let skills = root.join("home/.cursor/skills");
+            assert!(
+                transcript.contains("cursor   ")
+                    && transcript
+                        .contains("(tsk-cli not installed, tsk-coordinator not installed)"),
+                "{transcript}"
+            );
+            let first = transcript
+                .find("Install or update tsk-cli for cursor? [y/N] ")
+                .expect("tsk-cli question");
+            let second = transcript
+                .find("Install or update tsk-coordinator for cursor? [y/N] ")
+                .expect("tsk-coordinator question");
+            assert!(first < second, "{transcript}");
+            assert_eq!(skills.join("tsk-cli/SKILL.md").exists(), cli, "{label}");
+            assert_eq!(
+                skills.join("tsk-coordinator/SKILL.md").exists(),
+                coordinator,
+                "{label}"
+            );
+            assert_eq!(result.declined, !cli && !coordinator, "{label}");
+            assert_eq!(result.applied.len(), usize::from(cli || coordinator));
+            if !coordinator {
+                assert!(
+                    transcript.contains("Skipped tsk-coordinator. Run later:\n  tsk setup agents --yes --coordinator"),
+                    "{transcript}"
+                );
+            }
+            let _ = fs::remove_dir_all(root);
         }
-        match previous_userprofile {
-            Some(value) => std::env::set_var("USERPROFILE", value),
-            None => std::env::remove_var("USERPROFILE"),
+    }
+
+    #[test]
+    fn interactive_setup_end_of_input_writes_nothing() {
+        for (label, input) in [("batch-eof-1", &b""[..]), ("batch-eof-2", b"y\n")] {
+            let (result, _, root) = interactive_run(label, input);
+            assert!(matches!(result, Err(Error::Ended)), "{label}");
+            assert!(!root.join("home/.cursor/skills/tsk-cli/SKILL.md").exists());
+            let _ = fs::remove_dir_all(root);
         }
-        let result = result.expect("batch");
-        assert!(result.declined);
-        assert!(result.applied.is_empty());
-        assert!(!root.join("home/.cursor/skills/tsk-cli/SKILL.md").exists());
-        let transcript = String::from_utf8_lossy(&writer);
-        assert!(transcript.contains("tsk setup"), "{transcript}");
-        let _ = fs::remove_dir_all(root);
     }
 
     /// Lib tests share one process with every Git test: a PATH swap, however short, fails
@@ -1661,7 +1808,7 @@ mod tests {
             extensions: ".COM;.EXE;.BAT;.CMD".into(),
         };
         let listed = list_text();
-        let mut reader = Cursor::new(b"n\n".to_vec());
+        let mut reader = Cursor::new(b"n\nn\n".to_vec());
         let mut writer = Vec::new();
         let result = run_interactive_batch_with_search(&mut reader, &mut writer, true, &search);
         match previous_home {
