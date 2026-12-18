@@ -147,18 +147,16 @@ pub fn paint_labelled_task_row_lines(
     live_gutter: bool,
     label: Option<&str>,
 ) -> Vec<TaskRowLine> {
-    let row_w = geo.row_width.saturating_sub(2) as usize;
-    let title_budget = row_w;
-    let glyph_cells = display_width(&super::terminal_text(row.glyph));
-    let prefix_cells = leading_indent + 2 + glyph_cells + 1;
-    let identifier_width = row.identifier.map(display_width).unwrap_or(0);
-    let identifier_gap = usize::from(identifier_width > 0);
-    let title_x = prefix_cells.saturating_add(identifier_width + identifier_gap);
-    let room = title_budget.saturating_sub(title_x).max(1);
-    let label = label
-        .map(|label| present_line(label, usize::MAX))
-        .filter(|label| !label.is_empty());
-    let label_w = label.as_deref().map(display_width).unwrap_or(0);
+    let cells = task_row_cells(row.glyph, row.identifier, geo, leading_indent);
+    let TaskRowCells {
+        row_w,
+        prefix_cells,
+        identifier_width,
+        identifier_gap,
+        title_x,
+        room,
+    } = cells;
+    let layout = labelled_row_layout(cells, row.title, label);
     let head_content_x = u16::try_from(prefix_cells).unwrap_or(u16::MAX);
     let head_content_width = u16::try_from(identifier_width + identifier_gap + room)
         .unwrap_or(u16::MAX)
@@ -171,10 +169,7 @@ pub fn paint_labelled_task_row_lines(
             u16::try_from(identifier_width).unwrap_or(u16::MAX),
         )
     });
-    let segments: Vec<String> = crate::ui::edit::wrap_text_lines(row.title, room)
-        .into_iter()
-        .map(|wrapped| wrapped.into_owned())
-        .collect();
+    let segments = &layout.segments;
 
     let mut lines = Vec::with_capacity(segments.len() + 1);
     let head = TaskRowPaint {
@@ -220,11 +215,10 @@ pub fn paint_labelled_task_row_lines(
             identifier: None,
         });
     }
-    let Some(label) = label else {
+    let Some(label) = layout.label.as_deref() else {
         return lines;
     };
-    let last_w = segments.last().map(|text| display_width(text)).unwrap_or(0);
-    let parts: Vec<String> = if label_w + 2 + last_w <= room {
+    let parts: Vec<String> = if layout.label_fits {
         if let Some(last) = lines.last_mut() {
             let mut spans = last.line.spans.clone();
             // Drop the head line's right-edge leader so the label sits right
@@ -240,7 +234,7 @@ pub fn paint_labelled_task_row_lines(
         }
         Vec::new()
     } else {
-        crate::ui::edit::wrap_text_lines(&label, room)
+        crate::ui::edit::wrap_text_lines(label, room)
             .into_iter()
             .map(|part| part.into_owned())
             .collect()
@@ -262,6 +256,84 @@ pub fn paint_labelled_task_row_lines(
         });
     }
     lines
+}
+
+/// Where a full-width task row's title starts and how many cells it wraps in.
+#[derive(Debug, Clone, Copy)]
+struct TaskRowCells {
+    row_w: usize,
+    prefix_cells: usize,
+    identifier_width: usize,
+    identifier_gap: usize,
+    title_x: usize,
+    room: usize,
+}
+
+fn task_row_cells(
+    glyph: &str,
+    identifier: Option<&str>,
+    geo: &TierGeometry,
+    leading_indent: usize,
+) -> TaskRowCells {
+    let row_w = geo.row_width.saturating_sub(2) as usize;
+    let glyph_cells = display_width(&super::terminal_text(glyph));
+    let prefix_cells = leading_indent + 2 + glyph_cells + 1;
+    let identifier_width = identifier.map(display_width).unwrap_or(0);
+    let identifier_gap = usize::from(identifier_width > 0);
+    let title_x = prefix_cells.saturating_add(identifier_width + identifier_gap);
+    let room = row_w.saturating_sub(title_x).max(1);
+    TaskRowCells {
+        row_w,
+        prefix_cells,
+        identifier_width,
+        identifier_gap,
+        title_x,
+        room,
+    }
+}
+
+/// A task row's wrapped title and where its label goes: after the title's last line when it
+/// fits there, else on lines of its own wrapped in the same room. Painting and counting
+/// both read this, so a counted row always paints to the same number of lines.
+struct RowLayout<'t> {
+    segments: Vec<std::borrow::Cow<'t, str>>,
+    label: Option<String>,
+    label_fits: bool,
+    room: usize,
+}
+
+impl RowLayout<'_> {
+    fn row_count(&self) -> usize {
+        let label_rows = match self.label.as_deref() {
+            Some(label) if !self.label_fits => {
+                crate::ui::edit::wrap_text_line_count(label, self.room)
+            }
+            _ => 0,
+        };
+        self.segments.len() + label_rows
+    }
+}
+
+fn labelled_row_layout<'t>(
+    cells: TaskRowCells,
+    title: &'t str,
+    label: Option<&str>,
+) -> RowLayout<'t> {
+    let room = cells.room;
+    let segments = crate::ui::edit::wrap_text_lines(title, room);
+    let label = label
+        .map(|label| present_line(label, usize::MAX))
+        .filter(|label| !label.is_empty());
+    let last_w = segments.last().map(|text| display_width(text)).unwrap_or(0);
+    let label_fits = label
+        .as_deref()
+        .is_some_and(|label| display_width(label) + 2 + last_w <= room);
+    RowLayout {
+        segments,
+        label,
+        label_fits,
+        room,
+    }
 }
 
 /// The cells before the live line's `└` (`    └─ `): wrapped title lines above a live line
@@ -1903,8 +1975,11 @@ fn draw_queue_frame_impl(
         // First pass measures overflow at the full row width; when a scrollbar is
         // needed, rebuild at the narrowed content width so wrapped titles and the
         // thumb share one consistent row count.
+        // Rows are counted for the whole list but built only where the viewport lands.
+        let deferred = std::cell::RefCell::new(Vec::new());
+        let deferring = (!full_list_build()).then_some(&deferred);
         let (mut list_rows, mut anchor_last_idx, mut selected_idx, mut reply_caret) =
-            build_list_rows(model, geo, rail);
+            build_list_rows(model, geo, rail, deferring);
         let top = geo.viewport_top;
         let viewport_h = geo.viewport_height as usize;
         let (_, provisional_track) =
@@ -1912,7 +1987,8 @@ fn draw_queue_frame_impl(
         let list_geo = if provisional_track.is_some() {
             let narrowed =
                 geo.with_row_width(width.saturating_sub(scrollbar::SCROLLBAR_RESERVE_COLS));
-            let rebuilt = build_list_rows(model, &narrowed, rail);
+            deferred.borrow_mut().clear();
+            let rebuilt = build_list_rows(model, &narrowed, rail, deferring);
             list_rows = rebuilt.0;
             anchor_last_idx = rebuilt.1;
             selected_idx = rebuilt.2;
@@ -1985,6 +2061,14 @@ fn draw_queue_frame_impl(
             y = y.saturating_add(1);
         }
         let content_h = viewport_h.saturating_sub((y - top) as usize);
+        build_deferred_rows(
+            model,
+            &list_geo,
+            rail,
+            &mut list_rows,
+            &deferred.borrow(),
+            scroll..scroll.saturating_add(content_h),
+        );
         for (offset, list_row) in list_rows.iter().skip(scroll).take(content_h).enumerate() {
             paint_list_row(
                 frame,
@@ -5612,6 +5696,10 @@ enum ListRow {
         /// Content width (identifier + title on the first line, title only on continuations).
         content_width: u16,
     },
+    /// A task row counted but not yet built; the painter builds it before showing it.
+    Unbuilt {
+        id: Uuid,
+    },
     /// Read-only accordion content under a task, full-width and un-hit-tested.
     Detail {
         line: Line<'static>,
@@ -5622,6 +5710,14 @@ enum ListRow {
 }
 
 impl ListRow {
+    /// The task a task row (built or not) belongs to.
+    fn task_id(&self) -> Option<Uuid> {
+        match self {
+            ListRow::Task { id, .. } | ListRow::Unbuilt { id } => Some(*id),
+            _ => None,
+        }
+    }
+
     fn is_sticky_header(&self) -> bool {
         matches!(
             self,
@@ -5638,10 +5734,10 @@ fn pinned_head(rows: &[ListRow], pin: Option<usize>) -> Option<usize> {
     while head > 0 && matches!(rows[head], ListRow::Detail { .. }) {
         head -= 1;
     }
-    let ListRow::Task { id, .. } = &rows[head] else {
+    let Some(id) = rows[head].task_id() else {
         return pin;
     };
-    while head > 0 && matches!(&rows[head - 1], ListRow::Task { id: other, .. } if other == id) {
+    while head > 0 && rows[head - 1].task_id() == Some(id) {
         head -= 1;
     }
     Some(head)
@@ -5755,6 +5851,9 @@ fn paint_list_row(
             put_line(frame, surface, y, content_width, line.clone());
             hits.push_copyable(Rect::new(*content_x, y, *copy_w, 1));
         }
+        ListRow::Unbuilt { .. } => {
+            debug_assert!(false, "a list row was painted before it was built");
+        }
     }
 }
 
@@ -5763,7 +5862,7 @@ pub const HIDDEN_MESSAGE_MARKER: &str = "✉";
 
 /// The live line's painted rows, in the peek footer's `└─` style and wrapped under itself.
 fn live_line_rows(text: &str, row_width: u16) -> Vec<TaskRowLine> {
-    let room = row_width.saturating_sub(9).max(1) as usize;
+    let room = live_line_room(row_width);
     crate::ui::edit::wrap_text_lines(text, room)
         .into_iter()
         .enumerate()
@@ -5779,6 +5878,15 @@ fn live_line_rows(text: &str, row_width: u16) -> Vec<TaskRowLine> {
             }
         })
         .collect()
+}
+
+/// How many rows [`live_line_rows`] paints, without painting them.
+fn live_line_row_count(text: &str, row_width: u16) -> usize {
+    crate::ui::edit::wrap_text_line_count(text, live_line_room(row_width))
+}
+
+fn live_line_room(row_width: u16) -> usize {
+    row_width.saturating_sub(9).max(1) as usize
 }
 
 /// Read-only accordion body under an expanded task: a block or review's own lines (led by
@@ -6006,10 +6114,89 @@ type BuiltListRows = (
     Option<(usize, u16)>,
 );
 
+/// Build the deferred task rows that overlap `range`, in place of their placeholders.
+fn build_deferred_rows(
+    model: &QueueFrameModel<'_>,
+    geo: &TierGeometry,
+    rail: bool,
+    rows: &mut [ListRow],
+    deferred: &[DeferredTask],
+    range: std::ops::Range<usize>,
+) {
+    if deferred.is_empty() || range.is_empty() {
+        return;
+    }
+    let names = crate::scope::ProjectNames::new(model.project_titles);
+    let reply_caret = std::cell::Cell::new(None);
+    let build = RowBuild {
+        model,
+        geo,
+        rail,
+        names: &names,
+        // Deferred rows are never peeked and never host the reply box.
+        detail_target: None,
+        reply_caret: &reply_caret,
+        deferred: None,
+    };
+    let first = deferred.partition_point(|task| task.start + task.count <= range.start);
+    for task in deferred[first..]
+        .iter()
+        .take_while(|task| task.start < range.end)
+    {
+        let mut built = Vec::with_capacity(task.count);
+        push_task_rows(
+            &build, task.id, &mut built, &mut None, &mut None, task.flags,
+        );
+        debug_assert_eq!(
+            built.len(),
+            task.count,
+            "a counted task row built to a different number of lines"
+        );
+        for (slot, row) in rows[task.start..].iter_mut().zip(built) {
+            *slot = row;
+        }
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Tests compare a viewport-only list build against building every row.
+    static FULL_LIST_BUILD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether this paint builds every list row up front (a test oracle) instead of only the
+/// visible ones.
+fn full_list_build() -> bool {
+    #[cfg(test)]
+    {
+        FULL_LIST_BUILD.with(std::cell::Cell::get)
+    }
+    #[cfg(not(test))]
+    {
+        false
+    }
+}
+
+/// Run `paint` with every list row built up front, the reference a viewport-only build must
+/// match cell for cell.
+#[cfg(test)]
+pub(crate) fn with_full_list_build<T>(paint: impl FnOnce() -> T) -> T {
+    FULL_LIST_BUILD.with(|full| full.set(true));
+    let result = paint();
+    FULL_LIST_BUILD.with(|full| full.set(false));
+    result
+}
+
 /// Builds the list rows plus the index of an open accordion detail or selected task, which
 /// must stay fully visible in the viewport.
-fn build_list_rows(model: &QueueFrameModel<'_>, geo: &TierGeometry, rail: bool) -> BuiltListRows {
-    let (mut out, mut anchor, selected, mut caret) = build_list_rows_inner(model, geo, rail);
+fn build_list_rows(
+    model: &QueueFrameModel<'_>,
+    geo: &TierGeometry,
+    rail: bool,
+    deferred: Option<&std::cell::RefCell<Vec<DeferredTask>>>,
+) -> BuiltListRows {
+    let (mut out, mut anchor, selected, mut caret) =
+        build_list_rows_inner(model, geo, rail, deferred);
     // A refresh can take the reply box's row off this list (unblocked or finished
     // elsewhere) while the box still owns input: keep the draft painted below the list,
     // under the task's own line, so it never edits out of sight.
@@ -6045,10 +6232,271 @@ fn build_list_rows(model: &QueueFrameModel<'_>, geo: &TierGeometry, rail: bool) 
     (out, anchor, selected, caret)
 }
 
+/// The per-row flags a list section passes down to its task rows.
+#[derive(Debug, Clone, Copy)]
+struct RowFlags {
+    thread_label: bool,
+    dim: bool,
+    project_label: bool,
+    in_group: bool,
+}
+
+/// A task whose rows were counted but not built, so the painter builds only the ones it shows.
+#[derive(Debug, Clone, Copy)]
+struct DeferredTask {
+    start: usize,
+    count: usize,
+    id: Uuid,
+    flags: RowFlags,
+}
+
+/// What every task row of one list build shares.
+struct RowBuild<'m, 'a> {
+    model: &'m QueueFrameModel<'a>,
+    geo: &'m TierGeometry,
+    rail: bool,
+    names: &'m crate::scope::ProjectNames<'a>,
+    detail_target: Option<Uuid>,
+    reply_caret: &'m std::cell::Cell<Option<(usize, u16)>>,
+    /// When set, rows that are not peeked or replying are counted and deferred here.
+    deferred: Option<&'m std::cell::RefCell<Vec<DeferredTask>>>,
+}
+
+/// Push one task's rows: its wrapped title and label, its live line, and an open reply box or
+/// peek under it.
+fn push_task_rows(
+    build: &RowBuild<'_, '_>,
+    id: Uuid,
+    out: &mut Vec<ListRow>,
+    selected_idx: &mut Option<usize>,
+    anchor_last_idx: &mut Option<usize>,
+    flags: RowFlags,
+) {
+    let RowBuild {
+        model,
+        geo,
+        rail,
+        names,
+        detail_target,
+        reply_caret,
+        ..
+    } = *build;
+    let RowFlags {
+        thread_label,
+        dim,
+        project_label,
+        in_group,
+    } = flags;
+    let Some(task) = model.tasks.iter().find(|task| task.id == id) else {
+        // Stale ids may outlive a snapshot refresh. Skip them without inventing a row.
+        return;
+    };
+    // The row's `#thread · project` label, painted after the title or, when the row
+    // is peeked, on the peek's closing line instead, so it never paints twice. That
+    // closing line also names the assignee (unless the filter, the `@name` View, or an
+    // assignee sub-header already says it) and the base.
+    let meta = row_label(
+        task,
+        model.thread_labels && thread_label,
+        project_label,
+        names,
+    );
+    let assignee_label =
+        model.assignee_labels && !(in_group && model.view.group == GroupBy::Assignee);
+    let peek_meta = fit_row_meta(
+        task.assignee
+            .as_deref()
+            .filter(|_| assignee_label)
+            .map(assignee_handle),
+        task.base.as_deref().map(|name| format!("⎇ {name}")),
+        None,
+        Some(meta.clone()),
+    );
+    let selected = model.selection_id == Some(task.id)
+        && !matches!(
+            model.overlay,
+            QueueOverlay::ScopeDropdown { .. } | QueueOverlay::AfterPicker(_)
+        );
+    let marked = model.marked_ids.contains(&task.id);
+    // A long title wraps onto continuation lines indented under its own first
+    // row; every painted line carries the task's hit target and selection.
+    let identifier = task.board_identifier();
+    // The live line belongs to its row: every wrapped line is a task line, so a click on
+    // it acts on the task and selection follow keeps it in view. The peek replaces it.
+    let live_text = (!rail && detail_target != Some(task.id))
+        .then(|| row_live_line(task, model.tasks, model.now))
+        .flatten();
+    // `z` drops the line and leaves a marker in the label, so a waiting message still
+    // shows. The rail paints no line either way, so it marks the same rows.
+    let hidden_message = model.messages_hidden
+        && detail_target != Some(task.id)
+        && (live_text.is_some() || (rail && row_live_line(task, model.tasks, model.now).is_some()));
+    let live_text = live_text.filter(|_| !model.messages_hidden);
+    // Where the row stands in a chain (`waiting on @pi`, `after T202`, `before T5`) leads
+    // its label, then step progress; the peek says it in its own lines, so the peek's
+    // footer keeps the plain label.
+    let row_meta = fit_row_meta(
+        None,
+        row_wait_label(task, model.tasks),
+        row_step_label(task),
+        Some(meta.clone()),
+    );
+    let row_meta = if hidden_message {
+        fit_row_meta(
+            None,
+            None,
+            Some(row_meta),
+            Some(HIDDEN_MESSAGE_MARKER.to_string()),
+        )
+    } else {
+        row_meta
+    };
+    let label =
+        (detail_target != Some(task.id) && !row_meta.is_empty()).then_some(row_meta.as_str());
+    // Out of the viewport for now: count the rows the task takes and leave placeholders;
+    // the painter builds the styled lines only for the rows it shows.
+    let deferrable = detail_target != Some(task.id)
+        && !model
+            .row_reply
+            .is_some_and(|reply| reply.task == task.id && !rail);
+    if let Some(deferred) = build.deferred.filter(|_| deferrable) {
+        let glyph = task_status_glyph(task, model.tasks);
+        let title_rows = if rail {
+            rail_row_layout(
+                &task.title,
+                glyph,
+                identifier.as_deref(),
+                selected,
+                marked,
+                geo.row_width,
+                0,
+                label,
+            )
+            .row_count()
+        } else {
+            labelled_row_layout(
+                task_row_cells(glyph, identifier.as_deref(), geo, 0),
+                &task.title,
+                label,
+            )
+            .row_count()
+        };
+        let live_rows = live_text.as_deref().map_or(0, |text| {
+            live_line_row_count(&super::terminal_text(text), geo.row_width)
+        });
+        let count = title_rows + live_rows;
+        let start = out.len();
+        out.extend((0..count).map(|_| ListRow::Unbuilt { id: task.id }));
+        if selected {
+            *selected_idx = Some(out.len() - 1);
+        }
+        deferred.borrow_mut().push(DeferredTask {
+            start,
+            count,
+            id: task.id,
+            flags,
+        });
+        return;
+    }
+    let lines = if rail {
+        paint_rail_row_lines(
+            task,
+            task_status_glyph(task, model.tasks),
+            identifier.as_deref(),
+            selected,
+            marked,
+            geo.row_width,
+            0,
+            label,
+        )
+    } else {
+        paint_labelled_task_row_lines(
+            &TaskRowPaint {
+                glyph: task_status_glyph(task, model.tasks),
+                identifier: identifier.as_deref(),
+                title: &task.title,
+                selected,
+                marked,
+                title_bold: false,
+                // AC-41: every row of a read-only archived focus paints dim.
+                dim: dim || model.rows_dim,
+            },
+            geo,
+            0,
+            // Whatever hangs under the row at the `└` column, its live line or its open
+            // peek, joins the wrapped title through the gutter.
+            live_text.is_some() || detail_target == Some(task.id),
+            label,
+        )
+    };
+    let live = live_text
+        .map(|text| live_line_rows(&super::terminal_text(&text), geo.row_width))
+        .unwrap_or_default();
+    if selected {
+        *selected_idx = Some(out.len());
+    }
+    for painted in lines.into_iter().chain(live) {
+        out.push(ListRow::Task {
+            id: task.id,
+            line: painted.line,
+            identifier: painted.identifier,
+            content_x: painted.content_x,
+            content_width: painted.content_width,
+        });
+    }
+    if selected {
+        // Selection follow anchors the whole block, so wrapped title and metadata lines
+        // never leave the selected task's tail below the fold.
+        *selected_idx = Some(out.len() - 1);
+    }
+    if let Some(reply) = model
+        .row_reply
+        .filter(|reply| reply.task == task.id && !rail)
+    {
+        let (rows, caret) = row_reply_rows(&reply, geo.row_width);
+        let first = out.len();
+        out.extend(rows);
+        if let Some((row, column)) = caret.filter(|_| reply.caret) {
+            reply_caret.set(Some((first + row, column)));
+        }
+        *anchor_last_idx = Some(out.len() - 1);
+    }
+    if detail_target == Some(task.id) {
+        let mut details = detail_lines_for_task(task, model.tasks, geo.row_width, model.now);
+        if !peek_meta.is_empty() {
+            details.pop();
+        }
+        for (line, content_x, content_width) in details {
+            out.push(ListRow::Detail {
+                line,
+                content_x,
+                content_width,
+            });
+        }
+        *anchor_last_idx = Some(out.len() - 1);
+    }
+    if detail_target == Some(task.id) && !peek_meta.is_empty() {
+        let room = geo.row_width.saturating_sub(9).max(1) as usize;
+        for (index, row) in crate::ui::edit::wrap_text_lines(&peek_meta, room)
+            .into_iter()
+            .enumerate()
+        {
+            let prefix = if index == 0 { "    └─ " } else { "       " };
+            out.push(ListRow::Detail {
+                line: Line::from(Span::styled(format!("{prefix}{}", row), style_dim())),
+                content_x: 7,
+                content_width: display_width(&row) as u16,
+            });
+        }
+        *anchor_last_idx = Some(out.len() - 1);
+    }
+}
+
 fn build_list_rows_inner(
     model: &QueueFrameModel<'_>,
     geo: &TierGeometry,
     rail: bool,
+    deferred: Option<&std::cell::RefCell<Vec<DeferredTask>>>,
 ) -> BuiltListRows {
     let mut out = Vec::new();
     let mut anchor_last_idx: Option<usize> = None;
@@ -6069,6 +6517,15 @@ fn build_list_rows_inner(
         None
     };
 
+    let build = RowBuild {
+        model,
+        geo,
+        rail,
+        names: &names,
+        detail_target,
+        reply_caret: &reply_caret,
+        deferred,
+    };
     let push_task = |id: Uuid,
                      out: &mut Vec<ListRow>,
                      selected_idx: &mut Option<usize>,
@@ -6077,165 +6534,19 @@ fn build_list_rows_inner(
                      dim: bool,
                      project_label: bool,
                      in_group: bool| {
-        let Some(task) = model.tasks.iter().find(|task| task.id == id) else {
-            // Stale ids may outlive a snapshot refresh. Skip them without inventing a row.
-            return;
-        };
-        // The row's `#thread · project` label, painted after the title or, when the row
-        // is peeked, on the peek's closing line instead, so it never paints twice. That
-        // closing line also names the assignee (unless the filter, the `@name` View, or an
-        // assignee sub-header already says it) and the base.
-        let meta = row_label(
-            task,
-            model.thread_labels && thread_label,
-            project_label,
-            &names,
+        push_task_rows(
+            &build,
+            id,
+            out,
+            selected_idx,
+            anchor_last_idx,
+            RowFlags {
+                thread_label,
+                dim,
+                project_label,
+                in_group,
+            },
         );
-        let assignee_label =
-            model.assignee_labels && !(in_group && model.view.group == GroupBy::Assignee);
-        let peek_meta = fit_row_meta(
-            task.assignee
-                .as_deref()
-                .filter(|_| assignee_label)
-                .map(assignee_handle),
-            task.base.as_deref().map(|name| format!("⎇ {name}")),
-            None,
-            Some(meta.clone()),
-        );
-        let selected = model.selection_id == Some(task.id)
-            && !matches!(
-                model.overlay,
-                QueueOverlay::ScopeDropdown { .. } | QueueOverlay::AfterPicker(_)
-            );
-        let marked = model.marked_ids.contains(&task.id);
-        // A long title wraps onto continuation lines indented under its own first
-        // row; every painted line carries the task's hit target and selection.
-        let identifier = task.board_identifier();
-        // The live line belongs to its row: every wrapped line is a task line, so a click on
-        // it acts on the task and selection follow keeps it in view. The peek replaces it.
-        let live_text = (!rail && detail_target != Some(task.id))
-            .then(|| row_live_line(task, model.tasks, model.now))
-            .flatten();
-        // `z` drops the line and leaves a marker in the label, so a waiting message still
-        // shows. The rail paints no line either way, so it marks the same rows.
-        let hidden_message = model.messages_hidden
-            && detail_target != Some(task.id)
-            && (live_text.is_some()
-                || (rail && row_live_line(task, model.tasks, model.now).is_some()));
-        let live_text = live_text.filter(|_| !model.messages_hidden);
-        // Where the row stands in a chain (`waiting on @pi`, `after T202`, `before T5`) leads
-        // its label, then step progress; the peek says it in its own lines, so the peek's
-        // footer keeps the plain label.
-        let row_meta = fit_row_meta(
-            None,
-            row_wait_label(task, model.tasks),
-            row_step_label(task),
-            Some(meta.clone()),
-        );
-        let row_meta = if hidden_message {
-            fit_row_meta(
-                None,
-                None,
-                Some(row_meta),
-                Some(HIDDEN_MESSAGE_MARKER.to_string()),
-            )
-        } else {
-            row_meta
-        };
-        let label =
-            (detail_target != Some(task.id) && !row_meta.is_empty()).then_some(row_meta.as_str());
-        let lines = if rail {
-            paint_rail_row_lines(
-                task,
-                task_status_glyph(task, model.tasks),
-                identifier.as_deref(),
-                selected,
-                marked,
-                geo.row_width,
-                0,
-                label,
-            )
-        } else {
-            paint_labelled_task_row_lines(
-                &TaskRowPaint {
-                    glyph: task_status_glyph(task, model.tasks),
-                    identifier: identifier.as_deref(),
-                    title: &task.title,
-                    selected,
-                    marked,
-                    title_bold: false,
-                    // AC-41: every row of a read-only archived focus paints dim.
-                    dim: dim || model.rows_dim,
-                },
-                geo,
-                0,
-                // Whatever hangs under the row at the `└` column, its live line or its open
-                // peek, joins the wrapped title through the gutter.
-                live_text.is_some() || detail_target == Some(task.id),
-                label,
-            )
-        };
-        let live = live_text
-            .map(|text| live_line_rows(&super::terminal_text(&text), geo.row_width))
-            .unwrap_or_default();
-        if selected {
-            *selected_idx = Some(out.len());
-        }
-        for painted in lines.into_iter().chain(live) {
-            out.push(ListRow::Task {
-                id: task.id,
-                line: painted.line,
-                identifier: painted.identifier,
-                content_x: painted.content_x,
-                content_width: painted.content_width,
-            });
-        }
-        if selected {
-            // Selection follow anchors the whole block, so wrapped title and metadata lines
-            // never leave the selected task's tail below the fold.
-            *selected_idx = Some(out.len() - 1);
-        }
-        if let Some(reply) = model
-            .row_reply
-            .filter(|reply| reply.task == task.id && !rail)
-        {
-            let (rows, caret) = row_reply_rows(&reply, geo.row_width);
-            let first = out.len();
-            out.extend(rows);
-            if let Some((row, column)) = caret.filter(|_| reply.caret) {
-                reply_caret.set(Some((first + row, column)));
-            }
-            *anchor_last_idx = Some(out.len() - 1);
-        }
-        if detail_target == Some(task.id) {
-            let mut details = detail_lines_for_task(task, model.tasks, geo.row_width, model.now);
-            if !peek_meta.is_empty() {
-                details.pop();
-            }
-            for (line, content_x, content_width) in details {
-                out.push(ListRow::Detail {
-                    line,
-                    content_x,
-                    content_width,
-                });
-            }
-            *anchor_last_idx = Some(out.len() - 1);
-        }
-        if detail_target == Some(task.id) && !peek_meta.is_empty() {
-            let room = geo.row_width.saturating_sub(9).max(1) as usize;
-            for (index, row) in crate::ui::edit::wrap_text_lines(&peek_meta, room)
-                .into_iter()
-                .enumerate()
-            {
-                let prefix = if index == 0 { "    └─ " } else { "       " };
-                out.push(ListRow::Detail {
-                    line: Line::from(Span::styled(format!("{prefix}{}", row), style_dim())),
-                    content_x: 7,
-                    content_width: display_width(&row) as u16,
-                });
-            }
-            *anchor_last_idx = Some(out.len() - 1);
-        }
     };
     // A grouped section's (or the inbox's) sub-headers, each followed by its rows unless
     // folded.
@@ -6746,35 +7057,34 @@ fn paint_rail_row_lines(
     label: Option<&str>,
 ) -> Vec<TaskRowLine> {
     let row_w = row_width as usize;
-    let marker = match (selected, marked) {
-        (true, true) => "▸▪",
-        (true, false) => "▸ ",
-        (false, true) => "▪ ",
-        (false, false) => "  ",
-    };
-    let prefix = format!("{}{marker}{glyph} ", " ".repeat(leading_indent));
-    let identifier_width = identifier.map(display_width).unwrap_or(0);
-    let identifier_gap = usize::from(identifier_width > 0);
-    let prefix_cells = display_width(&prefix);
-    let title_x = prefix_cells + identifier_width + identifier_gap;
-    let room = row_w.saturating_sub(1).saturating_sub(title_x).max(1);
-    let continuation_indent = leading_indent + 4;
-    let continuation_room = row_w
-        .saturating_sub(1)
-        .saturating_sub(continuation_indent)
-        .max(1);
-    let wrap_room = room.min(continuation_room);
-    let segments: Vec<String> = crate::ui::edit::wrap_text_lines(&task.title, wrap_room)
-        .into_iter()
-        .map(|wrapped| wrapped.into_owned())
-        .collect();
+    let RailRowLayout {
+        prefix,
+        prefix_cells,
+        identifier_width,
+        identifier_gap,
+        continuation_indent,
+        layout,
+    } = rail_row_layout(
+        &task.title,
+        glyph,
+        identifier,
+        selected,
+        marked,
+        row_width,
+        leading_indent,
+        label,
+    );
+    let segments = &layout.segments;
     let mut lines = Vec::with_capacity(segments.len());
     let mut spans = vec![Span::styled(prefix, style_dim())];
     if let Some(identifier) = identifier {
         spans.push(Span::styled(identifier.to_string(), style_dim()));
         spans.push(Span::styled(" ".to_string(), style_dim()));
     }
-    let head = segments.first().cloned().unwrap_or_default();
+    let head = segments
+        .first()
+        .map(|head| head.to_string())
+        .unwrap_or_default();
     let head_cells = display_width(&head);
     spans.push(Span::styled(head, style_dim()));
     lines.push(TaskRowLine {
@@ -6806,14 +7116,10 @@ fn paint_rail_row_lines(
         });
     }
     // The row label flows after the title exactly as on a full-width row.
-    let Some(label) = label
-        .map(|label| present_line(label, usize::MAX))
-        .filter(|label| !label.is_empty())
-    else {
+    let Some(label) = layout.label.as_deref() else {
         return lines;
     };
-    let last_w = segments.last().map(|text| display_width(text)).unwrap_or(0);
-    if last_w + 2 + display_width(&label) <= wrap_room {
+    if layout.label_fits {
         if let Some(last) = lines.last_mut() {
             let mut spans = last.line.spans.clone();
             spans.push(Span::styled(format!("  {label}"), style_dim()));
@@ -6821,7 +7127,7 @@ fn paint_rail_row_lines(
         }
         return lines;
     }
-    for part in crate::ui::edit::wrap_text_lines(&label, wrap_room) {
+    for part in crate::ui::edit::wrap_text_lines(label, layout.room) {
         let cells = display_width(&part);
         lines.push(TaskRowLine {
             line: bound_line(
@@ -6837,6 +7143,76 @@ fn paint_rail_row_lines(
         });
     }
     lines
+}
+
+/// A rail row's prefix and wrapped title. The title and its label wrap in the narrower of the
+/// head and continuation rooms.
+struct RailRowLayout<'t> {
+    prefix: String,
+    prefix_cells: usize,
+    identifier_width: usize,
+    identifier_gap: usize,
+    continuation_indent: usize,
+    layout: RowLayout<'t>,
+}
+
+impl RailRowLayout<'_> {
+    fn row_count(&self) -> usize {
+        self.layout.row_count()
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn rail_row_layout<'t>(
+    title: &'t str,
+    glyph: &str,
+    identifier: Option<&str>,
+    selected: bool,
+    marked: bool,
+    row_width: u16,
+    leading_indent: usize,
+    label: Option<&str>,
+) -> RailRowLayout<'t> {
+    let row_w = row_width as usize;
+    let marker = match (selected, marked) {
+        (true, true) => "▸▪",
+        (true, false) => "▸ ",
+        (false, true) => "▪ ",
+        (false, false) => "  ",
+    };
+    let prefix = format!("{}{marker}{glyph} ", " ".repeat(leading_indent));
+    let identifier_width = identifier.map(display_width).unwrap_or(0);
+    let identifier_gap = usize::from(identifier_width > 0);
+    let prefix_cells = display_width(&prefix);
+    let title_x = prefix_cells + identifier_width + identifier_gap;
+    let room = row_w.saturating_sub(1).saturating_sub(title_x).max(1);
+    let continuation_indent = leading_indent + 4;
+    let continuation_room = row_w
+        .saturating_sub(1)
+        .saturating_sub(continuation_indent)
+        .max(1);
+    let wrap_room = room.min(continuation_room);
+    let segments = crate::ui::edit::wrap_text_lines(title, wrap_room);
+    let label = label
+        .map(|label| present_line(label, usize::MAX))
+        .filter(|label| !label.is_empty());
+    let last_w = segments.last().map(|text| display_width(text)).unwrap_or(0);
+    let label_fits = label
+        .as_deref()
+        .is_some_and(|label| last_w + 2 + display_width(label) <= wrap_room);
+    RailRowLayout {
+        prefix,
+        prefix_cells,
+        identifier_width,
+        identifier_gap,
+        continuation_indent,
+        layout: RowLayout {
+            segments,
+            label,
+            label_fits,
+            room: wrap_room,
+        },
+    }
 }
 
 /// Paint one scoped ON DECK thread block label. Headers are presentation-only: their

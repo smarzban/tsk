@@ -9,6 +9,8 @@ mod dispatch_card;
 mod draw;
 mod launch_card;
 mod model;
+#[cfg(test)]
+mod paint_oracle;
 mod project_title;
 mod selector;
 mod snapshot;
