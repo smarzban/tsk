@@ -159,8 +159,6 @@ fn edit_chrome_line(
     lead: &[ChromeRowPart<'_>],
     width: usize,
 ) -> String {
-    use ratatui::text::Line;
-
     /// Narrowest lead worth painting; below this only the legend is left.
     const REASON_FLOOR: usize = 8;
     /// Columns the row spends on padding and the separator: `" " + " · "`.
@@ -170,15 +168,15 @@ fn edit_chrome_line(
     let lead = if lead.is_empty() { &idle[..] } else { lead };
     let full = fit_chrome_row(lead, usize::MAX);
     let legends = edit_chrome_legends(mode, review);
-    let lead_width = Line::from(full.as_str()).width();
+    let lead_width = row_width(&full);
     for legend in legends {
-        if FRAME + lead_width + Line::from(legend).width() <= width {
+        if FRAME + lead_width + row_width(legend) <= width {
             return format!("  {full}  ·  {legend}");
         }
     }
 
     let shortest = legends[2];
-    let room = width.saturating_sub(FRAME + Line::from(shortest).width());
+    let room = width.saturating_sub(FRAME + row_width(shortest));
     if room < REASON_FLOOR {
         let marked = format!("  {CHROME_ROW_OMITTED}{CHROME_ROW_SEPARATOR}{shortest}");
         if row_width(&marked) <= width {
@@ -199,7 +197,7 @@ const MESSAGE_FLOOR: usize = 16;
 
 /// Display width of a presented string, in terminal cells.
 pub(super) fn row_width(text: &str) -> usize {
-    ratatui::text::Line::from(text).width()
+    crate::ui::display_width(text)
 }
 
 /// The delete recovery notice around a title: `Deleted T12 "title" · ctrl+u undo`. A task

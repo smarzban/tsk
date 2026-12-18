@@ -170,9 +170,9 @@ pub fn paint_labelled_task_row_lines(
             u16::try_from(identifier_width).unwrap_or(u16::MAX),
         )
     });
-    let segments: Vec<String> = crate::ui::edit::wrap_text(row.title, room)
+    let segments: Vec<String> = crate::ui::edit::wrap_text_lines(row.title, room)
         .into_iter()
-        .map(|wrapped| wrapped.text)
+        .map(|wrapped| wrapped.into_owned())
         .collect();
 
     let mut lines = Vec::with_capacity(segments.len() + 1);
@@ -239,9 +239,9 @@ pub fn paint_labelled_task_row_lines(
         }
         Vec::new()
     } else {
-        crate::ui::edit::wrap_text(&label, room)
+        crate::ui::edit::wrap_text_lines(&label, room)
             .into_iter()
-            .map(|part| part.text)
+            .map(|part| part.into_owned())
             .collect()
     };
     for part in parts {
@@ -3332,12 +3332,12 @@ fn wrap_help_lines(lines: &[String], width: u16) -> Vec<String> {
         let prefix = format!(" {chord:<17}  ");
         let indent = display_width(&prefix);
         let action_width = (width as usize).saturating_sub(indent).max(1);
-        let segments = crate::ui::edit::wrap_text(action, action_width);
+        let segments = crate::ui::edit::wrap_text_lines(action, action_width);
         for (index, segment) in segments.into_iter().enumerate() {
             if index == 0 {
-                wrapped.push(format!("{prefix}{}", segment.text));
+                wrapped.push(format!("{prefix}{}", segment));
             } else {
-                wrapped.push(format!("{}{}", " ".repeat(indent), segment.text));
+                wrapped.push(format!("{}{}", " ".repeat(indent), segment));
             }
         }
     }
@@ -4422,9 +4422,9 @@ struct CleanupCard<'a> {
 const CLEANUP_MIN_VALUE_WIDTH: usize = 16;
 
 fn wrapped_rows(text: &str, width: usize) -> Vec<String> {
-    crate::ui::edit::wrap_text(&crate::ui::terminal_text(text), width.max(1))
+    crate::ui::edit::wrap_text_lines(&crate::ui::terminal_text(text), width.max(1))
         .into_iter()
-        .map(|row| row.text)
+        .map(|row| row.into_owned())
         .collect()
 }
 
@@ -4913,8 +4913,8 @@ pub(crate) fn block_card_rows(
         );
     }
     if let Some(refusal) = card.refusal.as_deref() {
-        for row in crate::ui::edit::wrap_text(refusal, width.max(1)) {
-            rows.push(Line::from(Span::styled(row.text, style_bold())));
+        for row in crate::ui::edit::wrap_text_lines(refusal, width.max(1)) {
+            rows.push(Line::from(Span::styled(row.into_owned(), style_bold())));
         }
     }
     (rows, caret)
@@ -5376,12 +5376,12 @@ fn paint_after_picker(
         };
         let indent = if tick.is_empty() { "" } else { "  " };
         let room = row_width.saturating_sub(2 + display_width(tick)).max(1);
-        let mut lines: Vec<String> = crate::ui::edit::wrap_text(text, room)
+        let mut lines: Vec<String> = crate::ui::edit::wrap_text_lines(text, room)
             .into_iter()
             .enumerate()
             .map(|(part, row)| {
                 let lead = if part == 0 { tick } else { indent };
-                format!("{lead}{}", row.text)
+                format!("{lead}{}", row)
             })
             .collect();
         if lines.is_empty() {
@@ -5762,15 +5762,15 @@ pub const HIDDEN_MESSAGE_MARKER: &str = "✉";
 /// The live line's painted rows, in the peek footer's `└─` style and wrapped under itself.
 fn live_line_rows(text: &str, row_width: u16) -> Vec<TaskRowLine> {
     let room = row_width.saturating_sub(9).max(1) as usize;
-    crate::ui::edit::wrap_text(text, room)
+    crate::ui::edit::wrap_text_lines(text, room)
         .into_iter()
         .enumerate()
         .map(|(index, row)| {
             let prefix = if index == 0 { "    └─ " } else { "       " };
             TaskRowLine {
-                line: paint_bounded_line(&format!("{prefix}{}", row.text), row_width, style_dim()),
+                line: paint_bounded_line(&format!("{prefix}{}", row), row_width, style_dim()),
                 content_x: 7,
-                content_width: u16::try_from(display_width(&row.text))
+                content_width: u16::try_from(display_width(&row))
                     .unwrap_or(u16::MAX)
                     .max(1),
                 identifier: None,
@@ -5814,10 +5814,10 @@ fn detail_lines_for_task(
     let has_block = !block_lines.is_empty();
     // Peek text is dim, whatever it says: the row above stays the one thing at full weight.
     for text in block_lines.into_iter().chain(after_peek_lines(task, tasks)) {
-        for row in crate::ui::edit::wrap_text(&text, room) {
+        for row in crate::ui::edit::wrap_text_lines(&text, room) {
             push(
                 &mut lines,
-                paint_bounded_line(&format!("{indent}{}", row.text), width, style_dim()),
+                paint_bounded_line(&format!("{indent}{}", row), width, style_dim()),
             );
         }
     }
@@ -5836,10 +5836,10 @@ fn detail_lines_for_task(
         let mut shown = 0usize;
         let mut remaining = 0usize;
         let mut in_fence = false;
-        for note_row in crate::ui::edit::wrap_text(notes_text, room) {
+        for note_row in crate::ui::edit::wrap_text_lines(notes_text, room) {
             if shown < PEEK_NOTES_LINE_LIMIT {
                 let md = crate::ui::markdown::paint_notes_line(
-                    &note_row.text,
+                    &note_row,
                     room,
                     style_plain(),
                     &mut in_fence,
@@ -5882,7 +5882,7 @@ fn row_reply_rows(
         let lead = format!("{INDENT}{label}");
         let indent = display_width(&lead);
         let room = width.saturating_sub(indent).max(1);
-        for (index, wrapped) in crate::ui::edit::wrap_text(&super::terminal_text(text), room)
+        for (index, wrapped) in crate::ui::edit::wrap_text_lines(&super::terminal_text(text), room)
             .into_iter()
             .enumerate()
         {
@@ -5892,9 +5892,9 @@ fn row_reply_rows(
                 " ".repeat(indent)
             };
             rows.push(ListRow::Detail {
-                line: paint_bounded_line(&format!("{head}{}", wrapped.text), row_width, style),
+                line: paint_bounded_line(&format!("{head}{}", wrapped), row_width, style),
                 content_x: u16::try_from(indent).unwrap_or(u16::MAX),
-                content_width: u16::try_from(display_width(&wrapped.text))
+                content_width: u16::try_from(display_width(&wrapped))
                     .unwrap_or(u16::MAX)
                     .max(1),
             });
@@ -6221,15 +6221,15 @@ fn build_list_rows_inner(
         }
         if detail_target == Some(task.id) && !peek_meta.is_empty() {
             let room = geo.row_width.saturating_sub(9).max(1) as usize;
-            for (index, row) in crate::ui::edit::wrap_text(&peek_meta, room)
+            for (index, row) in crate::ui::edit::wrap_text_lines(&peek_meta, room)
                 .into_iter()
                 .enumerate()
             {
                 let prefix = if index == 0 { "    └─ " } else { "       " };
                 out.push(ListRow::Detail {
-                    line: Line::from(Span::styled(format!("{prefix}{}", row.text), style_dim())),
+                    line: Line::from(Span::styled(format!("{prefix}{}", row), style_dim())),
                     content_x: 7,
-                    content_width: display_width(&row.text) as u16,
+                    content_width: display_width(&row) as u16,
                 });
             }
             *anchor_last_idx = Some(out.len() - 1);
@@ -6762,9 +6762,9 @@ fn paint_rail_row_lines(
         .saturating_sub(continuation_indent)
         .max(1);
     let wrap_room = room.min(continuation_room);
-    let segments: Vec<String> = crate::ui::edit::wrap_text(&task.title, wrap_room)
+    let segments: Vec<String> = crate::ui::edit::wrap_text_lines(&task.title, wrap_room)
         .into_iter()
-        .map(|wrapped| wrapped.text)
+        .map(|wrapped| wrapped.into_owned())
         .collect();
     let mut lines = Vec::with_capacity(segments.len());
     let mut spans = vec![Span::styled(prefix, style_dim())];
@@ -6819,12 +6819,12 @@ fn paint_rail_row_lines(
         }
         return lines;
     }
-    for part in crate::ui::edit::wrap_text(&label, wrap_room) {
-        let cells = display_width(&part.text);
+    for part in crate::ui::edit::wrap_text_lines(&label, wrap_room) {
+        let cells = display_width(&part);
         lines.push(TaskRowLine {
             line: bound_line(
                 Line::from(Span::styled(
-                    format!("{}{}", " ".repeat(continuation_indent), part.text),
+                    format!("{}{}", " ".repeat(continuation_indent), part),
                     style_dim(),
                 )),
                 row_w,
@@ -7775,9 +7775,7 @@ fn put_line_at(frame: &mut Frame<'_>, area: Rect, rect: Rect, line: Line<'static
     frame.render_widget(Paragraph::new(padded), rect);
 }
 
-pub(crate) fn display_width(s: &str) -> usize {
-    Line::from(s).width()
-}
+pub(crate) use super::display_width;
 
 fn bound_line(line: Line<'static>, max_width: usize) -> Line<'static> {
     if line.width() <= max_width {

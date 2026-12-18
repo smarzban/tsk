@@ -81,6 +81,7 @@ local function window_cells(block_id)
     return nil
   end
   local rect = view and find(view.windows) or { 0, 0, 1, 1 }
+  if not rect[3] or not rect[4] or rect[3] <= 0 or rect[4] <= 0 then return nil end
   return size.columns / rect[3], size.rows / rect[4]
 end
 

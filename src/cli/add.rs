@@ -83,6 +83,7 @@ struct Failed {
     error: String,
 }
 
+#[derive(Clone)]
 struct PlanItem {
     i: usize,
     title: String,
@@ -175,6 +176,16 @@ pub fn run(input: FlagAdd) -> Result<FlagAddResult, AddError> {
     let notes = input.notes.filter(|notes| !notes.trim().is_empty());
     let thread = input.thread;
     let base = input.base;
+    // Fetch before the lock; the transaction below refuses in its own order, from disk.
+    if let Some(base) = base.as_deref() {
+        if let Ok(domain) = store.load() {
+            let mut snapshot = snapshot.clone();
+            adopt_stored_identity(&mut snapshot, &domain);
+            if let Ok(scope) = resolve_flag_scope(project.as_deref(), global, &domain, &snapshot) {
+                crate::git_base::refresh_task_base(&scope, base);
+            }
+        }
+    }
     store
         .locked_transition_if_changed(|domain| {
             let mut snapshot = snapshot.clone();
@@ -197,7 +208,7 @@ pub fn run(input: FlagAdd) -> Result<FlagAddResult, AddError> {
                 }
             }
             if let Some(base) = base.as_deref() {
-                if let Err(error) = crate::git_base::validate_task_base(&scope, base, true) {
+                if let Err(error) = crate::git_base::validate_task_base(&scope, base, false) {
                     return Ok((Err(AddError::UnknownBase(error)), false));
                 }
             }
@@ -291,6 +302,23 @@ pub fn run_plan(
     };
     let store = TaskStore::new(state_dir);
     let snapshot = snapshot_from_env();
+    // Fetch each distinct base before the lock; the transaction below refuses in its own
+    // order, from disk.
+    if valid.iter().any(|item| item.base.is_some()) {
+        if let Ok(domain) = store.load() {
+            let mut snapshot = snapshot.clone();
+            adopt_stored_identity(&mut snapshot, &domain);
+            let (resolved, _) = resolve_plan_items(valid.clone(), &domain, &snapshot, &profiles);
+            let mut refreshed: Vec<(TaskScope, String)> = Vec::new();
+            for item in resolved {
+                let Some(base) = item.base else { continue };
+                if !refreshed.contains(&(item.scope.clone(), base.clone())) {
+                    crate::git_base::refresh_task_base(&item.scope, &base);
+                    refreshed.push((item.scope, base));
+                }
+            }
+        }
+    }
     store
         .locked_transition_if_changed(|domain| {
             let mut snapshot = snapshot.clone();
@@ -313,7 +341,8 @@ pub fn run_plan(
                     }
                 }
                 if let Some(base) = item.base.as_deref() {
-                    if let Err(error) = crate::git_base::validate_task_base(&item.scope, base, true)
+                    if let Err(error) =
+                        crate::git_base::validate_task_base(&item.scope, base, false)
                     {
                         failed.push(fail_item(item.i, Some(item.title), "unknown-base", error));
                         continue;

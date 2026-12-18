@@ -1618,3 +1618,51 @@ fn an_at_name_view_drops_the_peeks_assignee() {
     assert!(!footer.contains("@claude"), "{footer}");
     assert!(footer.contains("#ship"), "{footer}");
 }
+
+/// A filter that hides the selected task moves the cursor to its nearest survivor in the
+/// order the user was looking at, not to the filtered list's first row.
+#[test]
+fn a_filter_that_hides_the_cursor_lands_on_its_nearest_survivor() {
+    let mut domain = DomainState::new();
+    let threads = [Some("ship"), None, None, Some("ship"), None];
+    // The newest task is listed first, so create the last row first.
+    let mut ids: Vec<Uuid> = threads
+        .iter()
+        .enumerate()
+        .rev()
+        .map(|(index, thread)| {
+            add(
+                &mut domain,
+                &format!("task {index}"),
+                TaskScope::Global,
+                *thread,
+                HumanStatus::Started,
+            )
+        })
+        .collect();
+    ids.reverse();
+    let model = BoardModel::from_domain(&domain, None);
+    let mut board = Board {
+        domain,
+        model,
+        alpha_one: ids[0],
+        alpha_two: ids[1],
+        beta: ids[2],
+        desk: ids[3],
+        blocked: ids[4],
+    };
+    board.apply(BoardIntent::SelectNavTab(NavTab::Desk));
+    assert_eq!(board.visible_tasks(), ids, "shown in this order");
+    board.select(ids[2]);
+
+    board.apply(BoardIntent::OpenThreadFilterPicker);
+    board.apply(BoardIntent::ListPickerQueryInsertText("ship".into()));
+    board.apply(BoardIntent::ConfirmListPicker);
+    assert_eq!(board.model.input_mode(), BoardInputMode::Normal);
+    assert_eq!(board.visible_tasks(), [ids[0], ids[3]]);
+    assert_eq!(
+        board.model.selected_id(),
+        Some(ids[3]),
+        "task 3 sat next to task 2; task 0 was two rows away"
+    );
+}

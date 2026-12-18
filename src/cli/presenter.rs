@@ -1316,7 +1316,7 @@ fn append_wrapped(
     output_width: usize,
 ) {
     let content_width = output_width.saturating_sub(first_prefix.len()).max(1);
-    for (index, row) in crate::ui::edit::wrap_text(text, content_width)
+    for (index, row) in crate::ui::edit::wrap_text_lines(text, content_width)
         .into_iter()
         .enumerate()
     {
@@ -1325,7 +1325,7 @@ fn append_wrapped(
         } else {
             continuation_prefix
         });
-        output.push_str(&row.text);
+        output.push_str(&row);
         output.push('\n');
     }
 }

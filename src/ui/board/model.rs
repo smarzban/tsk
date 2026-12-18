@@ -2481,6 +2481,7 @@ impl BoardModel {
             self.cleanup_prompt = None;
             self.dispatch_prompt = None;
             self.block_card = None;
+            self.launch_card = None;
             if cleanup {
                 self.clear_message();
             }
@@ -6948,6 +6949,7 @@ impl BoardModel {
                 && task.assigned() == pending.assignee
                 && task.base == pending.base
                 && task.due == pending.due
+                && task.after == pending.after
                 && pending.step_renames.iter().all(|(step_id, text)| {
                     task.steps
                         .iter()
@@ -7094,9 +7096,7 @@ impl BoardModel {
                 let rows = if width == 0 {
                     1
                 } else {
-                    crate::ui::edit::wrap_text(&pending.text, width)
-                        .len()
-                        .max(1)
+                    crate::ui::edit::wrap_text_line_count(&pending.text, width).max(1)
                 };
                 let through_new: usize = {
                     let mut counts = form.steps.row_counts.borrow_mut();
@@ -8034,6 +8034,74 @@ mod tests {
             unmerged: Vec::new(),
             workspaces: Vec::new(),
         }
+    }
+
+    /// Closing the popup closes the launch card with it: a card left behind would still
+    /// paint and take the arrows while the board reads as `Normal`.
+    #[test]
+    fn closing_the_popup_closes_the_launch_card() {
+        let mut model = BoardModel::from_domain(&DomainState::new(), None);
+        model.launch_card = Some(super::super::launch_card::LaunchPrompt::new(
+            PathBuf::from("/repos/archived"),
+            None,
+        ));
+        model.popup = BoardPopup::LaunchCard;
+        assert_eq!(model.input_mode(), BoardInputMode::LaunchCard);
+        model.close_popup();
+        assert_eq!(model.input_mode(), BoardInputMode::Normal);
+        assert!(
+            model.launch_card().is_none(),
+            "the card closed with the popup"
+        );
+    }
+
+    /// A task-page save lands only when every field it staged is in the domain, its `after`
+    /// list included: until then the form and its mode stay, so a lost list is retryable.
+    #[test]
+    fn a_task_edit_save_lands_only_once_its_after_list_has() {
+        let mut domain = DomainState::new();
+        let create = |domain: &mut DomainState, title: &str| {
+            domain
+                .create(
+                    title,
+                    None,
+                    TaskScope::Global,
+                    ProvenanceOrigin::Manual,
+                    None,
+                )
+                .expect("create")
+        };
+        let first = create(&mut domain, "first");
+        let id = create(&mut domain, "second");
+        domain.assign_numbers_for_persistence();
+        let mut model = BoardModel::from_domain(&domain, None);
+        let task = domain.get(id).expect("task").clone();
+        let after = vec![domain
+            .get(first)
+            .and_then(|task| task.number)
+            .expect("number")];
+        model.task_edit_save = Some(TaskEditSave {
+            id,
+            title: task.title.clone(),
+            notes: task.notes.clone(),
+            scope: task.scope.clone(),
+            thread: task.thread.clone(),
+            assignee: task.assigned(),
+            base: task.base.clone(),
+            due: task.due.clone(),
+            after: after.clone(),
+            step_renames: BTreeMap::new(),
+            step_removals: BTreeSet::new(),
+            selected_step: None,
+        });
+        model.sync_from_domain(&domain);
+        assert!(
+            model.task_edit_save.is_some(),
+            "every other field matches, but the after list has not landed"
+        );
+        domain.set_after(id, &after).expect("after");
+        model.sync_from_domain(&domain);
+        assert!(model.task_edit_save.is_none(), "now it has landed");
     }
 
     #[test]

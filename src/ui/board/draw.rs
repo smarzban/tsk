@@ -9,7 +9,8 @@ use ratatui::Frame;
 use crate::domain::{HumanStatus, TaskScope};
 use crate::ui::capture::CaptureField;
 use crate::ui::edit::{
-    escaped_line_window, wrap_text, wrapped_draft_rows, wrapped_edit_rows, EditBuffer,
+    escaped_line_window, wrap_text_line_count, wrap_text_lines, wrapped_draft_rows,
+    wrapped_edit_rows, EditBuffer,
 };
 use crate::ui::input::help_card_lines_for_query;
 use crate::ui::mouse::BoardPopup;
@@ -917,9 +918,9 @@ fn build_task_page_overlay<'a>(
                 .map(|step| render::StepView {
                     done: step.done,
                     inserted: false,
-                    rows: crate::ui::edit::wrap_text(&step.text, step_text_width)
+                    rows: crate::ui::edit::wrap_text_lines(&step.text, step_text_width)
                         .into_iter()
-                        .map(|row| row.text)
+                        .map(|row| row.into_owned())
                         .collect(),
                 })
                 .collect()
@@ -929,9 +930,9 @@ fn build_task_page_overlay<'a>(
         step_views.push(render::StepView {
             done: false,
             inserted: false,
-            rows: crate::ui::edit::wrap_text(text, step_text_width)
+            rows: crate::ui::edit::wrap_text_lines(text, step_text_width)
                 .into_iter()
-                .map(|row| row.text)
+                .map(|row| row.into_owned())
                 .collect(),
         });
     }
@@ -1300,7 +1301,7 @@ fn build_task_page_overlay<'a>(
             .flatten()
             .min()
             .unwrap_or(page_geo.height);
-        let footer_rows = wrap_text(&meta, width.saturating_sub(2)).len();
+        let footer_rows = wrap_text_line_count(&meta, width.saturating_sub(2));
         let footer_rows = u16::try_from(footer_rows)
             .unwrap_or(u16::MAX)
             .min(page_bottom.saturating_sub(3));
@@ -1340,9 +1341,9 @@ fn build_task_page_overlay<'a>(
                 u16::try_from(shown_cursor_col).unwrap_or(u16::MAX),
             ));
         } else {
-            let mut rows: Vec<String> = wrap_text(form.title.value(), title_avail)
-                .iter()
-                .map(|row| row.text.clone())
+            let mut rows: Vec<String> = wrap_text_lines(form.title.value(), title_avail)
+                .into_iter()
+                .map(|row| row.into_owned())
                 .collect();
             let overflowed = rows.len() > header_cap;
             rows.truncate(header_cap);
@@ -1441,9 +1442,9 @@ fn build_task_page_overlay<'a>(
             dispatch_lines.push(format!("when {when} ago"));
             for line in dispatch_lines {
                 notes_rows.extend(
-                    wrap_text(&line, notes_width)
+                    wrap_text_lines(&line, notes_width)
                         .into_iter()
-                        .map(|row| row.text),
+                        .map(|row| row.into_owned()),
                 );
             }
         }
@@ -1651,27 +1652,27 @@ fn beside_lead(lead: &str, column: usize, text: &str, width: usize) -> Vec<Strin
     let column = column.max(render::display_width(&lead));
     if lead.trim().is_empty() || width.saturating_sub(column) >= MIN_TEXT {
         let pad = " ".repeat(column - render::display_width(&lead));
-        return wrap_text(&text, width.saturating_sub(column).max(1))
+        return wrap_text_lines(&text, width.saturating_sub(column).max(1))
             .into_iter()
             .enumerate()
             .map(|(index, row)| {
                 if index == 0 {
-                    format!("{lead}{pad}{}", row.text)
+                    format!("{lead}{pad}{}", row)
                 } else {
-                    format!("{}{}", " ".repeat(column), row.text)
+                    format!("{}{}", " ".repeat(column), row)
                 }
             })
             .collect();
     }
     let margin = lead.len() - lead.trim_start().len();
     let indent = (margin + 2).min(width / 4);
-    wrap_text(lead.trim(), width.saturating_sub(margin).max(1))
+    wrap_text_lines(lead.trim(), width.saturating_sub(margin).max(1))
         .into_iter()
-        .map(|part| format!("{}{}", " ".repeat(margin), part.text))
+        .map(|part| format!("{}{}", " ".repeat(margin), part))
         .chain(
-            wrap_text(&text, width.saturating_sub(indent).max(1))
+            wrap_text_lines(&text, width.saturating_sub(indent).max(1))
                 .into_iter()
-                .map(|part| format!("{}{}", " ".repeat(indent), part.text)),
+                .map(|part| format!("{}{}", " ".repeat(indent), part)),
         )
         .collect()
 }
@@ -1892,9 +1893,9 @@ fn block_page_rows(
         let first = rows.len();
         // The empty draft's hint wraps at the draft's width too, never truncated.
         let shown: Vec<String> = if editor.buffer.value().is_empty() {
-            wrap_text(&editor.placeholder, field_width)
+            wrap_text_lines(&editor.placeholder, field_width)
                 .into_iter()
-                .map(|row| row.text)
+                .map(|row| row.into_owned())
                 .collect()
         } else {
             draft_rows
@@ -2042,7 +2043,11 @@ fn pack_keys(keys: &[String], width: usize) -> Vec<String> {
         if render::display_width(key) <= width {
             line = key.clone();
         } else {
-            lines.extend(wrap_text(key, width.max(1)).into_iter().map(|row| row.text));
+            lines.extend(
+                wrap_text_lines(key, width.max(1))
+                    .into_iter()
+                    .map(|row| row.into_owned()),
+            );
         }
     }
     if !line.is_empty() {

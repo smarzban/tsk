@@ -473,6 +473,18 @@ pub struct TargetStatus {
     /// FNV-1a of the bytes the last success wrote.
     #[serde(default)]
     pub last_hash: Option<String>,
+    /// Backups written since the clone was last tidied. A background run packs its loose
+    /// objects once this reaches [`REPACK_EVERY`].
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub commits_since_gc: u32,
+}
+
+/// Background backups between two packs of the clone's loose objects. Foreground runs tidy
+/// every time; without this, `every = "save"` with no foreground run grows them unbounded.
+const REPACK_EVERY: u32 = 500;
+
+fn is_zero(count: &u32) -> bool {
+    *count == 0
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -975,8 +987,15 @@ pub fn run(state_dir: &Path, mode: RunMode, now: SystemTime) -> Result<Vec<Targe
             Kind::Git => backup_to_git(state_dir, &target, &machine, &copy, now),
         }
         .map_err(|error| target_error(&target, error));
+        if let Ok(RunOutcome::Written(_)) = outcome {
+            record.commits_since_gc = record.commits_since_gc.saturating_add(1);
+        }
         if outcome.is_ok() && !matches!(mode, RunMode::Due(_)) {
             tidy_clone(state_dir, &target);
+            record.commits_since_gc = 0;
+        } else if outcome.is_ok() && record.commits_since_gc >= REPACK_EVERY {
+            pack_loose_objects(state_dir, &target);
+            record.commits_since_gc = 0;
         }
         match &outcome {
             Ok(_) => {
@@ -1304,6 +1323,16 @@ fn tidy_clone(state_dir: &Path, target: &Target) {
     }
 }
 
+/// Pack the clone's loose objects into one new pack (`repack -d`, never `-a`), so its cost
+/// stays proportional to the backups since the last pack, not to the clone's history. The
+/// background path calls this every [`REPACK_EVERY`] backups; a failure retries then.
+fn pack_loose_objects(state_dir: &Path, target: &Target) {
+    let dir = repos_dir(state_dir).join(target.id());
+    if dir.is_dir() {
+        let _ = git(&dir, &["repack", "-d", "-q"]);
+    }
+}
+
 /// A backup commit's message: a readable subject, then `key: value` lines `tsk restore` reads.
 fn commit_message(machine: &Machine, summary: &Summary, now: SystemTime) -> String {
     let mut message = format!(
@@ -1498,9 +1527,10 @@ fn git_command(dir: &Path) -> Command {
         "tag.gpgsign=false".to_string(),
         format!("core.hooksPath={}", hooks.display()),
         "credential.interactive=never".to_string(),
-        // A background run never stops to repack: `gc --auto` can take seconds on a clone
-        // that has collected thousands of backups. Foreground runs tidy instead (see
-        // `tidy_clone`).
+        // A background run never stops for `gc --auto`: it can take seconds on a clone that
+        // has collected thousands of backups. Foreground runs tidy instead (see
+        // `tidy_clone`); a background run only packs new loose objects, every
+        // `REPACK_EVERY` backups (see `pack_loose_objects`).
         "gc.auto=0".to_string(),
         "maintenance.auto=false".to_string(),
     ] {
@@ -3411,6 +3441,58 @@ every = "daily"
             "{results:?}"
         );
         assert_eq!(packs(), before, "no repack in a background run");
+    }
+
+    #[test]
+    fn every_500th_background_backup_packs_the_loose_objects() {
+        let root = TempDir::new("due-repack");
+        let remote = bare_repo(&root.0);
+        let state = state_with_target(&root.0, &remote, "");
+        write_store(&state, "first");
+        run(&state, RunMode::Now, at(DAY)).expect("run");
+        let clone = fs::read_dir(state.join(REPOS_DIR))
+            .expect("repos")
+            .flatten()
+            .map(|entry| entry.path())
+            .find(|path| path.join(".git").is_dir())
+            .expect("a clone");
+        let counter = |state: &Path| -> Vec<u32> {
+            load_status(state)
+                .targets
+                .values()
+                .map(|record| record.commits_since_gc)
+                .collect()
+        };
+        assert_eq!(counter(&state), [0], "a foreground run tidies and resets");
+        let loose = || {
+            git_in(&clone, &["count-objects", "-v"])
+                .lines()
+                .find_map(|line| line.strip_prefix("count: ").map(str::to_string))
+                .expect("count line")
+        };
+
+        write_store(&state, "second");
+        run(&state, RunMode::Due(Trigger::Save), at(2 * DAY)).expect("run");
+        assert_eq!(counter(&state), [1]);
+        assert_ne!(loose(), "0", "a background backup leaves its objects loose");
+
+        let mut status = load_status(&state);
+        for record in status.targets.values_mut() {
+            record.commits_since_gc = REPACK_EVERY - 1;
+        }
+        save_status(&state, &status).expect("status");
+        write_store(&state, "third");
+        let results = run(&state, RunMode::Due(Trigger::Save), at(3 * DAY)).expect("run");
+        assert!(
+            matches!(results[0].1, Ok(RunOutcome::Written(_))),
+            "{results:?}"
+        );
+        assert_eq!(
+            loose(),
+            "0",
+            "the 500th background backup packs loose objects"
+        );
+        assert_eq!(counter(&state), [0]);
     }
 
     /// Every file under `dir` that holds `needle`.

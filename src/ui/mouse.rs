@@ -20,7 +20,7 @@ use super::capture::{
     CAPTURE_SCOPE_CONTROLS,
 };
 use super::input::{BoardIntent, CaptureIntent, PrimaryCaptureAction, PRIMARY_CAPTURE_ACTIONS};
-use super::render::{form_verb_items, QueueHitMap, QueueHitTarget, QUICK_ADD_VERBS};
+use super::render::{form_verb_items, QueueHit, QueueHitMap, QueueHitTarget, QUICK_ADD_VERBS};
 use super::tier::{FocusedSurface, ResponsivePresentation, WideStage};
 
 /// Transient presentation that still exists on the V1 queue board.
@@ -398,11 +398,12 @@ fn form_verb_intent(model: &BoardModel, index: usize) -> Option<BoardIntent> {
 }
 
 fn hit_at(hits: &QueueHitMap, pos: Position) -> Option<QueueHitTarget> {
-    hits.regions
-        .iter()
-        .rev()
-        .find(|hit| hit.area.contains(pos))
-        .map(|hit| hit.target)
+    hit_region_at(hits, pos).map(|hit| hit.target)
+}
+
+/// The topmost region under `pos`: the last one painted.
+fn hit_region_at(hits: &QueueHitMap, pos: Position) -> Option<&QueueHit> {
+    hits.regions.iter().rev().find(|hit| hit.area.contains(pos))
 }
 
 /// Rectangle that currently owns pointer input for this presentation.
@@ -785,10 +786,7 @@ pub fn map_board_mouse(
                 | BoardInputMode::EditStep
         )
     {
-        let target = hit_at(hits, pos);
-        if let Some(hit) = hits.regions.iter().find(|hit| {
-            Some(hit.target) == target && hit.area.contains(Position::new(mouse.column, mouse.row))
-        }) {
+        if let Some(hit) = hit_region_at(hits, pos) {
             match hit.target {
                 QueueHitTarget::FormTitle => {
                     return Some(BoardIntent::FocusFormCursor(

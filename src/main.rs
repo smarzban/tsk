@@ -26,6 +26,26 @@ fn main() -> ExitCode {
         }
         Surface::Usage => usage_exit(),
         Surface::Update => update_main(&args),
+        // A data verb's own `--help` opens no store.
+        Surface::Add
+        | Surface::Steps
+        | Surface::Checks
+        | Surface::List
+        | Surface::Status
+        | Surface::Reply
+        | Surface::Dispatch
+        | Surface::Clean
+        | Surface::Edit
+        | Surface::Trash
+        | Surface::Backup
+        | Surface::Restore
+        | Surface::Archive
+        | Surface::Unarchive
+        | Surface::Project
+            if tsk_tui::cli::verb_help_requested(&args) =>
+        {
+            headless_main(args)
+        }
         // Verbs that open the store need a home for it; setup, guide and help do not.
         Surface::Add
         | Surface::Steps

@@ -9,6 +9,10 @@ pub(crate) mod pty;
 #[path = "support/stub.rs"]
 pub(crate) mod stub;
 
+#[cfg(unix)]
+#[path = "support/lock_probe.rs"]
+pub(crate) mod lock_probe;
+
 mod archive_launch_card;
 mod board_backup_process;
 mod board_blocks;

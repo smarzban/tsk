@@ -927,9 +927,11 @@ impl CliSearchPath {
         }
     }
 
+    /// A file on PATH, or a symlink to one: package managers install most agent CLIs as a
+    /// link. A dangling link, or one to a directory, is not a CLI.
     fn cli_on_path(&self, name: &str) -> bool {
         self.contains(name, |candidate| {
-            fs::symlink_metadata(candidate).is_ok_and(|meta| meta.is_file())
+            fs::metadata(candidate).is_ok_and(|meta| meta.is_file())
         })
     }
 
@@ -1432,6 +1434,38 @@ mod tests {
     fn missing_version_parses_as_none() {
         let md = "---\nname: x\n---\n\nbody\n";
         assert_eq!(frontmatter_version(md), None);
+    }
+
+    /// Homebrew, npm, pnpm, bun, mise, volta and nix install an agent CLI as a symlink on
+    /// PATH. A link to a file is that CLI; a dangling link or a link to a directory is not.
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_cli_on_path_is_detected() {
+        let root = test_root("search-symlink");
+        let bin = root.join("bin");
+        let cellar = root.join("cellar");
+        fs::create_dir_all(&bin).expect("bin");
+        fs::create_dir_all(cellar.join("a-directory")).expect("cellar");
+        struct Guard(PathBuf);
+        impl Drop for Guard {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let _guard = Guard(root.clone());
+        fs::write(cellar.join("claude"), "#!/bin/sh\n").expect("target");
+        std::os::unix::fs::symlink(cellar.join("claude"), bin.join("claude")).expect("link");
+        std::os::unix::fs::symlink(cellar.join("gone"), bin.join("codex")).expect("dangling");
+        std::os::unix::fs::symlink(cellar.join("a-directory"), bin.join("cursor")).expect("dir");
+        let search = CliSearchPath {
+            path: Some(bin.into_os_string()),
+        };
+        assert!(search.cli_on_path("claude"), "a link to a file is the CLI");
+        assert!(!search.cli_on_path("codex"), "a dangling link is not");
+        assert!(
+            !search.cli_on_path("cursor"),
+            "a link to a directory is not"
+        );
     }
 
     #[test]
