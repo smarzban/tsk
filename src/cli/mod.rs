@@ -632,9 +632,9 @@ fn run_list(args: Vec<String>, terminal_width: Option<usize>) -> CliOutput {
     if input.help {
         return presenter::list_help(terminal_width);
     }
-    let json = input.json;
+    let output = input.output.clone();
     match list::run(input) {
-        Ok(result) => presenter::list(result, json, terminal_width),
+        Ok(results) => presenter::list(results, &output, terminal_width),
         Err(error) => presenter::list_rejected(error, terminal_width),
     }
 }
