@@ -2,8 +2,8 @@
 //! measured through logging stand-ins for `git`, `herdr`, `rex` and `gh` against real git
 //! repositories in a temp dir.
 //!
-//! Every test here is ignored, and runs its measurement again in a child process whose `PATH`
-//! leads with the stand-ins, so the test process's own `PATH` never changes:
+//! Each test runs again in a child process whose `PATH` leads with the stand-ins, so the test
+//! process's own `PATH` never changes. The measurements are ignored and print their counts:
 //! `cargo test --lib dispatch::perf_tests -- --ignored --test-threads=1 --nocapture`.
 
 use std::fs;
@@ -28,7 +28,8 @@ struct Bench {
 
 impl Bench {
     /// In the test process: run the test `name` again in a child process whose `PATH` leads
-    /// with a new bench's `bin/`, then remove the bench; `None`. In that child: the bench.
+    /// with a new bench's `bin/`, print what it printed, then remove the bench; `None`. In that
+    /// child: the bench.
     fn child(name: &str) -> Option<Self> {
         if let Some(root) = std::env::var_os(BENCH_ROOT) {
             let root = PathBuf::from(root);
@@ -64,20 +65,25 @@ impl Bench {
             path.push(":");
             path.push(old);
         }
-        let status = Command::new(std::env::current_exe().expect("test binary"))
+        let output = Command::new(std::env::current_exe().expect("test binary"))
             .args([
                 &format!("dispatch::perf_tests::{name}"),
                 "--exact",
-                "--ignored",
+                "--include-ignored",
                 "--nocapture",
                 "--test-threads=1",
             ])
             .env("PATH", path)
             .env(BENCH_ROOT, &bench.root)
-            .status()
+            .output()
             .expect("measure");
         let _ = fs::remove_dir_all(&bench.root);
-        assert!(status.success(), "{name} failed in its child process");
+        println!("{}", String::from_utf8_lossy(&output.stdout));
+        println!("{}", String::from_utf8_lossy(&output.stderr));
+        assert!(
+            output.status.success(),
+            "{name} failed in its child process"
+        );
         None
     }
 
@@ -247,6 +253,42 @@ fn bulk_cleanup(state: &DomainState, ids: &[Uuid], host: &mut SystemDispatchHost
         }
         std::thread::sleep(Duration::from_millis(10));
     }
+}
+
+/// How many logged calls contain `needle`.
+fn count(calls: &[String], needle: &str) -> usize {
+    calls.iter().filter(|call| call.contains(needle)).count()
+}
+
+/// A batch dispatch, then a bulk cleanup, of three tasks in one repository: each asks the
+/// repository's setup once (is it a repository, which base, does the base exist), and still
+/// does every task's own git work.
+#[test]
+fn a_batch_in_one_repository_asks_its_setup_once() {
+    let Some(bench) = Bench::child("a_batch_in_one_repository_asks_its_setup_once") else {
+        return;
+    };
+    let (path, profiles) = profiles();
+    let project = bench.repo("repo");
+    let (mut state, ids) = tasks(&[&project], 3);
+    let mut host = rex_host(&bench, "t1-implementer");
+    bench.reset();
+    batch_dispatch(&mut state, &ids, &profiles, &mut host);
+    let calls = bench.calls();
+    assert_eq!(count(&calls, "worktree add"), 3, "{calls:#?}");
+    assert_eq!(count(&calls, "rev-parse --show-toplevel"), 1, "{calls:#?}");
+    assert_eq!(
+        count(&calls, "for-each-ref --format=%(refname)%09"),
+        1,
+        "{calls:#?}"
+    );
+
+    bench.reset();
+    bulk_cleanup(&state, &ids, &mut host);
+    let calls = bench.calls();
+    assert_eq!(count(&calls, "status --porcelain"), 3, "{calls:#?}");
+    assert_eq!(count(&calls, "show-ref --quiet --verify"), 1, "{calls:#?}");
+    fs::remove_dir_all(path).expect("cleanup");
 }
 
 #[test]
