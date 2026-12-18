@@ -489,7 +489,7 @@ fn run_board_loop(
             };
             sync_frame_presentation(event_area, &model);
             match next {
-                Event::Key(key) if key.kind == KeyEventKind::Press => {
+                Event::Key(key) if board_takes_key(&key) => {
                     // The board's new Ctrl+Q routes do not change the capture popup's keys.
                     // In particular, keep its existing Ctrl+C cancellation/exit routes intact.
                     if quick_capture
@@ -503,31 +503,11 @@ fn run_board_loop(
                     drag_gesture.clear();
                     scrollbar_drag = false;
                     let area = terminal_area(terminal)?;
-                    // The painted mode owns the keyboard: `resolve_board_surface` resolves the
-                    // same input mode at every terminal size (`board_input_mode_for_area` no
-                    // longer varies by area, per fix 1's gate removal), so no held-open modal
-                    // can end up invisible under a shrunk pane and leave q / Esc unreachable.
-                    let mode = resolve_board_surface(area, &mut model);
-                    let Some(intent) = (if let Some(right) = model
-                        .right_seat()
-                        .filter(|_| model.project_right_seat_focused())
-                    {
-                        board_keyboard_intent_for_area(right, area, mode, key)
-                    } else {
-                        board_keyboard_intent_for_area(&model, area, mode, key)
-                    }) else {
-                        continue;
-                    };
-                    let Some(intent) = board_intent_for_presentation(area, &model, intent) else {
-                        continue;
-                    };
-                    let RoutedBoardIntent {
+                    let Some(RoutedBoardIntent {
                         intent,
                         target,
                         return_to_index,
-                    } = route_board_intent(&model, intent);
-                    let Some(intent) =
-                        resolve_board_command(board_intent_target_mut(&mut model, target), intent)
+                    }) = board_key_intent(&mut model, area, key)
                     else {
                         continue;
                     };
@@ -1646,6 +1626,50 @@ fn auto_open_projects_preview(area: Rect, model: &mut BoardModel, intent: &Board
 enum BoardIntentTarget {
     Outer,
     Focused,
+}
+
+/// A key the board acts on: a press, or the repeat of a held key. A repeat only reaches
+/// the intents [`crate::ui::input::intent_repeats`] lists (see [`board_key_intent`]).
+fn board_takes_key(key: &crossterm::event::KeyEvent) -> bool {
+    matches!(key.kind, KeyEventKind::Press | KeyEventKind::Repeat)
+}
+
+/// The routed, resolved intent `key` asks for, or `None`.
+///
+/// The painted mode owns the keyboard: `resolve_board_surface` resolves the same input mode
+/// at every terminal size, so no held-open modal can end up invisible under a shrunk pane
+/// and leave q / Esc unreachable. A held key's repeat is dropped before anything resolves
+/// unless its intent only moves, scrolls or edits text, so a verb, a confirm or a quit
+/// fires once per press.
+fn board_key_intent(
+    model: &mut BoardModel,
+    area: Rect,
+    key: crossterm::event::KeyEvent,
+) -> Option<RoutedBoardIntent> {
+    let mode = resolve_board_surface(area, model);
+    let intent = if let Some(right) = model
+        .right_seat()
+        .filter(|_| model.project_right_seat_focused())
+    {
+        board_keyboard_intent_for_area(right, area, mode, key)
+    } else {
+        board_keyboard_intent_for_area(model, area, mode, key)
+    }?;
+    let intent = board_intent_for_presentation(area, model, intent)?;
+    let RoutedBoardIntent {
+        intent,
+        target,
+        return_to_index,
+    } = route_board_intent(model, intent);
+    if key.kind == KeyEventKind::Repeat && !crate::ui::input::intent_repeats(&intent) {
+        return None;
+    }
+    let intent = resolve_board_command(board_intent_target_mut(model, target), intent)?;
+    Some(RoutedBoardIntent {
+        intent,
+        target,
+        return_to_index,
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -6983,6 +7007,60 @@ mod tests {
         }
         assert_eq!(model.wide_stage(), crate::ui::tier::WideStage::Split);
         assert!(!model.project_right_seat_focused());
+    }
+
+    /// A held key repeats moves, scrolls and text edits, the way a press does. A verb, a
+    /// confirm or a quit fires once per press, however long the key is held.
+    #[test]
+    fn a_held_key_repeats_moves_but_never_a_verb() {
+        let mut domain = DomainState::new();
+        for title in ["one", "two", "three"] {
+            domain
+                .create(
+                    title,
+                    None,
+                    TaskScope::Global,
+                    ProvenanceOrigin::Manual,
+                    None,
+                )
+                .expect("create");
+        }
+        let mut model = BoardModel::from_domain(&domain, None);
+        let area = Rect::new(0, 0, 80, 24);
+        let key = |code, modifiers, kind| KeyEvent::new_with_kind(code, modifiers, kind);
+        let intent = |model: &mut BoardModel, key: KeyEvent| {
+            board_takes_key(&key)
+                .then(|| board_key_intent(model, area, key))
+                .flatten()
+                .map(|routed| routed.intent)
+        };
+        let (none, ctrl) = (KeyModifiers::NONE, KeyModifiers::CONTROL);
+        let (press, repeat) = (KeyEventKind::Press, KeyEventKind::Repeat);
+
+        assert_eq!(
+            intent(&mut model, key(KeyCode::Down, none, repeat)),
+            Some(BoardIntent::SelectNext),
+            "a held arrow keeps moving"
+        );
+        for (code, modifiers, once) in [
+            (KeyCode::Char('d'), ctrl, BoardIntent::Complete),
+            (KeyCode::Char('x'), ctrl, BoardIntent::SoftDelete),
+            (KeyCode::Char('q'), ctrl, BoardIntent::Quit),
+        ] {
+            assert_eq!(
+                intent(&mut model, key(code, modifiers, press)),
+                Some(once.clone())
+            );
+            assert_eq!(
+                intent(&mut model, key(code, modifiers, repeat)),
+                None,
+                "{once:?} fires once per press"
+            );
+        }
+        assert_eq!(
+            intent(&mut model, key(KeyCode::Down, none, KeyEventKind::Release)),
+            None
+        );
     }
 
     #[test]

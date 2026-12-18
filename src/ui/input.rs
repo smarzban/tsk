@@ -1615,6 +1615,78 @@ pub fn help_card_lines() -> Vec<String> {
     help_card_lines_for_query("")
 }
 
+/// Whether a held key's repeat may fire `intent` again. Only moving, scrolling and text
+/// editing repeat; every verb, confirm, open, close and quit fires once per press. Anything
+/// not listed here does not repeat.
+pub fn intent_repeats(intent: &BoardIntent) -> bool {
+    use BoardIntent as I;
+    matches!(
+        intent,
+        I::SelectNext
+            | I::SelectPrev
+            | I::MarkExtend(_)
+            | I::FormFocusNext
+            | I::FormFocusPrev
+            | I::FormDropdownNext
+            | I::FormDropdownPrev
+            | I::EditInsert(_)
+            | I::EditInsertLineBreak
+            | I::EditBackspace
+            | I::EditDeleteForward
+            | I::EditMoveLeft
+            | I::EditMoveRight
+            | I::EditMoveUp
+            | I::EditMoveDown
+            | I::EditMoveLineStart
+            | I::EditMoveLineEnd
+            | I::EditMoveWordLeft
+            | I::EditMoveWordRight
+            | I::EditDeleteWordLeft
+            | I::EditDeleteWordRight
+            | I::EditDeleteToLineStart
+            | I::EditDeleteToLineEnd
+            | I::QuickAddInsert(_)
+            | I::QuickAddBackspace
+            | I::QuickAddDeleteForward
+            | I::QuickAddMoveLeft
+            | I::QuickAddMoveRight
+            | I::QuickAddMoveLineStart
+            | I::QuickAddMoveLineEnd
+            | I::QuickAddMoveWordLeft
+            | I::QuickAddMoveWordRight
+            | I::QuickAddDeleteWordLeft
+            | I::QuickAddDeleteWordRight
+            | I::QuickAddDeleteToLineStart
+            | I::QuickAddDeleteToLineEnd
+            | I::ProjectPickerNext
+            | I::ProjectPickerPrev
+            | I::ListPickerNext
+            | I::ListPickerPrev
+            | I::ListPickerQueryInsert(_)
+            | I::ListPickerQueryBackspace
+            | I::ListPickerQueryDeleteWord
+            | I::SearchQueryInsert(_)
+            | I::SearchQueryBackspace
+            | I::SearchQueryDeleteWord
+            | I::CommandNext
+            | I::CommandPrev
+            | I::CommandQueryInsert(_)
+            | I::CommandQueryBackspace
+            | I::CommandQueryDeleteWord
+            | I::HelpQueryInsert(_)
+            | I::HelpQueryBackspace
+            | I::HelpQueryDeleteWord
+            | I::HelpScrollUp
+            | I::HelpScrollDown
+            | I::CleanupScrollUp
+            | I::CleanupScrollDown
+            | I::CleanupSelectUp
+            | I::CleanupSelectDown
+            | I::PageScrollUp
+            | I::PageScrollDown
+    )
+}
+
 /// Map a key event to a board intent for the current input mode.
 ///
 /// Only press (and repeat) events produce intents. Unknown keys → `None`.
