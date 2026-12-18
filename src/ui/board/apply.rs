@@ -2679,10 +2679,12 @@ fn apply_board_intent(
                 model.set_message(DIRTY_TASK_SWITCH_REFUSAL);
                 return Ok(IntentOutcome::None);
             }
+            // The order the user was looking at, before the choice changes the lens: the
+            // cursor's nearest survivor is read in it.
+            let previous = model.selection_id;
+            let previous_visible = model.visible_ids();
             if let Some(value) = model.confirm_list_picker() {
                 model.clear_marks();
-                let previous = model.selection_id;
-                let previous_visible = model.visible_ids();
                 model.reanchor_selection(previous, &previous_visible);
                 if matches!(
                     value,
