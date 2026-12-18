@@ -6,6 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::sync::Arc;
 use std::time::SystemTime;
 
 use ratatui::buffer::Buffer;
@@ -270,7 +271,7 @@ const LIVE_GUTTER_INDENT: &str = "    ";
 /// The dim line under a board row that says in plain words what is going on: who a block or
 /// review waits on and for how long, or what an on-deck task still runs after. `None` for a
 /// row with nothing to say, and for notices. A block or review peek opens with the same text.
-pub fn live_line(task: &Task, tasks: &[Task], now: SystemTime) -> Option<String> {
+pub fn live_line(task: &Task, tasks: &[Arc<Task>], now: SystemTime) -> Option<String> {
     if task.archived {
         return None;
     }
@@ -282,7 +283,7 @@ pub fn live_line(task: &Task, tasks: &[Task], now: SystemTime) -> Option<String>
 /// deleted blocker to unblock. A block or review on you with nothing to say paints no line (the
 /// NEEDS YOU header says it), and a row waiting elsewhere says so in its label instead. The
 /// peek and the task page keep the status words of [`live_line`].
-pub fn row_live_line(task: &Task, tasks: &[Task], now: SystemTime) -> Option<String> {
+pub fn row_live_line(task: &Task, tasks: &[Arc<Task>], now: SystemTime) -> Option<String> {
     use crate::ui::queue::{block_wait, BlockWait};
     if task.archived || task.status == HumanStatus::Done || task.is_notice() {
         return None;
@@ -316,7 +317,7 @@ pub fn assignee_handle(name: &str) -> String {
 /// on-deck task with unfinished prerequisites, then `before T3, T4` for the unfinished tasks
 /// that run after this one. `None` when there is nothing to say. The peek's footer never
 /// carries it: the peek says it in its own lines.
-pub fn row_wait_label(task: &Task, tasks: &[Task]) -> Option<String> {
+pub fn row_wait_label(task: &Task, tasks: &[Arc<Task>]) -> Option<String> {
     use crate::ui::queue::{block_wait, BlockWait};
     if task.archived || task.status == HumanStatus::Done || task.is_notice() {
         return None;
@@ -413,7 +414,7 @@ fn one_line(text: &str) -> String {
 
 /// [`live_line`] whether or not the task is archived: the task page's BLOCKED or REVIEW section
 /// leads with it, and an archived task's page still shows its open block.
-pub fn status_line(task: &Task, tasks: &[Task], now: SystemTime) -> Option<String> {
+pub fn status_line(task: &Task, tasks: &[Arc<Task>], now: SystemTime) -> Option<String> {
     use crate::ui::queue::{block_wait, BlockWait};
     if task.status == HumanStatus::Done || task.is_notice() {
         return None;
@@ -468,11 +469,11 @@ pub fn status_line(task: &Task, tasks: &[Task], now: SystemTime) -> Option<Strin
         }
         BlockWait::BlockerDone(number) => format!(
             "T{number} is done · unblock it{}",
-            age(blocker(number).map(Task::status_changed_at))
+            age(blocker(number).map(|task| task.status_changed_at()))
         ),
         BlockWait::BlockerGone(number) => format!(
             "T{number} was deleted · unblock it{}",
-            age(blocker(number).and_then(Task::soft_deleted_at))
+            age(blocker(number).and_then(|task| task.soft_deleted_at()))
         ),
         BlockWait::Elsewhere => {
             let on = block.map(|block| block.on.label()).unwrap_or_default();
@@ -487,14 +488,15 @@ pub fn status_line(task: &Task, tasks: &[Task], now: SystemTime) -> Option<Strin
 }
 
 /// The live task carrying `number`, from the board's task slice.
-fn live_task(tasks: &[Task], number: u64) -> Option<&Task> {
+fn live_task(tasks: &[Arc<Task>], number: u64) -> Option<&Task> {
     tasks
         .iter()
+        .map(Arc::as_ref)
         .find(|task| task.number == Some(number) && !task.soft_deleted && !task.is_notice())
 }
 
 /// The prerequisites `task` still waits on: live tasks not yet done.
-pub fn waiting_after(task: &Task, tasks: &[Task]) -> Vec<u64> {
+pub fn waiting_after(task: &Task, tasks: &[Arc<Task>]) -> Vec<u64> {
     task.after
         .iter()
         .copied()
@@ -514,7 +516,7 @@ fn task_list(numbers: impl IntoIterator<Item = u64>) -> String {
 }
 
 /// The peek's links: `after T202 · started, T205 · done` and the read-only `before T203`.
-pub fn after_peek_lines(task: &Task, tasks: &[Task]) -> Vec<String> {
+pub fn after_peek_lines(task: &Task, tasks: &[Arc<Task>]) -> Vec<String> {
     let mut lines = Vec::new();
     let after = task
         .after
@@ -539,7 +541,7 @@ pub fn after_peek_lines(task: &Task, tasks: &[Task]) -> Vec<String> {
 }
 
 /// The live, unarchived tasks that run after `task`, by number.
-pub fn before_numbers(task: &Task, tasks: &[Task]) -> Vec<u64> {
+pub fn before_numbers(task: &Task, tasks: &[Arc<Task>]) -> Vec<u64> {
     let Some(number) = task.number else {
         return Vec::new();
     };
@@ -984,7 +986,7 @@ pub struct RowReplyPaint<'a> {
 #[derive(Debug, Clone)]
 pub struct QueueFrameModel<'a> {
     /// Task snapshot (lookups by id; soft-deleted rows are already absent from `view`).
-    pub tasks: &'a [Task],
+    pub tasks: &'a [Arc<Task>],
     /// Titled projects, stored path to title: a titled project paints its title.
     pub project_titles: &'a BTreeMap<String, String>,
     /// The project title editor on the Projects view's cursor row: its draft and cursor.
@@ -1403,7 +1405,7 @@ pub const REVIEW_ELSEWHERE_GLYPH: &str = "△";
 
 /// Status glyph derived only from durable task state. `tasks` is the board's task slice: a
 /// block on a task that is done or gone waits on you again, so it paints like one on you.
-pub fn task_status_glyph(task: &Task, tasks: &[Task]) -> &'static str {
+pub fn task_status_glyph(task: &Task, tasks: &[Arc<Task>]) -> &'static str {
     use crate::ui::queue::{block_wait, BlockWait};
     let elsewhere = block_wait(task, tasks) == Some(BlockWait::Elsewhere);
     if task.status == HumanStatus::Blocked && elsewhere {
@@ -5794,7 +5796,7 @@ const PEEK_DETAIL_END: &str = "    └";
 
 fn detail_lines_for_task(
     task: &Task,
-    tasks: &[Task],
+    tasks: &[Arc<Task>],
     width: u16,
     now: SystemTime,
 ) -> Vec<(Line<'static>, u16, u16)> {
@@ -5943,7 +5945,7 @@ fn row_reply_rows(
 /// The peek's block or review lines, one per item before wrapping: the live line, then why
 /// and `Decide:` the options (or the needs) for a block, the done text and every check on one
 /// line for a review. Empty unless the task is blocked or in review with a recorded block.
-fn peek_block_lines(task: &Task, tasks: &[Task], now: SystemTime) -> Vec<String> {
+fn peek_block_lines(task: &Task, tasks: &[Arc<Task>], now: SystemTime) -> Vec<String> {
     let mut lines = Vec::new();
     // A notice peeks its notes, whatever its status: it has no live line to lead with.
     if !matches!(task.status, HumanStatus::Blocked | HumanStatus::Review) || task.is_notice() {

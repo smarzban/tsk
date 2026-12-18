@@ -354,7 +354,7 @@ fn palette_commands() -> Vec<PaletteCommandRow> {
 
 fn fixture_view(tasks: &[Task], drawer_open: bool) -> QueueView {
     queue::query_board(
-        tasks,
+        &queue::shared_tasks(tasks),
         &std::collections::BTreeSet::new(),
         Some(Path::new("/repos/tsk")),
         BoardLens::Desk,
@@ -365,7 +365,7 @@ fn fixture_view(tasks: &[Task], drawer_open: bool) -> QueueView {
 
 fn fixture_view_projects(tasks: &[Task], drawer_open: bool) -> QueueView {
     queue::query_board(
-        tasks,
+        &queue::shared_tasks(tasks),
         &std::collections::BTreeSet::new(),
         Some(Path::new("/repos/tsk")),
         BoardLens::Project(Path::new("/repos/tsk")),
@@ -385,6 +385,9 @@ fn fixture_model_on_tab<'a>(
     view: &'a QueueView,
     active: NavTab,
 ) -> QueueFrameModel<'a> {
+    // Frame models borrow shared task handles; a fixture's owned tasks live for the test.
+    let tasks: &'a [std::sync::Arc<Task>] =
+        Box::leak(queue::shared_tasks(tasks).into_boxed_slice());
     QueueFrameModel {
         tasks,
         project_titles: &NO_TITLES,
@@ -1079,7 +1082,7 @@ fn every_section_header_has_symmetric_spacing_and_scrolls_with_its_selected_task
 fn empty_board_hint_advertises_the_live_quick_add_key() {
     let tasks = fixture_tasks();
     let view = queue::query_lens(
-        &tasks,
+        &queue::shared_tasks(&tasks),
         None,
         BoardLens::Project(Path::new("/no-tasks")),
         false,
@@ -3285,7 +3288,7 @@ fn compact_paints_no_takeover_for_a_detail_open_task_excluded_by_the_current_sco
         "fixture must still carry the excluded task in model.tasks"
     );
     let scoped_view = queue::query_lens(
-        &tasks,
+        &queue::shared_tasks(&tasks),
         Some(Path::new("/repos/tsk")),
         BoardLens::Project(Path::new("/repos/tsk")),
         false,
@@ -7458,7 +7461,7 @@ fn live_line_says_what_is_going_on_for_every_case() {
             .iter()
             .find(|task| task.number == Some(number))
             .expect("task");
-        live_line(task, &tasks, now())
+        live_line(task, &queue::shared_tasks(&tasks), now())
     };
     let cases: [(u64, Option<&str>); 16] = [
         (1, Some("@claude blocked on you · 2h")),
@@ -7587,15 +7590,22 @@ fn row_live_line_says_the_askers_words_and_the_label_says_what_it_waits_on() {
             .expect("task");
         assert_eq!(task.title, title);
         assert_eq!(
-            row_live_line(task, &tasks, now()).as_deref(),
+            row_live_line(task, &queue::shared_tasks(&tasks), now()).as_deref(),
             live,
             "T{number}"
         );
-        assert_eq!(row_wait_label(task, &tasks).as_deref(), label, "T{number}");
+        assert_eq!(
+            row_wait_label(task, &queue::shared_tasks(&tasks)).as_deref(),
+            label,
+            "T{number}"
+        );
     }
     let archived = tasks.iter().find(|task| task.number == Some(11)).unwrap();
-    assert_eq!(row_live_line(archived, &tasks, now()), None);
-    assert_eq!(row_wait_label(archived, &tasks), None);
+    assert_eq!(
+        row_live_line(archived, &queue::shared_tasks(&tasks), now()),
+        None
+    );
+    assert_eq!(row_wait_label(archived, &queue::shared_tasks(&tasks)), None);
 }
 
 #[test]
@@ -8027,7 +8037,10 @@ fn notice_rows_carry_no_live_line_and_peek_their_notes() {
         at_secs_ago(60),
         1,
     ));
-    assert_eq!(tsk_tui::ui::render::live_line(&notice, &tasks, now()), None);
+    assert_eq!(
+        tsk_tui::ui::render::live_line(&notice, &queue::shared_tasks(&tasks), now()),
+        None
+    );
     tasks.push(notice);
     let view = fixture_view_projects(&tasks, false);
     for peek in [false, true] {

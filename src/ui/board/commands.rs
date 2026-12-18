@@ -104,7 +104,8 @@ impl BoardModel {
                 self.selected_id().into_iter().collect()
             };
             if self
-                .tasks
+                .snapshot
+                .tasks()
                 .iter()
                 .any(|task| task.block.is_some() && targets.contains(&task.id))
             {
@@ -122,7 +123,7 @@ impl BoardModel {
             // again is the explicit, cursor-only relaunch. A person is never dispatched.
             if self
                 .selected_id()
-                .and_then(|id| self.tasks.iter().find(|task| task.id == id))
+                .and_then(|id| self.snapshot.task(id))
                 .is_some_and(|task| {
                     task.dispatch.is_some()
                         && !task.assigned().is_some_and(|assignee| assignee.is_person())
