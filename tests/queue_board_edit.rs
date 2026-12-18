@@ -2591,3 +2591,37 @@ fn chooser_rows_take_no_text_edit_chords() {
         assert!(text_edit(&title), "Title {key:?} -> {title:?}");
     }
 }
+
+/// Where hit regions overlap, the topmost one owns the click, and the cursor row and column
+/// are measured from that same region: never from an earlier region with the same target.
+#[test]
+fn an_overlapping_click_measures_from_the_region_it_hit() {
+    use ratatui::layout::Rect;
+    use tsk_tui::ui::mouse::{left_click, map_board_mouse};
+    use tsk_tui::ui::render::{QueueHit, QueueHitMap};
+
+    let mut domain = DomainState::new();
+    let mut model = BoardModel::from_domain(&domain, None);
+    apply_intent(&mut domain, &mut model, BoardIntent::OpenCapture, None).expect("capture");
+    apply_intent(&mut domain, &mut model, BoardIntent::ExpandQuickAdd, None).expect("expand");
+    assert!(model.expanded_capture_open());
+    assert_eq!(model.input_mode(), BoardInputMode::EditNotes);
+    let hits = QueueHitMap {
+        regions: vec![
+            QueueHit {
+                target: QueueHitTarget::FormTitle,
+                area: Rect::new(0, 5, 40, 4),
+            },
+            // Painted later, so on top.
+            QueueHit {
+                target: QueueHitTarget::FormTitle,
+                area: Rect::new(2, 7, 30, 2),
+            },
+        ],
+        ..QueueHitMap::default()
+    };
+    assert_eq!(
+        map_board_mouse(&model, &hits, left_click(10, 8)),
+        Some(BoardIntent::FocusFormCursor(CaptureField::Title, 1, 4))
+    );
+}
