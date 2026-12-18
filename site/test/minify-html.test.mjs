@@ -181,6 +181,24 @@ test("minifyHtml preserves inline whitespace around script/style and inside SVG 
     minifyHtml(`<head>\n  <meta charset="utf-8" />\n  <script>1</script>\n  <style>a{}</style>\n</head>`),
     `<head><meta charset="utf-8" /><script>1</script><style>a{}</style></head>`,
   );
+  // Legally omitted </head> implicitly closes <head> when <body>, a body tag, or non-whitespace text starts.
+  assert.equal(
+    minifyHtml(`<head><title>x</title><body><p><em>Open</em> <strong>the board</strong>.</p>`),
+    `<head><title>x</title><body><p><em>Open</em> <strong>the board</strong>.</p>`,
+  );
+  assert.equal(
+    minifyHtml(`<head><title>x</title><p><em>Open</em> <strong>the board</strong>.</p>`),
+    `<head><title>x</title><p><em>Open</em> <strong>the board</strong>.</p>`,
+  );
+  assert.equal(
+    minifyHtml(`<head><title>x</title>Open <strong>the board</strong>.`),
+    `<head><title>x</title>Open <strong>the board</strong>.`,
+  );
+  // A <template> inside <head> stays preserved without implicitly closing <head>.
+  assert.equal(
+    minifyHtml(`<head>\n  <template><div>  keep  </div></template>\n  <script>1</script>\n</head>`),
+    `<head><template><div>  keep  </div></template><script>1</script></head>`,
+  );
   // Inside <svg><foreignObject>, HTML inline spacing is preserved while outer/nested SVG strips inter-tag whitespace.
   assert.equal(
     minifyHtml(`<svg>\n  <foreignObject><span>a</span> <span>b</span></foreignObject>\n  <path d="M0 0"/>\n</svg>`),

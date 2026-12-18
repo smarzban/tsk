@@ -24,6 +24,10 @@ const BLOCK_TAGS = new Set([
 ]);
 
 const RAW_BLOCK_TAGS = new Set(['title']);
+const HEAD_CHILD_TAGS = new Set([
+  'base', 'basefont', 'bgsound', 'link', 'meta', 'title',
+  'noscript', 'noframes', 'style', 'script', 'template', 'head',
+]);
 
 function isAsciiWs(code) {
   return code === 32 || code === 9 || code === 10 || code === 13 || code === 12;
@@ -366,6 +370,20 @@ export function minifyHtml(html) {
   let headDepth = 0;
   let svgTextDepth = 0;
 
+  const popHead = () => {
+    for (let s = stack.length - 1; s >= 0; s--) {
+      if (stack[s].isHead) {
+        while (stack.length > s) {
+          const popped = stack.pop();
+          if (popped.isPreserve) preserveDepth--;
+          if (popped.isHead) headDepth--;
+          if (popped.isSvgText) svgTextDepth--;
+        }
+        break;
+      }
+    }
+  };
+
   for (let idx = 0; idx < rawTokens.length; idx++) {
     const tok = rawTokens[idx];
 
@@ -388,6 +406,14 @@ export function minifyHtml(html) {
     }
 
     if (tok.type === 'open') {
+      if (
+        preserveDepth === 0 &&
+        headDepth > 0 &&
+        (stack.length === 0 || stack[stack.length - 1].ns === 'html') &&
+        !HEAD_CHILD_TAGS.has(tok.tag)
+      ) {
+        popHead();
+      }
       filtered.push(tok);
       const currentNs = stack.length > 0 ? stack[stack.length - 1].ns : 'html';
       const entersSvg = tok.tag === 'svg';
@@ -427,6 +453,15 @@ export function minifyHtml(html) {
     }
 
     if (tok.type === 'text') {
+      if (
+        preserveDepth === 0 &&
+        headDepth > 0 &&
+        stack.length > 0 &&
+        stack[stack.length - 1].isHead &&
+        !/^[ \t\r\n\f]+$/.test(tok.raw)
+      ) {
+        popHead();
+      }
       const currentNs = stack.length > 0 ? stack[stack.length - 1].ns : 'html';
       const preserve = preserveDepth > 0;
       const inHead = headDepth > 0;
