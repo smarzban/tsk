@@ -29,8 +29,7 @@ The human works the board in a TUI; agents read and write the same tasks with th
 ## For agents
 
 - Run `tsk guide` first: it prints the workflow and the rules. `tsk guide worker` prints only the workflow for one task. `tsk help <command>` (or `-h`) is the syntax reference.
-- Read with `tsk list --json`. Each row carries `steps_done` and `steps_total`. `tsk list T12 --json` returns one task in full: notes, steps, block, review, dispatch, and `activity`.
-- Short reads: `--json --compact`, `--fields`, `--format tsv`, `--count`, `--summary`, `--needs-you`, `--in-motion`, `--limit`. `tsk list T12 --json --compact --include last-closed` gives a dispatched agent its task and the last answer.
+- Read with `tsk list --json`. Each row carries `steps_done` and `steps_total`. `tsk list T12 --json` returns one task in full: notes, steps, block, review, dispatch, and `activity`. Shorter reads: `--compact`, `--fields`, `--format tsv`, `--count`, `--summary`, `--needs-you`, `--limit`, and `--include last-closed` for the last answer.
 - Write with `tsk add`, `tsk edit`, `tsk steps`, and `tsk checks`; `--json` prints a receipt of the change. Read the exit code before any retry; `tsk reply`, `tsk dispatch`, `tsk edit --append-notes`, and some `tsk steps` commands are not idempotent.
 - When your work is finished, hand it back: `tsk status T12 review --done "…" --check "…"`. Set `done` only when the user says so.
 - When you need the human: `tsk status T12 blocked --why "…" --option "…"`, then stop. `tsk reply T12 "…"` answers a block or adds review feedback.
