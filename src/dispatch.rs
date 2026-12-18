@@ -11819,7 +11819,6 @@ mod tests {
     /// `gh pr merge` runs, and the repository keeps merged branches.
     #[cfg(unix)]
     fn merged_by_gh(name: &str) -> (PathBuf, PathBuf, DomainState, Uuid, SystemDispatchHost) {
-        use std::os::unix::fs::PermissionsExt;
         let root = std::env::temp_dir().join(format!(
             "tsk-dispatch-merge-{name}-{}-{}",
             std::process::id(),
@@ -11890,7 +11889,7 @@ mod tests {
             )
             .expect("record");
         let gh = root.join("gh");
-        fs::write(
+        crate::test_stub::write_stub(
             &gh,
             format!(
                 "#!/bin/sh\ndir=\"$(dirname \"$0\")\"\nprintf '%s\\n' \"$*\" >> \"$dir/gh.log\"\n\
@@ -11903,9 +11902,8 @@ mod tests {
                  *) exit 1 ;;\n\
                  esac\n"
             ),
-        )
-        .expect("gh");
-        fs::set_permissions(&gh, fs::Permissions::from_mode(0o755)).expect("chmod");
+            0o755,
+        );
         let host = SystemDispatchHost::in_state_dir(root.join("state")).with_gh(&gh);
         (root, project, state, id, host)
     }

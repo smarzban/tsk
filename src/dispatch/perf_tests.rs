@@ -7,7 +7,6 @@
 //! `cargo test --lib dispatch::perf_tests -- --ignored --test-threads=1 --nocapture`.
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::tests::{profiles, rex_reports, rex_stub};
@@ -90,8 +89,7 @@ impl Bench {
     /// Write an executable `bin/<name>` with `body` after the shebang.
     fn script(&self, name: &str, body: &str) -> PathBuf {
         let file = self.root.join("bin").join(name);
-        fs::write(&file, format!("#!/bin/sh\n{body}")).expect("script");
-        fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).expect("chmod");
+        crate::test_stub::write_stub(&file, format!("#!/bin/sh\n{body}"), 0o755);
         file
     }
 
