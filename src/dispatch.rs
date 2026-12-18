@@ -2779,9 +2779,10 @@ const BATCH_WORKERS: usize = 4;
 
 /// Run `work` on every item, grouped by the repository `project` names: each group in order
 /// on one thread, distinct repositories on up to [`BATCH_WORKERS`] threads at once, each with
-/// its own clone of `host`. Git locks a repository's worktree list and refs, so its tasks never
-/// run side by side. Items of one repository run in order on the calling thread. `work`
-/// catches its own panics: a panicking thread would stop its whole group.
+/// its own clone of `host`, the calling thread among them. Git locks a repository's worktree
+/// list and refs, so its tasks never run side by side. Items of one repository run in order on
+/// the calling thread. `work` catches its own panics: a panicking thread would stop its whole
+/// group.
 fn per_repository<T, H>(
     items: Vec<T>,
     project: impl Fn(&T) -> PathBuf,
@@ -2830,24 +2831,33 @@ fn per_repository<T, H>(
             .map(|(_, group)| group)
             .collect::<std::collections::VecDeque<_>>(),
     );
-    std::thread::scope(|scope| {
-        for _ in 0..workers {
-            scope.spawn(|| {
-                let mut host = host.clone();
-                loop {
-                    let next = queue
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner())
-                        .pop_front();
-                    let Some(group) = next else {
-                        break;
-                    };
-                    for item in group {
-                        work(item, &mut host);
-                    }
-                }
-            });
+    let drain = || {
+        let mut host = host.clone();
+        loop {
+            let next = queue
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .pop_front();
+            let Some(group) = next else {
+                break;
+            };
+            for item in group {
+                work(item, &mut host);
+            }
         }
+    };
+    // The calling thread is one of the workers, so a thread the system refuses only means
+    // fewer at once: every item still runs.
+    std::thread::scope(|scope| {
+        for _ in 1..workers {
+            if std::thread::Builder::new()
+                .spawn_scoped(scope, drain)
+                .is_err()
+            {
+                break;
+            }
+        }
+        drain();
     });
 }
 
@@ -12093,6 +12103,9 @@ mod tests {
             .flat_map(|project| (0..3).map(move |step| (project.clone(), step)))
             .collect::<Vec<_>>();
         let (active, most) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        // Each task waits, up to one shared deadline, for a second one to run beside it: a
+        // slow machine still shows the overlap, and a serial run fails within seconds.
+        let overlap_by = Instant::now() + Duration::from_secs(5);
         let ran: Mutex<Vec<(PathBuf, usize, std::thread::ThreadId, bool)>> = Mutex::new(Vec::new());
         per_repository(
             items,
@@ -12105,7 +12118,10 @@ mod tests {
                 ran.lock()
                     .unwrap()
                     .push((project.clone(), step, thread, true));
-                std::thread::sleep(Duration::from_millis(15));
+                while most.load(Ordering::SeqCst) < 2 && Instant::now() < overlap_by {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                std::thread::sleep(Duration::from_millis(5));
                 ran.lock().unwrap().push((project, step, thread, false));
                 active.fetch_sub(1, Ordering::SeqCst);
             },
@@ -12138,7 +12154,7 @@ mod tests {
             .iter()
             .map(|(_, _, thread, _)| *thread)
             .collect::<std::collections::HashSet<_>>();
-        assert!(threads.len() > 1 && !threads.contains(&std::thread::current().id()));
+        assert!(threads.len() > 1, "one thread ran every repository");
 
         // One repository: in order, on the calling thread.
         let calling = std::thread::current().id();
