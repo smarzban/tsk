@@ -216,6 +216,28 @@ test("demo matches the quick-add, peek, and group-toggle contracts", async () =>
   assert.match(landing, /\.demo-invitation p \{[^}]*max-width: none/);
 });
 
+test("touch devices show the touch demo invitation instead of hiding both hints", async () => {
+  const indexHtml = await read("../dist/index.html");
+  const cssHref = indexHtml.match(/href="(\/_astro\/index\.[^"]+\.css)"/)?.[1];
+  assert.ok(cssHref, "landing HTML must link a built landing stylesheet");
+  const builtCss = await read(`../dist${cssHref}`);
+  const hideRe = /\.demo-invitation-touch\s*\{\s*display\s*:\s*none\s*;?\s*\}/g;
+  const hideMatches = [...builtCss.matchAll(hideRe)];
+  assert.ok(hideMatches.length >= 1, "built landing CSS must hide .demo-invitation-touch by default");
+  const coarseBlock = builtCss.match(/@media\s*\(pointer\s*:\s*coarse\)\s*\{[\s\S]*?\.demo-invitation-touch\s*\{\s*display\s*:\s*block\s*;?\s*\}/);
+  assert.ok(coarseBlock, "built landing CSS must show .demo-invitation-touch inside @media (pointer: coarse)");
+  assert.match(
+    coarseBlock[0],
+    /\.demo-invitation-desktop\s*\{\s*display\s*:\s*none\s*;?\s*\}/,
+    "@media (pointer: coarse) must hide .demo-invitation-desktop",
+  );
+  const lastHide = hideMatches[hideMatches.length - 1];
+  assert.ok(
+    lastHide.index < coarseBlock.index,
+    "base .demo-invitation-touch { display: none } must precede @media (pointer: coarse) so touch devices keep the hint",
+  );
+});
+
 test("the saved theme survives a visit to the docs", async () => {
   const docsHtml = await read("../dist/docs/index.html");
   const init = docsHtml.indexOf("var k='tsk-theme'");
