@@ -3,7 +3,7 @@ import { readFile, readdir } from "node:fs/promises";
 import { extname, join } from "node:path";
 import test from "node:test";
 
-import { parseCapture } from "../public/capture.js";
+import { parseCapture } from "../src/scripts/capture.js";
 
 const read = (path) => readFile(new URL(path, import.meta.url), "utf8");
 
@@ -73,15 +73,47 @@ test("demo capture keeps an absolute project path verbatim", () => {
   });
 });
 
-test("the shared theme script is loaded once from the Starlight head", async () => {
+test("site scripts are bundled into _astro chunks and prefetch is disabled", async () => {
   const config = await read("../astro.config.mjs");
   const themeSelect = await read("../src/components/ThemeSelect.astro");
-  assert.match(config, /attrs: \{ src: ['"]\/theme\.js['"], defer: true \}/);
+  const docsHead = await read("../src/components/DocsHead.astro");
+  const landing = await read("../src/pages/index.astro");
+  assert.match(config, /prefetch:\s*false/);
+  assert.doesNotMatch(config, /\/(theme|docs-copy)\.js/);
   assert.doesNotMatch(themeSelect, /theme\.js/);
+  assert.match(docsHead, /import ['"]\.\.\/scripts\/theme\.js(?:\?[^'"]+)?['"];/);
+  assert.match(docsHead, /import ['"]\.\.\/scripts\/github-stars\.js(?:\?[^'"]+)?['"];/);
+  assert.match(docsHead, /import ['"]\.\.\/scripts\/docs-copy\.js['"];/);
+  // Landing must run theme, github-stars, and landing before board-demo emits tsk:ready.
+  const landingImports = [
+    /import ['"]\.\.\/scripts\/theme\.js['"];/,
+    /import ['"]\.\.\/scripts\/github-stars\.js['"];/,
+    /import ['"]\.\.\/scripts\/landing\.js['"];/,
+    /import ['"]\.\.\/scripts\/board-demo\.js['"];/,
+  ].map((re) => landing.search(re));
+  assert.ok(landingImports.every((at) => at > 0), "landing bundles all four page scripts");
+  for (let i = 1; i < landingImports.length; i++) {
+    assert.ok(landingImports[i - 1] < landingImports[i], "landing script import order is preserved");
+  }
+  const distEntries = await readdir(new URL("../dist/", import.meta.url));
+  for (const unminified of [
+    "theme.js",
+    "landing.js",
+    "board-demo.js",
+    "github-stars.js",
+    "docs-copy.js",
+    "capture.js",
+    "task-steps.js",
+    "board-wrap.js",
+  ]) {
+    assert.ok(!distEntries.includes(unminified), `unminified /${unminified} must not ship in dist/`);
+  }
+  const astroEntries = await readdir(new URL("../dist/_astro/", import.meta.url));
+  assert.ok(!astroEntries.some((name) => /^page\..+\.js$/.test(name)), "Astro prefetch runtime must not ship");
 });
 
 test("demo rows lead with copyable T task identifiers", async () => {
-  const demo = await read("../public/board-demo.js");
+  const demo = await read("../src/scripts/board-demo.js");
   assert.match(demo, /let n = 12;/);
   assert.match(demo, /number: n\+\+,/);
   assert.doesNotMatch(demo, /bits\.push\(String\(task\.number\)\)/);
@@ -94,7 +126,7 @@ test("docs and demo describe the wide stage slider and threshold", async () => {
   const board = await read("../src/content/docs/docs/board.md");
   const keys = await read("../src/content/docs/docs/keys.md");
   const taskPage = await read("../src/content/docs/docs/task-page.md");
-  const demo = await read("../public/board-demo.js");
+  const demo = await read("../src/scripts/board-demo.js");
   const styles = await read("../src/styles/landing.css");
 
   assert.match(board, /110 usable columns/);
@@ -119,7 +151,7 @@ test("docs and demo describe the wide stage slider and threshold", async () => {
 });
 
 test("demo keeps project navigation, attribution, and search contracts", async () => {
-  const demo = await read("../public/board-demo.js");
+  const demo = await read("../src/scripts/board-demo.js");
   assert.match(demo, /need: open/);
   assert.doesNotMatch(demo, /!t\.project && \(t\.status === "blocked" \|\| t\.status === "review"\)/);
   assert.match(demo, /state\.selectedProject = name;/);
@@ -144,7 +176,7 @@ test("demo keeps project navigation, attribution, and search contracts", async (
 });
 
 test("demo matches the quick-add, peek, and group-toggle contracts", async () => {
-  const demo = await read("../public/board-demo.js");
+  const demo = await read("../src/scripts/board-demo.js");
   const landing = await read("../src/styles/landing.css");
   assert.match(demo, /if \(e\.key === "Enter" && !e\.ctrlKey && !e\.altKey && !e\.metaKey\)/);
   assert.match(demo, /saveDraft\(e\.shiftKey\)/);
@@ -184,12 +216,38 @@ test("demo matches the quick-add, peek, and group-toggle contracts", async () =>
   assert.match(landing, /\.demo-invitation p \{[^}]*max-width: none/);
 });
 
+test("touch devices show the touch demo invitation instead of hiding both hints", async () => {
+  const indexHtml = await read("../dist/index.html");
+  const cssHref = indexHtml.match(/href="(\/_astro\/index\.[^"]+\.css)"/)?.[1];
+  assert.ok(cssHref, "landing HTML must link a built landing stylesheet");
+  const builtCss = await read(`../dist${cssHref}`);
+  const hideRe = /\.demo-invitation-touch\s*\{\s*display\s*:\s*none\s*;?\s*\}/g;
+  const hideMatches = [...builtCss.matchAll(hideRe)];
+  assert.ok(hideMatches.length >= 1, "built landing CSS must hide .demo-invitation-touch by default");
+  const coarseBlock = builtCss.match(/@media\s*\(pointer\s*:\s*coarse\)\s*\{[\s\S]*?\.demo-invitation-touch\s*\{\s*display\s*:\s*block\s*;?\s*\}/);
+  assert.ok(coarseBlock, "built landing CSS must show .demo-invitation-touch inside @media (pointer: coarse)");
+  assert.match(
+    coarseBlock[0],
+    /\.demo-invitation-desktop\s*\{\s*display\s*:\s*none\s*;?\s*\}/,
+    "@media (pointer: coarse) must hide .demo-invitation-desktop",
+  );
+  const lastHide = hideMatches[hideMatches.length - 1];
+  assert.ok(
+    lastHide.index < coarseBlock.index,
+    "base .demo-invitation-touch { display: none } must precede @media (pointer: coarse) so touch devices keep the hint",
+  );
+});
+
 test("the saved theme survives a visit to the docs", async () => {
-  const config = await read("../astro.config.mjs");
-  const init = config.indexOf("var k='tsk-theme'");
-  const loader = config.indexOf("attrs: { src: '/theme.js', defer: true }");
-  assert.ok(init > 0 && loader > init, "the inline theme init must run before theme.js");
-  const theme = await read("../public/theme.js");
+  const docsHtml = await read("../dist/docs/index.html");
+  const init = docsHtml.indexOf("var k='tsk-theme'");
+  const bundleMatch = docsHtml.match(/<script type="module" src="(\/_astro\/DocsHead\.[^"]+\.js)"><\/script>/);
+  assert.ok(bundleMatch, "docs HTML loads the bundled DocsHead script");
+  assert.ok(init > 0 && bundleMatch.index > init, "the inline theme init must run before the bundled DocsHead module");
+  const bundle = await read(`../dist${bundleMatch[1]}`);
+  assert.match(bundle, /tsk-theme/);
+  assert.match(bundle, /starlight-theme/);
+  const theme = await read("../src/scripts/theme.js");
   assert.match(theme, /saved = localStorage\.getItem\(KEY\)/);
 });
 
@@ -208,7 +266,7 @@ test("docs paint keys as keycaps and leave flags as code", async () => {
 });
 
 test("demo paints a block on a done or gone task like one on you", async () => {
-  const demo = await read("../public/board-demo.js");
+  const demo = await read("../src/scripts/board-demo.js");
   // Lift the glyph rule and the block helpers it reads out of the demo's closure.
   const lift = (start) => {
     const at = demo.indexOf(start);
@@ -282,7 +340,7 @@ test("docs keep the phone layout until the right TOC fits", async () => {
 });
 
 test("attribution is peek-only in demo and static anatomy", async () => {
-  const demo = await read("../public/board-demo.js");
+  const demo = await read("../src/scripts/board-demo.js");
   const page = await read("../src/pages/index.astro");
   const styles = await read("../src/styles/landing.css");
   const guide = await read("../src/content/docs/docs/board.md");
@@ -324,7 +382,7 @@ test("landing header uses a goto menu plus docs and github", async () => {
   assert.doesNotMatch(css, /\.keygrid\b/);
   assert.doesNotMatch(css, /\.cta\b/);
   assert.doesNotMatch(css, /\.btn-primary\b/);
-  const js = await read("../public/landing.js");
+  const js = await read("../src/scripts/landing.js");
   assert.match(js, /\[data-goto\]/);
 });
 
@@ -364,7 +422,7 @@ test("hero board pins reveal callout copy", async () => {
   assert.match(page, /title: 'A task\.'/);
   assert.doesNotMatch(page, /title: 'A row\.'/);
   assert.match(page, /aria-label=\{pinLabel\(1\)\}/);
-  const js = await read("../public/landing.js");
+  const js = await read("../src/scripts/landing.js");
   assert.match(js, /data-board-pins/);
   assert.match(js, /focusout/);
 });
@@ -432,9 +490,26 @@ test("landing footer links to the maintainer on X", async () => {
 test("every GitHub link carries the star count, refreshed by one script", async () => {
   const page = await read("../src/pages/index.astro");
   assert.equal(page.match(/<GitHubStars \/>/g)?.length, 2);
-  assert.match(page, /src="\/github-stars.js"/);
+  assert.match(page, /import ['"]\.\.\/scripts\/github-stars\.js['"];/);
+  assert.doesNotMatch(page, /src="\/github-stars\.js"/);
   assert.match(await read("../src/components/DocsLinks.astro"), /<GitHubStars \/>/);
-  assert.match(await read("../src/components/DocsHead.astro"), /src="\/github-stars.js"/);
+  const docsHead = await read("../src/components/DocsHead.astro");
+  assert.match(docsHead, /import ['"]\.\.\/scripts\/github-stars\.js(?:\?[^'"]+)?['"];/);
+  assert.doesNotMatch(docsHead, /src="\/github-stars\.js"/);
+  for (const htmlPath of ["../dist/index.html", "../dist/docs/index.html"]) {
+    const html = await read(htmlPath);
+    assert.doesNotMatch(html, /src="\/github-stars\.js"/);
+    const srcs = [...html.matchAll(/<script type="module" src="(\/_astro\/[^"]+\.js)"><\/script>/g)].map((m) => m[1]);
+    const bundles = await Promise.all(srcs.map((src) => read(`../dist${src}`)));
+    assert.ok(
+      bundles.some((js) => js.includes("api.github.com/repos/smarzban/tsk")),
+      `${htmlPath} bundles github-stars.js into /_astro/`,
+    );
+    assert.ok(
+      bundles.some((js) => js.includes("tsk-theme") && js.includes("starlight-theme")),
+      `${htmlPath} bundles theme.js into /_astro/`,
+    );
+  }
   const { formatStars } = await import("../src/lib/github-stars.mjs");
   assert.deepEqual([0, 223, 999, 1000, 1290, 9999, 12345].map(formatStars), [
     "0", "223", "999", "1k", "1.2k", "9.9k", "12k",

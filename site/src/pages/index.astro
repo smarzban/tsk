@@ -735,9 +735,11 @@ const softwareApplication = {
       </div>
     </footer>
 
-    <script is:inline src="/theme.js" defer></script>
-    <script is:inline src="/landing.js" defer></script>
-    <script is:inline src="/github-stars.js" defer></script>
-    <script is:inline type="module" src="/board-demo.js"></script>
+    <script>
+      import '../scripts/theme.js';
+      import '../scripts/github-stars.js';
+      import '../scripts/landing.js';
+      import '../scripts/board-demo.js';
+    </script>
   </body>
 </html>

@@ -350,3 +350,25 @@ test(":goto menu links navigate on click and keyboard, and close on Tab or outsi
   await page.locator("h1").click();
   await expect(goto).toHaveJSProperty("open", false);
 });
+
+test("landing demo invitation swaps desktop and touch hints by pointer coarseness", async ({
+  page,
+  browser,
+}) => {
+  await page.goto("http://127.0.0.1:4180/");
+  await expect(page.locator(".demo-invitation-desktop")).toBeVisible();
+  await expect(page.locator(".demo-invitation-touch")).toBeHidden();
+
+  const touchContext = await browser.newContext({
+    hasTouch: true,
+    viewport: { width: 390, height: 844 },
+  });
+  try {
+    const touchPage = await touchContext.newPage();
+    await touchPage.goto("http://127.0.0.1:4180/");
+    await expect(touchPage.locator(".demo-invitation-touch")).toBeVisible();
+    await expect(touchPage.locator(".demo-invitation-desktop")).toBeHidden();
+  } finally {
+    await touchContext.close();
+  }
+});

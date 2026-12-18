@@ -44,11 +44,18 @@ import { parseCapture } from "./capture.js";
     state.tab === "projects" && state.projectView !== null;
   const NOW = clock();
   const MIN = 60 * 1000;
-  const HOUR = 60 * MIN;
-  const DAY = 24 * HOUR;
 
   const seed = () => {
     let n = 12;
+    let si = 0;
+    const mkSteps = (...list) => {
+      const i = si++;
+      return list.map((item, j) =>
+        Array.isArray(item)
+          ? { id: `sample-${i}-${j}`, text: item[0], done: item[1] }
+          : { id: `sample-${i}-${j}`, text: item, done: false },
+      );
+    };
     const task = (partial) => ({
       id: `t${n}`,
       number: n++,
@@ -77,23 +84,11 @@ import { parseCapture } from "./capture.js";
         },
         notes:
           "Store a hash of each refresh token and revoke its token family if an old token is reused.",
-        steps: [
-          {
-            id: "sample-0-0",
-            text: "Add token-family storage",
-            done: true,
-          },
-          {
-            id: "sample-0-1",
-            text: "Rotate tokens in the refresh endpoint",
-            done: false,
-          },
-          {
-            id: "sample-0-2",
-            text: "Test replay and expiry",
-            done: false,
-          },
-        ],
+        steps: mkSteps(
+          ["Add token-family storage", true],
+          "Rotate tokens in the refresh endpoint",
+          "Test replay and expiry",
+        ),
       }),
       task({
         title: "Make webhook delivery idempotent",
@@ -102,23 +97,11 @@ import { parseCapture } from "./capture.js";
         thread: "api",
         notes:
           "Retries can deliver the same event twice. Deduplicate by event ID before applying side effects.",
-        steps: [
-          {
-            id: "sample-1-0",
-            text: "Reproduce duplicate delivery",
-            done: false,
-          },
-          {
-            id: "sample-1-1",
-            text: "Persist processed event IDs",
-            done: false,
-          },
-          {
-            id: "sample-1-2",
-            text: "Test concurrent retries",
-            done: false,
-          },
-        ],
+        steps: mkSteps(
+          "Reproduce duplicate delivery",
+          "Persist processed event IDs",
+          "Test concurrent retries",
+        ),
       }),
       task({
         title: "Investigate slow integration tests",
@@ -127,23 +110,11 @@ import { parseCapture } from "./capture.js";
         thread: null,
         notes:
           "The API suite takes twelve minutes in CI. Measure where the time goes before changing the runner.",
-        steps: [
-          {
-            id: "sample-2-0",
-            text: "Capture per-test timings",
-            done: false,
-          },
-          {
-            id: "sample-2-1",
-            text: "Find repeated database setup",
-            done: false,
-          },
-          {
-            id: "sample-2-2",
-            text: "Compare the next CI run",
-            done: false,
-          },
-        ],
+        steps: mkSteps(
+          "Capture per-test timings",
+          "Find repeated database setup",
+          "Compare the next CI run",
+        ),
       }),
       task({
         title: "Unblock OIDC login in staging",
@@ -159,23 +130,11 @@ import { parseCapture } from "./capture.js";
         },
         notes:
           "Waiting for the identity provider's staging client registration. The callback handler is ready.",
-        steps: [
-          {
-            id: "sample-3-0",
-            text: "Verify the redirect URI",
-            done: true,
-          },
-          {
-            id: "sample-3-1",
-            text: "Register the staging client",
-            done: false,
-          },
-          {
-            id: "sample-3-2",
-            text: "Run the end-to-end login test",
-            done: false,
-          },
-        ],
+        steps: mkSteps(
+          ["Verify the redirect URI", true],
+          "Register the staging client",
+          "Run the end-to-end login test",
+        ),
       }),
       task({
         title: "Review API key scope checks",
@@ -184,23 +143,11 @@ import { parseCapture } from "./capture.js";
         thread: "auth",
         notes:
           "The middleware now checks scopes before routing. Review the denial paths and ensure logs never include credentials.",
-        steps: [
-          {
-            id: "sample-4-0",
-            text: "Add scope middleware",
-            done: true,
-          },
-          {
-            id: "sample-4-1",
-            text: "Test missing and insufficient scopes",
-            done: false,
-          },
-          {
-            id: "sample-4-2",
-            text: "Review the audit log fields",
-            done: false,
-          },
-        ],
+        steps: mkSteps(
+          ["Add scope middleware", true],
+          "Test missing and insufficient scopes",
+          "Review the audit log fields",
+        ),
       }),
       task({
         title: "Generate the TypeScript API client",
@@ -216,23 +163,11 @@ import { parseCapture } from "./capture.js";
         },
         notes:
           "Waiting for the pagination schema to be finalized before generating the client used by the console.",
-        steps: [
-          {
-            id: "sample-5-0",
-            text: "Validate the OpenAPI schema",
-            done: true,
-          },
-          {
-            id: "sample-5-1",
-            text: "Generate typed request methods",
-            done: false,
-          },
-          {
-            id: "sample-5-2",
-            text: "Run the client against staging",
-            done: false,
-          },
-        ],
+        steps: mkSteps(
+          ["Validate the OpenAPI schema", true],
+          "Generate typed request methods",
+          "Run the client against staging",
+        ),
       }),
       task({
         title: "Review error states in the API console",
@@ -252,23 +187,11 @@ import { parseCapture } from "./capture.js";
         },
         notes:
           "Check how the console handles expired sessions, rate limits, and server errors without losing request input.",
-        steps: [
-          {
-            id: "sample-6-0",
-            text: "Handle 401 and 429 responses",
-            done: true,
-          },
-          {
-            id: "sample-6-1",
-            text: "Preserve the request body on failure",
-            done: false,
-          },
-          {
-            id: "sample-6-2",
-            text: "Check retry and loading states",
-            done: false,
-          },
-        ],
+        steps: mkSteps(
+          ["Handle 401 and 429 responses", true],
+          "Preserve the request body on failure",
+          "Check retry and loading states",
+        ),
       }),
       task({
         title: "Add cursor pagination to the events endpoint",
@@ -277,23 +200,11 @@ import { parseCapture } from "./capture.js";
         thread: "api",
         notes:
           "Use a stable cursor for events with matching timestamps. Keep the response contract backwards compatible.",
-        steps: [
-          {
-            id: "sample-7-0",
-            text: "Add the cursor query",
-            done: false,
-          },
-          {
-            id: "sample-7-1",
-            text: "Cover equal-timestamp boundaries",
-            done: false,
-          },
-          {
-            id: "sample-7-2",
-            text: "Document next-page tokens",
-            done: false,
-          },
-        ],
+        steps: mkSteps(
+          "Add the cursor query",
+          "Cover equal-timestamp boundaries",
+          "Document next-page tokens",
+        ),
       }),
       task({
         title: "Add a health check for the worker pool",
@@ -302,18 +213,10 @@ import { parseCapture } from "./capture.js";
         thread: "reliability",
         notes:
           "Readiness now fails when workers stop consuming jobs; liveness stays independent.",
-        steps: [
-          {
-            id: "sample-8-0",
-            text: "Expose readiness and liveness",
-            done: true,
-          },
-          {
-            id: "sample-8-1",
-            text: "Test a stalled worker",
-            done: true,
-          },
-        ],
+        steps: mkSteps(
+          ["Expose readiness and liveness", true],
+          ["Test a stalled worker", true],
+        ),
       }),
       task({
         title: "Fix the console build cache",
@@ -322,18 +225,10 @@ import { parseCapture } from "./capture.js";
         thread: "tooling",
         notes:
           "Cache dependencies by lockfile and runtime version so CI does not reuse incompatible artifacts.",
-        steps: [
-          {
-            id: "sample-9-0",
-            text: "Update the cache key",
-            done: true,
-          },
-          {
-            id: "sample-9-1",
-            text: "Verify a clean CI build",
-            done: true,
-          },
-        ],
+        steps: mkSteps(
+          ["Update the cache key", true],
+          ["Verify a clean CI build", true],
+        ),
       }),
       task({
         title: "Prototype a GraphQL gateway",
@@ -342,18 +237,10 @@ import { parseCapture } from "./capture.js";
         thread: "api",
         notes:
           "Keep the prototype for reference while the REST API stabilizes.",
-        steps: [
-          {
-            id: "sample-10-0",
-            text: "Map the existing endpoints",
-            done: false,
-          },
-          {
-            id: "sample-10-1",
-            text: "Measure query overhead",
-            done: false,
-          },
-        ],
+        steps: mkSteps(
+          "Map the existing endpoints",
+          "Measure query overhead",
+        ),
         archived: true,
       }),
       task({
@@ -422,50 +309,66 @@ import { parseCapture } from "./capture.js";
   const nextNumberFor = (tasks) =>
     Math.max(0, ...tasks.map((task) => task.number || 0)) + 1;
 
+  const resettableState = () => {
+    const tasks = freshTasks();
+    return {
+      tasks,
+      tab: "desk",
+      // The focused scope is transient, while this is the project selected by tab 2.
+      selectedProject: launchProject(),
+      focusProject: null,
+      searchQuery: "",
+      searchPinned: false,
+      threadFilter: null,
+      // The project board's assignee choice: null all, "" unassigned, or a name.
+      assigneeFilter: null,
+      // The Filter / View picker's open tab: "threads" or "assignees".
+      filterTab: "threads",
+      // Desk filter: thread null (all) · "" (without) · name; project null · "desk" · name;
+      // assignee null (all) · "" (unassigned) · name.
+      deskFilter: { thread: null, project: null, assignee: null },
+      deskFilterTab: "threads",
+      layouts: {
+        desk: freshLayout(),
+        project: freshLayout(),
+        thread: freshLayout(),
+        assignee: freshLayout(),
+      },
+      // Which board the open group / sort picker edits: the outer board or the preview seat.
+      layoutOwner: "outer",
+      projectView: null,
+      filterI: 0,
+      // The first painted row takes the cursor (`ensureSelection`).
+      selectedId: null,
+      markMode: false,
+      markedIds: new Set(),
+      pendingDelete: null,
+      pendingDeleteBulk: false,
+      message: "",
+      peekId: null,
+      copyNotice: "",
+      drawer: false,
+      archivedOpen: false,
+      inboxOpen: true,
+      overlay: null,
+      draft: "",
+      quickExpanded: false,
+      capture: null,
+      quickStage: null,
+      undo: null,
+      refuse: "",
+      quickOwner: "outer",
+      nextNumber: nextNumberFor(tasks),
+      // Wide stage slider: board · split · rail · page. Focus is the stage.
+      stage: "board",
+      stageOrigin: null,
+    };
+  };
+
   const state = {
-    tasks: freshTasks(),
-    tab: "desk",
-    // The focused scope is transient, while this is the project selected by tab 2.
-    selectedProject: launchProject(),
-    focusProject: null,
-    searchQuery: "",
-    searchPinned: false,
-    threadFilter: null,
-    // The project board's assignee choice: null all, "" unassigned, or a name.
-    assigneeFilter: null,
-    // The Filter / View picker's open tab: "threads" or "assignees".
-    filterTab: "threads",
-    // null Overview, a thread name, or "@name" for an assignee view.
-    // Desk filter: thread null (all) · "" (without) · name; project null · "desk" · name;
-    // assignee null (all) · "" (unassigned) · name.
-    deskFilter: { thread: null, project: null, assignee: null },
-    deskFilterTab: "threads",
-    layouts: {
-      desk: freshLayout(),
-      project: freshLayout(),
-      thread: freshLayout(),
-      assignee: freshLayout(),
-    },
-    // Which board the open group / sort picker edits: the outer board or the preview seat.
-    layoutOwner: "outer",
-    projectView: null,
-    filterI: 0,
-    // The first painted row takes the cursor (`ensureSelection`).
-    selectedId: null,
-    markMode: false,
-    markedIds: new Set(),
-    pendingDelete: null,
-    pendingDeleteBulk: false,
-    message: "",
-    peekId: null,
+    ...resettableState(),
     flashId: null,
-    copyNotice: "",
-    drawer: false,
     messagesHidden: false,
-    archivedOpen: false,
-    inboxOpen: true,
-    overlay: null,
-    draft: "",
     paletteQ: "",
     paletteI: 0,
     helpQ: "",
@@ -474,24 +377,12 @@ import { parseCapture } from "./capture.js";
     projectSort: "name A–Z",
     editField: null,
     editDraft: "",
-    quickExpanded: false,
-    capture: null,
-    quickStage: null,
-    undo: null,
-    refuse: "",
-    quickOwner: "outer",
     nextId: 20,
-    nextNumber: 0,
-    // Wide stage slider: board · split · rail · page. Focus is the stage.
-    stage: "board",
-    stageOrigin: null,
   };
-
-  state.nextNumber = nextNumberFor(state.tasks);
 
   const steps = new TaskSteps();
   const previewSteps = new TaskSteps();
-  const preview = {
+  const initialPreview = () => ({
     project: null,
     selectedId: null,
     markMode: false,
@@ -512,8 +403,8 @@ import { parseCapture } from "./capture.js";
     message: "",
     searchQuery: "",
     searchPinned: false,
-    layout: freshLayout(),
-  };
+  });
+  const preview = { ...initialPreview(), layout: freshLayout() };
 
   function projectsOverview() {
     return (
@@ -569,6 +460,12 @@ import { parseCapture } from "./capture.js";
       state.stage = "rail";
     }
   }
+  const editDraftFor = (task, editField) =>
+    editField === "title"
+      ? task.title
+      : editField === "notes"
+        ? task.notes || ""
+        : "";
   function openFullPage(editField = null) {
     if (!state.selectedId) return;
     if (state.stage !== "page") {
@@ -580,12 +477,7 @@ import { parseCapture } from "./capture.js";
       const task = selectedTask();
       if (!task) return;
       state.editField = editField;
-      state.editDraft =
-        editField === "title"
-          ? task.title
-          : editField === "notes"
-            ? task.notes || ""
-            : "";
+      state.editDraft = editDraftFor(task, editField);
     }
   }
   function leaveTaskPage() {
@@ -614,6 +506,47 @@ import { parseCapture } from "./capture.js";
           "'": "&#39;",
         })[c],
     );
+
+  const FILTER_FOOT = "tab switch · ↑↓ move · enter choose · esc close";
+  function renderBox(
+    title,
+    body,
+    foot,
+    {
+      cls = "",
+      aria = title,
+      closeAria = false,
+      beforeBody = "",
+      bodyCls = "",
+    } = {},
+  ) {
+    return `<div class="tsk-box${cls ? ` ${cls}` : ""}" role="dialog" aria-label="${esc(aria)}"><div class="tsk-box-top"><span class="tsk-box-title">${title}</span><button type="button" class="tsk-box-close" data-close="1"${closeAria ? ' aria-label="close"' : ""}>[x]</button></div>${beforeBody}<div class="tsk-box-body${bodyCls ? ` ${bodyCls}` : ""}">${body}</div><div class="tsk-box-foot">${foot}</div></div>`;
+  }
+  function renderOptionRows(items, activeIdx, attr, getVal, getLabel) {
+    return items
+      .map(
+        (item, i) =>
+          `<div class="tsk-pal-row" data-${attr}="${esc(getVal(item, i))}"><span class="${i === activeIdx ? "sel-text" : ""}">${i === activeIdx ? "▸" : " "} ${esc(getLabel(item))}</span></div>`,
+      )
+      .join("");
+  }
+  function openHelp() {
+    state.overlay = "help";
+    state.helpQ = "";
+  }
+  function openPalette() {
+    state.overlay = "palette";
+    state.paletteQ = "";
+    state.paletteI = 0;
+  }
+  function openPicker() {
+    state.overlay = "picker";
+    state.pickerI = Math.max(0, pickerOptions().indexOf(state.selectedProject));
+  }
+  function openSearch() {
+    searchOwner().searchPinned = false;
+    state.overlay = "search";
+  }
 
   // A status change, recorded on the task's paper trail as the TUI does (`open → started`).
   function logStatus(task, status) {
@@ -1100,14 +1033,17 @@ import { parseCapture } from "./capture.js";
       (tab) =>
         `<button type="button" class="tsk-view-control ${tab === state.deskFilterTab ? "sel-text" : "dim"}" style="margin:0" data-desk-filter-tab="${tab}">${tab === "assignees" ? "@assignees" : tab}</button>`,
     ).join('<span class="dim"> · </span>');
-    return `<div class="tsk-box" role="dialog" aria-label="filter"><div class="tsk-box-top"><span class="tsk-box-title">filter</span><button type="button" class="tsk-box-close" data-close="1">[x]</button></div><div class="tsk-box-body"><div class="tsk-pal-row"> ${tabs}</div><div class="tsk-pal-row dim" aria-hidden="true"> </div>${deskFilterOptions()
-      .map(
-        (option, index) =>
-          `<div class="tsk-pal-row" data-desk-filter-option="${index}"><span class="${index === state.filterI ? "sel-text" : ""}">${index === state.filterI ? "▸" : " "} ${esc(option.label)}</span></div>`,
-      )
-      .join(
-        "",
-      )}</div><div class="tsk-box-foot">tab switch · ↑↓ move · enter choose · esc close</div></div>`;
+    return renderBox(
+      "filter",
+      `<div class="tsk-pal-row"> ${tabs}</div><div class="tsk-pal-row dim" aria-hidden="true"> </div>${renderOptionRows(
+        deskFilterOptions(),
+        state.filterI,
+        "desk-filter-option",
+        (_, i) => i,
+        (o) => o.label,
+      )}`,
+      FILTER_FOOT,
+    );
   }
 
   // ── Group and sort pickers ──
@@ -1157,14 +1093,17 @@ import { parseCapture } from "./capture.js";
     const owner = state.layoutOwner;
     const choices = kind === "group" ? groupChoices(owner) : sortChoices(owner);
     const title = kind === "group" ? "group by" : "sort by";
-    return `<div class="tsk-box" role="dialog" aria-label="${title}"><div class="tsk-box-top"><span class="tsk-box-title">${title}</span><button type="button" class="tsk-box-close" data-close="1">[x]</button></div><div class="tsk-box-body">${choices
-      .map(
-        (choice, index) =>
-          `<div class="tsk-pal-row" data-${kind}-option="${index}"><span class="${index === state.filterI ? "sel-text" : ""}">${index === state.filterI ? "▸" : " "} ${esc(choice)}</span></div>`,
-      )
-      .join(
-        "",
-      )}</div><div class="tsk-box-foot">↑↓ move · enter choose · esc close</div></div>`;
+    return renderBox(
+      title,
+      renderOptionRows(
+        choices,
+        state.filterI,
+        `${kind}-option`,
+        (_, i) => i,
+        (choice) => choice,
+      ),
+      "↑↓ move · enter choose · esc close",
+    );
   }
 
   // ── Folding ──
@@ -1476,33 +1415,67 @@ import { parseCapture } from "./capture.js";
     };
   }
 
-  function previewRows() {
-    const rows = [];
-    const v = previewVisibleTasks();
+  function appendDrawerRows(
+    rows,
+    form,
+    done,
+    archived,
+    pushTask,
+    pushHeader,
+    { id = "nav:archived", archivedId = id, alwaysDoneHeader = false } = {},
+  ) {
+    if (!form.drawer) return;
+    if (done.length || alwaysDoneHeader) pushHeader("DONE", done.length);
+    done.forEach((task) => pushTask(task));
+    if (archived.length) {
+      rows.push({
+        kind: "archived",
+        label: "archived",
+        count: archived.length,
+        selectable: true,
+        id: archivedId,
+      });
+      if (form.archivedOpen) archived.forEach((task) => pushTask(task, true));
+    }
+  }
+
+  function appendQueueSections(
+    rows,
+    form,
+    v,
+    dims,
+    layout,
+    {
+      deckLabel = "ON DECK",
+      ready = v.ready,
+      deckCondition = ready.length || v.inbox.length || !form.searchQuery.trim(),
+      deckOpts = {},
+      deckDims = dims,
+      inboxId = "nav:inbox",
+      archivedId = "nav:archived",
+      archived = [],
+    },
+  ) {
     const pushHeader = (label, count) =>
       rows.push({ kind: "section", label, count, selectable: false });
-    const layout = preview.layout;
-    const dims = {
-      thread: !preview.threadFilter,
-      project: false,
-      assignee: !preview.assigneeFilter,
-    };
-    const pushTask = (task, dim = false, grouped = false) =>
+    const pushTask = (task, dim = false, labelDims = dims) =>
       rows.push({
         kind: "task",
         task,
+        indent: 0,
         selectable: true,
         id: task.id,
         dim,
-        label: rowLabel(task, omitGrouped(dims, layout, grouped)),
-        assignee: omitGrouped(dims, layout, grouped).assignee,
+        label: rowLabel(task, labelDims),
+        assignee: labelDims.assignee,
       });
-    const arranged = (tasks, section) =>
+    const arranged = (tasks, section, options = {}, labelDims = dims) =>
       pushArranged(
         rows,
-        arrangeSection(tasks, section, layout),
+        arrangeSection(tasks, section, layout, options),
         layout,
-        (task, grouped) => pushTask(task, false, grouped),
+        (task, grouped) =>
+          pushTask(task, false, omitGrouped(labelDims, layout, grouped)),
       );
     if (v.need.length) {
       pushHeader("NEEDS YOU", v.need.length);
@@ -1512,43 +1485,47 @@ import { parseCapture } from "./capture.js";
       pushHeader("IN MOTION", v.motion.length);
       arranged(v.motion, "motion");
     }
-    if (v.ready.length || v.inbox.length || !preview.searchQuery.trim())
-      pushHeader("ON DECK", v.ready.length + v.inbox.length);
-    arranged(v.ready, "deck");
+    if (deckCondition) pushHeader(deckLabel, ready.length + v.inbox.length);
+    arranged(ready, "deck", deckOpts, deckDims);
     if (v.inbox.length) {
       rows.push({
         kind: "inbox",
         label: "inbox",
         count: v.inbox.length,
         selectable: true,
-        id: "nav:preview-inbox",
+        id: inboxId,
       });
-      if (preview.inboxOpen) arranged(v.inbox, "inbox");
+      if (form.inboxOpen) arranged(v.inbox, "inbox", deckOpts, deckDims);
     }
-    if (preview.drawer) {
-      if (v.done.length) pushHeader("DONE", v.done.length);
-      v.done.forEach((task) => pushTask(task));
-      const archived = state.tasks
-        .filter(
-          (task) =>
-            task.project === preview.project &&
-            task.archived &&
-            previewMatchesThread(task) &&
-            taskMatchesSearch(task, preview.searchQuery),
-        )
-        .sort(byStatusChange);
-      if (archived.length) {
-        rows.push({
-          kind: "archived",
-          label: "archived",
-          count: archived.length,
-          selectable: true,
-          id: "nav:preview-archived",
-        });
-        if (preview.archivedOpen)
-          archived.forEach((task) => pushTask(task, true));
-      }
-    }
+    appendDrawerRows(rows, form, v.done, archived, pushTask, pushHeader, {
+      archivedId,
+    });
+  }
+
+  function previewRows() {
+    const rows = [];
+    const v = previewVisibleTasks();
+    const dims = {
+      thread: !preview.threadFilter,
+      project: false,
+      assignee: !preview.assigneeFilter,
+    };
+    const archived = preview.drawer
+      ? state.tasks
+          .filter(
+            (task) =>
+              task.project === preview.project &&
+              task.archived &&
+              previewMatchesThread(task) &&
+              taskMatchesSearch(task, preview.searchQuery),
+          )
+          .sort(byStatusChange)
+      : [];
+    appendQueueSections(rows, preview, v, dims, preview.layout, {
+      inboxId: "nav:preview-inbox",
+      archivedId: "nav:preview-archived",
+      archived,
+    });
     return rows;
   }
 
@@ -1561,35 +1538,7 @@ import { parseCapture } from "./capture.js";
     );
     return state.filterTab === "assignees"
       ? markActive(assigneeOptions(tasks, true), preview.assigneeFilter)
-      : markActive(previewThreadOptions(), preview.threadFilter);
-  }
-
-  function previewThreadOptions() {
-    const tasks = state.tasks.filter(
-      (task) =>
-        task.project === preview.project &&
-        !task.archived &&
-        task.status !== "done",
-    );
-    const names = [
-      ...new Set(tasks.map((task) => task.thread).filter(Boolean)),
-    ].sort(
-      (a, b) =>
-        tasks.filter((task) => task.thread === b).length -
-          tasks.filter((task) => task.thread === a).length ||
-        a.localeCompare(b),
-    );
-    return [
-      { value: null, label: `all  ${tasks.length}` },
-      ...names.map((name) => ({
-        value: name,
-        label: `#${name}  ${tasks.filter((task) => task.thread === name).length}`,
-      })),
-      {
-        value: "",
-        label: `Without a thread  ${tasks.filter((task) => !task.thread).length}`,
-      },
-    ];
+      : markActive(threadOptions(tasks, true), preview.threadFilter);
   }
 
   function previewFilterLabel() {
@@ -1684,34 +1633,22 @@ import { parseCapture } from "./capture.js";
   }
 
   function renderPreviewFilter() {
-    return `<div class="tsk-box" role="dialog" aria-label="project filter"><div class="tsk-box-top"><span class="tsk-box-title">project Filter</span><button type="button" class="tsk-box-close" data-close="1">[x]</button></div>${renderFilterTabs()}<div class="tsk-box-body">${previewFilterOptions()
-      .map(
-        (option, index) =>
-          `<div class="tsk-pal-row" data-preview-filter-option="${index}"><span class="${index === state.filterI ? "sel-text" : ""}">${index === state.filterI ? "▸" : " "} ${esc(option.label)}</span></div>`,
-      )
-      .join(
-        "",
-      )}</div><div class="tsk-box-foot">tab switch · ↑↓ move · enter choose · esc close</div></div>`;
+    return renderBox(
+      "project Filter",
+      renderOptionRows(
+        previewFilterOptions(),
+        state.filterI,
+        "preview-filter-option",
+        (_, i) => i,
+        (o) => o.label,
+      ),
+      FILTER_FOOT,
+      { aria: "project filter", beforeBody: renderFilterTabs() },
+    );
   }
 
-  function previewSelectableIds(rows = previewRows()) {
-    return rows.filter((row) => row.selectable).map((row) => row.id);
-  }
-
-  function ensurePreviewSelection(rows = previewRows(), previousRows = null) {
-    const ids = previewSelectableIds(rows);
-    if (!ids.length) {
-      preview.selectedId = null;
-      return;
-    }
-    if (!ids.includes(preview.selectedId)) {
-      preview.selectedId = nearestVisibleId(
-        preview.selectedId,
-        previousRows ? previewSelectableIds(previousRows) : [],
-        ids,
-      );
-    }
-  }
+  const ensurePreviewSelection = (rows = previewRows(), previousRows = null) =>
+    ensureSelection(rows, previousRows, preview);
 
   function previewHasUnsavedWork() {
     return Boolean(
@@ -1838,14 +1775,18 @@ import { parseCapture } from "./capture.js";
   }
   function renderFilter() {
     const title = state.focusProject ? "filter" : "view";
-    return `<div class="tsk-box" role="dialog" aria-label="${title}"><div class="tsk-box-top"><span class="tsk-box-title">${title}</span><button type="button" class="tsk-box-close" data-close="1">[x]</button></div>${renderFilterTabs()}<div class="tsk-box-body">${filterOptions()
-      .map(
-        (o, i) =>
-          `<div class="tsk-pal-row" data-filter-option="${i}"><span class="${i === state.filterI ? "sel-text" : ""}">${i === state.filterI ? "▸" : " "} ${esc(o.label)}</span></div>`,
-      )
-      .join(
-        "",
-      )}</div><div class="tsk-box-foot">tab switch · ↑↓ move · enter choose · esc close</div></div>`;
+    return renderBox(
+      title,
+      renderOptionRows(
+        filterOptions(),
+        state.filterI,
+        "filter-option",
+        (_, i) => i,
+        (o) => o.label,
+      ),
+      FILTER_FOOT,
+      { beforeBody: renderFilterTabs() },
+    );
   }
   const matchesThread = (t) =>
     state.focusProject
@@ -1914,150 +1855,35 @@ import { parseCapture } from "./capture.js";
 
   function buildRows() {
     const rows = [];
-    const pushHeader = (kind, label, count, extra = {}) => {
-      rows.push({ kind, label, count, selectable: false, ...extra });
-    };
     const dims = rowLabelDims();
     const layout = boardLayout();
-    const pushTask = (task, labelDims = dims) => {
-      rows.push({
-        kind: "task",
-        task,
-        indent: 0,
-        selectable: true,
-        id: task.id,
-        label: rowLabel(task, labelDims),
-        assignee: labelDims.assignee,
-      });
-    };
-    // Rows in ON DECK · desk and the desk inbox never repeat the project (desk).
-    const deckDims = { ...dims, project: false };
-    const arranged = (tasks, section, options = {}, labelDims = dims) =>
-      pushArranged(
-        rows,
-        arrangeSection(tasks, section, layout, options),
-        layout,
-        (task, grouped) =>
-          pushTask(task, omitGrouped(labelDims, layout, grouped)),
-      );
+    const archived = state.drawer ? archivedInScope() : [];
+    const archivedId = "nav:archived";
 
     if (state.tab === "desk" && !state.focusProject) {
       const v = visibleTasks();
-      if (v.need.length) {
-        pushHeader("section", "NEEDS YOU", v.need.length);
-        arranged(v.need, "need");
-      }
-      if (v.motion.length) pushHeader("section", "IN MOTION", v.motion.length);
-      arranged(v.motion, "motion");
-      if (
-        v.desk.length ||
-        v.inbox.length ||
-        (!v.need.length && !state.searchQuery.trim())
-      )
-        pushHeader("section", "ON DECK · desk", v.desk.length + v.inbox.length);
-      // Grouping the desk's ON DECK by project is a no-op: every row is a desk task.
-      arranged(
-        v.desk,
-        "deck",
-        { groupable: layout.group !== "project" },
-        deckDims,
-      );
-      if (v.inbox.length) {
-        rows.push({
-          kind: "inbox",
-          label: "inbox",
-          count: v.inbox.length,
-          selectable: true,
-          id: "nav:inbox",
-        });
-        // The inbox groups under its own fold; by project it stays flat (desk tasks only).
-        if (state.inboxOpen)
-          arranged(
-            v.inbox,
-            "inbox",
-            { groupable: layout.group !== "project" },
-            deckDims,
-          );
-      }
-      if (state.drawer) {
-        if (v.done.length) pushHeader("section", "DONE", v.done.length);
-        v.done.forEach((t) => pushTask(t));
-        const archived = archivedInScope();
-        if (archived.length) {
-          rows.push({
-            kind: "archived",
-            label: "archived",
-            count: archived.length,
-            selectable: true,
-            id: "nav:archived",
-          });
-          if (state.archivedOpen)
-            archived.forEach((t) =>
-              rows.push({
-                kind: "task",
-                task: t,
-                indent: 0,
-                selectable: true,
-                id: t.id,
-                dim: true,
-                label: rowLabel(t, dims),
-                assignee: dims.assignee,
-              }),
-            );
-        }
-      }
+      appendQueueSections(rows, state, v, dims, layout, {
+        deckLabel: "ON DECK · desk",
+        ready: v.desk,
+        deckCondition:
+          v.desk.length ||
+          v.inbox.length ||
+          (!v.need.length && !state.searchQuery.trim()),
+        // Grouping the desk's ON DECK or inbox by project is a no-op: every row is a desk task.
+        deckOpts: { groupable: layout.group !== "project" },
+        // Rows in ON DECK · desk and the desk inbox never repeat the project (desk).
+        deckDims: { ...dims, project: false },
+        archivedId,
+        archived,
+      });
       return rows;
     }
 
     if (state.focusProject || isProjectsThreadView()) {
-      const v = visibleTasks();
-      if (v.need.length) {
-        pushHeader("section", "NEEDS YOU", v.need.length);
-        arranged(v.need, "need");
-      }
-      if (v.motion.length) pushHeader("section", "IN MOTION", v.motion.length);
-      arranged(v.motion, "motion");
-      if (v.ready.length || v.inbox.length || !state.searchQuery.trim())
-        pushHeader("section", "ON DECK", v.ready.length + v.inbox.length);
-      arranged(v.ready, "deck");
-      if (v.inbox.length) {
-        rows.push({
-          kind: "inbox",
-          label: "inbox",
-          count: v.inbox.length,
-          selectable: true,
-          id: "nav:inbox",
-        });
-        // The inbox groups under its own fold, like ON DECK.
-        if (state.inboxOpen) arranged(v.inbox, "inbox");
-      }
-      if (state.drawer) {
-        if (v.done.length) pushHeader("section", "DONE", v.done.length);
-        v.done.forEach((t) => pushTask(t));
-        const archived = archivedInScope();
-        if (archived.length) {
-          rows.push({
-            kind: "archived",
-            label: "archived",
-            count: archived.length,
-            selectable: true,
-            id: "nav:archived",
-          });
-          if (state.archivedOpen)
-            archived.forEach((t) =>
-              rows.push({
-                kind: "task",
-                task: t,
-                indent: 0,
-                selectable: true,
-                id: t.id,
-                dim: true,
-                label: rowLabel(t, dims),
-                assignee: dims.assignee,
-              }),
-            );
-        }
-      }
+      appendQueueSections(rows, state, visibleTasks(), dims, layout, {
+        archivedId,
+        archived,
+      });
       return rows;
     }
 
@@ -2088,65 +1914,30 @@ import { parseCapture } from "./capture.js";
         const done = state.tasks
           .filter((t) => t.status === "done" && !t.archived && matchesThread(t))
           .sort(byStatusChange);
-        pushHeader("section", "DONE", done.length);
-        done.forEach((t) => pushTask(t));
-        const archived = archivedInScope();
-        if (archived.length) {
-          rows.push({
-            kind: "archived",
-            label: "archived",
-            count: archived.length,
-            selectable: true,
-            id: "nav:archived",
-          });
-          if (state.archivedOpen)
-            archived.forEach((t) =>
-              rows.push({
-                kind: "task",
-                task: t,
-                indent: 0,
-                selectable: true,
-                id: t.id,
-                dim: true,
-                label: rowLabel(t, dims),
-                assignee: dims.assignee,
-              }),
-            );
-        }
+        appendDrawerRows(
+          rows,
+          state,
+          done,
+          archived,
+          (task, dim = false) =>
+            rows.push({
+              kind: "task",
+              task,
+              indent: 0,
+              selectable: true,
+              id: task.id,
+              dim,
+              label: rowLabel(task, dims),
+              assignee: dims.assignee,
+            }),
+          (label, count) =>
+            rows.push({ kind: "section", label, count, selectable: false }),
+          { id: "nav:archived", alwaysDoneHeader: true },
+        );
       }
       return rows;
     }
 
-    if (state.drawer) {
-      const done = state.tasks
-        .filter((t) => t.status === "done" && !t.archived && matchesThread(t))
-        .sort(byStatusChange);
-      pushHeader("section", "DONE", done.length);
-      done.forEach((t) => pushTask(t));
-      const archived = archivedInScope();
-      if (archived.length) {
-        rows.push({
-          kind: "archived",
-          label: "archived",
-          count: archived.length,
-          selectable: true,
-          id: "nav:archived",
-        });
-        if (state.archivedOpen)
-          archived.forEach((t) =>
-            rows.push({
-              kind: "task",
-              task: t,
-              indent: 0,
-              selectable: true,
-              id: t.id,
-              dim: true,
-              label: rowLabel(t, dims),
-              assignee: dims.assignee,
-            }),
-          );
-      }
-    }
     return rows;
   }
 
@@ -2169,15 +1960,15 @@ import { parseCapture } from "./capture.js";
     return nextIds[Math.min(index, nextIds.length - 1)];
   }
 
-  function ensureSelection(rows, previousRows = null) {
+  function ensureSelection(rows, previousRows = null, form = state) {
     const ids = selectableIds(rows);
     if (!ids.length) {
-      state.selectedId = null;
+      form.selectedId = null;
       return;
     }
-    if (!ids.includes(state.selectedId)) {
-      state.selectedId = nearestVisibleId(
-        state.selectedId,
+    if (!ids.includes(form.selectedId)) {
+      form.selectedId = nearestVisibleId(
+        form.selectedId,
         previousRows ? selectableIds(previousRows) : [],
         ids,
       );
@@ -2415,11 +2206,28 @@ import { parseCapture } from "./capture.js";
       .join(`<span>${fit.tight ? " " : " · "}</span>`);
   }
 
+  function toggleDrawer(form = state) {
+    clearMarks(form);
+    form.drawer = !form.drawer;
+    if (form === preview) ensurePreviewSelection();
+  }
+
+  function runTaskAction(id, form = state) {
+    if (id === "start") primaryVerb(form);
+    else if (id === "next") setStatus("ready", form);
+    else if (id === "inbox") setStatus("open", form);
+    else if (id === "done") setStatus("done", form);
+    else if (id === "block") toggleBlock(form);
+    else if (id === "review") toggleReview(form);
+    else if (id === "undo") undoDelete(form);
+    else if (id === "file") fileSelected(form);
+    else if (id === "delete") deleteSelected(form);
+    else return false;
+    return true;
+  }
+
   function runVerb(id) {
-    if (id === "search") {
-      searchOwner().searchPinned = false;
-      state.overlay = "search";
-    }
+    if (id === "search") openSearch();
     if (id === "open" && state.selectedId) {
       const row = selectedRow();
       if (row?.kind === "project") openProject(row.project);
@@ -2429,30 +2237,18 @@ import { parseCapture } from "./capture.js";
     if (id === "fold" || id === "unfold")
       foldHeader(selectedRow(), id === "fold");
     if (id === "capture") openQuickAdd();
-    if (id === "help") {
-      state.overlay = "help";
-      state.helpQ = "";
-    }
-    if (id === "palette") {
-      state.overlay = "palette";
-      state.paletteQ = "";
-      state.paletteI = 0;
-    }
-    if (id === "start") primaryVerb();
-    if (id === "next") setStatus("ready");
-    if (id === "inbox") setStatus("open");
-    if (id === "done") setStatus("done");
-    if (id === "block") toggleBlock();
-    if (id === "undo") undoDelete();
-    if (id === "file") fileSelected();
+    if (id === "help") openHelp();
+    if (id === "palette") openPalette();
+    runTaskAction(id, state);
   }
 
   // A status command acts on the task the keys belong to: the project preview's when it
   // owns them, as the app's palette acts on its focused column.
   const paletteStatus = (status) =>
-    projectsPreviewFocused() || projectsPreviewPage()
-      ? previewSetStatus(status)
-      : setStatus(status);
+    setStatus(
+      status,
+      projectsPreviewFocused() || projectsPreviewPage() ? preview : state,
+    );
 
   function matchesSubsequence(text, query) {
     if (!query) return true;
@@ -2469,72 +2265,29 @@ import { parseCapture } from "./capture.js";
   function paletteCommands() {
     const q = state.paletteQ.trim().toLowerCase();
     const previewActive = projectsPreviewFocused() || projectsPreviewPage();
+    const activeForm = previewActive ? preview : state;
     const activeTask = previewActive ? previewTask() : selectedTask();
     const activeSteps = previewActive ? previewSteps : steps;
-    const activeDrawer = previewActive ? preview.drawer : state.drawer;
     const all = [
       { id: "capture", label: "add task", run: () => openQuickAdd() },
-      {
-        id: "undo",
-        label: "undo",
-        run: () => (previewActive ? previewUndoDelete() : undoDelete()),
-      },
+      { id: "undo", label: "undo", run: () => undoDelete(activeForm) },
       {
         id: "drawer",
-        label: activeDrawer ? "hide done drawer" : "show done drawer",
-        run: () => {
-          if (previewActive) {
-            clearMarks(preview);
-            preview.drawer = !preview.drawer;
-            ensurePreviewSelection();
-          } else {
-            clearMarks();
-            state.drawer = !state.drawer;
-          }
-        },
+        label: activeForm.drawer ? "hide done drawer" : "show done drawer",
+        run: () => toggleDrawer(activeForm),
       },
-      {
-        id: "help",
-        label: "show all keys",
-        run: () => {
-          state.overlay = "help";
-          state.helpQ = "";
-        },
-      },
+      { id: "help", label: "show all keys", run: openHelp },
       { id: "reset", label: "reset demo", run: resetDemo },
     ];
     if (activeTask && (!projectsOverview() || previewActive)) {
       all.push(
-        {
-          id: "open",
-          label: "set status: open",
-          run: () => paletteStatus("open"),
-        },
-        {
-          id: "ready",
-          label: "set status: ready",
-          run: () => paletteStatus("ready"),
-        },
-        {
-          id: "started",
-          label: "set status: started",
-          run: () => paletteStatus("started"),
-        },
-        {
-          id: "blocked",
-          label: "set status: blocked",
-          run: () => paletteStatus("blocked"),
-        },
-        {
-          id: "review",
-          label: "set status: review",
-          run: () => paletteStatus("review"),
-        },
-        {
-          id: "done",
-          label: "set status: done",
-          run: () => paletteStatus("done"),
-        },
+        ...["open", "ready", "started", "blocked", "review", "done"].map(
+          (id) => ({
+            id,
+            label: `set status: ${id}`,
+            run: () => paletteStatus(id),
+          }),
+        ),
         {
           id: "notes",
           label: "edit notes",
@@ -2546,8 +2299,7 @@ import { parseCapture } from "./capture.js";
         {
           id: "delete",
           label: "delete task",
-          run: () =>
-            previewActive ? previewDeleteSelected() : deleteSelected(),
+          run: () => deleteSelected(activeForm),
         },
       );
     }
@@ -2941,11 +2693,11 @@ import { parseCapture } from "./capture.js";
     return changed;
   }
 
-  function setStatus(status) {
-    const changed = changeStatus(state, targetTasks(), status);
-    clearMarks();
-    state.pendingDelete = null;
-    state.message = "";
+  function setStatus(status, form = state) {
+    const changed = changeStatus(form, targetTasks(form), status);
+    clearMarks(form);
+    form.pendingDelete = null;
+    form.message = "";
     flashTasks(changed);
   }
 
@@ -2969,25 +2721,12 @@ import { parseCapture } from "./capture.js";
 
   function openProject(name) {
     if (steps.dirty || steps.editor || previewHasUnsavedWork()) return;
-    clearMarks();
-    clearMarks(preview);
     if (!name || name === "desk") {
       goTab("desk");
       return;
     }
-    state.threadFilter = null;
-    state.assigneeFilter = null;
     state.selectedProject = name;
-    state.focusProject = name;
-    state.tab = "project";
-    state.searchQuery = "";
-    state.searchPinned = false;
-    state.peekId = null;
-    state.overlay = null;
-    state.quickOwner = "outer";
-    state.stage = "board";
-    state.stageOrigin = null;
-    dropProjectPreview();
+    goTab("project");
   }
 
   function selectedRow() {
@@ -2999,26 +2738,7 @@ import { parseCapture } from "./capture.js";
   }
 
   function dropProjectPreview() {
-    preview.project = null;
-    preview.selectedId = null;
-    preview.markMode = false;
-    preview.markedIds.clear();
-    preview.pendingDelete = null;
-    preview.pendingDeleteBulk = false;
-    preview.threadFilter = null;
-    preview.assigneeFilter = null;
-    preview.peekId = null;
-    preview.drawer = false;
-    preview.archivedOpen = false;
-    preview.inboxOpen = true;
-    preview.page = false;
-    preview.editField = null;
-    preview.editDraft = "";
-    preview.undo = null;
-    preview.lastClick = 0;
-    preview.message = "";
-    preview.searchQuery = "";
-    preview.searchPinned = false;
+    Object.assign(preview, initialPreview());
     previewSteps.reset();
   }
 
@@ -3095,49 +2815,8 @@ import { parseCapture } from "./capture.js";
   }
 
   function resetDemo() {
-    state.tasks = freshTasks();
-    state.nextNumber = nextNumberFor(state.tasks);
-    state.threadFilter = null;
-    state.assigneeFilter = null;
-    state.filterTab = "threads";
-    state.deskFilter = { thread: null, project: null, assignee: null };
-    state.deskFilterTab = "threads";
-    state.layouts = {
-      desk: freshLayout(),
-      project: freshLayout(),
-      thread: freshLayout(),
-      assignee: freshLayout(),
-    };
-    state.layoutOwner = "outer";
+    Object.assign(state, resettableState());
     preview.layout = freshLayout();
-    state.projectView = null;
-    state.filterI = 0;
-    state.tab = "desk";
-    state.selectedProject = launchProject();
-    state.focusProject = null;
-    state.searchQuery = "";
-    state.searchPinned = false;
-    state.selectedId = null;
-    state.markMode = false;
-    state.markedIds = new Set();
-    state.pendingDelete = null;
-    state.pendingDeleteBulk = false;
-    state.message = "";
-    state.peekId = null;
-    state.drawer = false;
-    state.archivedOpen = false;
-    state.inboxOpen = true;
-    state.overlay = null;
-    state.draft = "";
-    state.refuse = "";
-    state.quickExpanded = false;
-    state.capture = null;
-    state.quickStage = null;
-    state.quickOwner = "outer";
-    state.copyNotice = "";
-    state.undo = null;
-    state.stage = "board";
-    state.stageOrigin = null;
     dropProjectPreview();
   }
 
@@ -3176,59 +2855,67 @@ import { parseCapture } from "./capture.js";
     return "";
   }
 
-  function expandQuickAdd() {
+  function parseValidatedCapture(requireTitle = false) {
     const parsed = parseCapture(state.draft, fallbackProject());
-    if (parsed.refuse) {
-      state.refuse = parsed.refuse;
-      return false;
+    const refuse =
+      parsed.refuse ||
+      refuseAfter(parsed.after) ||
+      (requireTitle && !parsed.title ? "title needed" : "");
+    if (refuse) {
+      state.refuse = refuse;
+      return null;
     }
-    const afterRefuse = refuseAfter(parsed.after);
-    if (afterRefuse) {
-      state.refuse = afterRefuse;
-      return false;
-    }
+    return parsed;
+  }
+
+  function buildCapturedTask(parsed, extra) {
     const now = clock();
-    state.capture = {
-      id: "capture-draft",
-      number: state.nextNumber,
+    return {
       title: parsed.title,
       notes: "",
-      steps: [],
-      thread: parsed.thread === undefined ? null : parsed.thread,
+      status: "open",
       project: parsed.project,
+      thread: parsed.thread === undefined ? null : parsed.thread,
       assignee: parsed.assignee === undefined ? null : parsed.assignee,
       base: parsed.base === undefined ? null : parsed.base,
       due: parsed.due ?? null,
       after: [...(parsed.after || [])],
-      status: "open",
       createdAt: now,
       updatedAt: now,
-      rawDraft: state.draft,
+      ...extra,
     };
+  }
+
+  function expandQuickAdd() {
+    const parsed = parseValidatedCapture();
+    if (!parsed) return false;
+    state.capture = buildCapturedTask(parsed, {
+      id: "capture-draft",
+      number: state.nextNumber,
+      steps: [],
+      rawDraft: state.draft,
+    });
     state.quickExpanded = true;
     state.refuse = "";
-    if (state.quickOwner === "preview") {
-      preview.page = true;
-      preview.editField = "notes";
-      preview.editDraft = "";
-      previewSteps.bind(state.capture);
-    } else {
+    const isPreview = state.quickOwner === "preview";
+    const form = isPreview ? preview : state;
+    if (isPreview) preview.page = true;
+    else {
       state.quickStage = state.stage;
       state.stage = "page";
-      state.editField = "notes";
-      state.editDraft = "";
-      steps.bind(state.capture);
     }
+    form.editField = "notes";
+    form.editDraft = "";
+    (isPreview ? previewSteps : steps).bind(state.capture);
     return true;
   }
 
   function collapseQuickAdd() {
+    const isPreview = state.quickOwner === "preview";
+    const form = isPreview ? preview : state;
     const capture = state.capture;
     if (capture) {
-      persistPageText(
-        state.quickOwner === "preview" ? preview : state,
-        capture,
-      );
+      persistPageText(form, capture);
       state.draft = [capture.title, ...captureDirectives(capture.rawDraft)]
         .filter(Boolean)
         .join(" ");
@@ -3236,35 +2923,26 @@ import { parseCapture } from "./capture.js";
     state.quickExpanded = false;
     state.capture = null;
     state.refuse = "";
-    if (state.quickOwner === "preview") {
-      preview.page = false;
-      preview.editField = null;
-      preview.editDraft = "";
-      previewSteps.reset();
-    } else {
-      state.stage = state.quickStage || "board";
-      state.editField = null;
-      state.editDraft = "";
-      steps.reset();
-    }
+    if (isPreview) preview.page = false;
+    else state.stage = state.quickStage || "board";
+    form.editField = null;
+    form.editDraft = "";
+    (isPreview ? previewSteps : steps).reset();
     state.quickStage = null;
   }
 
   function saveExpandedDraft() {
+    const isPreview = state.quickOwner === "preview";
+    const form = isPreview ? preview : state;
     const capture = state.capture;
     if (!capture) return false;
-    persistPageText(state.quickOwner === "preview" ? preview : state, capture);
+    persistPageText(form, capture);
     const title = capture.title.trim();
-    if (!title) {
-      state.refuse = "title needed";
+    const refuse = !title ? "title needed" : refuseAfter(capture.after);
+    if (refuse) {
+      state.refuse = refuse;
       return false;
     }
-    const afterRefuse = refuseAfter(capture.after);
-    if (afterRefuse) {
-      state.refuse = afterRefuse;
-      return false;
-    }
-    const owner = state.quickOwner;
     const id = `n${state.nextId++}`;
     const now = clock();
     const task = {
@@ -3287,19 +2965,12 @@ import { parseCapture } from "./capture.js";
     state.quickOwner = "outer";
     state.quickStage = null;
     state.refuse = "";
-    if (owner === "preview") {
-      preview.selectedId = id;
-      preview.editField = null;
-      preview.editDraft = "";
-      previewSteps.reset();
-      preview.page = false;
-    } else {
-      state.selectedId = id;
-      state.editField = null;
-      state.editDraft = "";
-      steps.reset();
-      state.stage = "page";
-    }
+    form.selectedId = id;
+    form.editField = null;
+    form.editDraft = "";
+    (isPreview ? previewSteps : steps).reset();
+    if (isPreview) preview.page = false;
+    else state.stage = "page";
     return true;
   }
 
@@ -3342,37 +3013,13 @@ import { parseCapture } from "./capture.js";
 
   function saveDraft(stay) {
     const owner = state.quickOwner === "preview" ? "preview" : "outer";
-    const parsed = parseCapture(state.draft, fallbackProject());
-    if (parsed.refuse) {
-      state.refuse = parsed.refuse;
-      return false;
-    }
-    const afterRefuse = refuseAfter(parsed.after);
-    if (afterRefuse) {
-      state.refuse = afterRefuse;
-      return false;
-    }
-    if (!parsed.title) {
-      state.refuse = "title needed";
-      return false;
-    }
+    const parsed = parseValidatedCapture(true);
+    if (!parsed) return false;
     const id = `n${state.nextId++}`;
-    const now = clock();
-    const task = {
+    const task = buildCapturedTask(parsed, {
       id,
       number: state.nextNumber++,
-      title: parsed.title,
-      notes: "",
-      status: "open",
-      project: parsed.project,
-      thread: parsed.thread === undefined ? null : parsed.thread,
-      assignee: parsed.assignee === undefined ? null : parsed.assignee,
-      base: parsed.base === undefined ? null : parsed.base,
-      due: parsed.due ?? null,
-      after: [...(parsed.after || [])],
-      createdAt: now,
-      updatedAt: now,
-    };
+    });
     state.tasks.unshift(task);
     if (owner === "preview") {
       preview.selectedId = id;
@@ -3381,104 +3028,91 @@ import { parseCapture } from "./capture.js";
     } else {
       state.selectedId = id;
     }
-    state.flashId = id;
     state.refuse = "";
     state.draft = "";
     if (!stay) {
       state.overlay = null;
       state.quickOwner = "outer";
     }
-    setTimeout(() => {
-      if (state.flashId === id) {
-        state.flashId = null;
-        render();
-      }
-    }, 420);
+    flashTasks([task]);
     return true;
   }
 
-  function fileSelected() {
-    const tasks = targetTasks();
+  function fileSelected(form = state) {
+    const tasks = targetTasks(form);
     if (!tasks.length) return;
     // One undo step for the whole set: u right after brings it back.
-    rememberUndo(state, tasks);
+    rememberUndo(form, tasks);
     for (const task of tasks) task.archived = !task.archived;
-    clearMarks();
-    state.pendingDelete = null;
-    state.message = "";
-    state.peekId = null;
+    clearMarks(form);
+    form.pendingDelete = null;
+    form.message = "";
+    form.peekId = null;
   }
 
-  function deleteSelected() {
-    const tasks = state.pendingDelete
-      ? state.pendingDelete.map(taskById).filter(Boolean)
-      : targetTasks();
+  function deleteSelected(form = state) {
+    const tasks = form.pendingDelete
+      ? form.pendingDelete.map(taskById).filter(Boolean)
+      : targetTasks(form);
     if (!tasks.length) return;
-    const bulk = state.pendingDelete
-      ? state.pendingDeleteBulk
-      : state.markedIds.size > 0;
+    const bulk = form.pendingDelete
+      ? form.pendingDeleteBulk
+      : form.markedIds.size > 0;
     const ids = tasks.map((task) => task.id).sort();
     const signature = ids.join("\n");
     if (
-      !state.pendingDelete ||
-      state.pendingDelete.slice().sort().join("\n") !== signature
+      !form.pendingDelete ||
+      form.pendingDelete.slice().sort().join("\n") !== signature
     ) {
-      state.pendingDelete = ids;
-      state.pendingDeleteBulk = bulk;
-      clearMarks();
-      state.message = bulk
+      form.pendingDelete = ids;
+      form.pendingDeleteBulk = bulk;
+      clearMarks(form);
+      form.message = bulk
         ? `press x again to delete ${tasks.length} ${tasks.length === 1 ? "task" : "tasks"}`
         : "press x again to delete";
       return;
     }
-    rememberUndo(state, tasks, "delete");
+    rememberUndo(form, tasks, "delete");
     const idSet = new Set(ids);
     state.tasks = state.tasks.filter((task) => !idSet.has(task.id));
-    state.pendingDelete = null;
-    state.pendingDeleteBulk = false;
-    clearMarks();
-    state.message = bulk
+    form.pendingDelete = null;
+    form.pendingDeleteBulk = false;
+    clearMarks(form);
+    form.message = bulk
       ? `deleted ${tasks.length} ${tasks.length === 1 ? "task" : "tasks"} · u undo`
       : `Deleted T${tasks[0].number} "${tasks[0].title}" · u undo`;
-    expireDeleteNotice(state);
-    state.peekId = null;
+    expireDeleteNotice(form);
+    form.peekId = null;
   }
 
-  function undoDelete() {
-    clearMarks();
-    state.pendingDelete = null;
-    if (!state.undo) return;
-    for (const { task, index } of state.undo.items
+  function undoDelete(form = state) {
+    clearMarks(form);
+    form.pendingDelete = null;
+    if (!form.undo) return;
+    for (const { task, index } of form.undo.items
       .slice()
       .sort((a, b) => a.index - b.index)) {
       const live = taskById(task.id);
       if (live) restoreTask(live, task);
       else state.tasks.splice(Math.min(index, state.tasks.length), 0, task);
     }
-    state.selectedId = state.undo.items[0]?.task.id || state.selectedId;
-    state.undo = null;
-    state.message = "";
+    form.selectedId = form.undo.items[0]?.task.id || form.selectedId;
+    form.undo = null;
+    form.message = "";
   }
 
-  function toggleBlock() {
-    const tasks = targetTasks();
-    if (!state.markedIds.size && tasks[0]?.status === "done") return;
-    const status =
-      tasks.length && tasks.every((task) => task.status === "blocked")
+  function toggleStatus(targetStatus, form = state) {
+    const tasks = targetTasks(form);
+    if (!form.markedIds.size && tasks[0]?.status === "done") return;
+    setStatus(
+      tasks.length && tasks.every((task) => task.status === targetStatus)
         ? "ready"
-        : "blocked";
-    setStatus(status);
+        : targetStatus,
+      form,
+    );
   }
-
-  function toggleReview() {
-    const tasks = targetTasks();
-    if (!state.markedIds.size && tasks[0]?.status === "done") return;
-    const status =
-      tasks.length && tasks.every((task) => task.status === "review")
-        ? "ready"
-        : "review";
-    setStatus(status);
-  }
+  const toggleBlock = (form = state) => toggleStatus("blocked", form);
+  const toggleReview = (form = state) => toggleStatus("review", form);
 
   // Start the open, ready, and blocked tasks among `tasks`; a blocked task's block closes.
   // Returns the started tasks and the status row's line: a marked set's skipped done tasks,
@@ -3505,119 +3139,27 @@ import { parseCapture } from "./capture.js";
     return { changed, message };
   }
 
-  function primaryVerb() {
-    const bulk = state.markMode && state.markedIds.size > 0;
-    const { changed, message } = startTasks(targetTasks(), bulk);
-    clearMarks();
-    state.pendingDelete = null;
-    state.message = message;
+  function primaryVerb(form = state) {
+    const bulk = form.markMode && form.markedIds.size > 0;
+    const { changed, message } = startTasks(targetTasks(form), bulk);
+    clearMarks(form);
+    form.pendingDelete = null;
+    form.message = message;
     flashTasks(changed);
   }
 
-  function previewSetStatus(status) {
-    const changed = changeStatus(preview, targetTasks(preview), status);
-    clearMarks(preview);
-    preview.pendingDelete = null;
-    preview.message = "";
-    flashTasks(changed);
-  }
-
-  function previewToggleBlock() {
-    const tasks = targetTasks(preview);
-    if (!preview.markedIds.size && tasks[0]?.status === "done") return;
-    previewSetStatus(
-      tasks.length && tasks.every((task) => task.status === "blocked")
-        ? "ready"
-        : "blocked",
-    );
-  }
-
-  function previewToggleReview() {
-    const tasks = targetTasks(preview);
-    if (!preview.markedIds.size && tasks[0]?.status === "done") return;
-    previewSetStatus(
-      tasks.length && tasks.every((task) => task.status === "review")
-        ? "ready"
-        : "review",
-    );
-  }
-
-  function previewPrimaryVerb() {
-    const bulk = preview.markMode && preview.markedIds.size > 0;
-    const { changed, message } = startTasks(targetTasks(preview), bulk);
-    clearMarks(preview);
-    preview.pendingDelete = null;
-    preview.message = message;
-    flashTasks(changed);
-  }
-
-  function previewFileSelected() {
-    const tasks = targetTasks(preview);
-    if (!tasks.length) return;
-    rememberUndo(preview, tasks);
-    for (const task of tasks) task.archived = !task.archived;
-    clearMarks(preview);
-    preview.pendingDelete = null;
-    preview.message = "";
-    preview.peekId = null;
-  }
-
-  function previewDeleteSelected() {
-    const tasks = preview.pendingDelete
-      ? preview.pendingDelete.map(taskById).filter(Boolean)
-      : targetTasks(preview);
-    if (!tasks.length) return;
-    const bulk = preview.pendingDelete
-      ? preview.pendingDeleteBulk
-      : preview.markedIds.size > 0;
-    const ids = tasks.map((task) => task.id).sort();
-    if (!preview.pendingDelete) {
-      preview.pendingDelete = ids;
-      preview.pendingDeleteBulk = bulk;
-      clearMarks(preview);
-      preview.message = bulk
-        ? `press x again to delete ${tasks.length} ${tasks.length === 1 ? "task" : "tasks"}`
-        : "press x again to delete";
-      return;
-    }
-    rememberUndo(preview, tasks, "delete");
-    const idSet = new Set(ids);
-    state.tasks = state.tasks.filter((task) => !idSet.has(task.id));
-    preview.pendingDelete = null;
-    preview.pendingDeleteBulk = false;
-    clearMarks(preview);
-    preview.message = bulk
-      ? `deleted ${tasks.length} ${tasks.length === 1 ? "task" : "tasks"} · u undo`
-      : `Deleted T${tasks[0].number} "${tasks[0].title}" · u undo`;
-    expireDeleteNotice(preview);
-    preview.peekId = null;
-  }
-
-  function previewUndoDelete() {
-    clearMarks(preview);
-    preview.pendingDelete = null;
-    if (!preview.undo) return;
-    for (const { task, index } of preview.undo.items
-      .slice()
-      .sort((a, b) => a.index - b.index)) {
-      const live = taskById(task.id);
-      if (live) restoreTask(live, task);
-      else state.tasks.splice(Math.min(index, state.tasks.length), 0, task);
-    }
-    preview.selectedId = preview.undo.items[0]?.task.id || preview.selectedId;
-    preview.undo = null;
-    preview.message = "";
+  function stepCursor(form, ids, delta) {
+    if (!ids.length) return;
+    let i = ids.indexOf(form.selectedId);
+    if (i < 0) i = 0;
+    form.selectedId = ids[(i + delta + ids.length) % ids.length];
   }
 
   function movePreview(delta) {
     if (previewHasUnsavedWork()) return;
     preview.pendingDelete = null;
     preview.message = "";
-    const ids = previewSelectableIds();
-    if (!ids.length) return;
-    let i = ids.indexOf(preview.selectedId);
-    if (i < 0) i = 0;
-    preview.selectedId = ids[(i + delta + ids.length) % ids.length];
+    stepCursor(preview, selectableIds(previewRows()), delta);
     preview.peekId = null;
   }
 
@@ -3628,32 +3170,13 @@ import { parseCapture } from "./capture.js";
     if (!preview.page) previewSteps.trailOpen = false;
     preview.page = true;
     preview.editField = editField;
-    preview.editDraft =
-      editField === "title"
-        ? task.title
-        : editField === "notes"
-          ? task.notes || ""
-          : "";
+    preview.editDraft = editDraftFor(task, editField);
     previewSteps.bind(task);
   }
 
   function leavePreviewTaskPage() {
     previewSteps.reset();
     preview.page = false;
-    preview.editField = null;
-    preview.editDraft = "";
-  }
-
-  function commitPreviewEdit() {
-    const task = previewTask();
-    if (!task || !preview.editField) return;
-    if (preview.editField === "title") {
-      const title = preview.editDraft.trim();
-      if (title) task.title = title;
-    } else {
-      task.notes = preview.editDraft;
-    }
-    task.updatedAt = clock();
     preview.editField = null;
     preview.editDraft = "";
   }
@@ -3858,14 +3381,17 @@ import { parseCapture } from "./capture.js";
         return `${heading}<div class="tsk-help-row"><span>${esc(row[1])}</span><span>${esc(row[2])}</span></div>`;
       })
       .join("");
-    return `
-      <div class="tsk-box tsk-help" role="dialog" aria-label="help">
-        <div class="tsk-box-top"><span class="tsk-box-title">help</span><button type="button" class="tsk-box-close" data-close="1" aria-label="close">[x]</button></div>
-        <div class="tsk-help-search"><span>/ </span><span>${state.helpQ ? esc(state.helpQ) : '<span class="dim">search keys or actions…</span>'}</span><span class="cursor">█</span></div>
-        <div class="tsk-help-divider" aria-hidden="true"></div>
-        <div class="tsk-box-body tsk-help-body">${list || '<div class="dim">no shortcuts match</div>'}</div>
-        <div class="tsk-box-foot">type search · ↑/↓ scroll · esc clear / close</div>
-      </div>`;
+    return renderBox(
+      "help",
+      list || '<div class="dim">no shortcuts match</div>',
+      "type search · ↑/↓ scroll · esc clear / close",
+      {
+        cls: "tsk-help",
+        closeAria: true,
+        beforeBody: `<div class="tsk-help-search"><span>/ </span><span>${state.helpQ ? esc(state.helpQ) : '<span class="dim">search keys or actions…</span>'}</span><span class="cursor">█</span></div><div class="tsk-help-divider" aria-hidden="true"></div>`,
+        bodyCls: "tsk-help-body",
+      },
+    );
   }
 
   function renderPalette() {
@@ -3873,38 +3399,35 @@ import { parseCapture } from "./capture.js";
     if (state.paletteI >= cmds.length)
       state.paletteI = Math.max(0, cmds.length - 1);
     const list = cmds
-      .map((c, i) => {
-        const mark = i === state.paletteI ? "▸" : " ";
-        const cls = i === state.paletteI ? "sel-text" : "";
-        return `<div class="tsk-pal-row ${cls}" data-cmd="${esc(c.id)}">${mark} ${esc(c.label)}</div>`;
-      })
+      .map(
+        (c, i) =>
+          `<div class="tsk-pal-row ${i === state.paletteI ? "sel-text" : ""}" data-cmd="${esc(c.id)}">${i === state.paletteI ? "▸" : " "} ${esc(c.label)}</div>`,
+      )
       .join("");
-    return `
-      <div class="tsk-box tsk-palette" role="dialog" aria-label="command">
-        <div class="tsk-box-top"><span class="tsk-box-title">command</span><button type="button" class="tsk-box-close" data-close="1" aria-label="close">[x]</button></div>
-        <div class="tsk-box-body">${list || `<div class="dim">  no matches</div>`}</div>
-        <div class="tsk-box-foot">↑/↓ move · enter run · esc close · type to filter</div>
-      </div>
-      <div class="tsk-input-row"><span class="tsk-prompt">:</span><span class="tsk-draft">${esc(state.paletteQ)}</span><span class="cursor">█</span></div>`;
+    return `${renderBox(
+      "command",
+      list || `<div class="dim">  no matches</div>`,
+      "↑/↓ move · enter run · esc close · type to filter",
+      { cls: "tsk-palette", closeAria: true },
+    )}<div class="tsk-input-row"><span class="tsk-prompt">:</span><span class="tsk-draft">${esc(state.paletteQ)}</span><span class="cursor">█</span></div>`;
   }
 
   function renderPicker() {
     const opts = pickerOptions();
     if (state.pickerI >= opts.length)
       state.pickerI = Math.max(0, opts.length - 1);
-    const list = opts
-      .map((name, i) => {
-        const mark = i === state.pickerI ? "▸" : " ";
-        const cls = i === state.pickerI ? "sel-text" : "";
-        return `<div class="tsk-pal-row" data-pick="${esc(name)}"><span class="${cls}">${mark} ${esc(name)}</span></div>`;
-      })
-      .join("");
-    return `
-      <div class="tsk-box tsk-palette" role="dialog" aria-label="project">
-        <div class="tsk-box-top"><span class="tsk-box-title">project</span><button type="button" class="tsk-box-close" data-close="1" aria-label="close">[x]</button></div>
-        <div class="tsk-box-body">${list}</div>
-        <div class="tsk-box-foot">↑/↓ move · enter choose · s sort: ${esc(state.projectSort)} · esc close</div>
-      </div>`;
+    return renderBox(
+      "project",
+      renderOptionRows(
+        opts,
+        state.pickerI,
+        "pick",
+        (name) => name,
+        (name) => name,
+      ),
+      `↑/↓ move · enter choose · s sort: ${esc(state.projectSort)} · esc close`,
+      { cls: "tsk-palette", closeAria: true },
+    );
   }
 
   function runPageVerb(id) {
@@ -3916,9 +3439,7 @@ import { parseCapture } from "./capture.js";
       return;
     }
     if (id === "palette") {
-      state.overlay = "palette";
-      state.paletteQ = "";
-      state.paletteI = 0;
+      openPalette();
       return;
     }
     clearMarks();
@@ -3929,21 +3450,12 @@ import { parseCapture } from "./capture.js";
       steps.begin(task, steps.selected);
       return;
     }
-    if (id === "edit") {
-      state.editField = "title";
-      state.editDraft = task.title;
+    if (id === "edit" || id === "notes") {
+      const field = id === "edit" ? "title" : "notes";
+      state.editField = field;
+      state.editDraft = editDraftFor(task, field);
     }
-    if (id === "notes") {
-      state.editField = "notes";
-      state.editDraft = task.notes || "";
-    }
-    if (id === "start") primaryVerb();
-    if (id === "next") setStatus("ready");
-    if (id === "inbox") setStatus("open");
-    if (id === "done") setStatus("done");
-    if (id === "block") toggleBlock();
-    if (id === "undo") undoDelete();
-    if (id === "file") fileSelected();
+    runTaskAction(id, state);
   }
 
   function runPreviewPageVerb(id) {
@@ -3952,9 +3464,7 @@ import { parseCapture } from "./capture.js";
       return;
     }
     if (id === "palette") {
-      state.overlay = "palette";
-      state.paletteQ = "";
-      state.paletteI = 0;
+      openPalette();
       return;
     }
     clearMarks(preview);
@@ -3965,12 +3475,7 @@ import { parseCapture } from "./capture.js";
       return;
     }
     if (id === "edit") openPreviewTaskPage("title");
-    if (id === "start") previewPrimaryVerb();
-    if (id === "next") previewSetStatus("ready");
-    if (id === "inbox") previewSetStatus("open");
-    if (id === "done") previewSetStatus("done");
-    if (id === "block") previewToggleBlock();
-    if (id === "undo") previewUndoDelete();
+    runTaskAction(id, preview);
   }
 
   function runPreviewVerb(id) {
@@ -3982,23 +3487,9 @@ import { parseCapture } from "./capture.js";
     if (id === "fold" || id === "unfold")
       foldHeader(row, id === "fold", preview);
     if (id === "capture") openQuickAdd("preview");
-    if (id === "start") previewPrimaryVerb();
-    if (id === "next") previewSetStatus("ready");
-    if (id === "inbox") previewSetStatus("open");
-    if (id === "done") previewSetStatus("done");
-    if (id === "block") previewToggleBlock();
-    if (id === "undo") previewUndoDelete();
-    if (id === "file") previewFileSelected();
-    if (id === "delete") previewDeleteSelected();
-    if (id === "help") {
-      state.overlay = "help";
-      state.helpQ = "";
-    }
-    if (id === "palette") {
-      state.overlay = "palette";
-      state.paletteQ = "";
-      state.paletteI = 0;
-    }
+    if (id === "help") openHelp();
+    if (id === "palette") openPalette();
+    runTaskAction(id, preview);
   }
 
   // The wide task column: a header rule on the selector row (dim in split, bold when the task
@@ -4012,7 +3503,7 @@ import { parseCapture } from "./capture.js";
         : cols;
   }
 
-  function renderTaskPage(task, { preview: previewMode, embedded }) {
+  function renderTaskPage(task, { preview: previewMode }) {
     const pageSteps = previewMode ? previewSteps : steps;
     const editing = previewMode ? preview.editField : state.editField;
     const editDraft = previewMode ? preview.editDraft : state.editDraft;
@@ -4030,10 +3521,7 @@ import { parseCapture } from "./capture.js";
         ? projectName(task)
         : "desk";
     if (!task) {
-      if (embedded) {
-        return `<div class="tsk-task-column tsk-surface" aria-label="${previewMode ? "project " : ""}task column"><div class="tsk-task-header dim"><span class="sec">no task</span></div><div class="tsk-task-rule" aria-hidden="true"></div><div class="tsk-task-surface"><div class="dim">  select a task to preview it here</div></div></div>`;
-      }
-      return `<div class="tsk-overlay"><div class="dim">no task</div><div class="dim">  select a task to preview it here</div></div>`;
+      return `<div class="tsk-task-column tsk-surface" aria-label="${previewMode ? "project " : ""}task column"><div class="tsk-task-header dim"><span class="sec">no task</span></div><div class="tsk-task-rule" aria-hidden="true"></div><div class="tsk-task-surface"><div class="dim">  select a task to preview it here</div></div></div>`;
     }
     pageSteps.bind(task);
     const statusLabel = task.archived ? "archived" : task.status;
@@ -4170,8 +3658,8 @@ import { parseCapture } from "./capture.js";
     return `<div class="tsk-task-column tsk-surface ${narrow ? "is-narrow" : ""}" aria-label="T${task.number}${previewMode ? " project" : ""} task column" data-status="${esc(task.status)}" data-edit-state="${pageSteps.editor ? "editing" : pageSteps.dirty ? "unsaved" : "view"}" data-edit-field="${esc(editField)}" data-edit-target="${esc(editTarget)}">${header}<div class="tsk-task-surface tsk-page">${block}${notes}${stepList}${paperTrail(task, pageSteps, previewMode ? "preview" : "main")}</div>${meta}</div>`;
   }
 
-  function renderPage(embedded = false) {
-    return renderTaskPage(selectedTask(), { preview: false, embedded });
+  function renderPage() {
+    return renderTaskPage(selectedTask(), { preview: false });
   }
 
   function previewPageVerbBar() {
@@ -4193,70 +3681,73 @@ import { parseCapture } from "./capture.js";
   }
 
   function renderPreviewPage() {
-    return renderTaskPage(previewTask(), { preview: true, embedded: true });
+    return renderTaskPage(previewTask(), { preview: true });
+  }
+
+  function rowMarkFor(form, id) {
+    const selected = id === form.selectedId;
+    const marked = form.markedIds.has(id);
+    return selected ? (marked ? "▸▪" : "▸ ") : marked ? "▪ " : "  ";
+  }
+
+  function renderBoardRow(row, { form, isPreview, columns, allowPeek }) {
+    if (row.kind === "section")
+      return `<div class="tsk-sec"><span class="sec">${esc(row.label)}</span><span class="rule" aria-hidden="true"></span><span class="count">${row.count}</span></div>`;
+    if (row.kind === "group") {
+      const mark = row.collapsed ? "▸" : "▾";
+      const label =
+        row.id === form.selectedId
+          ? `<strong>${esc(row.label)}</strong>`
+          : esc(row.label);
+      return `<button type="button" class="tsk-group tsk-subgroup dim" data-${isPreview ? "preview-" : ""}collapse="${esc(row.collapseKey)}"><span>${mark}</span> <span class="sec">${label}</span> · <span class="count">${row.count}</span></button>`;
+    }
+    if (row.kind === "inbox") {
+      const mark = form.inboxOpen ? "▾" : "▸";
+      const selected = row.id === form.selectedId;
+      return `<button type="button" class="tsk-group tsk-inbox" data-${isPreview ? "preview-inbox" : "inbox-header"}="1"><span>${mark}</span> <span class="sec">${selected ? "<strong>inbox</strong>" : "inbox"}</span> · <span class="count">${row.count}</span></button>`;
+    }
+    if (row.kind === "archived") {
+      const mark = form.archivedOpen ? "▾" : "▸";
+      const selected = row.id === form.selectedId;
+      return `<button type="button" class="tsk-group" data-${isPreview ? "preview-archived" : "archived-header"}="1"><span class="dim">${mark}</span> <span class="sec">${selected ? "<strong>archived</strong>" : "archived"}</span><span class="rule" aria-hidden="true"></span><span class="count dim">${row.count}</span></button>`;
+    }
+    const task = row.task;
+    const selected = task.id === form.selectedId;
+    const rowMark = rowMarkFor(form, task.id);
+    const flash = task.id === state.flashId;
+    const glyph = taskGlyph(task);
+    const indent = "  ".repeat(row.indent || 0);
+    const titleRoom = Math.max(8, columns - 2 - 4 - `T${task.number} `.length);
+    const titleLines = wrapText(task.title, titleRoom);
+    // An open peek states the label on its closing line, so the row leaves it out.
+    const peekOpen = allowPeek && form.peekId === task.id;
+    const rowLabelText = peekOpen ? "" : fullRowLabel(task, row.label);
+    const title = titleLinesHtml(titleLines, rowLabelText, titleRoom);
+    const peek = peekOpen
+      ? peekHtml(task, columns, row.label, row.assignee)
+      : "";
+    // The peek replaces the live line.
+    const live = peekOpen ? "" : liveHtml(task, columns);
+    const gutter = liveGutter(
+      live || peekOpen,
+      [...titleLines, ...labelOverflow(titleLines, rowLabelText, titleRoom)],
+      indent.length + 4 + `T${task.number} `.length,
+    );
+    return `<button type="button" class="tsk-row ${row.dim ? "dim" : ""} ${live ? "has-live" : ""} ${selected ? "is-sel" : ""} ${flash ? "is-flash" : ""}" data-${isPreview ? "preview-" : ""}task="${esc(task.id)}"><span class="tsk-row-main"><span class="tsk-row-prefix">${indent}${rowMark}<span class="tsk-row-glyph">${glyph}</span> <span class="tsk-task-id" data-copy-task="${esc(task.id)}" title="copy T${task.number}">T${task.number}</span> ${gutter}</span><span class="tsk-row-title">${title}</span></span>${live}</button>${peek}`;
   }
 
   function renderPreviewBoard(rail) {
     ensurePreviewSelection();
     const width = previewBoardWidth();
-    const previewRowsNow = previewRows();
-    const body = previewRowsNow
-      .map((row) => {
-        if (row.kind === "section")
-          return `<div class="tsk-sec"><span class="sec">${esc(row.label)}</span><span class="rule" aria-hidden="true"></span><span class="count">${row.count}</span></div>`;
-        if (row.kind === "inbox") {
-          const mark = preview.inboxOpen ? "▾" : "▸";
-          const selected = row.id === preview.selectedId;
-          return `<button type="button" class="tsk-group tsk-inbox" data-preview-inbox="1"><span>${mark}</span> <span class="sec">${selected ? "<strong>inbox</strong>" : "inbox"}</span> · <span class="count">${row.count}</span></button>`;
-        }
-        if (row.kind === "archived") {
-          const mark = preview.archivedOpen ? "▾" : "▸";
-          const selected = row.id === preview.selectedId;
-          return `<button type="button" class="tsk-group" data-preview-archived="1"><span class="dim">${mark}</span> <span class="sec">${selected ? "<strong>archived</strong>" : "archived"}</span><span class="rule" aria-hidden="true"></span><span class="count dim">${row.count}</span></button>`;
-        }
-        if (row.kind === "group") {
-          const mark = row.collapsed ? "▸" : "▾";
-          const label =
-            row.id === preview.selectedId
-              ? `<strong>${esc(row.label)}</strong>`
-              : esc(row.label);
-          return `<button type="button" class="tsk-group tsk-subgroup dim" data-preview-collapse="${esc(row.collapseKey)}"><span>${mark}</span> <span class="sec">${label}</span> · <span class="count">${row.count}</span></button>`;
-        }
-        const task = row.task;
-        const selected = task.id === preview.selectedId;
-        const marked = preview.markedIds.has(task.id);
-        const rowMark = selected
-          ? marked
-            ? "▸▪"
-            : "▸ "
-          : marked
-            ? "▪ "
-            : "  ";
-        const flash = task.id === state.flashId;
-        const glyph = taskGlyph(task);
-        const titleRoom = Math.max(
-          8,
-          width - 2 - 4 - `T${task.number} `.length,
-        );
-        const titleLines = wrapText(task.title, titleRoom);
-        const peekOpen = rail && preview.peekId === task.id;
-        // An open peek states the label on its closing line, so the row leaves it out.
-        const rowLabelText = peekOpen ? "" : fullRowLabel(task, row.label);
-        const title = titleLinesHtml(titleLines, rowLabelText, titleRoom);
-        const peek = peekOpen
-          ? peekHtml(task, width, row.label, row.assignee)
-          : "";
-        const live = peekOpen ? "" : liveHtml(task, width);
-        const gutter = liveGutter(
-          live || peekOpen,
-          [
-            ...titleLines,
-            ...labelOverflow(titleLines, rowLabelText, titleRoom),
-          ],
-          4 + `T${task.number} `.length,
-        );
-        return `<button type="button" class="tsk-row ${row.dim ? "dim" : ""} ${live ? "has-live" : ""} ${selected ? "is-sel" : ""} ${flash ? "is-flash" : ""}" data-preview-task="${esc(task.id)}"><span class="tsk-row-main"><span class="tsk-row-prefix">${rowMark}<span class="tsk-row-glyph">${glyph}</span> <span class="tsk-task-id" data-copy-task="${esc(task.id)}" title="copy T${task.number}">T${task.number}</span> ${gutter}</span><span class="tsk-row-title">${title}</span></span>${live}</button>${peek}`;
-      })
+    const body = previewRows()
+      .map((row) =>
+        renderBoardRow(row, {
+          form: preview,
+          isPreview: true,
+          columns: width,
+          allowPeek: rail,
+        }),
+      )
       .join("");
     const project = esc(preview.project || "project");
     // The preview header carries the same controls as a project board's tab row.
@@ -4396,12 +3887,12 @@ import { parseCapture } from "./capture.js";
     const nameWidth = Math.max(24, Math.floor(available * 0.4));
     const threadWidth = Math.max(0, available - nameWidth - 2);
     const count = (n) => n || "·";
+    const columns =
+      isWideSplit() && state.stage === "split"
+        ? Math.floor(terminalColumns() * 0.4)
+        : terminalColumns();
     const body = rows
       .map((row) => {
-        if (row.kind === "section" || row.kind === "sub") {
-          const cls = row.kind === "sub" ? "tsk-sub" : "tsk-sec";
-          return `<div class="${cls}"><span class="sec">${esc(row.label)}</span><span class="rule" aria-hidden="true"></span><span class="count">${row.count}</span></div>`;
-        }
         if (row.kind === "project") {
           const selected = row.id === state.selectedId;
           if (rail) {
@@ -4422,46 +3913,9 @@ import { parseCapture } from "./capture.js";
           ].sort();
           return `<button type="button" class="tsk-project-row ${selected ? "is-selected" : ""}" data-project-row="${esc(row.project)}" data-nav-id="${esc(row.id)}"><span class="tsk-project-name">${selected ? "▸" : " "} <span>${esc(row.label)}</span>${row.project === launchProject() ? `<span class="dim"> · here</span>` : ""}</span>${showThreads ? `<span class="dim tsk-project-threads">${esc(threadCell(threads, threadWidth))}</span>` : ""}<span class="${row.needs ? "is-bold" : "dim"}">${count(row.needs)}</span><span>${count(row.motion)}</span><span class="dim">${count(row.onDeck)}</span><span class="dim">${count(row.done)}</span></button>`;
         }
-        if (row.kind === "group") {
-          // A dim, foldable sub-header; selectable (and bold under the cursor) only while
-          // folded. The section header above keeps the total.
-          const mark = row.collapsed ? "▸" : "▾";
-          const selected = row.id === state.selectedId;
-          const label = selected
-            ? `<strong>${esc(row.label)}</strong>`
-            : esc(row.label);
-          return `<button type="button" class="tsk-group tsk-subgroup dim" data-collapse="${esc(row.collapseKey)}"><span>${mark}</span> <span class="sec">${label}</span> · <span class="count">${row.count}</span></button>`;
-        }
-        if (row.kind === "inbox") {
-          const mark = state.inboxOpen ? "▾" : "▸";
-          const selected = row.id === state.selectedId;
-          return `<button type="button" class="tsk-group tsk-inbox" data-inbox-header="1"><span>${mark}</span> <span class="sec">${selected ? "<strong>inbox</strong>" : "inbox"}</span> · <span class="count">${row.count}</span></button>`;
-        }
-        if (row.kind === "inbox") {
-          const mark = preview.inboxOpen ? "▾" : "▸";
-          const selected = row.id === preview.selectedId;
-          return `<button type="button" class="tsk-group tsk-inbox" data-preview-inbox="1"><span>${mark}</span> <span class="sec">${selected ? "<strong>inbox</strong>" : "inbox"}</span> · <span class="count">${row.count}</span></button>`;
-        }
-        if (row.kind === "archived") {
-          const mark = state.archivedOpen ? "▾" : "▸";
-          const selected = row.id === state.selectedId;
-          return `<button type="button" class="tsk-group" data-archived-header="1"><span class="dim">${mark}</span> <span class="sec">${selected ? "<strong>archived</strong>" : "archived"}</span><span class="rule" aria-hidden="true"></span><span class="count dim">${row.count}</span></button>`;
-        }
-        const task = row.task;
-        const selected = task.id === state.selectedId;
-        const marked = state.markedIds.has(task.id);
-        const rowMark = selected
-          ? marked
-            ? "▸▪"
-            : "▸ "
-          : marked
-            ? "▪ "
-            : "  ";
-        const flash = task.id === state.flashId;
-        const glyph = taskGlyph(task);
-        const indent = "  ".repeat(row.indent || 0);
-        if (rail) {
-          const prefix = `${rowMark}${glyph} `;
+        if (row.kind === "task" && rail) {
+          const task = row.task;
+          const prefix = `${rowMarkFor(state, task.id)}${taskGlyph(task)} `;
           const room = 32 - 1 - 4 - `T${task.number} `.length;
           const lines = wrapText(task.title, room);
           // The label flows after the title as on a full-width row, or wraps under it.
@@ -4484,32 +3938,12 @@ import { parseCapture } from "./capture.js";
               : [];
           return `<button type="button" class="tsk-row tsk-rail-row" data-task="${task.id}"><span class="tsk-row-main">${prefix}<span class="tsk-task-id" data-copy-task="${esc(task.id)}">T${task.number}</span> ${titleHtml.join("")}${labelLines.join("")}</span></button>`;
         }
-        const columns =
-          isWideSplit() && state.stage === "split"
-            ? Math.floor(terminalColumns() * 0.4)
-            : terminalColumns();
-        const titleRoom = columns - 2 - 4 - `T${task.number} `.length;
-        const titleLines = wrapText(task.title, titleRoom);
-        // An open peek states the label on its closing line, so the row leaves it out.
-        const peeked = state.peekId === task.id && !isWideSplit();
-        const rowLabelText = peeked ? "" : fullRowLabel(task, row.label);
-        const title = titleLinesHtml(titleLines, rowLabelText, titleRoom);
-        const peekOpen = peeked;
-        const peek = peekOpen
-          ? peekHtml(task, columns, row.label, row.assignee)
-          : "";
-        const dimRow = row.dim ? "dim" : "";
-        // The peek replaces the live line.
-        const live = peekOpen ? "" : liveHtml(task, columns);
-        const gutter = liveGutter(
-          live || peekOpen,
-          [
-            ...titleLines,
-            ...labelOverflow(titleLines, rowLabelText, titleRoom),
-          ],
-          indent.length + 4 + `T${task.number} `.length,
-        );
-        return `<button type="button" class="tsk-row ${dimRow} ${live ? "has-live" : ""} ${selected ? "is-sel" : ""} ${flash ? "is-flash" : ""}" data-task="${task.id}"><span class="tsk-row-main"><span class="tsk-row-prefix">${indent}${rowMark}<span class="tsk-row-glyph">${glyph}</span> <span class="tsk-task-id" data-copy-task="${esc(task.id)}" title="copy T${task.number}">T${task.number}</span> ${gutter}</span><span class="tsk-row-title">${title}</span></span>${live}</button>${peek}`;
+        return renderBoardRow(row, {
+          form: state,
+          isPreview: false,
+          columns,
+          allowPeek: !isWideSplit(),
+        });
       })
       .join("");
 
@@ -4518,9 +3952,7 @@ import { parseCapture } from "./capture.js";
       : state.searchQuery.trim()
         ? `no tasks match &quot;${esc(state.searchQuery.trim())}&quot;`
         : "nothing here";
-    const column = `
-      <div class="tsk-tabs">${tabs}${control}</div>
-      <div class="tsk-list ${index ? "tsk-project-table" : ""} ${showThreads ? "with-threads" : ""}" style="--project-name-width:${nameWidth + 2}ch;--project-thread-width:${threadWidth + 2}ch">${index ? `<div class="tsk-project-legend"><span>  PROJECT</span>${showThreads ? "<span>THREADS</span>" : ""}<span>NEEDS YOU</span><span>IN MOTION</span><span>ON DECK</span><span>DONE</span></div>` : ""}${body || `<div class="dim">  ${empty}</div>`}</div>`;
+    const column = `<div class="tsk-tabs">${tabs}${control}</div><div class="tsk-list ${index ? "tsk-project-table" : ""} ${showThreads ? "with-threads" : ""}" style="--project-name-width:${nameWidth + 2}ch;--project-thread-width:${threadWidth + 2}ch">${index ? `<div class="tsk-project-legend"><span>  PROJECT</span>${showThreads ? "<span>THREADS</span>" : ""}<span>NEEDS YOU</span><span>IN MOTION</span><span>ON DECK</span><span>DONE</span></div>` : ""}${body || `<div class="dim">  ${empty}</div>`}</div>`;
     // Wide stages paint one shared footer under both columns, so a column omits its own.
     return rail || bare ? column : column + renderFooter();
   }
@@ -4572,19 +4004,18 @@ import { parseCapture } from "./capture.js";
           );
     const footer =
       state.overlay === "quick" && !state.quickExpanded
-        ? `<div class="tsk-input-row"><span class="tsk-prompt">+</span><input class="tsk-field" id="tsk-add" value="${esc(state.draft)}" placeholder="title…   !p project · !t thread · !a assignee · !b base · !d due" autocomplete="off" /><span class="cursor">█</span></div>
-           <div class="foot dim tsk-verbs">${
-             state.refuse
-               ? esc(state.refuse)
-               : verbBar(
-                   [
-                     verb("enter", "add", 0, "save"),
-                     verb("tab", "notes", 1, "details"),
-                     verb("esc", "close", 0, "close"),
-                   ],
-                   "hint",
-                 )
-           }</div>`
+        ? `<div class="tsk-input-row"><span class="tsk-prompt">+</span><input class="tsk-field" id="tsk-add" value="${esc(state.draft)}" placeholder="title…   !p project · !t thread · !a assignee · !b base · !d due" autocomplete="off" /><span class="cursor">█</span></div><div class="foot dim tsk-verbs">${
+            state.refuse
+              ? esc(state.refuse)
+              : verbBar(
+                  [
+                    verb("enter", "add", 0, "save"),
+                    verb("tab", "notes", 1, "details"),
+                    verb("esc", "close", 0, "close"),
+                  ],
+                  "hint",
+                )
+          }</div>`
         : state.overlay === "quick"
           ? `<div class="tsk-status-row"><span class="foot">expanded quick-add</span></div><div class="foot dim tsk-verbs">${
               state.refuse
@@ -4599,22 +4030,15 @@ import { parseCapture } from "./capture.js";
                   )
             }</div>`
           : state.overlay === "search"
-            ? `<div class="tsk-input-row"><span class="tsk-prompt">/</span><input class="tsk-field" id="tsk-project-search" value="${esc(searchOwner().searchQuery)}" placeholder="${projectsOverview() && !projectsPreviewFocused() ? "search projects…" : "search tasks…"}" autocomplete="off" /><span class="cursor">█</span></div>
-             <div class="foot dim tsk-verbs">${verbBar(
-               [
-                 verb("enter", "pin", 0, "pin"),
-                 verb("esc", "clear", 0, "close"),
-               ],
-               "hint",
-             )}</div>`
-            : `<div class="tsk-status-row"><button type="button" class="tsk-done-count foot" data-${previewOwnsFooter ? "preview-" : ""}drawer="1">${esc(context)}</button><span class="foot dim tsk-stage-hint">${esc(fittedStageHint(context))}</span></div>
-           <div class="foot dim tsk-verbs">${verbs}</div>
-           ${state.copyNotice ? `<div class="foot dim">${esc(state.copyNotice)}</div>` : ""}`;
-    return `
-      <div class="tsk-foot">
-        <div class="foot-rule" aria-hidden="true"></div>
-        ${footer}
-      </div>`;
+            ? `<div class="tsk-input-row"><span class="tsk-prompt">/</span><input class="tsk-field" id="tsk-project-search" value="${esc(searchOwner().searchQuery)}" placeholder="${projectsOverview() && !projectsPreviewFocused() ? "search projects…" : "search tasks…"}" autocomplete="off" /><span class="cursor">█</span></div><div class="foot dim tsk-verbs">${verbBar(
+                [
+                  verb("enter", "pin", 0, "pin"),
+                  verb("esc", "clear", 0, "close"),
+                ],
+                "hint",
+              )}</div>`
+            : `<div class="tsk-status-row"><button type="button" class="tsk-done-count foot" data-${previewOwnsFooter ? "preview-" : ""}drawer="1">${esc(context)}</button><span class="foot dim tsk-stage-hint">${esc(fittedStageHint(context))}</span></div><div class="foot dim tsk-verbs">${verbs}</div>${state.copyNotice ? `<div class="foot dim">${esc(state.copyNotice)}</div>` : ""}`;
+    return `<div class="tsk-foot"><div class="foot-rule" aria-hidden="true"></div>${footer}</div>`;
   }
 
   // Paint terminal-cell chrome separately from note/step text. The final blank row
@@ -4665,46 +4089,30 @@ import { parseCapture } from "./capture.js";
       // Preview refusals belong to unresolved work, not the retained seat.
       if (!previewHasUnsavedWork()) preview.message = "";
       const wide = isWideSplit();
+      const overview = projectsOverview();
       let html;
-      if (wide && projectsOverview() && state.stage === "split") {
-        html = `<div class="tsk-wide-split is-split" style="grid-template-columns:${Math.floor(terminalColumns() * 0.4)}ch 2ch minmax(0,1fr)">
-           <div class="tsk-board-surface tsk-surface">${renderBoard(rows, false, true)}</div>
-           <div class="tsk-rule-column dim" aria-hidden="true"></div>
-           ${renderPreviewBoard(false)}
-         </div>${renderFooter()}`;
-      } else if (wide && projectsOverview() && state.stage === "rail") {
-        html = `<div class="tsk-wide-split is-rail">
-           <div class="tsk-board-surface tsk-rail tsk-surface dim">${renderBoard(rows, true, true)}</div>
-           <div class="tsk-rule-column dim" aria-hidden="true"></div>
-           ${preview.page ? renderPreviewPage() : renderPreviewBoard(true)}
-         </div>${renderFooter()}`;
-      } else if (wide && state.stage === "split") {
-        html = `<div class="tsk-wide-split is-split" style="grid-template-columns:${Math.floor(terminalColumns() * 0.4)}ch 2ch minmax(0,1fr)">
-           <div class="tsk-board-surface tsk-surface">${renderBoard(rows, false, true)}</div>
-           <div class="tsk-rule-column dim" aria-hidden="true"></div>
-           ${renderPage(true)}
-         </div>${renderFooter()}`;
+      if (wide && state.stage === "split") {
+        html = `<div class="tsk-wide-split is-split" style="grid-template-columns:${Math.floor(terminalColumns() * 0.4)}ch 2ch minmax(0,1fr)"><div class="tsk-board-surface tsk-surface">${renderBoard(rows, false, true)}</div><div class="tsk-rule-column dim" aria-hidden="true"></div>${overview ? renderPreviewBoard(false) : renderPage()}</div>${renderFooter()}`;
       } else if (wide && state.stage === "rail") {
-        html = `<div class="tsk-wide-split is-rail">
-           <div class="tsk-board-surface tsk-rail tsk-surface dim">${renderBoard(rows, true)}</div>
-           <div class="tsk-rule-column dim" aria-hidden="true"></div>
-           ${renderPage(true)}
-         </div>${renderFooter()}`;
+        html = `<div class="tsk-wide-split is-rail"><div class="tsk-board-surface tsk-rail tsk-surface dim">${renderBoard(rows, true, true)}</div><div class="tsk-rule-column dim" aria-hidden="true"></div>${overview ? (preview.page ? renderPreviewPage() : renderPreviewBoard(true)) : renderPage()}</div>${renderFooter()}`;
       } else if (wide && state.stage === "page") {
-        html = `<div class="tsk-wide-split is-page">${renderPage(true)}</div>${renderFooter()}`;
+        html = `<div class="tsk-wide-split is-page">${renderPage()}</div>${renderFooter()}`;
       } else if (taskFocus()) {
-        html = `<div class="tsk-single-task">${renderPage(true)}</div>${renderFooter()}`;
+        html = `<div class="tsk-single-task">${renderPage()}</div>${renderFooter()}`;
       } else {
         html = renderBoard(rows);
       }
-      if (state.overlay === "help") html += renderHelp();
-      if (state.overlay === "palette") html += renderPalette();
-      if (state.overlay === "picker") html += renderPicker();
-      if (state.overlay === "filter") html += renderFilter();
-      if (state.overlay === "preview-filter") html += renderPreviewFilter();
-      if (state.overlay === "desk-filter") html += renderDeskFilter();
-      if (state.overlay === "group" || state.overlay === "sort")
-        html += renderLayoutPicker(state.overlay);
+      const overlayRenderers = {
+        help: renderHelp,
+        palette: renderPalette,
+        picker: renderPicker,
+        filter: renderFilter,
+        "preview-filter": renderPreviewFilter,
+        "desk-filter": renderDeskFilter,
+        group: () => renderLayoutPicker("group"),
+        sort: () => renderLayoutPicker("sort"),
+      };
+      if (overlayRenderers[state.overlay]) html += overlayRenderers[state.overlay]();
       const oldScroll = root.querySelector(".tsk-task-surface")?.scrollTop ?? 0;
       // A scrolled list keeps its place across a repaint, so a second click lands where
       // the first one did.
@@ -4752,8 +4160,9 @@ import { parseCapture } from "./capture.js";
         input.scrollIntoView({ block: "nearest" });
       }
       const add = document.getElementById("tsk-add");
-      const edit = document.getElementById("tsk-edit");
-      const previewEdit = document.getElementById("tsk-preview-edit");
+      const edit =
+        document.getElementById("tsk-edit") ||
+        document.getElementById("tsk-preview-edit");
       const search = document.getElementById("tsk-project-search");
       if (search) {
         search.addEventListener("input", () => {
@@ -4771,14 +4180,10 @@ import { parseCapture } from "./capture.js";
             state.refuse = "";
           });
         } else if (edit) {
+          const editForm = edit.id === "tsk-preview-edit" ? preview : state;
           edit.focus();
           edit.addEventListener("input", () => {
-            state.editDraft = edit.value;
-          });
-        } else if (previewEdit) {
-          previewEdit.focus();
-          previewEdit.addEventListener("input", () => {
-            preview.editDraft = previewEdit.value;
+            editForm.editDraft = edit.value;
           });
         } else if (search && activeSearch) {
           search.focus();
@@ -4817,28 +4222,18 @@ import { parseCapture } from "./capture.js";
       return;
     }
     if (steps.dirty || steps.editor) return;
-    const ids = selectableIds(buildRows());
-    if (!ids.length) return;
-    let i = ids.indexOf(state.selectedId);
-    if (i < 0) i = 0;
-    i = (i + delta + ids.length) % ids.length;
-    state.selectedId = ids[i];
+    stepCursor(state, selectableIds(buildRows()), delta);
     state.peekId =
       state.peekId && state.peekId === state.selectedId ? state.peekId : null;
   }
 
-  function commitEdit() {
-    const task = selectedTask();
-    if (!task || !state.editField) return;
-    if (state.editField === "title") {
-      const title = state.editDraft.trim();
-      if (title) task.title = title;
-    } else if (state.editField === "notes") {
-      task.notes = state.editDraft;
-    }
+  function commitEdit(form = state) {
+    const task = form === preview ? previewTask() : selectedTask();
+    if (!task || !form.editField) return;
+    persistPageText(form, task);
     task.updatedAt = clock();
-    state.editField = null;
-    state.editDraft = "";
+    form.editField = null;
+    form.editDraft = "";
   }
 
   function persistPageText(form, task) {
@@ -4870,16 +4265,124 @@ import { parseCapture } from "./capture.js";
     if (index < 0) index = 0;
     index = (index + (reverse ? -1 : 1) + stops.length) % stops.length;
     form.editField = stops[index];
-    form.editDraft =
-      form.editField === "title"
-        ? task.title
-        : form.editField === "notes"
-          ? task.notes || ""
-          : "";
+    form.editDraft = editDraftFor(task, form.editField);
     if (form.editField.startsWith("step:")) {
       pageSteps.selected = form.editField.slice("step:".length);
       pageSteps.marked = null;
     }
+  }
+
+  const TASK_KEY_ACTION = {
+    s: "start",
+    d: "done",
+    o: "inbox",
+    n: "next",
+    b: "block",
+    r: "review",
+    f: "file",
+    x: "delete",
+    u: "undo",
+  };
+
+  function actKey(e, fn) {
+    e.preventDefault();
+    fn();
+    render();
+    return true;
+  }
+
+  function handlePageEditKey(e, form, isPreview) {
+    const bare = !e.ctrlKey && !e.metaKey && !e.altKey;
+    if (e.key === "Tab") actKey(e, () => movePageFocus(e.shiftKey, isPreview));
+    else if (e.key === "Escape")
+      actKey(e, () => {
+        form.editField = null;
+        form.editDraft = "";
+        if (!isPreview) frame.focus();
+      });
+    else if (
+      e.key === "Enter" &&
+      ((form.editField === "title" && (!isPreview || bare)) ||
+        e.shiftKey ||
+        e.ctrlKey ||
+        e.metaKey)
+    )
+      actKey(e, () => commitEdit(form));
+  }
+
+  function handlePageStepKeys(e, task, pageSteps, isPreview) {
+    const bare = !e.ctrlKey && !e.metaKey && !e.altKey;
+    if (pageSteps.editor) {
+      if (e.key === "Escape") actKey(e, () => pageSteps.cancel());
+      else if (e.key === "Enter" && bare)
+        actKey(e, () => {
+          const persists = !pageSteps.editor.id || e.shiftKey;
+          if (pageSteps.save(task, e.shiftKey) && persists)
+            task.updatedAt = clock();
+        });
+      return true;
+    }
+    if (pageSteps.dirty && e.key === "Escape")
+      return actKey(e, () => pageSteps.cancel());
+    if (pageSteps.dirty && e.key === "Enter" && e.shiftKey && bare)
+      return actKey(e, () => {
+        pageSteps.save(task, true);
+        task.updatedAt = clock();
+      });
+    if (
+      e.altKey &&
+      !e.ctrlKey &&
+      !e.metaKey &&
+      ["ArrowUp", "ArrowDown"].includes(e.key)
+    ) {
+      e.preventDefault();
+      if (pageSteps.shift(task, e.key === "ArrowUp" ? -1 : 1)) {
+        task.updatedAt = clock();
+        render();
+      }
+      return true;
+    }
+    if (bare && ["Tab", "ArrowDown", "ArrowUp", "j", "k"].includes(e.key)) {
+      actKey(e, () =>
+        pageSteps.move(
+          task,
+          e.shiftKey || ["ArrowUp", "k"].includes(e.key) ? -1 : 1,
+          ["trail"],
+        ),
+      );
+      root
+        .querySelector(
+          `[data-${isPreview ? "preview-" : ""}step="${pageSteps.selected}"]`,
+        )
+        ?.scrollIntoView({ block: "nearest" });
+      return true;
+    }
+    if (bare && e.key === "Enter" && pageSteps.selected)
+      return actKey(e, () => {
+        if (pageSteps.selected === "add") pageSteps.begin(task);
+        else if (pageSteps.selected === "trail")
+          pageSteps.trailOpen = !pageSteps.trailOpen;
+        else {
+          pageSteps.toggle(task);
+          task.updatedAt = clock();
+        }
+      });
+    if (bare && e.key === "a") return actKey(e, () => pageSteps.begin(task));
+    if (bare && e.key === "g")
+      return actKey(e, () => {
+        pageSteps.trailOpen = !pageSteps.trailOpen;
+      });
+    if (bare && e.key === "e" && (isPreview || stepSelected(pageSteps)))
+      return actKey(e, () => {
+        if (isPreview) clearMarks(preview);
+        if (stepSelected(pageSteps)) pageSteps.begin(task, pageSteps.selected);
+        else openPreviewTaskPage("title");
+      });
+    if (bare && e.key === "x" && stepSelected(pageSteps))
+      return actKey(e, () => {
+        if (pageSteps.remove(task)) task.updatedAt = clock();
+      });
+    return false;
   }
 
   function handlePreviewPageKey(e) {
@@ -4889,188 +4392,25 @@ import { parseCapture } from "./capture.js";
     const task = previewTask();
     const bare = !e.ctrlKey && !e.metaKey && !e.altKey;
     if (preview.editField) {
-      if (e.key === "Tab") {
-        e.preventDefault();
-        movePageFocus(e.shiftKey, true);
-        render();
-      } else if (e.key === "Escape") {
-        e.preventDefault();
-        preview.editField = null;
-        preview.editDraft = "";
-        render();
-      } else if (e.key === "Enter" && preview.editField === "title" && bare) {
-        e.preventDefault();
-        commitPreviewEdit();
-        render();
-      } else if ((e.shiftKey || e.ctrlKey || e.metaKey) && e.key === "Enter") {
-        e.preventDefault();
-        commitPreviewEdit();
-        render();
-      }
+      handlePageEditKey(e, preview, true);
       return true;
     }
     if (!task) return true;
     if (["s", "n", "o", "d", "b", "r", "x", "f"].includes(e.key)) {
       clearMarks(preview);
     }
-    if (previewSteps.editor) {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        previewSteps.cancel();
-        render();
-      } else if (e.key === "Enter" && bare) {
-        e.preventDefault();
-        const persists = !previewSteps.editor.id || e.shiftKey;
-        if (previewSteps.save(task, e.shiftKey) && persists)
-          task.updatedAt = clock();
-        render();
-      }
-      return true;
-    }
-    if (previewSteps.dirty && e.key === "Escape") {
-      e.preventDefault();
-      previewSteps.cancel();
-      render();
-      return true;
-    }
-    if (previewSteps.dirty && e.key === "Enter" && e.shiftKey && bare) {
-      e.preventDefault();
-      previewSteps.save(task, true);
-      task.updatedAt = clock();
-      render();
-      return true;
-    }
-    if (
-      e.altKey &&
-      !e.ctrlKey &&
-      !e.metaKey &&
-      ["ArrowUp", "ArrowDown"].includes(e.key)
-    ) {
-      e.preventDefault();
-      if (previewSteps.shift(task, e.key === "ArrowUp" ? -1 : 1)) {
-        task.updatedAt = clock();
-        render();
-      }
-      return true;
-    }
-    if (bare && ["Tab", "ArrowDown", "ArrowUp", "j", "k"].includes(e.key)) {
-      e.preventDefault();
-      previewSteps.move(
-        task,
-        e.shiftKey || ["ArrowUp", "k"].includes(e.key) ? -1 : 1,
-        ["trail"],
-      );
-      render();
-      root
-        .querySelector(`[data-preview-step="${previewSteps.selected}"]`)
-        ?.scrollIntoView({ block: "nearest" });
-      return true;
-    }
-    if (bare && e.key === "Enter" && previewSteps.selected) {
-      e.preventDefault();
-      if (previewSteps.selected === "add") previewSteps.begin(task);
-      else if (previewSteps.selected === "trail")
-        previewSteps.trailOpen = !previewSteps.trailOpen;
-      else {
-        previewSteps.toggle(task);
-        task.updatedAt = clock();
-      }
-      render();
-      return true;
-    }
-    if (bare && e.key === "a") {
-      e.preventDefault();
-      previewSteps.begin(task);
-      render();
-      return true;
-    }
-    if (bare && e.key === "g") {
-      e.preventDefault();
-      previewSteps.trailOpen = !previewSteps.trailOpen;
-      render();
-      return true;
-    }
-    if (bare && e.key === "e") {
-      e.preventDefault();
-      clearMarks(preview);
-      if (stepSelected(previewSteps))
-        previewSteps.begin(task, previewSteps.selected);
-      else openPreviewTaskPage("title");
-      render();
-      return true;
-    }
-    if (bare && e.key === "x" && stepSelected(previewSteps)) {
-      e.preventDefault();
-      if (previewSteps.remove(task)) task.updatedAt = clock();
-      render();
-      return true;
-    }
-    if (bare && ["ArrowLeft", "h"].includes(e.key)) {
-      e.preventDefault();
-      // Like the native parked task form, leaving the page keeps an unfinished preview
-      // draft available when the right seat is focused again.
-      preview.page = false;
-      render();
-      return true;
-    }
-    if (e.key === "Escape") {
-      e.preventDefault();
-      leavePreviewTaskPage();
-      render();
-      return true;
-    }
-    if (bare && e.key === "d") {
-      e.preventDefault();
-      previewSetStatus("done");
-      render();
-      return true;
-    }
-    if (bare && e.key === "b") {
-      e.preventDefault();
-      previewToggleBlock();
-      render();
-      return true;
-    }
-    if (bare && e.key === "r") {
-      e.preventDefault();
-      previewToggleReview();
-      render();
-      return true;
-    }
-    // The page's status verbs match its footer, as on the main task page.
-    if (bare && e.key === "s") {
-      e.preventDefault();
-      previewPrimaryVerb();
-      render();
-      return true;
-    }
-    if (bare && (e.key === "n" || e.key === "o")) {
-      e.preventDefault();
-      previewSetStatus(e.key === "n" ? "ready" : "open");
-      render();
-      return true;
-    }
-    if (bare && e.key === "u") {
-      e.preventDefault();
-      previewUndoDelete();
-      render();
-      return true;
-    }
-    if (bare && e.key === "?") {
-      e.preventDefault();
-      state.overlay = "help";
-      state.helpQ = "";
-      render();
-      return true;
-    }
-    if (bare && e.key === ":") {
-      e.preventDefault();
-      state.overlay = "palette";
-      state.paletteQ = "";
-      state.paletteI = 0;
-      render();
-      return true;
-    }
+    if (handlePageStepKeys(e, task, previewSteps, true)) return true;
+    // Like the native parked task form, leaving the page keeps an unfinished preview
+    // draft available when the right seat is focused again.
+    if (bare && ["ArrowLeft", "h"].includes(e.key))
+      actKey(e, () => {
+        preview.page = false;
+      });
+    else if (e.key === "Escape") actKey(e, leavePreviewTaskPage);
+    else if (bare && e.key === "?") actKey(e, openHelp);
+    else if (bare && e.key === ":") actKey(e, openPalette);
+    else if (bare && ["s", "d", "b", "r", "n", "o", "u"].includes(e.key))
+      actKey(e, () => runTaskAction(TASK_KEY_ACTION[e.key], preview));
     return true;
   }
 
@@ -5078,42 +4418,30 @@ import { parseCapture } from "./capture.js";
     if (!projectsPreviewFocused() || preview.page || state.overlay)
       return false;
     const bare = !e.ctrlKey && !e.metaKey && !e.altKey;
-    if (e.key === "Escape") {
-      e.preventDefault();
-      if (preview.searchPinned) {
-        preview.searchQuery = "";
-        preview.searchPinned = false;
-        ensurePreviewSelection();
-      } else if (preview.peekId) preview.peekId = null;
-      else state.stage = "split";
-      render();
-      return true;
-    }
-    if (bare && e.shiftKey && e.key === "M") {
-      e.preventDefault();
-      if (!markFoldedGroup(preview)) toggleMarkMode(preview);
-      preview.message = "";
-      render();
-      return true;
-    }
-    if (bare && (e.key === "j" || e.key === "ArrowDown")) {
+    if (e.key === "Escape")
+      return actKey(e, () => {
+        if (preview.searchPinned) {
+          preview.searchQuery = "";
+          preview.searchPinned = false;
+          ensurePreviewSelection();
+        } else if (preview.peekId) preview.peekId = null;
+        else state.stage = "split";
+      });
+    if (!bare) return false;
+    if (e.shiftKey && e.key === "M")
+      return actKey(e, () => {
+        if (!markFoldedGroup(preview)) toggleMarkMode(preview);
+        preview.message = "";
+      });
+    if (["j", "ArrowDown", "k", "ArrowUp"].includes(e.key)) {
       e.preventDefault();
       if (e.shiftKey && !preview.markMode) return true;
       if (e.shiftKey) markCurrent(preview);
-      movePreview(1);
-      render();
-      return true;
-    }
-    if (bare && (e.key === "k" || e.key === "ArrowUp")) {
-      e.preventDefault();
-      if (e.shiftKey && !preview.markMode) return true;
-      if (e.shiftKey) markCurrent(preview);
-      movePreview(-1);
+      movePreview(["j", "ArrowDown"].includes(e.key) ? 1 : -1);
       render();
       return true;
     }
     if (
-      bare &&
       ["ArrowRight", "l", "ArrowLeft", "h"].includes(e.key) &&
       foldHeader(
         previewRows().find(
@@ -5122,147 +4450,47 @@ import { parseCapture } from "./capture.js";
         ["ArrowLeft", "h"].includes(e.key),
         preview,
       )
-    ) {
-      e.preventDefault();
-      render();
-      return true;
-    }
-    if (bare && ["ArrowRight", "l"].includes(e.key)) {
-      e.preventDefault();
-      preview.peekId = preview.selectedId;
-      render();
-      return true;
-    }
-    if (bare && ["ArrowLeft", "h"].includes(e.key)) {
-      e.preventDefault();
-      if (preview.peekId) preview.peekId = null;
-      else state.stage = "split";
-      render();
-      return true;
-    }
-    if (bare && e.key === " ") {
-      e.preventDefault();
-      if (preview.markMode) toggleMark(preview);
-      render();
-      return true;
-    }
-    if (bare && e.key === "Enter") {
-      e.preventDefault();
-      const row = previewRows().find(
-        (item) => item.selectable && item.id === preview.selectedId,
-      );
-      if (row?.kind === "group") openGroupTarget(row.target);
-      else if (row?.kind === "archived") {
-        // Headers fold with ← / →; Enter on the archived heading does nothing.
-      } else if (previewTask()) openPreviewTaskPage();
-      render();
-      return true;
-    }
-    if (bare && e.key === "+") {
-      e.preventDefault();
-      openQuickAdd("preview");
-      render();
-      return true;
-    }
-    if (bare && e.key === "s") {
-      e.preventDefault();
-      previewPrimaryVerb();
-      render();
-      return true;
-    }
-    if (bare && e.key === "d") {
-      e.preventDefault();
-      previewSetStatus("done");
-      render();
-      return true;
-    }
-    if (bare && e.key === "b") {
-      e.preventDefault();
-      previewToggleBlock();
-      render();
-      return true;
-    }
-    if (bare && e.key === "r") {
-      e.preventDefault();
-      previewToggleReview();
-      render();
-      return true;
-    }
-    if (bare && e.key === "o") {
-      e.preventDefault();
-      previewSetStatus("open");
-      render();
-      return true;
-    }
-    if (bare && e.key === "f") {
-      e.preventDefault();
-      previewFileSelected();
-      render();
-      return true;
-    }
-    if (bare && e.key === "x") {
-      e.preventDefault();
-      previewDeleteSelected();
-      render();
-      return true;
-    }
-    if (bare && e.key === "u") {
-      e.preventDefault();
-      previewUndoDelete();
-      render();
-      return true;
-    }
-    if (bare && (e.key === "z" || e.key === "D")) {
-      e.preventDefault();
-      clearMarks(preview);
-      preview.drawer = !preview.drawer;
-      ensurePreviewSelection();
-      render();
-      return true;
-    }
-    if (bare && e.key === "g") {
-      e.preventDefault();
-      openLayoutPicker("group");
-      render();
-      return true;
-    }
-    if (bare && e.key === "S") {
-      e.preventDefault();
-      openLayoutPicker("sort");
-      render();
-      return true;
-    }
-    if (bare && e.key === "F") {
-      e.preventDefault();
-      foldAllGroups(preview);
-      render();
-      return true;
-    }
-    if (bare && e.key === "e") {
-      e.preventDefault();
-      if (previewTask()) openPreviewTaskPage("title");
-      render();
-      return true;
-    }
-    if (bare && e.key === "n") {
-      e.preventDefault();
-      previewSetStatus("ready");
-      render();
-      return true;
-    }
-    if (bare && e.key === "t") {
-      e.preventDefault();
-      openPreviewFilter();
-      render();
-      return true;
-    }
-    if (bare && e.key === "?") {
-      e.preventDefault();
-      state.overlay = "help";
-      state.helpQ = "";
-      render();
-      return true;
-    }
+    )
+      return actKey(e, () => {});
+    if (["ArrowRight", "l"].includes(e.key))
+      return actKey(e, () => {
+        preview.peekId = preview.selectedId;
+      });
+    if (["ArrowLeft", "h"].includes(e.key))
+      return actKey(e, () => {
+        if (preview.peekId) preview.peekId = null;
+        else state.stage = "split";
+      });
+    if (e.key === " ")
+      return actKey(e, () => {
+        if (preview.markMode) toggleMark(preview);
+      });
+    if (e.key === "Enter")
+      return actKey(e, () => {
+        const row = previewRows().find(
+          (item) => item.selectable && item.id === preview.selectedId,
+        );
+        if (row?.kind === "group") openGroupTarget(row.target);
+        else if (row?.kind === "archived") {
+          // Headers fold with ← / →; Enter on the archived heading does nothing.
+        } else if (previewTask()) openPreviewTaskPage();
+      });
+    if (TASK_KEY_ACTION[e.key])
+      return actKey(e, () => runTaskAction(TASK_KEY_ACTION[e.key], preview));
+    const previewKeyMap = {
+      "+": () => openQuickAdd("preview"),
+      z: () => toggleDrawer(preview),
+      D: () => toggleDrawer(preview),
+      g: () => openLayoutPicker("group"),
+      S: () => openLayoutPicker("sort"),
+      F: () => foldAllGroups(preview),
+      e: () => {
+        if (previewTask()) openPreviewTaskPage("title");
+      },
+      t: openPreviewFilter,
+      "?": openHelp,
+    };
+    if (previewKeyMap[e.key]) return actKey(e, previewKeyMap[e.key]);
     return false;
   }
 
@@ -5301,53 +4529,30 @@ import { parseCapture } from "./capture.js";
         steps.editor ||
         previewSteps.editor,
       );
+    const bare = !e.ctrlKey && !e.altKey && !e.metaKey;
     if (
-      !textEntryOwnsCapitalM &&
-      e.key === "M" &&
-      e.shiftKey &&
-      !e.ctrlKey &&
-      !e.altKey &&
-      !e.metaKey &&
-      markOwner.markMode
+      markOwner.markMode &&
+      bare &&
+      ((!textEntryOwnsCapitalM && e.shiftKey && e.key === "M") ||
+        (!e.shiftKey && e.key === "Escape"))
     ) {
-      e.preventDefault();
-      clearMarks(markOwner);
-      markOwner.message = "";
-      render();
-      return;
-    }
-    if (
-      e.key === "Escape" &&
-      !e.shiftKey &&
-      !e.ctrlKey &&
-      !e.altKey &&
-      !e.metaKey &&
-      markOwner.markMode
-    ) {
-      e.preventDefault();
-      clearMarks(markOwner);
-      markOwner.message = "";
-      render();
+      actKey(e, () => {
+        clearMarks(markOwner);
+        markOwner.message = "";
+      });
       return;
     }
     if (el.id === "tsk-project-search") {
       const owner = searchOwner();
-      if (e.key === "Escape") {
-        e.preventDefault();
-        updateSearchQuery(owner, "");
-        owner.searchPinned = false;
-        state.overlay = null;
-        render();
+      if (e.key === "Escape" || (e.key === "Enter" && bare)) {
+        actKey(e, () => {
+          if (e.key === "Escape") {
+            updateSearchQuery(owner, "");
+            owner.searchPinned = false;
+          } else pinSearch(owner);
+          state.overlay = null;
+        });
         frame.focus({ preventScroll: true });
-        return;
-      }
-      if (e.key === "Enter" && !e.ctrlKey && !e.altKey && !e.metaKey) {
-        e.preventDefault();
-        pinSearch(owner);
-        state.overlay = null;
-        render();
-        frame.focus({ preventScroll: true });
-        return;
       }
       return;
     }
@@ -5355,143 +4560,39 @@ import { parseCapture } from "./capture.js";
     const taskPageActive = taskFocus();
     if (state.overlay === "quick") {
       if (state.quickExpanded) {
-        if (e.key === "Escape") {
-          e.preventDefault();
-          collapseQuickAdd();
-          render();
-          return;
-        }
-        if (e.key === "Tab") {
-          e.preventDefault();
-          movePageFocus(e.shiftKey, state.quickOwner === "preview");
-          render();
-          return;
-        }
-        if ((e.shiftKey || e.ctrlKey || e.metaKey) && e.key === "Enter") {
-          e.preventDefault();
-          saveExpandedDraft();
-          render();
-          return;
-        }
+        if (e.key === "Escape") actKey(e, collapseQuickAdd);
+        else if (e.key === "Tab")
+          actKey(e, () =>
+            movePageFocus(e.shiftKey, state.quickOwner === "preview"),
+          );
+        else if ((e.shiftKey || e.ctrlKey || e.metaKey) && e.key === "Enter")
+          actKey(e, saveExpandedDraft);
         return;
       }
       if (e.key === "Escape") {
-        e.preventDefault();
-        state.overlay = null;
-        state.quickOwner = "outer";
-        state.refuse = "";
-        frame.focus();
-        render();
+        actKey(e, () => {
+          state.overlay = null;
+          state.quickOwner = "outer";
+          state.refuse = "";
+          frame.focus();
+        });
         return;
       }
       if (e.key === "Enter" && !e.ctrlKey && !e.altKey && !e.metaKey) {
-        e.preventDefault();
-        saveDraft(e.shiftKey);
-        if (!e.shiftKey) frame.focus();
-        render();
+        actKey(e, () => {
+          saveDraft(e.shiftKey);
+          if (!e.shiftKey) frame.focus();
+        });
         return;
       }
-      if (e.key === "Tab") {
-        e.preventDefault();
-        expandQuickAdd();
-        render();
-      }
+      if (e.key === "Tab") actKey(e, expandQuickAdd);
       return;
     }
 
     if (handlePreviewPageKey(e) || handlePreviewBoardKey(e)) return;
 
     if (taskPageActive && !state.overlay && !state.editField) {
-      const task = selectedTask();
-      const bare = !e.ctrlKey && !e.metaKey && !e.altKey;
-      if (steps.editor) {
-        if (e.key === "Escape") {
-          e.preventDefault();
-          steps.cancel();
-          render();
-        } else if (e.key === "Enter" && bare) {
-          e.preventDefault();
-          const persists = !steps.editor.id || e.shiftKey;
-          if (steps.save(task, e.shiftKey) && persists)
-            task.updatedAt = clock();
-          render();
-        }
-        return;
-      }
-      if (steps.dirty && e.key === "Escape") {
-        e.preventDefault();
-        steps.cancel();
-        render();
-        return;
-      }
-      if (steps.dirty && e.key === "Enter" && e.shiftKey && bare) {
-        e.preventDefault();
-        steps.save(task, true);
-        task.updatedAt = clock();
-        render();
-        return;
-      }
-      if (
-        e.altKey &&
-        !e.ctrlKey &&
-        !e.metaKey &&
-        ["ArrowUp", "ArrowDown"].includes(e.key)
-      ) {
-        e.preventDefault();
-        if (steps.shift(task, e.key === "ArrowUp" ? -1 : 1)) {
-          task.updatedAt = clock();
-          render();
-        }
-        return;
-      }
-      if (bare && ["Tab", "ArrowDown", "ArrowUp", "j", "k"].includes(e.key)) {
-        e.preventDefault();
-        steps.move(
-          task,
-          e.shiftKey || ["ArrowUp", "k"].includes(e.key) ? -1 : 1,
-          ["trail"],
-        );
-        render();
-        root
-          .querySelector(`[data-step="${steps.selected}"]`)
-          ?.scrollIntoView({ block: "nearest" });
-        return;
-      }
-      if (bare && e.key === "Enter" && steps.selected) {
-        e.preventDefault();
-        if (steps.selected === "add") steps.begin(task);
-        else if (steps.selected === "trail") steps.trailOpen = !steps.trailOpen;
-        else {
-          steps.toggle(task);
-          task.updatedAt = clock();
-        }
-        render();
-        return;
-      }
-      if (bare && e.key === "a") {
-        e.preventDefault();
-        steps.begin(task);
-        render();
-        return;
-      }
-      if (bare && e.key === "g") {
-        e.preventDefault();
-        steps.trailOpen = !steps.trailOpen;
-        render();
-        return;
-      }
-      if (bare && e.key === "e" && stepSelected(steps)) {
-        e.preventDefault();
-        steps.begin(task, steps.selected);
-        render();
-        return;
-      }
-      if (bare && e.key === "x" && stepSelected(steps)) {
-        e.preventDefault();
-        if (steps.remove(task)) task.updatedAt = clock();
-        render();
-        return;
-      }
+      if (handlePageStepKeys(e, selectedTask(), steps, false)) return;
       steps.marked = null;
       if (steps.dirty && ["e", "n", "f", "p"].includes(e.key)) {
         e.preventDefault();
@@ -5499,268 +4600,182 @@ import { parseCapture } from "./capture.js";
       }
     }
     if (taskPageActive && state.editField) {
-      if (e.key === "Tab") {
-        e.preventDefault();
-        movePageFocus(e.shiftKey);
-        render();
-        return;
-      }
-      if (e.key === "Escape") {
-        e.preventDefault();
-        state.editField = null;
-        frame.focus();
-        render();
-        return;
-      }
-      // Shift+Enter saves, as the footer says; plain Enter saves the title and opens a
-      // line in the notes.
-      if (
-        e.key === "Enter" &&
-        (state.editField === "title" || e.shiftKey || e.ctrlKey || e.metaKey)
-      ) {
-        e.preventDefault();
-        commitEdit();
-        render();
+      handlePageEditKey(e, state, false);
+      return;
+    }
+
+    if (["help", "palette", "search"].includes(state.overlay)) {
+      if (state.overlay === "help") {
+        if (e.key === "Escape")
+          actKey(e, () => {
+            if (state.helpQ) state.helpQ = "";
+            else state.overlay = null;
+          });
+        else if (e.key === "Backspace")
+          actKey(e, () => {
+            state.helpQ = state.helpQ.slice(0, -1);
+          });
+        else if (["ArrowUp", "ArrowDown", "PageUp", "PageDown"].includes(e.key)) {
+          e.preventDefault();
+          const body = frame.querySelector(".tsk-help-body");
+          const direction = e.key === "ArrowUp" || e.key === "PageUp" ? -1 : 1;
+          body?.scrollBy({
+            top: direction * (e.key.startsWith("Page") ? body.clientHeight : 24),
+          });
+        } else if (e.key.length === 1 && bare)
+          actKey(e, () => {
+            state.helpQ += e.key;
+          });
+      } else if (state.overlay === "palette") {
+        if (e.key === "Escape") actKey(e, () => (state.overlay = null));
+        else if (e.key === "Enter")
+          actKey(e, () => {
+            const cmd = paletteCommands()[state.paletteI];
+            state.overlay = null;
+            if (cmd) cmd.run();
+          });
+        else if (["ArrowDown", "j", "ArrowUp", "k"].includes(e.key))
+          actKey(e, () => {
+            state.paletteI = ["ArrowDown", "j"].includes(e.key)
+              ? state.paletteI + 1
+              : Math.max(0, state.paletteI - 1);
+          });
+        else if (e.key === "Backspace" || (e.key.length === 1 && bare))
+          actKey(e, () => {
+            state.paletteQ =
+              e.key === "Backspace"
+                ? state.paletteQ.slice(0, -1)
+                : state.paletteQ + e.key;
+            state.paletteI = 0;
+          });
+      } else {
+        const owner = searchOwner();
+        if (e.key === "Escape")
+          actKey(e, () => {
+            updateSearchQuery(owner, "");
+            owner.searchPinned = false;
+            state.overlay = null;
+          });
+        else if (e.key === "Enter")
+          actKey(e, () => {
+            pinSearch(owner);
+            state.overlay = null;
+          });
+        else if (e.key === "Backspace" || (e.key.length === 1 && bare))
+          actKey(e, () =>
+            updateSearchQuery(
+              owner,
+              e.key === "Backspace"
+                ? owner.searchQuery.slice(0, -1)
+                : owner.searchQuery + e.key,
+            ),
+          );
       }
       return;
     }
 
-    if (state.overlay === "help") {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        if (state.helpQ) state.helpQ = "";
-        else state.overlay = null;
-        render();
-        return;
-      }
-      if (e.key === "Backspace") {
-        e.preventDefault();
-        state.helpQ = state.helpQ.slice(0, -1);
-        render();
-        return;
-      }
-      if (["ArrowUp", "ArrowDown", "PageUp", "PageDown"].includes(e.key)) {
-        e.preventDefault();
-        const body = frame.querySelector(".tsk-help-body");
-        const direction = e.key === "ArrowUp" || e.key === "PageUp" ? -1 : 1;
-        body?.scrollBy({
-          top: direction * (e.key.startsWith("Page") ? body.clientHeight : 24),
-        });
-        return;
-      }
-      if (e.key.length === 1 && !e.altKey && !e.ctrlKey && !e.metaKey) {
-        e.preventDefault();
-        state.helpQ += e.key;
-        render();
-      }
+    const listOverlay = {
+      "preview-filter": {
+        count: () => previewFilterOptions().length,
+        choose: choosePreviewFilter,
+        tabs: () => switchFilterTab(),
+      },
+      filter: {
+        count: () => filterOptions().length,
+        choose: chooseFilter,
+        tabs: () => switchFilterTab(),
+      },
+      "desk-filter": {
+        count: () => deskFilterOptions().length,
+        choose: chooseDeskFilter,
+        tabs: (key) => {
+          const back =
+            ["ArrowLeft", "h"].includes(key) || (key === "Tab" && e.shiftKey);
+          const at = DESK_FILTER_TABS.indexOf(state.deskFilterTab);
+          openDeskFilter(
+            DESK_FILTER_TABS[
+              (at + (back ? DESK_FILTER_TABS.length - 1 : 1)) %
+                DESK_FILTER_TABS.length
+            ],
+          );
+        },
+        tabKeys: ["ArrowLeft", "ArrowRight", "h", "l", "Tab"],
+      },
+      group: {
+        count: () => groupChoices(state.layoutOwner).length,
+        choose: (i) => chooseLayout("group", i),
+        onEsc: () => {
+          state.layoutOwner = "outer";
+        },
+      },
+      sort: {
+        count: () => sortChoices(state.layoutOwner).length,
+        choose: (i) => chooseLayout("sort", i),
+        onEsc: () => {
+          state.layoutOwner = "outer";
+        },
+      },
+    }[state.overlay];
+    if (listOverlay) {
+      actKey(e, () => {
+        if (e.key === "Escape") {
+          state.overlay = null;
+          listOverlay.onEsc?.();
+        } else if (e.key === "Enter") listOverlay.choose(state.filterI);
+        else if (
+          listOverlay.tabs &&
+          (listOverlay.tabKeys || ["Tab", "ArrowLeft", "ArrowRight"]).includes(
+            e.key,
+          )
+        )
+          listOverlay.tabs(e.key);
+        else if (["ArrowDown", "j"].includes(e.key))
+          state.filterI = Math.min(listOverlay.count() - 1, state.filterI + 1);
+        else if (["ArrowUp", "k"].includes(e.key))
+          state.filterI = Math.max(0, state.filterI - 1);
+      });
       return;
     }
-
-    if (state.overlay === "palette") {
-      if (e.key === "Escape") {
-        e.preventDefault();
-        state.overlay = null;
-        render();
-        return;
-      }
-      if (e.key === "Enter") {
-        e.preventDefault();
-        const cmds = paletteCommands();
-        const cmd = cmds[state.paletteI];
-        state.overlay = null;
-        if (cmd) cmd.run();
-        render();
-        return;
-      }
-      if (e.key === "ArrowDown" || e.key === "j") {
-        e.preventDefault();
-        state.paletteI += 1;
-        render();
-        return;
-      }
-      if (e.key === "ArrowUp" || e.key === "k") {
-        e.preventDefault();
-        state.paletteI = Math.max(0, state.paletteI - 1);
-        render();
-        return;
-      }
-      if (e.key === "Backspace") {
-        e.preventDefault();
-        state.paletteQ = state.paletteQ.slice(0, -1);
-        state.paletteI = 0;
-        render();
-        return;
-      }
-      if (e.key.length === 1 && !e.altKey && !e.ctrlKey && !e.metaKey) {
-        e.preventDefault();
-        state.paletteQ += e.key;
-        state.paletteI = 0;
-        render();
-      }
-      return;
-    }
-
-    if (state.overlay === "search") {
-      const owner = searchOwner();
-      if (e.key === "Escape") {
-        e.preventDefault();
-        updateSearchQuery(owner, "");
-        owner.searchPinned = false;
-        state.overlay = null;
-        render();
-        return;
-      }
-      if (e.key === "Enter") {
-        e.preventDefault();
-        pinSearch(owner);
-        state.overlay = null;
-        render();
-        return;
-      }
-      if (e.key === "Backspace") {
-        e.preventDefault();
-        updateSearchQuery(owner, owner.searchQuery.slice(0, -1));
-        render();
-        return;
-      }
-      if (e.key.length === 1 && !e.altKey && !e.ctrlKey && !e.metaKey) {
-        e.preventDefault();
-        updateSearchQuery(owner, owner.searchQuery + e.key);
-        render();
-      }
-      return;
-    }
-
-    if (state.overlay === "preview-filter") {
-      e.preventDefault();
-      if (e.key === "Escape") state.overlay = null;
-      else if (["Tab", "ArrowLeft", "ArrowRight"].includes(e.key))
-        switchFilterTab();
-      else if (e.key === "Enter") choosePreviewFilter(state.filterI);
-      else if (["ArrowDown", "j"].includes(e.key))
-        state.filterI = Math.min(
-          previewFilterOptions().length - 1,
-          state.filterI + 1,
-        );
-      else if (["ArrowUp", "k"].includes(e.key))
-        state.filterI = Math.max(0, state.filterI - 1);
-      render();
-      return;
-    }
-    if (state.overlay === "desk-filter") {
-      e.preventDefault();
-      if (e.key === "Escape") state.overlay = null;
-      else if (e.key === "Enter") chooseDeskFilter(state.filterI);
-      else if (["ArrowLeft", "ArrowRight", "h", "l", "Tab"].includes(e.key)) {
-        // The three tabs wrap: ←, h and shift+tab step back.
-        const back =
-          ["ArrowLeft", "h"].includes(e.key) || (e.key === "Tab" && e.shiftKey);
-        const at = DESK_FILTER_TABS.indexOf(state.deskFilterTab);
-        const step = back ? DESK_FILTER_TABS.length - 1 : 1;
-        openDeskFilter(DESK_FILTER_TABS[(at + step) % DESK_FILTER_TABS.length]);
-      } else if (["ArrowDown", "j"].includes(e.key))
-        state.filterI = Math.min(
-          deskFilterOptions().length - 1,
-          state.filterI + 1,
-        );
-      else if (["ArrowUp", "k"].includes(e.key))
-        state.filterI = Math.max(0, state.filterI - 1);
-      render();
-      return;
-    }
-    if (state.overlay === "group" || state.overlay === "sort") {
-      e.preventDefault();
-      const kind = state.overlay;
-      const count = (
-        kind === "group"
-          ? groupChoices(state.layoutOwner)
-          : sortChoices(state.layoutOwner)
-      ).length;
-      if (e.key === "Escape") {
-        state.overlay = null;
-        state.layoutOwner = "outer";
-      } else if (e.key === "Enter") chooseLayout(kind, state.filterI);
-      else if (["ArrowDown", "j"].includes(e.key))
-        state.filterI = Math.min(count - 1, state.filterI + 1);
-      else if (["ArrowUp", "k"].includes(e.key))
-        state.filterI = Math.max(0, state.filterI - 1);
-      render();
-      return;
-    }
-    if (state.overlay === "filter") {
-      e.preventDefault();
-      if (e.key === "Escape") state.overlay = null;
-      else if (["Tab", "ArrowLeft", "ArrowRight"].includes(e.key))
-        switchFilterTab();
-      else if (e.key === "Enter") chooseFilter(state.filterI);
-      else if (["ArrowDown", "j"].includes(e.key))
-        state.filterI = Math.min(filterOptions().length - 1, state.filterI + 1);
-      else if (["ArrowUp", "k"].includes(e.key))
-        state.filterI = Math.max(0, state.filterI - 1);
-      render();
-      return;
-    }
-    if (!state.overlay && !taskPageActive && e.key === "t" && isDeskLens()) {
-      e.preventDefault();
-      openDeskFilter();
-      render();
-      return;
-    }
+    if (!state.overlay && !taskPageActive && e.key === "t" && isDeskLens())
+      return void actKey(e, openDeskFilter);
     if (
       !state.overlay &&
       !taskPageActive &&
       ((e.key === "t" && state.focusProject) ||
         (e.key === "v" && state.tab === "projects"))
-    ) {
-      e.preventDefault();
-      openFilter();
-      render();
-      return;
-    }
+    )
+      return void actKey(e, openFilter);
     if (state.overlay === "picker") {
       const opts = pickerOptions();
-      if (e.key === "Escape") {
-        e.preventDefault();
-        state.overlay = null;
-        render();
-        return;
-      }
-      if (e.key === "Enter") {
-        e.preventDefault();
-        const name = opts[state.pickerI];
-        if (name === "desk") goTab("desk");
-        else openProject(name);
-        state.overlay = null;
-        render();
-        return;
-      }
-      if (e.key === "ArrowDown" || e.key === "j") {
-        e.preventDefault();
-        state.pickerI = Math.min(opts.length - 1, state.pickerI + 1);
-        render();
-        return;
-      }
-      if (e.key === "ArrowUp" || e.key === "k") {
-        e.preventDefault();
-        state.pickerI = Math.max(0, state.pickerI - 1);
-        render();
-      }
-      // `s` steps to the next order; the highlight stays on its project.
-      if (e.key === "s") {
-        e.preventDefault();
-        const name = opts[state.pickerI];
-        state.projectSort =
-          PROJECT_SORTS[
-            (PROJECT_SORTS.indexOf(state.projectSort) + 1) %
-              PROJECT_SORTS.length
-          ];
-        state.pickerI = Math.max(0, pickerOptions().indexOf(name));
-        render();
-      }
+      if (e.key === "Escape") actKey(e, () => (state.overlay = null));
+      else if (e.key === "Enter")
+        actKey(e, () => {
+          const name = opts[state.pickerI];
+          if (name === "desk") goTab("desk");
+          else openProject(name);
+          state.overlay = null;
+        });
+      else if (["ArrowDown", "j", "ArrowUp", "k"].includes(e.key))
+        actKey(e, () => {
+          state.pickerI = ["ArrowDown", "j"].includes(e.key)
+            ? Math.min(opts.length - 1, state.pickerI + 1)
+            : Math.max(0, state.pickerI - 1);
+        });
+      else if (e.key === "s")
+        // `s` steps to the next order; the highlight stays on its project.
+        actKey(e, () => {
+          const name = opts[state.pickerI];
+          state.projectSort =
+            PROJECT_SORTS[
+              (PROJECT_SORTS.indexOf(state.projectSort) + 1) %
+                PROJECT_SORTS.length
+            ];
+          state.pickerI = Math.max(0, pickerOptions().indexOf(name));
+        });
       return;
     }
 
-    const alt = e.altKey || e.ctrlKey || e.metaKey;
+    const alt = !bare;
     if (
       taskPageActive &&
       !e.altKey &&
@@ -5793,105 +4808,36 @@ import { parseCapture } from "./capture.js";
       render();
       return;
     }
-    if (e.key === "/" && !taskPageActive) {
-      e.preventDefault();
-      searchOwner().searchPinned = false;
-      state.overlay = "search";
-      render();
-      return;
-    }
-    if (e.key === "?") {
-      e.preventDefault();
-      state.overlay = "help";
-      state.helpQ = "";
-      render();
-      return;
-    }
-    if (e.key === ":") {
-      e.preventDefault();
-      state.overlay = "palette";
-      state.paletteQ = "";
-      state.paletteI = 0;
-      render();
-      return;
-    }
-    if (e.key === "+") {
-      e.preventDefault();
-      openQuickAdd();
-      render();
-      return;
-    }
-    if (e.key === "1" || e.key === "2" || e.key === "3") {
-      e.preventDefault();
-      goTab(TABS[Number(e.key) - 1][0]);
-      render();
-      return;
-    }
-    if (e.key === "p" || e.key === "P") {
-      e.preventDefault();
-      state.overlay = "picker";
-      state.pickerI = Math.max(
-        0,
-        pickerOptions().indexOf(state.selectedProject),
-      );
-      render();
-      return;
-    }
-    if (e.key === "z" || e.key === "D") {
-      e.preventDefault();
-      clearMarks();
-      state.drawer = !state.drawer;
-      render();
-      return;
-    }
+    if (e.key === "/" && !taskPageActive) return void actKey(e, openSearch);
+    if (e.key === "?") return void actKey(e, openHelp);
+    if (e.key === ":") return void actKey(e, openPalette);
+    if (e.key === "+") return void actKey(e, () => openQuickAdd());
+    if (["1", "2", "3"].includes(e.key))
+      return void actKey(e, () => goTab(TABS[Number(e.key) - 1][0]));
+    if (e.key === "p" || e.key === "P") return void actKey(e, openPicker);
+    if (e.key === "z" || e.key === "D")
+      return void actKey(e, () => toggleDrawer(state));
     // Bare letters stay verbs in the demo, so the group picker is g, the sort picker
     // Shift+S and fold-all Shift+F; ←/→ folds one header, a click selects it, and Enter or a
     // double-click opens its board.
-    if (e.key === "g" && !e.altKey && !e.ctrlKey && !e.metaKey) {
-      e.preventDefault();
-      openLayoutPicker("group");
-      render();
-      return;
-    }
-    if (e.key === "S" && !alt) {
-      e.preventDefault();
-      openLayoutPicker("sort");
-      render();
-      return;
-    }
-    if (e.key === "F" && !alt) {
-      e.preventDefault();
-      if (!taskPageActive) toggleAllGroups();
-      render();
-      return;
-    }
-    // `z` is the drawer here, so hiding the message lines is Shift+Z.
-    if (e.key === "Z" && !alt) {
-      e.preventDefault();
-      if (!taskPageActive) toggleMessages();
-      render();
-      return;
-    }
-    if (!taskPageActive && !alt && e.shiftKey && e.key === "M") {
-      e.preventDefault();
-      if (!markFoldedGroup()) toggleMarkMode();
-      state.message = "";
-      render();
-      return;
-    }
-    if (e.key === "j" || e.key === "ArrowDown") {
+    if (e.key === "g" && !e.altKey && !e.ctrlKey && !e.metaKey)
+      return void actKey(e, () => openLayoutPicker("group"));
+    if (!alt && ["S", "F", "Z"].includes(e.key))
+      return void actKey(e, () => {
+        if (e.key === "S") openLayoutPicker("sort");
+        else if (!taskPageActive)
+          e.key === "F" ? toggleAllGroups() : toggleMessages();
+      });
+    if (!taskPageActive && !alt && e.shiftKey && e.key === "M")
+      return void actKey(e, () => {
+        if (!markFoldedGroup()) toggleMarkMode();
+        state.message = "";
+      });
+    if (["j", "ArrowDown", "k", "ArrowUp"].includes(e.key)) {
       e.preventDefault();
       if (e.shiftKey && !state.markMode) return;
       if (e.shiftKey) markCurrent();
-      move(1);
-      render();
-      return;
-    }
-    if (e.key === "k" || e.key === "ArrowUp") {
-      e.preventDefault();
-      if (e.shiftKey && !state.markMode) return;
-      if (e.shiftKey) markCurrent();
-      move(-1);
+      move(["j", "ArrowDown"].includes(e.key) ? 1 : -1);
       render();
       return;
     }
@@ -5900,49 +4846,35 @@ import { parseCapture } from "./capture.js";
       !taskPageActive &&
       ["ArrowRight", "l", "ArrowLeft", "h"].includes(e.key) &&
       foldHeader(selectedRow(), ["ArrowLeft", "h"].includes(e.key))
-    ) {
-      e.preventDefault();
-      render();
-      return;
-    }
-    if (!alt && ["ArrowRight", "l"].includes(e.key)) {
-      e.preventDefault();
-      if (wide) {
-        stageRight();
-        state.peekId = null;
-      } else if (!taskPageActive) {
-        state.peekId = state.selectedId;
-      }
-      render();
-      return;
-    }
-    if (!alt && ["ArrowLeft", "h"].includes(e.key)) {
-      e.preventDefault();
-      if (wide) stageLeft();
-      else state.peekId = null;
-      render();
-      return;
-    }
-    if (!taskPageActive && e.key === " ") {
-      e.preventDefault();
-      if (state.markMode) toggleMark();
-      render();
-      return;
-    }
-    if (e.key === "Enter") {
-      e.preventDefault();
-      if (taskPageActive && state.stage === "page") leaveTaskPage();
-      else {
-        const row = selectedRow();
-        if (row?.kind === "project") openProject(row.project);
-        else if (row?.kind === "group") openGroupTarget(row.target);
-        else if (row?.kind === "inbox" || row?.kind === "archived") {
-          // Headers fold with ← / →; Enter on the inbox or archived heading does nothing.
-        } else openFullPage();
-      }
-      render();
-      return;
-    }
+    )
+      return void actKey(e, () => {});
+    if (!alt && ["ArrowRight", "l", "ArrowLeft", "h"].includes(e.key))
+      return void actKey(e, () => {
+        const right = ["ArrowRight", "l"].includes(e.key);
+        if (wide) {
+          if (right) {
+            stageRight();
+            state.peekId = null;
+          } else stageLeft();
+        } else if (!right) state.peekId = null;
+        else if (!taskPageActive) state.peekId = state.selectedId;
+      });
+    if (!taskPageActive && e.key === " ")
+      return void actKey(e, () => {
+        if (state.markMode) toggleMark();
+      });
+    if (e.key === "Enter")
+      return void actKey(e, () => {
+        if (taskPageActive && state.stage === "page") leaveTaskPage();
+        else {
+          const row = selectedRow();
+          if (row?.kind === "project") openProject(row.project);
+          else if (row?.kind === "group") openGroupTarget(row.target);
+          else if (row?.kind === "inbox" || row?.kind === "archived") {
+            // Headers fold with ← / →; Enter on the inbox or archived heading does nothing.
+          } else openFullPage();
+        }
+      });
     if (
       taskPageActive &&
       ["s", "n", "o", "d", "b", "r", "x", "f"].includes(e.key)
@@ -5957,78 +4889,20 @@ import { parseCapture } from "./capture.js";
       clearMarks();
       return;
     }
-    if (e.key === "s") {
-      e.preventDefault();
-      primaryVerb();
-      render();
-      return;
-    }
-    if (e.key === "d") {
-      e.preventDefault();
-      setStatus("done");
-      render();
-      return;
-    }
-    if (e.key === "o") {
-      e.preventDefault();
-      setStatus("open");
-      render();
-      return;
-    }
-    if (e.key === "b") {
-      e.preventDefault();
-      toggleBlock();
-      render();
-      return;
-    }
-    if (e.key === "r") {
-      e.preventDefault();
-      toggleReview();
-      render();
-      return;
-    }
-    if (e.key === "f") {
-      e.preventDefault();
-      fileSelected();
-      render();
-      return;
-    }
-    if (e.key === "x") {
-      e.preventDefault();
-      deleteSelected();
-      render();
-      return;
-    }
-    if (e.key === "u") {
-      e.preventDefault();
-      undoDelete();
-      render();
-      return;
-    }
-    if (e.key === "e") {
-      e.preventDefault();
-      clearMarks();
-      state.pendingDelete = null;
-      const task = selectedTask();
-      if (task) {
-        enterTaskStage();
-        state.editField = "title";
-        state.editDraft = task.title;
-      }
-      render();
-      return;
-    }
-    if (e.key === "n") {
-      e.preventDefault();
-      setStatus("ready");
-      render();
-      return;
-    }
-    if (e.key === "q" && alt) {
-      e.preventDefault();
-      frame.blur();
-      render();
-    }
+    if (TASK_KEY_ACTION[e.key])
+      return void actKey(e, () => runTaskAction(TASK_KEY_ACTION[e.key], state));
+    if (e.key === "e")
+      return void actKey(e, () => {
+        clearMarks();
+        state.pendingDelete = null;
+        const task = selectedTask();
+        if (task) {
+          enterTaskStage();
+          state.editField = "title";
+          state.editDraft = task.title;
+        }
+      });
+    if (e.key === "q" && alt) actKey(e, () => frame.blur());
   }
 
   let lastClick = { id: null, at: 0 };
@@ -6124,199 +4998,156 @@ import { parseCapture } from "./capture.js";
       return;
     }
     // A stage A click inside the task column slides to G first, then the control runs.
-    const previewFilterControl = e.target.closest("[data-preview-filter]");
-    if (previewFilterControl && projectsPreviewActive()) {
+    const on = (sel) => e.target.closest(sel);
+    const done = () => {
+      render();
+    };
+    const focusPreview = () => {
       if (state.stage === "split") stageRight();
+    };
+    const tryCopy = (form) => {
+      const target = on("[data-copy-task]");
+      if (
+        !target ||
+        (form.markMode && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey)
+      )
+        return false;
+      const task = taskById(target.getAttribute("data-copy-task"));
+      if (task) copyTaskIdentifier(task);
+      return true;
+    };
+    const handleStepClick = (target, task, pageSteps, isPreview) => {
+      if (
+        pageSteps.editor &&
+        !pageSteps.editor.text.trim() &&
+        !pageSteps.editor.id
+      )
+        pageSteps.cancel();
+      else if (pageSteps.editor && !pageSteps.save(task, false)) return;
+      if (!isPreview) enterTaskStage();
+      if (
+        target.hasAttribute(isPreview ? "data-preview-step-add" : "data-step-add")
+      )
+        pageSteps.begin(task);
+      else {
+        pageSteps.selected = isPreview
+          ? target.dataset.previewStep
+          : target.dataset.step;
+        if (!isPreview) pageSteps.marked = null;
+      }
+    };
+    let el;
+    if ((el = on("[data-preview-filter]")) && projectsPreviewActive()) {
+      focusPreview();
       openPreviewFilter();
-      render();
-      return;
+      return done();
     }
-    const previewFilterOption = e.target.closest(
-      "[data-preview-filter-option]",
-    );
-    if (previewFilterOption && state.overlay === "preview-filter") {
-      choosePreviewFilter(
-        Number(previewFilterOption.dataset.previewFilterOption),
-      );
-      render();
-      return;
-    }
-    const filterTab = e.target.closest("[data-filter-tab]");
     if (
-      filterTab &&
+      (el = on("[data-preview-filter-option]")) &&
+      state.overlay === "preview-filter"
+    ) {
+      choosePreviewFilter(Number(el.dataset.previewFilterOption));
+      return done();
+    }
+    if (
+      (el = on("[data-filter-tab]")) &&
       (state.overlay === "filter" || state.overlay === "preview-filter")
     ) {
-      switchFilterTab(filterTab.dataset.filterTab);
-      render();
-      return;
+      switchFilterTab(el.dataset.filterTab);
+      return done();
     }
-    const previewGroupControl = e.target.closest(
-      "[data-preview-group-control]",
-    );
-    if (previewGroupControl && projectsPreviewActive()) {
-      if (state.stage === "split") stageRight();
-      openLayoutPicker("group");
-      render();
-      return;
-    }
-    const previewSortControl = e.target.closest("[data-preview-sort-control]");
-    if (previewSortControl && projectsPreviewActive()) {
-      if (state.stage === "split") stageRight();
-      openLayoutPicker("sort");
-      render();
-      return;
-    }
-    const groupControl = e.target.closest("[data-group-control]");
-    if (groupControl) {
-      openLayoutPicker("group");
-      render();
-      return;
-    }
-    const sortControl = e.target.closest("[data-sort-control]");
-    if (sortControl) {
-      openLayoutPicker("sort");
-      render();
-      return;
-    }
-    const layoutOption = e.target.closest(
-      "[data-group-option], [data-sort-option]",
-    );
     if (
-      layoutOption &&
+      (el = on("[data-preview-group-control], [data-preview-sort-control]")) &&
+      projectsPreviewActive()
+    ) {
+      focusPreview();
+      openLayoutPicker(
+        el.hasAttribute("data-preview-group-control") ? "group" : "sort",
+      );
+      return done();
+    }
+    if ((el = on("[data-group-control], [data-sort-control]"))) {
+      openLayoutPicker(
+        el.hasAttribute("data-group-control") ? "group" : "sort",
+      );
+      return done();
+    }
+    if (
+      (el = on("[data-group-option], [data-sort-option]")) &&
       (state.overlay === "group" || state.overlay === "sort")
     ) {
       chooseLayout(
         state.overlay,
-        Number(
-          layoutOption.dataset.groupOption ?? layoutOption.dataset.sortOption,
-        ),
+        Number(el.dataset.groupOption ?? el.dataset.sortOption),
       );
-      render();
-      return;
+      return done();
     }
-    const deskFilterControl = e.target.closest("[data-desk-filter]");
-    if (deskFilterControl) {
+    if (on("[data-desk-filter]")) {
       openDeskFilter();
-      render();
-      return;
+      return done();
     }
-    const deskFilterTab = e.target.closest("[data-desk-filter-tab]");
-    if (deskFilterTab && state.overlay === "desk-filter") {
-      openDeskFilter(deskFilterTab.dataset.deskFilterTab);
-      render();
-      return;
+    if ((el = on("[data-desk-filter-tab]")) && state.overlay === "desk-filter") {
+      openDeskFilter(el.dataset.deskFilterTab);
+      return done();
     }
-    const deskFilterOption = e.target.closest("[data-desk-filter-option]");
-    if (deskFilterOption && state.overlay === "desk-filter") {
-      chooseDeskFilter(Number(deskFilterOption.dataset.deskFilterOption));
-      render();
-      return;
+    if (
+      (el = on("[data-desk-filter-option]")) &&
+      state.overlay === "desk-filter"
+    ) {
+      chooseDeskFilter(Number(el.dataset.deskFilterOption));
+      return done();
     }
-    const filterControl = e.target.closest("[data-filter]");
-    if (filterControl) {
+    if (on("[data-filter]")) {
       openFilter();
-      render();
-      return;
+      return done();
     }
-    const filterOption = e.target.closest("[data-filter-option]");
-    if (filterOption) {
-      chooseFilter(Number(filterOption.dataset.filterOption));
-      render();
-      return;
+    if ((el = on("[data-filter-option]"))) {
+      chooseFilter(Number(el.dataset.filterOption));
+      return done();
     }
-    const previewStepTarget = e.target.closest(
-      "[data-preview-step], [data-preview-step-add]",
-    );
     if (
       projectsPreviewPage() &&
-      previewStepTarget &&
+      (el = on("[data-preview-step], [data-preview-step-add]")) &&
       e.target.id !== "tsk-preview-step-edit"
     ) {
-      const task = previewTask();
-      if (
-        previewSteps.editor &&
-        !previewSteps.editor.text.trim() &&
-        !previewSteps.editor.id
-      )
-        previewSteps.cancel();
-      else if (previewSteps.editor && !previewSteps.save(task, false)) {
-        render();
-        return;
-      }
-      if (previewStepTarget.hasAttribute("data-preview-step-add"))
-        previewSteps.begin(task);
-      else previewSteps.selected = previewStepTarget.dataset.previewStep;
-      render();
-      return;
+      handleStepClick(el, previewTask(), previewSteps, true);
+      return done();
     }
-    const trailToggle = e.target.closest("[data-trail-toggle]");
-    if (trailToggle) {
+    if ((el = on("[data-trail-toggle]"))) {
       const pageSteps =
-        trailToggle.dataset.trailToggle === "preview" ? previewSteps : steps;
+        el.dataset.trailToggle === "preview" ? previewSteps : steps;
       pageSteps.selected = "trail";
       pageSteps.trailOpen = !pageSteps.trailOpen;
-      render();
-      return;
+      return done();
     }
-    const stepTarget = e.target.closest("[data-step], [data-step-add]");
-    if (stepTarget && e.target.id !== "tsk-step-edit") {
-      const task = selectedTask();
-      if (steps.editor && !steps.editor.text.trim() && !steps.editor.id)
-        steps.cancel();
-      else if (steps.editor && !steps.save(task, false)) {
-        render();
-        return;
-      }
-      enterTaskStage();
-      if (stepTarget.hasAttribute("data-step-add")) steps.begin(task);
-      else {
-        steps.selected = stepTarget.dataset.step;
-        steps.marked = null;
-      }
-      render();
-      return;
+    if (
+      (el = on("[data-step], [data-step-add]")) &&
+      e.target.id !== "tsk-step-edit"
+    ) {
+      handleStepClick(el, selectedTask(), steps, false);
+      return done();
     }
-    const previewGroupHeader = e.target.closest("[data-preview-collapse]");
-    if (previewGroupHeader && projectsPreviewActive()) {
-      if (state.stage === "split") stageRight();
-      groupHeaderClick(previewGroupHeader.dataset.previewCollapse, preview);
-      render();
-      return;
+    if ((el = on("[data-preview-collapse]")) && projectsPreviewActive()) {
+      focusPreview();
+      groupHeaderClick(el.dataset.previewCollapse, preview);
+      return done();
     }
-    const previewInboxHeader = e.target.closest("[data-preview-inbox]");
-    if (previewInboxHeader && projectsPreviewActive()) {
-      if (state.stage === "split") stageRight();
-      headerClick((item) => item.kind === "inbox", preview);
+    if (
+      (el = on("[data-preview-inbox], [data-preview-archived]")) &&
+      projectsPreviewActive()
+    ) {
+      focusPreview();
+      const kind = el.hasAttribute("data-preview-inbox") ? "inbox" : "archived";
+      headerClick((item) => item.kind === kind, preview);
       ensurePreviewSelection();
-      render();
-      return;
+      return done();
     }
-    const previewArchivedHeader = e.target.closest("[data-preview-archived]");
-    if (previewArchivedHeader && projectsPreviewActive()) {
-      if (state.stage === "split") stageRight();
-      headerClick((item) => item.kind === "archived", preview);
-      ensurePreviewSelection();
-      render();
-      return;
-    }
-    const previewTaskRow = e.target.closest("[data-preview-task]");
-    if (previewTaskRow && projectsPreviewActive()) {
-      const copyTarget = e.target.closest("[data-copy-task]");
-      if (
-        copyTarget &&
-        (!preview.markMode || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey)
-      ) {
-        const task = state.tasks.find(
-          (item) => item.id === copyTarget.getAttribute("data-copy-task"),
-        );
-        if (task) copyTaskIdentifier(task);
-        render();
-        return;
-      }
-      const id = previewTaskRow.getAttribute("data-preview-task");
+    if ((el = on("[data-preview-task]")) && projectsPreviewActive()) {
+      if (tryCopy(preview)) return done();
+      const id = el.getAttribute("data-preview-task");
       if (previewHasUnsavedWork() && id !== preview.selectedId) return;
       const now = Date.now();
-      if (state.stage === "split") stageRight();
+      focusPreview();
       const markClick =
         preview.markMode &&
         !e.ctrlKey &&
@@ -6338,71 +5169,41 @@ import { parseCapture } from "./capture.js";
         preview.peekId = null;
       }
       preview.lastClick = markClick ? 0 : now;
-      render();
-      return;
+      return done();
     }
-    const taskColumn = e.target.closest(
-      ".tsk-task-column, .tsk-project-preview",
-    );
-    if (taskColumn && isWideSplit() && state.stage === "split") {
+    if (
+      on(".tsk-task-column, .tsk-project-preview") &&
+      isWideSplit() &&
+      state.stage === "split"
+    ) {
       stageRight();
-      render();
-      return;
+      return done();
     }
-    const close = e.target.closest("[data-close]");
-    if (close) {
+    if (on("[data-close]")) {
       state.overlay = null;
       state.quickOwner = "outer";
       state.paletteQ = "";
       state.helpQ = "";
       frame.focus();
-      render();
-      return;
+      return done();
     }
-    const copy = e.target.closest("[data-copy-task]");
-    if (
-      copy &&
-      (!state.markMode || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey)
-    ) {
-      const task = state.tasks.find(
-        (item) => item.id === copy.getAttribute("data-copy-task"),
-      );
-      if (task) copyTaskIdentifier(task);
-      render();
-      return;
+    if (tryCopy(state)) return done();
+    if ((el = on("[data-tab]"))) {
+      goTab(el.getAttribute("data-tab"));
+      return done();
     }
-    const tab = e.target.closest("[data-tab]");
-    if (tab) {
-      goTab(tab.getAttribute("data-tab"));
-      render();
-      return;
+    if (on("[data-chip]")) {
+      openPicker();
+      return done();
     }
-    const chip = e.target.closest("[data-chip]");
-    if (chip) {
-      state.overlay = "picker";
-      state.pickerI = Math.max(
-        0,
-        pickerOptions().indexOf(state.selectedProject),
-      );
-      render();
-      return;
+    if ((el = on("[data-inbox-header], [data-archived-header]"))) {
+      const kind = el.hasAttribute("data-inbox-header") ? "inbox" : "archived";
+      headerClick((item) => item.kind === kind);
+      return done();
     }
-    const inboxHeader = e.target.closest("[data-inbox-header]");
-    if (inboxHeader) {
-      headerClick((item) => item.kind === "inbox");
-      render();
-      return;
-    }
-    const archivedHeader = e.target.closest("[data-archived-header]");
-    if (archivedHeader) {
-      headerClick((item) => item.kind === "archived");
-      render();
-      return;
-    }
-    const projectRow = e.target.closest("[data-project-row]");
-    if (projectRow) {
-      const id = projectRow.dataset.navId;
-      const project = projectRow.dataset.projectRow;
+    if ((el = on("[data-project-row]"))) {
+      const id = el.dataset.navId;
+      const project = el.dataset.projectRow;
       const now = Date.now();
       if (lastClick.id === id && now - lastClick.at < 350) {
         if (
@@ -6411,8 +5212,7 @@ import { parseCapture } from "./capture.js";
           previewHasUnsavedWork()
         ) {
           preview.message = "save or cancel edits before switching tasks";
-          render();
-          return;
+          return done();
         }
         openProject(project);
       } else {
@@ -6421,10 +5221,8 @@ import { parseCapture } from "./capture.js";
           projectsPreviewActive() &&
           preview.project !== project &&
           !bindProjectPreviewFor(project)
-        ) {
-          render();
-          return;
-        }
+        )
+          return done();
         state.selectedId = id;
         if (projectsOverview() && isWideSplit()) {
           if (state.stage === "board") openProjectPreview();
@@ -6435,19 +5233,15 @@ import { parseCapture } from "./capture.js";
         }
       }
       lastClick = { id, at: now };
-      render();
-      return;
+      return done();
     }
-    const group = e.target.closest("[data-collapse]");
-    if (group) {
+    if ((el = on("[data-collapse]"))) {
       if (steps.dirty || steps.editor) return;
-      groupHeaderClick(group.getAttribute("data-collapse"));
-      render();
-      return;
+      groupHeaderClick(el.getAttribute("data-collapse"));
+      return done();
     }
-    const row = e.target.closest("[data-task]");
-    if (row) {
-      const id = row.getAttribute("data-task");
+    if ((el = on("[data-task]"))) {
+      const id = el.getAttribute("data-task");
       if ((steps.dirty || steps.editor) && id !== state.selectedId) return;
       if (
         state.markMode &&
@@ -6461,8 +5255,7 @@ import { parseCapture } from "./capture.js";
         state.peekId = null;
         lastClick = { id: null, at: 0 };
         frame.focus({ preventScroll: true });
-        render();
-        return;
+        return done();
       }
       const now = Date.now();
       const reflow =
@@ -6489,72 +5282,48 @@ import { parseCapture } from "./capture.js";
         state.peekId = state.peekId === id ? null : id;
       }
       lastClick = { id, at: now, reflow };
-      render();
-      return;
+      return done();
     }
-    const previewDrawer = e.target.closest("[data-preview-drawer]");
-    if (previewDrawer) {
-      clearMarks(preview);
-      preview.drawer = !preview.drawer;
-      ensurePreviewSelection();
-      render();
-      return;
+    if (on("[data-preview-drawer]")) {
+      toggleDrawer(preview);
+      return done();
     }
-    const previewPageVerb = e.target.closest("[data-preview-page-verb]");
-    if (previewPageVerb) {
-      runPreviewPageVerb(
-        previewPageVerb.getAttribute("data-preview-page-verb"),
-      );
-      render();
-      return;
+    if ((el = on("[data-preview-page-verb]"))) {
+      runPreviewPageVerb(el.getAttribute("data-preview-page-verb"));
+      return done();
     }
-    const previewVerb = e.target.closest("[data-preview-verb]");
-    if (previewVerb) {
-      runPreviewVerb(previewVerb.getAttribute("data-preview-verb"));
-      render();
-      return;
+    if ((el = on("[data-preview-verb]"))) {
+      runPreviewVerb(el.getAttribute("data-preview-verb"));
+      return done();
     }
-    const drawer = e.target.closest("[data-drawer]");
-    if (drawer) {
-      clearMarks();
-      state.drawer = !state.drawer;
-      render();
-      return;
+    if (on("[data-drawer]")) {
+      toggleDrawer(state);
+      return done();
     }
-    const cmd = e.target.closest("[data-cmd]");
-    if (cmd && state.overlay === "palette") {
+    if ((el = on("[data-cmd]")) && state.overlay === "palette") {
       const hit = paletteCommands().find(
-        (c) => c.id === cmd.getAttribute("data-cmd"),
+        (c) => c.id === el.getAttribute("data-cmd"),
       );
       state.overlay = null;
       if (hit) hit.run();
-      render();
-      return;
+      return done();
     }
     const hint = e.target.closest("[data-hint]");
-    if (hint && runHint(hint.getAttribute("data-hint"))) {
-      render();
-      return;
+    if (hint && runHint(hint.getAttribute("data-hint"))) return done();
+    if ((el = on("[data-page-verb]"))) {
+      runPageVerb(el.getAttribute("data-page-verb"));
+      return done();
     }
-    const pageVerb = e.target.closest("[data-page-verb]");
-    if (pageVerb) {
-      runPageVerb(pageVerb.getAttribute("data-page-verb"));
-      render();
-      return;
+    if ((el = on("[data-verb]"))) {
+      runVerb(el.getAttribute("data-verb"));
+      return done();
     }
-    const verb = e.target.closest("[data-verb]");
-    if (verb) {
-      runVerb(verb.getAttribute("data-verb"));
-      render();
-      return;
-    }
-    const pick = e.target.closest("[data-pick]");
-    if (pick) {
-      const name = pick.getAttribute("data-pick");
+    if ((el = on("[data-pick]"))) {
+      const name = el.getAttribute("data-pick");
       if (name === "desk") goTab("desk");
       else openProject(name);
       state.overlay = null;
-      render();
+      return done();
     }
   });
 

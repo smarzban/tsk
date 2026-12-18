@@ -22,7 +22,7 @@ async function fetchStars() {
   }
 }
 
-// 223, 1.2k, 12k: the same rule as public/github-stars.js.
+// 223, 1.2k, 12k: the same rule as src/scripts/github-stars.js.
 export function formatStars(count) {
   if (count < 1000) return String(count);
   const thousands = count / 1000;

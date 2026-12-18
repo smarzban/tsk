@@ -163,10 +163,15 @@ test("vercel analytics SSR resolves local defaults, basePath, production clientC
 
 test("built HTML emits SSR Vercel Analytics script with route marker and drops loader chunk", async () => {
   const astroAssets = await readdir(join(distDir, "_astro"));
-  const loaderChunks = astroAssets.filter((name) =>
-    name.startsWith("index.astro_astro_type_script_index_0_lang."),
-  );
-  assert.deepEqual(loaderChunks, [], "stale @vercel/analytics loader chunk must not be emitted");
+  const analyticsLoaders = [];
+  for (const name of astroAssets) {
+    if (!name.endsWith(".js")) continue;
+    const body = await read(join(distDir, "_astro", name));
+    if (body.includes("webAnalyticsBeforeSend") || body.includes("Failed to parse WebAnalytics properties")) {
+      analyticsLoaders.push(name);
+    }
+  }
+  assert.deepEqual(analyticsLoaders, [], "stale @vercel/analytics loader chunk must not be emitted");
 
   for (const [rel, expectedRoute, expectedPath] of [
     ["index.html", "/", "/"],
@@ -188,12 +193,14 @@ test("built HTML emits SSR Vercel Analytics script with route marker and drops l
       scriptMatches[0].index < elMatches[0].index,
       `${rel} must emit <script> before <vercel-analytics> so <script> stays inside <head>`,
     );
-    assert.doesNotMatch(head, /index\.astro_astro_type_script_index_0_lang/, `${rel} still loads analytics chunk`);
+    if (rel !== "index.html") {
+      assert.doesNotMatch(head, /index\.astro_astro_type_script_index_0_lang/, `${rel} still loads landing/analytics chunk`);
+    }
   }
 });
 
 test("theme.js dispatches Vercel Analytics pageview with route template in both load orders", async () => {
-  const code = await read(join(siteRoot, "public/theme.js"));
+  const code = await read(join(siteRoot, "src/scripts/theme.js"));
 
   function runTheme({ marker = null, va = undefined }) {
     const win = {
@@ -237,7 +244,7 @@ test("theme.js dispatches Vercel Analytics pageview with route template in both 
 });
 
 async function runGithubStarsScript({ now, slots, storage = {}, fetchResult = { stargazers_count: 500 } }) {
-  const code = await read(join(siteRoot, "public/github-stars.js"));
+  const code = await read(join(siteRoot, "src/scripts/github-stars.js"));
   const store = new Map(Object.entries(storage));
   const fetches = [];
   const domSlots = slots.map((s) => {

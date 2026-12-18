@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { parseCapture } from "../public/capture.js";
+import { parseCapture } from "../src/scripts/capture.js";
 
 test("demo capture keeps a dotted thread name", () => {
   assert.equal(parseCapture("Ship it !t V0.0.6", null).thread, "v0.0.6");

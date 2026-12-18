@@ -14,7 +14,7 @@
     "test": "npm run build && node --test test/*.test.mjs",
     "test:parity": "cargo build --release --manifest-path ../Cargo.toml --bin tsk && npm run build && npm run parity:reference && playwright test",
     "parity:reference": "TSK_PARITY_OUTPUT=\"$PWD/parity-reference\" cargo test --manifest-path ../Cargo.toml --test demo_parity -- --ignored",
-    "format": "prettier --write public/board-demo.js public/task-steps.js public/board-wrap.js public/landing.js \"parity/*.mjs\" playwright.config.mjs"
+    "format": "prettier --write src/scripts/board-demo.js src/scripts/task-steps.js src/scripts/board-wrap.js src/scripts/landing.js \"parity/*.mjs\" playwright.config.mjs"
   },
   "dependencies": {
     "@astrojs/markdown-remark": "^7.3.6",

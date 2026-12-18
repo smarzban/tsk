@@ -46,7 +46,7 @@ export function resolveVercelAnalytics({ clientConfig, basePath } = {}) {
   const attrs = {
     'data-sdkn': SDK_NAME,
     'data-sdkv': SDK_VERSION,
-    // Manual pageview with route template (`dp`) is queued by public/theme.js.
+    // Manual pageview with route template (`dp`) is queued by src/scripts/theme.js.
     'data-disable-auto-track': '1',
   };
   if (config.viewEndpoint) attrs['data-view-endpoint'] = makeAbsolute(config.viewEndpoint);

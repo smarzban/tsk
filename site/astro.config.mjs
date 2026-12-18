@@ -31,6 +31,7 @@ export default defineConfig({
   site: 'https://www.gettsk.sh',
   // Keep inter-tag whitespace: the landing copy relies on spaces between text and inline tags.
   compressHTML: false,
+  prefetch: false,
   vite: {
     build: {
       // Bundled scripts ship as files, never inline. Vercel's build bakes a per-project
@@ -129,14 +130,6 @@ export default defineConfig({
           // whose fallback would otherwise overwrite the saved choice.
           tag: 'script',
           content: `(function(){var k='tsk-theme';var t=null;try{t=localStorage.getItem(k)||localStorage.getItem('starlight-theme');}catch(e){}if(t!=='light'&&t!=='dark')t='dark';document.documentElement.dataset.theme=t;document.documentElement.style.colorScheme=t;try{localStorage.setItem(k,t);localStorage.setItem('starlight-theme',t);}catch(e){}})();`,
-        },
-        {
-          tag: 'script',
-          attrs: { src: '/theme.js', defer: true },
-        },
-        {
-          tag: 'script',
-          attrs: { src: '/docs-copy.js', defer: true },
         },
         {
           tag: 'link',
