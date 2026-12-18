@@ -3825,6 +3825,12 @@ pub fn setup_agent_batch(
                 "declined"
             } else if result.none_detected {
                 "none-detected"
+            } else if result.applied.is_empty()
+                && result.skipped_current.is_empty()
+                && !result.not_installed.is_empty()
+            {
+                // `--installed` with no skill on disk anywhere: nothing is current.
+                "not-installed"
             } else if result.applied.is_empty() {
                 "current"
             } else {

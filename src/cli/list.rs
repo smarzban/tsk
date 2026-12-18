@@ -904,13 +904,31 @@ fn validate_agent_flags(
                 .into(),
         );
     }
-    if (input.needs_you || input.in_motion) && (input.open || input.ready) {
+    if waiting && (input.open || input.ready) {
         return Err(
-            "--needs-you and --in-motion cannot be used with --open, --ready, or --on-deck".into(),
+            "--needs-you, --in-motion and --on cannot be used with --open, --ready, or --on-deck"
+                .into(),
         );
     }
     if input.needs_you && input.in_motion {
         return Err("--needs-you cannot be used with --in-motion".into());
+    }
+    // A --status list that shares no status with the waiting filter matches nothing.
+    if let Some(statuses) = &input.statuses {
+        let any = |wanted: &[HumanStatus]| statuses.iter().any(|status| wanted.contains(status));
+        let waiting_on = [HumanStatus::Blocked, HumanStatus::Review];
+        if (input.needs_you || input.on.is_some()) && !any(&waiting_on) {
+            return Err("--needs-you and --on need --status to include blocked or review".into());
+        }
+        if input.in_motion
+            && !any(&[
+                HumanStatus::Started,
+                HumanStatus::Blocked,
+                HumanStatus::Review,
+            ])
+        {
+            return Err("--in-motion needs --status to include started, blocked, or review".into());
+        }
     }
     Ok(())
 }

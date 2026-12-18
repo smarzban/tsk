@@ -349,6 +349,16 @@ fn conflicting_agent_flags_are_usage_errors() {
         &["list", "--limit", "many"],
         &["list", "--format", "xml"],
         &["list", "--all", "--json", "--fields", "number,colour"],
+        // Waiting filters with a status filter they can never meet.
+        &["list", "--on", "you", "--open"],
+        &["list", "--on", "you", "--ready"],
+        &["list", "--on", "you", "--on-deck"],
+        &["list", "--needs-you", "--status", "open"],
+        &["list", "--needs-you", "--status", "started"],
+        &["list", "--needs-you", "--status", "done"],
+        &["list", "--on", "you", "--status", "open,started"],
+        &["list", "--in-motion", "--status", "open,ready"],
+        &["list", "--in-motion", "--status", "done"],
     ] {
         let output = tsk(&dir, args);
         assert_eq!(output.code, 2, "{args:?}: {output:?}");
@@ -359,4 +369,60 @@ fn conflicting_agent_flags_are_usage_errors() {
             output.stderr
         );
     }
+}
+
+#[test]
+fn waiting_filters_narrow_with_a_status_they_can_meet() {
+    let dir = fixture_state();
+    for args in [
+        &[
+            "list",
+            "--all",
+            "--needs-you",
+            "--status",
+            "blocked",
+            "--json",
+        ][..],
+        &[
+            "list",
+            "--all",
+            "--needs-you",
+            "--status",
+            "open,review",
+            "--json",
+        ],
+        &[
+            "list",
+            "--all",
+            "--in-motion",
+            "--status",
+            "started",
+            "--json",
+        ],
+        &[
+            "list", "--all", "--on", "claude", "--status", "review", "--json",
+        ],
+        &[
+            "list",
+            "--all",
+            "--on",
+            "you",
+            "--status",
+            "blocked,review",
+            "--json",
+        ],
+    ] {
+        let output = tsk(&dir, args);
+        assert_eq!(output.code, 0, "{args:?}: {output:?}");
+        serde_json::from_str::<serde_json::Value>(&output.stdout).expect("json rows");
+    }
+    let blocked = numbers(
+        &dir,
+        &["list", "--all", "--needs-you", "--status", "blocked"],
+    );
+    let all = numbers(&dir, &["list", "--all", "--needs-you"]);
+    assert!(
+        blocked.iter().all(|number| all.contains(number)),
+        "{blocked:?} ⊄ {all:?}"
+    );
 }

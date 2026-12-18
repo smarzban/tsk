@@ -185,6 +185,41 @@ fn setup_help_names_the_installed_selector_the_installers_probe_for() {
 }
 
 #[test]
+fn agents_yes_installed_with_no_skill_installed_reports_not_installed() {
+    let _lock = env_lock();
+    let _omp_env = OmpEnvGuard::cleared();
+    let root = temp_dir("agents-installed-none");
+    let home = root.join("home");
+    fs::create_dir_all(home.join(".claude")).expect("claude");
+    fs::create_dir_all(root.join("empty-bin")).expect("empty bin");
+    let previous_home = std::env::var_os("HOME");
+    let previous_path = std::env::var_os("PATH");
+    std::env::set_var("HOME", &home);
+    std::env::set_var("PATH", root.join("empty-bin"));
+    let json = cli_non_tty(&["tsk", "setup", "agents", "--yes", "--installed", "--json"]);
+    let text = cli_non_tty(&["tsk", "setup", "agents", "--yes", "--installed"]);
+    match previous_home {
+        Some(value) => std::env::set_var("HOME", value),
+        None => std::env::remove_var("HOME"),
+    }
+    match previous_path {
+        Some(value) => std::env::set_var("PATH", value),
+        None => std::env::remove_var("PATH"),
+    }
+    assert_eq!(json.code, 0, "{json:?}");
+    let payload: serde_json::Value = serde_json::from_str(json.stdout.trim()).expect("json");
+    assert_eq!(payload["outcome"], "not-installed", "{payload}");
+    assert_eq!(payload["not_installed"], serde_json::json!(["claude"]));
+    assert_eq!(payload["applied"], serde_json::json!([]));
+    assert_eq!(text.stdout, "    claude   not installed\n", "{text:?}");
+    assert!(
+        !home.join(".claude/skills").exists(),
+        "--installed never writes a first skill"
+    );
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
 fn skill_selectors_pair_only_with_an_unattended_install() {
     for args in [
         &["tsk", "setup", "--cli"][..],

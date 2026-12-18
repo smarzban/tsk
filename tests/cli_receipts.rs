@@ -128,11 +128,12 @@ fn steps_and_checks_receipts_carry_the_counts_after_the_change() {
         (added["steps_done"].clone(), added["steps_total"].clone()),
         (json!(0), json!(1))
     );
-    let short_id = added["step"]["short_id"]
+    // The second add's short id is unique among both steps; the first one's may not be.
+    let second = receipt(&dir, &["steps", "T1", "add", "Write docs", "--json"]);
+    let short_id = second["step"]["short_id"]
         .as_str()
         .expect("short id")
         .to_string();
-    receipt(&dir, &["steps", "T1", "add", "Write docs", "--json"]);
     let toggled = receipt(&dir, &["steps", "T1", "toggle", &short_id, "--json"]);
     assert_eq!(toggled["action"], "toggle");
     assert_eq!(toggled["step"]["done"], true);
