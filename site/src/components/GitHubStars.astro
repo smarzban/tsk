@@ -6,10 +6,11 @@
 import { formatStars, repoStars } from '../lib/github-stars.mjs';
 
 const stars = await repoStars();
+const builtAt = stars == null ? undefined : String(Date.now());
 const label = stars == null ? '' : `${stars} GitHub stars`;
 ---
 
-<span class="gh-stars" data-gh-stars aria-label={label} hidden={stars == null}>
+<span class="gh-stars" data-gh-stars data-gh-stars-at={builtAt} aria-label={label} hidden={stars == null}>
   <span aria-hidden="true">★ <span data-gh-stars-count>{stars == null ? '' : formatStars(stars)}</span></span>
 </span>
 

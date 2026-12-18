@@ -1,9 +1,11 @@
 (() => {
-  // Refresh the built-in star counts from GitHub, at most once an hour per tab.
+  // Refresh the built-in star counts from GitHub when stale or missing.
   const slots = document.querySelectorAll("[data-gh-stars]");
   if (!slots.length) return;
   const KEY = "tsk-gh-stars";
-  const HOUR = 3600 * 1000;
+  const CACHE_TTL = 6 * 3600 * 1000;
+  const BUILD_TTL = 24 * 3600 * 1000;
+  const now = Date.now();
 
   const format = (count) => {
     if (count < 1000) return String(count);
@@ -20,12 +22,20 @@
   };
 
   try {
-    const cached = JSON.parse(sessionStorage.getItem(KEY) || "null");
-    if (cached && Date.now() - cached.at < HOUR) {
+    const cached = JSON.parse(localStorage.getItem(KEY) || "null");
+    if (cached && Number.isInteger(cached.count) && now - cached.at < CACHE_TTL) {
       show(cached.count);
       return;
     }
   } catch {}
+
+  for (const slot of slots) {
+    if (slot.hidden) continue;
+    const at = Number(slot.getAttribute("data-gh-stars-at"));
+    if (Number.isFinite(at) && at > 0 && now - at < BUILD_TTL) {
+      return;
+    }
+  }
 
   fetch("https://api.github.com/repos/smarzban/tsk", {
     headers: { Accept: "application/vnd.github+json" },
@@ -36,7 +46,7 @@
       if (!Number.isInteger(count)) return;
       show(count);
       try {
-        sessionStorage.setItem(KEY, JSON.stringify({ count, at: Date.now() }));
+        localStorage.setItem(KEY, JSON.stringify({ count, at: Date.now() }));
       } catch {}
     })
     .catch(() => {});

@@ -1,4 +1,12 @@
 /* Starlight docs chrome, aligned with the landing page: one mono face, amber accent. */
+@font-face {
+  font-family: "JetBrains Mono";
+  font-weight: 400 800;
+  font-style: normal;
+  font-display: swap;
+  src: url("../assets/fonts/jetbrains-mono.woff2") format("woff2");
+}
+
 :root,
 [data-theme="dark"] {
   --sl-font: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
