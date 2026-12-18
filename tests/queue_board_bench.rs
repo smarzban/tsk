@@ -407,3 +407,76 @@ fn store_load_save_clone_with_1000_tasks() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Keypress-to-repaint and cold start at 1,000 tasks, the board size the TUI snapshot work
+/// targets. Reports numbers for build comparison; the bounds are the generous design ceilings
+/// (cold start 200ms, nav p99 16ms), not the tighter targets a quiet host reaches.
+///
+/// cargo test --release --test queue_board_bench thousand -- --ignored --nocapture
+#[test]
+#[ignore = "timing bench: run in release, see module docs"]
+fn thousand_task_cold_start_and_keypress_to_repaint_at_80x24() {
+    const TASKS: usize = 1_000;
+    const COLD_TRIALS: usize = 9;
+    const WARMUP_FRAMES: usize = 50;
+    const MEASURED_FRAMES: usize = 1_000;
+    const COLD_BOUND: Duration = Duration::from_millis(200);
+    const NAV_BOUND: Duration = Duration::from_millis(16);
+
+    let mut cold = Vec::with_capacity(COLD_TRIALS);
+    for _ in 0..COLD_TRIALS {
+        let domain = build_domain_with_n_tasks(TASKS);
+        let start = Instant::now();
+        let model = BoardModel::from_domain(&domain, Some(PathBuf::from(THIS_REPO)));
+        let mut terminal =
+            Terminal::new(TestBackend::new(WIDTH, HEIGHT)).expect("scratch terminal");
+        let completed = terminal
+            .draw(|frame| {
+                let _ = draw_board(frame, &model);
+            })
+            .expect("first frame draw");
+        std::hint::black_box(&completed);
+        cold.push(start.elapsed());
+        assert!(buffer_plain(terminal.backend()).contains("bench task"));
+    }
+
+    let mut domain = build_domain_with_n_tasks(TASKS);
+    let mut model = BoardModel::from_domain(&domain, Some(PathBuf::from(THIS_REPO)));
+    let mut terminal = Terminal::new(TestBackend::new(WIDTH, HEIGHT)).expect("scratch terminal");
+    let mut step = |domain: &mut DomainState, model: &mut BoardModel| {
+        apply_intent(domain, model, BoardIntent::SelectNext, None).expect("navigation intent");
+        let completed = terminal
+            .draw(|frame| {
+                let _ = draw_board(frame, model);
+            })
+            .expect("navigation frame draw");
+        std::hint::black_box(&completed);
+    };
+    for _ in 0..WARMUP_FRAMES {
+        step(&mut domain, &mut model);
+    }
+    let mut samples = Vec::with_capacity(MEASURED_FRAMES);
+    for _ in 0..MEASURED_FRAMES {
+        let start = Instant::now();
+        step(&mut domain, &mut model);
+        samples.push(start.elapsed());
+    }
+    assert!(buffer_plain(terminal.backend()).contains("bench task"));
+
+    let cold_worst = *cold.iter().max().expect("trials");
+    let cold_median = median(&mut cold.clone());
+    let worst = *samples.iter().max().expect("samples");
+    let nav_median = median(&mut samples.clone());
+    let nav_p99 = p99(&mut samples);
+    let profile = if cfg!(debug_assertions) {
+        "debug"
+    } else {
+        "release"
+    };
+    println!(
+        "[bench] thousand_tasks ({profile} profile): cold median={cold_median:?} worst={cold_worst:?} \
+         nav frames={MEASURED_FRAMES} median={nav_median:?} p99={nav_p99:?} worst={worst:?}"
+    );
+    assert!(cold_worst < COLD_BOUND, "cold start worst {cold_worst:?}");
+    assert!(nav_p99 < NAV_BOUND, "keypress-to-repaint p99 {nav_p99:?}");
+}
