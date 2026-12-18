@@ -170,7 +170,7 @@ fn tasks(projects: &[&Path], k: usize) -> (DomainState, Vec<Uuid>) {
             ids.push(
                 state
                     .create_assigned(
-                        &format!("Perf task {index}"),
+                        format!("Perf task {index}"),
                         None,
                         TaskScope::Project {
                             path: project.to_string_lossy().into_owned(),

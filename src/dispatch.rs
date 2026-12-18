@@ -12177,7 +12177,7 @@ mod tests {
             .map(|index| {
                 let id = state
                     .create_assigned(
-                        &format!("Batch {index}"),
+                        format!("Batch {index}"),
                         None,
                         TaskScope::Project {
                             path: project.to_string_lossy().into_owned(),
