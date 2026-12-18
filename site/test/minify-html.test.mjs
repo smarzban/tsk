@@ -208,6 +208,11 @@ test("minifyHtml preserves inline whitespace around script/style and inside SVG 
     minifyHtml(`<svg><FOREIGNOBJECT><span>a</span>\n  <svg>\n    <path d="M0 0"/>\n  </svg>\n  <span>b</span></FOREIGNOBJECT></svg>`),
     `<svg><FOREIGNOBJECT><span>a</span> <svg><path d="M0 0"/></svg> <span>b</span></FOREIGNOBJECT></svg>`,
   );
+  // Inside SVG <text>, <tspan>, and <textPath>, inter-span whitespace is preserved while outer SVG whitespace strips.
+  assert.equal(
+    minifyHtml(`<svg>\n  <text><tspan>a</tspan> <tspan>b</tspan></text>\n  <text><textPath href="#p"><tspan>hello</tspan> <tspan>world</tspan></textPath></text>\n  <path d="M0 0"/>\n</svg>`),
+    `<svg><text><tspan>a</tspan> <tspan>b</tspan></text><text><textPath href="#p"><tspan>hello</tspan> <tspan>world</tspan></textPath></text><path d="M0 0"/></svg>`,
+  );
 });
 
 test("minifyHtml handles --!> comments, abrupt comments, and prevents entity/markup fusion", () => {
@@ -233,14 +238,18 @@ test("minifyHtml handles --!> comments, abrupt comments, and prevents entity/mar
 });
 
 test("theme-init script syncs tsk-theme and starlight-theme with dark fallback", () => {
-  assert.ok(THEME_INIT_SCRIPT.includes("var k='tsk-theme'"));
-
-  const run = (initial, { throwRead = false, throwWrite = false } = {}) => {
+  const run = (initial, { throwRead = false, throwWrite = false, throwGetter = false } = {}) => {
     const store = new Map(Object.entries(initial));
     const documentElement = { dataset: {}, style: {} };
-    const sandbox = {
-      document: { documentElement },
-      localStorage: {
+    const sandbox = { document: { documentElement } };
+    if (throwGetter) {
+      Object.defineProperty(sandbox, "localStorage", {
+        get() {
+          throw new Error("SecurityError");
+        },
+      });
+    } else {
+      sandbox.localStorage = {
         getItem(key) {
           if (throwRead) throw new Error("SecurityError");
           return store.has(key) ? store.get(key) : null;
@@ -249,8 +258,8 @@ test("theme-init script syncs tsk-theme and starlight-theme with dark fallback",
           if (throwWrite) throw new Error("QuotaExceededError");
           store.set(key, String(value));
         },
-      },
-    };
+      };
+    }
     vm.runInNewContext(THEME_INIT_SCRIPT, sandbox);
     return { dataset: documentElement.dataset.theme, scheme: documentElement.style.colorScheme, store };
   };
@@ -277,13 +286,18 @@ test("theme-init script syncs tsk-theme and starlight-theme with dark fallback",
   const locked = run({}, { throwRead: true, throwWrite: true });
   assert.equal(locked.dataset, "dark");
   assert.equal(locked.scheme, "dark");
+
+  const blockedStorage = run({}, { throwGetter: true });
+  assert.equal(blockedStorage.dataset, "dark");
+  assert.equal(blockedStorage.scheme, "dark");
 });
 
-test("built dist/index.html preserves .screen, inline spacing, unified theme-init, and clean sitemap", async () => {
+test("built dist HTML preserves .screen, inline spacing, unified theme-init, nested minification, and clean sitemap", async () => {
   ensureDist();
-  const [indexHtml, docsHtml, sitemapXml] = await Promise.all([
+  const [indexHtml, docsHtml, cliHtml, sitemapXml] = await Promise.all([
     readFile(join(distDir, "index.html"), "utf8"),
     readFile(join(distDir, "docs/index.html"), "utf8"),
+    readFile(join(distDir, "docs/cli/index.html"), "utf8"),
     readFile(join(distDir, "sitemap-0.xml"), "utf8"),
   ]);
 
@@ -297,8 +311,11 @@ test("built dist/index.html preserves .screen, inline spacing, unified theme-ini
   assert.ok(indexHtml.includes(`</kbd> because browsers keep the control chords;`));
   assert.ok(indexHtml.includes(`</span> tsk <span class="dim">`));
 
-  // Comments stripped from landing page
+  // Comments stripped and post-build minifier ran recursively across both root and nested docs HTML
   assert.doesNotMatch(indexHtml, /<!--[\s\S]*?-->/);
+  assert.equal(minifyHtml(indexHtml), indexHtml, "dist/index.html should already be minified");
+  assert.equal(minifyHtml(docsHtml), docsHtml, "dist/docs/index.html should already be minified");
+  assert.equal(minifyHtml(cliHtml), cliHtml, "dist/docs/cli/index.html should already be minified");
 
   // Landing and docs share the exact same inline theme-init script
   assert.ok(indexHtml.includes(`<script>${THEME_INIT_SCRIPT}</script>`));
