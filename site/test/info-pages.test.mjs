@@ -219,6 +219,7 @@ test("compare table lists exactly the approved tools, each linked and licensed",
   assert.deepEqual(head, ["Tool", "Interface", "Where tasks live", "Agent support", "License"]);
   const rows = [...table.matchAll(/<th scope="row"><a href="(https:[^"]+)"[^>]*>([^<]+)<\/a><\/th>/g)];
   assert.deepEqual(rows.map((m) => m[2].trim()), COMPARED);
+  assert.equal([...table.matchAll(/<tr>/g)].length, COMPARED.length + 1, "only the header and one row per tool");
   assert.equal([...table.matchAll(/<td>MIT<\/td>/g)].length, COMPARED.length);
   assert.match(html, /<div class="table-scroll" role="region"/);
   const ld = jsonLdBlocks(html)[0];
@@ -251,4 +252,22 @@ test("compare page keeps to the agreed scope, structure, and links", async () =>
   const words = lede.replace(/<[^>]+>/g, " ").trim().split(/\s+/).length;
   assert.ok(words < 60, `opening paragraph is ${words} words`);
   for (const name of COMPARED) assert.ok(lede.includes(name), `opening names ${name}`);
+  const short = article.match(/<h2 id="short-answer">[\s\S]*?<ul>([\s\S]*?)<\/ul>/)?.[1] ?? "";
+  const items = [...short.matchAll(/<li>\s*<strong>([^<]+)<\/strong>/g)].map((m) => m[1]);
+  assert.deepEqual(items, COMPARED, "short answer has one line per tool");
+  const pick = article.match(/<h2 id="which-tool-should-i-use">[\s\S]*?<table class="table-pick">([\s\S]*?)<\/table>/)?.[1];
+  assert.ok(pick, "compare has the qualifier table");
+  assert.match(pick, /<th scope="col">If you<\/th>\s*<th scope="col">Use<\/th>/);
+  const picks = new Set([...pick.matchAll(/<td>([^<]+)<\/td>\s*<\/tr>/g)].map((m) => m[1]));
+  assert.deepEqual([...picks].sort(), [...COMPARED, "Linear or Notion"].sort());
+});
+
+test("compare tables scroll inside their own box, never the page", async () => {
+  const css = await read(join(siteRoot, "src/styles/landing.css"));
+  const rule = (selector) =>
+    css.match(new RegExp(`${selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} \\{([^}]*)\\}`))?.[1] ?? "";
+  assert.match(rule(".info-body .table-scroll"), /overflow-x: auto;/);
+  assert.match(rule(".info-body .table-scroll .table-wide"), /min-width: \d/);
+  assert.match(rule(".info-body .table-scroll table"), /overflow-wrap: normal;/);
+  assert.match(rule(".info-body .table-pick td:last-child"), /white-space: nowrap;/);
 });
