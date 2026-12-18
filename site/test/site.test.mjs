@@ -480,8 +480,8 @@ test("quickstarts use the installer, Herdr and Rex setup, and task capture", asy
 });
 
 test("landing footer links to the maintainer on X", async () => {
-  const page = await read("../src/pages/index.astro");
-  const foot = page.match(/<footer class="site-foot">[\s\S]*?<\/footer>/)[0];
+  assert.match(await read("../src/pages/index.astro"), /<SiteFooter \/>/);
+  const foot = (await read("../src/components/SiteFooter.astro")).match(/<footer class="site-foot">[\s\S]*?<\/footer>/)[0];
   assert.match(foot, /href="https:\/\/x\.com\/smarzban"/);
   assert.match(foot, /aria-label="smarzban on X"/);
   assert.match(foot, /title="@smarzban"/);
@@ -489,7 +489,8 @@ test("landing footer links to the maintainer on X", async () => {
 
 test("every GitHub link carries the star count, refreshed by one script", async () => {
   const page = await read("../src/pages/index.astro");
-  assert.equal(page.match(/<GitHubStars \/>/g)?.length, 2);
+  assert.equal(page.match(/<GitHubStars \/>/g)?.length, 1);
+  assert.equal((await read("../src/components/SiteFooter.astro")).match(/<GitHubStars \/>/g)?.length, 1);
   assert.match(page, /import ['"]\.\.\/scripts\/github-stars\.js['"];/);
   assert.doesNotMatch(page, /src="\/github-stars\.js"/);
   assert.match(await read("../src/components/DocsLinks.astro"), /<GitHubStars \/>/);
@@ -532,7 +533,7 @@ test("landing keeps the approved open source copy", async () => {
   assert.match(page, /It lives in the pane you already have open\. No browser tab, no account, no sync service\./);
   assert.match(page, /MIT · free and open source · <a href="#demo">Try the board ↓<\/a>/);
   assert.match(page, /tsk is free and open source under the MIT license, built by Saeed Marzban\./);
-  const foot = page.match(/<footer class="site-foot">[\s\S]*?<\/footer>/)[0];
+  const foot = (await read("../src/components/SiteFooter.astro")).match(/<footer class="site-foot">[\s\S]*?<\/footer>/)[0];
   assert.match(foot, /· a TUI for you, a CLI for them · v\{VERSION\} · Free and open source \(MIT\) · Built by Saeed Marzban/);
   assert.doesNotMatch(page, /—/);
 });

@@ -1,0 +1,123 @@
+---
+/**
+ * Shell for the plain prose pages outside the docs (/about/, /privacy/): the
+ * landing page's head, top bar, and footer around one article.
+ */
+import Wordmark from '../components/Wordmark.astro';
+import SharedHead from '../components/SharedHead.astro';
+import SiteFooter from '../components/SiteFooter.astro';
+import fontUrl from '../assets/fonts/jetbrains-mono.woff2?url';
+// `?info` keeps landing.css out of a shared chunk, so the build emits it under the
+// landing page's own name (index.<hash>.css); both pages still load the same file.
+import '../styles/landing.css?info';
+
+import { OG_IMAGE, SITE, serializeJsonLd } from '../lib/agent-docs.mjs';
+import { FAVICON_DATA_URI } from '../lib/favicon.mjs';
+import { THEME_INIT_SCRIPT } from '../lib/theme-init.mjs';
+import { VERSION } from '../version.mjs';
+
+interface Props {
+  title: string;
+  description: string;
+  path: string;
+  heading: string;
+  updated: string;
+  jsonLd: Record<string, unknown>;
+}
+
+const { title, description, path, heading, updated, jsonLd } = Astro.props;
+const url = `${SITE}${path}`;
+---
+
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark light" />
+    <title>{title}</title>
+    <meta name="description" content={description} />
+    <link rel="canonical" href={url} />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="tsk" />
+    <meta property="og:title" content={title} />
+    <meta property="og:description" content={description} />
+    <meta property="og:url" content={url} />
+    <meta property="og:image" content={OG_IMAGE} />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content={title} />
+    <meta name="twitter:description" content={description} />
+    <meta name="twitter:image" content={OG_IMAGE} />
+    <script is:inline set:html={THEME_INIT_SCRIPT} />
+    <link rel="preload" href={fontUrl} as="font" type="font/woff2" crossorigin />
+    <link rel="icon" type="image/svg+xml" href={FAVICON_DATA_URI} />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link
+      rel="apple-touch-icon"
+      href="/apple-touch-icon-dark.png"
+      media="(prefers-color-scheme: dark)"
+    />
+    <link
+      rel="apple-touch-icon"
+      href="/apple-touch-icon-light.png"
+      media="(prefers-color-scheme: light)"
+    />
+    <SharedHead />
+    <script type="application/ld+json" set:html={serializeJsonLd(jsonLd)} />
+  </head>
+  <body class="landing">
+    <a class="skip" href="#main">skip to content</a>
+
+    <header class="top">
+      <div class="top-inner">
+        <a class="wordmark" href="/" aria-label="tsk home"><Wordmark /></a>
+        <span class="ver" title="crate and plugin version">v{VERSION}</span>
+        <nav class="top-nav" aria-label="Primary">
+          <div class="nav-links">
+            <a class="nav-text" href="/">home</a>
+            <span class="nav-dot" aria-hidden="true">.</span>
+            <a class="nav-text" href="/docs/">docs</a>
+            <span class="nav-dot" aria-hidden="true">.</span>
+            <a class="nav-text" href="https://github.com/smarzban/tsk" rel="noopener noreferrer">github</a>
+          </div>
+          <button
+            type="button"
+            class="theme-toggle"
+            data-theme-toggle
+            aria-label="Switch to light mode"
+            aria-pressed="true"
+          >
+            <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M21 14.5A8.5 8.5 0 0 1 9.5 3 7 7 0 1 0 21 14.5z"></path>
+            </svg>
+            <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true">
+              <circle cx="12" cy="12" r="4"></circle>
+              <path
+                d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"
+              ></path>
+            </svg>
+          </button>
+        </nav>
+      </div>
+    </header>
+
+    <main id="main" class="info">
+      <article class="info-body">
+        <h1>{heading}</h1>
+        <p class="info-updated">Updated <time datetime={updated}>{updated}</time></p>
+        <slot />
+      </article>
+    </main>
+
+    <SiteFooter />
+
+    <script>
+      // `?info` keeps these modules in this page's own bundle, so the landing
+      // page's script bundle stays unchanged.
+      import '../scripts/theme.js?info';
+      import '../scripts/github-stars.js?info';
+    </script>
+  </body>
+</html>

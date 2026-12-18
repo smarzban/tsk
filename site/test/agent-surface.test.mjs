@@ -621,14 +621,14 @@ test("docs_paths_without_a_trailing_slash_redirect_once_and_files_never_do", asy
     };
   };
   const slugs = (await docsFiles()).map((name) => name.replace(/\.(md|mdx)$/, "")).filter((s) => s !== "index");
-  for (const path of ["/docs", ...slugs.map((slug) => `/docs/${slug}`)]) {
+  for (const path of ["/docs", ...slugs.map((slug) => `/docs/${slug}`), "/about", "/privacy"]) {
     const target = resolve(path);
     assert.deepEqual(target, { status: 308, location: `${path}/` }, path);
     assert.equal(resolve(target.location), null, `${target.location} must not redirect again`);
     ensureDist();
     assert.equal(existsSync(join(distDir, target.location, "index.html")), true, `${target.location} is not built`);
   }
-  for (const path of ["/", "/docs/cli.md", "/docs/index.md", "/install.sh", "/install.ps1", "/llms.txt", "/llms-full.txt", "/og.png", "/robots.txt", "/sitemap-index.xml", "/_vercel/insights/view"]) {
+  for (const path of ["/", "/docs/cli.md", "/docs/index.md", "/install.sh", "/install.ps1", "/llms.txt", "/llms-full.txt", "/og.png", "/robots.txt", "/sitemap-index.xml", "/_vercel/insights/view", "/about/", "/privacy/", "/aboutx", "/about/x"]) {
     assert.equal(resolve(path), null, `${path} must not redirect`);
   }
 });
