@@ -2534,3 +2534,60 @@ fn a_due_only_page_save_is_not_undoable() {
         "the saved day stays"
     );
 }
+
+/// Assignee, Base and After are choosers with no text cursor: the text fields' line, word
+/// and AltGr chords map to nothing there, so they can never edit a draft behind the row.
+#[test]
+fn chooser_rows_take_no_text_edit_chords() {
+    let ctrl = KeyModifiers::CONTROL;
+    let alt = KeyModifiers::ALT;
+    let chords = [
+        KeyEvent::new(KeyCode::Char('a'), ctrl),
+        KeyEvent::new(KeyCode::Char('e'), ctrl),
+        KeyEvent::new(KeyCode::Char('u'), ctrl),
+        KeyEvent::new(KeyCode::Char('k'), ctrl),
+        KeyEvent::new(KeyCode::Char('w'), ctrl),
+        KeyEvent::new(KeyCode::Left, ctrl),
+        KeyEvent::new(KeyCode::Right, ctrl),
+        KeyEvent::new(KeyCode::Char('b'), alt),
+        KeyEvent::new(KeyCode::Char('f'), alt),
+        KeyEvent::new(KeyCode::Char('d'), alt),
+        KeyEvent::new(KeyCode::Backspace, alt),
+        KeyEvent::new(KeyCode::Char('@'), ctrl | alt),
+    ];
+    let text_edit = |intent: &Option<BoardIntent>| {
+        matches!(
+            intent,
+            Some(
+                BoardIntent::EditMoveLineStart
+                    | BoardIntent::EditMoveLineEnd
+                    | BoardIntent::EditDeleteToLineStart
+                    | BoardIntent::EditDeleteToLineEnd
+                    | BoardIntent::EditMoveWordLeft
+                    | BoardIntent::EditMoveWordRight
+                    | BoardIntent::EditDeleteWordLeft
+                    | BoardIntent::EditDeleteWordRight
+                    | BoardIntent::EditInsert(_)
+            )
+        )
+    };
+    for key in chords {
+        let mapped = map_key(BoardInputMode::EditAssignee, key);
+        assert!(!text_edit(&mapped), "EditAssignee {key:?} -> {mapped:?}");
+        for field in [
+            CaptureField::Assignee,
+            CaptureField::Base,
+            CaptureField::After,
+        ] {
+            for mapped in [
+                map_board_form_key(field, false, key),
+                map_task_form_key(field, false, key),
+            ] {
+                assert!(!text_edit(&mapped), "{field:?} {key:?} -> {mapped:?}");
+            }
+        }
+        // A text row keeps every chord.
+        let title = map_task_form_key(CaptureField::Title, false, key);
+        assert!(text_edit(&title), "Title {key:?} -> {title:?}");
+    }
+}

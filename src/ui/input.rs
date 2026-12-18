@@ -2109,6 +2109,11 @@ fn map_form_edit_key(
     let alt = mods.contains(KeyModifiers::ALT);
     let shift = mods.contains(KeyModifiers::SHIFT);
     let super_key = mods.contains(KeyModifiers::SUPER);
+    // Only these rows have a text cursor; Scope, Assignee, Base and After are choosers.
+    let text_field = matches!(
+        focused,
+        CaptureField::Title | CaptureField::Notes | CaptureField::Thread | CaptureField::Due
+    );
 
     match key.code {
         // Shift+Enter is the one task-session save chord. Alt+Enter is not a fallback here
@@ -2133,16 +2138,12 @@ fn map_form_edit_key(
         KeyCode::Char('a') if ctrl && task_steps && focused == CaptureField::Scope => {
             return Some(BoardIntent::BeginAddStep)
         }
-        KeyCode::Char('a') if ctrl && focused != CaptureField::Scope => {
-            return Some(BoardIntent::EditMoveLineStart)
-        }
-        KeyCode::Char('e') if ctrl && focused != CaptureField::Scope => {
-            return Some(BoardIntent::EditMoveLineEnd)
-        }
+        KeyCode::Char('a') if ctrl && text_field => return Some(BoardIntent::EditMoveLineStart),
+        KeyCode::Char('e') if ctrl && text_field => return Some(BoardIntent::EditMoveLineEnd),
         _ => {}
     }
 
-    if focused != CaptureField::Scope {
+    if text_field {
         if let Some(delete) = line_delete(&key) {
             return Some(match delete {
                 LineDelete::ToStart => BoardIntent::EditDeleteToLineStart,
