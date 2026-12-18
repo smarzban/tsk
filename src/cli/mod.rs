@@ -70,6 +70,30 @@ where
     })
 }
 
+/// Whether a verb that opens the store is asking only for its help, read by that verb's own
+/// parser so a `--help` that is a flag's value, or after `--`, is not one. Help needs no
+/// store, so it needs no home either.
+pub fn verb_help_requested(args: &[String]) -> bool {
+    match args.get(1).map(String::as_str) {
+        Some("add") => parser::parse_flag_add(args).is_ok_and(|input| input.help),
+        Some("steps") => parser::parse_flag_steps(args).is_ok_and(|input| input.help),
+        Some("checks") => parser::parse_flag_checks(args).is_ok_and(|input| input.help),
+        Some("list") => list::parse(args).is_ok_and(|input| input.help),
+        Some("status") => parser::parse_flag_status(args).is_ok_and(|input| input.help),
+        Some("reply") => parser::parse_flag_reply(args).is_ok_and(|input| input.help),
+        Some("dispatch") => parser::parse_flag_dispatch(args).is_ok_and(|input| input.help),
+        Some("clean") => parser::parse_flag_clean(args).is_ok_and(|input| input.help),
+        Some("edit") => parser::parse_flag_edit(args).is_ok_and(|input| input.help),
+        Some("trash") => parser::parse_flag_trash(args).is_ok_and(|input| input.help),
+        Some("backup" | "restore") => backup::help_requested(args),
+        Some(verb @ ("archive" | "unarchive")) => {
+            parser::parse_flag_archive(args, verb).is_ok_and(|input| input.help)
+        }
+        Some("project") => parser::parse_flag_project(args).is_ok_and(|input| input.help),
+        _ => false,
+    }
+}
+
 /// `[board] me` from the store the verb will use: its `--state-dir`, else the default.
 /// Settings errors are the board's to show; here they only fall back to `you`.
 fn owner_name(args: &[String]) -> Option<String> {

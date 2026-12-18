@@ -300,6 +300,58 @@ fn windows_falls_back_to_userprofile_without_localappdata() {
     let _ = std::fs::remove_dir_all(root);
 }
 
+/// `--help` on a verb that opens the store is reference text: it needs no home, and it
+/// prints what `tsk help <verb>` prints. A `--help` that is a flag's value is not a help
+/// request, so that verb still needs a home.
+#[test]
+fn verb_help_needs_no_home() {
+    let cwd = temp_state_dir("nohome-help");
+    let run = |args: &[&str]| {
+        Command::new(binary())
+            .args(args)
+            .current_dir(&cwd)
+            .env_remove("HOME")
+            .env_remove("TSK_STATE_DIR")
+            .env_remove("USERPROFILE")
+            .env_remove("LOCALAPPDATA")
+            .output()
+            .expect("run tsk without HOME")
+    };
+    for verb in [
+        "add",
+        "steps",
+        "checks",
+        "list",
+        "status",
+        "reply",
+        "dispatch",
+        "clean",
+        "edit",
+        "trash",
+        "backup",
+        "restore",
+        "archive",
+        "unarchive",
+        "project",
+    ] {
+        let output = run(&[verb, "--help"]);
+        assert_eq!(output.status.code(), Some(0), "{verb}: {output:?}");
+        assert_eq!(
+            output.stdout,
+            run(&["help", verb]).stdout,
+            "{verb} --help is tsk help {verb}"
+        );
+    }
+    let output = run(&["add", "--title", "--help"]);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("not set"));
+    assert!(
+        !cwd.join(".tsk").exists(),
+        "no cwd-relative store may appear"
+    );
+    let _ = std::fs::remove_dir_all(cwd);
+}
+
 #[test]
 fn a_missing_home_refuses_instead_of_creating_a_board_in_the_working_directory() {
     let cwd = temp_state_dir("nohome");
