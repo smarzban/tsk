@@ -241,9 +241,9 @@ test("touch devices show the touch demo invitation instead of hiding both hints"
 test("the saved theme survives a visit to the docs", async () => {
   const docsHtml = await read("../dist/docs/index.html");
   const init = docsHtml.indexOf("var k='tsk-theme'");
-  const bundleMatch = docsHtml.match(/<script type="module" src="(\/_astro\/DocsHead\.[^"]+\.js)"><\/script>/);
-  assert.ok(bundleMatch, "docs HTML loads the bundled DocsHead script");
-  assert.ok(init > 0 && bundleMatch.index > init, "the inline theme init must run before the bundled DocsHead module");
+  const bundleMatch = docsHtml.match(/<script type="module" src="(\/_astro\/docs\.[^"]+\.js)"><\/script>/);
+  assert.ok(bundleMatch, "docs HTML loads the coalesced docs script");
+  assert.ok(init > 0 && bundleMatch.index > init, "the inline theme init must run before the coalesced docs module");
   const bundle = await read(`../dist${bundleMatch[1]}`);
   assert.match(bundle, /tsk-theme/);
   assert.match(bundle, /starlight-theme/);
