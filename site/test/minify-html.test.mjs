@@ -1,0 +1,267 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
+import { readFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import test from "node:test";
+import vm from "node:vm";
+
+import { minifyHtml } from "../src/plugins/minify-html.mjs";
+import { THEME_INIT_SCRIPT } from "../src/lib/theme-init.mjs";
+
+const siteRoot = dirname(fileURLToPath(new URL("../package.json", import.meta.url)));
+const distDir = join(siteRoot, "dist");
+
+function sha256(text) {
+  return createHash("sha256").update(text).digest("base64");
+}
+
+function ensureDist() {
+  assert.ok(
+    existsSync(join(distDir, "index.html")),
+    "dist/ is missing: run `npm test`, or `npm run build` first",
+  );
+}
+
+test("minifyHtml preserves .screen tree indents and 2-space tab separators", () => {
+  const input = [
+    `<div class="hero-side">`,
+    `  <div class="screen" role="group">`,
+    `    <div class="s-row s-tabs">`,
+    `      <span class="l"><span class="on">desk</span><span class="dim">  ·  </span>tsk ▾<span class="dim">  ·  </span>projects</span>`,
+    `    </div>`,
+    `    <div class="s-row s-peek"><span class="l dim">    │ Steps live on the task page.</span></div>`,
+    `    <div class="s-row s-peek"><span class="l dim">    └─ tsk</span></div>`,
+    `  </div>`,
+    `  <p>  After   screen  </p>`,
+    `</div>`,
+  ].join("\n");
+
+  const out = minifyHtml(input);
+  assert.ok(out.includes(`<span class="dim">  ·  </span>`), "2-space tab separators preserved");
+  assert.ok(out.includes(`    │ Steps live on the task page.`), "4-space tree pipe preserved");
+  assert.ok(out.includes(`    └─ tsk`), "4-space tree elbow preserved");
+  assert.ok(out.endsWith(`<p>After screen</p></div>`), "normal minification resumes after .screen closes");
+  assert.equal(minifyHtml(out), out, "idempotent");
+});
+
+test("minifyHtml preserves spaces across newlines around inline elements", () => {
+  const input = [
+    `<p class="hero-install-meta">`,
+    `  macOS · Linux · <a href="#demo">Try the board ↓</a>`,
+    `  · <a href="/docs/install/">install guide →</a>`,
+    `</p>`,
+    `<p class="stage-note">`,
+    `  It takes bare <kbd>s</kbd> <kbd>n</kbd> <kbd>b</kbd>`,
+    `  because browsers keep control chords.`,
+    `</p>`,
+    `<p class="eyebrow">`,
+    `  <span class="prompt">$</span> tsk`,
+    `  <span class="dim">· a task board</span>`,
+    `</p>`,
+  ].join("\n");
+
+  const out = minifyHtml(input);
+  assert.ok(out.includes(`Try the board ↓</a> · <a href="/docs/install/">`));
+  assert.ok(out.includes(`<kbd>s</kbd> <kbd>n</kbd> <kbd>b</kbd> because`));
+  assert.ok(out.includes(`</span> tsk <span class="dim">`));
+  assert.equal(
+    out,
+    `<p class="hero-install-meta">macOS · Linux · <a href="#demo">Try the board ↓</a> · <a href="/docs/install/">install guide →</a></p>` +
+      `<p class="stage-note">It takes bare <kbd>s</kbd> <kbd>n</kbd> <kbd>b</kbd> because browsers keep control chords.</p>` +
+      `<p class="eyebrow"><span class="prompt">$</span> tsk <span class="dim">· a task board</span></p>`,
+  );
+});
+
+test("minifyHtml preserves pre, code, textarea, script, style, and template verbatim", () => {
+  const scriptBody = `\n  const a = "<!-- keep -->";\n  const b = '  two   spaces  ';\n  if (x < 1 && y > 2) console.log(a, b);\n`;
+  const styleBody = `\n  /* keep */\n  .x { content: "  a   b  "; }\n`;
+  const input = [
+    `<!DOCTYPE html>`,
+    `<html>`,
+    `  <head>`,
+    `    <script>${scriptBody}</script>`,
+    `    <style>${styleBody}</style>`,
+    `  </head>`,
+    `  <body>`,
+    `    <pre>  line 1\n    <!-- keep comment in pre -->\n  line 2  </pre>`,
+    `    <p>Run <code>  tsk   add  </code> now.</p>`,
+    `    <textarea>  keep   me\n  <!-- raw -->  </textarea>`,
+    `    <template><!-- keep in template -->\n  <span>  hi  </span>\n</template>`,
+    `  </body>`,
+    `</html>`,
+  ].join("\n");
+
+  const out = minifyHtml(input);
+  const matchedScript = out.match(/<script>([\s\S]*?)<\/script>/)?.[1];
+  assert.equal(matchedScript, scriptBody, "script body is byte-identical");
+  assert.equal(sha256(matchedScript), sha256(scriptBody), "inline script SHA-256 hash is unchanged");
+  assert.equal(out.match(/<style>([\s\S]*?)<\/style>/)?.[1], styleBody);
+  assert.ok(out.includes(`<pre>  line 1\n    <!-- keep comment in pre -->\n  line 2  </pre>`));
+  assert.ok(out.includes(`<p>Run <code>  tsk   add  </code> now.</p>`));
+  assert.ok(out.includes(`<textarea>  keep   me\n  <!-- raw -->  </textarea>`));
+  assert.ok(out.includes(`<template><!-- keep in template -->\n  <span>  hi  </span>\n</template>`));
+});
+
+test("minifyHtml preserves double-quoted attributes and quoted angle brackets", () => {
+  const input = [
+    `<head>`,
+    `  <meta property="og:image" content="https://www.gettsk.sh/og.png" />`,
+    `  <link rel="alternate" type="text/markdown" href="https://www.gettsk.sh/docs/cli.md" />`,
+    `  <script type="application/ld+json">{"@type":"SoftwareApplication","name":"tsk"}</script>`,
+    `</head>`,
+    `<body>`,
+    `  <button data-code="tsk add <task> > out.txt">copy</button>`,
+    `</body>`,
+  ].join("\n");
+
+  const out = minifyHtml(input);
+  assert.ok(out.includes(`<meta property="og:image" content="https://www.gettsk.sh/og.png" />`));
+  assert.ok(out.includes(`<link rel="alternate" type="text/markdown" href="https://www.gettsk.sh/docs/cli.md" />`));
+  assert.ok(out.includes(`<script type="application/ld+json">{"@type":"SoftwareApplication","name":"tsk"}</script>`));
+  assert.ok(out.includes(`<button data-code="tsk add <task> > out.txt">copy</button>`));
+});
+
+test("minifyHtml strips comments, block indentation, and SVG inter-tag whitespace", () => {
+  const input = [
+    `<!-- section divider -->`,
+    `<section>`,
+    `  <div>`,
+    `    <p>foo <!-- inline comment --> bar</p>`,
+    `    <svg viewBox="0 0 10 10">`,
+    `      <g>`,
+    `        <path d="M0 0h10v10H0z" />`,
+    `      </g>`,
+    `    </svg>`,
+    `  </div>`,
+    `</section>`,
+  ].join("\n");
+
+  assert.equal(
+    minifyHtml(input),
+    `<section><div><p>foo bar</p><svg viewBox="0 0 10 10"><g><path d="M0 0h10v10H0z" /></g></svg></div></section>`,
+  );
+});
+
+test("theme-init script syncs tsk-theme and starlight-theme with dark fallback", () => {
+  assert.ok(THEME_INIT_SCRIPT.includes("var k='tsk-theme'"));
+
+  const run = (initial, { throwRead = false, throwWrite = false } = {}) => {
+    const store = new Map(Object.entries(initial));
+    const documentElement = { dataset: {}, style: {} };
+    const sandbox = {
+      document: { documentElement },
+      localStorage: {
+        getItem(key) {
+          if (throwRead) throw new Error("SecurityError");
+          return store.has(key) ? store.get(key) : null;
+        },
+        setItem(key, value) {
+          if (throwWrite) throw new Error("QuotaExceededError");
+          store.set(key, String(value));
+        },
+      },
+    };
+    vm.runInNewContext(THEME_INIT_SCRIPT, sandbox);
+    return { dataset: documentElement.dataset.theme, scheme: documentElement.style.colorScheme, store };
+  };
+
+  const def = run({});
+  assert.equal(def.dataset, "dark");
+  assert.equal(def.scheme, "dark");
+  assert.equal(def.store.get("tsk-theme"), "dark");
+  assert.equal(def.store.get("starlight-theme"), "dark");
+
+  const light = run({ "tsk-theme": "light" });
+  assert.equal(light.dataset, "light");
+  assert.equal(light.scheme, "light");
+  assert.equal(light.store.get("starlight-theme"), "light");
+
+  const starlight = run({ "starlight-theme": "light" });
+  assert.equal(starlight.dataset, "light");
+  assert.equal(starlight.store.get("tsk-theme"), "light");
+
+  const bogus = run({ "tsk-theme": "auto" });
+  assert.equal(bogus.dataset, "dark");
+  assert.equal(bogus.store.get("tsk-theme"), "dark");
+
+  const locked = run({}, { throwRead: true, throwWrite: true });
+  assert.equal(locked.dataset, "dark");
+  assert.equal(locked.scheme, "dark");
+});
+
+test("built dist/index.html preserves .screen, inline spacing, unified theme-init, and clean sitemap", async () => {
+  ensureDist();
+  const [indexHtml, docsHtml, sitemapXml] = await Promise.all([
+    readFile(join(distDir, "index.html"), "utf8"),
+    readFile(join(distDir, "docs/index.html"), "utf8"),
+    readFile(join(distDir, "sitemap-0.xml"), "utf8"),
+  ]);
+
+  // .screen lines preserved verbatim
+  assert.ok(indexHtml.includes(`<span class="dim">  ·  </span>`));
+  assert.ok(indexHtml.includes(`<span class="l dim">    │ Steps live on the task page. Notes wrap, never truncate.</span>`));
+  assert.ok(indexHtml.includes(`<span class="l dim">    └─ tsk</span>`));
+
+  // Inline spacing preserved
+  assert.ok(indexHtml.includes(`Try the board ↓</a> · <a href="/docs/install/">install guide →</a>`));
+  assert.ok(indexHtml.includes(`</kbd> because browsers keep the control chords;`));
+  assert.ok(indexHtml.includes(`</span> tsk <span class="dim">`));
+
+  // Comments stripped from landing page
+  assert.doesNotMatch(indexHtml, /<!--[\s\S]*?-->/);
+
+  // Landing and docs share the exact same inline theme-init script
+  assert.ok(indexHtml.includes(`<script>${THEME_INIT_SCRIPT}</script>`));
+  assert.ok(docsHtml.includes(`<script>${THEME_INIT_SCRIPT}</script>`));
+
+  // Sitemap omits unused news/xhtml/image/video namespaces
+  assert.ok(sitemapXml.includes(`xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"`));
+  for (const ns of ["xmlns:news=", "xmlns:xhtml=", "xmlns:image=", "xmlns:video="]) {
+    assert.ok(!sitemapXml.includes(ns), `sitemap-0.xml should not declare ${ns}`);
+  }
+});
+
+test("vercel.json Cache-Control rules cover static search/image assets and skip dynamic/text routes", async () => {
+  const { getTransformedRoutes } = await import("@vercel/routing-utils");
+  const config = JSON.parse(await readFile(join(siteRoot, "vercel.json"), "utf8"));
+  const result = getTransformedRoutes(config);
+  assert.equal(result.error, null, result.error?.message);
+
+  const cacheRoutes = result.routes.filter((r) => r.headers && "Cache-Control" in r.headers);
+  const cacheControlFor = (pathname) => {
+    let value = null;
+    for (const r of cacheRoutes) {
+      if (new RegExp(r.src).test(pathname)) value = r.headers["Cache-Control"];
+    }
+    return value;
+  };
+
+  assert.equal(cacheControlFor("/pagefind/index/en_12345.pf_index"), "public, max-age=31536000, immutable");
+  assert.equal(cacheControlFor("/pagefind/fragment/en_12345.pf_fragment"), "public, max-age=31536000, immutable");
+  assert.equal(cacheControlFor("/pagefind/pagefind.en_abc123.pf_meta"), "public, max-age=31536000, immutable");
+  assert.equal(cacheControlFor("/pagefind/pagefind.js"), "public, max-age=86400, stale-while-revalidate=604800");
+  assert.equal(cacheControlFor("/pagefind/pagefind-ui.css"), "public, max-age=86400, stale-while-revalidate=604800");
+  assert.equal(cacheControlFor("/pagefind/wasm.en.pagefind"), "public, max-age=86400, stale-while-revalidate=604800");
+  assert.equal(cacheControlFor("/apple-touch-icon.png"), "public, max-age=86400, stale-while-revalidate=604800");
+  assert.equal(cacheControlFor("/apple-touch-icon-dark.png"), "public, max-age=86400, stale-while-revalidate=604800");
+  assert.equal(cacheControlFor("/og.png"), "public, max-age=86400, stale-while-revalidate=604800");
+
+  for (const uncached of [
+    "/",
+    "/docs/",
+    "/docs/cli/",
+    "/install.sh",
+    "/install.ps1",
+    "/llms.txt",
+    "/llms-full.txt",
+    "/docs/cli.md",
+    "/robots.txt",
+    "/sitemap-index.xml",
+    "/sitemap-0.xml",
+    "/pagefind/pagefind-entry.json",
+  ]) {
+    assert.equal(cacheControlFor(uncached), null, `${uncached} must not receive a long-lived Cache-Control header`);
+  }
+});

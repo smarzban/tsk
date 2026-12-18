@@ -7,6 +7,7 @@ import '../styles/landing.css';
 
 import { AUTHOR, serializeJsonLd } from '../lib/agent-docs.mjs';
 import { FAVICON_DATA_URI } from '../lib/favicon.mjs';
+import { THEME_INIT_SCRIPT } from '../lib/theme-init.mjs';
 import { VERSION } from '../version.mjs';
 const SITE = 'https://www.gettsk.sh';
 const REPO = 'https://github.com/smarzban/tsk';
@@ -136,22 +137,7 @@ const softwareApplication = {
       content="tsk is a free, open source terminal task board for you and your coding agents, with a TUI for you and a CLI for them, in Herdr, Rex, or any terminal."
     />
     <meta name="twitter:image" content={`${SITE}/og.png`} />
-    <script is:inline>
-      (function () {
-        var k = 'tsk-theme';
-        var t = null;
-        try {
-          t = localStorage.getItem(k) || localStorage.getItem('starlight-theme');
-        } catch (e) {}
-        if (t !== 'light' && t !== 'dark') t = 'dark';
-        document.documentElement.dataset.theme = t;
-        document.documentElement.style.colorScheme = t;
-        try {
-          localStorage.setItem(k, t);
-          localStorage.setItem('starlight-theme', t);
-        } catch (e) {}
-      })();
-    </script>
+    <script is:inline set:html={THEME_INIT_SCRIPT} />
     <link rel="preload" href={fontUrl} as="font" type="font/woff2" crossorigin />
     <link rel="icon" type="image/svg+xml" href={FAVICON_DATA_URI} />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
