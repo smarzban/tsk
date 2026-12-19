@@ -8,16 +8,16 @@ version: 1.9.0
 
 Tasks have a status (`open` · `ready` · `started` · `blocked` · `review` · `done`) and live on the
 **desk** or in a **project** (a Git repo). Never open the TUI: use the CLI. Address a task as
-`T12`. Run `tsk help <command>` before first using a command. If `tsk --version` fails, give the
+`T12`. Run `tsk help <command>` before a first use. If `tsk --version` fails, give the
 user https://gettsk.sh/docs/install.md and stop.
 
 ## Workflow
 
 1. **Read.** `tsk list T12 --json --compact --include last-closed`: notes, steps with `short_id`,
-   the open `block` or `review`, and on a relaunch `last_closed`, the record that closed last.
+   the open `block` or `review`, and on a relaunch `last_closed`.
 2. **Start.** `tsk status T12 started --no-dispatch --json` (without `--no-dispatch` an assigned
    task launches its agent). `after-not-done`: it waits on a task; `--force` only if told.
-3. **Work.** Tick steps when done: `tsk steps T12 toggle <short_id> --json`.
+3. **Work.** Tick steps when done: `tsk steps T12 check <short_id>... --json`.
 4. **Hand back:** `tsk status T12 review --done "…" --check "…" [--next "…"] --json`, one short
    `--done` sentence, one `--check` per thing to verify. **Or block:**
    `tsk status T12 blocked --why "<question>" [--needs "…"] [--option "…"]... --json`.
@@ -26,7 +26,7 @@ user https://gettsk.sh/docs/install.md and stop.
    `[tsk T12 sent back] …` means `started` again: fix it, then review again.
 
 `tsk reply T12 "…"` answers the open block or review (`--send` also sends it to the running
-agent). `tsk checks T12 set <n> passed|failed` only on a review that is on you.
+agent). `tsk checks T12 set 1=passed 2=failed` only on a review that is on you.
 
 ## Rules
 
@@ -34,15 +34,16 @@ agent). `tsk checks T12 set <n> passed|failed` only on a review that is on you.
 2. **Read JSON, not presentation.** Always add `--json` to `tsk list`. Prefer `--compact`, or
    `--fields number,title,status`. Add `--json` to writes and read the receipt.
 3. **Never blind-retry** `reply`, `dispatch`, `edit --append-notes`, `steps add|toggle|remove`.
-4. **Projects.** `-p <project>` takes a title or folder name.
-   On `tsk add`, unknown or ambiguous names refuse; only an existing absolute directory creates
-   a project. `--desk` is the desk.
+4. **Projects.** `-p <project>`: a title or folder name; unknown or ambiguous names refuse. Only
+   an existing absolute directory creates a project. `--desk` is the desk.
 5. Never pass `--state-dir` unless asked. Ignore `N1`… notice rows.
 6. A value starting with `-` needs `=`: `--title="-x"`. Before `reply` or `steps` text, put `--`.
 7. `--assignee`: a `config.toml` profile, `me`, or a person. `--base`: an existing branch.
-   `--due`: `YYYY-MM-DD`. `tsk edit T13 --after T12` holds T13 until T12 is done.
-8. Add steps only when the user asks.
-9. **Many tasks:** `cat plan.json | tsk add`; on exit 1, retry only the `failed` items.
+   `--due`: `YYYY-MM-DD`. `tsk edit T205 --after T12` holds T205 until T12 is done.
+8. Add steps only when the user asks. One call: `tsk add -t "…" --step "…" --after T12 --status ready`.
+9. **Many tasks:** `cat plan.json | tsk add`, items linked by `"ref"` and `"after": ["@ref"]`; on
+   exit 1, resend it whole (saved ones read `existing`). `tsk status|edit|archive T12 T205 …`
+   is one save.
 
 ## Reading the board
 
@@ -57,7 +58,7 @@ Show what needs the user first, then in motion, then on deck. Add to `tsk list -
 | a thread, a person, words | `--thread X`, `--assignee <name>`, `-q <words>` |
 | done, archived, deleted | `--done`, `--archived`, `--deleted` |
 
-Many rows: `--format tsv` (one line per task, no `--json`), `--limit`, `--offset`.
+Many rows: `--format tsv` (no `--json`), `--limit`, `--offset`.
 
 ## Exit codes
 
@@ -73,7 +74,7 @@ A refusal starts with a stable code (`tsk status: unknown-task: …`): branch on
 ## Dispatch and cleanup
 
 Only when the user asks. `tsk dispatch T12 --json` launches the assignee's agent in a new
-worktree, in Herdr or Rex.
+worktree.
 
 - `already-dispatched`, `agent-gone`: `--again` relaunches, only if asked.
 - `other-host`, `no-host`, `host-failed`, or `no_launch` in a receipt: tell the user; no retry.

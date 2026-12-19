@@ -8,7 +8,8 @@ use crate::agents::AgentProfiles;
 use crate::cli::parser::FlagAdd;
 use crate::context::snapshot_from_env;
 use crate::domain::{
-    normalize_thread, thread_refusal_message, Assignee, DomainState, ProvenanceOrigin, TaskScope,
+    normalize_thread, thread_refusal_message, Assignee, DomainState, HumanStatus, ProvenanceOrigin,
+    TaskScope,
 };
 use crate::scope::{adopt_stored_identity, resolve_flag_scope, resolve_project_path};
 use crate::store::{default_state_dir, TaskStore};
@@ -25,6 +26,12 @@ pub enum AddError {
     UnknownBase(String),
     /// `--due` is not a real `YYYY-MM-DD` day.
     InvalidDue(String),
+    /// A `--step` holds a control character.
+    InvalidStepText,
+    /// A `--step` is empty.
+    EmptyStepText,
+    /// An `--after` task is not on the board, or already done.
+    InvalidAfter(String),
     AgentConfig(String),
     Store(String),
 }
@@ -38,6 +45,9 @@ impl AddError {
             Self::ProjectArchived(_) => "project-archived",
             Self::UnknownBase(_) => "unknown-base",
             Self::InvalidDue(_) => "invalid-due",
+            Self::InvalidStepText => "invalid-step-text",
+            Self::EmptyStepText => "empty-step-text",
+            Self::InvalidAfter(_) => "invalid-after",
             Self::AgentConfig(_) => "agent-config",
             Self::Store(_) => "store-error",
         }
@@ -61,6 +71,8 @@ impl PlanResult {
 #[derive(Debug, Serialize)]
 struct Created {
     i: usize,
+    #[serde(rename = "ref", skip_serializing_if = "Option::is_none")]
+    plan_ref: Option<String>,
     id: Uuid,
     number: u64,
     title: String,
@@ -70,6 +82,8 @@ struct Created {
 #[derive(Debug, Serialize)]
 struct Existing {
     i: usize,
+    #[serde(rename = "ref", skip_serializing_if = "Option::is_none")]
+    plan_ref: Option<String>,
     id: Uuid,
     number: u64,
     title: String,
@@ -78,6 +92,8 @@ struct Existing {
 #[derive(Debug, Serialize)]
 struct Failed {
     i: usize,
+    #[serde(rename = "ref", skip_serializing_if = "Option::is_none")]
+    plan_ref: Option<String>,
     title: Option<String>,
     code: &'static str,
     error: String,
@@ -98,8 +114,21 @@ struct PlanItem {
     base: Option<String>,
     /// Missing and JSON null both leave the item undated.
     due: Option<String>,
-    /// Task numbers the new task runs after.
-    after: Vec<u64>,
+    /// What the new task runs after: task numbers and `@ref`s to other items of the plan.
+    after: Vec<AfterRef>,
+    /// The item's `ref`, for other items' `after`.
+    plan_ref: Option<String>,
+    /// Steps the new task starts with.
+    steps: Vec<String>,
+    /// `open` (the default) or `ready`.
+    status: HumanStatus,
+}
+
+/// One `after` entry of a plan item.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum AfterRef {
+    Number(u64),
+    Ref(String),
 }
 
 struct ResolvedPlanItem {
@@ -111,7 +140,32 @@ struct ResolvedPlanItem {
     assignee: Option<Assignee>,
     base: Option<String>,
     due: Option<String>,
-    after: Vec<u64>,
+    after: Vec<AfterRef>,
+    plan_ref: Option<String>,
+    steps: Vec<String>,
+    status: HumanStatus,
+}
+
+/// What a created or matched task holds after the add: its status, prerequisites, and steps.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AddedShape {
+    pub status: HumanStatus,
+    pub after: Vec<u64>,
+    /// Each step as `(short_id, text, done)`.
+    pub steps: Vec<(String, String, bool)>,
+}
+
+impl AddedShape {
+    fn of(task: &crate::domain::Task) -> Self {
+        Self {
+            status: task.status,
+            after: task.after.clone(),
+            steps: crate::cli::steps::step_lines(&task.steps)
+                .into_iter()
+                .map(|line| (line.short_id, line.text, line.done))
+                .collect(),
+        }
+    }
 }
 
 /// Result of one accepted flag add.
@@ -124,6 +178,7 @@ pub enum FlagAddResult {
         project: Option<String>,
         project_title: Option<String>,
         assignee: Option<Assignee>,
+        shape: AddedShape,
     },
     Existing {
         id: Uuid,
@@ -132,6 +187,7 @@ pub enum FlagAddResult {
         project: Option<String>,
         project_title: Option<String>,
         assignee: Option<Assignee>,
+        shape: AddedShape,
     },
 }
 
@@ -153,6 +209,18 @@ pub fn run(input: FlagAdd) -> Result<FlagAddResult, AddError> {
         ),
         None => None,
     };
+    let steps = input
+        .steps
+        .iter()
+        .map(|text| {
+            step_text(text).map_err(|code| match code {
+                "invalid-step-text" => AddError::InvalidStepText,
+                _ => AddError::EmptyStepText,
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let after = input.after;
+    let status = input.status.unwrap_or(HumanStatus::Open);
 
     let state_dir = input.state_dir.unwrap_or_else(default_state_dir);
     // The name rule: you, an agent profile, or any other name for a person. Broken profiles
@@ -230,8 +298,12 @@ pub fn run(input: FlagAdd) -> Result<FlagAddResult, AddError> {
                     project: scope_project(&task.scope),
                     project_title: scope_title(domain, &task.scope),
                     assignee: task.assigned(),
+                    shape: AddedShape::of(task),
                 })
             } else {
+                if let Err(error) = domain.check_new_after(&after) {
+                    return Ok((Err(AddError::InvalidAfter(error.to_string())), false));
+                }
                 let project = scope_project(&scope);
                 let project_title = scope_title(domain, &scope);
                 let id = match domain.create_configured(
@@ -252,9 +324,12 @@ pub fn run(input: FlagAdd) -> Result<FlagAddResult, AddError> {
                     return Ok((Err(AddError::Store(error.to_string())), false));
                 }
                 domain.assign_numbers_for_persistence();
-                let number = domain
-                    .get(id)
-                    .and_then(|task| task.number)
+                if let Err(error) = shape_new_task(domain, id, &after, &steps, status) {
+                    return Ok((Err(AddError::Store(error.to_string())), false));
+                }
+                let task = domain.get(id).expect("the new task exists");
+                let number = task
+                    .number
                     .expect("new tasks receive a number while the store lock is held");
                 Ok(FlagAddResult::Created {
                     id,
@@ -262,7 +337,8 @@ pub fn run(input: FlagAdd) -> Result<FlagAddResult, AddError> {
                     title,
                     project,
                     project_title,
-                    assignee: domain.get(id).and_then(crate::domain::Task::assigned),
+                    assignee: task.assigned(),
+                    shape: AddedShape::of(task),
                 })
             };
             let changed = matches!(outcome, Ok(FlagAddResult::Created { .. }));
@@ -272,7 +348,9 @@ pub fn run(input: FlagAdd) -> Result<FlagAddResult, AddError> {
         .and_then(|outcome| outcome)
 }
 
-/// Create every valid item from a parsed JSON plan in one durable write.
+/// Create every valid item from a parsed JSON plan in one durable write. An item runs after
+/// task numbers and `@ref`s to other items, so items are created once what they name exists;
+/// an item whose `@ref` failed, is unknown, or closes a loop fails with `invalid-after`.
 pub fn run_plan(
     values: Vec<Value>,
     state_dir: Option<std::path::PathBuf>,
@@ -285,8 +363,43 @@ pub fn run_plan(
             Err(item_failure) => failed.push(item_failure),
         }
     }
+    // A ref two items share names neither: both fail, and so does what runs after it.
+    let mut seen: Vec<String> = Vec::new();
+    let mut shared: Vec<String> = Vec::new();
+    for plan_ref in valid
+        .iter()
+        .filter_map(|item| item.plan_ref.as_ref())
+        .chain(
+            failed
+                .iter()
+                .filter_map(|failure| failure.plan_ref.as_ref()),
+        )
+    {
+        if seen.contains(plan_ref) {
+            if !shared.contains(plan_ref) {
+                shared.push(plan_ref.clone());
+            }
+        } else {
+            seen.push(plan_ref.clone());
+        }
+    }
+    let (valid, duplicated): (Vec<PlanItem>, Vec<PlanItem>) = valid
+        .into_iter()
+        .partition(|item| item.plan_ref.as_ref().is_none_or(|r| !shared.contains(r)));
+    for item in duplicated {
+        let plan_ref = item.plan_ref.clone().expect("a duplicated item has a ref");
+        failed.push(Failed {
+            i: item.i,
+            plan_ref: Some(plan_ref.clone()),
+            title: Some(item.title),
+            code: "invalid-ref",
+            error: format!("ref {plan_ref} is used by more than one item"),
+        });
+    }
+    let all_refs = seen;
 
     if valid.is_empty() {
+        failed.sort_by_key(|failure| failure.i);
         return Ok(PlanResult {
             created: Vec::new(),
             existing: Vec::new(),
@@ -326,88 +439,102 @@ pub fn run_plan(
             let (resolved, resolution_failures) =
                 resolve_plan_items(valid, domain, &snapshot, &profiles);
             failed.extend(resolution_failures);
+            let mut failed_refs: Vec<String> = failed
+                .iter()
+                .filter_map(|failure| failure.plan_ref.clone())
+                .collect();
+            let mut numbers: Vec<(String, u64)> = Vec::new();
             let mut created = Vec::with_capacity(resolved.len());
             let mut existing = Vec::new();
-            for item in resolved {
-                if let TaskScope::Project { path } = &item.scope {
-                    if domain.is_project_archived(path) {
-                        failed.push(fail_item(
-                            item.i,
-                            Some(item.title),
-                            "project-archived",
-                            "project is archived: use --desk, -p, or tsk project unarchive",
-                        ));
-                        continue;
-                    }
-                }
-                if let Some(base) = item.base.as_deref() {
-                    if let Err(error) =
-                        crate::git_base::validate_task_base(&item.scope, base, false)
-                    {
-                        failed.push(fail_item(item.i, Some(item.title), "unknown-base", error));
-                        continue;
-                    }
-                }
-                if let Err(error) = domain.check_new_after(&item.after) {
-                    failed.push(fail_item(
-                        item.i,
-                        Some(item.title),
-                        "invalid-after",
-                        error.to_string(),
-                    ));
-                    continue;
-                }
-                if let Some(task) = existing_task(
-                    domain,
-                    &item.title,
-                    &item.scope,
-                    item.thread.as_deref(),
-                    item.assignee.as_ref(),
-                    item.base.as_deref(),
-                    item.due.as_deref(),
-                ) {
-                    existing.push(Existing {
-                        i: item.i,
-                        id: task.id,
-                        number: task
-                            .number
-                            .expect("loaded tasks receive a number before CLI presentation"),
-                        title: item.title,
+            let mut pending = resolved;
+            loop {
+                let mut progressed = false;
+                let mut waiting = Vec::new();
+                for item in pending {
+                    let refs: Vec<&String> = item
+                        .after
+                        .iter()
+                        .filter_map(|after| match after {
+                            AfterRef::Ref(name) => Some(name),
+                            AfterRef::Number(_) => None,
+                        })
+                        .collect();
+                    let refused = refs.iter().find_map(|name| {
+                        if item.plan_ref.as_ref() == Some(*name) {
+                            Some(format!(
+                                "@{name} is this item; a task cannot run after itself"
+                            ))
+                        } else if !all_refs.contains(*name) {
+                            Some(format!("@{name} names no item of this plan"))
+                        } else if failed_refs.contains(*name) {
+                            Some(format!("@{name} failed, so this item cannot run after it"))
+                        } else {
+                            None
+                        }
                     });
-                    continue;
+                    if let Some(error) = refused {
+                        progressed = true;
+                        failed_refs.extend(item.plan_ref.clone());
+                        failed.push(fail_ref_item(&item, "invalid-after", error));
+                        continue;
+                    }
+                    if !refs
+                        .iter()
+                        .all(|name| numbers.iter().any(|(known, _)| known == *name))
+                    {
+                        waiting.push(item);
+                        continue;
+                    }
+                    progressed = true;
+                    let after: Vec<u64> = item
+                        .after
+                        .iter()
+                        .map(|after| match after {
+                            AfterRef::Number(number) => *number,
+                            AfterRef::Ref(name) => numbers
+                                .iter()
+                                .find(|(known, _)| known == name)
+                                .map(|(_, number)| *number)
+                                .expect("every ref resolved above"),
+                        })
+                        .collect();
+                    match create_plan_item(domain, item, &after) {
+                        Ok(PlanOutcome::Created(entry)) => {
+                            if let Some(plan_ref) = &entry.plan_ref {
+                                numbers.push((plan_ref.clone(), entry.number));
+                            }
+                            created.push(entry);
+                        }
+                        Ok(PlanOutcome::Existing(entry)) => {
+                            if let Some(plan_ref) = &entry.plan_ref {
+                                numbers.push((plan_ref.clone(), entry.number));
+                            }
+                            existing.push(entry);
+                        }
+                        Err(failure) => {
+                            failed_refs.extend(failure.plan_ref.clone());
+                            failed.push(failure);
+                        }
+                    }
                 }
-                let id = domain
-                    .create_configured(
-                        &item.title,
-                        item.notes,
-                        item.scope,
-                        ProvenanceOrigin::Capture,
-                        item.thread,
-                        item.assignee,
-                        item.base,
-                    )
-                    .expect("plan item titles and threads are validated before domain creation");
-                domain
-                    .set_due_on_create(id, item.due)
-                    .expect("plan item due dates are validated before domain creation");
-                domain.assign_numbers_for_persistence();
-                domain
-                    .set_after_on_create(id, &item.after)
-                    .expect("plan item after links are validated before domain creation");
-                let number = domain
-                    .get(id)
-                    .and_then(|task| task.number)
-                    .expect("new tasks receive a number while the store lock is held");
-                created.push(Created {
-                    i: item.i,
-                    id,
-                    number,
-                    title: item.title,
-                });
+                pending = waiting;
+                if pending.is_empty() || !progressed {
+                    break;
+                }
+            }
+            // What still waits names only items that wait too: a loop of refs.
+            for item in pending {
+                failed.push(fail_ref_item(
+                    &item,
+                    "invalid-after",
+                    "its @refs form a loop: no item in it can be created first",
+                ));
             }
             let changed = !created.is_empty();
-            // Resolution and archived-project refusals join parse failures inside the
-            // transaction, so restore item order before reporting.
+            // Items land in dependency order, and refusals join from several passes, so
+            // restore item order before reporting.
+            created.sort_by_key(|entry| entry.i);
+            existing.sort_by_key(|entry| entry.i);
             failed.sort_by_key(|failure| failure.i);
             Ok((
                 PlanResult {
@@ -419,6 +546,125 @@ pub fn run_plan(
             ))
         })
         .map_err(AddError::Store)
+}
+
+enum PlanOutcome {
+    Created(Created),
+    Existing(Existing),
+}
+
+/// Create one resolved plan item that runs after `after`, or match it to an existing task.
+fn create_plan_item(
+    domain: &mut DomainState,
+    item: ResolvedPlanItem,
+    after: &[u64],
+) -> Result<PlanOutcome, Failed> {
+    if let TaskScope::Project { path } = &item.scope {
+        if domain.is_project_archived(path) {
+            return Err(fail_ref_item(
+                &item,
+                "project-archived",
+                "project is archived: use --desk, -p, or tsk project unarchive",
+            ));
+        }
+    }
+    if let Some(base) = item.base.as_deref() {
+        if let Err(error) = crate::git_base::validate_task_base(&item.scope, base, false) {
+            return Err(fail_ref_item(&item, "unknown-base", error));
+        }
+    }
+    if let Some(task) = existing_task(
+        domain,
+        &item.title,
+        &item.scope,
+        item.thread.as_deref(),
+        item.assignee.as_ref(),
+        item.base.as_deref(),
+        item.due.as_deref(),
+    ) {
+        return Ok(PlanOutcome::Existing(Existing {
+            i: item.i,
+            plan_ref: item.plan_ref,
+            id: task.id,
+            number: task
+                .number
+                .expect("loaded tasks receive a number before CLI presentation"),
+            title: item.title,
+        }));
+    }
+    // A matched task keeps its links, so only a new task checks its prerequisites, as in `run`.
+    if let Err(error) = domain.check_new_after(after) {
+        return Err(fail_ref_item(&item, "invalid-after", error.to_string()));
+    }
+    let id = domain
+        .create_configured(
+            &item.title,
+            item.notes,
+            item.scope,
+            ProvenanceOrigin::Capture,
+            item.thread,
+            item.assignee,
+            item.base,
+        )
+        .expect("plan item titles and threads are validated before domain creation");
+    domain
+        .set_due_on_create(id, item.due)
+        .expect("plan item due dates are validated before domain creation");
+    domain.assign_numbers_for_persistence();
+    shape_new_task(domain, id, after, &item.steps, item.status)
+        .expect("plan item after links, steps and status are validated before domain creation");
+    let number = domain
+        .get(id)
+        .and_then(|task| task.number)
+        .expect("new tasks receive a number while the store lock is held");
+    Ok(PlanOutcome::Created(Created {
+        i: item.i,
+        plan_ref: item.plan_ref,
+        id,
+        number,
+        title: item.title,
+    }))
+}
+
+fn fail_ref_item(item: &ResolvedPlanItem, code: &'static str, error: impl Into<String>) -> Failed {
+    Failed {
+        i: item.i,
+        plan_ref: item.plan_ref.clone(),
+        title: Some(item.title.clone()),
+        code,
+        error: error.into(),
+    }
+}
+
+/// Give a task created in this same mutation its prerequisites, its steps in order, and a
+/// `ready` status.
+fn shape_new_task(
+    domain: &mut DomainState,
+    id: Uuid,
+    after: &[u64],
+    steps: &[String],
+    status: HumanStatus,
+) -> Result<(), crate::domain::DomainError> {
+    domain.set_after_on_create(id, after)?;
+    for step in steps {
+        domain.add_step(id, step)?;
+    }
+    if status != HumanStatus::Open {
+        domain.set_status(id, status)?;
+    }
+    Ok(())
+}
+
+/// One step's text: a control character refuses before trimming, like a title; empty refuses.
+fn step_text(text: &str) -> Result<String, &'static str> {
+    if has_c0_control(text) {
+        return Err("invalid-step-text");
+    }
+    let text = text.trim();
+    if text.is_empty() {
+        return Err("empty-step-text");
+    }
+    Ok(text.to_string())
 }
 
 fn resolve_plan_items(
@@ -435,12 +681,14 @@ fn resolve_plan_items(
             Some(Some(project)) => match resolve_project_path(project, domain, Some(snapshot)) {
                 Ok(path) => TaskScope::Project { path },
                 Err(error) => {
-                    failed.push(fail_item(
+                    let mut failure = fail_item(
                         item.i,
                         Some(item.title),
                         "unknown-project",
                         error.message(project),
-                    ));
+                    );
+                    failure.plan_ref = item.plan_ref;
+                    failed.push(failure);
                     continue;
                 }
             },
@@ -450,12 +698,10 @@ fn resolve_plan_items(
             Some(name) => match profiles.resolve_assignee(name) {
                 Ok(assignee) => Some(assignee),
                 Err(error) => {
-                    failed.push(fail_item(
-                        item.i,
-                        Some(item.title),
-                        "invalid-assignee",
-                        error,
-                    ));
+                    let mut failure =
+                        fail_item(item.i, Some(item.title), "invalid-assignee", error);
+                    failure.plan_ref = item.plan_ref;
+                    failed.push(failure);
                     continue;
                 }
             },
@@ -471,6 +717,9 @@ fn resolve_plan_items(
             base: item.base,
             due: item.due,
             after: item.after,
+            plan_ref: item.plan_ref,
+            steps: item.steps,
+            status: item.status,
         });
     }
     (resolved, failed)
@@ -519,6 +768,45 @@ fn existing_task<'a>(
 }
 
 fn parse_plan_item(i: usize, value: Value) -> Result<PlanItem, Failed> {
+    let title = || {
+        value
+            .get("title")
+            .and_then(Value::as_str)
+            .map(|title| title.trim().to_string())
+    };
+    let plan_ref = match value.get("ref") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(name)) if valid_ref(name) => Some(name.clone()),
+        Some(_) => {
+            return Err(fail_item(
+                i,
+                title(),
+                "invalid-ref",
+                "ref must be letters, digits, - or _",
+            ))
+        }
+    };
+    match parse_plan_fields(i, &value) {
+        Ok(mut item) => {
+            item.plan_ref = plan_ref;
+            Ok(item)
+        }
+        Err(mut failure) => {
+            failure.plan_ref = plan_ref;
+            Err(failure)
+        }
+    }
+}
+
+/// A plan `ref`: one or more ASCII letters, digits, `-` or `_`.
+fn valid_ref(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+}
+
+fn parse_plan_fields(i: usize, value: &Value) -> Result<PlanItem, Failed> {
     let Some(object) = value.as_object() else {
         return Err(fail_item(i, None, "invalid-item", "item must be an object"));
     };
@@ -653,19 +941,32 @@ fn parse_plan_item(i: usize, value: Value) -> Result<PlanItem, Failed> {
         Some(Value::Array(values)) => {
             let mut after = Vec::with_capacity(values.len());
             for value in values {
-                let number = match value {
-                    Value::Number(number) => number.as_u64().filter(|number| *number > 0),
-                    Value::String(text) => crate::cli::parser::parse_after_number(text).ok(),
+                let entry = match value {
+                    Value::Number(number) => number
+                        .as_u64()
+                        .filter(|number| *number > 0)
+                        .map(AfterRef::Number),
+                    Value::String(text) => match text.strip_prefix('@') {
+                        Some(name) if valid_ref(name) => Some(AfterRef::Ref(name.to_string())),
+                        Some(_) => None,
+                        None => crate::cli::parser::parse_after_number(text)
+                            .ok()
+                            .map(AfterRef::Number),
+                    },
                     _ => None,
                 };
-                match number {
-                    Some(number) => after.push(number),
+                match entry {
+                    Some(entry) => {
+                        if !after.contains(&entry) {
+                            after.push(entry);
+                        }
+                    }
                     None => {
                         return Err(fail_item(
                             i,
                             Some(trimmed_title),
                             "invalid-item",
-                            "after must list task numbers",
+                            "after must list task numbers or @refs",
                         ));
                     }
                 }
@@ -681,6 +982,55 @@ fn parse_plan_item(i: usize, value: Value) -> Result<PlanItem, Failed> {
             ));
         }
     };
+    let steps = match object.get("steps") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(values)) => {
+            let mut steps = Vec::with_capacity(values.len());
+            for value in values {
+                let Value::String(text) = value else {
+                    return Err(fail_item(
+                        i,
+                        Some(trimmed_title),
+                        "invalid-item",
+                        "steps must be an array of strings",
+                    ));
+                };
+                match step_text(text) {
+                    Ok(text) => steps.push(text),
+                    Err(code) => {
+                        let error = if code == "invalid-step-text" {
+                            "a step contains a control character"
+                        } else {
+                            "a step is empty"
+                        };
+                        return Err(fail_item(i, Some(trimmed_title), code, error));
+                    }
+                }
+            }
+            steps
+        }
+        Some(_) => {
+            return Err(fail_item(
+                i,
+                Some(trimmed_title),
+                "invalid-item",
+                "steps must be an array of strings or null",
+            ));
+        }
+    };
+    let status = match object.get("status") {
+        None | Some(Value::Null) => HumanStatus::Open,
+        Some(Value::String(text)) if text == "open" => HumanStatus::Open,
+        Some(Value::String(text)) if text == "ready" => HumanStatus::Ready,
+        Some(_) => {
+            return Err(fail_item(
+                i,
+                Some(trimmed_title),
+                "invalid-item",
+                "status must be open or ready",
+            ));
+        }
+    };
 
     Ok(PlanItem {
         i,
@@ -692,6 +1042,9 @@ fn parse_plan_item(i: usize, value: Value) -> Result<PlanItem, Failed> {
         base,
         due,
         after,
+        plan_ref: None,
+        steps,
+        status,
     })
 }
 
@@ -703,6 +1056,7 @@ fn fail_item(
 ) -> Failed {
     Failed {
         i,
+        plan_ref: None,
         title,
         code,
         error: error.into(),
@@ -730,6 +1084,9 @@ mod tests {
             base: None,
             clear_base: false,
             due: None,
+            steps: Vec::new(),
+            after: Vec::new(),
+            status: None,
             global: false,
             json: false,
             state_dir: None,

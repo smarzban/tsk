@@ -115,7 +115,7 @@ fn group(heading: &str, options: &[(&str, &str)]) -> HelpGroup {
 
 /// Usage lines shared by a command's `--help` and its usage errors, so the two never disagree.
 const ADD_USAGE: &[&str] = &[
-    "tsk add -t <title> [-n <notes>] [-p <project> | --desk] [--thread <name>] [--assignee <name> | --unassign] [--base <branch> | --clear-base] [--due <date>] [--json] [--compact] [--state-dir <dir>]",
+    "tsk add -t <title> [-n <notes>] [-p <project> | --desk] [--thread <name>] [--assignee <name> | --unassign] [--base <branch> | --clear-base] [--due <date>] [--step <text>]... [--after <task>]... [--status open|ready] [--json] [--compact] [--state-dir <dir>]",
     "tsk add [--file <path|->] [--state-dir <dir>]",
 ];
 const LIST_USAGE: &[&str] = &[
@@ -123,24 +123,28 @@ const LIST_USAGE: &[&str] = &[
     "tsk list <task>... [--json] [--compact] [--include <parts>] [--fields <keys>] [--format tsv] [--state-dir <dir>]",
 ];
 const STATUS_USAGE: &[&str] = &[
-    "tsk status <task> <status> [--json] [--compact] [--state-dir <dir>]",
-    "tsk status <task> started [--no-dispatch | --again] [--force]",
+    "tsk status <task>... <status> [--json] [--compact] [--state-dir <dir>]",
+    "tsk status <task>... started [--no-dispatch | --again] [--force]",
+    "tsk status <task> started --reply <text> [--send]",
     "tsk status <task> done [--clean | --merge]",
     "tsk status <task> blocked [--why <text>] [--needs <text>] [--option <text>]... [--on <who>]",
     "tsk status <task> review [--done <text>] [--check <text>]... [--next <text>] [--on <who>]",
 ];
 const EDIT_USAGE: &[&str] = &[
-    "tsk edit <task> [--title <title>] [--notes <notes> | --append-notes <text>] [--assignee <name> | --unassign] [--thread <name> | --clear-thread] [--base <branch> | --clear-base] [--due <date> | --clear-due] [--after <task>]... [--clear-after] [--on <who>] [--json] [--compact] [--state-dir <dir>]",
+    "tsk edit <task>... [--title <title>] [--notes <notes> | --append-notes <text>] [--assignee <name> | --unassign] [--thread <name> | --clear-thread] [--base <branch> | --clear-base] [--due <date> | --clear-due] [--after <task>]... [--clear-after] [--on <who>] [--json] [--compact] [--state-dir <dir>]",
 ];
 const STEPS_USAGE: &[&str] = &[
     "tsk steps <task> add <text> [<place>] [--json] [--compact] [--state-dir <dir>]",
     "tsk steps <task> toggle <step-short-id> [--json] [--compact] [--state-dir <dir>]",
+    "tsk steps <task> check|uncheck <step-short-id>... [--json] [--compact] [--state-dir <dir>]",
     "tsk steps <task> rename <step-short-id> <text> [--json] [--compact] [--state-dir <dir>]",
     "tsk steps <task> move <step-short-id> <place> [--json] [--compact] [--state-dir <dir>]",
     "tsk steps <task> remove <step-short-id> [--json] [--compact] [--state-dir <dir>]",
 ];
-const CHECKS_USAGE: &[&str] =
-    &["tsk checks <task> set <n> open|passed|failed [--json] [--compact] [--state-dir <dir>]"];
+const CHECKS_USAGE: &[&str] = &[
+    "tsk checks <task> set <n> open|passed|failed [--json] [--compact] [--state-dir <dir>]",
+    "tsk checks <task> set <n>=<state>... [--json] [--compact] [--state-dir <dir>]",
+];
 const REPLY_USAGE: &[&str] =
     &["tsk reply <task> <text> [--send] [--json] [--compact] [--state-dir <dir>]"];
 const DISPATCH_USAGE: &[&str] = &[
@@ -371,6 +375,12 @@ pub fn add_help() -> CliOutput {
                         "--due <date>",
                         "the day it is due, as YYYY-MM-DD; no time of day",
                     ),
+                    ("--step <text>", "a step, in order; repeat for more"),
+                    (
+                        "--after <task>",
+                        "run after this task; repeat for more",
+                    ),
+                    ("--status open|ready", "the status it starts in (open)"),
                     (
                         "--file <path|->",
                         "read a JSON plan from a file, or - for stdin",
@@ -391,12 +401,13 @@ pub fn add_help() -> CliOutput {
             "tsk add -t \"Draft release notes\"".into(),
             "tsk add -t \"Buy milk\" --desk".into(),
             "tsk add -t \"Fix login timeout\" -p atlas --thread auth".into(),
+            "tsk add -t \"Ship it\" --step tests --after T12 --status ready".into(),
             "tsk add --file plan.json".into(),
             "cat plan.json | tsk add".into(),
         ],
         refusals: vec![
-            "empty-title, invalid-title, unknown-project, project-archived, unknown-base, invalid-due".into(),
-            "in a plan item: invalid-item, invalid-thread, invalid-assignee, invalid-after, invalid-due".into(),
+            "empty-title, invalid-title, unknown-project, project-archived, unknown-base, invalid-due, invalid-after, empty-step-text, invalid-step-text".into(),
+            "in a plan item: invalid-item, invalid-ref, invalid-thread, invalid-assignee, invalid-after, invalid-due, empty-step-text, invalid-step-text".into(),
         ],
         exit: exit_line(
             "every item created or already there",
@@ -541,6 +552,7 @@ pub fn added(result: FlagAddResult, json: bool) -> CliOutput {
             project,
             project_title,
             assignee,
+            shape,
         } if json => added_json(
             serde_json::json!({
                 "outcome": "created",
@@ -552,6 +564,7 @@ pub fn added(result: FlagAddResult, json: bool) -> CliOutput {
                 "assignee_kind": assignee.as_ref().map(|assignee| assignee.kind.name()),
             }),
             project_title,
+            &shape,
         ),
         FlagAddResult::Existing {
             id,
@@ -560,6 +573,7 @@ pub fn added(result: FlagAddResult, json: bool) -> CliOutput {
             project,
             project_title,
             assignee,
+            shape,
         } if json => added_json(
             serde_json::json!({
                 "outcome": "existing",
@@ -571,6 +585,7 @@ pub fn added(result: FlagAddResult, json: bool) -> CliOutput {
                 "assignee_kind": assignee.as_ref().map(|assignee| assignee.kind.name()),
             }),
             project_title,
+            &shape,
         ),
         FlagAddResult::Created {
             number,
@@ -591,10 +606,41 @@ pub fn added(result: FlagAddResult, json: bool) -> CliOutput {
     }
 }
 
-/// One add outcome as a JSON line, with `project_title` only when the project has one.
-fn added_json(mut value: serde_json::Value, project_title: Option<String>) -> String {
-    if let (Some(title), Some(object)) = (project_title, value.as_object_mut()) {
-        object.insert("project_title".into(), serde_json::json!(title));
+/// The steps a created or matched task holds, as `tsk list T12 --json` names them.
+fn added_steps(shape: &crate::cli::add::AddedShape) -> Vec<serde_json::Value> {
+    shape
+        .steps
+        .iter()
+        .map(|(short_id, text, done)| {
+            serde_json::json!({ "short_id": short_id, "text": text, "done": done })
+        })
+        .collect()
+}
+
+/// One add outcome as a JSON line, with `project_title` only when the project has one, and
+/// `status`, `after`, and `steps` only when the task is not a plain open task, so a plain add
+/// keeps its receipt byte for byte.
+fn added_json(
+    mut value: serde_json::Value,
+    project_title: Option<String>,
+    shape: &crate::cli::add::AddedShape,
+) -> String {
+    if let Some(object) = value.as_object_mut() {
+        if let Some(title) = project_title {
+            object.insert("project_title".into(), serde_json::json!(title));
+        }
+        if shape.status != HumanStatus::Open {
+            object.insert(
+                "status".into(),
+                serde_json::json!(status_name(shape.status)),
+            );
+        }
+        if !shape.after.is_empty() {
+            object.insert("after".into(), serde_json::json!(shape.after));
+        }
+        if !shape.steps.is_empty() {
+            object.insert("steps".into(), serde_json::json!(added_steps(shape)));
+        }
     }
     format!("{value}\n")
 }
@@ -1984,7 +2030,7 @@ fn path_segments(path: &str) -> Vec<String> {
 pub fn steps_help() -> CliOutput {
     help(HelpDoc {
         usage: lines(STEPS_USAGE),
-        purpose: "Add, toggle, rename, move, or remove one step on a task.".into(),
+        purpose: "Add, toggle, rename, move, or remove one step on a task, or check or uncheck several.".into(),
         groups: vec![
             group(
                 "Arguments",
@@ -2005,6 +2051,10 @@ pub fn steps_help() -> CliOutput {
                 &[
                     ("add", "add a step, at the bottom unless placed"),
                     ("toggle", "check or uncheck a step"),
+                    (
+                        "check, uncheck",
+                        "tick or untick each step named; safe to repeat",
+                    ),
                     ("rename", "replace a step's text"),
                     ("move", "move a step to a place"),
                     ("remove", "delete a step"),
@@ -2032,6 +2082,7 @@ pub fn steps_help() -> CliOutput {
             "tsk steps T12 add \"Write the failing test\"".into(),
             "tsk steps T12 add \"Reproduce it\" --before a3".into(),
             "tsk steps T12 toggle a3".into(),
+            "tsk steps T12 check a3 b7".into(),
             "tsk steps T12 rename a3 \"Write the failing test first\"".into(),
             "tsk steps T12 move a3 --first".into(),
         ],
@@ -2073,12 +2124,35 @@ pub fn compact_stdout(mut output: CliOutput) -> CliOutput {
 
 /// `tsk steps --json`: the action, the step after it, and the task's step counts.
 pub fn steps_json(result: &crate::cli::steps::StepsDone, compact: bool) -> CliOutput {
+    if let StepsResult::Checked { steps, done } = &result.action {
+        let steps: Vec<serde_json::Value> = steps
+            .iter()
+            .map(|(short_id, text)| {
+                serde_json::json!({ "short_id": short_id, "text": text, "done": done })
+            })
+            .collect();
+        return CliOutput {
+            stdout: receipt(
+                serde_json::json!({
+                    "number": result.number,
+                    "action": if *done { "check" } else { "uncheck" },
+                    "steps": steps,
+                    "steps_done": result.steps_done,
+                    "steps_total": result.steps_total,
+                }),
+                compact,
+            ),
+            stderr: String::new(),
+            code: 0,
+        };
+    }
     let (action, short_id, text) = match &result.action {
         StepsResult::Added { short_id, text } => ("add", short_id, text),
         StepsResult::Toggled { short_id, text, .. } => ("toggle", short_id, text),
         StepsResult::Renamed { short_id, text } => ("rename", short_id, text),
         StepsResult::Moved { short_id, text, .. } => ("move", short_id, text),
         StepsResult::Removed { short_id, text } => ("remove", short_id, text),
+        StepsResult::Checked { .. } => unreachable!("check receipts return above"),
     };
     let mut step = serde_json::json!({ "short_id": short_id, "text": text });
     if let Some(done) = result.done {
@@ -2136,6 +2210,17 @@ pub fn steps(result: crate::cli::steps::StepsDone) -> CliOutput {
         StepsResult::Removed { short_id, text } => {
             format!("removed {short_id} {}\n", terminal_text(&text))
         }
+        StepsResult::Checked { steps, done } => steps
+            .iter()
+            .map(|(short_id, text)| {
+                format!(
+                    "{} {short_id} [{}] {}\n",
+                    if done { "checked" } else { "unchecked" },
+                    if done { "x" } else { " " },
+                    terminal_text(text)
+                )
+            })
+            .collect(),
     };
     CliOutput {
         stdout,
@@ -2195,7 +2280,7 @@ pub fn steps_rejected(error: StepsError, task: TaskAddress) -> CliOutput {
 pub fn checks_help() -> CliOutput {
     help(HelpDoc {
         usage: lines(CHECKS_USAGE),
-        purpose: "Mark one check of a task's open review round.".into(),
+        purpose: "Mark checks of a task's open review round.".into(),
         groups: vec![
             group(
                 "Arguments",
@@ -2204,6 +2289,10 @@ pub fn checks_help() -> CliOutput {
                     (
                         "<n>",
                         "the check's position, from 1, in tsk list <task> --json order",
+                    ),
+                    (
+                        "<n>=<state>",
+                        "one check and its state; several set together or not at all",
                     ),
                 ],
             ),
@@ -2226,6 +2315,7 @@ pub fn checks_help() -> CliOutput {
         examples: vec![
             "tsk checks T12 set 2 passed".into(),
             "tsk checks T12 set 1 failed".into(),
+            "tsk checks T12 set 1=passed 2=passed 3=failed".into(),
         ],
         refusals: vec!["unknown-task, soft-deleted-task, not-in-review, unknown-check".into()],
         exit: exit_line(
@@ -2256,6 +2346,50 @@ pub fn checks_json(result: &ChecksResult, compact: bool) -> CliOutput {
             }),
             compact,
         ),
+        stderr: String::new(),
+        code: 0,
+    }
+}
+
+/// `tsk checks T12 set 1=passed 2=failed --json`: each check set and every check after it.
+pub fn checks_many_json(result: &ChecksResult, compact: bool) -> CliOutput {
+    let set: Vec<serde_json::Value> = result
+        .set
+        .iter()
+        .map(|(position, _, state)| serde_json::json!({ "check": position, "state": state.name() }))
+        .collect();
+    let checks: Vec<serde_json::Value> = result
+        .checks
+        .iter()
+        .enumerate()
+        .map(|(index, (text, state))| {
+            serde_json::json!({ "index": index + 1, "text": text, "state": state.name() })
+        })
+        .collect();
+    CliOutput {
+        stdout: receipt(
+            serde_json::json!({ "number": result.number, "set": set, "checks": checks }),
+            compact,
+        ),
+        stderr: String::new(),
+        code: 0,
+    }
+}
+
+/// One `check <n> <state>: <text>` line per check the command set.
+pub fn checks_many(result: ChecksResult) -> CliOutput {
+    CliOutput {
+        stdout: result
+            .set
+            .iter()
+            .map(|(position, text, state)| {
+                format!(
+                    "check {position} {}: {}\n",
+                    state.name(),
+                    terminal_text(text)
+                )
+            })
+            .collect(),
         stderr: String::new(),
         code: 0,
     }
@@ -2657,7 +2791,10 @@ pub fn status_help() -> CliOutput {
             group(
                 "Arguments",
                 &[
-                    ("<task>", "a task number or UUID"),
+                    (
+                        "<task>...",
+                        "a task number or UUID; several change as one set",
+                    ),
                     (
                         "<status>",
                         "open, ready, started (or start), blocked, review, or done",
@@ -2673,6 +2810,11 @@ pub fn status_help() -> CliOutput {
                         "--force",
                         "start even though tasks it runs after are not done",
                     ),
+                    (
+                        "--reply <text>",
+                        "answer the open block or review in the same save; one task",
+                    ),
+                    ("--send", "with --reply: say whether the agent got it"),
                 ],
             ),
             group(
@@ -2730,6 +2872,8 @@ pub fn status_help() -> CliOutput {
         examples: vec![
             "tsk status T12 ready".into(),
             "tsk status T12 started --no-dispatch".into(),
+            "tsk status T12 T205 ready".into(),
+            "tsk status T12 started --reply \"Use the v2 endpoint\"".into(),
             "tsk status T12 done --merge".into(),
             "tsk status T12 blocked --why \"Which database?\" --option postgres".into(),
             "tsk status T12 blocked --why \"Needs the API\" --on T202".into(),
@@ -2737,6 +2881,7 @@ pub fn status_help() -> CliOutput {
         ],
         refusals: vec![
             "unknown-task, soft-deleted-task, text-too-long, invalid-blocker".into(),
+            "several tasks, or --reply: would-dispatch; --reply: not-blocked, empty-reply".into(),
             "started: after-not-done, agent-gone, other-host, needs-git-project, unknown-agent, agent-config, unknown-base, no-default-base, host-failed, unsafe-state-dir, and on Windows unsupported-platform".into(),
             "done --clean: the clean codes except not-dispatched and already-cleaned".into(),
             "done --merge: the --clean codes, not-dispatched, already-cleaned, gh-unavailable, no-pr, pr-not-open, pr-base-mismatch, merge-failed, merge-config".into(),
@@ -2875,6 +3020,145 @@ pub struct StatusExtras {
 
 /// `tsk status --json`: the task's status before and after, and what else the change did.
 pub fn status_json(result: &StatusResult, extras: StatusExtras, compact: bool) -> CliOutput {
+    CliOutput {
+        stdout: receipt(status_value(result, extras), compact),
+        stderr: String::new(),
+        code: 0,
+    }
+}
+
+/// `tsk status T12 T205 <status> --json`: one receipt per task, each with what its own done
+/// released and how its own delivery went.
+pub fn status_many_json(many: crate::cli::status::ManyStatus, compact: bool) -> CliOutput {
+    let values = many
+        .results
+        .iter()
+        .map(|result| {
+            status_value(
+                result,
+                StatusExtras {
+                    released: many
+                        .released
+                        .iter()
+                        .filter(|released| released.after == result.number)
+                        .map(|released| released.number)
+                        .collect(),
+                    no_launch: many
+                        .no_launch
+                        .iter()
+                        .find(|(number, _)| *number == result.number)
+                        .map(|(_, reason)| reason.to_string()),
+                    delivered: many
+                        .delivered
+                        .iter()
+                        .find(|(number, _)| *number == result.number)
+                        .map(|(_, line)| line.clone()),
+                    ..Default::default()
+                },
+            )
+        })
+        .collect();
+    let mut output = receipts(values, compact);
+    output.stderr = released_warning_lines(&many.released);
+    output
+}
+
+/// `tsk status T12 T205 <status>`: one row per task, its delivery or no-launch line under it,
+/// then what a done released.
+pub fn status_many(many: crate::cli::status::ManyStatus) -> CliOutput {
+    let mut output = joined(many.results.iter().map(|result| {
+        let mut output = status(result.clone());
+        if let Some((_, reason)) = many
+            .no_launch
+            .iter()
+            .find(|(number, _)| *number == result.number)
+        {
+            output.stdout.push_str(&format!("no launch: {reason}\n"));
+        }
+        if let Some((_, line)) = many
+            .delivered
+            .iter()
+            .find(|(number, _)| *number == result.number)
+        {
+            output.stdout.push_str(&terminal_text(line));
+            output.stdout.push('\n');
+        }
+        output
+    }));
+    if let Some(line) = crate::dispatch::released_message(&many.released) {
+        output.stdout.push_str(&terminal_text(&line));
+        output.stdout.push('\n');
+    }
+    output.stderr = released_warning_lines(&many.released);
+    output
+}
+
+fn released_warning_lines(released: &[crate::dispatch::Released]) -> String {
+    crate::dispatch::released_warnings(released)
+        .into_iter()
+        .map(|warning| terminal_text(&format!("tsk status: warning: {warning}\n")))
+        .collect()
+}
+
+/// `tsk status T12 started --reply "…"`: the reply, the start, and how the replies went out.
+pub fn status_replied(
+    result: &StatusResult,
+    reply: crate::cli::status::StartReply,
+    json: bool,
+    compact: bool,
+) -> CliOutput {
+    if json {
+        let mut value = status_value(
+            result,
+            StatusExtras {
+                no_launch: reply.no_launch.map(str::to_string),
+                delivered: reply.delivered.clone(),
+                ..Default::default()
+            },
+        );
+        value["reply"] = serde_json::json!({
+            "kind": if reply.review { "review" } else { "block" },
+            "by": reply.by,
+        });
+        if let Some(outcome) = &reply.send {
+            value["sent"] = matches!(outcome, crate::cli::reply::SendOutcome::Sent { .. }).into();
+            value["send_note"] = outcome.line().into();
+        }
+        return CliOutput {
+            stdout: receipt(value, compact),
+            stderr: String::new(),
+            code: 0,
+        };
+    }
+    let mut stdout = format!(
+        "replied T{} as {} {}\n",
+        result.number,
+        terminal_text(&crate::domain::display_name(&reply.by)),
+        terminal_text(&result.title)
+    );
+    stdout.push_str(&status(result.clone()).stdout);
+    if let Some(reason) = reply.no_launch {
+        stdout.push_str(&format!("no launch: {reason}\n"));
+    }
+    match (&reply.delivered, &reply.send) {
+        (Some(line), _) => {
+            stdout.push_str(&terminal_text(line));
+            stdout.push('\n');
+        }
+        (None, Some(outcome)) => {
+            stdout.push_str(&terminal_text(&outcome.line()));
+            stdout.push('\n');
+        }
+        (None, None) => {}
+    }
+    CliOutput {
+        stdout,
+        stderr: String::new(),
+        code: 0,
+    }
+}
+
+fn status_value(result: &StatusResult, extras: StatusExtras) -> serde_json::Value {
     let mut value = serde_json::json!({
         "number": result.number,
         "status": status_name(result.status),
@@ -2895,11 +3179,7 @@ pub fn status_json(result: &StatusResult, extras: StatusExtras, compact: bool) -
     if let Some(clean) = extras.clean {
         value["clean"] = clean;
     }
-    CliOutput {
-        stdout: receipt(value, compact),
-        stderr: String::new(),
-        code: 0,
-    }
+    value
 }
 
 pub fn status(result: StatusResult) -> CliOutput {
@@ -2941,6 +3221,14 @@ pub fn status_rejected(error: StatusError, task: TaskAddress) -> CliOutput {
             format!("after-not-done: {waiting}; --force starts it anyway"),
             1,
         ),
+        StatusError::WouldDispatch(assignee) => (
+            format!(
+                "would-dispatch: starting {} launches @{}'s agent; start it on its own, or add --no-dispatch",
+                task.display(),
+                terminal_text(&assignee)
+            ),
+            1,
+        ),
         StatusError::AgentGone(assignee) => (
             format!(
                 "agent-gone: @{} is no longer running for {}; --again relaunches it, --no-dispatch only sets the status",
@@ -2976,7 +3264,13 @@ pub fn edit_help() -> CliOutput {
         usage: lines(EDIT_USAGE),
         purpose: "Change a task's title, notes, assignee, thread, dispatch base, due date, the tasks it runs after, or who its open block or review waits on. Scope stays as it is.".into(),
         groups: vec![
-            group("Arguments", &[("<task>", "a task number or UUID")]),
+            group(
+                "Arguments",
+                &[(
+                    "<task>...",
+                    "a task number or UUID; several take --assignee, --unassign, --base, --clear-base, --after, --clear-after, and --on, as one set",
+                )],
+            ),
             group(
                 "Options",
                 &[
@@ -3038,6 +3332,7 @@ pub fn edit_help() -> CliOutput {
             "tsk edit T12 --assignee claude --base main".into(),
             "tsk edit T12 --thread auth".into(),
             "tsk edit T205 --after T202 --after T12".into(),
+            "tsk edit T12 T205 --assignee claude".into(),
             "tsk edit T12 --on coordinator".into(),
         ],
         refusals: vec![
@@ -3071,6 +3366,30 @@ fn person_line(number: u64, assignee: Option<&crate::domain::Assignee>) -> Strin
 /// `tsk edit --json`: the fields the command set, the title and status, and each set field's
 /// value after the edit. Notes are named, not repeated.
 pub fn edited_json(result: &EditResult, updated: &[&str], compact: bool) -> CliOutput {
+    CliOutput {
+        stdout: receipt(edited_value(result, updated), compact),
+        stderr: String::new(),
+        code: 0,
+    }
+}
+
+/// `tsk edit T12 T205 --json`: one receipt per task.
+pub fn edited_many_json(results: &[EditResult], updated: &[&str], compact: bool) -> CliOutput {
+    receipts(
+        results
+            .iter()
+            .map(|result| edited_value(result, updated))
+            .collect(),
+        compact,
+    )
+}
+
+/// `tsk edit T12 T205`: one row per task.
+pub fn edited_many(results: Vec<EditResult>) -> CliOutput {
+    joined(results.into_iter().map(edited))
+}
+
+fn edited_value(result: &EditResult, updated: &[&str]) -> serde_json::Value {
     let after = &result.after;
     let mut value = serde_json::json!({
         "number": result.number,
@@ -3090,11 +3409,7 @@ pub fn edited_json(result: &EditResult, updated: &[&str], compact: bool) -> CliO
         };
         value[*field] = field_value;
     }
-    CliOutput {
-        stdout: receipt(value, compact),
-        stderr: String::new(),
-        code: 0,
-    }
+    value
 }
 
 pub fn edited(result: EditResult) -> CliOutput {
@@ -3332,11 +3647,17 @@ pub fn archive_help(verb: &str) -> CliOutput {
     };
     help(HelpDoc {
         usage: vec![format!(
-            "tsk {verb} <task> [--json] [--compact] [--state-dir <dir>]"
+            "tsk {verb} <task>... [--json] [--compact] [--state-dir <dir>]"
         )],
         purpose: purpose.into(),
         groups: vec![
-            group("Arguments", &[("<task>", "a task number or UUID")]),
+            group(
+                "Arguments",
+                &[(
+                    "<task>...",
+                    "a task number or UUID; several change as one set",
+                )],
+            ),
             group(
                 "Options",
                 &[("--state-dir <dir>", "use another board store")],
@@ -3349,14 +3670,18 @@ pub fn archive_help(verb: &str) -> CliOutput {
                 ],
             ),
         ],
-        examples: vec![format!("tsk {verb} T12"), format!("tsk {antiverb} T12")],
+        examples: vec![
+            format!("tsk {verb} T12"),
+            format!("tsk {verb} T12 T205"),
+            format!("tsk {antiverb} T12"),
+        ],
         refusals: vec!["unknown-task, soft-deleted-task".into()],
         exit: exit_line(success, Some("unknown or deleted task"), true),
     })
 }
 
 pub fn archive_usage(verb: &str, reason: &str) -> CliOutput {
-    let usage = format!("tsk {verb} <task> [--json] [--compact] [--state-dir <dir>]");
+    let usage = format!("tsk {verb} <task>... [--json] [--compact] [--state-dir <dir>]");
     usage_error(verb, reason, &[usage.as_str()])
 }
 
@@ -3478,6 +3803,45 @@ pub fn archived_json(result: &ArchiveResult, compact: bool) -> CliOutput {
     }
 }
 
+/// Several tasks' receipts as one JSON array, in the order given.
+fn receipts(values: Vec<serde_json::Value>, compact: bool) -> CliOutput {
+    CliOutput {
+        stdout: receipt(serde_json::Value::Array(values), compact),
+        stderr: String::new(),
+        code: 0,
+    }
+}
+
+/// Lines of several outputs, one after the other.
+fn joined(outputs: impl IntoIterator<Item = CliOutput>) -> CliOutput {
+    let mut joined = CliOutput {
+        stdout: String::new(),
+        stderr: String::new(),
+        code: 0,
+    };
+    for output in outputs {
+        joined.stdout.push_str(&output.stdout);
+        joined.stderr.push_str(&output.stderr);
+    }
+    joined
+}
+
+/// `tsk archive T12 T205 --json`: one receipt per task.
+pub fn archived_many_json(results: &[ArchiveResult], compact: bool) -> CliOutput {
+    receipts(
+        results
+            .iter()
+            .map(|result| serde_json::json!({ "number": result.number, "archived": result.archived }))
+            .collect(),
+        compact,
+    )
+}
+
+/// `tsk archive T12 T205`: one row per task.
+pub fn archived_many(results: Vec<ArchiveResult>, verb: &str) -> CliOutput {
+    joined(results.into_iter().map(|result| archived(result, verb)))
+}
+
 pub fn archived(result: ArchiveResult, verb: &str) -> CliOutput {
     // The row reads in the past tense: `archived T7 title` / `unarchived T7 title`.
     let past = if verb == "archive" {
@@ -3565,6 +3929,12 @@ pub fn rejected(error: AddError) -> CliOutput {
         }
         AddError::UnknownBase(detail) => (format!("unknown-base: {}", terminal_text(detail)), 1),
         AddError::InvalidDue(detail) => (format!("invalid-due: {}", terminal_text(detail)), 1),
+        AddError::InvalidAfter(detail) => (format!("invalid-after: {}", terminal_text(detail)), 1),
+        AddError::InvalidStepText => (
+            "invalid-step-text: a --step contains control characters".into(),
+            1,
+        ),
+        AddError::EmptyStepText => ("empty-step-text: a --step is empty".into(), 1),
         AddError::AgentConfig(detail) => (detail.clone(), 2),
         AddError::Store(detail) => (detail.clone(), 3),
         other => (other.code().into(), 1),

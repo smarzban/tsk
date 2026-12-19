@@ -18,22 +18,23 @@ tsk skill owns every command.
 1. **Ask for grants once:** merge, push, machine changes, test files, credentials. Record each;
    never infer one.
 2. **Plan.** One task per unit of work; check its premise against the code. Run tasks in parallel
-   only when their files barely overlap, and tell each builder what the other owns.
+   only when their files barely overlap, and tell each builder what the other owns. With tsk, one
+   `tsk add` plan links them by `"ref"`.
 3. **Brief** into the task ([below](#the-brief)). Notes are the user's: ask "append or replace?".
 4. **Start a builder**, one fresh session per task in its own worktree and branch. With tsk in
    Herdr or Rex, set the assignee and base, then start the task: dispatch makes the worktree,
-   the workspace or tab, and the agent. In Rex keep builders in your session
+   its workspace or tab, and the agent. In Rex keep builders in your session
    (`rex window new -s "${REX_BLOCK:-$REX_SESSION}" … --focus=false`), else start it yourself.
    The prompt points at the brief: "T12: read `tsk list T12 --json`." Then read its pane: a
    dialog can swallow a prompt.
 5. **Wait on a signal.** With tsk the builder sets `review` (`--on` you) or `blocked`: poll
-   `tsk list T12 --json --compact`. Answer with `tsk reply T12 "…" --send`. Without tsk, have it
-   message you.
+   `tsk list T12 --json --compact`. Answer and restart: `tsk status T12 started --reply "…"`.
+   Without tsk, have it message you.
 6. **Review gate** on every pull request ([below](#review-gate)).
 7. **Live test** it the way its user would ([below](#live-test)).
 8. **Hand over:** `tsk edit T12 --on you` once both pass.
 9. **Merge** only with a grant; with tsk the user merges from the board. Never set done unasked.
-10. **Clean up** after every merge: `tsk clean T12` for a dispatched task, else close the session,
+10. **Clean up** after every merge: `tsk clean T12` if it was dispatched, else close the session,
     `git worktree remove`, `git branch -D`.
 11. **Report** ([below](#talking-to-the-user)) and refresh `HANDOFF.md`.
 
@@ -50,33 +51,33 @@ A question only the user can answer blocks that task; move on. New bugs become t
 ## Review gate
 
 1. An independent reviewer in a fresh session, with named focus areas. Never review your own
-   builder's work when a reviewer exists.
+   builder's work if a reviewer exists.
 2. Keep security, data loss, wrong public writes, main-path breakage, and anything cheap. Drop
    rare low-impact races, pure coverage asks, and unused paths. One-line reason each.
-3. The builder fixes the kept list; the reviewer verifies. At most three passes, then list what
-   remains.
+3. The builder fixes the kept list; the reviewer verifies. At most three passes, then list the
+   rest.
 4. Rebase a branch that predates a merge before its review counts.
 
 ## Live test
 
-- Tests and builds are the ticket, not the proof. Run the real feature on the real system, or
-  watch it run; a builder's "it works" is a claim.
+- Tests and builds are not proof. Run or watch the real feature on the real system; a builder's
+  "it works" is a claim.
 - Cover the main path, key failures, and what must not change. Keep the evidence in the pull
-  request or the task.
+  request or task.
 - If end to end cannot run, say what blocks it, and block or leave it unmerged.
 
 ## Unattended runs
 
-Before the user leaves, ask in one batch for access, admin-only settings, decisions, limits, and
-test environments, and probe each access once. While away, block on questions, hold anything
+Before the user leaves, ask in one batch for access, settings, decisions, limits, and test
+setups, and probe each access once. While away, block on questions, hold anything
 irreversible or outward-facing, and keep `HANDOFF.md` current.
 
 ## Talking to the user
 
 - Short, with tables; lead with what changed and what you need.
 - Say what was tested, what was not, and what you dropped and why.
-- A decision: problem, proposal, one recommendation, then the question. Show the state first.
-- Put their commands and clicks last. Blocked by a permission: stop and explain.
+- A decision: the state, the problem, one recommendation, then the question.
+- Put their steps last. Blocked by a permission: stop and explain.
 
 ## Durable state
 
