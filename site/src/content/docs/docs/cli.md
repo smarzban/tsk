@@ -348,15 +348,15 @@ Waits until a task that a `tsk list` filter matches changes, then prints what ch
 
 ```text
 tsk watch --once [-p <project> | --desk | --all] [--thread <name> | --no-thread] [--assignee <name>] [--open | --ready | --done | --archived] [--status <list>] [--needs-you | --in-motion] [--on <who>] [-q <words>] [--immediate] [--timeout <secs>] [--interval-ms <ms>] [--json] [--compact] [--fields <keys>] [--state-dir <dir>]
-tsk watch --once <task>... [--timeout <secs>] [--interval-ms <ms>] [--json] [--compact] [--fields <keys>] [--state-dir <dir>]
+tsk watch --once <task>... [--status <list>] [--needs-you | --in-motion] [--on <who>] [-q <words>] [--immediate] [--timeout <secs>] [--interval-ms <ms>] [--json] [--compact] [--fields <keys>] [--state-dir <dir>]
 ```
 
-The [scope](#scope) and filter flags pick tasks exactly as in [list](#list). With task addresses it watches only those tasks.
+The [scope](#scope) and filter flags pick tasks exactly as in [list](#list). With task addresses it watches only those tasks, and `--status`, `--needs-you`, `--in-motion`, `--on`, or `-q` narrow them.
 
 | Flag | Meaning |
 | --- | --- |
 | `--once` | Required. Print the first change, then exit |
-| `--immediate` | If tasks already match, print them at once as `matched` instead of waiting |
+| `--immediate` | If tasks already match, print them at once as `matched` instead of waiting. With a task address it needs a filter |
 | `--timeout <secs>` | Give up after this many seconds, `0` to `3600`. Default `240` |
 | `--interval-ms <ms>` | Check the board every `ms`, `1` to `1000`. By default checks start 100 ms apart and slow to one a second while the board is quiet |
 | `--json` | One JSON object instead of text |
@@ -393,11 +393,17 @@ tsk watch --once --json --compact --all --needs-you --immediate
 
 A timeout prints `{"event":"timeout"}`. Edits to tasks outside the filter never end a watch.
 
+To wait for an agent's hand-back, run the same watch again after each timeout. `--immediate` with a filter catches a change made between two watches:
+
+```sh
+tsk watch T12 --once --json --needs-you --immediate
+```
+
 These are usage errors (exit 2), printed before any wait:
 
 - no `--once`
 - `--count`, `--summary`, `--format`, `--limit`, `--offset`, `--group`, `--sort`, `--include`, `--deleted`, or `--since`
-- `--immediate` with a task address, or an unknown task address
+- `--immediate` with a task address and no filter, or an unknown task address
 - a `--timeout` or `--interval-ms` out of range, or an unknown `--fields` key
 - any flag combination `list` refuses
 

@@ -303,7 +303,7 @@ fn watch_refuses_bad_input_before_waiting() {
         ),
         (
             &["watch", "--once", "T1", "--immediate"],
-            "--immediate cannot be used with a task operand",
+            "--immediate with a task operand needs --status",
         ),
         (
             &["watch", "--once", "--json", "--fields", "number,bogus"],
@@ -341,4 +341,115 @@ fn watch_help_is_listed_and_dash_h_matches() {
     assert_eq!(long, help(&["tsk", "help", "watch"]));
     assert!(long.stdout.contains("--timeout <secs>") && long.stdout.contains("(240)"));
     assert!(tsk_tui::cli::presenter::top_level_help().contains("  watch    "));
+}
+
+/// The numbers an `--immediate --json` watch prints, or none on a timeout.
+fn immediate_numbers(dir: &Path, args: &[&str]) -> Vec<u64> {
+    let mut argv = vec![
+        "watch",
+        "--once",
+        "--json",
+        "--immediate",
+        "--timeout",
+        "0",
+        "--fields",
+        "number",
+    ];
+    argv.extend_from_slice(args);
+    let output = tsk(dir, &argv);
+    assert_eq!(output.code, 0, "{args:?}: {output:?}");
+    let value: serde_json::Value = serde_json::from_str(&output.stdout).expect("JSON");
+    value["tasks"]
+        .as_array()
+        .map(|tasks| {
+            tasks
+                .iter()
+                .map(|task| task["number"].as_u64().expect("number"))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// A rerun after a timeout must still see a task that reached the state it waits for in
+/// between: with a filter, the operand form takes `--immediate`.
+#[test]
+fn a_task_operand_with_a_filter_reports_a_state_reached_before_the_watch() {
+    let dir = desk();
+    ok(&dir, &["status", "T1", "review", "--done", "built"]);
+    let without = tsk(&dir, &["watch", "--once", "T1", "--timeout", "0"]);
+    assert_eq!(without.stdout, "timeout\n");
+    assert_eq!(
+        immediate_numbers(&dir, &["T1", "--status", "blocked,review"]),
+        [1]
+    );
+    assert!(immediate_numbers(&dir, &["T2", "--status", "blocked,review"]).is_empty());
+
+    // Without --immediate the filter makes the operand's arrival an `added`.
+    let watch = watcher(
+        &dir,
+        &["T2", "--status", "blocked,review", "--timeout", "5"],
+    );
+    ok(&dir, &["status", "T2", "blocked", "--why", "which way?"]);
+    assert_eq!(
+        changed(watch.wait().expect("wait")),
+        [(ChangeKind::Added, 2, "blocked".into())]
+    );
+}
+
+#[test]
+fn scope_and_filter_flags_pick_tasks_as_list_does() {
+    let dir = desk();
+    let project = state_dir().join("atlas");
+    std::fs::create_dir_all(&project).expect("project dir");
+    let project = project.to_string_lossy().into_owned();
+    ok(
+        &dir,
+        &[
+            "add",
+            "-t",
+            "Gamma",
+            "-p",
+            &project,
+            "--thread",
+            "release",
+            "--assignee",
+            "me",
+        ],
+    );
+    ok(&dir, &["status", "T2", "blocked", "--why", "which way?"]);
+    for (args, expected) in [
+        (&["--all"][..], &[1, 2, 3][..]),
+        (&["--desk"], &[1, 2]),
+        (&["-p", project.as_str()], &[3]),
+        (&["-p", "atlas"], &[3]),
+        (&["--all", "--thread", "release"], &[3]),
+        (&["--all", "--assignee", "me"], &[3]),
+        (&["--all", "--status", "blocked"], &[2]),
+        (&["--all", "--needs-you"], &[2]),
+        (&["--all", "--on", "you"], &[2]),
+        (&["--all", "--in-motion"], &[]),
+        (&["--all", "-q", "gamma"], &[3]),
+    ] {
+        assert_eq!(immediate_numbers(&dir, args), expected, "{args:?}");
+    }
+}
+
+#[test]
+fn an_ambiguous_project_refuses_and_an_unreadable_store_exits_3() {
+    let dir = desk();
+    let root = state_dir();
+    for side in ["a", "b"] {
+        let project = root.join(side).join("site");
+        std::fs::create_dir_all(&project).expect("project dir");
+        ok(&dir, &["add", "-t", side, "-p", &project.to_string_lossy()]);
+    }
+    let output = tsk(&dir, &["watch", "--once", "-p", "site", "--timeout", "0"]);
+    assert_eq!(output.code, 1, "{output:?}");
+    assert!(output.stderr.starts_with("tsk watch: unknown-project: "));
+
+    let broken = state_dir();
+    std::fs::write(broken.join("tsk.json"), "{ not json").expect("write store");
+    let output = tsk(&broken, &["watch", "--once", "--all", "--timeout", "0"]);
+    assert_eq!(output.code, 3, "{output:?}");
+    assert!(output.stderr.starts_with("tsk watch: "), "{output:?}");
 }

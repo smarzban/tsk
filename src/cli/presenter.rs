@@ -162,7 +162,7 @@ const PROJECT_USAGE: &[&str] = &[
 const TRASH_USAGE: &[&str] = &["tsk trash restore <task> [--state-dir <dir>]"];
 const WATCH_USAGE: &[&str] = &[
     "tsk watch --once [-p <project> | --desk | --all] [--thread <name> | --no-thread] [--assignee <name>] [--open | --ready | --done | --archived] [--status <list>] [--needs-you | --in-motion] [--on <who>] [-q <words>] [--immediate] [--timeout <secs>] [--interval-ms <ms>] [--json] [--compact] [--fields <keys>] [--state-dir <dir>]",
-    "tsk watch --once <task>... [--timeout <secs>] [--interval-ms <ms>] [--json] [--compact] [--fields <keys>] [--state-dir <dir>]",
+    "tsk watch --once <task>... [--status <list>] [--needs-you | --in-motion] [--on <who>] [-q <words>] [--immediate] [--timeout <secs>] [--interval-ms <ms>] [--json] [--compact] [--fields <keys>] [--state-dir <dir>]",
 ];
 const BACKUP_USAGE: &[&str] = &[
     "tsk backup setup [--repo <name>] [--state-dir <dir>]",
@@ -3628,7 +3628,7 @@ pub fn watch_help() -> CliOutput {
                 "Arguments",
                 &[(
                     "<task>...",
-                    "task numbers or UUIDs: watch only these; takes no scope or filter flag",
+                    "task numbers or UUIDs: watch only these; takes filters but no scope flag",
                 )],
             ),
             group(
@@ -3644,7 +3644,7 @@ pub fn watch_help() -> CliOutput {
                     ("--once", "required: print one change, then exit"),
                     (
                         "--immediate",
-                        "if tasks already match, print them at once as matched",
+                        "if tasks already match, print them at once as matched; with a task, needs a filter",
                     ),
                     (
                         "--timeout <secs>",
@@ -3676,7 +3676,7 @@ pub fn watch_help() -> CliOutput {
         examples: vec![
             "tsk watch --once --json --all --needs-you".into(),
             "tsk watch --once --json --compact --all --needs-you --immediate".into(),
-            "tsk watch --once --json T12 --fields number,status".into(),
+            "tsk watch --once --json T12 --needs-you --immediate".into(),
             "tsk watch --once --all --status review --timeout 600".into(),
         ],
         refusals: vec!["unknown-project: a -p name shared by two or more projects".into()],

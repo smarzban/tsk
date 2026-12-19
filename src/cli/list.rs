@@ -306,12 +306,17 @@ pub struct ListResult {
 
 /// Parse `tsk list` arguments, including argv0 and the `list` subcommand.
 pub fn parse(args: &[String]) -> Result<ListInput, String> {
-    parse_verb(args, "list")
+    parse_verb(args, "list", false)
 }
 
 /// Parse list's scope, filter and output flags for `verb`, which reads them as `list` does
-/// and names itself in refusals.
-pub(crate) fn parse_verb(args: &[String], verb: &str) -> Result<ListInput, String> {
+/// and names itself in refusals. `operand_filters` lets task operands take the row filters
+/// (`--status`, `--needs-you`, `--in-motion`, `--on`, `--search`), as `watch` does.
+pub(crate) fn parse_verb(
+    args: &[String],
+    verb: &str,
+    operand_filters: bool,
+) -> Result<ListInput, String> {
     if args.get(1).map(String::as_str) != Some(verb) {
         return Err(format!("expected {verb} command"));
     }
@@ -590,7 +595,7 @@ pub(crate) fn parse_verb(args: &[String], verb: &str) -> Result<ListInput, Strin
     {
         return Err("--group project and --sort project need --all".into());
     }
-    validate_agent_flags(&mut input, json, format)?;
+    validate_agent_flags(&mut input, json, format, operand_filters)?;
     Ok(input)
 }
 
@@ -845,6 +850,7 @@ fn validate_agent_flags(
     input: &mut ListInput,
     json: bool,
     format: Option<ListFormat>,
+    operand_filters: bool,
 ) -> Result<(), String> {
     input.output.format = match (json, format) {
         (true, Some(ListFormat::Tsv | ListFormat::Human)) => {
@@ -893,7 +899,9 @@ fn validate_agent_flags(
         || input.since.is_some()
         || input.limit.is_some()
         || input.offset.is_some();
-    if direct && filtered {
+    let row_filtered_only =
+        input.since.is_none() && input.limit.is_none() && input.offset.is_none();
+    if direct && filtered && !(operand_filters && row_filtered_only) {
         return Err(
             "task operand cannot be used with --status, --needs-you, --in-motion, --on, --search, --since, --limit, or --offset"
                 .into(),
@@ -1009,7 +1017,7 @@ pub fn run(input: ListInput) -> Result<Vec<ListResult>, ListError> {
 }
 
 /// The tasks a parsed list input matches in `domain`, in listed order, each with its row:
-/// the addressed tasks that exist, or the scope's filtered rows. `scope` comes from
+/// the addressed tasks that exist and pass the row filters, or the scope's filtered rows. `scope` comes from
 /// [`resolve_scope`].
 pub(crate) fn matching_rows<'a>(
     input: &ListInput,
@@ -1026,6 +1034,7 @@ pub(crate) fn matching_rows<'a>(
             .map(|task| &**task)
     };
     if !input.tasks.is_empty() {
+        let filters = RowFilters::of(input);
         return Ok(input
             .tasks
             .iter()
@@ -1035,6 +1044,7 @@ pub(crate) fn matching_rows<'a>(
                     .iter()
                     .find(|task| !task.is_notice() && address.matches(task))
             })
+            .filter(|task| filters.admits(task, domain.tasks()))
             .map(|task| (&**task, row_for(task, domain)))
             .collect());
     }

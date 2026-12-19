@@ -94,7 +94,7 @@ pub fn parse(args: &[String]) -> Result<WatchInput, String> {
         }
         index += 1;
     }
-    let list = list::parse_verb(&rest, "watch")?;
+    let list = list::parse_verb(&rest, "watch", true)?;
     let input = WatchInput {
         help: list.help,
         list,
@@ -108,8 +108,17 @@ pub fn parse(args: &[String]) -> Result<WatchInput, String> {
     if !once {
         return Err("--once is required: watch prints one change, then exits".into());
     }
-    if input.immediate && !input.list.tasks.is_empty() {
-        return Err("--immediate cannot be used with a task operand".into());
+    let row_filter = input.list.statuses.is_some()
+        || input.list.needs_you
+        || input.list.in_motion
+        || input.list.on.is_some()
+        || input.list.search.is_some();
+    // Addressed tasks always match without a filter, so `--immediate` would always fire.
+    if input.immediate && !input.list.tasks.is_empty() && !row_filter {
+        return Err(
+            "--immediate with a task operand needs --status, --needs-you, --in-motion, --on, or --search"
+                .into(),
+        );
     }
     if let Some(fields) = &input.list.output.fields {
         crate::cli::presenter::check_watch_fields(fields)?;
