@@ -580,8 +580,8 @@ impl BoardModel {
             form.steps.cursor = selected_step_cursor;
             form.steps.add_selected = false;
             form.task_snapshot = saved_snapshot.map(Box::new);
+            self.set_page(PageFocus::View);
         }
-        self.ui.set_page(PageFocus::View);
         self.clear_message();
     }
 
@@ -653,7 +653,7 @@ impl BoardModel {
         form.editing = true;
         Self::set_form_focus(form, form.focus);
         let focus = PageFocus::from_form_parent(form);
-        self.ui.set_page(focus);
+        self.set_page(focus);
     }
 
     pub(in crate::ui::board) fn move_form_focus(&mut self, forward: bool) {
@@ -670,7 +670,7 @@ impl BoardModel {
         }
         Self::set_form_focus(form, form.focus);
         let focus = PageFocus::from_form_parent(form);
-        self.ui.set_page(focus);
+        self.set_page(focus);
     }
 
     /// Focus one already-painted field without reopening or rebinding the shared form.
@@ -689,7 +689,7 @@ impl BoardModel {
         }
         Self::set_form_focus(form, focus);
         let page_focus = PageFocus::from_form_parent(form);
-        self.ui.set_page(page_focus);
+        self.set_page(page_focus);
     }
 
     /// Toggle the selected task-page Thread control into or out of its text editor without
@@ -703,12 +703,10 @@ impl BoardModel {
         }
         match self.ui.surface {
             ActiveSurface::Page(PageFocus::Field(CaptureField::Thread, FieldState::Select)) => {
-                self.ui
-                    .set_page(PageFocus::Field(CaptureField::Thread, FieldState::Edit));
+                self.set_page(PageFocus::Field(CaptureField::Thread, FieldState::Edit));
             }
             ActiveSurface::Page(PageFocus::Field(CaptureField::Thread, FieldState::Edit)) => {
-                self.ui
-                    .set_page(PageFocus::Field(CaptureField::Thread, FieldState::Select));
+                self.set_page(PageFocus::Field(CaptureField::Thread, FieldState::Select));
             }
             _ => {}
         }
@@ -725,12 +723,10 @@ impl BoardModel {
         }
         match self.ui.surface {
             ActiveSurface::Page(PageFocus::Field(CaptureField::Due, FieldState::Select)) => {
-                self.ui
-                    .set_page(PageFocus::Field(CaptureField::Due, FieldState::Edit));
+                self.set_page(PageFocus::Field(CaptureField::Due, FieldState::Edit));
             }
             ActiveSurface::Page(PageFocus::Field(CaptureField::Due, FieldState::Edit)) => {
-                self.ui
-                    .set_page(PageFocus::Field(CaptureField::Due, FieldState::Select));
+                self.set_page(PageFocus::Field(CaptureField::Due, FieldState::Select));
             }
             _ => {}
         }
@@ -828,7 +824,7 @@ impl BoardModel {
             CaptureField::Assignee => form.select_current_assignee(),
             _ => unreachable!(),
         }
-        self.ui.set_page(PageFocus::Dropdown);
+        self.set_page(PageFocus::Dropdown);
     }
 
     pub(in crate::ui::board) fn close_form_dropdown(&mut self, apply: bool) -> bool {
@@ -843,7 +839,7 @@ impl BoardModel {
             _ => return false,
         }
         let focus = PageFocus::from_form_parent(form);
-        self.ui.set_page(focus);
+        self.set_page(focus);
         true
     }
 
@@ -880,7 +876,7 @@ impl BoardModel {
             _ => return false,
         }
         let focus = PageFocus::from_form_parent(form);
-        self.ui.set_page(focus);
+        self.set_page(focus);
         true
     }
 

@@ -281,7 +281,6 @@ impl BoardModel {
 
     pub(in crate::ui::board) fn close_base_picker(&mut self) -> Option<BasePickerTarget> {
         let picker = self.ui.close_picker()?;
-        self.ui.close_picker();
         picker.base_target
     }
 
@@ -544,7 +543,6 @@ impl BoardModel {
 
     pub(in crate::ui::board) fn close_after_picker(&mut self) -> Option<AfterPickerTarget> {
         let picker = self.ui.close_picker()?;
-        self.ui.close_picker();
         picker.after_target
     }
 
@@ -552,7 +550,6 @@ impl BoardModel {
     /// surface it opened over.
     pub(in crate::ui::board) fn close_assignee_picker(&mut self) -> Option<AssigneePickerTarget> {
         let picker = self.ui.close_picker()?;
-        self.ui.close_picker();
         picker.assignee_target
     }
 
@@ -617,7 +614,6 @@ impl BoardModel {
     /// opened over.
     pub(in crate::ui::board) fn close_on_picker(&mut self) -> Option<OnPickerTarget> {
         let picker = self.ui.close_picker()?;
-        self.ui.close_picker();
         picker.on_target
     }
 

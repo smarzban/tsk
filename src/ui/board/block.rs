@@ -1076,7 +1076,7 @@ pub(super) fn begin_reply(model: &mut BoardModel, prefill: &str, edit: Option<us
         return false;
     };
     form.block.reply = Some(editor);
-    model.ui.set_page(PageFocus::Reply);
+    model.set_page(PageFocus::Reply);
     model.clear_message();
     true
 }
@@ -1137,7 +1137,7 @@ fn close_reply(model: &mut BoardModel, page_target: Option<BlockTarget>) {
         form.block.reply = None;
         form.block.target = page_target;
         if model.ui.surface == super::model::ActiveSurface::Page(PageFocus::Reply) {
-            model.ui.set_page(PageFocus::View);
+            model.set_page(PageFocus::View);
         }
         return;
     }

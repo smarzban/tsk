@@ -572,7 +572,7 @@ pub(super) fn apply_stage_and_help(
                 return Ok(ArmResult::Handled(IntentOutcome::None));
             }
             if model.task_editing() {
-                model.ui.set_page(PageFocus::View);
+                model.set_page(PageFocus::View);
                 if model
                     .form
                     .as_ref()
@@ -617,7 +617,7 @@ pub(super) fn apply_stage_and_help(
                 return Ok(ArmResult::Handled(IntentOutcome::None));
             }
             if model.task_editing() {
-                model.ui.set_page(PageFocus::View);
+                model.set_page(PageFocus::View);
                 if !model
                     .form
                     .as_ref()
@@ -692,7 +692,6 @@ pub(super) fn apply_stage_and_help(
         }
         BoardIntent::OpenHelp => {
             let active_mode = model.input_mode();
-            let return_mode = model.ui.base_mode();
             model.close_command_surface();
             if !matches!(
                 active_mode,
@@ -700,7 +699,6 @@ pub(super) fn apply_stage_and_help(
             ) {
                 model.close_popup();
             }
-            let _ = return_mode;
             model.ui.open_help();
             Ok(ArmResult::Handled(IntentOutcome::None))
         }
@@ -840,7 +838,7 @@ pub(super) fn apply_stage_and_help(
                     );
                     form.block.trail_expanded = trail_expanded;
                     form.block.trail_open = trail_open;
-                    model.ui.set_page(PageFocus::View);
+                    model.set_page(PageFocus::View);
                     model.clear_message();
                     return Ok(ArmResult::Handled(IntentOutcome::None));
                 }

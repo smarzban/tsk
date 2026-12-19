@@ -24,7 +24,7 @@ pub(super) fn apply_form_focus(
         BoardIntent::FormFocusNext => {
             if model.ui.base_mode() == BoardInputMode::EditStep {
                 if model.park_rename_step_draft() {
-                    model.ui.set_page(PageFocus::View);
+                    model.set_page(PageFocus::View);
                     if !move_step_within_edit_group(model, true) {
                         select_add_step(model);
                     }
@@ -129,7 +129,7 @@ pub(super) fn apply_form_focus(
         BoardIntent::FormFocusPrev => {
             if model.ui.base_mode() == BoardInputMode::EditStep {
                 if model.park_rename_step_draft() {
-                    model.ui.set_page(PageFocus::View);
+                    model.set_page(PageFocus::View);
                     if !move_step_within_edit_group(model, false) {
                         model.focus_form_field(CaptureField::Notes);
                     }
@@ -440,8 +440,9 @@ pub(super) fn apply_form_edit(
                     // A direct board edit is a real edit session too, so its confirmed task
                     // page keeps step interaction available after the field saves.
                     form.editing = true;
-                    model.ui.set_page(PageFocus::from_form_parent(&form));
+                    let focus = PageFocus::from_form_parent(&form);
                     model.form = Some(form);
+                    model.set_page(focus);
                     enter_task_stage(model);
                     model.clear_message();
                 }
@@ -599,7 +600,7 @@ pub(super) fn apply_form_edit(
                 if capture {
                     if let Some(form) = model.form.as_ref() {
                         let focus = PageFocus::from_form_parent(form);
-                        model.ui.set_page(focus);
+                        model.set_page(focus);
                     }
                 }
                 return Ok(ArmResult::Handled(IntentOutcome::None));
@@ -635,7 +636,7 @@ pub(super) fn apply_form_edit(
                 if let (Some(form), Some(task)) = (model.form.as_mut(), saved) {
                     form.reset_field_to_saved(field, &task);
                 }
-                model.ui.set_page(PageFocus::View);
+                model.set_page(PageFocus::View);
                 model.clear_message();
                 return Ok(ArmResult::Handled(IntentOutcome::None));
             }
@@ -678,7 +679,7 @@ pub(super) fn apply_form_edit(
                 // next empty row, including an empty draft which stays on the line as a refusal.
                 if model.has_active_step_rename() {
                     if model.park_rename_step_draft() {
-                        model.ui.set_page(PageFocus::View);
+                        model.set_page(PageFocus::View);
                     }
                     return Ok(ArmResult::Handled(IntentOutcome::None));
                 }

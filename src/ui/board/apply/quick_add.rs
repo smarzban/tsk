@@ -183,9 +183,7 @@ pub(super) fn apply_quick_add(
             form.focus = CaptureField::Notes;
             form.select_current_scope();
             model.form = Some(form);
-            model
-                .ui
-                .set_page(PageFocus::Field(CaptureField::Notes, FieldState::Edit));
+            model.set_page(PageFocus::Field(CaptureField::Notes, FieldState::Edit));
             Ok(ArmResult::Handled(IntentOutcome::None))
         }
         BoardIntent::CancelQuickAdd => {

@@ -204,7 +204,7 @@ pub(super) fn open_task_page_on(domain: &DomainState, model: &mut BoardModel, id
         &model.agent_names,
     );
     model.form = Some(form);
-    model.ui.set_page(PageFocus::View);
+    model.set_page(PageFocus::View);
     model.clear_message();
 }
 

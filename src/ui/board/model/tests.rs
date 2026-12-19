@@ -1495,9 +1495,7 @@ fn dirty_project_preview_sync_reanchors_cursor_without_stale_domain() {
     form.editing = true;
     form.title.insert_char('!');
     right.form = Some(form);
-    right
-        .ui
-        .set_page(PageFocus::Field(CaptureField::Title, FieldState::Edit));
+    right.set_page(PageFocus::Field(CaptureField::Title, FieldState::Edit));
     assert!(model.has_unsaved_work());
 
     domain.soft_delete(alpha).expect("remove alpha");
@@ -1892,4 +1890,19 @@ fn characterisation_has_unsaved_work_under_help_search_and_list_picker() {
     model.open_assignee_picker(vec![id], None);
     assert_eq!(model.input_mode(), BoardInputMode::ListPicker);
     assert!(model.has_unsaved_work());
+}
+
+#[test]
+fn begin_save_recovery_preserves_proxy_flag() {
+    let mut model = BoardModel::from_tasks(Vec::new(), None);
+    model.begin_proxy_save_recovery("background failure");
+    assert!(model.shows_save_recovery_proxy());
+    assert!(!model.owns_save_recovery());
+
+    model.begin_save_recovery("second failure while proxy is up");
+    assert!(
+        model.shows_save_recovery_proxy(),
+        "re-entering begin_save_recovery must not turn a proxy recovery into an owner"
+    );
+    assert!(!model.owns_save_recovery());
 }

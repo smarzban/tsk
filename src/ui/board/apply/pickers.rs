@@ -469,9 +469,7 @@ pub(super) fn apply_list_pickers(
                     form.after = after;
                     form.focus = CaptureField::After;
                     form.editing = true;
-                    model
-                        .ui
-                        .set_page(PageFocus::Field(CaptureField::After, FieldState::Select));
+                    model.set_page(PageFocus::Field(CaptureField::After, FieldState::Select));
                 }
                 return Ok(ArmResult::Handled(IntentOutcome::None));
             }
@@ -590,9 +588,7 @@ pub(super) fn apply_list_pickers(
                     form.base = base;
                     form.focus = CaptureField::Base;
                     form.editing = true;
-                    model
-                        .ui
-                        .set_page(PageFocus::Field(CaptureField::Base, FieldState::Select));
+                    model.set_page(PageFocus::Field(CaptureField::Base, FieldState::Select));
                 }
                 return Ok(ArmResult::Handled(IntentOutcome::None));
             }

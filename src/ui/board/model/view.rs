@@ -877,7 +877,7 @@ impl BoardModel {
                 })
             });
             if self.form.is_some() {
-                self.ui.set_page(PageFocus::View);
+                self.set_page(PageFocus::View);
             } else {
                 self.ui.set_board();
             }

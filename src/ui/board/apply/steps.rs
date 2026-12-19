@@ -187,11 +187,12 @@ pub(super) fn select_add_step(model: &mut BoardModel) {
     if let Some(form) = model.form.as_mut() {
         form.steps.cursor = None;
         form.steps.add_selected = true;
-        model.ui.set_page(if form.is_task() {
+        let focus = if form.is_task() {
             PageFocus::View
         } else {
             PageFocus::CaptureSteps
-        });
+        };
+        model.set_page(focus);
     }
 }
 
@@ -209,7 +210,7 @@ pub(super) fn select_first_capture_step_or_add(model: &mut BoardModel) {
     } else if let Some(form) = model.form.as_mut() {
         form.steps.cursor = Some(0);
         form.steps.add_selected = false;
-        model.ui.set_page(PageFocus::CaptureSteps);
+        model.set_page(PageFocus::CaptureSteps);
     }
 }
 
@@ -226,7 +227,7 @@ pub(super) fn select_last_capture_step(model: &mut BoardModel) -> bool {
     if let Some(form) = model.form.as_mut() {
         form.steps.cursor = Some(index);
         form.steps.add_selected = false;
-        model.ui.set_page(PageFocus::CaptureSteps);
+        model.set_page(PageFocus::CaptureSteps);
     }
     true
 }
@@ -251,7 +252,7 @@ pub(super) fn move_capture_step_with_tab(model: &mut BoardModel, forward: bool) 
     if let Some(form) = model.form.as_mut() {
         form.steps.cursor = Some(next);
         form.steps.add_selected = false;
-        model.ui.set_page(PageFocus::CaptureSteps);
+        model.set_page(PageFocus::CaptureSteps);
     }
     true
 }
@@ -363,7 +364,7 @@ pub(super) fn page_step_delete(
         if let Some(cursor) = form.steps.cursor {
             steps_scroll_to_cursor(form, cursor);
         }
-        model.ui.set_page(PageFocus::View);
+        model.set_page(PageFocus::View);
         return Ok(PageStepDelete::Staged);
     }
     if form.steps.delete_mark != Some(index) {
@@ -411,7 +412,7 @@ pub(super) fn open_step_editor(model: &mut BoardModel, text: &str, rename: Optio
             .as_ref()
             .is_some_and(|editor| editor.rename == rename)
         {
-            model.ui.set_page(PageFocus::Step);
+            model.set_page(PageFocus::Step);
             model.clear_message();
             return;
         }
@@ -425,7 +426,7 @@ pub(super) fn open_step_editor(model: &mut BoardModel, text: &str, rename: Optio
             insert_after: None,
             refusal: None,
         });
-        model.ui.set_page(PageFocus::Step);
+        model.set_page(PageFocus::Step);
         model.clear_message();
     }
 }
@@ -481,7 +482,7 @@ pub(super) fn open_capture_pending_step_editor(model: &mut BoardModel, index: us
             insert_after: None,
             refusal: None,
         });
-        model.ui.set_page(PageFocus::Step);
+        model.set_page(PageFocus::Step);
         model.clear_message();
     }
 }
@@ -491,7 +492,7 @@ pub(super) fn close_step_editor(model: &mut BoardModel) {
         form.steps.pending_save = None;
         form.steps.editor = None;
     }
-    model.ui.set_page(PageFocus::View);
+    model.set_page(PageFocus::View);
     model.clear_message();
 }
 
@@ -575,10 +576,11 @@ pub(super) fn stage_capture_step(
             insert_after: None,
             refusal: None,
         });
-        model.ui.set_page(PageFocus::Step);
+        model.set_page(PageFocus::Step);
     } else {
         form.steps.editor = None;
-        model.ui.set_page(PageFocus::from_form_parent(form));
+        let focus = PageFocus::from_form_parent(form);
+        model.set_page(focus);
     }
     Ok(IntentOutcome::None)
 }

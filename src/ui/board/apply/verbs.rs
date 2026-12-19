@@ -135,7 +135,7 @@ pub(super) fn apply_verbs(
                 if capture {
                     if let Some(form) = model.form.as_ref() {
                         let focus = PageFocus::from_form_parent(form);
-                        model.ui.set_page(focus);
+                        model.set_page(focus);
                     }
                 }
                 return Ok(ArmResult::Handled(IntentOutcome::None));

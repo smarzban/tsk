@@ -158,7 +158,7 @@ impl BoardModel {
             form.editing = false;
             form.steps.editor = None;
             form.steps.add_selected = false;
-            self.ui.set_page(PageFocus::View);
+            self.set_page(PageFocus::View);
         } else if pending.reopen {
             // The rapid-capture loop: the in-place row reopens empty for the next step, its
             // mode never having left it. A positioned row follows the step it just added, so
@@ -206,7 +206,7 @@ impl BoardModel {
                 .task(task_id)
                 .and_then(|task| task.steps.iter().position(|step| step.id == pending.step));
             form.steps.add_selected = false;
-            self.ui.set_page(PageFocus::View);
+            self.set_page(PageFocus::View);
         }
         self.clear_message();
     }
@@ -227,7 +227,7 @@ impl BoardModel {
                 Some(form) => PageFocus::from_form_parent(form),
                 None => PageFocus::View,
             };
-            self.ui.set_page(focus);
+            self.set_page(focus);
             return true;
         }
         let Some(form) = self.form.as_mut() else {

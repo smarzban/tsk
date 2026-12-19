@@ -77,6 +77,7 @@ impl BoardModel {
     /// keep the first suspended notice, so a second failed Retry cannot lose it.
     pub fn begin_save_recovery(&mut self, error: &str) {
         self.close_help();
+        let proxy = self.ui.recovery.as_ref().is_some_and(|r| r.proxy);
         let mut suspended = self
             .ui
             .recovery
@@ -86,10 +87,7 @@ impl BoardModel {
             suspended = Some(notice);
             self.chrome.delete_expires_at = None;
         }
-        self.ui.recovery = Some(SaveRecoveryState {
-            proxy: false,
-            suspended,
-        });
+        self.ui.recovery = Some(SaveRecoveryState { proxy, suspended });
         self.set_message(format!("save failed: {error} · Retry or Cancel"));
     }
 
@@ -169,7 +167,9 @@ impl BoardModel {
                     form.task_snapshot = Some(Box::new(task));
                 }
                 self.hold_task_edit_save = false;
-                self.ui.set_page(PageFocus::View);
+                if self.form.is_some() {
+                    self.set_page(PageFocus::View);
+                }
                 self.clear_message();
             }
         }
@@ -193,7 +193,7 @@ impl BoardModel {
                 form.steps.pending_save = None;
                 form.steps.editor = None;
             }
-            self.ui.set_page(PageFocus::View);
+            self.set_page(PageFocus::View);
             self.clear_message();
         }
         cancelled_quick_add

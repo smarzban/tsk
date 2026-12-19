@@ -707,6 +707,32 @@ impl BoardModel {
         }
     }
 
+    /// Enter a task/capture page focus while asserting its required form state exists.
+    /// Returning to `QuickAdd` goes through `ui.set_quick_add()`, leaving a retained
+    /// capture form valid as a stash.
+    pub(in crate::ui::board) fn set_page(&mut self, focus: PageFocus) {
+        debug_assert!(
+            self.form.is_some(),
+            "PageFocus::{focus:?} requires an active BoardForm"
+        );
+        match focus {
+            PageFocus::Step => debug_assert!(
+                self.form
+                    .as_ref()
+                    .is_some_and(|form| form.steps.editor.is_some()),
+                "PageFocus::Step requires an active step editor"
+            ),
+            PageFocus::Reply => debug_assert!(
+                self.form
+                    .as_ref()
+                    .is_some_and(|form| form.block.reply.is_some()),
+                "PageFocus::Reply requires an active page reply editor"
+            ),
+            _ => {}
+        }
+        self.ui.set_page(focus);
+    }
+
     pub fn close_popup(&mut self) {
         if self.ui.recovery.is_some() {
             return;
