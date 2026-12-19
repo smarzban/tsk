@@ -1,0 +1,458 @@
+//! Backup target configuration: loading, validating, adding, removing, and sanitizing `config.toml`.
+
+use std::fs;
+use std::path::Path;
+
+use toml_edit::{DocumentMut, TableLike};
+
+use super::fnv1a;
+use super::redact::{redacted, shown_location, without_credentials};
+use super::schedule::{load_status, save_status, with_run_lock};
+
+/// Value every `[agent.<name>.env]` entry takes in a backed-up `config.toml`.
+pub const ENV_PLACEHOLDER: &str = "<not backed up>";
+
+/// Where a target writes. Git is the only kind; `kind` stays in the entry's grammar so
+/// another can be added without changing existing files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Git,
+}
+
+impl Kind {
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Git => "git",
+        }
+    }
+}
+
+/// How often a target is backed up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Every {
+    Save,
+    Daily,
+}
+
+impl Every {
+    pub const ALL: [Every; 2] = [Every::Save, Every::Daily];
+
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Save => "save",
+            Self::Daily => "daily",
+        }
+    }
+
+    pub fn parse(word: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|every| every.word() == word)
+    }
+
+    /// How often, for people: `every save` or `daily`.
+    pub fn phrase(self) -> &'static str {
+        match self {
+            Self::Save => "every save",
+            Self::Daily => "daily",
+        }
+    }
+}
+
+/// What started a background run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Trigger {
+    Save,
+    Open,
+}
+
+impl Trigger {
+    pub fn word(self) -> &'static str {
+        match self {
+            Self::Save => "save",
+            Self::Open => "open",
+        }
+    }
+
+    pub fn parse(word: &str) -> Option<Self> {
+        match word {
+            "save" => Some(Self::Save),
+            "open" => Some(Self::Open),
+            _ => None,
+        }
+    }
+}
+
+/// One `[[backup]]` entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Target {
+    pub kind: Kind,
+    /// The repository URL or path, as written in the entry.
+    pub location: String,
+    pub every: Every,
+}
+
+impl Target {
+    /// A target backed up on every save: the commit is local and quick, and the push runs in
+    /// the background child, coalesced so a burst of saves pushes at most twice.
+    pub fn new(location: String) -> Self {
+        Self {
+            kind: Kind::Git,
+            location,
+            every: Every::Save,
+        }
+    }
+
+    /// Identity in `backup-status.json`.
+    pub(super) fn key(&self) -> String {
+        format!("{}:{}", self.kind.word(), self.location)
+    }
+
+    /// Short stable id, naming a git target's clone.
+    pub(super) fn id(&self) -> String {
+        format!("{:016x}", fnv1a(self.key().as_bytes()))
+    }
+}
+
+/// Read the `[[backup]]` entries of `<state_dir>/config.toml`. A missing file or table is no
+/// targets. Only this table is validated, so a broken profile never blocks backups.
+pub fn load_targets(state_dir: &Path) -> Result<Vec<Target>, String> {
+    match crate::agents::read_config(state_dir) {
+        Ok(Some(content)) => parse_targets(&content),
+        Ok(None) => Ok(Vec::new()),
+        Err(error) => Err(format!("could not read config.toml: {error}")),
+    }
+}
+
+pub fn parse_targets(content: &str) -> Result<Vec<Target>, String> {
+    let document: DocumentMut = content
+        .parse()
+        .map_err(|error| format!("config.toml is malformed: {error}"))?;
+    let Some(item) = document.get("backup") else {
+        return Ok(Vec::new());
+    };
+    let entries =
+        backup_entries(item).ok_or("config.toml: backup must be a list of [[backup]] tables")?;
+    let mut targets = Vec::new();
+    for (index, table) in entries.into_iter().enumerate() {
+        let table =
+            table.ok_or_else(|| format!("config.toml: backup {} must be a table", index + 1))?;
+        targets.push(parse_target(index, table)?);
+    }
+    Ok(targets)
+}
+
+/// The entries of `backup` in both shapes the loader takes: `[[backup]]` tables, or an
+/// inline `backup = [{ … }]` list (`None` for an element that is not a table). `None` when
+/// `backup` is neither. The loader and [`sanitized_config`] both read through it, so a shape
+/// one accepts is never missed by the other.
+fn backup_entries(item: &toml_edit::Item) -> Option<Vec<Option<&dyn TableLike>>> {
+    if let Some(tables) = item.as_array_of_tables() {
+        return Some(
+            tables
+                .iter()
+                .map(|table| Some(table as &dyn TableLike))
+                .collect(),
+        );
+    }
+    let array = item.as_array()?;
+    Some(
+        array
+            .iter()
+            .map(|value| value.as_inline_table().map(|table| table as &dyn TableLike))
+            .collect(),
+    )
+}
+
+/// [`backup_entries`], writable, skipping elements that are not tables.
+fn backup_entries_mut(item: &mut toml_edit::Item) -> Vec<&mut dyn TableLike> {
+    if item.is_array_of_tables() {
+        return item
+            .as_array_of_tables_mut()
+            .into_iter()
+            .flat_map(|tables| tables.iter_mut())
+            .map(|table| table as &mut dyn TableLike)
+            .collect();
+    }
+    match item.as_array_mut() {
+        Some(array) => array
+            .iter_mut()
+            .filter_map(|value| value.as_inline_table_mut())
+            .map(|table| table as &mut dyn TableLike)
+            .collect(),
+        None => Vec::new(),
+    }
+}
+
+fn parse_target(index: usize, table: &dyn TableLike) -> Result<Target, String> {
+    let invalid = |message: String| format!("config.toml: [[backup]] {}: {message}", index + 1);
+    // Redact before quoting: an escape such as `\n` glued to a URL's scheme would hide its
+    // credentials from [`redacted`] once the error is shown.
+    let quoted = |text: &str| format!("{:?}", redacted(text));
+    let string = |key: &str| -> Result<Option<String>, String> {
+        match table.get(key) {
+            None => Ok(None),
+            Some(item) => item
+                .as_str()
+                .map(|value| Some(value.to_string()))
+                .ok_or_else(|| invalid(format!("{key} must be a string"))),
+        }
+    };
+    match string("kind")?.as_deref() {
+        None | Some("git") => {}
+        Some(other) => return Err(invalid(format!("kind {} is not git", quoted(other)))),
+    }
+    if let Some(key) = table
+        .iter()
+        .map(|(key, _)| key)
+        .find(|key| !["kind", "url", "every"].contains(key))
+    {
+        return Err(invalid(format!("unknown key {}", quoted(key))));
+    }
+    let location = string("url")?
+        .filter(|value| !value.trim().is_empty())
+        .ok_or_else(|| invalid("url is required".into()))?;
+    let mut target = Target::new(location);
+    if let Some(word) = string("every")? {
+        target.every = Every::parse(&word)
+            .ok_or_else(|| invalid(format!("every {} is not save or daily", quoted(&word))))?;
+    }
+    Ok(target)
+}
+
+/// What `tsk backup add` did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AddOutcome {
+    Added,
+    /// The target existed; its frequency changed.
+    Updated,
+    /// The target existed with this frequency already.
+    Unchanged,
+}
+
+/// Add a `[[backup]]` entry to `config.toml`, creating the file if needed and keeping every
+/// other line of it. An existing entry for the same target only has its `every` updated.
+pub fn add_target(
+    state_dir: &Path,
+    location: &str,
+    every: Option<Every>,
+) -> Result<(Target, AddOutcome), String> {
+    // Under the run lock, like a remove: two edits of config.toml never interleave, so
+    // neither drops the other's target.
+    with_run_lock(state_dir, true, || {
+        Ok(add_target_locked(state_dir, location, every))
+    })
+    .map_err(|error| error.to_string())
+    .and_then(|added| added)
+}
+
+fn add_target_locked(
+    state_dir: &Path,
+    location: &str,
+    every: Option<Every>,
+) -> Result<(Target, AddOutcome), String> {
+    let existing = load_targets(state_dir)?;
+    let content = crate::agents::read_config(state_dir)
+        .map_err(|error| format!("could not read config.toml: {error}"))?
+        .unwrap_or_default();
+    let mut document: DocumentMut = content
+        .parse()
+        .map_err(|error| format!("config.toml is malformed: {error}"))?;
+    if let Some(index) = existing
+        .iter()
+        .position(|target| target.location == location)
+    {
+        let mut target = existing[index].clone();
+        let Some(every) = every.filter(|every| *every != target.every) else {
+            return Ok((target, AddOutcome::Unchanged));
+        };
+        target.every = every;
+        let entry = document
+            .get_mut("backup")
+            .and_then(|item| item.as_array_of_tables_mut())
+            .and_then(|tables| tables.get_mut(index))
+            .ok_or("config.toml: write `every` by hand for an inline backup list")?;
+        entry["every"] = toml_edit::value(every.word());
+        write_document(state_dir, &document)?;
+        return Ok((target, AddOutcome::Updated));
+    }
+    let mut target = Target::new(location.to_string());
+    if let Some(every) = every {
+        target.every = every;
+    }
+    let mut table = toml_edit::Table::new();
+    table["url"] = toml_edit::value(location);
+    table["every"] = toml_edit::value(target.every.word());
+    match document.get_mut("backup") {
+        None => {
+            let mut tables = toml_edit::ArrayOfTables::new();
+            tables.push(table);
+            document.insert("backup", toml_edit::Item::ArrayOfTables(tables));
+        }
+        Some(item) => item
+            .as_array_of_tables_mut()
+            .ok_or("config.toml: add the target by hand to the inline backup list")?
+            .push(table),
+    }
+    write_document(state_dir, &document)?;
+    Ok((target, AddOutcome::Added))
+}
+
+/// Remove the `[[backup]]` entry `selector` names: its URL or path as written or as
+/// `tsk backup list` shows it, or its number there. Its status is forgotten; backups
+/// already pushed stay.
+pub fn remove_target(state_dir: &Path, selector: &str) -> Result<Target, String> {
+    // Under the run lock: a run reads its targets and saves its status under it, so it never
+    // pushes to this target afterwards or writes its status back.
+    with_run_lock(state_dir, true, || {
+        Ok(remove_target_locked(state_dir, selector))
+    })
+    .map_err(|error| error.to_string())
+    .and_then(|removed| removed)
+}
+
+fn remove_target_locked(state_dir: &Path, selector: &str) -> Result<Target, String> {
+    let targets = load_targets(state_dir)?;
+    let absolute = absolute_path(selector);
+    let exact = targets.iter().position(|target| {
+        target.location == selector
+            || absolute
+                .as_deref()
+                .is_some_and(|path| target.location == path)
+    });
+    let index = match selector
+        .parse::<usize>()
+        .ok()
+        .filter(|number| (1..=targets.len()).contains(number))
+        .map(|number| number - 1)
+        .or(exact)
+    {
+        Some(index) => index,
+        // As `tsk backup list` shows it: two targets that differ only in credentials look
+        // alike there, and removing either one silently would be a guess.
+        None => {
+            let shown: Vec<usize> = (0..targets.len())
+                .filter(|&index| shown_location(&targets[index].location) == selector)
+                .collect();
+            match shown.as_slice() {
+                [index] => *index,
+                [] => return Err(format!("no backup target {}", shown_location(selector))),
+                _ => {
+                    return Err(format!(
+                        "{} names {} targets; remove one by its number in tsk backup list, or its full URL",
+                        shown_location(selector),
+                        shown.len()
+                    ))
+                }
+            }
+        }
+    };
+    let content = crate::agents::read_config(state_dir)
+        .map_err(|error| format!("could not read config.toml: {error}"))?
+        .unwrap_or_default();
+    let mut document: DocumentMut = content
+        .parse()
+        .map_err(|error| format!("config.toml is malformed: {error}"))?;
+    let tables = document
+        .get_mut("backup")
+        .and_then(|item| item.as_array_of_tables_mut())
+        .ok_or("config.toml: remove the target by hand from the inline backup list")?;
+    tables.remove(index);
+    if tables.is_empty() {
+        document.remove("backup");
+    }
+    write_document(state_dir, &document)?;
+    let removed = targets[index].clone();
+    let mut status = load_status(state_dir);
+    status.targets.remove(&removed.key());
+    let _ = save_status(state_dir, &status);
+    Ok(removed)
+}
+
+fn write_document(state_dir: &Path, document: &DocumentMut) -> Result<(), String> {
+    crate::agents::write_config(state_dir, &document.to_string())
+        .map_err(|error| format!("could not write config.toml: {error}"))
+}
+
+/// `path` made absolute against the working directory, when it names an existing directory
+/// (a local repository), so the target works from any directory.
+pub fn absolute_path(path: &str) -> Option<String> {
+    let path = Path::new(path);
+    if !path.is_dir() {
+        return None;
+    }
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir().ok()?.join(path)
+    };
+    let absolute = fs::canonicalize(&absolute).unwrap_or(absolute);
+    absolute.to_str().map(plain_path)
+}
+
+/// A Windows verbatim path (`\\?\C:\…`, `\\?\UNC\server\share\…`), as `canonicalize`
+/// returns, in its ordinary spelling (`C:\…`, `\\server\share\…`), which git and people
+/// can use. Any other path, including a verbatim one with no drive or UNC form, is unchanged.
+pub fn plain_path(path: &str) -> String {
+    if let Some(rest) = path.strip_prefix(r"\\?\UNC\") {
+        return format!(r"\\{rest}");
+    }
+    if let Some(rest) = path.strip_prefix(r"\\?\") {
+        let bytes = rest.as_bytes();
+        let drive = bytes.len() >= 2
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && (bytes.len() == 2 || bytes[2] == b'\\');
+        if drive {
+            return rest.to_string();
+        }
+    }
+    path.to_string()
+}
+
+/// `config.toml` as a backup pushes it: every value of every `[agent.<name>.env]` table
+/// replaced by [`ENV_PLACEHOLDER`] (the keys stay, so a restore shows what to fill in), under a
+/// comment saying so. A file that does not parse is not pushed at all, since its secrets
+/// cannot be found.
+pub fn sanitized_config(content: &str) -> Option<String> {
+    let mut document: DocumentMut = content.parse().ok()?;
+    if let Some(agents) = document
+        .get_mut("agent")
+        .and_then(|item| item.as_table_like_mut())
+    {
+        for (_, profile) in agents.iter_mut() {
+            let Some(env) = profile
+                .as_table_like_mut()
+                .and_then(|profile| profile.get_mut("env"))
+                .and_then(|env| env.as_table_like_mut())
+            else {
+                continue;
+            };
+            for (_, value) in env.iter_mut() {
+                let decor = value.as_value().map(|v| v.decor().clone());
+                *value = toml_edit::value(ENV_PLACEHOLDER);
+                if let (Some(decor), Some(v)) = (decor, value.as_value_mut()) {
+                    *v.decor_mut() = decor;
+                }
+            }
+        }
+    }
+    // A token written into a target's URL (`https://user:token@host/…`) is removed, in
+    // either shape the loader takes.
+    if let Some(backups) = document.get_mut("backup") {
+        for table in backup_entries_mut(backups) {
+            let stripped = table
+                .get("url")
+                .and_then(|url| url.as_str())
+                .and_then(without_credentials);
+            if let (Some(stripped), Some(url)) = (stripped, table.get_mut("url")) {
+                let decor = url.as_value().map(|v| v.decor().clone());
+                *url = toml_edit::value(stripped);
+                if let (Some(decor), Some(v)) = (decor, url.as_value_mut()) {
+                    *v.decor_mut() = decor;
+                }
+            }
+        }
+    }
+    Some(format!(
+        "# Backed up by tsk. Values under [agent.<name>.env] and credentials in backup URLs\n# are never pushed: env values read \"{ENV_PLACEHOLDER}\" here. Fill them in by\n# hand after copying a profile over.\n{document}"
+    ))
+}
