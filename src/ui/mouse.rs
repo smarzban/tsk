@@ -3,10 +3,12 @@
 use std::io::{self, stdout, Write};
 
 use crossterm::event::{
-    DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
-    KeyModifiers, KeyboardEnhancementFlags, MouseButton, MouseEvent, MouseEventKind,
-    PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
+    DisableBracketedPaste, EnableBracketedPaste, KeyModifiers, KeyboardEnhancementFlags,
+    MouseButton, MouseEvent, MouseEventKind, PopKeyboardEnhancementFlags,
+    PushKeyboardEnhancementFlags,
 };
+#[cfg(windows)]
+use crossterm::event::{DisableMouseCapture, EnableMouseCapture};
 use crossterm::execute;
 use crossterm::terminal::{supports_keyboard_enhancement, EnterAlternateScreen};
 use ratatui::layout::{Position, Rect};
@@ -91,9 +93,44 @@ pub(crate) fn requested_terminal_input(
     requested
 }
 
+/// Mouse reporting without any-motion tracking: presses, releases, wheel, and motion only
+/// while a button is held (`?1002h`), in SGR coordinates. crossterm's `EnableMouseCapture`
+/// also sends `?1003h`, which reports every pointer move over the pane.
+#[cfg(not(windows))]
+pub(crate) const MOUSE_CAPTURE_ON: &str = "\x1b[?1000h\x1b[?1002h\x1b[?1015h\x1b[?1006h";
+
+/// The inverse of [`MOUSE_CAPTURE_ON`], in reverse order.
+#[cfg(not(windows))]
+pub(crate) const MOUSE_CAPTURE_OFF: &str = "\x1b[?1006l\x1b[?1015l\x1b[?1002l\x1b[?1000l";
+
+fn enable_mouse_capture(out: &mut impl Write) -> io::Result<()> {
+    #[cfg(not(windows))]
+    {
+        out.write_all(MOUSE_CAPTURE_ON.as_bytes())?;
+        out.flush()
+    }
+    // Windows turns capture on through the console API, never an escape sequence.
+    #[cfg(windows)]
+    {
+        execute!(out, EnableMouseCapture)
+    }
+}
+
+fn disable_mouse_capture(out: &mut impl Write) -> io::Result<()> {
+    #[cfg(not(windows))]
+    {
+        out.write_all(MOUSE_CAPTURE_OFF.as_bytes())?;
+        out.flush()
+    }
+    #[cfg(windows)]
+    {
+        execute!(out, DisableMouseCapture)
+    }
+}
+
 fn enable_capability(out: &mut impl Write, capability: TerminalInputCapability) -> io::Result<()> {
     match capability {
-        TerminalInputCapability::MouseCapture => execute!(out, EnableMouseCapture),
+        TerminalInputCapability::MouseCapture => enable_mouse_capture(out),
         TerminalInputCapability::BracketedPaste => execute!(out, EnableBracketedPaste),
         TerminalInputCapability::KeyboardProtocol => execute!(
             out,
@@ -104,7 +141,7 @@ fn enable_capability(out: &mut impl Write, capability: TerminalInputCapability) 
 
 fn disable_capability(out: &mut impl Write, capability: TerminalInputCapability) -> io::Result<()> {
     match capability {
-        TerminalInputCapability::MouseCapture => execute!(out, DisableMouseCapture),
+        TerminalInputCapability::MouseCapture => disable_mouse_capture(out),
         TerminalInputCapability::BracketedPaste => execute!(out, DisableBracketedPaste),
         TerminalInputCapability::KeyboardProtocol => execute!(out, PopKeyboardEnhancementFlags),
     }
@@ -1224,6 +1261,33 @@ mod terminal_input_tests {
             let push = written.find("\x1b[>1u").expect("push keyboard flags");
             assert!(screen < pop && pop < push, "{written:?}");
         }
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn mouse_capture_skips_any_motion_and_drop_undoes_exactly_what_it_set() {
+        let mut out = Vec::new();
+        let mut guard = enable_terminal_input_on(&mut out, false).expect("enable");
+        let enabled = String::from_utf8(guard.take_written()).expect("utf8");
+        assert!(
+            enabled.starts_with("\x1b[?1000h\x1b[?1002h\x1b[?1015h\x1b[?1006h"),
+            "{enabled:?}"
+        );
+        assert!(
+            !enabled.contains("?1003"),
+            "no any-motion tracking: {enabled:?}"
+        );
+        guard.restore().expect("restore");
+        let restored = String::from_utf8(guard.take_written()).expect("utf8");
+        assert!(restored.contains(MOUSE_CAPTURE_ON), "{restored:?}");
+        assert!(!restored.contains("?1003"), "{restored:?}");
+        drop(guard);
+        let disabled = String::from_utf8(out).expect("utf8");
+        assert!(
+            disabled.ends_with("\x1b[?1006l\x1b[?1015l\x1b[?1002l\x1b[?1000l"),
+            "mouse off last, in reverse: {disabled:?}"
+        );
+        assert!(!disabled.contains("?1003"), "{disabled:?}");
     }
 
     #[test]

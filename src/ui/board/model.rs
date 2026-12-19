@@ -1079,6 +1079,13 @@ struct CachedDefaultBranch {
 }
 
 impl DefaultBranchCache {
+    /// Whether a lookup is still running: its answer changes the painted footer when it lands.
+    fn loading(&self) -> bool {
+        self.0
+            .try_lock()
+            .map_or(true, |cache| cache.values().any(|entry| entry.loading))
+    }
+
     fn invalidate(&self, project: &Path) {
         if let Ok(mut cache) = self.0.try_lock() {
             cache.remove(project);
@@ -1398,6 +1405,10 @@ pub struct BoardModel {
     /// Whether the last app-boundary presentation was wide enough to paint a split frame.
     /// A parked preview keeps its session while input returns to the painted index.
     pub(super) frame_wide: Cell<bool>,
+    /// Set when work outside an input event changed what the board paints: a landed
+    /// background result, an expired notice, or a merge from disk. The event loop takes it
+    /// to decide whether the next frame needs a paint.
+    pub(super) repaint_requested: Cell<bool>,
     /// A fixed clock for every age the board paints; `None` reads the wall clock. Tests and
     /// goldens pin it so no frame depends on today's date.
     clock: Option<SystemTime>,
@@ -2445,6 +2456,7 @@ impl BoardModel {
             right_seat: None,
             preview_seat: false,
             frame_wide: Cell::new(true),
+            repaint_requested: Cell::new(false),
             mouse_press: None,
             mouse_press_scroll: None,
             list_scroll: Cell::new(0),
@@ -2835,6 +2847,14 @@ impl BoardModel {
     /// preview's): tasks outside a git repository move to the skipped rows. A card left with
     /// nothing to launch closes with the refusal, keeping the marks. True when anything changed.
     pub fn poll_dispatch_checks(&mut self) -> bool {
+        let changed = self.poll_dispatch_checks_inner();
+        if changed {
+            self.request_repaint();
+        }
+        changed
+    }
+
+    fn poll_dispatch_checks_inner(&mut self) -> bool {
         let nested = self
             .right_seat
             .as_deref_mut()
@@ -2878,6 +2898,14 @@ impl BoardModel {
     /// project preview's). A check whose card was closed is dropped with it, so a late result
     /// never reaches another prompt.
     pub fn poll_cleanup_check(&mut self) -> bool {
+        let changed = self.poll_cleanup_check_inner();
+        if changed {
+            self.request_repaint();
+        }
+        changed
+    }
+
+    fn poll_cleanup_check_inner(&mut self) -> bool {
         let nested = self
             .right_seat
             .as_deref_mut()
@@ -3352,6 +3380,7 @@ impl BoardModel {
     ///
     /// Replace task snapshot from domain (after mutation) and reanchor selection by id.
     pub fn sync_from_domain(&mut self, state: &DomainState) {
+        self.request_repaint();
         // Capture the prior visible order before the snapshot is replaced, so reanchoring
         // can still see where the selection used to live. Project rows are derived from task
         // order, so the cursor needs a path anchor as well: an arriving project above it must
@@ -5573,6 +5602,14 @@ impl BoardModel {
     /// Apply completed branch lookup on the event loop, including idle redraw ticks.
     /// Cancelled and superseded generations cannot overwrite a newly opened picker.
     pub fn poll_base_picker_results(&mut self) -> bool {
+        let changed = self.poll_base_picker_results_inner();
+        if changed {
+            self.request_repaint();
+        }
+        changed
+    }
+
+    fn poll_base_picker_results_inner(&mut self) -> bool {
         let results = match self.base_picker_results.try_lock() {
             Ok(mut mailbox) => std::mem::take(&mut *mailbox),
             Err(_) => return false,
@@ -7600,6 +7637,14 @@ impl BoardModel {
     /// Show what a finished release check found, and start the next one once a day has
     /// passed. Returns whether the notice changed.
     pub fn poll_update_check(&mut self) -> bool {
+        let changed = self.poll_update_check_inner();
+        if changed {
+            self.request_repaint();
+        }
+        changed
+    }
+
+    fn poll_update_check_inner(&mut self) -> bool {
         let Some(notice) = self
             .update_check
             .as_ref()
@@ -7662,10 +7707,9 @@ impl BoardModel {
 
     /// Drop an ephemeral status line whose TTL has elapsed. Sticky messages are untouched;
     /// a stashed sticky under a toast is restored.
-    pub fn expire_ephemeral_message(&mut self) {
+    pub fn expire_ephemeral_message(&mut self) -> bool {
         if self.project_right_seat_focused() {
-            self.input_target_mut().expire_ephemeral_message();
-            return;
+            return self.input_target_mut().expire_ephemeral_message();
         }
         if self
             .message_expires_at
@@ -7673,7 +7717,10 @@ impl BoardModel {
         {
             self.message = self.message_restore.take();
             self.message_expires_at = None;
+            self.request_repaint();
+            return true;
         }
+        false
     }
 
     /// Title carried by the visible delete recovery notice, if one is armed.
@@ -7705,16 +7752,51 @@ impl BoardModel {
 
     /// Take a delete recovery notice down once its few seconds have passed. The footer's
     /// undo seat is untouched: it follows the undo entry, not the notice.
-    pub fn expire_delete_notice(&mut self) {
-        if let Some(right) = self.right_seat.as_deref_mut() {
-            right.expire_delete_notice();
-        }
+    pub fn expire_delete_notice(&mut self) -> bool {
+        let nested = self
+            .right_seat
+            .as_deref_mut()
+            .is_some_and(BoardModel::expire_delete_notice);
         if self
             .delete_notice_expires_at
             .is_some_and(|deadline| Instant::now() >= deadline)
         {
             self.clear_delete_notice();
+            self.request_repaint();
+            return true;
         }
+        nested
+    }
+
+    /// Ask the event loop for a paint: something outside an input event changed the frame.
+    pub fn request_repaint(&self) {
+        self.repaint_requested.set(true);
+    }
+
+    /// Take the repaint request of this board and its project preview, clearing both.
+    pub fn take_repaint_request(&self) -> bool {
+        let own = self.repaint_requested.replace(false);
+        let nested = self
+            .right_seat
+            .as_deref()
+            .is_some_and(BoardModel::take_repaint_request);
+        own || nested
+    }
+
+    /// Work in flight whose landing the event loop applies on its own, without an input event:
+    /// a cleanup or merge, a marked-set dispatch, a quit waiting on them, or a lookup whose
+    /// answer the frame paints. While it runs, every tick paints.
+    pub fn background_busy(&self) -> bool {
+        self.cleanup_running()
+            || self.merge_running()
+            || self.bulk_dispatch_running()
+            || self.quitting_after_cleanup()
+            || self.base_picker_lookup_running()
+            || self.default_branches.loading()
+            || self
+                .right_seat
+                .as_deref()
+                .is_some_and(BoardModel::background_busy)
     }
 
     /// Put back the undo hint the failed mutation's sync dropped. Call before syncing the
