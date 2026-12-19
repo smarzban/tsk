@@ -9,6 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
+use crate::app::worker_hub::{WorkerEvent, WorkerWaker};
 use crate::fsperm;
 
 const UPDATE_FILE: &str = "update.json";
@@ -173,6 +174,8 @@ pub struct UpdateCheck {
     /// The real release check honours `suppress_background_fetch`; a stub fetch always runs.
     live: bool,
     state: Arc<Mutex<CheckState>>,
+    /// Wakes the board when a check lands.
+    waker: WorkerWaker,
 }
 
 #[derive(Debug, Default)]
@@ -200,7 +203,14 @@ impl UpdateCheck {
             fetch,
             live,
             state: Arc::default(),
+            waker: WorkerWaker::none(),
         }
+    }
+
+    /// Wake the board through `waker` when a background check lands.
+    pub fn waking(mut self, waker: WorkerWaker) -> Self {
+        self.waker = waker;
+        self
     }
 
     /// `Some` when the notice should be (re)set: a check landed, or the cache came due and
@@ -249,7 +259,7 @@ impl UpdateCheck {
             .in_flight = true;
         let dir = self.dir.clone();
         let fetch = self.fetch;
-        let landing = Landing(Arc::clone(&self.state));
+        let landing = Landing(Arc::clone(&self.state), self.waker.clone());
         let _ = std::thread::Builder::new()
             .name(UPDATE_CHECK_THREAD.to_string())
             .spawn(move || {
@@ -261,13 +271,15 @@ impl UpdateCheck {
 
 /// Flags the check as landed when its thread ends, a panic included, so the board stops
 /// waiting on it and reads the cache again.
-struct Landing(Arc<Mutex<CheckState>>);
+struct Landing(Arc<Mutex<CheckState>>, WorkerWaker);
 
 impl Drop for Landing {
     fn drop(&mut self) {
         let mut state = self.0.lock().unwrap_or_else(|p| p.into_inner());
         state.in_flight = false;
         state.landed = true;
+        drop(state);
+        self.1.wake(WorkerEvent::UpdateCheck);
     }
 }
 

@@ -11,6 +11,7 @@ use std::time::{Duration, Instant, SystemTime};
 use ratatui::layout::Position;
 use uuid::Uuid;
 
+use crate::app::worker_hub::{WorkerEvent, WorkerWaker};
 use crate::context::InvocationSnapshot;
 use crate::domain::{
     Assignee, BlockKey, BlockKind, BlockOn, DomainState, HumanStatus, Task, TaskScope, UndoEntry,
@@ -1146,6 +1147,8 @@ struct DefaultBranchCache {
     /// Set by a lookup thread when it publishes a name: the painted label may have changed,
     /// so the board repaints once even when the lookup lands while it is idle.
     landed: Arc<AtomicBool>,
+    /// Wakes the board's loop when a lookup lands.
+    waker: WorkerWaker,
 }
 
 #[derive(Debug, Clone)]
@@ -1158,6 +1161,7 @@ struct CachedDefaultBranch {
 
 impl DefaultBranchCache {
     /// Whether a lookup is still running: its answer changes the painted footer when it lands.
+    #[cfg(test)]
     fn loading(&self) -> bool {
         self.entries
             .try_lock()
@@ -1201,6 +1205,7 @@ impl DefaultBranchCache {
         if let Some(request) = request {
             let shared = Arc::clone(&self.entries);
             let landed = Arc::clone(&self.landed);
+            let waker = self.waker.clone();
             std::thread::spawn(move || {
                 let name = crate::git_base::default_branch_name(&path)
                     .unwrap_or_else(|| "default".to_string());
@@ -1215,6 +1220,7 @@ impl DefaultBranchCache {
                         landed.store(true, AtomicOrdering::Release);
                     }
                 }
+                waker.wake(WorkerEvent::BranchLookup);
             });
         }
         cached.unwrap_or_else(|| "default".to_string())
@@ -1373,6 +1379,8 @@ pub struct BoardModel {
     pub(super) update_notice: Option<String>,
     /// The full board's release check; quick capture and the right seat carry none.
     pub(super) update_check: Option<crate::update::UpdateCheck>,
+    /// Wakes the board's loop when work this board started off it lands.
+    pub(super) worker_waker: WorkerWaker,
     /// Title of the task the last soft-delete removed, captured at delete time.
     ///
     /// Transient presentation only: it is never persisted, and it is the whole of the delete
@@ -2510,6 +2518,7 @@ impl BoardModel {
             message: None,
             update_notice: None,
             update_check: None,
+            worker_waker: WorkerWaker::none(),
             delete_notice: None,
             delete_notice_count: None,
             delete_notice_label: None,
@@ -3809,6 +3818,7 @@ impl BoardModel {
         right.update_notice = self.update_notice.clone();
         right.bulk_dispatch = self.bulk_dispatch.clone();
         right.cleanup_run = self.cleanup_run.clone();
+        right.attach_worker_waker(self.worker_waker.clone());
         right.seed_selection();
         self.right_seat = Some(Box::new(right));
         true
@@ -5640,6 +5650,7 @@ impl BoardModel {
         }
         let mailbox = Arc::clone(&self.base_picker_results);
         let workers = Arc::clone(&self.base_picker_workers);
+        let waker = self.worker_waker.clone();
         std::thread::spawn(move || {
             let branches = crate::git_base::list_branches_with_warning(&project);
             let default =
@@ -5663,6 +5674,7 @@ impl BoardModel {
                     }
                 }
             }
+            waker.wake(WorkerEvent::BranchLookup);
         });
     }
 
@@ -7720,7 +7732,26 @@ impl BoardModel {
     }
 
     pub fn set_update_check(&mut self, check: Option<crate::update::UpdateCheck>) {
-        self.update_check = check;
+        self.update_check = check.map(|check| check.waking(self.worker_waker.clone()));
+    }
+
+    /// Wake the loop through `waker` when this board's lookups or its release check land, and
+    /// its project preview's.
+    pub fn attach_worker_waker(&mut self, waker: WorkerWaker) {
+        self.default_branches.waker = waker.clone();
+        self.update_check = self
+            .update_check
+            .take()
+            .map(|check| check.waking(waker.clone()));
+        if let Some(right) = self.right_seat.as_deref_mut() {
+            right.attach_worker_waker(waker.clone());
+        }
+        self.worker_waker = waker;
+    }
+
+    /// What wakes the loop for work this board starts off it.
+    pub fn worker_waker(&self) -> WorkerWaker {
+        self.worker_waker.clone()
     }
 
     /// Show what a finished release check found, and start the next one once a day has
@@ -7882,22 +7913,6 @@ impl BoardModel {
             .as_deref()
             .is_some_and(BoardModel::take_repaint_request);
         own || nested
-    }
-
-    /// Work in flight whose landing the event loop applies on its own, without an input event:
-    /// a cleanup or merge, a marked-set dispatch, a quit waiting on them, or a lookup whose
-    /// answer the frame paints. While it runs, every tick paints.
-    pub fn background_busy(&self) -> bool {
-        self.cleanup_running()
-            || self.merge_running()
-            || self.bulk_dispatch_running()
-            || self.quitting_after_cleanup()
-            || self.base_picker_lookup_running()
-            || self.default_branches.loading()
-            || self
-                .right_seat
-                .as_deref()
-                .is_some_and(BoardModel::background_busy)
     }
 
     /// Put back the undo hint the failed mutation's sync dropped. Call before syncing the

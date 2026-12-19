@@ -8,6 +8,7 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use crate::agents::{AgentProfiles, MergeMethod, RenderContext};
+use crate::app::worker_hub::{WorkerEvent, WorkerWaker};
 use crate::domain::{AgentHost, Dispatch, DomainState, HumanStatus, Task, TaskScope};
 
 mod host;
@@ -1176,6 +1177,8 @@ pub struct SystemDispatchHost {
     /// Set for the length of one batch dispatch or bulk cleanup: what it learned of each
     /// repository once.
     probes: Option<RepoProbeCache>,
+    /// Tells the board that work this host runs off its event loop landed.
+    waker: WorkerWaker,
 }
 
 /// [`SystemDispatchHost::merged`].
@@ -1194,7 +1197,14 @@ impl SystemDispatchHost {
             merged: MergedPrs::default(),
             delete_on_merge: std::sync::Arc::default(),
             probes: None,
+            waker: WorkerWaker::none(),
         }
+    }
+
+    /// Wake the board through `waker` whenever work this host runs off its event loop lands.
+    pub fn waking(mut self, waker: WorkerWaker) -> Self {
+        self.waker = waker;
+        self
     }
 
     /// A clone for one batch, sharing a fresh [`RepoProbeCache`].
@@ -1624,6 +1634,7 @@ impl DispatchHost for SystemDispatchHost {
         let check = MergeCheck::default();
         let job = check.clone();
         let (project, dispatch) = (project.to_path_buf(), dispatch.clone());
+        let waker = self.waker.clone();
         std::thread::spawn(move || {
             let fetched = crate::git_base::fetch_remote(&project, &remote);
             let failure = fetched.err().map(|reason| (remote, reason));
@@ -1637,6 +1648,7 @@ impl DispatchHost for SystemDispatchHost {
                     unreachable_remote: None,
                 },
             });
+            waker.wake(WorkerEvent::MergeCheck);
         });
         Some(check)
     }
@@ -1819,17 +1831,22 @@ impl DispatchHost for SystemDispatchHost {
         }
         let (job, mut host) = (probe.clone(), self.clone());
         let (project, branch) = (project.to_path_buf(), branch.to_string());
-        std::thread::spawn(move || job.complete(pr::probe(&mut host, &project, &branch)));
+        std::thread::spawn(move || {
+            job.complete(pr::probe(&mut host, &project, &branch));
+            host.waker.wake(WorkerEvent::PullRequest);
+        });
         probe
     }
 
     fn begin_merges(&mut self, job: pr::MergeJob, rows: Vec<MergeRow>, method: MergeMethod) {
         let mut host = self.clone();
+        job.wake_with(self.waker.clone());
         std::thread::spawn(move || pr::run_merge_job(&job, &rows, method, &mut host));
     }
 
     fn begin_cleanup(&mut self, job: CleanupJob, plan: Vec<CleanupPlanRow>, host_kind: HostKind) {
         let host = self.for_batch();
+        job.wake_with(self.waker.clone());
         std::thread::spawn(move || {
             let rows = (0..plan.len()).collect::<Vec<_>>();
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -2216,6 +2233,7 @@ impl DispatchHost for SystemDispatchHost {
         let host = self.for_batch();
         let batch = LaunchBatch::new(jobs.len());
         let landing = batch.clone();
+        let waker = self.waker.clone();
         std::thread::spawn(move || {
             per_repository(
                 jobs,
@@ -2229,6 +2247,7 @@ impl DispatchHost for SystemDispatchHost {
                         Err(DispatchError::Host("launch failed unexpectedly".into()))
                     });
                     landing.land(job, outcome);
+                    waker.wake(WorkerEvent::Launch);
                 },
             );
         });
@@ -2241,6 +2260,7 @@ impl DispatchHost for SystemDispatchHost {
         let mut host = self.clone();
         std::thread::spawn(move || {
             finishing.finish(check_git_projects(projects, &mut host));
+            host.waker.wake(WorkerEvent::DispatchChecks);
         });
         checks
     }
@@ -3576,6 +3596,8 @@ struct CleanupJobState {
     cancelled: Vec<bool>,
     /// Every row's git and Herdr work has landed.
     settled: bool,
+    /// Told whenever a row moves or the job settles.
+    waker: WorkerWaker,
 }
 
 /// A board cleanup's host work running off the event loop, one slot per planned row. The
@@ -3646,12 +3668,21 @@ impl CleanupJob {
         })
     }
 
-    fn set(&self, index: usize, slot: CleanupSlot) {
+    /// Wake the board through `waker` whenever a row moves or the job settles.
+    pub fn wake_with(&self, waker: WorkerWaker) {
         if let Ok(mut state) = self.state.lock() {
+            state.waker = waker;
+        }
+    }
+
+    fn set(&self, index: usize, slot: CleanupSlot) {
+        let waker = self.state.lock().ok().map(|mut state| {
             if let Some(row) = state.rows.get_mut(index) {
                 *row = slot;
             }
-        }
+            state.waker.clone()
+        });
+        waker.inspect(|waker| waker.wake(WorkerEvent::CleanupRow));
     }
 
     pub fn start(&self, index: usize) {
@@ -3663,9 +3694,11 @@ impl CleanupJob {
     }
 
     pub fn settle(&self) {
-        if let Ok(mut state) = self.state.lock() {
+        let waker = self.state.lock().ok().map(|mut state| {
             state.settled = true;
-        }
+            state.waker.clone()
+        });
+        waker.inspect(|waker| waker.wake(WorkerEvent::CleanupRow));
     }
 
     /// Every row's slot and whether the job settled; `None` while the worker holds the lock.
