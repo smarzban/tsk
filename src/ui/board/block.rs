@@ -471,6 +471,9 @@ pub(super) fn close_block_card(model: &mut BoardModel) {
     if model.popup() == BoardPopup::BlockCard {
         model.set_popup(BoardPopup::None);
     }
+    if model.ui.modal == Some(super::model::ShadowModal::BlockCard) {
+        model.ui.close_modal();
+    }
 }
 
 pub(super) fn block_card_field(model: &mut BoardModel, forward: bool) {
@@ -1082,6 +1085,7 @@ pub(super) fn begin_reply(model: &mut BoardModel, prefill: &str, edit: Option<us
     };
     form.block.reply = Some(editor);
     model.input_mode = BoardInputMode::EditReply;
+    model.ui.set_page(super::model::PageFocus::Reply);
     model.clear_message();
     true
 }
@@ -1111,6 +1115,7 @@ pub(super) fn begin_row_reply(model: &mut BoardModel) -> bool {
         return_mode: model.input_mode,
     });
     model.input_mode = BoardInputMode::EditReply;
+    model.ui.inline = Some(super::model::ShadowInline::RowReply);
     model.clear_message();
     true
 }
@@ -1148,12 +1153,14 @@ fn close_reply(model: &mut BoardModel, page_target: Option<BlockTarget>) {
         form.block.target = page_target;
         if model.input_mode == BoardInputMode::EditReply {
             model.input_mode = BoardInputMode::TaskPage;
+            model.ui.set_page(super::model::PageFocus::View);
         }
         return;
     }
     if let Some(row) = model.row_reply.take() {
         if model.input_mode == BoardInputMode::EditReply {
             model.input_mode = row.return_mode;
+            model.ui.inline = None;
         }
     }
 }

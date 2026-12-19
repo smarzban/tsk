@@ -235,6 +235,7 @@ impl BoardModel {
 
     pub(super) fn open_command_surface(&mut self, surface: CommandSurface) {
         self.surface = surface;
+        self.ui.palette = surface == CommandSurface::Palette;
         self.command_query.clear();
         self.command_selected = 0;
     }
@@ -242,6 +243,7 @@ impl BoardModel {
     /// Close the palette. Domain state is never touched.
     pub fn close_command_surface(&mut self) {
         self.surface = CommandSurface::None;
+        self.ui.palette = false;
         self.command_query.clear();
         self.command_selected = 0;
     }

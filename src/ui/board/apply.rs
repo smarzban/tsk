@@ -19,7 +19,9 @@ use crate::ui::queue::{GroupTarget, NavTab, ARCHIVED_HEADER_ROW_ID, INBOX_HEADER
 use crate::ui::tier::{FocusedSurface, WideStage};
 
 use super::commands::{resolve_board_command, CommandSurface};
-use super::model::{steps_scroll_to_cursor, steps_scroll_to_row};
+use super::model::{
+    steps_scroll_to_cursor, steps_scroll_to_row, FieldState, PageFocus, ShadowModal,
+};
 use super::model::{
     BoardForm, BoardInputMode, BoardLocation, BoardModel, IntentOutcome, ListPickerValue,
     OnPickerTarget, PickerTab, ProjectPickerState, ProjectScopeOption, ProjectsView, StepEditor,
@@ -888,6 +890,7 @@ fn apply_board_intent(
             model.quick_add = Some(super::model::QuickAddState::new(snapshot.cloned(), scope));
             model.quick_add_save = None;
             model.input_mode = BoardInputMode::QuickAdd;
+            model.ui.set_quick_add();
             model.clear_message();
             return Ok(IntentOutcome::None);
         }
@@ -1026,6 +1029,9 @@ fn apply_board_intent(
             form.select_current_scope();
             model.form = Some(form);
             model.input_mode = BoardInputMode::EditNotes;
+            model
+                .ui
+                .set_page(PageFocus::Field(CaptureField::Notes, FieldState::Edit));
             return Ok(IntentOutcome::None);
         }
         BoardIntent::CancelQuickAdd => {
@@ -1049,6 +1055,7 @@ fn apply_board_intent(
             if model.input_mode == BoardInputMode::EditStep {
                 if model.park_rename_step_draft() {
                     model.input_mode = BoardInputMode::TaskPage;
+                    model.ui.set_page(PageFocus::View);
                     if !move_step_within_edit_group(model, true) {
                         select_add_step(model);
                     }
@@ -1152,6 +1159,7 @@ fn apply_board_intent(
             if model.input_mode == BoardInputMode::EditStep {
                 if model.park_rename_step_draft() {
                     model.input_mode = BoardInputMode::TaskPage;
+                    model.ui.set_page(PageFocus::View);
                     if !move_step_within_edit_group(model, false) {
                         model.focus_form_field(CaptureField::Notes);
                     }
@@ -1700,6 +1708,7 @@ fn apply_board_intent(
                     // page keeps step interaction available after the field saves.
                     form.editing = true;
                     model.input_mode = form.parent_mode();
+                    model.ui.set_page(PageFocus::from_form_parent(&form));
                     model.form = Some(form);
                     enter_task_stage(model);
                     model.clear_message();
@@ -1858,6 +1867,8 @@ fn apply_board_intent(
                 if capture {
                     if let Some(form) = model.form.as_ref() {
                         model.input_mode = form.parent_mode();
+                        let focus = PageFocus::from_form_parent(form);
+                        model.ui.set_page(focus);
                     }
                 }
                 return Ok(IntentOutcome::None);
@@ -1894,6 +1905,7 @@ fn apply_board_intent(
                     form.reset_field_to_saved(field, &task);
                 }
                 model.input_mode = BoardInputMode::TaskPage;
+                model.ui.set_page(PageFocus::View);
                 model.clear_message();
                 return Ok(IntentOutcome::None);
             }
@@ -1902,14 +1914,17 @@ fn apply_board_intent(
             if model.quick_add.is_some() && model.form.as_ref().is_some_and(|form| !form.is_task())
             {
                 model.input_mode = BoardInputMode::QuickAdd;
+                model.ui.set_quick_add();
                 model.clear_message();
                 return Ok(IntentOutcome::None);
             }
             // All other complete forms discard as before. Dropdown Esc has its own intent.
             if model.form.take().is_some() {
                 model.input_mode = if model.quick_add.is_some() {
+                    model.ui.set_quick_add();
                     BoardInputMode::QuickAdd
                 } else {
+                    model.ui.set_board();
                     BoardInputMode::Normal
                 };
                 model.clear_message();
@@ -1936,6 +1951,7 @@ fn apply_board_intent(
                 if model.has_active_step_rename() {
                     if model.park_rename_step_draft() {
                         model.input_mode = BoardInputMode::TaskPage;
+                        model.ui.set_page(PageFocus::View);
                     }
                     return Ok(IntentOutcome::None);
                 }
@@ -2002,6 +2018,7 @@ fn apply_board_intent(
                             model.begin_quick_add_save(id, false);
                         } else {
                             model.input_mode = BoardInputMode::Normal;
+                            model.ui.set_board();
                             model.clear_message();
                         }
                         Ok(IntentOutcome::Persist)
@@ -2070,6 +2087,7 @@ fn apply_board_intent(
                 archived_selected: 0,
             });
             model.popup = BoardPopup::ProjectPicker;
+            model.ui.modal = Some(ShadowModal::ProjectPicker);
             return Ok(IntentOutcome::None);
         }
         BoardIntent::ProjectPickerNext => {
@@ -2109,6 +2127,7 @@ fn apply_board_intent(
                 if let Some(path) = chosen {
                     model.clear_marks();
                     model.project_picker = None;
+                    model.ui.close_modal();
                     model.open_archived_focus(path);
                     model.clear_message();
                 }
@@ -2146,6 +2165,7 @@ fn apply_board_intent(
                 // Out of range against the picker this click actually opened: put it back
                 // rather than silently discard an open selection.
                 model.project_picker = Some(picker);
+                model.ui.modal = Some(ShadowModal::ProjectPicker);
                 return Ok(IntentOutcome::None);
             };
             model.clear_marks();
@@ -2451,6 +2471,9 @@ fn apply_board_intent(
                     form.focus = CaptureField::After;
                     form.editing = true;
                     model.input_mode = BoardInputMode::SelectAfter;
+                    model
+                        .ui
+                        .set_page(PageFocus::Field(CaptureField::After, FieldState::Select));
                 }
                 return Ok(IntentOutcome::None);
             }
@@ -2562,6 +2585,9 @@ fn apply_board_intent(
                     form.focus = CaptureField::Base;
                     form.editing = true;
                     model.input_mode = BoardInputMode::SelectBase;
+                    model
+                        .ui
+                        .set_page(PageFocus::Field(CaptureField::Base, FieldState::Select));
                 }
                 return Ok(IntentOutcome::None);
             }
@@ -2697,6 +2723,7 @@ fn apply_board_intent(
                     model.drop_project_preview();
                 }
                 model.input_mode = BoardInputMode::Normal;
+                model.ui.set_board();
             }
             return Ok(IntentOutcome::None);
         }
@@ -2708,6 +2735,7 @@ fn apply_board_intent(
             if model.input_mode != BoardInputMode::Search {
                 model.search_return_mode = model.input_mode;
                 model.input_mode = BoardInputMode::Search;
+                model.ui.set_search();
             }
             model.search_pinned = false;
             model.clear_message();
@@ -2716,6 +2744,7 @@ fn apply_board_intent(
         BoardIntent::PinSearch => {
             if model.input_mode == BoardInputMode::Search {
                 model.input_mode = model.search_return_mode;
+                model.ui.clear_search();
                 if model.search_query.trim().is_empty() {
                     model.search_query.clear();
                     model.search_pinned = false;
@@ -3388,6 +3417,7 @@ fn apply_board_intent(
             }
             if model.task_editing() {
                 model.input_mode = BoardInputMode::TaskPage;
+                model.ui.set_page(PageFocus::View);
                 if model
                     .form
                     .as_ref()
@@ -3433,6 +3463,7 @@ fn apply_board_intent(
             }
             if model.task_editing() {
                 model.input_mode = BoardInputMode::TaskPage;
+                model.ui.set_page(PageFocus::View);
                 if !model
                     .form
                     .as_ref()
@@ -3520,6 +3551,7 @@ fn apply_board_intent(
             model.help_scroll = 0;
             model.help_max_scroll.set(usize::MAX);
             model.input_mode = BoardInputMode::Help;
+            model.ui.help = true;
             return Ok(IntentOutcome::None);
         }
         BoardIntent::HelpQueryInsert(character) => {
@@ -3602,6 +3634,7 @@ fn apply_board_intent(
                 model.search_pinned = false;
                 model.projects_selected = 0;
                 model.input_mode = model.search_return_mode;
+                model.ui.clear_search();
                 model.clear_message();
                 if model.projects_overview() {
                     if model.projects_preview_active() {
@@ -3659,6 +3692,7 @@ fn apply_board_intent(
                     form.block.trail_expanded = trail_expanded;
                     form.block.trail_open = trail_open;
                     model.input_mode = BoardInputMode::TaskPage;
+                    model.ui.set_page(PageFocus::View);
                     model.clear_message();
                     return Ok(IntentOutcome::None);
                 }
@@ -3676,8 +3710,10 @@ fn apply_board_intent(
                 // the board's own close order instead of silently dropping the session.
             } else if model.form.take().is_some() {
                 model.input_mode = if model.quick_add.is_some() {
+                    model.ui.set_quick_add();
                     BoardInputMode::QuickAdd
                 } else {
+                    model.ui.set_board();
                     BoardInputMode::Normal
                 };
                 model.clear_message();
@@ -3685,6 +3721,7 @@ fn apply_board_intent(
             }
             if model.quick_add.take().is_some() {
                 model.input_mode = BoardInputMode::Normal;
+                model.ui.set_board();
                 model.clear_message();
                 return Ok(IntentOutcome::None);
             }
@@ -3832,6 +3869,8 @@ fn apply_board_intent(
                 if capture {
                     if let Some(form) = model.form.as_ref() {
                         model.input_mode = form.parent_mode();
+                        let focus = PageFocus::from_form_parent(form);
+                        model.ui.set_page(focus);
                     }
                 }
                 return Ok(IntentOutcome::None);
@@ -3939,6 +3978,7 @@ fn apply_board_intent(
                     {
                         model.form = None;
                         model.input_mode = BoardInputMode::Normal;
+                        model.ui.set_board();
                         if matches!(model.wide_stage, WideStage::Rail | WideStage::FullTask) {
                             // Normal mode is board-owned, so the stage must be too: back to
                             // the full board when F was entered from it, otherwise to A.
@@ -3961,6 +4001,7 @@ fn apply_board_intent(
             // default stays the project until the durable write lands.
             model.launch_card = None;
             model.popup = BoardPopup::None;
+            model.ui.close_modal();
             model.clear_message();
         }
         BoardIntent::LaunchKeepArchived => {
@@ -3968,6 +4009,7 @@ fn apply_board_intent(
                 return Ok(IntentOutcome::None);
             };
             model.popup = BoardPopup::None;
+            model.ui.close_modal();
             model.session_default_scope = Some(TaskScope::Global);
             let name = model.project_name(&path);
             model.set_message(format!(
@@ -4320,8 +4362,10 @@ fn leave_task_page(model: &mut BoardModel) {
     if target == WideStage::FullBoard {
         model.form = None;
         model.input_mode = if model.quick_add.is_some() {
+            model.ui.set_quick_add();
             BoardInputMode::QuickAdd
         } else {
+            model.ui.set_board();
             BoardInputMode::Normal
         };
     }
@@ -4374,6 +4418,7 @@ fn open_task_page_on(domain: &DomainState, model: &mut BoardModel, id: Uuid) {
     );
     model.form = Some(form);
     model.input_mode = BoardInputMode::TaskPage;
+    model.ui.set_page(PageFocus::View);
     model.clear_message();
 }
 
@@ -5056,8 +5101,10 @@ fn select_add_step(model: &mut BoardModel) {
         form.steps.cursor = None;
         form.steps.add_selected = true;
         model.input_mode = if form.is_task() {
+            model.ui.set_page(PageFocus::View);
             BoardInputMode::TaskPage
         } else {
+            model.ui.set_page(PageFocus::CaptureSteps);
             BoardInputMode::CapturePage
         };
     }
@@ -5078,6 +5125,7 @@ fn select_first_capture_step_or_add(model: &mut BoardModel) {
         form.steps.cursor = Some(0);
         form.steps.add_selected = false;
         model.input_mode = BoardInputMode::CapturePage;
+        model.ui.set_page(PageFocus::CaptureSteps);
     }
 }
 
@@ -5095,6 +5143,7 @@ fn select_last_capture_step(model: &mut BoardModel) -> bool {
         form.steps.cursor = Some(index);
         form.steps.add_selected = false;
         model.input_mode = BoardInputMode::CapturePage;
+        model.ui.set_page(PageFocus::CaptureSteps);
     }
     true
 }
@@ -5120,6 +5169,7 @@ fn move_capture_step_with_tab(model: &mut BoardModel, forward: bool) -> bool {
         form.steps.cursor = Some(next);
         form.steps.add_selected = false;
         model.input_mode = BoardInputMode::CapturePage;
+        model.ui.set_page(PageFocus::CaptureSteps);
     }
     true
 }
@@ -5232,6 +5282,7 @@ fn page_step_delete(
             steps_scroll_to_cursor(form, cursor);
         }
         model.input_mode = BoardInputMode::TaskPage;
+        model.ui.set_page(PageFocus::View);
         return Ok(PageStepDelete::Staged);
     }
     if form.steps.delete_mark != Some(index) {
@@ -5280,6 +5331,7 @@ fn open_step_editor(model: &mut BoardModel, text: &str, rename: Option<Uuid>) {
             .is_some_and(|editor| editor.rename == rename)
         {
             model.input_mode = BoardInputMode::EditStep;
+            model.ui.set_page(PageFocus::Step);
             model.clear_message();
             return;
         }
@@ -5294,6 +5346,7 @@ fn open_step_editor(model: &mut BoardModel, text: &str, rename: Option<Uuid>) {
             refusal: None,
         });
         model.input_mode = BoardInputMode::EditStep;
+        model.ui.set_page(PageFocus::Step);
         model.clear_message();
     }
 }
@@ -5350,6 +5403,7 @@ fn open_capture_pending_step_editor(model: &mut BoardModel, index: usize) {
             refusal: None,
         });
         model.input_mode = BoardInputMode::EditStep;
+        model.ui.set_page(PageFocus::Step);
         model.clear_message();
     }
 }
@@ -5360,6 +5414,7 @@ fn close_step_editor(model: &mut BoardModel) {
         form.steps.editor = None;
     }
     model.input_mode = BoardInputMode::TaskPage;
+    model.ui.set_page(PageFocus::View);
     model.clear_message();
 }
 
@@ -5444,9 +5499,11 @@ fn stage_capture_step(
             refusal: None,
         });
         model.input_mode = BoardInputMode::EditStep;
+        model.ui.set_page(PageFocus::Step);
     } else {
         form.steps.editor = None;
         model.input_mode = form.parent_mode();
+        model.ui.set_page(PageFocus::from_form_parent(form));
     }
     Ok(IntentOutcome::None)
 }

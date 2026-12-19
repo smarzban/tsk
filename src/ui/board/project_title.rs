@@ -97,6 +97,7 @@ impl BoardModel {
             pending: None,
             close_picker: opened_picker,
         });
+        self.ui.project_title = true;
     }
 
     /// Whether the store knows the project at `path`: a task carries it, or it has a record.
@@ -129,11 +130,13 @@ impl BoardModel {
             archived_selected: 0,
         });
         self.popup = crate::ui::mouse::BoardPopup::ProjectPicker;
+        self.ui.modal = Some(super::model::ShadowModal::ProjectPicker);
     }
 
     /// Close the editor without saving.
     pub(super) fn cancel_project_title_edit(&mut self) {
         if let Some(edit) = self.project_title_edit.take() {
+            self.ui.project_title = false;
             if edit.close_picker {
                 self.close_popup();
             }
@@ -154,6 +157,7 @@ impl BoardModel {
             return;
         }
         let edit = self.project_title_edit.take().expect("checked above");
+        self.ui.project_title = false;
         self.follow_project(&edit.path);
         if edit.close_picker {
             self.close_popup();
@@ -200,6 +204,7 @@ pub(super) fn confirm_project_title(
         && draft.as_deref() == Some(crate::scope::project_basename(&path));
     if untitled_folder {
         model.project_title_edit = None;
+        model.ui.project_title = false;
         model.follow_project(&path);
         return Ok(IntentOutcome::None);
     }
@@ -214,6 +219,7 @@ pub(super) fn confirm_project_title(
         }
         Ok(false) => {
             let edit = model.project_title_edit.take().expect("checked above");
+            model.ui.project_title = false;
             if edit.close_picker {
                 model.close_popup();
             }

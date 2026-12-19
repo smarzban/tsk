@@ -34,6 +34,11 @@ use crate::ui::terminal_text;
 use crate::ui::text_select::TextSelection;
 use crate::ui::tier::{FocusedSurface, WideStage};
 
+mod state;
+pub(super) use state::{
+    FieldState, PageFocus, PickerReturn, ShadowInline, ShadowModal, ShadowUiState,
+};
+
 use super::cleanup_card::CleanupChoice;
 use super::commands::CommandSurface;
 use super::dispatch_card::DispatchChoice;
@@ -1354,6 +1359,8 @@ pub struct BoardModel {
     /// Underlying board mode to restore after the search input closes or pins.
     pub(super) search_return_mode: BoardInputMode,
     pub(super) input_mode: BoardInputMode,
+    /// Step A shadow state machine mirroring all mode/popup/overlay/picker transitions.
+    pub(super) ui: ShadowUiState,
     /// The one active board form. It is present for expanded quick-add and task editing alike;
     /// task identity or invocation context are held inside it and never rebound after open.
     pub(super) form: Option<BoardForm>,
@@ -2650,6 +2657,7 @@ impl BoardModel {
             help_return_mode: BoardInputMode::Normal,
             search_return_mode: BoardInputMode::Normal,
             input_mode: BoardInputMode::Normal,
+            ui: ShadowUiState::default(),
             form: None,
             quick_add: None,
             saved_task: None,
@@ -2722,6 +2730,14 @@ impl BoardModel {
     pub fn set_popup(&mut self, popup: BoardPopup) {
         self.close_help();
         self.popup = popup;
+        self.ui.modal = match popup {
+            BoardPopup::BlockCard => Some(ShadowModal::BlockCard),
+            BoardPopup::LaunchCard => Some(ShadowModal::LaunchCard),
+            BoardPopup::CleanupConfirm => Some(ShadowModal::Cleanup),
+            BoardPopup::DispatchConfirm => Some(ShadowModal::Dispatch),
+            BoardPopup::ProjectPicker => Some(ShadowModal::ProjectPicker),
+            BoardPopup::SaveRecovery | BoardPopup::None => None,
+        };
     }
 
     /// Dismiss help and restore the non-input surface it covered.
@@ -2731,6 +2747,7 @@ impl BoardModel {
             self.help_query.clear();
             self.help_scroll = 0;
         }
+        self.ui.close_help();
     }
 
     pub fn close_popup(&mut self) {
@@ -2745,6 +2762,7 @@ impl BoardModel {
             self.dispatch_prompt = None;
             self.block_card = None;
             self.launch_card = None;
+            self.ui.close_modal();
             if cleanup {
                 self.clear_message();
             }
@@ -2765,6 +2783,7 @@ impl BoardModel {
         self.close_command_surface();
         self.cleanup_prompt = Some(prompt);
         self.popup = BoardPopup::CleanupConfirm;
+        self.ui.modal = Some(ShadowModal::Cleanup);
         self.clear_message();
     }
 
@@ -2971,6 +2990,7 @@ impl BoardModel {
         self.close_command_surface();
         self.dispatch_prompt = Some(prompt);
         self.popup = BoardPopup::DispatchConfirm;
+        self.ui.modal = Some(ShadowModal::Dispatch);
         self.clear_message();
     }
 
@@ -3500,6 +3520,7 @@ impl BoardModel {
     pub fn begin_save_recovery(&mut self, error: &str) {
         self.close_help();
         self.popup = BoardPopup::SaveRecovery;
+        self.ui.recovery = true;
         if let Some(notice) = self.delete_notice.take() {
             self.suspended_delete_notice = Some(notice);
             self.suspended_delete_notice_count = self.delete_notice_count.take();
@@ -3536,6 +3557,7 @@ impl BoardModel {
         if self.popup == BoardPopup::SaveRecovery {
             self.popup = BoardPopup::None;
         }
+        self.ui.recovery = false;
         self.save_recovery_proxy = false;
         let armed = (
             self.delete_notice.take(),
@@ -3567,6 +3589,7 @@ impl BoardModel {
             // The retained capture form is a stash, not an active page. Return its line to
             // normal keyboard routing and remove the failure chrome that line would cover.
             self.input_mode = BoardInputMode::QuickAdd;
+            self.ui.set_quick_add();
             self.clear_message();
         }
         // The restored baseline discards the staged task edit, but its task-page form remains
@@ -3596,6 +3619,7 @@ impl BoardModel {
                 }
                 self.hold_task_edit_save = false;
                 self.input_mode = BoardInputMode::TaskPage;
+                self.ui.set_page(PageFocus::View);
                 self.clear_message();
             }
         }
@@ -3620,6 +3644,7 @@ impl BoardModel {
                 form.steps.editor = None;
             }
             self.input_mode = BoardInputMode::TaskPage;
+            self.ui.set_page(PageFocus::View);
             self.clear_message();
         }
         cancelled_quick_add
@@ -3692,6 +3717,7 @@ impl BoardModel {
             title,
         ));
         self.popup = BoardPopup::LaunchCard;
+        self.ui.modal = Some(ShadowModal::LaunchCard);
         true
     }
 
@@ -4125,6 +4151,7 @@ impl BoardModel {
         self.search_pinned = false;
         if self.input_mode == BoardInputMode::Search {
             self.input_mode = BoardInputMode::Normal;
+            self.ui.set_board();
         }
         let same_project = matches!(
             (&self.board_location, &target),
@@ -4234,6 +4261,11 @@ impl BoardModel {
             BoardInputMode::Search => self.search_return_mode,
             mode => mode,
         };
+        debug_assert_eq!(
+            self.ui.base_mode_without_help_or_search(),
+            underlying_mode,
+            "UiState unsaved-work base mode diverged from legacy"
+        );
         if self.form.is_some() && underlying_mode != BoardInputMode::TaskPage {
             return true;
         }
@@ -5250,6 +5282,7 @@ impl BoardModel {
                 other_active: assignee_active,
             }),
         });
+        self.ui.open_picker(PickerReturn::Board);
     }
 
     /// The assignee names a filter tab lists: you first when any task in view is yours, then
@@ -5366,6 +5399,7 @@ impl BoardModel {
                 other_active,
             }),
         });
+        self.ui.open_picker(PickerReturn::Board);
     }
 
     /// Open the desk's filter picker (bare `t` on the desk) on `tab`.
@@ -5517,6 +5551,7 @@ impl BoardModel {
             active: Some(selected),
             tabs: None,
         });
+        self.ui.open_picker(PickerReturn::Board);
     }
 
     /// Show one of the desk filter picker's `threads · projects · @assignees` tabs, or step
@@ -5574,6 +5609,7 @@ impl BoardModel {
             active: Some(selected),
             tabs: None,
         });
+        self.ui.open_picker(PickerReturn::Board);
     }
 
     /// Open the sort-by picker (bare `s`) on any task board, or the project orders on the
@@ -5620,6 +5656,7 @@ impl BoardModel {
             active: Some(selected),
             tabs: None,
         });
+        self.ui.open_picker(PickerReturn::Board);
     }
 
     /// The open list picker's tab: the desk filter's `threads · projects`, or the project
@@ -5702,6 +5739,7 @@ impl BoardModel {
             tabs: None,
         });
         self.input_mode = BoardInputMode::ListPicker;
+        self.ui.open_picker(PickerReturn::Beneath);
     }
 
     /// The assignee picker's rows: every profile, `@you`, each person named on a live task
@@ -5868,6 +5906,7 @@ impl BoardModel {
             tabs: None,
         });
         self.input_mode = BoardInputMode::ListPicker;
+        self.ui.open_picker(PickerReturn::Beneath);
         if fresh {
             return;
         }
@@ -6024,6 +6063,7 @@ impl BoardModel {
     pub(super) fn close_base_picker(&mut self) -> Option<BasePickerTarget> {
         let picker = self.list_picker.take()?;
         self.input_mode = picker.return_mode;
+        self.ui.close_picker();
         picker.base_target
     }
 
@@ -6137,6 +6177,7 @@ impl BoardModel {
             tabs: None,
         });
         self.input_mode = BoardInputMode::ListPicker;
+        self.ui.open_picker(PickerReturn::Beneath);
     }
 
     /// The task picker's rows: the pinned tasks (`✓ T202 …`), then the tasks the query
@@ -6286,6 +6327,7 @@ impl BoardModel {
     pub(super) fn close_after_picker(&mut self) -> Option<AfterPickerTarget> {
         let picker = self.list_picker.take()?;
         self.input_mode = picker.return_mode;
+        self.ui.close_picker();
         picker.after_target
     }
 
@@ -6300,6 +6342,7 @@ impl BoardModel {
     pub(super) fn close_assignee_picker(&mut self) -> Option<AssigneePickerTarget> {
         let picker = self.list_picker.take()?;
         self.input_mode = picker.return_mode;
+        self.ui.close_picker();
         picker.assignee_target
     }
 
@@ -6353,6 +6396,7 @@ impl BoardModel {
             tabs: None,
         });
         self.input_mode = BoardInputMode::ListPicker;
+        self.ui.open_picker(PickerReturn::Beneath);
     }
 
     /// Close the waiting-on picker after its choice was applied, restoring the surface it
@@ -6360,6 +6404,7 @@ impl BoardModel {
     pub(super) fn close_on_picker(&mut self) -> Option<OnPickerTarget> {
         let picker = self.list_picker.take()?;
         self.input_mode = picker.return_mode;
+        self.ui.close_picker();
         picker.on_target
     }
 
@@ -6732,6 +6777,7 @@ impl BoardModel {
         };
         if applied {
             self.list_picker = None;
+            self.ui.close_picker();
             Some(value)
         } else {
             None
@@ -6744,6 +6790,11 @@ impl BoardModel {
             .take()
             .map_or(BoardInputMode::Normal, |picker| picker.return_mode);
         self.input_mode = return_mode;
+        if self.ui.picker.is_some() {
+            self.ui.close_picker();
+        } else {
+            self.ui.set_board();
+        }
     }
 
     /// `f`: fold or unfold the group the cursor is in: its sub-group, else the inbox or
@@ -7219,35 +7270,46 @@ impl BoardModel {
     }
 
     fn input_mode_local(&self) -> BoardInputMode {
-        if self.input_mode == BoardInputMode::Help {
-            return BoardInputMode::Help;
-        }
-        if self.surface == CommandSurface::Palette {
-            return BoardInputMode::Palette;
-        }
-        match self.popup {
-            BoardPopup::SaveRecovery => BoardInputMode::SaveRecovery,
-            BoardPopup::LaunchCard => BoardInputMode::LaunchCard,
-            BoardPopup::CleanupConfirm
-                if self
-                    .cleanup_prompt
+        let legacy = if self.input_mode == BoardInputMode::Help {
+            BoardInputMode::Help
+        } else if self.surface == CommandSurface::Palette {
+            BoardInputMode::Palette
+        } else {
+            match self.popup {
+                BoardPopup::SaveRecovery => BoardInputMode::SaveRecovery,
+                BoardPopup::LaunchCard => BoardInputMode::LaunchCard,
+                BoardPopup::CleanupConfirm
+                    if self
+                        .cleanup_prompt
+                        .as_ref()
+                        .is_some_and(|prompt| !prompt.can_clean_any()) =>
+                {
+                    BoardInputMode::CleanupDirtyConfirm
+                }
+                BoardPopup::CleanupConfirm => BoardInputMode::CleanupConfirm,
+                BoardPopup::DispatchConfirm => BoardInputMode::DispatchConfirm,
+                BoardPopup::BlockCard => BoardInputMode::BlockCard,
+                _ if self.project_title_edit.is_some() => BoardInputMode::EditProjectTitle,
+                _ if self.project_picker.is_some() => BoardInputMode::ProjectPicker,
+                _ if self.focused_surface() == FocusedSurface::Board
+                    && self.input_mode == BoardInputMode::TaskPage =>
+                {
+                    BoardInputMode::Normal
+                }
+                _ => self.input_mode,
+            }
+        };
+        debug_assert_eq!(
+            self.ui.project(
+                self.focused_surface() == FocusedSurface::Board,
+                self.cleanup_prompt
                     .as_ref()
-                    .is_some_and(|prompt| !prompt.can_clean_any()) =>
-            {
-                BoardInputMode::CleanupDirtyConfirm
-            }
-            BoardPopup::CleanupConfirm => BoardInputMode::CleanupConfirm,
-            BoardPopup::DispatchConfirm => BoardInputMode::DispatchConfirm,
-            BoardPopup::BlockCard => BoardInputMode::BlockCard,
-            _ if self.project_title_edit.is_some() => BoardInputMode::EditProjectTitle,
-            _ if self.project_picker.is_some() => BoardInputMode::ProjectPicker,
-            _ if self.focused_surface() == FocusedSurface::Board
-                && self.input_mode == BoardInputMode::TaskPage =>
-            {
-                BoardInputMode::Normal
-            }
-            _ => self.input_mode,
-        }
+                    .is_some_and(CleanupPrompt::can_clean_any),
+            ),
+            legacy,
+            "UiState projection diverged from legacy input_mode_local"
+        );
+        legacy
     }
 
     /// Edit buffer contents for the focused board-page text field.
@@ -7324,6 +7386,7 @@ impl BoardModel {
         self.quick_add_save = None;
         self.form = None;
         self.input_mode = BoardInputMode::Normal;
+        self.ui.set_board();
         self.clear_message();
     }
 
@@ -7370,9 +7433,11 @@ impl BoardModel {
                 quick_add.title = seeded_draft("");
             }
             self.input_mode = BoardInputMode::QuickAdd;
+            self.ui.set_quick_add();
         } else {
             self.quick_add = None;
             self.input_mode = BoardInputMode::Normal;
+            self.ui.set_board();
         }
         self.clear_message();
     }
@@ -7442,6 +7507,7 @@ impl BoardModel {
             form.task_snapshot = saved_snapshot.map(Box::new);
         }
         self.input_mode = BoardInputMode::TaskPage;
+        self.ui.set_page(PageFocus::View);
         self.clear_message();
     }
 
@@ -7506,6 +7572,7 @@ impl BoardModel {
             form.steps.editor = None;
             form.steps.add_selected = false;
             self.input_mode = BoardInputMode::TaskPage;
+            self.ui.set_page(PageFocus::View);
         } else if pending.reopen {
             // The rapid-capture loop: the in-place row reopens empty for the next step, its
             // mode never having left it. A positioned row follows the step it just added, so
@@ -7554,6 +7621,7 @@ impl BoardModel {
                 .and_then(|task| task.steps.iter().position(|step| step.id == pending.step));
             form.steps.add_selected = false;
             self.input_mode = BoardInputMode::TaskPage;
+            self.ui.set_page(PageFocus::View);
         }
         self.clear_message();
     }
@@ -7603,6 +7671,8 @@ impl BoardModel {
         form.editing = true;
         Self::set_form_focus(form, form.focus);
         self.input_mode = form.parent_mode();
+        let focus = PageFocus::from_form_parent(form);
+        self.ui.set_page(focus);
     }
 
     pub(super) fn move_form_focus(&mut self, forward: bool) {
@@ -7619,6 +7689,8 @@ impl BoardModel {
         }
         Self::set_form_focus(form, form.focus);
         self.input_mode = form.parent_mode();
+        let focus = PageFocus::from_form_parent(form);
+        self.ui.set_page(focus);
     }
 
     /// Park an existing-step draft before another task field becomes active. An empty new-step
@@ -7636,6 +7708,12 @@ impl BoardModel {
                 Some(form) => form.parent_mode(),
                 None => BoardInputMode::TaskPage,
             };
+            let focus = match self.form.as_ref() {
+                Some(form) if form.is_task() => PageFocus::View,
+                Some(form) => PageFocus::from_form_parent(form),
+                None => PageFocus::View,
+            };
+            self.ui.set_page(focus);
             return true;
         }
         let Some(form) = self.form.as_mut() else {
@@ -7708,6 +7786,8 @@ impl BoardModel {
         }
         Self::set_form_focus(form, focus);
         self.input_mode = form.parent_mode();
+        let page_focus = PageFocus::from_form_parent(form);
+        self.ui.set_page(page_focus);
     }
 
     /// Toggle the selected task-page Thread control into or out of its text editor without
@@ -7720,8 +7800,16 @@ impl BoardModel {
             return;
         }
         self.input_mode = match self.input_mode {
-            BoardInputMode::SelectThread => BoardInputMode::EditThread,
-            BoardInputMode::EditThread => BoardInputMode::SelectThread,
+            BoardInputMode::SelectThread => {
+                self.ui
+                    .set_page(PageFocus::Field(CaptureField::Thread, FieldState::Edit));
+                BoardInputMode::EditThread
+            }
+            BoardInputMode::EditThread => {
+                self.ui
+                    .set_page(PageFocus::Field(CaptureField::Thread, FieldState::Select));
+                BoardInputMode::SelectThread
+            }
             _ => return,
         };
     }
@@ -7736,8 +7824,16 @@ impl BoardModel {
             return;
         }
         self.input_mode = match self.input_mode {
-            BoardInputMode::SelectDue => BoardInputMode::EditDue,
-            BoardInputMode::EditDue => BoardInputMode::SelectDue,
+            BoardInputMode::SelectDue => {
+                self.ui
+                    .set_page(PageFocus::Field(CaptureField::Due, FieldState::Edit));
+                BoardInputMode::EditDue
+            }
+            BoardInputMode::EditDue => {
+                self.ui
+                    .set_page(PageFocus::Field(CaptureField::Due, FieldState::Select));
+                BoardInputMode::SelectDue
+            }
             _ => return,
         };
     }
@@ -7885,6 +7981,7 @@ impl BoardModel {
             _ => unreachable!(),
         }
         self.input_mode = BoardInputMode::FormDropdown;
+        self.ui.set_page(PageFocus::Dropdown);
     }
 
     pub(super) fn close_form_dropdown(&mut self, apply: bool) -> bool {
@@ -7899,6 +7996,8 @@ impl BoardModel {
             _ => return false,
         }
         self.input_mode = form.parent_mode();
+        let focus = PageFocus::from_form_parent(form);
+        self.ui.set_page(focus);
         true
     }
 
@@ -7935,6 +8034,8 @@ impl BoardModel {
             _ => return false,
         }
         self.input_mode = form.parent_mode();
+        let focus = PageFocus::from_form_parent(form);
+        self.ui.set_page(focus);
         true
     }
 
@@ -8309,8 +8410,10 @@ impl BoardModel {
                 })
             });
             self.input_mode = if self.form.is_some() {
+                self.ui.set_page(PageFocus::View);
                 BoardInputMode::TaskPage
             } else {
+                self.ui.set_board();
                 BoardInputMode::Normal
             };
         }
@@ -8442,6 +8545,7 @@ impl BoardModel {
         self.search_pinned = false;
         if self.input_mode == BoardInputMode::Search {
             self.input_mode = BoardInputMode::Normal;
+            self.ui.set_board();
         }
         match scope {
             ProjectScopeOption::Home => {
@@ -8712,6 +8816,7 @@ mod tests {
             None,
         ));
         model.popup = BoardPopup::LaunchCard;
+        model.ui.modal = Some(ShadowModal::LaunchCard);
         assert_eq!(model.input_mode(), BoardInputMode::LaunchCard);
         model.close_popup();
         assert_eq!(model.input_mode(), BoardInputMode::Normal);
@@ -8924,6 +9029,7 @@ mod tests {
             let old_request = Uuid::new_v4();
             model.list_picker = Some(loading_picker(old_request, vec![id]));
             model.input_mode = BoardInputMode::ListPicker;
+            model.ui.open_picker(PickerReturn::Board);
             let mailbox = Arc::clone(&model.base_picker_results);
             let (release, wait) = std::sync::mpsc::channel();
             let worker = std::thread::spawn(move || {
@@ -8939,6 +9045,7 @@ mod tests {
             let new_request = Uuid::new_v4();
             model.list_picker = Some(loading_picker(new_request, ids.clone()));
             model.input_mode = BoardInputMode::ListPicker;
+            model.ui.open_picker(PickerReturn::Board);
             model.list_picker_query_insert_text("release");
             model
                 .base_picker_results
@@ -9386,6 +9493,7 @@ mod tests {
         );
 
         model.project_picker = None;
+        model.ui.close_modal();
         model.board_location = BoardLocation::Projects;
         let rows = model.project_rows();
         assert_eq!(rows.len(), 1, "the Projects index lists the twin once");
@@ -9962,6 +10070,9 @@ mod tests {
         form.title.insert_char('!');
         right.form = Some(form);
         right.input_mode = BoardInputMode::EditTitle;
+        right
+            .ui
+            .set_page(PageFocus::Field(CaptureField::Title, FieldState::Edit));
         assert!(model.has_unsaved_work());
 
         domain.soft_delete(alpha).expect("remove alpha");
@@ -10191,6 +10302,7 @@ mod tests {
                 None,
             ));
             model.popup = BoardPopup::LaunchCard;
+            model.ui.modal = Some(ShadowModal::LaunchCard);
             assert_eq!(model.input_mode(), BoardInputMode::LaunchCard);
             model.begin_save_recovery("disk full");
             assert_eq!(model.input_mode(), BoardInputMode::SaveRecovery);
@@ -10313,6 +10425,7 @@ mod tests {
             None,
         ));
         launch_model.popup = BoardPopup::LaunchCard;
+        launch_model.ui.modal = Some(ShadowModal::LaunchCard);
         super::super::apply::apply_intent(
             &mut domain,
             &mut launch_model,
