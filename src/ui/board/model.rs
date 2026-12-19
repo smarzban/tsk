@@ -4,6 +4,7 @@ use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -1140,7 +1141,12 @@ fn board_form_scope_options(
 /// Shared, session-local remote-default cache. Metadata refreshes off the render
 /// thread, after a dispatch changes origin/HEAD or a short TTL catches external changes.
 #[derive(Debug, Clone, Default)]
-struct DefaultBranchCache(Arc<Mutex<BTreeMap<PathBuf, CachedDefaultBranch>>>);
+struct DefaultBranchCache {
+    entries: Arc<Mutex<BTreeMap<PathBuf, CachedDefaultBranch>>>,
+    /// Set by a lookup thread when it publishes a name: the painted label may have changed,
+    /// so the board repaints once even when the lookup lands while it is idle.
+    landed: Arc<AtomicBool>,
+}
 
 #[derive(Debug, Clone)]
 struct CachedDefaultBranch {
@@ -1153,13 +1159,18 @@ struct CachedDefaultBranch {
 impl DefaultBranchCache {
     /// Whether a lookup is still running: its answer changes the painted footer when it lands.
     fn loading(&self) -> bool {
-        self.0
+        self.entries
             .try_lock()
             .map_or(true, |cache| cache.values().any(|entry| entry.loading))
     }
 
+    /// Whether a lookup published a name since the last call, clearing the flag.
+    fn take_landed(&self) -> bool {
+        self.landed.swap(false, AtomicOrdering::AcqRel)
+    }
+
     fn invalidate(&self, project: &Path) {
-        if let Ok(mut cache) = self.0.try_lock() {
+        if let Ok(mut cache) = self.entries.try_lock() {
             cache.remove(project);
         }
     }
@@ -1168,7 +1179,7 @@ impl DefaultBranchCache {
         const TTL: Duration = Duration::from_secs(2);
         let path = project.to_path_buf();
         let mut request = None;
-        let cached = self.0.try_lock().ok().and_then(|mut cache| {
+        let cached = self.entries.try_lock().ok().and_then(|mut cache| {
             let entry = cache.entry(path.clone()).or_insert_with(|| {
                 let id = Uuid::new_v4();
                 request = Some(id);
@@ -1188,7 +1199,8 @@ impl DefaultBranchCache {
             entry.name.clone()
         });
         if let Some(request) = request {
-            let shared = Arc::clone(&self.0);
+            let shared = Arc::clone(&self.entries);
+            let landed = Arc::clone(&self.landed);
             std::thread::spawn(move || {
                 let name = crate::git_base::default_branch_name(&path)
                     .unwrap_or_else(|| "default".to_string());
@@ -1200,6 +1212,7 @@ impl DefaultBranchCache {
                         entry.name = Some(name);
                         entry.checked_at = Instant::now();
                         entry.loading = false;
+                        landed.store(true, AtomicOrdering::Release);
                     }
                 }
             });
@@ -7850,8 +7863,20 @@ impl BoardModel {
     }
 
     /// Take the repaint request of this board and its project preview, clearing both.
+    /// Whether a default-branch lookup is still running, for tests.
+    #[cfg(test)]
+    pub(crate) fn default_branch_lookup_running(&self) -> bool {
+        self.default_branches.loading()
+    }
+
+    /// Names removed from the assignee picker, as this board last synced them, for tests.
+    #[cfg(test)]
+    pub(crate) fn hidden_assignee_names(&self) -> &BTreeSet<String> {
+        &self.hidden_assignees
+    }
+
     pub fn take_repaint_request(&self) -> bool {
-        let own = self.repaint_requested.replace(false);
+        let own = self.repaint_requested.replace(false) | self.default_branches.take_landed();
         let nested = self
             .right_seat
             .as_deref()
