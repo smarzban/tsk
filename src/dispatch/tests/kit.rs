@@ -1,0 +1,604 @@
+//! Shared test host (`FakeHost`), profile fixtures, and temp git helpers.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+#[cfg(unix)]
+use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, SystemTime};
+
+use uuid::Uuid;
+
+use crate::agents::{AgentProfiles, MergeMethod};
+#[cfg(unix)]
+use crate::domain::AgentHost;
+use crate::domain::{Dispatch, DomainState, ProvenanceOrigin, TaskScope};
+
+#[cfg(unix)]
+use super::super::host::herdr_worktree_directory;
+use super::super::launcher::launcher_file_name;
+use super::super::*;
+
+pub(super) static SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// A process exit status carrying `code`, built the way each platform encodes it.
+pub(super) fn exit_code(code: u8) -> std::process::ExitStatus {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        std::process::ExitStatus::from_raw(i32::from(code) << 8)
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::ExitStatusExt;
+        std::process::ExitStatus::from_raw(u32::from(code))
+    }
+}
+
+#[derive(Default)]
+pub(super) struct FakeHost {
+    pub(super) git: bool,
+    pub(super) taken: Vec<String>,
+    pub(super) fail_taken: Option<String>,
+    /// What `worktree_root` refuses with: a bad `[dispatch] worktrees`.
+    pub(super) fail_root: Option<String>,
+    pub(super) created_labels: Vec<String>,
+    pub(super) fail_create: Option<String>,
+    pub(super) fail_run: Option<String>,
+    pub(super) pane_agent: Option<bool>,
+    pub(super) agent_checks: usize,
+    pub(super) creates: usize,
+    pub(super) roots: usize,
+    pub(super) runs: Vec<(String, String)>,
+    pub(super) created_bases: Vec<Option<String>>,
+    pub(super) inspected_bases: Vec<Option<String>>,
+    pub(super) cleanup: Option<CleanupInspection>,
+    pub(super) removed_herdr: usize,
+    pub(super) removed_git: usize,
+    pub(super) deleted_branches: usize,
+    pub(super) windows: bool,
+    pub(super) launchers: Vec<(String, String)>,
+    pub(super) removed_launchers: Vec<String>,
+    pub(super) long_paths: Option<bool>,
+    /// Errors the next Herdr or git worktree removals return, oldest first.
+    pub(super) herdr_remove_errors: Vec<String>,
+    pub(super) git_remove_errors: Vec<String>,
+    pub(super) retry_waits: usize,
+    /// What the next Windows removal checks find, oldest first; then nothing.
+    pub(super) blockers: Vec<Option<RemovalBlock>>,
+    pub(super) blocker_checks: usize,
+    pub(super) closed: usize,
+    /// Every workspace closed by id, in order.
+    pub(super) closed_ids: Vec<String>,
+    /// What a workspace close returns instead of closing.
+    pub(super) close_error: Option<String>,
+    /// The state dir launchers go under; `C:\Users\Some One\tsk` when unset.
+    pub(super) state_dir: Option<String>,
+    /// What a failed Windows removal left; `Intact` when unset.
+    pub(super) left_behind: Option<RemovalState>,
+    /// What an unsettled removal from an earlier run left, if one is marked.
+    pub(super) interrupted: Option<RemovalState>,
+    pub(super) marks: Vec<(String, bool)>,
+    /// Work the agent wrote while its workspace closed.
+    pub(super) dirty_after_close: bool,
+    /// The repository has no `origin/HEAD`.
+    pub(super) no_default_base: bool,
+    /// What fake `gh pr view` answers; `None` is no `gh` at all.
+    pub(super) pr: Option<PrLookup>,
+    pub(super) pr_lookups: usize,
+    /// The local branch tip.
+    pub(super) tip: Option<String>,
+    pub(super) deleted_at_tip: Vec<String>,
+    /// Every fake `gh pr merge`: branch, method, head.
+    pub(super) merges: Vec<(String, MergeMethod, String)>,
+    pub(super) merge_error: Option<String>,
+    /// `gh pr merge` succeeds but only queues: the PR stays open.
+    pub(super) merge_queues: bool,
+    /// The commit the base resolves to; unknown when unset.
+    pub(super) base_commit: Option<String>,
+    /// Herdr says the recorded workspace is gone, so a relaunch reopens one.
+    pub(super) workspace_gone: bool,
+    /// What a Windows profile's program resolves to when only batch files match.
+    pub(super) batch_only: Option<PathBuf>,
+    /// The worktree holds uncommitted work from the start.
+    pub(super) dirty: bool,
+    /// Why a delete at a tip keeps the branch instead.
+    pub(super) branch_kept: Option<BranchRetentionReason>,
+    /// A whole-store restore of this document lands in this store as a pane command runs.
+    pub(super) restore_on_run: Option<(PathBuf, Vec<u8>)>,
+    /// Launch as a session's command, as Rex does: what opening the session returns.
+    pub(super) command_session: Option<Result<(String, String), String>>,
+    /// Every session opened: label, worktree, command.
+    pub(super) sessions: Vec<(String, PathBuf, Vec<String>)>,
+    /// Every pane labelled before a relaunch typed into it: pane, label.
+    pub(super) labels: Vec<(String, String)>,
+    /// Workspace closes and git worktree removals, in the order they ran.
+    pub(super) events: Vec<&'static str>,
+    /// What fake gh says of the repository's `deleteBranchOnMerge`; unknown when unset.
+    pub(super) delete_on_merge: Option<bool>,
+    /// Remote-branch checks after a merge, and the waits between them.
+    pub(super) remote_checks: usize,
+    pub(super) pauses: usize,
+}
+
+impl DispatchHost for FakeHost {
+    fn launches_as_command(&self) -> bool {
+        self.command_session.is_some()
+    }
+
+    fn label_pane(&mut self, pane: &str, label: &str) -> Result<(), String> {
+        self.labels.push((pane.into(), label.into()));
+        Ok(())
+    }
+
+    fn open_agent_session(
+        &mut self,
+        _near: Option<&str>,
+        label: &str,
+        worktree: &Path,
+        command: &[String],
+    ) -> Result<(String, String), OpenSessionError> {
+        self.sessions
+            .push((label.into(), worktree.to_path_buf(), command.to_vec()));
+        self.command_session
+            .clone()
+            .expect("a command-session host")
+            .map_err(OpenSessionError::Failed)
+    }
+
+    fn is_git_repo(&mut self, _: &Path) -> Result<bool, String> {
+        Ok(self.git)
+    }
+
+    fn resolve_base(&mut self, _: &Path) -> Result<String, String> {
+        if self.no_default_base {
+            return Err("repo has no origin default branch".into());
+        }
+        Ok("main".into())
+    }
+
+    fn resolve_base_choice(
+        &mut self,
+        project: &Path,
+        explicit: Option<&str>,
+    ) -> Result<crate::git_base::ResolvedBase, String> {
+        let reference = match explicit {
+            Some(base) => base.to_string(),
+            None => self.resolve_base(project)?,
+        };
+        Ok(crate::git_base::ResolvedBase {
+            full_ref: format!("refs/heads/{reference}"),
+            reference,
+            commit: self.base_commit.clone(),
+            remote: None,
+            warning: None,
+        })
+    }
+
+    fn open_worktree(
+        &mut self,
+        _: &Path,
+        worktree: &Path,
+        _: &str,
+    ) -> Result<CreatedWorktree, String> {
+        Ok(CreatedWorktree {
+            path: worktree.to_path_buf(),
+            branch: String::new(),
+            workspace_id: "w10".into(),
+            root_pane_id: "w10:p1".into(),
+        })
+    }
+
+    fn batch_only_program(
+        &self,
+        _: &str,
+        _: &std::collections::BTreeMap<String, String>,
+    ) -> Option<PathBuf> {
+        self.batch_only.clone()
+    }
+
+    fn worktree_root(&self, _: &Path) -> Result<Option<PathBuf>, String> {
+        match &self.fail_root {
+            Some(error) => Err(error.clone()),
+            None => Ok(Some(PathBuf::from("/worktrees"))),
+        }
+    }
+
+    fn branch_taken(&mut self, _: &Path, branch: &str) -> Result<bool, String> {
+        if let Some(error) = self.fail_taken.clone() {
+            return Err(error);
+        }
+        Ok(self.taken.iter().any(|taken| taken == branch))
+    }
+
+    fn create_worktree(
+        &mut self,
+        _: &Path,
+        branch: &str,
+        base: Option<&str>,
+        label: &str,
+    ) -> Result<CreatedWorktree, String> {
+        self.creates += 1;
+        self.created_bases.push(base.map(str::to_string));
+        self.created_labels.push(label.into());
+        if let Some(error) = self.fail_create.clone() {
+            return Err(error);
+        }
+        Ok(CreatedWorktree {
+            path: "/tmp/worktree".into(),
+            branch: branch.into(),
+            workspace_id: "w9".into(),
+            root_pane_id: "w9:p1".into(),
+        })
+    }
+
+    fn inspect_cleanup(
+        &mut self,
+        _: &Path,
+        dispatch: &Dispatch,
+        _: HostKind,
+    ) -> Result<CleanupInspection, String> {
+        self.inspected_bases.push(dispatch.base.clone());
+        self.cleanup
+            .clone()
+            .ok_or_else(|| "cleanup inspection not configured".into())
+    }
+
+    fn remove_host_worktree(&mut self, _: &str) -> Result<(), String> {
+        self.removed_herdr += 1;
+        match self.herdr_remove_errors.is_empty() {
+            true => Ok(()),
+            false => Err(self.herdr_remove_errors.remove(0)),
+        }
+    }
+
+    fn remove_git_worktree(&mut self, _: &Path, _: &Path) -> Result<(), String> {
+        self.events.push("git-remove");
+        self.removed_git += 1;
+        match self.git_remove_errors.is_empty() {
+            true => Ok(()),
+            false => Err(self.git_remove_errors.remove(0)),
+        }
+    }
+
+    fn platform(&self) -> HostPlatform {
+        if self.windows {
+            HostPlatform::Windows
+        } else {
+            HostPlatform::Unix
+        }
+    }
+
+    fn launcher_path(&self, workspace_id: &str) -> Result<PathBuf, String> {
+        let name = launcher_file_name(workspace_id, self.platform());
+        if !self.windows {
+            let state = self.state_dir.as_deref().unwrap_or("/home/some one/tsk");
+            return Ok(PathBuf::from(format!("{state}/launchers/{name}")));
+        }
+        let state = self
+            .state_dir
+            .as_deref()
+            .unwrap_or(r"C:\Users\Some One\tsk");
+        Ok(PathBuf::from(format!(r"{state}\launchers\{name}")))
+    }
+
+    fn write_launcher(&mut self, workspace_id: &str, script: &str) -> Result<PathBuf, String> {
+        self.launchers.push((workspace_id.into(), script.into()));
+        self.launcher_path(workspace_id)
+    }
+
+    fn removal_state(&mut self, _: &Path, _: &Path) -> Result<RemovalState, String> {
+        Ok(self.left_behind.unwrap_or(RemovalState::Intact))
+    }
+
+    fn mark_removal(&mut self, workspace_id: &str, started: bool) {
+        self.marks.push((workspace_id.into(), started));
+    }
+
+    fn worktree_dirty(&mut self, _: &Path) -> Result<bool, String> {
+        Ok(self.dirty || (self.closed > 0 && self.dirty_after_close))
+    }
+
+    fn interrupted_removal(
+        &mut self,
+        _: &Path,
+        _: &Path,
+        _: &str,
+    ) -> Result<Option<RemovalState>, String> {
+        Ok(self.interrupted)
+    }
+
+    fn remove_launcher(&mut self, workspace_id: &str) {
+        self.removed_launchers.push(workspace_id.into());
+    }
+
+    fn long_paths_enabled(&mut self, _: &Path) -> Result<bool, String> {
+        self.long_paths.ok_or_else(|| "git config failed".into())
+    }
+
+    fn wait_before_retry(&mut self) {
+        self.retry_waits += 1;
+    }
+
+    fn close_workspace(&mut self, workspace_id: &str) -> Result<(), String> {
+        if let Some(error) = self.close_error.clone() {
+            return Err(error);
+        }
+        self.events.push("close");
+        self.closed += 1;
+        self.closed_ids.push(workspace_id.into());
+        Ok(())
+    }
+
+    fn removal_blocker(&mut self, _: &Path, _: &Path) -> Result<Option<RemovalBlock>, String> {
+        self.blocker_checks += 1;
+        Ok(match self.blockers.is_empty() {
+            true => None,
+            false => self.blockers.remove(0),
+        })
+    }
+
+    fn delete_branch(&mut self, _: &Path, _: &str) -> Result<(), String> {
+        self.deleted_branches += 1;
+        Ok(())
+    }
+
+    fn pull_request(&mut self, _: &Path, _: &str) -> PrLookup {
+        self.pr_lookups += 1;
+        self.pr.clone().unwrap_or(Err(PrLookupError::Missing))
+    }
+
+    fn branch_tip(&mut self, _: &Path, _: &str) -> Result<Option<String>, String> {
+        Ok(self.tip.clone())
+    }
+
+    fn delete_branch_at_tip(
+        &mut self,
+        _: &Path,
+        _: &str,
+        tip: &str,
+    ) -> Result<BranchDeletion, String> {
+        self.deleted_at_tip.push(tip.into());
+        Ok(self
+            .branch_kept
+            .map_or(BranchDeletion::Removed, BranchDeletion::Kept))
+    }
+
+    fn merge_pull_request(
+        &mut self,
+        _: &Path,
+        branch: &str,
+        method: MergeMethod,
+        head: &str,
+    ) -> Result<(), String> {
+        self.merges.push((branch.into(), method, head.into()));
+        if let Some(error) = self.merge_error.clone() {
+            return Err(error);
+        }
+        if !self.merge_queues {
+            if let Some(Ok(Some(pr))) = self.pr.as_mut() {
+                pr.state = pr::PrState::Merged;
+            }
+        }
+        Ok(())
+    }
+
+    fn remote_branch_exists(&mut self, _: &Path, _: &str, _: &str) -> Result<bool, String> {
+        self.remote_checks += 1;
+        Ok(true)
+    }
+
+    fn pause(&mut self, _: Duration) {
+        self.pauses += 1;
+    }
+
+    fn delete_branch_on_merge(&mut self, _: &Path) -> Option<bool> {
+        self.delete_on_merge
+    }
+
+    fn root_pane(&mut self, id: &str) -> Result<String, crate::dispatch::RootPaneError> {
+        self.roots += 1;
+        if self.workspace_gone {
+            return Err(RootPaneError::WorkspaceGone(format!("{id} not found")));
+        }
+        Ok("w9:p1".into())
+    }
+
+    fn run_in_pane(&mut self, pane: &str, command: &str) -> Result<(), String> {
+        self.runs.push((pane.into(), command.into()));
+        if let Some((dir, document)) = self.restore_on_run.take() {
+            crate::store::TaskStore::new(dir)
+                .restore_document(&document, SystemTime::now())
+                .expect("restore");
+        }
+        if let Some(error) = self.fail_run.clone() {
+            Err(error)
+        } else {
+            Ok(())
+        }
+    }
+
+    fn pane_has_agent(&mut self, _: &str) -> Result<bool, String> {
+        self.agent_checks += 1;
+        self.pane_agent.ok_or_else(|| "herdr unreachable".into())
+    }
+}
+
+pub(in crate::dispatch) fn profiles() -> (PathBuf, AgentProfiles) {
+    let path = std::env::temp_dir().join(format!(
+        "tsk-dispatch-profiles-{}-{}",
+        std::process::id(),
+        SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
+    fs::create_dir_all(&path).expect("mkdir");
+    fs::write(
+        path.join("config.toml"),
+        "[agent.implementer]\ncommand = [\"runner\", \"{worktree}\", \"{branch}\", \"{prompt}\"]\n",
+    )
+    .expect("agents");
+    let loaded = AgentProfiles::load(&path).expect("profiles");
+    (path, loaded)
+}
+
+pub(super) fn task() -> (DomainState, Uuid) {
+    let mut state = DomainState::new();
+    let id = state
+        .create_assigned(
+            "Ship Dispatch!!!",
+            Some("notes".into()),
+            TaskScope::Project {
+                path: "/repos/app".into(),
+            },
+            ProvenanceOrigin::Manual,
+            None,
+            Some("implementer".into()),
+        )
+        .expect("task");
+    state.assign_numbers_for_persistence();
+    (state, id)
+}
+
+pub(super) fn windows_host() -> FakeHost {
+    FakeHost {
+        git: true,
+        windows: true,
+        long_paths: Some(true),
+        ..FakeHost::default()
+    }
+}
+
+/// Decode every `TskText '…'` value of a launcher, in order.
+pub(super) fn launcher_values(script: &str) -> Vec<String> {
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+    script
+        .split("(TskText '")
+        .skip(1)
+        .map(|rest| {
+            let encoded = &rest[..rest.find('\'').expect("closing quote")];
+            String::from_utf8(STANDARD.decode(encoded).expect("base64")).expect("utf-8")
+        })
+        .collect()
+}
+
+/// The pane types one fixed line; task text and `env` values reach the agent only through
+/// the launcher file, and never the stored record (tsk.json, `tsk list --json`, backups).
+pub(super) fn layered_profiles() -> AgentProfiles {
+    let path = std::env::temp_dir().join(format!(
+        "tsk-dispatch-layered-{}-{}",
+        std::process::id(),
+        SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
+    fs::create_dir_all(&path).expect("mkdir");
+    fs::write(
+        path.join("config.toml"),
+        "[project.\"/repos/app/\"]\nreview_on = \"coordinator\"\n\
+         prompt_append = \"Project rule for T{number}.\"\n\
+         [agent.implementer]\ncommand = [\"runner\"]\nprompt_append = \"Profile rule.\"\n",
+    )
+    .expect("config");
+    let profiles = AgentProfiles::load(&path).expect("profiles");
+    fs::remove_dir_all(path).expect("cleanup");
+    profiles
+}
+
+pub(super) fn clean_inspection() -> CleanupInspection {
+    CleanupInspection {
+        unreachable_remote: None,
+        warning: None,
+        base_available: true,
+        worktree_exists: true,
+        dirty: false,
+        dirty_files: Vec::new(),
+        checked_out_elsewhere: false,
+        branch_merged: true,
+        workspace_exists: true,
+        target_matches: true,
+    }
+}
+
+/// Git for Windows' text when another process holds a file it deletes (seen live).
+pub(super) const IN_USE: &str =
+    "error: failed to delete 'C:/Users/DevBoxWin/.herdr/worktrees/app/tsk-t1-x': \
+    Invalid argument";
+
+pub(super) const POWERSHELL: &str = r"C:\WINDOWS\System32\WindowsPowerShell\v1.0\powershell.exe";
+
+/// `git` in `dir`, which must succeed; its trimmed stdout.
+#[cfg(unix)]
+pub(super) fn git_ok(dir: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["-c", "user.email=t@t", "-c", "user.name=t"])
+        .args(args)
+        .output()
+        .expect("git");
+    assert!(output.status.success(), "{args:?}: {output:?}");
+    String::from_utf8_lossy(&output.stdout).trim().to_string()
+}
+
+/// A repository with `count` dispatch worktrees made by hand, each on a branch at `main`,
+/// and their tasks.
+#[cfg(unix)]
+pub(super) fn hand_dispatched(
+    root: &Path,
+    name: &str,
+    count: usize,
+    state: &mut DomainState,
+) -> Vec<Uuid> {
+    let project = root.join(name);
+    fs::create_dir_all(&project).expect("project");
+    git_ok(&project, &["init", "-q", "-b", "main"]);
+    git_ok(&project, &["commit", "-q", "--allow-empty", "-m", "init"]);
+    (0..count)
+        .map(|index| {
+            let id = state
+                .create_assigned(
+                    format!("Batch {index}"),
+                    None,
+                    TaskScope::Project {
+                        path: project.to_string_lossy().into_owned(),
+                    },
+                    ProvenanceOrigin::Manual,
+                    None,
+                    Some("implementer".into()),
+                )
+                .expect("task");
+            let branch = format!("tsk/{name}-{index}");
+            let worktree = root
+                .join("worktrees")
+                .join(name)
+                .join(herdr_worktree_directory(&branch));
+            git_ok(
+                &project,
+                &[
+                    "worktree",
+                    "add",
+                    "-q",
+                    "-b",
+                    &branch,
+                    &worktree.to_string_lossy(),
+                ],
+            );
+            state
+                .record_dispatch(
+                    id,
+                    Dispatch {
+                        argv: vec!["runner".into()],
+                        worktree: worktree.to_string_lossy().into_owned(),
+                        branch,
+                        base: Some("main".into()),
+                        base_ref: Some("refs/heads/main".into()),
+                        base_commit: None,
+                        base_remote: None,
+                        host: AgentHost::Herdr,
+                        session: format!("w-{name}-{index}"),
+                        at: SystemTime::now(),
+                        cleaned: false,
+                    },
+                )
+                .expect("record");
+            id
+        })
+        .collect()
+}

@@ -7,11 +7,18 @@
 //! `cargo test --lib dispatch::perf_tests -- --ignored --test-threads=1 --nocapture`.
 
 use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant, SystemTime};
 
+use uuid::Uuid;
+
+use super::host::herdr_worktree_directory;
 use super::tests::{profiles, rex_reports, rex_stub};
 use super::*;
-use crate::domain::ProvenanceOrigin;
+use crate::agents::{AgentProfiles, MergeMethod};
+use crate::domain::{AgentHost, Dispatch, DomainState, ProvenanceOrigin, TaskScope};
 
 static SEQ: AtomicU64 = AtomicU64::new(0);
 
