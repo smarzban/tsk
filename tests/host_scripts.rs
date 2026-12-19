@@ -76,6 +76,7 @@ if [ "$1" = pane ] && [ "$2" = list ]; then
     printf '%s' '{"result":{"panes":[{"pane_id":"w9:p1","workspace_id":"w9","tab_id":"w9:t1","label":"tsk"},{"pane_id":"w0:p2","workspace_id":"w0","tab_id":"w0:t2","label":"tsk"}]}}'
   fi
 elif [ "$1" = tab ] && [ "$2" = focus ]; then
+  printf 'focused %s' "$3"
   [ "${STUB_MODE:-}" != tab-focus-failure ] || exit 1
   printf '%s' "$3" > "$STUB_ROOT/visible-tab"
 elif [ "$1" = plugin ] && [ "$2" = pane ] && [ "$3" = focus ]; then
@@ -353,7 +354,7 @@ fn open_board_list_failure_does_not_create_a_duplicate() {
 }
 
 /// Run one scenario through `launcher` and return what an observer sees.
-fn observe(kind: Kind, board: bool, mode: &str) -> (Option<i32>, String, String, String) {
+fn observe(kind: Kind, board: bool, mode: &str) -> (Option<i32>, String, String, String, String) {
     let launcher = Launcher::of(kind);
     let output = launcher
         .command(board)
@@ -369,6 +370,7 @@ fn observe(kind: Kind, board: bool, mode: &str) -> (Option<i32>, String, String,
         .expect("launcher");
     (
         output.status.code(),
+        String::from_utf8(output.stdout).unwrap(),
         String::from_utf8(output.stderr).unwrap(),
         launcher.calls(),
         fs::read_to_string(launcher.root.join("open-context.json")).unwrap_or_default(),
@@ -391,13 +393,13 @@ fn native_launchers_match_the_scripts_call_for_call() {
         let script = observe(Kind::Script, board, mode);
         let native = observe(Kind::Native, board, mode);
         assert_eq!(native, script, "board={board} mode={mode}");
-        assert!(!native.2.contains("spawned"), "{mode}: {}", native.2);
+        assert!(!native.3.contains("spawned"), "{mode}: {}", native.3);
     }
 }
 
 #[test]
 fn native_open_capture_hands_herdr_the_capture_popup_and_its_exit_code() {
-    let (code, stderr, calls, context) = observe(Kind::Native, false, "capture");
+    let (code, _, stderr, calls, context) = observe(Kind::Native, false, "capture");
     assert_eq!(code, Some(0), "{stderr}");
     assert_eq!(
         calls,
@@ -408,7 +410,7 @@ fn native_open_capture_hands_herdr_the_capture_popup_and_its_exit_code() {
     );
     assert_eq!(context, r#"{"focused_pane_cwd":"/tmp"}"#);
 
-    let (code, stderr, _, _) = observe(Kind::Native, false, "open-failure");
+    let (code, _, stderr, _, _) = observe(Kind::Native, false, "open-failure");
     assert_eq!(code, Some(42));
     assert_eq!(stderr, "open refused\n");
 }

@@ -233,7 +233,11 @@ impl LaunchHost for Herdr {
 
     fn run(&mut self, args: &[&str]) -> bool {
         self.call(args).is_some_and(|output| {
-            let _ = io::stdout().write_all(&output.stdout);
+            // Flushed now: a later exec would drop anything still buffered.
+            let mut stdout = io::stdout().lock();
+            let _ = stdout
+                .write_all(&output.stdout)
+                .and_then(|()| stdout.flush());
             output.status.success()
         })
     }
