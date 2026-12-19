@@ -2,8 +2,9 @@
 
 use std::path::PathBuf;
 
+use crate::cli::common;
 use crate::cli::parser::TaskAddress;
-use crate::store::{default_state_dir, TaskStore, TrashError, TrashTarget};
+use crate::store::{TrashError, TrashTarget};
 
 /// A successful trash restore.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -31,7 +32,7 @@ pub fn run_restore(
     target: TaskAddress,
     state_dir: Option<PathBuf>,
 ) -> Result<TrashRestoreResult, TrashCliError> {
-    let store = TaskStore::new(state_dir.unwrap_or_else(default_state_dir));
+    let store = common::open_store(state_dir);
     let (target, display) = match target {
         TaskAddress::Number(number) => (TrashTarget::Number(number), format!("T{number}")),
         TaskAddress::Id(id) => (TrashTarget::Id(id), id.to_string()),

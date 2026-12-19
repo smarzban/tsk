@@ -2,9 +2,10 @@
 
 use std::path::PathBuf;
 
+use crate::cli::common;
 use crate::cli::parser::TaskAddress;
 use crate::dispatch::{self, CleanupError, CleanupResult, DispatchHost, HostKind};
-use crate::store::{default_state_dir, TaskStore};
+use crate::store::TaskStore;
 
 pub fn run(target: TaskAddress, state_dir: Option<PathBuf>) -> Result<CleanupResult, CleanupError> {
     let (state_dir, mut host) = crate::cli::dispatch::system_host(state_dir);
@@ -24,17 +25,12 @@ pub fn run_with_host(
     host_kind: HostKind,
     host: &mut impl DispatchHost,
 ) -> Result<CleanupResult, CleanupError> {
-    let state_dir = state_dir.unwrap_or_else(default_state_dir);
+    let state_dir = common::state_dir_or_default(state_dir);
     let store = TaskStore::new(&state_dir);
     let mut state = store
         .load()
         .map_err(|error| CleanupError::Store(error.to_string()))?;
-    let id = state
-        .tasks()
-        .iter()
-        .find(|task| target.matches(task))
-        .map(|task| task.id)
-        .ok_or(CleanupError::UnknownTask)?;
+    let id = common::find_task_id(&state, target).ok_or(CleanupError::UnknownTask)?;
     let result = dispatch::clean_with_host(&mut state, id, host_kind, host)?;
     store
         .reload_merge_save(&mut state)
@@ -89,15 +85,11 @@ pub fn merge_with_host(
     host_kind: HostKind,
     host: &mut impl DispatchHost,
 ) -> Result<Merged, MergeRefused> {
-    let state_dir = state_dir.unwrap_or_else(default_state_dir);
+    let state_dir = common::state_dir_or_default(state_dir);
     let state = TaskStore::new(&state_dir)
         .load()
         .map_err(|error| MergeRefused::Cleanup(CleanupError::Store(error.to_string())))?;
-    let id = state
-        .tasks()
-        .iter()
-        .find(|task| target.matches(task))
-        .map(|task| task.id)
+    let id = common::find_task_id(&state, target)
         .ok_or(MergeRefused::Cleanup(CleanupError::UnknownTask))?;
     let preview = dispatch::inspect_cleanup_cached_with_host(&state, id, host_kind, host)
         .map_err(MergeRefused::Cleanup)?;

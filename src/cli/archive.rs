@@ -2,9 +2,9 @@
 
 use std::path::PathBuf;
 
+use crate::cli::common::{self, MultiTaskLookupError};
 use crate::cli::parser::TaskAddress;
 use crate::domain::{DomainError, DomainState};
-use crate::store::{default_state_dir, TaskStore};
 
 /// A successful archive/unarchive.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -37,13 +37,6 @@ impl ArchiveCliError {
     }
 }
 
-fn display_for(target: &TaskAddress) -> String {
-    match target {
-        TaskAddress::Number(number) => format!("T{number}"),
-        TaskAddress::Id(id) => id.to_string(),
-    }
-}
-
 /// A successful project archive/unarchive.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectResult {
@@ -59,7 +52,7 @@ pub fn run_project(
     archive: bool,
     state_dir: Option<PathBuf>,
 ) -> Result<ProjectResult, ArchiveCliError> {
-    let store = TaskStore::new(state_dir.unwrap_or_else(default_state_dir));
+    let store = common::open_store(state_dir);
     store
         .locked_transition_if_changed(|domain: &mut DomainState| {
             // Project verbs keep the old permissive path contract so outside-Git invocation
@@ -144,7 +137,7 @@ pub fn run_project_title(
     title: Option<String>,
     state_dir: Option<PathBuf>,
 ) -> Result<ProjectTitleResult, ProjectTitleError> {
-    let store = TaskStore::new(state_dir.unwrap_or_else(default_state_dir));
+    let store = common::open_store(state_dir);
     store
         .locked_transition_if_changed(|domain: &mut DomainState| {
             let resolved = match crate::scope::resolve_permissive_project_path(
@@ -198,14 +191,11 @@ pub fn run_task(
     archive: bool,
     state_dir: Option<PathBuf>,
 ) -> Result<ArchiveResult, ArchiveCliError> {
-    let store = TaskStore::new(state_dir.unwrap_or_else(default_state_dir));
-    let display = display_for(&target);
+    let store = common::open_store(state_dir);
+    let display = target.display();
     store
         .locked_transition_if_changed(|state: &mut DomainState| {
-            let found = state
-                .tasks()
-                .iter()
-                .find(|task| target.matches(task))
+            let found = common::find_task(state, target)
                 .map(|task| (task.id, task.number, task.title.clone(), task.soft_deleted));
             let (outcome, changed) = match found {
                 None => (
@@ -274,47 +264,44 @@ pub fn run_tasks(
     archive: bool,
     state_dir: Option<PathBuf>,
 ) -> Result<Vec<ArchiveResult>, ArchiveCliError> {
-    let store = TaskStore::new(state_dir.unwrap_or_else(default_state_dir));
+    let store = common::open_store(state_dir);
     store
         .locked_transition_if_changed(|state: &mut DomainState| {
-            let mut found: Vec<(uuid::Uuid, ArchiveResult, bool)> = Vec::new();
-            for target in targets {
-                let display = display_for(target);
-                let unknown = || {
-                    Ok((
-                        Err(ArchiveCliError::UnknownTask(format!(
-                            "{display} is not on the board"
-                        ))),
-                        false,
-                    ))
-                };
-                let Some(task) = state.tasks().iter().find(|task| target.matches(task)) else {
-                    return unknown();
-                };
-                if task.soft_deleted {
+            let tasks = match common::find_tasks_unique(state, targets) {
+                Ok(tasks) => tasks,
+                Err(MultiTaskLookupError::Unknown(target)) => {
                     return Ok((
-                        Err(ArchiveCliError::SoftDeleted(format!(
-                            "{display} is deleted"
+                        Err(ArchiveCliError::UnknownTask(format!(
+                            "{} is not on the board",
+                            target.display()
                         ))),
                         false,
                     ));
                 }
-                let Some(number) = task.number else {
-                    return unknown();
-                };
-                if found.iter().any(|(id, _, _)| *id == task.id) {
-                    continue;
+                Err(MultiTaskLookupError::SoftDeleted(target)) => {
+                    return Ok((
+                        Err(ArchiveCliError::SoftDeleted(format!(
+                            "{} is deleted",
+                            target.display()
+                        ))),
+                        false,
+                    ));
                 }
-                found.push((
-                    task.id,
-                    ArchiveResult {
-                        number,
-                        title: task.title.clone(),
-                        archived: archive,
-                    },
-                    task.archived != archive,
-                ));
-            }
+            };
+            let found: Vec<(uuid::Uuid, ArchiveResult, bool)> = tasks
+                .into_iter()
+                .map(|(task, _)| {
+                    (
+                        task.id,
+                        ArchiveResult {
+                            number: task.number.expect("find_tasks_unique guarantees a number"),
+                            title: task.title.clone(),
+                            archived: archive,
+                        },
+                        task.archived != archive,
+                    )
+                })
+                .collect();
             // `file_tasks` flips each flag, so only the tasks not already there go in.
             let flip: Vec<uuid::Uuid> = found
                 .iter()

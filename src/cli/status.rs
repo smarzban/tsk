@@ -4,13 +4,14 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::agents::AgentProfiles;
+use crate::cli::common::{self, MultiTaskLookupError};
 use crate::cli::parser::{BlockFlags, TaskAddress};
 use crate::dispatch::{self, DispatchError, DispatchHost, DispatchResult, HostKind, StartRoute};
 use crate::domain::{
     actor_from_env, BlockDraft, BlockField, BlockKind, BlockOn, BlockPatch, DomainError,
     DomainState, HumanStatus, ReviewDraft, ReviewPatch, Task, OWNER,
 };
-use crate::store::{default_state_dir, TaskStore};
+use crate::store::TaskStore;
 use uuid::Uuid;
 
 /// A successful status change, including an idempotent repeat.
@@ -107,7 +108,7 @@ fn run_as_seen(
     state_dir: Option<PathBuf>,
     actor: &str,
 ) -> Result<(StatusResult, Option<Seen>), StatusError> {
-    let state_dir = state_dir.unwrap_or_else(default_state_dir);
+    let state_dir = common::state_dir_or_default(state_dir);
     // `--on` by the name rule: a block or review handed to an agent names its profile. A
     // malformed config never blocks the status change: the name is then kept as plain text.
     let on = BlockKind::for_status(status).and_then(|kind| {
@@ -118,11 +119,7 @@ fn run_as_seen(
     let store = TaskStore::new(state_dir);
     store
         .locked_transition_if_changed(|state: &mut DomainState| {
-            let before = state
-                .tasks()
-                .iter()
-                .find(|task| target.matches(task))
-                .cloned();
+            let before = common::find_task_arc(state, target);
             let found = before.as_deref().map(|task| Found {
                 id: task.id,
                 number: task.number,
@@ -133,11 +130,8 @@ fn run_as_seen(
             });
             let (result, changed) = apply(state, found, status, &block, on.clone(), actor);
             let seen = before.and_then(|before| {
-                let after = state.tasks().iter().find(|task| task.id == before.id)?;
-                Some(Seen {
-                    after: Arc::clone(after),
-                    before,
-                })
+                let after = common::task_arc(state, before.id)?;
+                Some(Seen { after, before })
             });
             Ok((result.map(|result| (result, seen)), changed))
         })
@@ -188,22 +182,18 @@ pub fn run_done_with_host(
     actor: &str,
     host: &mut impl DispatchHost,
 ) -> Result<(StatusResult, Vec<dispatch::Released>), StatusError> {
-    let state_dir = state_dir.unwrap_or_else(default_state_dir);
+    let state_dir = common::state_dir_or_default(state_dir);
     let store = TaskStore::new(&state_dir);
     let (result, mut released, launches, token) = store
         .locked_transition_if_changed(|state: &mut DomainState| {
-            let found = state
-                .tasks()
-                .iter()
-                .find(|task| target.matches(task))
-                .map(|task| Found {
-                    id: task.id,
-                    number: task.number,
-                    title: task.title.clone(),
-                    current: task.status,
-                    soft_deleted: task.soft_deleted,
-                    open: task.block.as_ref().map(|block| block.kind),
-                });
+            let found = common::find_task(state, target).map(|task| Found {
+                id: task.id,
+                number: task.number,
+                title: task.title.clone(),
+                current: task.status,
+                soft_deleted: task.soft_deleted,
+                open: task.block.as_ref().map(|block| block.kind),
+            });
             let _ = state.take_completed();
             let (result, changed) = apply(
                 state,
@@ -353,14 +343,14 @@ pub fn run_started_with_host(
         return plain(state_dir);
     }
     // One read serves both the prerequisite check and the dispatch route.
-    let store = TaskStore::new(state_dir.clone().unwrap_or_else(default_state_dir));
+    let store = common::open_store(state_dir.clone());
     let state = store
         .load()
         .map_err(|error| StatusError::Store(error.to_string()))?;
     if !flags.force {
-        if let Some(task) = state.tasks().iter().find(|task| {
-            target.matches(task) && !task.soft_deleted && task.status != HumanStatus::Started
-        }) {
+        if let Some(task) = common::find_task(&state, target)
+            .filter(|task| !task.soft_deleted && task.status != HumanStatus::Started)
+        {
             if let Some(waiting) = state.waiting_text(task) {
                 return Err(StatusError::AfterNotDone(waiting));
             }
@@ -369,7 +359,7 @@ pub fn run_started_with_host(
     if flags.no_dispatch {
         return plain(state_dir);
     }
-    let Some(task) = state.tasks().iter().find(|task| target.matches(task)) else {
+    let Some(task) = common::find_task(&state, target) else {
         return plain(state_dir);
     };
     let settled = task.status == HumanStatus::Started && !flags.again;
@@ -568,7 +558,7 @@ pub fn run_many_with_host(
     host: &mut impl DispatchHost,
 ) -> Result<ManyStatus, (StatusError, TaskAddress)> {
     let first = targets[0];
-    let state_dir = state_dir.unwrap_or_else(default_state_dir);
+    let state_dir = common::state_dir_or_default(state_dir);
     let store = TaskStore::new(&state_dir);
     let state = store
         .load()
@@ -665,7 +655,7 @@ pub fn run_many_with_host(
             let token = state.restore_token().map(str::to_owned);
             let after: Vec<Arc<Task>> = ids
                 .iter()
-                .filter_map(|id| state.tasks().iter().find(|task| task.id == *id).cloned())
+                .filter_map(|id| common::task_arc(state, *id))
                 .collect();
             Ok((Ok((results, released, launches, token, after)), changed))
         })
@@ -710,22 +700,22 @@ fn find_all(
     state: &DomainState,
     targets: &[TaskAddress],
 ) -> Result<Vec<Named>, (StatusError, TaskAddress)> {
-    let mut found: Vec<Named> = Vec::new();
-    for target in targets {
-        let Some(task) = state.tasks().iter().find(|task| target.matches(task)) else {
-            return Err((StatusError::UnknownTask, *target));
-        };
-        if task.number.is_none() {
-            return Err((StatusError::UnknownTask, *target));
-        }
-        if task.soft_deleted {
-            return Err((StatusError::SoftDeletedTask, *target));
-        }
-        if !found.iter().any(|(seen, _)| seen.id == task.id) {
-            found.push((Arc::clone(task), *target));
+    match common::find_tasks_unique(state, targets) {
+        Ok(tasks) => Ok(tasks
+            .into_iter()
+            .map(|(task, target)| {
+                let id = task.id;
+                (
+                    common::task_arc(state, id).expect("found task exists"),
+                    target,
+                )
+            })
+            .collect()),
+        Err(MultiTaskLookupError::Unknown(target)) => Err((StatusError::UnknownTask, target)),
+        Err(MultiTaskLookupError::SoftDeleted(target)) => {
+            Err((StatusError::SoftDeletedTask, target))
         }
     }
-    Ok(found)
 }
 
 /// The reply a `tsk status <task> started --reply` stored, and with `--send` how it went.
@@ -778,14 +768,11 @@ pub fn run_started_reply_with_host(
     actor: &str,
     host: &mut impl DispatchHost,
 ) -> Result<(StatusResult, StartReply), StatusError> {
-    let store = TaskStore::new(state_dir.unwrap_or_else(default_state_dir));
+    let store = common::open_store(state_dir);
     let state = store
         .load()
         .map_err(|error| StatusError::Store(error.to_string()))?;
-    let task = state
-        .tasks()
-        .iter()
-        .find(|task| target.matches(task))
+    let task = common::find_task(&state, target)
         .filter(|task| task.number.is_some())
         .ok_or(StatusError::UnknownTask)?;
     if task.soft_deleted {
@@ -829,7 +816,7 @@ pub fn run_started_reply_with_host(
     drop(state);
     let (result, review, after) = store
         .locked_transition_if_changed(|state: &mut DomainState| {
-            let Some(task) = state.tasks().iter().find(|task| target.matches(task)) else {
+            let Some(task) = common::find_task(state, target) else {
                 return Ok((Err(StatusError::UnknownTask), false));
             };
             if task.soft_deleted {
@@ -851,12 +838,7 @@ pub fn run_started_reply_with_host(
             });
             match applied {
                 Ok(()) => {
-                    let after = state
-                        .tasks()
-                        .iter()
-                        .find(|task| task.id == id)
-                        .cloned()
-                        .expect("the started task exists");
+                    let after = common::task_arc(state, id).expect("the started task exists");
                     Ok((Ok((result, review, after)), true))
                 }
                 Err(DomainError::NotBlocked(_)) => Ok((Err(StatusError::NotBlocked), false)),

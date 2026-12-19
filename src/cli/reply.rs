@@ -5,10 +5,11 @@ use std::sync::Arc;
 
 use uuid::Uuid;
 
+use crate::cli::common;
 use crate::cli::parser::TaskAddress;
 use crate::dispatch::{self, Delivery, DispatchHost, HostKind, StartRoute};
 use crate::domain::{actor_from_env, BlockKey, DomainError, DomainState, Task, OWNER};
-use crate::store::{default_state_dir, TaskStore};
+use crate::store::TaskStore;
 
 /// A stored reply.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -117,7 +118,7 @@ pub fn run_send_with_host(
     host_kind: HostKind,
     host: &mut impl DispatchHost,
 ) -> Result<(ReplyResult, SendOutcome), ReplyError> {
-    let store = TaskStore::new(state_dir.unwrap_or_else(default_state_dir));
+    let store = common::open_store(state_dir);
     let (result, task) = store_reply(&store, target, text, by)?;
     let outcome = send(&task, text, &result.by, host_kind, host);
     if matches!(outcome, SendOutcome::Sent { .. }) {
@@ -125,11 +126,7 @@ pub fn run_send_with_host(
         // more, never loses it. Bound to the record the reply was stored on, since the lock
         // was released in between.
         let _ = store.locked_transition_if_changed(|state: &mut DomainState| {
-            let id = state
-                .tasks()
-                .iter()
-                .find(|task| target.matches(task))
-                .map(|task| task.id);
+            let id = common::find_task_id(state, target);
             let marked = id
                 .map(|id| state.mark_reply_sent(id, &result.record, result.index, text.trim()))
                 .transpose()
@@ -187,7 +184,7 @@ fn run_as(
     state_dir: Option<PathBuf>,
     by: &str,
 ) -> Result<ReplyResult, ReplyError> {
-    let store = TaskStore::new(state_dir.unwrap_or_else(default_state_dir));
+    let store = common::open_store(state_dir);
     store_reply(&store, target, text, by).map(|(result, _)| result)
 }
 
@@ -201,19 +198,13 @@ fn store_reply(
 ) -> Result<(ReplyResult, Arc<Task>), ReplyError> {
     store
         .locked_transition_if_changed(|state: &mut DomainState| {
-            let found = state
-                .tasks()
-                .iter()
-                .find(|task| target.matches(task))
+            let found = common::find_task(state, target)
                 .map(|task| (task.id, task.number, task.title.clone(), task.soft_deleted));
             let id = found.as_ref().map(|found| found.0);
             let (result, changed) = apply(state, found, text, by);
             let result = result.and_then(|result| {
-                let task = state
-                    .tasks()
-                    .iter()
-                    .find(|task| Some(task.id) == id)
-                    .cloned()
+                let task = id
+                    .and_then(|id| common::task_arc(state, id))
                     .ok_or(ReplyError::UnknownTask)?;
                 Ok((result, task))
             });

@@ -6,12 +6,13 @@ use serde::Serialize;
 use uuid::Uuid;
 
 use crate::cli::parser::{parse_task_address, TaskAddress};
+use crate::cli::{args, common};
 use crate::context::snapshot_from_env;
 use crate::domain::{
     normalize_thread, thread_refusal_message, DomainState, HumanStatus, TaskScope,
 };
 use crate::scope::{resolve_permissive_project_path, PathIdentityCache};
-use crate::store::{default_state_dir, TaskStore};
+use crate::store::TaskStore;
 use crate::ui::queue::{arrange_rows, GroupBy, SortBy, ThreadFilter};
 
 /// Parsed `list` input.
@@ -317,9 +318,7 @@ pub(crate) fn parse_verb(
     verb: &str,
     operand_filters: bool,
 ) -> Result<ListInput, String> {
-    if args.get(1).map(String::as_str) != Some(verb) {
-        return Err(format!("expected {verb} command"));
-    }
+    let mut cursor = args::ArgCursor::for_verb(args, verb)?;
 
     let mut input = ListInput {
         project: None,
@@ -351,167 +350,131 @@ pub(crate) fn parse_verb(
     let mut json = false;
     let mut format: Option<ListFormat> = None;
     // Single-valued flags refuse a second occurrence instead of keeping the last value.
-    let mut seen: Vec<&'static str> = Vec::new();
-    let mut once = |name: &'static str| {
-        if seen.contains(&name) {
-            return Err(format!("{name} given more than once"));
+    let mut seen = args::OnceFlags::default();
+    let mut once = |name: &'static str| seen.record(name);
+    while let Some(flag) = cursor.peek() {
+        if flag == "-p" || args::is_flag(flag, "--project") {
+            once("--project")?;
+            input.project = cursor.take_short_or_long_value("-p", "--project")?;
+            continue;
         }
-        seen.push(name);
-        Ok(())
-    };
-    let mut index = 2;
-    while let Some(flag) = args.get(index).map(String::as_str) {
-        let value = |name: &str| match args.get(index + 1) {
-            Some(value) if !value.starts_with('-') => Ok(value.clone()),
-            _ => Err(format!("missing value for {name}")),
-        };
+        if args::is_flag(flag, "--thread") {
+            once("--thread")?;
+            let raw = cursor
+                .take_value_flag("--thread")?
+                .expect("matched --thread");
+            input.thread = Some(normalize_thread(&raw).map_err(|error| {
+                format!("invalid thread name · {}", thread_refusal_message(error))
+            })?);
+            continue;
+        }
+        if args::is_flag(flag, "--assignee") {
+            once("--assignee")?;
+            let raw = cursor
+                .take_value_flag("--assignee")?
+                .expect("matched --assignee");
+            input.assignee = Some(assignee_filter(&raw)?);
+            continue;
+        }
+        if args::is_flag(flag, "--group") {
+            once("--group")?;
+            let raw = cursor.take_value_flag("--group")?.expect("matched --group");
+            input.group = Some(parse_group(&raw)?);
+            continue;
+        }
+        if args::is_flag(flag, "--sort") {
+            once("--sort")?;
+            let raw = cursor.take_value_flag("--sort")?.expect("matched --sort");
+            input.sort = Some(parse_sort(&raw)?);
+            continue;
+        }
+        if args::is_flag(flag, "--state-dir") {
+            once("--state-dir")?;
+            input.state_dir = cursor.take_state_dir()?;
+            continue;
+        }
         match flag {
-            flag if flag.starts_with("--project=") => {
-                once("--project")?;
-                input.project = Some(flag["--project=".len()..].to_owned());
-                index += 1;
-            }
-            flag if flag.starts_with("--thread=") => {
-                once("--thread")?;
-                input.thread = Some(normalize_thread(&flag["--thread=".len()..]).map_err(
-                    |error| format!("invalid thread name · {}", thread_refusal_message(error)),
-                )?);
-                index += 1;
-            }
-            flag if flag.starts_with("--assignee=") => {
-                once("--assignee")?;
-                input.assignee = Some(assignee_filter(&flag["--assignee=".len()..])?);
-                index += 1;
-            }
             "--json" => {
                 json = true;
-                index += 1;
+                cursor.advance();
             }
             "--compact" => {
                 input.output.compact = true;
-                index += 1;
+                cursor.advance();
             }
             "--count" => {
                 input.output.count = true;
-                index += 1;
+                cursor.advance();
             }
             "--summary" => {
                 input.output.summary = true;
-                index += 1;
+                cursor.advance();
             }
             "--needs-you" => {
                 input.needs_you = true;
-                index += 1;
+                cursor.advance();
             }
             "--in-motion" => {
                 input.in_motion = true;
-                index += 1;
+                cursor.advance();
             }
             "--on-deck" => {
                 input.ready = true;
-                index += 1;
+                cursor.advance();
             }
             flag if flag.contains('=')
                 && VALUE_FLAGS.contains(&flag.split_once('=').expect("has =").0) =>
             {
                 let (name, inline) = flag.split_once('=').expect("has =");
                 set_value_flag(&mut input, &mut format, &mut once, name, inline)?;
-                index += 1;
+                cursor.advance();
             }
             flag if VALUE_FLAGS.contains(&flag) => {
-                let value = value(flag)?;
+                let value = cursor.next_value(flag)?;
                 set_value_flag(&mut input, &mut format, &mut once, flag, &value)?;
-                index += 2;
-            }
-            "-p" | "--project" => {
-                once("--project")?;
-                input.project = Some(value(flag)?);
-                index += 2;
-            }
-            "--thread" => {
-                once("--thread")?;
-                input.thread = Some(normalize_thread(&value(flag)?).map_err(|error| {
-                    format!("invalid thread name · {}", thread_refusal_message(error))
-                })?);
-                index += 2;
-            }
-            "--assignee" => {
-                once("--assignee")?;
-                input.assignee = Some(assignee_filter(&value(flag)?)?);
-                index += 2;
             }
             "--no-thread" => {
                 input.no_thread = true;
-                index += 1;
-            }
-            flag if flag.starts_with("--group=") => {
-                once("--group")?;
-                input.group = Some(parse_group(&flag["--group=".len()..])?);
-                index += 1;
-            }
-            "--group" => {
-                once("--group")?;
-                input.group = Some(parse_group(&value(flag)?)?);
-                index += 2;
-            }
-            flag if flag.starts_with("--sort=") => {
-                once("--sort")?;
-                input.sort = Some(parse_sort(&flag["--sort=".len()..])?);
-                index += 1;
-            }
-            "--sort" => {
-                once("--sort")?;
-                input.sort = Some(parse_sort(&value(flag)?)?);
-                index += 2;
+                cursor.advance();
             }
             "--desk" => {
                 input.global = true;
-                index += 1;
+                cursor.advance();
             }
             "--all" => {
                 input.all = true;
-                index += 1;
+                cursor.advance();
             }
             "--done" => {
                 input.done = true;
-                index += 1;
+                cursor.advance();
             }
             "--deleted" => {
                 input.deleted = true;
-                index += 1;
+                cursor.advance();
             }
             "--archived" => {
                 input.archived = true;
-                index += 1;
+                cursor.advance();
             }
             "--open" => {
                 input.open = true;
-                index += 1;
+                cursor.advance();
             }
             "--ready" => {
                 input.ready = true;
-                index += 1;
+                cursor.advance();
             }
             "--help" | "-h" => {
                 input.help = true;
-                index += 1;
-            }
-            flag if flag.starts_with("--state-dir=") => {
-                once("--state-dir")?;
-                input.state_dir = Some(PathBuf::from(flag["--state-dir=".len()..].to_owned()));
-                index += 1;
-            }
-            "--state-dir" => {
-                once("--state-dir")?;
-                input.state_dir = Some(PathBuf::from(value(flag)?));
-                index += 2;
+                cursor.advance();
             }
             flag if !flag.starts_with('-') => {
                 let task = parse_task_address(flag)?;
                 if !input.tasks.contains(&task) {
                     input.tasks.push(task);
                 }
-                index += 1;
+                cursor.advance();
             }
             _ => return Err(format!("unknown {verb} argument {flag}")),
         }
@@ -991,7 +954,7 @@ fn parse_sort(value: &str) -> Result<SortBy, String> {
 /// Load tasks in the requested scope and view, ordered by their displayed status groups: one
 /// result for a listing, or one per addressed task, in the order given.
 pub fn run(input: ListInput) -> Result<Vec<ListResult>, ListError> {
-    let store = TaskStore::new(input.state_dir.clone().unwrap_or_else(default_state_dir));
+    let store = common::open_store(input.state_dir.clone());
     let domain = store
         .load()
         .map_err(|error| ListError::Store(error.to_string()))?;
@@ -1003,10 +966,7 @@ pub fn run(input: ListInput) -> Result<Vec<ListResult>, ListError> {
             .tasks
             .iter()
             .map(|address| {
-                domain
-                    .tasks()
-                    .iter()
-                    .find(|task| address.matches(task))
+                common::find_task(&domain, *address)
                     .map(|task| direct_result(task, &domain))
                     .ok_or(ListError::UnknownTask(*address))
             })
@@ -1026,32 +986,20 @@ pub(crate) fn matching_rows<'a>(
     domain: &'a DomainState,
 ) -> Result<Vec<(&'a crate::domain::Task, ListRow)>, ListError> {
     domain.index();
-    let find = |id: Uuid| {
-        domain
-            .tasks()
-            .iter()
-            .find(|task| task.id == id)
-            .map(|task| &**task)
-    };
     if !input.tasks.is_empty() {
         let filters = RowFilters::of(input);
         return Ok(input
             .tasks
             .iter()
-            .filter_map(|address| {
-                domain
-                    .tasks()
-                    .iter()
-                    .find(|task| !task.is_notice() && address.matches(task))
-            })
+            .filter_map(|address| common::find_task(domain, *address))
             .filter(|task| filters.admits(task, domain.tasks()))
-            .map(|task| (&**task, row_for(task, domain)))
+            .map(|task| (task, row_for(task, domain)))
             .collect());
     }
     Ok(listing(input, scope, store, domain)?
         .rows
         .into_iter()
-        .filter_map(|row| find(row.id).map(|task| (task, row)))
+        .filter_map(|row| domain.get(row.id).map(|task| (task, row)))
         .collect())
 }
 
@@ -1389,7 +1337,7 @@ fn distinguish_project_groups(
             TaskScope::Global => None,
         })
         .collect::<Vec<_>>();
-    let labels = crate::cli::presenter::distinct_scope_labels(keys.iter().cloned(), |path| {
+    let labels = crate::scope::distinct_scope_labels(keys.iter().cloned(), |path| {
         names.title(path).map(str::to_string)
     });
     for ((label, _), key) in arranged.iter_mut().zip(&keys) {

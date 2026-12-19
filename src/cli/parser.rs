@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use uuid::Uuid;
 
+use super::args::ArgCursor;
 use super::checks::ChecksAction;
 use super::steps::{StepPlacement, StepsAction};
 use crate::domain::{normalize_thread, thread_refusal_message, CheckState, HumanStatus};
@@ -67,9 +68,7 @@ pub struct FlagDispatch {
 }
 
 pub fn parse_flag_dispatch(args: &[String]) -> Result<FlagDispatch, String> {
-    if args.get(1).map(String::as_str) != Some("dispatch") {
-        return Err("expected dispatch command".into());
-    }
+    let mut cursor = ArgCursor::for_verb(args, "dispatch")?;
     let mut parsed = FlagDispatch {
         task: None,
         again: false,
@@ -80,49 +79,21 @@ pub fn parse_flag_dispatch(args: &[String]) -> Result<FlagDispatch, String> {
         json: false,
         compact: false,
     };
-    let mut index = 2;
-    while let Some(flag) = args.get(index).map(String::as_str) {
-        let value = |name: &str| match args.get(index + 1) {
-            Some(value) if !value.starts_with('-') => Ok(value.clone()),
-            _ => Err(format!("missing value for {name}")),
-        };
+    while let Some(flag) = cursor.peek() {
+        if let Some(base) = cursor.take_value_flag("--base")? {
+            parsed.base = Some(base);
+            continue;
+        }
+        if let Some(dir) = cursor.take_state_dir()? {
+            parsed.state_dir = Some(dir);
+            continue;
+        }
         match flag {
-            "--again" => {
-                parsed.again = true;
-                index += 1;
-            }
-            "--show-prompt" => {
-                parsed.show_prompt = true;
-                index += 1;
-            }
-            flag if flag.starts_with("--base=") => {
-                parsed.base = Some(flag["--base=".len()..].to_owned());
-                index += 1;
-            }
-            "--base" => {
-                parsed.base = Some(value(flag)?);
-                index += 2;
-            }
-            "--json" => {
-                parsed.json = true;
-                index += 1;
-            }
-            "--compact" => {
-                parsed.compact = true;
-                index += 1;
-            }
-            "--help" => {
-                parsed.help = true;
-                index += 1;
-            }
-            flag if flag.starts_with("--state-dir=") => {
-                parsed.state_dir = Some(PathBuf::from(&flag["--state-dir=".len()..]));
-                index += 1;
-            }
-            "--state-dir" => {
-                parsed.state_dir = Some(PathBuf::from(value(flag)?));
-                index += 2;
-            }
+            "--again" => parsed.again = true,
+            "--show-prompt" => parsed.show_prompt = true,
+            "--json" => parsed.json = true,
+            "--compact" => parsed.compact = true,
+            "--help" => parsed.help = true,
             flag if flag.starts_with('-') => {
                 return Err(format!("unknown dispatch argument {flag}"))
             }
@@ -131,9 +102,9 @@ pub fn parse_flag_dispatch(args: &[String]) -> Result<FlagDispatch, String> {
                     return Err(format!("unexpected dispatch argument {value}"));
                 }
                 parsed.task = Some(parse_task_address(value)?);
-                index += 1;
             }
         }
+        cursor.advance();
     }
     if parsed.show_prompt && parsed.again {
         return Err("--show-prompt and --again cannot be combined".into());
@@ -155,9 +126,7 @@ pub struct FlagClean {
 }
 
 pub fn parse_flag_clean(args: &[String]) -> Result<FlagClean, String> {
-    if args.get(1).map(String::as_str) != Some("clean") {
-        return Err("expected clean command".into());
-    }
+    let mut cursor = ArgCursor::for_verb(args, "clean")?;
     let mut parsed = FlagClean {
         task: None,
         merge: false,
@@ -166,46 +135,25 @@ pub fn parse_flag_clean(args: &[String]) -> Result<FlagClean, String> {
         help: false,
         compact: false,
     };
-    let mut index = 2;
-    while let Some(flag) = args.get(index).map(String::as_str) {
-        let value = |name: &str| match args.get(index + 1) {
-            Some(value) if !value.starts_with('-') => Ok(value.clone()),
-            _ => Err(format!("missing value for {name}")),
-        };
+    while let Some(flag) = cursor.peek() {
+        if let Some(dir) = cursor.take_state_dir()? {
+            parsed.state_dir = Some(dir);
+            continue;
+        }
         match flag {
-            "--json" => {
-                parsed.json = true;
-                index += 1;
-            }
-            "--merge" => {
-                parsed.merge = true;
-                index += 1;
-            }
-            "--compact" => {
-                parsed.compact = true;
-                index += 1;
-            }
-            "--help" => {
-                parsed.help = true;
-                index += 1;
-            }
-            flag if flag.starts_with("--state-dir=") => {
-                parsed.state_dir = Some(PathBuf::from(&flag["--state-dir=".len()..]));
-                index += 1;
-            }
-            "--state-dir" => {
-                parsed.state_dir = Some(PathBuf::from(value(flag)?));
-                index += 2;
-            }
+            "--json" => parsed.json = true,
+            "--merge" => parsed.merge = true,
+            "--compact" => parsed.compact = true,
+            "--help" => parsed.help = true,
             flag if flag.starts_with('-') => return Err(format!("unknown clean argument {flag}")),
             operand => {
                 if parsed.task.is_some() {
                     return Err(format!("unexpected clean argument {operand}"));
                 }
                 parsed.task = Some(parse_task_address(operand)?);
-                index += 1;
             }
         }
+        cursor.advance();
     }
     Ok(parsed)
 }
@@ -252,9 +200,7 @@ pub struct FlagProject {
 /// Parse `tsk project <action> <name>` arguments, including argv0. Mirrors the
 /// two-positional shape of `parse_flag_trash`.
 pub fn parse_flag_project(args: &[String]) -> Result<FlagProject, String> {
-    if args.get(1).map(String::as_str) != Some("project") {
-        return Err("expected project command".into());
-    }
+    let mut cursor = ArgCursor::for_verb(args, "project")?;
 
     let mut parsed = FlagProject {
         action: None,
@@ -263,29 +209,14 @@ pub fn parse_flag_project(args: &[String]) -> Result<FlagProject, String> {
     };
     let mut clear = false;
     let mut positionals: Vec<&str> = Vec::new();
-    let mut index = 2;
-    while let Some(flag) = args.get(index).map(String::as_str) {
-        let value = |name: &str| match args.get(index + 1) {
-            Some(value) if !value.starts_with('-') => Ok(value.clone()),
-            _ => Err(format!("missing value for {name}")),
-        };
+    while let Some(flag) = cursor.peek() {
+        if let Some(dir) = cursor.take_state_dir()? {
+            parsed.state_dir = Some(dir);
+            continue;
+        }
         match flag {
-            "--help" => {
-                parsed.help = true;
-                index += 1;
-            }
-            flag if flag.starts_with("--state-dir=") => {
-                parsed.state_dir = Some(PathBuf::from(flag["--state-dir=".len()..].to_owned()));
-                index += 1;
-            }
-            "--state-dir" => {
-                parsed.state_dir = Some(PathBuf::from(value(flag)?));
-                index += 2;
-            }
-            "--clear" => {
-                clear = true;
-                index += 1;
-            }
+            "--help" => parsed.help = true,
+            "--clear" => clear = true,
             flag if flag.starts_with('-') => {
                 return Err(format!("unknown project argument {flag}"))
             }
@@ -294,9 +225,9 @@ pub fn parse_flag_project(args: &[String]) -> Result<FlagProject, String> {
                     return Err(format!("unexpected project argument {positional}"));
                 }
                 positionals.push(positional);
-                index += 1;
             }
         }
+        cursor.advance();
     }
 
     if parsed.help {
@@ -363,9 +294,7 @@ pub struct FlagArchive {
 
 /// Parse `tsk archive <task>` / `tsk unarchive <task>` arguments, including argv0.
 pub fn parse_flag_archive(args: &[String], verb: &str) -> Result<FlagArchive, String> {
-    if args.get(1).map(String::as_str) != Some(verb) {
-        return Err(format!("expected {verb} command"));
-    }
+    let mut cursor = ArgCursor::for_verb(args, verb)?;
 
     let mut parsed = FlagArchive {
         task: None,
@@ -375,33 +304,15 @@ pub fn parse_flag_archive(args: &[String], verb: &str) -> Result<FlagArchive, St
         json: false,
         compact: false,
     };
-    let mut index = 2;
-    while let Some(flag) = args.get(index).map(String::as_str) {
-        let value = |name: &str| match args.get(index + 1) {
-            Some(value) if !value.starts_with('-') => Ok(value.clone()),
-            _ => Err(format!("missing value for {name}")),
-        };
+    while let Some(flag) = cursor.peek() {
+        if let Some(dir) = cursor.take_state_dir()? {
+            parsed.state_dir = Some(dir);
+            continue;
+        }
         match flag {
-            "--json" => {
-                parsed.json = true;
-                index += 1;
-            }
-            "--compact" => {
-                parsed.compact = true;
-                index += 1;
-            }
-            "--help" => {
-                parsed.help = true;
-                index += 1;
-            }
-            flag if flag.starts_with("--state-dir=") => {
-                parsed.state_dir = Some(PathBuf::from(flag["--state-dir=".len()..].to_owned()));
-                index += 1;
-            }
-            "--state-dir" => {
-                parsed.state_dir = Some(PathBuf::from(value(flag)?));
-                index += 2;
-            }
+            "--json" => parsed.json = true,
+            "--compact" => parsed.compact = true,
+            "--help" => parsed.help = true,
             flag if flag.starts_with('-') => return Err(format!("unknown {verb} argument {flag}")),
             flag => {
                 let task = parse_task_address(flag)?;
@@ -410,17 +321,15 @@ pub fn parse_flag_archive(args: &[String], verb: &str) -> Result<FlagArchive, St
                 } else {
                     parsed.task = Some(task);
                 }
-                index += 1;
             }
         }
+        cursor.advance();
     }
     Ok(parsed)
 }
 
 pub fn parse_flag_trash(args: &[String]) -> Result<FlagTrash, String> {
-    if args.get(1).map(String::as_str) != Some("trash") {
-        return Err("expected trash command".into());
-    }
+    let mut cursor = ArgCursor::for_verb(args, "trash")?;
 
     let mut parsed = FlagTrash {
         action: None,
@@ -428,34 +337,22 @@ pub fn parse_flag_trash(args: &[String]) -> Result<FlagTrash, String> {
         help: false,
     };
     let mut positionals: Vec<&str> = Vec::new();
-    let mut index = 2;
-    while let Some(flag) = args.get(index).map(String::as_str) {
-        let value = |name: &str| match args.get(index + 1) {
-            Some(value) if !value.starts_with('-') => Ok(value.clone()),
-            _ => Err(format!("missing value for {name}")),
-        };
+    while let Some(flag) = cursor.peek() {
+        if let Some(dir) = cursor.take_state_dir()? {
+            parsed.state_dir = Some(dir);
+            continue;
+        }
         match flag {
-            "--help" => {
-                parsed.help = true;
-                index += 1;
-            }
-            flag if flag.starts_with("--state-dir=") => {
-                parsed.state_dir = Some(PathBuf::from(flag["--state-dir=".len()..].to_owned()));
-                index += 1;
-            }
-            "--state-dir" => {
-                parsed.state_dir = Some(PathBuf::from(value(flag)?));
-                index += 2;
-            }
+            "--help" => parsed.help = true,
             flag if flag.starts_with('-') => return Err(format!("unknown trash argument {flag}")),
             positional => {
                 if positionals.len() == 2 {
                     return Err(format!("unexpected trash argument {positional}"));
                 }
                 positionals.push(positional);
-                index += 1;
             }
         }
+        cursor.advance();
     }
 
     if parsed.help {
@@ -539,9 +436,7 @@ impl BlockFlags {
 
 /// Parse `tsk status <task> <status>` arguments, including argv0.
 pub fn parse_flag_status(args: &[String]) -> Result<FlagStatus, String> {
-    if args.get(1).map(String::as_str) != Some("status") {
-        return Err("expected status command".into());
-    }
+    let mut cursor = ArgCursor::for_verb(args, "status")?;
 
     let mut parsed = FlagStatus {
         task: None,
@@ -561,85 +456,43 @@ pub fn parse_flag_status(args: &[String]) -> Result<FlagStatus, String> {
         block: BlockFlags::default(),
     };
     let mut positionals: Vec<&str> = Vec::new();
-    let mut index = 2;
-    while let Some(flag) = args.get(index).map(String::as_str) {
-        let value = |name: &str| match args.get(index + 1) {
-            Some(value) if !value.starts_with('-') => Ok(value.clone()),
-            _ => Err(format!("missing value for {name}")),
-        };
-        if let Some((name, inline)) = flag
-            .split_once('=')
-            .filter(|(name, _)| BLOCK_FLAGS.contains(name))
-        {
-            set_block_flag(&mut parsed.block, name, inline.to_string())?;
-            index += 1;
+    while let Some(flag) = cursor.peek() {
+        let mut matched_block = false;
+        for name in BLOCK_FLAGS {
+            if let Some(value) = cursor.take_value_flag(name)? {
+                set_block_flag(&mut parsed.block, name, value)?;
+                matched_block = true;
+                break;
+            }
+        }
+        if matched_block {
             continue;
         }
-        if BLOCK_FLAGS.contains(&flag) {
-            set_block_flag(&mut parsed.block, flag, value(flag)?)?;
-            index += 2;
+        if let Some(reply) = cursor.take_value_flag("--reply")? {
+            parsed.reply = Some(reply);
+            continue;
+        }
+        if let Some(dir) = cursor.take_state_dir()? {
+            parsed.state_dir = Some(dir);
             continue;
         }
         match flag {
-            flag if flag.starts_with("--reply=") => {
-                parsed.reply = Some(flag["--reply=".len()..].to_owned());
-                index += 1;
-            }
-            "--reply" => {
-                parsed.reply = Some(value(flag)?);
-                index += 2;
-            }
-            "--send" => {
-                parsed.send = true;
-                index += 1;
-            }
-            "--clean" => {
-                parsed.clean = true;
-                index += 1;
-            }
+            "--send" => parsed.send = true,
+            "--clean" => parsed.clean = true,
             "--merge" => {
                 parsed.merge = true;
                 parsed.clean = true;
-                index += 1;
             }
-            "--again" => {
-                parsed.again = true;
-                index += 1;
-            }
-            "--no-dispatch" => {
-                parsed.no_dispatch = true;
-                index += 1;
-            }
-            "--force" => {
-                parsed.force = true;
-                index += 1;
-            }
-            "--json" => {
-                parsed.json = true;
-                index += 1;
-            }
-            "--compact" => {
-                parsed.compact = true;
-                index += 1;
-            }
-            "--help" => {
-                parsed.help = true;
-                index += 1;
-            }
-            flag if flag.starts_with("--state-dir=") => {
-                parsed.state_dir = Some(PathBuf::from(flag["--state-dir=".len()..].to_owned()));
-                index += 1;
-            }
-            "--state-dir" => {
-                parsed.state_dir = Some(PathBuf::from(value(flag)?));
-                index += 2;
-            }
+            "--again" => parsed.again = true,
+            "--no-dispatch" => parsed.no_dispatch = true,
+            "--force" => parsed.force = true,
+            "--json" => parsed.json = true,
+            "--compact" => parsed.compact = true,
+            "--help" => parsed.help = true,
             flag if flag.starts_with('-') => return Err(format!("unknown status argument {flag}")),
-            positional => {
-                positionals.push(positional);
-                index += 1;
-            }
+            positional => positionals.push(positional),
         }
+        cursor.advance();
     }
 
     if parsed.help {
@@ -765,9 +618,7 @@ pub struct FlagReply {
 /// Parse `tsk reply <task> <text>` arguments, including argv0. A text that begins with `-`
 /// goes after `--`.
 pub fn parse_flag_reply(args: &[String]) -> Result<FlagReply, String> {
-    if args.get(1).map(String::as_str) != Some("reply") {
-        return Err("expected reply command".into());
-    }
+    let mut cursor = ArgCursor::for_verb(args, "reply")?;
     let mut parsed = FlagReply {
         task: None,
         text: None,
@@ -778,15 +629,18 @@ pub fn parse_flag_reply(args: &[String]) -> Result<FlagReply, String> {
         compact: false,
     };
     let mut positionals: Vec<&str> = Vec::new();
-    let mut index = 2;
     let mut literal = false;
-    while let Some(arg) = args.get(index).map(String::as_str) {
-        index += 1;
+    while let Some(arg) = cursor.peek() {
         if literal || !arg.starts_with('-') {
             if positionals.len() == 2 {
                 return Err(format!("unexpected reply argument {arg}"));
             }
             positionals.push(arg);
+            cursor.advance();
+            continue;
+        }
+        if let Some(dir) = cursor.take_state_dir()? {
+            parsed.state_dir = Some(dir);
             continue;
         }
         match arg {
@@ -795,18 +649,9 @@ pub fn parse_flag_reply(args: &[String]) -> Result<FlagReply, String> {
             "--json" => parsed.json = true,
             "--compact" => parsed.compact = true,
             "--send" => parsed.send = true,
-            flag if flag.starts_with("--state-dir=") => {
-                parsed.state_dir = Some(PathBuf::from(&flag["--state-dir=".len()..]));
-            }
-            "--state-dir" => match args.get(index) {
-                Some(value) if !value.starts_with('-') => {
-                    parsed.state_dir = Some(PathBuf::from(value));
-                    index += 1;
-                }
-                _ => return Err("missing value for --state-dir".into()),
-            },
             flag => return Err(format!("unknown reply argument {flag}")),
         }
+        cursor.advance();
     }
     if parsed.help {
         return Ok(parsed);
@@ -889,9 +734,7 @@ pub fn parse_after_number(value: &str) -> Result<u64, String> {
 
 /// Parse `tsk edit <task> [<field flags>]` arguments, including argv0.
 pub fn parse_flag_edit(args: &[String]) -> Result<FlagEdit, String> {
-    if args.get(1).map(String::as_str) != Some("edit") {
-        return Err("expected edit command".into());
-    }
+    let mut cursor = ArgCursor::for_verb(args, "edit")?;
 
     let mut parsed = FlagEdit {
         task: None,
@@ -915,127 +758,56 @@ pub fn parse_flag_edit(args: &[String]) -> Result<FlagEdit, String> {
         json: false,
         compact: false,
     };
-    let mut index = 2;
-    while let Some(flag) = args.get(index).map(String::as_str) {
-        let value = |name: &str| match args.get(index + 1) {
-            Some(value) if !value.starts_with('-') => Ok(value.clone()),
-            _ => Err(format!("missing value for {name}")),
-        };
+    while let Some(flag) = cursor.peek() {
+        if let Some(title) = cursor.take_short_or_long_value("-t", "--title")? {
+            parsed.title = Some(title);
+            continue;
+        }
+        if let Some(notes) = cursor.take_short_or_long_value("-n", "--notes")? {
+            parsed.notes = Some(notes);
+            continue;
+        }
+        if let Some(append_notes) = cursor.take_value_flag("--append-notes")? {
+            parsed.append_notes = Some(append_notes);
+            continue;
+        }
+        if let Some(assignee) = cursor.take_value_flag("--assignee")? {
+            parsed.assignee = Some(parse_assignee(&assignee)?);
+            continue;
+        }
+        if let Some(thread) = cursor.take_value_flag("--thread")? {
+            parsed.thread = Some(parse_thread(&thread)?);
+            continue;
+        }
+        if let Some(base) = cursor.take_value_flag("--base")? {
+            parsed.base = Some(base);
+            continue;
+        }
+        if let Some(due) = cursor.take_value_flag("--due")? {
+            parsed.due = Some(due);
+            continue;
+        }
+        if let Some(after) = cursor.take_value_flag("--after")? {
+            parsed.after.push(parse_after_number(&after)?);
+            continue;
+        }
+        if let Some(on) = cursor.take_value_flag("--on")? {
+            parsed.on = Some(on);
+            continue;
+        }
+        if let Some(dir) = cursor.take_state_dir()? {
+            parsed.state_dir = Some(dir);
+            continue;
+        }
         match flag {
-            flag if flag.starts_with("--title=") => {
-                parsed.title = Some(flag["--title=".len()..].to_owned());
-                index += 1;
-            }
-            flag if flag.starts_with("--on=") => {
-                parsed.on = Some(flag["--on=".len()..].to_owned());
-                index += 1;
-            }
-            "--on" => {
-                parsed.on = Some(value(flag)?);
-                index += 2;
-            }
-            flag if flag.starts_with("--notes=") => {
-                parsed.notes = Some(flag["--notes=".len()..].to_owned());
-                index += 1;
-            }
-            "-t" | "--title" => {
-                parsed.title = Some(value(flag)?);
-                index += 2;
-            }
-            "-n" | "--notes" => {
-                parsed.notes = Some(value(flag)?);
-                index += 2;
-            }
-            flag if flag.starts_with("--append-notes=") => {
-                parsed.append_notes = Some(flag["--append-notes=".len()..].to_owned());
-                index += 1;
-            }
-            "--append-notes" => {
-                parsed.append_notes = Some(value(flag)?);
-                index += 2;
-            }
-            flag if flag.starts_with("--assignee=") => {
-                parsed.assignee = Some(parse_assignee(&flag["--assignee=".len()..])?);
-                index += 1;
-            }
-            "--assignee" => {
-                parsed.assignee = Some(parse_assignee(&value(flag)?)?);
-                index += 2;
-            }
-            "--unassign" => {
-                parsed.unassign = true;
-                index += 1;
-            }
-            flag if flag.starts_with("--thread=") => {
-                parsed.thread = Some(parse_thread(&flag["--thread=".len()..])?);
-                index += 1;
-            }
-            "--thread" => {
-                parsed.thread = Some(parse_thread(&value(flag)?)?);
-                index += 2;
-            }
-            "--clear-thread" => {
-                parsed.clear_thread = true;
-                index += 1;
-            }
-            flag if flag.starts_with("--base=") => {
-                parsed.base = Some(flag["--base=".len()..].to_owned());
-                index += 1;
-            }
-            "--base" => {
-                parsed.base = Some(value(flag)?);
-                index += 2;
-            }
-            "--clear-base" => {
-                parsed.clear_base = true;
-                index += 1;
-            }
-            flag if flag.starts_with("--due=") => {
-                parsed.due = Some(flag["--due=".len()..].to_owned());
-                index += 1;
-            }
-            "--due" => {
-                parsed.due = Some(value(flag)?);
-                index += 2;
-            }
-            "--clear-due" => {
-                parsed.clear_due = true;
-                index += 1;
-            }
-            flag if flag.starts_with("--after=") => {
-                parsed
-                    .after
-                    .push(parse_after_number(&flag["--after=".len()..])?);
-                index += 1;
-            }
-            "--after" => {
-                parsed.after.push(parse_after_number(&value(flag)?)?);
-                index += 2;
-            }
-            "--clear-after" => {
-                parsed.clear_after = true;
-                index += 1;
-            }
-            "--json" => {
-                parsed.json = true;
-                index += 1;
-            }
-            "--compact" => {
-                parsed.compact = true;
-                index += 1;
-            }
-            "--help" => {
-                parsed.help = true;
-                index += 1;
-            }
-            flag if flag.starts_with("--state-dir=") => {
-                parsed.state_dir = Some(PathBuf::from(flag["--state-dir=".len()..].to_owned()));
-                index += 1;
-            }
-            "--state-dir" => {
-                parsed.state_dir = Some(PathBuf::from(value(flag)?));
-                index += 2;
-            }
+            "--unassign" => parsed.unassign = true,
+            "--clear-thread" => parsed.clear_thread = true,
+            "--clear-base" => parsed.clear_base = true,
+            "--clear-due" => parsed.clear_due = true,
+            "--clear-after" => parsed.clear_after = true,
+            "--json" => parsed.json = true,
+            "--compact" => parsed.compact = true,
+            "--help" => parsed.help = true,
             flag if flag.starts_with('-') => return Err(format!("unknown edit argument {flag}")),
             flag => {
                 let task = parse_task_address(flag)?;
@@ -1044,9 +816,9 @@ pub fn parse_flag_edit(args: &[String]) -> Result<FlagEdit, String> {
                 } else {
                     parsed.task = Some(task);
                 }
-                index += 1;
             }
         }
+        cursor.advance();
     }
     if parsed.unassign && parsed.assignee.is_some() {
         return Err("--unassign cannot be used with --assignee".into());
@@ -1805,9 +1577,7 @@ pub fn parse_add_status(value: &str) -> Result<HumanStatus, String> {
 
 /// Parse `tsk add` arguments, including argv0 and the `add` subcommand.
 pub fn parse_flag_add(args: &[String]) -> Result<FlagAdd, String> {
-    if args.get(1).map(String::as_str) != Some("add") {
-        return Err("expected add command".into());
-    }
+    let mut cursor = ArgCursor::for_verb(args, "add")?;
 
     let mut parsed = FlagAdd {
         title: None,
@@ -1830,164 +1600,87 @@ pub fn parse_flag_add(args: &[String]) -> Result<FlagAdd, String> {
         help: false,
         compact: false,
     };
-    let mut index = 2;
-    while let Some(flag) = args.get(index).map(String::as_str) {
-        let value = |name: &str| match args.get(index + 1) {
-            Some(value) if !value.starts_with('-') => Ok(value.clone()),
-            _ => Err(format!("missing value for {name}")),
-        };
-        let file_value = |name: &str| match args.get(index + 1) {
-            Some(value) if value == "-" || !value.starts_with('-') => Ok(value.clone()),
-            _ => Err(format!("missing value for {name}")),
-        };
+    while let Some(flag) = cursor.peek() {
+        if let Some(title) = cursor.take_short_or_long_value("-t", "--title")? {
+            parsed.title = Some(title);
+            parsed.has_item_flags = true;
+            continue;
+        }
+        if let Some(notes) = cursor.take_short_or_long_value("-n", "--notes")? {
+            parsed.notes = Some(notes);
+            parsed.has_item_flags = true;
+            continue;
+        }
+        if let Some(project) = cursor.take_short_or_long_value("-p", "--project")? {
+            parsed.project = Some(project);
+            parsed.has_item_flags = true;
+            continue;
+        }
+        if let Some(thread) = cursor.take_value_flag("--thread")? {
+            parsed.thread = Some(parse_thread(&thread)?);
+            parsed.has_item_flags = true;
+            continue;
+        }
+        if let Some(assignee) = cursor.take_value_flag("--assignee")? {
+            parsed.assignee = Some(parse_assignee(&assignee)?);
+            parsed.has_item_flags = true;
+            continue;
+        }
+        if let Some(base) = cursor.take_value_flag("--base")? {
+            parsed.base = Some(base);
+            parsed.has_item_flags = true;
+            continue;
+        }
+        if let Some(due) = cursor.take_value_flag("--due")? {
+            parsed.due = Some(due);
+            parsed.has_item_flags = true;
+            continue;
+        }
+        if let Some(step) = cursor.take_value_flag("--step")? {
+            parsed.steps.push(step);
+            parsed.has_item_flags = true;
+            continue;
+        }
+        if let Some(after) = cursor.take_value_flag("--after")? {
+            parsed.after.push(parse_after_number(&after)?);
+            parsed.has_item_flags = true;
+            continue;
+        }
+        if let Some(status) = cursor.take_value_flag("--status")? {
+            parsed.status = Some(parse_add_status(&status)?);
+            parsed.has_item_flags = true;
+            continue;
+        }
+        if let Some(dir) = cursor.take_state_dir()? {
+            parsed.state_dir = Some(dir);
+            continue;
+        }
         match flag {
-            flag if flag.starts_with("--title=") => {
-                parsed.title = Some(flag["--title=".len()..].to_owned());
-                parsed.has_item_flags = true;
-                index += 1;
-            }
-            flag if flag.starts_with("--notes=") => {
-                parsed.notes = Some(flag["--notes=".len()..].to_owned());
-                parsed.has_item_flags = true;
-                index += 1;
-            }
-            flag if flag.starts_with("--project=") => {
-                parsed.project = Some(flag["--project=".len()..].to_owned());
-                parsed.has_item_flags = true;
-                index += 1;
-            }
-            flag if flag.starts_with("--thread=") => {
-                parsed.thread = Some(parse_thread(&flag["--thread=".len()..])?);
-                parsed.has_item_flags = true;
-                index += 1;
-            }
-            "-t" | "--title" => {
-                parsed.title = Some(value(flag)?);
-                parsed.has_item_flags = true;
-                index += 2;
-            }
-            "-n" | "--notes" => {
-                parsed.notes = Some(value(flag)?);
-                parsed.has_item_flags = true;
-                index += 2;
-            }
-            "-p" | "--project" => {
-                parsed.project = Some(value(flag)?);
-                parsed.has_item_flags = true;
-                index += 2;
-            }
-            "--thread" => {
-                parsed.thread = Some(parse_thread(&value(flag)?)?);
-                parsed.has_item_flags = true;
-                index += 2;
-            }
-            flag if flag.starts_with("--assignee=") => {
-                parsed.assignee = Some(parse_assignee(&flag["--assignee=".len()..])?);
-                parsed.has_item_flags = true;
-                index += 1;
-            }
-            "--assignee" => {
-                parsed.assignee = Some(parse_assignee(&value(flag)?)?);
-                parsed.has_item_flags = true;
-                index += 2;
-            }
             "--unassign" => {
                 parsed.unassign = true;
                 parsed.has_item_flags = true;
-                index += 1;
-            }
-            flag if flag.starts_with("--base=") => {
-                parsed.base = Some(flag["--base=".len()..].to_owned());
-                parsed.has_item_flags = true;
-                index += 1;
-            }
-            "--base" => {
-                parsed.base = Some(value(flag)?);
-                parsed.has_item_flags = true;
-                index += 2;
             }
             "--clear-base" => {
                 parsed.clear_base = true;
                 parsed.has_item_flags = true;
-                index += 1;
-            }
-            flag if flag.starts_with("--due=") => {
-                parsed.due = Some(flag["--due=".len()..].to_owned());
-                parsed.has_item_flags = true;
-                index += 1;
-            }
-            "--due" => {
-                parsed.due = Some(value(flag)?);
-                parsed.has_item_flags = true;
-                index += 2;
-            }
-            flag if flag.starts_with("--step=") => {
-                parsed.steps.push(flag["--step=".len()..].to_owned());
-                parsed.has_item_flags = true;
-                index += 1;
-            }
-            "--step" => {
-                parsed.steps.push(value(flag)?);
-                parsed.has_item_flags = true;
-                index += 2;
-            }
-            flag if flag.starts_with("--after=") => {
-                parsed
-                    .after
-                    .push(parse_after_number(&flag["--after=".len()..])?);
-                parsed.has_item_flags = true;
-                index += 1;
-            }
-            "--after" => {
-                parsed.after.push(parse_after_number(&value(flag)?)?);
-                parsed.has_item_flags = true;
-                index += 2;
-            }
-            flag if flag.starts_with("--status=") => {
-                parsed.status = Some(parse_add_status(&flag["--status=".len()..])?);
-                parsed.has_item_flags = true;
-                index += 1;
-            }
-            "--status" => {
-                parsed.status = Some(parse_add_status(&value(flag)?)?);
-                parsed.has_item_flags = true;
-                index += 2;
             }
             "--desk" => {
                 parsed.global = true;
                 parsed.has_item_flags = true;
-                index += 1;
             }
-            "--json" => {
-                parsed.json = true;
-                index += 1;
-            }
-            "--compact" => {
-                parsed.compact = true;
-                index += 1;
-            }
-            "--help" => {
-                parsed.help = true;
-                index += 1;
-            }
-            flag if flag.starts_with("--state-dir=") => {
-                parsed.state_dir = Some(PathBuf::from(flag["--state-dir=".len()..].to_owned()));
-                index += 1;
-            }
+            "--json" => parsed.json = true,
+            "--compact" => parsed.compact = true,
+            "--help" => parsed.help = true,
             flag if flag.starts_with("--file=") => {
                 parsed.file = Some(PathBuf::from(flag["--file=".len()..].to_owned()));
-                index += 1;
-            }
-            "--state-dir" => {
-                parsed.state_dir = Some(PathBuf::from(value(flag)?));
-                index += 2;
             }
             "--file" => {
-                parsed.file = Some(PathBuf::from(file_value(flag)?));
-                index += 2;
+                parsed.file = Some(PathBuf::from(cursor.next_value_allow_dash(flag)?));
+                continue;
             }
             _ => return Err(format!("unknown add argument {flag}")),
         }
+        cursor.advance();
     }
 
     if parsed.global && parsed.project.is_some() {
@@ -2024,9 +1717,7 @@ pub struct FlagSteps {
 /// Flags may appear anywhere before a `--`; the positionals in order are task id, action,
 /// and the action's operand.
 pub fn parse_flag_steps(args: &[String]) -> Result<FlagSteps, String> {
-    if args.get(1).map(String::as_str) != Some("steps") {
-        return Err("expected steps command".into());
-    }
+    let mut cursor = ArgCursor::for_verb(args, "steps")?;
 
     let mut parsed = FlagSteps {
         task: None,
@@ -2045,81 +1736,42 @@ pub fn parse_flag_steps(args: &[String]) -> Result<FlagSteps, String> {
         placement = Some((flag.to_owned(), value));
         Ok(())
     };
-    let mut index = 2;
     // After `--`, every argument is a positional, so step text may start with `-`.
     let mut literal = false;
-    while let Some(flag) = args.get(index).map(String::as_str) {
-        let value = |name: &str| match args.get(index + 1) {
-            Some(value) if !value.starts_with('-') => Ok(value.clone()),
-            _ => Err(format!("missing value for {name}")),
-        };
+    while let Some(flag) = cursor.peek() {
+        if literal || !flag.starts_with('-') {
+            positionals.push(flag);
+            cursor.advance();
+            continue;
+        }
+        if let Some(anchor) = cursor.take_value_flag("--before")? {
+            if anchor.is_empty() {
+                return Err("missing value for --before".into());
+            }
+            place("--before", StepPlacement::Before(anchor))?;
+            continue;
+        }
+        if let Some(anchor) = cursor.take_value_flag("--after")? {
+            if anchor.is_empty() {
+                return Err("missing value for --after".into());
+            }
+            place("--after", StepPlacement::After(anchor))?;
+            continue;
+        }
+        if let Some(dir) = cursor.take_state_dir()? {
+            parsed.state_dir = Some(dir);
+            continue;
+        }
         match flag {
-            positional if literal || !positional.starts_with('-') => {
-                positionals.push(positional);
-                index += 1;
-            }
-            "--" => {
-                literal = true;
-                index += 1;
-            }
-            "--json" => {
-                parsed.json = true;
-                index += 1;
-            }
-            "--compact" => {
-                parsed.compact = true;
-                index += 1;
-            }
-            "--help" => {
-                parsed.help = true;
-                index += 1;
-            }
-            "--first" => {
-                place(flag, StepPlacement::First)?;
-                index += 1;
-            }
-            "--last" => {
-                place(flag, StepPlacement::Last)?;
-                index += 1;
-            }
-            "--before" | "--after" => {
-                let anchor = value(flag)?;
-                place(
-                    flag,
-                    if flag == "--before" {
-                        StepPlacement::Before(anchor)
-                    } else {
-                        StepPlacement::After(anchor)
-                    },
-                )?;
-                index += 2;
-            }
-            flag if flag.starts_with("--before=") || flag.starts_with("--after=") => {
-                let (name, anchor) = flag.split_once('=').expect("matched an = form");
-                if anchor.is_empty() {
-                    return Err(format!("missing value for {name}"));
-                }
-                let anchor = anchor.to_owned();
-                place(
-                    name,
-                    if name == "--before" {
-                        StepPlacement::Before(anchor)
-                    } else {
-                        StepPlacement::After(anchor)
-                    },
-                )?;
-                index += 1;
-            }
-            flag if flag.starts_with("--state-dir=") => {
-                parsed.state_dir = Some(PathBuf::from(flag["--state-dir=".len()..].to_owned()));
-                index += 1;
-            }
-            "--state-dir" => {
-                parsed.state_dir = Some(PathBuf::from(value(flag)?));
-                index += 2;
-            }
+            "--" => literal = true,
+            "--json" => parsed.json = true,
+            "--compact" => parsed.compact = true,
+            "--help" => parsed.help = true,
+            "--first" => place(flag, StepPlacement::First)?,
+            "--last" => place(flag, StepPlacement::Last)?,
             flag => return Err(format!("unknown steps argument {flag}")),
         }
+        cursor.advance();
     }
 
     if !parsed.help {
@@ -2247,9 +1899,7 @@ pub struct FlagChecks {
 /// Parse `tsk checks` arguments, including argv0 and the `checks` subcommand. Flags may appear
 /// anywhere; the positionals in order are task id, action, check position, and state.
 pub fn parse_flag_checks(args: &[String]) -> Result<FlagChecks, String> {
-    if args.get(1).map(String::as_str) != Some("checks") {
-        return Err("expected checks command".into());
-    }
+    let mut cursor = ArgCursor::for_verb(args, "checks")?;
 
     let mut parsed = FlagChecks {
         task: None,
@@ -2260,38 +1910,23 @@ pub fn parse_flag_checks(args: &[String]) -> Result<FlagChecks, String> {
         compact: false,
     };
     let mut positionals: Vec<&str> = Vec::new();
-    let mut index = 2;
-    while let Some(arg) = args.get(index).map(String::as_str) {
+    while let Some(arg) = cursor.peek() {
+        if !arg.starts_with('-') {
+            positionals.push(arg);
+            cursor.advance();
+            continue;
+        }
+        if let Some(dir) = cursor.take_state_dir()? {
+            parsed.state_dir = Some(dir);
+            continue;
+        }
         match arg {
-            positional if !positional.starts_with('-') => {
-                positionals.push(positional);
-                index += 1;
-            }
-            "--json" => {
-                parsed.json = true;
-                index += 1;
-            }
-            "--compact" => {
-                parsed.compact = true;
-                index += 1;
-            }
-            "--help" => {
-                parsed.help = true;
-                index += 1;
-            }
-            flag if flag.starts_with("--state-dir=") => {
-                parsed.state_dir = Some(PathBuf::from(flag["--state-dir=".len()..].to_owned()));
-                index += 1;
-            }
-            "--state-dir" => match args.get(index + 1) {
-                Some(value) if !value.starts_with('-') => {
-                    parsed.state_dir = Some(PathBuf::from(value));
-                    index += 2;
-                }
-                _ => return Err("missing value for --state-dir".into()),
-            },
+            "--json" => parsed.json = true,
+            "--compact" => parsed.compact = true,
+            "--help" => parsed.help = true,
             flag => return Err(format!("unknown checks argument {flag}")),
         }
+        cursor.advance();
     }
 
     if parsed.help {
