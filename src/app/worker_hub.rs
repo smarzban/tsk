@@ -113,7 +113,12 @@ mod tests {
     #[test]
     fn the_system_host_wakes_the_hub_when_its_work_lands() {
         let hub = WorkerHub::new();
-        let dir = std::env::temp_dir().join(format!("tsk-hub-{}", std::process::id()));
+        static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "tsk-hub-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
         let mut host = crate::dispatch::SystemDispatchHost::in_state_dir(&dir).waking(hub.waker());
         let checks = crate::dispatch::DispatchHost::begin_git_checks(&mut host, vec![dir.clone()]);
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);

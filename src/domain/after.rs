@@ -523,6 +523,9 @@ impl DomainState {
     }
 
     /// A released task whose launch failed goes back to ready, and leaves the done's undo.
+    /// `started_revision` is the task's revision right after the save that started it, which
+    /// that undo entry expects. An edit since then (the board stays usable while the launch
+    /// runs) does not keep it started; a status set since then is the caller's to respect.
     pub fn return_released_to_ready(
         &mut self,
         id: Uuid,
@@ -531,7 +534,7 @@ impl DomainState {
         let by = current_actor();
         let at = SystemTime::now();
         let task = self.task_mut(id)?;
-        if task.revision != started_revision || task.status != HumanStatus::Started {
+        if task.status != HumanStatus::Started {
             return Ok(());
         }
         task.status = HumanStatus::Ready;

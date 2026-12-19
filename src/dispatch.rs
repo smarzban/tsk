@@ -4029,6 +4029,8 @@ pub enum ReleasedStart {
     /// Started, and the assignee's agent is launching off the board's event loop; its outcome
     /// is reported when it lands.
     Launching(String),
+    /// The launch failed after the task changed on the board: its status stays as set there.
+    LaunchFailed(String),
 }
 
 /// One task a completion released, and what its start did.
@@ -4234,7 +4236,13 @@ pub fn begin_released_launches(
     (refused, launches, batch)
 }
 
-/// Record the released launches that landed on `state`, each against the task it started.
+/// Record the released launches that landed on `state`, each against the task it started. The
+/// board stayed usable while they ran, so each lands against the task as it is now:
+///
+/// - launched: its dispatch is recorded, unless the task is gone or was dispatched elsewhere
+///   meanwhile, which reports the running agent as unrecorded;
+/// - failed: the task goes back to ready, unless a status was set on it meanwhile (or it is
+///   gone), which stays and reports the launch as failed.
 pub fn land_released(
     state: &mut DomainState,
     launches: &[ReleasedLaunch],
@@ -4244,10 +4252,28 @@ pub fn land_released(
         .into_iter()
         .filter_map(|(job, outcome)| {
             let launch = launches.iter().find(|launch| launch.id == job.id)?;
-            let launched = outcome
-                .map(|launched| (job, launched))
-                .map_err(|error| error.to_string());
-            Some(settle_released(state, launch, launched))
+            let current = state.get(job.id);
+            let gone = current.is_none_or(|task| task.soft_deleted);
+            let start = match outcome {
+                Ok(launched) if gone || current.is_some_and(|task| task.dispatch.is_some()) => {
+                    ReleasedStart::Unrecorded(
+                        Box::new(launch_result(job, launched)),
+                        "the task changed meanwhile".into(),
+                    )
+                }
+                Ok(launched) => return Some(settle_released(state, launch, Ok((job, launched)))),
+                Err(error)
+                    if gone || current.is_some_and(|task| job.status_touched_since(task)) =>
+                {
+                    ReleasedStart::LaunchFailed(error.to_string())
+                }
+                Err(error) => return Some(settle_released(state, launch, Err(error.to_string()))),
+            };
+            Some(Released {
+                number: launch.number,
+                after: launch.after,
+                start,
+            })
         })
         .collect()
 }
@@ -4405,6 +4431,7 @@ pub fn released_message(released: &[Released]) -> Option<String> {
                 ReleasedStart::Launching(assignee) => {
                     format!("T{number} started · dispatching to @{assignee}…")
                 }
+                ReleasedStart::LaunchFailed(reason) => format!("T{number} not launched: {reason}"),
             }
         })
         .collect();
@@ -5715,7 +5742,12 @@ pub fn commit_launch_with_status(
     state
         .record_dispatch_with_status(eligible.id, launched.record.clone(), start)
         .map_err(|error| DispatchError::Store(error.to_string()))?;
-    Ok(DispatchResult {
+    Ok(launch_result(eligible, launched))
+}
+
+/// What a launch produced, recorded on its task or not.
+fn launch_result(eligible: EligibleDispatch, launched: Launched) -> DispatchResult {
+    DispatchResult {
         warning: launched.warning,
         number: eligible.number,
         title: eligible.task.title,
@@ -5723,7 +5755,7 @@ pub fn commit_launch_with_status(
         assignee: eligible.assignee,
         record: launched.record,
         undo: launched.undo,
-    })
+    }
 }
 
 /// Refuse dispatch where the launch cannot run: on Windows the launcher needs the stock
