@@ -573,9 +573,6 @@ fn create_plan_item(
             return Err(fail_ref_item(&item, "unknown-base", error));
         }
     }
-    if let Err(error) = domain.check_new_after(after) {
-        return Err(fail_ref_item(&item, "invalid-after", error.to_string()));
-    }
     if let Some(task) = existing_task(
         domain,
         &item.title,
@@ -594,6 +591,10 @@ fn create_plan_item(
                 .expect("loaded tasks receive a number before CLI presentation"),
             title: item.title,
         }));
+    }
+    // A matched task keeps its links, so only a new task checks its prerequisites, as in `run`.
+    if let Err(error) = domain.check_new_after(after) {
+        return Err(fail_ref_item(&item, "invalid-after", error.to_string()));
     }
     let id = domain
         .create_configured(

@@ -8,7 +8,7 @@ version: 1.9.0
 
 Tasks have a status (`open` · `ready` · `started` · `blocked` · `review` · `done`) and live on the
 **desk** or in a **project** (a Git repo). Never open the TUI: use the CLI. Address a task as
-`T12`. Run `tsk help <command>` before first using a command. If `tsk --version` fails, give the
+`T12`. Run `tsk help <command>` before a first use. If `tsk --version` fails, give the
 user https://gettsk.sh/docs/install.md and stop.
 
 ## Workflow
@@ -42,7 +42,8 @@ agent). `tsk checks T12 set 1=passed 2=failed` only on a review that is on you.
    `--due`: `YYYY-MM-DD`. `tsk edit T205 --after T12` holds T205 until T12 is done.
 8. Add steps only when the user asks. One call: `tsk add -t "…" --step "…" --after T12 --status ready`.
 9. **Many tasks:** `cat plan.json | tsk add`, items linked by `"ref"` and `"after": ["@ref"]`; on
-   exit 1, retry only the `failed` items. `tsk status|edit|archive T12 T205 …` is one save.
+   exit 1, resend it whole (saved ones come back `existing`). `tsk status|edit|archive T12 T205 …`
+   is one save.
 
 ## Reading the board
 
@@ -64,7 +65,7 @@ Many rows: `--format tsv` (no `--json`), `--limit`, `--offset`.
 | Exit | Meaning | Do |
 | --- | --- | --- |
 | 0 | done, or already true | verify from the write's `--json` receipt |
-| 1 | refused; a plan saved its valid items | fix the cause, retry only what refused |
+| 1 | refused; a plan saved its valid items | fix the cause; resend a plan whole |
 | 2 | usage error, nothing saved | fix the command; read its `hint:` |
 | 3 | store error, write indeterminate | `tsk list --all --json`; redo what is missing |
 

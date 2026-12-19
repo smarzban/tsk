@@ -245,6 +245,41 @@ fn a_plan_wires_its_own_items_by_ref_in_any_order() {
 }
 
 #[test]
+fn a_plan_resent_after_its_first_item_is_done_matches_its_items_and_adds_the_new_one() {
+    let temp = Temp::new("plan-resend");
+    let plan = serde_json::json!([
+        {"title": "Schema", "ref": "a", "project": null},
+        {"title": "API", "ref": "b", "after": ["@a"], "project": null},
+    ]);
+    let first: Value =
+        serde_json::from_str(&temp.run_stdin(&["add"], &plan.to_string()).stdout).expect("plan");
+    let a = first["created"][0]["number"].as_u64().expect("a");
+    let b = first["created"][1]["number"].as_u64().expect("b");
+    temp.ok(&["status", &format!("T{a}"), "done"]);
+
+    let resent = serde_json::json!([
+        {"title": "Schema", "ref": "a", "project": null},
+        {"title": "API", "ref": "b", "after": ["@a"], "project": null},
+        {"title": "Deploy", "ref": "c", "after": ["@b"], "project": null},
+    ]);
+    let output = temp.run_stdin(&["add"], &resent.to_string());
+    assert_eq!(output.code, 0, "{}", output.stdout);
+    let result: Value = serde_json::from_str(&output.stdout).expect("plan result");
+    let existing: Vec<u64> = result["existing"]
+        .as_array()
+        .expect("existing")
+        .iter()
+        .filter_map(|entry| entry["number"].as_u64())
+        .collect();
+    assert_eq!(existing, vec![a, b]);
+    let created = result["created"].as_array().expect("created");
+    assert_eq!(created.len(), 1, "{result}");
+    assert_eq!(created[0]["ref"], "c");
+    let c = created[0]["number"].as_u64().expect("c");
+    assert_eq!(temp.after(c), vec![b]);
+}
+
+#[test]
 fn a_plan_refuses_unknown_self_looping_failed_and_shared_refs_per_item() {
     let temp = Temp::new("plan-ref-refusals");
     let plan = serde_json::json!([

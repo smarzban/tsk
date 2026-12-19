@@ -170,7 +170,7 @@ The result is one JSON object with three arrays: `created`, `existing`, and `fai
 
 A whole graph of tasks takes one call: items name each other by `ref`, in any order, and each is created after the items it names.
 
-- Valid items save even when others fail. Retry only the failed items.
+- Valid items save even when others fail. To retry, resend the whole plan: saved items return in `existing`. A `@ref` names only an item of the same plan.
 - An item's refusal codes include `invalid-item`, `invalid-thread`, `invalid-assignee`, `invalid-after` (an unknown or done task), `invalid-due`, `empty-step-text`, and `invalid-step-text`.
 - A `ref` that is not letters, digits, `-`, or `_`, or that two items share, refuses with `invalid-ref`.
 - An `"@<ref>"` that names no item, the item itself, an item that failed, or a loop of items refuses with `invalid-after`. So does each item that runs after it.
@@ -969,7 +969,7 @@ tsk status T12 ready --json
 | Exit | Meaning | Next step |
 | --- | --- | --- |
 | `0` | Done, or it was already so | Continue |
-| `1` | Refused. In a plan, other items may have saved | Fix the cause; retry only what refused |
+| `1` | Refused. In a plan, other items may have saved | Fix the cause, then retry. Resend a plan whole |
 | `2` | Invalid arguments or input, or an invalid assignee profile in `config.toml`. Nothing saved | Fix the command or `config.toml` |
 | `3` | Store error. The write may have saved | Read the task back before retrying |
 
