@@ -2584,9 +2584,9 @@ fn confirm_cleanup_and_save(
             return;
         }
     };
-    let dispatch_running = model.bulk_dispatch_running();
+    let dispatches = model.bulk_dispatch_slot();
     // Completion is durable before any worktree is touched.
-    let released = match save_releasing(store, domain, dispatch_running, host_kind, host) {
+    let released = match save_releasing(store, domain, &dispatches, host_kind, host) {
         Ok(released) => released,
         Err(error) => {
             model.close_popup();
@@ -3028,23 +3028,79 @@ pub fn finish_queued_cleanup_with_host(
 
 /// Save `domain` and start what its completions released, through the start route (plain, or
 /// a dispatch for an assigned task never dispatched), decided against the merged state under the
-/// save's lock. While a marked-set dispatch is landing nothing launches: a released assigned
-/// task stays ready and says so, since it may be in that batch.
+/// save's lock. While a dispatch is landing nothing launches: a released assigned task stays
+/// ready and says so, since it may be in that batch.
+///
+/// The released launches run through the host's background launcher. A host that launches
+/// inline has them recorded and saved before this returns, as the CLI does. Otherwise each
+/// reads `dispatching to @<assignee>…` here, and `dispatches` holds them until they land
+/// ([`land_released_run`]): quit and other dispatches wait for them.
 fn save_releasing(
     store: &TaskStore,
     domain: &mut DomainState,
-    dispatch_running: bool,
+    dispatches: &crate::ui::board::SharedBulkDispatch,
     host_kind: HostKind,
     host: &mut impl DispatchHost,
 ) -> Result<Vec<dispatch::Released>, crate::store::StoreError> {
-    dispatch::save_releasing_with_host(
+    let mut released = dispatch::save_releasing_planned(
         store,
         domain,
         crate::domain::OWNER,
         host_kind,
-        dispatch_running.then_some(dispatch::NO_LAUNCH_DISPATCH_RUNNING),
+        dispatches
+            .running()
+            .then_some(dispatch::NO_LAUNCH_DISPATCH_RUNNING),
         host,
-    )
+    )?;
+    let (mut settled, launches, batch) =
+        dispatch::begin_released_launches(domain, store.path(), host_kind, host);
+    let inline = batch.all_landed();
+    if inline {
+        settled.extend(dispatch::land_released(
+            domain,
+            &launches,
+            batch.take_landed(),
+        ));
+    }
+    released.extend(dispatch::save_released(store, domain, settled));
+    if !inline {
+        released.extend(launches.iter().map(|launch| dispatch::Released {
+            number: launch.number,
+            after: launch.after,
+            start: dispatch::ReleasedStart::Launching(launch.assignee.clone()),
+        }));
+        dispatches.begin(crate::ui::board::BulkDispatchRun::released(batch, launches));
+    }
+    released.sort_by_key(|released| released.number);
+    Ok(released)
+}
+
+/// Record the released launches that landed, save them, and say how each went. Polled with
+/// the other dispatch landings; a failed save reports each lost record, as the CLI does,
+/// without save recovery: the done and the starts are already durable.
+fn land_released_run(
+    store: &TaskStore,
+    domain: &mut DomainState,
+    model: &mut BoardModel,
+    run: crate::ui::board::BulkDispatchRun,
+    name_agent: &mut dyn FnMut(dispatch::AgentNaming),
+) {
+    let landed = run.batch.take_landed();
+    if !landed.is_empty() {
+        // Best effort: a store that cannot be read fails the save below, which reports it.
+        if let Ok(disk) = store.load() {
+            domain.merge_tasks_from_disk(&disk);
+        }
+        let recorded = dispatch::land_released(domain, &run.released, landed);
+        let saved = dispatch::save_released(store, domain, recorded);
+        model.sync_from_domain(domain);
+        if let Some(note) = report_released(&saved, name_agent) {
+            model.set_message(note);
+        }
+    }
+    if !run.batch.finished() {
+        model.begin_bulk_dispatch(run);
+    }
 }
 
 /// Once the save that carried them landed: name each launched agent and say what started.
@@ -3155,10 +3211,10 @@ fn run_board_dispatch(
 
 /// What is still landing, for a refusal that waits on it.
 fn dispatch_running(model: &BoardModel) -> &'static str {
-    if model.single_dispatch_running() {
-        DISPATCH_RUNNING
-    } else {
+    if model.marked_set_dispatch_running() {
         BULK_DISPATCH_RUNNING
+    } else {
+        DISPATCH_RUNNING
     }
 }
 
@@ -3480,8 +3536,8 @@ fn approve_review(
             let Some(baseline) = load_baseline(store, model)? else {
                 return Ok(());
             };
-            let dispatch_running = model.bulk_dispatch_running();
-            let released = match save_releasing(store, domain, dispatch_running, host_kind, host) {
+            let dispatches = model.bulk_dispatch_slot();
+            let released = match save_releasing(store, domain, &dispatches, host_kind, host) {
                 Ok(released) => released,
                 Err(error) => {
                     fail_board_save(domain, model, save_recovery, baseline, error.to_string());
@@ -3820,7 +3876,7 @@ impl PlainStart {
 }
 
 const BULK_DISPATCH_RUNNING: &str = "a bulk dispatch is still running";
-/// [`BULK_DISPATCH_RUNNING`] for one cursor task's launch.
+/// [`BULK_DISPATCH_RUNNING`] for one cursor task's launch, or a completion's released ones.
 const DISPATCH_RUNNING: &str = "a dispatch is still running";
 
 /// Why a marked task is skipped: the single-task refusal, in the card's short words.
@@ -4154,6 +4210,10 @@ pub fn land_bulk_dispatch_with_host(
     let Some(mut run) = model.take_bulk_dispatch() else {
         return Ok(());
     };
+    if !run.released.is_empty() {
+        land_released_run(store, domain, model, run, name_agent);
+        return Ok(());
+    }
     let before = run.message();
     // A failed save left these recorded; recovery has resolved it since.
     for pending in std::mem::take(&mut run.pending) {
@@ -4533,21 +4593,14 @@ fn handle_board_intent_with_host(
                 missing,
                 workspaces,
             }) => {
-                let dispatch_running = model.bulk_dispatch_running();
-                let released =
-                    match save_releasing(store, domain, dispatch_running, host_kind, host) {
-                        Ok(released) => released,
-                        Err(error) => {
-                            fail_board_save(
-                                domain,
-                                model,
-                                save_recovery,
-                                baseline,
-                                error.to_string(),
-                            );
-                            return Ok(false);
-                        }
-                    };
+                let dispatches = model.bulk_dispatch_slot();
+                let released = match save_releasing(store, domain, &dispatches, host_kind, host) {
+                    Ok(released) => released,
+                    Err(error) => {
+                        fail_board_save(domain, model, save_recovery, baseline, error.to_string());
+                        return Ok(false);
+                    }
+                };
                 model.sync_from_domain(domain);
                 let (closed, warnings) = close_converged_workspaces(&workspaces, host);
                 let mut parts = vec![
@@ -4591,21 +4644,21 @@ fn handle_board_intent_with_host(
                     result,
                     close_workspace,
                 }) => {
-                    let dispatch_running = model.bulk_dispatch_running();
-                    let released =
-                        match save_releasing(store, domain, dispatch_running, host_kind, host) {
-                            Ok(released) => released,
-                            Err(error) => {
-                                fail_board_save(
-                                    domain,
-                                    model,
-                                    save_recovery,
-                                    baseline,
-                                    error.to_string(),
-                                );
-                                return Ok(false);
-                            }
-                        };
+                    let dispatches = model.bulk_dispatch_slot();
+                    let released = match save_releasing(store, domain, &dispatches, host_kind, host)
+                    {
+                        Ok(released) => released,
+                        Err(error) => {
+                            fail_board_save(
+                                domain,
+                                model,
+                                save_recovery,
+                                baseline,
+                                error.to_string(),
+                            );
+                            return Ok(false);
+                        }
+                    };
                     model.sync_from_domain(domain);
                     let message = close_converged_workspace(&result, close_workspace, host);
                     model.set_message(with_released(
@@ -4837,7 +4890,7 @@ fn handle_board_intent_with_host(
 
     // A completion the reducer made starts what it released, decided in the save.
     let mut released = Vec::new();
-    let dispatch_running = model.bulk_dispatch_running();
+    let dispatches = model.bulk_dispatch_slot();
     let outcome = apply_board_intent_presenting_rejection(
         domain,
         model,
@@ -4849,7 +4902,7 @@ fn handle_board_intent_with_host(
         },
         |state| {
             released.extend(
-                save_releasing(store, state, dispatch_running, host_kind, host)
+                save_releasing(store, state, &dispatches, host_kind, host)
                     .map_err(|error| error.to_string())?,
             );
             Ok(())
@@ -19898,6 +19951,91 @@ mod quick_assign_tests {
             }
             assert_eq!(saved(&temp, id).status, HumanStatus::Started);
             assert!(matches!(domain.last_undo(), Some(UndoEntry::Start { .. })));
+        }
+
+        /// A done that releases two assigned tasks saves the done and both starts, then returns
+        /// before either agent launches; quit waits. As each launch lands its record is saved,
+        /// and the failed one goes back to ready while the done stands.
+        #[test]
+        fn released_launches_land_after_the_done_returns_and_a_failed_one_goes_back_to_ready() {
+            let temp = Temp::new("released-held", &["builder"]);
+            let (mut domain, mut model, ids) =
+                board(&temp, &["first", "launches fine", "breaks on launch"]);
+            assign(&mut domain, ids[1]);
+            assign(&mut domain, ids[2]);
+            temp.store.reload_merge_save(&mut domain).expect("save");
+            for waiting in [ids[1], ids[2]] {
+                link(
+                    &temp,
+                    &mut domain,
+                    &mut model,
+                    waiting,
+                    &[ids[0]],
+                    HumanStatus::Ready,
+                );
+            }
+            let first = number_of(&domain, ids[0]);
+            select(&mut domain, &mut model, ids[0]);
+            let mut host = deferred(&temp);
+            host.inner.fail_branch = Some("breaks".into());
+            let mut recovery = SaveRecovery::new();
+            let mut names = Vec::new();
+            step(
+                &temp,
+                &mut domain,
+                &mut model,
+                BoardIntent::Complete,
+                &mut recovery,
+                &mut host,
+                &mut names,
+            );
+            assert_eq!(host.inner.ran, 0, "no agent launched on the board thread");
+            let message = model.message().expect("message").to_string();
+            assert!(
+                message.contains("dispatching to @builder…")
+                    && message.contains(&format!("T{first} done")),
+                "{message}"
+            );
+            let disk = temp.store.load().expect("load");
+            assert_eq!(status_of(&disk, ids[0]), HumanStatus::Done);
+            for released in [ids[1], ids[2]] {
+                assert_eq!(status_of(&disk, released), HumanStatus::Started);
+                assert!(disk.get(released).expect("task").dispatch.is_none());
+            }
+            assert!(!step(
+                &temp,
+                &mut domain,
+                &mut model,
+                BoardIntent::Quit,
+                &mut recovery,
+                &mut host,
+                &mut names,
+            ));
+            assert_eq!(
+                model.message(),
+                Some("a dispatch is still running · quit when it finishes")
+            );
+
+            host.land_next();
+            host.land_next();
+            land(&temp, &mut domain, &mut model, &mut recovery, &mut names);
+            assert!(!model.bulk_dispatch_running());
+            let disk = temp.store.load().expect("load");
+            assert_eq!(
+                status_of(&disk, ids[0]),
+                HumanStatus::Done,
+                "the done stands"
+            );
+            assert_eq!(status_of(&disk, ids[1]), HumanStatus::Started);
+            assert!(disk.get(ids[1]).expect("task").dispatch.is_some());
+            assert_eq!(status_of(&disk, ids[2]), HumanStatus::Ready, "rolled back");
+            assert!(disk.get(ids[2]).expect("task").dispatch.is_none());
+            assert_eq!(names.len(), 1, "only the launched agent is named");
+            let message = model.message().expect("message");
+            assert!(
+                message.contains("dispatched to @builder") && message.contains("back to ready"),
+                "{message}"
+            );
         }
 
         /// The store cannot be read when a launch lands: the board stays up, the launch goes to

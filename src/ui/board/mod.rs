@@ -37,7 +37,7 @@ pub use model::{
     BulkCleanup, BulkDispatchRun, CleanupPr, CleanupPrompt, CleanupRow, CleanupRowState,
     CleanupRun, CleanupRunRow, DispatchPrompt, FilterTab, IntentOutcome, ListPickerKind, MergedPr,
     PendingLaunch, PickerTab, ProjectScopeOption, ProjectsView, RelaunchPrompt, SaveResolution,
-    SingleDispatch, StartAnywayPrompt, BOARD_TITLE, CLEANUP_BUSY, FINISHING_CLEANUP,
-    REFRESHING_BRANCHES,
+    SharedBulkDispatch, SingleDispatch, StartAnywayPrompt, BOARD_TITLE, CLEANUP_BUSY,
+    FINISHING_CLEANUP, REFRESHING_BRANCHES,
 };
 pub use selector::{CardChoice, CardOption, OptionCard, OptionSelector, CARD_ENTER_GUARD};

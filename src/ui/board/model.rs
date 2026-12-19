@@ -1864,6 +1864,9 @@ pub struct BulkDispatchRun {
     pub warnings: Vec<String>,
     /// `Some` when this run is one cursor task's launch.
     pub single: Option<SingleDispatch>,
+    /// Non-empty when this run launches tasks a completion released: their landing records
+    /// each dispatch or puts its task back to ready, without a `ctrl+u` of their own.
+    pub released: Vec<crate::dispatch::ReleasedLaunch>,
 }
 
 impl BulkDispatchRun {
@@ -1878,7 +1881,25 @@ impl BulkDispatchRun {
             failed: Vec::new(),
             warnings: Vec::new(),
             single: None,
+            released: Vec::new(),
         }
+    }
+
+    /// The launches of tasks a completion released.
+    pub fn released(
+        batch: crate::dispatch::LaunchBatch,
+        released: Vec<crate::dispatch::ReleasedLaunch>,
+    ) -> Self {
+        let total = released.len();
+        Self {
+            released,
+            ..Self::new(batch, total)
+        }
+    }
+
+    /// Whether this run is a marked set's, which `y` on a card started.
+    pub fn marked_set(&self) -> bool {
+        self.single.is_none() && self.released.is_empty()
     }
 
     /// One cursor task's launch.
@@ -1989,6 +2010,17 @@ pub fn nothing_to_dispatch(skipped: &[(String, String)]) -> String {
 /// The running bulk dispatch slot, shared between a board and its project preview.
 #[derive(Debug, Clone, Default)]
 pub struct SharedBulkDispatch(std::rc::Rc<std::cell::RefCell<Option<BulkDispatchRun>>>);
+
+impl SharedBulkDispatch {
+    /// A dispatch is still landing.
+    pub fn running(&self) -> bool {
+        self.0.borrow().is_some()
+    }
+
+    pub fn begin(&self, run: BulkDispatchRun) {
+        *self.0.borrow_mut() = Some(run);
+    }
+}
 
 /// Session-only cleanup confirmation: one row for the cursor task, or one per live dispatch
 /// in a marked set.
@@ -2992,13 +3024,19 @@ impl BoardModel {
         self.bulk_dispatch.0.borrow().is_some()
     }
 
-    /// The dispatch still landing is one cursor task's, not a marked set's.
-    pub fn single_dispatch_running(&self) -> bool {
+    /// The dispatch still landing is a marked set's.
+    pub fn marked_set_dispatch_running(&self) -> bool {
         self.bulk_dispatch
             .0
             .borrow()
             .as_ref()
-            .is_some_and(|run| run.single.is_some())
+            .is_some_and(BulkDispatchRun::marked_set)
+    }
+
+    /// The running dispatch slot this board shares with its project preview, for a save that
+    /// starts launches while the board itself is borrowed.
+    pub fn bulk_dispatch_slot(&self) -> SharedBulkDispatch {
+        self.bulk_dispatch.clone()
     }
 
     /// Apply a landed git check to the open bulk dispatch card (this board's or its project
