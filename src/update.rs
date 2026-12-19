@@ -51,6 +51,14 @@ pub fn mark_check_started(dir: &Path, now: u64) {
             latest,
         },
     );
+    #[cfg(test)]
+    tests::MARKED_ON
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .push((
+            dir.to_path_buf(),
+            std::thread::current().name().map(str::to_string),
+        ));
 }
 
 pub fn unix_now() -> u64 {
@@ -230,7 +238,6 @@ impl UpdateCheck {
         }
         let planned = plan(&self.dir, &self.current, now);
         if planned.should_fetch {
-            mark_check_started(&self.dir, now);
             state.due_at = now.saturating_add(STALE_AFTER_SECS);
         } else {
             let last = read_cache(&self.dir).map_or(now, |cache| cache.last_check_unix);
@@ -239,7 +246,7 @@ impl UpdateCheck {
         // A spawn that fails drops its `Landing` on this thread, which takes the lock.
         drop(state);
         if planned.should_fetch {
-            self.spawn_fetch();
+            self.spawn_fetch(now);
         }
         Some(planned.notice)
     }
@@ -248,7 +255,9 @@ impl UpdateCheck {
         read_cache(&self.dir).and_then(|cache| notice_for(&cache.latest, &self.current))
     }
 
-    fn spawn_fetch(&self) {
+    /// Mark the check started at `now`, then fetch, both on the check's own thread: the mark is
+    /// a synced write the board must not wait on.
+    fn spawn_fetch(&self, now: u64) {
         if self.live && (cfg!(test) || !BACKGROUND_FETCH.load(Ordering::SeqCst)) {
             return;
         }
@@ -264,6 +273,7 @@ impl UpdateCheck {
             .name(UPDATE_CHECK_THREAD.to_string())
             .spawn(move || {
                 let _landing = landing;
+                mark_check_started(&dir, now);
                 apply_fetch(&dir, unix_now(), fetch);
             });
     }
@@ -345,6 +355,52 @@ fn unique_tmp_path(dir: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Each [`mark_check_started`]: its directory and the name of the thread that wrote it.
+    pub(super) static MARKED_ON: Mutex<Vec<(PathBuf, Option<String>)>> = Mutex::new(Vec::new());
+
+    static HELD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+    fn held_fetch() -> Option<String> {
+        while HELD.load(Ordering::SeqCst) {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        Some("v99.0.0".into())
+    }
+
+    #[test]
+    fn a_due_check_marks_its_start_on_its_own_thread_not_the_board() {
+        let dir = std::env::temp_dir().join(format!(
+            "tsk-update-mark-{}-{}",
+            std::process::id(),
+            unix_now()
+        ));
+        fs::create_dir_all(&dir).expect("dir");
+        let check = UpdateCheck::with_fetch(&dir, "0.6.0", held_fetch);
+        let now = unix_now();
+        // No cache yet: the check is due, and starts.
+        assert!(check.poll(now).is_some());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let marked = loop {
+            let marks = MARKED_ON.lock().unwrap_or_else(|p| p.into_inner()).clone();
+            if let Some((_, thread)) = marks.into_iter().find(|(marked, _)| marked == &dir) {
+                break thread;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the check marks its start"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        };
+        assert_eq!(marked.as_deref(), Some(UPDATE_CHECK_THREAD));
+        assert_eq!(
+            read_cache(&dir).map(|cache| cache.last_check_unix),
+            Some(now),
+            "marked while the fetch is still out"
+        );
+        HELD.store(false, Ordering::SeqCst);
+        let _ = fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn quiet_panic_hook_silences_only_the_named_thread() {
