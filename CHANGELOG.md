@@ -33,6 +33,7 @@ first added in the same Unreleased section is not an entry: edit that entry inst
 - Every Herdr, Rex and Git call has a time limit, so a stuck one fails instead of hanging tsk. Dispatch base branches resolve faster, and backups run fewer Git commands.
 - `tsk.json` keeps each task on one line at about half the size, so a git backup shows a change to one task as a one-line diff ([files](https://gettsk.sh/docs/storage/#files)).
 - Saves and reads are faster on large boards: commands that only read run side by side, and the board skips rereading its own saves.
+- The board repaints only when something changes and draws only the rows on screen, so large boards respond faster and an idle board stays quiet.
 - Batch dispatch and bulk cleanup run repositories side by side. `--merge` skips a fetch, and the branch-deletion wait where GitHub keeps branches. Replies use fewer Herdr and Rex calls.
 
 ### Fixed
