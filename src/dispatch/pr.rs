@@ -13,6 +13,7 @@ use serde_json::Value;
 
 use super::{BranchDeletion, BranchRetentionReason, DispatchHost};
 use crate::agents::MergeMethod;
+use crate::app::worker_hub::{WorkerEvent, WorkerWaker};
 use crate::domain::Dispatch;
 
 /// Longest a `gh pr view` may take before the card or cleanup treats gh as unavailable.
@@ -395,6 +396,8 @@ pub fn probe(host: &mut impl DispatchHost, project: &Path, branch: &str) -> PrPr
 struct MergeJobState {
     results: Vec<Option<Result<MergeOutcome, MergeError>>>,
     settled: bool,
+    /// Told whenever a row lands or the job settles.
+    waker: WorkerWaker,
 }
 
 /// A board `m`'s merges running off the event loop, one slot per row, in order.
@@ -419,18 +422,29 @@ impl MergeJob {
         job
     }
 
-    pub fn finish(&self, index: usize, result: Result<MergeOutcome, MergeError>) {
+    /// Wake the board through `waker` whenever a row lands or the job settles.
+    pub fn wake_with(&self, waker: WorkerWaker) {
         if let Ok(mut state) = self.0.lock() {
-            if let Some(slot) = state.results.get_mut(index) {
-                *slot = Some(result);
-            }
+            state.waker = waker;
         }
     }
 
+    pub fn finish(&self, index: usize, result: Result<MergeOutcome, MergeError>) {
+        let waker = self.0.lock().ok().map(|mut state| {
+            if let Some(slot) = state.results.get_mut(index) {
+                *slot = Some(result);
+            }
+            state.waker.clone()
+        });
+        waker.inspect(|waker| waker.wake(WorkerEvent::Merge));
+    }
+
     pub fn settle(&self) {
-        if let Ok(mut state) = self.0.lock() {
+        let waker = self.0.lock().ok().map(|mut state| {
             state.settled = true;
-        }
+            state.waker.clone()
+        });
+        waker.inspect(|waker| waker.wake(WorkerEvent::Merge));
     }
 
     /// Every row's result once all landed; `None` while merges run or the worker holds the lock.

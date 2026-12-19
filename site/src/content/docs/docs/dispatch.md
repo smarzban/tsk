@@ -62,6 +62,8 @@ Start an assigned task to dispatch it: `ctrl+s`, palette **set status: started**
 3. runs the assignee's profile command there,
 4. records the dispatch on the task and sets it to started, in one save.
 
+On the board, the launch runs in the background and the status row reads `dispatching T12 to @claude…`. The board stays usable meanwhile. Quitting and other dispatches wait until the launch lands. A status you change meanwhile is kept.
+
 If the launch fails, the task stays unstarted with no dispatch, and the status row says why. tsk removes the worktree, workspace, and new branch that launch created. A worktree with changes stays, but its workspace or tab still closes. The message names anything left. A started task with a live dispatch shows `◉` instead of `●`.
 
 If Rex answers without naming the tab it opened, the worktree and branch stay, since the agent may run there. Check the session before you dispatch again.
@@ -229,6 +231,8 @@ branch    tsk/t12-fix-login-timeout
 ```
 
 On the card, **agent pane** means the dispatch's Herdr workspace. For a Rex dispatch the card says **agent tab**.
+
+The card opens once tsk has checked the worktree, which runs in the background. Meanwhile the status row says `checking T12's worktree…` and the board stays usable. `Esc` cancels the check. If the task, the cursor, or the marked set changes first, nothing opens and the status row says `cleanup check dropped · ctrl+d again`.
 
 | Where the branch stands | Options |
 | --- | --- |

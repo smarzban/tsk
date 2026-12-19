@@ -127,6 +127,7 @@ In the box:
 | Cancel | `Esc` |
 
 - A saved reply waits. Unblocking sends every reply the agent has not received yet.
+- The board sends replies and feedback in the background. The status row says how it went once they are sent, and quitting waits until then.
 - Unblocking moves an unassigned task—or one assigned to you or a person—to `ready`. A task assigned to an agent profile starts instead: it dispatches, asks before relaunching a gone agent, or sends the replies to its running agent. [Dispatch](/docs/dispatch/#dispatch).
 - `ctrl+s` outside the box, with nothing typed, unblocks the same way.
 - `r` on a blocked board row opens the same box under the row.
