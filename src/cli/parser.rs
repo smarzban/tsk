@@ -1366,6 +1366,41 @@ mod tests {
     }
 
     #[test]
+    fn steps_empty_anchor_matches_inline_and_separate_forms() {
+        let args = |tail: &[&str]| {
+            let mut argv = vec!["tsk".into(), "steps".into(), "T2".into()];
+            argv.extend(tail.iter().map(|s| (*s).to_string()));
+            argv
+        };
+        assert_eq!(
+            parse_flag_steps(&args(&["add", "x", "--before="])).unwrap_err(),
+            "missing value for --before"
+        );
+        assert_eq!(
+            parse_flag_steps(&args(&["add", "x", "--after="])).unwrap_err(),
+            "missing value for --after"
+        );
+        assert_eq!(
+            parse_flag_steps(&args(&["add", "x", "--before", ""]))
+                .unwrap()
+                .action,
+            Some(StepsAction::Add {
+                text: "x".into(),
+                at: Some(StepPlacement::Before(String::new())),
+            })
+        );
+        assert_eq!(
+            parse_flag_steps(&args(&["add", "x", "--after", ""]))
+                .unwrap()
+                .action,
+            Some(StepsAction::Add {
+                text: "x".into(),
+                at: Some(StepPlacement::After(String::new())),
+            })
+        );
+    }
+
+    #[test]
     fn steps_parse_accepts_rename_and_remove() {
         let parsed = parse_flag_steps(&[
             "tsk".into(),
@@ -1744,18 +1779,30 @@ pub fn parse_flag_steps(args: &[String]) -> Result<FlagSteps, String> {
             cursor.advance();
             continue;
         }
-        if let Some(anchor) = cursor.take_value_flag("--before")? {
-            if anchor.is_empty() {
-                return Err("missing value for --before".into());
-            }
-            place("--before", StepPlacement::Before(anchor))?;
+        if flag == "--before" || flag == "--after" {
+            let anchor = cursor.next_value(flag)?;
+            let value = if flag == "--before" {
+                StepPlacement::Before(anchor)
+            } else {
+                StepPlacement::After(anchor)
+            };
+            place(flag, value)?;
             continue;
         }
-        if let Some(anchor) = cursor.take_value_flag("--after")? {
+        if let Some((name, anchor)) = flag
+            .split_once('=')
+            .filter(|(name, _)| matches!(*name, "--before" | "--after"))
+        {
             if anchor.is_empty() {
-                return Err("missing value for --after".into());
+                return Err(format!("missing value for {name}"));
             }
-            place("--after", StepPlacement::After(anchor))?;
+            let value = if name == "--before" {
+                StepPlacement::Before(anchor.to_owned())
+            } else {
+                StepPlacement::After(anchor.to_owned())
+            };
+            place(name, value)?;
+            cursor.advance();
             continue;
         }
         if let Some(dir) = cursor.take_state_dir()? {
