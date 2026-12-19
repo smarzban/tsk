@@ -139,7 +139,6 @@ fn run_windows_installer(
 
 #[cfg(windows)]
 fn encode_installer_payload(script: &[u8]) -> Result<String, String> {
-    use base64::{engine::general_purpose::STANDARD, Engine as _};
     use flate2::{write::GzEncoder, Compression};
     use std::io::Write as _;
 
@@ -150,7 +149,7 @@ fn encode_installer_payload(script: &[u8]) -> Result<String, String> {
     let compressed = encoder
         .finish()
         .map_err(|error| format!("could not finish compressing the Windows installer: {error}"))?;
-    let payload = STANDARD.encode(compressed);
+    let payload = crate::text::base64_encode(&compressed);
     // Windows limits a process environment block to 32,767 characters. Leave room for
     // the inherited environment and fail closed rather than falling back to a temp script.
     if payload.len() > 24_000 {

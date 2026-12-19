@@ -1,6 +1,6 @@
 //! Tier Layout Resolver: map terminal size to standard/compact frame geometry.
 
-use ratatui::layout::Rect;
+use ratatui_core::layout::Rect;
 
 /// Layout tier for the queue board: Standard or Compact.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -3,8 +3,7 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use ratatui::widgets::Paragraph;
-use ratatui::Frame;
+use ratatui_core::terminal::Frame;
 
 use crate::domain::{HumanStatus, TaskScope};
 use crate::ui::capture::CaptureField;
@@ -2210,7 +2209,7 @@ fn board_surface(model: &BoardModel) -> BoardSurface {
     }
 }
 
-/// Draw the board into any ratatui frame (live TTY or [`ratatui::backend::TestBackend`]).
+/// Draw the board into any ratatui frame (live TTY or [`ratatui_core::backend::TestBackend`]).
 ///
 /// the paints the queue frame via [`render::draw_queue_frame`]. Classic master-detail
 /// chrome is retired; overlays that still need the classic layout (edit band, save
@@ -2230,7 +2229,7 @@ pub fn draw_board(frame: &mut Frame, model: &BoardModel) -> render::QueueHitMap 
 /// beside the paint, so the live mouse loop and the screen the user is looking at can
 /// never disagree about where a control is -- there is no second, hand-maintained copy of
 /// the geometry to drift out of step with a renderer change.
-pub fn board_hit_map(area: ratatui::layout::Rect, model: &BoardModel) -> render::QueueHitMap {
+pub fn board_hit_map(area: ratatui_core::layout::Rect, model: &BoardModel) -> render::QueueHitMap {
     #[cfg(test)]
     SCRATCH_HIT_MAPS.with(|count| count.set(count.get() + 1));
     scratch_hit_map(area, model)
@@ -2249,11 +2248,11 @@ pub(crate) fn scratch_hit_maps() -> u64 {
 
 /// [`board_hit_map`]'s scratch paint, uncounted: what a reused hit map is checked against.
 pub(crate) fn scratch_hit_map(
-    area: ratatui::layout::Rect,
+    area: ratatui_core::layout::Rect,
     model: &BoardModel,
 ) -> render::QueueHitMap {
-    use ratatui::backend::TestBackend;
-    use ratatui::Terminal;
+    use ratatui_core::backend::TestBackend;
+    use ratatui_core::terminal::Terminal;
 
     let width = area.width.max(1);
     let height = area.height.max(1);
@@ -2825,21 +2824,22 @@ fn paint_board_form_toast(
     frame: &mut Frame,
     model: &BoardModel,
     geo: &tier::TierGeometry,
-    area: ratatui::layout::Rect,
+    area: ratatui_core::layout::Rect,
 ) {
     if model.open_field_edit().is_some() && model.form.is_none() {
         if let Some(row) = geo.rule_row {
             let toast_area =
-                ratatui::layout::Rect::new(area.x, area.y.saturating_add(row), area.width, 1);
+                ratatui_core::layout::Rect::new(area.x, area.y.saturating_add(row), area.width, 1);
             // Use the mono-only helpers so no product frame emits foreground or background
             // color SGR codes.
-            frame.render_widget(
-                Paragraph::new(present_line(
+            render::paint_paragraph(
+                frame.buffer_mut(),
+                toast_area,
+                present_line(
                     &model.edit_chrome_row(toast_area.width as usize),
                     toast_area.width as usize,
-                ))
-                .style(render::style_bold()),
-                toast_area,
+                ),
+                render::style_bold(),
             );
         }
     }
@@ -2853,7 +2853,7 @@ fn paint_board_form_toast(
 fn draw_wide_board(
     frame: &mut Frame,
     model: &BoardModel,
-    area: ratatui::layout::Rect,
+    area: ratatui_core::layout::Rect,
     responsive: tier::ResponsiveGeometry,
 ) -> render::QueueHitMap {
     if model.projects_overview()
@@ -2888,8 +2888,8 @@ fn draw_wide_board(
     let footer_geo = render::bottom_input_geometry(frame_geo, footer_needs_input);
     let column_height = footer_geo.rule_row.unwrap_or(area.height);
     let column_geo = |width: u16| tier::resolve_column(width, column_height, area.height, density);
-    let column_rect = |rect: ratatui::layout::Rect| {
-        ratatui::layout::Rect::new(rect.x, rect.y, rect.width, column_height.min(rect.height))
+    let column_rect = |rect: ratatui_core::layout::Rect| {
+        ratatui_core::layout::Rect::new(rect.x, rect.y, rect.width, column_height.min(rect.height))
     };
 
     // The task column paints the retained page when it is bound to the selection (or owns
@@ -3053,7 +3053,11 @@ fn draw_wide_board(
         let glyph = render::paint_bounded_line("│", 1, render::style_dim());
         let buf = frame.buffer_mut();
         for y in rule.top()..rule.bottom() {
-            render::paint_line_in(buf, ratatui::layout::Rect::new(rule.x, y, 1, 1), &glyph);
+            render::paint_line_in(
+                buf,
+                ratatui_core::layout::Rect::new(rule.x, y, 1, 1),
+                &glyph,
+            );
         }
     }
     if let Some(task_geo) = task_geo.as_ref() {
@@ -3090,7 +3094,7 @@ fn draw_wide_board(
 fn draw_projects_wide_board(
     frame: &mut Frame,
     model: &BoardModel,
-    area: ratatui::layout::Rect,
+    area: ratatui_core::layout::Rect,
     responsive: tier::ResponsiveGeometry,
 ) -> render::QueueHitMap {
     let stage = model.wide_stage();
@@ -3137,8 +3141,8 @@ fn draw_projects_wide_board(
     let footer_geo = render::bottom_input_geometry(frame_geo, footer_needs_input);
     let column_height = footer_geo.rule_row.unwrap_or(area.height);
     let column_geo = |width: u16| tier::resolve_column(width, column_height, area.height, density);
-    let column_rect = |rect: ratatui::layout::Rect| {
-        ratatui::layout::Rect::new(rect.x, rect.y, rect.width, column_height.min(rect.height))
+    let column_rect = |rect: ratatui_core::layout::Rect| {
+        ratatui_core::layout::Rect::new(rect.x, rect.y, rect.width, column_height.min(rect.height))
     };
 
     let right_geo = (right_area.width > 0).then(|| column_geo(right_area.width));
@@ -3352,7 +3356,11 @@ fn draw_projects_wide_board(
         let glyph = render::paint_bounded_line("│", 1, render::style_dim());
         let buf = frame.buffer_mut();
         for y in rule.top()..rule.bottom() {
-            render::paint_line_in(buf, ratatui::layout::Rect::new(rule.x, y, 1, 1), &glyph);
+            render::paint_line_in(
+                buf,
+                ratatui_core::layout::Rect::new(rule.x, y, 1, 1),
+                &glyph,
+            );
         }
     }
     if let (Some(right_frame), Some(right_geo)) = (right_frame.as_ref(), right_geo.as_ref()) {

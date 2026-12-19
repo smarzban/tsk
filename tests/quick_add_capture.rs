@@ -8,9 +8,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ratatui::backend::{CrosstermBackend, TestBackend};
-use ratatui::layout::Rect;
-use ratatui::{Terminal, TerminalOptions, Viewport};
+use ratatui_core::backend::TestBackend;
+use ratatui_core::layout::Rect;
+use ratatui_core::terminal::{Terminal, TerminalOptions, Viewport};
+use ratatui_crossterm::CrosstermBackend;
 use tsk_tui::agents::AgentProfiles;
 use tsk_tui::app::{apply_board_intent_with_save_recovery, BoardSaveContext};
 use tsk_tui::context::InvocationSnapshot;
@@ -1787,7 +1788,7 @@ fn expanded_quick_add_tabs_through_staged_steps_and_the_add_target() {
 /// an outside click that discards the draft).
 #[test]
 fn wrapped_draft_refusal_paints_on_the_verb_row_and_a_click_there_keeps_the_draft() {
-    use ratatui::layout::Position;
+    use ratatui_core::layout::Position;
     use tsk_tui::ui::render::QueueHitTarget;
 
     let mut domain = DomainState::new();

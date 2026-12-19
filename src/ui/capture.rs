@@ -4,10 +4,9 @@
 
 use std::path::{Path, PathBuf};
 
-use ratatui::style::Style;
-use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Paragraph};
-use ratatui::Frame;
+use ratatui_core::style::Style;
+use ratatui_core::terminal::Frame;
+use ratatui_core::text::{Line, Span};
 use uuid::Uuid;
 
 use crate::capture::{capture_save, CaptureError};
@@ -799,11 +798,11 @@ fn field_row_presented(label: Option<&str>, value: String, focused: bool) -> Lin
 fn text_field_block(
     label: &str,
     draft: &EditBuffer,
-    row: ratatui::layout::Rect,
+    row: ratatui_core::layout::Rect,
     focused: bool,
 ) -> (
     Vec<Line<'static>>,
-    Option<(ratatui::layout::Rect, u16, u16)>,
+    Option<(ratatui_core::layout::Rect, u16, u16)>,
 ) {
     let region = edit_block_region(row, CAPTURE_FIELD_LABEL_WIDTH);
     let (width, height) = (region.width as usize, region.height as usize);
@@ -828,11 +827,11 @@ fn text_field_block(
 /// visible; reading windows from the top and names hidden rows on a dim tail.
 fn notes_field_block(
     draft: &EditBuffer,
-    row: ratatui::layout::Rect,
+    row: ratatui_core::layout::Rect,
     focused: bool,
 ) -> (
     Vec<Line<'static>>,
-    Option<(ratatui::layout::Rect, u16, u16)>,
+    Option<(ratatui_core::layout::Rect, u16, u16)>,
 ) {
     let region = edit_block_region(row, CAPTURE_FIELD_LABEL_WIDTH);
     let width = region.width as usize;
@@ -889,21 +888,24 @@ fn notes_field_block(
 pub fn draw_capture(frame: &mut Frame, model: &CaptureModel) {
     let area = frame.area();
     let layout = capture_layout_for_model(area, model);
-    let block = Block::bordered()
-        .border_style(render::style_dim())
-        .title(Span::styled(
+    render::draw_bordered_box(
+        frame.buffer_mut(),
+        area,
+        render::style_dim(),
+        Line::from(Span::styled(
             format!(" {CAPTURE_TITLE} "),
             render::style_bold(),
-        ));
-    frame.render_widget(block, area);
+        )),
+    );
 
-    frame.render_widget(
-        Paragraph::new(present_line(
+    render::paint_paragraph(
+        frame.buffer_mut(),
+        layout.subtitle_area,
+        present_line(
             "  New task  ·  title required, notes optional",
             layout.subtitle_area.width as usize,
-        ))
-        .style(render::style_dim()),
-        layout.subtitle_area,
+        ),
+        render::style_dim(),
     );
 
     let title_focused = model.focused == CaptureField::Title;
@@ -926,17 +928,23 @@ pub fn draw_capture(frame: &mut Frame, model: &CaptureModel) {
         text_field_block("Thread:", &model.thread, layout.thread_area, thread_focused);
 
     // Keep "Title:" / "Notes:" / "Scope:" tokens for render tests and screen readers.
-    frame.render_widget(
-        Paragraph::new(title_lines).style(field_style(title_focused)),
+    render::paint_paragraph(
+        frame.buffer_mut(),
         layout.title_area,
+        title_lines,
+        field_style(title_focused),
     );
-    frame.render_widget(
-        Paragraph::new(notes_lines).style(field_style(notes_focused)),
+    render::paint_paragraph(
+        frame.buffer_mut(),
         layout.notes_area,
+        notes_lines,
+        field_style(notes_focused),
     );
-    frame.render_widget(
-        Paragraph::new(thread_lines).style(field_style(thread_focused)),
+    render::paint_paragraph(
+        frame.buffer_mut(),
         layout.thread_area,
+        thread_lines,
+        field_style(thread_focused),
     );
     // The terminal's own cursor carries the edit position; only the focused field has one,
     // and only while the field actually accepts input: every editing intent is inert until
@@ -948,16 +956,9 @@ pub fn draw_capture(frame: &mut Frame, model: &CaptureModel) {
     }
 
     if let Some(refusal) = model.thread_refusal.as_deref() {
-        frame.render_widget(
-            Paragraph::new(present_line(
-                refusal,
-                layout
-                    .thread_area
-                    .width
-                    .saturating_sub(CAPTURE_FIELD_LABEL_WIDTH) as usize,
-            ))
-            .style(render::style_reverse_bold()),
-            ratatui::layout::Rect::new(
+        render::paint_paragraph(
+            frame.buffer_mut(),
+            ratatui_core::layout::Rect::new(
                 layout
                     .thread_area
                     .x
@@ -969,23 +970,35 @@ pub fn draw_capture(frame: &mut Frame, model: &CaptureModel) {
                     .saturating_sub(CAPTURE_FIELD_LABEL_WIDTH),
                 1,
             ),
+            present_line(
+                refusal,
+                layout
+                    .thread_area
+                    .width
+                    .saturating_sub(CAPTURE_FIELD_LABEL_WIDTH) as usize,
+            ),
+            render::style_reverse_bold(),
         );
     }
 
     // Scope row: label, then one explicit control per choice.
     let scope_focused = model.focused == CaptureField::Scope;
-    frame.render_widget(
-        Paragraph::new(field_line("Scope:", "", scope_focused)),
+    render::paint_paragraph(
+        frame.buffer_mut(),
         layout.scope_area,
+        field_line("Scope:", "", scope_focused),
+        Style::default(),
     );
     for chip in &layout.scope_chips {
         let text = present_line(
             &format!("({}) {}", scope_marker(chip.value, model), chip.label),
             chip.rect.width as usize,
         );
-        frame.render_widget(
-            Paragraph::new(text).style(scope_control_style(chip.value, model)),
+        render::paint_paragraph(
+            frame.buffer_mut(),
             chip.rect,
+            text,
+            scope_control_style(chip.value, model),
         );
     }
 
@@ -1004,57 +1017,61 @@ pub fn draw_capture(frame: &mut Frame, model: &CaptureModel) {
             Span::styled(format!("{label} "), render::style_dim()),
             Span::styled(value, field_style(editing)),
         ]);
-        frame.render_widget(Paragraph::new(line), layout.scope_path_area);
+        render::paint_paragraph(
+            frame.buffer_mut(),
+            layout.scope_path_area,
+            line,
+            Style::default(),
+        );
     }
 
     match model.message.as_deref() {
         Some(msg) if !msg.is_empty() => {
-            frame.render_widget(
-                Paragraph::new(format!(
+            render::paint_paragraph(
+                frame.buffer_mut(),
+                layout.message_area,
+                format!(
                     "  {}  ",
                     present_line(msg, layout.message_area.width.saturating_sub(4) as usize)
-                ))
-                .style(render::style_reverse_bold()),
-                layout.message_area,
+                ),
+                render::style_reverse_bold(),
             );
         }
         _ => {
-            frame.render_widget(
-                Paragraph::new(present_line(
+            render::paint_paragraph(
+                frame.buffer_mut(),
+                layout.message_area,
+                present_line(
                     "  1 this project  ·  2 desk  ·  3 other path",
                     layout.message_area.width as usize,
-                ))
-                .style(render::style_dim()),
-                layout.message_area,
+                ),
+                render::style_dim(),
             );
         }
     }
 
     // Chip rects are clamped to the room the row had, so present the label rather than
-    // letting ratatui clip a chip that did not fit.
-    frame.render_widget(
-        Paragraph::new(present_line(
-            layout.save_chip.label,
-            layout.save_chip.rect.width as usize,
-        ))
-        .style(render::style_reverse_bold()),
+    // letting a chip spill past the border when it does not fit.
+    render::paint_paragraph(
+        frame.buffer_mut(),
         layout.save_chip.rect,
+        present_line(layout.save_chip.label, layout.save_chip.rect.width as usize),
+        render::style_reverse_bold(),
     );
-    frame.render_widget(
-        Paragraph::new(present_line(
+    render::paint_paragraph(
+        frame.buffer_mut(),
+        layout.cancel_chip.rect,
+        present_line(
             layout.cancel_chip.label,
             layout.cancel_chip.rect.width as usize,
-        ))
-        .style(render::style_plain()),
-        layout.cancel_chip.rect,
+        ),
+        render::style_plain(),
     );
-    frame.render_widget(
-        Paragraph::new(present_line(
-            model.help_line(),
-            layout.help_area.width as usize,
-        ))
-        .style(render::style_dim()),
+    render::paint_paragraph(
+        frame.buffer_mut(),
         layout.help_area,
+        present_line(model.help_line(), layout.help_area.width as usize),
+        render::style_dim(),
     );
 }
 
@@ -1069,9 +1086,10 @@ mod tests {
     };
     use crate::ui::mouse::{capture_layout_for_model, left_click, map_capture_mouse};
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-    use ratatui::backend::{CrosstermBackend, TestBackend};
-    use ratatui::layout::Rect;
-    use ratatui::{Terminal, TerminalOptions, Viewport};
+    use ratatui_core::backend::TestBackend;
+    use ratatui_core::layout::Rect;
+    use ratatui_core::terminal::{Terminal, TerminalOptions, Viewport};
+    use ratatui_crossterm::CrosstermBackend;
     use std::cell::RefCell;
     use std::env;
     use std::fs;
@@ -1272,7 +1290,7 @@ mod tests {
                     .cell((layout.message_area.x + x, layout.message_area.y))
                     .expect("failed cell")
                     .modifier
-                    .contains(ratatui::style::Modifier::REVERSED),
+                    .contains(ratatui_core::style::Modifier::REVERSED),
                 "failed save must be reversed: {message:?}"
             );
         }
@@ -1305,7 +1323,7 @@ mod tests {
                     assert!(
                         !buffer[(x, y)]
                             .modifier
-                            .contains(ratatui::style::Modifier::REVERSED),
+                            .contains(ratatui_core::style::Modifier::REVERSED),
                         "unselected {choice:?} chip inherited reverse at ({x}, {y})"
                     );
                 }
@@ -1321,7 +1339,7 @@ mod tests {
             (selected.rect.x..selected.rect.right()).any(|x| {
                 buffer[(x, selected.rect.y)]
                     .modifier
-                    .contains(ratatui::style::Modifier::REVERSED)
+                    .contains(ratatui_core::style::Modifier::REVERSED)
             }),
             "selected scope chip lost its reverse pointer"
         );
@@ -2256,9 +2274,9 @@ mod tests {
     /// Every painted row of the Notes field, plus the terminal cursor.
     fn rendered_notes(
         model: &CaptureModel,
-        area: ratatui::layout::Rect,
-        notes_area: ratatui::layout::Rect,
-    ) -> (Vec<String>, ratatui::layout::Position) {
+        area: ratatui_core::layout::Rect,
+        notes_area: ratatui_core::layout::Rect,
+    ) -> (Vec<String>, ratatui_core::layout::Position) {
         let backend = TestBackend::new(area.width, area.height);
         let mut terminal = Terminal::new(backend).expect("terminal");
         terminal.draw(|frame| draw_capture(frame, model)).unwrap();

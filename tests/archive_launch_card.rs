@@ -5,8 +5,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ratatui::backend::TestBackend;
-use ratatui::Terminal;
+use ratatui_core::backend::TestBackend;
+use ratatui_core::terminal::Terminal;
 use tsk_tui::app::{apply_board_intent_with_save_recovery, BoardSaveContext};
 use tsk_tui::context::InvocationSnapshot;
 use tsk_tui::domain::{DomainState, ProvenanceOrigin, TaskScope};
@@ -333,7 +333,7 @@ fn n_esc_or_click_keep_archived_defaults_quick_add_to_desk_with_a_status_line() 
     // click only selects it.
     let (_store3, mut state3, mut model3, dir3) = setup(true);
     let hits = tsk_tui::ui::board::board_hit_map(
-        ratatui::layout::Rect::new(0, 0, STANDARD.0, STANDARD.1),
+        ratatui_core::layout::Rect::new(0, 0, STANDARD.0, STANDARD.1),
         &model3,
     );
     let hit = hits
@@ -490,7 +490,7 @@ fn launch_card_asks_on_one_line_then_lists_its_options_with_the_cursor_on_keep()
 
     // The `esc` line is the cancel target: it keeps the project archived.
     let hits = tsk_tui::ui::board::board_hit_map(
-        ratatui::layout::Rect::new(0, 0, STANDARD.0, STANDARD.1),
+        ratatui_core::layout::Rect::new(0, 0, STANDARD.0, STANDARD.1),
         &model,
     );
     let esc = hits

@@ -9,12 +9,11 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use ratatui::buffer::Buffer;
-use ratatui::layout::{Alignment, Rect};
-use ratatui::style::{Color, Modifier, Style};
-use ratatui::text::{Line, Span};
-use ratatui::widgets::{Clear, Paragraph};
-use ratatui::Frame;
+use ratatui_core::buffer::Buffer;
+use ratatui_core::layout::{Alignment, Rect};
+use ratatui_core::style::{Color, Modifier, Style};
+use ratatui_core::terminal::Frame;
+use ratatui_core::text::{Line, Span, Text};
 use uuid::Uuid;
 
 use super::capture::CaptureField;
@@ -1746,7 +1745,7 @@ pub fn draw_task_column(
     if width == 0 || geo.height == 0 {
         return hits;
     }
-    frame.render_widget(Clear, surface);
+    clear_area(frame.buffer_mut(), surface);
     let lay = task_column_layout(geo);
     let header_row = lay.title_y;
     let weight = |bold: bool| if bold { style_bold() } else { style_dim() };
@@ -1991,7 +1990,7 @@ fn draw_queue_frame_impl(
 
     // Clear the surface so leftover cells never leak chrome between sizes.
     let full = local_rect(surface, Rect::new(0, 0, width, height));
-    frame.render_widget(Paragraph::new(Line::from("")), full);
+    paint_paragraph(frame.buffer_mut(), full, Line::from(""), Style::default());
 
     // The task page owns the whole surface above the bottom chrome: the selector row stays
     // hidden while it is open (list navigation does not apply to a single-task surface).
@@ -2782,7 +2781,7 @@ fn clear_compact_takeover(frame: &mut Frame<'_>, geo: &TierGeometry, surface: Re
     // takeover, so the whole viewport is cleared before the editor paints its own rows.
     if geo.tier == Tier::Compact && geo.viewport_height > 0 {
         let area = Rect::new(0, geo.viewport_top, geo.row_width, geo.viewport_height);
-        frame.render_widget(Clear, local_rect(surface, area));
+        clear_area(frame.buffer_mut(), local_rect(surface, area));
     }
 }
 
@@ -2982,7 +2981,7 @@ fn paint_modal_card(
     let y0 = bounds.y + bounds.height.saturating_sub(card_h) / 2;
     let area = Rect::new(x0, y0, card_w, card_h);
 
-    frame.render_widget(Clear, local_rect(surface, area));
+    clear_area(frame.buffer_mut(), local_rect(surface, area));
     hits.push(QueueHitTarget::ModalChrome, area);
 
     let (top_line, close_x) = modal_title_border_row(title, card_w);
@@ -3816,8 +3815,8 @@ fn paint_task_page(
         return None;
     }
     if !column {
-        frame.render_widget(
-            Clear,
+        clear_area(
+            frame.buffer_mut(),
             local_rect(surface, Rect::new(0, 0, width, lay.bottom)),
         );
     }
@@ -8336,6 +8335,118 @@ fn put_line_at(frame: &mut Frame<'_>, area: Rect, rect: Rect, line: &Line<'_>) {
     );
 }
 
+/// Reset every cell in `area` (clipped to the buffer) to a blank default cell.
+pub(crate) fn clear_area(buf: &mut Buffer, area: Rect) {
+    let area = area.intersection(buf.area);
+    if area.is_empty() {
+        return;
+    }
+    for x in area.left()..area.right() {
+        for y in area.top()..area.bottom() {
+            buf[(x, y)].reset();
+        }
+    }
+}
+
+/// Paint `text` without wrapping into `area`, matching `ratatui::widgets::Paragraph`.
+pub(crate) fn paint_paragraph<'a>(
+    buf: &mut Buffer,
+    area: Rect,
+    text: impl Into<Text<'a>>,
+    style: Style,
+) {
+    let area = area.intersection(buf.area);
+    if area.is_empty() {
+        return;
+    }
+    buf.set_style(area, style);
+    let text = text.into();
+    for (row, line) in text.lines.iter().enumerate().take(area.height as usize) {
+        let row_rect = Rect::new(area.x, area.y.saturating_add(row as u16), area.width, 1);
+        let alignment = line.alignment.unwrap_or(Alignment::Left);
+        write_graphemes(
+            buf,
+            row_rect,
+            || line.styled_graphemes(text.style),
+            alignment,
+        );
+    }
+}
+
+/// Inner rect of a 1-cell bordered box, matching `Block::bordered().inner(area)`.
+pub(crate) fn bordered_inner(area: Rect) -> Rect {
+    let mut inner = area;
+    inner.x = inner.x.saturating_add(1).min(inner.right());
+    inner.width = inner.width.saturating_sub(1);
+    inner.y = inner.y.saturating_add(1).min(inner.bottom());
+    inner.height = inner.height.saturating_sub(1);
+    inner.width = inner.width.saturating_sub(1);
+    inner.height = inner.height.saturating_sub(1);
+    inner
+}
+
+/// Paint a plain 1-cell border with a top-left title, matching
+/// `Block::bordered().border_style(border_style).title(title)`.
+pub(crate) fn draw_bordered_box(
+    buf: &mut Buffer,
+    area: Rect,
+    border_style: Style,
+    title: Line<'_>,
+) {
+    let area = area.intersection(buf.area);
+    if area.is_empty() {
+        return;
+    }
+    let border = ratatui_core::symbols::border::PLAIN;
+    let left = area.left();
+    let top = area.top();
+    let right = area.right().saturating_sub(1);
+    let bottom = area.bottom().saturating_sub(1);
+    for y in top..=bottom {
+        buf[(left, y)]
+            .set_symbol(border.vertical_left)
+            .set_style(border_style);
+        buf[(right, y)]
+            .set_symbol(border.vertical_right)
+            .set_style(border_style);
+    }
+    for x in left..=right {
+        buf[(x, top)]
+            .set_symbol(border.horizontal_top)
+            .set_style(border_style);
+        buf[(x, bottom)]
+            .set_symbol(border.horizontal_bottom)
+            .set_style(border_style);
+    }
+    buf[(right, bottom)]
+        .set_symbol(border.bottom_right)
+        .set_style(border_style);
+    buf[(right, top)]
+        .set_symbol(border.top_right)
+        .set_style(border_style);
+    buf[(left, bottom)]
+        .set_symbol(border.bottom_left)
+        .set_style(border_style);
+    buf[(left, top)]
+        .set_symbol(border.top_left)
+        .set_style(border_style);
+
+    let title_area = Rect {
+        x: left.saturating_add(1),
+        y: top,
+        width: area.width.saturating_sub(2),
+        height: 1,
+    };
+    if !title_area.is_empty() {
+        let title_width = u16::try_from(title.width()).unwrap_or(u16::MAX);
+        let title_rect = Rect {
+            width: title_width.min(title_area.width),
+            ..title_area
+        };
+        paint_line_in(buf, title_rect, &title);
+    }
+}
+
 /// Paint `line` into the first row of `rect` exactly as `Paragraph::new(line)` renders it: the
 /// line's own style and alignment, cut at the row's width, nothing padded.
 pub(crate) fn paint_line_in(buf: &mut Buffer, rect: Rect, line: &Line<'_>) {
@@ -8362,9 +8473,9 @@ fn write_graphemes<'a, I>(
     graphemes: impl Fn() -> I,
     alignment: Alignment,
 ) where
-    I: Iterator<Item = ratatui::text::StyledGrapheme<'a>>,
+    I: Iterator<Item = ratatui_core::text::StyledGrapheme<'a>>,
 {
-    use ratatui::buffer::CellWidth;
+    use ratatui_core::buffer::CellWidth;
     let max = row.width;
     let fitting = || {
         let mut used = 0u16;
@@ -8411,10 +8522,10 @@ fn write_graphemes<'a, I>(
 #[cfg(test)]
 mod put_line_tests {
     use super::*;
-    use ratatui::backend::TestBackend;
-    use ratatui::Terminal;
+    use ratatui_core::backend::TestBackend;
+    use ratatui_core::terminal::Terminal;
 
-    /// The `Paragraph` path `put_line_at` replaced, kept as its reference.
+    /// Reference helper using `paint_paragraph` plus a plain padding span.
     fn paragraph_put_line_at(frame: &mut Frame<'_>, area: Rect, rect: Rect, line: Line<'static>) {
         let rect = local_rect(area, rect);
         if rect.width == 0 || rect.height == 0 {
@@ -8422,13 +8533,18 @@ mod put_line_tests {
         }
         let w = rect.width as usize;
         if line.width() >= w {
-            frame.render_widget(Paragraph::new(line), rect);
+            paint_paragraph(frame.buffer_mut(), rect, line, Style::default());
             return;
         }
         let pad = w - line.width();
         let mut spans: Vec<Span<'static>> = line.spans.into_iter().collect();
         spans.push(Span::styled(" ".repeat(pad), style_plain()));
-        frame.render_widget(Paragraph::new(Line::from(spans)), rect);
+        paint_paragraph(
+            frame.buffer_mut(),
+            rect,
+            Line::from(spans),
+            Style::default(),
+        );
     }
 
     /// A screen already painted with styled cells, so untouched and patched cells show.
@@ -8541,6 +8657,84 @@ mod put_line_tests {
             }
         }
     }
+
+    #[test]
+    fn clear_area_resets_intersection_only() {
+        let mut buf = Buffer::with_lines(["xxxxx", "xxxxx", "xxxxx"]);
+        buf[(1, 1)].set_style(style_bold());
+        clear_area(&mut buf, Rect::new(1, 1, 10, 1));
+        assert_eq!(buf[(0, 1)].symbol(), "x");
+        assert_eq!(buf[(1, 1)].symbol(), " ");
+        assert!(!buf[(1, 1)].modifier.contains(Modifier::BOLD));
+        assert_eq!(buf[(4, 1)].symbol(), " ");
+        assert_eq!(buf[(2, 0)].symbol(), "x");
+        assert_eq!(buf[(2, 2)].symbol(), "x");
+        // Fully out of bounds leaves everything untouched.
+        clear_area(&mut buf, Rect::new(20, 20, 5, 5));
+        assert_eq!(buf[(0, 1)].symbol(), "x");
+    }
+
+    #[test]
+    fn bordered_inner_and_box_match_plain_border_geometry() {
+        assert_eq!(bordered_inner(Rect::new(0, 0, 0, 0)), Rect::new(0, 0, 0, 0));
+        assert_eq!(bordered_inner(Rect::new(2, 3, 1, 1)), Rect::new(3, 4, 0, 0));
+        assert_eq!(bordered_inner(Rect::new(2, 3, 2, 2)), Rect::new(3, 4, 0, 0));
+        assert_eq!(
+            bordered_inner(Rect::new(2, 3, 10, 6)),
+            Rect::new(3, 4, 8, 4)
+        );
+        assert_eq!(
+            bordered_inner(Rect::new(u16::MAX, u16::MAX, 1, 1)),
+            Rect::new(u16::MAX, u16::MAX, 0, 0)
+        );
+
+        let mut buf = Buffer::empty(Rect::new(0, 0, 8, 3));
+        draw_bordered_box(
+            &mut buf,
+            Rect::new(0, 0, 8, 3),
+            style_dim(),
+            Line::from(Span::styled(" Hi ", style_bold())),
+        );
+        let rows: Vec<String> = (0..3)
+            .map(|y| (0..8).map(|x| buf[(x, y)].symbol()).collect())
+            .collect();
+        assert_eq!(rows, vec!["┌ Hi ──┐", "│      │", "└──────┘"]);
+        assert!(buf[(0, 0)].modifier.contains(Modifier::DIM));
+        assert!(buf[(2, 0)].modifier.contains(Modifier::BOLD));
+
+        // 1x1 box keeps top-left corner without panicking.
+        let mut tiny = Buffer::empty(Rect::new(0, 0, 1, 1));
+        draw_bordered_box(
+            &mut tiny,
+            Rect::new(0, 0, 1, 1),
+            style_dim(),
+            Line::from("X"),
+        );
+        assert_eq!(tiny[(0, 0)].symbol(), "┌");
+    }
+
+    #[test]
+    fn paint_paragraph_applies_style_multiline_and_alignment() {
+        let mut buf = Buffer::empty(Rect::new(0, 0, 8, 3));
+        paint_paragraph(&mut buf, Rect::new(0, 0, 8, 2), "ab\ncd", style_dim());
+        assert_eq!(buf[(0, 0)].symbol(), "a");
+        assert_eq!(buf[(1, 0)].symbol(), "b");
+        assert_eq!(buf[(7, 0)].symbol(), " ");
+        assert!(buf[(7, 0)].modifier.contains(Modifier::DIM));
+        assert_eq!(buf[(0, 1)].symbol(), "c");
+        assert_eq!(buf[(1, 1)].symbol(), "d");
+        assert!(!buf[(0, 2)].modifier.contains(Modifier::DIM));
+
+        let mut aligned = Buffer::empty(Rect::new(0, 0, 6, 1));
+        paint_paragraph(
+            &mut aligned,
+            Rect::new(0, 0, 6, 1),
+            Line::from("ok").alignment(Alignment::Right),
+            style_plain(),
+        );
+        let row: String = (0..6).map(|x| aligned[(x, 0)].symbol()).collect();
+        assert_eq!(row, "    ok");
+    }
 }
 
 pub(crate) use super::display_width;
@@ -8617,8 +8811,8 @@ static NO_TITLES: BTreeMap<String, String> = BTreeMap::new();
 mod tests {
     use super::*;
     use crate::ui::tier;
-    use ratatui::backend::TestBackend;
-    use ratatui::{widgets::Paragraph, Terminal};
+    use ratatui_core::backend::TestBackend;
+    use ratatui_core::terminal::Terminal;
 
     fn plain(line: &Line<'_>) -> String {
         line.spans
@@ -8874,7 +9068,8 @@ mod tests {
         let mut terminal = Terminal::new(backend).expect("test terminal");
         terminal
             .draw(|frame| {
-                frame.render_widget(Paragraph::new(line), frame.area());
+                let area = frame.area();
+                paint_paragraph(frame.buffer_mut(), area, line, Style::default());
             })
             .expect("draw");
         terminal.backend().buffer().clone()

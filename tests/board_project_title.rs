@@ -4,8 +4,8 @@
 use std::path::PathBuf;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ratatui::backend::TestBackend;
-use ratatui::Terminal;
+use ratatui_core::backend::TestBackend;
+use ratatui_core::terminal::Terminal;
 use tsk_tui::app::{apply_board_intent_with_save_recovery, BoardSaveContext};
 use tsk_tui::domain::{DomainState, ProvenanceOrigin, TaskScope};
 use tsk_tui::save_recovery::SaveRecovery;
@@ -288,7 +288,8 @@ fn the_projects_view_footer_offers_ctrl_e_title_and_a_click_opens_the_editor() {
     projects_view_on(&mut domain, &mut model, SITE_A);
     let frame = rendered(&model, 100, 24);
     assert!(frame.contains("ctrl+e title"), "{frame}");
-    let hits = tsk_tui::ui::board::board_hit_map(ratatui::layout::Rect::new(0, 0, 100, 24), &model);
+    let hits =
+        tsk_tui::ui::board::board_hit_map(ratatui_core::layout::Rect::new(0, 0, 100, 24), &model);
     let index = tsk_tui::ui::board::board_verb_items(&model)
         .iter()
         .position(|entry| entry.label == "title")

@@ -11,8 +11,7 @@ use crossterm::event::{
 use crossterm::event::{DisableMouseCapture, EnableMouseCapture};
 use crossterm::execute;
 use crossterm::terminal::{supports_keyboard_enhancement, EnterAlternateScreen};
-use ratatui::layout::{Position, Rect};
-use ratatui::widgets::Block;
+use ratatui_core::layout::{Position, Rect};
 
 use crate::domain::HumanStatus;
 
@@ -253,7 +252,7 @@ pub fn capture_layout_state(
     this_project_available: bool,
     show_path: bool,
 ) -> CaptureLayout {
-    let inner = Block::bordered().inner(area);
+    let inner = super::render::bordered_inner(area);
     let notes_height = capture_notes_rows(inner.height, show_path);
     let rows = [
         1,
