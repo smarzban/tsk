@@ -9,8 +9,12 @@ mod dispatch_card;
 mod draw;
 mod launch_card;
 mod model;
+#[cfg(test)]
+mod paint_oracle;
 mod project_title;
 mod selector;
+mod snapshot;
+mod view_cache;
 
 pub use apply::{
     apply_intent, board_intent_may_persist, ctrl_s_starts, ROW_DOUBLE_CLICK_WINDOW,
@@ -23,6 +27,9 @@ pub use chrome::DELETE_NOTICE_UNDO;
 pub use cleanup_card::{CleanupChoice, CleanupOption, RowVerdict};
 pub use commands::{resolve_board_command, BoardCommand, CommandSurface};
 pub use dispatch_card::DispatchChoice;
+pub(crate) use draw::scratch_hit_map;
+#[cfg(test)]
+pub(crate) use draw::scratch_hit_maps;
 pub use draw::{board_hit_map, board_verb_items, draw_board};
 pub use launch_card::{LaunchChoice, LaunchPrompt};
 pub use model::{

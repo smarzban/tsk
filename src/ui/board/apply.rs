@@ -1010,8 +1010,8 @@ fn apply_board_intent(
             let mut form = BoardForm::capture(
                 snapshot,
                 model.this_repo.as_deref(),
-                &model.tasks,
-                &model.archived_projects,
+                model.snapshot.tasks(),
+                model.snapshot.archived_projects(),
             );
             form.title = crate::ui::edit::seeded_draft(&lifted.title);
             form.scope = scope;
@@ -1207,7 +1207,7 @@ fn apply_board_intent(
                                 .form
                                 .as_ref()
                                 .and_then(|form| form.task_id())
-                                .and_then(|id| model.tasks.iter().find(|task| task.id == id))
+                                .and_then(|id| model.snapshot.task(id))
                                 .is_some_and(|task| task.steps.is_empty());
                             let first_step = model.form.as_ref().is_some_and(|form| {
                                 (form.steps.cursor == Some(0) && !form.steps.add_selected)
@@ -1691,9 +1691,9 @@ fn apply_board_intent(
                     let mut form = BoardForm::task(
                         task,
                         model.this_repo.as_deref(),
-                        &model.tasks,
+                        model.snapshot.tasks(),
                         focus,
-                        &model.archived_projects,
+                        model.snapshot.archived_projects(),
                         &model.agent_names,
                     );
                     // A direct board edit is a real edit session too, so its confirmed task
@@ -1888,7 +1888,7 @@ fn apply_board_intent(
                     .form
                     .as_ref()
                     .and_then(|form| form.task_id())
-                    .and_then(|id| model.tasks.iter().find(|task| task.id == id))
+                    .and_then(|id| model.snapshot.task(id))
                     .cloned();
                 if let (Some(form), Some(task)) = (model.form.as_mut(), saved) {
                     form.reset_field_to_saved(field, &task);
@@ -3642,7 +3642,7 @@ fn apply_board_intent(
                     .form
                     .as_ref()
                     .and_then(BoardForm::task_id)
-                    .and_then(|id| model.tasks.iter().find(|task| task.id == id))
+                    .and_then(|id| model.snapshot.task(id))
                     .cloned();
                 if let (Some(form), Some(task)) = (model.form.as_mut(), saved) {
                     // Still the same task: the PAPER TRAIL keeps how it was expanded.
@@ -3651,9 +3651,9 @@ fn apply_board_intent(
                     *form = BoardForm::task(
                         &task,
                         model.this_repo.as_deref(),
-                        &model.tasks,
+                        model.snapshot.tasks(),
                         CaptureField::Title,
-                        &model.archived_projects,
+                        model.snapshot.archived_projects(),
                         &model.agent_names,
                     );
                     form.block.trail_expanded = trail_expanded;
@@ -4367,9 +4367,9 @@ fn open_task_page_on(domain: &DomainState, model: &mut BoardModel, id: Uuid) {
     let form = BoardForm::task(
         task,
         model.this_repo.as_deref(),
-        &model.tasks,
+        model.snapshot.tasks(),
         CaptureField::Title,
-        &model.archived_projects,
+        model.snapshot.archived_projects(),
         &model.agent_names,
     );
     model.form = Some(form);
@@ -4895,9 +4895,8 @@ fn select_step_from_tab(model: &mut BoardModel, forward: bool) {
         } else {
             let task_id = form.task_id()?;
             let visible: Vec<usize> = model
-                .tasks
-                .iter()
-                .find(|task| task.id == task_id)?
+                .snapshot
+                .task(task_id)?
                 .steps
                 .iter()
                 .enumerate()
@@ -4920,15 +4919,11 @@ fn select_step_from_tab(model: &mut BoardModel, forward: bool) {
     };
     let text = model.form.as_ref().and_then(|form| {
         form.task_id().and_then(|task_id| {
-            model
-                .tasks
-                .iter()
-                .find(|task| task.id == task_id)
-                .and_then(|task| {
-                    task.steps
-                        .get(index)
-                        .map(|step| (step.id, step.text.clone()))
-                })
+            model.snapshot.task(task_id).and_then(|task| {
+                task.steps
+                    .get(index)
+                    .map(|step| (step.id, step.text.clone()))
+            })
         })
     });
     if let Some((step_id, text)) = text {
@@ -4946,11 +4941,7 @@ fn select_step_from_tab(model: &mut BoardModel, forward: bool) {
 fn select_first_step_from_page(model: &mut BoardModel) -> bool {
     let count = model.form.as_ref().and_then(|form| {
         let task_id = form.task_id()?;
-        model
-            .tasks
-            .iter()
-            .find(|task| task.id == task_id)
-            .map(|task| task.steps.len())
+        model.snapshot.task(task_id).map(|task| task.steps.len())
     });
     let Some(count) = count else {
         return false;
@@ -4988,12 +4979,7 @@ fn move_step_with_tab(model: &mut BoardModel, forward: bool) -> bool {
             return None;
         }
         let task_id = form.task_id()?;
-        let count = model
-            .tasks
-            .iter()
-            .find(|task| task.id == task_id)?
-            .steps
-            .len();
+        let count = model.snapshot.task(task_id)?.steps.len();
         Some((form.steps.cursor, form.steps.add_selected, count))
     });
     let Some((cursor, add_selected, count)) = state else {
@@ -5033,7 +5019,7 @@ fn move_step_within_edit_group(model: &mut BoardModel, forward: bool) -> bool {
         }
         let index = form.steps.cursor?;
         let task_id = form.task_id()?;
-        let task = model.tasks.iter().find(|task| task.id == task_id)?;
+        let task = model.snapshot.task(task_id)?;
         let visible: Vec<usize> = task
             .steps
             .iter()
@@ -5141,7 +5127,8 @@ fn move_capture_step_with_tab(model: &mut BoardModel, forward: bool) -> bool {
 fn select_last_step_for_edit(model: &mut BoardModel) {
     let target = model.form.as_ref().and_then(|form| {
         let task = model
-            .tasks
+            .snapshot
+            .tasks()
             .iter()
             .find(|task| Some(task.id) == form.task_id())?;
         task.steps

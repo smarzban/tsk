@@ -161,7 +161,12 @@ fn from_domain_seeds_selection_on_first_needs_you_else_motion_else_deck_row() {
     let deck = task(3, "deck", HumanStatus::Ready, project(THIS_REPO), 200);
     let tasks = vec![motion_newer.clone(), motion_older.clone(), deck.clone()];
     let model = BoardModel::from_tasks(tasks.clone(), Some(PathBuf::from(THIS_REPO)));
-    let view = query_lens(&tasks, Some(Path::new(THIS_REPO)), BoardLens::Desk, false);
+    let view = query_lens(
+        &tsk_tui::ui::queue::shared_tasks(&tasks),
+        Some(Path::new(THIS_REPO)),
+        BoardLens::Desk,
+        false,
+    );
     let first_motion = view
         .sections
         .iter()
@@ -219,7 +224,7 @@ fn from_domain_seeds_selection_on_first_needs_you_else_motion_else_deck_row() {
     let deck_b = task(11, "b", HumanStatus::Ready, project(THIS_REPO), 40);
     let deck_tasks = vec![deck_a.clone(), deck_b.clone()];
     let view = query_lens(
-        &deck_tasks,
+        &tsk_tui::ui::queue::shared_tasks(&deck_tasks),
         Some(Path::new(THIS_REPO)),
         BoardLens::Project(Path::new(THIS_REPO)),
         false,
@@ -562,7 +567,7 @@ fn project_deck_lists_tasks_flat_with_thread_filter_across_statuses() {
 
     // The unfiltered project deck is flat: threads are row labels, never headers.
     let view = query_board(
-        &tasks,
+        &tsk_tui::ui::queue::shared_tasks(&tasks),
         &BTreeSet::new(),
         Some(Path::new(THIS_REPO)),
         BoardLens::Project(Path::new(THIS_REPO)),
@@ -578,7 +583,7 @@ fn project_deck_lists_tasks_flat_with_thread_filter_across_statuses() {
 
     // The filter narrows every status section, drawer included.
     let filtered = query_board(
-        &tasks,
+        &tsk_tui::ui::queue::shared_tasks(&tasks),
         &BTreeSet::new(),
         Some(Path::new(THIS_REPO)),
         BoardLens::Project(Path::new(THIS_REPO)),
@@ -619,7 +624,7 @@ fn project_deck_orders_ready_tasks_oldest_first_across_threads() {
     ];
 
     let view = query_board(
-        &tasks,
+        &tsk_tui::ui::queue::shared_tasks(&tasks),
         &BTreeSet::new(),
         Some(Path::new(THIS_REPO)),
         BoardLens::Project(Path::new(THIS_REPO)),
@@ -655,7 +660,7 @@ fn without_a_thread_filter_keeps_only_unthreaded_tasks() {
     ];
 
     let view = query_board(
-        &tasks,
+        &tsk_tui::ui::queue::shared_tasks(&tasks),
         &BTreeSet::new(),
         Some(Path::new(THIS_REPO)),
         BoardLens::Project(Path::new(THIS_REPO)),
@@ -691,7 +696,7 @@ fn same_thread_name_joins_only_in_the_global_view_not_the_local_filter() {
 
     // Local filter: only the project's own match.
     let local = query_board(
-        &tasks,
+        &tsk_tui::ui::queue::shared_tasks(&tasks),
         &BTreeSet::new(),
         Some(Path::new(THIS_REPO)),
         BoardLens::Project(Path::new(THIS_REPO)),
@@ -705,7 +710,7 @@ fn same_thread_name_joins_only_in_the_global_view_not_the_local_filter() {
 
     // Global View: both scopes join under one thread name.
     let view = query_board(
-        &tasks,
+        &tsk_tui::ui::queue::shared_tasks(&tasks),
         &BTreeSet::new(),
         None,
         BoardLens::ThreadView("release"),
@@ -765,7 +770,7 @@ fn thread_view_covers_needs_you_motion_deck_and_drawer() {
     ];
 
     let view = query_board(
-        &tasks,
+        &tsk_tui::ui::queue::shared_tasks(&tasks),
         &BTreeSet::new(),
         None,
         BoardLens::ThreadView("release"),
@@ -828,7 +833,7 @@ fn projects_index_rows_carry_open_work_counts() {
     ];
 
     let view = query_board(
-        &tasks,
+        &tsk_tui::ui::queue::shared_tasks(&tasks),
         &BTreeSet::new(),
         Some(Path::new(THIS_REPO)),
         BoardLens::Projects,
