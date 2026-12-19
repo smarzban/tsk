@@ -13181,9 +13181,51 @@ mod quick_assign_tests {
         anchors: std::collections::HashMap<String, crate::dispatch::PaneAnchor>,
         /// Every rename: (pane, name).
         renames: Vec<(String, String)>,
+        /// A slow host: card inspections wait until the test lands them.
+        held_inspections: Option<
+            Vec<(
+                Vec<dispatch::CleanupPlanRow>,
+                crate::dispatch::InspectionBatch,
+            )>,
+        >,
+    }
+
+    impl FakeHost {
+        /// Every held card inspection lands.
+        fn land_inspections(&mut self) {
+            let held = self
+                .held_inspections
+                .replace(Vec::new())
+                .unwrap_or_default();
+            for (plans, batch) in held {
+                for (index, plan) in plans.iter().enumerate() {
+                    let result = crate::dispatch::inspect_planned(plan, HostKind::Herdr, self);
+                    batch.land(index, result);
+                }
+            }
+        }
     }
 
     impl DispatchHost for FakeHost {
+        fn begin_cleanup_inspections(
+            &mut self,
+            plans: Vec<dispatch::CleanupPlanRow>,
+            host_kind: HostKind,
+        ) -> crate::dispatch::InspectionBatch {
+            let batch = crate::dispatch::InspectionBatch::new(plans.len());
+            match self.held_inspections.as_mut() {
+                Some(held) => held.push((plans, batch.clone())),
+                None => {
+                    for (index, plan) in plans.iter().enumerate() {
+                        batch.land(
+                            index,
+                            crate::dispatch::inspect_planned(plan, host_kind, self),
+                        );
+                    }
+                }
+            }
+            batch
+        }
         fn inspect_cleanup_cached(
             &mut self,
             _: &Path,
@@ -13369,6 +13411,7 @@ mod quick_assign_tests {
             cleanup: false,
             anchors: Default::default(),
             renames: Vec::new(),
+            held_inspections: None,
         }
     }
 
@@ -16500,6 +16543,92 @@ mod quick_assign_tests {
 
         approve(&mut domain, &mut model, &mut host);
         assert!(model.cleanup_prompt().is_some());
+        handle(
+            &temp,
+            &mut domain,
+            &mut model,
+            BoardIntent::KeepCleanup,
+            &mut host,
+        );
+        let saved = temp.store.load().expect("reload");
+        let task = saved.get(ids[0]).expect("task");
+        assert_eq!(task.status, HumanStatus::Done);
+        let round = task.past_blocks.last().expect("closed round");
+        assert_eq!(round.resolution, Some(crate::domain::Resolution::Approved));
+        assert_eq!(host.prompts, [], "approving never sends");
+    }
+
+    /// Approving waits on the worktree check like `ctrl+d`: the feedback is stored at once, and
+    /// the card opens when the check lands.
+    #[test]
+    fn approving_a_dispatched_review_opens_its_card_when_the_worktree_check_lands() {
+        let temp = Temp::new("review-approve-held", &["builder"]);
+        let (mut domain, mut model, ids) = board(&temp, &["review me"]);
+        let worktree = temp.dir.join("worktree");
+        std::fs::create_dir_all(&worktree).expect("worktree");
+        domain
+            .assign(ids[0], Some("builder".into()))
+            .expect("assign builder");
+        temp.store.reload_merge_save(&mut domain).expect("save");
+        domain
+            .record_dispatch(
+                ids[0],
+                crate::domain::Dispatch {
+                    argv: vec!["true".into()],
+                    worktree: worktree.to_string_lossy().into_owned(),
+                    branch: "tsk/earlier".into(),
+                    base: Some("main".into()),
+                    base_ref: None,
+                    base_commit: None,
+                    base_remote: None,
+                    host: crate::domain::AgentHost::Herdr,
+                    session: "w0".into(),
+                    at: std::time::SystemTime::now(),
+                    cleaned: false,
+                },
+            )
+            .expect("record the launch");
+        temp.store.reload_merge_save(&mut domain).expect("save");
+        model.sync_from_domain(&domain);
+        review_page(&temp, &mut domain, &mut model, ids[0], &["tests pass"]);
+        let mut host = fake_host(&temp);
+        host.cleanup = true;
+        host.held_inspections = Some(Vec::new());
+        agent_running(&domain, &mut host, ids[0]);
+        apply_intent(&mut domain, &mut model, BoardIntent::BeginReply, None).expect("r");
+        apply_intent(
+            &mut domain,
+            &mut model,
+            BoardIntent::EditInsertText("ship it".into()),
+            None,
+        )
+        .expect("type");
+        handle(
+            &temp,
+            &mut domain,
+            &mut model,
+            BoardIntent::ReplyApprove,
+            &mut host,
+        );
+        assert!(model.cleanup_prompt().is_none());
+        assert_eq!(model.message(), Some("checking T1's worktree…"));
+        assert!(model.reply_task_id().is_none(), "the feedback is stored");
+        let saved = temp.store.load().expect("reload");
+        assert_eq!(saved.get(ids[0]).expect("task").status, HumanStatus::Review);
+
+        host.land_inspections();
+        let mut recovery = SaveRecovery::new();
+        super::board_background_step(
+            &temp.store,
+            &mut domain,
+            &mut model,
+            &mut recovery,
+            HostKind::Herdr,
+            &mut host,
+            &mut |_| {},
+        )
+        .expect("loop step");
+        assert!(model.cleanup_prompt().is_some(), "{:?}", model.message());
         handle(
             &temp,
             &mut domain,
@@ -24486,6 +24615,11 @@ mod queued_cleanup_tests {
             .expect("the card opens once the check lands");
         assert_eq!(card.rows[0].task_id, id);
         assert_eq!(
+            model.message(),
+            None,
+            "the checking line goes with the card"
+        );
+        assert_eq!(
             store.load().unwrap().get(id).unwrap().status,
             HumanStatus::Started
         );
@@ -24625,9 +24759,30 @@ mod bulk_cleanup_tests {
         closed: Vec<String>,
         /// What a workspace close returns instead of closing.
         close_error: Option<String>,
+        /// A slow host: card inspections wait until the test lands them.
+        hold_inspections: bool,
+        held_inspections: Vec<(Vec<CleanupPlanRow>, crate::dispatch::InspectionBatch)>,
     }
 
     impl DispatchHost for BulkHost {
+        fn begin_cleanup_inspections(
+            &mut self,
+            plans: Vec<CleanupPlanRow>,
+            host_kind: HostKind,
+        ) -> crate::dispatch::InspectionBatch {
+            let batch = crate::dispatch::InspectionBatch::new(plans.len());
+            if self.hold_inspections {
+                self.held_inspections.push((plans, batch.clone()));
+            } else {
+                for (index, plan) in plans.iter().enumerate() {
+                    batch.land(
+                        index,
+                        crate::dispatch::inspect_planned(plan, host_kind, self),
+                    );
+                }
+            }
+            batch
+        }
         fn is_git_repo(&mut self, _: &Path) -> Result<bool, String> {
             Ok(true)
         }
@@ -24714,6 +24869,16 @@ mod bulk_cleanup_tests {
     }
 
     impl BulkHost {
+        /// Every held card inspection lands.
+        fn land_inspections(&mut self) {
+            for (plans, batch) in std::mem::take(&mut self.held_inspections) {
+                for (index, plan) in plans.iter().enumerate() {
+                    let result = crate::dispatch::inspect_planned(plan, HostKind::Herdr, self);
+                    batch.land(index, result);
+                }
+            }
+        }
+
         /// The worker picks up row `index` without finishing it.
         fn start(&self, index: usize) {
             self.held.as_ref().expect("held job").0.start(index);
@@ -25918,6 +26083,69 @@ mod bulk_cleanup_tests {
             None,
             "the obsolete refusal does not come back"
         );
+    }
+
+    fn background(board: &mut Board, host: &mut BulkHost) {
+        let mut recovery = SaveRecovery::new();
+        super::board_background_step(
+            &board.store,
+            &mut board.domain,
+            &mut board.model,
+            &mut recovery,
+            HostKind::Herdr,
+            host,
+            &mut |_| {},
+        )
+        .expect("loop step");
+        assert!(!recovery.is_pending());
+    }
+
+    #[test]
+    fn a_marked_set_opens_its_card_once_every_worktree_check_lands() {
+        let mut board = marked_board("held-checks");
+        let mut host = BulkHost {
+            hold_inspections: true,
+            ..host()
+        };
+        press(&mut board, BoardIntent::Complete, &mut host);
+        assert!(board.model.cleanup_prompt().is_none());
+        assert_eq!(board.model.message(), Some("checking 2 worktrees…"));
+        assert!(board.model.bulk_verb_active(), "the set stays marked");
+        assert_eq!(statuses(&board), vec![HumanStatus::Started; 3]);
+        background(&mut board, &mut host);
+        assert!(board.model.cleanup_prompt().is_none());
+        host.land_inspections();
+        background(&mut board, &mut host);
+        let card = board.model.cleanup_prompt().expect("the card opens");
+        assert_eq!(card.rows.len(), 2);
+        assert_eq!(board.model.marked_ids().len(), 3, "the set stays marked");
+        assert_eq!(board.model.message(), None);
+        assert_eq!(statuses(&board), vec![HumanStatus::Started; 3]);
+    }
+
+    #[test]
+    fn a_marked_set_changed_while_its_worktrees_are_checked_opens_nothing() {
+        let mut board = marked_board("held-remark");
+        let mut host = BulkHost {
+            hold_inspections: true,
+            ..host()
+        };
+        press(&mut board, BoardIntent::Complete, &mut host);
+        apply_intent(
+            &mut board.domain,
+            &mut board.model,
+            BoardIntent::MarkToggle,
+            None,
+        )
+        .expect("unmark");
+        host.land_inspections();
+        background(&mut board, &mut host);
+        assert!(board.model.cleanup_prompt().is_none());
+        assert_eq!(
+            board.model.message(),
+            Some("cleanup check dropped · ctrl+d again")
+        );
+        assert_eq!(statuses(&board), vec![HumanStatus::Started; 3]);
     }
 }
 

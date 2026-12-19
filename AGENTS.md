@@ -59,6 +59,7 @@ same PR, never leave them apart.
 | Path | What |
 | --- | --- |
 | `src/app.rs` | keyboard boundary, save recovery allowlist |
+| `src/app/session.rs`, `src/app/worker_hub.rs` | board session loop; the hub background workers wake it through |
 | `src/ui/` | chrome: `input`, `mouse`, `render`, `edit` (the one wrap engine), `markdown`, `queue` (board sections), `tier` (width tiers, wide stage) |
 | `src/ui/board/` | board model · apply · commands · chrome · draw; `block` (block and review cards), `cleanup_card`, `dispatch_card`, `launch_card`, `selector` (shared option cursor) |
 | `src/cli/` | headless verbs, `parser`, `router`, `presenter` |
