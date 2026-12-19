@@ -59,6 +59,20 @@ verb_help_test!(
     ]
 );
 verb_help_test!(
+    watch_help_has_reference_sections,
+    ["watch", "--help"],
+    [
+        "usage:",
+        "Arguments",
+        "Tasks",
+        "Options",
+        "Output",
+        "Examples:",
+        "Refusals (exit 1):",
+        "Exit:"
+    ]
+);
+verb_help_test!(
     list_help_has_reference_sections,
     ["list", "--help"],
     [
@@ -296,6 +310,7 @@ fn command_help_lines_have_no_trailing_whitespace() {
         &["--help"][..],
         &["add", "--help"],
         &["list", "--help"],
+        &["watch", "--help"],
         &["status", "--help"],
         &["edit", "--help"],
         &["steps", "--help"],
@@ -332,6 +347,7 @@ fn help_fits_80_columns_and_examples_never_wrap() {
         "",
         "add",
         "list",
+        "watch",
         "status",
         "edit",
         "steps",
@@ -382,6 +398,7 @@ fn every_command_help_purpose_is_a_capitalized_sentence() {
     for args in [
         &["add", "--help"][..],
         &["list", "--help"],
+        &["watch", "--help"],
         &["status", "--help"],
         &["edit", "--help"],
         &["steps", "--help"],
@@ -505,6 +522,7 @@ fn dash_h_is_help_for_tsk_and_every_command() {
     for verb in [
         "add",
         "list",
+        "watch",
         "status",
         "edit",
         "steps",

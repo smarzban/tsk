@@ -27,8 +27,9 @@ tsk skill owns every command.
    (`rex window new -s "${REX_BLOCK:-$REX_SESSION}" … --focus=false`), else start it yourself.
    The prompt points at the brief: "T12: read `tsk list T12 --json`." Then read its pane: a
    dialog can swallow a prompt.
-5. **Wait on a signal.** With tsk the builder sets `review` (`--on` you) or `blocked`: poll
-   `tsk list T12 --json --compact`. Answer and restart: `tsk status T12 started --reply "…"`.
+5. **Wait on a signal.** With tsk the builder sets `review` (`--on` you) or `blocked`: run
+   `tsk watch T12 --once --json`, again on `timeout`. Answer and restart:
+   `tsk status T12 started --reply "…"`.
    Without tsk, have it message you.
 6. **Review gate** on every pull request ([below](#review-gate)).
 7. **Live test** it the way its user would ([below](#live-test)).
@@ -81,5 +82,5 @@ irreversible or outward-facing, and keep `HANDOFF.md` current.
 
 ## Durable state
 
-Refresh `HANDOFF.md` after every merge or state change. Close your finished sessions, never
+Refresh `HANDOFF.md` after every state change. Close your finished sessions, never
 others'. Write each correction as a general rule in `AGENTS.local.md`, memory, or `HANDOFF.md`.

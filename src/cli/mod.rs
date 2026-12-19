@@ -24,6 +24,7 @@ pub mod status;
 pub mod steps;
 pub mod trash;
 pub mod update;
+pub mod watch;
 
 /// Captured process output, used by the binary and headless integration tests.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -101,6 +102,7 @@ pub fn verb_help_requested(args: &[String]) -> bool {
         Some("steps") => parser::parse_flag_steps(args).is_ok_and(|input| input.help),
         Some("checks") => parser::parse_flag_checks(args).is_ok_and(|input| input.help),
         Some("list") => list::parse(args).is_ok_and(|input| input.help),
+        Some("watch") => watch::parse(args).is_ok_and(|input| input.help),
         Some("status") => parser::parse_flag_status(args).is_ok_and(|input| input.help),
         Some("reply") => parser::parse_flag_reply(args).is_ok_and(|input| input.help),
         Some("dispatch") => parser::parse_flag_dispatch(args).is_ok_and(|input| input.help),
@@ -158,6 +160,7 @@ fn run_verb<R: Read>(
         Some("steps") => run_steps(args),
         Some("checks") => run_checks(args),
         Some("list") => run_list(args, terminal_width),
+        Some("watch") => run_watch(args),
         Some("status") => run_status(args),
         Some("reply") => run_reply(args),
         Some("dispatch") => run_dispatch(args),
@@ -176,7 +179,7 @@ fn run_verb<R: Read>(
             run_archive(args, verb, archive)
         }
         _ => presenter::usage(
-            "expected add, steps, checks, list, status, reply, dispatch, clean, edit, trash, backup, restore, archive, unarchive, or project command",
+            "expected add, steps, checks, list, watch, status, reply, dispatch, clean, edit, trash, backup, restore, archive, unarchive, or project command",
         ),
     }
 }
@@ -207,6 +210,7 @@ fn run_help(args: Vec<String>) -> CliOutput {
             "steps" => presenter::steps_help(),
             "checks" => presenter::checks_help(),
             "list" => presenter::list_help(None),
+            "watch" => presenter::watch_help(),
             "status" => presenter::status_help(),
             "reply" => presenter::reply_help(),
             "dispatch" => presenter::dispatch_help(),
@@ -851,6 +855,21 @@ fn run_list(args: Vec<String>, terminal_width: Option<usize>) -> CliOutput {
     match list::run(input) {
         Ok(results) => presenter::list(results, &output, terminal_width),
         Err(error) => presenter::list_rejected(error, terminal_width),
+    }
+}
+
+fn run_watch(args: Vec<String>) -> CliOutput {
+    let input = match watch::parse(&args) {
+        Ok(input) => input,
+        Err(reason) => return presenter::watch_usage(&reason),
+    };
+    if input.help {
+        return presenter::watch_help();
+    }
+    let output = input.list.output.clone();
+    match watch::Watcher::start(input).and_then(watch::Watcher::wait) {
+        Ok(event) => presenter::watch_event(&event, &output),
+        Err(error) => presenter::watch_rejected(error),
     }
 }
 

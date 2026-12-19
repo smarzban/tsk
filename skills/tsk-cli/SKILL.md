@@ -35,14 +35,14 @@ agent). `tsk checks T12 set 1=passed 2=failed` only on a review that is on you.
    `--fields number,title,status`. Add `--json` to writes and read the receipt.
 3. **Never blind-retry** `reply`, `dispatch`, `edit --append-notes`, `steps add|toggle|remove`.
 4. **Projects.** `-p <project>`: a title or folder name; unknown or ambiguous names refuse. Only
-   an existing absolute directory creates a project. `--desk` is the desk.
+   an existing absolute directory creates a project.
 5. Never pass `--state-dir` unless asked. Ignore `N1`… notice rows.
 6. A value starting with `-` needs `=`: `--title="-x"`. Before `reply` or `steps` text, put `--`.
 7. `--assignee`: a `config.toml` profile, `me`, or a person. `--base`: an existing branch.
    `--due`: `YYYY-MM-DD`. `tsk edit T205 --after T12` holds T205 until T12 is done.
 8. Add steps only when the user asks. One call: `tsk add -t "…" --step "…" --after T12 --status ready`.
 9. **Many tasks:** `cat plan.json | tsk add`, items linked by `"ref"` and `"after": ["@ref"]`; on
-   exit 1, resend it whole (saved ones read `existing`). `tsk status|edit|archive T12 T205 …`
+   exit 1, resend it whole. `tsk status|edit|archive T12 T205 …`
    is one save.
 
 ## Reading the board
@@ -58,22 +58,23 @@ Show what needs the user first, then in motion, then on deck. Add to `tsk list -
 | a thread, a person, words | `--thread X`, `--assignee <name>`, `-q <words>` |
 | done, archived, deleted | `--done`, `--archived`, `--deleted` |
 
-Many rows: `--format tsv` (no `--json`), `--limit`, `--offset`.
+Many rows: `--format tsv` (no `--json`), `--limit`, `--offset`. Wait with `tsk watch --once --json`
+and these filters, never a `list` loop.
 
 ## Exit codes
 
 | Exit | Meaning | Do |
 | --- | --- | --- |
-| 0 | done, or already true | verify from the write's `--json` receipt |
+| 0 | done, or already true | verify the `--json` receipt |
 | 1 | refused; a plan saved its valid items | fix the cause, retry only what refused |
 | 2 | usage error, nothing saved | fix the command; read its `hint:` |
 | 3 | store error, write indeterminate | `tsk list --all --json`; redo what is missing |
 
-A refusal starts with a stable code (`tsk status: unknown-task: …`): branch on the code.
+A refusal starts with a stable code (`tsk status: unknown-task: …`): branch on it.
 
 ## Dispatch and cleanup
 
-Only when the user asks. `tsk dispatch T12 --json` launches the assignee's agent in a new
+Only when the user asks. `tsk dispatch T12 --json` launches the assignee's agent in a
 worktree.
 
 - `already-dispatched`, `agent-gone`: `--again` relaunches, only if asked.
@@ -95,5 +96,5 @@ To refine, discuss, or rewrite a task. Shape it; do not build.
 5. Propose the rewrite and the exact commands; wait.
 6. On a yes: `tsk edit T12 --title "…" --notes "…"` or `tsk add -t "…" -n "…"`. Keep the status.
 
-Title: the outcome, verb first, under 60 characters. Notes: `Ask:` (the user's words), then
+Title: the outcome, verb first, under 60 chars. Notes: `Ask:` (the user's words), then
 `Settled`, `Rules / edge cases`, `Shape`, `Open`; skip empty ones.
