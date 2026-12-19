@@ -37,6 +37,7 @@ use crate::ui::scheduler;
 use crate::ui::text_select::{copy_to_clipboard, selection_text};
 
 mod session;
+pub mod worker_hub;
 
 /// Env var set by open-capture launcher for the quick-capture popup session.
 pub const MODE_ENV: &str = "TSK_MODE";
