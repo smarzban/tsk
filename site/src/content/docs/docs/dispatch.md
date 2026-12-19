@@ -232,6 +232,8 @@ branch    tsk/t12-fix-login-timeout
 
 On the card, **agent pane** means the dispatch's Herdr workspace. For a Rex dispatch the card says **agent tab**.
 
+The card opens once tsk has checked the worktree, which runs in the background. Meanwhile the status row says `checking T12's worktree…` and the board stays usable. `Esc` cancels the check. If the task, the cursor, or the marked set changes first, nothing opens and the status row says `cleanup check dropped · ctrl+d again`.
+
 | Where the branch stands | Options |
 | --- | --- |
 | Open pull request | `m` merges it ([below](#merge-the-pull-request)). `y` keeps the branch and pull request. `n` keeps everything |

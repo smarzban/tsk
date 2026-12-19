@@ -1460,6 +1460,10 @@ pub struct BoardModel {
     /// Replies and closing messages still being sent to running agents, shared with the
     /// project preview.
     pub(super) replies: SharedReplies,
+    /// A `ctrl+d` waiting on its cleanup card's inspections, which run off the event loop.
+    pub(super) cleanup_check: Option<CleanupCheck>,
+    /// Inspections that landed, for the `ctrl+d` they ran for to open its card from, once.
+    pub(super) landed_inspections: Option<LandedInspections>,
     /// Whether the armed delete originated from a non-empty marked set.
     pub(super) pending_delete_bulk: bool,
     /// Open project-picker or save-recovery presentation.
@@ -2013,6 +2017,47 @@ pub fn nothing_to_dispatch(skipped: &[(String, String)]) -> String {
 /// The running bulk dispatch slot, shared between a board and its project preview.
 #[derive(Debug, Clone, Default)]
 pub struct SharedBulkDispatch(std::rc::Rc<std::cell::RefCell<Option<BulkDispatchRun>>>);
+
+/// Which `ctrl+d` a cleanup check runs for: the cursor task, a marked set (the tasks it would
+/// complete), or the review box's approval of a task.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CleanupCheckFor {
+    Cursor(Uuid),
+    Marked(Vec<Uuid>),
+    Approve(Uuid),
+}
+
+/// One dispatch's card inspection: its task, the inspection (or why it was refused), and the
+/// background merged check started before it.
+pub type Inspection = (
+    Uuid,
+    Result<crate::dispatch::CleanupPreview, crate::dispatch::CleanupError>,
+    Option<crate::dispatch::MergeCheck>,
+);
+
+/// A `ctrl+d` whose cleanup card waits on inspections running off the event loop.
+#[derive(Debug, Clone)]
+pub struct CleanupCheck {
+    pub what: CleanupCheckFor,
+    /// The input mode and popup `ctrl+d` was pressed on: the card opens only over the same.
+    pub surface: (BoardInputMode, BoardPopup),
+    /// The dispatches inspected, as planned when `ctrl+d` was pressed.
+    pub plans: Vec<crate::dispatch::CleanupPlanRow>,
+    pub batch: crate::dispatch::InspectionBatch,
+    /// Per plan, the background merged check started before its inspection.
+    pub merge_checks: Vec<Option<crate::dispatch::MergeCheck>>,
+    /// Targets refused before any host work.
+    pub refused: Vec<Inspection>,
+}
+
+/// Inspections that landed for one `ctrl+d`.
+#[derive(Debug, Clone)]
+pub struct LandedInspections {
+    pub what: CleanupCheckFor,
+    /// The dispatches inspected: the card opens only while each is still the task's.
+    pub plans: Vec<crate::dispatch::CleanupPlanRow>,
+    pub inspections: Vec<Inspection>,
+}
 
 /// Deliveries to running agents in flight. `closing` deliveries are counted together on one
 /// line when there are several; a reply's is its own line.
@@ -2643,6 +2688,8 @@ impl BoardModel {
             row_reply: None,
             bulk_dispatch: SharedBulkDispatch::default(),
             replies: SharedReplies::default(),
+            cleanup_check: None,
+            landed_inspections: None,
             pending_delete_bulk: false,
             popup: BoardPopup::None,
             project_picker: None,
@@ -3050,6 +3097,57 @@ impl BoardModel {
             .borrow()
             .as_ref()
             .is_some_and(BulkDispatchRun::marked_set)
+    }
+
+    /// Wait on a `ctrl+d`'s inspections; the background step opens its card once they land.
+    pub fn begin_cleanup_check(&mut self, check: CleanupCheck) {
+        self.cleanup_check = Some(check);
+    }
+
+    /// A `ctrl+d` waits on its inspections.
+    pub fn cleanup_check_pending(&self) -> bool {
+        self.cleanup_check.is_some()
+    }
+
+    /// Drop the waiting `ctrl+d`: its inspections, when they land, open nothing.
+    pub fn cancel_cleanup_check(&mut self) -> bool {
+        self.cleanup_check.take().is_some()
+    }
+
+    /// The waiting `ctrl+d` once all its inspections landed.
+    pub fn take_landed_cleanup_check(&mut self) -> Option<CleanupCheck> {
+        if self
+            .cleanup_check
+            .as_ref()
+            .is_some_and(|check| check.batch.results().is_some())
+        {
+            return self.cleanup_check.take();
+        }
+        None
+    }
+
+    /// Hand landed inspections to the `ctrl+d` they ran for.
+    pub fn set_landed_inspections(&mut self, landed: Option<LandedInspections>) {
+        self.landed_inspections = landed;
+    }
+
+    /// The landed inspections, when they ran for `what`.
+    pub fn take_landed_inspections(&mut self, what: &CleanupCheckFor) -> Option<LandedInspections> {
+        if self
+            .landed_inspections
+            .as_ref()
+            .is_some_and(|landed| &landed.what == what)
+        {
+            return self.landed_inspections.take();
+        }
+        None
+    }
+
+    /// A `ctrl+d` for `what` already waits on its inspections.
+    pub fn cleanup_check_pending_for(&self, what: &CleanupCheckFor) -> bool {
+        self.cleanup_check
+            .as_ref()
+            .is_some_and(|check| &check.what == what)
     }
 
     /// Track deliveries sent off the event loop until they land; quit waits for them.
