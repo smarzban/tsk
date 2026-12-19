@@ -1832,8 +1832,19 @@ pub struct PendingLaunch {
     pub kept_status: Option<String>,
 }
 
-/// A bulk dispatch in flight. Launches run off the event loop; each outcome is recorded and
-/// saved as it lands, like a single dispatch.
+/// The cursor task's own launch (`ctrl+s`, the relaunch card, **dispatch again**), landing as a
+/// one-row run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SingleDispatch {
+    pub identifier: String,
+    pub assignee: String,
+    /// The status the start moves the task from, for its `ctrl+u`; `None` when it was started
+    /// already.
+    pub previous: Option<crate::domain::HumanStatus>,
+}
+
+/// Dispatches in flight: a marked set, or one cursor task. Launches run off the event loop;
+/// each outcome is recorded and saved as it lands.
 #[derive(Debug, Clone)]
 pub struct BulkDispatchRun {
     pub batch: crate::dispatch::LaunchBatch,
@@ -1851,6 +1862,8 @@ pub struct BulkDispatchRun {
     pub failed: Vec<(String, String)>,
     /// Fetch fallbacks reported by launches (cached refs used).
     pub warnings: Vec<String>,
+    /// `Some` when this run is one cursor task's launch.
+    pub single: Option<SingleDispatch>,
 }
 
 impl BulkDispatchRun {
@@ -1864,7 +1877,42 @@ impl BulkDispatchRun {
             unrecorded: Vec::new(),
             failed: Vec::new(),
             warnings: Vec::new(),
+            single: None,
         }
+    }
+
+    /// One cursor task's launch.
+    pub fn single(batch: crate::dispatch::LaunchBatch, single: SingleDispatch) -> Self {
+        Self {
+            single: Some(single),
+            ..Self::new(batch, 1)
+        }
+    }
+
+    /// The single launch's line: in flight, then what happened, a failure as its bare reason.
+    fn single_message(&self, single: &SingleDispatch) -> String {
+        let landed = self.launched.len() + self.failed.len() + self.unrecorded.len();
+        if landed == 0 {
+            return format!("dispatching {} to @{}…", single.identifier, single.assignee);
+        }
+        let mut parts = Vec::new();
+        for (identifier, assignee) in &self.launched {
+            parts.push(format!("dispatched {identifier} to @{assignee}"));
+        }
+        for (identifier, status) in &self.kept_status {
+            parts.push(format!("{identifier} kept {status} (changed meanwhile)"));
+        }
+        for (identifier, workspace) in &self.unrecorded {
+            parts.push(format!(
+                "launched but not recorded: {identifier} (agent running in {} {workspace})",
+                crate::domain::AgentHost::noun_of(workspace)
+            ));
+        }
+        parts.extend(self.failed.iter().map(|(_, reason)| reason.clone()));
+        let mut warnings = self.warnings.clone();
+        warnings.dedup();
+        parts.extend(warnings);
+        parts.join(" · ")
     }
 
     /// Every launch has landed and its record is saved or reported.
@@ -1874,6 +1922,9 @@ impl BulkDispatchRun {
 
     /// The status row while launches land, and the outcome once all have.
     pub fn message(&self) -> String {
+        if let Some(single) = &self.single {
+            return self.single_message(single);
+        }
         let total = self.total;
         let settled =
             self.launched.len() + self.failed.len() + self.unrecorded.len() + self.pending.len();
@@ -2939,6 +2990,15 @@ impl BoardModel {
     /// A bulk dispatch started on this board or its project preview is still landing.
     pub fn bulk_dispatch_running(&self) -> bool {
         self.bulk_dispatch.0.borrow().is_some()
+    }
+
+    /// The dispatch still landing is one cursor task's, not a marked set's.
+    pub fn single_dispatch_running(&self) -> bool {
+        self.bulk_dispatch
+            .0
+            .borrow()
+            .as_ref()
+            .is_some_and(|run| run.single.is_some())
     }
 
     /// Apply a landed git check to the open bulk dispatch card (this board's or its project
