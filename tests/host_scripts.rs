@@ -94,7 +94,7 @@ fi
         for name in ["bash", "sh", "tsk", "pwsh", "powershell.exe"] {
             stub::write_stub(
                 &root.join("shims").join(name),
-                &format!(
+                format!(
                     "#!/bin/sh\nprintf 'spawned {name}\\n' >> \"$STUB_ROOT/calls.log\"\nexit 9\n"
                 ),
                 0o755,
