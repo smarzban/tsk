@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use ratatui::buffer::Buffer;
-use ratatui::layout::Rect;
+use ratatui::layout::{Alignment, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Clear, Paragraph};
@@ -1583,7 +1583,7 @@ fn paint_project_preview_header(
         surface,
         row,
         geo.row_width,
-        bound_line(Line::from(spans), width),
+        &bound_line(Line::from(spans), width),
     );
     for (target, x, w) in regions {
         hits.push(target, Rect::new(x, row, w, 1));
@@ -1727,10 +1727,10 @@ pub fn draw_task_column(
                 surface,
                 header_row,
                 width,
-                bound_line(Line::from(spans), width as usize),
+                &bound_line(Line::from(spans), width as usize),
             );
             if rule_y < lay.bottom {
-                put_line(frame, surface, rule_y, width, paint_rule_row(width));
+                put_line(frame, surface, rule_y, width, &paint_rule_row(width));
             }
             // Same order as the single-pane page: the full-row title hit first, then the
             // `T<n>` copy hit and the copyable title cells over it. `hit_at` resolves newest
@@ -1777,13 +1777,13 @@ pub fn draw_task_column(
                 surface,
                 header_row,
                 width,
-                bound_line(
+                &bound_line(
                     Line::from(Span::styled(" no task".to_string(), style_dim())),
                     width as usize,
                 ),
             );
             if rule_y < lay.bottom {
-                put_line(frame, surface, rule_y, width, paint_rule_row(width));
+                put_line(frame, surface, rule_y, width, &paint_rule_row(width));
             }
             if lay.notes_y < lay.bottom {
                 put_line(
@@ -1791,7 +1791,7 @@ pub fn draw_task_column(
                     surface,
                     lay.notes_y,
                     width,
-                    paint_bounded_line("  select a task to preview it here", width, style_dim()),
+                    &paint_bounded_line("  select a task to preview it here", width, style_dim()),
                 );
             }
         }
@@ -1944,7 +1944,7 @@ fn draw_queue_frame_impl(
         if let Some(row) = geo.selector_row {
             if !page_active {
                 let (line, regions) = paint_selector_row(model, geo);
-                put_line(frame, surface, row, width, line);
+                put_line(frame, surface, row, width, &line);
                 for (target, x, w) in regions {
                     hits.push(target, Rect::new(x, row, w, 1));
                 }
@@ -1957,7 +1957,7 @@ fn draw_queue_frame_impl(
                         if chip_row >= limit {
                             break;
                         }
-                        put_line(frame, surface, chip_row, width, chip);
+                        put_line(frame, surface, chip_row, width, &chip);
                         for (target, x, w) in regions {
                             hits.push(target, Rect::new(x, chip_row, w, 1));
                         }
@@ -2045,7 +2045,7 @@ fn draw_queue_frame_impl(
         let first_is_header = list_rows.get(scroll).is_some_and(ListRow::is_sticky_header);
         let mut y = top;
         if sticky.is_some() || first_is_header {
-            put_line(frame, surface, y, content_width, Line::from(""));
+            put_line(frame, surface, y, content_width, &Line::from(""));
             y = y.saturating_add(1);
         }
         if let Some(header_idx) = sticky {
@@ -2164,7 +2164,7 @@ fn paint_footer(
         ));
     }
     if let Some(row) = geo.rule_row {
-        put_line(frame, surface, row, width, paint_rule_row(width));
+        put_line(frame, surface, row, width, &paint_rule_row(width));
     }
 
     if let Some(row) = geo.status_row {
@@ -2198,7 +2198,7 @@ fn paint_footer(
                             surface,
                             message_row,
                             width,
-                            paint_bounded_line(&context, width, style_dim()),
+                            &paint_bounded_line(&context, width, style_dim()),
                         );
                     }
                 }
@@ -2233,7 +2233,7 @@ fn paint_footer(
                         surface,
                         row + (lead + index) as u16,
                         width,
-                        paint_bounded_line(&text, width, style_dim()),
+                        &paint_bounded_line(&text, width, style_dim()),
                     );
                 }
                 // Only a frame too short to reserve every row joins the leftovers onto the
@@ -2249,7 +2249,7 @@ fn paint_footer(
                 width,
                 hint,
             );
-            put_line(frame, surface, row, width, line);
+            put_line(frame, surface, row, width, &line);
             if let Some((x, w)) = undo_hit {
                 hits.push(QueueHitTarget::DeleteNoticeUndo, Rect::new(x, row, w, 1));
             }
@@ -2317,7 +2317,7 @@ fn paint_footer(
             hits.push(QueueHitTarget::ModalChrome, Rect::new(0, row, width, 1));
         } else {
             let (line, verb_hits) = paint_verb_bar(verb_items, budget, width, prefix_verbs);
-            put_line(frame, surface, row, width, line);
+            put_line(frame, surface, row, width, &line);
             for (index, x, w) in verb_hits {
                 hits.push(QueueHitTarget::Verb(index), Rect::new(x, row, w, 1));
             }
@@ -2754,7 +2754,7 @@ fn paint_edit_title_overlay(
         surface,
         y,
         width,
-        paint_bounded_line(&text, width, style_bold()),
+        &paint_bounded_line(&text, width, style_bold()),
     );
     let region = Rect::new(
         (label.len() as u16).min(width.saturating_sub(1)),
@@ -2808,7 +2808,7 @@ fn paint_edit_notes_overlay(
             surface,
             y,
             width,
-            paint_bounded_line(&text, width, style_bold()),
+            &paint_bounded_line(&text, width, style_bold()),
         );
     }
     if !rows.is_empty() && start_y < limit_y {
@@ -3021,7 +3021,7 @@ fn paint_row_in(
         return;
     }
     let rect = Rect::new(area.x, area.y.saturating_add(row_offset), area.width, 1);
-    put_line_at(frame, surface, rect, line);
+    put_line_at(frame, surface, rect, &line);
 }
 
 /// A plain dim border row: one corner glyph, a fill of `card_w - 2` cells, the other
@@ -3353,7 +3353,7 @@ fn paint_palette_overlay(
                 frame,
                 surface,
                 rect,
-                paint_bounded_line(&text, content.width, style),
+                &paint_bounded_line(&text, content.width, style),
             );
             // Index into the full (unscrolled) command list, so a click resolves to the
             // same command `BoardModel::visible_commands()` would name at that position
@@ -3388,7 +3388,7 @@ fn paint_palette_query(
         surface,
         query_row,
         width,
-        paint_bounded_line(&q, width, style_bold()),
+        &paint_bounded_line(&q, width, style_bold()),
     );
     // the query row is chrome too -- typing to filter is the only
     // route it offers, so a click on it is inert rather than a dismissal.
@@ -3522,7 +3522,7 @@ fn paint_help_overlay(
         frame,
         surface,
         search_rect,
-        bound_line(search_line, content.width as usize),
+        &bound_line(search_line, content.width as usize),
     );
     place_edit_cursor(
         frame,
@@ -3532,7 +3532,7 @@ fn paint_help_overlay(
 
     if content.height > 1 {
         let divider_rect = Rect::new(content.x, content.y.saturating_add(1), content.width, 1);
-        put_line_at(frame, surface, divider_rect, paint_rule_row(content.width));
+        put_line_at(frame, surface, divider_rect, &paint_rule_row(content.width));
     }
 
     for (j, ln) in window
@@ -3547,7 +3547,7 @@ fn paint_help_overlay(
             frame,
             surface,
             rect,
-            paint_bounded_line(
+            &paint_bounded_line(
                 ln,
                 content.width,
                 if heading { style_bold() } else { style_plain() },
@@ -3845,7 +3845,7 @@ fn paint_task_page(
                 }
                 Line::from(Span::styled(painted, style_bold()))
             };
-            put_line(frame, surface, y, header_width, line);
+            put_line(frame, surface, y, header_width, &line);
         }
     }
     if !column {
@@ -3888,7 +3888,7 @@ fn paint_task_page(
             surface,
             y,
             divider_width,
-            Line::from(vec![
+            &Line::from(vec![
                 Span::styled(format!("  {dashes}"), style_dim()),
                 Span::styled(tail, style_dim()),
             ]),
@@ -3954,7 +3954,7 @@ fn paint_task_page(
                 surface,
                 y,
                 content_width,
-                paint_section_row(row, content_width),
+                &paint_section_row(row, content_width),
             );
             if let Some(target) = row.target {
                 hits.push(target, Rect::new(0, y, content_width, 1));
@@ -3990,7 +3990,7 @@ fn paint_task_page(
                     &mut in_fence,
                 )
             };
-            put_line(frame, surface, y, content_width, painted);
+            put_line(frame, surface, y, content_width, &painted);
             hits.push(
                 QueueHitTarget::FormNotes(absolute),
                 Rect::new(0, y, content_width, 1),
@@ -4003,7 +4003,7 @@ fn paint_task_page(
                 surface,
                 y,
                 content_width,
-                paint_bounded_line(
+                &paint_bounded_line(
                     &format!("  steps {done}/{stored_step_count}"),
                     content_width,
                     style_dim(),
@@ -4068,7 +4068,7 @@ fn paint_task_page(
                     surface,
                     y,
                     content_width,
-                    paint_bounded_line(
+                    &paint_bounded_line(
                         &format!("{prefix}{shown_text} "),
                         content_width,
                         if editing { style_bold() } else { style_plain() },
@@ -4095,7 +4095,7 @@ fn paint_task_page(
                     surface,
                     y,
                     content_width,
-                    paint_bounded_line(
+                    &paint_bounded_line(
                         if step_add_selected {
                             "▸ + step"
                         } else {
@@ -4184,7 +4184,7 @@ fn paint_task_page(
                 surface,
                 y + offset as u16,
                 width,
-                Line::from(Span::styled(format!("  {}", row.text), style_dim())),
+                &Line::from(Span::styled(format!("  {}", row.text), style_dim())),
             );
         }
 
@@ -4444,7 +4444,7 @@ fn paint_page_form_dropdown(
             frame,
             surface,
             Rect::new(x, y, painted_width, 1),
-            paint_bounded_line(&text, painted_width, style_plain()),
+            &paint_bounded_line(&text, painted_width, style_plain()),
         );
         let area = Rect::new(x, y, painted_width, 1);
         hits.push(QueueHitTarget::FormDropdownOption(j), area);
@@ -4755,7 +4755,7 @@ fn paint_cleanup_card(
             frame,
             surface,
             area,
-            paint_bounded_line(&line.text, content.width, style),
+            &paint_bounded_line(&line.text, content.width, style),
         );
         if let Some(option) = line.option {
             hits.push(QueueHitTarget::CleanupOption(option), area);
@@ -5054,7 +5054,7 @@ fn paint_block_card(
             frame,
             surface,
             Rect::new(content.x, content.y + offset, content.width, 1),
-            bound_line(line, content.width as usize),
+            &bound_line(line, content.width as usize),
         );
     }
     if let Some((row, column)) = caret.filter(|(row, _)| *row < content.height) {
@@ -5300,7 +5300,7 @@ fn paint_scope_dropdown(
             frame,
             surface,
             Rect::new(content.x, y, content.width, 1),
-            Line::from(spans),
+            &Line::from(spans),
         );
     }
     // AC-37: a dim rule row sits directly under the picker's tabs row, like the
@@ -5313,7 +5313,7 @@ fn paint_scope_dropdown(
             frame,
             surface,
             Rect::new(content.x, y, content.width, 1),
-            Line::from(Span::styled(rule, style_dim())),
+            &Line::from(Span::styled(rule, style_dim())),
         );
     }
     if empty_state {
@@ -5322,7 +5322,7 @@ fn paint_scope_dropdown(
             frame,
             surface,
             Rect::new(content.x, y, content.width, 1),
-            paint_bounded_line(
+            &paint_bounded_line(
                 if matches!(tabs, Some(PickerTabsPaint::Project { .. })) {
                     "  no archived projects"
                 } else {
@@ -5353,7 +5353,7 @@ fn paint_scope_dropdown(
                 frame,
                 surface,
                 rect,
-                paint_bounded_line(&format!("{marker}{window}"), content.width, style_bold()),
+                &paint_bounded_line(&format!("{marker}{window}"), content.width, style_bold()),
             );
             crate::ui::edit::place_edit_cursor(
                 frame,
@@ -5377,7 +5377,7 @@ fn paint_scope_dropdown(
             frame,
             surface,
             rect,
-            paint_bounded_line(&text, content.width, style),
+            &paint_bounded_line(&text, content.width, style),
         );
         // `j` remains the source index after windowing, so a click selects the same option
         // Up/Down plus Enter would confirm rather than its position within this paint slice.
@@ -5539,7 +5539,7 @@ fn paint_after_picker(
     } else {
         paint_bounded_line(&format!("> {}", picker.query), width, style_bold())
     };
-    put_line_at(frame, surface, row_rect(0), query_line);
+    put_line_at(frame, surface, row_rect(0), &query_line);
     let caret = 2 + display_width(picker.query);
     place_edit_cursor_at(
         frame,
@@ -5554,7 +5554,7 @@ fn paint_after_picker(
                 frame,
                 surface,
                 row_rect(offset),
-                Line::from(Span::styled("─".repeat(width as usize), style_dim())),
+                &Line::from(Span::styled("─".repeat(width as usize), style_dim())),
             );
         }
     };
@@ -5591,7 +5591,7 @@ fn paint_after_picker(
                     frame,
                     surface,
                     rect,
-                    paint_bounded_line(&format!("{marker}{text}"), text_width, style),
+                    &paint_bounded_line(&format!("{marker}{text}"), text_width, style),
                 );
                 hits.push(QueueHitTarget::ListPickerOption(index), rect);
                 hits.push_copyable(rect);
@@ -5605,7 +5605,7 @@ fn paint_after_picker(
                 frame,
                 surface,
                 row_rect(offset),
-                paint_bounded_line("  nothing selected", width, style_dim()),
+                &paint_bounded_line("  nothing selected", width, style_dim()),
             );
         }
     } else {
@@ -5620,7 +5620,7 @@ fn paint_after_picker(
             frame,
             surface,
             row_rect(offset),
-            paint_bounded_line("  no matching tasks", width, style_dim()),
+            &paint_bounded_line("  no matching tasks", width, style_dim()),
         );
     }
     paint_rows(
@@ -5779,18 +5779,18 @@ fn paint_list_row(
     base_list_interactive: bool,
 ) {
     match list_row {
-        ListRow::Blank => put_line(frame, surface, y, content_width, Line::from("")),
+        ListRow::Blank => put_line(frame, surface, y, content_width, &Line::from("")),
         ListRow::Header(kind, _section_idx, line) => {
-            put_line(frame, surface, y, content_width, line.clone());
+            put_line(frame, surface, y, content_width, line);
             if *kind == SectionKind::Done && base_list_interactive {
                 hits.push(QueueHitTarget::Drawer, Rect::new(0, y, content_width, 1));
             }
         }
         ListRow::IndexHeader(line) => {
-            put_line(frame, surface, y, content_width, line.clone());
+            put_line(frame, surface, y, content_width, line);
         }
         ListRow::ProjectRow { index, line } => {
-            put_line(frame, surface, y, content_width, line.clone());
+            put_line(frame, surface, y, content_width, line);
             if base_list_interactive {
                 hits.push(
                     QueueHitTarget::ProjectRow(*index),
@@ -5800,7 +5800,7 @@ fn paint_list_row(
             }
         }
         ListRow::ArchivedHeader { line } => {
-            put_line(frame, surface, y, content_width, line.clone());
+            put_line(frame, surface, y, content_width, line);
             if base_list_interactive {
                 hits.push(
                     QueueHitTarget::ArchivedHeader,
@@ -5809,7 +5809,7 @@ fn paint_list_row(
             }
         }
         ListRow::InboxHeader { line } => {
-            put_line(frame, surface, y, content_width, line.clone());
+            put_line(frame, surface, y, content_width, line);
             if base_list_interactive {
                 hits.push(
                     QueueHitTarget::InboxHeader,
@@ -5818,7 +5818,7 @@ fn paint_list_row(
             }
         }
         ListRow::GroupHeader { id, line } => {
-            put_line(frame, surface, y, content_width, line.clone());
+            put_line(frame, surface, y, content_width, line);
             if base_list_interactive {
                 hits.push(
                     QueueHitTarget::GroupHeader(*id),
@@ -5826,7 +5826,7 @@ fn paint_list_row(
                 );
             }
         }
-        ListRow::Hint(line) => put_line(frame, surface, y, content_width, line.clone()),
+        ListRow::Hint(line) => put_line(frame, surface, y, content_width, line),
         ListRow::Task {
             id,
             line,
@@ -5834,7 +5834,7 @@ fn paint_list_row(
             content_x,
             content_width: copy_w,
         } => {
-            put_line(frame, surface, y, content_width, line.clone());
+            put_line(frame, surface, y, content_width, line);
             if base_list_interactive {
                 hits.push(QueueHitTarget::Task(*id), Rect::new(0, y, content_width, 1));
                 if let Some((x, width)) = identifier {
@@ -5848,7 +5848,7 @@ fn paint_list_row(
             content_x,
             content_width: copy_w,
         } => {
-            put_line(frame, surface, y, content_width, line.clone());
+            put_line(frame, surface, y, content_width, line);
             hits.push_copyable(Rect::new(*content_x, y, *copy_w, 1));
         }
         ListRow::Unbuilt { .. } => {
@@ -7343,7 +7343,7 @@ pub(crate) fn paint_bottom_input_slot(
             surface,
             y,
             width,
-            bound_line(
+            &bound_line(
                 Line::from(Span::styled(format!("\u{258e} {above}"), style_bold())),
                 width as usize,
             ),
@@ -7382,7 +7382,7 @@ pub(crate) fn paint_bottom_input_slot(
         surface,
         row,
         width,
-        bound_line(Line::from(spans), width as usize),
+        &bound_line(Line::from(spans), width as usize),
     );
     let caret_row = row
         .checked_sub(input.cursor_row_offset.min(above_count))
@@ -7415,7 +7415,7 @@ fn paint_bottom_input_message(
         surface,
         row,
         width,
-        bound_line(
+        &bound_line(
             Line::from(Span::styled(
                 present_line(message, width as usize),
                 style_reverse_bold(),
@@ -8214,27 +8214,249 @@ pub(crate) fn short_project(path: &str) -> &str {
         .unwrap_or(path)
 }
 
-fn put_line(frame: &mut Frame<'_>, area: Rect, row: u16, width: u16, line: Line<'static>) {
+fn put_line(frame: &mut Frame<'_>, area: Rect, row: u16, width: u16, line: &Line<'_>) {
     put_line_at(frame, area, Rect::new(0, row, width, 1), line);
 }
 
 /// Paint `line` at an arbitrary local single-row `rect`, padding with plain spaces to
 /// `rect.width` so whatever the surface painted underneath cannot bleed through.
-fn put_line_at(frame: &mut Frame<'_>, area: Rect, rect: Rect, line: Line<'static>) {
+fn put_line_at(frame: &mut Frame<'_>, area: Rect, rect: Rect, line: &Line<'_>) {
     let rect = local_rect(area, rect);
     if rect.width == 0 || rect.height == 0 {
         return;
     }
     let w = rect.width as usize;
-    if line.width() >= w {
-        frame.render_widget(Paragraph::new(line), rect);
+    let width = line.width();
+    if width >= w {
+        paint_line_in(frame.buffer_mut(), rect, line);
         return;
     }
-    let pad = w - line.width();
-    let mut spans: Vec<Span<'static>> = line.spans.into_iter().collect();
-    spans.push(Span::styled(" ".repeat(pad), style_plain()));
-    let padded = Line::from(spans);
-    frame.render_widget(Paragraph::new(padded), rect);
+    let buf = frame.buffer_mut();
+    let row = rect.intersection(buf.area);
+    if row.is_empty() {
+        return;
+    }
+    // As a `Paragraph` of the line's spans plus a plain padding span: a line rebuilt from its
+    // spans keeps neither the line's own style nor its alignment.
+    let pad = Span::styled(" ".repeat(w - width), style_plain());
+    write_graphemes(
+        buf,
+        row,
+        || {
+            line.spans
+                .iter()
+                .chain(std::iter::once(&pad))
+                .flat_map(|span| span.styled_graphemes(Style::default()))
+        },
+        Alignment::Left,
+    );
+}
+
+/// Paint `line` into the first row of `rect` exactly as `Paragraph::new(line)` renders it: the
+/// line's own style and alignment, cut at the row's width, nothing padded.
+pub(crate) fn paint_line_in(buf: &mut Buffer, rect: Rect, line: &Line<'_>) {
+    let row = rect.intersection(buf.area);
+    if row.is_empty() {
+        return;
+    }
+    let alignment = line.alignment.unwrap_or(Alignment::Left);
+    write_graphemes(
+        buf,
+        row,
+        || line.styled_graphemes(Style::default()),
+        alignment,
+    );
+}
+
+/// Write one row of graphemes exactly as a `Paragraph` without wrapping does: graphemes wider
+/// than the row are skipped, the row is cut at the first that does not fit, zero-width ones
+/// paint nothing, and each written cell takes its grapheme's symbol and is patched with its
+/// style. Cells a wide grapheme covers are left as they were.
+fn write_graphemes<'a, I>(
+    buf: &mut Buffer,
+    row: Rect,
+    graphemes: impl Fn() -> I,
+    alignment: Alignment,
+) where
+    I: Iterator<Item = ratatui::text::StyledGrapheme<'a>>,
+{
+    use ratatui::buffer::CellWidth;
+    let max = row.width;
+    let fitting = || {
+        let mut used = 0u16;
+        graphemes().map_while(move |grapheme| {
+            let width = grapheme.symbol.cell_width();
+            if width > max {
+                // Wider than the whole row: skipped, and the row goes on.
+                return Some(None);
+            }
+            if used + width > max {
+                return None;
+            }
+            used += width;
+            Some(Some((grapheme, width)))
+        })
+    };
+    let mut x = match alignment {
+        Alignment::Left => 0,
+        _ => {
+            let line_width: u16 = fitting().flatten().map(|(_, width)| width).sum();
+            match alignment {
+                Alignment::Center => (max / 2).saturating_sub(line_width / 2),
+                Alignment::Right => max.saturating_sub(line_width),
+                Alignment::Left => 0,
+            }
+        }
+    };
+    for (grapheme, width) in fitting().flatten() {
+        if width == 0 {
+            continue;
+        }
+        let symbol = if grapheme.symbol.is_empty() {
+            " "
+        } else {
+            grapheme.symbol
+        };
+        buf[(row.x + x, row.y)]
+            .set_symbol(symbol)
+            .set_style(grapheme.style);
+        x += width;
+    }
+}
+
+#[cfg(test)]
+mod put_line_tests {
+    use super::*;
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+
+    /// The `Paragraph` path `put_line_at` replaced, kept as its reference.
+    fn paragraph_put_line_at(frame: &mut Frame<'_>, area: Rect, rect: Rect, line: Line<'static>) {
+        let rect = local_rect(area, rect);
+        if rect.width == 0 || rect.height == 0 {
+            return;
+        }
+        let w = rect.width as usize;
+        if line.width() >= w {
+            frame.render_widget(Paragraph::new(line), rect);
+            return;
+        }
+        let pad = w - line.width();
+        let mut spans: Vec<Span<'static>> = line.spans.into_iter().collect();
+        spans.push(Span::styled(" ".repeat(pad), style_plain()));
+        frame.render_widget(Paragraph::new(Line::from(spans)), rect);
+    }
+
+    /// A screen already painted with styled cells, so untouched and patched cells show.
+    fn dirty(width: u16, height: u16) -> Terminal<TestBackend> {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("terminal");
+        terminal
+            .draw(|frame| {
+                let buf = frame.buffer_mut();
+                for y in 0..height {
+                    for x in 0..width {
+                        let cell = &mut buf[(x, y)];
+                        cell.set_symbol(if (x + y) % 3 == 0 { "#" } else { "~" });
+                        cell.set_style(
+                            Style::default()
+                                .fg(Color::Red)
+                                .bg(Color::Blue)
+                                .add_modifier(Modifier::ITALIC),
+                        );
+                    }
+                }
+            })
+            .expect("fill");
+        terminal
+    }
+
+    fn paint(width: u16, area: Rect, rect: Rect, line: &Line<'static>, reference: bool) -> Buffer {
+        let mut terminal = dirty(width, 4);
+        let mut out = None;
+        terminal
+            .draw(|frame| {
+                // Keep the dirty cells: draw starts from a reset buffer, so refill it.
+                let buf = frame.buffer_mut();
+                for y in 0..4 {
+                    for x in 0..width {
+                        let cell = &mut buf[(x, y)];
+                        cell.set_symbol(if (x + y) % 3 == 0 { "#" } else { "~" });
+                        cell.set_style(
+                            Style::default()
+                                .fg(Color::Red)
+                                .bg(Color::Blue)
+                                .add_modifier(Modifier::ITALIC),
+                        );
+                    }
+                }
+                if reference {
+                    paragraph_put_line_at(frame, area, rect, line.clone());
+                } else {
+                    put_line_at(frame, area, rect, line);
+                }
+                out = Some(frame.buffer_mut().clone());
+            })
+            .expect("draw");
+        out.expect("painted")
+    }
+
+    #[test]
+    fn put_line_at_paints_exactly_what_a_paragraph_painted() {
+        let bold = Style::default().add_modifier(Modifier::BOLD);
+        let dim = Style::default().add_modifier(Modifier::DIM);
+        let reversed = Style::default().add_modifier(Modifier::REVERSED);
+        let unbold = Style::default().remove_modifier(Modifier::ITALIC);
+        let lines: Vec<Line<'static>> = vec![
+            Line::from(""),
+            Line::from("plain"),
+            Line::from("exactly ten"),
+            Line::from("a much longer line than any row here holds"),
+            Line::from(vec![
+                Span::styled("bold ", bold),
+                Span::styled("dim", dim),
+                Span::raw(" raw"),
+            ]),
+            Line::from(vec![Span::styled("line", bold), Span::raw(" styled")]).style(reversed),
+            Line::from(vec![Span::styled("no italic", unbold)]).style(dim),
+            Line::from("centered").alignment(Alignment::Center),
+            Line::from("right").alignment(Alignment::Right),
+            Line::from("centered and far too long to fit").alignment(Alignment::Center),
+            Line::from("right and far too long to fit here").alignment(Alignment::Right),
+            Line::from("ab漢字かな wide"),
+            Line::from("漢字漢字漢字漢字漢字漢字"),
+            Line::from("e\u{301}cole cafe\u{301} 👩‍👩‍👧 ok"),
+            Line::from("tab\there esc\u{1b}[1m ctrl\u{7}"),
+            Line::from("zero\u{200b}width\u{200d}joins"),
+            Line::from("abc\u{200b}"),
+            Line::from(vec![
+                Span::raw("漢"),
+                Span::styled("字", bold),
+                Span::raw("x"),
+            ])
+            .alignment(Alignment::Right),
+        ];
+        let width = 24;
+        let area = Rect::new(2, 1, 20, 3);
+        let rects = [
+            Rect::new(0, 0, 10, 1),
+            Rect::new(3, 1, 7, 1),
+            Rect::new(0, 2, 20, 1),
+            Rect::new(18, 0, 6, 1),
+            Rect::new(0, 0, 1, 1),
+            Rect::new(0, 0, 2, 1),
+            Rect::new(5, 1, 0, 1),
+            Rect::new(4, 2, 3, 1),
+        ];
+        for line in &lines {
+            for rect in rects {
+                assert_eq!(
+                    paint(width, area, rect, line, false),
+                    paint(width, area, rect, line, true),
+                    "{line:?} in {rect:?}"
+                );
+            }
+        }
+    }
 }
 
 pub(crate) use super::display_width;

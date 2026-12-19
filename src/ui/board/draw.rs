@@ -12,7 +12,7 @@ use crate::ui::edit::{
     escaped_line_window, wrap_text_line_count, wrap_text_lines, wrapped_draft_rows,
     wrapped_edit_rows, EditBuffer,
 };
-use crate::ui::input::help_card_lines_for_query;
+use crate::ui::input::help_card_lines_shared;
 use crate::ui::mouse::BoardPopup;
 use crate::ui::render::{
     self, BoardSurface, FormDropdown, NavChipKind, NavChipPaint, NavPaint, PaletteCommandRow,
@@ -2267,7 +2267,7 @@ pub(crate) fn scratch_hit_map(
 
 /// Board-level surfaces whose payloads must outlive the overlay borrowing them.
 struct OverlayPayloads {
-    help_lines: Vec<String>,
+    help_lines: std::sync::Arc<[String]>,
     palette_commands: Vec<PaletteCommandRow>,
     scope_options: Vec<String>,
     list_picker_options: Vec<String>,
@@ -2280,9 +2280,9 @@ struct OverlayPayloads {
 impl OverlayPayloads {
     fn collect(model: &BoardModel) -> Self {
         let help_lines = if model.input_mode() == BoardInputMode::Help {
-            help_card_lines_for_query(model.help_query())
+            help_card_lines_shared(model.help_query())
         } else {
-            Vec::new()
+            std::sync::Arc::from([])
         };
         let palette_commands: Vec<PaletteCommandRow> =
             if model.command_surface() == CommandSurface::Palette {
@@ -3061,11 +3061,10 @@ fn draw_wide_board(
     }
     if responsive.rule.width > 0 {
         let rule = column_rect(responsive.rule);
+        let glyph = render::paint_bounded_line("│", 1, render::style_dim());
+        let buf = frame.buffer_mut();
         for y in rule.top()..rule.bottom() {
-            frame.render_widget(
-                Paragraph::new(render::paint_bounded_line("│", 1, render::style_dim())),
-                ratatui::layout::Rect::new(rule.x, y, 1, 1),
-            );
+            render::paint_line_in(buf, ratatui::layout::Rect::new(rule.x, y, 1, 1), &glyph);
         }
     }
     if let Some(task_geo) = task_geo.as_ref() {
@@ -3361,11 +3360,10 @@ fn draw_projects_wide_board(
     }
     if responsive.rule.width > 0 {
         let rule = column_rect(responsive.rule);
+        let glyph = render::paint_bounded_line("│", 1, render::style_dim());
+        let buf = frame.buffer_mut();
         for y in rule.top()..rule.bottom() {
-            frame.render_widget(
-                Paragraph::new(render::paint_bounded_line("│", 1, render::style_dim())),
-                ratatui::layout::Rect::new(rule.x, y, 1, 1),
-            );
+            render::paint_line_in(buf, ratatui::layout::Rect::new(rule.x, y, 1, 1), &glyph);
         }
     }
     if let (Some(right_frame), Some(right_geo)) = (right_frame.as_ref(), right_geo.as_ref()) {
