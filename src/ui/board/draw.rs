@@ -2899,18 +2899,7 @@ fn draw_wide_board(
         .as_ref()
         .filter(|form| form.is_task() && (task_focus || form.task_id() == selection_id));
     let preview_form = (!task_focus && retained.is_none())
-        .then(|| {
-            selected_task.map(|task| {
-                BoardForm::task(
-                    task,
-                    model.this_repo.as_deref(),
-                    model.snapshot.tasks(),
-                    CaptureField::Title,
-                    model.snapshot.archived_projects(),
-                    &model.agent_names,
-                )
-            })
-        })
+        .then(|| selected_task.map(|task| model.preview_task_form(task)))
         .flatten();
     let task_form = retained.or(preview_form.as_ref());
     let task_area = responsive.task_content();

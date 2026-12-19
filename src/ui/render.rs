@@ -390,6 +390,15 @@ pub fn assignee_handle(name: &str) -> String {
 /// that run after this one. `None` when there is nothing to say. The peek's footer never
 /// carries it: the peek says it in its own lines.
 pub fn row_wait_label(task: &Task, tasks: &[Arc<Task>]) -> Option<String> {
+    row_wait_label_linked(task, tasks, || before_numbers(task, tasks))
+}
+
+/// [`row_wait_label`] with the tasks that run after `task` supplied by the caller.
+fn row_wait_label_linked(
+    task: &Task,
+    tasks: &[Arc<Task>],
+    before_numbers: impl FnOnce() -> Vec<u64>,
+) -> Option<String> {
     use crate::ui::queue::{block_wait, BlockWait};
     if task.archived || task.status == HumanStatus::Done || task.is_notice() {
         return None;
@@ -409,7 +418,7 @@ pub fn row_wait_label(task: &Task, tasks: &[Arc<Task>]) -> Option<String> {
     let after = (!waiting.is_empty()
         && matches!(task.status, HumanStatus::Ready | HumanStatus::Open))
     .then(|| format!("after {}", task_list(waiting)));
-    let waiting_before: Vec<u64> = before_numbers(task, tasks)
+    let waiting_before: Vec<u64> = before_numbers()
         .into_iter()
         .filter(|number| {
             live_task(tasks, *number).is_some_and(|other| other.status != HumanStatus::Done)
@@ -610,6 +619,53 @@ pub fn after_peek_lines(task: &Task, tasks: &[Arc<Task>]) -> Vec<String> {
         lines.push(format!("before {}", task_list(before)));
     }
     lines
+}
+
+/// One frame's lookups over its task list: where each task sits, and which tasks run after
+/// each number. Built once per frame so a row costs a lookup, not a scan of every task.
+pub(crate) struct FrameLinks {
+    by_id: std::collections::HashMap<Uuid, usize>,
+    /// For each number, the live, unarchived tasks listing it in `after`, sorted.
+    before: std::collections::HashMap<u64, Vec<u64>>,
+}
+
+impl FrameLinks {
+    pub(crate) fn build(tasks: &[Arc<Task>]) -> Self {
+        let mut by_id = std::collections::HashMap::with_capacity(tasks.len());
+        let mut before: std::collections::HashMap<u64, Vec<u64>> = std::collections::HashMap::new();
+        for (index, task) in tasks.iter().enumerate() {
+            // The first task with an id wins, as a scan from the front finds it.
+            by_id.entry(task.id).or_insert(index);
+            if task.after.is_empty() || task.soft_deleted || task.is_notice() || task.archived {
+                continue;
+            }
+            let Some(number) = task.number else {
+                continue;
+            };
+            for prerequisite in &task.after {
+                before.entry(*prerequisite).or_default().push(number);
+            }
+        }
+        for numbers in before.values_mut() {
+            numbers.sort_unstable();
+        }
+        Self { by_id, before }
+    }
+
+    pub(crate) fn task<'t>(&self, tasks: &'t [Arc<Task>], id: Uuid) -> Option<&'t Task> {
+        self.by_id
+            .get(&id)
+            .and_then(|index| tasks.get(*index))
+            .map(Arc::as_ref)
+    }
+
+    /// [`before_numbers`] from the index.
+    pub(crate) fn before(&self, task: &Task) -> Vec<u64> {
+        task.number
+            .and_then(|number| self.before.get(&number))
+            .cloned()
+            .unwrap_or_default()
+    }
 }
 
 /// The live, unarchived tasks that run after `task`, by number.
@@ -1978,8 +2034,9 @@ fn draw_queue_frame_impl(
         // Rows are counted for the whole list but built only where the viewport lands.
         let deferred = std::cell::RefCell::new(Vec::new());
         let deferring = (!full_list_build()).then_some(&deferred);
+        let links = FrameLinks::build(model.tasks);
         let (mut list_rows, mut anchor_last_idx, mut selected_idx, mut reply_caret) =
-            build_list_rows(model, geo, rail, deferring);
+            build_list_rows(model, &links, geo, rail, deferring);
         let top = geo.viewport_top;
         let viewport_h = geo.viewport_height as usize;
         let (_, provisional_track) =
@@ -1988,7 +2045,7 @@ fn draw_queue_frame_impl(
             let narrowed =
                 geo.with_row_width(width.saturating_sub(scrollbar::SCROLLBAR_RESERVE_COLS));
             deferred.borrow_mut().clear();
-            let rebuilt = build_list_rows(model, &narrowed, rail, deferring);
+            let rebuilt = build_list_rows(model, &links, &narrowed, rail, deferring);
             list_rows = rebuilt.0;
             anchor_last_idx = rebuilt.1;
             selected_idx = rebuilt.2;
@@ -2063,6 +2120,7 @@ fn draw_queue_frame_impl(
         let content_h = viewport_h.saturating_sub((y - top) as usize);
         build_deferred_rows(
             model,
+            &links,
             &list_geo,
             rail,
             &mut list_rows,
@@ -3932,6 +3990,9 @@ fn paint_task_page(
                 .sum::<usize>(),
         )
     });
+    // Whether a fenced code block is open before the next notes row, carried row to row so
+    // only the first visible notes row counts the fences above it.
+    let mut fence_carry: Option<(usize, bool)> = None;
     for visible in 0..lay.notes_rows as usize {
         let absolute = scroll + visible;
         if absolute >= content.total_rows {
@@ -3976,13 +4037,24 @@ fn paint_task_page(
             let painted = if notes_rows.is_empty() || focus == Some(CaptureField::Notes) {
                 paint_bounded_line(&format!("  {text} "), content_width, style)
             } else {
-                let mut in_fence = notes_rows
-                    .iter()
-                    .take(absolute)
-                    .filter(|row| crate::ui::markdown::is_fence_line(row))
-                    .count()
-                    % 2
-                    == 1;
+                let before = match fence_carry {
+                    // The reference paint counts every row's fences afresh.
+                    Some((next, open)) if next == absolute && !full_list_build() => open,
+                    _ => {
+                        notes_rows
+                            .iter()
+                            .take(absolute)
+                            .filter(|row| crate::ui::markdown::is_fence_line(row))
+                            .count()
+                            % 2
+                            == 1
+                    }
+                };
+                fence_carry = Some((
+                    absolute + 1,
+                    before != crate::ui::markdown::is_fence_line(text),
+                ));
+                let mut in_fence = before;
                 crate::ui::markdown::paint_notes_line(
                     &format!("  {text} "),
                     content_width as usize,
@@ -6115,8 +6187,10 @@ type BuiltListRows = (
 );
 
 /// Build the deferred task rows that overlap `range`, in place of their placeholders.
+#[allow(clippy::too_many_arguments)]
 fn build_deferred_rows(
     model: &QueueFrameModel<'_>,
+    links: &FrameLinks,
     geo: &TierGeometry,
     rail: bool,
     rows: &mut [ListRow],
@@ -6137,6 +6211,7 @@ fn build_deferred_rows(
         detail_target: None,
         reply_caret: &reply_caret,
         deferred: None,
+        links,
     };
     let first = deferred.partition_point(|task| task.start + task.count <= range.start);
     for task in deferred[first..]
@@ -6164,8 +6239,8 @@ thread_local! {
     static FULL_LIST_BUILD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Whether this paint builds every list row up front (a test oracle) instead of only the
-/// visible ones.
+/// Whether this paint is the reference a test compares against: every list row built up
+/// front instead of only the visible ones, and each notes row's code fences counted afresh.
 fn full_list_build() -> bool {
     #[cfg(test)]
     {
@@ -6191,12 +6266,13 @@ pub(crate) fn with_full_list_build<T>(paint: impl FnOnce() -> T) -> T {
 /// must stay fully visible in the viewport.
 fn build_list_rows(
     model: &QueueFrameModel<'_>,
+    links: &FrameLinks,
     geo: &TierGeometry,
     rail: bool,
     deferred: Option<&std::cell::RefCell<Vec<DeferredTask>>>,
 ) -> BuiltListRows {
     let (mut out, mut anchor, selected, mut caret) =
-        build_list_rows_inner(model, geo, rail, deferred);
+        build_list_rows_inner(model, links, geo, rail, deferred);
     // A refresh can take the reply box's row off this list (unblocked or finished
     // elsewhere) while the box still owns input: keep the draft painted below the list,
     // under the task's own line, so it never edits out of sight.
@@ -6260,6 +6336,7 @@ struct RowBuild<'m, 'a> {
     reply_caret: &'m std::cell::Cell<Option<(usize, u16)>>,
     /// When set, rows that are not peeked or replying are counted and deferred here.
     deferred: Option<&'m std::cell::RefCell<Vec<DeferredTask>>>,
+    links: &'m FrameLinks,
 }
 
 /// Push one task's rows: its wrapped title and label, its live line, and an open reply box or
@@ -6287,7 +6364,7 @@ fn push_task_rows(
         project_label,
         in_group,
     } = flags;
-    let Some(task) = model.tasks.iter().find(|task| task.id == id) else {
+    let Some(task) = build.links.task(model.tasks, id) else {
         // Stale ids may outlive a snapshot refresh. Skip them without inventing a row.
         return;
     };
@@ -6303,15 +6380,20 @@ fn push_task_rows(
     );
     let assignee_label =
         model.assignee_labels && !(in_group && model.view.group == GroupBy::Assignee);
-    let peek_meta = fit_row_meta(
-        task.assignee
-            .as_deref()
-            .filter(|_| assignee_label)
-            .map(assignee_handle),
-        task.base.as_deref().map(|name| format!("⎇ {name}")),
-        None,
-        Some(meta.clone()),
-    );
+    // The peek's closing line; only the peeked row paints one.
+    let peek_meta = if detail_target == Some(task.id) {
+        fit_row_meta(
+            task.assignee
+                .as_deref()
+                .filter(|_| assignee_label)
+                .map(assignee_handle),
+            task.base.as_deref().map(|name| format!("⎇ {name}")),
+            None,
+            Some(meta.clone()),
+        )
+    } else {
+        String::new()
+    };
     let selected = model.selection_id == Some(task.id)
         && !matches!(
             model.overlay,
@@ -6337,7 +6419,7 @@ fn push_task_rows(
     // footer keeps the plain label.
     let row_meta = fit_row_meta(
         None,
-        row_wait_label(task, model.tasks),
+        row_wait_label_linked(task, model.tasks, || build.links.before(task)),
         row_step_label(task),
         Some(meta.clone()),
     );
@@ -6494,6 +6576,7 @@ fn push_task_rows(
 
 fn build_list_rows_inner(
     model: &QueueFrameModel<'_>,
+    links: &FrameLinks,
     geo: &TierGeometry,
     rail: bool,
     deferred: Option<&std::cell::RefCell<Vec<DeferredTask>>>,
@@ -6525,6 +6608,7 @@ fn build_list_rows_inner(
         detail_target,
         reply_caret: &reply_caret,
         deferred,
+        links,
     };
     let push_task = |id: Uuid,
                      out: &mut Vec<ListRow>,

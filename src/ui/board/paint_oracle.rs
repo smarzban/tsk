@@ -293,3 +293,139 @@ fn one_paint_settles_every_surface() {
         }
     }
 }
+
+/// The wide split previews the selected task from a page built once per snapshot and task.
+#[test]
+fn the_wide_preview_builds_its_page_once_per_task() {
+    let mut domain = oracle_domain(40);
+    let mut model = BoardModel::from_domain(&domain, Some(PathBuf::from(REPO)));
+    model.set_clock(Some(std::time::SystemTime::now()));
+    let (first, _) = paint(&model, 140, 40);
+    let built = model.preview_form_builds();
+    assert!(built >= 1, "the split previews the selection");
+    for _ in 0..5 {
+        assert_eq!(paint(&model, 140, 40).0, first);
+    }
+    assert_eq!(
+        model.preview_form_builds(),
+        built,
+        "repaints reuse the page"
+    );
+
+    let _ = apply_intent(&mut domain, &mut model, BoardIntent::SelectNext, None);
+    paint(&model, 140, 40);
+    assert_eq!(
+        model.preview_form_builds(),
+        built + 1,
+        "a new selection builds once"
+    );
+    paint(&model, 140, 40);
+    assert_eq!(model.preview_form_builds(), built + 1);
+
+    let id = model.selected_id().expect("selection");
+    let task = domain.get(id).expect("task").clone();
+    domain
+        .edit(
+            id,
+            "renamed under the preview",
+            task.notes.clone(),
+            task.scope.clone(),
+            task.thread.clone(),
+        )
+        .expect("rename");
+    model.sync_from_domain(&domain);
+    let (renamed, _) = paint(&model, 140, 40);
+    assert_eq!(
+        model.preview_form_builds(),
+        built + 2,
+        "a new snapshot builds again"
+    );
+    let text: String = renamed.content().iter().map(|cell| cell.symbol()).collect();
+    assert!(text.contains("renamed under the preview"));
+}
+
+/// Notes rows carry their fenced-code state down the page; every scroll position must paint
+/// what counting the fences above each row paints.
+#[test]
+fn carried_fence_state_paints_what_counting_every_fence_paints() {
+    let mut notes = String::new();
+    for block in 0..12 {
+        notes.push_str(&format!("**bold {block}** and `code` with a [link](x)\n"));
+        notes.push_str("```rust\n");
+        for line in 0..block % 4 {
+            notes.push_str(&format!("let **not_bold** = {line}; // inside the fence\n"));
+        }
+        notes.push_str("  ```\n");
+        notes.push_str(&format!(
+            "- [ ] step-like line {block} that is long enough to wrap at a narrow width\n"
+        ));
+    }
+    // An unclosed fence at the end.
+    notes.push_str("```\nunclosed **body**\n");
+    let mut domain = DomainState::new();
+    let id = domain
+        .create(
+            "fenced notes",
+            Some(notes),
+            TaskScope::Project { path: REPO.into() },
+            ProvenanceOrigin::Capture,
+            None,
+        )
+        .expect("task");
+    for (width, height) in [(80, 24), (50, 20), (120, 40)] {
+        let mut model = BoardModel::from_domain(&domain, Some(PathBuf::from(REPO)));
+        model.set_clock(Some(std::time::SystemTime::now()));
+        assert_eq!(model.selected_id(), Some(id));
+        let _ = apply_intent(&mut domain, &mut model, BoardIntent::OpenTaskPage, None);
+        for step in 0..40 {
+            assert_same_paint(
+                &model,
+                width,
+                height,
+                &format!("fences, scroll step {step}"),
+            );
+            let _ = apply_intent(&mut domain, &mut model, BoardIntent::PageScrollDown, None);
+        }
+    }
+}
+
+/// A frame's index answers what scanning every task answers.
+#[test]
+fn frame_links_match_scanning_every_task() {
+    use crate::ui::render::{before_numbers, FrameLinks};
+    let mut domain = oracle_domain(300);
+    // Deleted and notice tasks must not count as running after anything.
+    let ids: Vec<_> = domain.tasks().iter().map(|task| task.id).collect();
+    for id in ids.iter().step_by(17) {
+        let _ = domain.soft_delete(*id);
+    }
+    // Neither do archived ones.
+    let linked_ids: Vec<_> = domain
+        .tasks()
+        .iter()
+        .filter(|task| !task.after.is_empty() && !task.soft_deleted)
+        .map(|task| task.id)
+        .collect();
+    assert!(linked_ids.len() > 6);
+    for id in linked_ids.iter().step_by(3) {
+        domain.archive_task(*id).expect("archive");
+    }
+    let tasks = domain.tasks();
+    let links = FrameLinks::build(tasks);
+    let mut linked = 0;
+    for task in tasks {
+        let before = before_numbers(task, tasks);
+        linked += usize::from(!before.is_empty());
+        assert_eq!(links.before(task), before, "T{:?}", task.number);
+        let found = tasks
+            .iter()
+            .find(|other| other.id == task.id)
+            .map(|t| t.as_ref());
+        assert!(std::ptr::eq(
+            links.task(tasks, task.id).expect("indexed"),
+            found.expect("found")
+        ));
+    }
+    assert!(linked > 10, "the domain has `after` links to check");
+    assert!(links.task(tasks, uuid::Uuid::new_v4()).is_none());
+}
