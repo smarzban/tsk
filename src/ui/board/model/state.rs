@@ -424,7 +424,11 @@ impl UiState {
         }
     }
 
-    pub(in crate::ui::board) fn open_picker(&mut self, state: ListPickerState, return_to: PickerReturn) {
+    pub(in crate::ui::board) fn open_picker(
+        &mut self,
+        state: ListPickerState,
+        return_to: PickerReturn,
+    ) {
         self.picker = Some(ListPicker { state, return_to });
     }
 
