@@ -600,6 +600,17 @@ pub enum PaneAgent {
     },
 }
 
+/// A dispatched agent's pane, found by [`DispatchHost::find_agent`], with what the host
+/// reports in it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FoundAgent {
+    pub pane: String,
+    /// The pane's label, when the lookup that found the pane read one; `None` when it read
+    /// none or did not read labels.
+    pub label: Option<String>,
+    pub agent: PaneAgent,
+}
+
 /// Why a prompt did not reach an agent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PromptError {
@@ -778,6 +789,18 @@ pub trait DispatchHost {
     }
     /// Wait between remote-branch checks after a merge. Only the real host sleeps.
     fn pause(&mut self, _duration: Duration) {}
+    /// Whether GitHub deletes a merged pull request's branch in `project`'s repository
+    /// (`deleteBranchOnMerge`): `None` when the host cannot say.
+    fn delete_branch_on_merge(&mut self, _project: &Path) -> Option<bool> {
+        None
+    }
+    /// Keep `pr`, which GitHub just showed merged, for the next [`Self::pull_request`] of
+    /// `branch` in `project`: the cleanup after a merge then needs neither a fetch nor gh.
+    fn note_merged(&mut self, _project: &Path, _branch: &str, _pr: &PullRequest) {}
+    /// Whether a merged pull request of `branch` waits for its cleanup ([`Self::note_merged`]).
+    fn merge_noted(&self, _project: &Path, _branch: &str) -> bool {
+        false
+    }
     /// Start a cleanup card's PR lookup off the event loop. This default runs inline.
     fn begin_pr_probe(&mut self, project: &Path, branch: &str) -> PrProbe
     where
@@ -846,6 +869,26 @@ pub trait DispatchHost {
     /// pane.
     fn agent_pane(&mut self, workspace_id: &str, _agent: &str) -> Result<String, RootPaneError> {
         self.root_pane(workspace_id)
+    }
+    /// The pane of the agent `agent` names in `workspace_id` ([`Self::agent_pane`], or
+    /// [`Self::root_pane`] without a name) and what runs there ([`Self::pane_agent`]). A host
+    /// reuses the listing that found the pane where it can; a failed agent read is
+    /// [`RootPaneError::Failed`].
+    fn find_agent(
+        &mut self,
+        workspace_id: &str,
+        agent: Option<&str>,
+    ) -> Result<FoundAgent, RootPaneError> {
+        let pane = match agent {
+            Some(agent) => self.agent_pane(workspace_id, agent)?,
+            None => self.root_pane(workspace_id)?,
+        };
+        let agent = self.pane_agent(&pane).map_err(RootPaneError::Failed)?;
+        Ok(FoundAgent {
+            pane,
+            label: None,
+            agent,
+        })
     }
     /// Label the agent's pane `label`. Rex labels the block before a relaunch types into it
     /// (the label liveness and replies match); Herdr labels the pane once the agent there
@@ -1000,6 +1043,19 @@ pub trait DispatchHost {
             "agent prompts are not supported".into(),
         ))
     }
+    /// Read the agent in `pane` once more and submit `text` only while it is `name`, in one
+    /// check: a gone agent or another name is [`PromptError::NotInPane`]. `None` when the host
+    /// checks and sends in two steps ([`Self::pane_agent`], then [`Self::prompt_named`]), which
+    /// [`deliver_reply`] then runs. Never used for a Herdr dispatch, which may need its agent
+    /// named again between the check and the send.
+    fn prompt_if_named(
+        &mut self,
+        _pane: &str,
+        _name: &str,
+        _text: &str,
+    ) -> Option<Result<(), PromptError>> {
+        None
+    }
     /// Launch each task in order, off the event loop where the host can. Outcomes land on the
     /// returned batch one by one; nothing is recorded on any task here. The default runs every
     /// launch before returning (test hosts); the system host runs them on its own thread.
@@ -1111,7 +1167,20 @@ pub struct SystemDispatchHost {
     /// Where in Rex tsk runs (`REX_BLOCK`, `REX_SESSION`): a dispatch opens its tab in that
     /// session.
     rex_here: rex::RexHere,
+    /// Pull requests a merge just saw merged, by project and branch, until the cleanup after
+    /// it looks them up once ([`DispatchHost::note_merged`]). Shared with the clones that run
+    /// merges and cleanups off the event loop.
+    merged: MergedPrs,
+    /// Each repository's `deleteBranchOnMerge`, once gh answered it.
+    delete_on_merge: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<PathBuf, bool>>>,
+    /// Set for the length of one batch dispatch or bulk cleanup: what it learned of each
+    /// repository once.
+    probes: Option<RepoProbeCache>,
 }
+
+/// [`SystemDispatchHost::merged`].
+type MergedPrs =
+    std::sync::Arc<std::sync::Mutex<std::collections::HashMap<(PathBuf, String), PullRequest>>>;
 
 impl SystemDispatchHost {
     pub fn in_state_dir(state_dir: impl Into<PathBuf>) -> Self {
@@ -1122,6 +1191,17 @@ impl SystemDispatchHost {
             rex_pending: std::collections::HashMap::new(),
             rex: PathBuf::from("rex"),
             rex_here: rex::RexHere::default(),
+            merged: MergedPrs::default(),
+            delete_on_merge: std::sync::Arc::default(),
+            probes: None,
+        }
+    }
+
+    /// A clone for one batch, sharing a fresh [`RepoProbeCache`].
+    fn for_batch(&self) -> Self {
+        Self {
+            probes: Some(RepoProbeCache::default()),
+            ..self.clone()
         }
     }
 
@@ -1377,8 +1457,14 @@ fn windows_absolute(path: &str) -> bool {
 
 impl DispatchHost for SystemDispatchHost {
     fn is_git_repo(&mut self, project: &Path) -> Result<bool, String> {
-        crate::git_base::git_process_output(project, &["rev-parse", "--show-toplevel"])
-            .map(|output| output.status.success())
+        let probe = || {
+            crate::git_base::git_process_output(project, &["rev-parse", "--show-toplevel"])
+                .map(|output| output.status.success())
+        };
+        match &self.probes {
+            Some(probes) => probes.git_repo(project, probe),
+            None => probe(),
+        }
     }
 
     fn resolve_base_choice(
@@ -1386,7 +1472,11 @@ impl DispatchHost for SystemDispatchHost {
         project: &Path,
         explicit: Option<&str>,
     ) -> Result<crate::git_base::ResolvedBase, String> {
-        crate::git_base::resolve(project, explicit)
+        let resolve = || crate::git_base::resolve(project, explicit);
+        match &self.probes {
+            Some(probes) => probes.base(project, explicit, resolve),
+            None => resolve(),
+        }
     }
 
     fn resolve_base_cached(
@@ -1509,7 +1599,11 @@ impl DispatchHost for SystemDispatchHost {
         dispatch: &Dispatch,
         host_kind: HostKind,
     ) -> Result<CleanupInspection, String> {
-        system_inspect_cleanup(project, dispatch, (host_kind, &self.rex), true)
+        // GitHub just showed this branch's pull request merged: the branch is deleted only at
+        // that PR's head ([`pr::pr_merged_deletion`]), which needs no fresh remote refs.
+        let fetch = !self.merge_noted(project, &dispatch.branch);
+        let probes = self.probes.as_ref();
+        system_inspect_cleanup(project, dispatch, (host_kind, &self.rex), fetch, probes)
     }
 
     fn inspect_cleanup_cached(
@@ -1518,7 +1612,8 @@ impl DispatchHost for SystemDispatchHost {
         dispatch: &Dispatch,
         host_kind: HostKind,
     ) -> Result<CleanupInspection, String> {
-        system_inspect_cleanup(project, dispatch, (host_kind, &self.rex), false)
+        let probes = self.probes.as_ref();
+        system_inspect_cleanup(project, dispatch, (host_kind, &self.rex), false, probes)
     }
 
     fn begin_merge_check(&mut self, project: &Path, dispatch: &Dispatch) -> Option<MergeCheck> {
@@ -1532,7 +1627,7 @@ impl DispatchHost for SystemDispatchHost {
         std::thread::spawn(move || {
             let fetched = crate::git_base::fetch_remote(&project, &remote);
             let failure = fetched.err().map(|reason| (remote, reason));
-            job.complete(match merge_verdict(&project, &dispatch, failure) {
+            job.complete(match merge_verdict(&project, &dispatch, failure, None) {
                 Ok(verdict) => verdict,
                 Err(reason) => MergeVerdict {
                     branch_merged: false,
@@ -1592,7 +1687,7 @@ impl DispatchHost for SystemDispatchHost {
         }
         let tip = String::from_utf8(tip.stdout).map_err(|error| error.to_string())?;
         let tip = tip.trim();
-        if !base_ref_exists(project, base_ref)? {
+        if !base_ref_exists(project, base_ref, self.probes.as_ref())? {
             return Ok(BranchDeletion::Kept(BranchRetentionReason::BaseUnavailable));
         }
         // The worktree is already gone by the time this runs, so a timeout here must retain
@@ -1620,7 +1715,44 @@ impl DispatchHost for SystemDispatchHost {
     }
 
     fn pull_request(&mut self, project: &Path, branch: &str) -> PrLookup {
-        pr::system_pull_request(&self.gh, project, branch)
+        let noted = self
+            .merged
+            .lock()
+            .ok()
+            .and_then(|mut merged| merged.remove(&(project.to_path_buf(), branch.to_string())));
+        match noted {
+            Some(pr) => Ok(Some(pr)),
+            None => pr::system_pull_request(&self.gh, project, branch),
+        }
+    }
+
+    fn note_merged(&mut self, project: &Path, branch: &str, pr: &PullRequest) {
+        if let Ok(mut merged) = self.merged.lock() {
+            merged.insert((project.to_path_buf(), branch.to_string()), pr.clone());
+        }
+    }
+
+    fn merge_noted(&self, project: &Path, branch: &str) -> bool {
+        self.merged
+            .lock()
+            .is_ok_and(|merged| merged.contains_key(&(project.to_path_buf(), branch.to_string())))
+    }
+
+    fn delete_branch_on_merge(&mut self, project: &Path) -> Option<bool> {
+        let known = |cache: &std::collections::HashMap<PathBuf, bool>| cache.get(project).copied();
+        if let Some(known) = self
+            .delete_on_merge
+            .lock()
+            .ok()
+            .and_then(|cache| known(&cache))
+        {
+            return Some(known);
+        }
+        let answer = pr::system_delete_branch_on_merge(&self.gh, project)?;
+        if let Ok(mut cache) = self.delete_on_merge.lock() {
+            cache.insert(project.to_path_buf(), answer);
+        }
+        Some(answer)
     }
 
     fn merge_pull_request(
@@ -1697,8 +1829,30 @@ impl DispatchHost for SystemDispatchHost {
     }
 
     fn begin_cleanup(&mut self, job: CleanupJob, plan: Vec<CleanupPlanRow>, host_kind: HostKind) {
-        let mut host = self.clone();
-        std::thread::spawn(move || run_cleanup_job(&job, &plan, host_kind, &mut host));
+        let host = self.for_batch();
+        std::thread::spawn(move || {
+            let rows = (0..plan.len()).collect::<Vec<_>>();
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                per_repository(
+                    rows,
+                    |index| plan[*index].project.clone(),
+                    &host,
+                    |index, host| {
+                        let row = &plan[index];
+                        let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            run_cleanup_row(&job, index, row, host_kind, host)
+                        }));
+                        if ran.is_err() {
+                            job.finish(
+                                index,
+                                Err(CleanupError::Host("cleanup failed unexpectedly".into())),
+                            );
+                        }
+                    },
+                );
+            }));
+            job.settle();
+        });
     }
 
     fn root_pane(&mut self, workspace_id: &str) -> Result<String, RootPaneError> {
@@ -1755,6 +1909,23 @@ impl DispatchHost for SystemDispatchHost {
         herdr_agent_pane(&herdr_pane_list(workspace_id)?, Some(agent)).ok_or_else(|| {
             RootPaneError::Failed(format!("herdr workspace {workspace_id} has no root pane"))
         })
+    }
+
+    fn find_agent(
+        &mut self,
+        workspace_id: &str,
+        agent: Option<&str>,
+    ) -> Result<FoundAgent, RootPaneError> {
+        if self.rex() {
+            return rex::find_agent(&self.rex, workspace_id, agent);
+        }
+        // The pane list that finds the pane carries its label: no `pane get` for it later.
+        let (pane, label) = herdr_agent_pane_labelled(&herdr_pane_list(workspace_id)?, agent)
+            .ok_or_else(|| {
+                RootPaneError::Failed(format!("herdr workspace {workspace_id} has no root pane"))
+            })?;
+        let agent = self.pane_agent(&pane).map_err(RootPaneError::Failed)?;
+        Ok(FoundAgent { pane, label, agent })
     }
 
     fn label_pane(&mut self, pane_id: &str, label: &str) -> Result<(), String> {
@@ -1828,6 +1999,18 @@ impl DispatchHost for SystemDispatchHost {
             return rex::prompt(&self.rex, pane_id, name, text);
         }
         self.prompt_agent(pane_id, text)
+    }
+
+    fn prompt_if_named(
+        &mut self,
+        pane: &str,
+        name: &str,
+        text: &str,
+    ) -> Option<Result<(), PromptError>> {
+        // Rex reads the block's label with its status right before the send anyway: that one
+        // read is the check. Herdr's prompt does not check the name, so it keeps two steps.
+        self.rex()
+            .then(|| rex::prompt_if_named(&self.rex, pane, name, text))
     }
 
     fn prompt_agent(&mut self, pane_id: &str, text: &str) -> Result<(), PromptError> {
@@ -2030,8 +2213,26 @@ impl DispatchHost for SystemDispatchHost {
     }
 
     fn begin_launches(&mut self, jobs: Vec<EligibleDispatch>) -> LaunchBatch {
-        let host = self.clone();
-        spawn_launches(jobs, move || host)
+        let host = self.for_batch();
+        let batch = LaunchBatch::new(jobs.len());
+        let landing = batch.clone();
+        std::thread::spawn(move || {
+            per_repository(
+                jobs,
+                |job| job.project.clone(),
+                &host,
+                |job, host| {
+                    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        launch_bulk_job(&job, host)
+                    }))
+                    .unwrap_or_else(|_| {
+                        Err(DispatchError::Host("launch failed unexpectedly".into()))
+                    });
+                    landing.land(job, outcome);
+                },
+            );
+        });
+        batch
     }
 
     fn begin_git_checks(&mut self, projects: Vec<PathBuf>) -> GitChecks {
@@ -2311,6 +2512,7 @@ fn system_inspect_cleanup(
     dispatch: &Dispatch,
     (host_kind, rex): (HostKind, &Path),
     fetch: bool,
+    probes: Option<&RepoProbeCache>,
 ) -> Result<CleanupInspection, String> {
     let worktree = Path::new(&dispatch.worktree);
     restore_checked_aside(worktree)?;
@@ -2383,7 +2585,7 @@ fn system_inspect_cleanup(
         warning,
         unreachable_remote,
         ..
-    } = merge_verdict(project, dispatch, fetch_failure)?;
+    } = merge_verdict(project, dispatch, fetch_failure, probes)?;
     let (workspace_exists, workspace_matches) = host_kind.worktree_workspace(
         rex,
         project,
@@ -2426,10 +2628,11 @@ fn merge_verdict(
     project: &Path,
     dispatch: &Dispatch,
     fetch_failure: Option<(String, String)>,
+    probes: Option<&RepoProbeCache>,
 ) -> Result<MergeVerdict, String> {
     let mut base_available = false;
     let branch_merged = if let Some(base_ref) = dispatch.base_ref.as_deref() {
-        if base_ref_exists(project, base_ref)? {
+        if base_ref_exists(project, base_ref, probes)? {
             base_available = true;
             // Same deadline reasoning as the status read: this still runs before any
             // worktree or branch mutation, so a timeout here refuses safely too.
@@ -2477,17 +2680,201 @@ fn merge_verdict(
 }
 
 /// The recorded `base_ref`, verified verbatim. Missing bases are a retention reason, not a
-/// failure to clean the worktree.
-fn base_ref_exists(project: &Path, base_ref: &str) -> Result<bool, String> {
-    let output = crate::git_base::git_process_output(
-        project,
-        &["show-ref", "--quiet", "--verify", base_ref],
-    )?;
-    match output.status.code() {
-        Some(0) => Ok(true),
-        Some(1) => Ok(false),
-        _ => Err(command_failure("git show-ref", &output)),
+/// failure to clean the worktree. A bulk cleanup asks once per repository and base.
+fn base_ref_exists(
+    project: &Path,
+    base_ref: &str,
+    probes: Option<&RepoProbeCache>,
+) -> Result<bool, String> {
+    let probe = || {
+        let output = crate::git_base::git_process_output(
+            project,
+            &["show-ref", "--quiet", "--verify", base_ref],
+        )?;
+        match output.status.code() {
+            Some(0) => Ok(true),
+            Some(1) => Ok(false),
+            _ => Err(command_failure("git show-ref", &output)),
+        }
+    };
+    match probes {
+        Some(probes) => probes.base_ref(project, base_ref, probe),
+        None => probe(),
     }
+}
+
+/// What one batch dispatch or bulk cleanup learns of a repository once and reuses for every
+/// task in it: whether it is a git repository, the base a dispatch starts from, and whether a
+/// recorded base ref exists. Nothing the batch itself changes (worktree and branch listings,
+/// host workspaces) and nothing that guards work against loss (a worktree's status, a branch's
+/// tip, whether it is checked out) is kept: those are read fresh every time. A failed probe is
+/// not kept either, so the next task asks again.
+#[derive(Debug, Clone, Default)]
+pub struct RepoProbeCache(std::sync::Arc<std::sync::Mutex<RepoProbes>>);
+
+#[derive(Debug, Default)]
+struct RepoProbes {
+    git_repos: std::collections::HashMap<PathBuf, bool>,
+    bases: std::collections::HashMap<(PathBuf, Option<String>), crate::git_base::ResolvedBase>,
+    base_refs: std::collections::HashMap<(PathBuf, String), bool>,
+}
+
+impl RepoProbeCache {
+    /// The cached answer `slot` picks, else `probe`'s, kept when it succeeds. The lock is not
+    /// held while `probe` runs, so repositories probe in parallel; two tasks of one repository
+    /// never do, since one worker runs them in order.
+    fn cached<K, V: Clone>(
+        &self,
+        slot: impl Fn(&mut RepoProbes) -> &mut std::collections::HashMap<K, V>,
+        key: K,
+        probe: impl FnOnce() -> Result<V, String>,
+    ) -> Result<V, String>
+    where
+        K: std::hash::Hash + Eq,
+    {
+        let lock = || {
+            self.0
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+        };
+        if let Some(known) = slot(&mut lock()).get(&key) {
+            return Ok(known.clone());
+        }
+        let answer = probe()?;
+        slot(&mut lock()).insert(key, answer.clone());
+        Ok(answer)
+    }
+
+    fn git_repo(
+        &self,
+        project: &Path,
+        probe: impl FnOnce() -> Result<bool, String>,
+    ) -> Result<bool, String> {
+        self.cached(|probes| &mut probes.git_repos, project.to_path_buf(), probe)
+    }
+
+    fn base(
+        &self,
+        project: &Path,
+        explicit: Option<&str>,
+        probe: impl FnOnce() -> Result<crate::git_base::ResolvedBase, String>,
+    ) -> Result<crate::git_base::ResolvedBase, String> {
+        let key = (project.to_path_buf(), explicit.map(str::to_string));
+        self.cached(|probes| &mut probes.bases, key, probe)
+    }
+
+    fn base_ref(
+        &self,
+        project: &Path,
+        base_ref: &str,
+        probe: impl FnOnce() -> Result<bool, String>,
+    ) -> Result<bool, String> {
+        let key = (project.to_path_buf(), base_ref.to_string());
+        self.cached(|probes| &mut probes.base_refs, key, probe)
+    }
+}
+
+/// Most repositories one batch works in at once.
+const BATCH_WORKERS: usize = 4;
+
+/// Run `work` on every item, grouped by the repository `project` names: each group in order
+/// on one thread, distinct repositories on up to [`BATCH_WORKERS`] threads at once, each with
+/// its own clone of `host`, the calling thread among them. Git locks a repository's worktree
+/// list and refs, so its tasks never run side by side. Items of one repository run in order on
+/// the calling thread. `work` catches its own panics: a panicking thread would stop its whole
+/// group.
+fn per_repository<T, H>(
+    items: Vec<T>,
+    project: impl Fn(&T) -> PathBuf,
+    host: &H,
+    work: impl Fn(T, &mut H) + Sync,
+) where
+    T: Send,
+    H: Clone + Send + Sync,
+{
+    let mut groups: Vec<(PathBuf, Vec<T>)> = Vec::new();
+    let mut paths: Vec<(PathBuf, PathBuf)> = Vec::new();
+    let distinct = {
+        let mut seen = items.iter().map(&project).collect::<Vec<_>>();
+        seen.sort();
+        seen.dedup();
+        seen.len()
+    };
+    for item in items {
+        let path = project(&item);
+        // One project path needs no lookup: everything is one group.
+        let key = if distinct <= 1 {
+            PathBuf::new()
+        } else if let Some((_, key)) = paths.iter().find(|(known, _)| *known == path) {
+            key.clone()
+        } else {
+            let key = repository_key(&path);
+            paths.push((path, key.clone()));
+            key
+        };
+        match groups.iter_mut().find(|(known, _)| *known == key) {
+            Some((_, group)) => group.push(item),
+            None => groups.push((key, vec![item])),
+        }
+    }
+    if groups.len() <= 1 {
+        let mut host = host.clone();
+        for item in groups.into_iter().flat_map(|(_, group)| group) {
+            work(item, &mut host);
+        }
+        return;
+    }
+    let workers = BATCH_WORKERS.min(groups.len());
+    let queue = std::sync::Mutex::new(
+        groups
+            .into_iter()
+            .map(|(_, group)| group)
+            .collect::<std::collections::VecDeque<_>>(),
+    );
+    let drain = || {
+        let mut host = host.clone();
+        loop {
+            let next = queue
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .pop_front();
+            let Some(group) = next else {
+                break;
+            };
+            for item in group {
+                work(item, &mut host);
+            }
+        }
+    };
+    // The calling thread is one of the workers, so a thread the system refuses only means
+    // fewer at once: every item still runs.
+    std::thread::scope(|scope| {
+        for _ in 1..workers {
+            if std::thread::Builder::new()
+                .spawn_scoped(scope, drain)
+                .is_err()
+            {
+                break;
+            }
+        }
+        drain();
+    });
+}
+
+/// The repository a project path belongs to: git's common directory, which every worktree of
+/// one repository shares, so two project paths in one repository never run side by side. A
+/// path git cannot answer for is its own repository.
+fn repository_key(project: &Path) -> PathBuf {
+    let common = crate::git_base::git_process_output(project, &["rev-parse", "--git-common-dir"])
+        .ok()
+        .filter(|output| output.status.success())
+        .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
+        .filter(|common| !common.is_empty());
+    let path = match common {
+        Some(common) => project.join(common),
+        None => project.to_path_buf(),
+    };
+    path.canonicalize().unwrap_or(path)
 }
 
 fn herdr_checkout_path(entry: &Value) -> Option<&str> {
@@ -2556,16 +2943,26 @@ fn herdr_pane_list(workspace_id: &str) -> Result<Value, RootPaneError> {
 /// The pane a `herdr pane list` answer gives the agent `agent`: the pane labelled with its
 /// name, else the workspace's root pane (a dispatch from before tsk labelled panes).
 fn herdr_agent_pane(list: &Value, agent: Option<&str>) -> Option<String> {
+    herdr_agent_pane_labelled(list, agent).map(|(pane, _)| pane)
+}
+
+/// [`herdr_agent_pane`], with the label the list gives that pane (`None` for none or empty).
+fn herdr_agent_pane_labelled(
+    list: &Value,
+    agent: Option<&str>,
+) -> Option<(String, Option<String>)> {
     let panes = list.pointer("/result/panes")?.as_array()?;
-    let pane_id = |pane: &Value| pane.get("pane_id")?.as_str().map(str::to_string);
-    agent
-        .and_then(|agent| {
-            panes
-                .iter()
-                .find(|pane| pane.get("label").and_then(Value::as_str) == Some(agent))
-                .and_then(pane_id)
-        })
-        .or_else(|| panes.first().and_then(pane_id))
+    fn label(pane: &Value) -> Option<&str> {
+        pane.get("label").and_then(Value::as_str)
+    }
+    let found = agent
+        .and_then(|agent| panes.iter().find(|pane| label(pane) == Some(agent)))
+        .or_else(|| panes.first())?;
+    let pane = found.get("pane_id")?.as_str()?.to_string();
+    let label = label(found)
+        .filter(|label| !label.is_empty())
+        .map(str::to_string);
+    Some((pane, label))
 }
 
 /// How long a pane label waits on Herdr before giving up: it is best effort.
@@ -3405,7 +3802,12 @@ pub enum AgentCheck {
     /// The host reports an agent in the dispatched agent's pane (Herdr: the pane labelled with
     /// its name, else the workspace's root pane), under its live name (`None` when the agent
     /// is unnamed). Whether it is the dispatched agent is checked before anything is sent.
-    Running { pane: String, name: Option<String> },
+    /// `label` is the pane's label when the lookup that found the pane read one.
+    Running {
+        pane: String,
+        name: Option<String>,
+        label: Option<String>,
+    },
     /// Herdr could not answer; the start was plain.
     Unreachable { reason: String },
     /// The dispatch belongs to another host, which alone can ask after its agent; the start
@@ -3452,21 +3854,21 @@ pub fn start_route_checked(
     if owned_elsewhere(record, host_kind) {
         return (StartRoute::Plain, AgentCheck::OtherHost(record.host));
     }
-    let pane = match task.number {
-        Some(number) => host.agent_pane(&record.session, &agent_name(number, assignee)),
-        None => host.root_pane(&record.session),
-    };
-    let pane = match pane {
-        Ok(pane) => pane,
-        Err(RootPaneError::WorkspaceGone(_)) => return gone,
+    let agent = task.number.map(|number| agent_name(number, assignee));
+    match host.find_agent(&record.session, agent.as_deref()) {
+        Ok(FoundAgent {
+            agent: PaneAgent::Absent,
+            ..
+        })
+        | Err(RootPaneError::WorkspaceGone(_)) => gone,
+        Ok(FoundAgent {
+            pane,
+            label,
+            agent: PaneAgent::Present { name },
+        }) => (StartRoute::Plain, AgentCheck::Running { pane, name, label }),
         Err(RootPaneError::Failed(reason)) => {
-            return (StartRoute::Plain, AgentCheck::Unreachable { reason })
+            (StartRoute::Plain, AgentCheck::Unreachable { reason })
         }
-    };
-    match host.pane_agent(&pane) {
-        Ok(PaneAgent::Absent) => gone,
-        Ok(PaneAgent::Present { name }) => (StartRoute::Plain, AgentCheck::Running { pane, name }),
-        Err(reason) => (StartRoute::Plain, AgentCheck::Unreachable { reason }),
     }
 }
 
@@ -3787,7 +4189,7 @@ pub fn delivery_text(number: u64, label: &str, reply: Option<&str>) -> String {
 pub fn deliver_reply(
     task: &Task,
     check: &AgentCheck,
-    label: &str,
+    label_text: &str,
     reply: Option<&str>,
     host: &mut impl DispatchHost,
 ) -> Option<Delivery> {
@@ -3806,8 +4208,16 @@ pub fn deliver_reply(
             name: Some(name), ..
         } if *name != expected => Some(Delivery::NotInPane),
         AgentCheck::Running { name: None, .. } if herdr.is_none() => Some(Delivery::NotInPane),
-        AgentCheck::Running { pane, .. } => {
-            // The route was read before the save: confirm the pane still holds this agent.
+        AgentCheck::Running { pane, label, .. } => {
+            let text = delivery_text(number, label_text, reply);
+            // The route was read before the save: confirm the pane still holds this agent. A
+            // host that reads the name with the agent's state right before its send does both
+            // in that one read.
+            if herdr.is_none() {
+                if let Some(sent) = host.prompt_if_named(pane, &expected, &text) {
+                    return Some(prompt_delivery(sent));
+                }
+            }
             let healed = match host.pane_agent(pane) {
                 Ok(PaneAgent::Present { name: Some(name) }) if name == expected => false,
                 Ok(PaneAgent::Present { name: None }) => match herdr {
@@ -3820,18 +4230,23 @@ pub fn deliver_reply(
                 Ok(_) => return Some(Delivery::NotInPane),
                 Err(reason) => return Some(Delivery::Unreachable(reason)),
             };
-            let text = delivery_text(number, label, reply);
-            let delivery = match host.prompt_named(pane, &expected, &text) {
-                Ok(()) => Delivery::Sent,
-                Err(PromptError::AgentBlocked) => Delivery::AgentWaiting,
-                Err(PromptError::NotInPane) => Delivery::NotInPane,
-                Err(PromptError::Failed(reason)) => Delivery::Unreachable(reason),
-            };
-            if delivery == Delivery::Sent && herdr.is_some() && !healed {
+            let delivery = prompt_delivery(host.prompt_named(pane, &expected, &text));
+            // The route's pane list already showed a label: no pane to label.
+            if delivery == Delivery::Sent && herdr.is_some() && !healed && label.is_none() {
                 backfill_pane_label(pane, &expected, host);
             }
             Some(delivery)
         }
+    }
+}
+
+/// What a prompt's outcome means for a delivery.
+fn prompt_delivery(sent: Result<(), PromptError>) -> Delivery {
+    match sent {
+        Ok(()) => Delivery::Sent,
+        Err(PromptError::AgentBlocked) => Delivery::AgentWaiting,
+        Err(PromptError::NotInPane) => Delivery::NotInPane,
+        Err(PromptError::Failed(reason)) => Delivery::Unreachable(reason),
     }
 }
 
@@ -5231,6 +5646,9 @@ fn free_branch(
     )))
 }
 
+#[cfg(all(test, unix))]
+mod perf_tests;
+
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -5361,6 +5779,11 @@ mod tests {
         labels: Vec<(String, String)>,
         /// Workspace closes and git worktree removals, in the order they ran.
         events: Vec<&'static str>,
+        /// What fake gh says of the repository's `deleteBranchOnMerge`; unknown when unset.
+        delete_on_merge: Option<bool>,
+        /// Remote-branch checks after a merge, and the waits between them.
+        remote_checks: usize,
+        pauses: usize,
     }
 
     impl DispatchHost for FakeHost {
@@ -5626,7 +6049,16 @@ mod tests {
         }
 
         fn remote_branch_exists(&mut self, _: &Path, _: &str, _: &str) -> Result<bool, String> {
+            self.remote_checks += 1;
             Ok(true)
+        }
+
+        fn pause(&mut self, _: Duration) {
+            self.pauses += 1;
+        }
+
+        fn delete_branch_on_merge(&mut self, _: &Path) -> Option<bool> {
+            self.delete_on_merge
         }
 
         fn root_pane(&mut self, id: &str) -> Result<String, crate::dispatch::RootPaneError> {
@@ -5657,7 +6089,7 @@ mod tests {
         }
     }
 
-    fn profiles() -> (PathBuf, AgentProfiles) {
+    pub(super) fn profiles() -> (PathBuf, AgentProfiles) {
         let path = std::env::temp_dir().join(format!(
             "tsk-dispatch-profiles-{}-{}",
             std::process::id(),
@@ -8175,7 +8607,7 @@ mod tests {
     /// find nothing and moves the tab out of `session:stub` (`away`).
     /// Every call is logged to `rex.log`, one per line.
     #[cfg(unix)]
-    fn rex_stub(root: &Path, label: &str) -> PathBuf {
+    pub(super) fn rex_stub(root: &Path, label: &str) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
         let stub = root.join("rex");
         fs::write(
@@ -8250,7 +8682,7 @@ mod tests {
     /// What the stub's block runs: `foreground` in `cwd`, with these program_status states
     /// reported by it.
     #[cfg(unix)]
-    fn rex_reports(root: &Path, states: &[&str], foreground: &str, cwd: Option<&Path>) {
+    pub(super) fn rex_reports(root: &Path, states: &[&str], foreground: &str, cwd: Option<&Path>) {
         let records = states
             .iter()
             .map(|state| {
@@ -9168,7 +9600,7 @@ mod tests {
         let (route, check) = start_route_checked(&task, "you", HostKind::Rex, &mut host);
         assert_eq!(route, StartRoute::Plain);
         assert!(
-            matches!(&check, AgentCheck::Running { pane, name: Some(_) } if pane == "session:there/block:b"),
+            matches!(&check, AgentCheck::Running { pane, name: Some(_), .. } if pane == "session:there/block:b"),
             "{check:?}"
         );
         fs::write(root.join("rex.log"), "").expect("log");
@@ -10090,6 +10522,36 @@ mod tests {
         fs::remove_dir_all(path).expect("cleanup");
     }
 
+    /// A reply to a running Rex agent: the route lists the tab's blocks once and reads the
+    /// agent from that listing; the send reads the block's label and state once more, then
+    /// pastes and submits. Nine Rex calls, each needed.
+    #[cfg(unix)]
+    #[test]
+    fn a_rex_reply_lists_the_tab_once_and_checks_the_agent_once_before_the_send() {
+        let (path, profiles) = profiles();
+        let (state, id, mut host, root, _) = rex_dispatched("reply-calls", &profiles);
+        let task = state.get(id).expect("task").clone();
+        rex_reports(&root, &["idle"], "2.1.318", None);
+        fs::write(root.join("rex.log"), "").expect("log");
+        let (route, check) = start_route_checked(&task, "you", HostKind::Rex, &mut host);
+        assert_eq!(route, StartRoute::Plain);
+        let route_log = rex_log(&root);
+        let delivery = deliver_reply(&task, &check, "unblocked", Some("yes"), &mut host);
+        assert_eq!(delivery, Some(Delivery::Sent));
+        let log = rex_log(&root);
+        let count = |text: &str| log.matches(text).count();
+        assert_eq!(route_log.lines().count(), 4, "{route_log}");
+        assert_eq!(count("window ls"), 1, "{log}");
+        assert_eq!(count("block ls"), 2, "{log}");
+        assert_eq!(count("program_status"), 2, "{log}");
+        assert_eq!(count(" process"), 2, "{log}");
+        assert_eq!(count("block.event"), 1, "{log}");
+        assert_eq!(count("send-key"), 1, "{log}");
+        assert_eq!(log.lines().count(), 9, "{log}");
+        fs::remove_dir_all(root).expect("cleanup");
+        fs::remove_dir_all(path).expect("cleanup");
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_rex_reply_checks_the_block_label_again_right_before_it_sends() {
@@ -10102,8 +10564,29 @@ mod tests {
             matches!(&check, AgentCheck::Running { name: Some(_), .. }),
             "{check:?}"
         );
-        // The route's check and the delivery's first check see this task's agent; another
-        // agent takes the block over before the send.
+        // The route's check sees this task's agent; another agent takes the block over before
+        // the send. The delivery reads the label once, with the agent's status, right before
+        // it would paste: that read refuses.
+        fs::write(
+            root.join("blocks.json"),
+            r#"{"blocks":[{"block_id":"block:b","label":"t99-other","window_id":"window:w"}]}"#,
+        )
+        .expect("blocks");
+        fs::write(root.join("rex.log"), "").expect("log");
+        let delivery = deliver_reply(&task, &check, "unblocked", Some("yes"), &mut host);
+        assert_eq!(delivery, Some(Delivery::NotInPane));
+        let log = rex_log(&root);
+        assert_eq!(log.matches("block ls").count(), 1, "one check: {log}");
+        assert!(!log.contains("block.event"), "{log}");
+        assert!(!log.contains("send-key"), "{log}");
+        // A block taken over just after that read is past checking: what is read is what the
+        // paste goes to, so the label is read nowhere earlier than the send's own check.
+        fs::write(
+            root.join("blocks.json"),
+            r#"{"blocks":[{"block_id":"block:b","label":"t1-implementer","window_id":"window:w"}]}"#
+                .replace("t1-implementer", &agent_name(task.number.expect("n"), "implementer")),
+        )
+        .expect("blocks");
         fs::write(
             root.join("blocks.next"),
             r#"{"blocks":[{"block_id":"block:b","label":"t99-other","window_id":"window:w"}]}"#,
@@ -10111,11 +10594,17 @@ mod tests {
         .expect("next");
         fs::write(root.join("rex.log"), "").expect("log");
         let delivery = deliver_reply(&task, &check, "unblocked", Some("yes"), &mut host);
-        assert_eq!(delivery, Some(Delivery::NotInPane));
+        assert_eq!(delivery, Some(Delivery::Sent));
         let log = rex_log(&root);
-        assert_eq!(log.matches("block ls").count(), 2, "checked twice: {log}");
-        assert!(!log.contains("block.event"), "{log}");
-        assert!(!log.contains("send-key"), "{log}");
+        let (checked, sent) = (
+            log.find("block ls").expect("checked"),
+            log.find("block.event").expect("sent"),
+        );
+        assert!(
+            checked < sent,
+            "the check comes right before the send: {log}"
+        );
+        assert_eq!(log.matches("block ls").count(), 1, "{log}");
         fs::remove_dir_all(root).expect("cleanup");
         fs::remove_dir_all(path).expect("cleanup");
     }
@@ -11271,6 +11760,544 @@ mod tests {
         fs::remove_dir_all(path).expect("cleanup");
     }
 
+    /// A repository whose merged branches GitHub keeps needs no grace for it to delete one:
+    /// one look at the remote. A repository that deletes them, or one gh cannot say of, keeps
+    /// the bounded wait.
+    #[test]
+    fn a_merge_waits_for_github_to_delete_the_branch_only_where_it_does() {
+        let (path, profiles) = profiles();
+        let (mut state, id) = task();
+        let mut launch = FakeHost {
+            git: true,
+            ..FakeHost::default()
+        };
+        run_with_host(
+            &mut state,
+            id,
+            &profiles,
+            false,
+            HostKind::Herdr,
+            &mut launch,
+        )
+        .expect("dispatch");
+        let row = merge_row_for(&state, id);
+        for (setting, checks, pauses) in [(Some(false), 1, 0), (Some(true), 4, 3), (None, 4, 3)] {
+            let mut host = FakeHost {
+                pr: Some(pr_lookup(pr::PrState::Open, "abc")),
+                tip: Some("abc".into()),
+                delete_on_merge: setting,
+                ..FakeHost::default()
+            };
+            let outcome = pr::merge_row(&mut host, &row, MergeMethod::Squash).expect("merged");
+            assert_eq!(outcome.remote_branch_left, Some(true), "{setting:?}");
+            assert_eq!(
+                (host.remote_checks, host.pauses),
+                (checks, pauses),
+                "{setting:?}"
+            );
+        }
+        fs::remove_dir_all(path).expect("cleanup");
+    }
+
+    /// `git` in `dir`, which must succeed; its trimmed stdout.
+    #[cfg(unix)]
+    fn git_ok(dir: &Path, args: &[&str]) -> String {
+        let output = Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(["-c", "user.email=t@t", "-c", "user.name=t"])
+            .args(args)
+            .output()
+            .expect("git");
+        assert!(output.status.success(), "{args:?}: {output:?}");
+        String::from_utf8_lossy(&output.stdout).trim().to_string()
+    }
+
+    /// A real repository with a bare `origin`, a dispatch worktree whose branch holds one
+    /// pushed commit (only GitHub's word says it merged, as after a squash), the task with
+    /// its record, and a fake `gh` that logs each call to `gh.log`: its PR is open until
+    /// `gh pr merge` runs, and the repository keeps merged branches.
+    #[cfg(unix)]
+    fn merged_by_gh(name: &str) -> (PathBuf, PathBuf, DomainState, Uuid, SystemDispatchHost) {
+        let root = std::env::temp_dir().join(format!(
+            "tsk-dispatch-merge-{name}-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let (origin, project) = (root.join("origin.git"), root.join("repo"));
+        fs::create_dir_all(&origin).expect("origin");
+        fs::create_dir_all(&project).expect("project");
+        git_ok(&origin, &["init", "-q", "--bare", "-b", "main"]);
+        git_ok(&project, &["init", "-q", "-b", "main"]);
+        git_ok(&project, &["commit", "-q", "--allow-empty", "-m", "init"]);
+        git_ok(
+            &project,
+            &["remote", "add", "origin", &origin.to_string_lossy()],
+        );
+        git_ok(&project, &["push", "-q", "-u", "origin", "main"]);
+        let mut state = DomainState::new();
+        let id = state
+            .create_assigned(
+                "Merge me",
+                None,
+                TaskScope::Project {
+                    path: project.to_string_lossy().into_owned(),
+                },
+                ProvenanceOrigin::Manual,
+                None,
+                Some("implementer".into()),
+            )
+            .expect("task");
+        state.assign_numbers_for_persistence();
+        let branch = "tsk/t1-merge-me".to_string();
+        let worktree = root
+            .join("worktrees/repo")
+            .join(herdr_worktree_directory(&branch));
+        git_ok(
+            &project,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                &branch,
+                &worktree.to_string_lossy(),
+                "origin/main",
+            ],
+        );
+        git_ok(&worktree, &["commit", "-q", "--allow-empty", "-m", "work"]);
+        git_ok(&worktree, &["push", "-q", "origin", &branch]);
+        let tip = git_ok(&worktree, &["rev-parse", "HEAD"]);
+        // Nothing fetched yet: a fetch by the cleanup would leave FETCH_HEAD behind.
+        let _ = fs::remove_file(project.join(".git/FETCH_HEAD"));
+        state
+            .record_dispatch(
+                id,
+                Dispatch {
+                    argv: vec!["runner".into()],
+                    worktree: worktree.to_string_lossy().into_owned(),
+                    branch,
+                    base: Some("origin/main".into()),
+                    base_ref: Some("refs/remotes/origin/main".into()),
+                    base_commit: None,
+                    base_remote: Some("origin".into()),
+                    host: AgentHost::Herdr,
+                    session: "w1".into(),
+                    at: SystemTime::now(),
+                    cleaned: false,
+                },
+            )
+            .expect("record");
+        let gh = root.join("gh");
+        crate::test_stub::write_stub(
+            &gh,
+            format!(
+                "#!/bin/sh\ndir=\"$(dirname \"$0\")\"\nprintf '%s\\n' \"$*\" >> \"$dir/gh.log\"\n\
+                 case \"$1 $2\" in\n\
+                 'pr view') if [ -e \"$dir/merged\" ]; then state=MERGED; else state=OPEN; fi; \
+                 printf '{{\"number\":42,\"url\":\"u\",\"state\":\"%s\",\"headRefOid\":\"{tip}\",\
+                 \"baseRefName\":\"main\"}}' \"$state\" ;;\n\
+                 'pr merge') touch \"$dir/merged\" ;;\n\
+                 'repo view') printf '{{\"deleteBranchOnMerge\":false}}' ;;\n\
+                 *) exit 1 ;;\n\
+                 esac\n"
+            ),
+            0o755,
+        );
+        let host = SystemDispatchHost::in_state_dir(root.join("state")).with_gh(&gh);
+        (root, project, state, id, host)
+    }
+
+    #[cfg(unix)]
+    fn merge_it(state: &DomainState, id: Uuid, project: &Path, host: &mut SystemDispatchHost) {
+        let row = MergeRow {
+            task_id: id,
+            number: 1,
+            project: project.to_path_buf(),
+            record: state
+                .get(id)
+                .and_then(|task| task.dispatch.clone())
+                .expect("record"),
+        };
+        let outcome = pr::merge_row(host, &row, MergeMethod::Squash).expect("merged");
+        assert_eq!(
+            outcome.remote_branch_left,
+            Some(true),
+            "the branch stays on origin"
+        );
+    }
+
+    /// `--merge` then cleanup, as `tsk clean T12 --merge` runs them: the merge already saw the
+    /// PR merged, so the cleanup asks gh nothing and fetches nothing, still checks the worktree
+    /// for uncommitted work, and deletes the branch only at the merged head.
+    #[cfg(unix)]
+    #[test]
+    fn a_cleanup_after_a_merge_reuses_the_merged_pr_and_still_checks_the_worktree() {
+        let (root, project, mut state, id, mut host) = merged_by_gh("reuse");
+        merge_it(&state, id, &project, &mut host);
+        let log = fs::read_to_string(root.join("gh.log")).expect("gh log");
+        assert_eq!(log.matches("pr view").count(), 2, "{log}");
+        assert_eq!(log.matches("repo view").count(), 1, "{log}");
+        assert_eq!(log.matches("pr merge").count(), 1, "{log}");
+
+        // Uncommitted work refuses, whatever the merge said.
+        let record = state
+            .get(id)
+            .and_then(|task| task.dispatch.clone())
+            .expect("record");
+        let worktree = PathBuf::from(&record.worktree);
+        fs::write(worktree.join("notes.txt"), "draft").expect("draft");
+        assert_eq!(
+            clean_with_host(&mut state, id, HostKind::Standalone, &mut host)
+                .expect_err("dirty")
+                .code(),
+            CleanupError::DirtyWorktree.code()
+        );
+        assert!(worktree.exists());
+
+        fs::remove_file(worktree.join("notes.txt")).expect("tidy");
+        let result =
+            clean_with_host(&mut state, id, HostKind::Standalone, &mut host).expect("cleaned");
+        assert_eq!(result.worktree, WorktreeCleanup::Removed);
+        assert_eq!(result.branch, BranchCleanup::Removed);
+        assert!(!worktree.exists());
+        let log = fs::read_to_string(root.join("gh.log")).expect("gh log");
+        assert_eq!(log.matches("pr view").count(), 2, "no third lookup: {log}");
+        assert!(
+            !project.join(".git/FETCH_HEAD").exists(),
+            "the cleanup fetched nothing"
+        );
+        let branches = git_ok(&project, &["branch", "--list", &record.branch]);
+        assert!(branches.is_empty(), "{branches}");
+        fs::remove_dir_all(root).expect("cleanup");
+    }
+
+    /// A commit added to the branch after the merge is never deleted: the cleanup compares the
+    /// branch with the merged head and keeps it.
+    #[cfg(unix)]
+    #[test]
+    fn a_commit_added_after_the_merge_keeps_the_branch() {
+        let (root, project, mut state, id, mut host) = merged_by_gh("race");
+        merge_it(&state, id, &project, &mut host);
+        let record = state
+            .get(id)
+            .and_then(|task| task.dispatch.clone())
+            .expect("record");
+        let worktree = PathBuf::from(&record.worktree);
+        git_ok(&worktree, &["commit", "-q", "--allow-empty", "-m", "late"]);
+        let late = git_ok(&worktree, &["rev-parse", "HEAD"]);
+        let result =
+            clean_with_host(&mut state, id, HostKind::Standalone, &mut host).expect("cleaned");
+        assert_eq!(result.branch, BranchCleanup::Kept);
+        assert_eq!(
+            result.branch_reason,
+            Some(BranchRetentionReason::PrMergedNewerCommits)
+        );
+        assert_eq!(
+            git_ok(
+                &project,
+                &["rev-parse", &format!("refs/heads/{}", record.branch)]
+            ),
+            late
+        );
+        fs::remove_dir_all(root).expect("cleanup");
+    }
+
+    /// The branch deletion is pinned to the tip it checked: a branch that moved since is kept.
+    #[cfg(unix)]
+    #[test]
+    fn a_branch_deleted_at_its_checked_tip_survives_a_commit_made_since() {
+        let (root, project, state, id, _) = merged_by_gh("pinned");
+        let record = state
+            .get(id)
+            .and_then(|task| task.dispatch.clone())
+            .expect("record");
+        let reference = format!("refs/heads/{}", record.branch);
+        let checked = git_ok(&project, &["rev-parse", &reference]);
+        git_ok(
+            &PathBuf::from(&record.worktree),
+            &["commit", "-q", "--allow-empty", "-m", "late"],
+        );
+        let late = git_ok(&project, &["rev-parse", &reference]);
+        assert_eq!(
+            delete_exact_tip(&project, &reference, &checked).expect("answered"),
+            BranchDeletion::Kept(BranchRetentionReason::Advanced)
+        );
+        assert_eq!(git_ok(&project, &["rev-parse", &reference]), late);
+        // At the tip it has now, it goes.
+        assert_eq!(
+            delete_exact_tip(&project, &reference, &late).expect("answered"),
+            BranchDeletion::Removed
+        );
+        fs::remove_dir_all(root).expect("cleanup");
+    }
+
+    #[test]
+    fn a_batch_probe_is_asked_once_and_a_failed_one_again() {
+        let probes = RepoProbeCache::default();
+        let asked = std::cell::Cell::new(0);
+        let ask = |answer: Result<bool, String>| {
+            asked.set(asked.get() + 1);
+            answer
+        };
+        let repo = Path::new("/repos/app");
+        assert_eq!(
+            probes.git_repo(repo, || ask(Err("timed out".into()))),
+            Err("timed out".into())
+        );
+        assert_eq!(probes.git_repo(repo, || ask(Ok(true))), Ok(true));
+        assert_eq!(probes.git_repo(repo, || ask(Ok(false))), Ok(true));
+        assert_eq!(asked.get(), 2, "the failure was not kept; the answer was");
+        // Another repository, or another base ref, is its own question.
+        assert_eq!(
+            probes.git_repo(Path::new("/repos/web"), || ask(Ok(false))),
+            Ok(false)
+        );
+        assert_eq!(
+            probes.base_ref(repo, "refs/remotes/origin/main", || ask(Ok(true))),
+            Ok(true)
+        );
+        assert_eq!(
+            probes.base_ref(repo, "refs/remotes/origin/dev", || ask(Ok(false))),
+            Ok(false)
+        );
+        assert_eq!(
+            probes.base_ref(repo, "refs/remotes/origin/main", || ask(Ok(false))),
+            Ok(true)
+        );
+        assert_eq!(asked.get(), 5);
+        // A clone shares the answers: every worker of one batch reuses them.
+        assert_eq!(probes.clone().git_repo(repo, || ask(Ok(false))), Ok(true));
+        assert_eq!(asked.get(), 5);
+    }
+
+    /// Distinct repositories run side by side on at most four threads; the tasks of one
+    /// repository never overlap and keep their order, even under two project paths in it.
+    #[cfg(unix)]
+    #[test]
+    fn a_batch_runs_repositories_side_by_side_and_each_repository_in_order() {
+        use std::sync::atomic::AtomicUsize;
+        use std::sync::Mutex;
+        let root = std::env::temp_dir().join(format!(
+            "tsk-dispatch-per-repo-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        // Six plain folders (each its own repository), and one git repository named twice:
+        // by its root and by a subfolder.
+        let mut projects = (0..6)
+            .map(|index| root.join(format!("folder{index}")))
+            .collect::<Vec<_>>();
+        for project in &projects {
+            fs::create_dir_all(project).expect("folder");
+        }
+        let repo = root.join("repo");
+        fs::create_dir_all(repo.join("sub")).expect("repo");
+        git_ok(&repo, &["init", "-q", "-b", "main"]);
+        projects.push(repo.clone());
+        projects.push(repo.join("sub"));
+        let items = projects
+            .iter()
+            .flat_map(|project| (0..3).map(move |step| (project.clone(), step)))
+            .collect::<Vec<_>>();
+        let (active, most) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        // Each task waits, up to one shared deadline, for a second one to run beside it: a
+        // slow machine still shows the overlap, and a serial run fails within seconds.
+        let overlap_by = Instant::now() + Duration::from_secs(5);
+        let ran: Mutex<Vec<(PathBuf, usize, std::thread::ThreadId, bool)>> = Mutex::new(Vec::new());
+        per_repository(
+            items,
+            |(project, _)| project.clone(),
+            &(),
+            |(project, step), _| {
+                let now = active.fetch_add(1, Ordering::SeqCst) + 1;
+                most.fetch_max(now, Ordering::SeqCst);
+                let thread = std::thread::current().id();
+                ran.lock()
+                    .unwrap()
+                    .push((project.clone(), step, thread, true));
+                while most.load(Ordering::SeqCst) < 2 && Instant::now() < overlap_by {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                std::thread::sleep(Duration::from_millis(5));
+                ran.lock().unwrap().push((project, step, thread, false));
+                active.fetch_sub(1, Ordering::SeqCst);
+            },
+        );
+        let ran = ran.into_inner().unwrap();
+        assert_eq!(ran.len(), projects.len() * 3 * 2);
+        let most = most.load(Ordering::SeqCst);
+        assert!((2..=BATCH_WORKERS).contains(&most), "{most} at once");
+        // Within the git repository, under both its paths: one at a time, in order.
+        let mut open = 0;
+        let mut order = Vec::new();
+        for (project, step, _, start) in &ran {
+            if !project.starts_with(&repo) {
+                continue;
+            }
+            if *start {
+                open += 1;
+                order.push((project.clone(), *step));
+            } else {
+                open -= 1;
+            }
+            assert!(open <= 1, "two tasks of one repository overlapped: {ran:?}");
+        }
+        let expected = [repo.clone(), repo.join("sub")]
+            .into_iter()
+            .flat_map(|project| (0..3).map(move |step| (project.clone(), step)))
+            .collect::<Vec<_>>();
+        assert_eq!(order, expected);
+        let threads = ran
+            .iter()
+            .map(|(_, _, thread, _)| *thread)
+            .collect::<std::collections::HashSet<_>>();
+        assert!(threads.len() > 1, "one thread ran every repository");
+
+        // One repository: in order, on the calling thread.
+        let calling = std::thread::current().id();
+        let seen = Mutex::new(Vec::new());
+        per_repository(
+            vec![1, 2, 3],
+            |_| repo.clone(),
+            &(),
+            |item, _| {
+                seen.lock()
+                    .unwrap()
+                    .push((item, std::thread::current().id()))
+            },
+        );
+        assert_eq!(
+            seen.into_inner().unwrap(),
+            [(1, calling), (2, calling), (3, calling)]
+        );
+        fs::remove_dir_all(root).expect("cleanup");
+    }
+
+    /// A repository with `count` dispatch worktrees made by hand, each on a branch at `main`,
+    /// and their tasks.
+    #[cfg(unix)]
+    fn hand_dispatched(
+        root: &Path,
+        name: &str,
+        count: usize,
+        state: &mut DomainState,
+    ) -> Vec<Uuid> {
+        let project = root.join(name);
+        fs::create_dir_all(&project).expect("project");
+        git_ok(&project, &["init", "-q", "-b", "main"]);
+        git_ok(&project, &["commit", "-q", "--allow-empty", "-m", "init"]);
+        (0..count)
+            .map(|index| {
+                let id = state
+                    .create_assigned(
+                        format!("Batch {index}"),
+                        None,
+                        TaskScope::Project {
+                            path: project.to_string_lossy().into_owned(),
+                        },
+                        ProvenanceOrigin::Manual,
+                        None,
+                        Some("implementer".into()),
+                    )
+                    .expect("task");
+                let branch = format!("tsk/{name}-{index}");
+                let worktree = root
+                    .join("worktrees")
+                    .join(name)
+                    .join(herdr_worktree_directory(&branch));
+                git_ok(
+                    &project,
+                    &[
+                        "worktree",
+                        "add",
+                        "-q",
+                        "-b",
+                        &branch,
+                        &worktree.to_string_lossy(),
+                    ],
+                );
+                state
+                    .record_dispatch(
+                        id,
+                        Dispatch {
+                            argv: vec!["runner".into()],
+                            worktree: worktree.to_string_lossy().into_owned(),
+                            branch,
+                            base: Some("main".into()),
+                            base_ref: Some("refs/heads/main".into()),
+                            base_commit: None,
+                            base_remote: None,
+                            host: AgentHost::Herdr,
+                            session: format!("w-{name}-{index}"),
+                            at: SystemTime::now(),
+                            cleaned: false,
+                        },
+                    )
+                    .expect("record");
+                id
+            })
+            .collect()
+    }
+
+    /// A bulk cleanup over two repositories, with the batch's shared probes and its repositories
+    /// side by side: every row still reads its worktree's status right before removing it, so
+    /// the one holding work stays, and every other row removes its worktree and merged branch.
+    #[cfg(unix)]
+    #[test]
+    fn a_bulk_cleanup_checks_every_worktree_for_work_however_it_batches() {
+        let root = std::env::temp_dir().join(format!(
+            "tsk-dispatch-bulk-clean-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let mut state = DomainState::new();
+        let mut ids = hand_dispatched(&root, "one", 3, &mut state);
+        ids.extend(hand_dispatched(&root, "two", 3, &mut state));
+        state.assign_numbers_for_persistence();
+        let dirty = [ids[1], ids[5]];
+        for id in dirty {
+            let record = state
+                .get(id)
+                .and_then(|task| task.dispatch.clone())
+                .expect("record");
+            fs::write(Path::new(&record.worktree).join("draft.txt"), "work").expect("draft");
+        }
+        let plan = ids
+            .iter()
+            .map(|id| cleanup_plan(&state, *id, CleanupRefs::Fetch).expect("plan"))
+            .collect::<Vec<_>>();
+        let job = CleanupJob::new(plan.len());
+        let mut host = SystemDispatchHost::in_state_dir(root.join("state"));
+        host.begin_cleanup(job.clone(), plan.clone(), HostKind::Standalone);
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let rows = loop {
+            assert!(Instant::now() < deadline, "the cleanup never settled");
+            if let Some((rows, true)) = job.snapshot() {
+                break rows;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        for ((row, id), planned) in rows.iter().zip(&ids).zip(&plan) {
+            let worktree = Path::new(&planned.record.worktree);
+            if dirty.contains(id) {
+                assert!(
+                    matches!(row, CleanupSlot::Done(Err(CleanupError::DirtyWorktree))),
+                    "{row:?}"
+                );
+                assert!(worktree.join("draft.txt").exists());
+            } else {
+                let CleanupSlot::Done(Ok(result)) = row else {
+                    panic!("{row:?}");
+                };
+                assert_eq!(result.worktree, WorktreeCleanup::Removed);
+                assert_eq!(result.branch, BranchCleanup::Removed);
+                assert!(!worktree.exists());
+            }
+        }
+        fs::remove_dir_all(root).expect("cleanup");
+    }
+
     #[test]
     fn a_merge_refuses_before_gh_merge_unless_an_open_pr_heads_the_local_tip() {
         let (path, profiles) = profiles();
@@ -12311,6 +13338,8 @@ mod herdr_restart_tests {
         renames: Vec<String>,
         labels: Vec<String>,
         prompts: Vec<String>,
+        /// `pane get` reads of the pane's label and cwd.
+        anchor_reads: usize,
     }
 
     impl DispatchHost for Pane {
@@ -12339,6 +13368,7 @@ mod herdr_restart_tests {
             })
         }
         fn pane_anchor(&mut self, _: &str) -> Result<PaneAnchor, String> {
+            self.anchor_reads += 1;
             Ok(self.anchor.clone())
         }
         fn rename_agent(&mut self, _: &str, name: &str) -> Result<(), RenameError> {
@@ -12416,7 +13446,63 @@ mod herdr_restart_tests {
         AgentCheck::Running {
             pane: "w2:p1".into(),
             name: None,
+            label: None,
         }
+    }
+
+    /// The route's pane list shows the pane's label: the send reads no label again, so a
+    /// Herdr reply costs the pane list, two agent reads and the prompt. A pane the route saw
+    /// unlabelled is read fresh before it is labelled, as before.
+    #[test]
+    fn a_reply_to_a_pane_the_route_saw_labelled_reads_its_label_no_more() {
+        let scratch = Scratch::new();
+        let task = dispatched(&scratch.worktree(), AgentHost::Herdr);
+        let running = |label: Option<String>| AgentCheck::Running {
+            pane: "w2:p1".into(),
+            name: Some(expected(&task)),
+            label,
+        };
+        for seen in [Some(expected(&task)), Some("my label".to_string())] {
+            let mut host = Pane {
+                agent: Some(Some(expected(&task))),
+                ..Pane::default()
+            };
+            let delivery = deliver_reply(&task, &running(seen), "unblocked", None, &mut host);
+            assert_eq!(delivery, Some(Delivery::Sent));
+            assert_eq!(host.prompts.len(), 1);
+            assert_eq!(host.anchor_reads, 0, "no label read");
+            assert!(host.labels.is_empty(), "a labelled pane keeps its label");
+        }
+        let mut host = Pane {
+            agent: Some(Some(expected(&task))),
+            ..Pane::default()
+        };
+        let delivery = deliver_reply(&task, &running(None), "unblocked", None, &mut host);
+        assert_eq!(delivery, Some(Delivery::Sent));
+        assert_eq!(host.anchor_reads, 1, "read fresh before labelling");
+        assert_eq!(host.labels, [expected(&task)]);
+    }
+
+    #[test]
+    fn a_herdr_pane_list_gives_the_agent_pane_with_its_label() {
+        let list = serde_json::json!({"result": {"panes": [
+            {"pane_id": "w1:p1", "label": ""},
+            {"pane_id": "w1:p2", "label": "t1-claude"},
+        ]}});
+        assert_eq!(
+            herdr_agent_pane_labelled(&list, Some("t1-claude")),
+            Some(("w1:p2".into(), Some("t1-claude".into())))
+        );
+        // No pane carries the name: the root pane, whose empty label is none.
+        assert_eq!(
+            herdr_agent_pane_labelled(&list, Some("t2-claude")),
+            Some(("w1:p1".into(), None))
+        );
+        assert_eq!(herdr_agent_pane(&list, None), Some("w1:p1".into()));
+        assert_eq!(
+            herdr_agent_pane_labelled(&serde_json::json!({"result": {"panes": []}}), None),
+            None
+        );
     }
 
     #[test]
@@ -12529,6 +13615,7 @@ mod herdr_restart_tests {
         let other = AgentCheck::Running {
             pane: "w2:p1".into(),
             name: Some("t99-other".into()),
+            label: None,
         };
         let mut host = restored(&task, &worktree);
         assert_eq!(
@@ -12549,6 +13636,7 @@ mod herdr_restart_tests {
             let check = AgentCheck::Running {
                 pane: "w2:p1".into(),
                 name: check_name,
+                label: None,
             };
             let mut host = restored(&task, &worktree);
             assert_eq!(
@@ -12567,6 +13655,7 @@ mod herdr_restart_tests {
         let named = AgentCheck::Running {
             pane: "w2:p1".into(),
             name: Some(expected(&task)),
+            label: None,
         };
         for (label, written) in [
             (None, vec![expected(&task)]),

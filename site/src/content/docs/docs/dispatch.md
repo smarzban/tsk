@@ -256,7 +256,7 @@ Cleanup closes the dispatch's Herdr workspace or Rex tab and removes its worktre
 
 In Rex, cleanup removes only a worktree Git lists at the recorded path, inside the folder dispatch names for the branch. It deletes the branch only when merged into the recorded base:
 
-- It fetches the base first, so a merge on GitHub counts without a local pull.
+- It fetches the base first, so a merge on GitHub counts without a local pull. Right after `m` or `--merge`, it reuses the merge's pull request check and skips the fetch.
 - A squash or rebase merge leaves no Git ancestry, so with `gh` logged in, cleanup asks GitHub. It deletes the branch only when the pull request merged into the recorded base and its head is exactly the local branch tip.
 - Otherwise it keeps the branch and says why: not merged, fetch failed, base gone, or branch checked out elsewhere.
 

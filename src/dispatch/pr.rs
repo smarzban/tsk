@@ -22,10 +22,10 @@ const GH_VIEW_TIMEOUT: Duration = Duration::from_secs(20);
 const GH_MERGE_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Longest one row of a board `m` can take: the lookup, the merge, the lookup confirming it,
-/// and the remote-branch checks with their waits. A quit waits this long per merging row,
-/// then for cleanup.
+/// the repository's branch-deletion setting, and the remote-branch checks with their waits. A
+/// quit waits this long per merging row, then for cleanup.
 pub const MERGE_ROW_BOUND: Duration = Duration::from_secs(
-    2 * GH_VIEW_TIMEOUT.as_secs()
+    3 * GH_VIEW_TIMEOUT.as_secs()
         + GH_MERGE_TIMEOUT.as_secs()
         + (REMOTE_DELETE_WAITS.len() as u64 + 1) * crate::git_base::NETWORK_TIMEOUT.as_secs()
         + 2,
@@ -295,6 +295,7 @@ pub fn merge_row(
         Ok(None) => return Err(MergeError::NotMergedYet("no pull request".into())),
         Err(error) => return Err(MergeError::NotMergedYet(error.message())),
     };
+    host.note_merged(project, &record.branch, &pr);
     let remote_branch_left = record
         .base_remote
         .as_deref()
@@ -316,7 +317,8 @@ const REMOTE_DELETE_WAITS: [Duration; 3] = [
 ];
 
 /// Whether the merged PR's branch is still on `remote`: asked again over a short grace while
-/// it still is, so a branch GitHub deletes on merge reads as deleted. `None`: unknown.
+/// it still is, so a branch GitHub deletes on merge reads as deleted. A repository GitHub says
+/// never deletes merged branches needs no grace: the first answer stands. `None`: unknown.
 fn remote_branch_after_merge(
     host: &mut impl DispatchHost,
     project: &Path,
@@ -324,6 +326,9 @@ fn remote_branch_after_merge(
     branch: &str,
 ) -> Option<bool> {
     let mut left = host.remote_branch_exists(project, remote, branch).ok()?;
+    if left && host.delete_branch_on_merge(project) == Some(false) {
+        return Some(true);
+    }
     for wait in REMOTE_DELETE_WAITS {
         if !left {
             break;
@@ -633,6 +638,33 @@ pub(super) fn system_merge_pull_request(
     Err(gh_message(&output.stderr))
 }
 
+/// `gh repo view --json deleteBranchOnMerge` for `project`'s repository: `None` when gh is
+/// missing, fails, or answers anything but a boolean.
+pub(super) fn system_delete_branch_on_merge(program: &Path, project: &Path) -> Option<bool> {
+    if !gh_available(program) {
+        return None;
+    }
+    let output = gh(
+        program,
+        project,
+        &["repo", "view", "--json", "deleteBranchOnMerge"],
+        GH_VIEW_TIMEOUT,
+    )
+    .ok()?;
+    delete_branch_on_merge_outcome(output.status.success(), &output.stdout)
+}
+
+/// `gh repo view --json deleteBranchOnMerge` output, read.
+pub fn delete_branch_on_merge_outcome(success: bool, stdout: &[u8]) -> Option<bool> {
+    if !success {
+        return None;
+    }
+    serde_json::from_slice::<Value>(stdout)
+        .ok()?
+        .get("deleteBranchOnMerge")?
+        .as_bool()
+}
+
 /// Whether `branch` is still on `remote`, asked over the network under the fetch bound.
 pub(super) fn system_remote_branch_exists(
     project: &Path,
@@ -754,6 +786,26 @@ mod tests {
                 "GraphQL: something broke more".into()
             ))
         );
+    }
+
+    #[test]
+    fn repo_view_output_reads_delete_branch_on_merge() {
+        assert_eq!(
+            delete_branch_on_merge_outcome(true, br#"{"deleteBranchOnMerge":false}"#),
+            Some(false)
+        );
+        assert_eq!(
+            delete_branch_on_merge_outcome(true, br#"{"deleteBranchOnMerge":true}"#),
+            Some(true)
+        );
+        for (success, stdout) in [
+            (false, &br#"{"deleteBranchOnMerge":false}"#[..]),
+            (true, b"{}"),
+            (true, br#"{"deleteBranchOnMerge":null}"#),
+            (true, b"not json"),
+        ] {
+            assert_eq!(delete_branch_on_merge_outcome(success, stdout), None);
+        }
     }
 
     fn record(base_ref: &str, remote: Option<&str>) -> Dispatch {
