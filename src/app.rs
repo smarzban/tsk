@@ -2346,15 +2346,22 @@ fn land_cleanup_check_on(
         && surface_unchanged
         && board.cleanup_prompt().is_none()
         && match &check.what {
+            // A mark or an archived focus would turn the landing `ctrl+d` into a plain done.
             CleanupCheckFor::Cursor(id) => {
-                !board.bulk_verb_active() && board.selected_id() == Some(*id)
+                !board.bulk_verb_active()
+                    && !board.focus_is_archived()
+                    && board.selected_id() == Some(*id)
             }
             CleanupCheckFor::Marked(targets) => {
                 board.bulk_verb_active() && &cleanup_targets(domain, board) == targets
             }
-            CleanupCheckFor::Approve(id) => domain
-                .get(*id)
-                .is_some_and(|task| task.status == HumanStatus::Review),
+            CleanupCheckFor::Approve(id) => {
+                !board.bulk_verb_active()
+                    && !board.focus_is_archived()
+                    && domain
+                        .get(*id)
+                        .is_some_and(|task| task.status == HumanStatus::Review)
+            }
         };
     if !current {
         board.set_message(CLEANUP_CHECK_STALE);
@@ -16556,6 +16563,98 @@ mod quick_assign_tests {
         let round = task.past_blocks.last().expect("closed round");
         assert_eq!(round.resolution, Some(crate::domain::Resolution::Approved));
         assert_eq!(host.prompts, [], "approving never sends");
+    }
+
+    /// A mark made while an approval's worktree check runs drops the check: the landing must
+    /// not fall through to a plain approve that skips the cleanup card.
+    #[test]
+    fn approving_then_marking_a_task_before_the_worktree_check_lands_completes_nothing() {
+        let temp = Temp::new("review-approve-marked", &["builder"]);
+        let (mut domain, mut model, ids) = board(&temp, &["review me"]);
+        let worktree = temp.dir.join("worktree");
+        std::fs::create_dir_all(&worktree).expect("worktree");
+        domain
+            .assign(ids[0], Some("builder".into()))
+            .expect("assign builder");
+        temp.store.reload_merge_save(&mut domain).expect("save");
+        domain
+            .record_dispatch(
+                ids[0],
+                crate::domain::Dispatch {
+                    argv: vec!["true".into()],
+                    worktree: worktree.to_string_lossy().into_owned(),
+                    branch: "tsk/earlier".into(),
+                    base: Some("main".into()),
+                    base_ref: None,
+                    base_commit: None,
+                    base_remote: None,
+                    host: crate::domain::AgentHost::Herdr,
+                    session: "w0".into(),
+                    at: std::time::SystemTime::now(),
+                    cleaned: false,
+                },
+            )
+            .expect("record the launch");
+        temp.store.reload_merge_save(&mut domain).expect("save");
+        model.sync_from_domain(&domain);
+        review_page(&temp, &mut domain, &mut model, ids[0], &["tests pass"]);
+        let mut host = fake_host(&temp);
+        host.cleanup = true;
+        host.held_inspections = Some(Vec::new());
+        agent_running(&domain, &mut host, ids[0]);
+        apply_intent(&mut domain, &mut model, BoardIntent::BeginReply, None).expect("r");
+        apply_intent(
+            &mut domain,
+            &mut model,
+            BoardIntent::EditInsertText("ship it".into()),
+            None,
+        )
+        .expect("type");
+        handle(
+            &temp,
+            &mut domain,
+            &mut model,
+            BoardIntent::ReplyApprove,
+            &mut host,
+        );
+        assert!(model.cleanup_prompt().is_none());
+        assert_eq!(model.message(), Some("checking T1's worktree…"));
+        assert!(model.reply_task_id().is_none(), "the feedback is stored");
+        let saved = temp.store.load().expect("reload");
+        assert_eq!(saved.get(ids[0]).expect("task").status, HumanStatus::Review);
+
+        // Back on the list by a route other than `Esc` (which cancels the check), with a task
+        // marked. Leaving the page already changes the surface the check was taken on, so
+        // pin the check to the marked list to reach the landing's own mark guard.
+        apply_intent(&mut domain, &mut model, BoardIntent::CloseLayer, None).expect("list");
+        apply_intent(&mut domain, &mut model, BoardIntent::ToggleMarkMode, None)
+            .expect("mark mode");
+        apply_intent(&mut domain, &mut model, BoardIntent::MarkToggle, None).expect("mark");
+        assert!(model.bulk_verb_active(), "a task is marked");
+        host.land_inspections();
+        let mut check = model.take_landed_cleanup_check().expect("the check landed");
+        check.surface = (model.input_mode(), model.popup());
+        model.begin_cleanup_check(check);
+        let mut recovery = SaveRecovery::new();
+        super::board_background_step(
+            &temp.store,
+            &mut domain,
+            &mut model,
+            &mut recovery,
+            HostKind::Herdr,
+            &mut host,
+            &mut |_| {},
+        )
+        .expect("loop step");
+        assert!(model.cleanup_prompt().is_none());
+        assert_eq!(
+            model.message(),
+            Some("cleanup check dropped · ctrl+d again")
+        );
+        let saved = temp.store.load().expect("reload");
+        let task = saved.get(ids[0]).expect("task");
+        assert_eq!(task.status, HumanStatus::Review, "nothing is approved");
+        assert!(!task.dispatch.as_ref().expect("record").cleaned);
     }
 
     /// Approving waits on the worktree check like `ctrl+d`: the feedback is stored at once, and
