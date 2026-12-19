@@ -322,6 +322,7 @@ fn verb_help_needs_no_home() {
         "steps",
         "checks",
         "list",
+        "watch",
         "status",
         "reply",
         "dispatch",

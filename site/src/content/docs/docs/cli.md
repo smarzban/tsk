@@ -25,6 +25,7 @@ tsk list
 | `tsk capture [--state-dir <dir>]` | Open [quick capture](/docs/capture/); saving or discarding exits. Any other argument is a usage error, exit 2 |
 | [`tsk add`](#add) | Add a task, or every task in a JSON plan |
 | [`tsk list`](#list) | Read tasks |
+| [`tsk watch`](#watch) | Wait until matching tasks change |
 | [`tsk status`](#status) | Set a task's status, block it, or put it up for review |
 | [`tsk edit`](#edit) | Change a task's title, notes, assignee, thread, base, due date, after list, or who its block or review waits on |
 | [`tsk steps`](#steps) | Add, toggle, rename, move, or remove a step |
@@ -78,7 +79,7 @@ Rows the board paints as `N1`, `N2`… are notices: starter tasks and release no
 | `--desk` | The desk |
 | `-p <name>`, `--project <name>` | The project with that [title](/docs/board/#project-titles), else the one project on the board with that basename, ignoring case |
 | `-p <path>` | An existing absolute directory (`/…`, `~/…`, `C:\…`, `~\…`) |
-| `--all` (`list` only) | Every project and the desk |
+| `--all` (`list` and `watch` only) | Every project and the desk |
 
 - A bare name for `add` must match exactly one project the board knows: one with tasks, an archived one, or the repository you are in. Otherwise it refuses with `unknown-project`.
 - Only an absolute path to an existing directory creates a new project. Relative and missing paths refuse.
@@ -340,6 +341,73 @@ Times such as `at` are `[seconds, nanoseconds]` since the Unix epoch.
 | `cleaned` | `outcome`: `removed`, `branch_kept`, or `missing` |
 | `on_set` | `on_from` and `on_to`, shaped like a block's `on` |
 | `edited` | `fields`: any of `title`, `notes`, `thread`, `project`, `after`, `due` |
+
+## watch
+
+Waits until a task that a `tsk list` filter matches changes, then prints what changed and exits. An agent waits on it instead of running `tsk list` again and again.
+
+```text
+tsk watch --once [-p <project> | --desk | --all] [--thread <name> | --no-thread] [--assignee <name>] [--open | --ready | --done | --archived] [--status <list>] [--needs-you | --in-motion] [--on <who>] [-q <words>] [--immediate] [--timeout <secs>] [--interval-ms <ms>] [--json] [--compact] [--fields <keys>] [--state-dir <dir>]
+tsk watch --once <task>... [--status <list>] [--needs-you | --in-motion] [--on <who>] [-q <words>] [--immediate] [--timeout <secs>] [--interval-ms <ms>] [--json] [--compact] [--fields <keys>] [--state-dir <dir>]
+```
+
+The [scope](#scope) and filter flags pick tasks exactly as in [list](#list). With task addresses it watches only those tasks, and `--status`, `--needs-you`, `--in-motion`, `--on`, or `-q` narrow them.
+
+| Flag | Meaning |
+| --- | --- |
+| `--once` | Required. Print the first change, then exit |
+| `--immediate` | If tasks already match, print them at once as `matched` instead of waiting. With a task address it needs a filter |
+| `--timeout <secs>` | Give up after this many seconds, `0` to `3600`. Default `240` |
+| `--interval-ms <ms>` | Check the board every `ms`, `1` to `1000`. By default checks start 100 ms apart and slow to one a second while the board is quiet |
+| `--json` | One JSON object instead of text |
+| `--compact`, `--fields <keys>` | With `--json`: shape each task as [short output](#short-output) does. `change` is always kept |
+
+The default timeout of 240 seconds ends a wait inside a five-minute prompt cache. Pass `--timeout 600` or more for a longer cache.
+
+### Events
+
+A watch ends with one event, always exit 0:
+
+| `event` | When | Text output |
+| --- | --- | --- |
+| `changed` | A task started matching, changed, or stopped matching | One line per task: `changed T12 review Fix login timeout` |
+| `matched` | With `--immediate`, the tasks that already matched | One line per task: `matched T12 review Fix login timeout` |
+| `timeout` | Nothing matching changed in time | `timeout` |
+
+`tasks` holds each task's row as `tsk list --json` prints it ([JSON fields](#json-fields)), by task number, plus `change`:
+
+| `change` | The task |
+| --- | --- |
+| `added` | Started matching: new, or moved into the filter |
+| `changed` | Still matches, and it changed. A prerequisite going done counts |
+| `removed` | Stopped matching, such as a review that went done. The row shows it as it is now |
+| `matched` | Already matched, with `--immediate` |
+
+```sh
+tsk watch --once --json --compact --all --needs-you --immediate
+```
+
+```json
+{"event":"changed","tasks":[{"change":"added","number":12,"status":"review","title":"Fix login timeout"}]}
+```
+
+A timeout prints `{"event":"timeout"}`. Edits to tasks outside the filter never end a watch.
+
+To wait for an agent's hand-back, run the same watch again after each timeout. `--immediate` with a filter catches a change made between two watches:
+
+```sh
+tsk watch T12 --once --json --needs-you --immediate
+```
+
+These are usage errors (exit 2), printed before any wait:
+
+- no `--once`
+- `--count`, `--summary`, `--format`, `--limit`, `--offset`, `--group`, `--sort`, `--include`, `--deleted`, or `--since`
+- `--immediate` with a task address and no filter, or an unknown task address
+- a `--timeout` or `--interval-ms` out of range, or an unknown `--fields` key
+- any flag combination `list` refuses
+
+**Refusals:** `unknown-project` (exit 1) when `-p <name>` is ambiguous, as for `list`. A store that cannot be read exits 3.
 
 ## status
 
@@ -978,7 +1046,7 @@ A refusal prints `tsk <command>: <code>: <message>` on stderr, such as `tsk stat
 | Command | Refusal codes |
 | --- | --- |
 | `add` | `empty-title`, `invalid-title`, `unknown-project`, `project-archived`, `unknown-base`, `invalid-due`, `invalid-after`, `empty-step-text`, `invalid-step-text`; in a plan also `invalid-item`, `invalid-ref`, `invalid-thread`, `invalid-assignee` |
-| `list` | `unknown-project` |
+| `list`, `watch` | `unknown-project` |
 | `status` | `unknown-task`, `soft-deleted-task`, `text-too-long`, `invalid-blocker` |
 | `status … started` | `after-not-done`, `agent-gone`, `would-dispatch` (several tasks, or `--reply`); with `--reply` also `not-blocked`, `empty-reply`; and the `dispatch` codes `other-host`, `needs-git-project`, `unknown-agent`, `agent-config`, `unknown-base`, `no-default-base`, `host-failed`, `unsafe-state-dir`; on Windows `unsupported-platform` |
 | `status … done --clean` | The `clean` codes except `not-dispatched` and `already-cleaned` |

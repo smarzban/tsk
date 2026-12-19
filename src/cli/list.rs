@@ -306,8 +306,19 @@ pub struct ListResult {
 
 /// Parse `tsk list` arguments, including argv0 and the `list` subcommand.
 pub fn parse(args: &[String]) -> Result<ListInput, String> {
-    if args.get(1).map(String::as_str) != Some("list") {
-        return Err("expected list command".into());
+    parse_verb(args, "list", false)
+}
+
+/// Parse list's scope, filter and output flags for `verb`, which reads them as `list` does
+/// and names itself in refusals. `operand_filters` lets task operands take the row filters
+/// (`--status`, `--needs-you`, `--in-motion`, `--on`, `--search`), as `watch` does.
+pub(crate) fn parse_verb(
+    args: &[String],
+    verb: &str,
+    operand_filters: bool,
+) -> Result<ListInput, String> {
+    if args.get(1).map(String::as_str) != Some(verb) {
+        return Err(format!("expected {verb} command"));
     }
 
     let mut input = ListInput {
@@ -502,7 +513,7 @@ pub fn parse(args: &[String]) -> Result<ListInput, String> {
                 }
                 index += 1;
             }
-            _ => return Err(format!("unknown list argument {flag}")),
+            _ => return Err(format!("unknown {verb} argument {flag}")),
         }
     }
 
@@ -584,7 +595,7 @@ pub fn parse(args: &[String]) -> Result<ListInput, String> {
     {
         return Err("--group project and --sort project need --all".into());
     }
-    validate_agent_flags(&mut input, json, format)?;
+    validate_agent_flags(&mut input, json, format, operand_filters)?;
     Ok(input)
 }
 
@@ -839,6 +850,7 @@ fn validate_agent_flags(
     input: &mut ListInput,
     json: bool,
     format: Option<ListFormat>,
+    operand_filters: bool,
 ) -> Result<(), String> {
     input.output.format = match (json, format) {
         (true, Some(ListFormat::Tsv | ListFormat::Human)) => {
@@ -887,7 +899,9 @@ fn validate_agent_flags(
         || input.since.is_some()
         || input.limit.is_some()
         || input.offset.is_some();
-    if direct && filtered {
+    let row_filtered_only =
+        input.since.is_none() && input.limit.is_none() && input.offset.is_none();
+    if direct && filtered && !(operand_filters && row_filtered_only) {
         return Err(
             "task operand cannot be used with --status, --needs-you, --in-motion, --on, --search, --since, --limit, or --offset"
                 .into(),
@@ -998,7 +1012,64 @@ pub fn run(input: ListInput) -> Result<Vec<ListResult>, ListError> {
             })
             .collect();
     }
-    listing(input, &store, &domain).map(|result| vec![result])
+    let scope = resolve_scope(&input, &domain)?;
+    listing(&input, scope.as_ref(), &store, &domain).map(|result| vec![result])
+}
+
+/// The tasks a parsed list input matches in `domain`, in listed order, each with its row:
+/// the addressed tasks that exist and pass the row filters, or the scope's filtered rows. `scope` comes from
+/// [`resolve_scope`].
+pub(crate) fn matching_rows<'a>(
+    input: &ListInput,
+    scope: Option<&TaskScope>,
+    store: &TaskStore,
+    domain: &'a DomainState,
+) -> Result<Vec<(&'a crate::domain::Task, ListRow)>, ListError> {
+    domain.index();
+    let find = |id: Uuid| {
+        domain
+            .tasks()
+            .iter()
+            .find(|task| task.id == id)
+            .map(|task| &**task)
+    };
+    if !input.tasks.is_empty() {
+        let filters = RowFilters::of(input);
+        return Ok(input
+            .tasks
+            .iter()
+            .filter_map(|address| {
+                domain
+                    .tasks()
+                    .iter()
+                    .find(|task| !task.is_notice() && address.matches(task))
+            })
+            .filter(|task| filters.admits(task, domain.tasks()))
+            .map(|task| (&**task, row_for(task, domain)))
+            .collect());
+    }
+    Ok(listing(input, scope, store, domain)?
+        .rows
+        .into_iter()
+        .filter_map(|row| find(row.id).map(|task| (task, row)))
+        .collect())
+}
+
+/// The scope a listing reads: `None` for `--all`, else the project, the desk, or the
+/// invocation's default scope. A `-p` name is resolved once, here.
+pub(crate) fn resolve_scope(
+    input: &ListInput,
+    domain: &DomainState,
+) -> Result<Option<TaskScope>, ListError> {
+    Ok(match (input.all, input.project.as_deref()) {
+        (true, _) => None,
+        (false, Some(project)) => Some(TaskScope::Project {
+            path: resolve_permissive_project_path(project, domain, Some(&snapshot_from_env()))
+                .map_err(|error| ListError::UnknownProject(error.message(project)))?,
+        }),
+        (false, None) if input.global => Some(TaskScope::Global),
+        (false, None) => Some(snapshot_from_env().default_scope),
+    })
 }
 
 fn direct_result(task: &crate::domain::Task, domain: &DomainState) -> ListResult {
@@ -1028,19 +1099,11 @@ fn direct_result(task: &crate::domain::Task, domain: &DomainState) -> ListResult
 }
 
 fn listing(
-    input: ListInput,
+    input: &ListInput,
+    scope: Option<&TaskScope>,
     store: &TaskStore,
     domain: &DomainState,
 ) -> Result<ListResult, ListError> {
-    let scope = match (input.all, input.project.as_deref()) {
-        (true, _) => None,
-        (false, Some(project)) => Some(TaskScope::Project {
-            path: resolve_permissive_project_path(project, domain, Some(&snapshot_from_env()))
-                .map_err(|error| ListError::UnknownProject(error.message(project)))?,
-        }),
-        (false, None) if input.global => Some(TaskScope::Global),
-        (false, None) => Some(snapshot_from_env().default_scope),
-    };
     let view = if input.deleted {
         ListView::Deleted
     } else if input.done {
@@ -1061,26 +1124,22 @@ fn listing(
         let mut result = deleted_rows(
             store,
             domain,
-            &scope,
+            scope,
             &thread_filter,
             input.assignee.as_deref(),
             input.all,
-            &RowFilters::of(&input),
+            &RowFilters::of(input),
         )?;
         paginate(&mut result.rows, input.offset, input.limit);
         return Ok(result);
     }
     let identities = PathIdentityCache::default();
-    let filters = RowFilters::of(&input);
+    let filters = RowFilters::of(input);
     let mut tasks = domain
         .tasks()
         .iter()
         .filter(|task| !task.is_notice())
-        .filter(|task| {
-            scope
-                .as_ref()
-                .is_none_or(|scope| in_scope(task, scope, &identities))
-        })
+        .filter(|task| scope.is_none_or(|scope| in_scope(task, scope, &identities)))
         .filter(|task| thread_filter.admits(task))
         .filter(|task| {
             input
@@ -1194,7 +1253,7 @@ fn paginate(rows: &mut Vec<ListRow>, offset: Option<usize>, limit: Option<usize>
 fn deleted_rows(
     store: &TaskStore,
     domain: &crate::domain::DomainState,
-    scope: &Option<TaskScope>,
+    scope: Option<&TaskScope>,
     thread_filter: &ThreadFilter,
     assignee: Option<&str>,
     include_scope: bool,
@@ -1206,9 +1265,7 @@ fn deleted_rows(
     let identities = PathIdentityCache::default();
     let in_view = |task: &crate::domain::Task| {
         !task.is_notice()
-            && scope
-                .as_ref()
-                .is_none_or(|scope| in_scope(task, scope, &identities))
+            && scope.is_none_or(|scope| in_scope(task, scope, &identities))
             && thread_filter.admits(task)
             && assignee.is_none_or(|assignee| task.assignee.as_deref() == Some(assignee))
             && filters.admits(task, domain.tasks())
@@ -1244,7 +1301,7 @@ fn deleted_rows(
     })
 }
 
-fn row_for(task: &crate::domain::Task, domain: &DomainState) -> ListRow {
+pub(crate) fn row_for(task: &crate::domain::Task, domain: &DomainState) -> ListRow {
     let waiting = domain.waiting_on(task);
     ListRow {
         id: task.id,

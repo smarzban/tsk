@@ -31,6 +31,7 @@ fn main() -> ExitCode {
         | Surface::Steps
         | Surface::Checks
         | Surface::List
+        | Surface::Watch
         | Surface::Status
         | Surface::Reply
         | Surface::Dispatch
@@ -51,6 +52,7 @@ fn main() -> ExitCode {
         | Surface::Steps
         | Surface::Checks
         | Surface::List
+        | Surface::Watch
         | Surface::Status
         | Surface::Reply
         | Surface::Dispatch

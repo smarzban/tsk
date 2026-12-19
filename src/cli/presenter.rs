@@ -160,6 +160,10 @@ const PROJECT_USAGE: &[&str] = &[
     "tsk project title <name> --clear [--state-dir <dir>]",
 ];
 const TRASH_USAGE: &[&str] = &["tsk trash restore <task> [--state-dir <dir>]"];
+const WATCH_USAGE: &[&str] = &[
+    "tsk watch --once [-p <project> | --desk | --all] [--thread <name> | --no-thread] [--assignee <name>] [--open | --ready | --done | --archived] [--status <list>] [--needs-you | --in-motion] [--on <who>] [-q <words>] [--immediate] [--timeout <secs>] [--interval-ms <ms>] [--json] [--compact] [--fields <keys>] [--state-dir <dir>]",
+    "tsk watch --once <task>... [--status <list>] [--needs-you | --in-motion] [--on <who>] [-q <words>] [--immediate] [--timeout <secs>] [--interval-ms <ms>] [--json] [--compact] [--fields <keys>] [--state-dir <dir>]",
+];
 const BACKUP_USAGE: &[&str] = &[
     "tsk backup setup [--repo <name>] [--state-dir <dir>]",
     "tsk backup [now] [--state-dir <dir>]",
@@ -298,6 +302,7 @@ pub fn top_level_help() -> String {
         "Tasks\n",
         "  add      create a task, or every task in a JSON plan\n",
         "  list     read tasks\n",
+        "  watch    wait until matching tasks change\n",
         "  status   set a task's status, block it, or put it up for review\n",
         "  edit     change title, notes, assignee, base, due, after, or who it waits on\n",
         "  steps    add, toggle, rename, move, or remove a step\n",
@@ -1143,22 +1148,25 @@ struct FilteredRow<'a> {
 }
 
 fn filtered_rows(result: &ListResult) -> Vec<FilteredRow<'_>> {
-    result
-        .rows
-        .iter()
-        .map(|row| {
-            let record = row.record.as_ref();
-            FilteredRow {
-                row,
-                block: record
-                    .filter(|record| !record.is_review())
-                    .map(BlockJson::from),
-                review: record
-                    .filter(|record| record.is_review())
-                    .map(ReviewJson::from),
-            }
-        })
-        .collect()
+    result.rows.iter().map(filtered_row).collect()
+}
+
+fn filtered_row(row: &crate::cli::list::ListRow) -> FilteredRow<'_> {
+    let record = row.record.as_ref();
+    FilteredRow {
+        row,
+        block: record
+            .filter(|record| !record.is_review())
+            .map(BlockJson::from),
+        review: record
+            .filter(|record| record.is_review())
+            .map(ReviewJson::from),
+    }
+}
+
+/// One filtered row as `tsk list --json` prints it, before `--compact` or `--fields`.
+pub(crate) fn list_row_value(row: &crate::cli::list::ListRow) -> serde_json::Value {
+    serde_json::to_value(filtered_row(row)).expect("list row is serializable")
 }
 
 /// A filtered listing in the default schema. `to_value` orders every object's keys
@@ -3595,6 +3603,163 @@ pub fn restore_usage(reason: &str) -> CliOutput {
 
 pub fn trash_usage(reason: &str) -> CliOutput {
     usage_error("trash", reason, TRASH_USAGE)
+}
+
+/// `--fields` for a watch: a filtered row's keys. `change` is always printed.
+pub(crate) fn check_watch_fields(fields: &[String]) -> Result<(), String> {
+    match fields
+        .iter()
+        .find(|field| *field != "change" && !ROW_FIELDS.contains(&field.as_str()))
+    {
+        Some(unknown) => Err(format!(
+            "unknown --fields {unknown}, expected some of {}",
+            ROW_FIELDS.join(", ")
+        )),
+        None => Ok(()),
+    }
+}
+
+pub fn watch_help() -> CliOutput {
+    help(HelpDoc {
+        usage: lines(WATCH_USAGE),
+        purpose: "Wait until a matching task changes, then print what changed.".into(),
+        groups: vec![
+            group(
+                "Arguments",
+                &[(
+                    "<task>...",
+                    "task numbers or UUIDs: watch only these; takes filters but no scope flag",
+                )],
+            ),
+            group(
+                "Tasks",
+                &[(
+                    "scope, filters",
+                    "as tsk list: -p, --desk, --all, --thread, --no-thread, --assignee, --open, --ready, --done, --archived, --status, --needs-you, --in-motion, --on, -q",
+                )],
+            ),
+            group(
+                "Options",
+                &[
+                    ("--once", "required: print one change, then exit"),
+                    (
+                        "--immediate",
+                        "if tasks already match, print them at once as matched; with a task, needs a filter",
+                    ),
+                    (
+                        "--timeout <secs>",
+                        "give up after this many seconds, 0 to 3600 (240)",
+                    ),
+                    (
+                        "--interval-ms <ms>",
+                        "check every ms, 1 to 1000; default 100, slowing to 1000",
+                    ),
+                    ("--state-dir <dir>", "use another board store"),
+                    ("--flag=<value>", "use = for a value that starts with -"),
+                ],
+            ),
+            group(
+                "Output",
+                &[
+                    (
+                        "--json",
+                        "one object: event (changed, matched, or timeout) and tasks",
+                    ),
+                    ("--compact", "with --json: rows as list --compact prints them"),
+                    (
+                        "--fields <keys>",
+                        "with --json: keep only these row keys, and change",
+                    ),
+                ],
+            ),
+        ],
+        examples: vec![
+            "tsk watch --once --json --all --needs-you".into(),
+            "tsk watch --once --json --compact --all --needs-you --immediate".into(),
+            "tsk watch --once --json T12 --needs-you --immediate".into(),
+            "tsk watch --once --all --status review --timeout 600".into(),
+        ],
+        refusals: vec!["unknown-project: a -p name shared by two or more projects".into()],
+        exit: exit_line(
+            "a change, the tasks already matching, or the timeout",
+            Some("a -p name matches more than one project"),
+            true,
+        ),
+    })
+}
+
+pub fn watch_usage(reason: &str) -> CliOutput {
+    usage_error("watch", reason, WATCH_USAGE)
+}
+
+pub fn watch_rejected(error: ListError) -> CliOutput {
+    match error {
+        ListError::Store(detail) => CliOutput {
+            stdout: String::new(),
+            stderr: format!("tsk watch: {}\n", human_reason(&detail)),
+            code: 3,
+        },
+        ListError::UnknownTask(task) => watch_usage(&format!("unknown task {}", task.display())),
+        ListError::UnknownProject(detail) => CliOutput {
+            stdout: String::new(),
+            stderr: format!("tsk watch: unknown-project: {}\n", terminal_text(&detail)),
+            code: 1,
+        },
+    }
+}
+
+/// A watch's end: one JSON object, or one line per task (`timeout` alone on a timeout).
+pub fn watch_event(event: &crate::cli::watch::WatchEvent, output: &ListOutput) -> CliOutput {
+    use crate::cli::watch::WatchEvent;
+    let (name, changes) = match event {
+        WatchEvent::Changed(changes) => ("changed", changes.as_slice()),
+        WatchEvent::Matched(changes) => ("matched", changes.as_slice()),
+        WatchEvent::Timeout => ("timeout", &[][..]),
+    };
+    let stdout = if output.format == ListFormat::Json {
+        let tasks: Vec<serde_json::Value> = changes
+            .iter()
+            .map(|change| {
+                let mut value = change.row.clone();
+                if output.compact {
+                    compact_row(&mut value);
+                }
+                if let Some(object) = value.as_object_mut() {
+                    if let Some(fields) = &output.fields {
+                        object.retain(|key, _| fields.iter().any(|field| field == key));
+                    }
+                    object.insert("change".into(), change.kind.name().into());
+                }
+                value
+            })
+            .collect();
+        let value = if matches!(event, WatchEvent::Timeout) {
+            serde_json::json!({ "event": name })
+        } else {
+            serde_json::json!({ "event": name, "tasks": tasks })
+        };
+        format!("{value}\n")
+    } else if changes.is_empty() {
+        format!("{name}\n")
+    } else {
+        changes
+            .iter()
+            .map(|change| {
+                format!(
+                    "{} T{} {} {}\n",
+                    change.kind.name(),
+                    change.number,
+                    status_name(change.status),
+                    terminal_text(&change.title)
+                )
+            })
+            .collect()
+    };
+    CliOutput {
+        stdout,
+        stderr: String::new(),
+        code: 0,
+    }
 }
 
 pub fn trash_restored(result: TrashRestoreResult) -> CliOutput {
