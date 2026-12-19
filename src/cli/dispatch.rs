@@ -3,11 +3,12 @@
 use std::path::PathBuf;
 
 use crate::agents::AgentProfiles;
+use crate::cli::common;
 use crate::cli::parser::TaskAddress;
 use crate::dispatch::{
     self, DispatchError, DispatchHost, DispatchResult, HostKind, PromptPreview, SystemDispatchHost,
 };
-use crate::store::{default_state_dir, TaskStore};
+use crate::store::TaskStore;
 
 pub fn run(
     target: TaskAddress,
@@ -38,16 +39,11 @@ pub fn show_prompt(
     base_override: Option<&str>,
     state_dir: Option<PathBuf>,
 ) -> Result<PromptPreview, DispatchError> {
-    let state_dir = state_dir.unwrap_or_else(default_state_dir);
+    let state_dir = common::state_dir_or_default(state_dir);
     let state = TaskStore::new(&state_dir)
         .load()
         .map_err(|error| DispatchError::Store(error.to_string()))?;
-    let id = state
-        .tasks()
-        .iter()
-        .find(|task| target.matches(task))
-        .map(|task| task.id)
-        .ok_or(DispatchError::UnknownTask)?;
+    let id = common::find_task_id(&state, target).ok_or(DispatchError::UnknownTask)?;
     let profiles = AgentProfiles::load(&state_dir)
         .map_err(|error| DispatchError::AgentConfig(error.to_string()))?;
     let (_, mut host) = system_host(Some(state_dir));
@@ -56,7 +52,7 @@ pub fn show_prompt(
 
 /// The board store the command works on, and a real host whose launchers live beside it.
 pub(crate) fn system_host(state_dir: Option<PathBuf>) -> (PathBuf, SystemDispatchHost) {
-    let state_dir = state_dir.unwrap_or_else(default_state_dir);
+    let state_dir = common::state_dir_or_default(state_dir);
     let host = SystemDispatchHost::detected(&state_dir);
     (state_dir, host)
 }
@@ -79,17 +75,12 @@ pub fn run_with_host_base(
     base_override: Option<&str>,
     host: &mut impl DispatchHost,
 ) -> Result<DispatchResult, DispatchError> {
-    let state_dir = state_dir.unwrap_or_else(default_state_dir);
+    let state_dir = common::state_dir_or_default(state_dir);
     let store = TaskStore::new(&state_dir);
     let mut state = store
         .load()
         .map_err(|error| DispatchError::Store(error.to_string()))?;
-    let id = state
-        .tasks()
-        .iter()
-        .find(|task| target.matches(task))
-        .map(|task| task.id)
-        .ok_or(DispatchError::UnknownTask)?;
+    let id = common::find_task_id(&state, target).ok_or(DispatchError::UnknownTask)?;
     let profiles = AgentProfiles::load(&state_dir)
         .map_err(|error| DispatchError::AgentConfig(error.to_string()))?;
     let result = dispatch::run_with_host_base(
@@ -126,7 +117,7 @@ mod tests {
         assert_eq!(launcher, dir.join("launchers").join(name));
 
         let (default, host) = system_host(None);
-        assert_eq!(default, default_state_dir());
+        assert_eq!(default, crate::store::default_state_dir());
         assert!(host
             .launcher_path("w1")
             .expect("launcher path")

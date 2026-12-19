@@ -9,9 +9,11 @@ use crate::dispatch::{CleanupError, HostKind};
 
 pub mod add;
 pub mod archive;
+mod args;
 pub mod backup;
 pub mod checks;
 pub mod clean;
+mod common;
 pub mod dispatch;
 pub mod edit;
 pub mod guide;
@@ -66,7 +68,7 @@ where
     // Your handle reads as the store's `[board] me`, which typed names also accept. It is read
     // the first time a verb needs it, and every setting a verb reads shares one read of
     // `config.toml`.
-    let state_dir = verb_state_dir(&args);
+    let state_dir = args::scan_state_dir(&args);
     crate::agents::with_config_cache(|| {
         crate::domain::with_owner_name_lazy(
             move || owner_name(&state_dir),
@@ -116,20 +118,6 @@ pub fn verb_help_requested(args: &[String]) -> bool {
         Some("project") => parser::parse_flag_project(args).is_ok_and(|input| input.help),
         _ => false,
     }
-}
-
-/// The store the verb will use: its `--state-dir`, else the default.
-fn verb_state_dir(args: &[String]) -> std::path::PathBuf {
-    let mut words = args.iter().skip(2).take_while(|word| *word != "--");
-    let mut state_dir = None;
-    while let Some(word) = words.next() {
-        if let Some(dir) = word.strip_prefix("--state-dir=") {
-            state_dir = Some(std::path::PathBuf::from(dir));
-        } else if word == "--state-dir" {
-            state_dir = words.next().map(std::path::PathBuf::from);
-        }
-    }
-    state_dir.unwrap_or_else(crate::store::default_state_dir)
 }
 
 /// `[board] me` from that store. Settings errors are the board's to show; here they only fall
@@ -186,9 +174,7 @@ fn run_verb<R: Read>(
 
 /// Verbs that may fetch a base's remote share the fetch window with later `tsk` processes.
 fn share_fetch_window(state_dir: &Option<std::path::PathBuf>) {
-    let dir = state_dir
-        .clone()
-        .unwrap_or_else(crate::store::default_state_dir);
+    let dir = common::state_dir_or_default(state_dir.clone());
     crate::git_base::remember_fetches_in(&dir);
 }
 

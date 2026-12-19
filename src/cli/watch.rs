@@ -10,8 +10,9 @@ use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 use crate::cli::list::{self, ListError, ListInput};
+use crate::cli::{args, common};
 use crate::domain::{DomainState, HumanStatus, Task, TaskScope};
-use crate::store::{default_state_dir, StoreSignature, TaskStore};
+use crate::store::{StoreSignature, TaskStore};
 
 /// The default `--timeout`: under the five-minute prompt cache, so an agent that waits on a
 /// watch wakes before its cached context expires.
@@ -53,46 +54,36 @@ pub struct WatchInput {
 
 /// Parse `tsk watch` arguments, including argv0 and the `watch` subcommand.
 pub fn parse(args: &[String]) -> Result<WatchInput, String> {
-    if args.get(1).map(String::as_str) != Some("watch") {
-        return Err("expected watch command".into());
-    }
+    let mut cursor = args::ArgCursor::for_verb(args, "watch")?;
     let mut rest: Vec<String> = args[..2].to_vec();
     let (mut once, mut immediate) = (false, false);
     let (mut timeout, mut interval) = (None, None);
-    let mut index = 2;
-    while let Some(arg) = args.get(index) {
-        let (name, inline) = match arg.split_once('=') {
-            Some((name, value)) if name.starts_with("--") => (name, Some(value.to_string())),
-            _ => (arg.as_str(), None),
+    while let Some(arg) = cursor.peek() {
+        let name = match arg.split_once('=') {
+            Some((name, _)) if name.starts_with("--") => name,
+            _ => arg,
         };
         if let Some(flag) = LIST_ONLY_FLAGS.iter().find(|flag| **flag == name) {
             return Err(format!("watch does not take {flag}"));
         }
-        match name {
-            "--once" if inline.is_none() => once = true,
-            "--immediate" if inline.is_none() => immediate = true,
-            "--timeout" | "--interval-ms" => {
-                let value = match inline {
-                    Some(value) => value,
-                    None => {
-                        index += 1;
-                        args.get(index)
-                            .filter(|value| !value.starts_with('-'))
-                            .cloned()
-                            .ok_or_else(|| format!("missing value for {name}"))?
-                    }
-                };
-                if name == "--timeout" {
-                    if timeout.replace(parse_timeout(&value)?).is_some() {
-                        return Err("--timeout given more than once".into());
-                    }
-                } else if interval.replace(parse_interval(&value)?).is_some() {
-                    return Err("--interval-ms given more than once".into());
-                }
+        if arg == "--once" {
+            once = true;
+            cursor.advance();
+        } else if arg == "--immediate" {
+            immediate = true;
+            cursor.advance();
+        } else if let Some(value) = cursor.take_value_flag("--timeout")? {
+            if timeout.replace(parse_timeout(&value)?).is_some() {
+                return Err("--timeout given more than once".into());
             }
-            _ => rest.push(arg.clone()),
+        } else if let Some(value) = cursor.take_value_flag("--interval-ms")? {
+            if interval.replace(parse_interval(&value)?).is_some() {
+                return Err("--interval-ms given more than once".into());
+            }
+        } else {
+            rest.push(arg.to_owned());
+            cursor.advance();
         }
-        index += 1;
     }
     let list = list::parse_verb(&rest, "watch", true)?;
     let input = WatchInput {
@@ -219,24 +210,18 @@ pub struct Watcher {
 impl Watcher {
     /// Read the store and record the matching tasks as they are now.
     pub fn start(input: WatchInput) -> Result<Self, ListError> {
-        let store = TaskStore::new(
-            input
-                .list
-                .state_dir
-                .clone()
-                .unwrap_or_else(default_state_dir),
-        );
+        let store = common::open_store(input.list.state_dir.clone());
         // Stat before the load: a save between the two shows as a new signature next check.
         let signature = store.state_signature();
         let domain = store
             .load()
             .map_err(|error| ListError::Store(error.to_string()))?;
-        if let Some(missing) = input.list.tasks.iter().find(|address| {
-            !domain
-                .tasks()
-                .iter()
-                .any(|task| !task.is_notice() && address.matches(task))
-        }) {
+        if let Some(missing) = input
+            .list
+            .tasks
+            .iter()
+            .find(|address| common::find_task(&domain, **address).is_none())
+        {
             return Err(ListError::UnknownTask(*missing));
         }
         let scope = list::resolve_scope(&input.list, &domain)?;

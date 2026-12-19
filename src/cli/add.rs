@@ -5,6 +5,7 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use crate::agents::AgentProfiles;
+use crate::cli::common;
 use crate::cli::parser::FlagAdd;
 use crate::context::snapshot_from_env;
 use crate::domain::{
@@ -12,7 +13,7 @@ use crate::domain::{
     TaskScope,
 };
 use crate::scope::{adopt_stored_identity, resolve_flag_scope, resolve_project_path};
-use crate::store::{default_state_dir, TaskStore};
+use crate::store::TaskStore;
 
 /// A flag-add failure after parsing and before presenting an output.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -222,18 +223,12 @@ pub fn run(input: FlagAdd) -> Result<FlagAddResult, AddError> {
     let after = input.after;
     let status = input.status.unwrap_or(HumanStatus::Open);
 
-    let state_dir = input.state_dir.unwrap_or_else(default_state_dir);
+    let state_dir = common::state_dir_or_default(input.state_dir);
     // The name rule: you, an agent profile, or any other name for a person. Broken profiles
     // refuse rather than guess, so a profile's name never becomes a person by accident.
     let assignee = match input.assignee.as_deref() {
         Some(name) => {
-            let profiles = AgentProfiles::load(&state_dir)
-                .map_err(|error| AddError::AgentConfig(error.to_string()))?;
-            Some(
-                profiles
-                    .resolve_assignee(name)
-                    .map_err(AddError::AgentConfig)?,
-            )
+            Some(common::resolve_assignee(&state_dir, name).map_err(AddError::AgentConfig)?)
         }
         None => None,
     };
@@ -407,7 +402,7 @@ pub fn run_plan(
         });
     }
 
-    let state_dir = state_dir.unwrap_or_else(default_state_dir);
+    let state_dir = common::state_dir_or_default(state_dir);
     let profiles = if valid.iter().any(|item| item.assignee.is_some()) {
         AgentProfiles::load(&state_dir).map_err(|error| AddError::AgentConfig(error.to_string()))?
     } else {

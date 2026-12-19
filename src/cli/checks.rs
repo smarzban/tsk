@@ -4,9 +4,9 @@ use std::path::PathBuf;
 
 use uuid::Uuid;
 
+use crate::cli::common;
 use crate::cli::parser::TaskAddress;
 use crate::domain::{CheckState, DomainError, DomainState};
-use crate::store::{default_state_dir, TaskStore};
 
 /// The `checks` action parsed from argv.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,14 +59,10 @@ pub fn run(
     action: ChecksAction,
     state_dir: Option<PathBuf>,
 ) -> Result<ChecksResult, ChecksError> {
-    let store = TaskStore::new(state_dir.unwrap_or_else(default_state_dir));
+    let store = common::open_store(state_dir);
     store
         .locked_transition_if_changed(|domain| {
-            let task_id = domain
-                .tasks()
-                .iter()
-                .find(|task| task_address.matches(task))
-                .map(|task| task.id);
+            let task_id = common::find_task_id(domain, task_address);
             let outcome = task_id.map_or(Err(ChecksError::UnknownTask), |task_id| {
                 apply(domain, task_id, action.clone())
             });
