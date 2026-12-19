@@ -6574,6 +6574,84 @@ mod tests {
     }
 
     #[test]
+    fn a_name_removed_in_the_focused_preview_leaves_the_outer_board_in_step() {
+        let area = Rect::new(0, 0, 110, 30);
+        let temp = TempStore::new("projects-preview-hide-name");
+        let (mut domain, mut model) = projects_preview_open_tasks_fixture();
+        for id in domain
+            .tasks()
+            .iter()
+            .map(|task| task.id)
+            .collect::<Vec<_>>()
+        {
+            domain
+                .assign(id, Some(crate::domain::Assignee::person("dana")))
+                .expect("assign dana");
+        }
+        model.sync_from_domain(&domain);
+        temp.store.save(&domain).expect("persist preview tasks");
+        sync_frame_presentation(area, &model);
+        assert!(model.project_right_seat_focused());
+
+        let mut recovery = SaveRecovery::new();
+        let mut press = |domain: &mut DomainState, model: &mut BoardModel, key: KeyEvent| {
+            let intent = preview_key_intent(model, area, key);
+            let quit = dispatch_board_intent(
+                &temp.store,
+                domain,
+                model,
+                BoardDispatchRoute {
+                    area,
+                    target: BoardIntentTarget::Focused,
+                },
+                intent,
+                &mut recovery,
+                false,
+            )
+            .expect("dispatch preview key");
+            assert!(!quit);
+        };
+        press(
+            &mut domain,
+            &mut model,
+            KeyEvent::new(KeyCode::Char('@'), KeyModifiers::NONE),
+        );
+        for _ in 0..8 {
+            let on_dana = model
+                .right_seat()
+                .and_then(BoardModel::assignee_picker_person)
+                .is_some_and(|name| name == "dana");
+            if on_dana {
+                break;
+            }
+            press(
+                &mut domain,
+                &mut model,
+                KeyEvent::new(KeyCode::Down, KeyModifiers::NONE),
+            );
+        }
+        assert_eq!(
+            model
+                .right_seat()
+                .and_then(BoardModel::assignee_picker_person)
+                .as_deref(),
+            Some("dana"),
+            "the preview's assignee picker rests on dana"
+        );
+        press(
+            &mut domain,
+            &mut model,
+            KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL),
+        );
+
+        assert!(domain.hidden_assignees().contains("dana"));
+        assert!(
+            model.hidden_assignee_names().contains("dana"),
+            "the outer board took the removal the preview made"
+        );
+    }
+
+    #[test]
     fn projects_preview_rail_mouse_dispatch_targets_right_seat_and_syncs_after_action() {
         let area = Rect::new(0, 0, 110, 30);
         let temp = TempStore::new("projects-preview-mouse");

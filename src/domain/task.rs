@@ -937,11 +937,17 @@ impl DomainState {
     }
 
     fn invalidate_index(&mut self) {
-        self.version = self.version.wrapping_add(1);
+        self.note_change();
         self.index.take();
     }
 
-    /// A counter that moves on every change to the tasks or projects, for caches keyed on it.
+    /// Move the change counter for a change the task index does not read (hidden names).
+    fn note_change(&mut self) {
+        self.version = self.version.wrapping_add(1);
+    }
+
+    /// A counter that moves on every change to the tasks, projects or hidden assignee names,
+    /// for caches keyed on it.
     pub fn version(&self) -> u64 {
         self.version
     }
@@ -1215,6 +1221,9 @@ impl DomainState {
             .name
             .clone();
         let was_hidden = self.hidden_assignees.remove(&name);
+        if was_hidden {
+            self.note_change();
+        }
         self.hidden_intents.insert(name.clone(), false);
         was_hidden.then_some(UndoEntry::ShowAssignee { name })
     }
@@ -1249,6 +1258,7 @@ impl DomainState {
         };
         if changed {
             self.hidden_intents.insert(name.to_string(), hidden);
+            self.note_change();
         }
         changed
     }
@@ -3305,6 +3315,40 @@ mod tests {
     /// A plain start (no launch) records `StatusSet`, not `Dispatched`. Undoable and later
     /// than a delete, it finalizes that delete like any later action, also for a task whose
     /// last dispatch is older than the delete.
+
+    #[test]
+    fn a_hidden_name_change_moves_the_change_counter() {
+        let mut state = DomainState::new();
+        let id = state
+            .create(
+                "named",
+                None,
+                TaskScope::Global,
+                ProvenanceOrigin::Manual,
+                None,
+            )
+            .expect("task");
+        state
+            .assign(id, Some(Assignee::person("dana")))
+            .expect("assign");
+
+        let before = state.version();
+        assert!(state.hide_assignee("dana"));
+        let hidden = state.version();
+        assert_ne!(hidden, before, "hiding a name is a change");
+        assert!(!state.hide_assignee("dana"));
+        assert_eq!(state.version(), hidden, "hiding it again is not");
+
+        assert!(state.unhide_assignee("dana"));
+        assert_ne!(state.version(), hidden, "showing it again is a change");
+        let shown = state.version();
+        state.rehide_assignee("dana");
+        assert_ne!(
+            state.version(),
+            shown,
+            "an undo that hides it again is a change"
+        );
+    }
     #[test]
     fn a_plain_start_after_a_delete_sends_the_delete_to_trash() {
         for dispatched_before in [false, true] {

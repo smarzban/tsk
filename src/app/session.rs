@@ -194,7 +194,9 @@ impl BoardSession {
         self.render_gen = self.render_gen.wrapping_add(1);
     }
 
-    /// A left-button gesture is live, so the painted text must be kept for it.
+    /// A left-button gesture is live, so the painted text must be kept for it. A press sets
+    /// `last_drag_row` and only a release or a cancel clears it, so a frame painted while the
+    /// button is held (with or without Drag events) keeps its rows for the copy on release.
     fn wants_rows(&self) -> bool {
         self.pending_copy_origin.is_some()
             || self.drag_gesture.last_drag_row().is_some()
@@ -772,6 +774,11 @@ mod tests {
 
     impl Harness {
         fn new(label: &str, titles: &[&str]) -> Self {
+            Self::in_repo(label, titles, THIS_REPO)
+        }
+
+        /// A board opened in `repo`, its tasks filed under that project.
+        fn in_repo(label: &str, titles: &[&str], repo: &str) -> Self {
             static SEQ: AtomicUsize = AtomicUsize::new(0);
             let dir = std::env::temp_dir().join(format!(
                 "tsk-session-{label}-{}-{}",
@@ -786,9 +793,7 @@ mod tests {
                     .create(
                         *title,
                         None,
-                        TaskScope::Project {
-                            path: THIS_REPO.into(),
-                        },
+                        TaskScope::Project { path: repo.into() },
                         ProvenanceOrigin::Capture,
                         None,
                     )
@@ -796,7 +801,7 @@ mod tests {
             }
             store.save(&domain).expect("save");
             let domain = store.load().expect("load");
-            let model = BoardModel::from_domain(&domain, Some(std::path::PathBuf::from(THIS_REPO)));
+            let model = BoardModel::from_domain(&domain, Some(std::path::PathBuf::from(repo)));
             let area = Rect::new(0, 0, 80, 24);
             let env = SessionEnv {
                 update_opt_out: true,
@@ -1003,6 +1008,75 @@ mod tests {
             "{expected:?}"
         );
         assert!(expected.contains("copy charlie"), "{expected:?}");
+    }
+
+    #[test]
+    fn a_press_held_through_a_repaint_still_copies_on_release() {
+        let mut h = Harness::new("held", &TITLES);
+        h.step();
+        let from = h.find("copy bravo");
+        let delta = h.find("copy delta");
+        let to = Position::new(delta.x + "copy delta".len() as u16 - 1, delta.y);
+        let painted = h.rows();
+        let copyable = crate::ui::board::board_hit_map(h.session.area, &h.session.model).copyable;
+
+        // A host that sends no Drag: Down, a frame painted while the button is held, then Up.
+        h.mouse(MouseEventKind::Down(MouseButton::Left), from.x, from.y);
+        let redraws = h.session.redraws;
+        h.session.model.request_repaint();
+        h.step();
+        assert_eq!(h.session.redraws, redraws + 1, "the held press repaints");
+        h.mouse(MouseEventKind::Up(MouseButton::Left), to.x, to.y);
+
+        let expected = selection_text(&painted, &copyable, &TextSelection::new(from, to))
+            .expect("the selection covers text");
+        assert_eq!(*h.copied.borrow(), vec![expected]);
+    }
+
+    #[test]
+    fn a_default_branch_found_while_idle_paints_without_a_key() {
+        static SEQ: AtomicUsize = AtomicUsize::new(0);
+        let repo = std::env::temp_dir().join(format!(
+            "tsk-session-branch-repo-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&repo).expect("repo dir");
+        let git = |args: &[&str]| {
+            let status = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&repo)
+                .args(args)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .expect("git runs");
+            assert!(status.success(), "git {args:?}");
+        };
+        git(&["init", "-q"]);
+        git(&[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/trunk",
+        ]);
+        let repo_path = repo.to_string_lossy().into_owned();
+        let mut h = Harness::in_repo("branch", &["branch task"], &repo_path);
+        h.step();
+        h.send(Event::Key(KeyEvent::new(
+            KeyCode::Enter,
+            KeyModifiers::NONE,
+        )));
+        h.find("⎇ default");
+
+        // The lookup lands while nothing else happens: no key, no store write.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while h.session.model.default_branch_lookup_running() {
+            assert!(Instant::now() < deadline, "the lookup lands");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        h.step();
+        h.find("⎇ trunk (default)");
+        let _ = std::fs::remove_dir_all(&repo);
     }
 
     #[test]
