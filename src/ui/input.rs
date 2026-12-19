@@ -1563,33 +1563,79 @@ fn help_bindings() -> Vec<HelpBinding> {
     bindings
 }
 
-fn help_matches(binding: &HelpBinding, query: &str) -> bool {
-    let query = query.trim().to_ascii_lowercase();
-    if query.is_empty() {
-        return true;
-    }
-    let searchable = format!(
-        "{} {} {} {}",
-        binding.group.title(),
-        binding.chord,
-        binding.action,
-        binding.aliases
-    )
-    .to_ascii_lowercase();
-    query
-        .split_whitespace()
-        .all(|term| searchable.contains(term))
+/// The help card's bindings, built once: the keymap they describe never changes in a process.
+struct HelpCatalog {
+    bindings: Vec<HelpBinding>,
+    /// Each binding's group, chord, action, and aliases, lowercased, for the query filter.
+    searchable: Vec<String>,
+}
+
+static HELP_CATALOG: std::sync::OnceLock<HelpCatalog> = std::sync::OnceLock::new();
+
+fn help_catalog() -> &'static HelpCatalog {
+    HELP_CATALOG.get_or_init(|| {
+        let bindings = help_bindings();
+        let searchable = bindings
+            .iter()
+            .map(|binding| {
+                format!(
+                    "{} {} {} {}",
+                    binding.group.title(),
+                    binding.chord,
+                    binding.action,
+                    binding.aliases
+                )
+                .to_ascii_lowercase()
+            })
+            .collect();
+        HelpCatalog {
+            bindings,
+            searchable,
+        }
+    })
 }
 
 /// Complete, one-binding-per-row help content, filtered by shortcut, action, functional
 /// group, or aliases. Group headings only appear when they retain a matching binding.
 pub fn help_card_lines_for_query(query: &str) -> Vec<String> {
-    let bindings = help_bindings();
+    help_card_lines_shared(query).to_vec()
+}
+
+/// [`help_card_lines_for_query`] shared with the last caller that asked for the same query,
+/// so an open help card does not rebuild its lines on every frame.
+pub(crate) fn help_card_lines_shared(query: &str) -> std::sync::Arc<[String]> {
+    thread_local! {
+        static LAST: std::cell::RefCell<Option<(String, std::sync::Arc<[String]>)>> =
+            const { std::cell::RefCell::new(None) };
+    }
+    if let Some(lines) = LAST.with_borrow(|last| {
+        last.as_ref()
+            .filter(|(last_query, _)| last_query == query)
+            .map(|(_, lines)| std::sync::Arc::clone(lines))
+    }) {
+        return lines;
+    }
+    let lines: std::sync::Arc<[String]> = build_help_card_lines(query).into();
+    LAST.set(Some((query.to_string(), std::sync::Arc::clone(&lines))));
+    lines
+}
+
+fn build_help_card_lines(query: &str) -> Vec<String> {
+    let catalog = help_catalog();
+    let query = query.trim().to_ascii_lowercase();
+    let matches = |index: usize| {
+        query
+            .split_whitespace()
+            .all(|term| catalog.searchable[index].contains(term))
+    };
     let mut lines = Vec::new();
     for group in HelpGroup::ALL {
-        let matching: Vec<_> = bindings
+        let matching: Vec<_> = catalog
+            .bindings
             .iter()
-            .filter(|binding| binding.group == group && help_matches(binding, query))
+            .enumerate()
+            .filter(|(index, binding)| binding.group == group && matches(*index))
+            .map(|(_, binding)| binding)
             .collect();
         if matching.is_empty() {
             continue;
