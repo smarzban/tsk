@@ -17,10 +17,10 @@ use crate::domain::AgentHost;
 
 use serde_json::Value;
 
-use super::{
-    canonical_cleanup_path, herdr_checkout_path, herdr_error_code, herdr_json, same_path,
-    AgentNaming, Rename,
-};
+use super::naming::Rename;
+use super::system::git::{canonical_cleanup_path, same_path};
+use super::system::herdr::{herdr_checkout_path, herdr_error_code, herdr_json};
+use super::AgentNaming;
 
 /// Which terminal host this invocation runs inside.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -138,9 +138,11 @@ impl HostKind {
     /// label outlives a server restart that clears the name). Rex labels its block at launch.
     pub(super) fn label_named_pane(self, naming: &AgentNaming) -> Result<(), String> {
         match self {
-            Self::Herdr => {
-                super::herdr_label_pane(&naming.pane_id, &naming.name, super::HERDR_LABEL_TIMEOUT)
-            }
+            Self::Herdr => super::system::herdr::herdr_label_pane(
+                &naming.pane_id,
+                &naming.name,
+                super::system::herdr::HERDR_LABEL_TIMEOUT,
+            ),
             Self::Rex | Self::Standalone => Ok(()),
         }
     }

@@ -1,0 +1,699 @@
+//! Agent profile rendering, launcher security, naming, and base override tests.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
+use std::time::SystemTime;
+
+use crate::agents::AgentProfiles;
+use crate::domain::{Dispatch, ProvenanceOrigin, TaskScope};
+
+use super::super::launcher::launcher_file_name;
+use super::super::*;
+use super::kit::*;
+
+#[test]
+fn a_dispatch_sends_the_projects_review_on_and_both_prompt_appends() {
+    let profiles = layered_profiles();
+    let (mut state, id) = task();
+    let mut host = FakeHost {
+        git: true,
+        ..FakeHost::default()
+    };
+    let result = run_with_host(&mut state, id, &profiles, false, HostKind::Herdr, &mut host)
+        .expect("dispatch");
+    let prompt = result.record.argv.last().expect("prompt");
+    assert!(
+        prompt.contains(&format!(
+            "`tsk status {} review --on coordinator --done",
+            result.number
+        )),
+        "{prompt}"
+    );
+    assert!(
+        prompt.ends_with(&format!(
+            "the person who reviews it does.\n\nProject rule for T{}.\n\nProfile rule.",
+            result.number
+        )),
+        "{prompt}"
+    );
+}
+
+#[test]
+fn a_prompt_preview_renders_like_a_dispatch_and_changes_nothing() {
+    let profiles = layered_profiles();
+    let (mut state, id) = task();
+    state.set_base(id, Some("release".into())).expect("base");
+    let before = serde_json::to_string(&state).expect("state");
+    // A leftover branch of the first name moves the preview on, as a dispatch would.
+    let mut host = FakeHost {
+        git: true,
+        taken: vec!["tsk/t1-ship-dispatch".into()],
+        ..FakeHost::default()
+    };
+    let preview = preview_prompt(&state, id, &profiles, None, &mut host).expect("preview");
+    assert_eq!(serde_json::to_string(&state).expect("state"), before);
+    assert!(preview.predicted && !preview.desk);
+    assert_eq!(preview.env_names, [crate::domain::AGENT_ENV]);
+    let prompt = preview.argv.last().expect("prompt");
+    assert!(
+        prompt
+            .contains("tsk-t1-ship-dispatch-2 on branch tsk/t1-ship-dispatch-2, based on release."),
+        "{prompt}"
+    );
+    assert!(prompt.contains("review --on coordinator"), "{prompt}");
+    assert!(
+        prompt.ends_with("Project rule for T1.\n\nProfile rule."),
+        "{prompt}"
+    );
+
+    // A desk task has no project settings: the default, the profile's own text, and you.
+    let desk = state
+        .create_assigned(
+            "Desk work",
+            None,
+            TaskScope::Global,
+            ProvenanceOrigin::Manual,
+            None,
+            Some("implementer".into()),
+        )
+        .expect("desk task");
+    state.assign_numbers_for_persistence();
+    let preview =
+        preview_prompt(&state, desk, &profiles, Some("main"), &mut host).expect("preview");
+    assert!(preview.desk && !preview.predicted);
+    let prompt = preview.argv.last().expect("prompt");
+    assert!(
+        prompt.contains("in worktree {worktree} on branch {branch}, based on {base}."),
+        "{prompt}"
+    );
+    assert!(prompt.contains("review --on you"), "{prompt}");
+    assert!(!prompt.contains("Project rule"), "{prompt}");
+    assert!(prompt.ends_with("\n\nProfile rule."), "{prompt}");
+
+    state.assign(desk, None).expect("unassign");
+    assert_eq!(
+        preview_prompt(&state, desk, &profiles, None, &mut host).map(|_| ()),
+        Err(DispatchError::NoAssignee)
+    );
+}
+
+#[test]
+fn a_prompt_preview_of_a_dispatched_task_reads_its_record() {
+    let profiles = layered_profiles();
+    let (mut state, id) = task();
+    let mut host = FakeHost {
+        git: true,
+        ..FakeHost::default()
+    };
+    run_with_host(&mut state, id, &profiles, false, HostKind::Herdr, &mut host).expect("dispatch");
+    // A record the next dispatch would never pick: a renamed worktree and branch, and a
+    // remote base that shortens with its recorded remote.
+    let mut record = state
+        .get(id)
+        .and_then(|task| task.dispatch.clone())
+        .expect("record");
+    record.worktree = "/work/kept-T1".into();
+    record.branch = "tsk/t1-kept".into();
+    record.base = Some("upstream/release".into());
+    record.base_remote = Some("upstream".into());
+    state.record_dispatch(id, record).expect("record");
+    let before = serde_json::to_string(&state).expect("state");
+
+    let mut fresh = FakeHost {
+        git: true,
+        ..FakeHost::default()
+    };
+    let preview = preview_prompt(&state, id, &profiles, Some("main"), &mut fresh).expect("preview");
+    assert_eq!(serde_json::to_string(&state).expect("state"), before);
+    assert!(!preview.predicted && !preview.desk);
+    let prompt = preview.argv.last().expect("prompt");
+    assert!(
+        prompt.contains("in worktree /work/kept-T1 on branch tsk/t1-kept, based on release."),
+        "{prompt}"
+    );
+}
+
+#[test]
+fn unix_dispatch_types_a_fixed_line_and_keeps_task_text_and_env_values_off_it() {
+    let path = std::env::temp_dir().join(format!(
+        "tsk-dispatch-env-profiles-{}-{}",
+        std::process::id(),
+        SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
+    fs::create_dir_all(&path).expect("mkdir");
+    fs::write(
+        path.join("config.toml"),
+        "[agent.implementer]\ncommand = [\"runner\", \"{title}\"]\n\
+         [agent.implementer.env]\nAPI_TOKEN = \"sk-secret-value\"\n",
+    )
+    .expect("agents");
+    let profiles = AgentProfiles::load(&path).expect("profiles");
+    let (mut state, id) = task();
+    let mut host = FakeHost {
+        git: true,
+        ..FakeHost::default()
+    };
+    let result = run_with_host(&mut state, id, &profiles, false, HostKind::Herdr, &mut host)
+        .expect("dispatch");
+
+    assert_eq!(
+        host.runs,
+        vec![(
+            "w9:p1".to_string(),
+            "/bin/sh \"/home/some one/tsk/launchers/dispatch-w9.sh\"".to_string()
+        )]
+    );
+    assert_eq!(host.launchers.len(), 1, "one launcher per launch");
+    let (workspace, script) = &host.launchers[0];
+    assert_eq!(workspace, "w9");
+    assert!(
+        script.contains("\nexport 'API_TOKEN'='sk-secret-value'\n"),
+        "{script}"
+    );
+    assert!(
+        script.contains(&format!("\nexport 'TSK_AGENT'='{}'\n", result.assignee)),
+        "the agent's tsk calls know who they are: {script}"
+    );
+    assert!(script.contains("'Ship Dispatch!!!'"), "{script}");
+
+    assert!(!result.record.argv.concat().contains("sk-secret-value"));
+    let saved = serde_json::to_string(&state).expect("state");
+    assert!(saved.contains("Ship Dispatch!!!"), "the record is saved");
+    assert!(!saved.contains("sk-secret-value"), "{saved}");
+    assert!(!saved.contains("API_TOKEN"), "{saved}");
+    fs::remove_dir_all(path).expect("cleanup");
+}
+
+#[test]
+fn a_unix_dispatch_refuses_an_env_key_sh_cannot_export_before_anything_exists() {
+    let path = std::env::temp_dir().join(format!(
+        "tsk-dispatch-bad-env-{}-{}",
+        std::process::id(),
+        SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
+    fs::create_dir_all(&path).expect("mkdir");
+    fs::write(
+        path.join("config.toml"),
+        "[agent.implementer]\ncommand = [\"runner\"]\n\
+         [agent.implementer.env]\n\"BAD-KEY\" = \"v\"\n",
+    )
+    .expect("agents");
+    let profiles = AgentProfiles::load(&path).expect("profiles");
+    let (mut state, id) = task();
+    let before = serde_json::to_value(&state).expect("before");
+    let mut host = FakeHost {
+        git: true,
+        ..FakeHost::default()
+    };
+    let error = run_with_host(&mut state, id, &profiles, false, HostKind::Herdr, &mut host)
+        .expect_err("refused");
+    assert_eq!(error.code(), "agent-config");
+    assert!(
+        error
+            .to_string()
+            .contains("env key \"BAD-KEY\" is not a variable name"),
+        "{error}"
+    );
+    assert_eq!((host.creates, host.runs.len()), (0, 0));
+    assert!(host.launchers.is_empty());
+    assert_eq!(serde_json::to_value(&state).expect("after"), before);
+    // Windows names variables its own way: the same key launches there.
+    let mut host = windows_host();
+    run_with_host(&mut state, id, &profiles, false, HostKind::Herdr, &mut host).expect("dispatch");
+    fs::remove_dir_all(path).expect("cleanup");
+}
+
+#[test]
+fn unix_cleanup_removes_the_launcher_a_failed_login_left_behind() {
+    let (path, profiles) = profiles();
+    let (mut state, id) = task();
+    run_with_host(
+        &mut state,
+        id,
+        &profiles,
+        false,
+        HostKind::Herdr,
+        &mut FakeHost {
+            git: true,
+            ..FakeHost::default()
+        },
+    )
+    .expect("dispatch");
+    let mut host = FakeHost {
+        cleanup: Some(clean_inspection()),
+        ..FakeHost::default()
+    };
+    clean_with_host(&mut state, id, HostKind::Herdr, &mut host).expect("cleaned");
+    assert_eq!(host.removed_launchers, ["w9"]);
+    fs::remove_dir_all(path).expect("cleanup");
+}
+
+#[test]
+fn a_unix_launch_the_pane_never_ran_removes_its_launcher() {
+    let (path, profiles) = profiles();
+    let (mut state, id) = task();
+    let mut host = FakeHost {
+        git: true,
+        fail_run: Some("pane gone".into()),
+        ..FakeHost::default()
+    };
+    run_with_host(&mut state, id, &profiles, false, HostKind::Herdr, &mut host)
+        .expect_err("refused");
+    assert_eq!(host.removed_launchers, ["w9"]);
+    fs::remove_dir_all(path).expect("cleanup");
+}
+
+#[test]
+fn launcher_files_are_named_from_the_workspace_id_alone() {
+    assert_eq!(
+        launcher_file_name("w7T", HostPlatform::Windows),
+        "dispatch-w7T.ps1"
+    );
+    assert_eq!(
+        launcher_file_name(r"..\w:1", HostPlatform::Windows),
+        "dispatch-___w_1.ps1"
+    );
+    assert_eq!(
+        launcher_file_name("../w:1", HostPlatform::Unix),
+        "dispatch-___w_1.sh"
+    );
+}
+
+#[test]
+fn the_unix_launch_line_runs_a_literal_launcher_with_bin_sh() {
+    assert_eq!(
+        sh_launch_line(Path::new(
+            "/Users/Some One (work)/tsk & co's/launchers/dispatch-w7T.sh"
+        )),
+        Ok("/bin/sh \"/Users/Some One (work)/tsk & co's/launchers/dispatch-w7T.sh\"".into())
+    );
+    // Every character sh, bash, zsh, fish, or nushell still reads inside double quotes.
+    for state in [
+        "/tsk/$state",
+        "/tsk/$(touch x)",
+        "/tsk/`tick`",
+        "/tsk/back\\slash",
+        "/tsk/dq\"uote",
+        "/tsk/bang!",
+        "/tsk/new\nline",
+        "/tsk/smart\u{201c}quote",
+    ] {
+        let launcher = format!("{state}/launchers/dispatch-w1.sh");
+        let refused = sh_launch_line(Path::new(&launcher)).expect_err(state);
+        assert_eq!(refused.code(), "unsafe-state-dir", "{state:?}");
+        assert!(
+            refused
+                .to_string()
+                .starts_with(&format!("the state directory {state} contains")),
+            "{refused}"
+        );
+    }
+    assert_eq!(
+        sh_launch_line(Path::new("tsk/launchers/x.sh")),
+        Err(DispatchError::Host(
+            "launcher path tsk/launchers/x.sh is not absolute".into()
+        ))
+    );
+}
+
+#[test]
+fn a_unix_state_dir_the_pane_would_expand_refuses_before_anything_exists() {
+    let (path, profiles) = profiles();
+    let (mut state_doc, id) = task();
+    let before = serde_json::to_value(&state_doc).expect("before");
+    let mut host = FakeHost {
+        git: true,
+        state_dir: Some("/home/$USER/tsk".into()),
+        ..FakeHost::default()
+    };
+    let error = run_with_host(
+        &mut state_doc,
+        id,
+        &profiles,
+        false,
+        HostKind::Herdr,
+        &mut host,
+    )
+    .expect_err("refused");
+    assert_eq!(error.code(), "unsafe-state-dir");
+    assert_eq!((host.creates, host.runs.len()), (0, 0));
+    assert!(host.launchers.is_empty());
+    assert_eq!(serde_json::to_value(&state_doc).expect("after"), before);
+    fs::remove_dir_all(path).expect("cleanup");
+}
+
+#[test]
+fn the_launch_line_names_the_trusted_powershell_and_a_literal_launcher() {
+    assert_eq!(
+        powershell_launch_line(
+            Path::new(POWERSHELL),
+            Path::new(r"C:\Users\Some One (work)\tsk & co\launchers\dispatch-w7T.ps1")
+        ),
+        Ok(
+            "C:/WINDOWS/System32/WindowsPowerShell/v1.0/powershell.exe -NoProfile \
+            -ExecutionPolicy Bypass -File \
+            \"C:/Users/Some One (work)/tsk & co/launchers/dispatch-w7T.ps1\""
+                .to_string()
+        )
+    );
+    // Every character a PowerShell, cmd, or POSIX pane still expands inside double quotes.
+    for state in [
+        r"C:\tsk\$state",
+        r"C:\tsk\$(Start-Process calc)",
+        r"C:\tsk\`tick",
+        r"C:\tsk\%USERPROFILE%",
+        r"C:\tsk\bang!",
+        "C:\\tsk\\smart\u{201c}quote",
+    ] {
+        let launcher = format!(r"{state}\launchers\dispatch-w1.ps1");
+        let refused =
+            powershell_launch_line(Path::new(POWERSHELL), Path::new(&launcher)).expect_err(state);
+        assert_eq!(refused.code(), "unsafe-state-dir", "{state}");
+        let refused = refused.to_string();
+        assert!(
+            refused.starts_with(&format!(
+                "the state directory {} contains",
+                state.replace('\\', "/")
+            )),
+            "{refused}"
+        );
+    }
+    assert_eq!(
+        powershell_launch_line(Path::new(POWERSHELL), Path::new(r"tsk\launchers\x.ps1")),
+        Err(DispatchError::Host(
+            "launcher path tsk/launchers/x.ps1 is not absolute".into()
+        ))
+    );
+    for powershell in [r"C:\Program Files\PowerShell\powershell.exe", "powershell"] {
+        assert!(
+            powershell_launch_line(Path::new(powershell), Path::new(r"C:\t\x.ps1")).is_err(),
+            "{powershell}"
+        );
+    }
+}
+
+#[test]
+fn a_state_dir_the_pane_would_expand_refuses_before_anything_exists() {
+    let (path, profiles) = profiles();
+    for state in [r"C:\tsk\$state dir", r"C:\tsk\`x", r"C:\tsk\100% here"] {
+        let (mut state_doc, id) = task();
+        let before = serde_json::to_value(&state_doc).expect("before");
+        let mut host = FakeHost {
+            state_dir: Some(state.into()),
+            ..windows_host()
+        };
+        let error = run_with_host(
+            &mut state_doc,
+            id,
+            &profiles,
+            false,
+            HostKind::Herdr,
+            &mut host,
+        )
+        .expect_err("refused");
+        assert_eq!(error.code(), "unsafe-state-dir", "{state}");
+        let named = state
+            .chars()
+            .find(|c| "$`%".contains(*c))
+            .expect("character");
+        assert!(
+            error.to_string().contains(&format!("contains {named:?}")),
+            "{error}"
+        );
+        assert_eq!((host.creates, host.runs.len()), (0, 0), "{state}");
+        assert!(host.launchers.is_empty());
+        assert_eq!(serde_json::to_value(&state_doc).expect("after"), before);
+    }
+    // A space is fine.
+    let (mut state_doc, id) = task();
+    let mut host = FakeHost {
+        state_dir: Some(r"C:\Users\Some One\tsk state".into()),
+        ..windows_host()
+    };
+    run_with_host(
+        &mut state_doc,
+        id,
+        &profiles,
+        false,
+        HostKind::Herdr,
+        &mut host,
+    )
+    .expect("dispatch");
+    assert!(host.runs[0]
+        .1
+        .ends_with("-File \"C:/Users/Some One/tsk state/launchers/dispatch-w9.ps1\""));
+    fs::remove_dir_all(path).expect("cleanup");
+}
+
+#[test]
+fn the_system_host_writes_absolute_launchers_in_its_state_dir_and_removes_them() {
+    let relative = PathBuf::from("target").join(format!(
+        "tsk-launchers-{}-{}",
+        std::process::id(),
+        SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
+    let mut host = SystemDispatchHost::in_state_dir(&relative);
+    let written = host.write_launcher("w:1", "script").expect("written");
+    let expected = std::env::current_dir()
+        .expect("cwd")
+        .join(&relative)
+        .join("launchers")
+        .join(launcher_file_name("w:1", HostPlatform::native()));
+    assert!(written.is_absolute(), "{}", written.display());
+    assert_eq!(written, expected);
+    assert_eq!(host.launcher_path("w:1"), Ok(expected.clone()));
+    assert_eq!(fs::read_to_string(&written).expect("launcher"), "script");
+    // It may carry `env` values: owner-only, even over an older readable file.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |path: &Path| fs::metadata(path).expect("mode").permissions().mode() & 0o777;
+        assert_eq!(mode(&written), 0o600);
+        assert_eq!(mode(written.parent().expect("dir")), 0o700);
+        fs::set_permissions(&written, fs::Permissions::from_mode(0o644)).expect("chmod");
+        host.write_launcher("w:1", "again").expect("rewritten");
+        assert_eq!(mode(&written), 0o600);
+    }
+    host.remove_launcher("w:1");
+    assert!(!expected.exists());
+    fs::remove_dir_all(relative).expect("cleanup");
+}
+
+#[test]
+fn launch_names_the_herdr_agent_after_the_task_and_profile() {
+    let (path, profiles) = profiles();
+    let (mut state, id) = task();
+    let number = state.get(id).and_then(|task| task.number).expect("number");
+    let mut host = FakeHost {
+        git: true,
+        ..FakeHost::default()
+    };
+    let result = run_with_host(&mut state, id, &profiles, false, HostKind::Herdr, &mut host)
+        .expect("dispatch");
+    assert_eq!(
+        result.naming,
+        Some(AgentNaming {
+            pane_id: "w9:p1".into(),
+            name: format!("t{number}-implementer"),
+        })
+    );
+    assert_eq!(
+        host.agent_checks, 0,
+        "a fresh pane needs no occupancy check"
+    );
+    fs::remove_dir_all(path).expect("cleanup");
+}
+
+#[test]
+fn again_names_only_a_pane_that_had_no_running_agent() {
+    let (path, profiles) = profiles();
+    let (mut state, id) = task();
+    let number = state.get(id).and_then(|task| task.number).expect("number");
+    let mut first = FakeHost {
+        git: true,
+        ..FakeHost::default()
+    };
+    run_with_host(
+        &mut state,
+        id,
+        &profiles,
+        false,
+        HostKind::Herdr,
+        &mut first,
+    )
+    .expect("first");
+
+    let mut empty_pane = FakeHost {
+        git: true,
+        pane_agent: Some(false),
+        ..FakeHost::default()
+    };
+    let relaunch = run_with_host(
+        &mut state,
+        id,
+        &profiles,
+        true,
+        HostKind::Herdr,
+        &mut empty_pane,
+    )
+    .expect("again");
+    assert_eq!(
+        relaunch.naming.map(|naming| naming.name),
+        Some(format!("t{number}-implementer"))
+    );
+
+    for pane_agent in [Some(true), None] {
+        let mut occupied = FakeHost {
+            git: true,
+            pane_agent,
+            ..FakeHost::default()
+        };
+        let relaunch = run_with_host(
+            &mut state,
+            id,
+            &profiles,
+            true,
+            HostKind::Herdr,
+            &mut occupied,
+        )
+        .expect("again");
+        assert_eq!(occupied.agent_checks, 1);
+        assert_eq!(occupied.runs.len(), 1, "the relaunch itself still runs");
+        assert_eq!(relaunch.naming, None, "{pane_agent:?}");
+    }
+    fs::remove_dir_all(path).expect("cleanup");
+}
+
+#[test]
+fn agent_name_is_herdr_legal_for_every_profile_name() {
+    assert_eq!(agent_name(105, "claude"), "t105-claude");
+    assert_eq!(agent_name(12, "review.strict"), "t12-review-strict");
+    let long = "a".repeat(32);
+    let name = agent_name(1234, &long);
+    assert_eq!(name.len(), 32);
+    assert_eq!(name, format!("t1234-{}", "a".repeat(26)));
+    let cut_at_separator = format!("{}.b", "a".repeat(26));
+    assert_eq!(
+        agent_name(1234, &cut_at_separator),
+        format!("t1234-{}", "a".repeat(26))
+    );
+}
+
+#[test]
+fn dispatch_records_and_reuses_the_creation_base_while_legacy_cleanup_keeps_the_branch() {
+    let (path, profiles) = profiles();
+    let (mut state, id) = task();
+    let mut launch = FakeHost {
+        git: true,
+        ..FakeHost::default()
+    };
+    let dispatched = run_with_host(
+        &mut state,
+        id,
+        &profiles,
+        false,
+        HostKind::Herdr,
+        &mut launch,
+    )
+    .expect("dispatch");
+    assert_eq!(dispatched.record.base.as_deref(), Some("main"));
+    assert_eq!(launch.created_bases, vec![Some("main".into())]);
+
+    // Records from before exact base tracking: no base at all, or a short base without
+    // `base_ref`. Both clean the worktree but keep the branch, even when reported merged.
+    for base in [None, Some("main")] {
+        let (mut legacy, legacy_id) = task();
+        legacy
+            .record_dispatch(
+                legacy_id,
+                Dispatch {
+                    argv: vec!["agent".into()],
+                    worktree: "/tmp/worktree".into(),
+                    branch: "tsk/t1-legacy".into(),
+                    base: base.map(str::to_string),
+                    base_ref: None,
+                    base_commit: None,
+                    base_remote: None,
+                    host: crate::domain::AgentHost::Herdr,
+                    session: "w9".into(),
+                    at: SystemTime::now(),
+                    cleaned: false,
+                },
+            )
+            .expect("legacy dispatch");
+        let mut cleanup = FakeHost {
+            cleanup: Some(CleanupInspection {
+                unreachable_remote: None,
+                warning: None,
+                base_available: true,
+                worktree_exists: true,
+                dirty: false,
+                dirty_files: Vec::new(),
+                checked_out_elsewhere: false,
+                branch_merged: true,
+                workspace_exists: true,
+                target_matches: true,
+            }),
+            ..FakeHost::default()
+        };
+        let result =
+            clean_with_host(&mut legacy, legacy_id, HostKind::Herdr, &mut cleanup).expect("clean");
+        assert_eq!(cleanup.inspected_bases, vec![base.map(str::to_string)]);
+        assert_eq!(result.worktree, WorktreeCleanup::Removed, "base {base:?}");
+        assert_eq!(result.branch, BranchCleanup::Kept, "base {base:?}");
+        assert_eq!(
+            result.branch_reason,
+            Some(BranchRetentionReason::NoRecordedBase),
+            "base {base:?}"
+        );
+        assert_eq!(cleanup.deleted_branches, 0, "base {base:?}");
+        let shown = crate::cli::presenter::cleaned(result.clone(), false).stdout;
+        assert!(
+            shown.contains("(kept, no recorded base; branch retained)"),
+            "base {base:?}: {shown}"
+        );
+    }
+    fs::remove_dir_all(path).expect("cleanup");
+}
+
+#[test]
+fn explicit_base_and_one_off_override_leave_task_preference_unchanged() {
+    let (path, profiles) = profiles();
+    let (mut state, id) = task();
+    state.set_base(id, Some("saved-base".into())).unwrap();
+    let mut launch = FakeHost {
+        git: true,
+        ..FakeHost::default()
+    };
+    let dispatched = run_with_host_base(
+        &mut state,
+        id,
+        &profiles,
+        false,
+        HostKind::Herdr,
+        Some("override"),
+        &mut launch,
+    )
+    .unwrap();
+    assert_eq!(dispatched.record.base.as_deref(), Some("override"));
+    assert_eq!(state.get(id).unwrap().base.as_deref(), Some("saved-base"));
+    assert_eq!(launch.created_bases, vec![Some("override".into())]);
+    let mut again = FakeHost {
+        git: true,
+        ..FakeHost::default()
+    };
+    let relaunched = run_with_host_base(
+        &mut state,
+        id,
+        &profiles,
+        true,
+        HostKind::Herdr,
+        Some("different"),
+        &mut again,
+    )
+    .unwrap();
+    assert_eq!(relaunched.record.base.as_deref(), Some("override"));
+    assert!(again.created_bases.is_empty());
+    fs::remove_dir_all(path).unwrap();
+}
