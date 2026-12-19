@@ -1050,8 +1050,8 @@ pub fn draw_capture(frame: &mut Frame, model: &CaptureModel) {
         }
     }
 
-    // Chip rects are clamped to the room the row had, so present the label rather than
-    // letting a chip spill past the border when it does not fit.
+    // Chip rects are clamped to the room the row had, so fit the label to the chip width
+    // before painting.
     render::paint_paragraph(
         frame.buffer_mut(),
         layout.save_chip.rect,

@@ -27824,4 +27824,61 @@ mod terminal_session_tests {
             ]
         );
     }
+
+    #[test]
+    fn track_global_is_thread_scoped_and_hook_restore_makes_drop_noop() {
+        // Case 1: another thread cannot claim this session, so normal Drop restores once.
+        let events = Rc::new(RefCell::new(Vec::<&'static str>::new()));
+        let e1 = Rc::clone(&events);
+        let e2 = Rc::clone(&events);
+        {
+            let _session = TerminalSession::enter_with(
+                || Ok(()),
+                || Ok(()),
+                || Ok(()),
+                || {
+                    e1.borrow_mut().push("disable_raw");
+                    Ok(())
+                },
+                || {
+                    e2.borrow_mut().push("leave_alt");
+                    Ok(())
+                },
+                |_, _| panic!("unexpected restore error"),
+                true,
+            )
+            .expect("enter session");
+            let other_claimed = std::thread::spawn(take_live_terminal_for_current_thread)
+                .join()
+                .expect("join thread");
+            assert!(!other_claimed);
+        }
+        assert_eq!(*events.borrow(), vec!["disable_raw", "leave_alt"]);
+
+        // Case 2: once the current thread's panic hook claims the slot, Drop is a no-op.
+        events.borrow_mut().clear();
+        let e3 = Rc::clone(&events);
+        let e4 = Rc::clone(&events);
+        {
+            let _session = TerminalSession::enter_with(
+                || Ok(()),
+                || Ok(()),
+                || Ok(()),
+                || {
+                    e3.borrow_mut().push("disable_raw");
+                    Ok(())
+                },
+                || {
+                    e4.borrow_mut().push("leave_alt");
+                    Ok(())
+                },
+                |_, _| panic!("unexpected restore error"),
+                true,
+            )
+            .expect("enter session");
+            assert!(take_live_terminal_for_current_thread());
+            assert!(!take_live_terminal_for_current_thread());
+        }
+        assert!(events.borrow().is_empty());
+    }
 }
