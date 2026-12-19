@@ -3604,28 +3604,85 @@ fn deliver_reply_after_start(
     model: &mut BoardModel,
     id: uuid::Uuid,
     check: &dispatch::AgentCheck,
+    host_kind: HostKind,
     host: &mut impl DispatchHost,
 ) {
     let Some(task) = domain.get(id) else {
         return;
     };
-    let Some(assignee) = task.agent_assignee() else {
+    if task.agent_assignee().is_none() {
         return;
-    };
+    }
     let message = dispatch::closing_message(task).unwrap_or(dispatch::ClosingMessage {
         label: "unblocked",
         noun: "reply".to_string(),
         text: None,
         entries: 0,
     });
-    let text = message.text.as_deref();
-    if let Some(delivery) = dispatch::deliver_reply(task, check, message.label, text, host) {
-        model.set_message(dispatch::delivery_message(
-            "started",
-            assignee,
-            &message.noun,
-            &delivery,
-        ));
+    let job = dispatch::ReplyJob {
+        task: task.clone(),
+        check: Some(check.clone()),
+        message,
+        status: "started",
+        host_kind,
+    };
+    if let Some(line) = begin_deliveries(model, vec![job], false, host) {
+        model.set_message(line);
+    }
+}
+
+/// Hand `jobs` to the host's delivery worker. A host that sends inline has the status-row line
+/// now; otherwise the board tracks the deliveries until [`land_replies`] posts it.
+fn begin_deliveries(
+    model: &mut BoardModel,
+    jobs: Vec<dispatch::ReplyJob>,
+    closing: bool,
+    host: &mut impl DispatchHost,
+) -> Option<String> {
+    if jobs.is_empty() {
+        return None;
+    }
+    let batch = host.begin_replies(jobs);
+    match batch.take() {
+        Some(outcomes) => delivery_line(&outcomes, closing),
+        None => {
+            model.begin_replies(crate::ui::board::ReplyRun { batch, closing });
+            None
+        }
+    }
+}
+
+/// The status-row line for deliveries that ran: a reply's own line, or for closing messages
+/// one line each, counted together when there are several.
+fn delivery_line(outcomes: &[dispatch::ReplyOutcome], closing: bool) -> Option<String> {
+    let line = |outcome: &dispatch::ReplyOutcome| {
+        dispatch::delivery_message(
+            outcome.status,
+            &outcome.assignee,
+            &outcome.message.noun,
+            &outcome.delivery,
+        )
+    };
+    match outcomes {
+        [] => None,
+        [one] => Some(line(one)),
+        [first, ..] if !closing => Some(line(first)),
+        many => {
+            let mut summary = crate::app::ClosingSummary::default();
+            for outcome in many {
+                summary.add(outcome.status, &outcome.message, &outcome.delivery);
+            }
+            Some(summary.line())
+        }
+    }
+}
+
+/// Post the line of each delivery that landed off the event loop.
+fn land_replies(model: &mut BoardModel) {
+    for (outcomes, closing) in model.take_landed_replies() {
+        if let Some(line) = delivery_line(&outcomes, closing) {
+            model.set_message(line);
+        }
     }
 }
 
@@ -3648,15 +3705,16 @@ fn closing_candidates(
 /// record this change closed what that record owes its running agent
 /// ([`dispatch::closing_message`]). A block left for ready sends only when it holds replies;
 /// a start always sends, as the box's `ctrl+s` does. Returns the status-row line saying how
-/// it went, if anything was tried.
+/// it went, if anything was tried and the host sent inline; otherwise the line follows once
+/// the sends land.
 fn deliver_closed_records(
     domain: &DomainState,
+    model: &mut BoardModel,
     candidates: &[(uuid::Uuid, usize)],
     host_kind: HostKind,
     host: &mut impl DispatchHost,
 ) -> Option<String> {
-    let mut lines = Vec::new();
-    let mut summary = crate::app::ClosingSummary::default();
+    let mut jobs = Vec::new();
     for (id, closed_before) in candidates {
         let Some(task) = domain.get(*id) else {
             continue;
@@ -3675,31 +3733,23 @@ fn deliver_closed_records(
         if task.status == HumanStatus::Ready && message.entries == 0 {
             continue;
         }
-        let Some(assignee) = task.agent_assignee() else {
+        if task.agent_assignee().is_none() {
             continue;
-        };
-        let (_, check) = dispatch::start_route_checked(task, crate::domain::OWNER, host_kind, host);
-        let text = message.text.as_deref();
-        if let Some(delivery) = dispatch::deliver_reply(task, &check, message.label, text, host) {
-            let status = if task.status == HumanStatus::Ready {
-                "ready"
-            } else {
-                "started"
-            };
-            summary.add(status, &message, &delivery);
-            lines.push(dispatch::delivery_message(
-                status,
-                assignee,
-                &message.noun,
-                &delivery,
-            ));
         }
+        let status = if task.status == HumanStatus::Ready {
+            "ready"
+        } else {
+            "started"
+        };
+        jobs.push(dispatch::ReplyJob {
+            task: task.clone(),
+            check: None,
+            message,
+            status,
+            host_kind,
+        });
     }
-    match lines.len() {
-        0 => None,
-        1 => lines.pop(),
-        _ => Some(summary.line()),
-    }
+    begin_deliveries(model, jobs, true, host)
 }
 
 /// Several closing deliveries at once, counted for one status-row line.
@@ -3850,7 +3900,7 @@ fn start_plain_and_save(
     }
     model.sync_from_domain(domain);
     record_notice_dismissals_without_blocking_persist(store, domain);
-    let delivered = deliver_closed_records(domain, &closing, host_kind, host);
+    let delivered = deliver_closed_records(domain, model, &closing, host_kind, host);
     if let Some(line) = &delivered {
         model.set_message(line.clone());
     }
@@ -3878,6 +3928,8 @@ impl PlainStart {
 const BULK_DISPATCH_RUNNING: &str = "a bulk dispatch is still running";
 /// [`BULK_DISPATCH_RUNNING`] for one cursor task's launch, or a completion's released ones.
 const DISPATCH_RUNNING: &str = "a dispatch is still running";
+/// Quit waits while a reply or closing message is still on its way to an agent.
+const REPLY_RUNNING: &str = "a reply is still being sent";
 
 /// Why a marked task is skipped: the single-task refusal, in the card's short words.
 fn bulk_dispatch_skip_reason(error: &DispatchError) -> String {
@@ -4347,7 +4399,7 @@ fn load_baseline(store: &TaskStore, model: &mut BoardModel) -> io::Result<Option
 }
 
 /// The board loop's background work before each paint, on the board thread: landed branch
-/// lookups, queued cleanups, and bulk dispatch outcomes.
+/// lookups, replies, queued cleanups, and dispatch outcomes.
 #[allow(clippy::too_many_arguments)]
 fn board_background_step(
     store: &TaskStore,
@@ -4360,6 +4412,7 @@ fn board_background_step(
 ) -> io::Result<()> {
     model.poll_base_picker_results();
     model.poll_dispatch_checks();
+    land_replies(model);
     finish_queued_cleanup_with_host(store, domain, model, save_recovery, host_kind, host)?;
     land_cleanup_merges_with_host(
         store,
@@ -4485,6 +4538,11 @@ fn handle_board_intent_with_host(
         && quit_requested
         && model.refuse_quit_with_unsaved_work()
     {
+        return Ok(false);
+    }
+    // Quitting mid-send could cut a reply off before it reaches its agent.
+    if quit_requested && model.replies_running() {
+        model.set_message(format!("{REPLY_RUNNING} · quit when it finishes"));
         return Ok(false);
     }
     // Quitting mid-run would leave launched agents without their records.
@@ -4960,10 +5018,10 @@ fn handle_board_intent_with_host(
             model.set_message(dispatch::no_launch_message(reason));
         }
         if let Some((target, check)) = deliver_to.take() {
-            deliver_reply_after_start(domain, model, target, &check, host);
+            deliver_reply_after_start(domain, model, target, &check, host_kind, host);
         }
         if !save_recovery.is_pending() {
-            if let Some(line) = deliver_closed_records(domain, &closing, host_kind, host) {
+            if let Some(line) = deliver_closed_records(domain, model, &closing, host_kind, host) {
                 model.set_message(line);
             }
         }
@@ -13148,6 +13206,183 @@ mod quick_assign_tests {
             model.message(),
             Some("started · 2 replies sent to @builder")
         );
+    }
+
+    /// `ctrl+b` saves the unblock and returns before its reply is sent: every host call of the
+    /// send runs on the delivery thread, and quit waits until it lands. The board loop's
+    /// background step posts the line.
+    #[test]
+    fn an_unblock_sends_its_reply_off_the_board_thread_and_quit_waits_for_it() {
+        /// The delivery thread's host: the agent runs under `name` in each root pane.
+        struct ReplyHost {
+            name: String,
+            prompts: std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>,
+            release: std::sync::mpsc::Receiver<()>,
+        }
+        impl DispatchHost for ReplyHost {
+            fn is_git_repo(&mut self, _: &Path) -> Result<bool, String> {
+                unreachable!()
+            }
+            fn create_worktree(
+                &mut self,
+                _: &Path,
+                _: &str,
+                _: Option<&str>,
+                _: &str,
+            ) -> Result<CreatedWorktree, String> {
+                unreachable!()
+            }
+            fn root_pane(
+                &mut self,
+                workspace: &str,
+            ) -> Result<String, crate::dispatch::RootPaneError> {
+                Ok(format!("{workspace}:p1"))
+            }
+            fn run_in_pane(&mut self, _: &str, _: &str) -> Result<(), String> {
+                unreachable!()
+            }
+            fn pane_has_agent(&mut self, _: &str) -> Result<bool, String> {
+                Ok(true)
+            }
+            fn pane_agent(&mut self, _: &str) -> Result<crate::dispatch::PaneAgent, String> {
+                Ok(crate::dispatch::PaneAgent::Present {
+                    name: Some(self.name.clone()),
+                })
+            }
+            fn prompt_agent(
+                &mut self,
+                pane: &str,
+                text: &str,
+            ) -> Result<(), crate::dispatch::PromptError> {
+                self.prompts
+                    .lock()
+                    .expect("prompts")
+                    .push((pane.into(), text.into()));
+                Ok(())
+            }
+        }
+        /// The board thread's host: any host call here fails the test.
+        struct ThreadedHost {
+            worker: Option<ReplyHost>,
+        }
+        impl DispatchHost for ThreadedHost {
+            fn is_git_repo(&mut self, _: &Path) -> Result<bool, String> {
+                panic!("no git call on the board thread")
+            }
+            fn create_worktree(
+                &mut self,
+                _: &Path,
+                _: &str,
+                _: Option<&str>,
+                _: &str,
+            ) -> Result<CreatedWorktree, String> {
+                unreachable!()
+            }
+            fn root_pane(&mut self, _: &str) -> Result<String, crate::dispatch::RootPaneError> {
+                panic!("no agent lookup on the board thread")
+            }
+            fn run_in_pane(&mut self, _: &str, _: &str) -> Result<(), String> {
+                panic!("nothing typed on the board thread")
+            }
+            fn pane_agent(&mut self, _: &str) -> Result<crate::dispatch::PaneAgent, String> {
+                panic!("no agent lookup on the board thread")
+            }
+            fn begin_replies(
+                &mut self,
+                jobs: Vec<crate::dispatch::ReplyJob>,
+            ) -> crate::dispatch::ReplyBatch {
+                let mut host = self.worker.take().expect("one delivery");
+                let batch = crate::dispatch::ReplyBatch::default();
+                let finishing = batch.clone();
+                std::thread::spawn(move || {
+                    host.release.recv().expect("released");
+                    finishing.finish(crate::dispatch::run_reply_jobs(&jobs, &mut host));
+                });
+                batch
+            }
+        }
+
+        let temp = Temp::new("unblock-reply-thread", &["builder"]);
+        let (mut domain, mut model, ids) = board(&temp, &["agent asks"]);
+        dispatched_before(&temp, &mut domain, &mut model, ids[0], HumanStatus::Started);
+        blocked_row(&temp, &mut domain, &mut model, ids[0]);
+        domain
+            .reply(ids[0], "use postgres", crate::domain::OWNER)
+            .expect("reply");
+        temp.store.reload_merge_save(&mut domain).expect("save");
+        model.sync_from_domain(&domain);
+        let number = domain
+            .get(ids[0])
+            .and_then(|task| task.number)
+            .expect("number");
+        let prompts = std::sync::Arc::default();
+        let (release, held) = std::sync::mpsc::channel();
+        let mut host = ThreadedHost {
+            worker: Some(ReplyHost {
+                name: crate::dispatch::agent_name(number, "builder"),
+                prompts: std::sync::Arc::clone(&prompts),
+                release: held,
+            }),
+        };
+        let mut recovery = SaveRecovery::new();
+        let mut run = |domain: &mut DomainState,
+                       model: &mut BoardModel,
+                       intent: BoardIntent,
+                       host: &mut ThreadedHost| {
+            handle_board_intent_with_host(
+                &temp.store,
+                domain,
+                model,
+                intent,
+                &mut recovery,
+                false,
+                HostKind::Herdr,
+                host,
+                &mut |_| {},
+            )
+            .expect("board intent")
+        };
+        let unblock = key(&model, KeyCode::Char('b'), KeyModifiers::CONTROL);
+        run(&mut domain, &mut model, unblock, &mut host);
+        let saved = temp.store.load().expect("reload");
+        assert_eq!(saved.get(ids[0]).expect("task").status, HumanStatus::Ready);
+        assert!(model.replies_running(), "ctrl+b returned before the send");
+        assert!(prompts.lock().expect("prompts").is_empty());
+
+        assert!(!run(&mut domain, &mut model, BoardIntent::Quit, &mut host));
+        assert_eq!(
+            model.message(),
+            Some("a reply is still being sent · quit when it finishes")
+        );
+
+        release.send(()).expect("release");
+        let mut recovery = SaveRecovery::new();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while model.replies_running() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the reply never landed"
+            );
+            super::board_background_step(
+                &temp.store,
+                &mut domain,
+                &mut model,
+                &mut recovery,
+                HostKind::Herdr,
+                &mut host,
+                &mut |_| {},
+            )
+            .expect("background step");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(
+            *prompts.lock().expect("prompts"),
+            [(
+                "w0:p1".to_string(),
+                format!("[tsk T{number} unblocked] use postgres")
+            )]
+        );
+        assert_eq!(model.message(), Some("ready · reply sent to @builder"));
     }
 
     /// `ctrl+b` returns a blocked task to ready and sends its running agent the block's
