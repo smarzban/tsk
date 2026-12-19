@@ -371,13 +371,13 @@ fn no_pending_event_skips_the_settled_paint() {
 
 #[test]
 fn run_board_resize_arm_drains_through_coalesce_then_paints() {
-    let src = include_str!("../src/app.rs");
+    let src = include_str!("../src/app/session.rs");
     assert!(
-        src.contains("pending_event = scheduler::coalesce_resizes(event::poll, event::read)?"),
+        src.contains("self.pending_event = scheduler::coalesce_resizes("),
         "run_board Resize arm must call coalesce_resizes"
     );
     assert!(
-        src.contains("take_pending_after_paint(&mut pending_event"),
+        src.contains("take_pending_after_paint(&mut pending, || self.paint(terminal))"),
         "run_board must paint the settled size before a deferred event"
     );
 }

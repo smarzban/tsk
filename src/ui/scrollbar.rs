@@ -6,7 +6,6 @@
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::Paragraph;
 use ratatui::Frame;
 
 fn style_dim() -> Style {
@@ -125,10 +124,13 @@ pub fn paint(frame: &mut Frame<'_>, track: Rect, scroll: usize, total_rows: usiz
         return;
     }
     let (thumb_start, thumb_rows) = thumb_range(scroll, total_rows, viewport);
+    let thumb = Line::from(Span::styled(THUMB_GLYPH, style_dim()));
+    let buf = frame.buffer_mut();
     for row in thumb_start..thumb_start.saturating_add(thumb_rows).min(viewport) {
-        frame.render_widget(
-            Paragraph::new(Line::from(Span::styled(THUMB_GLYPH, style_dim()))),
+        crate::ui::render::paint_line_in(
+            buf,
             Rect::new(track.x, track.y.saturating_add(row as u16), 1, 1),
+            &thumb,
         );
     }
 }

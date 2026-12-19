@@ -333,6 +333,7 @@ fn the_picker_and_the_projects_view_sort_by_the_title() {
     let rows: Vec<String> = model
         .queue_view()
         .projects
+        .clone()
         .into_iter()
         .map(|row| row.path)
         .collect();

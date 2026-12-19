@@ -224,6 +224,7 @@ impl Board {
         self.model
             .queue_view()
             .sections
+            .clone()
             .into_iter()
             .find(|section| section.kind == SectionKind::InMotion)
             .expect("in motion")
@@ -375,6 +376,7 @@ fn sorting_by_assignee_puts_unassigned_rows_last() {
         .model
         .queue_view()
         .sections
+        .clone()
         .into_iter()
         .find(|section| section.kind == SectionKind::InMotion)
         .expect("in motion")
@@ -797,7 +799,7 @@ fn t_on_the_desk_opens_a_tabbed_filter_whose_choices_combine() {
             .label(&tsk_tui::scope::ProjectNames::untitled()),
         "alpha"
     );
-    let listed: Vec<Uuid> = board.model.visible_ids();
+    let listed: Vec<Uuid> = board.model.visible_ids().to_vec();
     assert_eq!(listed, [board.alpha_two, board.alpha_one]);
 
     board.pick(BoardIntent::OpenThreadFilterPicker, "#ship");
@@ -972,6 +974,7 @@ fn inbox_groups(board: &Board) -> Vec<(String, Vec<Uuid>, Uuid)> {
         .model
         .queue_view()
         .sections
+        .clone()
         .into_iter()
         .find(|section| section.kind == SectionKind::Inbox)
         .expect("inbox")

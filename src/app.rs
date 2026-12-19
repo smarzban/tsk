@@ -6,22 +6,21 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
+use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers};
 use ratatui::layout::{Position, Rect};
-use ratatui::DefaultTerminal;
 
 use crate::agents::AgentProfiles;
 use crate::context::{build_snapshot, InvocationSnapshot, RawHostContext};
 use crate::dispatch::{
     self, BranchCleanup, CleanupError, CleanupResult, DispatchError, DispatchHost, DispatchResult,
-    HostKind, SystemDispatchHost, WorktreeCleanup,
+    HostKind, WorktreeCleanup,
 };
 use crate::domain::{DomainError, DomainState, HumanStatus};
 use crate::save_recovery::SaveRecovery;
 use crate::store::{default_state_dir, StoreSignature, TaskStore};
 use crate::ui::board::{
-    apply_intent, board_intent_may_persist, draw_board, resolve_board_command, BoardInputMode,
-    BoardModel, BulkCleanup, CleanupPrompt, CleanupRow, CleanupRowState, CleanupRun, CleanupRunRow,
+    apply_intent, board_intent_may_persist, resolve_board_command, BoardInputMode, BoardModel,
+    BulkCleanup, CleanupPrompt, CleanupRow, CleanupRowState, CleanupRun, CleanupRunRow,
     IntentOutcome, SaveResolution,
 };
 use crate::ui::capture::{CaptureField, TITLE_REQUIRED_MESSAGE};
@@ -30,15 +29,14 @@ use crate::ui::input::{
     ResponsiveKeyRoute,
 };
 use crate::ui::mouse::{
-    enable_terminal_input, focused_mouse_area, keyboard_enhancement_supported,
-    map_responsive_board_mouse, map_scrollbar_mouse, press_on_focused_surface, scrollbar_hit_at,
-    wide_mouse_focus_intent, ScrollbarMouse,
+    enable_terminal_input, keyboard_enhancement_supported, map_responsive_board_mouse,
+    map_scrollbar_mouse, scrollbar_hit_at, wide_mouse_focus_intent, ScrollbarMouse,
 };
 use crate::ui::queue::NavTab;
 use crate::ui::scheduler;
-use crate::ui::text_select::{
-    copy_to_clipboard, copyable_line_at, frame_text_rows, selection_text,
-};
+use crate::ui::text_select::{copy_to_clipboard, selection_text};
+
+mod session;
 
 /// Env var set by open-capture launcher for the quick-capture popup session.
 pub const MODE_ENV: &str = "TSK_MODE";
@@ -374,14 +372,10 @@ fn hold_board_presence(state_dir: &Path) -> Option<crate::store::BoardPresence> 
 
 fn run_board_loop(
     store: TaskStore,
-    mut domain: DomainState,
-    mut model: BoardModel,
+    domain: DomainState,
+    model: BoardModel,
     quick_capture: bool,
 ) -> Result<(), Box<dyn Error>> {
-    // `load_board` just read the store, so seed the watch from that snapshot: the first idle
-    // tick must not immediately re-merge what is already loaded.
-    let mut store_watch = StoreWatch::seeded(&store);
-
     // Every idle tick revalidates the store -- a `stat` on tsk.json, and only when its
     // mtime/size changed does it pay for `store.load()` + `merge_tasks_from_disk` +
     // `sync_from_domain` (see [`revalidate_board_from_store`]) -- so a quick-capture popup
@@ -394,402 +388,17 @@ fn run_board_loop(
     let keyboard_enhancement = keyboard_enhancement_supported();
     ratatui::run(|terminal| -> io::Result<()> {
         let mut input = enable_terminal_input(keyboard_enhancement)?;
-        let mut save_recovery = SaveRecovery::new();
-        // The painted frame's text and its declared copyable rects, refreshed by
-        // every board paint: the snapshot a finished drag selection slices its
-        // copied text from ("copy what you see", inside what the painters declared
-        // as content).
-        let mut frame_rows: Vec<String> = Vec::new();
-        let mut frame_copyable: Vec<Rect> = Vec::new();
-        let mut frame_hits = crate::ui::render::QueueHitMap::default();
-        // Left Down is deferred until Up (or abandoned when a text drag grows): firing
-        // the click on Down made every board-row drag also peek/toggle, so copy only
-        // felt reliable on the task page where Down is inert over notes.
-        let mut drag_gesture = crate::ui::text_select::DragSelectGesture::new();
-        let mut scrollbar_drag = false;
-        let mut reflow_click = ReflowRowClick::default();
-        // Non-resize event that arrived during a resize debounce window; handled
-        // after one settled-size paint so a key typed mid-drag is not dropped.
-        let mut pending_event: Option<Event> = None;
-        loop {
-            // Apply completed branch discovery and cleanup checks only on the board thread,
-            // before painting.
-            let host_kind = dispatch::HostKind::detect();
-            board_background_step(
-                &store,
-                &mut domain,
-                &mut model,
-                &mut save_recovery,
-                host_kind,
-                &mut board_dispatch_host(&store),
-                &mut |naming| drop(dispatch::spawn_agent_naming(host_kind, naming)),
-            )?;
-            if model.quit_after_cleanup_due() {
-                break;
-            }
-            // Settle, paint, then wait. The wait is only the Frame Scheduler's idle floor.
-            // All three are one call so the frame is painted before the wait can time out into
-            // the `continue` below.
-            let next = if let Some(event) = take_pending_after_paint(&mut pending_event, || {
-                let area = terminal_area(terminal)?;
-                sync_frame_presentation(area, &model);
-                terminal.draw(|frame| {
-                    let hits = draw_board(frame, &model);
-                    frame_rows = frame_text_rows(frame.buffer_mut());
-                    frame_copyable = hits.copyable.clone();
-                    frame_hits = hits;
-                })?;
-                Ok::<(), io::Error>(())
-            })? {
-                event
-            } else {
-                let poll = board_idle_tick(
-                    &mut model,
-                    |model: &BoardModel| {
-                        let area = terminal_area(terminal)?;
-                        sync_frame_presentation(area, model);
-                        terminal
-                            .draw(|frame| {
-                                let hits = draw_board(frame, model);
-                                frame_rows = frame_text_rows(frame.buffer_mut());
-                                frame_copyable = hits.copyable.clone();
-                                frame_hits = hits;
-                            })
-                            .map(|_| ())
-                    },
-                    event::poll,
-                    &store,
-                    &mut domain,
-                    &mut store_watch,
-                    &save_recovery,
-                    drag_gesture.has_autoscroll(),
-                )?;
-                if poll == FramePoll::Idle {
-                    if let Some(auto) = drag_gesture.autoscroll() {
-                        let area = terminal_area(terminal)?;
-                        let content = drag_content_area(&model, area);
-                        tick_drag_autoscroll(
-                            &mut model,
-                            &mut drag_gesture,
-                            auto,
-                            &frame_rows,
-                            &frame_copyable,
-                            content,
-                        );
-                    }
-                    continue;
-                }
-                event::read()?
-            };
-            reflow_click.observe(&next);
-            if redraw_on_request(terminal, &mut input, &next)? {
-                continue;
-            }
-            let event_area = match &next {
-                Event::Resize(width, height) => Rect::new(0, 0, *width, *height),
-                _ => terminal_area(terminal)?,
-            };
-            sync_frame_presentation(event_area, &model);
-            match next {
-                Event::Key(key) if board_takes_key(&key) => {
-                    // The board's new Ctrl+Q routes do not change the capture popup's keys.
-                    // In particular, keep its existing Ctrl+C cancellation/exit routes intact.
-                    if quick_capture
-                        && key.code == KeyCode::Char('q')
-                        && key.modifiers == KeyModifiers::CONTROL
-                    {
-                        continue;
-                    }
-                    // A key while the mouse button is held abandons the deferred click so
-                    // Up does not fire a stale peek/select after the keyboard moved on.
-                    drag_gesture.clear();
-                    scrollbar_drag = false;
-                    let area = terminal_area(terminal)?;
-                    let Some(RoutedBoardIntent {
-                        intent,
-                        target,
-                        return_to_index,
-                    }) = board_key_intent(&mut model, area, key)
-                    else {
-                        continue;
-                    };
-                    if dispatch_board_intent(
-                        &store,
-                        &mut domain,
-                        &mut model,
-                        BoardDispatchRoute { area, target },
-                        intent,
-                        &mut save_recovery,
-                        quick_capture,
-                    )? {
-                        break;
-                    }
-                    if return_to_index
-                        && dispatch_board_intent(
-                            &store,
-                            &mut domain,
-                            &mut model,
-                            BoardDispatchRoute {
-                                area,
-                                target: BoardIntentTarget::Outer,
-                            },
-                            BoardIntent::StageLeft,
-                            &mut save_recovery,
-                            quick_capture,
-                        )?
-                    {
-                        break;
-                    }
-                }
-                Event::Mouse(mouse) => {
-                    // A left-button drag grows a text selection over the painted frame
-                    // (highlight and copy text come from the last painted snapshot), and
-                    // release hands that text to the clipboard. Clicks are deferred to Up
-                    // so a drag does not also fire the Down-time peek/select path.
-                    use crate::ui::text_select::{DragSelectOutcome, DragSelectPhase};
-                    use crossterm::event::{MouseButton, MouseEventKind};
-                    let area = terminal_area(terminal)?;
-                    let continuing_row = reflow_click.target(&model, area, mouse).is_some();
-                    let task_focus_candidate =
-                        wide_mouse_focus_intent(&model, &frame_hits, area, mouse);
-                    let (quit, mode, scrollbar) = board_scrollbar_mouse_route(
-                        area,
-                        &mut model,
-                        &frame_hits,
-                        &reflow_click,
-                        mouse,
-                        &mut scrollbar_drag,
-                        |model, focus| {
-                            handle_board_intent(
-                                &store,
-                                &mut domain,
-                                model,
-                                focus,
-                                &mut save_recovery,
-                                quick_capture,
-                            )
-                        },
-                    )?;
-                    if quit {
-                        break;
-                    }
-                    match scrollbar {
-                        ScrollbarMouse::Miss => {}
-                        ScrollbarMouse::Intent(intent) => {
-                            reflow_click.clear();
-                            drag_gesture.clear();
-                            let target =
-                                mouse_intent_target(&model, area, mouse, &frame_hits, &intent);
-                            if dispatch_board_intent(
-                                &store,
-                                &mut domain,
-                                &mut model,
-                                BoardDispatchRoute { area, target },
-                                intent,
-                                &mut save_recovery,
-                                quick_capture,
-                            )? {
-                                break;
-                            }
-                            continue;
-                        }
-                        ScrollbarMouse::Consumed => {
-                            reflow_click.clear();
-                            drag_gesture.clear();
-                            continue;
-                        }
-                    }
-                    let mut click = mouse;
-                    match mouse.kind {
-                        MouseEventKind::Drag(MouseButton::Left) => {
-                            let pos = clamp_position_to_area(
-                                Position::new(mouse.column, mouse.row),
-                                focused_mouse_area(&model, area),
-                            );
-                            model.drag_text_selection(pos);
-                            if model.text_selection().is_none() {
-                                drag_gesture.clear();
-                                continue;
-                            }
-                            if let Some(sel) = model.text_selection() {
-                                if let Some(text) =
-                                    selection_text(&frame_rows, &frame_copyable, &sel)
-                                {
-                                    if let Some(first) = text.lines().next() {
-                                        drag_gesture.ensure_copy_origin(first.to_string());
-                                    }
-                                }
-                            }
-                            let _ = drag_gesture.handle(
-                                DragSelectPhase::Move,
-                                pos,
-                                model.text_selection(),
-                            );
-                            let area = terminal_area(terminal)?;
-                            drag_gesture.update_autoscroll(
-                                pos.y,
-                                drag_content_area(&model, area),
-                                model.text_selection().is_some_and(|s| s.has_area()),
-                            );
-                            continue;
-                        }
-                        MouseEventKind::Up(MouseButton::Left) => {
-                            let pos = if model.text_selection().is_some() {
-                                clamp_position_to_area(
-                                    Position::new(mouse.column, mouse.row),
-                                    focused_mouse_area(&model, area),
-                                )
-                            } else {
-                                Position::new(mouse.column, mouse.row)
-                            };
-                            // Some hosts omit Drag and only move between Down and Up.
-                            // Grow the selection from the press cell before clearing it
-                            // so copy still works there (and peek is not fired instead).
-                            if model.text_selection().is_none() {
-                                model.drag_text_selection(pos);
-                            }
-                            model.end_mouse_press();
-                            match drag_gesture.handle(
-                                DragSelectPhase::Release,
-                                pos,
-                                model.text_selection(),
-                            ) {
-                                DragSelectOutcome::Copy => {
-                                    copy_drag_selection(
-                                        &mut model,
-                                        &frame_rows,
-                                        &frame_copyable,
-                                        drag_gesture.captured_before(),
-                                        drag_gesture.captured_after(),
-                                        drag_gesture.copy_origin(),
-                                    );
-                                    continue;
-                                }
-                                DragSelectOutcome::Click(down) => {
-                                    model.clear_text_selection();
-                                    click = crossterm::event::MouseEvent {
-                                        kind: MouseEventKind::Down(MouseButton::Left),
-                                        column: down.x,
-                                        row: down.y,
-                                        modifiers: mouse.modifiers,
-                                    };
-                                }
-                                DragSelectOutcome::Continue => continue,
-                            }
-                        }
-                        MouseEventKind::Down(MouseButton::Left) => {
-                            // Anchor a would-be selection and stash the Down for Up;
-                            // do not map the click yet. A wide board-row click remains live
-                            // while task-focused, every other press belongs to the focused side.
-                            //
-                            // INVARIANT: this Down-time gate and the Up-time dispatch
-                            // (`board_mouse_click_intent_after_focus` → `board_mouse_intent` →
-                            // `map_responsive_board_mouse`) are two calls of the same mapper over
-                            // the same model and hit map, and no intent runs between them. They
-                            // must agree: a press survives the gate below if and only if the
-                            // release route maps it to a dispatchable intent. If either the gate
-                            // (`press_survives_off_focus`) or the mapper's wide routing changes,
-                            // both sides must change together.
-                            let pos = Position::new(mouse.column, mouse.row);
-                            let responsive_intent =
-                                map_responsive_board_mouse(&model, &frame_hits, area, mouse);
-                            let focused = press_on_focused_surface(&model, &frame_hits, area, pos);
-                            if !focused
-                                && !continuing_row
-                                && !press_survives_off_focus(
-                                    responsive_intent.as_ref(),
-                                    mode,
-                                    task_focus_candidate.as_ref(),
-                                )
-                            {
-                                model.end_mouse_press();
-                                drag_gesture.clear();
-                                continue;
-                            }
-                            if focused {
-                                model.begin_mouse_press(pos);
-                            } else {
-                                model.end_mouse_press();
-                            }
-                            let _ = drag_gesture.handle(DragSelectPhase::Press, pos, None);
-                            if let Some(line) =
-                                copyable_line_at(&frame_rows, &frame_copyable, pos.y)
-                            {
-                                drag_gesture.ensure_copy_origin(line);
-                            }
-                            continue;
-                        }
-                        _ => {}
-                    }
-                    let area = terminal_area(terminal)?;
-                    let (quit, intent) = board_mouse_click_intent_after_focus(
-                        area,
-                        &mut model,
-                        &frame_hits,
-                        &mut reflow_click,
-                        click,
-                        |model, focus| {
-                            handle_board_intent(
-                                &store,
-                                &mut domain,
-                                model,
-                                focus,
-                                &mut save_recovery,
-                                quick_capture,
-                            )
-                        },
-                    )?;
-                    if quit {
-                        break;
-                    }
-                    let Some(intent) = intent else {
-                        continue;
-                    };
-                    let target = mouse_intent_target(&model, area, click, &frame_hits, &intent);
-                    if dispatch_board_intent(
-                        &store,
-                        &mut domain,
-                        &mut model,
-                        BoardDispatchRoute { area, target },
-                        intent,
-                        &mut save_recovery,
-                        quick_capture,
-                    )? {
-                        break;
-                    }
-                }
-                Event::Paste(text) => {
-                    let area = terminal_area(terminal)?;
-                    let Some(intent) = board_paste_intent(area, &mut model, &text) else {
-                        continue;
-                    };
-                    let target = if model.project_right_seat_focused() {
-                        BoardIntentTarget::Focused
-                    } else {
-                        BoardIntentTarget::Outer
-                    };
-                    if dispatch_board_intent(
-                        &store,
-                        &mut domain,
-                        &mut model,
-                        BoardDispatchRoute { area, target },
-                        intent,
-                        &mut save_recovery,
-                        quick_capture,
-                    )? {
-                        break;
-                    }
-                }
-                Event::Resize(_, _) => {
-                    model.follow_cleanup_selection();
-                    // Dragging a pane edge fires a burst of resizes; wait them out
-                    // so the next paint rebuilds layout once at the settled size.
-                    pending_event = scheduler::coalesce_resizes(event::poll, event::read)?;
-                    continue;
-                }
-                _ => {}
-            }
-        }
+        let area = terminal_area(terminal)?;
+        let mut session = session::BoardSession::new(
+            store,
+            domain,
+            model,
+            quick_capture,
+            session::SessionEnv::detect(),
+            area,
+        );
+        let mut events = session::TerminalEvents;
+        while session.step(terminal, &mut input, &mut events)? == session::Step::Continue {}
         Ok(())
     })?;
     Ok(())
@@ -852,6 +461,7 @@ fn copy_drag_selection(
     captured_before: &[String],
     captured_after: &[String],
     origin: Option<&str>,
+    clipboard: &mut dyn FnMut(&str) -> bool,
 ) {
     let Some(selection) = model.text_selection() else {
         return;
@@ -868,7 +478,7 @@ fn copy_drag_selection(
         model.clear_text_selection();
         return;
     };
-    if copy_to_clipboard(&text) {
+    if clipboard(&text) {
         model.set_ephemeral_message("copied", Duration::from_secs(2));
     } else {
         model.set_ephemeral_message("copy failed", Duration::from_secs(2));
@@ -1068,7 +678,9 @@ pub fn revalidate_board_from_store(
     true
 }
 
-fn terminal_area(terminal: &DefaultTerminal) -> io::Result<Rect> {
+fn terminal_area<B: ratatui::backend::Backend<Error = io::Error>>(
+    terminal: &ratatui::Terminal<B>,
+) -> io::Result<Rect> {
     let size = terminal.size()?;
     Ok(Rect::new(0, 0, size.width, size.height))
 }
@@ -1612,16 +1224,25 @@ fn board_intent_for_presentation(
 /// Open a projects preview only after the input boundary has seen the responsive presentation.
 /// Selection and row-click reducers stay width-agnostic, so direct model updates cannot create
 /// a right seat on a narrow frame.
+#[cfg(test)]
 fn auto_open_projects_preview(area: Rect, model: &mut BoardModel, intent: &BoardIntent) {
-    if !matches!(
+    if opens_projects_preview(intent) {
+        open_projects_preview_if_wide(area, model);
+    }
+}
+
+/// The intents after which a wide projects overview opens its preview.
+fn opens_projects_preview(intent: &BoardIntent) -> bool {
+    matches!(
         intent,
         BoardIntent::SelectNext
             | BoardIntent::SelectPrev
             | BoardIntent::SelectProjectRow(_)
             | BoardIntent::StageRight
-    ) {
-        return;
-    }
+    )
+}
+
+fn open_projects_preview_if_wide(area: Rect, model: &mut BoardModel) {
     if model.projects_overview()
         && model.wide_stage() == crate::ui::tier::WideStage::FullBoard
         && model.responsive_geometry(area).presentation
@@ -1847,6 +1468,7 @@ fn board_mouse_click_intent_after_focus<E>(
     area: Rect,
     model: &mut BoardModel,
     painted_hits: &crate::ui::render::QueueHitMap,
+    live_hits: Option<&crate::ui::render::QueueHitMap>,
     reflow_click: &mut ReflowRowClick,
     click: crossterm::event::MouseEvent,
     mut dispatch_focus: impl FnMut(&mut BoardModel, BoardIntent) -> Result<bool, E>,
@@ -1892,7 +1514,7 @@ fn board_mouse_click_intent_after_focus<E>(
         }
         return Ok((false, intent));
     }
-    let intent = board_mouse_intent(area, model, click);
+    let intent = board_mouse_intent_reusing(area, model, click, live_hits);
     if matches!(
         model.wide_stage(),
         crate::ui::tier::WideStage::FullBoard | crate::ui::tier::WideStage::Rail
@@ -2016,10 +1638,22 @@ fn mouse_intent_target_mut<'a>(
     board_intent_target_mut(model, target)
 }
 
+#[cfg(test)]
 fn board_mouse_intent(
     area: Rect,
     model: &mut BoardModel,
     mouse: crossterm::event::MouseEvent,
+) -> Option<BoardIntent> {
+    board_mouse_intent_reusing(area, model, mouse, None)
+}
+
+/// [`board_mouse_intent`], reading a left press against `live_hits` when the event loop's
+/// painted hit map still describes this model and size, instead of a scratch paint.
+fn board_mouse_intent_reusing(
+    area: Rect,
+    model: &mut BoardModel,
+    mouse: crossterm::event::MouseEvent,
+    live_hits: Option<&crate::ui::render::QueueHitMap>,
 ) -> Option<BoardIntent> {
     // crossterm's `EnableMouseCapture` turns on all-motion tracking, so
     // a bare pointer move over the pane arrives as an `Event::Mouse` too -- at a rate that
@@ -2047,22 +1681,36 @@ fn board_mouse_intent(
     // bursts, and the scratch paint cost (1.15ms at 50 tasks, 5.95ms at 200) was being paid
     // on every one of them for a value the wheel path never reads. Build it only for the
     // one event kind that actually consults it.
-    let hits = if matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left)) {
-        crate::ui::board::board_hit_map(area, model)
-    } else {
-        crate::ui::render::QueueHitMap::default()
+    let scratch;
+    let hits = match live_hits {
+        Some(live) if matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left)) => {
+            debug_assert_eq!(
+                live,
+                &crate::ui::board::scratch_hit_map(area, model),
+                "the painted hit map no longer matches the model it is reused for"
+            );
+            live
+        }
+        _ => {
+            scratch = if matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left)) {
+                crate::ui::board::board_hit_map(area, model)
+            } else {
+                crate::ui::render::QueueHitMap::default()
+            };
+            &scratch
+        }
     };
-    let intent = map_responsive_board_mouse(model, &hits, area, mouse);
+    let intent = map_responsive_board_mouse(model, hits, area, mouse);
     if matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left)) {
         // Any other left press disarms a pending index-row or header double-click: inert
         // cells and other controls (tabs, chips, search) alike. The target's own second
         // press keeps its arm, or the double-click could never land.
-        disarm_double_clicks(model, area, mouse, &hits, intent.as_ref());
+        disarm_double_clicks(model, area, mouse, hits, intent.as_ref());
     }
     let intent = intent?;
     let intent = board_intent_for_presentation(area, model, intent)?;
     resolve_board_command(
-        mouse_intent_target_mut(model, area, mouse, &hits, &intent),
+        mouse_intent_target_mut(model, area, mouse, hits, &intent),
         intent,
     )
 }
@@ -2233,6 +1881,7 @@ fn sync_focused_project_preview(
 /// Dispatch one mapped event-loop intent, then run the shared preview opening and synchronization
 /// handoff before the next paint. Keeping this boundary in one function makes post-action sync
 /// part of the dispatch path rather than a test-only follow-up.
+#[cfg(test)]
 fn dispatch_board_intent(
     store: &TaskStore,
     domain: &mut DomainState,
@@ -2242,7 +1891,32 @@ fn dispatch_board_intent(
     save_recovery: &mut SaveRecovery<DomainState>,
     quick_capture: bool,
 ) -> io::Result<bool> {
-    let intent_for_preview = intent.clone();
+    dispatch_board_intent_in(
+        &session::SessionEnv::detect(),
+        store,
+        domain,
+        model,
+        route,
+        intent,
+        save_recovery,
+        quick_capture,
+    )
+}
+
+/// [`dispatch_board_intent`] in a session whose environment was read once at its start.
+#[allow(clippy::too_many_arguments)]
+fn dispatch_board_intent_in(
+    env: &session::SessionEnv,
+    store: &TaskStore,
+    domain: &mut DomainState,
+    model: &mut BoardModel,
+    route: BoardDispatchRoute,
+    intent: BoardIntent,
+    save_recovery: &mut SaveRecovery<DomainState>,
+    quick_capture: bool,
+) -> io::Result<bool> {
+    let opens_preview = opens_projects_preview(&intent);
+    let domain_before = domain_stamp(domain);
     // A palette Retry or Cancel is the same answer as the key: resolve it on the board whose
     // palette chose it, then route it like the key below.
     let palette_recovery = matches!(
@@ -2276,7 +1950,8 @@ fn dispatch_board_intent(
     } else {
         route.target
     };
-    let mut quit = handle_board_intent(
+    let mut quit = handle_board_intent_in(
+        env,
         store,
         domain,
         board_intent_target_mut(model, target),
@@ -2287,11 +1962,31 @@ fn dispatch_board_intent(
     model.adopt_seat_messages();
     // A preview seat's sub-header asked for a board only the outer board can show.
     if let Some(request) = model.take_outer_request().filter(|_| !quit) {
-        quit = handle_board_intent(store, domain, model, request, save_recovery, quick_capture)?;
+        quit = handle_board_intent_in(
+            env,
+            store,
+            domain,
+            model,
+            request,
+            save_recovery,
+            quick_capture,
+        )?;
     }
-    auto_open_projects_preview(route.area, model, &intent_for_preview);
-    sync_focused_project_preview(model, domain, save_recovery);
+    if opens_preview {
+        open_projects_preview_if_wide(route.area, model);
+    }
+    // Only a change to the tasks or projects leaves the outer board behind its preview.
+    if domain_stamp(domain) != domain_before {
+        sync_focused_project_preview(model, domain, save_recovery);
+    }
     Ok(quit)
+}
+
+/// Identifies one state of `domain`: its change counter, and the task list it holds, so a
+/// state swapped in whole (a save recovery's working copy) never reads as unchanged.
+fn domain_stamp(domain: &DomainState) -> (u64, *const std::sync::Arc<crate::domain::Task>, usize) {
+    let tasks = domain.tasks();
+    (domain.version(), tasks.as_ptr(), tasks.len())
 }
 
 /// Dispatch the task that was under the cursor when the verb was invoked. Marks are cleared and
@@ -4587,8 +4282,9 @@ fn board_background_step(
 }
 
 /// The real dispatch host for a board: launchers live beside the board's own store.
-fn board_dispatch_host(store: &TaskStore) -> SystemDispatchHost {
-    SystemDispatchHost::detected(store.path())
+#[cfg(test)]
+fn board_dispatch_host(store: &TaskStore) -> dispatch::SystemDispatchHost {
+    dispatch::SystemDispatchHost::detected(store.path())
 }
 
 /// Apply a board intent. Returns `true` when the board loop should quit.
@@ -4597,6 +4293,7 @@ fn board_dispatch_host(store: &TaskStore) -> SystemDispatchHost {
 /// session has ended: the single choke point every key, mouse, and paste dispatch
 /// passes through, so a persisted save or a discard closes the popup no matter which
 /// route ended the draft.
+#[cfg(test)]
 fn handle_board_intent(
     store: &TaskStore,
     domain: &mut DomainState,
@@ -4605,7 +4302,28 @@ fn handle_board_intent(
     save_recovery: &mut SaveRecovery<DomainState>,
     quick_capture: bool,
 ) -> io::Result<bool> {
-    let host_kind = dispatch::HostKind::detect();
+    handle_board_intent_in(
+        &session::SessionEnv::detect(),
+        store,
+        domain,
+        model,
+        intent,
+        save_recovery,
+        quick_capture,
+    )
+}
+
+/// [`handle_board_intent`] in a session whose environment was read once at its start.
+fn handle_board_intent_in(
+    env: &session::SessionEnv,
+    store: &TaskStore,
+    domain: &mut DomainState,
+    model: &mut BoardModel,
+    intent: BoardIntent,
+    save_recovery: &mut SaveRecovery<DomainState>,
+    quick_capture: bool,
+) -> io::Result<bool> {
+    let host_kind = env.host_kind;
     handle_board_intent_with_host(
         store,
         domain,
@@ -4614,7 +4332,7 @@ fn handle_board_intent(
         save_recovery,
         quick_capture,
         host_kind,
-        &mut board_dispatch_host(store),
+        &mut env.dispatch_host(store),
         // Detached: the board never waits on Herdr's agent detection.
         &mut |naming| drop(dispatch::spawn_agent_naming(host_kind, naming)),
     )
@@ -5836,7 +5554,7 @@ mod tests {
 
     use crate::context::InvocationSnapshot;
     use crate::domain::{HumanStatus, ProvenanceOrigin, TaskScope};
-    use crate::ui::board::{board_hit_map, CommandSurface};
+    use crate::ui::board::{board_hit_map, draw_board, CommandSurface};
     use crate::ui::capture::{apply_capture_intent, CaptureField, CaptureModel};
     use crate::ui::input::{map_capture_paste_state, map_key, CaptureIntent};
     use crate::ui::mouse::{
@@ -6385,6 +6103,7 @@ mod tests {
             area,
             &mut model,
             &hits,
+            None,
             &mut ReflowRowClick::default(),
             click,
             |model, focus| {
@@ -6855,6 +6574,84 @@ mod tests {
     }
 
     #[test]
+    fn a_name_removed_in_the_focused_preview_leaves_the_outer_board_in_step() {
+        let area = Rect::new(0, 0, 110, 30);
+        let temp = TempStore::new("projects-preview-hide-name");
+        let (mut domain, mut model) = projects_preview_open_tasks_fixture();
+        for id in domain
+            .tasks()
+            .iter()
+            .map(|task| task.id)
+            .collect::<Vec<_>>()
+        {
+            domain
+                .assign(id, Some(crate::domain::Assignee::person("dana")))
+                .expect("assign dana");
+        }
+        model.sync_from_domain(&domain);
+        temp.store.save(&domain).expect("persist preview tasks");
+        sync_frame_presentation(area, &model);
+        assert!(model.project_right_seat_focused());
+
+        let mut recovery = SaveRecovery::new();
+        let mut press = |domain: &mut DomainState, model: &mut BoardModel, key: KeyEvent| {
+            let intent = preview_key_intent(model, area, key);
+            let quit = dispatch_board_intent(
+                &temp.store,
+                domain,
+                model,
+                BoardDispatchRoute {
+                    area,
+                    target: BoardIntentTarget::Focused,
+                },
+                intent,
+                &mut recovery,
+                false,
+            )
+            .expect("dispatch preview key");
+            assert!(!quit);
+        };
+        press(
+            &mut domain,
+            &mut model,
+            KeyEvent::new(KeyCode::Char('@'), KeyModifiers::NONE),
+        );
+        for _ in 0..8 {
+            let on_dana = model
+                .right_seat()
+                .and_then(BoardModel::assignee_picker_person)
+                .is_some_and(|name| name == "dana");
+            if on_dana {
+                break;
+            }
+            press(
+                &mut domain,
+                &mut model,
+                KeyEvent::new(KeyCode::Down, KeyModifiers::NONE),
+            );
+        }
+        assert_eq!(
+            model
+                .right_seat()
+                .and_then(BoardModel::assignee_picker_person)
+                .as_deref(),
+            Some("dana"),
+            "the preview's assignee picker rests on dana"
+        );
+        press(
+            &mut domain,
+            &mut model,
+            KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL),
+        );
+
+        assert!(domain.hidden_assignees().contains("dana"));
+        assert!(
+            model.hidden_assignee_names().contains("dana"),
+            "the outer board took the removal the preview made"
+        );
+    }
+
+    #[test]
     fn projects_preview_rail_mouse_dispatch_targets_right_seat_and_syncs_after_action() {
         let area = Rect::new(0, 0, 110, 30);
         let temp = TempStore::new("projects-preview-mouse");
@@ -7166,7 +6963,7 @@ mod tests {
 
     /// A terminal that never answers the cursor position query, like a host that drops
     /// the request; everything else is a [`TestBackend`].
-    struct NoCursorReplyBackend(TestBackend);
+    pub(super) struct NoCursorReplyBackend(pub(super) TestBackend);
 
     impl ratatui::backend::Backend for NoCursorReplyBackend {
         type Error = io::Error;
@@ -7682,6 +7479,7 @@ mod tests {
         let header = model
             .queue_view()
             .sections
+            .clone()
             .into_iter()
             .flat_map(|section| section.groups)
             .find(|group| group.label == "#ship")
@@ -7986,6 +7784,7 @@ mod tests {
             area,
             model,
             &hits,
+            None,
             reflow_click,
             click,
             |model, focus| {
@@ -8019,6 +7818,7 @@ mod tests {
             area,
             model,
             &hits,
+            None,
             reflow_click,
             click,
             |model, focus| {
@@ -8083,6 +7883,7 @@ mod tests {
                 let header = model
                     .queue_view()
                     .sections
+                    .clone()
                     .into_iter()
                     .flat_map(|section| section.groups)
                     .find(|group| group.label == label)
@@ -8141,6 +7942,7 @@ mod tests {
         let groups: Vec<_> = model
             .queue_view()
             .sections
+            .clone()
             .into_iter()
             .flat_map(|section| section.groups)
             .collect();
@@ -8515,6 +8317,7 @@ mod tests {
             area,
             &mut model,
             &hits,
+            None,
             &mut ReflowRowClick::default(),
             click,
             |model, focus| {
@@ -14693,7 +14496,7 @@ mod quick_assign_tests {
         let (screen, _) = board_screen(&model, 100, 30);
         let live = crate::ui::render::live_line(
             domain.get(ids[0]).expect("task"),
-            &domain.cloned_tasks(),
+            domain.tasks(),
             model.now(),
         )
         .expect("live line");
@@ -15259,9 +15062,8 @@ mod quick_assign_tests {
         assert_eq!(model.reply_draft(), None, "the box closed on landing");
         assert_eq!(host.prompts, [], "shift+enter never sends");
         // The round is still yours to decide: the live line keeps saying so after you reply.
-        let live =
-            crate::ui::render::live_line(task, &saved.cloned_tasks(), std::time::SystemTime::now())
-                .expect("live line");
+        let live = crate::ui::render::live_line(task, saved.tasks(), std::time::SystemTime::now())
+            .expect("live line");
         assert!(live.contains("needs your review"), "{live}");
     }
 
