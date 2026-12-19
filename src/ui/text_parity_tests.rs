@@ -4,7 +4,7 @@
 //! breaks, lone `\r`, tabs and other controls, CJK, ZWJ and variation-selector sequences,
 //! combining marks.
 
-use ratatui::text::Line;
+use ratatui_core::text::Line;
 
 use super::edit::{
     escaped_line_window, field_viewport, wrap_text, wrap_text_line_count, wrap_text_lines,

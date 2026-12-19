@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
-use ratatui::layout::Position;
+use ratatui_core::layout::Position;
 use uuid::Uuid;
 
 use crate::app::worker_hub::{WorkerEvent, WorkerWaker};
@@ -7086,7 +7086,7 @@ impl BoardModel {
     /// frame (see [`Self::capture_draft_open`]).
     pub fn responsive_geometry(
         &self,
-        area: ratatui::layout::Rect,
+        area: ratatui_core::layout::Rect,
     ) -> crate::ui::tier::ResponsiveGeometry {
         use crate::ui::tier::{
             resolve, resolve_responsive, ResponsiveGeometry, ResponsivePresentation,
@@ -7095,8 +7095,8 @@ impl BoardModel {
             return ResponsiveGeometry {
                 presentation: ResponsivePresentation::SingleBoard,
                 board: area,
-                rule: ratatui::layout::Rect::default(),
-                task: ratatui::layout::Rect::default(),
+                rule: ratatui_core::layout::Rect::default(),
+                task: ratatui_core::layout::Rect::default(),
                 density: resolve(area.width, area.height).tier,
             };
         }
@@ -8583,7 +8583,8 @@ mod tests {
 
     fn paint(model: &BoardModel) {
         let mut terminal =
-            ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).expect("terminal");
+            ratatui_core::terminal::Terminal::new(ratatui_core::backend::TestBackend::new(80, 24))
+                .expect("terminal");
         terminal
             .draw(|frame| {
                 let _ = super::super::draw_board(frame, model);

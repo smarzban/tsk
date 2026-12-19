@@ -8,8 +8,8 @@
 //! (dim marker), fenced ` ``` ` blocks (dim fence, plain body). Task-list markers
 //! like `- [ ]` stay literal text (structured steps own checklists).
 
-use ratatui::style::{Modifier, Style};
-use ratatui::text::{Line, Span};
+use ratatui_core::style::{Modifier, Style};
+use ratatui_core::text::{Line, Span};
 
 use super::present_line;
 use super::render::{style_dim, style_heading, style_plain};
@@ -227,7 +227,7 @@ fn bound_styled_line(spans: Vec<Span<'static>>, width: usize) -> Line<'static> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ratatui::style::Modifier;
+    use ratatui_core::style::Modifier;
 
     fn has_mod(line: &Line<'_>, m: Modifier) -> bool {
         line.spans.iter().any(|s| s.style.add_modifier.contains(m))

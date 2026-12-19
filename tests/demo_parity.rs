@@ -1,6 +1,7 @@
 //! App-side reference states for site/parity. These are TestBackend frames, not terminal screenshots.
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ratatui::{backend::TestBackend, Terminal};
+use ratatui_core::backend::TestBackend;
+use ratatui_core::terminal::Terminal;
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -652,7 +653,7 @@ fn fixture_flow(export: bool) {
 
 #[test]
 fn selection_uses_arrow_and_underlined_tab_without_reverse_fill() {
-    use ratatui::style::Modifier;
+    use ratatui_core::style::Modifier;
     let (mut state, mut model) = fixture_board();
     apply_intent(
         &mut state,

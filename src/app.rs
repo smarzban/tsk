@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers};
-use ratatui::layout::{Position, Rect};
+use ratatui_core::layout::{Position, Rect};
 
 use crate::agents::AgentProfiles;
 use crate::context::{build_snapshot, InvocationSnapshot, RawHostContext};
@@ -387,22 +387,202 @@ fn run_board_loop(
     // Query before the alternate screen is entered: it can block on a terminal round-trip,
     // and a blank alternate screen is what the user would be staring at meanwhile.
     let keyboard_enhancement = keyboard_enhancement_supported();
-    ratatui::run(|terminal| -> io::Result<()> {
-        let mut input = enable_terminal_input(keyboard_enhancement)?;
-        let area = terminal_area(terminal)?;
-        let mut session = session::BoardSession::new(
-            store,
-            domain,
-            model,
-            quick_capture,
-            session::SessionEnv::detect(),
-            area,
-        );
-        let mut events = session::TerminalEvents;
-        while session.step(terminal, &mut input, &mut events)? == session::Step::Continue {}
-        Ok(())
-    })?;
+    let mut terminal_session = TerminalSession::enter_live()?;
+    let mut input = enable_terminal_input(keyboard_enhancement)?;
+    let area = terminal_area(terminal_session.terminal_mut())?;
+    let mut session = session::BoardSession::new(
+        store,
+        domain,
+        model,
+        quick_capture,
+        session::SessionEnv::detect(),
+        area,
+    );
+    let mut events = session::TerminalEvents;
+    while session.step(terminal_session.terminal_mut(), &mut input, &mut events)?
+        == session::Step::Continue
+    {}
     Ok(())
+}
+
+type LiveTerminal =
+    ratatui_core::terminal::Terminal<ratatui_crossterm::CrosstermBackend<io::Stdout>>;
+
+static LIVE_TERMINAL_THREAD: std::sync::Mutex<Option<std::thread::ThreadId>> =
+    std::sync::Mutex::new(None);
+static INSTALL_TERMINAL_PANIC_HOOK: std::sync::Once = std::sync::Once::new();
+
+fn take_live_terminal_for_current_thread() -> bool {
+    let mut slot = LIVE_TERMINAL_THREAD
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if *slot == Some(std::thread::current().id()) {
+        *slot = None;
+        true
+    } else {
+        false
+    }
+}
+
+fn install_terminal_panic_hook() {
+    INSTALL_TERMINAL_PANIC_HOOK.call_once(|| {
+        let prev = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            // Only restore when the TUI thread itself panics so a caught panic on a
+            // worker thread (e.g. `dispatch::spawn_launches`) never tears down the screen.
+            if take_live_terminal_for_current_thread() {
+                restore_terminal_with(
+                    crossterm::terminal::disable_raw_mode,
+                    || crossterm::execute!(io::stdout(), crossterm::terminal::LeaveAlternateScreen),
+                    |step, err| eprintln!("Failed to restore terminal ({step}): {err}"),
+                );
+            }
+            prev(info);
+        }));
+    });
+}
+
+fn restore_terminal_with(
+    disable_raw: impl FnOnce() -> io::Result<()>,
+    leave_alt: impl FnOnce() -> io::Result<()>,
+    mut report_err: impl FnMut(&str, &io::Error),
+) {
+    // Disable raw mode first because it has wider side effects than leaving the alternate
+    // screen, and still attempt leaving the alternate screen if disabling raw mode fails.
+    if let Err(err) = disable_raw() {
+        report_err("disable raw mode", &err);
+    }
+    if let Err(err) = leave_alt() {
+        report_err("leave alternate screen", &err);
+    }
+}
+
+/// Panic-safe RAII guard replacing `ratatui::run`: restores raw mode and the alternate
+/// screen on normal return, partial startup failure, and panic unwind.
+struct TerminalSession<T, D, L, R>
+where
+    D: FnOnce() -> io::Result<()>,
+    L: FnOnce() -> io::Result<()>,
+    R: FnMut(&str, &io::Error),
+{
+    terminal: Option<T>,
+    raw_enabled: bool,
+    alt_entered: bool,
+    track_global: bool,
+    disable_raw: Option<D>,
+    leave_alt: Option<L>,
+    report_err: Option<R>,
+}
+
+impl<T, D, L, R> TerminalSession<T, D, L, R>
+where
+    D: FnOnce() -> io::Result<()>,
+    L: FnOnce() -> io::Result<()>,
+    R: FnMut(&str, &io::Error),
+{
+    fn enter_with(
+        enable_raw: impl FnOnce() -> io::Result<()>,
+        enter_alt: impl FnOnce() -> io::Result<()>,
+        make_terminal: impl FnOnce() -> io::Result<T>,
+        disable_raw: D,
+        leave_alt: L,
+        report_err: R,
+        track_global: bool,
+    ) -> io::Result<Self> {
+        let mut guard = Self {
+            terminal: None,
+            raw_enabled: false,
+            alt_entered: false,
+            track_global,
+            disable_raw: Some(disable_raw),
+            leave_alt: Some(leave_alt),
+            report_err: Some(report_err),
+        };
+        enable_raw()?;
+        guard.raw_enabled = true;
+        if track_global {
+            let mut slot = LIVE_TERMINAL_THREAD
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            *slot = Some(std::thread::current().id());
+        }
+        enter_alt()?;
+        guard.alt_entered = true;
+        guard.terminal = Some(make_terminal()?);
+        Ok(guard)
+    }
+
+    fn terminal_mut(&mut self) -> &mut T {
+        self.terminal
+            .as_mut()
+            .expect("terminal present while TerminalSession is alive")
+    }
+}
+
+impl
+    TerminalSession<
+        LiveTerminal,
+        fn() -> io::Result<()>,
+        fn() -> io::Result<()>,
+        fn(&str, &io::Error),
+    >
+{
+    fn enter_live() -> io::Result<Self> {
+        install_terminal_panic_hook();
+        Self::enter_with(
+            crossterm::terminal::enable_raw_mode,
+            || crossterm::execute!(io::stdout(), crossterm::terminal::EnterAlternateScreen),
+            || {
+                let backend = ratatui_crossterm::CrosstermBackend::new(io::stdout());
+                ratatui_core::terminal::Terminal::new(backend)
+            },
+            crossterm::terminal::disable_raw_mode,
+            || crossterm::execute!(io::stdout(), crossterm::terminal::LeaveAlternateScreen),
+            |step, err| eprintln!("Failed to restore terminal ({step}): {err}"),
+            true,
+        )
+    }
+}
+
+impl<T, D, L, R> Drop for TerminalSession<T, D, L, R>
+where
+    D: FnOnce() -> io::Result<()>,
+    L: FnOnce() -> io::Result<()>,
+    R: FnMut(&str, &io::Error),
+{
+    fn drop(&mut self) {
+        self.terminal.take();
+        if self.track_global && !take_live_terminal_for_current_thread() {
+            return;
+        }
+        let disable_raw = if self.raw_enabled {
+            self.disable_raw.take()
+        } else {
+            None
+        };
+        let leave_alt = if self.alt_entered {
+            self.leave_alt.take()
+        } else {
+            None
+        };
+        let Some(mut report_err) = self.report_err.take() else {
+            return;
+        };
+        match (disable_raw, leave_alt) {
+            (Some(disable), Some(leave)) => restore_terminal_with(disable, leave, &mut report_err),
+            (Some(disable), None) => {
+                if let Err(err) = disable() {
+                    report_err("disable raw mode", &err);
+                }
+            }
+            (None, Some(leave)) => {
+                if let Err(err) = leave() {
+                    report_err("leave alternate screen", &err);
+                }
+            }
+            (None, None) => {}
+        }
+    }
 }
 
 /// Whether `event` asks for a full redraw: `ctrl+l`.
@@ -422,12 +602,12 @@ fn is_redraw_request(event: &Event) -> bool {
 /// modes once at startup. A host terminal that drops the screen or the modes while the pane
 /// is hidden leaves scattered text that ignores clicks until both come back.
 fn redraw_on_request<B, W>(
-    terminal: &mut ratatui::Terminal<B>,
+    terminal: &mut ratatui_core::terminal::Terminal<B>,
     input: &mut crate::ui::mouse::TerminalInputGuard<W>,
     event: &Event,
 ) -> io::Result<bool>
 where
-    B: ratatui::backend::Backend<Error = io::Error>,
+    B: ratatui_core::backend::Backend<Error = io::Error>,
     W: io::Write,
 {
     if !is_redraw_request(event) {
@@ -442,8 +622,8 @@ where
 ///
 /// `Terminal::resize` to the current size does that without `Terminal::clear`'s cursor
 /// position query, which errors out of the board when the terminal never answers it.
-fn forget_frame<B: ratatui::backend::Backend>(
-    terminal: &mut ratatui::Terminal<B>,
+fn forget_frame<B: ratatui_core::backend::Backend>(
+    terminal: &mut ratatui_core::terminal::Terminal<B>,
 ) -> Result<(), B::Error> {
     let size = terminal.size()?;
     terminal.resize(Rect::new(0, 0, size.width, size.height))
@@ -575,7 +755,7 @@ pub fn tick_drag_autoscroll(
     }
     if let Some(y) = gesture.last_drag_row() {
         let x = model.text_selection().map(|s| s.head.x).unwrap_or(0);
-        model.recompute_text_selection_head(ratatui::layout::Position::new(x, y));
+        model.recompute_text_selection_head(ratatui_core::layout::Position::new(x, y));
     }
 }
 
@@ -679,8 +859,8 @@ pub fn revalidate_board_from_store(
     true
 }
 
-fn terminal_area<B: ratatui::backend::Backend<Error = io::Error>>(
-    terminal: &ratatui::Terminal<B>,
+fn terminal_area<B: ratatui_core::backend::Backend<Error = io::Error>>(
+    terminal: &ratatui_core::terminal::Terminal<B>,
 ) -> io::Result<Rect> {
     let size = terminal.size()?;
     Ok(Rect::new(0, 0, size.width, size.height))
@@ -6005,9 +6185,9 @@ mod tests {
     use crossterm::event::{
         KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
     };
-    use ratatui::backend::TestBackend;
-    use ratatui::style::Modifier;
-    use ratatui::Terminal;
+    use ratatui_core::backend::TestBackend;
+    use ratatui_core::style::Modifier;
+    use ratatui_core::terminal::Terminal;
 
     use crate::context::InvocationSnapshot;
     use crate::domain::{HumanStatus, ProvenanceOrigin, TaskScope};
@@ -7422,12 +7602,12 @@ mod tests {
     /// the request; everything else is a [`TestBackend`].
     pub(super) struct NoCursorReplyBackend(pub(super) TestBackend);
 
-    impl ratatui::backend::Backend for NoCursorReplyBackend {
+    impl ratatui_core::backend::Backend for NoCursorReplyBackend {
         type Error = io::Error;
 
         fn draw<'a, I>(&mut self, content: I) -> io::Result<()>
         where
-            I: Iterator<Item = (u16, u16, &'a ratatui::buffer::Cell)>,
+            I: Iterator<Item = (u16, u16, &'a ratatui_core::buffer::Cell)>,
         {
             self.0.draw(content).map_err(|never| match never {})
         }
@@ -7437,10 +7617,10 @@ mod tests {
         fn show_cursor(&mut self) -> io::Result<()> {
             self.0.show_cursor().map_err(|never| match never {})
         }
-        fn get_cursor_position(&mut self) -> io::Result<ratatui::layout::Position> {
+        fn get_cursor_position(&mut self) -> io::Result<ratatui_core::layout::Position> {
             Err(io::Error::other("cursor position query unanswered"))
         }
-        fn set_cursor_position<P: Into<ratatui::layout::Position>>(
+        fn set_cursor_position<P: Into<ratatui_core::layout::Position>>(
             &mut self,
             position: P,
         ) -> io::Result<()> {
@@ -7451,19 +7631,19 @@ mod tests {
         fn clear(&mut self) -> io::Result<()> {
             self.0.clear().map_err(|never| match never {})
         }
-        fn clear_region(&mut self, clear_type: ratatui::backend::ClearType) -> io::Result<()> {
+        fn clear_region(&mut self, clear_type: ratatui_core::backend::ClearType) -> io::Result<()> {
             self.0
                 .clear_region(clear_type)
                 .map_err(|never| match never {})
         }
-        fn size(&self) -> io::Result<ratatui::layout::Size> {
+        fn size(&self) -> io::Result<ratatui_core::layout::Size> {
             self.0.size().map_err(|never| match never {})
         }
-        fn window_size(&mut self) -> io::Result<ratatui::backend::WindowSize> {
+        fn window_size(&mut self) -> io::Result<ratatui_core::backend::WindowSize> {
             self.0.window_size().map_err(|never| match never {})
         }
         fn flush(&mut self) -> io::Result<()> {
-            ratatui::backend::Backend::flush(&mut self.0).map_err(|never| match never {})
+            ratatui_core::backend::Backend::flush(&mut self.0).map_err(|never| match never {})
         }
     }
 
@@ -7488,7 +7668,7 @@ mod tests {
         let painted = terminal.backend().0.buffer().clone();
 
         // The host drops the screen behind tsk's back.
-        ratatui::backend::Backend::clear(&mut terminal.backend_mut().0).expect("host clear");
+        ratatui_core::backend::Backend::clear(&mut terminal.backend_mut().0).expect("host clear");
         terminal
             .draw(|frame| drop(draw_board(frame, &model)))
             .expect("diff draw");
@@ -11350,8 +11530,8 @@ mod tests {
         // 40x10 operable floor, so the takeover stays readable there.
         let width = 50u16;
         let height = 16u16;
-        let backend = ratatui::backend::TestBackend::new(width, height);
-        let mut terminal = ratatui::Terminal::new(backend).expect("terminal");
+        let backend = ratatui_core::backend::TestBackend::new(width, height);
+        let mut terminal = ratatui_core::terminal::Terminal::new(backend).expect("terminal");
         terminal
             .draw(|frame| {
                 crate::ui::board::draw_board(frame, &model);
@@ -13048,7 +13228,7 @@ mod quick_assign_tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-    use ratatui::layout::Rect;
+    use ratatui_core::layout::Rect;
 
     use super::{
         apply_board_intent_with_save_recovery, apply_intent, board_keyboard_intent,
@@ -14476,7 +14656,8 @@ mod quick_assign_tests {
     }
 
     fn board_screen(model: &BoardModel, width: u16, height: u16) -> (String, Option<(u16, u16)>) {
-        use ratatui::{backend::TestBackend, Terminal};
+        use ratatui_core::backend::TestBackend;
+        use ratatui_core::terminal::Terminal;
         let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("terminal");
         terminal
             .draw(|frame| {
@@ -15506,7 +15687,7 @@ mod quick_assign_tests {
         let (mut domain, mut model, ids) = board(&temp, &["review me"]);
         review_page(&temp, &mut domain, &mut model, ids[0], &["a", "b"]);
         let mut host = fake_host(&temp);
-        let area = ratatui::layout::Rect::new(0, 0, 90, 30);
+        let area = ratatui_core::layout::Rect::new(0, 0, 90, 30);
         let _ = board_screen(&model, 90, 30);
         let hits = crate::ui::board::board_hit_map(area, &model);
         let second = hits
@@ -19206,9 +19387,10 @@ mod quick_assign_tests {
     }
 
     fn frame_text(model: &BoardModel, area: Rect) -> String {
-        let mut terminal =
-            ratatui::Terminal::new(ratatui::backend::TestBackend::new(area.width, area.height))
-                .expect("terminal");
+        let mut terminal = ratatui_core::terminal::Terminal::new(
+            ratatui_core::backend::TestBackend::new(area.width, area.height),
+        )
+        .expect("terminal");
         terminal
             .draw(|frame| {
                 crate::ui::board::draw_board(frame, model);
@@ -22702,7 +22884,7 @@ mod quick_assign_tests {
             BoardIntent::OpenAfterPicker,
             &mut host,
         );
-        let area = ratatui::layout::Rect::new(0, 0, 100, 40);
+        let area = ratatui_core::layout::Rect::new(0, 0, 100, 40);
         let card = |model: &BoardModel| {
             let hits = crate::ui::board::board_hit_map(area, model);
             let card = hits
@@ -22765,7 +22947,7 @@ mod quick_assign_tests {
 
     /// The footer hits of each `before` number on the open page, as (number, click point).
     fn before_clicks(model: &BoardModel) -> Vec<(u64, (u16, u16))> {
-        crate::ui::board::board_hit_map(ratatui::layout::Rect::new(0, 0, 100, 30), model)
+        crate::ui::board::board_hit_map(ratatui_core::layout::Rect::new(0, 0, 100, 30), model)
             .regions
             .iter()
             .filter_map(|hit| match hit.target {
@@ -22816,7 +22998,10 @@ mod quick_assign_tests {
                 .expect("a hit for this number");
             let intent = crate::ui::mouse::map_board_mouse(
                 &model,
-                &crate::ui::board::board_hit_map(ratatui::layout::Rect::new(0, 0, 100, 30), &model),
+                &crate::ui::board::board_hit_map(
+                    ratatui_core::layout::Rect::new(0, 0, 100, 30),
+                    &model,
+                ),
                 crate::ui::mouse::left_click(x, y),
             )
             .expect("the click maps");
@@ -22999,7 +23184,7 @@ mod quick_assign_tests {
         );
         let first = number_of(&domain, ids[0]);
         paste_query(&temp, &mut domain, &mut model, &first.to_string());
-        let area = ratatui::layout::Rect::new(0, 0, 100, 30);
+        let area = ratatui_core::layout::Rect::new(0, 0, 100, 30);
         let hits = crate::ui::board::board_hit_map(area, &model);
         let row = hits
             .regions
@@ -23921,7 +24106,7 @@ mod queued_cleanup_tests {
             &mut host,
         );
         // The frame narrows: the preview and its card park, unpainted and unreachable.
-        super::sync_frame_presentation(ratatui::layout::Rect::new(0, 0, 60, 24), &model);
+        super::sync_frame_presentation(ratatui_core::layout::Rect::new(0, 0, 60, 24), &model);
         assert!(!model.project_right_seat_focused());
         tick(&store, &mut domain, &mut model, &mut host);
         assert_eq!(
@@ -23968,8 +24153,8 @@ mod queued_cleanup_tests {
             BoardIntent::ConfirmCleanup,
             &mut host,
         );
-        let narrow = ratatui::layout::Rect::new(0, 0, 60, 24);
-        let wide = ratatui::layout::Rect::new(0, 0, 160, 40);
+        let narrow = ratatui_core::layout::Rect::new(0, 0, 60, 24);
+        let wide = ratatui_core::layout::Rect::new(0, 0, 160, 40);
         super::sync_frame_presentation(narrow, &model);
         assert!(!model.project_right_seat_focused());
         press(
@@ -24057,7 +24242,7 @@ mod queued_cleanup_tests {
         let seat = model.right_seat().expect("seat");
         assert!(seat.owns_save_recovery() && seat.task_edit_save_held());
 
-        super::sync_frame_presentation(ratatui::layout::Rect::new(0, 0, 60, 24), model);
+        super::sync_frame_presentation(ratatui_core::layout::Rect::new(0, 0, 60, 24), model);
         assert!(!model.project_right_seat_focused());
         finish_queued_cleanup_with_host(
             store,
@@ -24089,7 +24274,7 @@ mod queued_cleanup_tests {
             domain,
             model,
             super::BoardDispatchRoute {
-                area: ratatui::layout::Rect::new(0, 0, 60, 24),
+                area: ratatui_core::layout::Rect::new(0, 0, 60, 24),
                 target: super::BoardIntentTarget::Focused,
             },
             intent,
@@ -24174,8 +24359,8 @@ mod queued_cleanup_tests {
             apply_intent(&mut domain, &mut model, BoardIntent::StageRight, None)
                 .expect("stage right");
         }
-        let narrow = ratatui::layout::Rect::new(0, 0, 60, 24);
-        let wide = ratatui::layout::Rect::new(0, 0, 160, 40);
+        let narrow = ratatui_core::layout::Rect::new(0, 0, 60, 24);
+        let wide = ratatui_core::layout::Rect::new(0, 0, 160, 40);
         super::sync_frame_presentation(narrow, &model);
         assert!(!model.project_right_seat_focused());
         let mut recovery = SaveRecovery::new();
@@ -24404,7 +24589,7 @@ mod queued_cleanup_tests {
         );
         // The terminal narrows before the check lands: the preview parks and input returns
         // to the outer index, but the queued `y` still belongs to the preview's card.
-        super::sync_frame_presentation(ratatui::layout::Rect::new(0, 0, 60, 24), &model);
+        super::sync_frame_presentation(ratatui_core::layout::Rect::new(0, 0, 60, 24), &model);
         assert!(!model.project_right_seat_focused());
         host.check.complete(verdict(true));
         host.cached_merged = true;
@@ -24459,7 +24644,7 @@ mod queued_cleanup_tests {
             BoardIntent::ConfirmCleanup,
             &mut host,
         );
-        super::sync_frame_presentation(ratatui::layout::Rect::new(0, 0, 60, 24), &model);
+        super::sync_frame_presentation(ratatui_core::layout::Rect::new(0, 0, 60, 24), &model);
         assert!(!model.project_right_seat_focused());
 
         // The save under the parked preview fails.
@@ -25810,9 +25995,10 @@ mod bulk_cleanup_tests {
     /// The cleanup card as painted, one string per screen row.
     fn rendered_card(board: &Board) -> String {
         let (width, height) = (120u16, 30u16);
-        let mut terminal =
-            ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height))
-                .expect("terminal");
+        let mut terminal = ratatui_core::terminal::Terminal::new(
+            ratatui_core::backend::TestBackend::new(width, height),
+        )
+        .expect("terminal");
         terminal
             .draw(|frame| {
                 crate::ui::board::draw_board(frame, &board.model);
@@ -26586,7 +26772,8 @@ mod merge_cleanup_tests {
     }
 
     fn screen(model: &BoardModel) -> String {
-        use ratatui::{backend::TestBackend, Terminal};
+        use ratatui_core::backend::TestBackend;
+        use ratatui_core::terminal::Terminal;
         let mut terminal = Terminal::new(TestBackend::new(110, 30)).expect("terminal");
         terminal
             .draw(|frame| {
@@ -27494,5 +27681,204 @@ mod merge_cleanup_tests {
                 Some(format!("done T1 · merged PR #7 (squash) · cleaned · {note}").as_str())
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod terminal_session_tests {
+    use super::*;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    #[test]
+    fn restores_raw_mode_before_leaving_alt_screen_on_normal_drop() {
+        let events = Rc::new(RefCell::new(Vec::<&'static str>::new()));
+        let e1 = Rc::clone(&events);
+        let e2 = Rc::clone(&events);
+        let e3 = Rc::clone(&events);
+        let e4 = Rc::clone(&events);
+        {
+            let mut session = TerminalSession::enter_with(
+                || {
+                    e1.borrow_mut().push("enable_raw");
+                    Ok(())
+                },
+                || {
+                    e2.borrow_mut().push("enter_alt");
+                    Ok(())
+                },
+                || Ok(42usize),
+                || {
+                    e3.borrow_mut().push("disable_raw");
+                    Ok(())
+                },
+                || {
+                    e4.borrow_mut().push("leave_alt");
+                    Ok(())
+                },
+                |_, _| panic!("unexpected restore error"),
+                false,
+            )
+            .expect("enter session");
+            assert_eq!(*session.terminal_mut(), 42);
+        }
+        assert_eq!(
+            *events.borrow(),
+            vec!["enable_raw", "enter_alt", "disable_raw", "leave_alt"]
+        );
+    }
+
+    #[test]
+    fn restores_terminal_on_panic_unwind() {
+        let events = Rc::new(RefCell::new(Vec::<&'static str>::new()));
+        let e1 = Rc::clone(&events);
+        let e2 = Rc::clone(&events);
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _session = TerminalSession::enter_with(
+                || Ok(()),
+                || Ok(()),
+                || Ok(()),
+                || {
+                    e1.borrow_mut().push("disable_raw");
+                    Ok(())
+                },
+                || {
+                    e2.borrow_mut().push("leave_alt");
+                    Ok(())
+                },
+                |_, _| {},
+                false,
+            )
+            .expect("enter session");
+            panic!("boom");
+        }));
+        assert!(result.is_err());
+        assert_eq!(*events.borrow(), vec!["disable_raw", "leave_alt"]);
+    }
+
+    #[test]
+    fn partial_init_failure_only_undoes_completed_steps() {
+        let events = Rc::new(RefCell::new(Vec::<&'static str>::new()));
+        let e1 = Rc::clone(&events);
+        let e2 = Rc::clone(&events);
+        let err = TerminalSession::enter_with(
+            || Ok(()),
+            || Err(io::Error::other("alt failed")),
+            || Ok(()),
+            || {
+                e1.borrow_mut().push("disable_raw");
+                Ok(())
+            },
+            || {
+                e2.borrow_mut().push("leave_alt");
+                Ok(())
+            },
+            |_, _| {},
+            false,
+        );
+        assert!(err.is_err());
+        assert_eq!(*events.borrow(), vec!["disable_raw"]);
+
+        events.borrow_mut().clear();
+        let e3 = Rc::clone(&events);
+        let e4 = Rc::clone(&events);
+        let err = TerminalSession::enter_with(
+            || Ok(()),
+            || Ok(()),
+            || Err::<(), _>(io::Error::other("terminal failed")),
+            || {
+                e3.borrow_mut().push("disable_raw");
+                Ok(())
+            },
+            || {
+                e4.borrow_mut().push("leave_alt");
+                Ok(())
+            },
+            |_, _| {},
+            false,
+        );
+        assert!(err.is_err());
+        assert_eq!(*events.borrow(), vec!["disable_raw", "leave_alt"]);
+    }
+
+    #[test]
+    fn disable_raw_error_still_leaves_alt_screen_and_reports_both() {
+        let reported = Rc::new(RefCell::new(Vec::<String>::new()));
+        let r = Rc::clone(&reported);
+        let left_alt = Rc::new(RefCell::new(false));
+        let l = Rc::clone(&left_alt);
+        restore_terminal_with(
+            || Err(io::Error::other("raw err")),
+            || {
+                *l.borrow_mut() = true;
+                Err(io::Error::other("alt err"))
+            },
+            |step, err| r.borrow_mut().push(format!("{step}: {err}")),
+        );
+        assert!(*left_alt.borrow());
+        assert_eq!(
+            *reported.borrow(),
+            vec![
+                "disable raw mode: raw err",
+                "leave alternate screen: alt err"
+            ]
+        );
+    }
+
+    #[test]
+    fn track_global_is_thread_scoped_and_hook_restore_makes_drop_noop() {
+        // Case 1: another thread cannot claim this session, so normal Drop restores once.
+        let events = Rc::new(RefCell::new(Vec::<&'static str>::new()));
+        let e1 = Rc::clone(&events);
+        let e2 = Rc::clone(&events);
+        {
+            let _session = TerminalSession::enter_with(
+                || Ok(()),
+                || Ok(()),
+                || Ok(()),
+                || {
+                    e1.borrow_mut().push("disable_raw");
+                    Ok(())
+                },
+                || {
+                    e2.borrow_mut().push("leave_alt");
+                    Ok(())
+                },
+                |_, _| panic!("unexpected restore error"),
+                true,
+            )
+            .expect("enter session");
+            let other_claimed = std::thread::spawn(take_live_terminal_for_current_thread)
+                .join()
+                .expect("join thread");
+            assert!(!other_claimed);
+        }
+        assert_eq!(*events.borrow(), vec!["disable_raw", "leave_alt"]);
+
+        // Case 2: once the current thread's panic hook claims the slot, Drop is a no-op.
+        events.borrow_mut().clear();
+        let e3 = Rc::clone(&events);
+        let e4 = Rc::clone(&events);
+        {
+            let _session = TerminalSession::enter_with(
+                || Ok(()),
+                || Ok(()),
+                || Ok(()),
+                || {
+                    e3.borrow_mut().push("disable_raw");
+                    Ok(())
+                },
+                || {
+                    e4.borrow_mut().push("leave_alt");
+                    Ok(())
+                },
+                |_, _| panic!("unexpected restore error"),
+                true,
+            )
+            .expect("enter session");
+            assert!(take_live_terminal_for_current_thread());
+            assert!(!take_live_terminal_for_current_thread());
+        }
+        assert!(events.borrow().is_empty());
     }
 }

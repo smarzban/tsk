@@ -5,11 +5,11 @@
 use std::time::{Duration, Instant};
 
 use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
-use ratatui::backend::TestBackend;
-use ratatui::buffer::Buffer;
-use ratatui::layout::Rect;
-use ratatui::style::Modifier;
-use ratatui::Terminal;
+use ratatui_core::backend::TestBackend;
+use ratatui_core::buffer::Buffer;
+use ratatui_core::layout::Rect;
+use ratatui_core::style::Modifier;
+use ratatui_core::terminal::Terminal;
 use tsk_tui::agents::MergeMethod;
 use tsk_tui::dispatch::pr::{pr_view_outcome, MergeJob, PrLookupError, PrProbeResult, PrState};
 use tsk_tui::dispatch::PullRequest;

@@ -3,10 +3,10 @@
 //! Space is reserved only when content overflows the viewport. Callers leave a
 //! one-column gap beside the thumb column; the gutter itself is blank (clickable).
 
-use ratatui::layout::Rect;
-use ratatui::style::{Modifier, Style};
-use ratatui::text::{Line, Span};
-use ratatui::Frame;
+use ratatui_core::layout::Rect;
+use ratatui_core::style::{Modifier, Style};
+use ratatui_core::terminal::Frame;
+use ratatui_core::text::{Line, Span};
 
 fn style_dim() -> Style {
     Style::default().add_modifier(Modifier::DIM)

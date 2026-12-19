@@ -12,9 +12,9 @@ use std::io::{self, Write};
 use std::time::{Duration, Instant};
 
 use crossterm::event::{Event, KeyCode, KeyModifiers};
-use ratatui::backend::Backend;
-use ratatui::layout::{Position, Rect};
-use ratatui::Terminal;
+use ratatui_core::backend::Backend;
+use ratatui_core::layout::{Position, Rect};
+use ratatui_core::terminal::Terminal;
 
 use super::worker_hub::{WorkerHub, WorkerWaker};
 use super::{board_background_step, mouse_intent_target};
@@ -744,7 +744,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use crossterm::event::{KeyEvent, MouseButton, MouseEvent, MouseEventKind};
-    use ratatui::backend::TestBackend;
+    use ratatui_core::backend::TestBackend;
 
     use super::super::tests::NoCursorReplyBackend;
     use super::*;

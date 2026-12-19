@@ -5,10 +5,10 @@ use std::sync::OnceLock;
 use std::time::{Duration, SystemTime};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ratatui::backend::TestBackend;
-use ratatui::layout::Rect;
-use ratatui::style::Modifier;
-use ratatui::{Frame, Terminal};
+use ratatui_core::backend::TestBackend;
+use ratatui_core::layout::Rect;
+use ratatui_core::style::Modifier;
+use ratatui_core::terminal::{Frame, Terminal};
 use tsk_tui::domain::{
     Dispatch, DomainState, HumanStatus, Notice, ProvenanceOrigin, Task, TaskEvent, TaskEventKind,
     TaskScope, STORE_FORMAT_VERSION,
@@ -5447,7 +5447,7 @@ fn expanded_archived_rows_are_dim_keep_glyph_and_identifier_and_are_selectable_a
     );
 
     // Hit-testable: the painted row carries the task's hit target.
-    let hits = board_hit_map(ratatui::layout::Rect::new(0, 0, 80, 24), &model);
+    let hits = board_hit_map(ratatui_core::layout::Rect::new(0, 0, 80, 24), &model);
     assert!(
         hits.regions
             .iter()
@@ -5727,7 +5727,7 @@ fn archived_project_paints_nowhere_on_home_tabs_or_the_picker_main_list() {
 
 #[test]
 fn archived_header_selection_follows_the_viewport() {
-    use ratatui::style::Modifier;
+    use ratatui_core::style::Modifier;
 
     let mut domain = DomainState::new();
     for i in 0..30u128 {
@@ -5804,7 +5804,7 @@ fn archived_header_selection_follows_the_viewport() {
 
 #[test]
 fn archived_header_reads_chevron_word_dot_count_and_selection_is_bold_not_reverse() {
-    use ratatui::style::Modifier;
+    use ratatui_core::style::Modifier;
 
     let mut domain = DomainState::new();
     let archived_id = domain
@@ -5968,7 +5968,7 @@ fn picker_paints_a_dim_rule_under_its_tabs() {
         buffer[(20, tabs_y + 1)]
             .style()
             .add_modifier
-            .contains(ratatui::style::Modifier::DIM),
+            .contains(ratatui_core::style::Modifier::DIM),
         "the rule is dim: {rule_row:?}"
     );
 }

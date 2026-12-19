@@ -3,10 +3,10 @@
 use std::path::PathBuf;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ratatui::backend::TestBackend;
-use ratatui::layout::Rect;
-use ratatui::style::Modifier;
-use ratatui::Terminal;
+use ratatui_core::backend::TestBackend;
+use ratatui_core::layout::Rect;
+use ratatui_core::style::Modifier;
+use ratatui_core::terminal::Terminal;
 use tsk_tui::domain::{DomainState, HumanStatus, ProvenanceOrigin, TaskScope};
 use tsk_tui::ui::board::{
     apply_intent, board_hit_map, draw_board, BoardInputMode, BoardModel, IntentOutcome,
@@ -301,7 +301,7 @@ fn title_edit_cursor_and_window_track_the_actual_paint_width_not_a_hardcoded_one
         let cursor = terminal.get_cursor_position().expect("cursor position");
         assert_eq!(
             cursor,
-            ratatui::layout::Position::new(4 + 62, title_y),
+            ratatui_core::layout::Position::new(4 + 62, title_y),
             "cursor must land immediately after the full draft, not a 40-wide-window column"
         );
     }
@@ -334,7 +334,7 @@ fn title_edit_cursor_and_window_track_the_actual_paint_width_not_a_hardcoded_one
         let cursor = terminal.get_cursor_position().expect("cursor position");
         assert_eq!(
             cursor,
-            ratatui::layout::Position::new(4 + 31, tail_row.0),
+            ratatui_core::layout::Position::new(4 + 31, tail_row.0),
             "caret lands at the wrapped title's past-end column"
         );
     }
@@ -2596,7 +2596,7 @@ fn chooser_rows_take_no_text_edit_chords() {
 /// are measured from that same region: never from an earlier region with the same target.
 #[test]
 fn an_overlapping_click_measures_from_the_region_it_hit() {
-    use ratatui::layout::Rect;
+    use ratatui_core::layout::Rect;
     use tsk_tui::ui::mouse::{left_click, map_board_mouse};
     use tsk_tui::ui::render::{QueueHit, QueueHitMap};
 

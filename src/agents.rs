@@ -938,8 +938,7 @@ const BATCH_ONLY_ADVICE: &str =
     "and cmd.exe would run task text as commands. Point the profile at the agent's .exe or .ps1.";
 
 fn base64_text(value: &str) -> String {
-    use base64::{engine::general_purpose::STANDARD, Engine as _};
-    STANDARD.encode(value.as_bytes())
+    crate::text::base64_encode(value.as_bytes())
 }
 
 /// How `m` on the cleanup card and `--merge` merge a task's pull request: `[merge] method`
