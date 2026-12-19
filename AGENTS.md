@@ -287,11 +287,17 @@ migration or design work they imply. What the behaviour *is* lives in the docs
   starts through `dispatch::start_route`, like any start. Undoing a reopen back to done
   releases nothing: the release belonged to the original done.
 - A done and the starts it releases land together. Every done path (board, cleanup card,
-  missing-worktree converge, CLI) saves through `save_releasing_with_host` or its CLI twin,
-  which decides the release under the save's lock on the merged state, never a stale copy.
-  The done and every released start share one save and one undo entry.
+  missing-worktree converge, CLI) saves through `save_releasing_planned` (the board, then
+  launching off the event loop) or `save_releasing_with_host` and its CLI twin, which decide
+  the release under the save's lock on the merged state, never a stale copy. The done and
+  every released start share one save and one undo entry.
 - A released assigned task's agent launches after that save; a failed launch puts the task
-  back to ready. The mechanism is in the doc comments of `src/dispatch.rs`.
+  back to ready unless its status changed meanwhile. Quit waits for the launches. The
+  mechanism is in the doc comments of `src/dispatch.rs`.
+- Board host work (dispatch launches, released launches, replies, cleanup card inspections,
+  merged checks, the update check's mark) runs off the event loop through the
+  `DispatchHost::begin_*` seam and wakes the board through `app::worker_hub`. An inline
+  host must land the work before `begin_*` returns, which the tests rely on.
 - A delete drops its number from every other task's `after` in the same undo entry
   (`UndoEntry::SetAfter` leaves); trash purge drops leftovers as bookkeeping. A number no
   live task carries waits on nothing. A delete never rewrites a task already soft-deleted:

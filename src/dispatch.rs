@@ -1081,6 +1081,22 @@ pub trait DispatchHost {
         checks.finish(check_git_projects(projects, self));
         checks
     }
+    /// Inspect each planned dispatch for a cleanup card, off the event loop where the host can.
+    /// The default inspects every one before returning (test hosts).
+    fn begin_cleanup_inspections(
+        &mut self,
+        plans: Vec<CleanupPlanRow>,
+        host_kind: HostKind,
+    ) -> InspectionBatch
+    where
+        Self: Sized,
+    {
+        let batch = InspectionBatch::new(plans.len());
+        for (index, plan) in plans.iter().enumerate() {
+            batch.land(index, inspect_planned(plan, host_kind, self));
+        }
+        batch
+    }
     /// Send each reply or closing message to its running agent, off the event loop where the
     /// host can. The default sends every one before returning (test hosts).
     fn begin_replies(&mut self, jobs: Vec<ReplyJob>) -> ReplyBatch
@@ -1135,6 +1151,51 @@ pub fn run_reply_jobs(jobs: &[ReplyJob], host: &mut impl DispatchHost) -> Vec<Re
             })
         })
         .collect()
+}
+
+/// A cleanup card's inspections running off the event loop, one slot per planned dispatch.
+#[derive(Debug, Clone, Default)]
+pub struct InspectionBatch(std::sync::Arc<std::sync::Mutex<InspectionSlots>>);
+
+#[derive(Debug, Default)]
+struct InspectionSlots {
+    results: Vec<Option<Result<CleanupPreview, CleanupError>>>,
+    waker: WorkerWaker,
+}
+
+impl InspectionBatch {
+    pub fn new(plans: usize) -> Self {
+        let batch = Self::default();
+        batch.slots().results = vec![None; plans];
+        batch
+    }
+
+    fn slots(&self) -> std::sync::MutexGuard<'_, InspectionSlots> {
+        self.0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Wake the board through `waker` whenever an inspection lands.
+    pub fn wake_with(&self, waker: WorkerWaker) {
+        self.slots().waker = waker;
+    }
+
+    pub fn land(&self, index: usize, result: Result<CleanupPreview, CleanupError>) {
+        let waker = {
+            let mut slots = self.slots();
+            if let Some(slot) = slots.results.get_mut(index) {
+                *slot = Some(result);
+            }
+            slots.waker.clone()
+        };
+        waker.wake(WorkerEvent::CleanupInspected);
+    }
+
+    /// Every inspection, in plan order, once all have landed.
+    pub fn results(&self) -> Option<Vec<Result<CleanupPreview, CleanupError>>> {
+        self.slots().results.iter().cloned().collect()
+    }
 }
 
 /// Deliveries running off the event loop, filled in once every one is sent.
@@ -2346,6 +2407,35 @@ impl DispatchHost for SystemDispatchHost {
         checks
     }
 
+    fn begin_cleanup_inspections(
+        &mut self,
+        plans: Vec<CleanupPlanRow>,
+        host_kind: HostKind,
+    ) -> InspectionBatch {
+        let host = self.for_batch();
+        let batch = InspectionBatch::new(plans.len());
+        batch.wake_with(self.waker.clone());
+        let landing = batch.clone();
+        std::thread::spawn(move || {
+            per_repository(
+                plans.into_iter().enumerate().collect(),
+                |(_, plan)| plan.project.clone(),
+                &host,
+                |(index, plan), host| {
+                    // A panicking inspection still lands, or the card would wait on it forever.
+                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        inspect_planned(&plan, host_kind, host)
+                    }))
+                    .unwrap_or_else(|_| {
+                        Err(CleanupError::Host("inspection failed unexpectedly".into()))
+                    });
+                    landing.land(index, result);
+                },
+            );
+        });
+        batch
+    }
+
     fn begin_replies(&mut self, jobs: Vec<ReplyJob>) -> ReplyBatch {
         let batch = ReplyBatch::default();
         let finishing = batch.clone();
@@ -3255,7 +3345,9 @@ pub fn cleanup_plan(
     })
 }
 
-fn inspect_planned(
+/// Inspect one planned dispatch for its cleanup card: what [`inspect_cleanup_cached_with_host`]
+/// does after planning, from owned data, so it can run off the event loop.
+pub fn inspect_planned(
     plan: &CleanupPlanRow,
     host_kind: HostKind,
     host: &mut impl DispatchHost,

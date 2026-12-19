@@ -20,8 +20,8 @@ use crate::save_recovery::SaveRecovery;
 use crate::store::{default_state_dir, StoreSignature, TaskStore};
 use crate::ui::board::{
     apply_intent, board_intent_may_persist, resolve_board_command, BoardInputMode, BoardModel,
-    BulkCleanup, CleanupPrompt, CleanupRow, CleanupRowState, CleanupRun, CleanupRunRow,
-    IntentOutcome, SaveResolution,
+    BulkCleanup, CleanupCheck, CleanupCheckFor, CleanupPrompt, CleanupRow, CleanupRowState,
+    CleanupRun, CleanupRunRow, Inspection, IntentOutcome, LandedInspections, SaveResolution,
 };
 use crate::ui::capture::{CaptureField, TITLE_REQUIRED_MESSAGE};
 use crate::ui::input::{
@@ -2015,6 +2015,9 @@ pub enum CleanupOffer {
     Prompted,
     /// A confirmed cleanup still runs: nothing opens and nothing completes.
     Busy,
+    /// The worktree is being checked off the event loop: nothing opens yet and nothing
+    /// completes. The card opens once the check lands ([`land_cleanup_checks_with_host`]).
+    Checking,
     /// The worktree was already gone: converged and completed, for the caller to save. With
     /// `close_workspace`, its workspace is still open and closes once the save lands
     /// ([`close_converged_workspace`]).
@@ -2030,6 +2033,25 @@ pub fn offer_cleanup_prompt_with_host(
     domain: &mut DomainState,
     model: &mut BoardModel,
     id: uuid::Uuid,
+    host_kind: HostKind,
+    host: &mut impl DispatchHost,
+) -> Result<CleanupOffer, CleanupError> {
+    offer_cleanup_prompt_for(
+        domain,
+        model,
+        id,
+        CleanupCheckFor::Cursor(id),
+        host_kind,
+        host,
+    )
+}
+
+/// [`offer_cleanup_prompt_with_host`] for the request `what` the check runs for.
+fn offer_cleanup_prompt_for(
+    domain: &mut DomainState,
+    model: &mut BoardModel,
+    id: uuid::Uuid,
+    what: CleanupCheckFor,
     host_kind: HostKind,
     host: &mut impl DispatchHost,
 ) -> Result<CleanupOffer, CleanupError> {
@@ -2051,12 +2073,14 @@ pub fn offer_cleanup_prompt_with_host(
     if model.cleanup_running() {
         return Ok(CleanupOffer::Busy);
     }
-    // Decide on the background check before the snapshot, as the base picker does: a fetch
-    // that lands between the two then still has a check to fill the card, rather than a
-    // fresh answer sitting over pre-fetch ancestry with nothing left to refresh it.
-    let merge_check = begin_cleanup_merge_check(task, record, host);
-    // Cached refs only: the card opens at once and the background check fills merged status.
-    let preview = dispatch::inspect_cleanup_cached_with_host(domain, id, host_kind, host)?;
+    // Cached refs only: the card opens once the inspection lands and the background merged
+    // check fills merged status.
+    let Some(mut inspections) = card_inspections(domain, model, what, &[id], host_kind, host)
+    else {
+        return Ok(CleanupOffer::Checking);
+    };
+    let (_, preview, merge_check) = inspections.pop().expect("one inspection per target");
+    let preview = preview?;
     if !preview.inspection.worktree_exists {
         let workspace = dispatch::untouched_workspace(host_kind, &preview.inspection);
         let close_workspace = host_kind.is_hosted() && preview.inspection.workspace_exists;
@@ -2163,6 +2187,229 @@ fn begin_cleanup_merge_check(
     }
 }
 
+/// A `ctrl+d` whose worktree check went out of date before its card could open.
+const CLEANUP_CHECK_STALE: &str = "cleanup check dropped · ctrl+d again";
+
+/// The inspections a cleanup card for `what` opens with, one per `live` task: the ones that
+/// landed for this request, or ones the host ran before returning. `None` while they run off
+/// the event loop, or when the landed ones went out of date; the status row says which.
+///
+/// Each task's background merged check starts before its inspection, as the base picker does:
+/// a fetch that lands between the two then still has a check to fill the card, rather than a
+/// fresh answer sitting over pre-fetch ancestry with nothing left to refresh it.
+fn card_inspections(
+    domain: &DomainState,
+    model: &mut BoardModel,
+    what: CleanupCheckFor,
+    live: &[uuid::Uuid],
+    host_kind: HostKind,
+    host: &mut impl DispatchHost,
+) -> Option<Vec<Inspection>> {
+    if let Some(landed) = model.take_landed_inspections(&what) {
+        let current = landed.plans.iter().all(|plan| {
+            dispatch::cleanup_plan(domain, plan.task_id, plan.refs).is_ok_and(|now| &now == plan)
+        });
+        if current {
+            return Some(landed.inspections);
+        }
+        model.set_message(CLEANUP_CHECK_STALE);
+        return None;
+    }
+    if model.cleanup_check_pending_for(&what) {
+        model.set_message(cleanup_checking_message(domain, live));
+        return None;
+    }
+    let mut plans = Vec::new();
+    let mut merge_checks = Vec::new();
+    let mut refused = Vec::new();
+    for &id in live {
+        let Some(task) = domain.get(id) else {
+            continue;
+        };
+        let merge_check = task
+            .dispatch
+            .as_ref()
+            .and_then(|record| begin_cleanup_merge_check(task, record, host));
+        match dispatch::cleanup_plan(domain, id, dispatch::CleanupRefs::Cached) {
+            Ok(plan) => {
+                plans.push(plan);
+                merge_checks.push(merge_check);
+            }
+            Err(error) => refused.push((id, Err(error), merge_check)),
+        }
+    }
+    let batch = host.begin_cleanup_inspections(plans.clone(), host_kind);
+    let check = CleanupCheck {
+        what,
+        surface: (model.input_mode(), model.popup()),
+        plans,
+        batch,
+        merge_checks,
+        refused,
+    };
+    if check.batch.results().is_some() {
+        return Some(landed_inspections(check).inspections);
+    }
+    model.set_message(cleanup_checking_message(domain, live));
+    // A newer `ctrl+d` replaces a check still running for another request.
+    model.begin_cleanup_check(check);
+    None
+}
+
+/// The status row while a `ctrl+d` waits on its worktree checks.
+fn cleanup_checking_message(domain: &DomainState, live: &[uuid::Uuid]) -> String {
+    match live {
+        [id] => match domain.get(*id).and_then(|task| task.number) {
+            Some(number) => format!("checking T{number}'s worktree…"),
+            None => "checking the worktree…".to_string(),
+        },
+        _ => format!("checking {}…", plural(live.len(), "worktree")),
+    }
+}
+
+/// A check whose inspections all landed, as the inspections its card opens with.
+fn landed_inspections(check: CleanupCheck) -> LandedInspections {
+    let results = check.batch.results().unwrap_or_default();
+    let mut inspections = check
+        .plans
+        .iter()
+        .zip(results)
+        .zip(check.merge_checks)
+        .map(|((plan, preview), merge_check)| (plan.task_id, preview, merge_check))
+        .collect::<Vec<_>>();
+    inspections.extend(check.refused);
+    LandedInspections {
+        what: check.what,
+        plans: check.plans,
+        inspections,
+    }
+}
+
+/// Open the card a `ctrl+d` waited for, once its worktree checks landed, on the outer board and
+/// on a project preview. A request no longer current (the cursor, marks, or surface moved, or
+/// the task changed) opens nothing and says so.
+#[allow(clippy::too_many_arguments)]
+fn land_cleanup_checks_with_host(
+    store: &TaskStore,
+    domain: &mut DomainState,
+    model: &mut BoardModel,
+    save_recovery: &mut SaveRecovery<DomainState>,
+    host_kind: HostKind,
+    host: &mut impl DispatchHost,
+    name_agent: &mut dyn FnMut(dispatch::AgentNaming),
+) -> io::Result<()> {
+    if save_recovery.is_pending() {
+        return Ok(());
+    }
+    let seat_focused = model.project_right_seat_focused();
+    land_cleanup_check_on(
+        store,
+        domain,
+        model,
+        !seat_focused,
+        save_recovery,
+        host_kind,
+        host,
+        name_agent,
+    )?;
+    if let Some(seat) = model.preview_seat_mut() {
+        land_cleanup_check_on(
+            store,
+            domain,
+            seat,
+            seat_focused,
+            save_recovery,
+            host_kind,
+            host,
+            name_agent,
+        )?;
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn land_cleanup_check_on(
+    store: &TaskStore,
+    domain: &mut DomainState,
+    board: &mut BoardModel,
+    focused: bool,
+    save_recovery: &mut SaveRecovery<DomainState>,
+    host_kind: HostKind,
+    host: &mut impl DispatchHost,
+    name_agent: &mut dyn FnMut(dispatch::AgentNaming),
+) -> io::Result<()> {
+    let Some(check) = board.take_landed_cleanup_check() else {
+        return Ok(());
+    };
+    let surface_unchanged = check.surface == (board.input_mode(), board.popup());
+    let current = focused
+        && surface_unchanged
+        && board.cleanup_prompt().is_none()
+        && match &check.what {
+            CleanupCheckFor::Cursor(id) => {
+                !board.bulk_verb_active() && board.selected_id() == Some(*id)
+            }
+            CleanupCheckFor::Marked(targets) => {
+                board.bulk_verb_active() && &cleanup_targets(domain, board) == targets
+            }
+            CleanupCheckFor::Approve(id) => domain
+                .get(*id)
+                .is_some_and(|task| task.status == HumanStatus::Review),
+        };
+    if !current {
+        board.set_message(CLEANUP_CHECK_STALE);
+        return Ok(());
+    }
+    let landed = landed_inspections(check);
+    let what = landed.what.clone();
+    board.set_landed_inspections(Some(landed));
+    match what {
+        CleanupCheckFor::Cursor(_) | CleanupCheckFor::Marked(_) => {
+            handle_board_intent_with_host(
+                store,
+                domain,
+                board,
+                BoardIntent::Complete,
+                save_recovery,
+                false,
+                host_kind,
+                host,
+                name_agent,
+            )?;
+        }
+        CleanupCheckFor::Approve(id) => {
+            finish_approval(
+                store,
+                domain,
+                board,
+                save_recovery,
+                id,
+                false,
+                host_kind,
+                host,
+                name_agent,
+            )?;
+        }
+    }
+    // A request that did not reach its card (a refusal first) leaves nothing to reuse.
+    board.set_landed_inspections(None);
+    Ok(())
+}
+
+/// The tasks a marked-set `ctrl+d` would newly complete, in the reducer's target order.
+fn cleanup_targets(domain: &DomainState, model: &BoardModel) -> Vec<uuid::Uuid> {
+    model
+        .marked_ids()
+        .iter()
+        .copied()
+        .filter(|id| {
+            domain
+                .get(*id)
+                .is_some_and(|task| task.status != HumanStatus::Done)
+        })
+        .collect()
+}
+
 /// The project a task lives in, for host work on its repository.
 fn task_project(domain: &DomainState, id: uuid::Uuid) -> Option<std::path::PathBuf> {
     match domain.get(id).map(|task| &task.scope) {
@@ -2250,6 +2497,9 @@ pub enum BulkCleanupOffer {
     Prompted,
     /// A confirmed cleanup still runs: nothing opens and nothing completes.
     Busy,
+    /// The worktrees are being checked off the event loop: nothing opens yet and nothing
+    /// completes. The card opens once every check lands ([`land_cleanup_checks_with_host`]).
+    Checking,
     /// Every live dispatch's worktree was already gone: they converged to cleaned and the
     /// whole set completed in this transaction, still one undo entry. The caller saves, then
     /// closes the workspaces they left open.
@@ -2272,17 +2522,7 @@ pub fn offer_bulk_cleanup_prompt_with_host(
     if !model.bulk_verb_active() || model.focus_is_archived() {
         return Ok(BulkCleanupOffer::None);
     }
-    // The tasks this verb would newly complete, in the reducer's target order.
-    let targets = model
-        .marked_ids()
-        .iter()
-        .copied()
-        .filter(|id| {
-            domain
-                .get(*id)
-                .is_some_and(|task| task.status != HumanStatus::Done)
-        })
-        .collect::<Vec<_>>();
+    let targets = cleanup_targets(domain, model);
     let live = |task: &crate::domain::Task| {
         !task.archived
             && matches!(task.scope, crate::domain::TaskScope::Project { .. })
@@ -2294,6 +2534,20 @@ pub fn offer_bulk_cleanup_prompt_with_host(
     if model.cleanup_running() {
         return Ok(BulkCleanupOffer::Busy);
     }
+    let live_ids = targets
+        .iter()
+        .copied()
+        .filter(|id| domain.get(*id).is_some_and(&live))
+        .collect::<Vec<_>>();
+    let what = CleanupCheckFor::Marked(targets.clone());
+    let Some(inspections) = card_inspections(domain, model, what, &live_ids, host_kind, host)
+    else {
+        return Ok(BulkCleanupOffer::Checking);
+    };
+    let mut inspections = inspections
+        .into_iter()
+        .map(|(id, preview, merge_check)| (id, (preview, merge_check)))
+        .collect::<std::collections::HashMap<_, _>>();
     let mut rows = Vec::new();
     let mut bulk = BulkCleanup {
         targets: targets.clone(),
@@ -2306,14 +2560,16 @@ pub fn offer_bulk_cleanup_prompt_with_host(
         let identifier = task
             .board_identifier()
             .unwrap_or_else(|| "new task".to_string());
-        let Some(record) = task.dispatch.as_ref().filter(|_| live(task)) else {
+        if !live(task) {
             bulk.plain.push(identifier);
             continue;
+        }
+        let Some((preview, merge_check)) = inspections.remove(&id) else {
+            // A task gained a dispatch while its worktrees were checked.
+            model.set_message(CLEANUP_CHECK_STALE);
+            return Ok(BulkCleanupOffer::Checking);
         };
-        // Check before the snapshot, as the single card does, so a fetch landing between the
-        // two still has a check left to refresh the row.
-        let merge_check = begin_cleanup_merge_check(task, record, host);
-        match dispatch::inspect_cleanup_cached_with_host(domain, id, host_kind, host) {
+        match preview {
             Ok(preview) if !preview.inspection.worktree_exists => {
                 if host_kind.is_hosted() && preview.inspection.workspace_exists {
                     workspaces.push((preview.record.session.clone(), preview.number));
@@ -3525,7 +3781,35 @@ fn approve_review(
     } else {
         model.close_reply_box();
     }
-    match offer_cleanup_prompt_with_host(domain, model, id, host_kind, host) {
+    finish_approval(
+        store,
+        domain,
+        model,
+        save_recovery,
+        id,
+        quick_capture,
+        host_kind,
+        host,
+        name_agent,
+    )
+}
+
+/// Approve a review once its feedback is stored: the cleanup card when the task holds a live
+/// dispatch, else the task completes.
+#[allow(clippy::too_many_arguments)]
+fn finish_approval(
+    store: &TaskStore,
+    domain: &mut DomainState,
+    model: &mut BoardModel,
+    save_recovery: &mut SaveRecovery<DomainState>,
+    id: uuid::Uuid,
+    quick_capture: bool,
+    host_kind: HostKind,
+    host: &mut impl DispatchHost,
+    name_agent: &mut dyn FnMut(dispatch::AgentNaming),
+) -> io::Result<()> {
+    let what = CleanupCheckFor::Approve(id);
+    match offer_cleanup_prompt_for(domain, model, id, what, host_kind, host) {
         Ok(CleanupOffer::Prompted) => {
             adopt_merge_method(store, model);
             return Ok(());
@@ -3558,6 +3842,7 @@ fn approve_review(
             model.set_message(CLEANUP_BUSY);
             return Ok(());
         }
+        Ok(CleanupOffer::Checking) => return Ok(()),
         Ok(CleanupOffer::None) => {}
         Err(error) => {
             model.set_message(error.to_string());
@@ -4414,6 +4699,15 @@ fn board_background_step(
     model.poll_base_picker_results();
     model.poll_dispatch_checks();
     land_replies(model);
+    land_cleanup_checks_with_host(
+        store,
+        domain,
+        model,
+        save_recovery,
+        host_kind,
+        host,
+        name_agent,
+    )?;
     finish_queued_cleanup_with_host(store, domain, model, save_recovery, host_kind, host)?;
     land_cleanup_merges_with_host(
         store,
@@ -4530,6 +4824,11 @@ fn handle_board_intent_with_host(
         None
     };
 
+    // Esc drops a `ctrl+d` still checking its worktrees: the newest thing on screen.
+    if intent == BoardIntent::CloseLayer && model.cancel_cleanup_check() {
+        model.set_message("cleanup check cancelled");
+        return Ok(false);
+    }
     let quit_requested = intent == BoardIntent::Quit
         || (intent == BoardIntent::CloseLayer && model.root_escape_requests_quit());
     // Quick capture retains its existing Ctrl+C exit. Pending recovery owns refusals and
@@ -4684,6 +4983,7 @@ fn handle_board_intent_with_host(
                 model.set_message(CLEANUP_BUSY);
                 return Ok(false);
             }
+            Ok(BulkCleanupOffer::Checking) => return Ok(false),
             Ok(BulkCleanupOffer::None) => {}
             Err(error) => {
                 model.set_message(board_rejection_message(&error));
@@ -4731,6 +5031,7 @@ fn handle_board_intent_with_host(
                     model.set_message(CLEANUP_BUSY);
                     return Ok(false);
                 }
+                Ok(CleanupOffer::Checking) => return Ok(false),
                 Ok(CleanupOffer::None) => {}
                 Err(error) => model.set_message(error.to_string()),
             }
@@ -24006,6 +24307,273 @@ mod queued_cleanup_tests {
             model.cleanup_prompt().unwrap().checking(),
             "pre-fetch ancestry is never shown as a final verdict"
         );
+        std::fs::remove_dir_all(dir).expect("cleanup");
+    }
+
+    /// A host whose card inspections run on their own thread, as the real host's do, and wait
+    /// for the test to release them. Inspecting on the board thread panics.
+    #[derive(Clone)]
+    struct OffThreadHost {
+        board: std::thread::ThreadId,
+        release: std::sync::Arc<std::sync::Mutex<std::sync::mpsc::Receiver<()>>>,
+        workers: std::sync::Arc<std::sync::Mutex<Vec<std::thread::JoinHandle<()>>>>,
+    }
+
+    impl OffThreadHost {
+        fn new() -> (Self, std::sync::mpsc::Sender<()>) {
+            let (release, wait) = std::sync::mpsc::channel();
+            let host = Self {
+                board: std::thread::current().id(),
+                release: std::sync::Arc::new(std::sync::Mutex::new(wait)),
+                workers: std::sync::Arc::default(),
+            };
+            (host, release)
+        }
+
+        /// Let the inspections finish and wait until they landed.
+        fn land(&self, release: &std::sync::mpsc::Sender<()>) {
+            release.send(()).expect("release");
+            for worker in self.workers.lock().unwrap().drain(..) {
+                worker.join().expect("inspection thread");
+            }
+        }
+    }
+
+    impl DispatchHost for OffThreadHost {
+        fn is_git_repo(&mut self, _: &Path) -> Result<bool, String> {
+            Ok(true)
+        }
+        fn create_worktree(
+            &mut self,
+            _: &Path,
+            _: &str,
+            _: Option<&str>,
+            _: &str,
+        ) -> Result<CreatedWorktree, String> {
+            Err("not used".into())
+        }
+        fn inspect_cleanup(
+            &mut self,
+            _: &Path,
+            _: &Dispatch,
+            _: HostKind,
+        ) -> Result<CleanupInspection, String> {
+            panic!("the board must not fetch")
+        }
+        fn inspect_cleanup_cached(
+            &mut self,
+            _: &Path,
+            _: &Dispatch,
+            _: HostKind,
+        ) -> Result<CleanupInspection, String> {
+            assert_ne!(
+                std::thread::current().id(),
+                self.board,
+                "a card inspection never runs on the board thread"
+            );
+            let released = self
+                .release
+                .lock()
+                .unwrap()
+                .recv_timeout(std::time::Duration::from_secs(10));
+            assert!(released.is_ok(), "the test releases every inspection");
+            Ok(CleanupInspection {
+                unreachable_remote: None,
+                worktree_exists: true,
+                dirty: false,
+                dirty_files: Vec::new(),
+                checked_out_elsewhere: false,
+                branch_merged: true,
+                workspace_exists: true,
+                target_matches: true,
+                warning: None,
+                base_available: true,
+            })
+        }
+        fn root_pane(&mut self, _: &str) -> Result<String, crate::dispatch::RootPaneError> {
+            Err("not used".into())
+        }
+        fn run_in_pane(&mut self, _: &str, _: &str) -> Result<(), String> {
+            Err("not used".into())
+        }
+        fn begin_cleanup_inspections(
+            &mut self,
+            plans: Vec<crate::dispatch::CleanupPlanRow>,
+            host_kind: HostKind,
+        ) -> crate::dispatch::InspectionBatch {
+            let batch = crate::dispatch::InspectionBatch::new(plans.len());
+            let (landing, mut host) = (batch.clone(), self.clone());
+            let worker = std::thread::spawn(move || {
+                for (index, plan) in plans.iter().enumerate() {
+                    landing.land(
+                        index,
+                        crate::dispatch::inspect_planned(plan, host_kind, &mut host),
+                    );
+                }
+            });
+            self.workers.lock().unwrap().push(worker);
+            batch
+        }
+    }
+
+    fn step(
+        store: &TaskStore,
+        domain: &mut DomainState,
+        model: &mut BoardModel,
+        host: &mut OffThreadHost,
+    ) {
+        let mut recovery = SaveRecovery::new();
+        super::board_background_step(
+            store,
+            domain,
+            model,
+            &mut recovery,
+            HostKind::Herdr,
+            host,
+            &mut |_| {},
+        )
+        .expect("loop step");
+        assert!(!recovery.is_pending());
+    }
+
+    fn press_off_thread(
+        store: &TaskStore,
+        domain: &mut DomainState,
+        model: &mut BoardModel,
+        intent: BoardIntent,
+        host: &mut OffThreadHost,
+    ) {
+        let mut recovery = SaveRecovery::new();
+        handle_board_intent_with_host(
+            store,
+            domain,
+            model,
+            intent,
+            &mut recovery,
+            false,
+            HostKind::Herdr,
+            host,
+            &mut |_| {},
+        )
+        .expect("intent");
+        assert!(!recovery.is_pending());
+    }
+
+    #[test]
+    fn ctrl_d_checks_the_worktree_off_the_board_thread_and_opens_the_card_when_it_lands() {
+        let (dir, store, mut domain, id) = setup("off-thread");
+        let mut model = BoardModel::from_domain(&domain, None);
+        assert_eq!(model.selected_id(), Some(id));
+        let (mut host, release) = OffThreadHost::new();
+        // The inspection is held, so `ctrl+d` returning proves the board never waited on it.
+        press_off_thread(
+            &store,
+            &mut domain,
+            &mut model,
+            BoardIntent::Complete,
+            &mut host,
+        );
+        assert!(model.cleanup_prompt().is_none());
+        assert_eq!(model.message(), Some("checking T1's worktree…"));
+        assert_eq!(domain.get(id).unwrap().status, HumanStatus::Started);
+        // The board keeps painting and handling keys while the check runs.
+        step(&store, &mut domain, &mut model, &mut host);
+        assert!(model.cleanup_prompt().is_none());
+        host.land(&release);
+        step(&store, &mut domain, &mut model, &mut host);
+        let card = model
+            .cleanup_prompt()
+            .expect("the card opens once the check lands");
+        assert_eq!(card.rows[0].task_id, id);
+        assert_eq!(
+            store.load().unwrap().get(id).unwrap().status,
+            HumanStatus::Started
+        );
+        std::fs::remove_dir_all(dir).expect("cleanup");
+    }
+
+    #[test]
+    fn esc_before_the_check_lands_drops_its_result_and_opens_nothing() {
+        let (dir, store, mut domain, id) = setup("esc-check");
+        let mut model = BoardModel::from_domain(&domain, None);
+        let (mut host, release) = OffThreadHost::new();
+        press_off_thread(
+            &store,
+            &mut domain,
+            &mut model,
+            BoardIntent::Complete,
+            &mut host,
+        );
+        press_off_thread(
+            &store,
+            &mut domain,
+            &mut model,
+            BoardIntent::CloseLayer,
+            &mut host,
+        );
+        assert_eq!(model.message(), Some("cleanup check cancelled"));
+        host.land(&release);
+        step(&store, &mut domain, &mut model, &mut host);
+        assert!(
+            model.cleanup_prompt().is_none(),
+            "a cancelled check opens no card"
+        );
+        assert_eq!(model.message(), Some("cleanup check cancelled"));
+        assert_eq!(domain.get(id).unwrap().status, HumanStatus::Started);
+        assert_eq!(
+            store.load().unwrap().get(id).unwrap().status,
+            HumanStatus::Started
+        );
+        std::fs::remove_dir_all(dir).expect("cleanup");
+    }
+
+    #[test]
+    fn a_check_that_lands_after_the_cursor_moved_opens_nothing() {
+        let (dir, store, mut domain, id) = setup("moved-check");
+        let other = domain
+            .create(
+                "other",
+                None,
+                TaskScope::Project {
+                    path: PROJECT.into(),
+                },
+                ProvenanceOrigin::Manual,
+                None,
+            )
+            .expect("create");
+        domain
+            .set_status(other, HumanStatus::Started)
+            .expect("start");
+        store.reload_merge_save(&mut domain).expect("save");
+        let mut model = BoardModel::from_domain(&domain, None);
+        let mut moves = 0;
+        while model.selected_id() != Some(id) && moves < 4 {
+            apply_intent(&mut domain, &mut model, BoardIntent::SelectNext, None).expect("move");
+            moves += 1;
+        }
+        assert_eq!(model.selected_id(), Some(id));
+        let (mut host, release) = OffThreadHost::new();
+        press_off_thread(
+            &store,
+            &mut domain,
+            &mut model,
+            BoardIntent::Complete,
+            &mut host,
+        );
+        for intent in [BoardIntent::SelectNext, BoardIntent::SelectPrev] {
+            if model.selected_id() == Some(id) {
+                apply_intent(&mut domain, &mut model, intent, None).expect("move");
+            }
+        }
+        assert_eq!(model.selected_id(), Some(other));
+        host.land(&release);
+        step(&store, &mut domain, &mut model, &mut host);
+        assert!(model.cleanup_prompt().is_none());
+        assert_eq!(
+            model.message(),
+            Some("cleanup check dropped · ctrl+d again")
+        );
+        assert_eq!(domain.get(id).unwrap().status, HumanStatus::Started);
         std::fs::remove_dir_all(dir).expect("cleanup");
     }
 }
