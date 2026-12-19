@@ -14,7 +14,7 @@ use uuid::Uuid;
 use crate::app::worker_hub::{WorkerEvent, WorkerWaker};
 use crate::context::InvocationSnapshot;
 use crate::domain::{
-    Assignee, BlockKey, BlockKind, BlockOn, DomainState, HumanStatus, Task, TaskScope, UndoEntry,
+    Assignee, BlockKey, BlockKind, BlockOn, DomainState, HumanStatus, Task, TaskScope,
 };
 use crate::scope::{archived_path_contains, paths_equivalent, PathIdentityCache};
 use crate::ui::capture::CaptureField;
@@ -34,13 +34,17 @@ use crate::ui::terminal_text;
 use crate::ui::text_select::TextSelection;
 use crate::ui::tier::{FocusedSurface, WideStage};
 
+mod chrome_state;
+mod gesture;
 mod state;
+pub(super) use chrome_state::{DeleteNotice, PendingDelete, StatusChrome};
+pub(super) use gesture::MouseGestureState;
 pub(super) use state::{
-    FieldState, PageFocus, PickerReturn, ShadowInline, ShadowModal, ShadowUiState,
+    ActiveModal, ActiveSurface, FieldState, InlineInput, PageFocus, PickerReturn,
+    SaveRecoveryState, UiState,
 };
 
 use super::cleanup_card::CleanupChoice;
-use super::commands::CommandSurface;
 use super::dispatch_card::DispatchChoice;
 use super::selector::{CardCursor, OptionCard, OptionSelector};
 pub use super::snapshot::BoardSnapshot;
@@ -455,9 +459,6 @@ pub(super) struct ListPickerState {
     pub options: Vec<ListPickerOption>,
     pub selected: usize,
     pub query: String,
-    /// The mode confirm and cancel restore. The thread and View pickers open from the board
-    /// only; the assignee picker also opens over the task page, which must survive it.
-    pub return_mode: BoardInputMode,
     pub assignee_target: Option<AssigneePickerTarget>,
     pub on_target: Option<OnPickerTarget>,
     pub base_target: Option<BasePickerTarget>,
@@ -796,25 +797,6 @@ impl BoardForm {
         match &self.binding {
             BoardFormBinding::Task(_) => None,
             BoardFormBinding::Capture(snapshot) => snapshot.as_ref().as_ref(),
-        }
-    }
-
-    pub(super) fn parent_mode(&self) -> BoardInputMode {
-        match self.focus {
-            CaptureField::Title => BoardInputMode::EditTitle,
-            CaptureField::Notes => BoardInputMode::EditNotes,
-            // Task-page Thread is first a selected footer control. Capture has no separate
-            // selected state, so it continues directly into its text input.
-            CaptureField::Thread if self.is_task() => BoardInputMode::SelectThread,
-            CaptureField::Thread => BoardInputMode::EditThread,
-            CaptureField::Scope => BoardInputMode::EditScope,
-            CaptureField::Assignee => BoardInputMode::EditAssignee,
-            CaptureField::Base => BoardInputMode::SelectBase,
-            // Like Thread: a selected footer control on the task page, a direct editor in
-            // an expanded capture draft.
-            CaptureField::Due if self.is_task() => BoardInputMode::SelectDue,
-            CaptureField::Due => BoardInputMode::EditDue,
-            CaptureField::After => BoardInputMode::SelectAfter,
         }
     }
 
@@ -1263,6 +1245,12 @@ pub struct BoardModel {
     pub(super) snapshot: Arc<BoardSnapshot>,
     /// The last queue view and visible rows, reused while their inputs are unchanged.
     view_cache: DerivedViewCache,
+    /// Layered input state machine (overrides, recovery, modal, picker, inline, surface).
+    pub(super) ui: UiState,
+    /// Status-row, delete-notice, undo-hint, and armed-delete chrome state.
+    pub(super) chrome: StatusChrome,
+    /// Mouse press, text-selection, and double-click tracking state.
+    pub(super) gesture: MouseGestureState,
     /// The wide split's preview page for the selected task, as a fresh page session would
     /// open it, keyed by the snapshot, the task, and the agent names it was built from.
     preview_form: std::cell::RefCell<Option<PreviewForm>>,
@@ -1306,8 +1294,6 @@ pub struct BoardModel {
     pub(super) projects_selected: usize,
     /// The order of the project picker and the Projects view. Session-only.
     pub(super) project_sort: ProjectSort,
-    /// Open searchable list picker (thread filter / projects view). Session-only.
-    pub(super) list_picker: Option<ListPickerState>,
     base_picker_results: Arc<Mutex<Vec<BasePickerResult>>>,
     base_picker_workers: Arc<Mutex<HashMap<PathBuf, BasePickerWorker>>>,
     /// Whether the done drawer lists completed tasks. Session-only.
@@ -1316,8 +1302,6 @@ pub struct BoardModel {
     pub(super) archived_collapsed: bool,
     /// The ON DECK inbox group starts expanded. Session-only.
     pub(super) inbox_collapsed: bool,
-    /// The launch card naming an archived project, while it is up.
-    pub(super) launch_card: Option<super::launch_card::LaunchPrompt>,
     /// The launch card is shown at most once per session, whichever choice was made.
     pub(super) launch_card_shown: bool,
     /// Session quick-add default override (desk after "keep archived"). Session-only.
@@ -1330,45 +1314,19 @@ pub struct BoardModel {
     mark_mode: bool,
     /// Session-only tasks included in the next bulk verb. Every id remains visible in this lens.
     pub(super) marked_ids: BTreeSet<Uuid>,
-    /// The last task-row click (time + id), kept only to detect a double-click that opens
-    /// the task page. Presentation-only, never persisted.
-    pub(super) last_row_click: Option<(Instant, Uuid)>,
-    /// The last group sub-header click (time + header id), kept only to detect a
-    /// double-click that opens the group's board. Presentation-only, never persisted.
-    pub(super) last_group_header_click: Option<(Instant, Uuid)>,
     /// A preview seat's request for the outer board (a sub-header opening a thread view
     /// that only the outer board can show). Drained by the dispatcher after each intent.
     pub(super) outer_request: Option<BoardIntent>,
-    /// The last projects-index row click (time + row path), kept only to detect a
-    /// double-click that opens the project in slot 2. Presentation-only, never persisted.
-    pub(super) last_project_row_click: Option<(Instant, PathBuf)>,
-    /// Focused help-card search query. Session-only, reset on open and close.
-    pub(super) help_query: String,
-    /// First visible row of the filtered help-card key list. Session-only, reset on query.
-    pub(super) help_scroll: usize,
-    /// Furthest help scroll the last painted card could show (renderer-recorded).
-    pub(super) help_max_scroll: Cell<usize>,
-    /// This board's SaveRecovery popup only mirrors a failed save another board owns.
-    pub(super) save_recovery_proxy: bool,
     /// Furthest cleanup-card scroll the last painted card could show (renderer-recorded).
     pub(super) cleanup_max_scroll: Cell<usize>,
     /// The painted cleanup card's option rows, so `↑`/`↓` scroll the selection into view.
     pub(super) cleanup_layout: std::cell::RefCell<crate::ui::render::CleanupLayout>,
-    /// Underlying surface to restore after Help closes.
-    pub(super) help_return_mode: BoardInputMode,
-    /// Underlying board mode to restore after the search input closes or pins.
-    pub(super) search_return_mode: BoardInputMode,
-    pub(super) input_mode: BoardInputMode,
-    /// Step A shadow state machine mirroring all mode/popup/overlay/picker transitions.
-    pub(super) ui: ShadowUiState,
     /// The one active board form. It is present for expanded quick-add and task editing alike;
     /// task identity or invocation context are held inside it and never rebound after open.
     pub(super) form: Option<BoardForm>,
     /// The status-row quick-add draft. It remains while its expanded form is open so Esc can
     /// return to the line without reconstructing its snapshot or cursor state.
     pub(super) quick_add: Option<QuickAddState>,
-    /// Newly-created task briefly emphasized until the next input intent.
-    pub(super) saved_task: Option<Uuid>,
     /// A quick-add create waiting for the app save boundary to confirm persistence.
     pub(super) quick_add_save: Option<QuickAddSave>,
     /// A task-form edit waiting for the app save boundary to confirm persistence.
@@ -1380,62 +1338,15 @@ pub struct BoardModel {
     pub(super) pending_form_base_sync: Option<Vec<Uuid>>,
     /// The app save boundary holds task-form release across its inner reducer sync.
     pub(super) hold_task_edit_save: bool,
-    /// Last board action feedback or empty-selection chrome message.
-    pub(super) message: Option<String>,
-    /// Dim status-row notice when a cached release tag is newer than this binary.
-    pub(super) update_notice: Option<String>,
     /// The full board's release check; quick capture and the right seat carry none.
     pub(super) update_check: Option<crate::update::UpdateCheck>,
     /// Wakes the board's loop when work this board started off it lands.
     pub(super) worker_waker: WorkerWaker,
-    /// Title of the task the last soft-delete removed, captured at delete time.
-    ///
-    /// Transient presentation only: it is never persisted, and it is the whole of the delete
-    /// recovery notice's state. The title is captured rather than re-read,
-    /// because by the time the row is painted the selection may have moved and the task
-    /// itself may have been restored by the very Undo this notice offers.
-    pub(super) delete_notice: Option<String>,
-    /// Number of tasks represented by a bulk delete notice. `None` keeps the single-title form.
-    pub(super) delete_notice_count: Option<usize>,
-    /// The deleted task's `T` number, painted before its title. `None` for a notice task
-    /// (`N…`), which keeps the title alone, and for a bulk notice.
-    pub(super) delete_notice_label: Option<String>,
-    /// When the delete recovery notice leaves the status row on its own. A clean outcome
-    /// clears after a few seconds; the footer's undo seat ([`Self::undo_hint`]) outlives it.
-    pub(super) delete_notice_expires_at: Option<Instant>,
-    /// The undo entry a delete pushed, held so the footer can keep offering `ctrl+u undo`
-    /// after the status-row notice clears. [`Self::sync_from_domain`] drops it the moment
-    /// that entry is no longer the live top of the stack (undone, superseded, or stale), so
-    /// the footer never advertises an undo that would do something else or refuse.
-    pub(super) undo_hint: Option<UndoEntry>,
-    /// [`Self::undo_hint`] as it stood before the last mutating intent. That intent's sync
-    /// may drop the hint against a domain that never reaches disk; a cancelled failed save
-    /// puts it back ([`Self::restore_undo_hint_before_save`]) for the baseline to revalidate.
-    pub(super) undo_hint_before_save: Option<UndoEntry>,
-    /// A delete recovery notice a failed save took off the row, held until the failure is
-    /// resolved.
-    ///
-    /// A failed save means the deletion is not durable, so the notice must not offer to undo
-    /// it; but Retry can still make it durable, and then the way back has to come with it.
-    /// See [`BoardModel::begin_save_recovery`] and [`BoardModel::end_save_recovery`].
-    pub(super) suspended_delete_notice: Option<String>,
-    pub(super) suspended_delete_notice_count: Option<usize>,
-    pub(super) suspended_delete_notice_label: Option<String>,
-    /// First ctrl+x arms this exact target set; a second press on the same set deletes it.
-    pub(super) pending_delete: Option<BTreeSet<Uuid>>,
-    /// Cursor-pinned dispatch cleanup details while the confirmation modal owns input.
-    pub(super) cleanup_prompt: Option<CleanupPrompt>,
     /// A confirmed cleanup whose host work runs off the event loop. Outlives its card: Esc
     /// hides the card and the status row reports progress until the run finishes.
     pub(super) cleanup_run: SharedCleanupRun,
     /// Quit waits here while a cleanup run finishes its git and Herdr steps, up to this bound.
     pub(super) quit_after_cleanup: Option<Instant>,
-    /// The status row while a hidden cleanup runs (`cleaning 2 of 5…`, `finishing
-    /// cleanup…`). Its own slot, under any action message: another action never erases it
-    /// and it never outlives the run.
-    pub(super) cleanup_status: Option<String>,
-    /// Bulk dispatch card over the marked set while it owns input.
-    pub(super) dispatch_prompt: Option<DispatchPrompt>,
     /// A reply-box `ctrl+s` whose reply save failed: the task to start once Retry saves it.
     /// Cancel drops it. Session-only.
     pub pending_reply_start: Option<Uuid>,
@@ -1457,10 +1368,6 @@ pub struct BoardModel {
     /// Tasks a quick task-picker change saved: an open page form bound to one adopts the new
     /// list once the save lands, unless its own After draft changed.
     pub(super) pending_form_after_sync: Option<Vec<Uuid>>,
-    /// The block card while it owns input.
-    pub(super) block_card: Option<super::block::BlockCard>,
-    /// The reply box open inline under a blocked board row.
-    pub(crate) row_reply: Option<super::block::RowReply>,
     /// A bulk dispatch whose launches are still landing. One slot shared by the outer board and
     /// its project preview, so dropping or rebinding the preview never loses a running batch.
     pub(super) bulk_dispatch: SharedBulkDispatch,
@@ -1471,42 +1378,13 @@ pub struct BoardModel {
     pub(super) cleanup_check: Option<CleanupCheck>,
     /// Inspections that landed, for the `ctrl+d` they ran for to open its card from, once.
     pub(super) landed_inspections: Option<LandedInspections>,
-    /// Whether the armed delete originated from a non-empty marked set.
-    pub(super) pending_delete_bulk: bool,
-    /// Open project-picker or save-recovery presentation.
-    pub(super) popup: BoardPopup,
-    /// Open session project selector; never persisted.
-    pub(super) project_picker: Option<ProjectPickerState>,
-    /// The inline project title editor, while open. It owns input over the picker and the
-    /// Projects view, and outlives its save until the confirmed sync closes it.
-    pub(super) project_title_edit: Option<super::project_title::ProjectTitleEdit>,
-    /// Open palette (presentation only).
-    pub(super) surface: CommandSurface,
-    /// The last left-button press cell, held until release so a drag can grow a text
-    /// selection out of it. Presentation-only; a plain click never reads it.
-    pub(super) mouse_press: Option<Position>,
-    /// `list_scroll` / notes scroll at the press, so the anchor stays on that content
-    /// row while edge auto-scroll moves the viewport.
-    pub(super) mouse_press_scroll: Option<usize>,
     /// List viewport offset. Scrollbar click/drag writes it; row click leaves it.
     pub(super) list_scroll: Cell<usize>,
     /// When true, the next paint nudges `list_scroll` so the selection is on screen
     /// (keyboard / reanchor). Row click and scrollbar leave it false.
     pub(super) follow_list: Cell<bool>,
-    /// The live drag-selected screen region, cleared on the next press.
-    pub(super) text_selection: Option<TextSelection>,
     /// Furthest list scroll the last painted frame could show (renderer-recorded).
     pub(super) list_max_scroll: Cell<usize>,
-    /// When set, [`Self::message`] clears itself on the next idle tick after this instant.
-    /// Sticky messages (errors, delete notices) leave this `None`.
-    pub(super) message_expires_at: Option<Instant>,
-    /// Sticky status restored when an ephemeral toast expires (e.g. save-recovery banner
-    /// under a brief `copied` notice). Cleared by [`Self::set_message`] / [`Self::clear_message`].
-    pub(super) message_restore: Option<String>,
-    /// Palette query.
-    pub(super) command_query: String,
-    /// Selection into the currently visible command set.
-    pub(super) command_selected: usize,
     /// The narrow project board that owns the right column while the projects overview is in
     /// Split or Rail. It is a full board session rather than a second durable state document.
     pub(super) right_seat: Option<Box<BoardModel>>,
@@ -2609,6 +2487,9 @@ impl BoardModel {
             clock: None,
             snapshot,
             view_cache: DerivedViewCache::default(),
+            ui: UiState::default(),
+            chrome: StatusChrome::default(),
+            gesture: MouseGestureState::default(),
             preview_form: std::cell::RefCell::new(None),
             hidden_assignees: BTreeSet::new(),
             agent_names: Vec::new(),
@@ -2631,60 +2512,31 @@ impl BoardModel {
             search_pinned: false,
             projects_selected: 0,
             project_sort: ProjectSort::default(),
-            list_picker: None,
             base_picker_results: Arc::default(),
             base_picker_workers: Arc::default(),
             drawer_open: false,
             archived_collapsed: true,
             inbox_collapsed: false,
-            launch_card: None,
             launch_card_shown: false,
             session_default_scope: None,
             detail_open: None,
             selection_id: None,
             mark_mode: false,
             marked_ids: BTreeSet::new(),
-            last_row_click: None,
-            last_group_header_click: None,
             outer_request: None,
-            last_project_row_click: None,
-            help_query: String::new(),
-            help_scroll: 0,
-            help_max_scroll: Cell::new(usize::MAX),
             cleanup_max_scroll: Cell::new(usize::MAX),
             cleanup_layout: std::cell::RefCell::default(),
-            save_recovery_proxy: false,
-            help_return_mode: BoardInputMode::Normal,
-            search_return_mode: BoardInputMode::Normal,
-            input_mode: BoardInputMode::Normal,
-            ui: ShadowUiState::default(),
             form: None,
             quick_add: None,
-            saved_task: None,
             quick_add_save: None,
             task_edit_save: None,
             pending_form_assignee_sync: None,
             pending_form_base_sync: None,
             hold_task_edit_save: false,
-            message: None,
-            update_notice: None,
             update_check: None,
             worker_waker: WorkerWaker::none(),
-            delete_notice: None,
-            delete_notice_count: None,
-            delete_notice_label: None,
-            delete_notice_expires_at: None,
-            undo_hint: None,
-            undo_hint_before_save: None,
-            suspended_delete_notice: None,
-            suspended_delete_notice_count: None,
-            suspended_delete_notice_label: None,
-            pending_delete: None,
-            cleanup_prompt: None,
             cleanup_run: SharedCleanupRun::default(),
             quit_after_cleanup: None,
-            cleanup_status: None,
-            dispatch_prompt: None,
             pending_reply_start: None,
             pending_reply_delivery: None,
             pending_closing: Vec::new(),
@@ -2692,31 +2544,17 @@ impl BoardModel {
             released_note: None,
             mark_order: Vec::new(),
             pending_form_after_sync: None,
-            block_card: None,
-            row_reply: None,
             bulk_dispatch: SharedBulkDispatch::default(),
             replies: SharedReplies::default(),
             cleanup_check: None,
             landed_inspections: None,
-            pending_delete_bulk: false,
-            popup: BoardPopup::None,
-            project_picker: None,
-            project_title_edit: None,
-            surface: CommandSurface::None,
-            command_query: String::new(),
-            command_selected: 0,
             right_seat: None,
             preview_seat: false,
             frame_wide: Cell::new(true),
             repaint_requested: Cell::new(false),
-            mouse_press: None,
-            mouse_press_scroll: None,
             list_scroll: Cell::new(0),
             follow_list: Cell::new(true),
-            text_selection: None,
             list_max_scroll: Cell::new(0),
-            message_expires_at: None,
-            message_restore: None,
         };
         model.seed_selection();
         model
@@ -2724,48 +2562,31 @@ impl BoardModel {
 
     /// Current detail popup (status picker or more menu).
     pub fn popup(&self) -> BoardPopup {
-        self.popup
-    }
-
-    pub fn set_popup(&mut self, popup: BoardPopup) {
-        self.close_help();
-        self.popup = popup;
-        self.ui.modal = match popup {
-            BoardPopup::BlockCard => Some(ShadowModal::BlockCard),
-            BoardPopup::LaunchCard => Some(ShadowModal::LaunchCard),
-            BoardPopup::CleanupConfirm => Some(ShadowModal::Cleanup),
-            BoardPopup::DispatchConfirm => Some(ShadowModal::Dispatch),
-            BoardPopup::ProjectPicker => Some(ShadowModal::ProjectPicker),
-            BoardPopup::SaveRecovery | BoardPopup::None => None,
-        };
+        self.ui.popup()
     }
 
     /// Dismiss help and restore the non-input surface it covered.
     pub fn close_help(&mut self) {
-        if self.input_mode == BoardInputMode::Help {
-            self.input_mode = self.help_return_mode;
-            self.help_query.clear();
-            self.help_scroll = 0;
-        }
         self.ui.close_help();
     }
 
+    pub(super) fn set_help_max_scroll(&self, max_scroll: usize) {
+        if let Some(help) = self.ui.help() {
+            help.max_scroll.set(max_scroll);
+        }
+    }
+
     pub fn close_popup(&mut self) {
-        if self.popup != BoardPopup::SaveRecovery {
-            let cleanup = matches!(
-                self.popup,
-                BoardPopup::CleanupConfirm | BoardPopup::DispatchConfirm
-            );
-            self.popup = BoardPopup::None;
-            self.project_picker = None;
-            self.cleanup_prompt = None;
-            self.dispatch_prompt = None;
-            self.block_card = None;
-            self.launch_card = None;
-            self.ui.close_modal();
-            if cleanup {
-                self.clear_message();
-            }
+        if self.ui.recovery.is_some() {
+            return;
+        }
+        let cleanup = matches!(
+            self.ui.modal,
+            Some(ActiveModal::Cleanup(_) | ActiveModal::Dispatch(_))
+        );
+        self.ui.modal = None;
+        if cleanup {
+            self.clear_message();
         }
     }
 
@@ -2781,14 +2602,15 @@ impl BoardModel {
         self.cleanup_layout.take();
         self.close_help();
         self.close_command_surface();
-        self.cleanup_prompt = Some(prompt);
-        self.popup = BoardPopup::CleanupConfirm;
-        self.ui.modal = Some(ShadowModal::Cleanup);
+        self.ui.modal = Some(ActiveModal::Cleanup(prompt));
         self.clear_message();
     }
 
     pub fn cleanup_prompt(&self) -> Option<&CleanupPrompt> {
-        self.cleanup_prompt.as_ref()
+        match self.ui.modal.as_ref() {
+            Some(ActiveModal::Cleanup(prompt)) => Some(prompt),
+            _ => None,
+        }
     }
 
     pub fn cleanup_run(&self) -> Option<std::cell::Ref<'_, CleanupRun>> {
@@ -2801,7 +2623,7 @@ impl BoardModel {
 
     /// Show a confirmed cleanup's progress on the card that confirmed it.
     pub fn begin_cleanup_run(&mut self, run: CleanupRun) {
-        if let Some(prompt) = self.cleanup_prompt.as_mut() {
+        if let Some(prompt) = self.cleanup_prompt_mut() {
             prompt.scroll = 0;
         }
         self.cleanup_max_scroll.set(usize::MAX);
@@ -2810,9 +2632,7 @@ impl BoardModel {
 
     /// Whether this board shows the running cleanup's card.
     pub fn cleanup_card_open(&self) -> bool {
-        self.popup == BoardPopup::CleanupConfirm
-            && self.cleanup_prompt.is_some()
-            && self.cleanup_running()
+        matches!(self.ui.modal, Some(ActiveModal::Cleanup(_))) && self.cleanup_running()
     }
 
     /// A confirmed cleanup is running on this board or its project preview (one shared slot).
@@ -2823,15 +2643,15 @@ impl BoardModel {
     /// Drop a finished run and its card. Returns the status-row summary to post.
     pub fn finish_cleanup_run(&mut self) -> Option<(String, bool)> {
         let run = self.cleanup_run.0.borrow_mut().take()?;
-        if self.popup == BoardPopup::CleanupConfirm {
+        if matches!(self.ui.modal, Some(ActiveModal::Cleanup(_))) {
             self.close_popup();
         }
         if let Some(seat) = self.right_seat.as_deref_mut() {
-            if seat.popup == BoardPopup::CleanupConfirm {
+            if matches!(seat.ui.modal, Some(ActiveModal::Cleanup(_))) {
                 seat.close_popup();
             }
         }
-        self.cleanup_status = None;
+        self.chrome.cleanup_status = None;
         Some(run.summary())
     }
 
@@ -2842,8 +2662,7 @@ impl BoardModel {
     pub fn cancel_cleanup_card(&mut self) {
         // `m` is merging: the card stays until gh answers, so the merge lands on it.
         if self
-            .cleanup_prompt
-            .as_ref()
+            .cleanup_prompt()
             .is_some_and(CleanupPrompt::merging)
         {
             return;
@@ -2851,8 +2670,7 @@ impl BoardModel {
         // A marked set's `m` that went on with nothing keeps the marks for a retry, and says
         // on the status row why nothing merged.
         let settled = self
-            .cleanup_prompt
-            .as_ref()
+            .cleanup_prompt()
             .filter(|prompt| prompt.bulk.is_some())
             .and_then(|prompt| prompt.settled.as_ref())
             .map(|settled| {
@@ -2903,26 +2721,25 @@ impl BoardModel {
     }
 
     fn drop_cleanup_refusal(&mut self) {
-        if self.message.as_deref() == Some(CLEANUP_BUSY) {
-            self.message = None;
-            self.message_expires_at = None;
-            self.message_restore = None;
+        if self.chrome.message.as_deref() == Some(CLEANUP_BUSY) {
+            self.chrome.message = None;
+            self.chrome.expires_at = None;
+            self.chrome.restore = None;
         }
-        if self.message_restore.as_deref() == Some(CLEANUP_BUSY) {
-            self.message_restore = None;
+        if self.chrome.restore.as_deref() == Some(CLEANUP_BUSY) {
+            self.chrome.restore = None;
         }
     }
 
     /// Point the hidden-cleanup status slot at `status` (`None` clears it).
     pub fn set_cleanup_status(&mut self, status: Option<String>) {
-        self.cleanup_status = status;
+        self.chrome.cleanup_status = status;
     }
 
     /// Rows a cleanup card's `m` is still merging, on this board and its project preview.
     fn merging_rows(&self) -> usize {
         let own = self
-            .cleanup_prompt
-            .as_ref()
+            .cleanup_prompt()
             .and_then(|prompt| prompt.merging.as_ref())
             .map_or(0, |(_, ids)| ids.len());
         own + self
@@ -2948,21 +2765,20 @@ impl BoardModel {
         }
         let merging = |board: &BoardModel| {
             board
-                .cleanup_prompt
-                .as_ref()
+                .cleanup_prompt()
                 .is_some_and(CleanupPrompt::merging)
         };
-        if self.popup == BoardPopup::CleanupConfirm && !merging(self) {
+        if matches!(self.ui.modal, Some(ActiveModal::Cleanup(_))) && !merging(self) {
             self.close_popup();
         }
         if let Some(seat) = self.right_seat.as_deref_mut() {
-            if seat.popup == BoardPopup::CleanupConfirm && !merging(seat) {
+            if matches!(seat.ui.modal, Some(ActiveModal::Cleanup(_))) && !merging(seat) {
                 seat.close_popup();
                 seat.clear_message();
             }
         }
         self.clear_message();
-        self.cleanup_status = Some(FINISHING_CLEANUP.into());
+        self.chrome.cleanup_status = Some(FINISHING_CLEANUP.into());
     }
 
     pub fn quitting_after_cleanup(&self) -> bool {
@@ -2988,15 +2804,23 @@ impl BoardModel {
         self.cleanup_layout.take();
         self.close_help();
         self.close_command_surface();
-        self.dispatch_prompt = Some(prompt);
-        self.popup = BoardPopup::DispatchConfirm;
-        self.ui.modal = Some(ShadowModal::Dispatch);
+        self.ui.modal = Some(ActiveModal::Dispatch(prompt));
         self.clear_message();
     }
 
     /// The block card while it owns input.
     pub fn block_card(&self) -> Option<&super::block::BlockCard> {
-        self.block_card.as_ref()
+        match self.ui.modal.as_ref() {
+            Some(ActiveModal::BlockCard(card)) => Some(card),
+            _ => None,
+        }
+    }
+
+    pub(super) fn block_card_mut(&mut self) -> Option<&mut super::block::BlockCard> {
+        match self.ui.modal.as_mut() {
+            Some(ActiveModal::BlockCard(card)) => Some(card),
+            _ => None,
+        }
     }
 
     /// The task page's selected BLOCKED stop, if any. A selected step outranks it.
@@ -3081,17 +2905,26 @@ impl BoardModel {
 
     /// The task whose reply box is open inline under its board row.
     pub fn row_reply_task(&self) -> Option<Uuid> {
-        self.row_reply.as_ref().map(|row| row.task)
+        self.ui.row_reply().map(|row| row.task)
     }
 
     pub fn dispatch_prompt(&self) -> Option<&DispatchPrompt> {
-        self.dispatch_prompt.as_ref()
+        match self.ui.modal.as_ref() {
+            Some(ActiveModal::Dispatch(prompt)) => Some(prompt),
+            _ => None,
+        }
     }
 
     /// Close the card and take what it would launch.
     pub fn take_dispatch_prompt(&mut self) -> Option<DispatchPrompt> {
-        let prompt = self.dispatch_prompt.take()?;
-        self.close_popup();
+        let prompt = match self.ui.modal.take() {
+            Some(ActiveModal::Dispatch(prompt)) => Some(prompt),
+            other => {
+                self.ui.modal = other;
+                None
+            }
+        }?;
+        self.clear_message();
         Some(prompt)
     }
 
@@ -3218,7 +3051,7 @@ impl BoardModel {
             .right_seat
             .as_deref_mut()
             .is_some_and(BoardModel::poll_dispatch_checks);
-        let Some(prompt) = self.dispatch_prompt.as_mut() else {
+        let Some(ActiveModal::Dispatch(prompt)) = self.ui.modal.as_mut() else {
             return nested;
         };
         let Some(results) = prompt.git_checks.as_ref().and_then(|checks| checks.take()) else {
@@ -3250,7 +3083,10 @@ impl BoardModel {
     }
 
     pub fn cleanup_prompt_mut(&mut self) -> Option<&mut CleanupPrompt> {
-        self.cleanup_prompt.as_mut()
+        match self.ui.modal.as_mut() {
+            Some(ActiveModal::Cleanup(prompt)) => Some(prompt),
+            _ => None,
+        }
     }
 
     /// Apply a finished background merged check to the open cleanup card (this board's or its
@@ -3269,7 +3105,7 @@ impl BoardModel {
             .right_seat
             .as_deref_mut()
             .is_some_and(BoardModel::poll_cleanup_check);
-        let Some(prompt) = self.cleanup_prompt.as_mut() else {
+        let Some(prompt) = self.cleanup_prompt_mut() else {
             return nested;
         };
         let mut landed = false;
@@ -3291,7 +3127,7 @@ impl BoardModel {
         match pending {
             Some(error) => {
                 let target = self.input_target_mut();
-                if target.popup != BoardPopup::SaveRecovery {
+                if target.ui.recovery.is_none() {
                     target.begin_proxy_save_recovery(error);
                 }
             }
@@ -3305,7 +3141,7 @@ impl BoardModel {
     }
 
     fn drop_stale_save_recovery(&mut self) {
-        if self.popup == BoardPopup::SaveRecovery {
+        if self.ui.recovery.is_some() {
             self.end_proxy_save_recovery();
             self.clear_message();
         }
@@ -3313,17 +3149,19 @@ impl BoardModel {
 
     /// Whether this board holds the failed save itself, not just a proxy of its banner.
     pub fn owns_save_recovery(&self) -> bool {
-        self.popup == BoardPopup::SaveRecovery && !self.save_recovery_proxy
+        self.ui.recovery.as_ref().is_some_and(|r| !r.proxy)
     }
 
     pub fn shows_save_recovery_proxy(&self) -> bool {
-        self.popup == BoardPopup::SaveRecovery && self.save_recovery_proxy
+        self.ui.recovery.as_ref().is_some_and(|r| r.proxy)
     }
 
     /// Take down a proxied recovery banner. Nothing failed on this board, so its own state
     /// (drafts, a durable delete notice) is restored as it was.
     pub fn end_proxy_save_recovery(&mut self) {
-        self.save_recovery_proxy = false;
+        if let Some(recovery) = self.ui.recovery.as_mut() {
+            recovery.proxy = false;
+        }
         self.end_save_recovery(SaveResolution::Retried);
     }
 
@@ -3336,14 +3174,12 @@ impl BoardModel {
     /// card. A running cleanup's card only reports, so it has none.
     fn open_card_cursor(&mut self) -> Option<&mut dyn CardCursor> {
         let running = self.cleanup_running();
-        match (self.cleanup_prompt.as_mut(), self.dispatch_prompt.as_mut()) {
-            (Some(_), _) if running => None,
-            (Some(prompt), _) => Some(prompt),
-            (None, Some(prompt)) => Some(prompt),
-            (None, None) => self
-                .launch_card
-                .as_mut()
-                .map(|prompt| prompt as &mut dyn CardCursor),
+        match self.ui.modal.as_mut() {
+            Some(ActiveModal::Cleanup(_)) if running => None,
+            Some(ActiveModal::Cleanup(prompt)) => Some(prompt),
+            Some(ActiveModal::Dispatch(prompt)) => Some(prompt),
+            Some(ActiveModal::LaunchCard(prompt)) => Some(prompt),
+            _ => None,
         }
     }
 
@@ -3380,13 +3216,11 @@ impl BoardModel {
         let horizon = self.cleanup_max_scroll.get();
         let painted = self.cleanup_layout.borrow().scroll;
         let running = self.cleanup_running();
-        let (scroll, follow) = match (self.cleanup_prompt.as_mut(), self.dispatch_prompt.as_mut()) {
-            (Some(prompt), _) => (&mut prompt.scroll, &mut prompt.follow),
-            (None, Some(prompt)) => (&mut prompt.scroll, &mut prompt.follow),
-            (None, None) => match self.launch_card.as_mut() {
-                Some(prompt) => (&mut prompt.scroll, &mut prompt.follow),
-                None => return,
-            },
+        let (scroll, follow) = match self.ui.modal.as_mut() {
+            Some(ActiveModal::Cleanup(prompt)) => (&mut prompt.scroll, &mut prompt.follow),
+            Some(ActiveModal::Dispatch(prompt)) => (&mut prompt.scroll, &mut prompt.follow),
+            Some(ActiveModal::LaunchCard(prompt)) => (&mut prompt.scroll, &mut prompt.follow),
+            _ => return,
         };
         // A page key takes over from the painter's scroll to the `▸` option.
         if std::mem::take(follow) && !running {
@@ -3430,14 +3264,11 @@ impl BoardModel {
     /// The frame changed size: scroll the open card's `▸` option back into view, here and in
     /// the project preview.
     pub fn follow_cleanup_selection(&mut self) {
-        if let Some(prompt) = self.cleanup_prompt.as_mut() {
-            prompt.follow = true;
-        }
-        if let Some(prompt) = self.dispatch_prompt.as_mut() {
-            prompt.follow = true;
-        }
-        if let Some(prompt) = self.launch_card.as_mut() {
-            prompt.follow = true;
+        match self.ui.modal.as_mut() {
+            Some(ActiveModal::Cleanup(prompt)) => prompt.follow = true,
+            Some(ActiveModal::Dispatch(prompt)) => prompt.follow = true,
+            Some(ActiveModal::LaunchCard(prompt)) => prompt.follow = true,
+            _ => {}
         }
         if let Some(seat) = self.right_seat.as_deref_mut() {
             seat.follow_cleanup_selection();
@@ -3471,7 +3302,7 @@ impl BoardModel {
             return Some(intent);
         }
         // A confirmed cleanup's card only reports its run.
-        if self.cleanup_prompt.is_some() && self.cleanup_running() {
+        if matches!(self.ui.modal, Some(ActiveModal::Cleanup(_))) && self.cleanup_running() {
             return None;
         }
         if intent == BoardIntent::CleanupRunSelected
@@ -3482,31 +3313,33 @@ impl BoardModel {
             return None;
         }
         // A key reaches only the card it belongs to.
-        match (
-            self.cleanup_prompt.as_mut(),
-            self.dispatch_prompt.as_mut(),
-            self.launch_card.as_mut(),
-        ) {
-            (Some(prompt), _, _) if dispatch_key.is_none() => {
+        match self.ui.modal.as_mut() {
+            Some(ActiveModal::Cleanup(prompt)) if dispatch_key.is_none() => {
                 prompt.resolve(intent, cleanup_key, now)
             }
-            (None, Some(prompt), _) if cleanup_key.is_none() => {
+            Some(ActiveModal::Dispatch(prompt)) if cleanup_key.is_none() => {
                 prompt.resolve(intent, dispatch_key, now)
             }
-            (None, None, Some(prompt)) if selector => prompt.resolve(intent, None, now),
+            Some(ActiveModal::LaunchCard(prompt)) if selector => {
+                prompt.resolve(intent, None, now)
+            }
             _ => None,
         }
     }
 
     /// Whether the open card's `Enter` would run something now (past the guard, an option).
     fn reveal_ready(&self, now: Instant) -> bool {
-        match (&self.cleanup_prompt, &self.dispatch_prompt) {
-            (Some(prompt), _) => prompt.selector.enter(&prompt.options(), now).is_some(),
-            (None, Some(prompt)) => prompt.selector.enter(&prompt.options(), now).is_some(),
-            (None, None) => self
-                .launch_card
-                .as_ref()
-                .is_some_and(|prompt| prompt.selector.enter(&prompt.options(), now).is_some()),
+        match self.ui.modal.as_ref() {
+            Some(ActiveModal::Cleanup(prompt)) => {
+                prompt.selector.enter(&prompt.options(), now).is_some()
+            }
+            Some(ActiveModal::Dispatch(prompt)) => {
+                prompt.selector.enter(&prompt.options(), now).is_some()
+            }
+            Some(ActiveModal::LaunchCard(prompt)) => {
+                prompt.selector.enter(&prompt.options(), now).is_some()
+            }
+            _ => false,
         }
     }
 
@@ -3519,14 +3352,19 @@ impl BoardModel {
     /// keep the first suspended notice, so a second failed Retry cannot lose it.
     pub fn begin_save_recovery(&mut self, error: &str) {
         self.close_help();
-        self.popup = BoardPopup::SaveRecovery;
-        self.ui.recovery = true;
-        if let Some(notice) = self.delete_notice.take() {
-            self.suspended_delete_notice = Some(notice);
-            self.suspended_delete_notice_count = self.delete_notice_count.take();
-            self.suspended_delete_notice_label = self.delete_notice_label.take();
-            self.delete_notice_expires_at = None;
+        let mut suspended = self
+            .ui
+            .recovery
+            .as_mut()
+            .and_then(|recovery| recovery.suspended.take());
+        if let Some(notice) = self.chrome.delete.take() {
+            suspended = Some(notice);
+            self.chrome.delete_expires_at = None;
         }
+        self.ui.recovery = Some(SaveRecoveryState {
+            proxy: false,
+            suspended,
+        });
         self.set_message(format!("save failed: {error} · Retry or Cancel"));
     }
 
@@ -3534,7 +3372,9 @@ impl BoardModel {
     /// the owner: Retry or Cancel end it as a proxy, never closing this board's form.
     pub fn begin_proxy_save_recovery(&mut self, error: &str) {
         self.begin_save_recovery(error);
-        self.save_recovery_proxy = true;
+        if let Some(recovery) = self.ui.recovery.as_mut() {
+            recovery.proxy = true;
+        }
     }
 
     /// End save recovery only after Retry succeeds or Cancel restores the baseline.
@@ -3554,41 +3394,27 @@ impl BoardModel {
     /// fields are emptied either way, so no path can lose the notice or leave a second copy
     /// behind to resurface at the next failure.
     pub fn end_save_recovery(&mut self, resolution: SaveResolution) -> bool {
-        if self.popup == BoardPopup::SaveRecovery {
-            self.popup = BoardPopup::None;
-        }
-        self.ui.recovery = false;
-        self.save_recovery_proxy = false;
-        let armed = (
-            self.delete_notice.take(),
-            self.delete_notice_count.take(),
-            self.delete_notice_label.take(),
-        );
-        let suspended = (
-            self.suspended_delete_notice.take(),
-            self.suspended_delete_notice_count.take(),
-            self.suspended_delete_notice_label.take(),
-        );
+        let suspended = self
+            .ui
+            .recovery
+            .take()
+            .and_then(|recovery| recovery.suspended);
+        let armed = self.chrome.delete.take();
         let restored = match resolution {
-            SaveResolution::Retried if suspended.0.is_some() => suspended,
-            SaveResolution::Retried => armed,
-            SaveResolution::Cancelled => (None, None, None),
+            SaveResolution::Retried => suspended.or(armed),
+            SaveResolution::Cancelled => None,
         };
         // A restored notice gets a fresh few seconds: the deletion only just became durable.
-        self.delete_notice_expires_at = restored
-            .0
+        self.chrome.delete_expires_at = restored
             .as_ref()
             .map(|_| Instant::now() + DELETE_NOTICE_TTL);
-        self.delete_notice = restored.0;
-        self.delete_notice_count = restored.1;
-        self.delete_notice_label = restored.2;
+        self.chrome.delete = restored;
         let cancelled_quick_add = resolution == SaveResolution::Cancelled
             && self.quick_add_save.take().is_some()
             && self.quick_add.is_some();
         if cancelled_quick_add {
             // The retained capture form is a stash, not an active page. Return its line to
             // normal keyboard routing and remove the failure chrome that line would cover.
-            self.input_mode = BoardInputMode::QuickAdd;
             self.ui.set_quick_add();
             self.clear_message();
         }
@@ -3618,7 +3444,6 @@ impl BoardModel {
                     form.task_snapshot = Some(Box::new(task));
                 }
                 self.hold_task_edit_save = false;
-                self.input_mode = BoardInputMode::TaskPage;
                 self.ui.set_page(PageFocus::View);
                 self.clear_message();
             }
@@ -3643,7 +3468,6 @@ impl BoardModel {
                 form.steps.pending_save = None;
                 form.steps.editor = None;
             }
-            self.input_mode = BoardInputMode::TaskPage;
             self.ui.set_page(PageFocus::View);
             self.clear_message();
         }
@@ -3712,18 +3536,34 @@ impl BoardModel {
         let title = state
             .project_title(&path.to_string_lossy())
             .map(str::to_string);
-        self.launch_card = Some(super::launch_card::LaunchPrompt::new(
-            path.to_path_buf(),
-            title,
+        self.ui.modal = Some(ActiveModal::LaunchCard(
+            super::launch_card::LaunchPrompt::new(path.to_path_buf(), title),
         ));
-        self.popup = BoardPopup::LaunchCard;
-        self.ui.modal = Some(ShadowModal::LaunchCard);
         true
     }
 
     /// The launch card while it is up.
     pub fn launch_card(&self) -> Option<&super::launch_card::LaunchPrompt> {
-        self.launch_card.as_ref()
+        match self.ui.modal.as_ref() {
+            Some(ActiveModal::LaunchCard(prompt)) => Some(prompt),
+            _ => None,
+        }
+    }
+
+    pub(super) fn take_launch_card(&mut self) -> Option<super::launch_card::LaunchPrompt> {
+        match self.ui.modal.take() {
+            Some(ActiveModal::LaunchCard(prompt)) => Some(prompt),
+            other => {
+                self.ui.modal = other;
+                None
+            }
+        }
+    }
+
+    pub(super) fn close_launch_card(&mut self) {
+        if matches!(self.ui.modal, Some(ActiveModal::LaunchCard(_))) {
+            self.ui.modal = None;
+        }
     }
 
     /// The one hidden predicate every working-lens surface filters on.
@@ -3776,11 +3616,12 @@ impl BoardModel {
         self.snapshot = Arc::new(BoardSnapshot::from_domain(state));
         self.hidden_assignees = state.hidden_assignees().clone();
         if self
+            .chrome
             .undo_hint
             .as_ref()
             .is_some_and(|entry| !state.undo_entry_is_live_top(entry))
         {
-            self.undo_hint = None;
+            self.chrome.undo_hint = None;
         }
         if let Some(previous_path) = previous_project_path.as_deref() {
             let view = self.queue_view();
@@ -4082,7 +3923,7 @@ impl BoardModel {
         right.preview_seat = true;
         right.clock = self.clock;
         right.selection_id = None;
-        right.update_notice = self.update_notice.clone();
+        right.chrome.update_notice = self.chrome.update_notice.clone();
         right.bulk_dispatch = self.bulk_dispatch.clone();
         right.replies = self.replies.clone();
         right.cleanup_run = self.cleanup_run.clone();
@@ -4110,27 +3951,12 @@ impl BoardModel {
         let Some(right) = self.right_seat.as_deref_mut() else {
             return;
         };
-        right.message = None;
-        right.message_expires_at = None;
-        right.message_restore = None;
-        right.delete_notice = None;
-        right.delete_notice_count = None;
-        right.delete_notice_label = None;
-        right.delete_notice_expires_at = None;
-        right.undo_hint = None;
-        right.undo_hint_before_save = None;
-        right.suspended_delete_notice = None;
-        right.suspended_delete_notice_count = None;
-        right.suspended_delete_notice_label = None;
-        right.pending_delete = None;
-        right.pending_delete_bulk = false;
+        right.chrome.clear_ephemeral_for_preview_exit();
+        if let Some(recovery) = right.ui.recovery.as_mut() {
+            recovery.suspended = None;
+        }
         right.clear_marks();
-        right.mouse_press = None;
-        right.mouse_press_scroll = None;
-        right.text_selection = None;
-        right.last_row_click = None;
-        right.last_group_header_click = None;
-        right.last_project_row_click = None;
+        right.gesture.clear_all();
     }
 
     /// Drop the projects overview's transient right-column session.
@@ -4149,8 +3975,7 @@ impl BoardModel {
         let previous = self.selection_id;
         self.search_query.clear();
         self.search_pinned = false;
-        if self.input_mode == BoardInputMode::Search {
-            self.input_mode = BoardInputMode::Normal;
+        if self.ui.base_mode() == BoardInputMode::Search {
             self.ui.set_board();
         }
         let same_project = matches!(
@@ -4221,10 +4046,10 @@ impl BoardModel {
             && !self.focus_is_archived()
             && self.input_mode_local() == BoardInputMode::Normal
             && (self.wide_stage == WideStage::FullBoard || parked_board)
-            && self.surface == CommandSurface::None
-            && self.popup == BoardPopup::None
-            && self.project_picker.is_none()
-            && self.list_picker.is_none()
+            && self.ui.overrides.palette.is_none()
+            && self.ui.recovery.is_none()
+            && self.ui.modal.is_none()
+            && self.ui.picker.is_none()
             && self.detail_open.is_none()
             && self.search_query.is_empty()
             && !self.inbox_header_selected()
@@ -4250,22 +4075,13 @@ impl BoardModel {
             return true;
         }
         if self.task_session_dirty()
-            || self.row_reply.is_some()
+            || self.ui.row_reply().is_some()
             || self.quick_add_save.is_some()
             || self.task_edit_save.is_some()
         {
             return true;
         }
-        let underlying_mode = match self.input_mode {
-            BoardInputMode::Help => self.help_return_mode,
-            BoardInputMode::Search => self.search_return_mode,
-            mode => mode,
-        };
-        debug_assert_eq!(
-            self.ui.base_mode_without_help_or_search(),
-            underlying_mode,
-            "UiState unsaved-work base mode diverged from legacy"
-        );
+        let underlying_mode = self.ui.base_mode_without_help_or_search();
         if self.form.is_some() && underlying_mode != BoardInputMode::TaskPage {
             return true;
         }
@@ -4361,32 +4177,31 @@ impl BoardModel {
 
     /// The searchable list picker is open (thread filter / projects View).
     pub fn list_picker_open(&self) -> bool {
-        self.list_picker.is_some()
+        self.ui.picker.is_some()
     }
 
     /// The open list picker's kind, when one is open.
     pub fn list_picker_kind(&self) -> Option<ListPickerKind> {
-        self.list_picker.as_ref().map(|picker| picker.kind)
+        self.ui.picker_state().map(|picker| picker.kind)
     }
 
     pub fn list_picker_query(&self) -> Option<&str> {
-        self.list_picker
-            .as_ref()
+        self.ui.picker_state()
             .map(|picker| picker.query.as_str())
     }
 
     /// Cancel an armed project-header or index-row double-click when another pointer
     /// target intervenes. Mouse-boundary state only, never persisted.
     pub(crate) fn cancel_project_header_double_click(&mut self) {
-        self.last_group_header_click = None;
-        self.last_project_row_click = None;
-        if let Some(prompt) = self.cleanup_prompt.as_mut() {
+        self.gesture.last_group_header_click = None;
+        self.gesture.last_project_row_click = None;
+        if let Some(prompt) = self.cleanup_prompt_mut() {
             prompt.selector.option_click = None;
         }
-        if let Some(prompt) = self.dispatch_prompt.as_mut() {
+        if let Some(prompt) = match self.ui.modal.as_mut() { Some(ActiveModal::Dispatch(p)) => Some(p), _ => None } {
             prompt.selector.option_click = None;
         }
-        if let Some(prompt) = self.launch_card.as_mut() {
+        if let Some(prompt) = match self.ui.modal.as_mut() { Some(ActiveModal::LaunchCard(p)) => Some(p), _ => None } {
             prompt.selector.option_click = None;
         }
         // The project preview's card takes clicks through the same boundary.
@@ -4399,8 +4214,8 @@ impl BoardModel {
     /// press on an index row or a group header is that target's own second click.
     pub(crate) fn cancel_other_double_clicks(&mut self, intent: Option<&BoardIntent>) {
         match intent {
-            Some(BoardIntent::SelectProjectRow(_)) => self.last_group_header_click = None,
-            Some(BoardIntent::ClickHeader(_)) => self.last_project_row_click = None,
+            Some(BoardIntent::SelectProjectRow(_)) => self.gesture.last_group_header_click = None,
+            Some(BoardIntent::ClickHeader(_)) => self.gesture.last_project_row_click = None,
             _ => self.cancel_project_header_double_click(),
         }
     }
@@ -4414,9 +4229,9 @@ impl BoardModel {
                 *arm = Some((at.checked_sub(window).unwrap_or(at), id));
             }
         };
-        age(&mut self.last_group_header_click);
+        age(&mut self.gesture.last_group_header_click);
         if let Some(seat) = self.right_seat.as_deref_mut() {
-            age(&mut seat.last_group_header_click);
+            age(&mut seat.gesture.last_group_header_click);
         }
     }
 
@@ -4444,13 +4259,13 @@ impl BoardModel {
     /// click never reads it. Called for every left press, whatever the input mode.
     pub fn begin_mouse_press(&mut self, position: Position) {
         if self.project_right_seat_focused() {
-            self.text_selection = None;
+            self.gesture.text_selection = None;
             self.input_target_mut().begin_mouse_press(position);
             return;
         }
-        self.mouse_press = Some(position);
-        self.mouse_press_scroll = Some(self.content_scroll());
-        self.text_selection = None;
+        self.gesture.press = Some(position);
+        self.gesture.press_scroll = Some(self.content_scroll());
+        self.gesture.text_selection = None;
     }
 
     fn content_scroll(&self) -> usize {
@@ -4473,7 +4288,7 @@ impl BoardModel {
     }
 
     fn content_relative_anchor(&self, press: Position) -> Position {
-        let Some(press_scroll) = self.mouse_press_scroll else {
+        let Some(press_scroll) = self.gesture.press_scroll else {
             return press;
         };
         let dy = self.content_scroll() as i32 - press_scroll as i32;
@@ -4494,9 +4309,9 @@ impl BoardModel {
             self.input_target_mut().drag_text_selection(position);
             return;
         }
-        if let Some(press) = self.mouse_press {
+        if let Some(press) = self.gesture.press {
             let anchor = self.content_relative_anchor(press);
-            self.text_selection = Some(TextSelection::new(anchor, position));
+            self.gesture.text_selection = Some(TextSelection::new(anchor, position));
         }
     }
 
@@ -4516,8 +4331,8 @@ impl BoardModel {
             self.input_target_mut().end_mouse_press();
             return;
         }
-        self.mouse_press = None;
-        self.mouse_press_scroll = None;
+        self.gesture.press = None;
+        self.gesture.press_scroll = None;
     }
 
     /// Drop a finished text selection highlight (after copy, Esc, or cancel).
@@ -4526,7 +4341,7 @@ impl BoardModel {
             self.input_target_mut().clear_text_selection();
             return;
         }
-        self.text_selection = None;
+        self.gesture.text_selection = None;
     }
 
     /// The live drag selection, if a drag is (or was) in progress.
@@ -4537,7 +4352,7 @@ impl BoardModel {
                 .as_deref()
                 .and_then(BoardModel::text_selection);
         }
-        self.text_selection
+        self.gesture.text_selection
     }
 
     /// Scroll the board list by `rows` without moving the pinned selection.
@@ -4658,7 +4473,7 @@ impl BoardModel {
 
     /// Index into [`Self::project_options`] the open selector highlights.
     pub fn project_picker_index(&self) -> Option<usize> {
-        let picker = self.project_picker.as_ref()?;
+        let picker = self.ui.project_picker()?;
         Some(match picker.tab {
             PickerTab::Main => picker.selected,
             PickerTab::Archived => picker.archived_selected,
@@ -4667,7 +4482,7 @@ impl BoardModel {
 
     /// Which tab the open selector shows.
     pub fn picker_tab(&self) -> Option<PickerTab> {
-        self.project_picker.as_ref().map(|picker| picker.tab)
+        self.ui.project_picker().map(|picker| picker.tab)
     }
 
     /// Archived tab entries: the archived projects' scope paths in the project sort.
@@ -4697,7 +4512,7 @@ impl BoardModel {
     /// Projects view's cursor on the project they were on.
     pub(super) fn set_project_sort(&mut self, sort: ProjectSort) {
         let row = self.selected_project_row().map(|row| row.path);
-        let picked = self.project_picker.as_ref().map(|picker| {
+        let picked = self.ui.project_picker().map(|picker| {
             (
                 picker.options.get(picker.selected).cloned(),
                 picker.archived.get(picker.archived_selected).cloned(),
@@ -4711,7 +4526,7 @@ impl BoardModel {
         }
         if let Some((option, archived)) = picked {
             self.refresh_project_picker();
-            if let Some(picker) = self.project_picker.as_mut() {
+            if let Some(picker) = self.ui.project_picker_mut() {
                 if let Some(index) = option
                     .and_then(|option| picker.options.iter().position(|known| *known == option))
                 {
@@ -4729,7 +4544,7 @@ impl BoardModel {
     /// Rebuild the open selector's lists from the current snapshot and clamp both
     /// selections. No-op when the picker is closed.
     pub(super) fn refresh_project_picker(&mut self) {
-        let Some(mut picker) = self.project_picker.take() else {
+        let Some(mut picker) = self.ui.take_project_picker() else {
             return;
         };
         picker.options = self.project_options();
@@ -4738,7 +4553,7 @@ impl BoardModel {
         picker.archived_selected = picker
             .archived_selected
             .min(picker.archived.len().saturating_sub(1));
-        self.project_picker = Some(picker);
+        self.ui.modal = Some(ActiveModal::ProjectPicker { state: picker, title_edit: None });
     }
 
     /// The inputs [`Self::queue_view`] reads besides the snapshot's tasks and projects.
@@ -5117,12 +4932,12 @@ impl BoardModel {
 
     /// The help card's focused search query.
     pub fn help_query(&self) -> &str {
-        &self.help_query
+        self.ui.help().map_or("", |help| help.query.as_str())
     }
 
     /// The help card's scroll offset.
     pub fn help_scroll(&self) -> usize {
-        self.help_scroll
+        self.ui.help().map_or(0, |help| help.scroll)
     }
 
     /// The active lens's search query.
@@ -5264,13 +5079,12 @@ impl BoardModel {
                 }
                 _ => false,
             });
-        self.list_picker = Some(ListPickerState {
+        self.ui.open_picker(ListPickerState {
             kind: ListPickerKind::ThreadFilter,
             tab: FilterTab::Threads,
             options,
             selected: thread_active.unwrap_or(0),
             query: String::new(),
-            return_mode: BoardInputMode::Normal,
             assignee_target: None,
             on_target: None,
             base_target: None,
@@ -5281,8 +5095,7 @@ impl BoardModel {
                 other_options: assignee_options,
                 other_active: assignee_active,
             }),
-        });
-        self.ui.open_picker(PickerReturn::Board);
+        }, PickerReturn::Board);
     }
 
     /// The assignee names a filter tab lists: you first when any task in view is yours, then
@@ -5381,13 +5194,12 @@ impl BoardModel {
                     assignee_active,
                 )
             };
-        self.list_picker = Some(ListPickerState {
+        self.ui.open_picker(ListPickerState {
             kind: ListPickerKind::ProjectsView,
             tab: FilterTab::Threads,
             options,
             selected: active.unwrap_or(0),
             query: String::new(),
-            return_mode: BoardInputMode::Normal,
             assignee_target: None,
             on_target: None,
             base_target: None,
@@ -5398,8 +5210,7 @@ impl BoardModel {
                 other_options,
                 other_active,
             }),
-        });
-        self.ui.open_picker(PickerReturn::Board);
+        }, PickerReturn::Board);
     }
 
     /// Open the desk's filter picker (bare `t` on the desk) on `tab`.
@@ -5537,27 +5348,25 @@ impl BoardModel {
                 _ => false,
             })
             .unwrap_or(0);
-        self.list_picker = Some(ListPickerState {
+        self.ui.open_picker(ListPickerState {
             kind: ListPickerKind::DeskFilter,
             tab,
             options,
             selected,
             query: String::new(),
-            return_mode: BoardInputMode::Normal,
             assignee_target: None,
             on_target: None,
             base_target: None,
             after_target: None,
             active: Some(selected),
             tabs: None,
-        });
-        self.ui.open_picker(PickerReturn::Board);
+        }, PickerReturn::Board);
     }
 
     /// Show one of the desk filter picker's `threads · projects · @assignees` tabs, or step
     /// to the next (`forward`) or previous one when `tab` is `None`, wrapping.
     pub(super) fn switch_desk_filter_tab(&mut self, tab: Option<FilterTab>, forward: bool) {
-        let Some(picker) = self.list_picker.as_ref() else {
+        let Some(picker) = self.ui.picker_state() else {
             return;
         };
         if picker.kind != ListPickerKind::DeskFilter {
@@ -5595,21 +5404,19 @@ impl BoardModel {
             .iter()
             .position(|option| option.value == ListPickerValue::Group(current))
             .unwrap_or(0);
-        self.list_picker = Some(ListPickerState {
+        self.ui.open_picker(ListPickerState {
             kind: ListPickerKind::GroupBy,
             tab: FilterTab::Threads,
             options,
             selected,
             query: String::new(),
-            return_mode: BoardInputMode::Normal,
             assignee_target: None,
             on_target: None,
             base_target: None,
             after_target: None,
             active: Some(selected),
             tabs: None,
-        });
-        self.ui.open_picker(PickerReturn::Board);
+        }, PickerReturn::Board);
     }
 
     /// Open the sort-by picker (bare `s`) on any task board, or the project orders on the
@@ -5642,27 +5449,25 @@ impl BoardModel {
             .iter()
             .position(|option| option.value == current)
             .unwrap_or(0);
-        self.list_picker = Some(ListPickerState {
+        self.ui.open_picker(ListPickerState {
             kind: ListPickerKind::SortBy,
             tab: FilterTab::Threads,
             options,
             selected,
             query: String::new(),
-            return_mode: BoardInputMode::Normal,
             assignee_target: None,
             on_target: None,
             base_target: None,
             after_target: None,
             active: Some(selected),
             tabs: None,
-        });
-        self.ui.open_picker(PickerReturn::Board);
+        }, PickerReturn::Board);
     }
 
     /// The open list picker's tab: the desk filter's `threads · projects`, or the project
     /// Filter / View picker's `threads · @assignees`. `None` for an untabbed picker.
     pub fn list_picker_tab(&self) -> Option<FilterTab> {
-        let picker = self.list_picker.as_ref()?;
+        let picker = self.ui.picker_state()?;
         if picker.kind == ListPickerKind::DeskFilter {
             return Some(picker.tab);
         }
@@ -5671,7 +5476,7 @@ impl BoardModel {
 
     /// Source index of the option the board currently applies in the open picker's tab.
     pub fn list_picker_active(&self) -> Option<usize> {
-        self.list_picker.as_ref().and_then(|picker| picker.active)
+        self.ui.picker_state().and_then(|picker| picker.active)
     }
 
     /// Show `target` in a tabbed picker, or step to the next (`forward`) or previous tab when
@@ -5684,14 +5489,14 @@ impl BoardModel {
         forward: bool,
     ) -> bool {
         if self
-            .list_picker
-            .as_ref()
+            .ui
+            .picker_state()
             .is_some_and(|picker| picker.kind == ListPickerKind::DeskFilter)
         {
             self.switch_desk_filter_tab(target, forward);
             return true;
         }
-        let Some(picker) = self.list_picker.as_mut() else {
+        let Some(picker) = self.ui.picker_state_mut() else {
             return false;
         };
         let Some(tabs) = picker.tabs.as_mut() else {
@@ -5724,22 +5529,19 @@ impl BoardModel {
                 })
             })
             .unwrap_or(0);
-        self.list_picker = Some(ListPickerState {
+        self.ui.open_picker(ListPickerState {
             kind: ListPickerKind::Assignee,
             tab: FilterTab::Threads,
             options,
             selected,
             query: String::new(),
-            return_mode: self.input_mode,
             assignee_target: Some(AssigneePickerTarget { ids }),
             on_target: None,
             base_target: None,
             after_target: None,
             active: None,
             tabs: None,
-        });
-        self.input_mode = BoardInputMode::ListPicker;
-        self.ui.open_picker(PickerReturn::Beneath);
+        }, PickerReturn::Beneath);
     }
 
     /// The assignee picker's rows: every profile, `@you`, each person named on a live task
@@ -5806,11 +5608,11 @@ impl BoardModel {
             return;
         }
         let options = self.assignee_picker_options();
-        if let Some(picker) = self.list_picker.as_mut() {
+        if let Some(picker) = self.ui.picker_state_mut() {
             picker.options = options;
         }
         let last = self.visible_list_picker_options().len().saturating_sub(1);
-        if let Some(picker) = self.list_picker.as_mut() {
+        if let Some(picker) = self.ui.picker_state_mut() {
             picker.selected = picker.selected.min(last);
         }
     }
@@ -5882,13 +5684,12 @@ impl BoardModel {
             .iter()
             .position(|option| option.value == preferred)
             .unwrap_or(0);
-        self.list_picker = Some(ListPickerState {
+        self.ui.open_picker(ListPickerState {
             kind: ListPickerKind::Base,
             tab: FilterTab::Threads,
             options,
             selected,
             query: String::new(),
-            return_mode: self.input_mode,
             assignee_target: None,
             on_target: None,
             base_target: Some(BasePickerTarget {
@@ -5904,9 +5705,7 @@ impl BoardModel {
             after_target: None,
             active: None,
             tabs: None,
-        });
-        self.input_mode = BoardInputMode::ListPicker;
-        self.ui.open_picker(PickerReturn::Beneath);
+        }, PickerReturn::Beneath);
         if fresh {
             return;
         }
@@ -5999,8 +5798,8 @@ impl BoardModel {
         let mut changed = false;
         for result in results {
             let Some(target) = self
-                .list_picker
-                .as_ref()
+                .ui
+                .picker_state()
                 .and_then(|picker| picker.base_target.as_ref())
                 .filter(|target| {
                     target.request == result.request && target.project == result.project
@@ -6014,7 +5813,7 @@ impl BoardModel {
                 self.selected_list_picker_option()
                     .map(|(_, option)| option.value)
             };
-            let picker = self.list_picker.as_mut().expect("active base picker");
+            let picker = self.ui.picker_state_mut().expect("active base picker");
             picker.options = vec![Self::default_base_option(result.default)];
             match result.branches {
                 Ok((branches, warning)) => {
@@ -6054,15 +5853,14 @@ impl BoardModel {
                         .position(|(_, option)| option.value != ListPickerValue::Unavailable)
                 })
                 .unwrap_or(0);
-            self.list_picker.as_mut().expect("active picker").selected = selected;
+            self.ui.picker_state_mut().expect("active picker").selected = selected;
             changed = true;
         }
         changed
     }
 
     pub(super) fn close_base_picker(&mut self) -> Option<BasePickerTarget> {
-        let picker = self.list_picker.take()?;
-        self.input_mode = picker.return_mode;
+        let picker = self.ui.close_picker()?;
         self.ui.close_picker();
         picker.base_target
     }
@@ -6156,13 +5954,12 @@ impl BoardModel {
             (0 | 1, _) => "new task runs after".to_string(),
             (count, _) => format!("{count} tasks run after"),
         };
-        self.list_picker = Some(ListPickerState {
+        self.ui.open_picker(ListPickerState {
             kind: ListPickerKind::After,
             tab: FilterTab::Threads,
             options,
             selected: 0,
             query: String::new(),
-            return_mode: self.input_mode,
             assignee_target: None,
             on_target: None,
             base_target: None,
@@ -6175,15 +5972,13 @@ impl BoardModel {
             }),
             active: None,
             tabs: None,
-        });
-        self.input_mode = BoardInputMode::ListPicker;
-        self.ui.open_picker(PickerReturn::Beneath);
+        }, PickerReturn::Beneath);
     }
 
     /// The task picker's rows: the pinned tasks (`✓ T202 …`), then the tasks the query
     /// matches. An empty query matches nothing.
     fn after_picker_rows(&self) -> Vec<(usize, ListPickerOption)> {
-        let Some(picker) = self.list_picker.as_ref() else {
+        let Some(picker) = self.ui.picker_state() else {
             return Vec::new();
         };
         let Some(target) = picker.after_target.as_ref() else {
@@ -6244,8 +6039,7 @@ impl BoardModel {
 
     /// The task picker's card title, while it is open.
     pub fn after_picker_title(&self) -> Option<&str> {
-        self.list_picker
-            .as_ref()?
+        self.ui.picker_state()?
             .after_target
             .as_ref()
             .map(|target| target.title.as_str())
@@ -6253,8 +6047,7 @@ impl BoardModel {
 
     /// How many leading task-picker rows are pinned tasks; the matches follow.
     pub fn after_picker_pinned_rows(&self) -> usize {
-        self.list_picker
-            .as_ref()
+        self.ui.picker_state()
             .and_then(|picker| picker.after_target.as_ref())
             .map_or(0, |target| target.pinned.len())
     }
@@ -6264,7 +6057,7 @@ impl BoardModel {
     fn reseat_after_cursor(&mut self) {
         let pinned_rows = self.after_picker_pinned_rows();
         let rows = self.after_picker_rows().len();
-        if let Some(picker) = self.list_picker.as_mut() {
+        if let Some(picker) = self.ui.picker_state_mut() {
             picker.selected = if rows > pinned_rows { pinned_rows } else { 0 };
         }
     }
@@ -6275,7 +6068,7 @@ impl BoardModel {
         let Some((index, option)) = self.selected_list_picker_option() else {
             return;
         };
-        let Some(picker) = self.list_picker.as_mut() else {
+        let Some(picker) = self.ui.picker_state_mut() else {
             return;
         };
         let Some(target) = picker.after_target.as_mut() else {
@@ -6292,7 +6085,7 @@ impl BoardModel {
                 target.pinned.retain(|n| *n != number);
                 let pinned = target.pinned.len();
                 let rows = self.after_picker_rows().len();
-                if let Some(picker) = self.list_picker.as_mut() {
+                if let Some(picker) = self.ui.picker_state_mut() {
                     // The next pinned task, else the first match, else the last pinned task.
                     picker.selected = if index < pinned || rows > pinned {
                         index.min(rows.saturating_sub(1))
@@ -6308,8 +6101,8 @@ impl BoardModel {
     /// `ctrl+x` in the task picker: unpin every task.
     pub(super) fn clear_after_pins(&mut self) {
         if let Some(target) = self
-            .list_picker
-            .as_mut()
+            .ui
+            .picker_state_mut()
             .and_then(|picker| picker.after_target.as_mut())
         {
             target.pinned.clear();
@@ -6320,13 +6113,12 @@ impl BoardModel {
     /// What `shift+Enter` in the task picker saves: exactly the pinned tasks. Nothing pinned
     /// runs after nothing.
     pub fn after_picker_choice(&self) -> Option<Vec<u64>> {
-        let picker = self.list_picker.as_ref()?;
+        let picker = self.ui.picker_state()?;
         Some(picker.after_target.as_ref()?.pinned.clone())
     }
 
     pub(super) fn close_after_picker(&mut self) -> Option<AfterPickerTarget> {
-        let picker = self.list_picker.take()?;
-        self.input_mode = picker.return_mode;
+        let picker = self.ui.close_picker()?;
         self.ui.close_picker();
         picker.after_target
     }
@@ -6340,8 +6132,7 @@ impl BoardModel {
     /// Close the assignee picker after its choice was applied (or refused), restoring the
     /// surface it opened over.
     pub(super) fn close_assignee_picker(&mut self) -> Option<AssigneePickerTarget> {
-        let picker = self.list_picker.take()?;
-        self.input_mode = picker.return_mode;
+        let picker = self.ui.close_picker()?;
         self.ui.close_picker();
         picker.assignee_target
     }
@@ -6381,29 +6172,25 @@ impl BoardModel {
             count: None,
             value: ListPickerValue::TypedName,
         });
-        self.list_picker = Some(ListPickerState {
+        self.ui.open_picker(ListPickerState {
             kind: ListPickerKind::WaitingOn,
             tab: FilterTab::Threads,
             options,
             selected,
             query: String::new(),
-            return_mode: self.input_mode,
             assignee_target: None,
             on_target: Some(target),
             base_target: None,
             after_target: None,
             active: None,
             tabs: None,
-        });
-        self.input_mode = BoardInputMode::ListPicker;
-        self.ui.open_picker(PickerReturn::Beneath);
+        }, PickerReturn::Beneath);
     }
 
     /// Close the waiting-on picker after its choice was applied, restoring the surface it
     /// opened over.
     pub(super) fn close_on_picker(&mut self) -> Option<OnPickerTarget> {
-        let picker = self.list_picker.take()?;
-        self.input_mode = picker.return_mode;
+        let picker = self.ui.close_picker()?;
         self.ui.close_picker();
         picker.on_target
     }
@@ -6411,7 +6198,7 @@ impl BoardModel {
     /// What the typed row of the open assignee or waiting-on picker would apply: the query
     /// read by the name rule. `None` with an empty query; an invalid name is the refusal.
     pub(super) fn typed_picker_value(&self) -> Option<Result<ListPickerValue, String>> {
-        let picker = self.list_picker.as_ref()?;
+        let picker = self.ui.picker_state()?;
         let query = picker.query.trim();
         if query.is_empty() {
             return None;
@@ -6516,7 +6303,7 @@ impl BoardModel {
     /// The typed row of the assignee and waiting-on pickers stays under any query and paints
     /// what Enter would apply (`@dana`, `T202`), unless a listed row already offers it.
     pub fn visible_list_picker_options(&self) -> Vec<(usize, ListPickerOption)> {
-        let Some(picker) = self.list_picker.as_ref() else {
+        let Some(picker) = self.ui.picker_state() else {
             return Vec::new();
         };
         if picker.kind == ListPickerKind::After {
@@ -6577,8 +6364,7 @@ impl BoardModel {
 
     /// The picker row the cursor rests on, in the visible (filtered) order.
     pub fn list_picker_selected(&self) -> usize {
-        self.list_picker
-            .as_ref()
+        self.ui.picker_state()
             .map(|picker| picker.selected)
             .unwrap_or(0)
     }
@@ -6598,7 +6384,7 @@ impl BoardModel {
         {
             return false;
         }
-        if let Some(picker) = self.list_picker.as_mut() {
+        if let Some(picker) = self.ui.picker_state_mut() {
             picker.selected = index;
             if let Some(target) = picker.base_target.as_mut() {
                 target.selection_pending = false;
@@ -6610,7 +6396,7 @@ impl BoardModel {
     pub(super) fn move_list_picker(&mut self, forward: bool) {
         let visible = self.visible_list_picker_options();
         let len = visible.len();
-        if let Some(picker) = self.list_picker.as_mut() {
+        if let Some(picker) = self.ui.picker_state_mut() {
             if let Some(target) = picker.base_target.as_mut() {
                 target.selection_pending = false;
             }
@@ -6632,7 +6418,7 @@ impl BoardModel {
     }
 
     pub(super) fn list_picker_query_backspace(&mut self) {
-        if let Some(picker) = self.list_picker.as_mut() {
+        if let Some(picker) = self.ui.picker_state_mut() {
             picker.query.pop();
             picker.selected = 0;
             if let Some(target) = picker.base_target.as_mut() {
@@ -6643,7 +6429,7 @@ impl BoardModel {
     }
 
     pub(super) fn list_picker_query_delete_word(&mut self) {
-        if let Some(picker) = self.list_picker.as_mut() {
+        if let Some(picker) = self.ui.picker_state_mut() {
             crate::ui::edit::delete_last_word(&mut picker.query);
             picker.selected = 0;
         }
@@ -6651,7 +6437,7 @@ impl BoardModel {
     }
 
     pub(super) fn list_picker_query_insert_text(&mut self, text: &str) {
-        if let Some(picker) = self.list_picker.as_mut() {
+        if let Some(picker) = self.ui.picker_state_mut() {
             picker.query.push_str(text);
             picker.selected = 0;
             if let Some(target) = picker.base_target.as_mut() {
@@ -6674,7 +6460,7 @@ impl BoardModel {
     pub(super) fn confirm_list_picker(&mut self) -> Option<ListPickerValue> {
         let (_, option) = self.selected_list_picker_option()?;
         let value = option.value.clone();
-        let kind = self.list_picker.as_ref()?.kind;
+        let kind = self.ui.picker_state()?.kind;
         let applied = match (kind, &value) {
             (ListPickerKind::ThreadFilter, ListPickerValue::ThreadAll) => {
                 self.filter.thread = ThreadFilter::All;
@@ -6776,7 +6562,6 @@ impl BoardModel {
             _ => false,
         };
         if applied {
-            self.list_picker = None;
             self.ui.close_picker();
             Some(value)
         } else {
@@ -6785,16 +6570,7 @@ impl BoardModel {
     }
 
     pub(super) fn cancel_list_picker(&mut self) {
-        let return_mode = self
-            .list_picker
-            .take()
-            .map_or(BoardInputMode::Normal, |picker| picker.return_mode);
-        self.input_mode = return_mode;
-        if self.ui.picker.is_some() {
-            self.ui.close_picker();
-        } else {
-            self.ui.set_board();
-        }
+        let _ = self.ui.close_picker();
     }
 
     /// `f`: fold or unfold the group the cursor is in: its sub-group, else the inbox or
@@ -7064,10 +6840,10 @@ impl BoardModel {
     /// Whether the task list owns input under any open palette or Help card: the palette
     /// offers list-only commands (group, sort, fold) on this, never over a task page.
     pub(super) fn task_list_under_surfaces(&self) -> bool {
-        let list_mode = self.input_mode == BoardInputMode::Normal
+        let list_mode = self.ui.base_mode() == BoardInputMode::Normal
             || (self.focused_surface() == FocusedSurface::Board
-                && self.input_mode == BoardInputMode::TaskPage);
-        list_mode && self.project_picker.is_none() && !self.projects_overview()
+                && self.ui.base_mode() == BoardInputMode::TaskPage);
+        list_mode && self.ui.project_picker().is_none() && !self.projects_overview()
     }
 
     /// Whether the Projects view's project rows take the keys: no layer, picker, or form over them.
@@ -7088,8 +6864,8 @@ impl BoardModel {
     /// Marked tasks a palette command would act on: the task list under an open palette owns
     /// the marks exactly as [`Self::bulk_verb_active`] would once the palette closes.
     pub(super) fn marks_under_palette(&self) -> usize {
-        let list_underneath = self.input_mode == BoardInputMode::Normal
-            && self.popup == BoardPopup::None
+        let list_underneath = self.ui.base_mode() == BoardInputMode::Normal
+            && self.ui.recovery.is_none() && self.ui.modal.is_none()
             && !self.projects_overview();
         if list_underneath && self.mark_mode {
             self.marked_ids.len()
@@ -7156,14 +6932,14 @@ impl BoardModel {
 
     /// Only a successfully applied row click can authorize gesture continuation.
     pub(crate) fn pending_row_double_click(&self, id: Uuid) -> bool {
-        self.last_row_click.is_some_and(|(at, last)| {
+        self.gesture.last_row_click.is_some_and(|(at, last)| {
             last == id && at.elapsed() <= super::apply::ROW_DOUBLE_CLICK_WINDOW
         })
     }
 
     /// Whether a header click armed a double-click that a second click may finish.
     pub(crate) fn pending_group_header_double_click(&self, id: Uuid) -> bool {
-        self.last_group_header_click.is_some_and(|(at, last)| {
+        self.gesture.last_group_header_click.is_some_and(|(at, last)| {
             last == id && at.elapsed() <= super::apply::ROW_DOUBLE_CLICK_WINDOW
         })
     }
@@ -7196,8 +6972,9 @@ impl BoardModel {
             && self.right_seat.as_ref().is_some_and(|right| {
                 matches!(right.wide_stage, WideStage::FullBoard | WideStage::Rail)
                     && right.input_mode() == BoardInputMode::Normal
-                    && right.surface == CommandSurface::None
-                    && right.popup == BoardPopup::None
+                    && right.ui.overrides.palette.is_none()
+                    && right.ui.recovery.is_none()
+                    && right.ui.modal.is_none()
                     && right.detail_open.is_none()
             })
     }
@@ -7270,46 +7047,8 @@ impl BoardModel {
     }
 
     fn input_mode_local(&self) -> BoardInputMode {
-        let legacy = if self.input_mode == BoardInputMode::Help {
-            BoardInputMode::Help
-        } else if self.surface == CommandSurface::Palette {
-            BoardInputMode::Palette
-        } else {
-            match self.popup {
-                BoardPopup::SaveRecovery => BoardInputMode::SaveRecovery,
-                BoardPopup::LaunchCard => BoardInputMode::LaunchCard,
-                BoardPopup::CleanupConfirm
-                    if self
-                        .cleanup_prompt
-                        .as_ref()
-                        .is_some_and(|prompt| !prompt.can_clean_any()) =>
-                {
-                    BoardInputMode::CleanupDirtyConfirm
-                }
-                BoardPopup::CleanupConfirm => BoardInputMode::CleanupConfirm,
-                BoardPopup::DispatchConfirm => BoardInputMode::DispatchConfirm,
-                BoardPopup::BlockCard => BoardInputMode::BlockCard,
-                _ if self.project_title_edit.is_some() => BoardInputMode::EditProjectTitle,
-                _ if self.project_picker.is_some() => BoardInputMode::ProjectPicker,
-                _ if self.focused_surface() == FocusedSurface::Board
-                    && self.input_mode == BoardInputMode::TaskPage =>
-                {
-                    BoardInputMode::Normal
-                }
-                _ => self.input_mode,
-            }
-        };
-        debug_assert_eq!(
-            self.ui.project(
-                self.focused_surface() == FocusedSurface::Board,
-                self.cleanup_prompt
-                    .as_ref()
-                    .is_some_and(CleanupPrompt::can_clean_any),
-            ),
-            legacy,
-            "UiState projection diverged from legacy input_mode_local"
-        );
-        legacy
+        self.ui
+            .project(self.focused_surface() == FocusedSurface::Board)
     }
 
     /// Edit buffer contents for the focused board-page text field.
@@ -7374,7 +7113,7 @@ impl BoardModel {
     }
 
     pub(super) fn clear_saved_task(&mut self) {
-        self.saved_task = None;
+        self.chrome.saved_task = None;
     }
 
     pub(super) fn begin_quick_add_save(&mut self, id: Uuid, keep_open: bool) {
@@ -7385,7 +7124,6 @@ impl BoardModel {
         self.quick_add = None;
         self.quick_add_save = None;
         self.form = None;
-        self.input_mode = BoardInputMode::Normal;
         self.ui.set_board();
         self.clear_message();
     }
@@ -7399,7 +7137,7 @@ impl BoardModel {
 
     /// True when the current save-recovery result just completed a quick add.
     pub fn has_saved_task(&self) -> bool {
-        self.saved_task.is_some()
+        self.chrome.saved_task.is_some()
     }
 
     fn finish_quick_add_save(&mut self) {
@@ -7415,7 +7153,7 @@ impl BoardModel {
             return;
         }
         let pending = self.quick_add_save.take().expect("checked quick-add save");
-        self.saved_task = Some(pending.id);
+        self.chrome.saved_task = Some(pending.id);
         // Navigation never follows a save: the row flash is the feedback, and the pin
         // moves only when the current destination already renders the new task.
         if self.visible_ids().contains(&pending.id) {
@@ -7432,11 +7170,9 @@ impl BoardModel {
             if let Some(quick_add) = self.quick_add.as_mut() {
                 quick_add.title = seeded_draft("");
             }
-            self.input_mode = BoardInputMode::QuickAdd;
             self.ui.set_quick_add();
         } else {
             self.quick_add = None;
-            self.input_mode = BoardInputMode::Normal;
             self.ui.set_board();
         }
         self.clear_message();
@@ -7506,7 +7242,6 @@ impl BoardModel {
             form.steps.add_selected = false;
             form.task_snapshot = saved_snapshot.map(Box::new);
         }
-        self.input_mode = BoardInputMode::TaskPage;
         self.ui.set_page(PageFocus::View);
         self.clear_message();
     }
@@ -7571,7 +7306,6 @@ impl BoardModel {
             form.editing = false;
             form.steps.editor = None;
             form.steps.add_selected = false;
-            self.input_mode = BoardInputMode::TaskPage;
             self.ui.set_page(PageFocus::View);
         } else if pending.reopen {
             // The rapid-capture loop: the in-place row reopens empty for the next step, its
@@ -7620,7 +7354,6 @@ impl BoardModel {
                 .task(task_id)
                 .and_then(|task| task.steps.iter().position(|step| step.id == pending.step));
             form.steps.add_selected = false;
-            self.input_mode = BoardInputMode::TaskPage;
             self.ui.set_page(PageFocus::View);
         }
         self.clear_message();
@@ -7670,7 +7403,6 @@ impl BoardModel {
         };
         form.editing = true;
         Self::set_form_focus(form, form.focus);
-        self.input_mode = form.parent_mode();
         let focus = PageFocus::from_form_parent(form);
         self.ui.set_page(focus);
     }
@@ -7688,7 +7420,6 @@ impl BoardModel {
             form.editing = true;
         }
         Self::set_form_focus(form, form.focus);
-        self.input_mode = form.parent_mode();
         let focus = PageFocus::from_form_parent(form);
         self.ui.set_page(focus);
     }
@@ -7696,18 +7427,14 @@ impl BoardModel {
     /// Park an existing-step draft before another task field becomes active. An empty new-step
     /// add is discarded so a click or Tab can leave it. A typed add stays on its row.
     pub(super) fn park_rename_step_draft(&mut self) -> bool {
-        if self.input_mode != BoardInputMode::EditStep {
+        if self.ui.base_mode() != BoardInputMode::EditStep {
             return true;
         }
         if self.empty_add_step_editor() {
             if let Some(form) = self.form.as_mut() {
                 form.steps.editor = None;
             }
-            self.input_mode = match self.form.as_ref() {
-                Some(form) if form.is_task() => BoardInputMode::TaskPage,
-                Some(form) => form.parent_mode(),
-                None => BoardInputMode::TaskPage,
-            };
+
             let focus = match self.form.as_ref() {
                 Some(form) if form.is_task() => PageFocus::View,
                 Some(form) => PageFocus::from_form_parent(form),
@@ -7736,7 +7463,7 @@ impl BoardModel {
 
     /// True when the inline add row is open and still empty after trim.
     pub fn empty_add_step_editor(&self) -> bool {
-        self.input_mode == BoardInputMode::EditStep
+        self.ui.base_mode() == BoardInputMode::EditStep
             && self.form.as_ref().is_some_and(|form| {
                 form.steps.editor.as_ref().is_some_and(|editor| {
                     editor.rename.is_none() && editor.buffer.value().trim().is_empty()
@@ -7762,7 +7489,7 @@ impl BoardModel {
 
     /// Whether the active inline row is an existing-step draft owned by the task session.
     pub fn has_active_step_rename(&self) -> bool {
-        self.input_mode == BoardInputMode::EditStep
+        self.ui.base_mode() == BoardInputMode::EditStep
             && self
                 .form
                 .as_ref()
@@ -7778,14 +7505,13 @@ impl BoardModel {
         let Some(form) = self.form.as_mut() else {
             return;
         };
-        if self.input_mode == BoardInputMode::FormDropdown {
+        if self.ui.base_mode() == BoardInputMode::FormDropdown {
             return;
         }
         if form.is_task() {
             form.editing = true;
         }
         Self::set_form_focus(form, focus);
-        self.input_mode = form.parent_mode();
         let page_focus = PageFocus::from_form_parent(form);
         self.ui.set_page(page_focus);
     }
@@ -7799,19 +7525,17 @@ impl BoardModel {
         if form.focus != CaptureField::Thread {
             return;
         }
-        self.input_mode = match self.input_mode {
-            BoardInputMode::SelectThread => {
+        match self.ui.surface {
+            ActiveSurface::Page(PageFocus::Field(CaptureField::Thread, FieldState::Select)) => {
                 self.ui
                     .set_page(PageFocus::Field(CaptureField::Thread, FieldState::Edit));
-                BoardInputMode::EditThread
             }
-            BoardInputMode::EditThread => {
+            ActiveSurface::Page(PageFocus::Field(CaptureField::Thread, FieldState::Edit)) => {
                 self.ui
                     .set_page(PageFocus::Field(CaptureField::Thread, FieldState::Select));
-                BoardInputMode::SelectThread
             }
-            _ => return,
-        };
+            _ => {}
+        }
     }
 
     /// Toggle the selected task-page Due control into or out of its text editor, the way
@@ -7823,19 +7547,17 @@ impl BoardModel {
         if form.focus != CaptureField::Due {
             return;
         }
-        self.input_mode = match self.input_mode {
-            BoardInputMode::SelectDue => {
+        match self.ui.surface {
+            ActiveSurface::Page(PageFocus::Field(CaptureField::Due, FieldState::Select)) => {
                 self.ui
                     .set_page(PageFocus::Field(CaptureField::Due, FieldState::Edit));
-                BoardInputMode::EditDue
             }
-            BoardInputMode::EditDue => {
+            ActiveSurface::Page(PageFocus::Field(CaptureField::Due, FieldState::Edit)) => {
                 self.ui
                     .set_page(PageFocus::Field(CaptureField::Due, FieldState::Select));
-                BoardInputMode::SelectDue
             }
-            _ => return,
-        };
+            _ => {}
+        }
     }
 
     /// Whether the task page's cursor rests on a stored (not removed, not the `+ step`
@@ -7843,7 +7565,7 @@ impl BoardModel {
     pub fn stored_step_selected(&self) -> bool {
         if self.focused_surface() != FocusedSurface::Task
             || !matches!(
-                self.input_mode,
+                self.ui.base_mode(),
                 BoardInputMode::TaskPage | BoardInputMode::EditStep
             )
         {
@@ -7980,7 +7702,6 @@ impl BoardModel {
             CaptureField::Assignee => form.select_current_assignee(),
             _ => unreachable!(),
         }
-        self.input_mode = BoardInputMode::FormDropdown;
         self.ui.set_page(PageFocus::Dropdown);
     }
 
@@ -7995,14 +7716,13 @@ impl BoardModel {
             (CaptureField::Assignee, false) => form.select_current_assignee(),
             _ => return false,
         }
-        self.input_mode = form.parent_mode();
         let focus = PageFocus::from_form_parent(form);
         self.ui.set_page(focus);
         true
     }
 
     pub(super) fn move_form_dropdown(&mut self, forward: bool) {
-        if self.input_mode != BoardInputMode::FormDropdown {
+        if self.ui.base_mode() != BoardInputMode::FormDropdown {
             return;
         }
         if let Some(form) = self.form.as_mut() {
@@ -8016,7 +7736,7 @@ impl BoardModel {
 
     /// Apply a clicked source option exactly as keyboard navigation plus Enter would.
     pub(super) fn select_form_dropdown_option(&mut self, index: usize) -> bool {
-        if self.input_mode != BoardInputMode::FormDropdown {
+        if self.ui.base_mode() != BoardInputMode::FormDropdown {
             return false;
         }
         let Some(form) = self.form.as_mut() else {
@@ -8033,7 +7753,6 @@ impl BoardModel {
             }
             _ => return false,
         }
-        self.input_mode = form.parent_mode();
         let focus = PageFocus::from_form_parent(form);
         self.ui.set_page(focus);
         true
@@ -8058,20 +7777,20 @@ impl BoardModel {
             .as_deref()
             .filter(|_| self.project_right_seat_focused())
         {
-            return right.message().or(self.cleanup_status.as_deref());
+            return right.message().or(self.chrome.cleanup_status.as_deref());
         }
-        self.message.as_deref().or(self.cleanup_status.as_deref())
+        self.chrome.message.as_deref().or(self.chrome.cleanup_status.as_deref())
     }
 
     pub fn update_notice(&self) -> Option<&str> {
-        self.update_notice.as_deref()
+        self.chrome.update_notice.as_deref()
     }
 
     pub fn set_update_notice(&mut self, notice: Option<String>) {
         if let Some(right) = self.right_seat.as_deref_mut() {
             right.set_update_notice(notice.clone());
         }
-        self.update_notice = notice;
+        self.chrome.update_notice = notice;
     }
 
     pub fn set_update_check(&mut self, check: Option<crate::update::UpdateCheck>) {
@@ -8115,7 +7834,7 @@ impl BoardModel {
         else {
             return false;
         };
-        if notice == self.update_notice {
+        if notice == self.chrome.update_notice {
             return false;
         }
         self.set_update_notice(notice);
@@ -8127,9 +7846,9 @@ impl BoardModel {
             self.input_target_mut().set_message(msg);
             return;
         }
-        self.message = Some(terminal_text(&msg.into()));
-        self.message_expires_at = None;
-        self.message_restore = None;
+        self.chrome.message = Some(terminal_text(&msg.into()));
+        self.chrome.expires_at = None;
+        self.chrome.restore = None;
     }
 
     /// Status feedback that clears itself after `ttl` (copy confirmation, brief notices).
@@ -8141,11 +7860,11 @@ impl BoardModel {
             self.input_target_mut().set_ephemeral_message(msg, ttl);
             return;
         }
-        if self.message_expires_at.is_none() {
-            self.message_restore = self.message.clone();
+        if self.chrome.expires_at.is_none() {
+            self.chrome.restore = self.chrome.message.clone();
         }
-        self.message = Some(terminal_text(&msg.into()));
-        self.message_expires_at = Some(Instant::now() + ttl);
+        self.chrome.message = Some(terminal_text(&msg.into()));
+        self.chrome.expires_at = Some(Instant::now() + ttl);
     }
 
     /// The status line stays until the next action rather than expiring on its own.
@@ -8155,7 +7874,7 @@ impl BoardModel {
             .as_deref()
             .filter(|_| self.project_right_seat_focused())
             .unwrap_or(self);
-        board.message.is_some() && board.message_expires_at.is_none()
+        board.chrome.message.is_some() && board.chrome.expires_at.is_none()
     }
 
     pub fn clear_message(&mut self) {
@@ -8163,9 +7882,9 @@ impl BoardModel {
             self.input_target_mut().clear_message();
             return;
         }
-        self.message = None;
-        self.message_expires_at = None;
-        self.message_restore = None;
+        self.chrome.message = None;
+        self.chrome.expires_at = None;
+        self.chrome.restore = None;
     }
 
     /// Drop an ephemeral status line whose TTL has elapsed. Sticky messages are untouched;
@@ -8175,11 +7894,12 @@ impl BoardModel {
             return self.input_target_mut().expire_ephemeral_message();
         }
         if self
-            .message_expires_at
+            .chrome
+            .expires_at
             .is_some_and(|deadline| Instant::now() >= deadline)
         {
-            self.message = self.message_restore.take();
-            self.message_expires_at = None;
+            self.chrome.message = self.chrome.restore.take();
+            self.chrome.expires_at = None;
             self.request_repaint();
             return true;
         }
@@ -8188,29 +7908,36 @@ impl BoardModel {
 
     /// Title carried by the visible delete recovery notice, if one is armed.
     pub fn delete_notice(&self) -> Option<&str> {
-        self.delete_notice.as_deref()
+        self.chrome.delete.as_ref().map(|d| d.text.as_str())
     }
 
     /// The deleted task's `T` number the visible notice paints before its title, if any.
     pub(super) fn delete_notice_label(&self) -> Option<&str> {
-        self.delete_notice_label.as_deref()
+        self.chrome
+            .delete
+            .as_ref()
+            .and_then(|d| d.label.as_deref())
     }
 
     /// Arm the notice for a task that has just been soft-deleted. `label` is its `T` number;
     /// a notice task (`N…`) passes `None` and keeps the title alone.
     pub(super) fn arm_delete_notice(&mut self, label: Option<&str>, title: &str) {
-        self.delete_notice = Some(terminal_text(title));
-        self.delete_notice_count = None;
-        self.delete_notice_label = label.map(terminal_text);
-        self.delete_notice_expires_at = Some(Instant::now() + DELETE_NOTICE_TTL);
+        self.chrome.delete = Some(DeleteNotice {
+            text: terminal_text(title),
+            count: None,
+            label: label.map(terminal_text),
+        });
+        self.chrome.delete_expires_at = Some(Instant::now() + DELETE_NOTICE_TTL);
     }
 
     /// Arm the counted notice for a bulk delete transaction.
     pub(super) fn arm_bulk_delete_notice(&mut self, count: usize) {
-        self.delete_notice = Some(format!("{count} tasks"));
-        self.delete_notice_count = Some(count);
-        self.delete_notice_label = None;
-        self.delete_notice_expires_at = Some(Instant::now() + DELETE_NOTICE_TTL);
+        self.chrome.delete = Some(DeleteNotice {
+            text: format!("{count} tasks"),
+            count: Some(count),
+            label: None,
+        });
+        self.chrome.delete_expires_at = Some(Instant::now() + DELETE_NOTICE_TTL);
     }
 
     /// Take a delete recovery notice down once its few seconds have passed. The footer's
@@ -8221,7 +7948,8 @@ impl BoardModel {
             .as_deref_mut()
             .is_some_and(BoardModel::expire_delete_notice);
         if self
-            .delete_notice_expires_at
+            .chrome
+            .delete_expires_at
             .is_some_and(|deadline| Instant::now() >= deadline)
         {
             self.clear_delete_notice();
@@ -8264,19 +7992,19 @@ impl BoardModel {
         if let Some(right) = self.right_seat.as_deref_mut() {
             right.restore_undo_hint_before_save();
         }
-        if let Some(entry) = self.undo_hint_before_save.take() {
-            self.undo_hint = Some(entry);
+        if let Some(entry) = self.chrome.undo_hint_before_save.take() {
+            self.chrome.undo_hint = Some(entry);
         }
     }
 
     /// True while the footer should keep offering `ctrl+u undo` for the last delete.
     pub(super) fn undo_hint_live(&self) -> bool {
-        self.undo_hint.is_some()
+        self.chrome.undo_hint.is_some()
     }
 
     pub(super) fn visible_delete_notice_count(&self) -> Option<usize> {
         self.visible_delete_notice()?;
-        self.delete_notice_count
+        self.chrome.delete.as_ref().and_then(|d| d.count)
     }
 
     /// Take the notice down. See the chrome-row lifetime rule above [`apply_intent`].
@@ -8284,10 +8012,7 @@ impl BoardModel {
     /// Private on purpose: the lifetime rule is one rule in one place, and a fourth caller
     /// clearing the notice on an event of its own is exactly the drift forbids.
     pub(super) fn clear_delete_notice(&mut self) {
-        self.delete_notice = None;
-        self.delete_notice_count = None;
-        self.delete_notice_label = None;
-        self.delete_notice_expires_at = None;
+        self.chrome.clear_delete_notice();
     }
 
     /// The notice as far as the chrome row is concerned: armed, and not hidden under a modal
@@ -8297,10 +8022,10 @@ impl BoardModel {
     /// the row does not paint a control the click path would swallow: painted state and
     /// clickable state say the same thing.
     pub(super) fn visible_delete_notice(&self) -> Option<&str> {
-        if self.surface != CommandSurface::None {
+        if self.ui.overrides.palette.is_some() {
             return None;
         }
-        self.delete_notice.as_deref()
+        self.delete_notice()
     }
 
     /// The task an open field edit is bound to, or `None` outside an edit session.
@@ -8316,7 +8041,7 @@ impl BoardModel {
     }
 
     pub fn open_field_edit(&self) -> Option<BoardInputMode> {
-        match self.input_mode {
+        match self.ui.base_mode() {
             mode @ (BoardInputMode::EditTitle
             | BoardInputMode::EditNotes
             | BoardInputMode::SelectThread
@@ -8387,7 +8112,7 @@ impl BoardModel {
             if bound_is_visible {
                 self.selection_id = bound;
             }
-            if self.popup != BoardPopup::SaveRecovery {
+            if self.ui.recovery.is_none() {
                 self.set_message(DIRTY_TASK_SWITCH_REFUSAL);
             }
             return false;
@@ -8409,13 +8134,11 @@ impl BoardModel {
                     )
                 })
             });
-            self.input_mode = if self.form.is_some() {
+            if self.form.is_some() {
                 self.ui.set_page(PageFocus::View);
-                BoardInputMode::TaskPage
             } else {
                 self.ui.set_board();
-                BoardInputMode::Normal
-            };
+            }
         }
         self.selection_id = requested;
         true
@@ -8458,7 +8181,7 @@ impl BoardModel {
     }
 
     pub(super) fn move_project_picker(&mut self, forward: bool) {
-        let Some(picker) = self.project_picker.as_mut() else {
+        let Some(picker) = self.ui.project_picker_mut() else {
             return;
         };
         // Movement stays within the active tab.
@@ -8543,8 +8266,7 @@ impl BoardModel {
         self.close_popup();
         self.search_query.clear();
         self.search_pinned = false;
-        if self.input_mode == BoardInputMode::Search {
-            self.input_mode = BoardInputMode::Normal;
+        if self.ui.base_mode() == BoardInputMode::Search {
             self.ui.set_board();
         }
         match scope {
@@ -8811,12 +8533,9 @@ mod tests {
     #[test]
     fn closing_the_popup_closes_the_launch_card() {
         let mut model = BoardModel::from_domain(&DomainState::new(), None);
-        model.launch_card = Some(super::super::launch_card::LaunchPrompt::new(
-            PathBuf::from("/repos/archived"),
-            None,
+        model.ui.modal = Some(ActiveModal::LaunchCard(
+            super::super::launch_card::LaunchPrompt::new(PathBuf::from("/repos/archived"), None),
         ));
-        model.popup = BoardPopup::LaunchCard;
-        model.ui.modal = Some(ShadowModal::LaunchCard);
         assert_eq!(model.input_mode(), BoardInputMode::LaunchCard);
         model.close_popup();
         assert_eq!(model.input_mode(), BoardInputMode::Normal);
@@ -8944,7 +8663,7 @@ mod tests {
         let mut model = BoardModel::from_tasks(Vec::new(), None);
         model.post_cleanup_summary("done 5 · cleaned 5".into(), true);
         assert!(!model.message_is_sticky());
-        model.message_expires_at = Some(Instant::now());
+        model.chrome.expires_at = Some(Instant::now());
         model.expire_ephemeral_message();
         assert_eq!(model.message(), None);
 
@@ -8966,7 +8685,7 @@ mod tests {
         model.set_message(CLEANUP_BUSY);
         model.post_cleanup_summary("done 2 · cleaned 2".into(), true);
         assert_eq!(model.message(), Some("done 2 · cleaned 2"));
-        model.message_expires_at = Some(Instant::now());
+        model.chrome.expires_at = Some(Instant::now());
         model.expire_ephemeral_message();
         assert_eq!(model.message(), None);
     }
@@ -9004,7 +8723,6 @@ mod tests {
             ],
             selected: 0,
             query: String::new(),
-            return_mode: BoardInputMode::Normal,
             assignee_target: None,
             on_target: None,
             base_target: Some(BasePickerTarget {
@@ -9027,9 +8745,7 @@ mod tests {
         for ids in [vec![id], vec![Uuid::new_v4()], Vec::new()] {
             let mut model = BoardModel::from_domain(&DomainState::new(), None);
             let old_request = Uuid::new_v4();
-            model.list_picker = Some(loading_picker(old_request, vec![id]));
-            model.input_mode = BoardInputMode::ListPicker;
-            model.ui.open_picker(PickerReturn::Board);
+            model.ui.open_picker(loading_picker(old_request, vec![id]), PickerReturn::Board);
             let mailbox = Arc::clone(&model.base_picker_results);
             let (release, wait) = std::sync::mpsc::channel();
             let worker = std::thread::spawn(move || {
@@ -9043,9 +8759,7 @@ mod tests {
             });
             model.cancel_list_picker();
             let new_request = Uuid::new_v4();
-            model.list_picker = Some(loading_picker(new_request, ids.clone()));
-            model.input_mode = BoardInputMode::ListPicker;
-            model.ui.open_picker(PickerReturn::Board);
+            model.ui.open_picker(loading_picker(new_request, ids.clone()), PickerReturn::Board);
             model.list_picker_query_insert_text("release");
             model
                 .base_picker_results
@@ -9065,8 +8779,8 @@ mod tests {
             );
             assert_eq!(
                 model
-                    .list_picker
-                    .as_ref()
+                    .ui
+                    .picker_state()
                     .unwrap()
                     .base_target
                     .as_ref()
@@ -9082,8 +8796,8 @@ mod tests {
                 ListPickerValue::Base(Some("release".into()))
             );
             assert!(!model
-                .list_picker
-                .as_ref()
+                .ui
+                .picker_state()
                 .unwrap()
                 .options
                 .iter()
@@ -9125,7 +8839,7 @@ mod tests {
     fn base_picker_rejects_another_projects_result_even_with_current_request() {
         let mut model = BoardModel::from_domain(&DomainState::new(), None);
         let request = Uuid::new_v4();
-        model.list_picker = Some(loading_picker(request, vec![Uuid::new_v4()]));
+        model.ui.open_picker(loading_picker(request, vec![Uuid::new_v4()]), PickerReturn::Board);
         model
             .base_picker_results
             .lock()
@@ -9149,7 +8863,7 @@ mod tests {
         let request = Uuid::new_v4();
         let mut picker = loading_picker(request, vec![Uuid::new_v4()]);
         picker.base_target.as_mut().unwrap().current = Some("release".into());
-        model.list_picker = Some(picker);
+        model.ui.open_picker(picker, PickerReturn::Board);
         model
             .base_picker_results
             .lock()
@@ -9187,7 +8901,7 @@ mod tests {
                 default: "default".into(),
             });
         assert!(!model.poll_base_picker_results());
-        assert!(model.list_picker.is_none());
+        assert!(model.ui.picker.is_none());
     }
 
     const REPO_A: &str = "/repos/a";
@@ -9213,7 +8927,7 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(5));
         model.expire_ephemeral_message();
         assert!(model.message().is_none());
-        assert!(model.message_expires_at.is_none());
+        assert!(model.chrome.expires_at.is_none());
     }
 
     #[test]
@@ -9223,13 +8937,13 @@ mod tests {
         let mut model = BoardModel::from_domain(&domain, None);
         domain.soft_delete(id).expect("delete");
         model.arm_delete_notice(Some("T1"), "doomed");
-        model.undo_hint = domain.last_undo().cloned();
+        model.chrome.undo_hint = domain.last_undo().cloned();
         model.sync_from_domain(&domain);
 
         model.expire_delete_notice();
         assert_eq!(model.delete_notice(), Some("doomed"), "not yet due");
 
-        model.delete_notice_expires_at = Some(Instant::now() - std::time::Duration::from_secs(1));
+        model.chrome.delete_expires_at = Some(Instant::now() - std::time::Duration::from_secs(1));
         model.expire_delete_notice();
         assert!(model.delete_notice().is_none());
         assert!(model.delete_notice_label().is_none());
@@ -9252,7 +8966,7 @@ mod tests {
             Some("save failed: disk full · Retry or Cancel"),
             "sticky banner must return after the toast, not vanish"
         );
-        assert!(model.message_expires_at.is_none());
+        assert!(model.chrome.expires_at.is_none());
     }
 
     #[test]
@@ -9480,7 +9194,7 @@ mod tests {
             None,
         )
         .expect("open selector");
-        let picker = model.project_picker.as_ref().expect("selector open");
+        let picker = model.ui.project_picker().expect("selector open");
         let projects: Vec<&ProjectScopeOption> = picker
             .options
             .iter()
@@ -9492,8 +9206,7 @@ mod tests {
             ProjectScopeOption::Project(alias)
         );
 
-        model.project_picker = None;
-        model.ui.close_modal();
+        let _ = model.ui.take_project_picker();
         model.board_location = BoardLocation::Projects;
         let rows = model.project_rows();
         assert_eq!(rows.len(), 1, "the Projects index lists the twin once");
@@ -10069,10 +9782,7 @@ mod tests {
         form.editing = true;
         form.title.insert_char('!');
         right.form = Some(form);
-        right.input_mode = BoardInputMode::EditTitle;
-        right
-            .ui
-            .set_page(PageFocus::Field(CaptureField::Title, FieldState::Edit));
+        right.ui.set_page(PageFocus::Field(CaptureField::Title, FieldState::Edit));
         assert!(model.has_unsaved_work());
 
         domain.soft_delete(alpha).expect("remove alpha");
@@ -10123,12 +9833,15 @@ mod tests {
         {
             let right = model.right_seat.as_deref_mut().expect("preview seat");
             right.list_scroll.set(3);
-            right.pending_delete = Some([id].into_iter().collect());
-            right.delete_notice = Some("stale delete notice".into());
+            right.chrome.pending_delete = Some(PendingDelete {
+                ids: [id].into_iter().collect(),
+                bulk: false,
+            });
+            right.arm_delete_notice(None, "stale delete notice");
             right.set_message("stale preview message");
         }
         assert!(model.right_seat().is_some_and(|right| {
-            right.pending_delete.is_some()
+            right.chrome.pending_delete.is_some()
                 && right.delete_notice().is_some()
                 && right.message().is_some()
         }));
@@ -10146,7 +9859,7 @@ mod tests {
         assert_eq!(right.active_project(), project.as_deref());
         assert_eq!(right.selected_id(), selected);
         assert_eq!(right.list_scroll(), 3);
-        assert!(right.pending_delete.is_none());
+        assert!(right.chrome.pending_delete.is_none());
         assert!(right.delete_notice().is_none());
         assert!(right.message().is_none());
     }
@@ -10277,10 +9990,10 @@ mod tests {
             assert_eq!(model.popup(), BoardPopup::SaveRecovery);
             assert!(model.cleanup_prompt().is_some());
             model.end_save_recovery(resolution);
-            // Legacy overwrote `popup` to SaveRecovery then cleared it to None, leaving the
-            // payload `Some(...)` (so `draw.rs` still painted it while keys hit Normal).
-            assert_eq!(model.popup(), BoardPopup::None);
-            assert_eq!(model.input_mode(), BoardInputMode::Normal);
+            // UiState keeps `modal` intact beneath `recovery` so closing recovery restores
+            // both the painted card and its keyboard ownership (no orphan payload).
+            assert_eq!(model.popup(), BoardPopup::CleanupConfirm);
+            assert_eq!(model.input_mode(), BoardInputMode::CleanupConfirm);
             assert!(model.cleanup_prompt().is_some());
 
             // DispatchConfirm
@@ -10291,25 +10004,22 @@ mod tests {
             assert_eq!(model.input_mode(), BoardInputMode::SaveRecovery);
             assert!(model.dispatch_prompt().is_some());
             model.end_save_recovery(resolution);
-            assert_eq!(model.popup(), BoardPopup::None);
-            assert_eq!(model.input_mode(), BoardInputMode::Normal);
+            assert_eq!(model.popup(), BoardPopup::DispatchConfirm);
+            assert_eq!(model.input_mode(), BoardInputMode::DispatchConfirm);
             assert!(model.dispatch_prompt().is_some());
 
             // LaunchCard
             let mut model = BoardModel::from_domain(&domain, Some(PathBuf::from(REPO_A)));
-            model.launch_card = Some(super::super::launch_card::LaunchPrompt::new(
-                PathBuf::from(REPO_A),
-                None,
+            model.ui.modal = Some(ActiveModal::LaunchCard(
+                super::super::launch_card::LaunchPrompt::new(PathBuf::from(REPO_A), None),
             ));
-            model.popup = BoardPopup::LaunchCard;
-            model.ui.modal = Some(ShadowModal::LaunchCard);
             assert_eq!(model.input_mode(), BoardInputMode::LaunchCard);
             model.begin_save_recovery("disk full");
             assert_eq!(model.input_mode(), BoardInputMode::SaveRecovery);
             assert!(model.launch_card().is_some());
             model.end_save_recovery(resolution);
-            assert_eq!(model.popup(), BoardPopup::None);
-            assert_eq!(model.input_mode(), BoardInputMode::Normal);
+            assert_eq!(model.popup(), BoardPopup::LaunchCard);
+            assert_eq!(model.input_mode(), BoardInputMode::LaunchCard);
             assert!(model.launch_card().is_some());
         }
 
@@ -10321,8 +10031,8 @@ mod tests {
         assert_eq!(model.input_mode(), BoardInputMode::SaveRecovery);
         model.end_proxy_save_recovery();
         assert!(!model.shows_save_recovery_proxy());
-        assert_eq!(model.popup(), BoardPopup::None);
-        assert_eq!(model.input_mode(), BoardInputMode::Normal);
+        assert_eq!(model.popup(), BoardPopup::CleanupConfirm);
+        assert_eq!(model.input_mode(), BoardInputMode::CleanupConfirm);
         assert!(model.cleanup_prompt().is_some());
     }
 
@@ -10349,17 +10059,17 @@ mod tests {
             }
             assert_eq!(model.input_mode(), BoardInputMode::SaveRecovery);
             assert_eq!(model.popup(), BoardPopup::SaveRecovery);
-            assert!(model.project_picker.is_some());
+            assert!(model.ui.project_picker().is_some());
             if proxy {
                 model.end_proxy_save_recovery();
             } else {
                 model.end_save_recovery(SaveResolution::Cancelled);
             }
-            // Legacy cleared `popup` to None while `project_picker` stayed Some, so
-            // `input_mode()` returned ProjectPicker even though `popup()` was None.
+            // UiState keeps `ProjectPicker` inside `modal` beneath `recovery`, so both
+            // `input_mode()` and `popup()` restore ProjectPicker cleanly.
             assert_eq!(model.input_mode(), BoardInputMode::ProjectPicker);
-            assert_eq!(model.popup(), BoardPopup::None);
-            assert!(model.project_picker.is_some());
+            assert_eq!(model.popup(), BoardPopup::ProjectPicker);
+            assert!(model.ui.project_picker().is_some());
         }
     }
 
@@ -10420,12 +10130,9 @@ mod tests {
         assert_eq!(picker_model.input_mode(), BoardInputMode::ProjectPicker);
 
         let mut launch_model = BoardModel::from_domain(&domain, Some(PathBuf::from(REPO_A)));
-        launch_model.launch_card = Some(super::super::launch_card::LaunchPrompt::new(
-            PathBuf::from(REPO_A),
-            None,
+        launch_model.ui.modal = Some(ActiveModal::LaunchCard(
+            super::super::launch_card::LaunchPrompt::new(PathBuf::from(REPO_A), None),
         ));
-        launch_model.popup = BoardPopup::LaunchCard;
-        launch_model.ui.modal = Some(ShadowModal::LaunchCard);
         super::super::apply::apply_intent(
             &mut domain,
             &mut launch_model,

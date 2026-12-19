@@ -29,17 +29,18 @@ impl BoardModel {
                 undo: false,
             });
         }
-        if let Some(message) = self.message.as_deref().filter(|msg| !msg.is_empty()) {
+        if let Some(message) = self.chrome.message.as_deref().filter(|msg| !msg.is_empty()) {
             parts.push(ChromeRowPart::Message(message));
         }
-        let review = match self.input_mode {
+        let mode = self.ui.base_mode();
+        let review = match mode {
             BoardInputMode::EditReply => self.reply_is_feedback(),
             BoardInputMode::BlockCard => self
                 .block_card()
                 .is_some_and(|card| card.kind() == crate::domain::BlockKind::Review),
             _ => false,
         };
-        edit_chrome_line(self.input_mode, review, &parts, width)
+        edit_chrome_line(mode, review, &parts, width)
     }
 }
 

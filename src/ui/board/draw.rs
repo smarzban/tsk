@@ -556,7 +556,7 @@ pub fn board_verb_items(model: &BoardModel) -> Vec<VerbEntry<'static>> {
     // just as it covers the notice.
     let undo_seat = model.undo_hint_live()
         && model.input_mode() == BoardInputMode::Normal
-        && model.surface == CommandSurface::None;
+        && model.command_surface() == CommandSurface::None;
 
     if model.input_mode() == BoardInputMode::Search {
         return vec![
@@ -2053,7 +2053,7 @@ fn pack_keys(keys: &[String], width: usize) -> Vec<String> {
 /// The reply box open under a blocked board row, with the block's why and needs above it; on a
 /// review row, the feedback box with done and next above it.
 fn row_reply_paint(model: &BoardModel) -> Option<render::RowReplyPaint<'_>> {
-    let row = model.row_reply.as_ref()?;
+    let row = model.ui.row_reply()?;
     let block = model
         .snapshot
         .task(row.task)
@@ -2514,7 +2514,7 @@ impl OverlayPayloads {
                 model.default_branch_name(project)
             }));
         }
-        if let Some(prompt) = model.launch_card.as_ref() {
+        if let Some(prompt) = model.launch_card() {
             return Some(launch_overlay(prompt));
         }
         if model.input_mode() == BoardInputMode::ListPicker {
@@ -2724,7 +2724,7 @@ fn draw_board_impl(frame: &mut Frame, model: &BoardModel) -> render::QueueHitMap
     // Renderer-recorded horizon for the help card, like the list's max scroll: the reducer
     // clamps with it so the offset never runs past the last page.
     if let Some(max_scroll) = hits.help_max_scroll {
-        model.help_max_scroll.set(max_scroll);
+        model.set_help_max_scroll(max_scroll);
     }
     if let Some(max_scroll) = hits.cleanup_max_scroll {
         model.cleanup_max_scroll.set(max_scroll);
@@ -2745,7 +2745,7 @@ fn draw_board_hits(frame: &mut Frame, model: &BoardModel) -> render::QueueHitMap
     }
     let geo = tier::resolve(area.width, area.height);
     let queue_view = model.queue_view();
-    let selection_id = model.saved_task.or(model.selection_id);
+    let selection_id = model.chrome.saved_task.or(model.selection_id);
     let surface = board_surface(model);
     let (status_owned, status_undo_offset, status_undo_width) = status_row_content(model);
     // The verb bar entries: computed from the selection and the open surface so the label
@@ -2771,7 +2771,7 @@ fn draw_board_hits(frame: &mut Frame, model: &BoardModel) -> render::QueueHitMap
         project_titles: model.snapshot.project_titles(),
         project_title_edit: model
             .project_title_edit()
-            .filter(|_| model.project_picker.is_none())
+            .filter(|_| model.ui.project_picker().is_none())
             .map(|edit| (edit.buffer.value(), edit.buffer.cursor())),
         title_edit_path: model.project_title_edit().map(|edit| edit.path.as_str()),
         view: &queue_view,
@@ -2868,7 +2868,7 @@ fn draw_wide_board(
     let task_focus = model.focused_surface() == tier::FocusedSurface::Task;
     let density = responsive.density;
     let queue_view = model.queue_view();
-    let selection_id = model.saved_task.or(model.selection_id);
+    let selection_id = model.chrome.saved_task.or(model.selection_id);
     let selected_task = selection_id.and_then(|id| model.snapshot.task(id));
     let surface = board_surface(model);
     let (status_owned, status_undo_offset, status_undo_width) = status_row_content(model);
@@ -2958,7 +2958,7 @@ fn draw_wide_board(
         project_titles: model.snapshot.project_titles(),
         project_title_edit: model
             .project_title_edit()
-            .filter(|_| model.project_picker.is_none())
+            .filter(|_| model.ui.project_picker().is_none())
             .map(|edit| (edit.buffer.value(), edit.buffer.cursor())),
         title_edit_path: model.project_title_edit().map(|edit| edit.path.as_str()),
         view: &queue_view,
@@ -3232,7 +3232,7 @@ fn draw_projects_wide_board(
         project_titles: model.snapshot.project_titles(),
         project_title_edit: model
             .project_title_edit()
-            .filter(|_| model.project_picker.is_none())
+            .filter(|_| model.ui.project_picker().is_none())
             .map(|edit| (edit.buffer.value(), edit.buffer.cursor())),
         title_edit_path: model.project_title_edit().map(|edit| edit.path.as_str()),
         view: &outer_view,
@@ -3281,7 +3281,7 @@ fn draw_projects_wide_board(
             project_title_edit: None,
             title_edit_path: None,
             view,
-            selection_id: right.saved_task.or(right.selection_id),
+            selection_id: right.chrome.saved_task.or(right.selection_id),
             marked_ids: right.marked_ids.clone(),
             nav: nav_paint(right),
             surface: BoardSurface::Project,
@@ -3412,7 +3412,7 @@ fn draw_projects_wide_board(
                 right.list_max_scroll.set(max_scroll);
             }
             if let Some(max_scroll) = right_hits.help_max_scroll {
-                right.help_max_scroll.set(max_scroll);
+                right.set_help_max_scroll(max_scroll);
             }
             if let Some(max_scroll) = right_hits.cleanup_max_scroll {
                 right.cleanup_max_scroll.set(max_scroll);

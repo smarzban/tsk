@@ -2,7 +2,6 @@
 
 use crate::domain::HumanStatus;
 use crate::ui::input::BoardIntent;
-use crate::ui::mouse::BoardPopup;
 
 use super::model::BoardModel;
 use uuid::Uuid;
@@ -33,24 +32,24 @@ fn command(label: impl Into<String>, intent: BoardIntent) -> BoardCommand {
 impl BoardModel {
     /// Open command surface (action sheet or palette), if any.
     pub fn command_surface(&self) -> CommandSurface {
-        self.surface
+        self.ui.command_surface()
     }
 
     /// Current palette query (empty when the palette is closed).
     pub fn command_query(&self) -> &str {
-        &self.command_query
+        self.ui
+            .palette()
+            .map_or("", |palette| palette.query.as_str())
     }
 
     /// Selected index into [`Self::visible_commands`] while a surface is open.
     pub fn command_selected(&self) -> Option<usize> {
-        if self.surface == CommandSurface::None {
-            return None;
-        }
+        let palette = self.ui.palette()?;
         let len = self.visible_commands().len();
         if len == 0 {
             return None;
         }
-        Some(self.command_selected.min(len - 1))
+        Some(palette.selected.min(len - 1))
     }
 
     /// Commands valid for the current board state.
@@ -59,7 +58,7 @@ impl BoardModel {
     /// surface can never expose a route the board does not already offer.
     pub fn available_commands(&self) -> Vec<BoardCommand> {
         // Unresolved save failure: only the recovery routes the boundary accepts.
-        if self.popup == BoardPopup::SaveRecovery {
+        if self.ui.recovery.is_some() {
             return vec![
                 command("retry save", BoardIntent::RetrySave),
                 command("cancel save", BoardIntent::CancelSave),
@@ -146,8 +145,8 @@ impl BoardModel {
         let titles_project = matches!(self.board_location, super::model::BoardLocation::Project(_))
             || (self.projects_overview() && self.selected_project_row().is_some());
         if titles_project
-            && self.project_picker.is_none()
-            && self.input_mode == super::BoardInputMode::Normal
+            && self.ui.project_picker().is_none()
+            && self.ui.base_mode() == super::BoardInputMode::Normal
         {
             commands.push(command(
                 "set project title…",
@@ -178,8 +177,8 @@ impl BoardModel {
                 ),
             ]);
         } else if self.projects_overview()
-            && self.input_mode == super::BoardInputMode::Normal
-            && self.project_picker.is_none()
+            && self.ui.base_mode() == super::BoardInputMode::Normal
+            && self.ui.project_picker().is_none()
         {
             // The Projects view sorts its project rows.
             commands.push(command("sort by…", BoardIntent::OpenSortPicker));
@@ -196,7 +195,7 @@ impl BoardModel {
     /// mode is ignored: it opens over the page without changing the page's input mode).
     fn page_step_selected(&self) -> bool {
         self.focused_surface() == crate::ui::tier::FocusedSurface::Task
-            && self.input_mode == crate::ui::board::BoardInputMode::TaskPage
+            && self.ui.base_mode() == crate::ui::board::BoardInputMode::TaskPage
             && self.form.as_ref().is_some_and(|form| {
                 form.is_task() && form.steps.cursor.is_some() && !form.steps.add_selected
             })
@@ -205,10 +204,10 @@ impl BoardModel {
     /// Commands the open palette currently shows (the palette applies its query).
     pub fn visible_commands(&self) -> Vec<BoardCommand> {
         let commands = self.available_commands();
-        if self.surface != CommandSurface::Palette {
+        let Some(palette) = self.ui.palette() else {
             return commands;
-        }
-        let query = self.command_query.trim();
+        };
+        let query = palette.query.trim();
         if query.is_empty() {
             return commands;
         }
@@ -234,28 +233,29 @@ impl BoardModel {
     }
 
     pub(super) fn open_command_surface(&mut self, surface: CommandSurface) {
-        self.surface = surface;
-        self.ui.palette = surface == CommandSurface::Palette;
-        self.command_query.clear();
-        self.command_selected = 0;
+        if surface == CommandSurface::Palette {
+            self.ui.open_palette();
+        } else {
+            self.ui.close_palette();
+        }
     }
 
     /// Close the palette. Domain state is never touched.
     pub fn close_command_surface(&mut self) {
-        self.surface = CommandSurface::None;
-        self.ui.palette = false;
-        self.command_query.clear();
-        self.command_selected = 0;
+        self.ui.close_palette();
     }
 
     pub(super) fn move_command_selection(&mut self, forward: bool) {
         let len = self.visible_commands().len();
+        let Some(palette) = self.ui.palette_mut() else {
+            return;
+        };
         if len == 0 {
-            self.command_selected = 0;
+            palette.selected = 0;
             return;
         }
-        let current = self.command_selected.min(len - 1);
-        self.command_selected = if forward {
+        let current = palette.selected.min(len - 1);
+        palette.selected = if forward {
             (current + 1) % len
         } else {
             current.checked_sub(1).unwrap_or(len - 1)
@@ -299,7 +299,9 @@ pub fn resolve_board_command(model: &mut BoardModel, intent: BoardIntent) -> Opt
             // Out of range against the surface this click actually opened: leave the
             // existing selection alone rather than confirm a stale index.
             model.visible_commands().get(index)?;
-            model.command_selected = index;
+            if let Some(palette) = model.ui.palette_mut() {
+                palette.selected = index;
+            }
         }
         _ => return Some(intent),
     }
