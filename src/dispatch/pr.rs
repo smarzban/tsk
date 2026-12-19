@@ -321,7 +321,7 @@ const REMOTE_DELETE_WAITS: [Duration; 3] = [
 /// it still is, so a branch GitHub deletes on merge reads as deleted. A repository GitHub says
 /// never deletes merged branches needs no grace: the first answer stands. `None`: unknown.
 fn remote_branch_after_merge(
-    host: &mut impl DispatchHost,
+    host: &mut (impl super::caps::GitBackend + super::caps::PrBackend + super::caps::PlatformRuntime),
     project: &Path,
     remote: &str,
     branch: &str,
