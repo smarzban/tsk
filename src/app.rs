@@ -20,8 +20,8 @@ use crate::save_recovery::SaveRecovery;
 use crate::store::{default_state_dir, StoreSignature, TaskStore};
 use crate::ui::board::{
     apply_intent, board_intent_may_persist, resolve_board_command, BoardInputMode, BoardModel,
-    BulkCleanup, CleanupPrompt, CleanupRow, CleanupRowState, CleanupRun, CleanupRunRow,
-    IntentOutcome, SaveResolution,
+    BulkCleanup, CleanupCheck, CleanupCheckFor, CleanupPrompt, CleanupRow, CleanupRowState,
+    CleanupRun, CleanupRunRow, Inspection, IntentOutcome, LandedInspections, SaveResolution,
 };
 use crate::ui::capture::{CaptureField, TITLE_REQUIRED_MESSAGE};
 use crate::ui::input::{
@@ -37,6 +37,7 @@ use crate::ui::scheduler;
 use crate::ui::text_select::{copy_to_clipboard, selection_text};
 
 mod session;
+pub mod worker_hub;
 
 /// Env var set by open-capture launcher for the quick-capture popup session.
 pub const MODE_ENV: &str = "TSK_MODE";
@@ -2014,6 +2015,9 @@ pub enum CleanupOffer {
     Prompted,
     /// A confirmed cleanup still runs: nothing opens and nothing completes.
     Busy,
+    /// The worktree is being checked off the event loop: nothing opens yet and nothing
+    /// completes. The card opens once the check lands ([`land_cleanup_checks_with_host`]).
+    Checking,
     /// The worktree was already gone: converged and completed, for the caller to save. With
     /// `close_workspace`, its workspace is still open and closes once the save lands
     /// ([`close_converged_workspace`]).
@@ -2029,6 +2033,25 @@ pub fn offer_cleanup_prompt_with_host(
     domain: &mut DomainState,
     model: &mut BoardModel,
     id: uuid::Uuid,
+    host_kind: HostKind,
+    host: &mut impl DispatchHost,
+) -> Result<CleanupOffer, CleanupError> {
+    offer_cleanup_prompt_for(
+        domain,
+        model,
+        id,
+        CleanupCheckFor::Cursor(id),
+        host_kind,
+        host,
+    )
+}
+
+/// [`offer_cleanup_prompt_with_host`] for the request `what` the check runs for.
+fn offer_cleanup_prompt_for(
+    domain: &mut DomainState,
+    model: &mut BoardModel,
+    id: uuid::Uuid,
+    what: CleanupCheckFor,
     host_kind: HostKind,
     host: &mut impl DispatchHost,
 ) -> Result<CleanupOffer, CleanupError> {
@@ -2050,12 +2073,14 @@ pub fn offer_cleanup_prompt_with_host(
     if model.cleanup_running() {
         return Ok(CleanupOffer::Busy);
     }
-    // Decide on the background check before the snapshot, as the base picker does: a fetch
-    // that lands between the two then still has a check to fill the card, rather than a
-    // fresh answer sitting over pre-fetch ancestry with nothing left to refresh it.
-    let merge_check = begin_cleanup_merge_check(task, record, host);
-    // Cached refs only: the card opens at once and the background check fills merged status.
-    let preview = dispatch::inspect_cleanup_cached_with_host(domain, id, host_kind, host)?;
+    // Cached refs only: the card opens once the inspection lands and the background merged
+    // check fills merged status.
+    let Some(mut inspections) = card_inspections(domain, model, what, &[id], host_kind, host)
+    else {
+        return Ok(CleanupOffer::Checking);
+    };
+    let (_, preview, merge_check) = inspections.pop().expect("one inspection per target");
+    let preview = preview?;
     if !preview.inspection.worktree_exists {
         let workspace = dispatch::untouched_workspace(host_kind, &preview.inspection);
         let close_workspace = host_kind.is_hosted() && preview.inspection.workspace_exists;
@@ -2162,6 +2187,236 @@ fn begin_cleanup_merge_check(
     }
 }
 
+/// A `ctrl+d` whose worktree check went out of date before its card could open.
+const CLEANUP_CHECK_STALE: &str = "cleanup check dropped · ctrl+d again";
+
+/// The inspections a cleanup card for `what` opens with, one per `live` task: the ones that
+/// landed for this request, or ones the host ran before returning. `None` while they run off
+/// the event loop, or when the landed ones went out of date; the status row says which.
+///
+/// Each task's background merged check starts before its inspection, as the base picker does:
+/// a fetch that lands between the two then still has a check to fill the card, rather than a
+/// fresh answer sitting over pre-fetch ancestry with nothing left to refresh it.
+fn card_inspections(
+    domain: &DomainState,
+    model: &mut BoardModel,
+    what: CleanupCheckFor,
+    live: &[uuid::Uuid],
+    host_kind: HostKind,
+    host: &mut impl DispatchHost,
+) -> Option<Vec<Inspection>> {
+    if let Some(landed) = model.take_landed_inspections(&what) {
+        let current = landed.plans.iter().all(|plan| {
+            dispatch::cleanup_plan(domain, plan.task_id, plan.refs).is_ok_and(|now| &now == plan)
+        });
+        if current {
+            return Some(landed.inspections);
+        }
+        model.set_message(CLEANUP_CHECK_STALE);
+        return None;
+    }
+    if model.cleanup_check_pending_for(&what) {
+        model.set_message(cleanup_checking_message(domain, live));
+        return None;
+    }
+    let mut plans = Vec::new();
+    let mut merge_checks = Vec::new();
+    let mut refused = Vec::new();
+    for &id in live {
+        let Some(task) = domain.get(id) else {
+            continue;
+        };
+        let merge_check = task
+            .dispatch
+            .as_ref()
+            .and_then(|record| begin_cleanup_merge_check(task, record, host));
+        match dispatch::cleanup_plan(domain, id, dispatch::CleanupRefs::Cached) {
+            Ok(plan) => {
+                plans.push(plan);
+                merge_checks.push(merge_check);
+            }
+            Err(error) => refused.push((id, Err(error), merge_check)),
+        }
+    }
+    let batch = host.begin_cleanup_inspections(plans.clone(), host_kind);
+    let check = CleanupCheck {
+        what,
+        surface: (model.input_mode(), model.popup()),
+        plans,
+        batch,
+        merge_checks,
+        refused,
+    };
+    if check.batch.results().is_some() {
+        return Some(landed_inspections(check).inspections);
+    }
+    model.set_message(cleanup_checking_message(domain, live));
+    // A newer `ctrl+d` replaces a check still running for another request.
+    model.begin_cleanup_check(check);
+    None
+}
+
+/// The status row while a `ctrl+d` waits on its worktree checks.
+fn cleanup_checking_message(domain: &DomainState, live: &[uuid::Uuid]) -> String {
+    match live {
+        [id] => match domain.get(*id).and_then(|task| task.number) {
+            Some(number) => format!("checking T{number}'s worktree…"),
+            None => "checking the worktree…".to_string(),
+        },
+        _ => format!("checking {}…", plural(live.len(), "worktree")),
+    }
+}
+
+/// A check whose inspections all landed, as the inspections its card opens with.
+fn landed_inspections(check: CleanupCheck) -> LandedInspections {
+    let results = check.batch.results().unwrap_or_default();
+    let mut inspections = check
+        .plans
+        .iter()
+        .zip(results)
+        .zip(check.merge_checks)
+        .map(|((plan, preview), merge_check)| (plan.task_id, preview, merge_check))
+        .collect::<Vec<_>>();
+    inspections.extend(check.refused);
+    LandedInspections {
+        what: check.what,
+        plans: check.plans,
+        inspections,
+    }
+}
+
+/// Open the card a `ctrl+d` waited for, once its worktree checks landed, on the outer board and
+/// on a project preview. A request no longer current (the cursor, marks, or surface moved, or
+/// the task changed) opens nothing and says so.
+#[allow(clippy::too_many_arguments)]
+fn land_cleanup_checks_with_host(
+    store: &TaskStore,
+    domain: &mut DomainState,
+    model: &mut BoardModel,
+    save_recovery: &mut SaveRecovery<DomainState>,
+    host_kind: HostKind,
+    host: &mut impl DispatchHost,
+    name_agent: &mut dyn FnMut(dispatch::AgentNaming),
+) -> io::Result<()> {
+    if save_recovery.is_pending() {
+        return Ok(());
+    }
+    let seat_focused = model.project_right_seat_focused();
+    land_cleanup_check_on(
+        store,
+        domain,
+        model,
+        !seat_focused,
+        save_recovery,
+        host_kind,
+        host,
+        name_agent,
+    )?;
+    if let Some(seat) = model.preview_seat_mut() {
+        land_cleanup_check_on(
+            store,
+            domain,
+            seat,
+            seat_focused,
+            save_recovery,
+            host_kind,
+            host,
+            name_agent,
+        )?;
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn land_cleanup_check_on(
+    store: &TaskStore,
+    domain: &mut DomainState,
+    board: &mut BoardModel,
+    focused: bool,
+    save_recovery: &mut SaveRecovery<DomainState>,
+    host_kind: HostKind,
+    host: &mut impl DispatchHost,
+    name_agent: &mut dyn FnMut(dispatch::AgentNaming),
+) -> io::Result<()> {
+    let Some(check) = board.take_landed_cleanup_check() else {
+        return Ok(());
+    };
+    let surface_unchanged = check.surface == (board.input_mode(), board.popup());
+    let current = focused
+        && surface_unchanged
+        && board.cleanup_prompt().is_none()
+        && match &check.what {
+            // A mark or an archived focus would turn the landing `ctrl+d` into a plain done.
+            CleanupCheckFor::Cursor(id) => {
+                !board.bulk_verb_active()
+                    && !board.focus_is_archived()
+                    && board.selected_id() == Some(*id)
+            }
+            CleanupCheckFor::Marked(targets) => {
+                board.bulk_verb_active() && &cleanup_targets(domain, board) == targets
+            }
+            CleanupCheckFor::Approve(id) => {
+                !board.bulk_verb_active()
+                    && !board.focus_is_archived()
+                    && domain
+                        .get(*id)
+                        .is_some_and(|task| task.status == HumanStatus::Review)
+            }
+        };
+    if !current {
+        board.set_message(CLEANUP_CHECK_STALE);
+        return Ok(());
+    }
+    let landed = landed_inspections(check);
+    let what = landed.what.clone();
+    board.set_landed_inspections(Some(landed));
+    match what {
+        CleanupCheckFor::Cursor(_) | CleanupCheckFor::Marked(_) => {
+            handle_board_intent_with_host(
+                store,
+                domain,
+                board,
+                BoardIntent::Complete,
+                save_recovery,
+                false,
+                host_kind,
+                host,
+                name_agent,
+            )?;
+        }
+        CleanupCheckFor::Approve(id) => {
+            finish_approval(
+                store,
+                domain,
+                board,
+                save_recovery,
+                id,
+                false,
+                host_kind,
+                host,
+                name_agent,
+            )?;
+        }
+    }
+    // A request that did not reach its card (a refusal first) leaves nothing to reuse.
+    board.set_landed_inspections(None);
+    Ok(())
+}
+
+/// The tasks a marked-set `ctrl+d` would newly complete, in the reducer's target order.
+fn cleanup_targets(domain: &DomainState, model: &BoardModel) -> Vec<uuid::Uuid> {
+    model
+        .marked_ids()
+        .iter()
+        .copied()
+        .filter(|id| {
+            domain
+                .get(*id)
+                .is_some_and(|task| task.status != HumanStatus::Done)
+        })
+        .collect()
+}
+
 /// The project a task lives in, for host work on its repository.
 fn task_project(domain: &DomainState, id: uuid::Uuid) -> Option<std::path::PathBuf> {
     match domain.get(id).map(|task| &task.scope) {
@@ -2249,6 +2504,9 @@ pub enum BulkCleanupOffer {
     Prompted,
     /// A confirmed cleanup still runs: nothing opens and nothing completes.
     Busy,
+    /// The worktrees are being checked off the event loop: nothing opens yet and nothing
+    /// completes. The card opens once every check lands ([`land_cleanup_checks_with_host`]).
+    Checking,
     /// Every live dispatch's worktree was already gone: they converged to cleaned and the
     /// whole set completed in this transaction, still one undo entry. The caller saves, then
     /// closes the workspaces they left open.
@@ -2271,17 +2529,7 @@ pub fn offer_bulk_cleanup_prompt_with_host(
     if !model.bulk_verb_active() || model.focus_is_archived() {
         return Ok(BulkCleanupOffer::None);
     }
-    // The tasks this verb would newly complete, in the reducer's target order.
-    let targets = model
-        .marked_ids()
-        .iter()
-        .copied()
-        .filter(|id| {
-            domain
-                .get(*id)
-                .is_some_and(|task| task.status != HumanStatus::Done)
-        })
-        .collect::<Vec<_>>();
+    let targets = cleanup_targets(domain, model);
     let live = |task: &crate::domain::Task| {
         !task.archived
             && matches!(task.scope, crate::domain::TaskScope::Project { .. })
@@ -2293,6 +2541,20 @@ pub fn offer_bulk_cleanup_prompt_with_host(
     if model.cleanup_running() {
         return Ok(BulkCleanupOffer::Busy);
     }
+    let live_ids = targets
+        .iter()
+        .copied()
+        .filter(|id| domain.get(*id).is_some_and(&live))
+        .collect::<Vec<_>>();
+    let what = CleanupCheckFor::Marked(targets.clone());
+    let Some(inspections) = card_inspections(domain, model, what, &live_ids, host_kind, host)
+    else {
+        return Ok(BulkCleanupOffer::Checking);
+    };
+    let mut inspections = inspections
+        .into_iter()
+        .map(|(id, preview, merge_check)| (id, (preview, merge_check)))
+        .collect::<std::collections::HashMap<_, _>>();
     let mut rows = Vec::new();
     let mut bulk = BulkCleanup {
         targets: targets.clone(),
@@ -2305,14 +2567,16 @@ pub fn offer_bulk_cleanup_prompt_with_host(
         let identifier = task
             .board_identifier()
             .unwrap_or_else(|| "new task".to_string());
-        let Some(record) = task.dispatch.as_ref().filter(|_| live(task)) else {
+        if !live(task) {
             bulk.plain.push(identifier);
             continue;
+        }
+        let Some((preview, merge_check)) = inspections.remove(&id) else {
+            // A task gained a dispatch while its worktrees were checked.
+            model.set_message(CLEANUP_CHECK_STALE);
+            return Ok(BulkCleanupOffer::Checking);
         };
-        // Check before the snapshot, as the single card does, so a fetch landing between the
-        // two still has a check left to refresh the row.
-        let merge_check = begin_cleanup_merge_check(task, record, host);
-        match dispatch::inspect_cleanup_cached_with_host(domain, id, host_kind, host) {
+        match preview {
             Ok(preview) if !preview.inspection.worktree_exists => {
                 if host_kind.is_hosted() && preview.inspection.workspace_exists {
                     workspaces.push((preview.record.session.clone(), preview.number));
@@ -2583,9 +2847,9 @@ fn confirm_cleanup_and_save(
             return;
         }
     };
-    let dispatch_running = model.bulk_dispatch_running();
+    let dispatches = model.bulk_dispatch_slot();
     // Completion is durable before any worktree is touched.
-    let released = match save_releasing(store, domain, dispatch_running, host_kind, host) {
+    let released = match save_releasing(store, domain, &dispatches, host_kind, host) {
         Ok(released) => released,
         Err(error) => {
             model.close_popup();
@@ -3027,23 +3291,80 @@ pub fn finish_queued_cleanup_with_host(
 
 /// Save `domain` and start what its completions released, through the start route (plain, or
 /// a dispatch for an assigned task never dispatched), decided against the merged state under the
-/// save's lock. While a marked-set dispatch is landing nothing launches: a released assigned
-/// task stays ready and says so, since it may be in that batch.
+/// save's lock. While a dispatch is landing nothing launches: a released assigned task stays
+/// ready and says so, since it may be in that batch.
+///
+/// The released launches run through the host's background launcher. A host that launches
+/// inline has them recorded and saved before this returns, as the CLI does. Otherwise each
+/// reads `dispatching to @<assignee>…` here, and `dispatches` holds them until they land
+/// ([`land_released_run`]): quit and other dispatches wait for them.
 fn save_releasing(
     store: &TaskStore,
     domain: &mut DomainState,
-    dispatch_running: bool,
+    dispatches: &crate::ui::board::SharedBulkDispatch,
     host_kind: HostKind,
     host: &mut impl DispatchHost,
 ) -> Result<Vec<dispatch::Released>, crate::store::StoreError> {
-    dispatch::save_releasing_with_host(
+    let mut released = dispatch::save_releasing_planned(
         store,
         domain,
         crate::domain::OWNER,
         host_kind,
-        dispatch_running.then_some(dispatch::NO_LAUNCH_DISPATCH_RUNNING),
+        dispatches
+            .running()
+            .then_some(dispatch::NO_LAUNCH_DISPATCH_RUNNING),
         host,
-    )
+    )?;
+    let (mut settled, launches, batch) =
+        dispatch::begin_released_launches(domain, store.path(), host_kind, host);
+    let inline = batch.all_landed();
+    if inline {
+        settled.extend(dispatch::land_released(
+            domain,
+            &launches,
+            batch.take_landed(),
+        ));
+    }
+    released.extend(dispatch::save_released(store, domain, settled));
+    if !inline {
+        released.extend(launches.iter().map(|launch| dispatch::Released {
+            number: launch.number,
+            after: launch.after,
+            start: dispatch::ReleasedStart::Launching(launch.assignee.clone()),
+        }));
+        dispatches.begin(crate::ui::board::BulkDispatchRun::released(batch, launches));
+    }
+    released.sort_by_key(|released| released.number);
+    Ok(released)
+}
+
+/// Record the released launches that landed, save them, and say how each went. Polled with
+/// the other dispatch landings; a failed save reports each lost record, as the CLI does,
+/// without save recovery: the done and the starts are already durable.
+fn land_released_run(
+    store: &TaskStore,
+    domain: &mut DomainState,
+    model: &mut BoardModel,
+    run: crate::ui::board::BulkDispatchRun,
+    name_agent: &mut dyn FnMut(dispatch::AgentNaming),
+) {
+    let landed = run.batch.take_landed();
+    if !landed.is_empty() {
+        // Best effort: a store that cannot be read fails the save below, which reports it.
+        if let Ok(disk) = store.load() {
+            domain.merge_tasks_from_disk(&disk);
+        }
+        let recorded = dispatch::land_released(domain, &run.released, landed);
+        let saved = dispatch::save_released(store, domain, recorded);
+        model.sync_from_domain(domain);
+        // On the board that owns input, as every landing: a focused preview shows it there.
+        if let Some(note) = report_released(&saved, name_agent) {
+            model.input_target_mut().set_message(note);
+        }
+    }
+    if !run.batch.finished() {
+        model.begin_bulk_dispatch(run);
+    }
 }
 
 /// Once the save that carried them landed: name each launched agent and say what started.
@@ -3072,17 +3393,18 @@ fn with_released(message: String, note: Option<String>) -> String {
 }
 
 /// The board's single-task launch: `ctrl+s` on an assigned task never dispatched, `y` on the
-/// relaunch card (`again`), or the palette's **dispatch again**. Launches `target` through
-/// the real host and saves its record with `started`. A start that moved the status is
-/// undoable: `ctrl+u` restores the status and leaves the agent running. A refusal or a
-/// failed launch changes nothing and says why on the status row.
+/// relaunch card (`again`), or the palette's **dispatch again**. Checks `target` here, then
+/// launches it through the host off the event loop as a one-row run, which quit and every
+/// other dispatch wait for. When it lands its record is saved with `started`
+/// ([`land_bulk_dispatch_with_host`]); a start that moved the status is undoable: `ctrl+u`
+/// restores the status and leaves the agent running. A refusal or a failed launch changes
+/// nothing and says why on the status row.
 #[allow(clippy::too_many_arguments)]
 fn run_board_dispatch(
     store: &TaskStore,
     domain: &mut DomainState,
     model: &mut BoardModel,
     save_recovery: &mut SaveRecovery<DomainState>,
-    baseline: DomainState,
     target: Option<uuid::Uuid>,
     again: bool,
     host_kind: HostKind,
@@ -3091,7 +3413,10 @@ fn run_board_dispatch(
 ) {
     model.clear_marks();
     if model.bulk_dispatch_running() {
-        model.set_message(format!("{BULK_DISPATCH_RUNNING} · wait for it to finish"));
+        model.set_message(format!(
+            "{} · wait for it to finish",
+            dispatch_running(model)
+        ));
         return;
     }
     let Some(target) = target else {
@@ -3119,32 +3444,41 @@ fn run_board_dispatch(
             return;
         }
     };
-    let previous = domain.get(target).map(|task| task.status);
-    match dispatch::run_with_host(domain, target, &profiles, again, host_kind, host) {
-        Ok(result) => {
-            if let Some(previous) = previous.filter(|status| *status != HumanStatus::Started) {
-                if let Err(error) = domain.push_start_undo(target, previous) {
-                    model.set_message(error.to_string());
-                }
-            }
-            if let Err(error) = store.reload_merge_save(domain) {
-                fail_board_save(domain, model, save_recovery, baseline, error.to_string());
-                return;
-            }
-            if let Some(naming) = result.naming.clone() {
-                name_agent(naming);
-            }
-            model.sync_from_domain(domain);
-            let mut message = format!("dispatched T{} to @{}", result.number, result.assignee);
-            if let Some(warning) = result.warning {
-                message.push_str(" · ");
-                message.push_str(&warning);
-            }
-            model.set_message(message);
-            record_notice_dismissals_without_blocking_persist(store, domain);
+    let previous = domain
+        .get(target)
+        .map(|task| task.status)
+        .filter(|status| *status != HumanStatus::Started);
+    let eligible = match dispatch::check_task_again(domain, target, &profiles, again, host_kind) {
+        Ok(eligible) => eligible,
+        Err(DispatchError::NoAssignee) => {
+            model.set_message(dispatch::BOARD_NO_ASSIGNEE);
+            return;
         }
-        Err(DispatchError::NoAssignee) => model.set_message(dispatch::BOARD_NO_ASSIGNEE),
-        Err(error) => model.set_message(error.to_string()),
+        Err(error) => {
+            model.set_message(error.to_string());
+            return;
+        }
+    };
+    let single = crate::ui::board::SingleDispatch {
+        identifier: format!("T{}", eligible.number),
+        assignee: eligible.assignee.clone(),
+        previous,
+    };
+    let run =
+        crate::ui::board::BulkDispatchRun::single(host.begin_launches(vec![eligible]), single);
+    model.set_message(run.message());
+    model.begin_bulk_dispatch(run);
+    // A host that launched inline has the outcome ready now. Its errors are save failures,
+    // which went to save recovery.
+    let _ = land_bulk_dispatch_with_host(store, domain, model, save_recovery, name_agent);
+}
+
+/// What is still landing, for a refusal that waits on it.
+fn dispatch_running(model: &BoardModel) -> &'static str {
+    if model.marked_set_dispatch_running() {
+        BULK_DISPATCH_RUNNING
+    } else {
+        DISPATCH_RUNNING
     }
 }
 
@@ -3334,7 +3668,6 @@ fn route_board_start(
                 domain,
                 model,
                 save_recovery,
-                baseline.clone(),
                 Some(target),
                 false,
                 host_kind,
@@ -3455,7 +3788,35 @@ fn approve_review(
     } else {
         model.close_reply_box();
     }
-    match offer_cleanup_prompt_with_host(domain, model, id, host_kind, host) {
+    finish_approval(
+        store,
+        domain,
+        model,
+        save_recovery,
+        id,
+        quick_capture,
+        host_kind,
+        host,
+        name_agent,
+    )
+}
+
+/// Approve a review once its feedback is stored: the cleanup card when the task holds a live
+/// dispatch, else the task completes.
+#[allow(clippy::too_many_arguments)]
+fn finish_approval(
+    store: &TaskStore,
+    domain: &mut DomainState,
+    model: &mut BoardModel,
+    save_recovery: &mut SaveRecovery<DomainState>,
+    id: uuid::Uuid,
+    quick_capture: bool,
+    host_kind: HostKind,
+    host: &mut impl DispatchHost,
+    name_agent: &mut dyn FnMut(dispatch::AgentNaming),
+) -> io::Result<()> {
+    let what = CleanupCheckFor::Approve(id);
+    match offer_cleanup_prompt_for(domain, model, id, what, host_kind, host) {
         Ok(CleanupOffer::Prompted) => {
             adopt_merge_method(store, model);
             return Ok(());
@@ -3467,8 +3828,8 @@ fn approve_review(
             let Some(baseline) = load_baseline(store, model)? else {
                 return Ok(());
             };
-            let dispatch_running = model.bulk_dispatch_running();
-            let released = match save_releasing(store, domain, dispatch_running, host_kind, host) {
+            let dispatches = model.bulk_dispatch_slot();
+            let released = match save_releasing(store, domain, &dispatches, host_kind, host) {
                 Ok(released) => released,
                 Err(error) => {
                     fail_board_save(domain, model, save_recovery, baseline, error.to_string());
@@ -3488,6 +3849,7 @@ fn approve_review(
             model.set_message(CLEANUP_BUSY);
             return Ok(());
         }
+        Ok(CleanupOffer::Checking) => return Ok(()),
         Ok(CleanupOffer::None) => {}
         Err(error) => {
             model.set_message(error.to_string());
@@ -3535,28 +3897,85 @@ fn deliver_reply_after_start(
     model: &mut BoardModel,
     id: uuid::Uuid,
     check: &dispatch::AgentCheck,
+    host_kind: HostKind,
     host: &mut impl DispatchHost,
 ) {
     let Some(task) = domain.get(id) else {
         return;
     };
-    let Some(assignee) = task.agent_assignee() else {
+    if task.agent_assignee().is_none() {
         return;
-    };
+    }
     let message = dispatch::closing_message(task).unwrap_or(dispatch::ClosingMessage {
         label: "unblocked",
         noun: "reply".to_string(),
         text: None,
         entries: 0,
     });
-    let text = message.text.as_deref();
-    if let Some(delivery) = dispatch::deliver_reply(task, check, message.label, text, host) {
-        model.set_message(dispatch::delivery_message(
-            "started",
-            assignee,
-            &message.noun,
-            &delivery,
-        ));
+    let job = dispatch::ReplyJob {
+        task: task.clone(),
+        check: Some(check.clone()),
+        message,
+        status: "started",
+        host_kind,
+    };
+    if let Some(line) = begin_deliveries(model, vec![job], false, host) {
+        model.set_message(line);
+    }
+}
+
+/// Hand `jobs` to the host's delivery worker. A host that sends inline has the status-row line
+/// now; otherwise the board tracks the deliveries until [`land_replies`] posts it.
+fn begin_deliveries(
+    model: &mut BoardModel,
+    jobs: Vec<dispatch::ReplyJob>,
+    closing: bool,
+    host: &mut impl DispatchHost,
+) -> Option<String> {
+    if jobs.is_empty() {
+        return None;
+    }
+    let batch = host.begin_replies(jobs);
+    match batch.take() {
+        Some(outcomes) => delivery_line(&outcomes, closing),
+        None => {
+            model.begin_replies(crate::ui::board::ReplyRun { batch, closing });
+            None
+        }
+    }
+}
+
+/// The status-row line for deliveries that ran: a reply's own line, or for closing messages
+/// one line each, counted together when there are several.
+fn delivery_line(outcomes: &[dispatch::ReplyOutcome], closing: bool) -> Option<String> {
+    let line = |outcome: &dispatch::ReplyOutcome| {
+        dispatch::delivery_message(
+            outcome.status,
+            &outcome.assignee,
+            &outcome.message.noun,
+            &outcome.delivery,
+        )
+    };
+    match outcomes {
+        [] => None,
+        [one] => Some(line(one)),
+        [first, ..] if !closing => Some(line(first)),
+        many => {
+            let mut summary = crate::app::ClosingSummary::default();
+            for outcome in many {
+                summary.add(outcome.status, &outcome.message, &outcome.delivery);
+            }
+            Some(summary.line())
+        }
+    }
+}
+
+/// Post the line of each delivery that landed off the event loop.
+fn land_replies(model: &mut BoardModel) {
+    for (outcomes, closing) in model.take_landed_replies() {
+        if let Some(line) = delivery_line(&outcomes, closing) {
+            model.input_target_mut().set_message(line);
+        }
     }
 }
 
@@ -3579,15 +3998,16 @@ fn closing_candidates(
 /// record this change closed what that record owes its running agent
 /// ([`dispatch::closing_message`]). A block left for ready sends only when it holds replies;
 /// a start always sends, as the box's `ctrl+s` does. Returns the status-row line saying how
-/// it went, if anything was tried.
+/// it went, if anything was tried and the host sent inline; otherwise the line follows once
+/// the sends land.
 fn deliver_closed_records(
     domain: &DomainState,
+    model: &mut BoardModel,
     candidates: &[(uuid::Uuid, usize)],
     host_kind: HostKind,
     host: &mut impl DispatchHost,
 ) -> Option<String> {
-    let mut lines = Vec::new();
-    let mut summary = crate::app::ClosingSummary::default();
+    let mut jobs = Vec::new();
     for (id, closed_before) in candidates {
         let Some(task) = domain.get(*id) else {
             continue;
@@ -3606,31 +4026,23 @@ fn deliver_closed_records(
         if task.status == HumanStatus::Ready && message.entries == 0 {
             continue;
         }
-        let Some(assignee) = task.agent_assignee() else {
+        if task.agent_assignee().is_none() {
             continue;
-        };
-        let (_, check) = dispatch::start_route_checked(task, crate::domain::OWNER, host_kind, host);
-        let text = message.text.as_deref();
-        if let Some(delivery) = dispatch::deliver_reply(task, &check, message.label, text, host) {
-            let status = if task.status == HumanStatus::Ready {
-                "ready"
-            } else {
-                "started"
-            };
-            summary.add(status, &message, &delivery);
-            lines.push(dispatch::delivery_message(
-                status,
-                assignee,
-                &message.noun,
-                &delivery,
-            ));
         }
+        let status = if task.status == HumanStatus::Ready {
+            "ready"
+        } else {
+            "started"
+        };
+        jobs.push(dispatch::ReplyJob {
+            task: task.clone(),
+            check: None,
+            message,
+            status,
+            host_kind,
+        });
     }
-    match lines.len() {
-        0 => None,
-        1 => lines.pop(),
-        _ => Some(summary.line()),
-    }
+    begin_deliveries(model, jobs, true, host)
 }
 
 /// Several closing deliveries at once, counted for one status-row line.
@@ -3781,7 +4193,7 @@ fn start_plain_and_save(
     }
     model.sync_from_domain(domain);
     record_notice_dismissals_without_blocking_persist(store, domain);
-    let delivered = deliver_closed_records(domain, &closing, host_kind, host);
+    let delivered = deliver_closed_records(domain, model, &closing, host_kind, host);
     if let Some(line) = &delivered {
         model.set_message(line.clone());
     }
@@ -3807,6 +4219,10 @@ impl PlainStart {
 }
 
 const BULK_DISPATCH_RUNNING: &str = "a bulk dispatch is still running";
+/// [`BULK_DISPATCH_RUNNING`] for one cursor task's launch, or a completion's released ones.
+const DISPATCH_RUNNING: &str = "a dispatch is still running";
+/// Quit waits while a reply or closing message is still on its way to an agent.
+const REPLY_RUNNING: &str = "a reply is still being sent";
 
 /// Why a marked task is skipped: the single-task refusal, in the card's short words.
 fn bulk_dispatch_skip_reason(error: &DispatchError) -> String {
@@ -3865,7 +4281,10 @@ fn open_bulk_start_card(
     host: &mut impl DispatchHost,
 ) -> bool {
     if model.bulk_dispatch_running() {
-        model.set_message(format!("{BULK_DISPATCH_RUNNING} · wait for it to finish"));
+        model.set_message(format!(
+            "{} · wait for it to finish",
+            dispatch_running(model)
+        ));
         return true;
     }
     if model.cleanup_running() {
@@ -4001,7 +4420,6 @@ fn start_bulk_dispatch(
             domain,
             model,
             save_recovery,
-            baseline,
             Some(relaunch.task_id),
             true,
             host_kind,
@@ -4137,6 +4555,10 @@ pub fn land_bulk_dispatch_with_host(
     let Some(mut run) = model.take_bulk_dispatch() else {
         return Ok(());
     };
+    if !run.released.is_empty() {
+        land_released_run(store, domain, model, run, name_agent);
+        return Ok(());
+    }
     let before = run.message();
     // A failed save left these recorded; recovery has resolved it since.
     for pending in std::mem::take(&mut run.pending) {
@@ -4177,7 +4599,8 @@ pub fn land_bulk_dispatch_with_host(
                     ));
                     continue;
                 }
-                Some(task) if task.dispatch.is_some() => {
+                // A relaunch replaces the record it was checked against, and only that one.
+                Some(task) if task.dispatch.as_ref() != job.checked_dispatch() => {
                     run.failed.push((
                         identifier,
                         format!(
@@ -4194,16 +4617,29 @@ pub fn land_bulk_dispatch_with_host(
                 Some(_) => None,
             };
             let task_id = job.id;
+            let moved_from = run
+                .single
+                .as_ref()
+                .and_then(|single| single.previous)
+                .filter(|_| kept_status.is_none());
             match dispatch::commit_launch_with_status(domain, job, launched, kept_status.is_none())
             {
-                Ok(result) => run.pending.push(crate::ui::board::PendingLaunch {
-                    task_id,
-                    identifier,
-                    assignee: result.assignee,
-                    record: result.record,
-                    naming: result.naming,
-                    kept_status: kept_status.map(str::to_string),
-                }),
+                Ok(result) => {
+                    // The cursor task's start is undoable, in the same save as its record.
+                    if let Some(previous) = moved_from {
+                        if let Err(error) = domain.push_start_undo(task_id, previous) {
+                            run.warnings.push(error.to_string());
+                        }
+                    }
+                    run.pending.push(crate::ui::board::PendingLaunch {
+                        task_id,
+                        identifier,
+                        assignee: result.assignee,
+                        record: result.record,
+                        naming: result.naming,
+                        kept_status: kept_status.map(str::to_string),
+                    });
+                }
                 Err(error) => run.failed.push((identifier, error.to_string())),
             }
         }
@@ -4246,7 +4682,8 @@ fn load_baseline(store: &TaskStore, model: &mut BoardModel) -> io::Result<Option
         Ok(baseline) => Ok(Some(baseline)),
         Err(error) if model.bulk_dispatch_running() => {
             model.set_message(format!(
-                "can't read the task store: {error} · nothing changed · {BULK_DISPATCH_RUNNING}"
+                "can't read the task store: {error} · nothing changed · {}",
+                dispatch_running(model)
             ));
             Ok(None)
         }
@@ -4255,7 +4692,7 @@ fn load_baseline(store: &TaskStore, model: &mut BoardModel) -> io::Result<Option
 }
 
 /// The board loop's background work before each paint, on the board thread: landed branch
-/// lookups, queued cleanups, and bulk dispatch outcomes.
+/// lookups, replies, queued cleanups, and dispatch outcomes.
 #[allow(clippy::too_many_arguments)]
 fn board_background_step(
     store: &TaskStore,
@@ -4268,6 +4705,16 @@ fn board_background_step(
 ) -> io::Result<()> {
     model.poll_base_picker_results();
     model.poll_dispatch_checks();
+    land_replies(model);
+    land_cleanup_checks_with_host(
+        store,
+        domain,
+        model,
+        save_recovery,
+        host_kind,
+        host,
+        name_agent,
+    )?;
     finish_queued_cleanup_with_host(store, domain, model, save_recovery, host_kind, host)?;
     land_cleanup_merges_with_host(
         store,
@@ -4384,6 +4831,11 @@ fn handle_board_intent_with_host(
         None
     };
 
+    // Esc drops a `ctrl+d` still checking its worktrees: the newest thing on screen.
+    if intent == BoardIntent::CloseLayer && model.cancel_cleanup_check() {
+        model.set_message("cleanup check cancelled");
+        return Ok(false);
+    }
     let quit_requested = intent == BoardIntent::Quit
         || (intent == BoardIntent::CloseLayer && model.root_escape_requests_quit());
     // Quick capture retains its existing Ctrl+C exit. Pending recovery owns refusals and
@@ -4395,9 +4847,17 @@ fn handle_board_intent_with_host(
     {
         return Ok(false);
     }
+    // Quitting mid-send could cut a reply off before it reaches its agent.
+    if quit_requested && model.replies_running() {
+        model.set_message(format!("{REPLY_RUNNING} · quit when it finishes"));
+        return Ok(false);
+    }
     // Quitting mid-run would leave launched agents without their records.
     if quit_requested && model.bulk_dispatch_running() {
-        model.set_message(format!("{BULK_DISPATCH_RUNNING} · quit when it finishes"));
+        model.set_message(format!(
+            "{} · quit when it finishes",
+            dispatch_running(model)
+        ));
         return Ok(false);
     }
     // A running cleanup finishes its git and Herdr steps before the board exits (bounded), so
@@ -4430,7 +4890,10 @@ fn handle_board_intent_with_host(
     ) && !save_recovery.is_pending()
         && model.bulk_dispatch_running()
     {
-        model.set_message(format!("{BULK_DISPATCH_RUNNING} · wait for it to finish"));
+        model.set_message(format!(
+            "{} · wait for it to finish",
+            dispatch_running(model)
+        ));
         return Ok(false);
     }
 
@@ -4495,21 +4958,14 @@ fn handle_board_intent_with_host(
                 missing,
                 workspaces,
             }) => {
-                let dispatch_running = model.bulk_dispatch_running();
-                let released =
-                    match save_releasing(store, domain, dispatch_running, host_kind, host) {
-                        Ok(released) => released,
-                        Err(error) => {
-                            fail_board_save(
-                                domain,
-                                model,
-                                save_recovery,
-                                baseline,
-                                error.to_string(),
-                            );
-                            return Ok(false);
-                        }
-                    };
+                let dispatches = model.bulk_dispatch_slot();
+                let released = match save_releasing(store, domain, &dispatches, host_kind, host) {
+                    Ok(released) => released,
+                    Err(error) => {
+                        fail_board_save(domain, model, save_recovery, baseline, error.to_string());
+                        return Ok(false);
+                    }
+                };
                 model.sync_from_domain(domain);
                 let (closed, warnings) = close_converged_workspaces(&workspaces, host);
                 let mut parts = vec![
@@ -4534,6 +4990,7 @@ fn handle_board_intent_with_host(
                 model.set_message(CLEANUP_BUSY);
                 return Ok(false);
             }
+            Ok(BulkCleanupOffer::Checking) => return Ok(false),
             Ok(BulkCleanupOffer::None) => {}
             Err(error) => {
                 model.set_message(board_rejection_message(&error));
@@ -4553,21 +5010,21 @@ fn handle_board_intent_with_host(
                     result,
                     close_workspace,
                 }) => {
-                    let dispatch_running = model.bulk_dispatch_running();
-                    let released =
-                        match save_releasing(store, domain, dispatch_running, host_kind, host) {
-                            Ok(released) => released,
-                            Err(error) => {
-                                fail_board_save(
-                                    domain,
-                                    model,
-                                    save_recovery,
-                                    baseline,
-                                    error.to_string(),
-                                );
-                                return Ok(false);
-                            }
-                        };
+                    let dispatches = model.bulk_dispatch_slot();
+                    let released = match save_releasing(store, domain, &dispatches, host_kind, host)
+                    {
+                        Ok(released) => released,
+                        Err(error) => {
+                            fail_board_save(
+                                domain,
+                                model,
+                                save_recovery,
+                                baseline,
+                                error.to_string(),
+                            );
+                            return Ok(false);
+                        }
+                    };
                     model.sync_from_domain(domain);
                     let message = close_converged_workspace(&result, close_workspace, host);
                     model.set_message(with_released(
@@ -4581,6 +5038,7 @@ fn handle_board_intent_with_host(
                     model.set_message(CLEANUP_BUSY);
                     return Ok(false);
                 }
+                Ok(CleanupOffer::Checking) => return Ok(false),
                 Ok(CleanupOffer::None) => {}
                 Err(error) => model.set_message(error.to_string()),
             }
@@ -4690,7 +5148,6 @@ fn handle_board_intent_with_host(
             domain,
             model,
             save_recovery,
-            baseline,
             dispatch_target,
             true,
             host_kind,
@@ -4800,7 +5257,7 @@ fn handle_board_intent_with_host(
 
     // A completion the reducer made starts what it released, decided in the save.
     let mut released = Vec::new();
-    let dispatch_running = model.bulk_dispatch_running();
+    let dispatches = model.bulk_dispatch_slot();
     let outcome = apply_board_intent_presenting_rejection(
         domain,
         model,
@@ -4812,7 +5269,7 @@ fn handle_board_intent_with_host(
         },
         |state| {
             released.extend(
-                save_releasing(store, state, dispatch_running, host_kind, host)
+                save_releasing(store, state, &dispatches, host_kind, host)
                     .map_err(|error| error.to_string())?,
             );
             Ok(())
@@ -4870,10 +5327,10 @@ fn handle_board_intent_with_host(
             model.set_message(dispatch::no_launch_message(reason));
         }
         if let Some((target, check)) = deliver_to.take() {
-            deliver_reply_after_start(domain, model, target, &check, host);
+            deliver_reply_after_start(domain, model, target, &check, host_kind, host);
         }
         if !save_recovery.is_pending() {
-            if let Some(line) = deliver_closed_records(domain, &closing, host_kind, host) {
+            if let Some(line) = deliver_closed_records(domain, model, &closing, host_kind, host) {
                 model.set_message(line);
             }
         }
@@ -4907,15 +5364,15 @@ fn handle_board_intent_with_host(
                     }
                 }
                 dispatch::StartRoute::Dispatch => {
-                    let Some(baseline) = load_baseline(store, model)? else {
+                    // The launch lands on a fresh read; an unreadable store refuses it here.
+                    if load_baseline(store, model)?.is_none() {
                         return Ok(false);
-                    };
+                    }
                     run_board_dispatch(
                         store,
                         domain,
                         model,
                         save_recovery,
-                        baseline,
                         Some(target),
                         false,
                         host_kind,
@@ -12731,9 +13188,51 @@ mod quick_assign_tests {
         anchors: std::collections::HashMap<String, crate::dispatch::PaneAnchor>,
         /// Every rename: (pane, name).
         renames: Vec<(String, String)>,
+        /// A slow host: card inspections wait until the test lands them.
+        held_inspections: Option<
+            Vec<(
+                Vec<dispatch::CleanupPlanRow>,
+                crate::dispatch::InspectionBatch,
+            )>,
+        >,
+    }
+
+    impl FakeHost {
+        /// Every held card inspection lands.
+        fn land_inspections(&mut self) {
+            let held = self
+                .held_inspections
+                .replace(Vec::new())
+                .unwrap_or_default();
+            for (plans, batch) in held {
+                for (index, plan) in plans.iter().enumerate() {
+                    let result = crate::dispatch::inspect_planned(plan, HostKind::Herdr, self);
+                    batch.land(index, result);
+                }
+            }
+        }
     }
 
     impl DispatchHost for FakeHost {
+        fn begin_cleanup_inspections(
+            &mut self,
+            plans: Vec<dispatch::CleanupPlanRow>,
+            host_kind: HostKind,
+        ) -> crate::dispatch::InspectionBatch {
+            let batch = crate::dispatch::InspectionBatch::new(plans.len());
+            match self.held_inspections.as_mut() {
+                Some(held) => held.push((plans, batch.clone())),
+                None => {
+                    for (index, plan) in plans.iter().enumerate() {
+                        batch.land(
+                            index,
+                            crate::dispatch::inspect_planned(plan, host_kind, self),
+                        );
+                    }
+                }
+            }
+            batch
+        }
         fn inspect_cleanup_cached(
             &mut self,
             _: &Path,
@@ -12919,6 +13418,7 @@ mod quick_assign_tests {
             cleanup: false,
             anchors: Default::default(),
             renames: Vec::new(),
+            held_inspections: None,
         }
     }
 
@@ -13058,6 +13558,183 @@ mod quick_assign_tests {
             model.message(),
             Some("started · 2 replies sent to @builder")
         );
+    }
+
+    /// `ctrl+b` saves the unblock and returns before its reply is sent: every host call of the
+    /// send runs on the delivery thread, and quit waits until it lands. The board loop's
+    /// background step posts the line.
+    #[test]
+    fn an_unblock_sends_its_reply_off_the_board_thread_and_quit_waits_for_it() {
+        /// The delivery thread's host: the agent runs under `name` in each root pane.
+        struct ReplyHost {
+            name: String,
+            prompts: std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>,
+            release: std::sync::mpsc::Receiver<()>,
+        }
+        impl DispatchHost for ReplyHost {
+            fn is_git_repo(&mut self, _: &Path) -> Result<bool, String> {
+                unreachable!()
+            }
+            fn create_worktree(
+                &mut self,
+                _: &Path,
+                _: &str,
+                _: Option<&str>,
+                _: &str,
+            ) -> Result<CreatedWorktree, String> {
+                unreachable!()
+            }
+            fn root_pane(
+                &mut self,
+                workspace: &str,
+            ) -> Result<String, crate::dispatch::RootPaneError> {
+                Ok(format!("{workspace}:p1"))
+            }
+            fn run_in_pane(&mut self, _: &str, _: &str) -> Result<(), String> {
+                unreachable!()
+            }
+            fn pane_has_agent(&mut self, _: &str) -> Result<bool, String> {
+                Ok(true)
+            }
+            fn pane_agent(&mut self, _: &str) -> Result<crate::dispatch::PaneAgent, String> {
+                Ok(crate::dispatch::PaneAgent::Present {
+                    name: Some(self.name.clone()),
+                })
+            }
+            fn prompt_agent(
+                &mut self,
+                pane: &str,
+                text: &str,
+            ) -> Result<(), crate::dispatch::PromptError> {
+                self.prompts
+                    .lock()
+                    .expect("prompts")
+                    .push((pane.into(), text.into()));
+                Ok(())
+            }
+        }
+        /// The board thread's host: any host call here fails the test.
+        struct ThreadedHost {
+            worker: Option<ReplyHost>,
+        }
+        impl DispatchHost for ThreadedHost {
+            fn is_git_repo(&mut self, _: &Path) -> Result<bool, String> {
+                panic!("no git call on the board thread")
+            }
+            fn create_worktree(
+                &mut self,
+                _: &Path,
+                _: &str,
+                _: Option<&str>,
+                _: &str,
+            ) -> Result<CreatedWorktree, String> {
+                unreachable!()
+            }
+            fn root_pane(&mut self, _: &str) -> Result<String, crate::dispatch::RootPaneError> {
+                panic!("no agent lookup on the board thread")
+            }
+            fn run_in_pane(&mut self, _: &str, _: &str) -> Result<(), String> {
+                panic!("nothing typed on the board thread")
+            }
+            fn pane_agent(&mut self, _: &str) -> Result<crate::dispatch::PaneAgent, String> {
+                panic!("no agent lookup on the board thread")
+            }
+            fn begin_replies(
+                &mut self,
+                jobs: Vec<crate::dispatch::ReplyJob>,
+            ) -> crate::dispatch::ReplyBatch {
+                let mut host = self.worker.take().expect("one delivery");
+                let batch = crate::dispatch::ReplyBatch::default();
+                let finishing = batch.clone();
+                std::thread::spawn(move || {
+                    host.release.recv().expect("released");
+                    finishing.finish(crate::dispatch::run_reply_jobs(&jobs, &mut host));
+                });
+                batch
+            }
+        }
+
+        let temp = Temp::new("unblock-reply-thread", &["builder"]);
+        let (mut domain, mut model, ids) = board(&temp, &["agent asks"]);
+        dispatched_before(&temp, &mut domain, &mut model, ids[0], HumanStatus::Started);
+        blocked_row(&temp, &mut domain, &mut model, ids[0]);
+        domain
+            .reply(ids[0], "use postgres", crate::domain::OWNER)
+            .expect("reply");
+        temp.store.reload_merge_save(&mut domain).expect("save");
+        model.sync_from_domain(&domain);
+        let number = domain
+            .get(ids[0])
+            .and_then(|task| task.number)
+            .expect("number");
+        let prompts = std::sync::Arc::default();
+        let (release, held) = std::sync::mpsc::channel();
+        let mut host = ThreadedHost {
+            worker: Some(ReplyHost {
+                name: crate::dispatch::agent_name(number, "builder"),
+                prompts: std::sync::Arc::clone(&prompts),
+                release: held,
+            }),
+        };
+        let mut recovery = SaveRecovery::new();
+        let mut run = |domain: &mut DomainState,
+                       model: &mut BoardModel,
+                       intent: BoardIntent,
+                       host: &mut ThreadedHost| {
+            handle_board_intent_with_host(
+                &temp.store,
+                domain,
+                model,
+                intent,
+                &mut recovery,
+                false,
+                HostKind::Herdr,
+                host,
+                &mut |_| {},
+            )
+            .expect("board intent")
+        };
+        let unblock = key(&model, KeyCode::Char('b'), KeyModifiers::CONTROL);
+        run(&mut domain, &mut model, unblock, &mut host);
+        let saved = temp.store.load().expect("reload");
+        assert_eq!(saved.get(ids[0]).expect("task").status, HumanStatus::Ready);
+        assert!(model.replies_running(), "ctrl+b returned before the send");
+        assert!(prompts.lock().expect("prompts").is_empty());
+
+        assert!(!run(&mut domain, &mut model, BoardIntent::Quit, &mut host));
+        assert_eq!(
+            model.message(),
+            Some("a reply is still being sent · quit when it finishes")
+        );
+
+        release.send(()).expect("release");
+        let mut recovery = SaveRecovery::new();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while model.replies_running() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the reply never landed"
+            );
+            super::board_background_step(
+                &temp.store,
+                &mut domain,
+                &mut model,
+                &mut recovery,
+                HostKind::Herdr,
+                &mut host,
+                &mut |_| {},
+            )
+            .expect("background step");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(
+            *prompts.lock().expect("prompts"),
+            [(
+                "w0:p1".to_string(),
+                format!("[tsk T{number} unblocked] use postgres")
+            )]
+        );
+        assert_eq!(model.message(), Some("ready · reply sent to @builder"));
     }
 
     /// `ctrl+b` returns a blocked task to ready and sends its running agent the block's
@@ -15873,6 +16550,184 @@ mod quick_assign_tests {
 
         approve(&mut domain, &mut model, &mut host);
         assert!(model.cleanup_prompt().is_some());
+        handle(
+            &temp,
+            &mut domain,
+            &mut model,
+            BoardIntent::KeepCleanup,
+            &mut host,
+        );
+        let saved = temp.store.load().expect("reload");
+        let task = saved.get(ids[0]).expect("task");
+        assert_eq!(task.status, HumanStatus::Done);
+        let round = task.past_blocks.last().expect("closed round");
+        assert_eq!(round.resolution, Some(crate::domain::Resolution::Approved));
+        assert_eq!(host.prompts, [], "approving never sends");
+    }
+
+    /// A mark made while an approval's worktree check runs drops the check: the landing must
+    /// not fall through to a plain approve that skips the cleanup card.
+    #[test]
+    fn approving_then_marking_a_task_before_the_worktree_check_lands_completes_nothing() {
+        let temp = Temp::new("review-approve-marked", &["builder"]);
+        let (mut domain, mut model, ids) = board(&temp, &["review me"]);
+        let worktree = temp.dir.join("worktree");
+        std::fs::create_dir_all(&worktree).expect("worktree");
+        domain
+            .assign(ids[0], Some("builder".into()))
+            .expect("assign builder");
+        temp.store.reload_merge_save(&mut domain).expect("save");
+        domain
+            .record_dispatch(
+                ids[0],
+                crate::domain::Dispatch {
+                    argv: vec!["true".into()],
+                    worktree: worktree.to_string_lossy().into_owned(),
+                    branch: "tsk/earlier".into(),
+                    base: Some("main".into()),
+                    base_ref: None,
+                    base_commit: None,
+                    base_remote: None,
+                    host: crate::domain::AgentHost::Herdr,
+                    session: "w0".into(),
+                    at: std::time::SystemTime::now(),
+                    cleaned: false,
+                },
+            )
+            .expect("record the launch");
+        temp.store.reload_merge_save(&mut domain).expect("save");
+        model.sync_from_domain(&domain);
+        review_page(&temp, &mut domain, &mut model, ids[0], &["tests pass"]);
+        let mut host = fake_host(&temp);
+        host.cleanup = true;
+        host.held_inspections = Some(Vec::new());
+        agent_running(&domain, &mut host, ids[0]);
+        apply_intent(&mut domain, &mut model, BoardIntent::BeginReply, None).expect("r");
+        apply_intent(
+            &mut domain,
+            &mut model,
+            BoardIntent::EditInsertText("ship it".into()),
+            None,
+        )
+        .expect("type");
+        handle(
+            &temp,
+            &mut domain,
+            &mut model,
+            BoardIntent::ReplyApprove,
+            &mut host,
+        );
+        assert!(model.cleanup_prompt().is_none());
+        assert_eq!(model.message(), Some("checking T1's worktree…"));
+        assert!(model.reply_task_id().is_none(), "the feedback is stored");
+        let saved = temp.store.load().expect("reload");
+        assert_eq!(saved.get(ids[0]).expect("task").status, HumanStatus::Review);
+
+        // Back on the list by a route other than `Esc` (which cancels the check), with a task
+        // marked. Leaving the page already changes the surface the check was taken on, so
+        // pin the check to the marked list to reach the landing's own mark guard.
+        apply_intent(&mut domain, &mut model, BoardIntent::CloseLayer, None).expect("list");
+        apply_intent(&mut domain, &mut model, BoardIntent::ToggleMarkMode, None)
+            .expect("mark mode");
+        apply_intent(&mut domain, &mut model, BoardIntent::MarkToggle, None).expect("mark");
+        assert!(model.bulk_verb_active(), "a task is marked");
+        host.land_inspections();
+        let mut check = model.take_landed_cleanup_check().expect("the check landed");
+        check.surface = (model.input_mode(), model.popup());
+        model.begin_cleanup_check(check);
+        let mut recovery = SaveRecovery::new();
+        super::board_background_step(
+            &temp.store,
+            &mut domain,
+            &mut model,
+            &mut recovery,
+            HostKind::Herdr,
+            &mut host,
+            &mut |_| {},
+        )
+        .expect("loop step");
+        assert!(model.cleanup_prompt().is_none());
+        assert_eq!(
+            model.message(),
+            Some("cleanup check dropped · ctrl+d again")
+        );
+        let saved = temp.store.load().expect("reload");
+        let task = saved.get(ids[0]).expect("task");
+        assert_eq!(task.status, HumanStatus::Review, "nothing is approved");
+        assert!(!task.dispatch.as_ref().expect("record").cleaned);
+    }
+
+    /// Approving waits on the worktree check like `ctrl+d`: the feedback is stored at once, and
+    /// the card opens when the check lands.
+    #[test]
+    fn approving_a_dispatched_review_opens_its_card_when_the_worktree_check_lands() {
+        let temp = Temp::new("review-approve-held", &["builder"]);
+        let (mut domain, mut model, ids) = board(&temp, &["review me"]);
+        let worktree = temp.dir.join("worktree");
+        std::fs::create_dir_all(&worktree).expect("worktree");
+        domain
+            .assign(ids[0], Some("builder".into()))
+            .expect("assign builder");
+        temp.store.reload_merge_save(&mut domain).expect("save");
+        domain
+            .record_dispatch(
+                ids[0],
+                crate::domain::Dispatch {
+                    argv: vec!["true".into()],
+                    worktree: worktree.to_string_lossy().into_owned(),
+                    branch: "tsk/earlier".into(),
+                    base: Some("main".into()),
+                    base_ref: None,
+                    base_commit: None,
+                    base_remote: None,
+                    host: crate::domain::AgentHost::Herdr,
+                    session: "w0".into(),
+                    at: std::time::SystemTime::now(),
+                    cleaned: false,
+                },
+            )
+            .expect("record the launch");
+        temp.store.reload_merge_save(&mut domain).expect("save");
+        model.sync_from_domain(&domain);
+        review_page(&temp, &mut domain, &mut model, ids[0], &["tests pass"]);
+        let mut host = fake_host(&temp);
+        host.cleanup = true;
+        host.held_inspections = Some(Vec::new());
+        agent_running(&domain, &mut host, ids[0]);
+        apply_intent(&mut domain, &mut model, BoardIntent::BeginReply, None).expect("r");
+        apply_intent(
+            &mut domain,
+            &mut model,
+            BoardIntent::EditInsertText("ship it".into()),
+            None,
+        )
+        .expect("type");
+        handle(
+            &temp,
+            &mut domain,
+            &mut model,
+            BoardIntent::ReplyApprove,
+            &mut host,
+        );
+        assert!(model.cleanup_prompt().is_none());
+        assert_eq!(model.message(), Some("checking T1's worktree…"));
+        assert!(model.reply_task_id().is_none(), "the feedback is stored");
+        let saved = temp.store.load().expect("reload");
+        assert_eq!(saved.get(ids[0]).expect("task").status, HumanStatus::Review);
+
+        host.land_inspections();
+        let mut recovery = SaveRecovery::new();
+        super::board_background_step(
+            &temp.store,
+            &mut domain,
+            &mut model,
+            &mut recovery,
+            HostKind::Herdr,
+            &mut host,
+            &mut |_| {},
+        )
+        .expect("loop step");
+        assert!(model.cleanup_prompt().is_some(), "{:?}", model.message());
         handle(
             &temp,
             &mut domain,
@@ -19657,6 +20512,364 @@ mod quick_assign_tests {
             assert_eq!(names.len(), 2);
         }
 
+        /// One ready task, assigned and selected, on a saved board.
+        fn one_assigned(label: &str) -> (Temp, DomainState, BoardModel, uuid::Uuid) {
+            let temp = Temp::new(label, &["builder"]);
+            let (mut domain, mut model, ids) = board(&temp, &["single job"]);
+            assign(&mut domain, ids[0]);
+            temp.store.reload_merge_save(&mut domain).expect("save");
+            domain
+                .set_status(ids[0], HumanStatus::Ready)
+                .expect("ready");
+            temp.store.reload_merge_save(&mut domain).expect("save");
+            model.sync_from_domain(&domain);
+            select(&mut domain, &mut model, ids[0]);
+            (temp, domain, model, ids[0])
+        }
+
+        /// `ctrl+s` on one assigned task returns before its launch lands: the task is not started
+        /// and quit waits. Once it lands, the record and `started` save together, and `ctrl+u`
+        /// restores the status while the agent keeps its record.
+        #[test]
+        fn a_single_dispatch_lands_after_ctrl_s_returns_and_its_start_stays_undoable() {
+            let (temp, mut domain, mut model, id) = one_assigned("single-held");
+            let mut host = deferred(&temp);
+            let mut recovery = SaveRecovery::new();
+            let mut names = Vec::new();
+            let intent = ctrl_s(&model);
+            step(
+                &temp,
+                &mut domain,
+                &mut model,
+                intent,
+                &mut recovery,
+                &mut host,
+                &mut names,
+            );
+            let identifier = number(&domain, id);
+            assert_eq!(
+                model.message(),
+                Some(format!("dispatching {identifier} to @builder…").as_str())
+            );
+            assert!(model.bulk_dispatch_running());
+            assert_eq!(
+                saved(&temp, id).status,
+                HumanStatus::Ready,
+                "nothing landed"
+            );
+            assert!(saved(&temp, id).dispatch.is_none());
+            assert_eq!(
+                host.git_calls, 0,
+                "the repository check runs with the launch"
+            );
+
+            assert!(
+                !step(
+                    &temp,
+                    &mut domain,
+                    &mut model,
+                    BoardIntent::Quit,
+                    &mut recovery,
+                    &mut host,
+                    &mut names,
+                ),
+                "quit waits for the launch"
+            );
+            assert_eq!(
+                model.message(),
+                Some("a dispatch is still running · quit when it finishes")
+            );
+
+            host.land_next();
+            land(&temp, &mut domain, &mut model, &mut recovery, &mut names);
+            assert!(!model.bulk_dispatch_running());
+            assert_eq!(
+                model.message(),
+                Some(format!("dispatched {identifier} to @builder").as_str())
+            );
+            let task = saved(&temp, id);
+            assert_eq!(task.status, HumanStatus::Started);
+            assert!(task.dispatch.is_some());
+            assert_eq!(
+                names.len(),
+                1,
+                "the agent is named once its record is saved"
+            );
+            assert!(matches!(domain.last_undo(), Some(UndoEntry::Start { .. })));
+
+            let undo = key(&model, KeyCode::Char('u'), KeyModifiers::CONTROL);
+            step(
+                &temp,
+                &mut domain,
+                &mut model,
+                undo,
+                &mut recovery,
+                &mut host,
+                &mut names,
+            );
+            let task = saved(&temp, id);
+            assert_eq!(task.status, HumanStatus::Ready);
+            assert!(task.dispatch.is_some(), "the agent keeps its record");
+        }
+
+        /// The production handoff for one task: its launch runs on the launch thread, never the
+        /// board's, and the board loop's background step records it.
+        #[test]
+        fn a_single_dispatch_launches_off_the_board_thread() {
+            struct HeldHost {
+                release: std::sync::mpsc::Receiver<()>,
+            }
+            impl DispatchHost for HeldHost {
+                fn is_git_repo(&mut self, _: &Path) -> Result<bool, String> {
+                    Ok(true)
+                }
+                fn resolve_base(&mut self, _: &Path) -> Result<String, String> {
+                    Ok("main".into())
+                }
+                fn create_worktree(
+                    &mut self,
+                    _: &Path,
+                    branch: &str,
+                    _: Option<&str>,
+                    _: &str,
+                ) -> Result<CreatedWorktree, String> {
+                    self.release.recv().expect("released");
+                    Ok(CreatedWorktree {
+                        path: format!("/tmp/{branch}").into(),
+                        branch: branch.into(),
+                        workspace_id: "w9".into(),
+                        root_pane_id: "w9:p1".into(),
+                    })
+                }
+                fn root_pane(&mut self, _: &str) -> Result<String, crate::dispatch::RootPaneError> {
+                    Ok("w9:p1".into())
+                }
+                fn run_in_pane(&mut self, _: &str, _: &str) -> Result<(), String> {
+                    Ok(())
+                }
+            }
+            /// Panics on any git or host work on the board thread.
+            struct ThreadedHost {
+                release: Option<std::sync::mpsc::Receiver<()>>,
+            }
+            impl DispatchHost for ThreadedHost {
+                fn is_git_repo(&mut self, _: &Path) -> Result<bool, String> {
+                    panic!("the repository check never runs on the board thread")
+                }
+                fn create_worktree(
+                    &mut self,
+                    _: &Path,
+                    _: &str,
+                    _: Option<&str>,
+                    _: &str,
+                ) -> Result<CreatedWorktree, String> {
+                    panic!("launches never run on the board thread")
+                }
+                fn root_pane(&mut self, _: &str) -> Result<String, crate::dispatch::RootPaneError> {
+                    unreachable!()
+                }
+                fn run_in_pane(&mut self, _: &str, _: &str) -> Result<(), String> {
+                    unreachable!()
+                }
+                fn begin_launches(&mut self, jobs: Vec<EligibleDispatch>) -> LaunchBatch {
+                    let release = self.release.take().expect("one batch");
+                    crate::dispatch::spawn_launches(jobs, move || HeldHost { release })
+                }
+            }
+
+            let (temp, mut domain, mut model, id) = one_assigned("single-thread");
+            let (release, held) = std::sync::mpsc::channel();
+            let mut host = ThreadedHost {
+                release: Some(held),
+            };
+            let mut recovery = SaveRecovery::new();
+            let mut names = Vec::new();
+            let intent = ctrl_s(&model);
+            step(
+                &temp,
+                &mut domain,
+                &mut model,
+                intent,
+                &mut recovery,
+                &mut host,
+                &mut names,
+            );
+            assert!(model.bulk_dispatch_running(), "ctrl+s returned while held");
+            release.send(()).expect("release");
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while model.bulk_dispatch_running() {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the launch never landed"
+                );
+                super::super::board_background_step(
+                    &temp.store,
+                    &mut domain,
+                    &mut model,
+                    &mut recovery,
+                    HostKind::Herdr,
+                    &mut host,
+                    &mut |naming| names.push(naming),
+                )
+                .expect("background step");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            assert_eq!(saved(&temp, id).status, HumanStatus::Started);
+            assert!(matches!(domain.last_undo(), Some(UndoEntry::Start { .. })));
+        }
+
+        /// A done that releases two assigned tasks saves the done and both starts, then returns
+        /// before either agent launches; quit waits. As each launch lands its record is saved,
+        /// and the failed one goes back to ready while the done stands.
+        #[test]
+        fn released_launches_land_after_the_done_returns_and_a_failed_one_goes_back_to_ready() {
+            let temp = Temp::new("released-held", &["builder"]);
+            let (mut domain, mut model, ids) =
+                board(&temp, &["first", "launches fine", "breaks on launch"]);
+            assign(&mut domain, ids[1]);
+            assign(&mut domain, ids[2]);
+            temp.store.reload_merge_save(&mut domain).expect("save");
+            for waiting in [ids[1], ids[2]] {
+                link(
+                    &temp,
+                    &mut domain,
+                    &mut model,
+                    waiting,
+                    &[ids[0]],
+                    HumanStatus::Ready,
+                );
+            }
+            let first = number_of(&domain, ids[0]);
+            select(&mut domain, &mut model, ids[0]);
+            let mut host = deferred(&temp);
+            host.inner.fail_branch = Some("breaks".into());
+            let mut recovery = SaveRecovery::new();
+            let mut names = Vec::new();
+            step(
+                &temp,
+                &mut domain,
+                &mut model,
+                BoardIntent::Complete,
+                &mut recovery,
+                &mut host,
+                &mut names,
+            );
+            assert_eq!(host.inner.ran, 0, "no agent launched on the board thread");
+            let message = model.message().expect("message").to_string();
+            assert!(
+                message.contains("dispatching to @builder…")
+                    && message.contains(&format!("T{first} done")),
+                "{message}"
+            );
+            let disk = temp.store.load().expect("load");
+            assert_eq!(status_of(&disk, ids[0]), HumanStatus::Done);
+            for released in [ids[1], ids[2]] {
+                assert_eq!(status_of(&disk, released), HumanStatus::Started);
+                assert!(disk.get(released).expect("task").dispatch.is_none());
+            }
+            assert!(!step(
+                &temp,
+                &mut domain,
+                &mut model,
+                BoardIntent::Quit,
+                &mut recovery,
+                &mut host,
+                &mut names,
+            ));
+            assert_eq!(
+                model.message(),
+                Some("a dispatch is still running · quit when it finishes")
+            );
+
+            host.land_next();
+            host.land_next();
+            land(&temp, &mut domain, &mut model, &mut recovery, &mut names);
+            assert!(!model.bulk_dispatch_running());
+            let disk = temp.store.load().expect("load");
+            assert_eq!(
+                status_of(&disk, ids[0]),
+                HumanStatus::Done,
+                "the done stands"
+            );
+            assert_eq!(status_of(&disk, ids[1]), HumanStatus::Started);
+            assert!(disk.get(ids[1]).expect("task").dispatch.is_some());
+            assert_eq!(status_of(&disk, ids[2]), HumanStatus::Ready, "rolled back");
+            assert!(disk.get(ids[2]).expect("task").dispatch.is_none());
+            assert_eq!(names.len(), 1, "only the launched agent is named");
+            let message = model.message().expect("message");
+            assert!(
+                message.contains("dispatched to @builder") && message.contains("back to ready"),
+                "{message}"
+            );
+        }
+
+        /// A released launch fails after its task changed on the board: an edit still puts it
+        /// back to ready, a status set meanwhile stays, and the status row says which.
+        #[test]
+        fn a_released_launch_that_fails_after_an_edit_lands_against_the_task_as_it_is_now() {
+            for status_set in [false, true] {
+                let temp = Temp::new("released-edited", &["builder"]);
+                let (mut domain, mut model, ids) = board(&temp, &["first", "second"]);
+                assign(&mut domain, ids[1]);
+                temp.store.reload_merge_save(&mut domain).expect("save");
+                link(
+                    &temp,
+                    &mut domain,
+                    &mut model,
+                    ids[1],
+                    &[ids[0]],
+                    HumanStatus::Ready,
+                );
+                let second = number_of(&domain, ids[1]);
+                select(&mut domain, &mut model, ids[0]);
+                let mut host = deferred(&temp);
+                host.inner.fail_launch = Some("herdr refused".into());
+                let mut recovery = SaveRecovery::new();
+                let mut names = Vec::new();
+                step(
+                    &temp,
+                    &mut domain,
+                    &mut model,
+                    BoardIntent::Complete,
+                    &mut recovery,
+                    &mut host,
+                    &mut names,
+                );
+                assert!(model.bulk_dispatch_running());
+                // Meanwhile, on the board.
+                if status_set {
+                    domain
+                        .set_status(ids[1], HumanStatus::Blocked)
+                        .expect("block");
+                } else {
+                    let scope = domain.get(ids[1]).expect("task").scope.clone();
+                    domain
+                        .edit(ids[1], "second, renamed", None, scope, None)
+                        .expect("rename");
+                }
+                temp.store.reload_merge_save(&mut domain).expect("save");
+                model.sync_from_domain(&domain);
+
+                host.land_next();
+                land(&temp, &mut domain, &mut model, &mut recovery, &mut names);
+                let disk = temp.store.load().expect("load");
+                let message = model.message().expect("message").to_string();
+                if status_set {
+                    assert_eq!(status_of(&disk, ids[1]), HumanStatus::Blocked);
+                    assert!(
+                        message.contains(&format!("T{second} not launched: ")),
+                        "{message}"
+                    );
+                } else {
+                    assert_eq!(status_of(&disk, ids[1]), HumanStatus::Ready);
+                    assert!(
+                        message.contains(&format!("T{second} back to ready: ")),
+                        "{message}"
+                    );
+                }
+            }
+        }
+
         /// The store cannot be read when a launch lands: the board stays up, the launch goes to
         /// save recovery, a later landing waits on the batch, and Retry saves both and shows the
         /// batch outcome.
@@ -23324,6 +24537,278 @@ mod queued_cleanup_tests {
         );
         std::fs::remove_dir_all(dir).expect("cleanup");
     }
+
+    /// A host whose card inspections run on their own thread, as the real host's do, and wait
+    /// for the test to release them. Inspecting on the board thread panics.
+    #[derive(Clone)]
+    struct OffThreadHost {
+        board: std::thread::ThreadId,
+        release: std::sync::Arc<std::sync::Mutex<std::sync::mpsc::Receiver<()>>>,
+        workers: std::sync::Arc<std::sync::Mutex<Vec<std::thread::JoinHandle<()>>>>,
+    }
+
+    impl OffThreadHost {
+        fn new() -> (Self, std::sync::mpsc::Sender<()>) {
+            let (release, wait) = std::sync::mpsc::channel();
+            let host = Self {
+                board: std::thread::current().id(),
+                release: std::sync::Arc::new(std::sync::Mutex::new(wait)),
+                workers: std::sync::Arc::default(),
+            };
+            (host, release)
+        }
+
+        /// Let the inspections finish and wait until they landed.
+        fn land(&self, release: &std::sync::mpsc::Sender<()>) {
+            release.send(()).expect("release");
+            for worker in self.workers.lock().unwrap().drain(..) {
+                worker.join().expect("inspection thread");
+            }
+        }
+    }
+
+    impl DispatchHost for OffThreadHost {
+        fn is_git_repo(&mut self, _: &Path) -> Result<bool, String> {
+            Ok(true)
+        }
+        fn create_worktree(
+            &mut self,
+            _: &Path,
+            _: &str,
+            _: Option<&str>,
+            _: &str,
+        ) -> Result<CreatedWorktree, String> {
+            Err("not used".into())
+        }
+        fn inspect_cleanup(
+            &mut self,
+            _: &Path,
+            _: &Dispatch,
+            _: HostKind,
+        ) -> Result<CleanupInspection, String> {
+            panic!("the board must not fetch")
+        }
+        fn inspect_cleanup_cached(
+            &mut self,
+            _: &Path,
+            _: &Dispatch,
+            _: HostKind,
+        ) -> Result<CleanupInspection, String> {
+            assert_ne!(
+                std::thread::current().id(),
+                self.board,
+                "a card inspection never runs on the board thread"
+            );
+            let released = self
+                .release
+                .lock()
+                .unwrap()
+                .recv_timeout(std::time::Duration::from_secs(10));
+            assert!(released.is_ok(), "the test releases every inspection");
+            Ok(CleanupInspection {
+                unreachable_remote: None,
+                worktree_exists: true,
+                dirty: false,
+                dirty_files: Vec::new(),
+                checked_out_elsewhere: false,
+                branch_merged: true,
+                workspace_exists: true,
+                target_matches: true,
+                warning: None,
+                base_available: true,
+            })
+        }
+        fn root_pane(&mut self, _: &str) -> Result<String, crate::dispatch::RootPaneError> {
+            Err("not used".into())
+        }
+        fn run_in_pane(&mut self, _: &str, _: &str) -> Result<(), String> {
+            Err("not used".into())
+        }
+        fn begin_cleanup_inspections(
+            &mut self,
+            plans: Vec<crate::dispatch::CleanupPlanRow>,
+            host_kind: HostKind,
+        ) -> crate::dispatch::InspectionBatch {
+            let batch = crate::dispatch::InspectionBatch::new(plans.len());
+            let (landing, mut host) = (batch.clone(), self.clone());
+            let worker = std::thread::spawn(move || {
+                for (index, plan) in plans.iter().enumerate() {
+                    landing.land(
+                        index,
+                        crate::dispatch::inspect_planned(plan, host_kind, &mut host),
+                    );
+                }
+            });
+            self.workers.lock().unwrap().push(worker);
+            batch
+        }
+    }
+
+    fn step(
+        store: &TaskStore,
+        domain: &mut DomainState,
+        model: &mut BoardModel,
+        host: &mut OffThreadHost,
+    ) {
+        let mut recovery = SaveRecovery::new();
+        super::board_background_step(
+            store,
+            domain,
+            model,
+            &mut recovery,
+            HostKind::Herdr,
+            host,
+            &mut |_| {},
+        )
+        .expect("loop step");
+        assert!(!recovery.is_pending());
+    }
+
+    fn press_off_thread(
+        store: &TaskStore,
+        domain: &mut DomainState,
+        model: &mut BoardModel,
+        intent: BoardIntent,
+        host: &mut OffThreadHost,
+    ) {
+        let mut recovery = SaveRecovery::new();
+        handle_board_intent_with_host(
+            store,
+            domain,
+            model,
+            intent,
+            &mut recovery,
+            false,
+            HostKind::Herdr,
+            host,
+            &mut |_| {},
+        )
+        .expect("intent");
+        assert!(!recovery.is_pending());
+    }
+
+    #[test]
+    fn ctrl_d_checks_the_worktree_off_the_board_thread_and_opens_the_card_when_it_lands() {
+        let (dir, store, mut domain, id) = setup("off-thread");
+        let mut model = BoardModel::from_domain(&domain, None);
+        assert_eq!(model.selected_id(), Some(id));
+        let (mut host, release) = OffThreadHost::new();
+        // The inspection is held, so `ctrl+d` returning proves the board never waited on it.
+        press_off_thread(
+            &store,
+            &mut domain,
+            &mut model,
+            BoardIntent::Complete,
+            &mut host,
+        );
+        assert!(model.cleanup_prompt().is_none());
+        assert_eq!(model.message(), Some("checking T1's worktree…"));
+        assert_eq!(domain.get(id).unwrap().status, HumanStatus::Started);
+        // The board keeps painting and handling keys while the check runs.
+        step(&store, &mut domain, &mut model, &mut host);
+        assert!(model.cleanup_prompt().is_none());
+        host.land(&release);
+        step(&store, &mut domain, &mut model, &mut host);
+        let card = model
+            .cleanup_prompt()
+            .expect("the card opens once the check lands");
+        assert_eq!(card.rows[0].task_id, id);
+        assert_eq!(
+            model.message(),
+            None,
+            "the checking line goes with the card"
+        );
+        assert_eq!(
+            store.load().unwrap().get(id).unwrap().status,
+            HumanStatus::Started
+        );
+        std::fs::remove_dir_all(dir).expect("cleanup");
+    }
+
+    #[test]
+    fn esc_before_the_check_lands_drops_its_result_and_opens_nothing() {
+        let (dir, store, mut domain, id) = setup("esc-check");
+        let mut model = BoardModel::from_domain(&domain, None);
+        let (mut host, release) = OffThreadHost::new();
+        press_off_thread(
+            &store,
+            &mut domain,
+            &mut model,
+            BoardIntent::Complete,
+            &mut host,
+        );
+        press_off_thread(
+            &store,
+            &mut domain,
+            &mut model,
+            BoardIntent::CloseLayer,
+            &mut host,
+        );
+        assert_eq!(model.message(), Some("cleanup check cancelled"));
+        host.land(&release);
+        step(&store, &mut domain, &mut model, &mut host);
+        assert!(
+            model.cleanup_prompt().is_none(),
+            "a cancelled check opens no card"
+        );
+        assert_eq!(model.message(), Some("cleanup check cancelled"));
+        assert_eq!(domain.get(id).unwrap().status, HumanStatus::Started);
+        assert_eq!(
+            store.load().unwrap().get(id).unwrap().status,
+            HumanStatus::Started
+        );
+        std::fs::remove_dir_all(dir).expect("cleanup");
+    }
+
+    #[test]
+    fn a_check_that_lands_after_the_cursor_moved_opens_nothing() {
+        let (dir, store, mut domain, id) = setup("moved-check");
+        let other = domain
+            .create(
+                "other",
+                None,
+                TaskScope::Project {
+                    path: PROJECT.into(),
+                },
+                ProvenanceOrigin::Manual,
+                None,
+            )
+            .expect("create");
+        domain
+            .set_status(other, HumanStatus::Started)
+            .expect("start");
+        store.reload_merge_save(&mut domain).expect("save");
+        let mut model = BoardModel::from_domain(&domain, None);
+        let mut moves = 0;
+        while model.selected_id() != Some(id) && moves < 4 {
+            apply_intent(&mut domain, &mut model, BoardIntent::SelectNext, None).expect("move");
+            moves += 1;
+        }
+        assert_eq!(model.selected_id(), Some(id));
+        let (mut host, release) = OffThreadHost::new();
+        press_off_thread(
+            &store,
+            &mut domain,
+            &mut model,
+            BoardIntent::Complete,
+            &mut host,
+        );
+        for intent in [BoardIntent::SelectNext, BoardIntent::SelectPrev] {
+            if model.selected_id() == Some(id) {
+                apply_intent(&mut domain, &mut model, intent, None).expect("move");
+            }
+        }
+        assert_eq!(model.selected_id(), Some(other));
+        host.land(&release);
+        step(&store, &mut domain, &mut model, &mut host);
+        assert!(model.cleanup_prompt().is_none());
+        assert_eq!(
+            model.message(),
+            Some("cleanup check dropped · ctrl+d again")
+        );
+        assert_eq!(domain.get(id).unwrap().status, HumanStatus::Started);
+        std::fs::remove_dir_all(dir).expect("cleanup");
+    }
 }
 
 #[cfg(test)]
@@ -23373,9 +24858,30 @@ mod bulk_cleanup_tests {
         closed: Vec<String>,
         /// What a workspace close returns instead of closing.
         close_error: Option<String>,
+        /// A slow host: card inspections wait until the test lands them.
+        hold_inspections: bool,
+        held_inspections: Vec<(Vec<CleanupPlanRow>, crate::dispatch::InspectionBatch)>,
     }
 
     impl DispatchHost for BulkHost {
+        fn begin_cleanup_inspections(
+            &mut self,
+            plans: Vec<CleanupPlanRow>,
+            host_kind: HostKind,
+        ) -> crate::dispatch::InspectionBatch {
+            let batch = crate::dispatch::InspectionBatch::new(plans.len());
+            if self.hold_inspections {
+                self.held_inspections.push((plans, batch.clone()));
+            } else {
+                for (index, plan) in plans.iter().enumerate() {
+                    batch.land(
+                        index,
+                        crate::dispatch::inspect_planned(plan, host_kind, self),
+                    );
+                }
+            }
+            batch
+        }
         fn is_git_repo(&mut self, _: &Path) -> Result<bool, String> {
             Ok(true)
         }
@@ -23462,6 +24968,16 @@ mod bulk_cleanup_tests {
     }
 
     impl BulkHost {
+        /// Every held card inspection lands.
+        fn land_inspections(&mut self) {
+            for (plans, batch) in std::mem::take(&mut self.held_inspections) {
+                for (index, plan) in plans.iter().enumerate() {
+                    let result = crate::dispatch::inspect_planned(plan, HostKind::Herdr, self);
+                    batch.land(index, result);
+                }
+            }
+        }
+
         /// The worker picks up row `index` without finishing it.
         fn start(&self, index: usize) {
             self.held.as_ref().expect("held job").0.start(index);
@@ -24666,6 +26182,69 @@ mod bulk_cleanup_tests {
             None,
             "the obsolete refusal does not come back"
         );
+    }
+
+    fn background(board: &mut Board, host: &mut BulkHost) {
+        let mut recovery = SaveRecovery::new();
+        super::board_background_step(
+            &board.store,
+            &mut board.domain,
+            &mut board.model,
+            &mut recovery,
+            HostKind::Herdr,
+            host,
+            &mut |_| {},
+        )
+        .expect("loop step");
+        assert!(!recovery.is_pending());
+    }
+
+    #[test]
+    fn a_marked_set_opens_its_card_once_every_worktree_check_lands() {
+        let mut board = marked_board("held-checks");
+        let mut host = BulkHost {
+            hold_inspections: true,
+            ..host()
+        };
+        press(&mut board, BoardIntent::Complete, &mut host);
+        assert!(board.model.cleanup_prompt().is_none());
+        assert_eq!(board.model.message(), Some("checking 2 worktrees…"));
+        assert!(board.model.bulk_verb_active(), "the set stays marked");
+        assert_eq!(statuses(&board), vec![HumanStatus::Started; 3]);
+        background(&mut board, &mut host);
+        assert!(board.model.cleanup_prompt().is_none());
+        host.land_inspections();
+        background(&mut board, &mut host);
+        let card = board.model.cleanup_prompt().expect("the card opens");
+        assert_eq!(card.rows.len(), 2);
+        assert_eq!(board.model.marked_ids().len(), 3, "the set stays marked");
+        assert_eq!(board.model.message(), None);
+        assert_eq!(statuses(&board), vec![HumanStatus::Started; 3]);
+    }
+
+    #[test]
+    fn a_marked_set_changed_while_its_worktrees_are_checked_opens_nothing() {
+        let mut board = marked_board("held-remark");
+        let mut host = BulkHost {
+            hold_inspections: true,
+            ..host()
+        };
+        press(&mut board, BoardIntent::Complete, &mut host);
+        apply_intent(
+            &mut board.domain,
+            &mut board.model,
+            BoardIntent::MarkToggle,
+            None,
+        )
+        .expect("unmark");
+        host.land_inspections();
+        background(&mut board, &mut host);
+        assert!(board.model.cleanup_prompt().is_none());
+        assert_eq!(
+            board.model.message(),
+            Some("cleanup check dropped · ctrl+d again")
+        );
+        assert_eq!(statuses(&board), vec![HumanStatus::Started; 3]);
     }
 }
 

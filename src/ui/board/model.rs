@@ -11,6 +11,7 @@ use std::time::{Duration, Instant, SystemTime};
 use ratatui::layout::Position;
 use uuid::Uuid;
 
+use crate::app::worker_hub::{WorkerEvent, WorkerWaker};
 use crate::context::InvocationSnapshot;
 use crate::domain::{
     Assignee, BlockKey, BlockKind, BlockOn, DomainState, HumanStatus, Task, TaskScope, UndoEntry,
@@ -1146,6 +1147,8 @@ struct DefaultBranchCache {
     /// Set by a lookup thread when it publishes a name: the painted label may have changed,
     /// so the board repaints once even when the lookup lands while it is idle.
     landed: Arc<AtomicBool>,
+    /// Wakes the board's loop when a lookup lands.
+    waker: WorkerWaker,
 }
 
 #[derive(Debug, Clone)]
@@ -1158,6 +1161,7 @@ struct CachedDefaultBranch {
 
 impl DefaultBranchCache {
     /// Whether a lookup is still running: its answer changes the painted footer when it lands.
+    #[cfg(test)]
     fn loading(&self) -> bool {
         self.entries
             .try_lock()
@@ -1201,6 +1205,7 @@ impl DefaultBranchCache {
         if let Some(request) = request {
             let shared = Arc::clone(&self.entries);
             let landed = Arc::clone(&self.landed);
+            let waker = self.waker.clone();
             std::thread::spawn(move || {
                 let name = crate::git_base::default_branch_name(&path)
                     .unwrap_or_else(|| "default".to_string());
@@ -1215,6 +1220,7 @@ impl DefaultBranchCache {
                         landed.store(true, AtomicOrdering::Release);
                     }
                 }
+                waker.wake(WorkerEvent::BranchLookup);
             });
         }
         cached.unwrap_or_else(|| "default".to_string())
@@ -1373,6 +1379,8 @@ pub struct BoardModel {
     pub(super) update_notice: Option<String>,
     /// The full board's release check; quick capture and the right seat carry none.
     pub(super) update_check: Option<crate::update::UpdateCheck>,
+    /// Wakes the board's loop when work this board started off it lands.
+    pub(super) worker_waker: WorkerWaker,
     /// Title of the task the last soft-delete removed, captured at delete time.
     ///
     /// Transient presentation only: it is never persisted, and it is the whole of the delete
@@ -1449,6 +1457,13 @@ pub struct BoardModel {
     /// A bulk dispatch whose launches are still landing. One slot shared by the outer board and
     /// its project preview, so dropping or rebinding the preview never loses a running batch.
     pub(super) bulk_dispatch: SharedBulkDispatch,
+    /// Replies and closing messages still being sent to running agents, shared with the
+    /// project preview.
+    pub(super) replies: SharedReplies,
+    /// A `ctrl+d` waiting on its cleanup card's inspections, which run off the event loop.
+    pub(super) cleanup_check: Option<CleanupCheck>,
+    /// Inspections that landed, for the `ctrl+d` they ran for to open its card from, once.
+    pub(super) landed_inspections: Option<LandedInspections>,
     /// Whether the armed delete originated from a non-empty marked set.
     pub(super) pending_delete_bulk: bool,
     /// Open project-picker or save-recovery presentation.
@@ -1824,8 +1839,19 @@ pub struct PendingLaunch {
     pub kept_status: Option<String>,
 }
 
-/// A bulk dispatch in flight. Launches run off the event loop; each outcome is recorded and
-/// saved as it lands, like a single dispatch.
+/// The cursor task's own launch (`ctrl+s`, the relaunch card, **dispatch again**), landing as a
+/// one-row run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SingleDispatch {
+    pub identifier: String,
+    pub assignee: String,
+    /// The status the start moves the task from, for its `ctrl+u`; `None` when it was started
+    /// already.
+    pub previous: Option<crate::domain::HumanStatus>,
+}
+
+/// Dispatches in flight: a marked set, or one cursor task. Launches run off the event loop;
+/// each outcome is recorded and saved as it lands.
 #[derive(Debug, Clone)]
 pub struct BulkDispatchRun {
     pub batch: crate::dispatch::LaunchBatch,
@@ -1843,6 +1869,11 @@ pub struct BulkDispatchRun {
     pub failed: Vec<(String, String)>,
     /// Fetch fallbacks reported by launches (cached refs used).
     pub warnings: Vec<String>,
+    /// `Some` when this run is one cursor task's launch.
+    pub single: Option<SingleDispatch>,
+    /// Non-empty when this run launches tasks a completion released: their landing records
+    /// each dispatch or puts its task back to ready, without a `ctrl+u` of their own.
+    pub released: Vec<crate::dispatch::ReleasedLaunch>,
 }
 
 impl BulkDispatchRun {
@@ -1856,7 +1887,60 @@ impl BulkDispatchRun {
             unrecorded: Vec::new(),
             failed: Vec::new(),
             warnings: Vec::new(),
+            single: None,
+            released: Vec::new(),
         }
+    }
+
+    /// The launches of tasks a completion released.
+    pub fn released(
+        batch: crate::dispatch::LaunchBatch,
+        released: Vec<crate::dispatch::ReleasedLaunch>,
+    ) -> Self {
+        let total = released.len();
+        Self {
+            released,
+            ..Self::new(batch, total)
+        }
+    }
+
+    /// Whether this run is a marked set's, which `y` on a card started.
+    pub fn marked_set(&self) -> bool {
+        self.single.is_none() && self.released.is_empty()
+    }
+
+    /// One cursor task's launch.
+    pub fn single(batch: crate::dispatch::LaunchBatch, single: SingleDispatch) -> Self {
+        Self {
+            single: Some(single),
+            ..Self::new(batch, 1)
+        }
+    }
+
+    /// The single launch's line: in flight, then what happened, a failure as its bare reason.
+    fn single_message(&self, single: &SingleDispatch) -> String {
+        let landed = self.launched.len() + self.failed.len() + self.unrecorded.len();
+        if landed == 0 {
+            return format!("dispatching {} to @{}…", single.identifier, single.assignee);
+        }
+        let mut parts = Vec::new();
+        for (identifier, assignee) in &self.launched {
+            parts.push(format!("dispatched {identifier} to @{assignee}"));
+        }
+        for (identifier, status) in &self.kept_status {
+            parts.push(format!("{identifier} kept {status} (changed meanwhile)"));
+        }
+        for (identifier, workspace) in &self.unrecorded {
+            parts.push(format!(
+                "launched but not recorded: {identifier} (agent running in {} {workspace})",
+                crate::domain::AgentHost::noun_of(workspace)
+            ));
+        }
+        parts.extend(self.failed.iter().map(|(_, reason)| reason.clone()));
+        let mut warnings = self.warnings.clone();
+        warnings.dedup();
+        parts.extend(warnings);
+        parts.join(" · ")
     }
 
     /// Every launch has landed and its record is saved or reported.
@@ -1866,6 +1950,9 @@ impl BulkDispatchRun {
 
     /// The status row while launches land, and the outcome once all have.
     pub fn message(&self) -> String {
+        if let Some(single) = &self.single {
+            return self.single_message(single);
+        }
         let total = self.total;
         let settled =
             self.launched.len() + self.failed.len() + self.unrecorded.len() + self.pending.len();
@@ -1930,6 +2017,70 @@ pub fn nothing_to_dispatch(skipped: &[(String, String)]) -> String {
 /// The running bulk dispatch slot, shared between a board and its project preview.
 #[derive(Debug, Clone, Default)]
 pub struct SharedBulkDispatch(std::rc::Rc<std::cell::RefCell<Option<BulkDispatchRun>>>);
+
+/// Which `ctrl+d` a cleanup check runs for: the cursor task, a marked set (the tasks it would
+/// complete), or the review box's approval of a task.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CleanupCheckFor {
+    Cursor(Uuid),
+    Marked(Vec<Uuid>),
+    Approve(Uuid),
+}
+
+/// One dispatch's card inspection: its task, the inspection (or why it was refused), and the
+/// background merged check started before it.
+pub type Inspection = (
+    Uuid,
+    Result<crate::dispatch::CleanupPreview, crate::dispatch::CleanupError>,
+    Option<crate::dispatch::MergeCheck>,
+);
+
+/// A `ctrl+d` whose cleanup card waits on inspections running off the event loop.
+#[derive(Debug, Clone)]
+pub struct CleanupCheck {
+    pub what: CleanupCheckFor,
+    /// The input mode and popup `ctrl+d` was pressed on: the card opens only over the same.
+    pub surface: (BoardInputMode, BoardPopup),
+    /// The dispatches inspected, as planned when `ctrl+d` was pressed.
+    pub plans: Vec<crate::dispatch::CleanupPlanRow>,
+    pub batch: crate::dispatch::InspectionBatch,
+    /// Per plan, the background merged check started before its inspection.
+    pub merge_checks: Vec<Option<crate::dispatch::MergeCheck>>,
+    /// Targets refused before any host work.
+    pub refused: Vec<Inspection>,
+}
+
+/// Inspections that landed for one `ctrl+d`.
+#[derive(Debug, Clone)]
+pub struct LandedInspections {
+    pub what: CleanupCheckFor,
+    /// The dispatches inspected: the card opens only while each is still the task's.
+    pub plans: Vec<crate::dispatch::CleanupPlanRow>,
+    pub inspections: Vec<Inspection>,
+}
+
+/// Deliveries to running agents in flight. `closing` deliveries are counted together on one
+/// line when there are several; a reply's is its own line.
+#[derive(Debug, Clone)]
+pub struct ReplyRun {
+    pub batch: crate::dispatch::ReplyBatch,
+    pub closing: bool,
+}
+
+/// The deliveries in flight, shared between a board and its project preview.
+#[derive(Debug, Clone, Default)]
+pub struct SharedReplies(Rc<std::cell::RefCell<Vec<ReplyRun>>>);
+
+impl SharedBulkDispatch {
+    /// A dispatch is still landing.
+    pub fn running(&self) -> bool {
+        self.0.borrow().is_some()
+    }
+
+    pub fn begin(&self, run: BulkDispatchRun) {
+        *self.0.borrow_mut() = Some(run);
+    }
+}
 
 /// Session-only cleanup confirmation: one row for the cursor task, or one per live dispatch
 /// in a marked set.
@@ -2510,6 +2661,7 @@ impl BoardModel {
             message: None,
             update_notice: None,
             update_check: None,
+            worker_waker: WorkerWaker::none(),
             delete_notice: None,
             delete_notice_count: None,
             delete_notice_label: None,
@@ -2535,6 +2687,9 @@ impl BoardModel {
             block_card: None,
             row_reply: None,
             bulk_dispatch: SharedBulkDispatch::default(),
+            replies: SharedReplies::default(),
+            cleanup_check: None,
+            landed_inspections: None,
             pending_delete_bulk: false,
             popup: BoardPopup::None,
             project_picker: None,
@@ -2796,10 +2951,13 @@ impl BoardModel {
     }
 
     /// A quit that waited on cleanup may exit: the merges landed and the run finished, or its
-    /// bound passed.
+    /// bound passed. A launch or a reply the done started on the way never gets cut short by
+    /// that bound: an agent would lose its record, a reply its send.
     pub fn quit_after_cleanup_due(&self) -> bool {
         self.quit_after_cleanup.is_some_and(|deadline| {
-            (!self.cleanup_running() && !self.merge_running()) || Instant::now() >= deadline
+            ((!self.cleanup_running() && !self.merge_running()) || Instant::now() >= deadline)
+                && !self.bulk_dispatch_running()
+                && !self.replies_running()
         })
     }
 
@@ -2930,6 +3088,98 @@ impl BoardModel {
     /// A bulk dispatch started on this board or its project preview is still landing.
     pub fn bulk_dispatch_running(&self) -> bool {
         self.bulk_dispatch.0.borrow().is_some()
+    }
+
+    /// The dispatch still landing is a marked set's.
+    pub fn marked_set_dispatch_running(&self) -> bool {
+        self.bulk_dispatch
+            .0
+            .borrow()
+            .as_ref()
+            .is_some_and(BulkDispatchRun::marked_set)
+    }
+
+    /// Wait on a `ctrl+d`'s inspections; the background step opens its card once they land.
+    pub fn begin_cleanup_check(&mut self, check: CleanupCheck) {
+        self.cleanup_check = Some(check);
+    }
+
+    /// A `ctrl+d` waits on its inspections.
+    pub fn cleanup_check_pending(&self) -> bool {
+        self.cleanup_check.is_some()
+    }
+
+    /// Drop the waiting `ctrl+d`: its inspections, when they land, open nothing.
+    pub fn cancel_cleanup_check(&mut self) -> bool {
+        self.cleanup_check.take().is_some()
+    }
+
+    /// The waiting `ctrl+d` once all its inspections landed.
+    pub fn take_landed_cleanup_check(&mut self) -> Option<CleanupCheck> {
+        if self
+            .cleanup_check
+            .as_ref()
+            .is_some_and(|check| check.batch.results().is_some())
+        {
+            return self.cleanup_check.take();
+        }
+        None
+    }
+
+    /// Hand landed inspections to the `ctrl+d` they ran for.
+    pub fn set_landed_inspections(&mut self, landed: Option<LandedInspections>) {
+        self.landed_inspections = landed;
+    }
+
+    /// The landed inspections, when they ran for `what`.
+    pub fn take_landed_inspections(&mut self, what: &CleanupCheckFor) -> Option<LandedInspections> {
+        if self
+            .landed_inspections
+            .as_ref()
+            .is_some_and(|landed| &landed.what == what)
+        {
+            return self.landed_inspections.take();
+        }
+        None
+    }
+
+    /// A `ctrl+d` for `what` already waits on its inspections.
+    pub fn cleanup_check_pending_for(&self, what: &CleanupCheckFor) -> bool {
+        self.cleanup_check
+            .as_ref()
+            .is_some_and(|check| &check.what == what)
+    }
+
+    /// Track deliveries sent off the event loop until they land; quit waits for them.
+    pub fn begin_replies(&mut self, run: ReplyRun) {
+        self.replies.0.borrow_mut().push(run);
+    }
+
+    /// A reply or closing message is still being sent.
+    pub fn replies_running(&self) -> bool {
+        !self.replies.0.borrow().is_empty()
+    }
+
+    /// The deliveries that landed since the last call, each with whether it was a closing one.
+    pub fn take_landed_replies(&mut self) -> Vec<(Vec<crate::dispatch::ReplyOutcome>, bool)> {
+        let mut landed = Vec::new();
+        self.replies
+            .0
+            .borrow_mut()
+            .retain(|run| match run.batch.take() {
+                Some(outcomes) => {
+                    landed.push((outcomes, run.closing));
+                    false
+                }
+                None => true,
+            });
+        landed
+    }
+
+    /// The running dispatch slot this board shares with its project preview, for a save that
+    /// starts launches while the board itself is borrowed.
+    pub fn bulk_dispatch_slot(&self) -> SharedBulkDispatch {
+        self.bulk_dispatch.clone()
     }
 
     /// Apply a landed git check to the open bulk dispatch card (this board's or its project
@@ -3808,7 +4058,9 @@ impl BoardModel {
         right.selection_id = None;
         right.update_notice = self.update_notice.clone();
         right.bulk_dispatch = self.bulk_dispatch.clone();
+        right.replies = self.replies.clone();
         right.cleanup_run = self.cleanup_run.clone();
+        right.attach_worker_waker(self.worker_waker.clone());
         right.seed_selection();
         self.right_seat = Some(Box::new(right));
         true
@@ -5640,6 +5892,7 @@ impl BoardModel {
         }
         let mailbox = Arc::clone(&self.base_picker_results);
         let workers = Arc::clone(&self.base_picker_workers);
+        let waker = self.worker_waker.clone();
         std::thread::spawn(move || {
             let branches = crate::git_base::list_branches_with_warning(&project);
             let default =
@@ -5663,6 +5916,7 @@ impl BoardModel {
                     }
                 }
             }
+            waker.wake(WorkerEvent::BranchLookup);
         });
     }
 
@@ -7720,7 +7974,26 @@ impl BoardModel {
     }
 
     pub fn set_update_check(&mut self, check: Option<crate::update::UpdateCheck>) {
-        self.update_check = check;
+        self.update_check = check.map(|check| check.waking(self.worker_waker.clone()));
+    }
+
+    /// Wake the loop through `waker` when this board's lookups or its release check land, and
+    /// its project preview's.
+    pub fn attach_worker_waker(&mut self, waker: WorkerWaker) {
+        self.default_branches.waker = waker.clone();
+        self.update_check = self
+            .update_check
+            .take()
+            .map(|check| check.waking(waker.clone()));
+        if let Some(right) = self.right_seat.as_deref_mut() {
+            right.attach_worker_waker(waker.clone());
+        }
+        self.worker_waker = waker;
+    }
+
+    /// What wakes the loop for work this board starts off it.
+    pub fn worker_waker(&self) -> WorkerWaker {
+        self.worker_waker.clone()
     }
 
     /// Show what a finished release check found, and start the next one once a day has
@@ -7882,22 +8155,6 @@ impl BoardModel {
             .as_deref()
             .is_some_and(BoardModel::take_repaint_request);
         own || nested
-    }
-
-    /// Work in flight whose landing the event loop applies on its own, without an input event:
-    /// a cleanup or merge, a marked-set dispatch, a quit waiting on them, or a lookup whose
-    /// answer the frame paints. While it runs, every tick paints.
-    pub fn background_busy(&self) -> bool {
-        self.cleanup_running()
-            || self.merge_running()
-            || self.bulk_dispatch_running()
-            || self.quitting_after_cleanup()
-            || self.base_picker_lookup_running()
-            || self.default_branches.loading()
-            || self
-                .right_seat
-                .as_deref()
-                .is_some_and(BoardModel::background_busy)
     }
 
     /// Put back the undo hint the failed mutation's sync dropped. Call before syncing the
@@ -8225,6 +8482,30 @@ pub(super) fn project_scope_option_label(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_quit_waiting_on_cleanup_also_waits_for_a_launch_past_its_bound() {
+        let mut model = super::BoardModel::from_domain(&crate::domain::DomainState::new(), None);
+        model.begin_quit_after_cleanup();
+        assert!(model.quit_after_cleanup_due(), "nothing runs: quit");
+        model.begin_bulk_dispatch(super::BulkDispatchRun::new(
+            crate::dispatch::LaunchBatch::new(1),
+            1,
+        ));
+        model.quit_after_cleanup =
+            Some(std::time::Instant::now() - std::time::Duration::from_secs(1));
+        assert!(
+            !model.quit_after_cleanup_due(),
+            "the bound never cuts a launch short"
+        );
+        model.take_bulk_dispatch();
+        assert!(model.quit_after_cleanup_due());
+        model.begin_replies(super::ReplyRun {
+            batch: crate::dispatch::ReplyBatch::default(),
+            closing: false,
+        });
+        assert!(!model.quit_after_cleanup_due(), "nor a reply on its way");
+    }
+
     use super::*;
     use crate::domain::ProvenanceOrigin;
     use crate::ui::input::BoardIntent;

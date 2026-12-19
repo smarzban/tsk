@@ -16,6 +16,7 @@ use ratatui::backend::Backend;
 use ratatui::layout::{Position, Rect};
 use ratatui::Terminal;
 
+use super::worker_hub::{WorkerHub, WorkerWaker};
 use super::{board_background_step, mouse_intent_target};
 use super::{
     board_idle_tick, board_key_intent, board_mouse_click_intent_after_focus, board_paste_intent,
@@ -66,6 +67,8 @@ pub(crate) struct SessionEnv {
     pub(crate) rex_here: dispatch::rex::RexHere,
     /// `TSK_NO_UPDATE_CHECK`: the session never polls the release check.
     pub(crate) update_opt_out: bool,
+    /// Wakes the session's loop when work its hosts run off the event loop lands.
+    pub(crate) waker: WorkerWaker,
 }
 
 impl SessionEnv {
@@ -74,6 +77,7 @@ impl SessionEnv {
             host_kind: HostKind::detect(),
             rex_here: HostKind::rex_here(),
             update_opt_out: crate::update::opt_out(),
+            waker: WorkerWaker::none(),
         }
     }
 
@@ -82,6 +86,7 @@ impl SessionEnv {
         SystemDispatchHost::in_state_dir(store.path())
             .on(self.host_kind)
             .in_rex(self.rex_here.clone())
+            .waking(self.waker.clone())
     }
 }
 
@@ -140,6 +145,8 @@ pub(crate) struct BoardSession {
     /// A left press whose row text becomes the drag's copy origin once the next frame paints.
     pending_copy_origin: Option<u16>,
     clipboard: Box<dyn FnMut(&str) -> bool>,
+    /// Where background work says it landed.
+    hub: WorkerHub,
     /// Frames painted, for tests and benches.
     pub(crate) redraws: u64,
 }
@@ -150,12 +157,15 @@ impl BoardSession {
         domain: DomainState,
         mut model: BoardModel,
         quick_capture: bool,
-        env: SessionEnv,
+        mut env: SessionEnv,
         area: Rect,
     ) -> Self {
         if env.update_opt_out {
             model.set_update_check(None);
         }
+        let hub = WorkerHub::new();
+        env.waker = hub.waker();
+        model.attach_worker_waker(hub.waker());
         // `load_board` just read the store, so seed the watch from that snapshot: the first
         // idle tick must not immediately re-merge what is already loaded.
         let store_watch = StoreWatch::seeded(&store);
@@ -178,6 +188,7 @@ impl BoardSession {
             age_repaint_at: None,
             pending_copy_origin: None,
             clipboard: Box::new(crate::ui::text_select::copy_to_clipboard),
+            hub,
             redraws: 0,
         }
     }
@@ -216,9 +227,9 @@ impl BoardSession {
         W: Write,
         E: BoardEvents,
     {
-        // Landers for cleanups, merges, and marked-set dispatches act on their own; while one
-        // is in flight every frame paints, as before this loop learned to skip frames.
-        if self.model.background_busy() {
+        // Work off the event loop says when it lands; a turn with nothing landed paints nothing
+        // for it, however much is still in flight.
+        if !self.hub.drain().is_empty() {
             self.mark_dirty();
         }
         // Apply completed branch discovery and cleanup checks only on the board thread,
@@ -737,6 +748,7 @@ mod tests {
 
     use super::super::tests::NoCursorReplyBackend;
     use super::*;
+    use crate::app::worker_hub::WorkerEvent;
     use crate::domain::{ProvenanceOrigin, TaskScope};
     use crate::ui::mouse::enable_terminal_input_on;
     use crate::ui::text_select::TextSelection;
@@ -1031,6 +1043,38 @@ mod tests {
         let expected = selection_text(&painted, &copyable, &TextSelection::new(from, to))
             .expect("the selection covers text");
         assert_eq!(*h.copied.borrow(), vec![expected]);
+    }
+
+    #[test]
+    fn work_in_flight_paints_only_when_the_hub_says_it_landed() {
+        let mut h = Harness::new("hub", &TITLES);
+        h.step();
+        let redraws = h.session.redraws;
+        // A marked-set dispatch whose one launch has not landed: work in flight.
+        h.session
+            .model
+            .begin_bulk_dispatch(crate::ui::board::BulkDispatchRun::new(
+                crate::dispatch::LaunchBatch::new(1),
+                1,
+            ));
+        for _ in 0..50 {
+            assert_eq!(h.step(), Step::Continue);
+        }
+        assert_eq!(
+            h.session.redraws, redraws,
+            "nothing landed, so nothing paints"
+        );
+
+        let waker = h.session.env.waker.clone();
+        std::thread::spawn(move || waker.wake(WorkerEvent::Launch))
+            .join()
+            .expect("worker");
+        h.step();
+        assert_eq!(h.session.redraws, redraws + 1, "a landing paints once");
+        for _ in 0..10 {
+            h.step();
+        }
+        assert_eq!(h.session.redraws, redraws + 1);
     }
 
     #[test]

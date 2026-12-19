@@ -8,6 +8,7 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use crate::agents::{AgentProfiles, MergeMethod, RenderContext};
+use crate::app::worker_hub::{WorkerEvent, WorkerWaker};
 use crate::domain::{AgentHost, Dispatch, DomainState, HumanStatus, Task, TaskScope};
 
 mod host;
@@ -1080,6 +1081,142 @@ pub trait DispatchHost {
         checks.finish(check_git_projects(projects, self));
         checks
     }
+    /// Inspect each planned dispatch for a cleanup card, off the event loop where the host can.
+    /// The default inspects every one before returning (test hosts).
+    fn begin_cleanup_inspections(
+        &mut self,
+        plans: Vec<CleanupPlanRow>,
+        host_kind: HostKind,
+    ) -> InspectionBatch
+    where
+        Self: Sized,
+    {
+        let batch = InspectionBatch::new(plans.len());
+        for (index, plan) in plans.iter().enumerate() {
+            batch.land(index, inspect_planned(plan, host_kind, self));
+        }
+        batch
+    }
+    /// Send each reply or closing message to its running agent, off the event loop where the
+    /// host can. The default sends every one before returning (test hosts).
+    fn begin_replies(&mut self, jobs: Vec<ReplyJob>) -> ReplyBatch
+    where
+        Self: Sized,
+    {
+        let batch = ReplyBatch::default();
+        batch.finish(run_reply_jobs(&jobs, self));
+        batch
+    }
+}
+
+/// One message owed to a running agent, with what sending it needs, so it can be sent off the
+/// board's event loop.
+#[derive(Debug, Clone)]
+pub struct ReplyJob {
+    /// The task as saved by the change that closed its record.
+    pub task: Task,
+    /// What the start route found before that save; `None` asks right before sending.
+    pub check: Option<AgentCheck>,
+    pub message: ClosingMessage,
+    /// The status the status-row line names: `started` or `ready`.
+    pub status: &'static str,
+    pub host_kind: HostKind,
+}
+
+/// How one [`ReplyJob`] went.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReplyOutcome {
+    pub status: &'static str,
+    pub assignee: String,
+    pub message: ClosingMessage,
+    pub delivery: Delivery,
+}
+
+/// Send each job in order; a job with nothing to send (no live dispatch) has no outcome.
+pub fn run_reply_jobs(jobs: &[ReplyJob], host: &mut impl DispatchHost) -> Vec<ReplyOutcome> {
+    jobs.iter()
+        .filter_map(|job| {
+            let assignee = job.task.agent_assignee()?.to_string();
+            let check = match &job.check {
+                Some(check) => check.clone(),
+                None => start_route_checked(&job.task, crate::domain::OWNER, job.host_kind, host).1,
+            };
+            let text = job.message.text.as_deref();
+            let delivery = deliver_reply(&job.task, &check, job.message.label, text, host)?;
+            Some(ReplyOutcome {
+                status: job.status,
+                assignee,
+                message: job.message.clone(),
+                delivery,
+            })
+        })
+        .collect()
+}
+
+/// A cleanup card's inspections running off the event loop, one slot per planned dispatch.
+#[derive(Debug, Clone, Default)]
+pub struct InspectionBatch(std::sync::Arc<std::sync::Mutex<InspectionSlots>>);
+
+#[derive(Debug, Default)]
+struct InspectionSlots {
+    results: Vec<Option<Result<CleanupPreview, CleanupError>>>,
+    waker: WorkerWaker,
+}
+
+impl InspectionBatch {
+    pub fn new(plans: usize) -> Self {
+        let batch = Self::default();
+        batch.slots().results = vec![None; plans];
+        batch
+    }
+
+    fn slots(&self) -> std::sync::MutexGuard<'_, InspectionSlots> {
+        self.0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Wake the board through `waker` whenever an inspection lands.
+    pub fn wake_with(&self, waker: WorkerWaker) {
+        self.slots().waker = waker;
+    }
+
+    pub fn land(&self, index: usize, result: Result<CleanupPreview, CleanupError>) {
+        let waker = {
+            let mut slots = self.slots();
+            if let Some(slot) = slots.results.get_mut(index) {
+                *slot = Some(result);
+            }
+            slots.waker.clone()
+        };
+        waker.wake(WorkerEvent::CleanupInspected);
+    }
+
+    /// Every inspection, in plan order, once all have landed.
+    pub fn results(&self) -> Option<Vec<Result<CleanupPreview, CleanupError>>> {
+        self.slots().results.iter().cloned().collect()
+    }
+}
+
+/// Deliveries running off the event loop, filled in once every one is sent.
+#[derive(Debug, Clone, Default)]
+pub struct ReplyBatch(std::sync::Arc<std::sync::Mutex<Option<Vec<ReplyOutcome>>>>);
+
+impl ReplyBatch {
+    pub fn finish(&self, outcomes: Vec<ReplyOutcome>) {
+        *self
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(outcomes);
+    }
+
+    /// The outcomes once every delivery ran.
+    pub fn take(&self) -> Option<Vec<ReplyOutcome>> {
+        self.0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take()
+    }
 }
 
 /// The outcomes of a bulk launch, landing in launch order while the launches run.
@@ -1126,6 +1263,12 @@ impl LaunchBatch {
     /// Outcomes already handed to the board.
     pub fn taken(&self) -> usize {
         self.state().taken
+    }
+
+    /// Every launch has landed, taken or not: a host that launches inline.
+    pub fn all_landed(&self) -> bool {
+        let state = self.state();
+        state.taken + state.landed.len() >= state.total
     }
 
     /// Every launch has landed and been taken.
@@ -1176,6 +1319,8 @@ pub struct SystemDispatchHost {
     /// Set for the length of one batch dispatch or bulk cleanup: what it learned of each
     /// repository once.
     probes: Option<RepoProbeCache>,
+    /// Tells the board that work this host runs off its event loop landed.
+    waker: WorkerWaker,
 }
 
 /// [`SystemDispatchHost::merged`].
@@ -1194,7 +1339,14 @@ impl SystemDispatchHost {
             merged: MergedPrs::default(),
             delete_on_merge: std::sync::Arc::default(),
             probes: None,
+            waker: WorkerWaker::none(),
         }
+    }
+
+    /// Wake the board through `waker` whenever work this host runs off its event loop lands.
+    pub fn waking(mut self, waker: WorkerWaker) -> Self {
+        self.waker = waker;
+        self
     }
 
     /// A clone for one batch, sharing a fresh [`RepoProbeCache`].
@@ -1624,6 +1776,7 @@ impl DispatchHost for SystemDispatchHost {
         let check = MergeCheck::default();
         let job = check.clone();
         let (project, dispatch) = (project.to_path_buf(), dispatch.clone());
+        let waker = self.waker.clone();
         std::thread::spawn(move || {
             let fetched = crate::git_base::fetch_remote(&project, &remote);
             let failure = fetched.err().map(|reason| (remote, reason));
@@ -1637,6 +1790,7 @@ impl DispatchHost for SystemDispatchHost {
                     unreachable_remote: None,
                 },
             });
+            waker.wake(WorkerEvent::MergeCheck);
         });
         Some(check)
     }
@@ -1819,17 +1973,22 @@ impl DispatchHost for SystemDispatchHost {
         }
         let (job, mut host) = (probe.clone(), self.clone());
         let (project, branch) = (project.to_path_buf(), branch.to_string());
-        std::thread::spawn(move || job.complete(pr::probe(&mut host, &project, &branch)));
+        std::thread::spawn(move || {
+            job.complete(pr::probe(&mut host, &project, &branch));
+            host.waker.wake(WorkerEvent::PullRequest);
+        });
         probe
     }
 
     fn begin_merges(&mut self, job: pr::MergeJob, rows: Vec<MergeRow>, method: MergeMethod) {
         let mut host = self.clone();
+        job.wake_with(self.waker.clone());
         std::thread::spawn(move || pr::run_merge_job(&job, &rows, method, &mut host));
     }
 
     fn begin_cleanup(&mut self, job: CleanupJob, plan: Vec<CleanupPlanRow>, host_kind: HostKind) {
         let host = self.for_batch();
+        job.wake_with(self.waker.clone());
         std::thread::spawn(move || {
             let rows = (0..plan.len()).collect::<Vec<_>>();
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -2216,6 +2375,7 @@ impl DispatchHost for SystemDispatchHost {
         let host = self.for_batch();
         let batch = LaunchBatch::new(jobs.len());
         let landing = batch.clone();
+        let waker = self.waker.clone();
         std::thread::spawn(move || {
             per_repository(
                 jobs,
@@ -2229,6 +2389,7 @@ impl DispatchHost for SystemDispatchHost {
                         Err(DispatchError::Host("launch failed unexpectedly".into()))
                     });
                     landing.land(job, outcome);
+                    waker.wake(WorkerEvent::Launch);
                 },
             );
         });
@@ -2241,8 +2402,54 @@ impl DispatchHost for SystemDispatchHost {
         let mut host = self.clone();
         std::thread::spawn(move || {
             finishing.finish(check_git_projects(projects, &mut host));
+            host.waker.wake(WorkerEvent::DispatchChecks);
         });
         checks
+    }
+
+    fn begin_cleanup_inspections(
+        &mut self,
+        plans: Vec<CleanupPlanRow>,
+        host_kind: HostKind,
+    ) -> InspectionBatch {
+        let host = self.for_batch();
+        let batch = InspectionBatch::new(plans.len());
+        batch.wake_with(self.waker.clone());
+        let landing = batch.clone();
+        std::thread::spawn(move || {
+            per_repository(
+                plans.into_iter().enumerate().collect(),
+                |(_, plan)| plan.project.clone(),
+                &host,
+                |(index, plan), host| {
+                    // A panicking inspection still lands, or the card would wait on it forever.
+                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        inspect_planned(&plan, host_kind, host)
+                    }))
+                    .unwrap_or_else(|_| {
+                        Err(CleanupError::Host("inspection failed unexpectedly".into()))
+                    });
+                    landing.land(index, result);
+                },
+            );
+        });
+        batch
+    }
+
+    fn begin_replies(&mut self, jobs: Vec<ReplyJob>) -> ReplyBatch {
+        let batch = ReplyBatch::default();
+        let finishing = batch.clone();
+        let mut host = self.clone();
+        std::thread::spawn(move || {
+            // A panicking send still lands, with nothing sent, or quit would wait on it.
+            let outcomes = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                run_reply_jobs(&jobs, &mut host)
+            }))
+            .unwrap_or_default();
+            finishing.finish(outcomes);
+            host.waker.wake(WorkerEvent::Reply);
+        });
+        batch
     }
 }
 
@@ -3138,7 +3345,9 @@ pub fn cleanup_plan(
     })
 }
 
-fn inspect_planned(
+/// Inspect one planned dispatch for its cleanup card: what [`inspect_cleanup_cached_with_host`]
+/// does after planning, from owned data, so it can run off the event loop.
+pub fn inspect_planned(
     plan: &CleanupPlanRow,
     host_kind: HostKind,
     host: &mut impl DispatchHost,
@@ -3576,6 +3785,8 @@ struct CleanupJobState {
     cancelled: Vec<bool>,
     /// Every row's git and Herdr work has landed.
     settled: bool,
+    /// Told whenever a row moves or the job settles.
+    waker: WorkerWaker,
 }
 
 /// A board cleanup's host work running off the event loop, one slot per planned row. The
@@ -3646,12 +3857,21 @@ impl CleanupJob {
         })
     }
 
-    fn set(&self, index: usize, slot: CleanupSlot) {
+    /// Wake the board through `waker` whenever a row moves or the job settles.
+    pub fn wake_with(&self, waker: WorkerWaker) {
         if let Ok(mut state) = self.state.lock() {
+            state.waker = waker;
+        }
+    }
+
+    fn set(&self, index: usize, slot: CleanupSlot) {
+        let waker = self.state.lock().ok().map(|mut state| {
             if let Some(row) = state.rows.get_mut(index) {
                 *row = slot;
             }
-        }
+            state.waker.clone()
+        });
+        waker.inspect(|waker| waker.wake(WorkerEvent::CleanupRow));
     }
 
     pub fn start(&self, index: usize) {
@@ -3663,9 +3883,11 @@ impl CleanupJob {
     }
 
     pub fn settle(&self) {
-        if let Ok(mut state) = self.state.lock() {
+        let waker = self.state.lock().ok().map(|mut state| {
             state.settled = true;
-        }
+            state.waker.clone()
+        });
+        waker.inspect(|waker| waker.wake(WorkerEvent::CleanupRow));
     }
 
     /// Every row's slot and whether the job settled; `None` while the worker holds the lock.
@@ -3896,6 +4118,11 @@ pub enum ReleasedStart {
     Unrecorded(Box<DispatchResult>, String),
     /// The start itself failed: the task stays ready. The done stands.
     Failed(String),
+    /// Started, and the assignee's agent is launching off the board's event loop; its outcome
+    /// is reported when it lands.
+    Launching(String),
+    /// The launch failed after the task changed on the board: its status stays as set there.
+    LaunchFailed(String),
 }
 
 /// One task a completion released, and what its start did.
@@ -3997,26 +4224,150 @@ pub fn launch_released_with_host(
                 .map_err(|error| error.to_string())?;
             let launched =
                 launch_with_host(&eligible, None, host).map_err(|error| error.to_string())?;
-            commit_launch_with_status(state, eligible, launched, false)
-                .map_err(|error| error.to_string())
+            Ok((eligible, launched))
         });
-        let start = match launched {
-            Ok(result) => {
-                let _ = state.note_released_dispatch(id, after, started_revision);
-                ReleasedStart::Dispatched(Box::new(result))
-            }
-            Err(reason) => {
-                let _ = state.return_released_to_ready(id, started_revision);
-                ReleasedStart::BackToReady(reason)
-            }
-        };
-        released.push(Released {
+        let launch = ReleasedLaunch {
+            id,
             number,
             after,
-            start,
-        });
+            assignee: String::new(),
+            started_revision,
+        };
+        released.push(settle_released(state, &launch, launched));
     }
     released
+}
+
+/// A released task whose agent launches off the board's event loop: what recording its
+/// outcome needs once it lands ([`land_released`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReleasedLaunch {
+    pub id: Uuid,
+    pub number: u64,
+    /// The prerequisite whose completion released it.
+    pub after: u64,
+    pub assignee: String,
+    /// The task's revision right after the save that started it.
+    started_revision: Uuid,
+}
+
+/// Record a released launch's outcome on `state`: its dispatch, or the task back to ready.
+fn settle_released(
+    state: &mut DomainState,
+    launch: &ReleasedLaunch,
+    launched: Result<(EligibleDispatch, Launched), String>,
+) -> Released {
+    let committed = launched.and_then(|(eligible, launched)| {
+        commit_launch_with_status(state, eligible, launched, false)
+            .map_err(|error| error.to_string())
+    });
+    let start = match committed {
+        Ok(result) => {
+            let _ = state.note_released_dispatch(launch.id, launch.after, launch.started_revision);
+            ReleasedStart::Dispatched(Box::new(result))
+        }
+        Err(reason) => {
+            let _ = state.return_released_to_ready(launch.id, launch.started_revision);
+            ReleasedStart::BackToReady(reason)
+        }
+    };
+    Released {
+        number: launch.number,
+        after: launch.after,
+        start,
+    }
+}
+
+/// [`launch_released_with_host`] for the board: check each released task held for a launch
+/// here, and hand the launches to the host's background launcher. Returns the tasks that
+/// went back to ready at once, the launches in flight, and their batch. A host that launches
+/// inline has every outcome on the batch already; [`land_released`] records them.
+pub fn begin_released_launches(
+    state: &mut DomainState,
+    state_dir: &Path,
+    host_kind: HostKind,
+    host: &mut impl DispatchHost,
+) -> (Vec<Released>, Vec<ReleasedLaunch>, LaunchBatch) {
+    let profiles = ensure_platform_supported()
+        .map_err(|error| error.to_string())
+        .and_then(|()| AgentProfiles::load(state_dir).map_err(|error| error.to_string()));
+    let mut refused = Vec::new();
+    let mut launches = Vec::new();
+    let mut jobs = Vec::new();
+    for (id, after) in state.take_pending_launches() {
+        let Some((number, started_revision)) = state
+            .get(id)
+            .and_then(|task| Some((task.number?, task.revision)))
+        else {
+            continue;
+        };
+        let mut launch = ReleasedLaunch {
+            id,
+            number,
+            after,
+            assignee: String::new(),
+            started_revision,
+        };
+        let checked = profiles.clone().and_then(|profiles| {
+            check_task(state, id, &profiles, host_kind).map_err(|error| error.to_string())
+        });
+        match checked {
+            Ok(eligible) => {
+                launch.assignee = eligible.assignee.clone();
+                launches.push(launch);
+                jobs.push(eligible);
+            }
+            Err(reason) => refused.push(settle_released(state, &launch, Err(reason))),
+        }
+    }
+    let batch = if jobs.is_empty() {
+        LaunchBatch::new(0)
+    } else {
+        host.begin_launches(jobs)
+    };
+    (refused, launches, batch)
+}
+
+/// Record the released launches that landed on `state`, each against the task it started. The
+/// board stayed usable while they ran, so each lands against the task as it is now:
+///
+/// - launched: its dispatch is recorded, unless the task is gone or was dispatched elsewhere
+///   meanwhile, which reports the running agent as unrecorded;
+/// - failed: the task goes back to ready, unless a status was set on it meanwhile (or it is
+///   gone), which stays and reports the launch as failed.
+pub fn land_released(
+    state: &mut DomainState,
+    launches: &[ReleasedLaunch],
+    landed: Vec<(EligibleDispatch, Result<Launched, DispatchError>)>,
+) -> Vec<Released> {
+    landed
+        .into_iter()
+        .filter_map(|(job, outcome)| {
+            let launch = launches.iter().find(|launch| launch.id == job.id)?;
+            let current = state.get(job.id);
+            let gone = current.is_none_or(|task| task.soft_deleted);
+            let start = match outcome {
+                Ok(launched) if gone || current.is_some_and(|task| task.dispatch.is_some()) => {
+                    ReleasedStart::Unrecorded(
+                        Box::new(launch_result(job, launched)),
+                        "the task changed meanwhile".into(),
+                    )
+                }
+                Ok(launched) => return Some(settle_released(state, launch, Ok((job, launched)))),
+                Err(error)
+                    if gone || current.is_some_and(|task| job.status_touched_since(task)) =>
+                {
+                    ReleasedStart::LaunchFailed(error.to_string())
+                }
+                Err(error) => return Some(settle_released(state, launch, Err(error.to_string()))),
+            };
+            Some(Released {
+                number: launch.number,
+                after: launch.after,
+                start,
+            })
+        })
+        .collect()
 }
 
 /// Save `local` and start what its completions released: decided under the save's lock against
@@ -4034,34 +4385,65 @@ pub fn save_releasing_with_host(
     launch_blocked: Option<&'static str>,
     host: &mut impl DispatchHost,
 ) -> Result<Vec<Released>, crate::store::StoreError> {
+    let mut released =
+        save_releasing_planned(store, local, actor, host_kind, launch_blocked, host)?;
+    let launched = launch_released_with_host(local, store.path(), host_kind, host);
+    released.extend(save_released(store, local, launched));
+    released.sort_by_key(|released| released.number);
+    Ok(released)
+}
+
+/// The first save of [`save_releasing_with_host`]: the done and every start it released,
+/// decided under the save's lock. Launches stay held on `local`
+/// ([`DomainState::take_pending_launches`]).
+pub fn save_releasing_planned(
+    store: &crate::store::TaskStore,
+    local: &mut DomainState,
+    actor: &str,
+    host_kind: HostKind,
+    launch_blocked: Option<&'static str>,
+    host: &mut impl DispatchHost,
+) -> Result<Vec<Released>, crate::store::StoreError> {
     let completed = local.completed_ids();
-    let mut released = match store.reload_merge_save_then(local, |merged| {
+    match store.reload_merge_save_then(local, |merged| {
         plan_released_with_host(merged, actor, host_kind, launch_blocked, host)
     }) {
-        Ok(released) => released,
+        Ok(released) => Ok(released),
         Err(error) => {
             // The write failed after the merge decided: keep what Retry needs to decide again.
             local.restore_completed(completed);
-            return Err(error);
+            Err(error)
         }
-    };
-    let launched = launch_released_with_host(local, store.path(), host_kind, host);
-    if !launched.is_empty() {
-        let recorded = store.reload_merge_save(local);
-        released.extend(launched.into_iter().map(|mut released| {
+    }
+}
+
+/// Save the released launches recorded on `local`: each dispatch, or its task back to ready.
+/// A failed save leaves the done and the starts durable; each launch it lost is reported as
+/// [`ReleasedStart::Unrecorded`] and `local` reloads from disk.
+pub fn save_released(
+    store: &crate::store::TaskStore,
+    local: &mut DomainState,
+    launched: Vec<Released>,
+) -> Vec<Released> {
+    if launched.is_empty() {
+        return launched;
+    }
+    let recorded = store.reload_merge_save(local);
+    let launched = launched
+        .into_iter()
+        .map(|mut released| {
             if let Err(error) = &recorded {
                 released.start = unsaved(released.start, error);
             }
             released
-        }));
-        if recorded.is_err() {
-            if let Ok(fresh) = store.load() {
-                *local = fresh;
-            }
+        })
+        .collect();
+    if recorded.is_err() {
+        if let Ok(fresh) = store.load() {
+            *local = fresh;
         }
     }
-    released.sort_by_key(|released| released.number);
-    Ok(released)
+    launched
 }
 
 /// What a released launch's outcome means once the save after it failed: the done and the start
@@ -4138,6 +4520,10 @@ pub fn released_message(released: &[Released]) -> Option<String> {
                     result.assignee, result.record.worktree
                 ),
                 ReleasedStart::Failed(reason) => format!("T{number} stays ready: {reason}"),
+                ReleasedStart::Launching(assignee) => {
+                    format!("T{number} started · dispatching to @{assignee}…")
+                }
+                ReleasedStart::LaunchFailed(reason) => format!("T{number} not launched: {reason}"),
             }
         })
         .collect();
@@ -4520,6 +4906,12 @@ impl EligibleDispatch {
         &self.project
     }
 
+    /// The dispatch record the task held when it was checked: `None` for a first dispatch, the
+    /// record a relaunch replaces otherwise.
+    pub fn checked_dispatch(&self) -> Option<&Dispatch> {
+        self.task.dispatch.as_ref()
+    }
+
     /// Whether a human changed `current`'s status (or archived, deleted, restored it) since this
     /// check, judged from its history rather than the value: blocking and unblocking again
     /// counts. History rewritten under the snapshot (an undo) counts too.
@@ -4690,7 +5082,19 @@ pub fn check_task(
     profiles: &AgentProfiles,
     host_kind: HostKind,
 ) -> Result<EligibleDispatch, DispatchError> {
-    check_inner(state, id, profiles, false, host_kind, &mut |_| true)
+    check_task_again(state, id, profiles, false, host_kind)
+}
+
+/// [`check_task`] for a launch that may be a relaunch (`again`): the board's single dispatch,
+/// whose repository check runs with its launch off the event loop ([`launch_bulk_job`]).
+pub fn check_task_again(
+    state: &DomainState,
+    id: Uuid,
+    profiles: &AgentProfiles,
+    again: bool,
+    host_kind: HostKind,
+) -> Result<EligibleDispatch, DispatchError> {
+    check_inner(state, id, profiles, again, host_kind, &mut |_| true)
 }
 
 fn check_inner(
@@ -5430,7 +5834,12 @@ pub fn commit_launch_with_status(
     state
         .record_dispatch_with_status(eligible.id, launched.record.clone(), start)
         .map_err(|error| DispatchError::Store(error.to_string()))?;
-    Ok(DispatchResult {
+    Ok(launch_result(eligible, launched))
+}
+
+/// What a launch produced, recorded on its task or not.
+fn launch_result(eligible: EligibleDispatch, launched: Launched) -> DispatchResult {
+    DispatchResult {
         warning: launched.warning,
         number: eligible.number,
         title: eligible.task.title,
@@ -5438,7 +5847,7 @@ pub fn commit_launch_with_status(
         assignee: eligible.assignee,
         record: launched.record,
         undo: launched.undo,
-    })
+    }
 }
 
 /// Refuse dispatch where the launch cannot run: on Windows the launcher needs the stock
