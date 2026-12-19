@@ -449,6 +449,22 @@ fn managed_assets(binary: &Path, version: &str) -> io::Result<Vec<(&'static str,
                     .any(|entry| entry.as_str() == Some(platform))
             })
         });
+    for action in manifest["actions"]
+        .as_array_of_tables_mut()
+        .expect("embedded actions")
+        .iter_mut()
+    {
+        // The installed binary runs each action itself: no shell, PowerShell or script.
+        let flag = match action["id"].as_str() {
+            Some("open-board" | "open-board-windows") => "--open-board",
+            Some("quick-capture" | "quick-capture-windows") => "--open-capture",
+            other => return Err(error(format!("unknown embedded action {other:?}"))),
+        };
+        let mut command = Array::new();
+        command.push(path);
+        command.push(flag);
+        action["command"] = value(command);
+    }
     let mut command = Array::new();
     command.push(path);
     manifest["panes"]
@@ -456,56 +472,7 @@ fn managed_assets(binary: &Path, version: &str) -> io::Result<Vec<(&'static str,
         .unwrap()
         .get_mut(0)
         .unwrap()["command"] = value(command);
-    #[cfg(unix)]
-    {
-        let board = include_str!("../scripts/open-board.sh");
-        let quoted = format!("'{}'", path.replace('\'', "'\\''"));
-        let board = board
-            .lines()
-            .map(|line| {
-                if line.starts_with("plugin_bin=") {
-                    format!("plugin_bin={quoted}")
-                } else {
-                    line.to_string()
-                }
-            })
-            .collect::<Vec<_>>()
-            .join("\n")
-            + "\n";
-        Ok(vec![
-            ("herdr-plugin.toml", manifest.to_string()),
-            ("scripts/open-board.sh", board),
-            (
-                "scripts/open-capture.sh",
-                include_str!("../scripts/open-capture.sh").to_string(),
-            ),
-        ])
-    }
-    #[cfg(windows)]
-    {
-        let board = include_str!("../scripts/open-board.ps1");
-        let escaped = path.replace('\'', "''");
-        let board = board
-            .lines()
-            .map(|line| {
-                if line.starts_with("$pluginBin = ") {
-                    format!("$pluginBin = '{escaped}'")
-                } else {
-                    line.to_string()
-                }
-            })
-            .collect::<Vec<_>>()
-            .join("\n")
-            + "\n";
-        Ok(vec![
-            ("herdr-plugin.toml", manifest.to_string()),
-            ("scripts/open-board.ps1", board),
-            (
-                "scripts/open-capture.ps1",
-                include_str!("../scripts/open-capture.ps1").to_string(),
-            ),
-        ])
-    }
+    Ok(vec![("herdr-plugin.toml", manifest.to_string())])
 }
 fn no_symlink(path: &Path) -> io::Result<()> {
     match fs::symlink_metadata(path) {
@@ -985,42 +952,31 @@ fn run_at(
     })
 }
 
-#[cfg(unix)]
-fn cleanup_old(base: &Dir, current: &Dir, old: &Path) -> io::Result<()> {
-    cleanup_old_inner(base, current, old, &SHARED_ASSET_NAMES)
-}
+/// The asset names of a root `managed_assets` writes, in its order.
+const ASSET_NAMES: [&str; 1] = ["herdr-plugin.toml"];
 
-#[cfg(windows)]
-fn cleanup_old(base: &Dir, current: &Dir, old: &Path) -> io::Result<()> {
-    cleanup_old_inner(base, current, old, &WINDOWS_ASSET_NAMES)
-}
-
-/// The asset file names a platform writes, in the order `managed_assets` emits them.
-/// Used by `cleanup_old` to read and verify a stale registration before removing it.
+/// The asset names of a root from a tsk that still wrote launcher scripts, in the order it
+/// emitted them. Its content hash covers them in this order, so they never change.
 #[cfg(unix)]
-const SHARED_ASSET_NAMES: [&str; 3] = [
+const SCRIPT_ASSET_NAMES: [&str; 3] = [
     "herdr-plugin.toml",
     "scripts/open-board.sh",
     "scripts/open-capture.sh",
 ];
 
 #[cfg(windows)]
-const WINDOWS_ASSET_NAMES: [&str; 3] = [
+const SCRIPT_ASSET_NAMES: [&str; 3] = [
     "herdr-plugin.toml",
     "scripts/open-board.ps1",
     "scripts/open-capture.ps1",
 ];
 
-fn cleanup_old_inner(
-    base: &Dir,
-    current: &Dir,
-    old: &Path,
-    asset_names: &[&str],
-) -> io::Result<()> {
+/// Remove the previous registration's root once a new one is linked. Never a source checkout
+/// or another installation: only an intact generated root directly in this setup's pinned
+/// asset base, with its content hash matching its name.
+fn cleanup_old(base: &Dir, current: &Dir, old: &Path) -> io::Result<()> {
     base.validate()?;
     current.validate()?;
-    // Never remove a source checkout or another installation. Only an intact generated root
-    // directly in this setup's pinned asset base, with its content hash matching its name.
     let Some(name) = old.file_name() else {
         return Ok(());
     };
@@ -1043,17 +999,25 @@ fn cleanup_old_inner(
     if Some(name) == current.path.file_name() {
         return Ok(());
     }
-    let scripts = old.child(Path::new("scripts"), false)?;
+    // A root with a `scripts` directory came from a tsk that wrote launcher scripts.
+    let scripts = match old.child(Path::new("scripts"), false) {
+        Ok(dir) => Some(dir),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e),
+    };
+    let asset_names: &[&str] = if scripts.is_some() {
+        &SCRIPT_ASSET_NAMES
+    } else {
+        &ASSET_NAMES
+    };
+    let dir_of = |file: &str| match (&scripts, file.strip_prefix("scripts/")) {
+        (Some(scripts), Some(_)) => scripts,
+        _ => &old,
+    };
     let mut contents = Vec::new();
     for &file in asset_names {
-        let path = Path::new(file);
-        let dir = if file.starts_with("scripts/") {
-            &scripts
-        } else {
-            &old
-        };
-        let body = dir
-            .read(Path::new(path.file_name().unwrap()))?
+        let body = dir_of(file)
+            .read(Path::new(Path::new(file).file_name().unwrap()))?
             .ok_or_else(|| {
                 error(format!(
                     "stale asset missing: {}",
@@ -1071,15 +1035,11 @@ fn cleanup_old_inner(
     // Herdr 0.9 link replaces by plugin ID (online map insert, offline retain+push).
     // Do NOT unlink by ID here: that would remove the new registration too.
     for &file in asset_names {
-        let path = Path::new(file);
-        let dir = if path.parent().is_some_and(|p| p != Path::new("")) {
-            &scripts
-        } else {
-            &old
-        };
-        dir.remove(Path::new(path.file_name().unwrap()), false)?;
+        dir_of(file).remove(Path::new(Path::new(file).file_name().unwrap()), false)?;
     }
-    old.remove(Path::new("scripts"), true)?;
+    if scripts.is_some() {
+        old.remove(Path::new("scripts"), true)?;
+    }
     base.remove(Path::new(name), true)?;
     Ok(())
 }

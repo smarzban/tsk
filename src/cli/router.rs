@@ -28,6 +28,10 @@ pub enum Surface {
     Guide,
     FindBoardPane,
     FindBoardTab,
+    /// Internal: the Herdr plugin's open-board action, `tsk --open-board`.
+    OpenBoard,
+    /// Internal: the Herdr plugin's quick-capture action, `tsk --open-capture`.
+    OpenCapture,
     /// Internal: `tsk --name-agent <pane> <name>`, the detached helper `tsk dispatch` starts to
     /// name its agent once Herdr detects it.
     NameAgent,
@@ -96,6 +100,8 @@ pub fn route<S: AsRef<str>>(
             let surface = match arg {
                 "--find-board-pane" => Surface::FindBoardPane,
                 "--find-board-tab" => Surface::FindBoardTab,
+                "--open-board" => Surface::OpenBoard,
+                "--open-capture" => Surface::OpenCapture,
                 "--help" | "-h" => Surface::GlobalHelp,
                 "--version" | "-V" => Surface::Version,
                 _ => return Surface::Usage,
@@ -209,6 +215,25 @@ mod tests {
         );
         assert_eq!(
             route(["tsk", "--find-board-tab", "extra"], None),
+            Surface::Usage
+        );
+    }
+
+    #[test]
+    fn herdr_launcher_flags_route_only_alone_and_before_any_command() {
+        for (flag, surface) in [
+            ("--open-board", Surface::OpenBoard),
+            ("--open-capture", Surface::OpenCapture),
+        ] {
+            assert_eq!(route(["tsk", flag], None), surface);
+            // Quick capture's popup sets the capture mode, never the launcher's own route.
+            assert_eq!(route(["tsk", flag], Some("capture")), surface);
+            assert_eq!(route(["tsk", flag, "extra"], None), Surface::Usage);
+            assert_eq!(route(["tsk", flag, "--help"], None), Surface::Usage);
+            assert_eq!(route(["tsk", "add", "-t", flag], None), Surface::Add);
+        }
+        assert_eq!(
+            route(["tsk", "--open-board", "--open-capture"], None),
             Surface::Usage
         );
     }

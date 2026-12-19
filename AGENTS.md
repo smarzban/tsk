@@ -73,10 +73,10 @@ same PR, never leave them apart.
 | `src/save_recovery.rs` | retry or cancel of one failed save |
 | `src/fsperm.rs` | private file modes for the state directory |
 | `src/setup.rs`, `src/setup/`, `src/setup_agent.rs` | `tsk setup herdr`, `tsk setup rex` (`src/setup/rex.rs`, `src/setup/rex.lua`), agent skill install (`tsk-cli` and `tsk-coordinator`) |
-| `src/board_pane.rs` | `--find-board-pane` lookup for the launchers |
+| `src/board_pane.rs` | board pane lookup, and the installed plugin's launchers (`tsk --open-board`, `tsk --open-capture`) |
 | `src/guides.rs`, `src/announcements.rs`, `src/delivery.rs` | seeded notice tasks |
 | `src/update.rs` | release check, `tsk update` |
-| `scripts/open-board.sh`, `scripts/open-capture.sh`, `scripts/*.ps1` | Herdr launchers (embedded via `src/setup.rs`) |
+| `scripts/open-board.sh`, `scripts/open-capture.sh`, `scripts/*.ps1` | Herdr launchers for a source checkout's `herdr plugin link .`; `tsk setup herdr` registers the native flags instead |
 | `scripts/release.py`, `.github/workflows/release.yml`, `packaging/` | native packaging |
 | `site/` | landing page + Starlight docs (Astro), shell and PowerShell installers, `llms.txt`, `board-demo.js` |
 | `tests/` | integration tests, golden fixtures, `tests/packaging/` (Python) |
@@ -425,9 +425,14 @@ migration or design work they imply. What the behaviour *is* lives in the docs
 
 - `tsk setup herdr` registers embedded plugin assets from `src/setup.rs` using the stable
   invoked executable path, not a canonicalized Cellar path. Re-running does not duplicate
-  bindings; a noninteractive conflict aborts before writes. Herdr 0.9+ required.
+  bindings; a noninteractive conflict aborts before writes. Herdr 0.9+ required. The
+  registered manifest is the only asset: its actions run `<tsk> --open-board` and
+  `<tsk> --open-capture`. Cleanup still recognises and removes an intact root from a tsk
+  that wrote `scripts/`, so `SCRIPT_ASSET_NAMES` and their order never change.
 - `prefix+t` opens or focuses the board within the invoking workspace, across tabs.
-  `scripts/open-board.sh` scopes lookup with `HERDR_WORKSPACE_ID`, activates
+  `tsk --open-board` (`board_pane::plan_open_board`) and a checkout's
+  `scripts/open-board.{sh,ps1}` keep one contract, held call for call by
+  `tests/host_scripts.rs`. Each scopes lookup with `HERDR_WORKSPACE_ID`, activates
   `HERDR_TAB_ID` before creation, and anchors the split to `HERDR_PANE_ID` (Herdr rejects
   `--workspace` for split placement). It refuses missing context or a failed pane
   listing. On reuse call `herdr tab focus` before `plugin pane focus`; API `focused: true`
