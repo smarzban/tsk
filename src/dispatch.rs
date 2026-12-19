@@ -1081,6 +1081,81 @@ pub trait DispatchHost {
         checks.finish(check_git_projects(projects, self));
         checks
     }
+    /// Send each reply or closing message to its running agent, off the event loop where the
+    /// host can. The default sends every one before returning (test hosts).
+    fn begin_replies(&mut self, jobs: Vec<ReplyJob>) -> ReplyBatch
+    where
+        Self: Sized,
+    {
+        let batch = ReplyBatch::default();
+        batch.finish(run_reply_jobs(&jobs, self));
+        batch
+    }
+}
+
+/// One message owed to a running agent, with what sending it needs, so it can be sent off the
+/// board's event loop.
+#[derive(Debug, Clone)]
+pub struct ReplyJob {
+    /// The task as saved by the change that closed its record.
+    pub task: Task,
+    /// What the start route found before that save; `None` asks right before sending.
+    pub check: Option<AgentCheck>,
+    pub message: ClosingMessage,
+    /// The status the status-row line names: `started` or `ready`.
+    pub status: &'static str,
+    pub host_kind: HostKind,
+}
+
+/// How one [`ReplyJob`] went.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReplyOutcome {
+    pub status: &'static str,
+    pub assignee: String,
+    pub message: ClosingMessage,
+    pub delivery: Delivery,
+}
+
+/// Send each job in order; a job with nothing to send (no live dispatch) has no outcome.
+pub fn run_reply_jobs(jobs: &[ReplyJob], host: &mut impl DispatchHost) -> Vec<ReplyOutcome> {
+    jobs.iter()
+        .filter_map(|job| {
+            let assignee = job.task.agent_assignee()?.to_string();
+            let check = match &job.check {
+                Some(check) => check.clone(),
+                None => start_route_checked(&job.task, crate::domain::OWNER, job.host_kind, host).1,
+            };
+            let text = job.message.text.as_deref();
+            let delivery = deliver_reply(&job.task, &check, job.message.label, text, host)?;
+            Some(ReplyOutcome {
+                status: job.status,
+                assignee,
+                message: job.message.clone(),
+                delivery,
+            })
+        })
+        .collect()
+}
+
+/// Deliveries running off the event loop, filled in once every one is sent.
+#[derive(Debug, Clone, Default)]
+pub struct ReplyBatch(std::sync::Arc<std::sync::Mutex<Option<Vec<ReplyOutcome>>>>);
+
+impl ReplyBatch {
+    pub fn finish(&self, outcomes: Vec<ReplyOutcome>) {
+        *self
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(outcomes);
+    }
+
+    /// The outcomes once every delivery ran.
+    pub fn take(&self) -> Option<Vec<ReplyOutcome>> {
+        self.0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take()
+    }
 }
 
 /// The outcomes of a bulk launch, landing in launch order while the launches run.
@@ -2269,6 +2344,22 @@ impl DispatchHost for SystemDispatchHost {
             host.waker.wake(WorkerEvent::DispatchChecks);
         });
         checks
+    }
+
+    fn begin_replies(&mut self, jobs: Vec<ReplyJob>) -> ReplyBatch {
+        let batch = ReplyBatch::default();
+        let finishing = batch.clone();
+        let mut host = self.clone();
+        std::thread::spawn(move || {
+            // A panicking send still lands, with nothing sent, or quit would wait on it.
+            let outcomes = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                run_reply_jobs(&jobs, &mut host)
+            }))
+            .unwrap_or_default();
+            finishing.finish(outcomes);
+            host.waker.wake(WorkerEvent::Reply);
+        });
+        batch
     }
 }
 

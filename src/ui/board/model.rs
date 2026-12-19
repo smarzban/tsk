@@ -1457,6 +1457,9 @@ pub struct BoardModel {
     /// A bulk dispatch whose launches are still landing. One slot shared by the outer board and
     /// its project preview, so dropping or rebinding the preview never loses a running batch.
     pub(super) bulk_dispatch: SharedBulkDispatch,
+    /// Replies and closing messages still being sent to running agents, shared with the
+    /// project preview.
+    pub(super) replies: SharedReplies,
     /// Whether the armed delete originated from a non-empty marked set.
     pub(super) pending_delete_bulk: bool,
     /// Open project-picker or save-recovery presentation.
@@ -2010,6 +2013,18 @@ pub fn nothing_to_dispatch(skipped: &[(String, String)]) -> String {
 /// The running bulk dispatch slot, shared between a board and its project preview.
 #[derive(Debug, Clone, Default)]
 pub struct SharedBulkDispatch(std::rc::Rc<std::cell::RefCell<Option<BulkDispatchRun>>>);
+
+/// Deliveries to running agents in flight. `closing` deliveries are counted together on one
+/// line when there are several; a reply's is its own line.
+#[derive(Debug, Clone)]
+pub struct ReplyRun {
+    pub batch: crate::dispatch::ReplyBatch,
+    pub closing: bool,
+}
+
+/// The deliveries in flight, shared between a board and its project preview.
+#[derive(Debug, Clone, Default)]
+pub struct SharedReplies(Rc<std::cell::RefCell<Vec<ReplyRun>>>);
 
 impl SharedBulkDispatch {
     /// A dispatch is still landing.
@@ -2627,6 +2642,7 @@ impl BoardModel {
             block_card: None,
             row_reply: None,
             bulk_dispatch: SharedBulkDispatch::default(),
+            replies: SharedReplies::default(),
             pending_delete_bulk: false,
             popup: BoardPopup::None,
             project_picker: None,
@@ -3031,6 +3047,32 @@ impl BoardModel {
             .borrow()
             .as_ref()
             .is_some_and(BulkDispatchRun::marked_set)
+    }
+
+    /// Track deliveries sent off the event loop until they land; quit waits for them.
+    pub fn begin_replies(&mut self, run: ReplyRun) {
+        self.replies.0.borrow_mut().push(run);
+    }
+
+    /// A reply or closing message is still being sent.
+    pub fn replies_running(&self) -> bool {
+        !self.replies.0.borrow().is_empty()
+    }
+
+    /// The deliveries that landed since the last call, each with whether it was a closing one.
+    pub fn take_landed_replies(&mut self) -> Vec<(Vec<crate::dispatch::ReplyOutcome>, bool)> {
+        let mut landed = Vec::new();
+        self.replies
+            .0
+            .borrow_mut()
+            .retain(|run| match run.batch.take() {
+                Some(outcomes) => {
+                    landed.push((outcomes, run.closing));
+                    false
+                }
+                None => true,
+            });
+        landed
     }
 
     /// The running dispatch slot this board shares with its project preview, for a save that
@@ -3915,6 +3957,7 @@ impl BoardModel {
         right.selection_id = None;
         right.update_notice = self.update_notice.clone();
         right.bulk_dispatch = self.bulk_dispatch.clone();
+        right.replies = self.replies.clone();
         right.cleanup_run = self.cleanup_run.clone();
         right.attach_worker_waker(self.worker_waker.clone());
         right.seed_selection();
