@@ -370,10 +370,12 @@ mod tests {
 
     #[test]
     fn a_due_check_marks_its_start_on_its_own_thread_not_the_board() {
+        static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let dir = std::env::temp_dir().join(format!(
-            "tsk-update-mark-{}-{}",
+            "tsk-update-mark-{}-{}-{}",
             std::process::id(),
-            unix_now()
+            unix_now(),
+            SEQ.fetch_add(1, Ordering::SeqCst)
         ));
         fs::create_dir_all(&dir).expect("dir");
         let check = UpdateCheck::with_fetch(&dir, "0.6.0", held_fetch);

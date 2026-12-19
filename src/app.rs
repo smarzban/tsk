@@ -3094,8 +3094,9 @@ fn land_released_run(
         let recorded = dispatch::land_released(domain, &run.released, landed);
         let saved = dispatch::save_released(store, domain, recorded);
         model.sync_from_domain(domain);
+        // On the board that owns input, as every landing: a focused preview shows it there.
         if let Some(note) = report_released(&saved, name_agent) {
-            model.set_message(note);
+            model.input_target_mut().set_message(note);
         }
     }
     if !run.batch.finished() {
@@ -3681,7 +3682,7 @@ fn delivery_line(outcomes: &[dispatch::ReplyOutcome], closing: bool) -> Option<S
 fn land_replies(model: &mut BoardModel) {
     for (outcomes, closing) in model.take_landed_replies() {
         if let Some(line) = delivery_line(&outcomes, closing) {
-            model.set_message(line);
+            model.input_target_mut().set_message(line);
         }
     }
 }
@@ -20271,6 +20272,73 @@ mod quick_assign_tests {
                 message.contains("dispatched to @builder") && message.contains("back to ready"),
                 "{message}"
             );
+        }
+
+        /// A released launch fails after its task changed on the board: an edit still puts it
+        /// back to ready, a status set meanwhile stays, and the status row says which.
+        #[test]
+        fn a_released_launch_that_fails_after_an_edit_lands_against_the_task_as_it_is_now() {
+            for status_set in [false, true] {
+                let temp = Temp::new("released-edited", &["builder"]);
+                let (mut domain, mut model, ids) = board(&temp, &["first", "second"]);
+                assign(&mut domain, ids[1]);
+                temp.store.reload_merge_save(&mut domain).expect("save");
+                link(
+                    &temp,
+                    &mut domain,
+                    &mut model,
+                    ids[1],
+                    &[ids[0]],
+                    HumanStatus::Ready,
+                );
+                let second = number_of(&domain, ids[1]);
+                select(&mut domain, &mut model, ids[0]);
+                let mut host = deferred(&temp);
+                host.inner.fail_launch = Some("herdr refused".into());
+                let mut recovery = SaveRecovery::new();
+                let mut names = Vec::new();
+                step(
+                    &temp,
+                    &mut domain,
+                    &mut model,
+                    BoardIntent::Complete,
+                    &mut recovery,
+                    &mut host,
+                    &mut names,
+                );
+                assert!(model.bulk_dispatch_running());
+                // Meanwhile, on the board.
+                if status_set {
+                    domain
+                        .set_status(ids[1], HumanStatus::Blocked)
+                        .expect("block");
+                } else {
+                    let scope = domain.get(ids[1]).expect("task").scope.clone();
+                    domain
+                        .edit(ids[1], "second, renamed", None, scope, None)
+                        .expect("rename");
+                }
+                temp.store.reload_merge_save(&mut domain).expect("save");
+                model.sync_from_domain(&domain);
+
+                host.land_next();
+                land(&temp, &mut domain, &mut model, &mut recovery, &mut names);
+                let disk = temp.store.load().expect("load");
+                let message = model.message().expect("message").to_string();
+                if status_set {
+                    assert_eq!(status_of(&disk, ids[1]), HumanStatus::Blocked);
+                    assert!(
+                        message.contains(&format!("T{second} not launched: ")),
+                        "{message}"
+                    );
+                } else {
+                    assert_eq!(status_of(&disk, ids[1]), HumanStatus::Ready);
+                    assert!(
+                        message.contains(&format!("T{second} back to ready: ")),
+                        "{message}"
+                    );
+                }
+            }
         }
 
         /// The store cannot be read when a launch lands: the board stays up, the launch goes to

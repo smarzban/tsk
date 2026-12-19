@@ -2904,10 +2904,13 @@ impl BoardModel {
     }
 
     /// A quit that waited on cleanup may exit: the merges landed and the run finished, or its
-    /// bound passed.
+    /// bound passed. A launch or a reply the done started on the way never gets cut short by
+    /// that bound: an agent would lose its record, a reply its send.
     pub fn quit_after_cleanup_due(&self) -> bool {
         self.quit_after_cleanup.is_some_and(|deadline| {
-            (!self.cleanup_running() && !self.merge_running()) || Instant::now() >= deadline
+            ((!self.cleanup_running() && !self.merge_running()) || Instant::now() >= deadline)
+                && !self.bulk_dispatch_running()
+                && !self.replies_running()
         })
     }
 
@@ -8381,6 +8384,30 @@ pub(super) fn project_scope_option_label(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_quit_waiting_on_cleanup_also_waits_for_a_launch_past_its_bound() {
+        let mut model = super::BoardModel::from_domain(&crate::domain::DomainState::new(), None);
+        model.begin_quit_after_cleanup();
+        assert!(model.quit_after_cleanup_due(), "nothing runs: quit");
+        model.begin_bulk_dispatch(super::BulkDispatchRun::new(
+            crate::dispatch::LaunchBatch::new(1),
+            1,
+        ));
+        model.quit_after_cleanup =
+            Some(std::time::Instant::now() - std::time::Duration::from_secs(1));
+        assert!(
+            !model.quit_after_cleanup_due(),
+            "the bound never cuts a launch short"
+        );
+        model.take_bulk_dispatch();
+        assert!(model.quit_after_cleanup_due());
+        model.begin_replies(super::ReplyRun {
+            batch: crate::dispatch::ReplyBatch::default(),
+            closing: false,
+        });
+        assert!(!model.quit_after_cleanup_due(), "nor a reply on its way");
+    }
+
     use super::*;
     use crate::domain::ProvenanceOrigin;
     use crate::ui::input::BoardIntent;
