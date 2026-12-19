@@ -238,3 +238,58 @@ fn viewport_only_rows_match_deep_in_a_long_list_and_after_a_scrollbar_drag() {
         }
     }
 }
+
+/// The board loop paints a frame once and then waits for something to change, so one paint
+/// must settle it: a second paint of the same model, with whatever the first one recorded,
+/// paints the same cells and declares the same hits.
+#[test]
+fn one_paint_settles_every_surface() {
+    let mut domain = oracle_domain(120);
+    let script: Vec<(&str, Vec<BoardIntent>)> = vec![
+        ("first frame", vec![]),
+        ("down the list", vec![BoardIntent::SelectNext; 9]),
+        ("peek", vec![BoardIntent::PeekDetail]),
+        ("peek further down", vec![BoardIntent::SelectNext; 14]),
+        ("collapse", vec![BoardIntent::CollapseDetail]),
+        ("deep scroll", vec![BoardIntent::ListScrollTo(60)]),
+        ("back up", vec![BoardIntent::SelectPrev; 30]),
+        ("task page", vec![BoardIntent::OpenTaskPage]),
+        (
+            "page scroll",
+            vec![BoardIntent::PageScrollDown, BoardIntent::PageScrollDown],
+        ),
+        ("trail", vec![BoardIntent::ToggleTrail]),
+        (
+            "back to the list",
+            vec![BoardIntent::CloseLayer, BoardIntent::StageLeft],
+        ),
+        ("help", vec![BoardIntent::OpenHelp]),
+        ("help scrolled", vec![BoardIntent::HelpScrollDown; 5]),
+        ("close help", vec![BoardIntent::CloseHelp]),
+        ("palette", vec![BoardIntent::OpenCommandPalette]),
+        ("palette moved", vec![BoardIntent::CommandNext; 3]),
+        ("close palette", vec![BoardIntent::CloseCommandSurface]),
+        ("drawer", vec![BoardIntent::ToggleDoneDrawer]),
+        ("drawer list", vec![BoardIntent::SelectNext; 5]),
+        (
+            "desk",
+            vec![BoardIntent::SelectNavTab(crate::ui::queue::NavTab::Desk)],
+        ),
+    ];
+    for (width, height) in [(80, 24), (62, 30), (120, 40)] {
+        let mut model = BoardModel::from_domain(&domain, Some(PathBuf::from(REPO)));
+        model.set_clock(Some(std::time::SystemTime::now()));
+        for (what, intents) in &script {
+            for intent in intents.iter() {
+                let _ = apply_intent(&mut domain, &mut model, intent.clone(), None);
+            }
+            let (first, first_hits) = paint(&model, width, height);
+            let (second, second_hits) = paint(&model, width, height);
+            assert_eq!(
+                first, second,
+                "{what} at {width}x{height}: a second paint differs"
+            );
+            assert_eq!(first_hits, second_hits, "{what} at {width}x{height}: hits");
+        }
+    }
+}

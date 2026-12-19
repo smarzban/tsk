@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
@@ -8110,7 +8110,9 @@ fn fit_row_meta(
 }
 
 pub(crate) fn format_age(now: SystemTime, then: SystemTime) -> String {
-    let secs = now.duration_since(then).unwrap_or_default().as_secs();
+    let age = now.duration_since(then).unwrap_or_default();
+    let secs = age.as_secs();
+    note_age_change(age);
     if secs < 60 {
         format!("{secs}s")
     } else if secs < 3600 {
@@ -8119,6 +8121,88 @@ pub(crate) fn format_age(now: SystemTime, then: SystemTime) -> String {
         format!("{}h", secs / 3600)
     } else {
         format!("{}d", secs / 86400)
+    }
+}
+
+thread_local! {
+    /// The soonest moment an age painted since the last [`take_age_change`] reads differently.
+    static NEXT_AGE_CHANGE: std::cell::Cell<Option<std::time::Instant>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Record when `age`, as [`format_age`] prints it, next changes: the next second under a
+/// minute, the next whole minute under an hour, and so on.
+fn note_age_change(age: Duration) {
+    let secs = age.as_secs();
+    let unit = match secs {
+        0..60 => 1,
+        60..3600 => 60,
+        3600..86400 => 3600,
+        _ => 86400,
+    };
+    let next = Duration::from_secs((secs / unit + 1) * unit);
+    let at = std::time::Instant::now() + next.saturating_sub(age);
+    NEXT_AGE_CHANGE.with(|cell| {
+        if cell.get().is_none_or(|soonest| at < soonest) {
+            cell.set(Some(at));
+        }
+    });
+}
+
+/// Take the soonest moment a painted age changes, clearing it for the next frame. The board
+/// loop repaints an idle frame then, so `5s` keeps counting without a paint every tick.
+pub(crate) fn take_age_change() -> Option<std::time::Instant> {
+    NEXT_AGE_CHANGE.with(std::cell::Cell::take)
+}
+
+#[cfg(test)]
+mod age_change_tests {
+    use super::{format_age, take_age_change};
+    use std::time::{Duration, Instant, SystemTime};
+
+    /// How long after now the soonest painted age changes, after painting `ages`.
+    fn next_change(ages: &[Duration]) -> Duration {
+        let now = SystemTime::now();
+        let _ = take_age_change();
+        let start = Instant::now();
+        for age in ages {
+            format_age(now, now - *age);
+        }
+        take_age_change()
+            .expect("an age was painted")
+            .duration_since(start)
+    }
+
+    #[test]
+    fn a_painted_age_asks_for_a_frame_when_its_label_next_changes() {
+        let near = |got: Duration, want: Duration| {
+            let off = got.abs_diff(want);
+            assert!(off < Duration::from_millis(100), "{got:?} vs {want:?}");
+        };
+        near(
+            next_change(&[Duration::from_millis(5_250)]),
+            Duration::from_millis(750),
+        );
+        near(
+            next_change(&[Duration::from_secs(61)]),
+            Duration::from_secs(59),
+        );
+        near(
+            next_change(&[Duration::from_secs(3_600)]),
+            Duration::from_secs(3_600),
+        );
+        near(
+            next_change(&[Duration::from_secs(90_000)]),
+            Duration::from_secs(82_800),
+        );
+        // The soonest of several wins.
+        near(
+            next_change(&[Duration::from_secs(4_000), Duration::from_secs(125)]),
+            Duration::from_secs(55),
+        );
+        let _ = format_age(SystemTime::now(), SystemTime::now());
+        assert!(take_age_change().is_some());
+        assert!(take_age_change().is_none(), "taking clears it");
     }
 }
 

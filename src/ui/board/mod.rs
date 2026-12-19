@@ -27,6 +27,9 @@ pub use chrome::DELETE_NOTICE_UNDO;
 pub use cleanup_card::{CleanupChoice, CleanupOption, RowVerdict};
 pub use commands::{resolve_board_command, BoardCommand, CommandSurface};
 pub use dispatch_card::DispatchChoice;
+pub(crate) use draw::scratch_hit_map;
+#[cfg(test)]
+pub(crate) use draw::scratch_hit_maps;
 pub use draw::{board_hit_map, board_verb_items, draw_board};
 pub use launch_card::{LaunchChoice, LaunchPrompt};
 pub use model::{
