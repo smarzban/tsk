@@ -260,6 +260,7 @@ Palette **chain marked tasks in order** makes each marked task run after the one
 
 When the last prerequisite is done, each waiting **ready** task starts in the same save, and an assigned one [dispatches](/docs/dispatch/#dispatch). Review does not count as done. The status row says so, for example `T205 started · T202 done`. Waiting tasks in open, blocked, or review stay put.
 
+- On the board, the launch runs in the background: the status row reads `T205 started · dispatching to @claude… · T202 done`, then says how it went. Quitting waits for it.
 - A launch that fails puts the task back to ready and never blocks the done.
 - `ctrl+u` on the done reverts the statuses only. A launched agent keeps running.
 - Starting a waiting task yourself asks first: `Start anyway?`.
