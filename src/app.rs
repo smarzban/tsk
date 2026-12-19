@@ -3073,17 +3073,18 @@ fn with_released(message: String, note: Option<String>) -> String {
 }
 
 /// The board's single-task launch: `ctrl+s` on an assigned task never dispatched, `y` on the
-/// relaunch card (`again`), or the palette's **dispatch again**. Launches `target` through
-/// the real host and saves its record with `started`. A start that moved the status is
-/// undoable: `ctrl+u` restores the status and leaves the agent running. A refusal or a
-/// failed launch changes nothing and says why on the status row.
+/// relaunch card (`again`), or the palette's **dispatch again**. Checks `target` here, then
+/// launches it through the host off the event loop as a one-row run, which quit and every
+/// other dispatch wait for. When it lands its record is saved with `started`
+/// ([`land_bulk_dispatch_with_host`]); a start that moved the status is undoable: `ctrl+u`
+/// restores the status and leaves the agent running. A refusal or a failed launch changes
+/// nothing and says why on the status row.
 #[allow(clippy::too_many_arguments)]
 fn run_board_dispatch(
     store: &TaskStore,
     domain: &mut DomainState,
     model: &mut BoardModel,
     save_recovery: &mut SaveRecovery<DomainState>,
-    baseline: DomainState,
     target: Option<uuid::Uuid>,
     again: bool,
     host_kind: HostKind,
@@ -3092,7 +3093,10 @@ fn run_board_dispatch(
 ) {
     model.clear_marks();
     if model.bulk_dispatch_running() {
-        model.set_message(format!("{BULK_DISPATCH_RUNNING} · wait for it to finish"));
+        model.set_message(format!(
+            "{} · wait for it to finish",
+            dispatch_running(model)
+        ));
         return;
     }
     let Some(target) = target else {
@@ -3120,32 +3124,41 @@ fn run_board_dispatch(
             return;
         }
     };
-    let previous = domain.get(target).map(|task| task.status);
-    match dispatch::run_with_host(domain, target, &profiles, again, host_kind, host) {
-        Ok(result) => {
-            if let Some(previous) = previous.filter(|status| *status != HumanStatus::Started) {
-                if let Err(error) = domain.push_start_undo(target, previous) {
-                    model.set_message(error.to_string());
-                }
-            }
-            if let Err(error) = store.reload_merge_save(domain) {
-                fail_board_save(domain, model, save_recovery, baseline, error.to_string());
-                return;
-            }
-            if let Some(naming) = result.naming.clone() {
-                name_agent(naming);
-            }
-            model.sync_from_domain(domain);
-            let mut message = format!("dispatched T{} to @{}", result.number, result.assignee);
-            if let Some(warning) = result.warning {
-                message.push_str(" · ");
-                message.push_str(&warning);
-            }
-            model.set_message(message);
-            record_notice_dismissals_without_blocking_persist(store, domain);
+    let previous = domain
+        .get(target)
+        .map(|task| task.status)
+        .filter(|status| *status != HumanStatus::Started);
+    let eligible = match dispatch::check_task_again(domain, target, &profiles, again, host_kind) {
+        Ok(eligible) => eligible,
+        Err(DispatchError::NoAssignee) => {
+            model.set_message(dispatch::BOARD_NO_ASSIGNEE);
+            return;
         }
-        Err(DispatchError::NoAssignee) => model.set_message(dispatch::BOARD_NO_ASSIGNEE),
-        Err(error) => model.set_message(error.to_string()),
+        Err(error) => {
+            model.set_message(error.to_string());
+            return;
+        }
+    };
+    let single = crate::ui::board::SingleDispatch {
+        identifier: format!("T{}", eligible.number),
+        assignee: eligible.assignee.clone(),
+        previous,
+    };
+    let run =
+        crate::ui::board::BulkDispatchRun::single(host.begin_launches(vec![eligible]), single);
+    model.set_message(run.message());
+    model.begin_bulk_dispatch(run);
+    // A host that launched inline has the outcome ready now. Its errors are save failures,
+    // which went to save recovery.
+    let _ = land_bulk_dispatch_with_host(store, domain, model, save_recovery, name_agent);
+}
+
+/// What is still landing, for a refusal that waits on it.
+fn dispatch_running(model: &BoardModel) -> &'static str {
+    if model.single_dispatch_running() {
+        DISPATCH_RUNNING
+    } else {
+        BULK_DISPATCH_RUNNING
     }
 }
 
@@ -3335,7 +3348,6 @@ fn route_board_start(
                 domain,
                 model,
                 save_recovery,
-                baseline.clone(),
                 Some(target),
                 false,
                 host_kind,
@@ -3808,6 +3820,8 @@ impl PlainStart {
 }
 
 const BULK_DISPATCH_RUNNING: &str = "a bulk dispatch is still running";
+/// [`BULK_DISPATCH_RUNNING`] for one cursor task's launch.
+const DISPATCH_RUNNING: &str = "a dispatch is still running";
 
 /// Why a marked task is skipped: the single-task refusal, in the card's short words.
 fn bulk_dispatch_skip_reason(error: &DispatchError) -> String {
@@ -3866,7 +3880,10 @@ fn open_bulk_start_card(
     host: &mut impl DispatchHost,
 ) -> bool {
     if model.bulk_dispatch_running() {
-        model.set_message(format!("{BULK_DISPATCH_RUNNING} · wait for it to finish"));
+        model.set_message(format!(
+            "{} · wait for it to finish",
+            dispatch_running(model)
+        ));
         return true;
     }
     if model.cleanup_running() {
@@ -4002,7 +4019,6 @@ fn start_bulk_dispatch(
             domain,
             model,
             save_recovery,
-            baseline,
             Some(relaunch.task_id),
             true,
             host_kind,
@@ -4178,7 +4194,8 @@ pub fn land_bulk_dispatch_with_host(
                     ));
                     continue;
                 }
-                Some(task) if task.dispatch.is_some() => {
+                // A relaunch replaces the record it was checked against, and only that one.
+                Some(task) if task.dispatch.as_ref() != job.checked_dispatch() => {
                     run.failed.push((
                         identifier,
                         format!(
@@ -4195,16 +4212,29 @@ pub fn land_bulk_dispatch_with_host(
                 Some(_) => None,
             };
             let task_id = job.id;
+            let moved_from = run
+                .single
+                .as_ref()
+                .and_then(|single| single.previous)
+                .filter(|_| kept_status.is_none());
             match dispatch::commit_launch_with_status(domain, job, launched, kept_status.is_none())
             {
-                Ok(result) => run.pending.push(crate::ui::board::PendingLaunch {
-                    task_id,
-                    identifier,
-                    assignee: result.assignee,
-                    record: result.record,
-                    naming: result.naming,
-                    kept_status: kept_status.map(str::to_string),
-                }),
+                Ok(result) => {
+                    // The cursor task's start is undoable, in the same save as its record.
+                    if let Some(previous) = moved_from {
+                        if let Err(error) = domain.push_start_undo(task_id, previous) {
+                            run.warnings.push(error.to_string());
+                        }
+                    }
+                    run.pending.push(crate::ui::board::PendingLaunch {
+                        task_id,
+                        identifier,
+                        assignee: result.assignee,
+                        record: result.record,
+                        naming: result.naming,
+                        kept_status: kept_status.map(str::to_string),
+                    });
+                }
                 Err(error) => run.failed.push((identifier, error.to_string())),
             }
         }
@@ -4247,7 +4277,8 @@ fn load_baseline(store: &TaskStore, model: &mut BoardModel) -> io::Result<Option
         Ok(baseline) => Ok(Some(baseline)),
         Err(error) if model.bulk_dispatch_running() => {
             model.set_message(format!(
-                "can't read the task store: {error} · nothing changed · {BULK_DISPATCH_RUNNING}"
+                "can't read the task store: {error} · nothing changed · {}",
+                dispatch_running(model)
             ));
             Ok(None)
         }
@@ -4398,7 +4429,10 @@ fn handle_board_intent_with_host(
     }
     // Quitting mid-run would leave launched agents without their records.
     if quit_requested && model.bulk_dispatch_running() {
-        model.set_message(format!("{BULK_DISPATCH_RUNNING} · quit when it finishes"));
+        model.set_message(format!(
+            "{} · quit when it finishes",
+            dispatch_running(model)
+        ));
         return Ok(false);
     }
     // A running cleanup finishes its git and Herdr steps before the board exits (bounded), so
@@ -4431,7 +4465,10 @@ fn handle_board_intent_with_host(
     ) && !save_recovery.is_pending()
         && model.bulk_dispatch_running()
     {
-        model.set_message(format!("{BULK_DISPATCH_RUNNING} · wait for it to finish"));
+        model.set_message(format!(
+            "{} · wait for it to finish",
+            dispatch_running(model)
+        ));
         return Ok(false);
     }
 
@@ -4691,7 +4728,6 @@ fn handle_board_intent_with_host(
             domain,
             model,
             save_recovery,
-            baseline,
             dispatch_target,
             true,
             host_kind,
@@ -4908,15 +4944,15 @@ fn handle_board_intent_with_host(
                     }
                 }
                 dispatch::StartRoute::Dispatch => {
-                    let Some(baseline) = load_baseline(store, model)? else {
+                    // The launch lands on a fresh read; an unreadable store refuses it here.
+                    if load_baseline(store, model)?.is_none() {
                         return Ok(false);
-                    };
+                    }
                     run_board_dispatch(
                         store,
                         domain,
                         model,
                         save_recovery,
-                        baseline,
                         Some(target),
                         false,
                         host_kind,
@@ -19656,6 +19692,212 @@ mod quick_assign_tests {
                 assert_eq!(saved(&temp, *id).status, HumanStatus::Started);
             }
             assert_eq!(names.len(), 2);
+        }
+
+        /// One ready task, assigned and selected, on a saved board.
+        fn one_assigned(label: &str) -> (Temp, DomainState, BoardModel, uuid::Uuid) {
+            let temp = Temp::new(label, &["builder"]);
+            let (mut domain, mut model, ids) = board(&temp, &["single job"]);
+            assign(&mut domain, ids[0]);
+            temp.store.reload_merge_save(&mut domain).expect("save");
+            domain
+                .set_status(ids[0], HumanStatus::Ready)
+                .expect("ready");
+            temp.store.reload_merge_save(&mut domain).expect("save");
+            model.sync_from_domain(&domain);
+            select(&mut domain, &mut model, ids[0]);
+            (temp, domain, model, ids[0])
+        }
+
+        /// `ctrl+s` on one assigned task returns before its launch lands: the task is not started
+        /// and quit waits. Once it lands, the record and `started` save together, and `ctrl+u`
+        /// restores the status while the agent keeps its record.
+        #[test]
+        fn a_single_dispatch_lands_after_ctrl_s_returns_and_its_start_stays_undoable() {
+            let (temp, mut domain, mut model, id) = one_assigned("single-held");
+            let mut host = deferred(&temp);
+            let mut recovery = SaveRecovery::new();
+            let mut names = Vec::new();
+            let intent = ctrl_s(&model);
+            step(
+                &temp,
+                &mut domain,
+                &mut model,
+                intent,
+                &mut recovery,
+                &mut host,
+                &mut names,
+            );
+            let identifier = number(&domain, id);
+            assert_eq!(
+                model.message(),
+                Some(format!("dispatching {identifier} to @builder…").as_str())
+            );
+            assert!(model.bulk_dispatch_running());
+            assert_eq!(
+                saved(&temp, id).status,
+                HumanStatus::Ready,
+                "nothing landed"
+            );
+            assert!(saved(&temp, id).dispatch.is_none());
+            assert_eq!(
+                host.git_calls, 0,
+                "the repository check runs with the launch"
+            );
+
+            assert!(
+                !step(
+                    &temp,
+                    &mut domain,
+                    &mut model,
+                    BoardIntent::Quit,
+                    &mut recovery,
+                    &mut host,
+                    &mut names,
+                ),
+                "quit waits for the launch"
+            );
+            assert_eq!(
+                model.message(),
+                Some("a dispatch is still running · quit when it finishes")
+            );
+
+            host.land_next();
+            land(&temp, &mut domain, &mut model, &mut recovery, &mut names);
+            assert!(!model.bulk_dispatch_running());
+            assert_eq!(
+                model.message(),
+                Some(format!("dispatched {identifier} to @builder").as_str())
+            );
+            let task = saved(&temp, id);
+            assert_eq!(task.status, HumanStatus::Started);
+            assert!(task.dispatch.is_some());
+            assert_eq!(
+                names.len(),
+                1,
+                "the agent is named once its record is saved"
+            );
+            assert!(matches!(domain.last_undo(), Some(UndoEntry::Start { .. })));
+
+            let undo = key(&model, KeyCode::Char('u'), KeyModifiers::CONTROL);
+            step(
+                &temp,
+                &mut domain,
+                &mut model,
+                undo,
+                &mut recovery,
+                &mut host,
+                &mut names,
+            );
+            let task = saved(&temp, id);
+            assert_eq!(task.status, HumanStatus::Ready);
+            assert!(task.dispatch.is_some(), "the agent keeps its record");
+        }
+
+        /// The production handoff for one task: its launch runs on the launch thread, never the
+        /// board's, and the board loop's background step records it.
+        #[test]
+        fn a_single_dispatch_launches_off_the_board_thread() {
+            struct HeldHost {
+                release: std::sync::mpsc::Receiver<()>,
+            }
+            impl DispatchHost for HeldHost {
+                fn is_git_repo(&mut self, _: &Path) -> Result<bool, String> {
+                    Ok(true)
+                }
+                fn resolve_base(&mut self, _: &Path) -> Result<String, String> {
+                    Ok("main".into())
+                }
+                fn create_worktree(
+                    &mut self,
+                    _: &Path,
+                    branch: &str,
+                    _: Option<&str>,
+                    _: &str,
+                ) -> Result<CreatedWorktree, String> {
+                    self.release.recv().expect("released");
+                    Ok(CreatedWorktree {
+                        path: format!("/tmp/{branch}").into(),
+                        branch: branch.into(),
+                        workspace_id: "w9".into(),
+                        root_pane_id: "w9:p1".into(),
+                    })
+                }
+                fn root_pane(&mut self, _: &str) -> Result<String, crate::dispatch::RootPaneError> {
+                    Ok("w9:p1".into())
+                }
+                fn run_in_pane(&mut self, _: &str, _: &str) -> Result<(), String> {
+                    Ok(())
+                }
+            }
+            /// Panics on any git or host work on the board thread.
+            struct ThreadedHost {
+                release: Option<std::sync::mpsc::Receiver<()>>,
+            }
+            impl DispatchHost for ThreadedHost {
+                fn is_git_repo(&mut self, _: &Path) -> Result<bool, String> {
+                    panic!("the repository check never runs on the board thread")
+                }
+                fn create_worktree(
+                    &mut self,
+                    _: &Path,
+                    _: &str,
+                    _: Option<&str>,
+                    _: &str,
+                ) -> Result<CreatedWorktree, String> {
+                    panic!("launches never run on the board thread")
+                }
+                fn root_pane(&mut self, _: &str) -> Result<String, crate::dispatch::RootPaneError> {
+                    unreachable!()
+                }
+                fn run_in_pane(&mut self, _: &str, _: &str) -> Result<(), String> {
+                    unreachable!()
+                }
+                fn begin_launches(&mut self, jobs: Vec<EligibleDispatch>) -> LaunchBatch {
+                    let release = self.release.take().expect("one batch");
+                    crate::dispatch::spawn_launches(jobs, move || HeldHost { release })
+                }
+            }
+
+            let (temp, mut domain, mut model, id) = one_assigned("single-thread");
+            let (release, held) = std::sync::mpsc::channel();
+            let mut host = ThreadedHost {
+                release: Some(held),
+            };
+            let mut recovery = SaveRecovery::new();
+            let mut names = Vec::new();
+            let intent = ctrl_s(&model);
+            step(
+                &temp,
+                &mut domain,
+                &mut model,
+                intent,
+                &mut recovery,
+                &mut host,
+                &mut names,
+            );
+            assert!(model.bulk_dispatch_running(), "ctrl+s returned while held");
+            release.send(()).expect("release");
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while model.bulk_dispatch_running() {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the launch never landed"
+                );
+                super::super::board_background_step(
+                    &temp.store,
+                    &mut domain,
+                    &mut model,
+                    &mut recovery,
+                    HostKind::Herdr,
+                    &mut host,
+                    &mut |naming| names.push(naming),
+                )
+                .expect("background step");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            assert_eq!(saved(&temp, id).status, HumanStatus::Started);
+            assert!(matches!(domain.last_undo(), Some(UndoEntry::Start { .. })));
         }
 
         /// The store cannot be read when a launch lands: the board stays up, the launch goes to

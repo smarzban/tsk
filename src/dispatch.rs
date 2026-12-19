@@ -4553,6 +4553,12 @@ impl EligibleDispatch {
         &self.project
     }
 
+    /// The dispatch record the task held when it was checked: `None` for a first dispatch, the
+    /// record a relaunch replaces otherwise.
+    pub fn checked_dispatch(&self) -> Option<&Dispatch> {
+        self.task.dispatch.as_ref()
+    }
+
     /// Whether a human changed `current`'s status (or archived, deleted, restored it) since this
     /// check, judged from its history rather than the value: blocking and unblocking again
     /// counts. History rewritten under the snapshot (an undo) counts too.
@@ -4723,7 +4729,19 @@ pub fn check_task(
     profiles: &AgentProfiles,
     host_kind: HostKind,
 ) -> Result<EligibleDispatch, DispatchError> {
-    check_inner(state, id, profiles, false, host_kind, &mut |_| true)
+    check_task_again(state, id, profiles, false, host_kind)
+}
+
+/// [`check_task`] for a launch that may be a relaunch (`again`): the board's single dispatch,
+/// whose repository check runs with its launch off the event loop ([`launch_bulk_job`]).
+pub fn check_task_again(
+    state: &DomainState,
+    id: Uuid,
+    profiles: &AgentProfiles,
+    again: bool,
+    host_kind: HostKind,
+) -> Result<EligibleDispatch, DispatchError> {
+    check_inner(state, id, profiles, again, host_kind, &mut |_| true)
 }
 
 fn check_inner(
