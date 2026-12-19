@@ -42,7 +42,7 @@ agent). `tsk checks T12 set 1=passed 2=failed` only on a review that is on you.
    `--due`: `YYYY-MM-DD`. `tsk edit T205 --after T12` holds T205 until T12 is done.
 8. Add steps only when the user asks. One call: `tsk add -t "…" --step "…" --after T12 --status ready`.
 9. **Many tasks:** `cat plan.json | tsk add`, items linked by `"ref"` and `"after": ["@ref"]`; on
-   exit 1, resend it whole (saved ones come back `existing`). `tsk status|edit|archive T12 T205 …`
+   exit 1, resend it whole (saved ones read `existing`). `tsk status|edit|archive T12 T205 …`
    is one save.
 
 ## Reading the board
@@ -65,7 +65,7 @@ Many rows: `--format tsv` (no `--json`), `--limit`, `--offset`.
 | Exit | Meaning | Do |
 | --- | --- | --- |
 | 0 | done, or already true | verify from the write's `--json` receipt |
-| 1 | refused; a plan saved its valid items | fix the cause; resend a plan whole |
+| 1 | refused; a plan saved its valid items | fix the cause, retry only what refused |
 | 2 | usage error, nothing saved | fix the command; read its `hint:` |
 | 3 | store error, write indeterminate | `tsk list --all --json`; redo what is missing |
 
