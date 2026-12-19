@@ -599,6 +599,78 @@ pub(super) struct BoardForm {
     pub(super) notes_width: std::cell::Cell<usize>,
 }
 
+/// A memoized preview page: see [`BoardModel::preview_task_form`].
+#[derive(Debug, Clone)]
+struct PreviewForm {
+    snapshot: u64,
+    task: Uuid,
+    agent_names: Vec<String>,
+    form: BoardForm,
+    /// Pages built since the board opened, for tests.
+    builds: u64,
+}
+
+impl BoardModel {
+    /// The page a fresh session on `task` opens, for the wide split's read-only preview.
+    ///
+    /// Building one scans every task and canonicalizes project paths, so the first build for
+    /// a snapshot and task is kept and each frame paints a copy of it: the copy starts with
+    /// the scroll and layout cells a fresh page has, whatever the last frame recorded.
+    pub(super) fn preview_task_form(&self, task: &Task) -> BoardForm {
+        let snapshot = self.snapshot.id();
+        let mut memo = self.preview_form.borrow_mut();
+        let fresh = memo.as_ref().is_some_and(|memo| {
+            memo.snapshot == snapshot
+                && memo.task == task.id
+                && memo.agent_names == self.agent_names
+        });
+        if !fresh {
+            let builds = memo.as_ref().map_or(0, |memo| memo.builds) + 1;
+            *memo = Some(PreviewForm {
+                builds,
+                snapshot,
+                task: task.id,
+                agent_names: self.agent_names.clone(),
+                form: BoardForm::task(
+                    task,
+                    self.this_repo.as_deref(),
+                    self.snapshot.tasks(),
+                    CaptureField::Title,
+                    self.snapshot.archived_projects(),
+                    &self.agent_names,
+                ),
+            });
+        }
+        let form = memo.as_ref().expect("preview form").form.clone();
+        #[cfg(debug_assertions)]
+        {
+            let built = BoardForm::task(
+                task,
+                self.this_repo.as_deref(),
+                self.snapshot.tasks(),
+                CaptureField::Title,
+                self.snapshot.archived_projects(),
+                &self.agent_names,
+            );
+            debug_assert_eq!(
+                format!("{form:?}"),
+                format!("{built:?}"),
+                "stale preview page"
+            );
+        }
+        form
+    }
+
+    /// Preview pages built so far.
+    #[cfg(test)]
+    pub(super) fn preview_form_builds(&self) -> u64 {
+        self.preview_form
+            .borrow()
+            .as_ref()
+            .map_or(0, |memo| memo.builds)
+    }
+}
+
 impl BoardForm {
     pub(super) fn task(
         task: &Task,
@@ -1167,6 +1239,9 @@ pub struct BoardModel {
     pub(super) snapshot: Arc<BoardSnapshot>,
     /// The last queue view and visible rows, reused while their inputs are unchanged.
     view_cache: DerivedViewCache,
+    /// The wide split's preview page for the selected task, as a fresh page session would
+    /// open it, keyed by the snapshot, the task, and the agent names it was built from.
+    preview_form: std::cell::RefCell<Option<PreviewForm>>,
     /// Person names removed from the assignee picker, from the store.
     pub(super) hidden_assignees: BTreeSet<String>,
     /// Defined profile names loaded once for this session.
@@ -2363,6 +2438,7 @@ impl BoardModel {
             clock: None,
             snapshot,
             view_cache: DerivedViewCache::default(),
+            preview_form: std::cell::RefCell::new(None),
             hidden_assignees: BTreeSet::new(),
             agent_names: Vec::new(),
             this_repo: this_repo.clone(),
