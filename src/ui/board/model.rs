@@ -10121,4 +10121,264 @@ mod tests {
             "under project focus a save outside the scope must not pin an invisible row,              and must keep instead of jumping to the first row"
         );
     }
+
+    fn sample_cleanup_prompt(task_id: Uuid) -> CleanupPrompt {
+        CleanupPrompt::single(CleanupRow {
+            task_id,
+            number: 1,
+            worktree: "/tmp/wt".to_string(),
+            branch: "tsk/t1-demo".to_string(),
+            base: "main".to_string(),
+            dirty: false,
+            dirty_files: Vec::new(),
+            checked_out_elsewhere: false,
+            branch_merged: true,
+            workspace_exists: true,
+            warning: None,
+            base_available: true,
+            merge_check: None,
+            inspected: None,
+            check_failed: false,
+            unreachable_remote: None,
+            pr: CleanupPr::default(),
+        })
+    }
+
+    fn sample_dispatch_prompt() -> DispatchPrompt {
+        DispatchPrompt::start_anyway(StartAnywayPrompt {
+            waiting: vec!["T1 runs after T2 (started)".to_string()],
+            intent: BoardIntent::SetStatus(HumanStatus::Started),
+        })
+    }
+
+    #[test]
+    fn characterisation_cleanup_dispatch_launch_across_save_recovery() {
+        let mut domain = DomainState::new();
+        let id = create(&mut domain, "modal task", project(REPO_A));
+
+        for resolution in [SaveResolution::Retried, SaveResolution::Cancelled] {
+            // CleanupConfirm
+            let mut model = BoardModel::from_domain(&domain, Some(PathBuf::from(REPO_A)));
+            model.begin_cleanup_prompt(sample_cleanup_prompt(id));
+            assert_eq!(model.input_mode(), BoardInputMode::CleanupConfirm);
+            model.begin_save_recovery("disk full");
+            assert_eq!(model.input_mode(), BoardInputMode::SaveRecovery);
+            assert_eq!(model.popup(), BoardPopup::SaveRecovery);
+            assert!(model.cleanup_prompt().is_some());
+            model.end_save_recovery(resolution);
+            // Legacy overwrote `popup` to SaveRecovery then cleared it to None, leaving the
+            // payload `Some(...)` (so `draw.rs` still painted it while keys hit Normal).
+            assert_eq!(model.popup(), BoardPopup::None);
+            assert_eq!(model.input_mode(), BoardInputMode::Normal);
+            assert!(model.cleanup_prompt().is_some());
+
+            // DispatchConfirm
+            let mut model = BoardModel::from_domain(&domain, Some(PathBuf::from(REPO_A)));
+            model.begin_dispatch_prompt(sample_dispatch_prompt());
+            assert_eq!(model.input_mode(), BoardInputMode::DispatchConfirm);
+            model.begin_save_recovery("disk full");
+            assert_eq!(model.input_mode(), BoardInputMode::SaveRecovery);
+            assert!(model.dispatch_prompt().is_some());
+            model.end_save_recovery(resolution);
+            assert_eq!(model.popup(), BoardPopup::None);
+            assert_eq!(model.input_mode(), BoardInputMode::Normal);
+            assert!(model.dispatch_prompt().is_some());
+
+            // LaunchCard
+            let mut model = BoardModel::from_domain(&domain, Some(PathBuf::from(REPO_A)));
+            model.launch_card = Some(super::super::launch_card::LaunchPrompt::new(
+                PathBuf::from(REPO_A),
+                None,
+            ));
+            model.popup = BoardPopup::LaunchCard;
+            assert_eq!(model.input_mode(), BoardInputMode::LaunchCard);
+            model.begin_save_recovery("disk full");
+            assert_eq!(model.input_mode(), BoardInputMode::SaveRecovery);
+            assert!(model.launch_card().is_some());
+            model.end_save_recovery(resolution);
+            assert_eq!(model.popup(), BoardPopup::None);
+            assert_eq!(model.input_mode(), BoardInputMode::Normal);
+            assert!(model.launch_card().is_some());
+        }
+
+        // Proxy save recovery behaves identically to Retried on exit.
+        let mut model = BoardModel::from_domain(&domain, Some(PathBuf::from(REPO_A)));
+        model.begin_cleanup_prompt(sample_cleanup_prompt(id));
+        model.begin_proxy_save_recovery("background failure");
+        assert!(model.shows_save_recovery_proxy());
+        assert_eq!(model.input_mode(), BoardInputMode::SaveRecovery);
+        model.end_proxy_save_recovery();
+        assert!(!model.shows_save_recovery_proxy());
+        assert_eq!(model.popup(), BoardPopup::None);
+        assert_eq!(model.input_mode(), BoardInputMode::Normal);
+        assert!(model.cleanup_prompt().is_some());
+    }
+
+    #[test]
+    fn characterisation_project_picker_survives_save_recovery_and_proxy() {
+        let mut domain = DomainState::new();
+        create(&mut domain, "picker task", project(REPO_A));
+        let mut model = BoardModel::from_domain(&domain, Some(PathBuf::from(REPO_A)));
+        super::super::apply::apply_intent(
+            &mut domain,
+            &mut model,
+            BoardIntent::OpenProjectSelector,
+            None,
+        )
+        .expect("open project picker");
+        assert_eq!(model.input_mode(), BoardInputMode::ProjectPicker);
+        assert_eq!(model.popup(), BoardPopup::ProjectPicker);
+
+        for proxy in [false, true] {
+            if proxy {
+                model.begin_proxy_save_recovery("bg failure");
+            } else {
+                model.begin_save_recovery("disk full");
+            }
+            assert_eq!(model.input_mode(), BoardInputMode::SaveRecovery);
+            assert_eq!(model.popup(), BoardPopup::SaveRecovery);
+            assert!(model.project_picker.is_some());
+            if proxy {
+                model.end_proxy_save_recovery();
+            } else {
+                model.end_save_recovery(SaveResolution::Cancelled);
+            }
+            // Legacy cleared `popup` to None while `project_picker` stayed Some, so
+            // `input_mode()` returned ProjectPicker even though `popup()` was None.
+            assert_eq!(model.input_mode(), BoardInputMode::ProjectPicker);
+            assert_eq!(model.popup(), BoardPopup::None);
+            assert!(model.project_picker.is_some());
+        }
+    }
+
+    #[test]
+    fn characterisation_block_card_reraises_on_cancel_and_help_layering() {
+        let mut domain = DomainState::new();
+        let id = create(&mut domain, "blocked candidate", project(REPO_A));
+        let mut model = BoardModel::from_domain(&domain, Some(PathBuf::from(REPO_A)));
+        super::super::block::open_block_card(&mut model, vec![id]);
+        assert_eq!(model.input_mode(), BoardInputMode::BlockCard);
+        super::super::block::confirm_block_card(&mut domain, &mut model).expect("stage block");
+        assert!(model.block_card().is_some_and(super::super::block::BlockCard::is_pending));
+
+        model.begin_save_recovery("disk full");
+        assert_eq!(model.input_mode(), BoardInputMode::SaveRecovery);
+        model.end_save_recovery(SaveResolution::Cancelled);
+        assert_eq!(model.input_mode(), BoardInputMode::BlockCard);
+        assert_eq!(model.popup(), BoardPopup::BlockCard);
+        assert!(model.block_card().is_some());
+        assert!(!model.block_card().unwrap().is_pending());
+
+        // Help over SaveRecovery closes nothing and returns to SaveRecovery.
+        model.begin_save_recovery("disk full");
+        super::super::apply::apply_intent(&mut domain, &mut model, BoardIntent::OpenHelp, None)
+            .expect("open help over recovery");
+        assert_eq!(model.input_mode(), BoardInputMode::Help);
+        assert_eq!(model.popup(), BoardPopup::SaveRecovery);
+        super::super::apply::apply_intent(&mut domain, &mut model, BoardIntent::CloseHelp, None)
+            .expect("close help over recovery");
+        assert_eq!(model.input_mode(), BoardInputMode::SaveRecovery);
+        model.end_save_recovery(SaveResolution::Retried);
+
+        // Help over ProjectPicker and LaunchCard preserves the card underneath.
+        let mut picker_model = BoardModel::from_domain(&domain, Some(PathBuf::from(REPO_A)));
+        super::super::apply::apply_intent(
+            &mut domain,
+            &mut picker_model,
+            BoardIntent::OpenProjectSelector,
+            None,
+        )
+        .expect("open picker");
+        super::super::apply::apply_intent(
+            &mut domain,
+            &mut picker_model,
+            BoardIntent::OpenHelp,
+            None,
+        )
+        .expect("open help over picker");
+        assert_eq!(picker_model.input_mode(), BoardInputMode::Help);
+        assert_eq!(picker_model.popup(), BoardPopup::ProjectPicker);
+        super::super::apply::apply_intent(
+            &mut domain,
+            &mut picker_model,
+            BoardIntent::CloseHelp,
+            None,
+        )
+        .expect("close help over picker");
+        assert_eq!(picker_model.input_mode(), BoardInputMode::ProjectPicker);
+
+        let mut launch_model = BoardModel::from_domain(&domain, Some(PathBuf::from(REPO_A)));
+        launch_model.launch_card = Some(super::super::launch_card::LaunchPrompt::new(
+            PathBuf::from(REPO_A),
+            None,
+        ));
+        launch_model.popup = BoardPopup::LaunchCard;
+        super::super::apply::apply_intent(
+            &mut domain,
+            &mut launch_model,
+            BoardIntent::OpenHelp,
+            None,
+        )
+        .expect("open help over launch");
+        assert_eq!(launch_model.input_mode(), BoardInputMode::Help);
+        assert_eq!(launch_model.popup(), BoardPopup::LaunchCard);
+        launch_model.close_help();
+        assert_eq!(launch_model.input_mode(), BoardInputMode::LaunchCard);
+
+        // Help over CleanupConfirm closes the cleanup card.
+        let mut cleanup_model = BoardModel::from_domain(&domain, Some(PathBuf::from(REPO_A)));
+        cleanup_model.begin_cleanup_prompt(sample_cleanup_prompt(id));
+        super::super::apply::apply_intent(
+            &mut domain,
+            &mut cleanup_model,
+            BoardIntent::OpenHelp,
+            None,
+        )
+        .expect("open help over cleanup");
+        assert_eq!(cleanup_model.input_mode(), BoardInputMode::Help);
+        assert_eq!(cleanup_model.popup(), BoardPopup::None);
+        assert!(cleanup_model.cleanup_prompt().is_none());
+    }
+
+    #[test]
+    fn characterisation_has_unsaved_work_under_help_search_and_list_picker() {
+        let mut domain = DomainState::new();
+        let id = create(&mut domain, "clean page task", project(REPO_A));
+        let mut model = BoardModel::from_domain(&domain, Some(PathBuf::from(REPO_A)));
+        model.selection_id = Some(id);
+        super::super::apply::apply_intent(
+            &mut domain,
+            &mut model,
+            BoardIntent::OpenTaskPage,
+            None,
+        )
+        .expect("open clean task page");
+        assert_eq!(model.input_mode(), BoardInputMode::TaskPage);
+        assert!(!model.has_unsaved_work());
+
+        // Help directly over clean TaskPage reads clean.
+        super::super::apply::apply_intent(&mut domain, &mut model, BoardIntent::OpenHelp, None)
+            .expect("open help");
+        assert!(!model.has_unsaved_work());
+        model.close_help();
+
+        // Search directly over clean TaskPage reads clean.
+        super::super::apply::apply_intent(&mut domain, &mut model, BoardIntent::FocusSearch, None)
+            .expect("focus search");
+        assert!(!model.has_unsaved_work());
+
+        // Help over Search over clean TaskPage unwraps only once (legacy reads Search -> unsaved).
+        super::super::apply::apply_intent(&mut domain, &mut model, BoardIntent::OpenHelp, None)
+            .expect("open help over search");
+        assert!(model.has_unsaved_work());
+        model.close_help();
+        super::super::apply::apply_intent(&mut domain, &mut model, BoardIntent::PinSearch, None)
+            .expect("pin search");
+        assert!(!model.has_unsaved_work());
+
+        // ListPicker over clean TaskPage reads as unsaved.
+        model.open_assignee_picker(vec![id], None);
+        assert_eq!(model.input_mode(), BoardInputMode::ListPicker);
+        assert!(model.has_unsaved_work());
+    }
 }
