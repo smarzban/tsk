@@ -90,7 +90,7 @@ fn a_gone_registration_is_reported_on_stderr_even_when_the_relink_fails() {
     );
 }
 #[test]
-fn bare_path_install_materializes_capture_and_version_without_printing_the_root() {
+fn bare_path_install_registers_native_actions_and_version_without_printing_the_root() {
     let h = host();
     let output = ok(h.run(""));
     let root = h.linked();
@@ -99,36 +99,53 @@ fn bare_path_install_materializes_capture_and_version_without_printing_the_root(
         "the content-addressed root is not user-facing on success: {output}"
     );
     assert!(output.contains("Shortcuts:      prefix+t board, prefix+a quick capture"));
-    assert_eq!(
-        fs::read(root.join("scripts/open-capture.sh")).unwrap(),
-        include_bytes!("../scripts/open-capture.sh")
+    assert!(
+        !root.join("scripts").exists(),
+        "no launcher scripts are written"
     );
-    let capture = std::process::Command::new("bash")
-        .arg(root.join("scripts/open-capture.sh"))
-        .env("HERDR_BIN_PATH", h.bin.join("herdr"))
-        .env("FIXTURE", &h.root)
-        .output()
-        .unwrap();
-    assert!(capture.status.success());
-    assert!(h.calls().contains("plugin pane open --plugin herdr-tsk --entrypoint board --placement popup --width 80 --height 15 --focus --env TSK_MODE=capture"));
     let doc = fs::read_to_string(root.join("herdr-plugin.toml"))
         .unwrap()
         .parse::<toml_edit::DocumentMut>()
         .unwrap();
     let actions = doc["actions"].as_array_of_tables().unwrap();
     assert_eq!(actions.len(), 2);
-    for (id, script) in [
-        ("open-board", "scripts/open-board.sh"),
-        ("quick-capture", "scripts/open-capture.sh"),
+    let installed = h.bin.join("tsk");
+    for (id, flag, expected) in [
+        (
+            "open-board",
+            "--open-board",
+            "pane list --workspace w0\ntab focus w0:t1\nplugin pane open --plugin herdr-tsk --entrypoint board --placement split --target-pane w0:p1 --focus\n",
+        ),
+        (
+            "quick-capture",
+            "--open-capture",
+            "plugin pane open --plugin herdr-tsk --entrypoint board --placement popup --width 80 --height 15 --focus --env TSK_MODE=capture\n",
+        ),
     ] {
         let action = actions
             .iter()
             .find(|a| a["id"].as_str() == Some(id))
             .unwrap();
-        let command = action["command"].as_array().unwrap();
-        assert_eq!(command.len(), 2);
-        assert_eq!(command.get(0).unwrap().as_str(), Some("bash"));
-        assert_eq!(command.get(1).unwrap().as_str(), Some(script));
+        let command: Vec<_> = action["command"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry.as_str().unwrap())
+            .collect();
+        assert_eq!(command, [installed.to_str().unwrap(), flag]);
+        // Run the registered action as Herdr would, against the fixture's herdr.
+        fs::remove_file(h.root.join("calls")).unwrap();
+        let ran = std::process::Command::new(command[0])
+            .args(&command[1..])
+            .env("HERDR_BIN_PATH", h.bin.join("herdr"))
+            .env("FIXTURE", &h.root)
+            .env("HERDR_WORKSPACE_ID", "w0")
+            .env("HERDR_TAB_ID", "w0:t1")
+            .env("HERDR_PANE_ID", "w0:p1")
+            .output()
+            .unwrap();
+        assert!(ran.status.success(), "{id}: {ran:?}");
+        assert_eq!(h.calls(), expected, "{id}");
     }
     assert_eq!(doc["version"].as_str(), Some(env!("CARGO_PKG_VERSION")));
     let (major, minor, patch) = tsk_tui::setup::MIN_HERDR_VERSION;
@@ -138,7 +155,7 @@ fn bare_path_install_materializes_capture_and_version_without_printing_the_root(
     );
     assert_eq!(
         doc["panes"].as_array_of_tables().unwrap().get(0).unwrap()["command"][0].as_str(),
-        h.bin.join("tsk").to_str()
+        installed.to_str()
     );
 }
 #[test]
@@ -298,7 +315,7 @@ fn argv0_mismatch_is_refused_without_registration() {
 }
 #[test]
 fn symlinked_assets_and_lock_are_refused() {
-    for which in ["asset", "scripts", "root", "base", "lock"] {
+    for which in ["asset", "root", "base", "lock"] {
         let h = host();
         let outside = h.root.join("outside");
         match which {
@@ -314,8 +331,7 @@ fn symlinked_assets_and_lock_are_refused() {
                 ok(h.run(""));
                 let root = h.linked();
                 let target = match which {
-                    "asset" => root.join("scripts/open-capture.sh"),
-                    "scripts" => root.join("scripts"),
+                    "asset" => root.join("herdr-plugin.toml"),
                     "root" => root.clone(),
                     _ => root.parent().unwrap().to_path_buf(),
                 };
@@ -609,7 +625,7 @@ fn contention_refuses_but_killed_owner_does_not_leave_a_stale_lock() {
 fn modified_asset_error_names_file() {
     let h = host();
     ok(h.run(""));
-    let path = h.linked().join("scripts/open-board.sh");
+    let path = h.linked().join("herdr-plugin.toml");
     fs::write(&path, "broken").unwrap();
     let output = h.run("");
     assert!(!output.status.success());

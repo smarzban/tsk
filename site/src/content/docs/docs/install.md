@@ -230,7 +230,7 @@ Done. Run tsk in a project directory to open the board.
 - **Your own keys:** a plugin command you already bound to another key keeps it. Setup does not add the default shortcut beside it.
 - **Reruns:** running setup again updates the registration without duplicating bindings.
 - **Binary path:** setup records the `tsk` you ran. Run the one on your PATH, not a versioned Homebrew Cellar path, so upgrades keep working.
-- **Windows:** setup writes PowerShell launchers.
+- **Shortcuts:** `prefix+t` and `prefix+a` run your `tsk` directly, with no shell or PowerShell script in between.
 
 Installing a new tsk does not refresh the registration by itself. `tsk update` refreshes it, and so does running `tsk setup herdr` again.
 

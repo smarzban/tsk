@@ -1,5 +1,6 @@
 //! Host Adapter launcher contract.
-//! Scripts are bash open/focus helpers; tests are path + mode + text contracts
+//! `tsk --open-board` and `tsk --open-capture` are the installed plugin's actions; a source
+//! checkout's bash scripts do the same. Each scenario runs both against one fake herdr
 //! (no live herdr). Manual: second open-board focuses the same Tasks board.
 #![cfg(unix)]
 
@@ -29,12 +30,24 @@ fn read(path: &Path) -> String {
     fs::read_to_string(path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()))
 }
 
+/// Which launcher a scenario drives.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    /// `bash scripts/open-*.sh`, as a source checkout's manifest runs it.
+    Script,
+    /// `tsk --open-board` / `tsk --open-capture`, as `tsk setup herdr` registers it.
+    Native,
+}
+
+const KINDS: [Kind; 2] = [Kind::Script, Kind::Native];
+
 struct Launcher {
     root: PathBuf,
+    kind: Kind,
 }
 
 impl Launcher {
-    fn new() -> Self {
+    fn of(kind: Kind) -> Self {
         static SEQ: AtomicU64 = AtomicU64::new(0);
         let root = std::env::temp_dir().join(format!(
             "tsk-host-launcher-{}-{}",
@@ -63,6 +76,7 @@ if [ "$1" = pane ] && [ "$2" = list ]; then
     printf '%s' '{"result":{"panes":[{"pane_id":"w9:p1","workspace_id":"w9","tab_id":"w9:t1","label":"tsk"},{"pane_id":"w0:p2","workspace_id":"w0","tab_id":"w0:t2","label":"tsk"}]}}'
   fi
 elif [ "$1" = tab ] && [ "$2" = focus ]; then
+  printf 'focused %s' "$3"
   [ "${STUB_MODE:-}" != tab-focus-failure ] || exit 1
   printf '%s' "$3" > "$STUB_ROOT/visible-tab"
 elif [ "$1" = plugin ] && [ "$2" = pane ] && [ "$3" = focus ]; then
@@ -71,11 +85,63 @@ elif [ "$1" = plugin ] && [ "$2" = pane ] && [ "$3" = open ]; then
   touch "$STUB_ROOT/opened"
   printf '%s' 'w0:t1' > "$STUB_ROOT/opened-tab"
   printf '%s' "${HERDR_PLUGIN_CONTEXT_JSON:-}" > "$STUB_ROOT/open-context.json"
+  [ "${STUB_MODE:-}" != open-failure ] || { echo 'open refused' >&2; exit 42; }
 fi
 "#,
             0o755,
         );
-        Self { root }
+        // Shims that log any shell, PowerShell or tsk the native launcher might spawn.
+        fs::create_dir(root.join("shims")).expect("shim dir");
+        for name in ["bash", "sh", "tsk", "pwsh", "powershell.exe"] {
+            stub::write_stub(
+                &root.join("shims").join(name),
+                format!(
+                    "#!/bin/sh\nprintf 'spawned {name}\\n' >> \"$STUB_ROOT/calls.log\"\nexit 9\n"
+                ),
+                0o755,
+            );
+        }
+        Self { root, kind }
+    }
+
+    /// The launcher process for `board` (open-board) or quick capture.
+    fn command(&self, board: bool) -> Command {
+        let mut command = match self.kind {
+            Kind::Script => {
+                let mut command = Command::new("bash");
+                command
+                    .arg(if board {
+                        open_board_path()
+                    } else {
+                        open_capture_path()
+                    })
+                    .env("TSK_BIN", env!("CARGO_BIN_EXE_tsk"));
+                command
+            }
+            Kind::Native => {
+                let mut command = Command::new(env!("CARGO_BIN_EXE_tsk"));
+                command
+                    .arg(if board {
+                        "--open-board"
+                    } else {
+                        "--open-capture"
+                    })
+                    .env(
+                        "PATH",
+                        format!(
+                            "{}:{}",
+                            self.root.join("shims").display(),
+                            std::env::var("PATH").unwrap()
+                        ),
+                    );
+                command
+            }
+        };
+        command
+            .env("HERDR_BIN_PATH", self.root.join("herdr"))
+            .env("TSK_STATE_DIR", self.root.join("state"))
+            .env("STUB_ROOT", &self.root);
+        command
     }
 
     fn run(&self, mode: &str, workspace: Option<&str>) -> std::process::Output {
@@ -98,13 +164,8 @@ fi
         pane: Option<&str>,
         tab: Option<&str>,
     ) -> std::process::Output {
-        let mut command = Command::new("bash");
+        let mut command = self.command(true);
         command
-            .arg(open_board_path())
-            .env("HERDR_BIN_PATH", self.root.join("herdr"))
-            .env("TSK_BIN", env!("CARGO_BIN_EXE_tsk"))
-            .env("TSK_STATE_DIR", self.root.join("state"))
-            .env("STUB_ROOT", &self.root)
             .env("STUB_MODE", mode)
             .env_remove("HERDR_PANE_ID")
             .env_remove("HERDR_TAB_ID")
@@ -138,130 +199,241 @@ impl Drop for Launcher {
 
 #[test]
 fn open_board_focuses_current_workspace_board_even_in_another_tab() {
-    let launcher = Launcher::new();
-    let output = launcher.run("existing", Some("w0"));
-    assert!(output.status.success(), "{output:?}");
-    assert_eq!(
-        launcher.calls(),
-        "pane list --workspace w0\ntab focus w0:t2\nplugin pane focus w0:p2\n"
-    );
+    for kind in KINDS {
+        let launcher = Launcher::of(kind);
+        let output = launcher.run("existing", Some("w0"));
+        assert!(output.status.success(), "{kind:?}: {output:?}");
+        assert_eq!(
+            launcher.calls(),
+            "pane list --workspace w0\ntab focus w0:t2\nplugin pane focus w0:p2\n"
+        );
+    }
 }
 
 #[test]
 fn open_board_opens_locally_when_only_other_workspaces_have_boards() {
-    let launcher = Launcher::new();
-    let output = launcher.run("absent", Some("w0"));
-    assert!(output.status.success(), "{output:?}");
-    let calls = launcher.calls();
-    assert!(calls.starts_with("pane list --workspace w0\n"), "{calls}");
-    assert!(calls.contains("plugin pane open "), "{calls}");
-    assert!(calls.contains("--workspace w0"), "{calls}");
-    assert!(calls.contains("--placement split"), "{calls}");
-    assert!(calls.contains("--focus"), "{calls}");
-    let open = calls
-        .lines()
-        .find(|line| line.starts_with("plugin pane open "))
-        .expect("open call");
-    assert!(open.contains("--target-pane w0:p1"), "{open}");
-    assert!(
-        !open.contains("--workspace"),
-        "split placement rejects workspace_id: {open}"
-    );
-    assert!(!calls.contains("plugin pane focus"), "{calls}");
-    assert_eq!(
-        read(&launcher.root.join("open-context.json")),
-        r#"{"focused_pane_cwd":"/tmp"}"#
-    );
-    // The next invocation finds the local pane, never creates a second one.
-    let output = launcher.run("absent", Some("w0"));
-    assert!(output.status.success(), "{output:?}");
-    let calls = launcher.calls();
-    assert_eq!(calls.matches("plugin pane open ").count(), 1, "{calls}");
-    assert!(calls.ends_with("plugin pane focus w0:p2\n"), "{calls}");
+    for kind in KINDS {
+        let launcher = Launcher::of(kind);
+        let output = launcher.run("absent", Some("w0"));
+        assert!(output.status.success(), "{kind:?}: {output:?}");
+        let calls = launcher.calls();
+        assert!(
+            calls.starts_with("pane list --workspace w0\n"),
+            "{kind:?}: {calls}"
+        );
+        assert!(calls.contains("plugin pane open "), "{kind:?}: {calls}");
+        assert!(calls.contains("--workspace w0"), "{kind:?}: {calls}");
+        assert!(calls.contains("--placement split"), "{kind:?}: {calls}");
+        assert!(calls.contains("--focus"), "{kind:?}: {calls}");
+        let open = calls
+            .lines()
+            .find(|line| line.starts_with("plugin pane open "))
+            .expect("open call");
+        assert!(open.contains("--target-pane w0:p1"), "{kind:?}: {open}");
+        assert!(
+            !open.contains("--workspace"),
+            "split placement rejects workspace_id: {open}"
+        );
+        assert!(!calls.contains("plugin pane focus"), "{kind:?}: {calls}");
+        assert_eq!(
+            read(&launcher.root.join("open-context.json")),
+            r#"{"focused_pane_cwd":"/tmp"}"#
+        );
+        // The next invocation finds the local pane, never creates a second one.
+        let output = launcher.run("absent", Some("w0"));
+        assert!(output.status.success(), "{kind:?}: {output:?}");
+        let calls = launcher.calls();
+        assert_eq!(
+            calls.matches("plugin pane open ").count(),
+            1,
+            "{kind:?}: {calls}"
+        );
+        assert!(
+            calls.ends_with("plugin pane focus w0:p2\n"),
+            "{kind:?}: {calls}"
+        );
+    }
 }
 
 #[test]
 fn open_board_missing_tab_refuses_without_creating_a_duplicate() {
-    let launcher = Launcher::new();
-    let output = launcher.run("missing-tab", Some("w0"));
-    assert!(!output.status.success(), "{output:?}");
-    assert_eq!(launcher.calls(), "pane list --workspace w0\n");
-    assert!(String::from_utf8_lossy(&output.stderr).contains("board tab"));
+    for kind in KINDS {
+        let launcher = Launcher::of(kind);
+        let output = launcher.run("missing-tab", Some("w0"));
+        assert!(!output.status.success(), "{kind:?}: {output:?}");
+        assert_eq!(launcher.calls(), "pane list --workspace w0\n");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("board tab"));
+    }
 }
 
 #[test]
 fn open_board_tab_focus_failure_does_not_focus_or_duplicate_the_board() {
-    let launcher = Launcher::new();
-    let output = launcher.run("tab-focus-failure", Some("w0"));
-    assert!(!output.status.success(), "{output:?}");
-    assert_eq!(
-        launcher.calls(),
-        "pane list --workspace w0\ntab focus w0:t2\n"
-    );
+    for kind in KINDS {
+        let launcher = Launcher::of(kind);
+        let output = launcher.run("tab-focus-failure", Some("w0"));
+        assert!(!output.status.success(), "{kind:?}: {output:?}");
+        assert_eq!(
+            launcher.calls(),
+            "pane list --workspace w0\ntab focus w0:t2\n"
+        );
+    }
 }
 
 #[test]
 fn open_board_stale_focus_falls_back_to_a_visible_board_in_the_invoking_tab() {
-    let launcher = Launcher::new();
-    let output = launcher.run("focus-failure", Some("w0"));
-    assert!(output.status.success(), "{output:?}");
-    let calls = launcher.calls();
-    assert_eq!(
-        read(&launcher.root.join("visible-tab")),
-        read(&launcher.root.join("opened-tab")),
-        "the replacement must be visible, not merely focused on the server"
-    );
-    assert!(
-        calls.contains("plugin pane focus w0:p2\ntab focus w0:t1\nplugin pane open "),
-        "{calls}"
-    );
-    let open = calls
-        .lines()
-        .find(|line| line.starts_with("plugin pane open "))
-        .expect("open call");
-    assert!(open.contains("--target-pane w0:p1"), "{open}");
-    assert!(!open.contains("--workspace"), "{open}");
+    for kind in KINDS {
+        let launcher = Launcher::of(kind);
+        let output = launcher.run("focus-failure", Some("w0"));
+        assert!(output.status.success(), "{kind:?}: {output:?}");
+        let calls = launcher.calls();
+        assert_eq!(
+            read(&launcher.root.join("visible-tab")),
+            read(&launcher.root.join("opened-tab")),
+            "the replacement must be visible, not merely focused on the server"
+        );
+        assert!(
+            calls.contains("plugin pane focus w0:p2\ntab focus w0:t1\nplugin pane open "),
+            "{kind:?}: {calls}"
+        );
+        let open = calls
+            .lines()
+            .find(|line| line.starts_with("plugin pane open "))
+            .expect("open call");
+        assert!(open.contains("--target-pane w0:p1"), "{kind:?}: {open}");
+        assert!(!open.contains("--workspace"), "{kind:?}: {open}");
+    }
 }
 
 #[test]
 fn open_board_refuses_missing_workspace_without_global_lookup() {
-    for workspace in [None, Some("")] {
-        let launcher = Launcher::new();
-        let output = launcher.run("existing", workspace);
-        assert!(!output.status.success(), "{output:?}");
-        assert!(String::from_utf8_lossy(&output.stderr).contains("workspace"));
-        assert!(launcher.calls().is_empty());
+    for kind in KINDS {
+        for workspace in [None, Some("")] {
+            let launcher = Launcher::of(kind);
+            let output = launcher.run("existing", workspace);
+            assert!(!output.status.success(), "{kind:?}: {output:?}");
+            assert!(String::from_utf8_lossy(&output.stderr).contains("workspace"));
+            assert!(launcher.calls().is_empty());
+        }
     }
 }
 
 #[test]
 fn open_board_refuses_missing_pane_without_using_host_focus() {
-    for pane in [None, Some("")] {
-        let launcher = Launcher::new();
-        let output = launcher.run_with_pane("absent", Some("w0"), pane);
-        assert!(!output.status.success(), "{output:?}");
-        assert!(String::from_utf8_lossy(&output.stderr).contains("pane"));
-        assert!(launcher.calls().is_empty());
+    for kind in KINDS {
+        for pane in [None, Some("")] {
+            let launcher = Launcher::of(kind);
+            let output = launcher.run_with_pane("absent", Some("w0"), pane);
+            assert!(!output.status.success(), "{kind:?}: {output:?}");
+            assert!(String::from_utf8_lossy(&output.stderr).contains("pane"));
+            assert!(launcher.calls().is_empty());
+        }
     }
 }
 
 #[test]
 fn open_board_refuses_missing_invoking_tab_before_navigation() {
-    for tab in [None, Some("")] {
-        let launcher = Launcher::new();
-        let output = launcher.run_with_tab("focus-failure", Some("w0"), Some("w0:p1"), tab);
-        assert!(!output.status.success(), "{output:?}");
-        assert!(String::from_utf8_lossy(&output.stderr).contains("tab"));
-        assert!(launcher.calls().is_empty());
+    for kind in KINDS {
+        for tab in [None, Some("")] {
+            let launcher = Launcher::of(kind);
+            let output = launcher.run_with_tab("focus-failure", Some("w0"), Some("w0:p1"), tab);
+            assert!(!output.status.success(), "{kind:?}: {output:?}");
+            assert!(String::from_utf8_lossy(&output.stderr).contains("tab"));
+            assert!(launcher.calls().is_empty());
+        }
     }
 }
 
 #[test]
 fn open_board_list_failure_does_not_create_a_duplicate() {
-    let launcher = Launcher::new();
-    let output = launcher.run("list-failure", Some("w0"));
-    assert!(!output.status.success(), "{output:?}");
-    assert_eq!(launcher.calls(), "pane list --workspace w0\n");
+    for kind in KINDS {
+        let launcher = Launcher::of(kind);
+        let output = launcher.run("list-failure", Some("w0"));
+        assert!(!output.status.success(), "{kind:?}: {output:?}");
+        assert_eq!(launcher.calls(), "pane list --workspace w0\n");
+    }
+}
+
+/// Run one scenario through `launcher` and return what an observer sees.
+fn observe(kind: Kind, board: bool, mode: &str) -> (Option<i32>, String, String, String, String) {
+    let launcher = Launcher::of(kind);
+    let output = launcher
+        .command(board)
+        .env("STUB_MODE", mode)
+        .env("HERDR_WORKSPACE_ID", "w0")
+        .env("HERDR_PANE_ID", "w0:p1")
+        .env("HERDR_TAB_ID", "w0:t1")
+        .env(
+            "HERDR_PLUGIN_CONTEXT_JSON",
+            r#"{"focused_pane_cwd":"/tmp"}"#,
+        )
+        .output()
+        .expect("launcher");
+    (
+        output.status.code(),
+        String::from_utf8(output.stdout).unwrap(),
+        String::from_utf8(output.stderr).unwrap(),
+        launcher.calls(),
+        fs::read_to_string(launcher.root.join("open-context.json")).unwrap_or_default(),
+    )
+}
+
+#[test]
+fn native_launchers_match_the_scripts_call_for_call() {
+    for (board, mode) in [
+        (true, "existing"),
+        (true, "absent"),
+        (true, "missing-tab"),
+        (true, "tab-focus-failure"),
+        (true, "focus-failure"),
+        (true, "list-failure"),
+        (true, "open-failure"),
+        (false, "capture"),
+        (false, "open-failure"),
+    ] {
+        let script = observe(Kind::Script, board, mode);
+        let native = observe(Kind::Native, board, mode);
+        assert_eq!(native, script, "board={board} mode={mode}");
+        assert!(!native.3.contains("spawned"), "{mode}: {}", native.3);
+    }
+}
+
+#[test]
+fn native_open_capture_hands_herdr_the_capture_popup_and_its_exit_code() {
+    let (code, _, stderr, calls, context) = observe(Kind::Native, false, "capture");
+    assert_eq!(code, Some(0), "{stderr}");
+    assert_eq!(
+        calls,
+        format!(
+            "plugin pane open --plugin herdr-tsk --entrypoint board --placement popup \
+             --width 80 --height 15 --focus --env {MODE_ENV}=capture\n"
+        )
+    );
+    assert_eq!(context, r#"{"focused_pane_cwd":"/tmp"}"#);
+
+    let (code, _, stderr, _, _) = observe(Kind::Native, false, "open-failure");
+    assert_eq!(code, Some(42));
+    assert_eq!(stderr, "open refused\n");
+}
+
+#[test]
+fn native_open_board_reports_a_missing_herdr_without_opening_anything() {
+    let launcher = Launcher::of(Kind::Native);
+    let output = launcher
+        .command(true)
+        .env("HERDR_BIN_PATH", launcher.root.join("no-such-herdr"))
+        .env("HERDR_WORKSPACE_ID", "w0")
+        .env("HERDR_PANE_ID", "w0:p1")
+        .env("HERDR_TAB_ID", "w0:t1")
+        .output()
+        .expect("launcher");
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.starts_with("tsk: could not run herdr: "), "{stderr}");
+    assert!(
+        stderr.ends_with("tsk: could not list panes in workspace w0\n"),
+        "{stderr}"
+    );
+    assert_eq!(launcher.calls(), "");
 }
 
 /// Non-comment, non-empty lines of a shell script (strip `# ...` full-line comments).
