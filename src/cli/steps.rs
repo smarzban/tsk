@@ -5,9 +5,9 @@ use std::path::PathBuf;
 use serde::Serialize;
 
 use crate::cli::add::has_c0_control;
+use crate::cli::common;
 use crate::cli::parser::TaskAddress;
 use crate::domain::{DomainError, DomainState, Step};
-use crate::store::{default_state_dir, TaskStore};
 use uuid::Uuid;
 
 /// The `steps` action parsed from argv.
@@ -128,14 +128,10 @@ pub fn run(
     action: StepsAction,
     state_dir: Option<PathBuf>,
 ) -> Result<StepsDone, StepsError> {
-    let store = TaskStore::new(state_dir.unwrap_or_else(default_state_dir));
+    let store = common::open_store(state_dir);
     store
         .locked_transition_if_changed(|domain| {
-            let task_id = domain
-                .tasks()
-                .iter()
-                .find(|task| task_address.matches(task))
-                .map(|task| task.id);
+            let task_id = common::find_task_id(domain, task_address);
             let outcome = task_id.map_or(Err(StepsError::UnknownTask), |task_id| {
                 apply(domain, task_id, &action)
                     .map(|(result, changed)| (done_after(domain, task_id, result), changed))

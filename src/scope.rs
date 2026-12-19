@@ -758,6 +758,154 @@ fn expand_home_from(token: &str, home: Option<&std::ffi::OsStr>) -> String {
     expanded.to_string_lossy().into_owned()
 }
 
+/// One distinct label per scope (`None` is the desk): a titled project's title, else its
+/// basename, widened to the shortest unique path suffix where names collide
+/// (`site-a/wordpress/wp-content`). A title never widens: titles are unique.
+pub(crate) fn distinct_scope_labels(
+    scopes: impl IntoIterator<Item = Option<String>>,
+    title_of: impl Fn(&str) -> Option<String>,
+) -> BTreeMap<Option<String>, String> {
+    let mut entries = Vec::new();
+    let mut empty_projects = 0;
+    for scope in scopes {
+        if entries
+            .iter()
+            .any(|entry: &ScopeLabel| entry.scope == scope)
+        {
+            continue;
+        }
+        let empty_number = if scope.as_deref().is_some_and(|path| path.trim().is_empty()) {
+            empty_projects += 1;
+            empty_projects
+        } else {
+            0
+        };
+        let title = scope.as_deref().and_then(&title_of);
+        entries.push(ScopeLabel::new(scope, empty_number, title));
+    }
+
+    loop {
+        let mut labels = BTreeMap::<String, Vec<usize>>::new();
+        for (index, entry) in entries.iter().enumerate() {
+            labels
+                .entry(crate::ui::terminal_text(&entry.label()))
+                .or_default()
+                .push(index);
+        }
+        let duplicate_groups = labels
+            .values()
+            .filter(|indexes| indexes.len() > 1)
+            .cloned()
+            .collect::<Vec<_>>();
+        if duplicate_groups.is_empty() {
+            break;
+        }
+
+        let mut changed = false;
+        for indexes in &duplicate_groups {
+            for &index in indexes {
+                changed |= entries[index].widen();
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+
+    entries
+        .into_iter()
+        .map(|entry| {
+            let label = entry.label();
+            (entry.scope, label)
+        })
+        .collect()
+}
+
+struct ScopeLabel {
+    scope: Option<String>,
+    title: Option<String>,
+    segments: Vec<String>,
+    depth: usize,
+    prefixed: bool,
+    raw: bool,
+    empty_number: usize,
+}
+
+impl ScopeLabel {
+    fn new(scope: Option<String>, empty_number: usize, title: Option<String>) -> Self {
+        let segments = scope
+            .as_deref()
+            .filter(|path| !path.trim().is_empty())
+            .map(path_segments)
+            .unwrap_or_default();
+        Self {
+            scope,
+            title,
+            depth: 1,
+            segments,
+            prefixed: false,
+            raw: false,
+            empty_number,
+        }
+    }
+
+    fn label(&self) -> String {
+        if let Some(title) = &self.title {
+            return title.clone();
+        }
+        let mut label = match self.scope.as_deref() {
+            None => "desk".into(),
+            Some(path) if path.trim().is_empty() => {
+                format!("project: <empty project {}>", self.empty_number)
+            }
+            Some(path) if self.raw => format!(
+                "project: {}",
+                serde_json::to_string(path).expect("scope path is serializable")
+            ),
+            Some(path) if self.segments.is_empty() => path.into(),
+            Some(_) => {
+                let start = self.segments.len().saturating_sub(self.depth);
+                self.segments[start..].join("/")
+            }
+        };
+        if self.prefixed && !self.raw {
+            label = format!("project: {label}");
+        }
+        label
+    }
+
+    fn widen(&mut self) -> bool {
+        if self.title.is_some()
+            || self.scope.is_none()
+            || self
+                .scope
+                .as_deref()
+                .is_some_and(|path| path.trim().is_empty())
+        {
+            return false;
+        }
+        if self.depth < self.segments.len() {
+            self.depth += 1;
+            true
+        } else if !self.prefixed {
+            self.prefixed = true;
+            true
+        } else if !self.raw {
+            self.raw = true;
+            true
+        } else {
+            false
+        }
+    }
+}
+
+fn path_segments(path: &str) -> Vec<String> {
+    path.split(is_path_separator)
+        .filter(|segment| !segment.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
 #[cfg(test)]
 mod project_title_tests {
     use super::*;
@@ -903,5 +1051,18 @@ mod portable_path_tests {
         assert_eq!(trim(r"/tmp/foo\"), r"/tmp/foo\");
         assert!(basename_matches(r"/tmp/foo\bar", r"foo\bar"));
         assert!(!has_path_separator(r"foo\bar"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn path_labels_split_windows_and_unix_separators() {
+        assert_eq!(path_segments(r"C:\work\tsk"), ["C:", "work", "tsk"]);
+        assert_eq!(path_segments("/work/tsk"), ["work", "tsk"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn path_labels_keep_a_literal_unix_backslash() {
+        assert_eq!(path_segments(r"/work/tsk\name"), ["work", r"tsk\name"]);
     }
 }

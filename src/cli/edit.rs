@@ -5,11 +5,12 @@ use std::path::PathBuf;
 
 use crate::agents::AgentProfiles;
 use crate::cli::add::has_c0_control;
+use crate::cli::common::{self, MultiTaskLookupError};
 use crate::cli::parser::TaskAddress;
 use crate::domain::{
     block_text, Assignee, BlockField, BlockKind, BlockOn, DomainError, DomainState, TaskScope,
 };
-use crate::store::{default_state_dir, TaskStore};
+use crate::store::TaskStore;
 use uuid::Uuid;
 
 /// Parsed field values after the argv boundary. `None` means leave the stored value.
@@ -136,19 +137,13 @@ pub fn run(
         *text = crate::domain::parse_due(text)
             .map_err(|error| EditError::InvalidDue(format!("{text:?}: {error}")))?;
     }
-    let state_dir = state_dir.unwrap_or_else(default_state_dir);
+    let state_dir = common::state_dir_or_default(state_dir);
     // The name rule: you, an agent profile, or any other name for a person. Broken profiles
     // refuse rather than guess, so a profile's name never becomes a person by accident.
     let assignee = match fields.assignee.as_ref() {
-        Some(Some(name)) => {
-            let profiles = AgentProfiles::load(&state_dir)
-                .map_err(|error| EditError::AgentConfig(error.to_string()))?;
-            Some(Some(
-                profiles
-                    .resolve_assignee(name)
-                    .map_err(EditError::AgentConfig)?,
-            ))
-        }
+        Some(Some(name)) => Some(Some(
+            common::resolve_assignee(&state_dir, name).map_err(EditError::AgentConfig)?,
+        )),
         Some(None) => Some(None),
         None => None,
     };
@@ -172,30 +167,26 @@ pub fn run(
     // Fetch before the lock; the transaction below refuses in its own order, from disk.
     if let Some(Some(base)) = edit.base.as_ref() {
         if let Ok(state) = store.load() {
-            if let Some(task) = state.tasks().iter().find(|task| target.matches(task)) {
+            if let Some(task) = common::find_task(&state, target) {
                 crate::git_base::refresh_task_base(&task.scope, base);
             }
         }
     }
     store
         .locked_transition_if_changed(|state: &mut DomainState| {
-            let found = state
-                .tasks()
-                .iter()
-                .find(|task| target.matches(task))
-                .map(|task| Found {
-                    id: task.id,
-                    number: task.number,
-                    title: task.title.clone(),
-                    notes: task.notes.clone(),
-                    scope: task.scope.clone(),
-                    thread: task.thread.clone(),
-                    assignee: task.assigned(),
-                    base: task.base.clone(),
-                    due: task.due.clone(),
-                    after: task.after.clone(),
-                    soft_deleted: task.soft_deleted,
-                });
+            let found = common::find_task(state, target).map(|task| Found {
+                id: task.id,
+                number: task.number,
+                title: task.title.clone(),
+                notes: task.notes.clone(),
+                scope: task.scope.clone(),
+                thread: task.thread.clone(),
+                assignee: task.assigned(),
+                base: task.base.clone(),
+                due: task.due.clone(),
+                after: task.after.clone(),
+                soft_deleted: task.soft_deleted,
+            });
             Ok(apply(state, found, &edit))
         })
         .map_err(EditError::Store)?
@@ -426,17 +417,12 @@ pub fn run_many(
     state_dir: Option<PathBuf>,
 ) -> Result<Vec<EditResult>, (EditError, TaskAddress)> {
     let first = targets[0];
-    let state_dir = state_dir.unwrap_or_else(default_state_dir);
+    let state_dir = common::state_dir_or_default(state_dir);
     let assignee = match fields.assignee.as_ref() {
-        Some(Some(name)) => {
-            let profiles = AgentProfiles::load(&state_dir)
-                .map_err(|error| (EditError::AgentConfig(error.to_string()), first))?;
-            Some(Some(
-                profiles
-                    .resolve_assignee(name)
-                    .map_err(|error| (EditError::AgentConfig(error), first))?,
-            ))
-        }
+        Some(Some(name)) => Some(Some(
+            common::resolve_assignee(&state_dir, name)
+                .map_err(|error| (EditError::AgentConfig(error), first))?,
+        )),
         Some(None) => Some(None),
         None => None,
     };
@@ -450,7 +436,7 @@ pub fn run_many(
         if let Ok(state) = store.load() {
             let mut refreshed: Vec<TaskScope> = Vec::new();
             for target in targets {
-                if let Some(task) = state.tasks().iter().find(|task| target.matches(task)) {
+                if let Some(task) = common::find_task(&state, *target) {
                     if !refreshed.contains(&task.scope) {
                         crate::git_base::refresh_task_base(&task.scope, base);
                         refreshed.push(task.scope.clone());
@@ -481,27 +467,27 @@ fn apply_many(
     fields: &EditFields,
     profiles: Option<&AgentProfiles>,
 ) -> ManyOutcome {
-    let mut found: Vec<(Uuid, u64, String, TaskScope, TaskAddress)> = Vec::new();
-    for target in targets {
-        let Some(task) = state.tasks().iter().find(|task| target.matches(task)) else {
-            return (Err((EditError::UnknownTask, *target)), false);
-        };
-        let Some(number) = task.number else {
-            return (Err((EditError::UnknownTask, *target)), false);
-        };
-        if task.soft_deleted {
-            return (Err((EditError::SoftDeletedTask, *target)), false);
+    let tasks = match common::find_tasks_unique(state, targets) {
+        Ok(tasks) => tasks,
+        Err(MultiTaskLookupError::Unknown(target)) => {
+            return (Err((EditError::UnknownTask, target)), false);
         }
-        if !found.iter().any(|(id, ..)| *id == task.id) {
-            found.push((
+        Err(MultiTaskLookupError::SoftDeleted(target)) => {
+            return (Err((EditError::SoftDeletedTask, target)), false);
+        }
+    };
+    let found: Vec<(Uuid, u64, String, TaskScope, TaskAddress)> = tasks
+        .into_iter()
+        .map(|(task, target)| {
+            (
                 task.id,
-                number,
+                task.number.expect("find_tasks_unique guarantees a number"),
                 task.title.clone(),
                 task.scope.clone(),
-                *target,
-            ));
-        }
-    }
+                target,
+            )
+        })
+        .collect();
     let mut on_changes = Vec::new();
     for (id, number, _, scope, target) in &found {
         if let Some(base) = fields.base.as_ref().and_then(|value| value.as_deref()) {

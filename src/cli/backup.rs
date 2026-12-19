@@ -4,9 +4,9 @@ use std::io::{BufRead, BufReader, IsTerminal, Read, Write};
 use std::path::PathBuf;
 use std::time::SystemTime;
 
-use super::{presenter, CliOutput};
+use super::{args, common, presenter, CliOutput};
 use crate::backup::{self, AddOutcome, Every, Probe, RunMode, RunOutcome, Trigger, Version};
-use crate::store::{default_state_dir, RestoreError, TaskStore};
+use crate::store::{RestoreError, TaskStore};
 use crate::ui::terminal_text;
 
 /// Parsed `backup` input.
@@ -41,44 +41,16 @@ struct BackupInput {
     help: bool,
 }
 
-/// Split `--state-dir` and `--help` out of `args[2..]`, leaving the rest in order.
 /// Whether `tsk backup` or `tsk restore` asks for its help, by its own parser.
 pub(super) fn help_requested(args: &[String]) -> bool {
     match args.get(1).map(String::as_str) {
         Some("backup") => parse_backup(args).is_ok_and(|input| input.help),
-        _ => common_flags(args).is_ok_and(|(_, _, help)| help),
+        _ => args::split_common_flags(args).is_ok_and(|(_, _, help)| help),
     }
-}
-
-fn common_flags(args: &[String]) -> Result<(Vec<String>, Option<PathBuf>, bool), String> {
-    let mut rest = Vec::new();
-    let mut state_dir = None;
-    let mut help = false;
-    let mut index = 2;
-    while let Some(arg) = args.get(index) {
-        match arg.as_str() {
-            "--help" => help = true,
-            "--state-dir" => {
-                index += 1;
-                match args.get(index) {
-                    Some(value) if !value.starts_with('-') => {
-                        state_dir = Some(PathBuf::from(value))
-                    }
-                    _ => return Err("missing value for --state-dir".into()),
-                }
-            }
-            flag if flag.starts_with("--state-dir=") => {
-                state_dir = Some(PathBuf::from(&flag["--state-dir=".len()..]));
-            }
-            _ => rest.push(arg.clone()),
-        }
-        index += 1;
-    }
-    Ok((rest, state_dir, help))
 }
 
 fn parse_backup(args: &[String]) -> Result<BackupInput, String> {
-    let (rest, state_dir, help) = common_flags(args)?;
+    let (rest, state_dir, help) = args::split_common_flags(args)?;
     if help {
         return Ok(BackupInput {
             action: BackupAction::List,
@@ -203,7 +175,7 @@ pub fn run_backup(args: Vec<String>) -> CliOutput {
     if input.help {
         return presenter::backup_help();
     }
-    let state_dir = input.state_dir.unwrap_or_else(default_state_dir);
+    let state_dir = common::state_dir_or_default(input.state_dir);
     match input.action {
         BackupAction::Run { trigger } => {
             // The detached child: no one reads its output; failures land in backup-status.json.
@@ -636,7 +608,7 @@ fn backup_list(state_dir: &std::path::Path) -> CliOutput {
 
 /// `tsk restore [<version>] [--all]`.
 pub fn run_restore<R: Read>(args: Vec<String>, stdin: &mut R, stdin_is_tty: bool) -> CliOutput {
-    let (rest, state_dir, help) = match common_flags(&args) {
+    let (rest, state_dir, help) = match args::split_common_flags(&args) {
         Ok(parsed) => parsed,
         Err(reason) => return presenter::restore_usage(&backup::redacted(&reason)),
     };
@@ -677,7 +649,7 @@ pub fn run_restore<R: Read>(args: Vec<String>, stdin: &mut R, stdin_is_tty: bool
         };
         return output(String::new(), message, 1);
     }
-    let state_dir = state_dir.unwrap_or_else(default_state_dir);
+    let state_dir = common::state_dir_or_default(state_dir);
     match backup::load_targets(&state_dir) {
         Ok(targets) if targets.is_empty() => {
             return refused(
