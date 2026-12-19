@@ -12,9 +12,9 @@ use tsk_tui::ui::input::{map_capture_key_state, CaptureIntent};
 use tsk_tui::ui::mouse::{capture_layout_for_model, capture_recovery_layout, map_capture_mouse};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ratatui::backend::TestBackend;
-use ratatui::layout::Rect;
-use ratatui::Terminal;
+use ratatui_core::backend::TestBackend;
+use ratatui_core::layout::Rect;
+use ratatui_core::terminal::Terminal;
 use tsk_tui::app::{apply_board_intent_with_save_recovery, BoardSaveContext};
 use tsk_tui::domain::{DomainError, DomainState, HumanStatus, ProvenanceOrigin, TaskScope};
 use tsk_tui::save_recovery::SaveRecovery;
@@ -35,7 +35,10 @@ fn area((width, height): (u16, u16)) -> Rect {
     Rect::new(0, 0, width, height)
 }
 
-fn painted(mut draw: impl FnMut(&mut ratatui::Frame), (width, height): (u16, u16)) -> String {
+fn painted(
+    mut draw: impl FnMut(&mut ratatui_core::terminal::Frame),
+    (width, height): (u16, u16),
+) -> String {
     let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("test terminal");
     terminal.draw(|frame| draw(frame)).expect("draw");
     terminal

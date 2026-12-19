@@ -19,10 +19,10 @@
 
 use std::io::{self, Write};
 
-use ratatui::buffer::Buffer;
-use ratatui::layout::{Position, Rect};
-use ratatui::style::Modifier;
-use ratatui::Frame;
+use ratatui_core::buffer::Buffer;
+use ratatui_core::layout::{Position, Rect};
+use ratatui_core::style::Modifier;
+use ratatui_core::terminal::Frame;
 use unicode_width::UnicodeWidthChar;
 
 // ---------------------------------------------------------------------------
@@ -600,30 +600,7 @@ pub fn copy_to_clipboard(text: &str) -> bool {
     write!(out, "{}", osc52_clipboard(text)).is_ok() && out.flush().is_ok()
 }
 
-/// Standard Base64 (with padding) for OSC 52 payloads.
-pub fn base64_encode(data: &[u8]) -> String {
-    const TABLE: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
-    for chunk in data.chunks(3) {
-        let b0 = u32::from(chunk[0]);
-        let b1 = chunk.get(1).copied().map(u32::from);
-        let b2 = chunk.get(2).copied().map(u32::from);
-        let n = (b0 << 16) | (b1.unwrap_or(0) << 8) | b2.unwrap_or(0);
-        out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
-        out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
-        if b1.is_some() {
-            out.push(TABLE[((n >> 6) & 0x3f) as usize] as char);
-        } else {
-            out.push('=');
-        }
-        if b2.is_some() {
-            out.push(TABLE[(n & 0x3f) as usize] as char);
-        } else {
-            out.push('=');
-        }
-    }
-    out
-}
+pub use crate::text::base64_encode;
 
 #[cfg(test)]
 mod tests {
@@ -826,9 +803,9 @@ mod tests {
 
     #[test]
     fn paint_selection_stays_inside_copyable_not_gutter() {
-        use ratatui::backend::TestBackend;
-        use ratatui::style::Modifier;
-        use ratatui::Terminal;
+        use ratatui_core::backend::TestBackend;
+        use ratatui_core::style::Modifier;
+        use ratatui_core::terminal::Terminal;
 
         // Peek-shaped layout: columns 0..5 are `    │ ` chrome; content starts at 6.
         let copyable = [Rect::new(6, 0, 14, 3)];

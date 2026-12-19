@@ -4,9 +4,9 @@
 
 use std::path::PathBuf;
 
-use ratatui::backend::TestBackend;
-use ratatui::buffer::Buffer;
-use ratatui::Terminal;
+use ratatui_core::backend::TestBackend;
+use ratatui_core::buffer::Buffer;
+use ratatui_core::terminal::Terminal;
 
 use crate::domain::{
     Assignee, BlockDraft, BlockOn, DomainState, HumanStatus, ProvenanceOrigin, TaskScope,

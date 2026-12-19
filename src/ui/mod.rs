@@ -204,7 +204,7 @@ pub use mouse::{
 #[cfg(test)]
 mod tests {
     use super::{present_line, present_lines, terminal_text};
-    use ratatui::text::Line;
+    use ratatui_core::text::Line;
 
     /// one stored line becomes one rendered line, in order, with no escape left
     /// where the break was.

@@ -2,10 +2,10 @@
 //! heading) shows every entry newest first, and closed blocks and review rounds expand in place.
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ratatui::backend::TestBackend;
-use ratatui::layout::Rect;
-use ratatui::style::Modifier;
-use ratatui::Terminal;
+use ratatui_core::backend::TestBackend;
+use ratatui_core::layout::Rect;
+use ratatui_core::style::Modifier;
+use ratatui_core::terminal::Terminal;
 use tsk_tui::domain::{
     acting_as, BlockDraft, BlockOn, DomainState, HumanStatus, ProvenanceOrigin, ReviewDraft,
     TaskScope,

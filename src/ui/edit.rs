@@ -9,8 +9,8 @@
 
 use std::borrow::Cow;
 
-use ratatui::layout::{Position, Rect};
-use ratatui::Frame;
+use ratatui_core::layout::{Position, Rect};
+use ratatui_core::terminal::Frame;
 
 use super::{
     display_width, escape_terminal_text, escaped_char_width, present_line, split_line_breaks,
@@ -908,7 +908,7 @@ mod tests {
         delete_last_word, escaped_draft_rows, field_viewport, seeded_draft, split_line_breaks,
         wrapped_draft_rows, wrapped_edit_rows, EditBuffer,
     };
-    use ratatui::text::Line;
+    use ratatui_core::text::Line;
 
     /// `wrapped_edit_rows` wraps exactly as view mode does (it is the same
     /// function with a cursor report), so the wide-character sweep covers both.

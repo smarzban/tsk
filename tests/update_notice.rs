@@ -7,9 +7,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use ratatui::backend::TestBackend;
-use ratatui::style::Modifier;
-use ratatui::Terminal;
+use ratatui_core::backend::TestBackend;
+use ratatui_core::style::Modifier;
+use ratatui_core::terminal::Terminal;
 use tsk_tui::app::{board_frame, load_board_for_quick_capture, load_board_model};
 use tsk_tui::domain::DomainState;
 use tsk_tui::ui::queue::NavTab;

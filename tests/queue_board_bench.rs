@@ -3,7 +3,7 @@
 //! 100-task fixture.
 //!
 //! Both benches drive the real render path -- `BoardModel::from_domain` then
-//! `draw_board` through a `ratatui::backend::TestBackend` -- so a regression in either
+//! `draw_board` through a `ratatui_core::backend::TestBackend` -- so a regression in either
 //! the model build or the renderer's hot path shows up here, not a warmed cache or a
 //! no-op. Navigation timing covers selection-move + redraw only: `BoardIntent::SelectNext`
 //! is not in `board_intent_may_persist`, so `apply_intent` never reaches Task Store on this
@@ -42,8 +42,8 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use ratatui::backend::TestBackend;
-use ratatui::Terminal;
+use ratatui_core::backend::TestBackend;
+use ratatui_core::terminal::Terminal;
 use tsk_tui::domain::{DomainState, HumanStatus, ProvenanceOrigin, TaskScope};
 use tsk_tui::ui::{apply_intent, draw_board, BoardIntent, BoardModel};
 
