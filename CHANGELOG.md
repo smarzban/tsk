@@ -35,6 +35,7 @@ first added in the same Unreleased section is not an entry: edit that entry inst
 - Saves and reads are faster on large boards: commands that only read run side by side, and the board skips rereading its own saves.
 - The board repaints only when something changes and draws only the rows on screen, so large boards respond faster and an idle board stays quiet.
 - The board stays usable while a task dispatches, a released task launches, a reply is sent, or the cleanup card checks a worktree. Quitting waits for launches and replies.
+- `prefix+t` and `prefix+a` in Herdr run `tsk` directly, without a shell or PowerShell script, so they open faster; rerun `tsk setup herdr` or `tsk update` to switch ([Herdr setup](https://gettsk.sh/docs/install/#herdr-setup-details)).
 - Batch dispatch and bulk cleanup run repositories side by side. `--merge` skips a fetch, and the branch-deletion wait where GitHub keeps branches. Replies use fewer Herdr and Rex calls.
 
 ### Fixed

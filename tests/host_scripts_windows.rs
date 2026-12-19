@@ -1,5 +1,6 @@
 //! Host Adapter launcher contract (Windows).
-//! Scripts are PowerShell open/focus helpers; tests are path + text contracts
+//! `tsk --open-board` and `tsk --open-capture` are the installed plugin's actions; a source
+//! checkout's PowerShell scripts do the same. Tests drive both against fake herdrs
 //! (no live herdr). Manual: second open-board focuses the same Tasks board.
 #![cfg(windows)]
 
@@ -80,11 +81,66 @@ if ($args[0] -eq '--find-board-tab') {
 "#,
         )
         .expect("tsk stub");
+        // The native launchers spawn Herdr directly, so their fake is a batch file.
+        fs::write(
+            root.join("herdr.cmd"),
+            [
+                "@echo off",
+                "setlocal",
+                ">>\"%STUB_ROOT%\\calls.log\" echo %*",
+                "if \"%~1 %~2\"==\"pane list\" goto list",
+                "if \"%~1 %~2\"==\"tab focus\" goto tabfocus",
+                "if \"%~1 %~2 %~3\"==\"plugin pane focus\" goto panefocus",
+                "if \"%~1 %~2 %~3\"==\"plugin pane open\" goto open",
+                "exit /b 0",
+                ":list",
+                "if \"%STUB_MODE%\"==\"list-failure\" exit /b 7",
+                "if \"%STUB_MODE%\"==\"existing\" goto existing",
+                "if \"%STUB_MODE%\"==\"focus-failure\" goto existing",
+                "type \"%STUB_ROOT%\\empty.json\"",
+                "exit /b 0",
+                ":existing",
+                "type \"%STUB_ROOT%\\existing.json\"",
+                "exit /b 0",
+                ":tabfocus",
+                "if \"%STUB_MODE%\"==\"tab-focus-failure\" exit /b 1",
+                "exit /b 0",
+                ":panefocus",
+                "if \"%STUB_MODE%\"==\"focus-failure\" exit /b 1",
+                "exit /b 0",
+                ":open",
+                "if \"%STUB_MODE%\"==\"open-failure\" exit /b 42",
+                "exit /b 0",
+                "",
+            ]
+            .join("\r\n"),
+        )
+        .expect("batch stub");
         Self {
             root,
             stub,
             tsk_stub,
         }
+    }
+
+    /// `tsk --open-board` or `tsk --open-capture` against the batch herdr, in `mode`.
+    fn native(&self, flag: &str, mode: &str) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_tsk"));
+        command
+            .arg(flag)
+            .env("HERDR_BIN_PATH", self.root.join("herdr.cmd"))
+            .env("TSK_STATE_DIR", self.root.join("state"))
+            .env("STUB_ROOT", &self.root)
+            .env("STUB_MODE", mode)
+            .env("HERDR_WORKSPACE_ID", "w0")
+            .env("HERDR_PANE_ID", "w0:p1")
+            .env("HERDR_TAB_ID", "w0:t1");
+        command
+    }
+
+    /// The batch herdr's log, one call per line. Batch arguments may arrive quoted.
+    fn native_calls(&self) -> String {
+        self.calls().replace("\r\n", "\n").replace('"', "")
     }
 
     fn command(&self, script: &Path, mode: &str) -> Command {
@@ -429,4 +485,104 @@ fn manifest_actions_point_at_launcher_scripts() {
         !manifest.contains("[[events]]"),
         "must not declare [[events]] (explicit over ambient)"
     );
+}
+
+#[test]
+fn native_open_board_focuses_an_existing_board_tab_then_pane() {
+    let launcher = Launcher::new();
+    let output = launcher
+        .native("--open-board", "existing")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        launcher.native_calls(),
+        "pane list --workspace w0\ntab focus w0:t2\nplugin pane focus w0:p2\n"
+    );
+}
+
+#[test]
+fn native_open_board_opens_a_split_in_the_invoking_tab_when_absent_or_stale() {
+    for (mode, before) in [
+        ("absent", "pane list --workspace w0\ntab focus w0:t1\n"),
+        (
+            "focus-failure",
+            "pane list --workspace w0\ntab focus w0:t2\nplugin pane focus w0:p2\ntab focus w0:t1\n",
+        ),
+    ] {
+        let launcher = Launcher::new();
+        let output = launcher.native("--open-board", mode).output().unwrap();
+        assert!(output.status.success(), "{mode}: {output:?}");
+        assert_eq!(
+            launcher.native_calls(),
+            format!(
+                "{before}plugin pane open --plugin herdr-tsk --entrypoint board \
+                 --placement split --target-pane w0:p1 --focus\n"
+            ),
+            "{mode}"
+        );
+    }
+}
+
+#[test]
+fn native_open_board_refusals_never_open_a_board() {
+    let launcher = Launcher::new();
+    let output = launcher
+        .native("--open-board", "list-failure")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr)
+        .ends_with("tsk: could not list panes in workspace w0\n"));
+    assert_eq!(launcher.native_calls(), "pane list --workspace w0\n");
+
+    let launcher = Launcher::new();
+    let output = launcher
+        .native("--open-board", "tab-focus-failure")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(
+        launcher.native_calls(),
+        "pane list --workspace w0\ntab focus w0:t1\n"
+    );
+
+    for missing in ["HERDR_WORKSPACE_ID", "HERDR_PANE_ID", "HERDR_TAB_ID"] {
+        let launcher = Launcher::new();
+        let output = launcher
+            .native("--open-board", "existing")
+            .env_remove(missing)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1), "{missing}");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr),
+            "tsk: cannot open board without a Herdr workspace, tab and pane\n"
+        );
+        assert!(launcher.calls().is_empty(), "{missing}");
+    }
+}
+
+#[test]
+fn native_open_capture_opens_the_popup_and_returns_herdrs_exit_code() {
+    let launcher = Launcher::new();
+    let output = launcher
+        .native("--open-capture", "capture")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        launcher.native_calls(),
+        format!(
+            "plugin pane open --plugin herdr-tsk --entrypoint board --placement popup \
+             --width 80 --height 15 --focus --env {MODE_ENV}=capture\n"
+        )
+    );
+
+    let launcher = Launcher::new();
+    let output = launcher
+        .native("--open-capture", "open-failure")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(42));
 }

@@ -232,10 +232,13 @@ How `tsk setup herdr` edits Herdr's config and registers the plugin. What users 
 
 ### Plugin assets
 
-- The embedded manifest and launchers are written to `tsk-plugins/<content-hash>` beside
+- The embedded manifest is written to `tsk-plugins/<content-hash>` beside
   the config. The hash is FNV-1a-64 over versioned, length-prefixed UTF-8 asset names and
   contents, not Rust's implementation-dependent `DefaultHasher`. The manifest includes the
   crate version, so an upgrade changes the root.
+- The manifest's actions run the installed binary with `--open-board` or `--open-capture`;
+  no launcher script is written. A root from a release that wrote `scripts/open-*` is
+  still recognised by its hash and removed on upgrade, or kept when it was edited.
 - Herdr 0.9.0 replaces registrations by plugin ID: the online handler inserts into its
   ID-keyed map, and the offline CLI removes entries with that ID before inserting the
   replacement. Setup checks the new registration before removing the intact old managed

@@ -95,14 +95,15 @@ fn windows_generated_assets_are_filtered_and_pin_the_installed_binary() {
         binary.to_str()
     );
 
-    let board = &assets
-        .iter()
-        .find(|(name, _)| *name == "scripts/open-board.ps1")
-        .unwrap()
-        .1;
-    assert!(board.contains(r"$pluginBin = 'C:\Program Files\O''Brien\tsk.exe'"));
-    assert!(!board.contains("$env:TSK_BIN"));
-    assert!(!board.contains(r"target\release\tsk.exe"));
+    // The installed binary runs each action itself, its path kept literally.
+    for (action, flag) in actions.iter().zip(["--open-board", "--open-capture"]) {
+        let command = action["command"].as_array().unwrap();
+        let command: Vec<_> = command.iter().map(|entry| entry.as_str()).collect();
+        assert_eq!(command, [binary.to_str(), Some(flag)]);
+    }
+    assert_eq!(assets.len(), 1, "no PowerShell launcher is written");
+    assert!(!assets[0].1.contains("powershell"));
+    assert!(!assets[0].1.contains("scripts/"));
 }
 
 #[cfg(windows)]
@@ -397,87 +398,225 @@ fn cleanup_keeps_external_checkout_and_tolerates_missing_roots() {
     );
     assert!(current.path.exists());
 }
+/// The assets a tsk that still wrote launcher scripts registered: the manifest with its
+/// shell or PowerShell actions, and the two scripts. An upgrade must recognise and remove
+/// such a root.
+fn script_assets(binary: &Path, version: &str) -> Vec<(&'static str, String)> {
+    let path = binary.to_str().unwrap();
+    let mut manifest = include_str!("../../herdr-plugin.toml")
+        .parse::<DocumentMut>()
+        .unwrap();
+    manifest.remove("build");
+    manifest["version"] = value(version);
+    #[cfg(windows)]
+    let platform = "windows";
+    #[cfg(target_os = "macos")]
+    let platform = "macos";
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let platform = "linux";
+    manifest["actions"]
+        .as_array_of_tables_mut()
+        .unwrap()
+        .retain(|action| {
+            action["platforms"]
+                .as_array()
+                .is_some_and(|platforms| platforms.iter().any(|p| p.as_str() == Some(platform)))
+        });
+    let mut command = Array::new();
+    command.push(path);
+    manifest["panes"]
+        .as_array_of_tables_mut()
+        .unwrap()
+        .get_mut(0)
+        .unwrap()["command"] = value(command);
+    #[cfg(unix)]
+    let (board, capture) = (
+        include_str!("../../scripts/open-board.sh").replace(
+            "plugin_bin=\"${TSK_BIN:-$script_dir/../target/release/tsk}\"",
+            &format!("plugin_bin='{path}'"),
+        ),
+        include_str!("../../scripts/open-capture.sh").to_string(),
+    );
+    #[cfg(windows)]
+    let (board, capture) = (
+        include_str!("../../scripts/open-board.ps1").to_string(),
+        include_str!("../../scripts/open-capture.ps1").to_string(),
+    );
+    let [manifest_name, board_name, capture_name] = SCRIPT_ASSET_NAMES;
+    vec![
+        (manifest_name, manifest.to_string()),
+        (board_name, board),
+        (capture_name, capture),
+    ]
+}
+
+/// Write `assets` under `base` the way an earlier setup did, named by their content hash.
+fn write_root(base: &Dir, assets: &[(&'static str, String)]) -> PathBuf {
+    let root = base.path.join(asset_root_name(assets));
+    for (name, text) in assets {
+        let file = root.join(name);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, text).unwrap();
+    }
+    root
+}
+
+/// A fake Herdr whose registration starts at `registered`.
+fn registry_host(
+    registered: &RefCell<Option<PathBuf>>,
+) -> impl FnMut(&[&str], &Path) -> io::Result<String> + '_ {
+    move |args: &[&str], _: &Path| -> io::Result<String> {
+        if args == ["--version"] {
+            return Ok("herdr 0.9.0\n".into());
+        }
+        if args.starts_with(&["plugin", "link"]) {
+            *registered.borrow_mut() = Some(args[2].into());
+        }
+        Ok(serde_json::json!({"result":{"plugins":registered.borrow().iter().map(|p|serde_json::json!({"plugin_id":"herdr-tsk","plugin_root":p})).collect::<Vec<_>>()}}).to_string())
+    }
+}
+
+#[test]
+fn upgrade_from_a_script_root_registers_native_actions_and_removes_the_scripts() {
+    let temp = Temp::new();
+    let config = temp.0.join("config.toml");
+    let base = Dir::open(&temp.0.join("tsk-plugins"), true).unwrap();
+    let old = write_root(
+        &base,
+        &script_assets(&installed_binary().unwrap(), "0.14.1"),
+    );
+    let registered = RefCell::new(Some(old.clone()));
+    let result = run_at(
+        &config,
+        "0.15.0",
+        &mut io::Cursor::new(""),
+        &mut Vec::new(),
+        false,
+        &mut registry_host(&registered),
+    )
+    .unwrap();
+    assert!(!old.exists(), "the intact script root is removed");
+    assert_eq!(*registered.borrow(), Some(result.root.clone()));
+    assert_eq!(fs::read_dir(&base.path).unwrap().count(), 1);
+    let files: Vec<_> = fs::read_dir(&result.root)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(files, ["herdr-plugin.toml"]);
+    let doc = fs::read_to_string(result.root.join("herdr-plugin.toml"))
+        .unwrap()
+        .parse::<DocumentMut>()
+        .unwrap();
+    let actions = doc["actions"].as_array_of_tables().unwrap();
+    assert_eq!(actions.len(), 2);
+    for (action, flag) in actions.iter().zip(["--open-board", "--open-capture"]) {
+        let command: Vec<_> = action["command"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry.as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(
+            command,
+            [result.binary.to_str().unwrap().to_owned(), flag.to_owned()]
+        );
+    }
+}
+
 #[test]
 fn cleanup_preserves_modified_or_incomplete_managed_roots() {
-    for missing in [false, true] {
-        let temp = Temp::new();
-        let config = temp.0.join("config.toml");
-        let registry = RefCell::new(None::<PathBuf>);
-        let mut host = |args: &[&str], _: &Path| -> io::Result<String> {
-            if args == ["--version"] {
-                return Ok("herdr 0.9.0\n".into());
+    for scripts in [false, true] {
+        for missing in [false, true] {
+            let temp = Temp::new();
+            let config = temp.0.join("config.toml");
+            let base = Dir::open(&temp.0.join("tsk-plugins"), true).unwrap();
+            let assets = if scripts {
+                script_assets(&installed_binary().unwrap(), "0.14.1")
+            } else {
+                managed_assets(&installed_binary().unwrap(), "0.5.0").unwrap()
+            };
+            let old = write_root(&base, &assets);
+            let registered = RefCell::new(Some(old.clone()));
+            let file = old.join(assets.last().unwrap().0);
+            if missing {
+                fs::remove_file(&file).unwrap();
+            } else {
+                fs::write(&file, "user edit").unwrap();
             }
-            if args.starts_with(&["plugin", "link"]) {
-                *registry.borrow_mut() = Some(args[2].into());
+            let error = run_at(
+                &config,
+                "0.5.1",
+                &mut io::Cursor::new(""),
+                &mut Vec::new(),
+                false,
+                &mut registry_host(&registered),
+            )
+            .err()
+            .unwrap()
+            .to_string();
+            assert!(
+                error.contains(if missing {
+                    "stale asset missing"
+                } else {
+                    "stale plugin root was modified"
+                }),
+                "{error}"
+            );
+            assert!(error.contains(old.to_str().unwrap()));
+            for (name, _) in &assets {
+                assert_eq!(
+                    old.join(name).exists(),
+                    !(missing && old.join(name) == file)
+                );
             }
-            Ok(serde_json::json!({"result":{"plugins":registry.borrow().iter().map(|p|serde_json::json!({"plugin_id":"herdr-tsk","plugin_root":p})).collect::<Vec<_>>()}}).to_string())
-        };
-        let a = run_at(
-            &config,
-            "0.5.0",
-            &mut io::Cursor::new(""),
-            &mut Vec::new(),
-            false,
-            &mut host,
-        )
-        .unwrap();
-        #[cfg(unix)]
-        let file = a.root.join("scripts/open-capture.sh");
-        #[cfg(windows)]
-        let file = a.root.join("scripts/open-capture.ps1");
-        if missing {
-            fs::remove_file(&file).unwrap();
-        } else {
-            fs::write(&file, "user edit").unwrap();
-        }
-        let error = run_at(
-            &config,
-            "0.5.1",
-            &mut io::Cursor::new(""),
-            &mut Vec::new(),
-            false,
-            &mut host,
-        )
-        .err()
-        .unwrap()
-        .to_string();
-        assert!(error.contains(if missing {
-            "stale asset missing"
-        } else {
-            "stale plugin root was modified"
-        }));
-        assert!(error.contains(a.root.to_str().unwrap()));
-        assert!(a.root.join("herdr-plugin.toml").exists());
-        #[cfg(unix)]
-        assert!(a.root.join("scripts/open-board.sh").exists());
-        #[cfg(windows)]
-        assert!(a.root.join("scripts/open-board.ps1").exists());
-        if !missing {
-            assert_eq!(fs::read_to_string(file).unwrap(), "user edit");
+            if !missing {
+                assert_eq!(fs::read_to_string(file).unwrap(), "user edit");
+            }
         }
     }
 }
 
 #[test]
 fn cleanup_never_removes_an_unexpected_file_from_a_stale_managed_root() {
+    let binary = Path::new("/opt/bin/tsk");
+    for (assets, extra) in [
+        (script_assets(binary, "0.14.1"), "scripts/keep-me.txt"),
+        (managed_assets(binary, "0.5.0").unwrap(), "keep-me.txt"),
+    ] {
+        let temp = Temp::new();
+        let base = Dir::open(&temp.0.join("tsk-plugins"), true).unwrap();
+        let stale = write_root(&base, &assets);
+        let unexpected = stale.join(extra);
+        fs::write(&unexpected, "not owned by tsk").unwrap();
+        let current = base.child(Path::new("current"), true).unwrap();
+
+        cleanup_old(&base, &current, &stale)
+            .expect_err("unexpected file must prevent complete cleanup");
+
+        assert_eq!(fs::read_to_string(unexpected).unwrap(), "not owned by tsk");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn cleanup_refuses_a_symlinked_scripts_directory_in_a_stale_root() {
+    use std::os::unix::fs::symlink;
     let temp = Temp::new();
     let base = Dir::open(&temp.0.join("tsk-plugins"), true).unwrap();
-    let binary = temp.0.join("bin/tsk");
-    let assets = managed_assets(&binary, "0.5.0").unwrap();
-    let stale_name = asset_root_name(&assets);
-    let stale = base.child(Path::new(&stale_name), true).unwrap();
-    let scripts = stale.child(Path::new("scripts"), true).unwrap();
-    for (name, text) in assets {
-        fs::write(stale.path.join(name), text).unwrap();
-    }
-    let unexpected = scripts.path.join("keep-me.txt");
-    fs::write(&unexpected, "not owned by tsk").unwrap();
+    let assets = script_assets(Path::new("/opt/bin/tsk"), "0.14.1");
+    let stale = write_root(&base, &assets);
+    let outside = temp.0.join("outside");
+    fs::rename(stale.join("scripts"), &outside).unwrap();
+    symlink(&outside, stale.join("scripts")).unwrap();
     let current = base.child(Path::new("current"), true).unwrap();
 
-    cleanup_old(&base, &current, &stale.path)
-        .expect_err("unexpected file must prevent complete cleanup");
+    let error = cleanup_old(&base, &current, &stale)
+        .unwrap_err()
+        .to_string();
 
-    assert_eq!(fs::read_to_string(unexpected).unwrap(), "not owned by tsk");
+    assert!(error.contains("symlink"), "{error}");
+    assert_eq!(fs::read_dir(&outside).unwrap().count(), 2);
+    assert!(stale.join("herdr-plugin.toml").exists());
 }
 
 #[test]

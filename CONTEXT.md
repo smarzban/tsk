@@ -36,9 +36,10 @@ this file names things.
 - **listed**: not soft-deleted, so a `list` view returns it; done and archived tasks need
   `--done` or `--archived`.
 - **exactly once**: one `list` row per task id.
-- **global flags**: the closed set `--help`, `--version` (`-V`), and the launcher lookups
-  `--find-board-pane` and `--find-board-tab`. Each works alone, before any command;
-  nothing else selects a surface.
+- **global flags**: the closed set `--help`, `--version` (`-V`), the launcher lookups
+  `--find-board-pane` and `--find-board-tab`, and the Herdr plugin's launchers
+  `--open-board` and `--open-capture`. Each works alone, before any command; nothing else
+  selects a surface.
 
 ## Tasks & steps
 
