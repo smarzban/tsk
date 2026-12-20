@@ -23,8 +23,8 @@ mod perf_tests;
 mod tests;
 
 pub use batch::spawn_launches;
-#[cfg(test)]
-pub(crate) use batch::thread_probe;
+#[cfg(any(test, feature = "test-support"))]
+pub use batch::thread_probe;
 pub use batch::{GitChecks, InspectionBatch, LaunchBatch, ReplyBatch, RepoProbeCache};
 pub use check::{
     check_task, check_task_again, check_with_host, preview_prompt, EligibleDispatch, PromptPreview,

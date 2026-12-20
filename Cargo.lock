@@ -1098,6 +1098,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7d56353a2a665ad0f41a421187180aab746c8c325620617ad883a99a1cbe66d2"
 
 [[package]]
+name = "tsk-dispatch"
+version = "0.14.1"
+dependencies = [
+ "base64 0.22.1",
+ "libc",
+ "serde",
+ "serde_json",
+ "tsk-domain",
+ "tsk-store",
+ "uuid",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "tsk-domain"
 version = "0.14.1"
 dependencies = [
@@ -1137,6 +1151,7 @@ dependencies = [
  "serde",
  "serde_json",
  "toml_edit",
+ "tsk-dispatch",
  "tsk-domain",
  "tsk-store",
  "unicode-width",

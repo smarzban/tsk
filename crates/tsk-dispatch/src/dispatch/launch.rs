@@ -8,7 +8,7 @@ use uuid::Uuid;
 use crate::agents::{AgentProfiles, RenderContext};
 use crate::domain::{AgentHost, Dispatch, DomainState};
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 use super::batch::thread_probe;
 use super::{
     caps,
@@ -649,7 +649,7 @@ pub fn launch_bulk_job(
     job: &EligibleDispatch,
     host: &mut impl DispatchHost,
 ) -> Result<Launched, DispatchError> {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     thread_probe::record(&job.project);
     if host.is_git_repo(&job.project) != Ok(true) {
         return Err(DispatchError::NeedsGitProject);

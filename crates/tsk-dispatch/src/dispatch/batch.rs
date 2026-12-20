@@ -371,7 +371,7 @@ pub(super) fn check_git_projects(
     projects
         .into_iter()
         .map(|project| {
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             thread_probe::record(&project);
             let git = host.is_git_repo(&project) == Ok(true);
             (project, git)
@@ -381,22 +381,22 @@ pub(super) fn check_git_projects(
 
 /// Which thread ran each bulk git check and launch, by project path, so tests can prove the
 /// system host's work leaves the board thread.
-#[cfg(test)]
-pub(crate) mod thread_probe {
+#[cfg(any(test, feature = "test-support"))]
+pub mod thread_probe {
     use std::path::{Path, PathBuf};
     use std::sync::Mutex;
     use std::thread::ThreadId;
 
     static RUNS: Mutex<Vec<(PathBuf, ThreadId)>> = Mutex::new(Vec::new());
 
-    pub(crate) fn record(project: &Path) {
+    pub fn record(project: &Path) {
         RUNS.lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .push((project.to_path_buf(), std::thread::current().id()));
     }
 
     /// The threads that ran work for `project` (read by the bulk dispatch tests).
-    pub(crate) fn threads(project: &Path) -> Vec<ThreadId> {
+    pub fn threads(project: &Path) -> Vec<ThreadId> {
         RUNS.lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .iter()

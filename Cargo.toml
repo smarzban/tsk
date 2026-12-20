@@ -86,10 +86,12 @@ ureq = { version = "3.2", default-features = false, features = ["native-tls", "g
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_JobObjects", "Win32_System_Pipes", "Win32_System_SystemInformation", "Win32_System_Threading"] }
 tsk-domain = { path = "crates/tsk-domain" }
 tsk-store = { path = "crates/tsk-store" }
+tsk-dispatch = { path = "crates/tsk-dispatch" }
 
 [dependencies]
 tsk-domain.workspace = true
 tsk-store.workspace = true
+tsk-dispatch.workspace = true
 crossterm.workspace = true
 ratatui-core.workspace = true
 ratatui-crossterm.workspace = true
@@ -102,6 +104,7 @@ uuid.workspace = true
 [dev-dependencies]
 base64.workspace = true
 tsk-store = { workspace = true, features = ["test-support"] }
+tsk-dispatch = { workspace = true, features = ["test-support"] }
 
 [profile.release]
 strip = "symbols"
