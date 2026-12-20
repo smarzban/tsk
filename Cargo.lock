@@ -1172,10 +1172,26 @@ dependencies = [
  "tsk-dispatch",
  "tsk-domain",
  "tsk-store",
+ "tsk-tui-ui",
  "unicode-width",
  "ureq",
  "uuid",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "tsk-tui-ui"
+version = "0.14.1"
+dependencies = [
+ "crossterm",
+ "ratatui-core",
+ "ratatui-crossterm",
+ "serde_json",
+ "tsk-dispatch",
+ "tsk-domain",
+ "tsk-store",
+ "unicode-width",
+ "uuid",
 ]
 
 [[package]]

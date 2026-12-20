@@ -318,8 +318,8 @@ impl BoardModel {
             .unwrap_or(0)
     }
 
-    #[cfg(test)]
-    pub(crate) fn page_scroll_horizon(&self) -> usize {
+    #[doc(hidden)]
+    pub fn page_scroll_horizon(&self) -> usize {
         self.form
             .as_ref()
             .filter(|form| form.is_task())
@@ -327,8 +327,8 @@ impl BoardModel {
             .unwrap_or(0)
     }
 
-    #[cfg(test)]
-    pub(crate) fn set_page_scroll_horizon_for_test(&self, horizon: usize) {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_page_scroll_horizon_for_test(&self, horizon: usize) {
         if let Some(form) = self.form.as_ref().filter(|form| form.is_task()) {
             form.notes_max_scroll.set(horizon);
         }

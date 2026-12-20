@@ -21,15 +21,14 @@ pub use apply::{
     SHIFT_ENTER_AS_CTRL_J_HINT,
 };
 pub use block::{BlockCard, BlockCardField, BlockTarget, OnKind};
-#[cfg(test)]
-pub(crate) use block::{BLOCK_REPLACED, NOTHING_TO_SEND_BACK};
+pub use block::{BLOCK_REPLACED, NOTHING_TO_SEND_BACK};
 pub use chrome::DELETE_NOTICE_UNDO;
 pub use cleanup_card::{CleanupChoice, CleanupOption, RowVerdict};
 pub use commands::{resolve_board_command, BoardCommand, CommandSurface};
 pub use dispatch_card::DispatchChoice;
-pub(crate) use draw::scratch_hit_map;
-#[cfg(test)]
-pub(crate) use draw::scratch_hit_maps;
+pub use draw::scratch_hit_map;
+#[cfg(any(test, feature = "test-support"))]
+pub use draw::scratch_hit_maps;
 pub use draw::{board_hit_map, board_verb_items, draw_board};
 pub use launch_card::{LaunchChoice, LaunchPrompt};
 pub use model::{

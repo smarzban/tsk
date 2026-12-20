@@ -37,7 +37,7 @@ impl MouseGestureState {
 impl BoardModel {
     /// Cancel an armed project-header or index-row double-click when another pointer
     /// target intervenes. Mouse-boundary state only, never persisted.
-    pub(crate) fn cancel_project_header_double_click(&mut self) {
+    pub fn cancel_project_header_double_click(&mut self) {
         self.gesture.last_group_header_click = None;
         self.gesture.last_project_row_click = None;
         if let Some(prompt) = self.cleanup_prompt_mut() {
@@ -72,8 +72,8 @@ impl BoardModel {
     }
 
     /// Test hook: age every armed header double-click on both seats past the window.
-    #[cfg(test)]
-    pub(crate) fn expire_header_double_clicks(&mut self) {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn expire_header_double_clicks(&mut self) {
         let window = super::super::apply::ROW_DOUBLE_CLICK_WINDOW * 2;
         let age = |arm: &mut Option<(Instant, Uuid)>| {
             if let Some((at, id)) = *arm {
@@ -88,7 +88,7 @@ impl BoardModel {
 
     /// A left press: disarm every pending double-click on both seats except the one
     /// `intent` continues on the seat it lands on (`on_right_seat`).
-    pub(crate) fn disarm_double_clicks(
+    pub fn disarm_double_clicks(
         &mut self,
         intent: Option<&BoardIntent>,
         on_right_seat: bool,
@@ -261,14 +261,14 @@ impl BoardModel {
     }
 
     /// Only a successfully applied row click can authorize gesture continuation.
-    pub(crate) fn pending_row_double_click(&self, id: Uuid) -> bool {
+    pub fn pending_row_double_click(&self, id: Uuid) -> bool {
         self.gesture.last_row_click.is_some_and(|(at, last)| {
             last == id && at.elapsed() <= super::super::apply::ROW_DOUBLE_CLICK_WINDOW
         })
     }
 
     /// Whether a header click armed a double-click that a second click may finish.
-    pub(crate) fn pending_group_header_double_click(&self, id: Uuid) -> bool {
+    pub fn pending_group_header_double_click(&self, id: Uuid) -> bool {
         self.gesture
             .last_group_header_click
             .is_some_and(|(at, last)| {

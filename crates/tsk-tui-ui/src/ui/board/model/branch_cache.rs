@@ -34,7 +34,6 @@ pub(super) struct CachedDefaultBranch {
 
 impl DefaultBranchCache {
     /// Whether a lookup is still running: its answer changes the painted footer when it lands.
-    #[cfg(test)]
     pub(super) fn loading(&self) -> bool {
         self.entries
             .try_lock()
@@ -216,8 +215,8 @@ impl BoardModel {
 
     /// Take the repaint request of this board and its project preview, clearing both.
     /// Whether a default-branch lookup is still running, for tests.
-    #[cfg(test)]
-    pub(crate) fn default_branch_lookup_running(&self) -> bool {
+    #[doc(hidden)]
+    pub fn default_branch_lookup_running(&self) -> bool {
         self.default_branches.loading()
     }
 }

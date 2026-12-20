@@ -88,12 +88,14 @@ tsk-domain = { path = "crates/tsk-domain" }
 tsk-store = { path = "crates/tsk-store" }
 tsk-dispatch = { path = "crates/tsk-dispatch" }
 tsk-cli = { path = "crates/tsk-cli" }
+tsk-tui-ui = { path = "crates/tsk-tui-ui" }
 
 [dependencies]
 tsk-domain.workspace = true
 tsk-store.workspace = true
 tsk-dispatch.workspace = true
 tsk-cli.workspace = true
+tsk-tui-ui.workspace = true
 crossterm.workspace = true
 ratatui-core.workspace = true
 ratatui-crossterm.workspace = true
@@ -107,6 +109,7 @@ uuid.workspace = true
 base64.workspace = true
 tsk-store = { workspace = true, features = ["test-support"] }
 tsk-dispatch = { workspace = true, features = ["test-support"] }
+tsk-tui-ui = { workspace = true, features = ["test-support"] }
 
 [profile.release]
 strip = "symbols"

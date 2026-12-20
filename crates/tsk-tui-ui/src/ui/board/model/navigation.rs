@@ -140,11 +140,11 @@ impl BoardModel {
 
     /// Record whether the app's current frame paints a wide split presentation.
     /// The stage and right-seat session remain parked when this is false.
-    pub(crate) fn set_frame_wide(&self, wide: bool) {
+    pub fn set_frame_wide(&self, wide: bool) {
         self.frame_wide.set(wide);
     }
 
-    pub(crate) fn frame_wide(&self) -> bool {
+    pub fn frame_wide(&self) -> bool {
         self.frame_wide.get()
     }
 
@@ -175,14 +175,14 @@ impl BoardModel {
     }
 
     /// The retained project preview, whether or not it currently owns input.
-    pub(crate) fn preview_seat_mut(&mut self) -> Option<&mut BoardModel> {
+    pub fn preview_seat_mut(&mut self) -> Option<&mut BoardModel> {
         self.right_seat.as_deref_mut()
     }
 
     /// Rebuild the right project board for the index cursor. A same-project seat keeps its
     /// selection, scroll, drawer, peek, and page session; a changed project refuses when that
     /// seat owns unsaved work rather than dropping the form behind the cursor.
-    pub(crate) fn bind_project_preview(&mut self) -> bool {
+    pub fn bind_project_preview(&mut self) -> bool {
         if !self.projects_overview() {
             self.right_seat = None;
             return false;
@@ -232,7 +232,7 @@ impl BoardModel {
     }
 
     /// Open the first project preview when a project row is selected from the full index.
-    pub(crate) fn open_project_preview(&mut self) -> bool {
+    pub fn open_project_preview(&mut self) -> bool {
         if !self.projects_overview() || self.wide_stage != WideStage::FullBoard {
             return false;
         }
@@ -258,7 +258,7 @@ impl BoardModel {
     }
 
     /// Drop the projects overview's transient right-column session.
-    pub(crate) fn drop_project_preview(&mut self) {
+    pub fn drop_project_preview(&mut self) {
         self.right_seat = None;
     }
 
@@ -335,7 +335,7 @@ impl BoardModel {
     ///
     /// A task form parked behind `FullBoard` does not stop this from being a root Escape: the
     /// application quit guard sees that retained draft and refuses before the reducer can leave.
-    pub(crate) fn root_escape_requests_quit(&self) -> bool {
+    pub fn root_escape_requests_quit(&self) -> bool {
         // Resizing parks the slider session without painting its right column. A narrow
         // board (or projects index) is already at its visible root, not one Esc away.
         let parked_board =
@@ -355,7 +355,7 @@ impl BoardModel {
     }
 
     /// Present the existing draft-preservation refusal when quitting would lose work.
-    pub(crate) fn refuse_quit_with_unsaved_work(&mut self) -> bool {
+    pub fn refuse_quit_with_unsaved_work(&mut self) -> bool {
         if !self.has_unsaved_work() {
             return false;
         }
@@ -538,7 +538,7 @@ impl BoardModel {
 
     /// Whether an otherwise-unhandled Escape on the nested project board should return focus to
     /// the projects index. A pinned search consumes Escape before the stage transition.
-    pub(crate) fn project_right_board_leave_requested(&self) -> bool {
+    pub fn project_right_board_leave_requested(&self) -> bool {
         self.project_right_board_at_root()
             && self
                 .right_seat
@@ -548,7 +548,7 @@ impl BoardModel {
 
     /// Whether the left stage arrow should return from the nested project board to its index.
     /// Unlike Escape, stage arrows do not clear a pinned search first.
-    pub(crate) fn project_right_board_arrow_leave_requested(&self) -> bool {
+    pub fn project_right_board_arrow_leave_requested(&self) -> bool {
         self.project_right_board_at_root()
     }
 
@@ -583,14 +583,14 @@ impl BoardModel {
 
     /// Follow a `z` pressed in the focused preview seat, so the outer board and the next seat
     /// keep the same message lines. The outer board's own `z` already reached the seat.
-    pub(crate) fn adopt_seat_messages(&mut self) {
+    pub fn adopt_seat_messages(&mut self) {
         if let Some(right) = self.right_seat.as_deref() {
             self.messages_hidden = right.messages_hidden;
         }
     }
 
     /// Take the preview seat's pending request for this (outer) board.
-    pub(crate) fn take_outer_request(&mut self) -> Option<BoardIntent> {
+    pub fn take_outer_request(&mut self) -> Option<BoardIntent> {
         self.right_seat
             .as_mut()
             .and_then(|right| right.outer_request.take())

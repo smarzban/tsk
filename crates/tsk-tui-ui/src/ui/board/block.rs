@@ -425,10 +425,10 @@ impl BlockCard {
 }
 
 /// `ctrl+s` on an empty feedback box with no failed check.
-pub(crate) const NOTHING_TO_SEND_BACK: &str = "type feedback or fail a check first";
+pub const NOTHING_TO_SEND_BACK: &str = "type feedback or fail a check first";
 
 /// The reply box's block was closed or replaced elsewhere; the draft stays.
-pub(crate) const BLOCK_REPLACED: &str = "this block was closed or replaced elsewhere; reply kept";
+pub const BLOCK_REPLACED: &str = "this block was closed or replaced elsewhere; reply kept";
 
 fn too_long(field: BlockField) -> String {
     format!("{} is longer than {BLOCK_TEXT_MAX} bytes", field.name())

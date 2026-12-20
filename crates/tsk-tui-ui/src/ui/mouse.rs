@@ -153,15 +153,15 @@ fn disable_all(out: &mut impl Write, enabled: &[TerminalInputCapability]) {
 }
 
 /// Restores exactly the terminal capabilities it enabled.
-pub(crate) struct TerminalInputGuard<W: Write> {
+pub struct TerminalInputGuard<W: Write> {
     out: W,
     enabled: Vec<TerminalInputCapability>,
 }
 
 impl<W: Write> TerminalInputGuard<W> {
     /// Take the bytes written so far, for tests that check what a restore wrote.
-    #[cfg(test)]
-    pub(crate) fn take_written(&mut self) -> Vec<u8>
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn take_written(&mut self) -> Vec<u8>
     where
         W: std::ops::DerefMut<Target = Vec<u8>>,
     {
@@ -175,7 +175,7 @@ impl<W: Write> TerminalInputGuard<W> {
     /// stop. Setting a mode that is already on is a no-op. The keyboard flags are popped
     /// before the push, so the terminal's flag stack does not grow. Entering the alternate
     /// screen can clear it, so call this only before a repaint that clears anyway.
-    pub(crate) fn restore(&mut self) -> io::Result<()> {
+    pub fn restore(&mut self) -> io::Result<()> {
         execute!(self.out, EnterAlternateScreen)?;
         for capability in self.enabled.clone() {
             if capability == TerminalInputCapability::KeyboardProtocol {
@@ -193,11 +193,11 @@ impl<W: Write> Drop for TerminalInputGuard<W> {
     }
 }
 
-pub(crate) fn keyboard_enhancement_supported() -> bool {
+pub fn keyboard_enhancement_supported() -> bool {
     supports_keyboard_enhancement().unwrap_or(false)
 }
 
-pub(crate) fn enable_terminal_input_on<W: Write>(
+pub fn enable_terminal_input_on<W: Write>(
     out: W,
     keyboard_enhancement_supported: bool,
 ) -> io::Result<TerminalInputGuard<W>> {
@@ -212,7 +212,7 @@ pub(crate) fn enable_terminal_input_on<W: Write>(
     Ok(guard)
 }
 
-pub(crate) fn enable_terminal_input(
+pub fn enable_terminal_input(
     keyboard_enhancement_supported: bool,
 ) -> io::Result<TerminalInputGuard<std::io::Stdout>> {
     enable_terminal_input_on(stdout(), keyboard_enhancement_supported)

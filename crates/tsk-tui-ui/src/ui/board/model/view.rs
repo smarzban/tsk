@@ -707,7 +707,7 @@ impl BoardModel {
     }
 
     /// Whether this model's task list owns resolved input, including while a task page is parked.
-    pub(crate) fn task_list_owns_input(&self) -> bool {
+    pub fn task_list_owns_input(&self) -> bool {
         self.input_mode_local() == BoardInputMode::Normal && !self.projects_overview()
     }
 
@@ -787,8 +787,8 @@ impl BoardModel {
     }
 
     /// Names removed from the assignee picker, as this board last synced them, for tests.
-    #[cfg(test)]
-    pub(crate) fn hidden_assignee_names(&self) -> &BTreeSet<String> {
+    #[doc(hidden)]
+    pub fn hidden_assignee_names(&self) -> &BTreeSet<String> {
         &self.hidden_assignees
     }
 

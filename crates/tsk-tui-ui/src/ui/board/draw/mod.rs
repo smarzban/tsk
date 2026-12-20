@@ -67,24 +67,24 @@ pub fn draw_board(frame: &mut Frame, model: &BoardModel) -> render::QueueHitMap 
 /// never disagree about where a control is -- there is no second, hand-maintained copy of
 /// the geometry to drift out of step with a renderer change.
 pub fn board_hit_map(area: ratatui_core::layout::Rect, model: &BoardModel) -> render::QueueHitMap {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     SCRATCH_HIT_MAPS.with(|count| count.set(count.get() + 1));
     scratch_hit_map(area, model)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 thread_local! {
     static SCRATCH_HIT_MAPS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 /// How many scratch paints [`board_hit_map`] has run on this thread.
-#[cfg(test)]
-pub(crate) fn scratch_hit_maps() -> u64 {
+#[cfg(any(test, feature = "test-support"))]
+pub fn scratch_hit_maps() -> u64 {
     SCRATCH_HIT_MAPS.with(std::cell::Cell::get)
 }
 
 /// [`board_hit_map`]'s scratch paint, uncounted: what a reused hit map is checked against.
-pub(crate) fn scratch_hit_map(
+pub fn scratch_hit_map(
     area: ratatui_core::layout::Rect,
     model: &BoardModel,
 ) -> render::QueueHitMap {
