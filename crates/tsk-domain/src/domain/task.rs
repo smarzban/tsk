@@ -731,7 +731,7 @@ impl Task {
 
     /// The `at` of the task's most recent status change (`StatusSet`, `Completed`
     /// or `Reopened`), or `created_at` when no such event exists.
-    pub(crate) fn status_changed_at(&self) -> SystemTime {
+    pub fn status_changed_at(&self) -> SystemTime {
         self.history
             .iter()
             .rev()
@@ -882,11 +882,11 @@ impl DomainState {
     }
 
     /// The store's restore token when this state was loaded (see `TaskStore::load`).
-    pub(crate) fn restore_token(&self) -> Option<&str> {
+    pub fn restore_token(&self) -> Option<&str> {
         self.restore_token.as_deref()
     }
 
-    pub(crate) fn set_restore_token(&mut self, token: String) {
+    pub fn set_restore_token(&mut self, token: String) {
         self.restore_token = Some(token);
     }
 
@@ -901,7 +901,7 @@ impl DomainState {
     }
 
     /// Inspect the top undo entry without consuming it.
-    pub(crate) fn last_undo(&self) -> Option<&UndoEntry> {
+    pub fn last_undo(&self) -> Option<&UndoEntry> {
         self.undo_stack.last()
     }
 
@@ -912,7 +912,7 @@ impl DomainState {
     }
 
     /// Pop the top undo entry after its revision guard has passed.
-    pub(crate) fn pop_undo(&mut self) -> Option<UndoEntry> {
+    pub fn pop_undo(&mut self) -> Option<UndoEntry> {
         self.undo_stack.pop()
     }
 
@@ -2923,7 +2923,7 @@ impl DomainState {
     /// A locally changed task is accepted only when the disk still has the revision it changed
     /// from; otherwise the caller receives a typed save failure instead of overwriting a newer
     /// concurrent mutation.
-    pub(crate) fn merge_for_save(&mut self, disk: &DomainState) -> Result<(), String> {
+    pub fn merge_for_save(&mut self, disk: &DomainState) -> Result<(), String> {
         let mut positions = self.positions();
         let tasks = self.tasks_mut();
         for incoming in &disk.tasks {
@@ -3016,7 +3016,7 @@ impl DomainState {
     /// Assign missing `T` and `N` numbers in deterministic creation order. The store
     /// calls this only under its exclusive lock, immediately before the durable
     /// replacement. Notice rows never receive a `T` number.
-    pub(crate) fn assign_numbers_for_persistence(&mut self) {
+    pub fn assign_numbers_for_persistence(&mut self) {
         let next_after_existing = self
             .tasks
             .iter()
@@ -3078,7 +3078,7 @@ impl DomainState {
         }
     }
 
-    pub(crate) fn sync_numbers_from_persisted(&mut self, persisted: &DomainState) {
+    pub fn sync_numbers_from_persisted(&mut self, persisted: &DomainState) {
         self.next_task_number = persisted.next_task_number;
         self.next_notice_number = persisted.next_notice_number;
         let index = persisted.index();
@@ -3104,7 +3104,7 @@ impl DomainState {
         );
     }
 
-    pub(crate) fn clear_merge_bases(&mut self) {
+    pub fn clear_merge_bases(&mut self) {
         self.update_tasks_where(
             |task| task.merge_base_revision.is_some(),
             |task| task.merge_base_revision = None,
@@ -3159,7 +3159,7 @@ impl DomainState {
     ///
     /// Stale entries are pruned at the persistence boundary before this runs, so a live
     /// entry's target task carries exactly the event that entry records.
-    pub(crate) fn trash_eligible(&self, now: SystemTime) -> Vec<(SystemTime, Task)> {
+    pub fn trash_eligible(&self, now: SystemTime) -> Vec<(SystemTime, Task)> {
         let entry_times: Vec<SystemTime> = self
             .undo_stack
             .iter()
@@ -3222,7 +3222,7 @@ impl DomainState {
     /// Take a trash purge another copy of this state saved: drop `trashed`, and take `saved`'s
     /// copy of every task whose revision differs and its undo stack, so a link the purge
     /// unlinked keeps the revision that went to disk instead of being unlinked again.
-    pub(crate) fn adopt_trash_purge(&mut self, saved: &DomainState, trashed: &BTreeSet<Uuid>) {
+    pub fn adopt_trash_purge(&mut self, saved: &DomainState, trashed: &BTreeSet<Uuid>) {
         let index = saved.index();
         let tasks = self.tasks_mut();
         tasks.retain(|task| !trashed.contains(&task.id));
@@ -3238,7 +3238,7 @@ impl DomainState {
     }
 
     /// Remove the given tasks and every undo entry targeting one of them.
-    pub(crate) fn remove_tasks(&mut self, ids: &BTreeSet<Uuid>) {
+    pub fn remove_tasks(&mut self, ids: &BTreeSet<Uuid>) {
         self.unlink_removed(ids);
         self.tasks_mut().retain(|task| !ids.contains(&task.id));
         self.undo_stack.retain(|entry| {
@@ -3251,7 +3251,7 @@ impl DomainState {
 
     /// Re-insert one task restored from trash: `soft_deleted` cleared, a `restored`
     /// history event, a new revision, `updated_at` now. Number and history are kept.
-    pub(crate) fn insert_restored(&mut self, task: Task) {
+    pub fn insert_restored(&mut self, task: Task) {
         let id = task.id;
         self.tasks_mut().push(Arc::new(task));
         self.restore(id).expect("the task was just inserted");
@@ -3269,7 +3269,7 @@ impl DomainState {
     /// to keep a dead one. `merge_undo_entries` still unions; this runs after it.
     /// In-memory `undo()` on a stale top entry is unchanged (refuse, retain)
     /// because pruning happens only at save.
-    pub(crate) fn prune_undo_for_persistence(&mut self) {
+    pub fn prune_undo_for_persistence(&mut self) {
         let stack = std::mem::take(&mut self.undo_stack);
         // A removal that a later assignment undid comes live again once that assignment's
         // entry is undone, so it stays while that entry does.

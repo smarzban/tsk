@@ -36,12 +36,12 @@ pub fn archived_path_contains(paths: &BTreeSet<String>, path: &str) -> bool {
 /// the operation, never global, so aliases are refreshed on the next query and a
 /// missing path cannot become permanently stale.
 #[derive(Debug, Default)]
-pub(crate) struct PathIdentityCache {
+pub struct PathIdentityCache {
     canonical: RefCell<BTreeMap<String, Option<PathBuf>>>,
 }
 
 impl PathIdentityCache {
-    pub(crate) fn equivalent(&self, a: &str, b: &str) -> bool {
+    pub fn equivalent(&self, a: &str, b: &str) -> bool {
         if lexical_path_eq(trim(a), trim(b)) {
             return true;
         }
@@ -599,7 +599,7 @@ pub fn adopt_stored_identity(snapshot: &mut InvocationSnapshot, domain: &DomainS
 /// Slash paths and bare names matching no project stay literal, so legacy relative
 /// scopes and removed directories stay addressable. A bare name matching two or more
 /// distinct projects refuses like `add` does, rather than silently matching nothing.
-pub(crate) fn resolve_permissive_project_path(
+pub fn resolve_permissive_project_path(
     token: &str,
     domain: &DomainState,
     snapshot: Option<&InvocationSnapshot>,
@@ -729,7 +729,7 @@ fn basename_matches(path: &str, token: &str) -> bool {
         .is_some_and(|basename| basename.eq_ignore_ascii_case(token))
 }
 
-pub(crate) fn expand_home(token: &str) -> String {
+pub fn expand_home(token: &str) -> String {
     let home = std::env::var_os("HOME").filter(|value| !value.is_empty());
     #[cfg(windows)]
     let home = home.or_else(|| std::env::var_os("USERPROFILE").filter(|value| !value.is_empty()));
@@ -761,7 +761,7 @@ fn expand_home_from(token: &str, home: Option<&std::ffi::OsStr>) -> String {
 /// One distinct label per scope (`None` is the desk): a titled project's title, else its
 /// basename, widened to the shortest unique path suffix where names collide
 /// (`site-a/wordpress/wp-content`). A title never widens: titles are unique.
-pub(crate) fn distinct_scope_labels(
+pub fn distinct_scope_labels(
     scopes: impl IntoIterator<Item = Option<String>>,
     title_of: impl Fn(&str) -> Option<String>,
 ) -> BTreeMap<Option<String>, String> {

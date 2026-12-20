@@ -7,10 +7,10 @@ mod events;
 mod index;
 mod task;
 mod thread;
-pub(crate) mod time_serde;
+pub mod time_serde;
 mod undo;
 
-pub(crate) use after::dedupe as dedupe_after;
+pub use after::dedupe as dedupe_after;
 pub use after::{parse_task_number, status_word};
 pub use block::*;
 pub use due::*;

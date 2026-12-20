@@ -116,7 +116,7 @@ pub enum UndoEntry {
 
 impl UndoEntry {
     /// Return the single-task entries in action order, flattening nested batches.
-    pub(crate) fn leaf_entries(&self) -> Vec<&UndoEntry> {
+    pub fn leaf_entries(&self) -> Vec<&UndoEntry> {
         fn collect<'a>(entry: &'a UndoEntry, leaves: &mut Vec<&'a UndoEntry>) {
             match entry {
                 UndoEntry::Batch { entries } => {
@@ -146,7 +146,7 @@ impl UndoEntry {
         leaves
     }
 
-    pub(crate) fn targets(&self) -> Vec<(Uuid, Uuid)> {
+    pub fn targets(&self) -> Vec<(Uuid, Uuid)> {
         self.leaf_entries()
             .into_iter()
             .filter_map(|entry| match *entry {
@@ -440,7 +440,7 @@ impl DomainState {
 
     /// True when `entry` is the top of the undo stack and every task it targets is still at
     /// the revision it recorded, so `undo` would reverse exactly that entry.
-    pub(crate) fn undo_entry_is_live_top(&self, entry: &UndoEntry) -> bool {
+    pub fn undo_entry_is_live_top(&self, entry: &UndoEntry) -> bool {
         self.last_undo() == Some(entry)
             && entry
                 .targets()

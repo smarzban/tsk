@@ -97,7 +97,7 @@ pub enum ThreadFilter {
 
 impl ThreadFilter {
     /// Whether `task` passes this filter.
-    pub(crate) fn admits(&self, task: &Task) -> bool {
+    pub fn admits(&self, task: &Task) -> bool {
         match self {
             ThreadFilter::All => true,
             ThreadFilter::Named(name) => task
