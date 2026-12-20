@@ -373,14 +373,14 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 thread_local! {
     static CONFIG_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// How many times this thread read `config.toml` from disk.
-#[cfg(test)]
-pub(crate) fn config_reads() -> usize {
+#[cfg(any(test, feature = "test-support"))]
+pub fn config_reads() -> usize {
     CONFIG_READS.with(std::cell::Cell::get)
 }
 
@@ -439,7 +439,7 @@ impl ConfigDocument {
     }
 
     fn read_from_disk(path: PathBuf) -> Self {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         CONFIG_READS.with(|reads| reads.set(reads.get() + 1));
         let state = match fs::read_to_string(&path) {
             Ok(content) => Self::parse_state(content),

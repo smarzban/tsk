@@ -91,7 +91,7 @@ fn tighten_private_dir(path: &Path) -> io::Result<()> {
 
 /// Reject any existing Windows path component that can redirect later filesystem operations.
 #[cfg(windows)]
-pub(crate) fn reject_reparse_ancestors(path: &Path) -> io::Result<()> {
+pub fn reject_reparse_ancestors(path: &Path) -> io::Result<()> {
     let absolute = if path.is_absolute() {
         path.to_path_buf()
     } else {
@@ -116,7 +116,7 @@ pub(crate) fn reject_reparse_ancestors(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-pub(crate) fn is_reparse_or_symlink(metadata: &fs::Metadata) -> bool {
+pub fn is_reparse_or_symlink(metadata: &fs::Metadata) -> bool {
     if metadata.file_type().is_symlink() {
         return true;
     }
@@ -135,7 +135,7 @@ pub(crate) fn is_reparse_or_symlink(metadata: &fs::Metadata) -> bool {
 /// Atomically publish `from` at `to`. Windows requests write-through replacement so a
 /// successful save includes the directory-entry update, matching the durability boundary Unix
 /// gets from the following directory sync.
-pub(crate) fn replace_file(from: &Path, to: &Path) -> io::Result<()> {
+pub fn replace_file(from: &Path, to: &Path) -> io::Result<()> {
     #[cfg(windows)]
     {
         use std::os::windows::ffi::OsStrExt;

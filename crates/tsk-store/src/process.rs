@@ -35,7 +35,7 @@ pub fn status(
 /// The runner behind [`output`]. `outlive_tsk` is for work that must not stop halfway when
 /// tsk exits (see `git_base::git_process_output_outliving_tsk`): the tree still stops at
 /// `timeout` while tsk waits, and the callback runs once the child has started.
-pub(crate) fn run(
+pub fn run(
     command: &mut Command,
     program: &str,
     timeout: Duration,

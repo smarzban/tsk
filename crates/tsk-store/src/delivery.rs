@@ -23,20 +23,20 @@ pub struct DeliveryDocument {
     pub announcement_watermark: u64,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 thread_local! {
     static LOADS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// How many times this thread read the record.
-#[cfg(test)]
-pub(crate) fn loads() -> usize {
+#[cfg(any(test, feature = "test-support"))]
+pub fn loads() -> usize {
     LOADS.with(std::cell::Cell::get)
 }
 
 /// The record on disk; a missing or unreadable file reads as nothing delivered.
 pub fn load(dir: &Path) -> DeliveryDocument {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     LOADS.with(|loads| loads.set(loads.get() + 1));
     fs::read_to_string(dir.join(DELIVERY_FILE))
         .ok()

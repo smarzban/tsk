@@ -1,31 +1,23 @@
 //! tsk library root.
 
 pub use tsk_domain::{activity, age, context, domain, queue, scope, text, wrap};
+pub use tsk_store::{agents, backup, delivery, fsperm, net, process, store, update, worker_hub};
 
-pub mod agents;
 pub mod announcements;
 pub mod app;
-pub mod backup;
 pub mod board_pane;
 pub mod capture;
 pub mod cli;
-pub mod delivery;
 pub mod dispatch;
-pub mod fsperm;
 pub mod git_base;
 pub mod guides;
-pub mod net;
-pub mod process;
 pub mod save_recovery;
 pub mod setup;
 pub mod setup_agent;
-pub mod store;
 #[cfg(all(test, unix))]
 #[path = "../tests/support/stub.rs"]
 pub(crate) mod test_stub;
 pub mod ui;
-pub mod update;
-pub mod worker_hub;
 
 pub use board_pane::{find_board_pane_from_stdin, find_board_pane_id};
 

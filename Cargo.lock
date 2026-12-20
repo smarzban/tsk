@@ -1110,6 +1110,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "tsk-store"
+version = "0.14.1"
+dependencies = [
+ "base64 0.22.1",
+ "libc",
+ "serde",
+ "serde_json",
+ "toml_edit",
+ "tsk-domain",
+ "ureq",
+ "uuid",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "tsk-tui"
 version = "0.14.1"
 dependencies = [
@@ -1123,6 +1138,7 @@ dependencies = [
  "serde_json",
  "toml_edit",
  "tsk-domain",
+ "tsk-store",
  "unicode-width",
  "ureq",
  "uuid",

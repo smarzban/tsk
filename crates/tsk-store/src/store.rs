@@ -344,7 +344,7 @@ pub use crate::domain::StoreSignature;
 pub struct TaskStore {
     path: PathBuf,
     /// Unit tests count durable saves and fail the next one through this handle and its clones.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     probe: std::sync::Arc<SaveProbe>,
 }
 
@@ -362,21 +362,21 @@ enum KnownDisk {
 }
 
 /// Test-only view into a store handle's durable writes.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 #[derive(Debug, Default)]
-pub(crate) struct SaveProbe {
+pub struct SaveProbe {
     saves: std::sync::atomic::AtomicUsize,
     fail_next: std::sync::atomic::AtomicBool,
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 thread_local! {
     static DOCUMENT_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// How many times this thread read the live document, for tests that bound a verb's reads.
-#[cfg(test)]
-pub(crate) fn document_reads() -> usize {
+#[cfg(any(test, feature = "test-support"))]
+pub fn document_reads() -> usize {
     DOCUMENT_READS.with(std::cell::Cell::get)
 }
 
@@ -385,20 +385,20 @@ impl TaskStore {
     pub fn new(path: impl Into<PathBuf>) -> Self {
         Self {
             path: path.into(),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             probe: std::sync::Arc::default(),
         }
     }
 
     /// Durable saves this handle (and its clones) made.
-    #[cfg(test)]
-    pub(crate) fn durable_saves(&self) -> usize {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn durable_saves(&self) -> usize {
         self.probe.saves.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// Fail this handle's next durable write, after any merge, as a full disk would.
-    #[cfg(test)]
-    pub(crate) fn fail_next_save(&self) {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn fail_next_save(&self) {
         self.probe
             .fail_next
             .store(true, std::sync::atomic::Ordering::SeqCst);
@@ -616,7 +616,7 @@ impl TaskStore {
     /// loaded state and record and returns its result, whether the state changed, and
     /// whether the record changed. A changed record is persisted under the same lock;
     /// an unchanged one writes nothing.
-    pub(crate) fn locked_transition_with_delivery<T>(
+    pub fn locked_transition_with_delivery<T>(
         &self,
         transition: impl FnOnce(
             &mut DomainState,
@@ -782,7 +782,7 @@ impl TaskStore {
         supported: u32,
         migrations: fn(serde_json::Value, u32) -> Result<serde_json::Value, StoreError>,
     ) -> Result<(DomainState, DiskVersion), StoreError> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         DOCUMENT_READS.with(|reads| reads.set(reads.get() + 1));
         let data = match fs::read(self.state_file()) {
             Ok(data) => data,
@@ -847,7 +847,7 @@ impl TaskStore {
         guard: &StoreLockGuard,
         known: KnownDisk,
     ) -> Result<Option<StoreSignature>, StoreError> {
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if self
             .probe
             .fail_next
@@ -910,7 +910,7 @@ impl TaskStore {
         if write_result.is_err() {
             let _ = filesystem.remove_file(&tmp);
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if write_result.is_ok() {
             self.probe
                 .saves
