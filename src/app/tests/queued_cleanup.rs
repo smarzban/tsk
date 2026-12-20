@@ -1,6 +1,6 @@
 use crate::dispatch::HostKind;
 use std::cell::Cell;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Instant, SystemTime};
@@ -101,6 +101,12 @@ impl DispatchHost for CheckHost {
     }
     fn run_in_pane(&mut self, _: &str, _: &str) -> Result<(), String> {
         Err("not used".into())
+    }
+    fn launcher_path(&self, workspace_id: &str) -> Result<PathBuf, String> {
+        crate::dispatch::test_launcher_path(workspace_id)
+    }
+    fn write_launcher(&mut self, workspace_id: &str, _: &str) -> Result<PathBuf, String> {
+        self.launcher_path(workspace_id)
     }
 }
 
@@ -1217,6 +1223,12 @@ impl DispatchHost for OffThreadHost {
         });
         self.workers.lock().unwrap().push(worker);
         batch
+    }
+    fn launcher_path(&self, workspace_id: &str) -> Result<PathBuf, String> {
+        crate::dispatch::test_launcher_path(workspace_id)
+    }
+    fn write_launcher(&mut self, workspace_id: &str, _: &str) -> Result<PathBuf, String> {
+        self.launcher_path(workspace_id)
     }
 }
 

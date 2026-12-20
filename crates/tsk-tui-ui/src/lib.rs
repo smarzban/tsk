@@ -1,0 +1,14 @@
+//! Terminal board UI, capture screen types, renderers, input mapping, mouse routing, and save recovery.
+
+#[allow(unused_imports)]
+pub(crate) use tsk_dispatch::{dispatch, git_base};
+#[allow(unused_imports)]
+pub(crate) use tsk_domain::{activity, age, context, domain, queue, scope, text, wrap};
+#[allow(unused_imports)]
+pub(crate) use tsk_store::{
+    agents, backup, delivery, fsperm, net, process, store, update, worker_hub,
+};
+
+pub mod capture;
+pub mod save_recovery;
+pub mod ui;

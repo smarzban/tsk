@@ -99,6 +99,12 @@ fn an_unblock_sends_its_reply_off_the_board_thread_and_quit_waits_for_it() {
                 .push((pane.into(), text.into()));
             Ok(())
         }
+        fn launcher_path(&self, workspace_id: &str) -> Result<PathBuf, String> {
+            crate::dispatch::test_launcher_path(workspace_id)
+        }
+        fn write_launcher(&mut self, workspace_id: &str, _: &str) -> Result<PathBuf, String> {
+            self.launcher_path(workspace_id)
+        }
     }
     /// The board thread's host: any host call here fails the test.
     struct ThreadedHost {
@@ -138,6 +144,12 @@ fn an_unblock_sends_its_reply_off_the_board_thread_and_quit_waits_for_it() {
                 finishing.finish(crate::dispatch::run_reply_jobs(&jobs, &mut host));
             });
             batch
+        }
+        fn launcher_path(&self, workspace_id: &str) -> Result<PathBuf, String> {
+            crate::dispatch::test_launcher_path(workspace_id)
+        }
+        fn write_launcher(&mut self, workspace_id: &str, _: &str) -> Result<PathBuf, String> {
+            self.launcher_path(workspace_id)
         }
     }
 

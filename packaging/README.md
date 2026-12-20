@@ -36,9 +36,11 @@ shellcheck site/public/install.sh
 python3 scripts/release.py check-version vX.Y.Z
 ```
 
-- `check-version` requires the tag to match `Cargo.toml`, the `tsk-tui` entry in
-  `Cargo.lock`, `herdr-plugin.toml`, and `site/src/version.mjs`. The workflow runs it
-  first, so a partial bump fails before anything is built.
+- `check-version` requires the tag to match `Cargo.toml` (`[package]` and
+  `[workspace.package]`), every workspace member entry in `Cargo.lock` (`tsk-tui`,
+  `tsk-domain`, `tsk-store`, `tsk-dispatch`, `tsk-cli`, `tsk-tui-ui`), `herdr-plugin.toml`,
+  and `site/src/version.mjs`. The workflow runs it first, so a partial bump fails before
+  anything is built.
 - Set `TSK_TEST_BINARY` to a built binary to add the installer binary smoke and the setup
   PTY test.
 - The `Installer` workflow runs the packaging tests and ShellCheck on installer,
@@ -62,8 +64,11 @@ python3 scripts/release.py assemble <tag> <output-directory>
 
 ## Release steps
 
-1. **Bump the version (one PR).** Update `Cargo.toml`, `Cargo.lock`, `herdr-plugin.toml`,
-   and `site/src/version.mjs` together. Rename the `CHANGELOG.md` Unreleased section to
+1. **Bump the version (one PR).** Update `Cargo.toml` (both literal `[package].version`
+   and `[workspace.package].version`), all six workspace entries in `Cargo.lock`,
+   `herdr-plugin.toml`, and `site/src/version.mjs` together. Keep `[package]` above
+   `[workspace]` with a literal `version = "X.Y.Z"` so release and site parsers stay valid.
+   Rename the `CHANGELOG.md` Unreleased section to
    `## vX.Y.Z` and open a fresh, empty Unreleased above it. Append an `[[announcement]]` to
    `src/announcements/catalog.toml` if the release deserves a board notice.
    `python3 scripts/release.py check-version vX.Y.Z` must pass. Merge.

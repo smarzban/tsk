@@ -4,6 +4,7 @@ on:
     branches: [main]
     paths:
       - "src/**"
+      - "crates/**"
       - "tests/fixtures/demo-parity/**"
       - "tests/demo_parity.rs"
       - "site/public/**"
@@ -24,6 +25,7 @@ on:
     branches: [main]
     paths:
       - "src/**"
+      - "crates/**"
       - "tests/fixtures/demo-parity/**"
       - "tests/demo_parity.rs"
       - "site/public/**"

@@ -14,7 +14,7 @@ mod runtime;
 mod selection_drag;
 mod session;
 mod terminal;
-pub mod worker_hub;
+pub use crate::worker_hub;
 
 pub use bootstrap::{
     load_board, load_board_for_quick_capture, load_board_model, load_snapshot,
