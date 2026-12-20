@@ -1,0 +1,472 @@
+use crate::agents::AgentProfiles;
+use crate::dispatch::{self, DispatchError, DispatchHost, HostKind};
+use crate::domain::{DomainState, HumanStatus};
+use crate::save_recovery::SaveRecovery;
+use crate::store::TaskStore;
+use crate::ui::board::BoardModel;
+use std::io;
+
+use crate::app::bootstrap::record_notice_dismissals_without_blocking_persist;
+use crate::app::cleanup::{plural, CLEANUP_BUSY};
+use crate::app::dispatch_flow::start::{start_launches, start_moves, start_no_launch};
+use crate::app::dispatch_flow::{
+    dispatch_running, land_released_run, run_board_dispatch, start_plain_and_save,
+};
+
+pub(in crate::app) const BULK_DISPATCH_RUNNING: &str = "a bulk dispatch is still running";
+
+/// [`BULK_DISPATCH_RUNNING`] for one cursor task's launch, or a completion's released ones.
+pub(in crate::app) const DISPATCH_RUNNING: &str = "a dispatch is still running";
+
+/// Quit waits while a reply or closing message is still on its way to an agent.
+pub(in crate::app) const REPLY_RUNNING: &str = "a reply is still being sent";
+
+/// Why a marked task is skipped: the single-task refusal, in the card's short words.
+fn bulk_dispatch_skip_reason(error: &DispatchError) -> String {
+    match error {
+        DispatchError::NoAssignee => "unassigned".into(),
+        DispatchError::AlreadyDispatched(_) => "already dispatched (use dispatch again)".into(),
+        DispatchError::NeedsGitProject => "not a project in a git repo".into(),
+        DispatchError::DoneTask => "done".into(),
+        DispatchError::ArchivedTask => "archived".into(),
+        DispatchError::SoftDeletedTask => "deleted".into(),
+        error => error.to_string(),
+    }
+}
+
+/// Check every marked task with the single-task rules from task state alone (the git check runs
+/// off the event loop), then return the ones that pass, in board order, and the skipped ones
+/// with their reason.
+pub(in crate::app) fn check_marked_dispatches(
+    domain: &DomainState,
+    ids: impl IntoIterator<Item = uuid::Uuid>,
+    profiles: &AgentProfiles,
+    host_kind: HostKind,
+) -> (Vec<dispatch::EligibleDispatch>, Vec<(String, String)>) {
+    let mut ids = ids.into_iter().collect::<Vec<_>>();
+    ids.sort_by_key(|id| domain.get(*id).and_then(|task| task.number));
+    let mut launch = Vec::new();
+    let mut skipped = Vec::new();
+    for id in ids {
+        match dispatch::check_task(domain, id, profiles, host_kind) {
+            Ok(eligible) => launch.push(eligible),
+            Err(error) => {
+                let identifier = domain
+                    .get(id)
+                    .and_then(|task| task.board_identifier())
+                    .unwrap_or_else(|| "task".to_string());
+                skipped.push((identifier, bulk_dispatch_skip_reason(&error)));
+            }
+        }
+    }
+    (launch, skipped)
+}
+
+/// `ctrl+s` on a marked set where a start would launch: one card listing what `y` launches,
+/// what it only starts, and what stays unstarted with the reason. It opens at once; the
+/// git-repository check runs off the event loop and its rows show `checking…` until it lands.
+/// Nothing changes and the marks stay until `y`. With nothing to launch or start there is no
+/// card, only the refusal. Returns `true` (the start was handled here).
+#[allow(clippy::too_many_arguments)]
+pub(in crate::app) fn open_bulk_start_card(
+    domain: &DomainState,
+    model: &mut BoardModel,
+    store: &TaskStore,
+    targets: &[uuid::Uuid],
+    any_status: bool,
+    host_kind: HostKind,
+    host: &mut impl DispatchHost,
+) -> bool {
+    if model.bulk_dispatch_running() {
+        model.set_message(format!(
+            "{} · wait for it to finish",
+            dispatch_running(model)
+        ));
+        return true;
+    }
+    if model.cleanup_running() {
+        model.set_message(CLEANUP_BUSY);
+        return true;
+    }
+    // The palette's absolute start corrects done and archived tasks to started, as its plain
+    // batch does: they are start-only rows, never launches. `ctrl+s` leaves them out.
+    let mut starting = targets
+        .iter()
+        .filter_map(|id| domain.get(*id))
+        .filter(|task| {
+            start_moves(task, any_status)
+                && (any_status || (task.status != HumanStatus::Done && !task.archived))
+        })
+        .collect::<Vec<_>>();
+    starting.sort_by_key(|task| task.number);
+    let corrections = starting
+        .iter()
+        .filter(|task| task.status == HumanStatus::Done || task.archived)
+        .map(|task| task.id)
+        .collect::<Vec<_>>();
+    let (launching, start_only): (Vec<_>, Vec<_>) = starting
+        .into_iter()
+        .partition(|task| start_launches(task, host_kind));
+    let no_launch = start_only
+        .iter()
+        .filter_map(|task| start_no_launch(task, host_kind).map(|reason| (task.id, reason)))
+        .collect::<Vec<_>>();
+    let start_only = start_only
+        .into_iter()
+        .map(|task| {
+            (
+                task.board_identifier()
+                    .unwrap_or_else(|| "task".to_string()),
+                task.id,
+            )
+        })
+        .collect::<Vec<_>>();
+    let launching = launching.iter().map(|task| task.id).collect::<Vec<_>>();
+    if let Err(error) = dispatch::ensure_platform_supported() {
+        model.set_message(error.to_string());
+        return true;
+    }
+    let profiles = match AgentProfiles::load(store.path()) {
+        Ok(profiles) => profiles,
+        Err(error) => {
+            model.set_message(error.to_string());
+            return true;
+        }
+    };
+    open_bulk_dispatch_card(
+        domain,
+        model,
+        launching,
+        start_only,
+        corrections,
+        no_launch,
+        any_status,
+        &profiles,
+        host_kind,
+        host,
+    );
+    true
+}
+
+/// The bulk start card over `launching` (assigned, never dispatched) and `start_only`.
+#[allow(clippy::too_many_arguments)]
+pub fn open_bulk_dispatch_card(
+    domain: &DomainState,
+    model: &mut BoardModel,
+    launching: Vec<uuid::Uuid>,
+    start_only: Vec<(String, uuid::Uuid)>,
+    corrections: Vec<uuid::Uuid>,
+    no_launch: Vec<(uuid::Uuid, &'static str)>,
+    any_status: bool,
+    profiles: &AgentProfiles,
+    host_kind: HostKind,
+    host: &mut impl DispatchHost,
+) {
+    let (launch, skipped) = check_marked_dispatches(domain, launching, profiles, host_kind);
+    if launch.is_empty() && start_only.is_empty() {
+        model.set_message(crate::ui::board::nothing_to_dispatch(&skipped));
+        return;
+    }
+    let mut projects = launch
+        .iter()
+        .map(|eligible| eligible.project().to_path_buf())
+        .collect::<Vec<_>>();
+    projects.sort();
+    projects.dedup();
+    let git_checks = (!projects.is_empty()).then(|| host.begin_git_checks(projects));
+    model.begin_dispatch_prompt(crate::ui::board::DispatchPrompt {
+        launch,
+        skipped,
+        start_only,
+        corrections,
+        no_launch,
+        any_status,
+        relaunch: None,
+        start_anyway: None,
+        git_checks,
+        scroll: 0,
+        follow: true,
+        selector: Default::default(),
+    });
+    // A host that checked inline has its answer now.
+    model.poll_dispatch_checks();
+}
+
+/// `y` on the start card. The relaunch card relaunches its one task. The bulk card starts its
+/// start-only rows in one save, then rechecks each listed launch against the refreshed board
+/// (another board or the CLI may have dispatched or changed it), clears the marks, and starts
+/// the launches through the host. Each launch confirms its repository before creating
+/// anything. Outcomes are recorded as they land ([`land_bulk_dispatch_with_host`]).
+#[allow(clippy::too_many_arguments)]
+pub(in crate::app) fn start_bulk_dispatch(
+    store: &TaskStore,
+    domain: &mut DomainState,
+    model: &mut BoardModel,
+    save_recovery: &mut SaveRecovery<DomainState>,
+    baseline: DomainState,
+    host_kind: HostKind,
+    host: &mut impl DispatchHost,
+    name_agent: &mut dyn FnMut(dispatch::AgentNaming),
+) -> io::Result<()> {
+    let Some(prompt) = model.take_dispatch_prompt() else {
+        return Ok(());
+    };
+    if let Some(relaunch) = prompt.relaunch {
+        run_board_dispatch(
+            store,
+            domain,
+            model,
+            save_recovery,
+            Some(relaunch.task_id),
+            true,
+            host_kind,
+            host,
+            name_agent,
+        );
+        return Ok(());
+    }
+    let mut start_refused = Vec::new();
+    // What the start-only rows sent their running agents, said after the launches report.
+    let mut delivered = None;
+    if !prompt.start_only.is_empty() {
+        let ids = prompt
+            .start_only
+            .iter()
+            .map(|(_, id)| *id)
+            .collect::<Vec<_>>();
+        model.clear_marks();
+        let before = domain.clone();
+        let Some(started) = start_plain_and_save(
+            store,
+            domain,
+            model,
+            save_recovery,
+            baseline,
+            &ids,
+            &prompt.corrections,
+            prompt.any_status,
+            true,
+            host_kind,
+            host,
+        ) else {
+            return Ok(());
+        };
+        let refused = &started.refused;
+        if prompt.launch.is_empty() {
+            let moved = ids
+                .iter()
+                .filter(|id| {
+                    domain.get(**id).map(|task| task.status)
+                        != before.get(**id).map(|task| task.status)
+                })
+                .count();
+            let mut message = format!("started {}", plural(moved, "task"));
+            if !refused.is_empty() {
+                message.push_str(&format!(
+                    " · not started: {} assigned since the card opened",
+                    refused.join(", ")
+                ));
+            }
+            model.set_message(started.with_delivery(message));
+            return Ok(());
+        }
+        start_refused = started.refused.clone();
+        delivered = started.delivered;
+    }
+    let profiles = match AgentProfiles::load(store.path()) {
+        Ok(profiles) => profiles,
+        Err(error) => {
+            model.set_message(error.to_string());
+            return Ok(());
+        }
+    };
+    let total = prompt.launch.len();
+    let (jobs, failed) = check_marked_dispatches(
+        domain,
+        prompt.launch.iter().map(|eligible| eligible.id),
+        &profiles,
+        host_kind,
+    );
+    model.clear_marks();
+    if jobs.is_empty() {
+        model.set_message(crate::ui::board::nothing_to_dispatch(&failed));
+        return Ok(());
+    }
+    let mut run = crate::ui::board::BulkDispatchRun::new(host.begin_launches(jobs), total);
+    run.failed = failed;
+    run.failed.extend(
+        start_refused
+            .into_iter()
+            .map(|identifier| (identifier, "assigned since the card opened".to_string())),
+    );
+    model.set_message(run.message());
+    model.begin_bulk_dispatch(run);
+    // A host that launched inline has every outcome ready now.
+    land_bulk_dispatch_with_host(store, domain, model, save_recovery, name_agent)?;
+    if let Some(line) = delivered {
+        let message = model.message().map(str::to_string);
+        model.set_message(match message {
+            Some(message) => format!("{message} · {line}"),
+            None => line,
+        });
+    }
+    Ok(())
+}
+
+/// A launch whose record is durable: count it and name its agent.
+fn settle_saved_launch(
+    run: &mut crate::ui::board::BulkDispatchRun,
+    pending: crate::ui::board::PendingLaunch,
+    name_agent: &mut dyn FnMut(dispatch::AgentNaming),
+) {
+    if let Some(kept) = pending.kept_status {
+        run.kept_status.push((pending.identifier.clone(), kept));
+    }
+    run.launched.push((pending.identifier, pending.assignee));
+    if let Some(naming) = pending.naming {
+        name_agent(naming);
+    }
+}
+
+/// Record the bulk launches that landed, one save per poll, like a single dispatch: the record
+/// and `started`. Polled every board-loop iteration, wherever the batch was started: the outer
+/// board and its project preview share it, so navigation never drops it.
+///
+/// - A launch whose task vanished or was dispatched elsewhere meanwhile is reported, never
+///   recorded over. A task whose status the human changed after `y` (or archived or deleted)
+///   gets its record but keeps that status, and the outcome says so.
+/// - Outcomes stay on the batch while a save failure is unresolved. A failed read or save goes
+///   to save recovery holding the recorded launches; a later poll settles them: kept if Retry
+///   saved them, reported as launched but not recorded (with the workspace whose agent is
+///   running) if Cancel discarded them. Agents are named only once their record is saved.
+pub fn land_bulk_dispatch_with_host(
+    store: &TaskStore,
+    domain: &mut DomainState,
+    model: &mut BoardModel,
+    save_recovery: &mut SaveRecovery<DomainState>,
+    name_agent: &mut dyn FnMut(dispatch::AgentNaming),
+) -> io::Result<()> {
+    if save_recovery.is_pending() {
+        return Ok(());
+    }
+    let Some(mut run) = model.take_bulk_dispatch() else {
+        return Ok(());
+    };
+    if !run.released.is_empty() {
+        land_released_run(store, domain, model, run, name_agent);
+        return Ok(());
+    }
+    let before = run.message();
+    // A failed save left these recorded; recovery has resolved it since.
+    for pending in std::mem::take(&mut run.pending) {
+        let saved = domain
+            .get(pending.task_id)
+            .and_then(|task| task.dispatch.as_ref())
+            == Some(&pending.record);
+        if saved {
+            settle_saved_launch(&mut run, pending, name_agent);
+        } else {
+            run.unrecorded
+                .push((pending.identifier, pending.record.session));
+        }
+    }
+    let landed = run.batch.take_landed();
+    if !landed.is_empty() {
+        // Best effort: a store that cannot be read fails the save below, into recovery.
+        if let Ok(disk) = store.load() {
+            domain.merge_tasks_from_disk(&disk);
+        }
+        let baseline = domain.clone();
+        for (job, outcome) in landed {
+            let identifier = format!("T{}", job.number);
+            let launched = match outcome {
+                Ok(launched) => launched,
+                Err(error) => {
+                    run.failed.push((identifier, error.to_string()));
+                    continue;
+                }
+            };
+            let worktree = launched.record.worktree.clone();
+            run.warnings.extend(launched.warning.clone());
+            let kept_status = match domain.get(job.id) {
+                None => {
+                    run.failed.push((
+                        identifier,
+                        format!("launched in {worktree}, but the task is gone"),
+                    ));
+                    continue;
+                }
+                // A relaunch replaces the record it was checked against, and only that one.
+                Some(task) if task.dispatch.as_ref() != job.checked_dispatch() => {
+                    run.failed.push((
+                        identifier,
+                        format!(
+                            "launched in {worktree}, but it was dispatched elsewhere meanwhile"
+                        ),
+                    ));
+                    continue;
+                }
+                Some(task) if task.soft_deleted => Some("deleted"),
+                Some(task) if task.archived => Some("archived"),
+                Some(task) if job.status_touched_since(task) => {
+                    Some(crate::cli::presenter::status_name(task.status))
+                }
+                Some(_) => None,
+            };
+            let task_id = job.id;
+            let moved_from = run
+                .single
+                .as_ref()
+                .and_then(|single| single.previous)
+                .filter(|_| kept_status.is_none());
+            match dispatch::commit_launch_with_status(domain, job, launched, kept_status.is_none())
+            {
+                Ok(result) => {
+                    // The cursor task's start is undoable, in the same save as its record.
+                    if let Some(previous) = moved_from {
+                        if let Err(error) = domain.push_start_undo(task_id, previous) {
+                            run.warnings.push(error.to_string());
+                        }
+                    }
+                    run.pending.push(crate::ui::board::PendingLaunch {
+                        task_id,
+                        identifier,
+                        assignee: result.assignee,
+                        record: result.record,
+                        naming: result.naming,
+                        kept_status: kept_status.map(str::to_string),
+                    });
+                }
+                Err(error) => run.failed.push((identifier, error.to_string())),
+            }
+        }
+        if !run.pending.is_empty() {
+            if let Err(error) = store.reload_merge_save(domain) {
+                let working = std::mem::take(domain);
+                save_recovery.fail(baseline, working, error.to_string());
+                // No board's form or draft caused this save, so none owns its recovery: the
+                // banner is a proxy on the outer board and the input target, and Retry or
+                // Cancel ends it without touching any open form.
+                let error = save_recovery.error().unwrap_or("save failed").to_string();
+                model.begin_proxy_save_recovery(&error);
+                model.present_save_recovery(Some(&error));
+                model.begin_bulk_dispatch(run);
+                return Ok(());
+            }
+            model.sync_from_domain(domain);
+            for pending in std::mem::take(&mut run.pending) {
+                settle_saved_launch(&mut run, pending, name_agent);
+            }
+            record_notice_dismissals_without_blocking_persist(store, domain);
+        }
+    }
+    let message = run.message();
+    let settled = run.settled();
+    if !settled {
+        model.begin_bulk_dispatch(run);
+    }
+    if message != before || settled {
+        model.input_target_mut().set_message(message);
+    }
+    Ok(())
+}
