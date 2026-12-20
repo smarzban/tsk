@@ -2,6 +2,7 @@
 
 #[cfg(unix)]
 use std::path::Path;
+#[cfg(unix)]
 use std::path::PathBuf;
 #[cfg(any(unix, windows))]
 use std::process::Command;
