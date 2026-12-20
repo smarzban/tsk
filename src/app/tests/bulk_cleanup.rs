@@ -143,6 +143,12 @@ impl DispatchHost for BulkHost {
     fn run_in_pane(&mut self, _: &str, _: &str) -> Result<(), String> {
         Err("not used".into())
     }
+    fn launcher_path(&self, workspace_id: &str) -> Result<PathBuf, String> {
+        crate::dispatch::test_launcher_path(workspace_id)
+    }
+    fn write_launcher(&mut self, workspace_id: &str, _: &str) -> Result<PathBuf, String> {
+        self.launcher_path(workspace_id)
+    }
 }
 
 impl BulkHost {

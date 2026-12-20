@@ -40,11 +40,11 @@ Docs pages live in `site/src/content/docs/docs/`.
 | Board surfaces, tabs, drawer, archive, wide slider | `board.md` |
 | Task page, editing, steps, block and review sections, paper trail | `task-page.md`, `steps.md` |
 | Quick-add and `tsk capture` | `capture.md` |
-| Every key of every surface | `keys.md`, code in `src/ui/input.rs` |
-| CLI verbs, exit codes, error codes | `cli.md`, code in `src/cli/` |
+| Every key of every surface | `keys.md`, code in `crates/tsk-tui-ui/src/ui/input/` |
+| CLI verbs, exit codes, error codes | `cli.md`, code in `crates/tsk-cli/src/cli/` |
 | Terms | `CONTEXT.md` |
 | Storage, env vars, update check, `config.toml` profiles, backups | `storage.md` |
-| Assignee, dispatch, cleanup | `dispatch.md`, code in `src/dispatch.rs` |
+| Assignee, dispatch, cleanup | `dispatch.md`, code in `crates/tsk-dispatch/src/dispatch/` |
 | Install, Homebrew, `tsk setup herdr` | `install.md` |
 | Packaging, release steps, installer contracts | `packaging/README.md` |
 | Agent skill | `skills/tsk-cli/SKILL.md` (`tsk guide`, `/docs/agents/`) |
@@ -56,30 +56,27 @@ same PR, never leave them apart.
 
 ### Where things live
 
+Non-virtual 6-crate Cargo workspace (`default-members = [".", "crates/*"]`):
+`tsk-domain <- tsk-store <- tsk-dispatch <- {tsk-cli, tsk-tui-ui} <- tsk-tui` (root).
+`tsk-cli` has zero `ratatui*` or `crossterm` dependency (normal or dev). Root `src/lib.rs`
+re-exports every member module so root `tests/` integration suites keep their import paths.
+Do not add `crates/*/tests/` directories (`tests/cli_discovery.rs` keeps root targets bounded).
+
 | Path | What |
 | --- | --- |
-| `src/app.rs` | keyboard boundary, save recovery allowlist |
-| `src/app/session.rs`, `src/app/worker_hub.rs` | board session loop; the hub background workers wake it through |
-| `src/ui/` | chrome: `input`, `mouse`, `render`, `edit` (the one wrap engine), `markdown`, `queue` (board sections), `tier` (width tiers, wide stage) |
-| `src/ui/board/` | board model · apply · commands · chrome · draw; `block` (block and review cards), `cleanup_card`, `dispatch_card`, `launch_card`, `selector` (shared option cursor) |
-| `src/cli/` | headless verbs, `parser`, `router`, `presenter` |
-| `src/store.rs`, `src/domain/` | `tsk.json` format, migrations, trash; `domain/` holds `after`, `block` (blocks, reviews, replies), `undo`, `events`, `index` |
-| `src/activity.rs` | paper trail entries for the task page and `tsk list T12` |
-| `src/backup.rs` | git backups and the versions `tsk restore` picks from |
-| `src/agents.rs` | `config.toml` profile loader, prompt/argv rendering, starter seed |
-| `src/dispatch.rs`, `src/dispatch/pr.rs` | dispatch and cleanup engine behind a `DispatchHost` seam (git, herdr, Rex, and `gh` calls), cleanup guardrails, pull request merge |
-| `src/git_base.rs` | dispatch base branches, resolved in the task's repository |
-| `src/context.rs`, `src/scope.rs` | invocation context from Herdr and the cwd, project path resolution |
-| `src/save_recovery.rs` | retry or cancel of one failed save |
-| `src/fsperm.rs` | private file modes for the state directory |
-| `src/setup.rs`, `src/setup/`, `src/setup_agent.rs` | `tsk setup herdr`, `tsk setup rex` (`src/setup/rex.rs`, `src/setup/rex.lua`), agent skill install (`tsk-cli` and `tsk-coordinator`) |
+| `src/main.rs`, `src/lib.rs` | `tsk` binary entry (enables background backups & release checks); facade re-exports |
+| `src/app/` | application orchestration split by concern: `bootstrap`, `cleanup/`, `dispatch_flow/`, `orchestrator`, `persistence`, `routing/`, `runtime`, `selection_drag`, `session` (board loop), `terminal` |
 | `src/board_pane.rs` | board pane lookup, and the installed plugin's launchers (`tsk --open-board`, `tsk --open-capture`) |
-| `src/guides.rs`, `src/announcements.rs`, `src/delivery.rs` | seeded notice tasks |
-| `src/update.rs` | release check, `tsk update` |
+| `src/guides.rs`, `src/announcements.rs`, `src/announcements/catalog.toml` | seeded notice tasks (kept in root so only full board open seeds them, and `parity-pty-smoke.py` reads them directly) |
+| `crates/tsk-domain/src/` | pure core: `domain/` (`after`, `block`, `due`, `events`, `index`, `task`, `thread`, `time_serde`, `undo`), `scope`, `context`, `text` (escaping, width, base64), `wrap` (the one wrap engine), `age`, `activity`, `queue` |
+| `crates/tsk-store/src/` | `store` (`tsk.json` format, migrations, trash), `fsperm`, `process`, `delivery`, `backup/`, `agents` (`config.toml` profiles), `update` (release check), `net` (shared HTTPS/PowerShell helpers), `worker_hub` |
+| `crates/tsk-dispatch/src/` | `dispatch.rs` + `dispatch/` (host seam, launch, launcher, naming, cleanup, `pr`, `rex`, `batch`, `released`, `reply`, `route`, `system/`), `git_base` |
+| `crates/tsk-cli/src/` | `cli/` (headless verbs, `parser`, `router`, `presenter/`), `setup.rs` + `setup/` (`tsk setup herdr`, `tsk setup rex`, `rex.lua`), `setup_agent/` (skill install for `tsk-cli` and `tsk-coordinator`) |
+| `crates/tsk-tui-ui/src/` | `ui/` (`input/`, `mouse`, `render/`, `edit` re-exporting `tsk_domain::wrap`, `markdown`, `tier`, `board/` with `model/`, `apply/`, `draw/`, cards, commands, selector), `capture`, `save_recovery` |
 | `scripts/open-board.sh`, `scripts/open-capture.sh`, `scripts/*.ps1` | Herdr launchers for a source checkout's `herdr plugin link .`; `tsk setup herdr` registers the native flags instead |
 | `scripts/release.py`, `.github/workflows/release.yml`, `packaging/` | native packaging |
 | `site/` | landing page + Starlight docs (Astro), shell and PowerShell installers, `llms.txt`, `board-demo.js` |
-| `tests/` | integration tests, golden fixtures, `tests/packaging/` (Python) |
+| `tests/` | root integration tests, golden fixtures, `tests/packaging/` (Python) |
 
 ## Build, test, verify
 
@@ -194,8 +191,8 @@ In the same PR:
 - [ ] `CHANGELOG.md` under Unreleased, in the right subsection (Breaking · Added · Changed ·
       Fixed; format at the top of that file, line rules [below](#per-surface)).
 - [ ] The skill version, when the skill changed ([below](#agent-skill-version)).
-- [ ] The docs diffed against `src/`: keymaps in `src/ui/input.rs`, palette in
-      `src/ui/board/commands.rs`, CLI in `src/cli/`.
+- [ ] The docs diffed against source: keymaps in `crates/tsk-tui-ui/src/ui/input/`, palette in
+      `crates/tsk-tui-ui/src/ui/board/commands.rs`, CLI in `crates/tsk-cli/src/cli/`.
 
 Remove docs for what you remove. Docs describe only what ships; upcoming work is marked as
 such.
@@ -294,10 +291,10 @@ migration or design work they imply. What the behaviour *is* lives in the docs
   every released start share one save and one undo entry.
 - A released assigned task's agent launches after that save; a failed launch puts the task
   back to ready unless its status changed meanwhile. Quit waits for the launches. The
-  mechanism is in the doc comments of `src/dispatch.rs`.
+  mechanism is in the doc comments of `crates/tsk-dispatch/src/dispatch/released.rs`.
 - Board host work (dispatch launches, released launches, replies, cleanup card inspections,
   merged checks, the update check's mark) runs off the event loop through the
-  `DispatchHost::begin_*` seam and wakes the board through `app::worker_hub`. An inline
+  `DispatchHost::begin_*` seam and wakes the board through `tsk_store::worker_hub`. An inline
   host must land the work before `begin_*` returns, which the tests rely on.
 - A delete drops its number from every other task's `after` in the same undo entry
   (`UndoEntry::SetAfter` leaves); trash purge drops leftovers as bookkeeping. A number no
@@ -308,7 +305,7 @@ migration or design work they imply. What the behaviour *is* lives in the docs
 - Existing task scopes never move when scope resolution rules change.
 - Archive is a flag, never a move: archived tasks and projects stay in `tsk.json`.
 - Store format is versioned (`STORE_FORMAT_VERSION`). Any schema change bumps it and adds
-  a `vN → vN+1` step to `MIGRATIONS` in `src/store.rs`. `deny_unknown_fields` stays on
+  a `vN → vN+1` step to `MIGRATIONS` in `crates/tsk-store/src/store.rs`. `deny_unknown_fields` stays on
   `Task` and `DomainState` so an older binary refuses a newer file instead of dropping
   fields. Migrated loads write `tsk.json.v<N>` beside the live file on first save.
 - `DomainState` tasks are private `Arc<Task>`s behind accessors. Every change goes through
@@ -339,16 +336,17 @@ migration or design work they imply. What the behaviour *is* lives in the docs
   The one exception is `alt+↑`/`alt+↓` (move the selected step on the task page): macOS
   takes ctrl+arrows for Mission Control. Do not add another non-Ctrl mutating chord.
 - Mono modifiers only, no colour, at every width. There is no theme module.
-- Text wraps, never truncates. One wrap engine (`edit::wrap_text`) feeds every surface;
-  `escaped_draft_rows` remains only for single-line Title/Thread editors.
+- Text wraps, never truncates. One wrap engine (`tsk_domain::wrap::wrap_text`, re-exported by
+  `ui::edit`) feeds every surface; `escaped_draft_rows` remains only for single-line
+  Title/Thread editors.
 - The standalone capture screen has no production caller and stays that way, but the
   module's field types (`CaptureField`, `CaptureScopeChoice`, `TITLE_REQUIRED_MESSAGE`)
   are live and the file stays. Creation detail lives on the task page and the expanded
   quick-add draft owns the whole frame.
 - `Enter` on a stored step is `ToggleStep`, resolved at the keyboard boundary in
-  `src/app.rs` so the save baseline loads first.
+  `src/app/routing/` so the save baseline loads first.
 - `map_edit` and `map_board_form_key` share `map_form_edit_key`. Save-recovery
-  `r`/`c`/Esc must reach Retry/Cancel even if a form is allocated (`src/app.rs`
+  `r`/`c`/Esc must reach Retry/Cancel even if a form is allocated (`src/app/routing/`
   allowlist).
 - Help is a presentation override, not the underlying input state. Checks such as
   `has_unsaved_work` use `help_return_mode`; its scroll horizon is measured in wrapped
@@ -405,7 +403,7 @@ migration or design work they imply. What the behaviour *is* lives in the docs
   unstarted. Only a single-task start that dispatched is undoable (`UndoEntry::Start`:
   status only, the agent keeps running).
 - A marked set gets one confirm card, then every listed task takes the single-task path
-  (check, launch, commit in `src/dispatch.rs`) off the event loop and is saved as it lands.
+  (check, launch, commit in `crates/tsk-dispatch/src/dispatch/`) off the event loop and is saved as it lands.
   Quit and further dispatches wait for a running batch, or launched agents lose their
   record. Relaunch (the relaunch card, `dispatch again`) stays cursor-only; dispatched
   tasks in a marked set only start.
@@ -423,7 +421,7 @@ migration or design work they imply. What the behaviour *is* lives in the docs
 
 ### Host integration
 
-- `tsk setup herdr` registers embedded plugin assets from `src/setup.rs` using the stable
+- `tsk setup herdr` registers embedded plugin assets from `crates/tsk-cli/src/setup.rs` using the stable
   invoked executable path, not a canonicalized Cellar path. Re-running does not duplicate
   bindings; a noninteractive conflict aborts before writes. Herdr 0.9+ required. The
   registered manifest is the only asset: its actions run `<tsk> --open-board` and

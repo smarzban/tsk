@@ -1,0 +1,18 @@
+[package]
+name = "tsk-domain"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+unicode-width.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+base64.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true

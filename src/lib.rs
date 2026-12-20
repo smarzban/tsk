@@ -1,32 +1,15 @@
 //! tsk library root.
 
-pub mod activity;
-pub mod agents;
+pub use tsk_cli::{cli, setup, setup_agent};
+pub use tsk_dispatch::{dispatch, git_base};
+pub use tsk_domain::{activity, age, context, domain, queue, scope, text, wrap};
+pub use tsk_store::{agents, backup, delivery, fsperm, net, process, store, update, worker_hub};
+pub use tsk_tui_ui::{capture, save_recovery, ui};
+
 pub mod announcements;
 pub mod app;
-pub mod backup;
 pub mod board_pane;
-pub mod capture;
-pub mod cli;
-pub mod context;
-pub mod delivery;
-pub mod dispatch;
-pub mod domain;
-pub(crate) mod fsperm;
-pub mod git_base;
 pub mod guides;
-pub mod process;
-pub mod save_recovery;
-pub mod scope;
-pub mod setup;
-pub mod setup_agent;
-pub mod store;
-#[cfg(all(test, unix))]
-#[path = "../tests/support/stub.rs"]
-pub(crate) mod test_stub;
-pub(crate) mod text;
-pub mod ui;
-pub mod update;
 
 pub use board_pane::{find_board_pane_from_stdin, find_board_pane_id};
 

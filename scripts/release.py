@@ -38,9 +38,11 @@ def read_versions(root):
     """Every place the release version is written. All must agree with the tag."""
     root = Path(root)
     with (root / "Cargo.toml").open("rb") as source:
-        crate = tomllib.load(source)["package"]["version"]
+        cargo = tomllib.load(source)
+    crate = cargo["package"]["version"]
     with (root / "Cargo.lock").open("rb") as source:
-        locked = [p["version"] for p in tomllib.load(source).get("package", []) if p.get("name") == "tsk-tui"]
+        lock_packages = tomllib.load(source).get("package", [])
+    locked = [p["version"] for p in lock_packages if p.get("name") == "tsk-tui"]
     if len(locked) != 1:
         raise ValueError("Cargo.lock must contain exactly one tsk-tui package entry")
     with (root / "herdr-plugin.toml").open("rb") as source:
@@ -48,12 +50,25 @@ def read_versions(root):
     site = re.search(r"^export const VERSION = '([^']+)';$", (root / "site" / "src" / "version.mjs").read_text(), re.M)
     if site is None:
         raise ValueError("site/src/version.mjs has no export const VERSION = '...' line")
-    return {
+    versions = {
         "Cargo.toml": crate,
         "Cargo.lock": locked[0],
         "herdr-plugin.toml": plugin,
         "site/src/version.mjs": site.group(1),
     }
+    workspace_pkg = cargo.get("workspace", {}).get("package")
+    if isinstance(workspace_pkg, dict) and "version" in workspace_pkg:
+        versions["Cargo.toml [workspace.package]"] = workspace_pkg["version"]
+        crates_dir = root / "crates"
+        if crates_dir.is_dir():
+            for member_toml in sorted(crates_dir.glob("*/Cargo.toml")):
+                with member_toml.open("rb") as source:
+                    member_name = tomllib.load(source)["package"]["name"]
+                member_locked = [p["version"] for p in lock_packages if p.get("name") == member_name]
+                if len(member_locked) != 1:
+                    raise ValueError(f"Cargo.lock must contain exactly one {member_name} package entry")
+                versions[f"Cargo.lock ({member_name})"] = member_locked[0]
+    return versions
 
 
 def check_version(tag, root=ROOT):

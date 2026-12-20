@@ -1,6 +1,7 @@
 mod after_picker;
 mod assign_picker;
 mod bulk_dispatch;
+mod launch_cursor;
 mod replies;
 mod review;
 mod start_reply;
@@ -352,6 +353,12 @@ impl DispatchHost for FakeHost {
             workspace_id: "w2".into(),
             root_pane_id: "w2:p1".into(),
         })
+    }
+    fn launcher_path(&self, workspace_id: &str) -> Result<PathBuf, String> {
+        crate::dispatch::test_launcher_path(workspace_id)
+    }
+    fn write_launcher(&mut self, workspace_id: &str, _: &str) -> Result<PathBuf, String> {
+        self.launcher_path(workspace_id)
     }
 }
 

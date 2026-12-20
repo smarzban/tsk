@@ -122,8 +122,10 @@ fn shared_resolver_and_board_quick_add_agree_on_fixtures() {
         );
     }
 
-    let apply_dir =
-        std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src/ui/board/apply"));
+    let apply_dir = std::path::Path::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/crates/tsk-tui-ui/src/ui/board/apply"
+    ));
     let mut apply_files = 0;
     for entry in std::fs::read_dir(apply_dir).expect("read board apply dir") {
         let path = entry.expect("read apply dir entry").path();

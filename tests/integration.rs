@@ -48,6 +48,7 @@ mod git_base;
 mod host_scripts;
 mod host_scripts_windows;
 mod manifest;
+mod no_lib_test_path_swap;
 mod queue_board_edit;
 mod queue_board_groups;
 mod queue_board_model;
