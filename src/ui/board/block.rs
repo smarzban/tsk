@@ -11,9 +11,8 @@ use crate::domain::{
     DomainError, DomainState, HumanStatus, ReviewDraft, ReviewPatch, Task, BLOCK_TEXT_MAX, OWNER,
 };
 use crate::ui::edit::{seeded_draft, EditBuffer};
-use crate::ui::mouse::BoardPopup;
 
-use super::model::{BoardInputMode, BoardModel, IntentOutcome};
+use super::model::{ActiveModal, BoardModel, InlineInput, IntentOutcome, PageFocus};
 
 /// One Tab stop of the task page's BLOCKED or REVIEW section, or of its PAPER TRAIL.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -130,8 +129,6 @@ impl ReplyEditor {
 pub(crate) struct RowReply {
     pub(crate) task: Uuid,
     pub(crate) editor: ReplyEditor,
-    /// The mode the board was in when the box opened, restored when it closes.
-    pub(crate) return_mode: BoardInputMode,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -439,42 +436,41 @@ fn too_long(field: BlockField) -> String {
 
 /// `ctrl+b` on non-blocked work: open the card over `targets`. Marks stay until it confirms.
 pub(super) fn open_block_card(model: &mut BoardModel, targets: Vec<Uuid>) {
-    model.block_card = Some(BlockCard::new(targets));
-    model.set_popup(BoardPopup::BlockCard);
+    model.close_help();
+    model.ui.modal = Some(ActiveModal::BlockCard(BlockCard::new(targets)));
     model.clear_message();
 }
 
 /// `ctrl+r` on work not in review: open the review card over `targets`. Marks stay until it
 /// confirms.
 pub(super) fn open_review_card(model: &mut BoardModel, targets: Vec<Uuid>) {
-    model.block_card = Some(BlockCard::new_review(targets));
-    model.set_popup(BoardPopup::BlockCard);
+    model.close_help();
+    model.ui.modal = Some(ActiveModal::BlockCard(BlockCard::new_review(targets)));
     model.clear_message();
 }
 
 /// `ctrl+e` on the BLOCKED or REVIEW heading: the same card, prefilled, editing the open record.
 pub(super) fn open_block_edit_card(model: &mut BoardModel, task: &Task) {
-    model.block_card = Some(BlockCard::editing(task));
-    model.set_popup(BoardPopup::BlockCard);
+    model.close_help();
+    model.ui.modal = Some(ActiveModal::BlockCard(BlockCard::editing(task)));
     model.clear_message();
 }
 
 /// `Esc` on the card. A card held by a save stays until the save resolves.
 pub(super) fn cancel_block_card(model: &mut BoardModel) {
-    if !model.block_card.as_ref().is_some_and(BlockCard::is_pending) {
+    if !model.block_card().is_some_and(BlockCard::is_pending) {
         close_block_card(model);
     }
 }
 
 pub(super) fn close_block_card(model: &mut BoardModel) {
-    model.block_card = None;
-    if model.popup() == BoardPopup::BlockCard {
-        model.set_popup(BoardPopup::None);
+    if matches!(model.ui.modal, Some(ActiveModal::BlockCard(_))) {
+        model.ui.modal = None;
     }
 }
 
 pub(super) fn block_card_field(model: &mut BoardModel, forward: bool) {
-    if let Some(card) = model.block_card.as_mut().filter(|card| !card.is_pending()) {
+    if let Some(card) = model.block_card_mut().filter(|card| !card.is_pending()) {
         card.refusal = None;
         card.move_field(forward);
     }
@@ -482,7 +478,7 @@ pub(super) fn block_card_field(model: &mut BoardModel, forward: bool) {
 
 /// `←`/`→`: cycle the waiting-on choice on the On field, move the caret elsewhere.
 pub(super) fn block_card_arrow(model: &mut BoardModel, forward: bool) {
-    let Some(card) = model.block_card.as_mut().filter(|card| !card.is_pending()) else {
+    let Some(card) = model.block_card_mut().filter(|card| !card.is_pending()) else {
         return;
     };
     card.refusal = None;
@@ -508,7 +504,7 @@ pub(super) fn confirm_block_card(
     domain: &mut DomainState,
     model: &mut BoardModel,
 ) -> Result<IntentOutcome, DomainError> {
-    let Some(card) = model.block_card.as_ref().filter(|card| !card.is_pending()) else {
+    let Some(card) = model.block_card().filter(|card| !card.is_pending()) else {
         return Ok(IntentOutcome::None);
     };
     if card.kind == BlockKind::Review {
@@ -517,7 +513,7 @@ pub(super) fn confirm_block_card(
     let on = match card.resolve_on(domain, &model.agent_names) {
         Ok(on) => on,
         Err(refusal) => {
-            if let Some(card) = model.block_card.as_mut() {
+            if let Some(card) = model.block_card_mut() {
                 card.refusal = Some(refusal);
             }
             return Ok(IntentOutcome::None);
@@ -527,7 +523,7 @@ pub(super) fn confirm_block_card(
         match BlockDraft::from_input(Some(card.why.value()), Some(card.needs.value()), &[], on) {
             Ok(draft) => draft,
             Err(field) => {
-                if let Some(card) = model.block_card.as_mut() {
+                if let Some(card) = model.block_card_mut() {
                     card.refusal = Some(too_long(field));
                 }
                 return Ok(IntentOutcome::None);
@@ -581,7 +577,7 @@ pub(super) fn confirm_block_card(
             Some((*id, block))
         })
         .collect();
-    if let Some(card) = model.block_card.as_mut() {
+    if let Some(card) = model.block_card_mut() {
         card.refusal = None;
         card.pending = Some(stored);
     }
@@ -595,11 +591,11 @@ fn confirm_review_card(
     domain: &mut DomainState,
     model: &mut BoardModel,
 ) -> Result<IntentOutcome, DomainError> {
-    let Some(card) = model.block_card.as_ref() else {
+    let Some(card) = model.block_card() else {
         return Ok(IntentOutcome::None);
     };
     let refuse = |model: &mut BoardModel, refusal: String| {
-        if let Some(card) = model.block_card.as_mut() {
+        if let Some(card) = model.block_card_mut() {
             card.refusal = Some(refusal);
         }
         Ok(IntentOutcome::None)
@@ -658,7 +654,7 @@ fn confirm_review_card(
             Some((*id, block))
         })
         .collect();
-    if let Some(card) = model.block_card.as_mut() {
+    if let Some(card) = model.block_card_mut() {
         card.refusal = None;
         card.pending = Some(stored);
     }
@@ -667,7 +663,7 @@ fn confirm_review_card(
 
 /// Shift+Enter in the review card's check field starts the next check.
 pub(super) fn block_card_newline(model: &mut BoardModel) {
-    let Some(card) = model.block_card.as_mut().filter(|card| !card.is_pending()) else {
+    let Some(card) = model.block_card_mut().filter(|card| !card.is_pending()) else {
         return;
     };
     if card.field == BlockCardField::Check {
@@ -679,7 +675,7 @@ pub(super) fn block_card_newline(model: &mut BoardModel) {
 /// Close a held card once the synced tasks carry its blocks (the confirmed landing), and
 /// clear the marked set it blocked.
 pub(super) fn finish_block_card_save(model: &mut BoardModel) {
-    let Some(card) = model.block_card.as_ref() else {
+    let Some(card) = model.block_card() else {
         return;
     };
     let Some(pending) = card.pending.as_ref() else {
@@ -704,11 +700,10 @@ pub(super) fn finish_block_card_save(model: &mut BoardModel) {
 /// A cancelled failed save rolled the blocks back: reopen the card with its drafts and keep
 /// the marks, so Enter tries the same set again.
 pub(super) fn release_cancelled_block_card(model: &mut BoardModel) {
-    let Some(card) = model.block_card.as_mut() else {
-        return;
-    };
-    if card.pending.take().is_some() {
-        model.set_popup(BoardPopup::BlockCard);
+    // The card remains inside `ui.modal` beneath `ui.recovery`; clearing `pending` makes it
+    // editable again the moment `ui.recovery` is dropped.
+    if let Some(card) = model.block_card_mut() {
+        card.pending = None;
     }
 }
 
@@ -1081,7 +1076,7 @@ pub(super) fn begin_reply(model: &mut BoardModel, prefill: &str, edit: Option<us
         return false;
     };
     form.block.reply = Some(editor);
-    model.input_mode = BoardInputMode::EditReply;
+    model.set_page(PageFocus::Reply);
     model.clear_message();
     true
 }
@@ -1105,12 +1100,7 @@ pub(super) fn begin_row_reply(model: &mut BoardModel) -> bool {
     else {
         return false;
     };
-    model.row_reply = Some(RowReply {
-        task: id,
-        editor,
-        return_mode: model.input_mode,
-    });
-    model.input_mode = BoardInputMode::EditReply;
+    model.ui.inline = Some(InlineInput::RowReply(RowReply { task: id, editor }));
     model.clear_message();
     true
 }
@@ -1122,7 +1112,7 @@ pub(crate) fn active_reply(model: &BoardModel) -> Option<(Uuid, &ReplyEditor)> {
             return Some((id, editor));
         }
     }
-    model.row_reply.as_ref().map(|row| (row.task, &row.editor))
+    model.ui.row_reply().map(|row| (row.task, &row.editor))
 }
 
 fn active_reply_mut(model: &mut BoardModel) -> Option<&mut ReplyEditor> {
@@ -1133,11 +1123,11 @@ fn active_reply_mut(model: &mut BoardModel) -> Option<&mut ReplyEditor> {
     if page {
         return model.form.as_mut()?.block.reply.as_mut();
     }
-    model.row_reply.as_mut().map(|row| &mut row.editor)
+    model.ui.row_reply_mut().map(|row| &mut row.editor)
 }
 
-/// Close the open reply box: the page's returns to the page, the row's to the board mode it
-/// opened from.
+/// Close the open reply box: the page's returns to the page, the row's to whatever surface
+/// sits beneath it.
 fn close_reply(model: &mut BoardModel, page_target: Option<BlockTarget>) {
     if let Some(form) = model
         .form
@@ -1146,16 +1136,12 @@ fn close_reply(model: &mut BoardModel, page_target: Option<BlockTarget>) {
     {
         form.block.reply = None;
         form.block.target = page_target;
-        if model.input_mode == BoardInputMode::EditReply {
-            model.input_mode = BoardInputMode::TaskPage;
+        if model.ui.surface == super::model::ActiveSurface::Page(PageFocus::Reply) {
+            model.set_page(PageFocus::View);
         }
         return;
     }
-    if let Some(row) = model.row_reply.take() {
-        if model.input_mode == BoardInputMode::EditReply {
-            model.input_mode = row.return_mode;
-        }
-    }
+    let _ = model.ui.take_row_reply();
 }
 
 /// `Enter` on a review check: cycle it open → passed → failed → open. The check keeps its row
@@ -1454,7 +1440,7 @@ pub(super) fn finish_reply_save(model: &mut BoardModel) {
 /// A refresh closed or replaced the block an open row reply box answers: say so in the box
 /// at once, keeping the draft. Saving would refuse the same way.
 pub(super) fn flag_stale_row_reply(model: &mut BoardModel) {
-    let Some(row) = model.row_reply.as_ref() else {
+    let Some(row) = model.ui.row_reply() else {
         return;
     };
     if row.editor.pending.is_some() {
@@ -1466,7 +1452,7 @@ pub(super) fn flag_stale_row_reply(model: &mut BoardModel) {
         .and_then(|task| task.block.as_ref())
         .map(Block::key);
     if current.as_ref() != Some(&row.editor.block) {
-        if let Some(row) = model.row_reply.as_mut() {
+        if let Some(row) = model.ui.row_reply_mut() {
             row.editor.refusal = Some(BLOCK_REPLACED.to_string());
         }
     }
