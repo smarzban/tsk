@@ -35,13 +35,13 @@ pub(super) const DESK_HAS_NO_TITLE: &str = "the desk has no title: pick a projec
 impl BoardModel {
     /// The open project title editor, if any.
     pub(crate) fn project_title_edit(&self) -> Option<&ProjectTitleEdit> {
-        self.project_title_edit.as_ref()
+        self.ui.project_title_edit()
     }
 
     /// The project a title edit would act on here: the picker's highlighted row, the
     /// Projects view's cursor row, or the project tab's project. `Err` carries the refusal.
     fn project_title_target(&self) -> Result<String, &'static str> {
-        if let Some(picker) = self.project_picker.as_ref() {
+        if let Some(picker) = self.ui.project_picker() {
             let path = match picker.tab {
                 PickerTab::Main => match picker.options.get(picker.selected) {
                     Some(ProjectScopeOption::Project(path)) => Some(path.clone()),
@@ -68,7 +68,7 @@ impl BoardModel {
     /// Open the editor on the project the cursor names. On a project tab (the palette's
     /// route) the picker opens first, so the editor sits on that project's row.
     pub(super) fn begin_project_title_edit(&mut self) {
-        let opened_picker = self.project_picker.is_none()
+        let opened_picker = self.ui.project_picker().is_none()
             && !self.projects_overview()
             && matches!(self.board_location, BoardLocation::Project(_));
         let path = match self.project_title_target() {
@@ -91,7 +91,7 @@ impl BoardModel {
             self.open_picker_on(&path);
         }
         self.clear_message();
-        self.project_title_edit = Some(ProjectTitleEdit {
+        self.ui.set_project_title_edit(ProjectTitleEdit {
             path,
             buffer: seeded_draft(&prefill),
             pending: None,
@@ -121,19 +121,22 @@ impl BoardModel {
             .unwrap_or(0);
         self.close_popup();
         self.close_command_surface();
-        self.project_picker = Some(super::model::ProjectPickerState {
-            options,
-            selected,
-            tab: PickerTab::Main,
-            archived: self.archived_project_options(),
-            archived_selected: 0,
+        let archived = self.archived_project_options();
+        self.ui.modal = Some(super::model::ActiveModal::ProjectPicker {
+            state: super::model::ProjectPickerState {
+                options,
+                selected,
+                tab: PickerTab::Main,
+                archived,
+                archived_selected: 0,
+            },
+            title_edit: None,
         });
-        self.popup = crate::ui::mouse::BoardPopup::ProjectPicker;
     }
 
     /// Close the editor without saving.
     pub(super) fn cancel_project_title_edit(&mut self) {
-        if let Some(edit) = self.project_title_edit.take() {
+        if let Some(edit) = self.ui.take_project_title_edit() {
             if edit.close_picker {
                 self.close_popup();
             }
@@ -144,7 +147,7 @@ impl BoardModel {
     /// Close the editor once the confirmed state carries the title it saved, keeping the
     /// cursor on that project wherever the new name sorts it.
     pub(super) fn finish_project_title_save(&mut self) {
-        let Some(edit) = self.project_title_edit.as_ref() else {
+        let Some(edit) = self.ui.project_title_edit() else {
             return;
         };
         let Some(pending) = edit.pending.as_ref() else {
@@ -153,7 +156,7 @@ impl BoardModel {
         if self.project_names().title(&edit.path) != pending.as_deref() {
             return;
         }
-        let edit = self.project_title_edit.take().expect("checked above");
+        let edit = self.ui.take_project_title_edit().expect("checked above");
         self.follow_project(&edit.path);
         if edit.close_picker {
             self.close_popup();
@@ -171,7 +174,7 @@ impl BoardModel {
             self.projects_selected = index;
         }
         self.refresh_project_picker();
-        if let Some(picker) = self.project_picker.as_mut() {
+        if let Some(picker) = self.ui.project_picker_mut() {
             let target = PathBuf::from(path);
             if let Some(index) = picker.options.iter().position(
                 |option| matches!(option, ProjectScopeOption::Project(known) if *known == target),
@@ -191,7 +194,7 @@ pub(super) fn confirm_project_title(
     domain: &mut DomainState,
     model: &mut BoardModel,
 ) -> Result<IntentOutcome, DomainError> {
-    let Some(edit) = model.project_title_edit.as_ref() else {
+    let Some(edit) = model.ui.project_title_edit() else {
         return Ok(IntentOutcome::None);
     };
     let path = edit.path.clone();
@@ -199,21 +202,21 @@ pub(super) fn confirm_project_title(
     let untitled_folder = domain.project_title(&path).is_none()
         && draft.as_deref() == Some(crate::scope::project_basename(&path));
     if untitled_folder {
-        model.project_title_edit = None;
+        let _ = model.ui.take_project_title_edit();
         model.follow_project(&path);
         return Ok(IntentOutcome::None);
     }
     match domain.set_project_title(&path, draft.as_deref().unwrap_or("")) {
         Ok(true) => {
             let saved = domain.project_title(&path).map(str::to_string);
-            if let Some(edit) = model.project_title_edit.as_mut() {
+            if let Some(edit) = model.ui.project_title_edit_mut() {
                 edit.pending = Some(saved);
             }
-            model.undo_hint = domain.last_undo().cloned();
+            model.chrome.undo_hint = domain.last_undo().cloned();
             Ok(IntentOutcome::Persist)
         }
         Ok(false) => {
-            let edit = model.project_title_edit.take().expect("checked above");
+            let edit = model.ui.take_project_title_edit().expect("checked above");
             if edit.close_picker {
                 model.close_popup();
             }
