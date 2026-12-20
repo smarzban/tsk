@@ -3,8 +3,8 @@
 use std::path::{Path, PathBuf};
 
 use crate::agents::MergeMethod;
-use crate::worker_hub::WorkerEvent;
 use crate::domain::Dispatch;
+use crate::worker_hub::WorkerEvent;
 
 use super::super::{
     batch::{

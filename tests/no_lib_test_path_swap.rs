@@ -11,12 +11,11 @@ fn no_lib_test_swaps_the_process_path() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut dirs = vec![root.join("src")];
     let crates_dir = root.join("crates");
-    if crates_dir.is_dir() {
-        for entry in fs::read_dir(&crates_dir).expect("crates dir") {
-            let member_src = entry.expect("crate entry").path().join("src");
-            if member_src.is_dir() {
-                dirs.push(member_src);
-            }
+    assert!(crates_dir.is_dir(), "expected workspace crates/ directory");
+    for entry in fs::read_dir(&crates_dir).expect("crates dir") {
+        let member_src = entry.expect("crate entry").path().join("src");
+        if member_src.is_dir() {
+            dirs.push(member_src);
         }
     }
     let mut scanned = 0usize;

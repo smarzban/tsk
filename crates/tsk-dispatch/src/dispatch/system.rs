@@ -10,8 +10,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::agents::MergeMethod;
-use crate::worker_hub::WorkerWaker;
 use crate::domain::Dispatch;
+use crate::worker_hub::WorkerWaker;
 
 use super::{
     batch::{GitChecks, InspectionBatch, LaunchBatch, ReplyBatch, RepoProbeCache},

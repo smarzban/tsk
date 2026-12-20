@@ -13,9 +13,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::{fs, io};
 
 #[cfg(unix)]
-pub use crate::net::{curl_path, hardened_curl};
-#[cfg(unix)]
 use crate::net::CURL_ENV;
+#[cfg(unix)]
+pub use crate::net::{curl_path, hardened_curl};
 #[cfg(windows)]
 use crate::net::{download_https, windows_powershell_path};
 #[cfg(unix)]
@@ -341,10 +341,10 @@ mod tests {
 
     #[cfg(unix)]
     use super::{is_homebrew_install, run_for, UpdateOutcome};
-    #[cfg(unix)]
-    use crate::net::configured_curl_path;
     #[cfg(windows)]
     use super::{run_windows_installer, windows_installer_command, windows_powershell_path};
+    #[cfg(unix)]
+    use crate::net::configured_curl_path;
 
     #[cfg(any(unix, windows))]
     static SEQ: AtomicU64 = AtomicU64::new(0);

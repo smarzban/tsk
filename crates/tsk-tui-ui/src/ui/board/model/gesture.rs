@@ -88,11 +88,7 @@ impl BoardModel {
 
     /// A left press: disarm every pending double-click on both seats except the one
     /// `intent` continues on the seat it lands on (`on_right_seat`).
-    pub fn disarm_double_clicks(
-        &mut self,
-        intent: Option<&BoardIntent>,
-        on_right_seat: bool,
-    ) {
+    pub fn disarm_double_clicks(&mut self, intent: Option<&BoardIntent>, on_right_seat: bool) {
         let (outer, right) = if on_right_seat {
             (None, intent)
         } else {

@@ -27,7 +27,6 @@ use std::time::{Instant, SystemTime};
 
 use uuid::Uuid;
 
-use crate::worker_hub::WorkerWaker;
 use crate::context::InvocationSnapshot;
 use crate::domain::{DomainState, Task, TaskScope};
 use crate::scope::paths_equivalent;
@@ -36,6 +35,7 @@ use crate::ui::mouse::BoardPopup;
 pub use crate::ui::queue::BoardTab;
 use crate::ui::queue::{BoardFilter, DeskFilter, ProjectSort};
 use crate::ui::tier::{FocusedSurface, WideStage};
+use crate::worker_hub::WorkerWaker;
 
 pub use super::snapshot::BoardSnapshot;
 use super::view_cache::DerivedViewCache;

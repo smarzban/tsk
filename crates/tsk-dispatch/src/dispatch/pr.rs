@@ -13,8 +13,8 @@ use serde_json::Value;
 
 use super::{BranchDeletion, BranchRetentionReason, DispatchHost};
 use crate::agents::MergeMethod;
-use crate::worker_hub::{WorkerEvent, WorkerWaker};
 use crate::domain::Dispatch;
+use crate::worker_hub::{WorkerEvent, WorkerWaker};
 
 /// Longest a `gh pr view` may take before the card or cleanup treats gh as unavailable.
 const GH_VIEW_TIMEOUT: Duration = Duration::from_secs(20);

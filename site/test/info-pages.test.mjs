@@ -152,7 +152,7 @@ test("privacy page names every browser storage key the site uses", async () => {
 test("privacy page matches the app's update check", async () => {
   ensureDist();
   const text = articleText(await read(join(distDir, "privacy/index.html")));
-  const update = await read(join(repoRoot, "src/update.rs"));
+  const update = await read(join(repoRoot, "crates/tsk-store/src/update.rs"));
   const url = update.match(/const RELEASES_URL: &str = "([^"]+)"/)?.[1];
   assert.ok(url && text.includes(url), `privacy page names ${url}`);
   assert.match(update, /env::var_os\("TSK_NO_UPDATE_CHECK"\)/);

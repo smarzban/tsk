@@ -6,10 +6,10 @@ use std::sync::Arc;
 
 use uuid::Uuid;
 
-use crate::worker_hub::WorkerEvent;
 use crate::domain::{Assignee, BlockOn, HumanStatus, Task, TaskScope};
 use crate::ui::capture::CaptureField;
 use crate::ui::terminal_text;
+use crate::worker_hub::WorkerEvent;
 
 use super::filter_pickers::{after_term_matches, on_choice_label};
 use super::*;

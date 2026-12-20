@@ -46,9 +46,9 @@ pub use launch::{
     commit_launch, commit_launch_with_status, launch_bulk_job, launch_with_host, run_with_host,
     run_with_host_base, undo_launch, unrecorded, unrecorded_save, LaunchUndo, Launched, Leftover,
 };
-pub use launcher::{powershell_launch_line, sh_launch_line};
 #[doc(hidden)]
 pub use launcher::test_launcher_path;
+pub use launcher::{powershell_launch_line, sh_launch_line};
 pub use naming::{
     agent_name, agent_naming_command, ensure_platform_supported, name_agent, spawn_agent_naming,
     spawn_agent_naming_process, workspace_label, DispatchNames, NAME_AGENT_FLAG,

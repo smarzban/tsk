@@ -7,7 +7,6 @@
 //! then window around the cursor) and [`place_edit_cursor`] (the terminal's own cursor).
 //! Everything both surfaces need identically lives here rather than in either of them.
 
-
 use ratatui_core::layout::{Position, Rect};
 use ratatui_core::terminal::Frame;
 

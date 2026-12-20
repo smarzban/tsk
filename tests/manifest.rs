@@ -156,3 +156,79 @@ fn no_host_park_or_resume_action() {
         );
     }
 }
+
+#[test]
+fn workspace_versions_and_lock_entries_match_root_package() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let cargo_text = fs::read_to_string(root.join("Cargo.toml")).expect("Cargo.toml");
+    let pkg_pos = cargo_text.find("[package]").expect("[package] section");
+    let ws_pos = cargo_text.find("[workspace]").expect("[workspace] section");
+    let ws_pkg_pos = cargo_text
+        .find("[workspace.package]")
+        .expect("[workspace.package] section");
+    assert!(
+        pkg_pos < ws_pos && pkg_pos < ws_pkg_pos,
+        "root [package] must stay above [workspace] and [workspace.package] for site/release parsers"
+    );
+
+    let doc = cargo_text
+        .parse::<toml_edit::DocumentMut>()
+        .expect("valid Cargo.toml");
+    let root_version = doc["package"]["version"]
+        .as_str()
+        .expect("root [package].version must be a literal string, not version.workspace = true");
+    let workspace_version = doc["workspace"]["package"]["version"]
+        .as_str()
+        .expect("[workspace.package].version must be a literal string");
+    assert_eq!(
+        root_version, workspace_version,
+        "root [package].version and [workspace.package].version must agree"
+    );
+
+    let mut members = vec!["tsk-tui".to_string()];
+    let mut member_dirs: Vec<_> = fs::read_dir(root.join("crates"))
+        .expect("crates/ dir")
+        .map(|entry| entry.expect("entry").path())
+        .filter(|path| path.is_dir())
+        .collect();
+    member_dirs.sort();
+    for dir in member_dirs {
+        let member_doc = fs::read_to_string(dir.join("Cargo.toml"))
+            .expect("member Cargo.toml")
+            .parse::<toml_edit::DocumentMut>()
+            .expect("valid member Cargo.toml");
+        members.push(
+            member_doc["package"]["name"]
+                .as_str()
+                .expect("member name")
+                .to_string(),
+        );
+        assert_eq!(
+            member_doc["package"]["version"]["workspace"].as_bool(),
+            Some(true),
+            "{} must inherit version.workspace = true",
+            dir.display()
+        );
+    }
+    assert_eq!(members.len(), 6, "expected 6 workspace crates");
+
+    let lock_doc = fs::read_to_string(root.join("Cargo.lock"))
+        .expect("Cargo.lock")
+        .parse::<toml_edit::DocumentMut>()
+        .expect("valid Cargo.lock");
+    let packages = lock_doc["package"]
+        .as_array_of_tables()
+        .expect("lock packages");
+    for member in members {
+        let versions: Vec<_> = packages
+            .iter()
+            .filter(|pkg| pkg.get("name").and_then(|v| v.as_str()) == Some(member.as_str()))
+            .filter_map(|pkg| pkg.get("version").and_then(|v| v.as_str()))
+            .collect();
+        assert_eq!(
+            versions,
+            vec![root_version],
+            "Cargo.lock entry for {member} must exist once at {root_version}"
+        );
+    }
+}

@@ -15,7 +15,9 @@ fn board_dispatch_uses_only_the_cursor_and_clears_a_marked_set() {
     let profiles = temp.profiles();
     let (mut state, _, ids) = super::board(&temp, &["first"]);
     let first = ids[0];
-    state.assign(first, Some("implementer".into())).expect("assign");
+    state
+        .assign(first, Some("implementer".into()))
+        .expect("assign");
     let second = state
         .create_assigned(
             "second",
@@ -83,7 +85,9 @@ fn board_dispatch_never_retargets_after_a_refresh_moves_the_cursor() {
     let profiles = temp.profiles();
     let (mut state, _, ids) = super::board(&temp, &["first"]);
     let first = ids[0];
-    state.assign(first, Some("implementer".into())).expect("assign");
+    state
+        .assign(first, Some("implementer".into()))
+        .expect("assign");
     let second = state
         .create_assigned(
             "second",

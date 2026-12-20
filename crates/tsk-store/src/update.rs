@@ -9,8 +9,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-use crate::worker_hub::{WorkerEvent, WorkerWaker};
 use crate::fsperm;
+use crate::worker_hub::{WorkerEvent, WorkerWaker};
 
 const UPDATE_FILE: &str = "update.json";
 pub const UPDATE_TEMP_PREFIX: &str = ".update.json.tmp.";

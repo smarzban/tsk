@@ -11,9 +11,9 @@ use crate::context::snapshot_from_env;
 use crate::domain::{
     normalize_thread, thread_refusal_message, DomainState, HumanStatus, TaskScope,
 };
+use crate::queue::{arrange_rows, GroupBy, SortBy, ThreadFilter};
 use crate::scope::{resolve_permissive_project_path, PathIdentityCache};
 use crate::store::TaskStore;
-use crate::queue::{arrange_rows, GroupBy, SortBy, ThreadFilter};
 
 /// Parsed `list` input.
 #[derive(Debug, Clone, PartialEq, Eq)]

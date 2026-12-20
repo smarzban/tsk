@@ -13,11 +13,11 @@ pub mod selection;
 pub mod text_select;
 pub mod tier;
 
-pub use tsk_domain::queue;
 pub use crate::text::{
     char_display_width, display_width, escape_terminal_text, escaped_char_width, push_escaped,
     split_line_breaks, terminal_text,
 };
+pub use tsk_domain::queue;
 
 #[cfg(test)]
 mod text_parity_tests;

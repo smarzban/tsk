@@ -9,8 +9,8 @@ use crate::cli::list::{ListFormat, ListOutput, ListResult, ListRow, ListView};
 use crate::cli::steps::StepLine;
 use crate::cli::CliOutput;
 use crate::domain::HumanStatus;
-use crate::scope::distinct_scope_labels;
 use crate::queue::{GroupBy, SortBy};
+use crate::scope::distinct_scope_labels;
 use crate::text::terminal_text;
 
 pub fn list(

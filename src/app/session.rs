@@ -748,10 +748,10 @@ mod tests {
 
     use super::super::tests::NoCursorReplyBackend;
     use super::*;
-    use crate::worker_hub::WorkerEvent;
     use crate::domain::{ProvenanceOrigin, TaskScope};
     use crate::ui::mouse::enable_terminal_input_on;
     use crate::ui::text_select::TextSelection;
+    use crate::worker_hub::WorkerEvent;
 
     const THIS_REPO: &str = "/repos/app";
 
