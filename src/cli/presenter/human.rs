@@ -15,7 +15,7 @@ use crate::dispatch::{
     BranchCleanup, CleanupResult, DispatchResult, PromptPreview, WorkspaceCleanup, WorktreeCleanup,
 };
 use crate::domain::HumanStatus;
-use crate::ui::terminal_text;
+use crate::text::terminal_text;
 
 pub fn added(result: FlagAddResult, json: bool) -> CliOutput {
     let stdout = match result {

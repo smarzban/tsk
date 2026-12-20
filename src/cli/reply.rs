@@ -452,6 +452,14 @@ mod tests {
             self.prompts.push((pane.into(), text.into()));
             self.prompt_error.clone().map_or(Ok(()), Err)
         }
+
+        fn launcher_path(&self, workspace_id: &str) -> Result<PathBuf, String> {
+            crate::dispatch::test_launcher_path(workspace_id)
+        }
+
+        fn write_launcher(&mut self, workspace_id: &str, _: &str) -> Result<PathBuf, String> {
+            self.launcher_path(workspace_id)
+        }
     }
 
     fn running(temp: &Temp, number: u64) -> Host {

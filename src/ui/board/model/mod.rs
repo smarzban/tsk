@@ -27,7 +27,7 @@ use std::time::{Instant, SystemTime};
 
 use uuid::Uuid;
 
-use crate::app::worker_hub::WorkerWaker;
+use crate::worker_hub::WorkerWaker;
 use crate::context::InvocationSnapshot;
 use crate::domain::{DomainState, Task, TaskScope};
 use crate::scope::paths_equivalent;

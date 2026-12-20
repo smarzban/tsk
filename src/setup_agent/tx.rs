@@ -203,7 +203,7 @@ pub(super) fn run_interactive_batch_with_search(
             writer,
             "  {:<8} {}  ({detail})",
             status.id,
-            crate::ui::terminal_text(&status.skills_root.display().to_string())
+            crate::text::terminal_text(&status.skills_root.display().to_string())
         );
         if status.state == SkillState::Blocked {
             result.blocked.push(status.id.clone());

@@ -7,7 +7,7 @@ use std::time::SystemTime;
 use super::{args, common, presenter, CliOutput};
 use crate::backup::{self, AddOutcome, Every, Probe, RunMode, RunOutcome, Trigger, Version};
 use crate::store::{RestoreError, TaskStore};
-use crate::ui::terminal_text;
+use crate::text::terminal_text;
 
 /// Parsed `backup` input.
 #[derive(Debug, Clone, PartialEq, Eq)]

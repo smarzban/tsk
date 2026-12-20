@@ -283,7 +283,7 @@ pub fn list_text() -> String {
             for component in suffix.split('/') {
                 path.push(component);
             }
-            crate::ui::terminal_text(&path.display().to_string())
+            crate::text::terminal_text(&path.display().to_string())
         }
         None => {
             #[cfg(windows)]

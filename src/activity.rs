@@ -34,7 +34,7 @@ pub struct TrailEntry {
 impl TrailEntry {
     /// The entry with its author and age: `open → started · @claude 2m`.
     pub fn line(&self, now: SystemTime) -> String {
-        let age = crate::ui::render::format_age(now, self.at);
+        let age = crate::age::format_age(now, self.at);
         match self.by.as_deref() {
             Some(by) => format!("{} · {} {age}", self.text, author(by)),
             None => format!("{} · {age}", self.text),
@@ -356,7 +356,7 @@ pub struct RecordLine {
 
 /// The lines an expanded closed record shows under its summary row.
 pub fn record_lines(block: &Block, now: SystemTime) -> Vec<RecordLine> {
-    let age = |at| crate::ui::render::format_age(now, at);
+    let age = |at| crate::age::format_age(now, at);
     let line = |lead: &str, text: String| RecordLine {
         lead: lead.to_string(),
         text,

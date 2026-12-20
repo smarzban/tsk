@@ -11,7 +11,7 @@ pub(crate) mod time_serde;
 mod undo;
 
 pub(crate) use after::dedupe as dedupe_after;
-pub use after::status_word;
+pub use after::{parse_task_number, status_word};
 pub use block::*;
 pub use due::*;
 pub use events::*;

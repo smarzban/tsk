@@ -15,7 +15,7 @@ use crate::domain::{
     normalize_thread, resolve_assignee, resolve_on, thread_refusal_message, Assignee, BlockKind,
     BlockOn,
 };
-use crate::ui::queue::{GroupBy, SortBy};
+use crate::queue::{GroupBy, SortBy};
 
 const CONFIG_FILE: &str = "config.toml";
 pub const CONFIG_TEMP_PREFIX: &str = ".config.toml.tmp.";

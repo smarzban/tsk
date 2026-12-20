@@ -11,6 +11,7 @@ mod relaunch;
 mod replies;
 mod rex;
 mod windows;
+mod worker_hub;
 
 #[cfg(unix)]
 pub(super) use self::kit::profiles;

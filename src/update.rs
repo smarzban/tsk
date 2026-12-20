@@ -9,14 +9,14 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-use crate::app::worker_hub::{WorkerEvent, WorkerWaker};
+use crate::worker_hub::{WorkerEvent, WorkerWaker};
 use crate::fsperm;
 
 const UPDATE_FILE: &str = "update.json";
 pub const UPDATE_TEMP_PREFIX: &str = ".update.json.tmp.";
 pub const STALE_AFTER_SECS: u64 = 24 * 60 * 60;
 const RELEASES_URL: &str = "https://api.github.com/repos/smarzban/tsk/releases/latest";
-static BACKGROUND_FETCH: AtomicBool = AtomicBool::new(true);
+static BACKGROUND_FETCH: AtomicBool = AtomicBool::new(false);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UpdateCache {
@@ -32,6 +32,12 @@ pub struct CheckPlan {
 
 pub fn opt_out() -> bool {
     std::env::var_os("TSK_NO_UPDATE_CHECK").is_some()
+}
+
+/// Let full board opens start background release checks. Only the binary turns this on, so
+/// in-process callers (tests, the library) never make network requests.
+pub fn enable_background_fetch() {
+    BACKGROUND_FETCH.store(true, Ordering::SeqCst);
 }
 
 /// Integration tests link the library without `cfg(test)`, so `spawn_fetch` cannot
@@ -258,7 +264,7 @@ impl UpdateCheck {
     /// Mark the check started at `now`, then fetch, both on the check's own thread: the mark is
     /// a synced write the board must not wait on.
     fn spawn_fetch(&self, now: u64) {
-        if self.live && (cfg!(test) || !BACKGROUND_FETCH.load(Ordering::SeqCst)) {
+        if self.live && !BACKGROUND_FETCH.load(Ordering::SeqCst) {
             return;
         }
         silence_update_check_panics();
@@ -313,13 +319,13 @@ fn quiet_panic_hook(thread_name: &'static str) {
 
 #[cfg(unix)]
 fn fetch_latest() -> Option<String> {
-    let curl = crate::cli::update::curl_path().ok()?;
+    let curl = crate::net::curl_path().ok()?;
     fetch_latest_with(&curl)
 }
 
 #[cfg(windows)]
 fn fetch_latest() -> Option<String> {
-    let bytes = crate::cli::update::download_https(RELEASES_URL, 64 * 1024, 15).ok()?;
+    let bytes = crate::net::download_https(RELEASES_URL, 64 * 1024, 15).ok()?;
     parse_latest_release(&bytes)
 }
 
@@ -333,7 +339,7 @@ fn parse_latest_release(bytes: &[u8]) -> Option<String> {
 /// in: same hardened policy as `tsk update`, 15 s budget.
 #[cfg(unix)]
 pub fn fetch_latest_with(curl: &Path) -> Option<String> {
-    let output = crate::cli::update::hardened_curl(curl, 15)
+    let output = crate::net::hardened_curl(curl, 15)
         .arg(RELEASES_URL)
         .output()
         .ok()?;

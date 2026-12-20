@@ -21,6 +21,15 @@ fn after_detail() -> Option<EventDetail> {
     })
 }
 
+/// Parse a task number with or without a leading `T`/`t`.
+pub fn parse_task_number(value: &str) -> Option<u64> {
+    let digits = value.strip_prefix(['T', 't']).unwrap_or(value);
+    digits
+        .parse::<u64>()
+        .ok()
+        .filter(|number| *number > 0 && digits.bytes().all(|byte| byte.is_ascii_digit()))
+}
+
 /// The status as the board and CLI print it.
 pub fn status_word(status: HumanStatus) -> &'static str {
     match status {

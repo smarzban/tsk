@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use uuid::Uuid;
 
-use crate::app::worker_hub::WorkerEvent;
+use crate::worker_hub::WorkerEvent;
 use crate::domain::{Assignee, BlockOn, HumanStatus, Task, TaskScope};
 use crate::ui::capture::CaptureField;
 use crate::ui::terminal_text;

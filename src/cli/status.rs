@@ -1221,6 +1221,14 @@ mod start_tests {
             self.prompts.push(text.into());
             Ok(())
         }
+
+        fn launcher_path(&self, workspace_id: &str) -> Result<PathBuf, String> {
+            crate::dispatch::test_launcher_path(workspace_id)
+        }
+
+        fn write_launcher(&mut self, workspace_id: &str, _: &str) -> Result<PathBuf, String> {
+            self.launcher_path(workspace_id)
+        }
     }
 
     const PLAIN: StartFlags = StartFlags {

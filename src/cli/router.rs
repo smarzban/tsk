@@ -42,7 +42,7 @@ pub enum Surface {
 }
 
 /// The internal flag of the detached agent-naming helper.
-pub const NAME_AGENT_FLAG: &str = "--name-agent";
+pub use crate::dispatch::NAME_AGENT_FLAG;
 
 /// The store `tsk capture` opens, from the arguments after `capture`: `--state-dir <dir>`
 /// or `--state-dir=<dir>`, else `None` for the default. Any other argument is refused with

@@ -1,6 +1,7 @@
 //! tsk library root.
 
 pub mod activity;
+pub mod age;
 pub mod agents;
 pub mod announcements;
 pub mod app;
@@ -12,10 +13,12 @@ pub mod context;
 pub mod delivery;
 pub mod dispatch;
 pub mod domain;
-pub(crate) mod fsperm;
+pub mod fsperm;
 pub mod git_base;
 pub mod guides;
+pub mod net;
 pub mod process;
+pub mod queue;
 pub mod save_recovery;
 pub mod scope;
 pub mod setup;
@@ -24,9 +27,11 @@ pub mod store;
 #[cfg(all(test, unix))]
 #[path = "../tests/support/stub.rs"]
 pub(crate) mod test_stub;
-pub(crate) mod text;
+pub mod text;
 pub mod ui;
 pub mod update;
+pub mod worker_hub;
+pub mod wrap;
 
 pub use board_pane::{find_board_pane_from_stdin, find_board_pane_id};
 

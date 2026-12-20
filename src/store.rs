@@ -337,37 +337,7 @@ impl AtomicFilesystem for StdFilesystem {
     }
 }
 
-/// Identity of the live document on disk, cheap to stat.
-///
-/// Every save renames a fresh temp file over the live one, so its filesystem identity changes
-/// on every replace: two saves inside one mtime tick with equal length stay distinguishable.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg(unix)]
-pub struct StoreSignature {
-    pub dev: u64,
-    pub ino: u64,
-    pub modified: SystemTime,
-    pub len: u64,
-}
-
-/// Windows exposes a volume serial and file index, the filesystem identity corresponding to
-/// Unix's device and inode pair.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg(windows)]
-pub struct StoreSignature {
-    pub volume: Option<u32>,
-    pub file_index: Option<u64>,
-    pub modified: SystemTime,
-    pub len: u64,
-}
-
-/// Conservative fallback for platforms outside the supported Unix and Windows set.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg(not(any(unix, windows)))]
-pub struct StoreSignature {
-    pub modified: SystemTime,
-    pub len: u64,
-}
+pub use crate::domain::StoreSignature;
 
 /// Load/save `DomainState` as JSON under a state directory.
 #[derive(Debug, Clone)]
@@ -1797,7 +1767,7 @@ impl serde_json::ser::Formatter for TaskLineFormatter {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::{ProvenanceOrigin, TaskScope};
+    use crate::domain::{HumanStatus, ProvenanceOrigin, TaskScope};
     use std::sync::{Mutex, OnceLock};
     use uuid::Uuid;
 
@@ -4773,5 +4743,361 @@ mod tests {
         assert!(loaded.hidden_assignees().contains("dana"));
         store.save(&loaded).expect("save");
         assert_eq!(fs::read(dir.join("tsk.json.v6")).expect("copy"), dev);
+    }
+
+    // Store persistence tests relocated from `domain/task.rs` and `domain/undo.rs`.
+
+    fn undo_sample(state: &mut DomainState) -> uuid::Uuid {
+        state
+            .create(
+                "Fix flake",
+                None,
+                TaskScope::Global,
+                ProvenanceOrigin::Manual,
+                None,
+            )
+            .expect("valid title creates a task")
+    }
+
+    fn undo_task_in(state: &mut DomainState, status: HumanStatus) -> uuid::Uuid {
+        let id = undo_sample(state);
+        match status {
+            HumanStatus::Open => {}
+            HumanStatus::Blocked => state
+                .block(
+                    id,
+                    crate::domain::BlockDraft {
+                        why: Some("waiting on design".into()),
+                        ..Default::default()
+                    },
+                    "you",
+                )
+                .expect("block"),
+            other => state.set_status(id, other).expect("set status"),
+        }
+        id
+    }
+
+    fn persisted_undo_len(state: &DomainState) -> usize {
+        serde_json::to_value(state).expect("state serializes")["undo_stack"]
+            .as_array()
+            .expect("undo_stack is an array")
+            .len()
+    }
+
+    #[test]
+    fn locked_create_assigns_number_one_then_two() {
+        let dir = temp_dir("number-domain");
+        let _guard = TempDirGuard(dir.clone());
+        let store = TaskStore::new(&dir);
+        let first = store
+            .locked_transition(|state| {
+                state
+                    .create(
+                        "first",
+                        None,
+                        TaskScope::Global,
+                        ProvenanceOrigin::Manual,
+                        None,
+                    )
+                    .map_err(|error| error.to_string())
+            })
+            .expect("persist first");
+        let second = store
+            .locked_transition(|state| {
+                state
+                    .create(
+                        "second",
+                        None,
+                        TaskScope::Global,
+                        ProvenanceOrigin::Manual,
+                        None,
+                    )
+                    .map_err(|error| error.to_string())
+            })
+            .expect("persist second");
+        let state = store.load().expect("load");
+        assert_eq!(state.get(first).and_then(|task| task.number), Some(1));
+        assert_eq!(state.get(second).and_then(|task| task.number), Some(2));
+    }
+
+    #[test]
+    fn locked_notice_and_task_keep_separate_counters_across_a_save() {
+        let dir = temp_dir("notice-domain");
+        let _guard = TempDirGuard(dir.clone());
+        let store = TaskStore::new(&dir);
+        let notice = store
+            .locked_transition(|state| {
+                state
+                    .create_notice(
+                        "welcome",
+                        "Welcome",
+                        None,
+                        HumanStatus::Ready,
+                        TaskScope::Global,
+                        Vec::new(),
+                    )
+                    .map_err(|error| error.to_string())
+            })
+            .expect("persist notice");
+        let task = store
+            .locked_transition(|state| {
+                state
+                    .create(
+                        "ordinary",
+                        None,
+                        TaskScope::Global,
+                        ProvenanceOrigin::Manual,
+                        None,
+                    )
+                    .map_err(|error| error.to_string())
+            })
+            .expect("persist task");
+        let state = store.load().expect("load");
+        assert_eq!(
+            state.get(notice).expect("notice").board_identifier(),
+            Some("N1".to_string())
+        );
+        assert_eq!(
+            state.get(task).expect("task").board_identifier(),
+            Some("T1".to_string())
+        );
+        assert_eq!(state.next_notice_number, 2);
+        assert_eq!(state.next_task_number, 2);
+    }
+
+    #[test]
+    fn save_keeps_exactly_fifty_undo_entries_and_evicts_the_oldest() {
+        use crate::domain::UNDO_CAP;
+        let dir = temp_dir("undo-cap");
+        let _guard = TempDirGuard(dir.clone());
+        let store = TaskStore::new(&dir);
+        let mut state = DomainState::new();
+        let mut ids = Vec::new();
+        for index in 0..=UNDO_CAP {
+            let id = state
+                .create(
+                    format!("task {index}"),
+                    None,
+                    TaskScope::Global,
+                    ProvenanceOrigin::Manual,
+                    None,
+                )
+                .expect("create");
+            state.complete(id).expect("complete");
+            ids.push(id);
+        }
+        assert_eq!(persisted_undo_len(&state), UNDO_CAP + 1);
+
+        store.save(&state).expect("save");
+        let mut loaded = store.load().expect("reload");
+        assert_eq!(
+            persisted_undo_len(&loaded),
+            UNDO_CAP,
+            "the saved document carries exactly UNDO_CAP entries"
+        );
+
+        for _ in 0..UNDO_CAP {
+            loaded.undo().expect("undo a kept entry");
+        }
+        assert_eq!(
+            loaded.get(ids[0]).expect("task 0").status,
+            HumanStatus::Done,
+            "the evicted oldest entry can no longer undo its task"
+        );
+        assert_eq!(
+            loaded.get(ids[1]).expect("task 1").status,
+            HumanStatus::Open,
+            "the oldest kept entry still undoes its task"
+        );
+    }
+
+    #[test]
+    fn save_drops_stale_undo_entries_and_keeps_live_ones_beneath_them() {
+        let dir = temp_dir("undo-stale");
+        let _guard = TempDirGuard(dir.clone());
+        let store = TaskStore::new(&dir);
+        let mut state = DomainState::new();
+        let stale_target = undo_sample(&mut state);
+        let live_target = undo_sample(&mut state);
+        state.complete(stale_target).expect("complete");
+        state
+            .edit(
+                stale_target,
+                "edited after the undoable action",
+                None,
+                TaskScope::Global,
+                None,
+            )
+            .expect("edit moves the revision on");
+        state.complete(live_target).expect("complete");
+        assert_eq!(persisted_undo_len(&state), 2);
+
+        store.save(&state).expect("save");
+        let mut loaded = store.load().expect("reload");
+        assert_eq!(
+            persisted_undo_len(&loaded),
+            1,
+            "the stale entry is absent from the saved document"
+        );
+        loaded.undo().expect("undo the kept entry");
+        assert_eq!(
+            loaded.get(live_target).expect("live task").status,
+            HumanStatus::Open,
+            "the live entry beneath the stale one is kept"
+        );
+        assert_eq!(
+            loaded.get(stale_target).expect("stale task").status,
+            HumanStatus::Done,
+            "the stale entry's task is untouched"
+        );
+    }
+
+    #[test]
+    fn prune_runs_before_the_cap_so_a_dead_entry_never_evicts_a_live_one() {
+        use crate::domain::UNDO_CAP;
+        let dir = temp_dir("undo-order");
+        let _guard = TempDirGuard(dir.clone());
+        let store = TaskStore::new(&dir);
+        let mut state = DomainState::new();
+        let mut ids = Vec::new();
+        for index in 0..=UNDO_CAP {
+            let id = state
+                .create(
+                    format!("task {index}"),
+                    None,
+                    TaskScope::Global,
+                    ProvenanceOrigin::Manual,
+                    None,
+                )
+                .expect("create");
+            state.complete(id).expect("complete");
+            ids.push(id);
+        }
+        // Task 25's entry goes stale: 51 entries, one stale in the middle.
+        state
+            .edit(ids[25], "moved on", None, TaskScope::Global, None)
+            .expect("edit");
+
+        store.save(&state).expect("save");
+        let mut loaded = store.load().expect("reload");
+        assert_eq!(
+            persisted_undo_len(&loaded),
+            UNDO_CAP,
+            "prune-first drops only the stale entry; the cap then does nothing"
+        );
+        for _ in 0..UNDO_CAP {
+            loaded.undo().expect("every kept entry undoes");
+        }
+        assert_eq!(
+            loaded.get(ids[0]).expect("task 0").status,
+            HumanStatus::Open,
+            "a cap-first prune would have evicted this live oldest entry"
+        );
+    }
+
+    #[test]
+    fn cap_runs_after_merge_undo_entries_union() {
+        use crate::domain::UNDO_CAP;
+        let dir = temp_dir("undo-merge-then-cap");
+        let _guard = TempDirGuard(dir.clone());
+        let store = TaskStore::new(&dir);
+        // Disk side: UNDO_CAP/2 completions saved by one writer.
+        let mut disk_side = DomainState::new();
+        for index in 0..UNDO_CAP / 2 {
+            let id = disk_side
+                .create(
+                    format!("disk {index}"),
+                    None,
+                    TaskScope::Global,
+                    ProvenanceOrigin::Manual,
+                    None,
+                )
+                .expect("create");
+            disk_side.complete(id).expect("complete");
+        }
+        store.save(&disk_side).expect("seed disk");
+
+        // Local side: UNDO_CAP completions of its own, merged with the disk entries on save.
+        let mut local = store.load().expect("load");
+        for index in 0..UNDO_CAP {
+            let id = local
+                .create(
+                    format!("local {index}"),
+                    None,
+                    TaskScope::Global,
+                    ProvenanceOrigin::Manual,
+                    None,
+                )
+                .expect("create");
+            local.complete(id).expect("complete");
+        }
+        store.reload_merge_save(&mut local).expect("merge-save");
+
+        let loaded = store.load().expect("reload");
+        assert_eq!(
+            persisted_undo_len(&loaded),
+            UNDO_CAP,
+            "the union is capped after merging, not before"
+        );
+    }
+
+    #[test]
+    fn persistence_prunes_a_whole_batch_when_one_child_is_stale() {
+        let dir = temp_dir("undo-stale-batch");
+        let _guard = TempDirGuard(dir.clone());
+        let store = TaskStore::new(&dir);
+        let mut state = DomainState::new();
+        let first = undo_sample(&mut state);
+        let second = undo_sample(&mut state);
+        state
+            .complete_batch(&[first, second])
+            .expect("bulk complete");
+        state
+            .edit(second, "changed", None, TaskScope::Global, None)
+            .expect("make one child stale");
+
+        store.save(&state).expect("save prunes stale batch");
+        let loaded = store.load().expect("reload");
+        assert!(loaded.last_undo().is_none(), "the batch stays atomic");
+    }
+
+    #[test]
+    fn bulk_soft_delete_remains_live_and_undoable_across_an_immediate_save() {
+        let dir = temp_dir("undo-batch-trash-targets");
+        let _guard = TempDirGuard(dir.clone());
+        let store = TaskStore::new(&dir);
+        let mut state = DomainState::new();
+        let first = undo_sample(&mut state);
+        let second = undo_sample(&mut state);
+        state
+            .soft_delete_batch(&[first, second])
+            .expect("bulk soft delete");
+
+        store.save(&state).expect("save");
+        assert!(
+            !dir.join("trash.jsonl").exists(),
+            "children of the same batch are not later actions"
+        );
+        let mut loaded = store.load().expect("reload");
+        assert!(loaded.get(first).expect("first").soft_deleted);
+        assert!(loaded.get(second).expect("second").soft_deleted);
+        loaded.undo().expect("undo bulk delete");
+        assert!(!loaded.get(first).expect("first").soft_deleted);
+        assert!(!loaded.get(second).expect("second").soft_deleted);
+    }
+
+    #[test]
+    fn undo_of_done_survives_a_save_and_reload() {
+        let dir = temp_dir("undo-previous");
+        let _guard = TempDirGuard(dir.clone());
+        let store = TaskStore::new(&dir);
+        let mut state = DomainState::new();
+        let id = undo_task_in(&mut state, HumanStatus::Started);
+        state.complete(id).expect("done");
+        store.save(&state).expect("save");
+        let mut loaded = store.load().expect("reload");
+        loaded.undo().expect("undo the done");
+        assert_eq!(loaded.get(id).expect("task").status, HumanStatus::Started);
     }
 }

@@ -47,9 +47,11 @@ pub use launch::{
     run_with_host_base, undo_launch, unrecorded, unrecorded_save, LaunchUndo, Launched, Leftover,
 };
 pub use launcher::{powershell_launch_line, sh_launch_line};
+#[doc(hidden)]
+pub use launcher::test_launcher_path;
 pub use naming::{
     agent_name, agent_naming_command, ensure_platform_supported, name_agent, spawn_agent_naming,
-    spawn_agent_naming_process, workspace_label, DispatchNames,
+    spawn_agent_naming_process, workspace_label, DispatchNames, NAME_AGENT_FLAG,
 };
 pub use pr::{MergeError, MergeOutcome, MergeRow, PrLookup, PrLookupError, PrProbe, PullRequest};
 pub use released::{
@@ -70,5 +72,6 @@ pub use seam::{
     CreatedWorktree, DispatchHost, FoundAgent, HostPlatform, OpenSessionError, PaneAgent,
     PaneAnchor, PromptError, RenameError, Reuse, RootPaneError,
 };
-pub(crate) use system::herdr::{HERDR_CALL_TIMEOUT, HERDR_WORKTREE_TIMEOUT};
+pub use system::herdr::HERDR_CALL_TIMEOUT;
+pub(crate) use system::herdr::HERDR_WORKTREE_TIMEOUT;
 pub use system::{SystemDispatchHost, WINDOWS_REMOVAL_TIMEOUT};

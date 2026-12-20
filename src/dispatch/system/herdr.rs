@@ -113,7 +113,7 @@ pub(in crate::dispatch) const HERDR_LABEL_TIMEOUT: Duration = Duration::from_sec
 
 /// How long any other Herdr query or pane command may take. A server that cannot answer in
 /// this long fails the call instead of freezing tsk.
-pub(crate) const HERDR_CALL_TIMEOUT: Duration = Duration::from_secs(15);
+pub const HERDR_CALL_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// Herdr's worktree create, open and remove run Git checkouts and deletes underneath. The
 /// bound is generous: a kill mid-checkout leaves half a worktree behind.

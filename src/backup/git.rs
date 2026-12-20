@@ -554,7 +554,10 @@ thread_local! {
     pub(super) static TEST_GIT: std::cell::RefCell<Option<TestGit>> = const { std::cell::RefCell::new(None) };
 }
 
-pub(super) fn run_git(command: Command, timeout: Duration) -> Result<std::process::Output, String> {
+pub(super) fn run_git(
+    mut command: Command,
+    timeout: Duration,
+) -> Result<std::process::Output, String> {
     #[cfg(test)]
     TEST_GIT.with(|test| {
         if let Some((_, calls)) = test.borrow_mut().as_mut() {
@@ -566,7 +569,7 @@ pub(super) fn run_git(command: Command, timeout: Duration) -> Result<std::proces
             );
         }
     });
-    crate::git_base::bounded_process_output(command, "git", timeout)
+    crate::process::output(&mut command, "git", timeout)
 }
 
 pub(super) fn git(dir: &Path, args: &[&str]) -> Result<std::process::Output, String> {

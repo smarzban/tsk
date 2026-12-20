@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use uuid::Uuid;
 
-use crate::app::worker_hub::{WorkerEvent, WorkerWaker};
+use crate::worker_hub::{WorkerEvent, WorkerWaker};
 
 use super::*;
 

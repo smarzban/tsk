@@ -10,7 +10,7 @@ use crate::cli::steps::StepsResult;
 use crate::cli::CliOutput;
 use crate::dispatch::DispatchResult;
 use crate::domain::HumanStatus;
-use crate::ui::terminal_text;
+use crate::text::terminal_text;
 
 /// The steps a created or matched task holds, as `tsk list T12 --json` names them.
 fn added_steps(shape: &crate::cli::add::AddedShape) -> Vec<serde_json::Value> {

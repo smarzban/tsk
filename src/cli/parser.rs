@@ -724,11 +724,7 @@ fn parse_thread(value: &str) -> Result<String, String> {
 
 /// Parse one `--after` value: a task number, with or without its `T`.
 pub fn parse_after_number(value: &str) -> Result<u64, String> {
-    let digits = value.strip_prefix(['T', 't']).unwrap_or(value);
-    digits
-        .parse::<u64>()
-        .ok()
-        .filter(|number| *number > 0 && digits.bytes().all(|byte| byte.is_ascii_digit()))
+    crate::domain::parse_task_number(value)
         .ok_or_else(|| format!("invalid --after value {value} · use a task number like T12"))
 }
 

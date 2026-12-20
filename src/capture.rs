@@ -219,7 +219,7 @@ pub fn lift_quick_add_tokens(
             // `!w T202`: run after T202 ("wait for"). Unknown or done tasks refuse.
             "!w" => {
                 let number = quick_add_token_argument(&words, index)
-                    .and_then(|argument| crate::cli::parser::parse_after_number(argument).ok())
+                    .and_then(crate::domain::parse_task_number)
                     .ok_or_else(|| "!w needs a task number like T12".to_string())?;
                 domain
                     .check_new_after(&[number])

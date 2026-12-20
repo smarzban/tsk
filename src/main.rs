@@ -7,8 +7,9 @@ use tsk_tui::cli::router::{route, Surface};
 
 fn main() -> ExitCode {
     let args = tsk_tui::cli::help_alias(std::env::args().collect());
-    // Saves and board opens of this binary may start a detached `tsk backup run`.
+    // Saves and board opens of this binary may start a detached `tsk backup run` or release check.
     tsk_tui::backup::enable_background_backups();
+    tsk_tui::update::enable_background_fetch();
     match route(&args, std::env::var(tsk_tui::app::MODE_ENV).ok().as_deref()) {
         Surface::FindBoardPane => find_board_main(false),
         Surface::FindBoardTab => find_board_main(true),

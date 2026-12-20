@@ -151,6 +151,12 @@ impl DispatchHost for DeferredHost {
         self.checks = Some((checks.clone(), projects));
         checks
     }
+    fn launcher_path(&self, workspace_id: &str) -> Result<PathBuf, String> {
+        crate::dispatch::test_launcher_path(workspace_id)
+    }
+    fn write_launcher(&mut self, workspace_id: &str, _: &str) -> Result<PathBuf, String> {
+        self.launcher_path(workspace_id)
+    }
 }
 
 impl DeferredHost {
@@ -913,6 +919,12 @@ fn the_board_loop_records_launches_from_the_launch_thread() {
         fn run_in_pane(&mut self, _: &str, _: &str) -> Result<(), String> {
             Ok(())
         }
+        fn launcher_path(&self, workspace_id: &str) -> Result<PathBuf, String> {
+            crate::dispatch::test_launcher_path(workspace_id)
+        }
+        fn write_launcher(&mut self, workspace_id: &str, _: &str) -> Result<PathBuf, String> {
+            self.launcher_path(workspace_id)
+        }
     }
     /// Board-thread host whose launches go to the thread like the system host's.
     struct ThreadedHost {
@@ -940,6 +952,12 @@ fn the_board_loop_records_launches_from_the_launch_thread() {
         fn begin_launches(&mut self, jobs: Vec<EligibleDispatch>) -> LaunchBatch {
             let release = self.release.take().expect("one batch");
             crate::dispatch::spawn_launches(jobs, move || HeldHost { release })
+        }
+        fn launcher_path(&self, workspace_id: &str) -> Result<PathBuf, String> {
+            crate::dispatch::test_launcher_path(workspace_id)
+        }
+        fn write_launcher(&mut self, workspace_id: &str, _: &str) -> Result<PathBuf, String> {
+            self.launcher_path(workspace_id)
         }
     }
 
@@ -1123,6 +1141,12 @@ fn a_single_dispatch_launches_off_the_board_thread() {
         fn run_in_pane(&mut self, _: &str, _: &str) -> Result<(), String> {
             Ok(())
         }
+        fn launcher_path(&self, workspace_id: &str) -> Result<PathBuf, String> {
+            crate::dispatch::test_launcher_path(workspace_id)
+        }
+        fn write_launcher(&mut self, workspace_id: &str, _: &str) -> Result<PathBuf, String> {
+            self.launcher_path(workspace_id)
+        }
     }
     /// Panics on any git or host work on the board thread.
     struct ThreadedHost {
@@ -1150,6 +1174,12 @@ fn a_single_dispatch_launches_off_the_board_thread() {
         fn begin_launches(&mut self, jobs: Vec<EligibleDispatch>) -> LaunchBatch {
             let release = self.release.take().expect("one batch");
             crate::dispatch::spawn_launches(jobs, move || HeldHost { release })
+        }
+        fn launcher_path(&self, workspace_id: &str) -> Result<PathBuf, String> {
+            crate::dispatch::test_launcher_path(workspace_id)
+        }
+        fn write_launcher(&mut self, workspace_id: &str, _: &str) -> Result<PathBuf, String> {
+            self.launcher_path(workspace_id)
         }
     }
 
@@ -1924,6 +1954,7 @@ fn the_system_host_checks_and_launches_off_the_board_thread() {
         .expect("eligible before the git check");
     let board_thread = std::thread::current().id();
     let mut host = SystemDispatchHost::in_state_dir(temp.dir.join("host-state"));
+    crate::git_base::stretch_default_deadlines_for_tests();
 
     let checks = host.begin_git_checks(vec![project.clone()]);
     let results = eventually(|| checks.take());

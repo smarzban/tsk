@@ -1,7 +1,7 @@
 //! Status-row, delete-notice, undo-hint, and armed-delete chrome state.
 
 use super::BoardModel;
-use crate::app::worker_hub::WorkerWaker;
+use crate::worker_hub::WorkerWaker;
 use crate::ui::terminal_text;
 use std::collections::BTreeSet;
 use std::time::Instant;

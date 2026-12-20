@@ -35,6 +35,9 @@ pub fn spawn_agent_naming_process(naming: &AgentNaming) -> Result<(), String> {
         .map_err(|error| format!("could not start agent naming: {error}"))
 }
 
+/// Flag for the detached helper `tsk dispatch` spawns to name a Herdr agent.
+pub const NAME_AGENT_FLAG: &str = "--name-agent";
+
 /// The detached helper's command: no stdio, and out of the caller's process group so the
 /// caller's exit or Ctrl+C does not end it. On Windows it gets a console of its own that is
 /// never shown: without one (`DETACHED_PROCESS`), every `herdr` it runs would open a
@@ -42,11 +45,7 @@ pub fn spawn_agent_naming_process(naming: &AgentNaming) -> Result<(), String> {
 pub fn agent_naming_command(executable: &Path, naming: &AgentNaming) -> Command {
     let mut command = Command::new(executable);
     command
-        .args([
-            crate::cli::router::NAME_AGENT_FLAG,
-            &naming.pane_id,
-            &naming.name,
-        ])
+        .args([NAME_AGENT_FLAG, &naming.pane_id, &naming.name])
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
@@ -141,7 +140,7 @@ pub(super) fn rename_when_detected(
 /// workspace is created.
 pub fn ensure_platform_supported() -> Result<(), DispatchError> {
     #[cfg(windows)]
-    if crate::cli::update::windows_powershell_path().is_err() {
+    if crate::net::windows_powershell_path().is_err() {
         return Err(DispatchError::UnsupportedPlatform(
             UNSUPPORTED_PLATFORM.into(),
         ));

@@ -292,13 +292,7 @@ pub fn row_live_line(task: &Task, tasks: &[Arc<Task>], now: SystemTime) -> Optio
     }
 }
 
-/// An assignee as its handle: `@claude`, `@dana`, or `@you` (your configured name).
-pub fn assignee_handle(name: &str) -> String {
-    format!(
-        "@{}",
-        crate::ui::terminal_text(&crate::domain::display_name(name))
-    )
-}
+pub use crate::queue::{assignee_handle, step_progress_label};
 
 /// The row label's lead, in the peek's words: what a block or review waiting elsewhere waits
 /// on (`waiting on @pi`, `waiting on T1`, `@pi reviewing`), then `after T202, T205` for an
@@ -348,17 +342,6 @@ pub(super) fn row_wait_label_linked(
         .collect::<Vec<_>>()
         .join(" · ");
     (!lead.is_empty()).then_some(lead)
-}
-
-/// How far a live task's steps have come, `steps 3/5`, for its row label and its `tsk list`
-/// row. Only started, blocked and review tasks with at least one step say it: a count on a
-/// task nobody is working on reads as noise.
-pub fn step_progress_label(status: HumanStatus, done: usize, total: usize) -> Option<String> {
-    let live = matches!(
-        status,
-        HumanStatus::Started | HumanStatus::Blocked | HumanStatus::Review
-    );
-    (live && total > 0).then(|| format!("steps {done}/{total}"))
 }
 
 /// [`step_progress_label`] for a board row; archived tasks and notices say nothing.

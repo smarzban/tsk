@@ -755,6 +755,38 @@ impl Task {
     }
 }
 
+/// Identity of the live document on disk, cheap to stat.
+///
+/// Every save renames a fresh temp file over the live one, so its filesystem identity changes
+/// on every replace: two saves inside one mtime tick with equal length stay distinguishable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg(unix)]
+pub struct StoreSignature {
+    pub dev: u64,
+    pub ino: u64,
+    pub modified: SystemTime,
+    pub len: u64,
+}
+
+/// Windows exposes a volume serial and file index, the filesystem identity corresponding to
+/// Unix's device and inode pair.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg(windows)]
+pub struct StoreSignature {
+    pub volume: Option<u32>,
+    pub file_index: Option<u64>,
+    pub modified: SystemTime,
+    pub len: u64,
+}
+
+/// Conservative fallback for platforms outside the supported Unix and Windows set.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg(not(any(unix, windows)))]
+pub struct StoreSignature {
+    pub modified: SystemTime,
+    pub len: u64,
+}
+
 /// In-memory task set. Persistence is Task Store.
 ///
 /// SHORTCUT: Vec scan by id; fine until store loads many tasks.
@@ -808,7 +840,7 @@ pub struct DomainState {
     /// The live document's signature right after this state was merge-saved: a store watch
     /// that finds it on disk is looking at this state's own write. Transient.
     #[serde(skip)]
-    merge_saved: Option<crate::store::StoreSignature>,
+    merge_saved: Option<StoreSignature>,
     /// Lookups over `tasks` and `projects`, built on first use and dropped by every mutable
     /// access to either. Transient.
     #[serde(skip)]
@@ -860,14 +892,11 @@ impl DomainState {
 
     /// The live document's signature right after this state's last merge-save, taken under the
     /// store lock. `None` when this state was never merge-saved.
-    pub fn merge_saved_signature(&self) -> Option<crate::store::StoreSignature> {
+    pub fn merge_saved_signature(&self) -> Option<StoreSignature> {
         self.merge_saved
     }
 
-    pub(crate) fn set_merge_saved_signature(
-        &mut self,
-        signature: Option<crate::store::StoreSignature>,
-    ) {
+    pub fn set_merge_saved_signature(&mut self, signature: Option<StoreSignature>) {
         self.merge_saved = signature;
     }
 
@@ -877,8 +906,8 @@ impl DomainState {
     }
 
     /// How many undo entries the stack holds.
-    #[cfg(test)]
-    pub(crate) fn undo_len(&self) -> usize {
+    #[doc(hidden)]
+    pub fn undo_len(&self) -> usize {
         self.undo_stack.len()
     }
 
@@ -4323,42 +4352,6 @@ mod tests {
     }
 
     #[test]
-    fn locked_create_assigns_number_one_then_two() {
-        let dir = std::env::temp_dir().join(format!("tsk-number-domain-{}", Uuid::new_v4()));
-        let store = crate::store::TaskStore::new(&dir);
-        let first = store
-            .locked_transition(|state| {
-                state
-                    .create(
-                        "first",
-                        None,
-                        TaskScope::Global,
-                        ProvenanceOrigin::Manual,
-                        None,
-                    )
-                    .map_err(|error| error.to_string())
-            })
-            .expect("persist first");
-        let second = store
-            .locked_transition(|state| {
-                state
-                    .create(
-                        "second",
-                        None,
-                        TaskScope::Global,
-                        ProvenanceOrigin::Manual,
-                        None,
-                    )
-                    .map_err(|error| error.to_string())
-            })
-            .expect("persist second");
-        let state = store.load().expect("load");
-        assert_eq!(state.get(first).and_then(|task| task.number), Some(1));
-        assert_eq!(state.get(second).and_then(|task| task.number), Some(2));
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
     fn create_notice_defers_n_until_persistence_and_never_gets_a_t_number() {
         let mut state = DomainState::new();
         let first = state
@@ -4541,51 +4534,6 @@ mod tests {
         );
         assert!(state.get(notice).expect("notice").is_notice());
         assert!(!state.get(draft).expect("task").is_notice());
-    }
-
-    #[test]
-    fn locked_notice_and_task_keep_separate_counters_across_a_save() {
-        let dir = std::env::temp_dir().join(format!("tsk-notice-domain-{}", Uuid::new_v4()));
-        let store = crate::store::TaskStore::new(&dir);
-        let notice = store
-            .locked_transition(|state| {
-                state
-                    .create_notice(
-                        "welcome",
-                        "Welcome",
-                        None,
-                        HumanStatus::Ready,
-                        TaskScope::Global,
-                        Vec::new(),
-                    )
-                    .map_err(|error| error.to_string())
-            })
-            .expect("persist notice");
-        let task = store
-            .locked_transition(|state| {
-                state
-                    .create(
-                        "ordinary",
-                        None,
-                        TaskScope::Global,
-                        ProvenanceOrigin::Manual,
-                        None,
-                    )
-                    .map_err(|error| error.to_string())
-            })
-            .expect("persist task");
-        let state = store.load().expect("load");
-        assert_eq!(
-            state.get(notice).expect("notice").board_identifier(),
-            Some("N1".to_string())
-        );
-        assert_eq!(
-            state.get(task).expect("task").board_identifier(),
-            Some("T1".to_string())
-        );
-        assert_eq!(state.next_notice_number, 2);
-        assert_eq!(state.next_task_number, 2);
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

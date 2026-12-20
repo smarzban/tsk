@@ -181,16 +181,6 @@ fn a_missing_worktree_whose_workspace_will_not_close_still_converges() {
         result.workspace_warning.as_deref(),
         Some("could not close workspace w9: herdr is not running")
     );
-    // The CLI warns about both on one line.
-    let human = crate::cli::presenter::cleaned(result.clone(), false);
-    assert!(
-        human.stdout.starts_with(
-            "warning: could not fetch origin; could not close workspace w9: herdr is not \
-             running\n"
-        ),
-        "{}",
-        human.stdout
-    );
     assert!(state
         .get(id)
         .and_then(|task| task.dispatch.as_ref())

@@ -11,6 +11,25 @@ use uuid::Uuid;
 use crate::domain::{BlockOn, HumanStatus, Task, TaskScope};
 use crate::scope::{PathIdentityCache, ProjectNames};
 
+/// An assignee as its handle: `@claude`, `@dana`, or `@you` (your configured name).
+pub fn assignee_handle(name: &str) -> String {
+    format!(
+        "@{}",
+        crate::text::terminal_text(&crate::domain::display_name(name))
+    )
+}
+
+/// How far a live task's steps have come, `steps 3/5`, for its row label and its `tsk list`
+/// row. Only started, blocked and review tasks with at least one step say it: a count on a
+/// task nobody is working on reads as noise.
+pub fn step_progress_label(status: HumanStatus, done: usize, total: usize) -> Option<String> {
+    let live = matches!(
+        status,
+        HumanStatus::Started | HumanStatus::Blocked | HumanStatus::Review
+    );
+    (live && total > 0).then(|| format!("steps {done}/{total}"))
+}
+
 /// The board's persistent navigation destinations.
 ///
 /// Tabs never disappear and their digit meanings never shift: `1` desk, `2` the
@@ -129,7 +148,7 @@ impl AssigneeFilter {
     pub fn label(&self) -> String {
         match self {
             AssigneeFilter::All => "all".to_string(),
-            AssigneeFilter::Named(name) => crate::ui::render::assignee_handle(name),
+            AssigneeFilter::Named(name) => assignee_handle(name),
             AssigneeFilter::Unassigned => "unassigned".to_string(),
         }
     }
@@ -1585,7 +1604,7 @@ fn group_key(task: &Task, group: GroupBy, names: &ProjectNames<'_>) -> (String, 
         (GroupBy::Assignee, _, _) => match task.assignee.as_deref() {
             Some(name) => {
                 let name = name.to_ascii_lowercase();
-                let label = crate::ui::render::assignee_handle(&name);
+                let label = assignee_handle(&name);
                 (format!("a:{name}"), label)
             }
             None => ("unassigned".to_string(), "unassigned".to_string()),

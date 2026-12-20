@@ -2,7 +2,7 @@
 
 use super::error::{batch_blocked_error, setup_error};
 use crate::cli::CliOutput;
-use crate::ui::terminal_text;
+use crate::text::terminal_text;
 
 pub fn setup_agent_listed(json: bool) -> CliOutput {
     if json {

@@ -13,7 +13,7 @@ use crate::domain::{
 };
 use crate::scope::{resolve_permissive_project_path, PathIdentityCache};
 use crate::store::TaskStore;
-use crate::ui::queue::{arrange_rows, GroupBy, SortBy, ThreadFilter};
+use crate::queue::{arrange_rows, GroupBy, SortBy, ThreadFilter};
 
 /// Parsed `list` input.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -183,8 +183,8 @@ impl<'a> RowFilters<'a> {
         all: &[std::sync::Arc<crate::domain::Task>],
     ) -> bool {
         self.statuses.is_none_or(|set| set.contains(&task.status))
-            && (!self.needs_you || crate::ui::queue::is_needs_you(task, all))
-            && (!self.in_motion || crate::ui::queue::is_in_motion(task, all))
+            && (!self.needs_you || crate::queue::is_needs_you(task, all))
+            && (!self.in_motion || crate::queue::is_in_motion(task, all))
             && self.on.is_none_or(|on| {
                 task.block
                     .as_ref()
@@ -193,7 +193,7 @@ impl<'a> RowFilters<'a> {
             })
             && self
                 .search
-                .is_none_or(|words| crate::ui::queue::task_matches(task, words))
+                .is_none_or(|words| crate::queue::task_matches(task, words))
             && self.since.is_none_or(|since| last_change(task) >= since)
     }
 }
@@ -594,7 +594,7 @@ fn set_value_flag(
         }
         "--search" | "-q" => {
             once("--search")?;
-            let words = crate::ui::queue::search_words(value);
+            let words = crate::queue::search_words(value);
             if words.is_empty() {
                 return Err("--search needs at least one word".into());
             }
@@ -1129,7 +1129,7 @@ fn listing(
     tasks.sort_by(|a, b| {
         status_group_rank(a.status)
             .cmp(&status_group_rank(b.status))
-            .then_with(|| crate::ui::queue::cmp_within_status(a, b))
+            .then_with(|| crate::queue::cmp_within_status(a, b))
     });
     // Then the board's `g`/`s` inside each status, with the board's own functions.
     let (group, sort) = (
@@ -1284,7 +1284,7 @@ pub(crate) fn row_for(task: &crate::domain::Task, domain: &DomainState) -> ListR
             .map_or_else(Vec::new, |number| domain.before(number)),
         steps_done: task.steps.iter().filter(|step| step.done).count(),
         steps_total: task.steps.len(),
-        needs_you: crate::ui::queue::is_needs_you(task, domain.tasks()),
+        needs_you: crate::queue::is_needs_you(task, domain.tasks()),
         archived: None,
         blocked_why: task
             .block

@@ -18,7 +18,7 @@ use crate::cli::steps::StepsError;
 use crate::cli::trash::TrashCliError;
 use crate::cli::CliOutput;
 use crate::dispatch::{CleanupError, DispatchError};
-use crate::ui::terminal_text;
+use crate::text::terminal_text;
 
 pub(super) fn human_reason(reason: &str) -> String {
     terminal_text(reason)

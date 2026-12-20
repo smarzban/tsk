@@ -788,7 +788,7 @@ pub(crate) fn distinct_scope_labels(
         let mut labels = BTreeMap::<String, Vec<usize>>::new();
         for (index, entry) in entries.iter().enumerate() {
             labels
-                .entry(crate::ui::terminal_text(&entry.label()))
+                .entry(crate::text::terminal_text(&entry.label()))
                 .or_default()
                 .push(index);
         }

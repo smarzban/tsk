@@ -648,11 +648,6 @@ fn dispatch_records_and_reuses_the_creation_base_while_legacy_cleanup_keeps_the_
             "base {base:?}"
         );
         assert_eq!(cleanup.deleted_branches, 0, "base {base:?}");
-        let shown = crate::cli::presenter::cleaned(result.clone(), false).stdout;
-        assert!(
-            shown.contains("(kept, no recorded base; branch retained)"),
-            "base {base:?}: {shown}"
-        );
     }
     fs::remove_dir_all(path).expect("cleanup");
 }

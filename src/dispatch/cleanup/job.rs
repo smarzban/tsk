@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::app::worker_hub::{WorkerEvent, WorkerWaker};
+use crate::worker_hub::{WorkerEvent, WorkerWaker};
 
 use super::super::{DispatchHost, HostKind};
 use super::{clean_planned_with_host, CleanupError, CleanupPlanRow, CleanupResult};

@@ -383,12 +383,12 @@ pub fn merge_done_clean_with_host(
         lines.push_str(&presenter::status(result).stdout);
     }
     if let Some(line) = crate::dispatch::released_message(&released) {
-        lines.push_str(&crate::ui::terminal_text(&line));
+        lines.push_str(&crate::text::terminal_text(&line));
         lines.push('\n');
     }
     // The done and the start are durable: a lost record or rollback is a warning.
     for warning in crate::dispatch::released_warnings(&released) {
-        output.stderr.push_str(&crate::ui::terminal_text(&format!(
+        output.stderr.push_str(&crate::text::terminal_text(&format!(
             "tsk {verb}: warning: {warning}"
         )));
         output.stderr.push('\n');
@@ -489,7 +489,7 @@ fn run_status(args: Vec<String>) -> CliOutput {
                 if let Some(warning) = dispatched.warning {
                     output.stderr = format!(
                         "tsk status: warning: {}\n",
-                        crate::ui::terminal_text(&warning)
+                        crate::text::terminal_text(&warning)
                     );
                 }
                 output
@@ -506,7 +506,7 @@ fn run_status(args: Vec<String>) -> CliOutput {
             ),
             Ok(status::StartOutcome::Delivered(result, line)) => {
                 let mut output = presenter::status(result);
-                output.stdout.push_str(&crate::ui::terminal_text(&line));
+                output.stdout.push_str(&crate::text::terminal_text(&line));
                 output.stdout.push('\n');
                 output
             }
@@ -543,7 +543,7 @@ fn run_status(args: Vec<String>) -> CliOutput {
             Ok((result, line)) => {
                 let mut output = presenter::status(result);
                 if let Some(line) = line {
-                    output.stdout.push_str(&crate::ui::terminal_text(&line));
+                    output.stdout.push_str(&crate::text::terminal_text(&line));
                     output.stdout.push('\n');
                 }
                 output
@@ -570,13 +570,13 @@ fn run_status(args: Vec<String>) -> CliOutput {
             };
             if !json {
                 if let Some(line) = crate::dispatch::released_message(&released) {
-                    output.stdout.push_str(&crate::ui::terminal_text(&line));
+                    output.stdout.push_str(&crate::text::terminal_text(&line));
                     output.stdout.push('\n');
                 }
             }
             // The done and the start are durable: a lost record or rollback is a warning.
             for warning in crate::dispatch::released_warnings(&released) {
-                output.stderr.push_str(&crate::ui::terminal_text(&format!(
+                output.stderr.push_str(&crate::text::terminal_text(&format!(
                     "tsk status: warning: {warning}"
                 )));
                 output.stderr.push('\n');

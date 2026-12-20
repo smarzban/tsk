@@ -182,7 +182,7 @@ impl SystemDispatchHost {
 
     pub(super) fn powershell_path_impl(&self) -> Result<PathBuf, String> {
         #[cfg(windows)]
-        return crate::cli::update::windows_powershell_path();
+        return crate::net::windows_powershell_path();
         #[cfg(not(windows))]
         Err("Windows PowerShell exists only on Windows".into())
     }

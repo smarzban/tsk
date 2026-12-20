@@ -127,7 +127,7 @@ fn normalize_absolute_path(path: &Path) -> PathBuf {
 
 pub(super) fn omp_skills_display_path() -> String {
     match omp_agent_dir() {
-        Ok(path) => crate::ui::terminal_text(&path.join("skills").display().to_string()),
+        Ok(path) => crate::text::terminal_text(&path.join("skills").display().to_string()),
         Err(Error::Home) => "$HOME/.omp/agent/skills".to_owned(),
         Err(error) => format!("<{}>", error),
     }

@@ -346,3 +346,55 @@ fn setup_agent_batch_escapes_control_characters_in_skill_paths() {
     assert!(output.stdout.contains("\\u{001b}]0;x\\u{0007}"));
     assert!(output.stdout.contains("cursor"));
 }
+
+#[test]
+fn cleaned_presenter_notes_retained_branch_with_no_recorded_base() {
+    let result = CleanupResult {
+        number: 1,
+        title: "legacy".into(),
+        worktree_path: "/tmp/worktree".into(),
+        branch_name: "tsk/t1-legacy".into(),
+        base: None,
+        remote: None,
+        workspace_id: "w9".into(),
+        worktree: WorktreeCleanup::Removed,
+        branch: BranchCleanup::Kept,
+        branch_reason: Some(crate::dispatch::BranchRetentionReason::NoRecordedBase),
+        workspace: WorkspaceCleanup::Removed,
+        warning: None,
+        workspace_warning: None,
+    };
+    let shown = cleaned(result, false).stdout;
+    assert!(
+        shown.contains("(kept, no recorded base; branch retained)"),
+        "{shown}"
+    );
+}
+
+#[test]
+fn cleaned_presenter_joins_fetch_and_workspace_warnings_on_one_line() {
+    let result = CleanupResult {
+        number: 1,
+        title: "converged".into(),
+        worktree_path: "/tmp/worktree".into(),
+        branch_name: "tsk/t1".into(),
+        base: Some("main".into()),
+        remote: None,
+        workspace_id: "w9".into(),
+        worktree: WorktreeCleanup::Missing,
+        branch: BranchCleanup::Kept,
+        branch_reason: None,
+        workspace: WorkspaceCleanup::Kept,
+        warning: Some("could not fetch origin".into()),
+        workspace_warning: Some("could not close workspace w9: herdr is not running".into()),
+    };
+    let human = cleaned(result, false);
+    assert!(
+        human.stdout.starts_with(
+            "warning: could not fetch origin; could not close workspace w9: herdr is not \
+             running\n"
+        ),
+        "{}",
+        human.stdout
+    );
+}

@@ -13,8 +13,6 @@ use uuid::Uuid;
 use crate::domain::{
     DomainState, HumanStatus, ProvenanceOrigin, TaskEventKind, TaskScope, UndoEntry,
 };
-use crate::ui::board::{apply_intent, BoardModel};
-use crate::ui::input::BoardIntent;
 
 #[cfg(unix)]
 use super::super::batch::{per_repository, BATCH_WORKERS};
@@ -861,121 +859,6 @@ fn a_command_session_host_records_its_session_and_types_nothing() {
         "the command runs exactly the launcher it wrote"
     );
     assert_eq!(state.get(id).expect("task").status, HumanStatus::Started);
-    fs::remove_dir_all(path).expect("cleanup");
-}
-
-#[test]
-fn board_dispatch_uses_only_the_cursor_and_clears_a_marked_set() {
-    let (path, profiles) = profiles();
-    let (mut state, first) = task();
-    let second = state
-        .create_assigned(
-            "second",
-            None,
-            TaskScope::Project {
-                path: "/repos/app".into(),
-            },
-            ProvenanceOrigin::Manual,
-            None,
-            Some("implementer".into()),
-        )
-        .expect("second");
-    state.assign_numbers_for_persistence();
-    let mut model = BoardModel::from_domain(&state, Some(PathBuf::from("/repos/app")));
-    let second_index = model
-        .visible_ids()
-        .iter()
-        .position(|id| *id == second)
-        .expect("second visible");
-    apply_intent(&mut state, &mut model, BoardIntent::ToggleMarkMode, None).expect("mark mode");
-    apply_intent(
-        &mut state,
-        &mut model,
-        BoardIntent::SelectIndex(second_index),
-        None,
-    )
-    .expect("select second");
-    apply_intent(&mut state, &mut model, BoardIntent::MarkToggle, None).expect("mark second");
-    let first_index = model
-        .visible_ids()
-        .iter()
-        .position(|id| *id == first)
-        .expect("first visible");
-    apply_intent(
-        &mut state,
-        &mut model,
-        BoardIntent::SelectIndex(first_index),
-        None,
-    )
-    .expect("select first");
-
-    let mut host = FakeHost {
-        git: true,
-        ..FakeHost::default()
-    };
-    crate::app::dispatch_task_with_host(
-        &mut state,
-        &mut model,
-        first,
-        &profiles,
-        false,
-        HostKind::Herdr,
-        &mut host,
-    )
-    .expect("dispatch cursor");
-
-    assert!(state.get(first).expect("first").dispatch.is_some());
-    assert!(state.get(second).expect("second").dispatch.is_none());
-    assert!(model.marked_ids().is_empty());
-    assert!(!model.mark_mode_active());
-    fs::remove_dir_all(path).expect("cleanup");
-}
-
-#[test]
-fn board_dispatch_never_retargets_after_a_refresh_moves_the_cursor() {
-    let (path, profiles) = profiles();
-    let (mut state, first) = task();
-    let second = state
-        .create_assigned(
-            "second",
-            None,
-            TaskScope::Project {
-                path: "/repos/app".into(),
-            },
-            ProvenanceOrigin::Manual,
-            None,
-            Some("implementer".into()),
-        )
-        .expect("second");
-    state.assign_numbers_for_persistence();
-    let mut model = BoardModel::from_domain(&state, Some(PathBuf::from("/repos/app")));
-    assert_eq!(model.selected_id(), Some(first));
-    state.soft_delete(first).expect("concurrent deletion");
-    model.sync_from_domain(&state);
-    assert_eq!(
-        model.selected_id(),
-        Some(second),
-        "refresh moved the cursor"
-    );
-    let mut host = FakeHost {
-        git: true,
-        ..FakeHost::default()
-    };
-
-    assert_eq!(
-        crate::app::dispatch_task_with_host(
-            &mut state,
-            &mut model,
-            first,
-            &profiles,
-            false,
-            HostKind::Herdr,
-            &mut host,
-        ),
-        Err(DispatchError::SoftDeletedTask)
-    );
-    assert!(state.get(second).expect("second").dispatch.is_none());
-    assert_eq!(host.creates, 0);
     fs::remove_dir_all(path).expect("cleanup");
 }
 

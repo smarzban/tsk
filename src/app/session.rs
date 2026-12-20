@@ -748,7 +748,7 @@ mod tests {
 
     use super::super::tests::NoCursorReplyBackend;
     use super::*;
-    use crate::app::worker_hub::WorkerEvent;
+    use crate::worker_hub::WorkerEvent;
     use crate::domain::{ProvenanceOrigin, TaskScope};
     use crate::ui::mouse::enable_terminal_input_on;
     use crate::ui::text_select::TextSelection;
@@ -1079,6 +1079,7 @@ mod tests {
 
     #[test]
     fn a_default_branch_found_while_idle_paints_without_a_key() {
+        crate::git_base::stretch_default_deadlines_for_tests();
         static SEQ: AtomicUsize = AtomicUsize::new(0);
         let repo = std::env::temp_dir().join(format!(
             "tsk-session-branch-repo-{}-{}",

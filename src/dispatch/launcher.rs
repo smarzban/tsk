@@ -4,6 +4,15 @@ use std::path::{Path, PathBuf};
 
 use super::{DispatchError, HostPlatform};
 
+/// Test helper: the unwritten launcher path test hosts return so launch lines stay testable
+/// across crate boundaries without changing the `DispatchHost` default for production or
+/// integration hosts that expect `Err`.
+#[doc(hidden)]
+pub fn test_launcher_path(workspace_id: &str) -> Result<PathBuf, String> {
+    let name = launcher_file_name(workspace_id, HostPlatform::Unix);
+    Ok(PathBuf::from(format!("/tsk/launchers/{name}")))
+}
+
 /// A host without launchers refuses; test hosts get a path they never write, so the Unix
 /// launch line stays the only thing they see.
 #[cfg(not(test))]
@@ -13,8 +22,7 @@ pub(super) fn unwritten_launcher(_workspace_id: &str) -> Result<PathBuf, String>
 
 #[cfg(test)]
 pub(super) fn unwritten_launcher(workspace_id: &str) -> Result<PathBuf, String> {
-    let name = launcher_file_name(workspace_id, HostPlatform::Unix);
-    Ok(PathBuf::from(format!("/tsk/launchers/{name}")))
+    test_launcher_path(workspace_id)
 }
 
 /// One launcher per Herdr workspace: a relaunch in the same workspace replaces it, and cleanup

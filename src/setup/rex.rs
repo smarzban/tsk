@@ -88,7 +88,7 @@ fn rex(args: &[&str]) -> io::Result<RexOutput> {
 fn quoted(output: &RexOutput) -> String {
     format!("{}{}", output.stdout, output.stderr)
         .lines()
-        .map(crate::ui::terminal_text)
+        .map(crate::text::terminal_text)
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -144,7 +144,7 @@ fn parse_key(raw: &str, flag: &str) -> io::Result<Option<Vec<String>>> {
     if bad || chords.iter().any(String::is_empty) {
         return Err(error(format!(
             "{flag} {}: expected a Rex key such as alt+t or ctrl+b>t, or none",
-            crate::ui::terminal_text(raw)
+            crate::text::terminal_text(raw)
         )));
     }
     Ok(Some(chords))
@@ -346,7 +346,7 @@ fn check_errors(text: &str, skip: Option<&str>) -> io::Result<Vec<String>> {
                     })
                 })
                 .map(|d| {
-                    crate::ui::terminal_text(&format!(
+                    crate::text::terminal_text(&format!(
                         "{}: {}",
                         d["source"].as_str().unwrap_or("?"),
                         d["message"].as_str().unwrap_or("?")

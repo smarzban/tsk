@@ -654,7 +654,7 @@ fn herdr(args: &[&str], config: &Path) -> io::Result<String> {
         );
         let quoted = quoted
             .lines()
-            .map(crate::ui::terminal_text)
+            .map(crate::text::terminal_text)
             .collect::<Vec<_>>()
             .join("\n");
         return Err(error(format!("herdr {} failed: {quoted}", args.join(" "))));
@@ -670,12 +670,12 @@ pub fn confirm(
     detail: &str,
 ) -> io::Result<bool> {
     for line in detail.lines() {
-        writeln!(writer, "{}", crate::ui::terminal_text(line))?;
+        writeln!(writer, "{}", crate::text::terminal_text(line))?;
     }
     write!(
         writer,
         "Replace the existing {} binding? [y/N] ",
-        crate::ui::terminal_text(key)
+        crate::text::terminal_text(key)
     )?;
     writer.flush()?;
     let mut response = String::new();
@@ -830,7 +830,7 @@ fn run_at(
         writeln!(
             writer,
             "previous registration at {} is gone, re-registering",
-            crate::ui::terminal_text(&gone.display().to_string())
+            crate::text::terminal_text(&gone.display().to_string())
         )?;
     }
     unchanged()?;

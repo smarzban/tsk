@@ -10,8 +10,8 @@ use crate::cli::steps::StepLine;
 use crate::cli::CliOutput;
 use crate::domain::HumanStatus;
 use crate::scope::distinct_scope_labels;
-use crate::ui::queue::{GroupBy, SortBy};
-use crate::ui::terminal_text;
+use crate::queue::{GroupBy, SortBy};
+use crate::text::terminal_text;
 
 pub fn list(
     results: Vec<ListResult>,
@@ -318,7 +318,7 @@ fn append_row(
     if include_assignee {
         if let Some(assignee) = row.assignee.as_deref() {
             content.push(' ');
-            content.push_str(&crate::ui::render::assignee_handle(assignee));
+            content.push_str(&crate::queue::assignee_handle(assignee));
         }
         if let Some(base) = row.base.as_deref() {
             content.push_str(" ⎇ ");
@@ -339,7 +339,7 @@ fn append_row(
     }
     if row.archived.is_none() {
         if let Some(progress) =
-            crate::ui::render::step_progress_label(row.status, row.steps_done, row.steps_total)
+            crate::queue::step_progress_label(row.status, row.steps_done, row.steps_total)
         {
             content.push_str(" · ");
             content.push_str(&progress);
@@ -403,7 +403,7 @@ fn append_direct_details(
         if has_prior {
             output.push('\n');
         }
-        let assignee = crate::ui::render::assignee_handle(assignee);
+        let assignee = crate::queue::assignee_handle(assignee);
         append_wrapped(
             output,
             &detail_prefix,
@@ -531,7 +531,7 @@ pub(super) fn wrap_list_document(text: &str, terminal_width: Option<usize>) -> S
     let Some(output_width) = terminal_width else {
         return text.to_owned();
     };
-    let lines = crate::ui::split_line_breaks(text).collect::<Vec<_>>();
+    let lines = crate::text::split_line_breaks(text).collect::<Vec<_>>();
     let has_trailing_break = text.ends_with('\n') || text.ends_with('\r');
     let mut output = String::new();
     for (index, line) in lines.iter().enumerate() {
@@ -558,7 +558,7 @@ pub(super) fn append_wrapped(
     output_width: usize,
 ) {
     let content_width = output_width.saturating_sub(first_prefix.len()).max(1);
-    for (index, row) in crate::ui::edit::wrap_text_lines(text, content_width)
+    for (index, row) in crate::wrap::wrap_text_lines(text, content_width)
         .into_iter()
         .enumerate()
     {
