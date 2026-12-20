@@ -426,7 +426,7 @@ fn managed_assets(binary: &Path, version: &str) -> io::Result<Vec<(&'static str,
     let path = binary
         .to_str()
         .ok_or_else(|| error("installed binary path must be UTF-8"))?;
-    let mut manifest = include_str!("../herdr-plugin.toml")
+    let mut manifest = include_str!("../../../herdr-plugin.toml")
         .parse::<DocumentMut>()
         .map_err(|e| error(e.to_string()))?;
     manifest.remove("build");

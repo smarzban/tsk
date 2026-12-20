@@ -87,11 +87,13 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Globali
 tsk-domain = { path = "crates/tsk-domain" }
 tsk-store = { path = "crates/tsk-store" }
 tsk-dispatch = { path = "crates/tsk-dispatch" }
+tsk-cli = { path = "crates/tsk-cli" }
 
 [dependencies]
 tsk-domain.workspace = true
 tsk-store.workspace = true
 tsk-dispatch.workspace = true
+tsk-cli.workspace = true
 crossterm.workspace = true
 ratatui-core.workspace = true
 ratatui-crossterm.workspace = true

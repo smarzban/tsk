@@ -3,10 +3,10 @@
 use super::CliOutput;
 
 /// Full `skills/tsk-cli/SKILL.md`, including YAML frontmatter.
-pub const SKILL_MD: &str = include_str!("../../skills/tsk-cli/SKILL.md");
+pub const SKILL_MD: &str = include_str!("../../../../skills/tsk-cli/SKILL.md");
 
 /// Full `skills/tsk-coordinator/SKILL.md`, installed beside the tsk skill.
-pub const COORDINATOR_MD: &str = include_str!("../../skills/tsk-coordinator/SKILL.md");
+pub const COORDINATOR_MD: &str = include_str!("../../../../skills/tsk-coordinator/SKILL.md");
 
 /// Skill body after the closing `---` fence and one following blank line.
 pub fn body() -> &'static str {

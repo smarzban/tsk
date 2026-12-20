@@ -172,7 +172,7 @@ pub fn checks(result: ChecksResult) -> CliOutput {
     }
 }
 
-pub(crate) fn status_name(status: HumanStatus) -> &'static str {
+pub fn status_name(status: HumanStatus) -> &'static str {
     match status {
         HumanStatus::Open => "open",
         HumanStatus::Ready => "ready",

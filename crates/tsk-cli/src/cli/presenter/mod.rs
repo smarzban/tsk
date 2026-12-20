@@ -29,7 +29,7 @@ pub use help_board::{
 pub use help_tasks::{
     checks_help, clean_help, dispatch_help, edit_help, reply_help, status_help, steps_help,
 };
-pub(crate) use human::status_name;
+pub use human::status_name;
 pub use human::{
     added, archived, archived_many, checks, checks_many, cleaned, cleaned_merged, dispatched,
     edited, edited_many, merged, plan, project_archived, project_titled, prompt_preview, replied,

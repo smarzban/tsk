@@ -403,7 +403,7 @@ fn cleanup_keeps_external_checkout_and_tolerates_missing_roots() {
 /// such a root.
 fn script_assets(binary: &Path, version: &str) -> Vec<(&'static str, String)> {
     let path = binary.to_str().unwrap();
-    let mut manifest = include_str!("../../herdr-plugin.toml")
+    let mut manifest = include_str!("../../../../herdr-plugin.toml")
         .parse::<DocumentMut>()
         .unwrap();
     manifest.remove("build");
@@ -431,16 +431,16 @@ fn script_assets(binary: &Path, version: &str) -> Vec<(&'static str, String)> {
         .unwrap()["command"] = value(command);
     #[cfg(unix)]
     let (board, capture) = (
-        include_str!("../../scripts/open-board.sh").replace(
+        include_str!("../../../../scripts/open-board.sh").replace(
             "plugin_bin=\"${TSK_BIN:-$script_dir/../target/release/tsk}\"",
             &format!("plugin_bin='{path}'"),
         ),
-        include_str!("../../scripts/open-capture.sh").to_string(),
+        include_str!("../../../../scripts/open-capture.sh").to_string(),
     );
     #[cfg(windows)]
     let (board, capture) = (
-        include_str!("../../scripts/open-board.ps1").to_string(),
-        include_str!("../../scripts/open-capture.ps1").to_string(),
+        include_str!("../../../../scripts/open-board.ps1").to_string(),
+        include_str!("../../../../scripts/open-capture.ps1").to_string(),
     );
     let [manifest_name, board_name, capture_name] = SCRIPT_ASSET_NAMES;
     vec![
