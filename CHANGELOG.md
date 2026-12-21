@@ -40,6 +40,7 @@ first added in the same Unreleased section is not an entry: edit that entry inst
 
 ### Fixed
 
+- Windows: `tsk setup herdr` honors `XDG_CONFIG_HOME` before `APPDATA`, matching Herdr so config and plugin registration share one directory.
 - Rex 1.0.1: tsk detects Rex from `REX_BLOCK`, so dispatch works in its terminals. Thanks @materkey for the report (#314).
 - Rex: a dispatched tab moved to another session stays the agent's tab, so relaunch and cleanup never treat its running agent as gone ([names](https://gettsk.sh/docs/dispatch/#names)).
 - Herdr: replies and feedback reach a dispatched agent that a Herdr restart resumed without its name ([after a Herdr restart](https://gettsk.sh/docs/dispatch/#after-a-herdr-restart)). Thanks @spzSource for the report (#312).
