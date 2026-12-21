@@ -54,21 +54,71 @@ pub struct RexSetupResult {
     pub shadowed: Vec<(String, &'static str, String)>,
 }
 
-/// `REX_CONFIG`, else `rex/init.lua` under `XDG_CONFIG_HOME` or `~/.config`.
+/// `REX_CONFIG`, else `rex/init.lua` under `XDG_CONFIG_HOME` or `~/.config` on Unix, or
+/// `APPDATA` / `%USERPROFILE%\AppData\Roaming` on Windows (Rex ignores `XDG_CONFIG_HOME` there).
 fn config_path() -> io::Result<PathBuf> {
-    if let Some(path) = env::var_os("REX_CONFIG").filter(|v| !v.is_empty()) {
+    config_path_with(cfg!(windows), |name| env::var_os(name))
+}
+
+fn config_path_with(
+    windows: bool,
+    var_os: impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> io::Result<PathBuf> {
+    let var = |name: &str| var_os(name).filter(|v| !v.is_empty());
+    if let Some(path) = var("REX_CONFIG") {
         return super::absolute(path.into());
     }
-    let root = env::var_os("XDG_CONFIG_HOME")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| {
-            env::var_os("HOME")
-                .filter(|v| !v.is_empty())
-                .map(|h| PathBuf::from(h).join(".config"))
-        })
-        .ok_or_else(|| error("HOME or XDG_CONFIG_HOME is required"))?;
+    let root = if windows {
+        var("APPDATA")
+            .map(PathBuf::from)
+            .or_else(|| {
+                var("USERPROFILE")
+                    .map(|profile| PathBuf::from(profile).join("AppData").join("Roaming"))
+            })
+            .ok_or_else(|| error("APPDATA or USERPROFILE is required to locate the Rex config"))?
+    } else {
+        var("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .or_else(|| var("HOME").map(|h| PathBuf::from(h).join(".config")))
+            .ok_or_else(|| error("HOME or XDG_CONFIG_HOME is required"))?
+    };
     super::absolute(root.join("rex").join("init.lua"))
+}
+
+fn strip_bom(text: &str) -> &str {
+    text.strip_prefix('\u{feff}').unwrap_or(text)
+}
+
+fn normalize_windows_path(path: &str) -> String {
+    let path = path.replace('/', "\\");
+    let path = if let Some(unc) = path.strip_prefix("\\\\?\\UNC\\") {
+        format!("\\\\{unc}")
+    } else if let Some(local) = path.strip_prefix("\\\\?\\") {
+        local.to_string()
+    } else {
+        path
+    };
+    let trimmed = path.trim_end_matches('\\');
+    if trimmed.ends_with(':') {
+        format!("{trimmed}\\")
+    } else {
+        trimmed.to_string()
+    }
+    .to_lowercase()
+}
+
+fn same_config_path(a: &Path, b: &Path, windows: bool) -> bool {
+    if a == b {
+        return true;
+    }
+    if let (Ok(x), Ok(y)) = (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        if x == y {
+            return true;
+        }
+    }
+    windows
+        && normalize_windows_path(&a.to_string_lossy())
+            == normalize_windows_path(&b.to_string_lossy())
 }
 
 fn rex(args: &[&str]) -> io::Result<RexOutput> {
@@ -412,8 +462,9 @@ fn managed_file(
 
 /// `init.lua` with tsk's require line last, so its bindings stack over the user's. tsk's own
 /// marked line moves to the end when the user added lines after it; a require the user
-/// wrote themselves stays where it is.
+/// wrote themselves stays where it is. A leading UTF-8 BOM is dropped because Rex rejects it.
 fn with_require(init: Option<&str>) -> String {
+    let init = init.map(strip_bom);
     if let Some(text) = init {
         let last = text.lines().rev().find(|l| !l.trim().is_empty());
         if last != Some(REQUIRE_LINE) && text.lines().any(|l| l == REQUIRE_LINE) {
@@ -435,9 +486,6 @@ fn with_require(init: Option<&str>) -> String {
 /// `tsk setup rex --check`: the managed file is in place and `init.lua` loads it. Reads
 /// files only; never calls Rex.
 pub fn rex_setup_present() -> io::Result<bool> {
-    if cfg!(windows) {
-        return Ok(false);
-    }
     rex_setup_present_at(&config_path()?)
 }
 
@@ -464,11 +512,6 @@ pub fn run(
     writer: &mut impl Write,
     interactive: bool,
 ) -> io::Result<RexSetupResult> {
-    if cfg!(windows) {
-        return Err(error(
-            "Rex runs on macOS and Linux; tsk setup rex is not available on Windows",
-        ));
-    }
     let binary = installed_binary()?;
     let binary = binary
         .to_str()
@@ -581,11 +624,19 @@ pub(crate) fn run_at(
     }
     // The user's config must load cleanly before tsk adds to it. Errors in the managed file
     // are tsk's own and are replaced below.
-    if before_init.is_some() {
+    if let Some(text) = &before_init {
         let errors = config_check(host, &init_path, Some("tsk.lua:"))?;
         if !errors.is_empty() {
+            let bom_hint = if text.starts_with('\u{feff}') {
+                format!(
+                    "\n{} starts with a UTF-8 byte order mark, which Rex rejects; save it as UTF-8 without BOM first.",
+                    init_path.display()
+                )
+            } else {
+                String::new()
+            };
             return Err(error(format!(
-                "the Rex config has errors; fix them, then run tsk setup rex again (no changes made):\n{}",
+                "the Rex config has errors; fix them, then run tsk setup rex again (no changes made):\n{}{bom_hint}",
                 errors.join("\n")
             )));
         }
@@ -593,14 +644,9 @@ pub(crate) fn run_at(
 
     let keymap = parse_keymap(&rex_ok(host, &["keymap", "--json"])?)?;
     if let Some(served) = &keymap.config {
-        let same = |a: &Path, b: &Path| {
-            a == b
-                || matches!(
-                    (std::fs::canonicalize(a), std::fs::canonicalize(b)),
-                    (Ok(x), Ok(y)) if x == y
-                )
-        };
-        if !same(served, config) && !same(served, &init_path) {
+        if !same_config_path(served, config, cfg!(windows))
+            && !same_config_path(served, &init_path, cfg!(windows))
+        {
             return Err(error(format!(
                 "the running Rex server reads {}, but tsk setup rex edits {}; set REX_CONFIG to the server's config, then run it again (no changes made)",
                 served.display(),

@@ -304,7 +304,7 @@ Quitting waits for a running merge. On a marked set, `m` merges each open pull r
 
 ## Windows (preview)
 
-Herdr on Windows is a preview, and so is dispatch there. Rex [does not run on Windows](/docs/install/#rex-setup-details).
+Herdr and Rex on Windows are previews, and so is dispatch there.
 
 - A profile's `command` must find an `.exe` or a PowerShell script. A batch file (`.cmd`, `.bat`) is refused, because cmd.exe could run task text as commands. Dispatch refuses it with `agent-config` before it creates anything. When tsk cannot see where the command leads, the workspace opens and its pane refuses instead.
 - A PowerShell script works as a shim that hands its arguments to a program, like the `.ps1` files npm installs. A script that reads `$args` itself sees the arguments escaped.

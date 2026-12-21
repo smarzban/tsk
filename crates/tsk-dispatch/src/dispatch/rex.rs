@@ -989,7 +989,10 @@ pub fn classify(status: &Value, process: &Value) -> Result<RexAgent, String> {
         .flatten()
         .filter(|record| {
             record.pointer("/owner/pid").and_then(Value::as_i64) == pid
-                && record.pointer("/owner/name").and_then(Value::as_str) == Some(name)
+                && record
+                    .pointer("/owner/name")
+                    .and_then(Value::as_str)
+                    .is_some_and(|owner| same_process_name(owner, name))
         })
         // The root record (no id) is the program's own; a child record is one of its tasks.
         .min_by_key(|record| record.get("id").is_some());
@@ -1032,15 +1035,41 @@ fn foreground(process: &Value) -> Result<Option<&Value>, String> {
     Err("rex process gave no readable program or exit for the block".to_string())
 }
 
+fn same_process_name(reported: &str, foreground: &str) -> bool {
+    if reported == foreground {
+        return true;
+    }
+    reported.to_ascii_lowercase().ends_with(".exe") && reported.eq_ignore_ascii_case(foreground)
+}
+
+fn shell_basename(name: &str) -> String {
+    let name = name.trim_start_matches('-');
+    let name = name.rsplit(['/', '\\']).next().unwrap_or(name);
+    let name = name.to_ascii_lowercase();
+    name.strip_suffix(".exe").unwrap_or(&name).to_string()
+}
+
+fn is_windows_shell(name: &str) -> bool {
+    matches!(shell_basename(name).as_str(), "powershell" | "pwsh" | "cmd")
+}
+
 /// Whether the foreground program is a bare shell. `login` is not: Rex starts a block's
 /// command under `/usr/bin/login`, which stays the foreground process group leader while the
 /// agent runs as its child, so `login` in the foreground means the launch is still running.
 fn is_shell(name: &str) -> bool {
-    let name = name.trim_start_matches('-');
-    let name = name.rsplit('/').next().unwrap_or(name);
     matches!(
-        name,
-        "sh" | "bash" | "zsh" | "fish" | "nu" | "dash" | "ksh" | "tcsh" | "csh"
+        shell_basename(name).as_str(),
+        "sh" | "bash"
+            | "zsh"
+            | "fish"
+            | "nu"
+            | "dash"
+            | "ksh"
+            | "tcsh"
+            | "csh"
+            | "powershell"
+            | "pwsh"
+            | "cmd"
     )
 }
 
@@ -1106,12 +1135,14 @@ fn pane_process(program: &Path, pane: &str) -> Result<Value, RootPaneError> {
     Ok(rex_json(process)?)
 }
 
-/// [`block_program`] for a block that is not labelled as the agent. A shell in the foreground
-/// counts as bare only when everything between the block and it is Rex's `login` wrapper or
-/// another shell, and the outermost shell is the login shell `login` started (`argv0` with a
-/// leading `-`; a shell Rex reports no `argv0` for is not known to be bare). A shell an agent spawned has the agent among its
-/// ancestors, and the launcher's own shell, in the moment before it starts the agent, is not a
-/// login shell: both are named instead.
+/// [`block_program`] for a block that is not labelled as the agent. On Unix, a shell in the
+/// foreground counts as bare only when everything between the block and it is Rex's `login`
+/// wrapper or another shell, and the outermost shell is the login shell `login` started
+/// (`argv0` with a leading `-`; a shell Rex reports no `argv0` for is not known to be bare).
+/// Windows shells never use a leading `-` in `argv0`, so any non-empty `argv0` counts when no
+/// non-shell ancestor sits in `chain`. A shell an agent spawned has the agent among its
+/// ancestors, and a Unix launcher's own shell before it starts the agent is not a login shell:
+/// both are named instead.
 pub fn leftover_program(process: &Value) -> Result<BlockProgram, String> {
     let program = block_program(process)?;
     let Some(foreground) = process.get("foreground").filter(|value| !value.is_null()) else {
@@ -1157,13 +1188,37 @@ pub fn leftover_program(process: &Value) -> Result<BlockProgram, String> {
         .find(|entry| is_shell(&name(entry)))
         .unwrap_or(foreground);
     // No `argv0` says nothing about how the shell started: it may be the launcher's.
+    // Windows shells (`powershell.exe`, `pwsh.exe`, `cmd.exe`) and `.exe` shells never prefix
+    // `argv0` with `-`; their `argv0` is the executable path or name.
+    let outer_name = name(outer);
     let argv0 = outer.get("argv0").and_then(Value::as_str);
-    if !argv0.is_some_and(|argv0| argv0.starts_with('-')) {
+    let bare = if is_windows_shell(&outer_name) || outer_name.to_ascii_lowercase().ends_with(".exe")
+    {
+        argv0.is_some_and(|argv0| !argv0.trim().is_empty())
+    } else {
+        argv0.is_some_and(|argv0| argv0.starts_with('-'))
+    };
+    if !bare {
         return Ok(BlockProgram::Busy {
-            process: name(outer),
+            process: outer_name,
         });
     }
     Ok(program)
+}
+
+fn same_worktree_dir(cwd: &str, worktree: &Path) -> bool {
+    same_worktree_dir_on(cwd, worktree, cfg!(windows))
+}
+
+fn same_worktree_dir_on(cwd: &str, worktree: &Path, windows: bool) -> bool {
+    let canonical = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let (cwd, worktree) = (canonical(Path::new(cwd)), canonical(worktree));
+    if windows {
+        super::system::git::normalize_windows_path(&cwd.to_string_lossy())
+            == super::system::git::normalize_windows_path(&worktree.to_string_lossy())
+    } else {
+        cwd == worktree
+    }
 }
 
 /// Where a relaunch runs the agent in the recorded tab (or legacy session) `workspace_id`: its
@@ -1222,11 +1277,9 @@ fn reusable_pane_once(
     };
     match program_now {
         BlockProgram::Shell { cwd } => {
-            let here = cwd.as_deref().is_some_and(|cwd| {
-                let canonical =
-                    |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-                canonical(Path::new(cwd)) == canonical(worktree)
-            });
+            let here = cwd
+                .as_deref()
+                .is_some_and(|cwd| same_worktree_dir(cwd, worktree));
             if here {
                 Ok(Reuse::Type(pane))
             } else {
@@ -1833,5 +1886,181 @@ mod tests {
                 process: "login".into()
             }
         );
+    }
+
+    #[test]
+    fn windows_shells_and_processes_classify_correctly() {
+        for shell in [
+            "powershell.exe",
+            "POWERSHELL.EXE",
+            "powershell",
+            "pwsh.exe",
+            "pwsh",
+            "cmd.exe",
+            "cmd",
+            r"C:\WINDOWS\System32\WindowsPowerShell\v1.0\powershell.exe",
+            r"C:\Program Files\PowerShell\7\pwsh.exe",
+            "bash.exe",
+            "-zsh",
+            "/bin/sh",
+        ] {
+            assert!(is_shell(shell), "{shell}");
+        }
+        for app in ["claude.exe", "codex.exe", "login", "node.exe"] {
+            assert!(!is_shell(app), "{app}");
+        }
+
+        // Empirical State 1: bare Windows PowerShell block.
+        let bare_ps = json!({
+            "foreground": {
+                "pid": 4000,
+                "name": "powershell.exe",
+                "argv0": r"C:\WINDOWS\System32\WindowsPowerShell\v1.0\powershell.exe",
+                "cwd": r"C:\Users\DevBoxWin",
+            }
+        });
+        let empty = json!({"records": []});
+        assert_eq!(
+            classify(&empty, &bare_ps).expect("readable"),
+            RexAgent::Gone
+        );
+        assert_eq!(
+            block_program(&bare_ps).expect("readable"),
+            BlockProgram::Shell {
+                cwd: Some(r"C:\Users\DevBoxWin".into())
+            }
+        );
+        assert_eq!(
+            leftover_program(&bare_ps).expect("readable"),
+            BlockProgram::Shell {
+                cwd: Some(r"C:\Users\DevBoxWin".into())
+            }
+        );
+
+        // Bare pwsh.exe and cmd.exe blocks without leading `-` in argv0.
+        for (name, argv0) in [
+            ("pwsh.exe", r"C:\Program Files\PowerShell\7\pwsh.exe"),
+            ("cmd.exe", r"C:\WINDOWS\system32\cmd.exe"),
+        ] {
+            let proc = json!({"foreground": {"pid": 100, "name": name, "argv0": argv0}});
+            assert_eq!(
+                leftover_program(&proc).expect("readable"),
+                BlockProgram::Shell { cwd: None },
+                "{name}"
+            );
+        }
+
+        // Missing or blank argv0 on a Windows shell is never assumed bare.
+        for argv0 in [Value::Null, json!(""), json!("   ")] {
+            let proc =
+                json!({"foreground": {"pid": 100, "name": "powershell.exe", "argv0": argv0}});
+            assert_eq!(
+                leftover_program(&proc).expect("readable"),
+                BlockProgram::Busy {
+                    process: "powershell.exe".into()
+                }
+            );
+        }
+
+        // Empirical State 2: claude.exe running via PowerShell launcher.
+        let ps = json!({"pid": 440, "name": "powershell.exe"});
+        let claude = json!({"pid": 5112, "name": "claude.exe", "cwd": r"C:\Users\DevBoxWin\wt"});
+        let running_claude = json!({
+            "child": ps,
+            "ancestors": [ps],
+            "foreground": claude,
+        });
+        let blocked = json!({
+            "records": [{
+                "state": "blocked",
+                "kind": "permission",
+                "app": "claude-code",
+                "owner": {"pid": 5112, "name": "claude.exe"},
+            }]
+        });
+        assert_eq!(
+            classify(&blocked, &running_claude).expect("readable"),
+            RexAgent::Reported {
+                state: "blocked".into(),
+                kind: Some("permission".into()),
+            }
+        );
+        assert_eq!(
+            block_program(&running_claude).expect("readable"),
+            BlockProgram::Busy {
+                process: "claude.exe".into()
+            }
+        );
+
+        // Windows `.exe` owner matching ignores case; Unix names stay exact.
+        let upper_owner = json!({
+            "records": [{
+                "state": "idle",
+                "owner": {"pid": 5112, "name": "Claude.exe"},
+            }]
+        });
+        assert_eq!(
+            classify(&upper_owner, &running_claude).expect("readable"),
+            RexAgent::Reported {
+                state: "idle".into(),
+                kind: None,
+            }
+        );
+        let unix_case = json!({"records": [{"state": "idle", "owner": {"pid": 5, "name": "Foo"}}]});
+        assert_eq!(
+            classify(&unix_case, &process("foo", 5)).expect("readable"),
+            RexAgent::Running {
+                process: "foo".into()
+            }
+        );
+
+        // A shell spawned by claude.exe names claude.exe as busy.
+        let spawned_ps = json!({
+            "child": ps,
+            "ancestors": [ps, claude],
+            "foreground": {"pid": 6000, "name": "powershell.exe", "argv0": "powershell.exe"},
+        });
+        assert_eq!(
+            leftover_program(&spawned_ps).expect("readable"),
+            BlockProgram::Busy {
+                process: "claude.exe".into()
+            }
+        );
+
+        // Empirical State 3: exited shell=none block.
+        let exited = json!({"last_exit": {"exit_code": 0}, "home": r"C:\Users\DevBoxWin"});
+        assert_eq!(classify(&empty, &exited).expect("readable"), RexAgent::Gone);
+        assert_eq!(
+            block_program(&exited).expect("readable"),
+            BlockProgram::Exited
+        );
+        assert_eq!(
+            leftover_program(&exited).expect("readable"),
+            BlockProgram::Exited
+        );
+    }
+
+    #[test]
+    fn windows_worktree_cwd_matching_normalizes_separators_prefix_and_case() {
+        assert!(same_worktree_dir_on(
+            r"\\?\C:\Users\DevBoxWin\.tsk\worktrees\app\tsk-t1",
+            Path::new("C:/Users/DevBoxWin/.tsk/worktrees/app/tsk-t1"),
+            true
+        ));
+        assert!(same_worktree_dir_on(
+            r"c:\users\devboxwin\.TSK\worktrees\app\tsk-t1\",
+            Path::new(r"C:\Users\DevBoxWin\.tsk\worktrees\app\tsk-t1"),
+            true
+        ));
+        assert!(!same_worktree_dir_on(
+            r"C:\Users\DevBoxWin\.tsk\worktrees\app\tsk-t2",
+            Path::new(r"C:\Users\DevBoxWin\.tsk\worktrees\app\tsk-t1"),
+            true
+        ));
+        assert!(!same_worktree_dir_on(
+            r"\\?\C:\Users\DevBoxWin\.tsk\worktrees\app\tsk-t1",
+            Path::new("C:/Users/DevBoxWin/.tsk/worktrees/app/tsk-t1"),
+            false
+        ));
     }
 }

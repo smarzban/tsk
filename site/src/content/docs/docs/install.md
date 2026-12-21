@@ -73,7 +73,7 @@ More: [Herdr setup details](#herdr-setup-details).
 
 ## Add to Rex
 
-With [Rex](https://www.superlogical.com/rex) running on macOS or Linux:
+With [Rex](https://www.superlogical.com/rex) running:
 
 ```sh
 tsk setup rex
@@ -240,7 +240,7 @@ Installing a new tsk does not refresh the registration by itself. `tsk update` r
 
 - **Version:** Rex with server API revision 10 or newer (`rex version`). An older Rex is refused before anything is written.
 - **Running Rex:** setup reads the keys already in use from the running Rex, so Rex must be running. A Rex server that reads a different config file is refused.
-- **Config files:** `REX_CONFIG`, else `$XDG_CONFIG_HOME/rex/init.lua`, else `~/.config/rex/init.lua`. Setup writes `tsk.lua` beside it and adds one `require("tsk")` line to the end of `init.lua`, creating it if needed. Your other lines are never changed.
+- **Config files:** `REX_CONFIG`, else `$XDG_CONFIG_HOME/rex/init.lua`, else `~/.config/rex/init.lua`. On Windows: `REX_CONFIG`, else `%APPDATA%\rex\init.lua` (or `%USERPROFILE%\AppData\Roaming\rex\init.lua`). Setup writes `tsk.lua` beside it and adds one `require("tsk")` line to the end of `init.lua`, creating it if needed. Your other lines are never changed.
 - **Load order:** setup keeps its `require` line last in `init.lua`, moving it back on a rerun, so its keys win. If a later binding still takes one, setup names it.
 - **`tsk.lua` is tsk's:** reruns rewrite it, so put your own changes in `init.lua`. Setup refuses a `tsk.lua` it did not write.
 - **Backup:** before changing `init.lua`, setup saves a copy beside it, `init.lua.tsk-backup-<YYYYMMDD-HHMMSS>` in UTC.
@@ -250,7 +250,7 @@ Installing a new tsk does not refresh the registration by itself. `tsk update` r
 - **Your own keys:** an action you already bound in `init.lua` gets no default key. A rerun without key flags keeps the keys the last setup chose, and keeps any key you agreed to hand over.
 - **Binary path:** `tsk.lua` launches the `tsk` you ran by its full path, so it works when Rex's shell has a different PATH.
 - **Selected text:** Rex quick capture opens with an empty title. Herdr's popup prefills the selected text; Rex has no way to pass it yet.
-- **Windows:** Rex does not run on Windows, so `tsk setup rex` refuses there.
+- **Windows:** save `init.lua` as UTF-8 without a byte order mark. Rex rejects one at the start of the file.
 
 Check whether setup is in place with `tsk setup rex --check`. It prints `bound` or `unbound` and never contacts Rex.
 

@@ -28,7 +28,7 @@ pub(in crate::dispatch) fn remove_windows_worktree(
 ) -> Result<(), CleanupError> {
     let (project, worktree) = (&preview.project, Path::new(&preview.record.worktree));
     if close_workspace {
-        host.close_workspace(&preview.record.session)
+        host.close_task_workspace(&preview.record.session, preview.number)
             .map_err(CleanupError::Host)?;
     }
     let mut blocked = host

@@ -823,3 +823,40 @@ fn herdr_windows_worktree_json_records_the_path_without_its_trailing_separator()
         ("tsk/t1-x", "w5", "w5:p1")
     );
 }
+
+#[test]
+fn windows_rex_cleanup_calls_close_task_workspace_with_task_number() {
+    let (path, profiles) = profiles();
+    let (mut state, id) = task();
+    let number = state.get(id).and_then(|task| task.number).expect("number");
+    let mut dispatch_host = FakeHost {
+        command_session: Some(Ok(("session:s1".into(), "session:s1/block:b1".into()))),
+        ..windows_host()
+    };
+    run_with_host(
+        &mut state,
+        id,
+        &profiles,
+        false,
+        HostKind::Rex,
+        &mut dispatch_host,
+    )
+    .expect("windows rex dispatch");
+
+    let mut clean_host = FakeHost {
+        command_session: Some(Ok(("session:s1".into(), "session:s1/block:b1".into()))),
+        cleanup: Some(clean_inspection()),
+        ..windows_host()
+    };
+    let result =
+        clean_with_host(&mut state, id, HostKind::Rex, &mut clean_host).expect("windows rex clean");
+    assert_eq!(result.workspace, WorkspaceCleanup::Removed);
+    assert_eq!(result.worktree, WorktreeCleanup::Removed);
+    assert_eq!(
+        clean_host.closed_task_ids,
+        vec![("session:s1".to_string(), number)]
+    );
+    assert_eq!(clean_host.events, vec!["close", "git-remove"]);
+    assert_eq!((clean_host.removed_git, clean_host.removed_herdr), (1, 0));
+    fs::remove_dir_all(path).expect("cleanup");
+}
