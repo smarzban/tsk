@@ -43,7 +43,7 @@ It installs `tsk.exe` in `%LOCALAPPDATA%\Programs\tsk\bin` and adds that directo
 1. Downloads the release for your platform and checks it against the release's `SHA256SUMS`.
 2. Installs `tsk` without sudo and adds it to your [PATH](#path).
 3. If Herdr is installed, asks whether to run `tsk setup herdr`.
-4. If Rex is installed, asks whether to run `tsk setup rex`.
+4. On macOS and Linux, if Rex is installed, asks whether to run `tsk setup rex`. On Windows, run `tsk setup rex` yourself.
 5. If it finds coding agents, asks whether to install `tsk-cli` for them, then whether to install `tsk-coordinator`.
 6. Ends with a [closing message](#prompts-and-closing-message) naming any setup step still to run.
 
@@ -134,7 +134,7 @@ Give your agent the task number to work on it. [Board guide](/docs/board/).
 After it replaces the binary, `tsk update` refreshes what you already set up:
 
 - **Herdr plugin:** re-registered without asking when both plugin shortcuts are bound, on any keys. Reload Herdr's config afterwards. If Herdr is installed but not set up, it asks as a first install does.
-- **Rex keys:** rewritten without asking when the Rex config loads them, keeping your keys. If Rex is installed but not set up, it asks as a first install does.
+- **Rex keys:** on macOS and Linux, rewritten without asking when the Rex config loads them, keeping your keys. If Rex is installed but not set up, it asks as a first install does. On Windows, rerun `tsk setup rex` yourself.
 - **Agent skills:** outdated skills are updated. In a terminal it asks once (for example `tsk skill installed for claude (v1.2.0), codex (v1.2.0); update to v1.3.0? [Y/n]`), and without a terminal it updates unattended. It refreshes only the skills an agent already has, so a skill you declined stays out. It never adds a skill for an agent that had none, unless no agent has one: then it asks the first-install questions.
 - A refresh that fails leaves the new binary in place and prints the `tsk setup` command to run.
 

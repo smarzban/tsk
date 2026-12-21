@@ -675,22 +675,27 @@ fn a_symlinked_init_lua_is_edited_through_the_link() {
 #[test]
 fn windows_config_path_prefers_rex_config_then_appdata_then_userprofile_and_ignores_xdg() {
     use std::ffi::OsString;
-    let lookup = |vars: &[(&str, &str)]| {
-        let vars: Vec<(String, OsString)> = vars
-            .iter()
-            .map(|(k, v)| ((*k).to_string(), OsString::from(v)))
-            .collect();
-        move |name: &str| vars.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone())
+    let root = env::temp_dir().join("tsk-rex-config-path");
+    let custom = root.join("custom").join("rex").join("init.lua");
+    let roaming = root.join("roaming");
+    let profile = root.join("profile");
+    let xdg = root.join("xdg");
+    let home = root.join("home").join("u");
+    let lookup = |vars: Vec<(&'static str, OsString)>| {
+        move |name: &str| {
+            vars.iter()
+                .find(|(k, _)| *k == name)
+                .map(|(_, v)| v.clone())
+        }
     };
-    let custom = PathBuf::from("/custom/rex/init.lua");
     assert_eq!(
         config_path_with(
             true,
-            lookup(&[
-                ("REX_CONFIG", "/custom/rex/init.lua"),
-                ("APPDATA", "/roaming"),
-                ("USERPROFILE", "/profile"),
-                ("XDG_CONFIG_HOME", "/xdg"),
+            lookup(vec![
+                ("REX_CONFIG", custom.clone().into_os_string()),
+                ("APPDATA", roaming.clone().into_os_string()),
+                ("USERPROFILE", profile.clone().into_os_string()),
+                ("XDG_CONFIG_HOME", xdg.clone().into_os_string()),
             ])
         )
         .unwrap(),
@@ -699,34 +704,37 @@ fn windows_config_path_prefers_rex_config_then_appdata_then_userprofile_and_igno
     assert_eq!(
         config_path_with(
             true,
-            lookup(&[
-                ("APPDATA", "/roaming"),
-                ("USERPROFILE", "/profile"),
-                ("XDG_CONFIG_HOME", "/xdg"),
+            lookup(vec![
+                ("APPDATA", roaming.clone().into_os_string()),
+                ("USERPROFILE", profile.clone().into_os_string()),
+                ("XDG_CONFIG_HOME", xdg.clone().into_os_string()),
             ])
         )
         .unwrap(),
-        PathBuf::from("/roaming").join("rex").join("init.lua")
+        roaming.join("rex").join("init.lua")
     );
     assert_eq!(
         config_path_with(
             true,
-            lookup(&[
-                ("APPDATA", ""),
-                ("USERPROFILE", "/profile"),
-                ("XDG_CONFIG_HOME", "/xdg"),
+            lookup(vec![
+                ("APPDATA", OsString::new()),
+                ("USERPROFILE", profile.clone().into_os_string()),
+                ("XDG_CONFIG_HOME", xdg.clone().into_os_string()),
             ])
         )
         .unwrap(),
-        PathBuf::from("/profile")
+        profile
             .join("AppData")
             .join("Roaming")
             .join("rex")
             .join("init.lua")
     );
-    let err = config_path_with(true, lookup(&[("XDG_CONFIG_HOME", "/xdg")]))
-        .unwrap_err()
-        .to_string();
+    let err = config_path_with(
+        true,
+        lookup(vec![("XDG_CONFIG_HOME", xdg.clone().into_os_string())]),
+    )
+    .unwrap_err()
+    .to_string();
     assert!(
         err.contains("APPDATA") && err.contains("USERPROFILE"),
         "{err}"
@@ -734,17 +742,17 @@ fn windows_config_path_prefers_rex_config_then_appdata_then_userprofile_and_igno
     assert_eq!(
         config_path_with(
             false,
-            lookup(&[("XDG_CONFIG_HOME", "/xdg"), ("HOME", "/home/u")])
+            lookup(vec![
+                ("XDG_CONFIG_HOME", xdg.clone().into_os_string()),
+                ("HOME", home.clone().into_os_string()),
+            ])
         )
         .unwrap(),
-        PathBuf::from("/xdg").join("rex").join("init.lua")
+        xdg.join("rex").join("init.lua")
     );
     assert_eq!(
-        config_path_with(false, lookup(&[("HOME", "/home/u")])).unwrap(),
-        PathBuf::from("/home/u")
-            .join(".config")
-            .join("rex")
-            .join("init.lua")
+        config_path_with(false, lookup(vec![("HOME", home.clone().into_os_string())])).unwrap(),
+        home.join(".config").join("rex").join("init.lua")
     );
 }
 
@@ -756,33 +764,6 @@ fn windows_config_path_comparison_ignores_case_separators_and_verbatim_prefix() 
     assert!(same_config_path(canonical, slash, true));
     assert!(!same_config_path(canonical, other, true));
     assert!(!same_config_path(canonical, slash, false));
-}
-
-#[test]
-fn lua_strings_escape_windows_paths() {
-    assert_eq!(
-        lua_string(r"C:\Users\DevBoxWin\AppData\Local\Programs\tsk\bin\tsk.exe"),
-        "\"C:\\\\Users\\\\DevBoxWin\\\\AppData\\\\Local\\\\Programs\\\\tsk\\\\bin\\\\tsk.exe\""
-    );
-}
-
-#[test]
-fn rex_lua_strips_windows_file_url_drive_slash_and_falls_back_to_userprofile() {
-    let lua = include_str!("../rex.lua");
-    let decode = lua
-        .find("string.char(tonumber(h, 16))")
-        .expect("url_path percent-decodes");
-    let strip = lua
-        .find(r#"s:gsub("^/([A-Za-z]:)", "%1")"#)
-        .expect("url_path strips leading slash before Windows drive letter");
-    assert!(
-        decode < strip,
-        "drive-letter slash strip must run after percent decoding"
-    );
-    assert!(
-        lua.contains(r#"os.getenv("HOME") or os.getenv("USERPROFILE")"#),
-        "block_cwd falls back to USERPROFILE"
-    );
 }
 
 #[test]

@@ -72,6 +72,7 @@ pub use seam::{
     CreatedWorktree, DispatchHost, FoundAgent, HostPlatform, OpenSessionError, PaneAgent,
     PaneAnchor, PromptError, RenameError, Reuse, RootPaneError,
 };
+pub use system::git::normalize_windows_path;
 pub use system::herdr::HERDR_CALL_TIMEOUT;
 pub(crate) use system::herdr::HERDR_WORKTREE_TIMEOUT;
 pub use system::{SystemDispatchHost, WINDOWS_REMOVAL_TIMEOUT};

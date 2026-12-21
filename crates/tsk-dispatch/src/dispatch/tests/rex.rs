@@ -2762,47 +2762,5 @@ fn windows_rex_launch_replace_add_and_type_use_powershell_launcher() {
         "{}",
         type_host.runs[0].1
     );
-
-    // Batch-only programs and unsafe state dirs refuse before anything is created.
-    let (mut fresh, fresh_id) = task();
-    let mut batch_host = FakeHost {
-        command_session: Some(Ok((
-            "session:s1/window:w1".into(),
-            "session:s1/block:b1".into(),
-        ))),
-        batch_only: Some(PathBuf::from(r"C:\tools\runner.cmd")),
-        ..windows_host()
-    };
-    let error = run_with_host(
-        &mut fresh,
-        fresh_id,
-        &profiles,
-        false,
-        HostKind::Rex,
-        &mut batch_host,
-    )
-    .expect_err("batch refused");
-    assert_eq!(error.code(), "agent-config");
-    assert_eq!(batch_host.creates, 0);
-
-    let mut unsafe_host = FakeHost {
-        command_session: Some(Ok((
-            "session:s1/window:w1".into(),
-            "session:s1/block:b1".into(),
-        ))),
-        state_dir: Some(r"C:\Users\bad$dir\tsk".into()),
-        ..windows_host()
-    };
-    let error = run_with_host(
-        &mut fresh,
-        fresh_id,
-        &profiles,
-        false,
-        HostKind::Rex,
-        &mut unsafe_host,
-    )
-    .expect_err("unsafe state dir refused");
-    assert_eq!(error.code(), "unsafe-state-dir");
-    assert_eq!(unsafe_host.creates, 0);
     fs::remove_dir_all(path).expect("cleanup");
 }

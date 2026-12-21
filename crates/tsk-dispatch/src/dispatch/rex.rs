@@ -1009,12 +1009,51 @@ pub fn classify(status: &Value, process: &Value) -> Result<RexAgent, String> {
         return Ok(RexAgent::Reported { state, kind });
     }
     Ok(if is_shell(name) {
-        RexAgent::Gone
+        match shell_owner(process, foreground) {
+            Some(owner) => RexAgent::Running { process: owner },
+            None => RexAgent::Gone,
+        }
     } else {
         RexAgent::Running {
             process: name.to_string(),
         }
     })
+}
+
+fn entry_name(entry: &Value) -> String {
+    entry
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// Outermost first: Rex lists the foreground's ancestors inside the block, else its child.
+fn chain_before_foreground<'a>(process: &'a Value, foreground: &Value) -> Vec<&'a Value> {
+    let pid = |entry: &Value| entry.get("pid").and_then(Value::as_i64);
+    let mut chain: Vec<&Value> = process
+        .get("ancestors")
+        .and_then(Value::as_array)
+        .map(|ancestors| ancestors.iter().collect())
+        .unwrap_or_default();
+    if chain.is_empty() {
+        if let Some(child) = process
+            .get("child")
+            .filter(|child| !child.is_null() && pid(child) != pid(foreground))
+        {
+            chain.push(child);
+        }
+    }
+    chain
+}
+
+/// The outermost non-`login`, non-shell ancestor of a foreground shell, when an agent or
+/// other program spawned that subshell.
+fn shell_owner(process: &Value, foreground: &Value) -> Option<String> {
+    chain_before_foreground(process, foreground)
+        .into_iter()
+        .find(|entry| entry_name(entry) != "login" && !is_shell(&entry_name(entry)))
+        .map(entry_name)
 }
 
 /// The program a `process` result names in the foreground (else the block's own child), or
@@ -1095,11 +1134,14 @@ pub fn block_program(process: &Value) -> Result<BlockProgram, String> {
         .and_then(Value::as_str)
         .unwrap_or_default();
     Ok(if is_shell(name) {
-        BlockProgram::Shell {
-            cwd: foreground
-                .get("cwd")
-                .and_then(Value::as_str)
-                .map(str::to_string),
+        match shell_owner(process, foreground) {
+            Some(owner) => BlockProgram::Busy { process: owner },
+            None => BlockProgram::Shell {
+                cwd: foreground
+                    .get("cwd")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+            },
         }
     } else {
         BlockProgram::Busy {
@@ -1144,6 +1186,10 @@ fn pane_process(program: &Path, pane: &str) -> Result<Value, RootPaneError> {
 /// ancestors, and a Unix launcher's own shell before it starts the agent is not a login shell:
 /// both are named instead.
 pub fn leftover_program(process: &Value) -> Result<BlockProgram, String> {
+    leftover_program_on(process, cfg!(windows))
+}
+
+fn leftover_program_on(process: &Value, windows: bool) -> Result<BlockProgram, String> {
     let program = block_program(process)?;
     let Some(foreground) = process.get("foreground").filter(|value| !value.is_null()) else {
         return Ok(program);
@@ -1151,48 +1197,20 @@ pub fn leftover_program(process: &Value) -> Result<BlockProgram, String> {
     if !matches!(program, BlockProgram::Shell { .. }) {
         return Ok(program);
     }
-    let name = |entry: &Value| {
-        entry
-            .get("name")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string()
-    };
-    let pid = |entry: &Value| entry.get("pid").and_then(Value::as_i64);
-    // Outermost first: Rex lists the foreground's ancestors inside the block, else its child.
-    let mut chain: Vec<&Value> = process
-        .get("ancestors")
-        .and_then(Value::as_array)
-        .map(|ancestors| ancestors.iter().collect())
-        .unwrap_or_default();
-    if chain.is_empty() {
-        if let Some(child) = process
-            .get("child")
-            .filter(|child| !child.is_null() && pid(child) != pid(foreground))
-        {
-            chain.push(child);
-        }
-    }
-    if let Some(other) = chain
-        .iter()
-        .find(|entry| name(entry) != "login" && !is_shell(&name(entry)))
-    {
-        return Ok(BlockProgram::Busy {
-            process: name(other),
-        });
-    }
+    let chain = chain_before_foreground(process, foreground);
     let outer = chain
         .iter()
         .copied()
         .chain(std::iter::once(foreground))
-        .find(|entry| is_shell(&name(entry)))
+        .find(|entry| is_shell(&entry_name(entry)))
         .unwrap_or(foreground);
     // No `argv0` says nothing about how the shell started: it may be the launcher's.
-    // Windows shells (`powershell.exe`, `pwsh.exe`, `cmd.exe`) and `.exe` shells never prefix
-    // `argv0` with `-`; their `argv0` is the executable path or name.
-    let outer_name = name(outer);
+    // On Windows, shells (`powershell.exe`, `pwsh.exe`, `cmd.exe`) and `.exe` shells never
+    // prefix `argv0` with `-`; on Unix, even `pwsh` keeps the strict leading-`-` rule.
+    let outer_name = entry_name(outer);
     let argv0 = outer.get("argv0").and_then(Value::as_str);
-    let bare = if is_windows_shell(&outer_name) || outer_name.to_ascii_lowercase().ends_with(".exe")
+    let bare = if windows
+        && (is_windows_shell(&outer_name) || outer_name.to_ascii_lowercase().ends_with(".exe"))
     {
         argv0.is_some_and(|argv0| !argv0.trim().is_empty())
     } else {
@@ -1931,31 +1949,41 @@ mod tests {
             }
         );
         assert_eq!(
-            leftover_program(&bare_ps).expect("readable"),
+            leftover_program_on(&bare_ps, true).expect("readable"),
             BlockProgram::Shell {
                 cwd: Some(r"C:\Users\DevBoxWin".into())
             }
         );
 
-        // Bare pwsh.exe and cmd.exe blocks without leading `-` in argv0.
+        // Bare pwsh.exe and cmd.exe blocks without leading `-` in argv0 on Windows.
         for (name, argv0) in [
             ("pwsh.exe", r"C:\Program Files\PowerShell\7\pwsh.exe"),
             ("cmd.exe", r"C:\WINDOWS\system32\cmd.exe"),
         ] {
             let proc = json!({"foreground": {"pid": 100, "name": name, "argv0": argv0}});
             assert_eq!(
-                leftover_program(&proc).expect("readable"),
+                leftover_program_on(&proc, true).expect("readable"),
                 BlockProgram::Shell { cwd: None },
                 "{name}"
             );
         }
+
+        // On Unix, even `pwsh` keeps the strict leading-`-` login-shell rule.
+        let unix_pwsh =
+            json!({"foreground": {"pid": 101, "name": "pwsh", "argv0": "/usr/local/bin/pwsh"}});
+        assert_eq!(
+            leftover_program_on(&unix_pwsh, false).expect("readable"),
+            BlockProgram::Busy {
+                process: "pwsh".into()
+            }
+        );
 
         // Missing or blank argv0 on a Windows shell is never assumed bare.
         for argv0 in [Value::Null, json!(""), json!("   ")] {
             let proc =
                 json!({"foreground": {"pid": 100, "name": "powershell.exe", "argv0": argv0}});
             assert_eq!(
-                leftover_program(&proc).expect("readable"),
+                leftover_program_on(&proc, true).expect("readable"),
                 BlockProgram::Busy {
                     process: "powershell.exe".into()
                 }
@@ -2014,16 +2042,48 @@ mod tests {
             }
         );
 
-        // A shell spawned by claude.exe names claude.exe as busy.
+        // A subshell spawned by an agent stays running/busy across classify, block_program, and leftover_program.
         let spawned_ps = json!({
             "child": ps,
             "ancestors": [ps, claude],
             "foreground": {"pid": 6000, "name": "powershell.exe", "argv0": "powershell.exe"},
         });
         assert_eq!(
-            leftover_program(&spawned_ps).expect("readable"),
+            classify(&blocked, &spawned_ps).expect("readable"),
+            RexAgent::Running {
+                process: "claude.exe".into()
+            }
+        );
+        assert_eq!(
+            block_program(&spawned_ps).expect("readable"),
             BlockProgram::Busy {
                 process: "claude.exe".into()
+            }
+        );
+        assert_eq!(
+            leftover_program_on(&spawned_ps, true).expect("readable"),
+            BlockProgram::Busy {
+                process: "claude.exe".into()
+            }
+        );
+
+        let unix_login = json!({"pid": 10, "name": "login"});
+        let unix_claude = json!({"pid": 11, "name": "claude"});
+        let spawned_bash = json!({
+            "child": unix_login,
+            "ancestors": [unix_login, unix_claude],
+            "foreground": {"pid": 12, "name": "bash", "argv0": "bash"},
+        });
+        assert_eq!(
+            classify(&empty, &spawned_bash).expect("readable"),
+            RexAgent::Running {
+                process: "claude".into()
+            }
+        );
+        assert_eq!(
+            block_program(&spawned_bash).expect("readable"),
+            BlockProgram::Busy {
+                process: "claude".into()
             }
         );
 

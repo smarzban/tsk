@@ -89,24 +89,6 @@ fn strip_bom(text: &str) -> &str {
     text.strip_prefix('\u{feff}').unwrap_or(text)
 }
 
-fn normalize_windows_path(path: &str) -> String {
-    let path = path.replace('/', "\\");
-    let path = if let Some(unc) = path.strip_prefix("\\\\?\\UNC\\") {
-        format!("\\\\{unc}")
-    } else if let Some(local) = path.strip_prefix("\\\\?\\") {
-        local.to_string()
-    } else {
-        path
-    };
-    let trimmed = path.trim_end_matches('\\');
-    if trimmed.ends_with(':') {
-        format!("{trimmed}\\")
-    } else {
-        trimmed.to_string()
-    }
-    .to_lowercase()
-}
-
 fn same_config_path(a: &Path, b: &Path, windows: bool) -> bool {
     if a == b {
         return true;
@@ -117,8 +99,8 @@ fn same_config_path(a: &Path, b: &Path, windows: bool) -> bool {
         }
     }
     windows
-        && normalize_windows_path(&a.to_string_lossy())
-            == normalize_windows_path(&b.to_string_lossy())
+        && crate::dispatch::normalize_windows_path(&a.to_string_lossy())
+            == crate::dispatch::normalize_windows_path(&b.to_string_lossy())
 }
 
 fn rex(args: &[&str]) -> io::Result<RexOutput> {

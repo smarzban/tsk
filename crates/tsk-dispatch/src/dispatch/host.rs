@@ -162,12 +162,22 @@ impl HostKind {
 /// the branch ([`herdr_worktree_directory`]) inside one named for the repository, under any
 /// root (the configured root may have moved since).
 pub(super) fn follows_path_rule(project: &Path, branch: &str, worktree: &Path) -> bool {
+    follows_path_rule_on(project, branch, worktree, cfg!(windows))
+}
+
+fn follows_path_rule_on(project: &Path, branch: &str, worktree: &Path, windows: bool) -> bool {
     let directory = herdr_worktree_directory(branch);
+    let same = |a: Option<&std::ffi::OsStr>, b: Option<&std::ffi::OsStr>| match (a, b) {
+        (Some(a), Some(b)) if windows => {
+            a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
+        }
+        (Some(a), Some(b)) => a == b,
+        _ => false,
+    };
     let repo = worktree.parent().and_then(Path::file_name);
     !directory.is_empty()
-        && worktree.file_name() == Some(std::ffi::OsStr::new(&directory))
-        && repo.is_some()
-        && repo == project.file_name()
+        && same(worktree.file_name(), Some(std::ffi::OsStr::new(&directory)))
+        && same(repo, project.file_name())
 }
 
 /// Whether the recorded workspace is still open on `worktree`, a checkout already deleted.
@@ -439,5 +449,18 @@ mod tests {
             worktree_root(Path::new("relative-state"), Path::new("/nowhere/app")).expect("root");
         assert!(root.is_absolute(), "{}", root.display());
         assert!(root.ends_with("relative-state/worktrees"));
+    }
+
+    #[test]
+    fn follows_path_rule_ignores_folder_casing_only_on_windows() {
+        let project = Path::new("/repos/MyApp");
+        let worktree = Path::new("/worktrees/myapp/TSK-T12-FIX");
+        assert!(follows_path_rule_on(project, "tsk/t12-fix", worktree, true));
+        assert!(!follows_path_rule_on(
+            project,
+            "tsk/t12-fix",
+            worktree,
+            false
+        ));
     }
 }

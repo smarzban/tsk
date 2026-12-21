@@ -72,7 +72,7 @@ pub(in crate::dispatch) fn same_path(left: &Path, right: &Path) -> bool {
 
 /// One spelling for a Windows path: `\` separators, no verbatim prefix, no trailing separator
 /// (except on a drive root), lowercase.
-pub(in crate::dispatch) fn normalize_windows_path(path: &str) -> String {
+pub fn normalize_windows_path(path: &str) -> String {
     let path = path.replace('/', "\\");
     let path = if let Some(unc) = path.strip_prefix("\\\\?\\UNC\\") {
         format!("\\\\{unc}")
