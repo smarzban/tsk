@@ -1,0 +1,19 @@
+//! Dispatch unit tests split by domain concern.
+
+mod cleanup;
+mod herdr_restart;
+mod kit;
+mod launch;
+mod names;
+mod pr;
+mod profiles;
+mod relaunch;
+mod replies;
+mod rex;
+mod windows;
+mod worker_hub;
+
+#[cfg(unix)]
+pub(super) use self::kit::profiles;
+#[cfg(unix)]
+pub(super) use self::rex::{rex_reports, rex_stub};

@@ -1,15 +1,16 @@
 ---
 /**
  * The star count beside a GitHub link. Built in at deploy time and refreshed in
- * the browser by public/github-stars.js; hidden while no count is known.
+ * the browser by src/scripts/github-stars.js; hidden while no count is known.
  */
 import { formatStars, repoStars } from '../lib/github-stars.mjs';
 
 const stars = await repoStars();
+const builtAt = stars == null ? undefined : String(Date.now());
 const label = stars == null ? '' : `${stars} GitHub stars`;
 ---
 
-<span class="gh-stars" data-gh-stars aria-label={label} hidden={stars == null}>
+<span class="gh-stars" data-gh-stars data-gh-stars-at={builtAt} aria-label={label} hidden={stars == null}>
   <span aria-hidden="true">★ <span data-gh-stars-count>{stars == null ? '' : formatStars(stars)}</span></span>
 </span>
 

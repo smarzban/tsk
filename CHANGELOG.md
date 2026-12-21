@@ -15,6 +15,48 @@ first added in the same Unreleased section is not an entry: edit that entry inst
 ### Added
 
 - `ctrl+w` on a review waiting on an agent launches it as a reviewer beside the builder, in Herdr. The task stays in review ([launch a reviewer](https://gettsk.sh/docs/task-page/#launch-a-reviewer)).
+- `tsk list` filters and short output for agents: `--needs-you`, `--in-motion`, `--on`, `--status`, `-q`, `--since`, `--limit`, `--compact`, `--fields`, `--format tsv`, `--count`, `--summary`, and several tasks ([list](https://gettsk.sh/docs/cli/#list)).
+- `--json` on `status`, `edit`, `steps`, `checks`, `reply`, `archive`, `unarchive`, and `dispatch` prints a receipt of the change; `--compact` trims it ([receipts](https://gettsk.sh/docs/cli/#receipts)).
+- `tsk guide worker`, `refine`, and `dispatch` print one part of the agent workflow ([guide](https://gettsk.sh/docs/cli/#guide)).
+- `-h` works as `--help` for every command, and an unknown flag prints a one-line hint, such as `did you mean --thread?`.
+- `tsk add --step`, `--after`, and `--status open|ready` create a task with its steps and prerequisites in one call ([add](https://gettsk.sh/docs/cli/#add)).
+- JSON plans link their own items with `"ref"` and `"after": ["@ref"]`, and take `steps` and `status` ([plans](https://gettsk.sh/docs/cli/#json-plans)).
+- `tsk steps T12 check|uncheck` ticks several steps, safe to repeat; `tsk checks T12 set 1=passed 2=failed` marks several checks at once ([steps](https://gettsk.sh/docs/cli/#steps)).
+- `tsk status`, `edit`, `archive`, and `unarchive` take several tasks, changed in one save and undone as one ([several tasks](https://gettsk.sh/docs/cli/#several-tasks)).
+- `tsk status T12 started --reply "…"` answers a block or review and starts the task in one call ([start](https://gettsk.sh/docs/cli/#start)).
+- `tsk watch --once` waits until a task matching `list`'s filters changes, then prints it; a 240-second default timeout prints `timeout` ([watch](https://gettsk.sh/docs/cli/#watch)).
+
+### Changed
+
+- `tsk setup` asks about `tsk-cli` and `tsk-coordinator` separately. Naming an agent installs `tsk-cli` only; `--coordinator`, `--all`, and `--installed` choose others ([setup](https://gettsk.sh/docs/cli/#setup)).
+- The installer asks about each skill, and `tsk update` refreshes only the skills already installed, so a declined `tsk-coordinator` stays out.
+- The agent skills and the default dispatch prompt are shorter; a dispatched agent reads its task with `--json --compact --include last-closed`.
+- Every Herdr, Rex and Git call has a time limit, so a stuck one fails instead of hanging tsk. Dispatch base branches resolve faster, and backups run fewer Git commands.
+- `tsk.json` keeps each task on one line at about half the size, so a git backup shows a change to one task as a one-line diff ([files](https://gettsk.sh/docs/storage/#files)).
+- Saves and reads are faster on large boards: commands that only read run side by side, and the board skips rereading its own saves.
+- The board repaints only when something changes and draws only the rows on screen, so large boards respond faster and an idle board stays quiet.
+- The board stays usable while a task dispatches, a released task launches, a reply is sent, or the cleanup card checks a worktree. Quitting waits for launches and replies.
+- `prefix+t` and `prefix+a` in Herdr run `tsk` directly, without a shell or PowerShell script, so they open faster; rerun `tsk setup herdr` or `tsk update` to switch ([Herdr setup](https://gettsk.sh/docs/install/#herdr-setup-details)).
+- Batch dispatch and bulk cleanup run repositories side by side. `--merge` skips a fetch, and the branch-deletion wait where GitHub keeps branches. Replies use fewer Herdr and Rex calls.
+
+### Fixed
+
+- Rex 1.0.1: tsk detects Rex from `REX_BLOCK`, so dispatch works in its terminals. Thanks @materkey for the report (#314).
+- Rex: a dispatched tab moved to another session stays the agent's tab, so relaunch and cleanup never treat its running agent as gone ([names](https://gettsk.sh/docs/dispatch/#names)).
+- Herdr: replies and feedback reach a dispatched agent that a Herdr restart resumed without its name ([after a Herdr restart](https://gettsk.sh/docs/dispatch/#after-a-herdr-restart)). Thanks @spzSource for the report (#312).
+- Agent skill setup detects an agent CLI installed on `PATH` as a symlink, as Homebrew, npm and most version managers install them.
+- `tsk <verb> --help` prints its help without `HOME` set.
+- `tsk add` and `tsk edit` with `--base` fetch its remote before locking the board, so a slow fetch never holds up board saves.
+- A deleted task moves to the trash on schedule even when a plain task start followed the delete.
+- Closing a popup also closes the launch card.
+- A list-picker filter that hides the selected task moves the cursor to its nearest visible neighbour.
+- Task page: a save that changes the after list confirms only once that list is stored.
+- Task page: line and word editing chords do nothing on the Assignee, Base and After rows.
+- Expanded quick-add: a click places the cursor in the field it landed on, measured from that field.
+- Rex: cleanup removes the first-launch script, which holds the agent profile's `env` values, when a failed launch left it behind.
+- `tsk setup rex` treats a `require "tsk"` inside a `--[[ ]]` block comment as commented out, and `--check` refuses a symlinked `tsk.lua` as setup does.
+- Rex: opening quick capture beside a zero-size window falls back to the default size.
+- Backups with `every = "save"` pack the backup clone every 500 backups, so its disk use stays bounded without a manual `tsk backup`.
 
 ## v0.14.1
 

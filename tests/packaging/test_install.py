@@ -73,6 +73,10 @@ if [ "${1:-}" = setup ] && { [ "${2:-}" = --skill-states ] || [ "${3:-}" = --che
     echo usage >&2
     exit 2
 fi
+if [ "${1:-}" = setup ] && [ "${2:-}" = --help ]; then
+    echo 'usage: tsk setup <agent> [--force] [--json]'
+    exit 0
+fi
 if [ "${1:-}" = setup ]; then
     if [ -n "${TSK_SETUP_LOG:-}" ]; then printf '%s\\n' "$*" >> "$TSK_SETUP_LOG"; fi
     exit 0
@@ -84,6 +88,15 @@ echo installed-fixture
 if [ "${1:-}" = setup ] && [ "${2:-}" = --detected-ids ]; then
     if [ -n "${TSK_DETECT_AGENTS:-}" ]; then
         printf '%s\\n' "$TSK_DETECT_AGENTS"
+    fi
+    exit 0
+fi
+if [ "${1:-}" = setup ] && [ "${2:-}" = --help ]; then
+    # TSK_SKILL_SPLIT: a release that installs tsk-cli and tsk-coordinator separately.
+    if [ -n "${TSK_SKILL_SPLIT:-}" ]; then
+        echo '       <skills>: --cli | --coordinator | --all | --installed'
+    else
+        echo 'usage: tsk setup <agent> [--force] [--json]'
     fi
     exit 0
 fi
@@ -981,6 +994,74 @@ echo installed-fixture
         self.assertNotIn("    Herdr plugin:", result.stdout)
         self.assertNotIn("    Agent skills:", result.stdout)
 
+    @unittest.skipUnless(os.name == "posix", "PTY prompt requires POSIX")
+    def test_agent_skills_ask_about_each_skill_separately(self):
+        cli_question = "Agents detected: cursor, claude. Install tsk-cli, the skill for the board, for them? [y/N]"
+        coordinator_question = "Install tsk-coordinator, the skill for running builder agents, for them too? [y/N]"
+        for answers, calls, nudge in [
+            (b"y\ny\n", ["setup agents --yes --cli", "setup agents --yes --coordinator"], False),
+            (b"y\nn\n", ["setup agents --yes --cli"], False),
+            (b"n\ny\n", ["setup agents --yes --coordinator"], True),
+            (b"n\nn\n", [], True),
+        ]:
+            with self.subTest(answers=answers):
+                if self.setup_log.exists():
+                    self.setup_log.unlink()
+                self.archive(record_setup=True)
+                result = self.run_install_with_answer(
+                    answers,
+                    TSK_SETUP_LOG=str(self.setup_log),
+                    TSK_DETECT_AGENTS="cursor claude",
+                    TSK_SKILL_SPLIT="1",
+                    # No Herdr on PATH: its question would take the first answer.
+                    PATH=f"{self.bin}:/usr/bin:/bin",
+                )
+                self.assertEqual(result.returncode, 0, result.stdout)
+                self.assertIn(cli_question, result.stdout)
+                self.assertIn(coordinator_question, result.stdout)
+                self.assertLess(result.stdout.index(cli_question), result.stdout.index(coordinator_question))
+                self.assertNotIn("Install the tsk skill", result.stdout)
+                self.assertEqual(self.setup_calls(), calls)
+                self.assertEqual("    Agent skills:  tsk setup" in result.stdout, nudge, result.stdout)
+
+    def test_update_refreshes_only_installed_skills(self):
+        self.archive(record_setup=True)
+        result = self.run_update(
+            TSK_SKILL_SPLIT="1",
+            TSK_SKILL_STATES="claude\toutdated\t1.2.0\t/h/.claude/skills/tsk-coordinator/SKILL.md\npi\tcurrent\t1.3.0\t/h/.pi/skills/tsk-cli/SKILL.md\ncursor\tmissing\t-\t/h/.cursor/skills/tsk-cli/SKILL.md",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Updated the tsk skill for claude.", result.stdout)
+        # `--installed` refreshes what is there; nothing is added to pi or cursor.
+        self.assertEqual(self.setup_calls(), ["setup claude --installed"])
+        self.assertNotIn("Agents detected", result.stdout + result.stderr)
+
+    def test_update_reports_a_failed_installed_refresh(self):
+        self.archive(record_setup=True)
+        result = self.run_update(
+            TSK_SKILL_SPLIT="1",
+            TSK_SETUP_FAIL="codex",
+            TSK_SKILL_STATES="codex\toutdated\t1.2.0\t/h/.codex/skills/tsk-cli/SKILL.md",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("tsk setup codex --installed failed; install succeeded.", result.stderr)
+        self.assertIn("    Agent skills:  tsk setup", result.stdout)
+
+    @unittest.skipUnless(os.name == "posix", "PTY prompt requires POSIX")
+    def test_update_with_no_skill_installed_asks_about_each_skill(self):
+        self.archive(record_setup=True)
+        result = self.run_install_with_answer(
+            b"y\nn\n",
+            TSK_INSTALL_DIR=str(self.root / "managed-bin"),
+            TSK_UPDATE="1",
+            TSK_SETUP_LOG=str(self.setup_log),
+            TSK_SKILL_SPLIT="1",
+            TSK_SKILL_STATES="cursor\tmissing\t-\t/h/.cursor/skills/tsk-cli/SKILL.md",
+            PATH=f"{self.bin}:/usr/bin:/bin",
+        )
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("Agents detected: cursor. Install tsk-cli, the skill for the board, for them? [y/N]", result.stdout)
+        self.assertEqual(self.setup_calls(), ["setup agents --yes --cli"])
 
 
 if __name__ == "__main__":

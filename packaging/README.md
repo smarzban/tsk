@@ -36,9 +36,11 @@ shellcheck site/public/install.sh
 python3 scripts/release.py check-version vX.Y.Z
 ```
 
-- `check-version` requires the tag to match `Cargo.toml`, the `tsk-tui` entry in
-  `Cargo.lock`, `herdr-plugin.toml`, and `site/src/version.mjs`. The workflow runs it
-  first, so a partial bump fails before anything is built.
+- `check-version` requires the tag to match `Cargo.toml` (`[package]` and
+  `[workspace.package]`), every workspace member entry in `Cargo.lock` (`tsk-tui`,
+  `tsk-domain`, `tsk-store`, `tsk-dispatch`, `tsk-cli`, `tsk-tui-ui`), `herdr-plugin.toml`,
+  and `site/src/version.mjs`. The workflow runs it first, so a partial bump fails before
+  anything is built.
 - Set `TSK_TEST_BINARY` to a built binary to add the installer binary smoke and the setup
   PTY test.
 - The `Installer` workflow runs the packaging tests and ShellCheck on installer,
@@ -62,8 +64,11 @@ python3 scripts/release.py assemble <tag> <output-directory>
 
 ## Release steps
 
-1. **Bump the version (one PR).** Update `Cargo.toml`, `Cargo.lock`, `herdr-plugin.toml`,
-   and `site/src/version.mjs` together. Rename the `CHANGELOG.md` Unreleased section to
+1. **Bump the version (one PR).** Update `Cargo.toml` (both literal `[package].version`
+   and `[workspace.package].version`), all six workspace entries in `Cargo.lock`,
+   `herdr-plugin.toml`, and `site/src/version.mjs` together. Keep `[package]` above
+   `[workspace]` with a literal `version = "X.Y.Z"` so release and site parsers stay valid.
+   Rename the `CHANGELOG.md` Unreleased section to
    `## vX.Y.Z` and open a fresh, empty Unreleased above it. Append an `[[announcement]]` to
    `src/announcements/catalog.toml` if the release deserves a board notice.
    `python3 scripts/release.py check-version vX.Y.Z` must pass. Merge.
@@ -189,6 +194,10 @@ Homebrew install gets `brew upgrade` guidance instead.
   both plugin commands is refreshed without asking, even under `CI`; otherwise the usual
   ask applies. It reads `tsk setup herdr --check` and `tsk setup --skill-states` for this
   (stable probes; see AGENTS.md, Host integration).
+- Agent skills: both installers grep `tsk setup --help` for `--installed`. A binary that
+  has it gets two first-install questions (`setup agents --yes --cli`, then
+  `--coordinator`) and `tsk setup <id> --installed` on update, which never adds a skill. An
+  older binary keeps the single question and plain `tsk setup <id>`.
 - On Windows, when the running `tsk.exe` is locked, the installer stages the verified
   binary and starts a detached Windows PowerShell helper. The helper waits for
   `TSK_UPDATE_PID` to exit, then replaces `tsk.exe` atomically. The installer refuses while
@@ -228,10 +237,13 @@ How `tsk setup herdr` edits Herdr's config and registers the plugin. What users 
 
 ### Plugin assets
 
-- The embedded manifest and launchers are written to `tsk-plugins/<content-hash>` beside
+- The embedded manifest is written to `tsk-plugins/<content-hash>` beside
   the config. The hash is FNV-1a-64 over versioned, length-prefixed UTF-8 asset names and
   contents, not Rust's implementation-dependent `DefaultHasher`. The manifest includes the
   crate version, so an upgrade changes the root.
+- The manifest's actions run the installed binary with `--open-board` or `--open-capture`;
+  no launcher script is written. A root from a release that wrote `scripts/open-*` is
+  still recognised by its hash and removed on upgrade, or kept when it was edited.
 - Herdr 0.9.0 replaces registrations by plugin ID: the online handler inserts into its
   ID-keyed map, and the offline CLI removes entries with that ID before inserting the
   replacement. Setup checks the new registration before removing the intact old managed

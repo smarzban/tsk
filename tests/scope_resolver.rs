@@ -122,15 +122,25 @@ fn shared_resolver_and_board_quick_add_agree_on_fixtures() {
         );
     }
 
-    let apply_source = std::fs::read_to_string(concat!(
+    let apply_dir = std::path::Path::new(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/src/ui/board/apply.rs"
-    ))
-    .expect("read board apply source");
-    assert!(
-        !apply_source.contains("fn resolve_quick_add_project_path"),
-        "board apply must delegate to the shared resolver instead of retaining a private matcher"
-    );
+        "/crates/tsk-tui-ui/src/ui/board/apply"
+    ));
+    let mut apply_files = 0;
+    for entry in std::fs::read_dir(apply_dir).expect("read board apply dir") {
+        let path = entry.expect("read apply dir entry").path();
+        if path.extension().and_then(|ext| ext.to_str()) != Some("rs") {
+            continue;
+        }
+        apply_files += 1;
+        let apply_source = std::fs::read_to_string(&path).expect("read board apply source");
+        assert!(
+            !apply_source.contains("fn resolve_quick_add_project_path"),
+            "board apply ({}) must delegate to the shared resolver instead of retaining a private matcher",
+            path.display()
+        );
+    }
+    assert!(apply_files > 0, "expected board apply sources");
 }
 
 /// A title resolves first, ignoring case, as the board and add resolve it. It wins

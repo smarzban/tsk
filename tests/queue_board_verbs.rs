@@ -9,9 +9,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use tsk_tui::dispatch::HostKind;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ratatui::backend::TestBackend;
-use ratatui::layout::Rect;
-use ratatui::Terminal;
+use ratatui_core::backend::TestBackend;
+use ratatui_core::layout::Rect;
+use ratatui_core::terminal::Terminal;
 use tsk_tui::agents::AgentProfiles;
 use tsk_tui::app::{
     confirm_cleanup_with_host, offer_cleanup_prompt_with_host, poll_cleanup_runs, CleanupOffer,
@@ -7267,7 +7267,7 @@ fn enter_on_the_archived_tab_opens_a_read_only_focus_that_persists_nothing() {
             buffer[(x, row_y)]
                 .style()
                 .add_modifier
-                .contains(ratatui::style::Modifier::DIM),
+                .contains(ratatui_core::style::Modifier::DIM),
             "the archived project's task titles paint dim (cell {x}): {row:?}"
         );
     }

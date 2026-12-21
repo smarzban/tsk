@@ -262,9 +262,17 @@ fn installed_symlink_is_shared_with_plugin_and_rerun_does_not_duplicate_assets()
             .as_str(),
         installed.to_str()
     );
-    let script = fs::read_to_string(PathBuf::from(&linked).join("scripts/open-board.sh")).unwrap();
-    assert!(script.contains(&format!("plugin_bin='{}'", installed.display())));
-    assert!(!script.contains("plugin_bin=\"${TSK_BIN:"));
+    // Each action runs the installed binary itself, never a script beside the manifest.
+    assert!(!PathBuf::from(&linked).join("scripts").exists());
+    for action in manifest["actions"].as_array_of_tables().unwrap() {
+        let command = action["command"].as_array().unwrap();
+        assert_eq!(command.get(0).unwrap().as_str(), installed.to_str());
+        assert!(matches!(
+            command.get(1).unwrap().as_str(),
+            Some("--open-board" | "--open-capture")
+        ));
+        assert_eq!(command.len(), 2);
+    }
     assert!(run().status.success());
     assert_eq!(fs::read_to_string(&config).unwrap(), first);
     assert_eq!(fs::read_to_string(root.join("linked")).unwrap(), linked);

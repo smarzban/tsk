@@ -23,7 +23,8 @@ async function plate(iconPath, bg, outName) {
     },
   })
     .composite([{ input: mark, gravity: 'centre' }])
-    .png()
+    .flatten({ background: bg })
+    .png({ palette: true, colours: 256, dither: 0, compressionLevel: 9, effort: 10 })
     .toFile(join(destDir, outName));
 }
 

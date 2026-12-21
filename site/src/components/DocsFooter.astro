@@ -1,0 +1,37 @@
+---
+/**
+ * Starlight's footer (edit link, last updated, pagination) plus the site links
+ * every page carries.
+ */
+import Default from '@astrojs/starlight/components/Footer.astro';
+---
+
+<Default />
+<nav class="docs-site-foot" aria-label="Site">
+  <a href="/about/">about</a>
+  <span aria-hidden="true">·</span>
+  <a href="/privacy/">privacy</a>
+  <span aria-hidden="true">·</span>
+  <a href="/compare/">compare</a>
+</nav>
+
+<style>
+  .docs-site-foot {
+    display: flex;
+    gap: 0.6rem;
+    margin-top: 2rem;
+    padding-top: 1rem;
+    border-top: 1px solid var(--sl-color-hairline);
+    font-size: var(--sl-text-sm);
+    color: var(--sl-color-gray-3);
+  }
+
+  .docs-site-foot a {
+    color: var(--sl-color-gray-2);
+    text-decoration: none;
+  }
+
+  .docs-site-foot a:hover {
+    color: var(--sl-color-white);
+  }
+</style>

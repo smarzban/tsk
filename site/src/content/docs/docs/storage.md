@@ -1,6 +1,13 @@
 ---
 title: Storage
-description: Where tsk keeps tasks and settings, config.toml, git backups and restore, deleted tasks, and the update check.
+description: "Where tsk keeps tasks and settings: ~/.tsk on macOS and Linux, config.toml, git backups to a private repository, restore, deleted tasks, the update check."
+head:
+  - tag: title
+    content: "tsk storage: files, config.toml, git backups, and restore"
+  - tag: meta
+    attrs:
+      property: og:title
+      content: "tsk storage: files, config.toml, git backups, and restore"
 ---
 
 Where tsk keeps your tasks and settings, how to configure it, and how to back it up. The board, the CLI, and the Herdr and Rex shortcuts share one store.
@@ -37,6 +44,8 @@ Where tsk keeps your tasks and settings, how to configure it, and how to back it
 | `launchers/` | Dispatch launchers. Each one deletes itself once its agent starts |
 | `cleanups/` | Marks of worktree removals under way. After an interrupted removal, the next cleanup refuses and says how to finish by hand |
 | `worktrees/` | [Dispatch](/docs/dispatch/#names) worktrees, one folder per repository, unless [`[dispatch]`](#worktree-location) moves them. Never backed up |
+
+`tsk.json` is plain JSON with each task on a line of its own, so a change to one task is a one-line diff in a [git backup](#git-backups).
 
 ## Configuration
 
@@ -89,12 +98,12 @@ Without `prompt`, tsk sends this default. A profile's own `prompt` replaces it e
 ```text
 You were dispatched to T{number} ({title}) in worktree {worktree} on branch {branch}, based on {base}.
 
-1. Run `tsk guide`, then `tsk list {number} --json`. The task notes are your brief.
+1. Run `tsk guide worker` (skip it if the tsk-cli skill is loaded), then `tsk list {number} --json --compact --include last-closed`. The task notes are your brief.
 2. Read the repo's agent instructions (AGENTS.md or CLAUDE.md) if present.
 3. Work only on {branch}. Run the project's checks before saying you are done.
 4. Push and open a pull request into {base}. Never merge it.
-5. Set the task to review with what you did and what to check: `tsk status {number} review --on {on} --done "…" --check "…"`, one `--check` per thing to verify, adding `--next` for what comes after. When you need a decision, block it with your question: `tsk status {number} blocked --on {on} --why "…"`, adding `--needs` and one `--option` per choice, then stop. If your notes name someone else to hand it to, use that name instead of {on}.
-6. On a relaunch, first read whichever record closed last (`closed_at`) in `tsk list {number} --json`: the `replies` of the last `past_blocks` entry, or the `feedback` and failed `checks` of the last `past_reviews` entry when it was `sent_back`.
+5. Set the task to review with what you did and what to check: `tsk status {number} review --on {on} --done "…" --check "…" --json`, one `--check` per thing to verify, adding `--next` for what comes after. When you need a decision, block it with your question: `tsk status {number} blocked --on {on} --why "…" --json`, adding `--needs` and one `--option` per choice, then stop. If your notes name someone else to hand it to, use that name instead of {on}.
+6. On a relaunch, first read `last_closed` in that JSON, the record that closed last: its `replies`, or its `feedback` and failed `checks` when it was `sent_back`.
 7. A message `[tsk T{number} sent back] …` is review feedback, with any failed checks: address it, then set review again.
 8. Never set the task to done; the person who reviews it does.
 ```
@@ -119,7 +128,7 @@ prompt_append = "Run `make check` before review."
 
 | Key | Value |
 | --- | --- |
-| `review_on` | Who agents hand review to, the `{on}` placeholder. `you` (the default), an agent profile's name for that agent, or any other name, as [`--on`](/docs/cli/#status) reads it |
+| `review_on` | Who agents hand review to (`{on}`): `you` (default, also written `me`), an agent profile name, or a name matching [thread rules](/docs/capture/#thread-names) (lowercase letters, digits, `-`, `.`, up to 32 characters; does not expand `[board] me`) |
 | `prompt_append` | Text added after the prompt, before the profile's own `prompt_append` |
 
 - The key is the repository's path. `~` is your home folder, and a trailing slash or a symlinked spelling of the same folder still matches.
@@ -161,7 +170,7 @@ method = "squash"   # "merge" (the default), "squash", or "rebase"
 
 ### Board defaults
 
-The `[board]` table sets the [group and sort](/docs/board/#group-and-sort) a fresh board starts with, whether it shows the [live lines](/docs/board/#rows) under rows, and the name the board calls you:
+The `[board]` table sets the initial [group and sort](/docs/board/#group-and-sort) layout, whether [live lines](/docs/board/#rows) show under rows, and the name the board calls you:
 
 ```toml
 [board]
@@ -271,7 +280,7 @@ Each backup is one commit on the repository's default branch, so its history hol
 - A store or `config.toml` that does not parse is not pushed. A store unchanged since the last backup is not pushed again.
 - tsk never deletes a machine folder that stopped receiving backups, or a clone under `backup-repos/`. Delete them by hand when you no longer need them.
 
-Once the store holds 10 tasks and no target is set, one board open says `No backup yet: run tsk backup setup` on the status row. It says this once per state directory.
+Once the store holds 10 tasks with no backup target set, the board shows `No backup yet: run tsk backup setup` once per state directory.
 
 ### Troubleshooting
 
@@ -281,7 +290,7 @@ Saves and board opens never wait for a backup: when a target is due, tsk backs i
 - A broken `[[backup]]` table stops every backup until you fix it ([errors](#errors)).
 - `tsk backup` runs every target in the foreground and exits 1 if any failed.
 - Background backups have no terminal, so git must reach the repository without a prompt. After a first backup that worked, `add` and `setup` check that a background backup can reach it too, and say so when it cannot.
-- The usual cause is an ssh key with a passphrase and no ssh-agent the board can see, for example a board started in Herdr from a shell without `SSH_AUTH_SOCK`. Load the key into an agent every shell sees (on macOS, `UseKeychain yes` and `AddKeysToAgent yes` in `~/.ssh/config`), or use https with a credential helper.
+- The usual cause is an ssh key with a passphrase and no ssh-agent visible to the board (such as a board started in Herdr without `SSH_AUTH_SOCK`). Load the key into a shared agent (on macOS, `UseKeychain yes` and `AddKeysToAgent yes` in `~/.ssh/config`), or use https with a credential helper.
 - tsk runs your own `git` with your credentials. Background backups commit as `tsk`, without signing or hooks.
 
 ### Credentials
@@ -291,7 +300,7 @@ Prefer ssh or a credential helper to a token in a backup URL. A URL such as `htt
 - `config.toml` keeps the URL as you wrote it, token included.
 - Backups never push the token: the pushed `config.toml` has it removed.
 - git gets the token privately, never on its command line or in the backup's local clone. Other local users cannot see it in the process list.
-- Any user name or token in the URL is the only login git tries for that target: your credential helper is not asked and stores nothing.
+- Any user name or token in the URL is the only login git tries for that target. Your credential helper is not asked and stores nothing.
 - For Azure DevOps or Bitbucket URLs that start with a user name, such as `https://org@dev.azure.com/org/p/_git/tsk-backup`, leave the `org@` part out of the backup URL. Your credential manager (Git Credential Manager, osxkeychain) then logs you in.
 - Every command prints the URL with its credentials as `***`, such as `https://***@github.com/me/tsk-backup.git`. `tsk backup remove` takes that form too, unless two targets share it: then give the number or the full URL.
 
@@ -340,7 +349,7 @@ tsk trash restore T12
 
 The first full board open puts four starter tasks on your desk, painted `N1`…. They arrive once per state directory: mark one done, archive it, or delete it, and it never returns.
 
-After an upgrade, the first board open adds one `What's new in tsk` task to your desk, in review under **NEEDS YOU**, when the new version has release notes you have not seen. Every missed release lands in that one task, newest first, with a link to the changelog. A new install shows none. Clear it like a starter task.
+After an upgrade with unseen release notes, the first board open adds one `What's new in tsk` task to your desk in review under **NEEDS YOU**. Missed releases stack in that one task, newest first, with a changelog link. A new install shows none. Clear it like a starter task.
 
 ## Update check
 
@@ -350,7 +359,11 @@ The check sends no task data, and a failed check stays silent. Quick capture and
 
 | Setting | Effect |
 | --- | --- |
-| `TSK_NO_UPDATE_CHECK` | Set it to turn off the check and the notice |
-| `TSK_UPDATE_CURL=/path/to/curl` | macOS and Linux: the curl the check and `tsk update` use, as an absolute path. The default is `/usr/bin/curl`. Windows uses a built-in HTTPS client |
+| `TSK_STATE_DIR` | Override the [state directory](#location) |
+| `TSK_MODE=capture` | Open [quick capture](/docs/capture/) instead of the board |
+| `TSK_AGENT` | Set automatically inside a dispatched agent so CLI writes carry its profile name |
+| `HERDR_ENV`, `REX_BLOCK`, `REX_SESSION` | Set by Herdr (`HERDR_ENV=1`) or Rex to enable [dispatch](/docs/dispatch/) and cleanup (Herdr takes precedence when both are set) |
+| `TSK_NO_UPDATE_CHECK` | Turn off the release check and update notice |
+| `TSK_UPDATE_CURL=/path/to/curl` | macOS and Linux: absolute path to `curl` for update checks and `tsk update` (default `/usr/bin/curl`). Windows uses a built-in HTTPS client |
 
 [Upgrade tsk](/docs/install/#upgrade).

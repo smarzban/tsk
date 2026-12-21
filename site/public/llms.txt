@@ -8,7 +8,7 @@ The human works the board in a TUI; agents read and write the same tasks with th
 
 - macOS and Linux: `curl -fsSL https://gettsk.sh/install.sh | sh`, or `brew install smarzban/tap/tsk`.
 - Windows 10/11, ARM64 or x86-64: `irm https://www.gettsk.sh/install.ps1 | iex` in PowerShell.
-- `tsk setup herdr` adds the board to Herdr, `tsk setup rex` binds it to `alt+t` (and quick capture to `alt+a`) in Rex, `tsk setup` installs the agent skill, and `tsk update` upgrades. Details: https://gettsk.sh/docs/install.md
+- Setup: `tsk setup herdr` connects Herdr, `tsk setup rex` binds Rex (`alt+t` board, `alt+a` capture), `tsk setup` installs agent skills (`tsk-cli`, then `tsk-coordinator`, asked separately), and `tsk update` upgrades. Details: https://www.gettsk.sh/docs/install.md
 
 ## Concepts
 
@@ -19,41 +19,41 @@ The human works the board in a TUI; agents read and write the same tasks with th
 - Notice: `N` rows on the desk (starter tasks, What's new) are for the human only. `tsk list` never shows them.
 - Agent profile: an `[agent.<name>]` table in `config.toml` holding the command that launches an agent.
 - Assignee: an agent profile, the human (`you`), or a named person. Only an agent assignee dispatches.
-- Dispatch: in Herdr or Rex, starting a project task assigned to an agent launches it in a new Git worktree and a Herdr workspace or a Rex tab in the session you dispatch from, from the task's base branch. Worktrees go under `~/.tsk/worktrees/<repo>/`; `[dispatch] worktrees` in config.toml moves them.
-- Block: a task waiting on an answer, with why, what it needs, and options to choose from. Replies answer it; unblocking sends them to the running dispatched agent. `tsk edit T12 --on <who>` changes who an open block or review waits on.
+- Dispatch: in Herdr or Rex, starting an agent-assigned project task launches it in a new Git worktree and Herdr workspace or Rex tab from its base branch. Worktrees live in `~/.tsk/worktrees/<repo>/` (or `[dispatch] worktrees`). A Rex tab moved to another session stays the agent's tab.
+- Block: a task waiting on an answer, with why, what it needs, and options to choose from. Replies answer it; unblocking sends them to the running dispatched agent, also after a Herdr restart resumes it. `tsk edit T12 --on <who>` changes who an open block or review waits on.
 - Review: work handed back with what was done and checks to verify. The human marks the checks, then approves or sends it back with feedback.
 - After: a task waits until the tasks it runs after are done. The last done starts it if it is ready.
-- Due: an optional calendar day, `YYYY-MM-DD`, with no time of day. `tsk add --due`, `tsk edit --due` and `--clear-due` set it, as do the board's Due field and quick-add `!d 2026-11-30`; `tsk list --sort due --json` orders by it, undated last.
+- Due: an optional `YYYY-MM-DD` day with no time. Set with `tsk add --due`, `tsk edit --due`, `--clear-due`, the Due field, or quick-add `!d 2026-11-30`; sort with `tsk list --sort due --json`.
 - Paper trail: who changed what on a task, newest first.
 
 ## For agents
 
-- Run `tsk guide` first: it prints the workflow and the rules. `tsk help <command>` is the syntax reference.
-- Read with `tsk list --json`. Each row carries `steps_done` and `steps_total`. `tsk list T12 --json` returns one task in full: notes, steps, block, review, dispatch, and `activity`.
-- Write with `tsk add`, `tsk edit`, `tsk steps`, and `tsk checks`. Read the exit code before any retry; `tsk reply`, `tsk dispatch`, `tsk edit --append-notes`, and some `tsk steps` commands are not idempotent.
+- Run `tsk guide` first: it prints the workflow and the rules. `tsk guide worker` prints only the workflow for one task. `tsk help <command>` (or `-h`) is the syntax reference.
+- Read with `tsk list --json`. Each row carries `steps_done` and `steps_total`. `tsk list T12 --json` returns one task in full: notes, steps, block, review, dispatch, and `activity`. Shorter reads: `--compact`, `--fields`, `--format tsv`, `--count`, `--summary`, `--needs-you`, `--limit`, and `--include last-closed` for the last answer. `tsk watch --once --json` waits for a matching task to change instead of polling; its default `--timeout 240` prints `{"event":"timeout"}` before a five-minute cache expires.
+- Write with `tsk add`, `tsk edit`, `tsk steps`, and `tsk checks`; `--json` prints a receipt of the change. Read the exit code before any retry; `tsk reply`, `tsk dispatch`, `tsk edit --append-notes`, and some `tsk steps` commands are not idempotent. Fewer calls: `tsk add -t "…" --step "…" --after T12 --status ready` creates a task with its steps and prerequisites; a JSON plan links its own items with `"ref"` and `"after": ["@ref"]`. `tsk steps T12 check <id>...` and `tsk checks T12 set 1=passed 2=failed` are safe to repeat. `tsk status`, `tsk edit`, `tsk archive` take several tasks as one save, and `tsk status T12 started --reply "…"` answers a block and starts in one call.
 - When your work is finished, hand it back: `tsk status T12 review --done "…" --check "…"`. Set `done` only when the user says so.
 - When you need the human: `tsk status T12 blocked --why "…" --option "…"`, then stop. `tsk reply T12 "…"` answers a block or adds review feedback.
 - `tsk dispatch T12` launches an assigned project task's agent in Herdr or Rex. `tsk dispatch T12 --show-prompt` prints the prompt it would send. `tsk clean T12` removes its worktree and merged branch, and closes its Herdr workspace or Rex tab; never clean the worktree you run in.
 - Inside a dispatched agent, `TSK_AGENT` names the profile as the author of each change.
-- Guide: https://gettsk.sh/docs/agents.md
-- Coordinating other agents (briefs, review gate, live tests): https://gettsk.sh/docs/coordinator.md
+- Guide: https://www.gettsk.sh/docs/agents.md
+- Coordinating other agents (task delegation, review gate, live tests): https://www.gettsk.sh/docs/coordinator.md
 
 ## Docs
 
-- Overview: https://gettsk.sh/docs/index.md
-- Install: https://gettsk.sh/docs/install.md
-- Board: https://gettsk.sh/docs/board.md
-- Dispatch: https://gettsk.sh/docs/dispatch.md
-- Keys: https://gettsk.sh/docs/keys.md
-- Capture: https://gettsk.sh/docs/capture.md
-- Task page: https://gettsk.sh/docs/task-page.md
-- Steps: https://gettsk.sh/docs/steps.md
-- tsk for agents: https://gettsk.sh/docs/agents.md
-- Coordinator skill: https://gettsk.sh/docs/coordinator.md
-- CLI: https://gettsk.sh/docs/cli.md
-- Storage: https://gettsk.sh/docs/storage.md
+- Overview: https://www.gettsk.sh/docs/index.md
+- Install: https://www.gettsk.sh/docs/install.md
+- Board: https://www.gettsk.sh/docs/board.md
+- Dispatch: https://www.gettsk.sh/docs/dispatch.md
+- Keys: https://www.gettsk.sh/docs/keys.md
+- Capture: https://www.gettsk.sh/docs/capture.md
+- Task page: https://www.gettsk.sh/docs/task-page.md
+- Steps: https://www.gettsk.sh/docs/steps.md
+- tsk for agents: https://www.gettsk.sh/docs/agents.md
+- Coordinator skill: https://www.gettsk.sh/docs/coordinator.md
+- CLI: https://www.gettsk.sh/docs/cli.md
+- Storage: https://www.gettsk.sh/docs/storage.md
 
 ## Optional
 
-- Every docs page in one file: https://gettsk.sh/llms-full.txt
-- Source: https://github.com/smarzban/tsk
+- Every docs page in one file: https://www.gettsk.sh/llms-full.txt
+- Source (MIT): https://github.com/smarzban/tsk · About: https://www.gettsk.sh/about/ · Privacy: https://www.gettsk.sh/privacy/ · Compare: https://www.gettsk.sh/compare/

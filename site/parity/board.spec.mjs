@@ -6,10 +6,10 @@ import { test, expect } from "@playwright/test";
 test.beforeAll(async ({ browser }) => {
   const root = new URL("../../", import.meta.url);
   const files = [
-    "site/public/board-demo.js",
-    "site/public/board-wrap.js",
-    "site/public/task-steps.js",
-    "site/public/landing.js",
+    "site/src/scripts/board-demo.js",
+    "site/src/scripts/board-wrap.js",
+    "site/src/scripts/task-steps.js",
+    "site/src/scripts/landing.js",
     "site/src/styles/landing.css",
     "tests/fixtures/demo-parity/store.json",
   ];
@@ -965,7 +965,7 @@ test("landing column readout excludes board padding", async ({ page }) => {
     split.append(readout);
     document.getElementById("tsk-demo").style.padding = "20px";
   });
-  await page.addScriptTag({ url: "/public/landing.js" });
+  await page.addScriptTag({ url: "/src/scripts/landing.js" });
   await expect(page.locator("[data-cols] b")).toHaveText("78");
 });
 

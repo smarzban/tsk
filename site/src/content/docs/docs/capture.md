@@ -1,6 +1,13 @@
 ---
 title: Capture
-description: Add a task from the board, a Herdr or Rex popup, or the terminal.
+description: "Add a task without leaving your work: quick-add on the tsk board, the Herdr or Rex popup, tsk capture in a terminal, and title tokens such as !p."
+head:
+  - tag: title
+    content: "Capture a task in tsk: quick-add, Herdr or Rex popup, CLI"
+  - tag: meta
+    attrs:
+      property: og:title
+      content: "Capture a task in tsk: quick-add, Herdr or Rex popup, CLI"
 ---
 
 Add a task without leaving your work: quick-add on the board, the Herdr or Rex popup, or `tsk capture`. New tasks land in the **inbox** with status `open`. Every key: [Quick-add keys](/docs/keys/#quick-add).
@@ -56,12 +63,12 @@ Buy coffee !p !a
 | `!d 2026-11-30` | The due day, written `YYYY-MM-DD`, or `2026-8-8` with a one-digit month or day |
 | `!w T202` | Run after T202 ("wait for"). Repeat for several. `!w 202` works too |
 
-- Each token takes one word. Put a bare `!p`, `!t`, or `!a` at the end, or before another token or a `#word`.
+- Each token takes one word. Put a bare `!p`, `!t`, `!a`, or `!b` at the end, or before another token or a `#word`, to clear that field.
 - Tokens leave the saved title, and the remaining words join with single spaces. A title is required.
 - `!p name` must match one project the board knows: one with tasks, or the launch repository. Otherwise the draft stays open and says so, such as `project atlss is not on the board`. An archived project refuses with `project atlas is archived`.
 - `!p` creates a project only from an existing absolute directory, `/…` or `~/…`. A relative path or a file keeps the draft open.
 - `!b` is checked against the branches on disk, without fetching. An unknown branch refuses on save and keeps the draft open. [Base branch](/docs/dispatch/#base-branch).
-- `!d` needs a real day. A day that does not exist, a different format, or a bare `!d` refuses and keeps the draft open, such as `due 2026-02-30: that day does not exist in the calendar`.
+- `!d` needs a real calendar day. A missing value, wrong format, or nonexistent date keeps the draft open (`due 2026-02-30: that day does not exist in the calendar`).
 - `!w` takes any task number on the board, in any project. A missing or done task refuses and keeps the draft open. [After](/docs/board/#after).
 
 ## Thread names
@@ -78,8 +85,9 @@ An invalid name keeps the draft open and says which rule failed.
 
 In Herdr, press `prefix+a` after [setup](/docs/install/#add-to-herdr). A popup opens with the title focused, prefilled with any text selected in the pane you came from.
 
-- `shift+Enter` saves and closes the popup.
-- `Esc` discards it, after first closing an open step editor or picker.
+- `Enter` on Title moves to Notes; `shift+Enter` saves and closes the popup.
+- Click inside Title or Notes to place the text cursor.
+- `Esc` or `ctrl+c` discards the popup, after first closing an open step editor or picker.
 - A failed save keeps the draft open to retry or cancel.
 
 To open the popup from a script, invoke the plugin action for your platform:

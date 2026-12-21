@@ -66,6 +66,9 @@ jobs:
       TAG: ${{ inputs.tag }}
       TARGET: ${{ matrix.target }}
       MACOSX_DEPLOYMENT_TARGET: "11.0"
+      # Shipped artifacts get fat LTO; Cargo.toml's thin LTO keeps local and CI builds fast.
+      # An env override keeps the target/<triple>/release/ output path.
+      CARGO_PROFILE_RELEASE_LTO: "fat"
     steps:
       - name: Validate tag syntax
         shell: bash

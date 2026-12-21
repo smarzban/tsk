@@ -1,0 +1,376 @@
+---
+/**
+ * Native <dialog> Pagefind search for Starlight docs.
+ * Lazy-loads /pagefind/pagefind.js only on first open (zero Pagefind bytes on load)
+ * and uses no inline <script> (no CSP hash needed).
+ */
+---
+
+<tsk-search>
+  <button
+    type="button"
+    class="tsk-search-btn"
+    data-open-search
+    aria-label="Search"
+    aria-keyshortcuts="/ Control+K"
+  >
+    <svg
+      class="tsk-search-icon"
+      viewBox="0 0 24 24"
+      width="16"
+      height="16"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="2"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+      aria-hidden="true"
+    >
+      <circle cx="11" cy="11" r="7"></circle>
+      <path d="m20 20-3.5-3.5"></path>
+    </svg>
+    <span class="sl-hidden md:sl-block" aria-hidden="true">Search</span>
+    <kbd class="sl-hidden md:sl-flex tsk-search-key">/</kbd>
+  </button>
+
+  <dialog class="tsk-search-dialog" aria-label="Search docs">
+    <div class="tsk-search-panel">
+      <div class="tsk-search-head">
+        <svg
+          class="tsk-search-icon"
+          viewBox="0 0 24 24"
+          width="16"
+          height="16"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          aria-hidden="true"
+        >
+          <circle cx="11" cy="11" r="7"></circle>
+          <path d="m20 20-3.5-3.5"></path>
+        </svg>
+        <input
+          type="search"
+          class="tsk-search-input"
+          role="combobox"
+          aria-autocomplete="list"
+          aria-controls="tsk-search-results"
+          aria-expanded="false"
+          placeholder="Search docs…"
+          autocomplete="off"
+          autocorrect="off"
+          autocapitalize="off"
+          spellcheck="false"
+          aria-label="Search docs"
+        />
+        <button type="button" class="tsk-search-close" data-close-search aria-label="Close search">
+          esc
+        </button>
+      </div>
+      <div class="tsk-search-status" role="status" aria-live="polite"></div>
+      <div
+        id="tsk-search-results"
+        class="tsk-search-results"
+        role="listbox"
+        aria-label="Search results"
+      >
+      </div>
+    </div>
+  </dialog>
+</tsk-search>
+
+<script>
+  import '../lib/code-copy.js';
+  import { filterSubResults, parseExcerptTokens, safeUrl } from '../lib/search-helpers.js';
+
+  const IDLE_HINT = 'Type to search · ↑↓ move · ↵ open · esc close';
+
+  function appendExcerpt(target, html) {
+    for (const token of parseExcerptTokens(html)) {
+      if (token.mark) {
+        const mark = document.createElement('mark');
+        mark.textContent = token.text;
+        target.append(mark);
+      } else {
+        target.append(document.createTextNode(token.text));
+      }
+    }
+  }
+
+  function isEditable(el) {
+    return (
+      el instanceof HTMLElement &&
+      (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName))
+    );
+  }
+
+  class TskSearch extends HTMLElement {
+    constructor() {
+      super();
+      const openBtn = this.querySelector('[data-open-search]');
+      const closeBtn = this.querySelector('[data-close-search]');
+      const keyEl = this.querySelector('.tsk-search-key');
+      const dialog = this.querySelector('dialog');
+      const input = this.querySelector('.tsk-search-input');
+      const status = this.querySelector('.tsk-search-status');
+      const resultsEl = this.querySelector('#tsk-search-results');
+      if (!openBtn || !dialog || !input || !status || !resultsEl) return;
+
+      const isApple = /(Mac|iPhone|iPod|iPad)/i.test(navigator.platform || navigator.userAgent);
+      if (keyEl) keyEl.textContent = isApple ? '⌘K' : 'Ctrl K';
+      openBtn.setAttribute('aria-keyshortcuts', isApple ? '/ Meta+K' : '/ Control+K');
+
+      let pfPromise = null;
+      let pfAttempt = 0;
+      let seq = 0;
+      let items = [];
+      let active = -1;
+
+      const loadPagefind = () => {
+        if (!pfPromise) {
+          const base = (import.meta.env.BASE_URL || '/').replace(/\/$/, '');
+          const retry = ++pfAttempt > 1 ? `?r=${pfAttempt}` : '';
+          const url = base + '/pagefind/' + 'pagefind.js' + retry;
+          pfPromise = import(/* @vite-ignore */ url)
+            .then(async (pf) => {
+              await pf.init();
+              return pf;
+            })
+            .catch((err) => {
+              pfPromise = null;
+              throw err;
+            });
+        }
+        return pfPromise;
+      };
+
+      const setActive = (index) => {
+        if (active >= 0 && items[active]) {
+          items[active].classList.remove('is-active');
+          items[active].setAttribute('aria-selected', 'false');
+        }
+        active = items.length ? ((index % items.length) + items.length) % items.length : -1;
+        if (active >= 0 && items[active]) {
+          items[active].classList.add('is-active');
+          items[active].setAttribute('aria-selected', 'true');
+          input.setAttribute('aria-activedescendant', items[active].id);
+          items[active].scrollIntoView({ block: 'nearest' });
+        } else {
+          input.removeAttribute('aria-activedescendant');
+        }
+      };
+
+      const clearResults = (message) => {
+        resultsEl.replaceChildren();
+        items = [];
+        active = -1;
+        input.setAttribute('aria-expanded', 'false');
+        input.removeAttribute('aria-activedescendant');
+        status.textContent = message;
+      };
+
+      const makeItem = (id, href, title, excerpt, cls, pathText) => {
+        const a = document.createElement('a');
+        a.id = id;
+        a.className = `tsk-sr-item ${cls}`;
+        a.setAttribute('role', 'option');
+        a.setAttribute('aria-selected', 'false');
+        a.href = safeUrl(href);
+
+        const head = document.createElement('span');
+        head.className = 'tsk-sr-head';
+        const titleEl = document.createElement('span');
+        titleEl.className = 'tsk-sr-title';
+        titleEl.textContent = title;
+        head.append(titleEl);
+        if (pathText) {
+          const pathEl = document.createElement('span');
+          pathEl.className = 'tsk-sr-path';
+          pathEl.textContent = pathText;
+          head.append(pathEl);
+        }
+        a.append(head);
+
+        if (excerpt) {
+          const ex = document.createElement('span');
+          ex.className = 'tsk-sr-excerpt';
+          appendExcerpt(ex, excerpt);
+          a.append(ex);
+        }
+        return a;
+      };
+
+      const runSearch = async () => {
+        const mySeq = ++seq;
+        const q = input.value.trim();
+        if (!q) {
+          clearResults(IDLE_HINT);
+          return;
+        }
+        status.textContent = 'Searching…';
+        let pf;
+        try {
+          pf = await loadPagefind();
+        } catch {
+          if (mySeq !== seq) return;
+          clearResults('Search index unavailable.');
+          return;
+        }
+        if (mySeq !== seq) return;
+
+        let search;
+        try {
+          search = await pf.debouncedSearch(q);
+        } catch {
+          if (mySeq !== seq) return;
+          clearResults('Search failed.');
+          return;
+        }
+        if (!search || mySeq !== seq) return;
+
+        if (search.results.length === 0) {
+          clearResults(`No results for “${q}”`);
+          return;
+        }
+
+        let loaded;
+        try {
+          loaded = await Promise.all(search.results.slice(0, 8).map((r) => r.data()));
+        } catch {
+          if (mySeq !== seq) return;
+          clearResults('Search failed.');
+          return;
+        }
+        if (mySeq !== seq) return;
+
+        const frag = document.createDocumentFragment();
+        const nextItems = [];
+        for (const data of loaded) {
+          const group = document.createElement('div');
+          group.className = 'tsk-sr-group';
+          const pageUrl = safeUrl(data.url);
+          const pageTitle = data.meta?.title || pageUrl;
+          const subs = filterSubResults(data.sub_results, pageUrl, 3);
+          const pageLink = makeItem(
+            `tsk-sr-opt-${nextItems.length}`,
+            pageUrl,
+            pageTitle,
+            subs.length ? '' : data.excerpt,
+            'tsk-sr-page',
+            pageUrl,
+          );
+          group.append(pageLink);
+          nextItems.push(pageLink);
+          for (const sub of subs) {
+            const subLink = makeItem(
+              `tsk-sr-opt-${nextItems.length}`,
+              sub.url,
+              sub.title || pageTitle,
+              sub.excerpt,
+              'tsk-sr-sub',
+            );
+            group.append(subLink);
+            nextItems.push(subLink);
+          }
+          frag.append(group);
+        }
+
+        resultsEl.replaceChildren(frag);
+        items = nextItems;
+        active = -1;
+        input.setAttribute('aria-expanded', String(items.length > 0));
+        setActive(0);
+        const total = search.results.length;
+        status.textContent = `${total} result${total === 1 ? '' : 's'}`;
+      };
+
+      const open = () => {
+        if (dialog.open) return;
+        dialog.showModal();
+        document.body.setAttribute('data-search-modal-open', '');
+        input.setAttribute('aria-expanded', String(items.length > 0));
+        input.focus();
+        input.select();
+        if (!input.value.trim()) {
+          status.textContent = pfPromise ? IDLE_HINT : 'Loading search…';
+          loadPagefind()
+            .then(() => {
+              if (dialog.open && !input.value.trim()) status.textContent = IDLE_HINT;
+            })
+            .catch(() => {
+              if (dialog.open && !input.value.trim()) {
+                status.textContent = 'Search index unavailable.';
+              }
+            });
+        } else {
+          runSearch();
+        }
+      };
+
+      const close = () => {
+        if (!dialog.open) return;
+        dialog.close();
+        document.body.removeAttribute('data-search-modal-open');
+        input.setAttribute('aria-expanded', 'false');
+        input.removeAttribute('aria-activedescendant');
+      };
+
+      openBtn.addEventListener('click', open);
+      closeBtn?.addEventListener('click', close);
+
+      dialog.addEventListener('close', () => {
+        document.body.removeAttribute('data-search-modal-open');
+        input.setAttribute('aria-expanded', 'false');
+        input.removeAttribute('aria-activedescendant');
+      });
+
+      dialog.addEventListener('click', (e) => {
+        if (e.target === dialog) {
+          close();
+          return;
+        }
+        if (e.target instanceof Element && e.target.closest('a.tsk-sr-item')) {
+          close();
+        }
+      });
+
+      input.addEventListener('input', runSearch);
+
+      dialog.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          close();
+        } else if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          setActive(active + 1);
+        } else if (e.key === 'ArrowUp') {
+          e.preventDefault();
+          setActive(active - 1);
+        } else if (e.key === 'Enter' && items.length > 0 && document.activeElement === input) {
+          e.preventDefault();
+          const target = items[active >= 0 ? active : 0];
+          if (target) target.click();
+        }
+      });
+
+      window.addEventListener('keydown', (e) => {
+        const key = e.key?.toLowerCase();
+        if ((e.metaKey || e.ctrlKey) && key === 'k') {
+          if (!dialog.open && isEditable(e.target)) return;
+          e.preventDefault();
+          dialog.open ? close() : open();
+          return;
+        }
+        if (e.key === '/' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+          if (dialog.open || isEditable(e.target)) return;
+          e.preventDefault();
+          open();
+        }
+      });
+    }
+  }
+
+  customElements.define('tsk-search', TskSearch);
+</script>

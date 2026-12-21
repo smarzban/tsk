@@ -7,11 +7,11 @@ use std::time::Duration;
 use tsk_tui::dispatch::HostKind;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
-use ratatui::backend::TestBackend;
-use ratatui::buffer::Buffer;
-use ratatui::layout::Rect;
-use ratatui::style::Modifier;
-use ratatui::Terminal;
+use ratatui_core::backend::TestBackend;
+use ratatui_core::buffer::Buffer;
+use ratatui_core::layout::Rect;
+use ratatui_core::style::Modifier;
+use ratatui_core::terminal::Terminal;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 

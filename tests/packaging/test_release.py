@@ -226,6 +226,44 @@ class ReleaseTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Cargo.lock"):
             release.check_version("v1.2.3", self.root)
 
+    def test_workspace_version_and_lock_entries_must_match(self):
+        self.write_versions()
+        member_dir = self.root / "crates" / "tsk-domain"
+        member_dir.mkdir(parents=True, exist_ok=True)
+        (member_dir / "Cargo.toml").write_text(
+            '[package]\nname = "tsk-domain"\nversion.workspace = true\n',
+            encoding="utf-8",
+        )
+
+        def write_ws(ws_ver="1.2.3", member_lock="1.2.3"):
+            (self.root / "Cargo.toml").write_text(
+                f'[package]\nname = "tsk-tui"\nversion = "1.2.3"\n\n'
+                f'[workspace]\nmembers = ["crates/*"]\ndefault-members = [".", "crates/*"]\n\n'
+                f'[workspace.package]\nversion = "{ws_ver}"\n',
+                encoding="utf-8",
+            )
+            (self.root / "Cargo.lock").write_text(
+                f'[[package]]\nname = "tsk-tui"\nversion = "1.2.3"\n\n'
+                f'[[package]]\nname = "tsk-domain"\nversion = "{member_lock}"\n',
+                encoding="utf-8",
+            )
+
+        write_ws()
+        release.check_version("v1.2.3", self.root)
+        write_ws(ws_ver="1.2.4")
+        with self.assertRaisesRegex(ValueError, r"Cargo\.toml \[workspace\.package\] has 1\.2\.4"):
+            release.check_version("v1.2.3", self.root)
+        write_ws(member_lock="1.2.4")
+        with self.assertRaisesRegex(ValueError, r"Cargo\.lock \(tsk-domain\) has 1\.2\.4"):
+            release.check_version("v1.2.3", self.root)
+        write_ws()
+        (self.root / "Cargo.lock").write_text(
+            '[[package]]\nname = "tsk-tui"\nversion = "1.2.3"\n',
+            encoding="utf-8",
+        )
+        with self.assertRaisesRegex(ValueError, "tsk-domain"):
+            release.check_version("v1.2.3", self.root)
+
     def test_repo_version_sites_agree(self):
         release.check_version("v" + release.read_versions(release.ROOT)["Cargo.toml"], release.ROOT)
 

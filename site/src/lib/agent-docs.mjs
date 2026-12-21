@@ -2,10 +2,24 @@
 // site tests can load it with node --test.
 
 import { spawnSync } from "node:child_process";
-import { statSync } from "node:fs";
-import { basename, dirname, resolve } from "node:path";
+import { readFileSync } from "node:fs";
+import { basename, dirname, relative, resolve } from "node:path";
 
-export const SITE = "https://gettsk.sh";
+// Builds, tests, and scripts all run from site/. Astro bundles this module, so
+// import.meta.url would not point back at the repo.
+const REPO_ROOT = resolve(process.cwd(), "..");
+// Written by scripts/docs-dates.mjs where full git history exists (CI before deploy),
+// because the Vercel build has no .git and a shallow clone dates every file to HEAD.
+export const DOCS_DATES_PATH = resolve(REPO_ROOT, "site/src/docs-dates.json");
+
+export const SITE = "https://www.gettsk.sh";
+export const OG_IMAGE = `${SITE}/og.png`;
+export const AUTHOR = {
+  "@type": "Person",
+  name: "Saeed Marzban",
+  url: "https://github.com/smarzban",
+  sameAs: ["https://github.com/smarzban", "https://x.com/smarzban"],
+};
 export const DEFINITION_SENTENCE =
   "tsk is a terminal task board for you and your agents: one shared queue, a TUI for you, a CLI for them.";
 export const SIDEBAR_SLUGS = [
@@ -26,23 +40,53 @@ export const SOURCE_REPO_BASE = "https://github.com/smarzban/tsk/blob/main";
 export const AGENTS_SKILL_REPO_PATH = "skills/tsk-cli/SKILL.md";
 export const COORDINATOR_SKILL_REPO_PATH = "skills/tsk-coordinator/SKILL.md";
 
+// Answers to the questions agents and search engines ask about tsk, on /docs/agents/.
+const AGENTS_QUESTIONS = [
+  "## How do I share a to-do list with Claude Code or Codex between sessions?",
+  "",
+  "`tsk setup claude` and `tsk setup codex` install the tsk skill. Both agents then read and write one task board through the `tsk` CLI. Tasks live in a store on disk, not in a session. A new session runs `tsk list T12 --json` and gets the task in full: notes, steps, and who did what.",
+  "",
+  "## How do I track coding agents' work across projects?",
+  "",
+  "The desk view of the board gathers blocked, review, and started tasks from every live project. NEEDS YOU lists what waits on the user, and IN MOTION holds started work. A started task with a live dispatch shows `◉`. From the CLI, `tsk list --all --group project --json` lists live tasks in every project, grouped by project.",
+].join("\n");
+
 // Docs pages generated from a skill (scripts/sync-agents-page.mjs), keyed by slug.
+// `title` is the H1 and sidebar label; `headTitle` is the browser and og:title.
+// `lead` comes before the skill body and `tail`, when set, after it.
 export const SKILL_PAGES = {
   agents: {
     skillPath: AGENTS_SKILL_REPO_PATH,
     title: "tsk for agents",
+    headTitle: "tsk for agents: a shared task list for Claude Code and Codex",
     description:
-      "The agent workflow printed by tsk guide, including what to do if tsk is not installed.",
+      "The workflow tsk guide prints for coding agents, from reading a task and ticking steps to handing it back for review or blocking with a question.",
     lead: DEFINITION_SENTENCE,
+    tail: AGENTS_QUESTIONS,
   },
   coordinator: {
     skillPath: COORDINATOR_SKILL_REPO_PATH,
     title: "Coordinator skill",
+    headTitle: "tsk coordinator skill: one agent runs your builder agents",
     description:
-      "How an agent runs builder agents, review, and live tests for you, with the tsk-coordinator skill that tsk setup installs.",
+      "The tsk-coordinator skill, installed by tsk setup, lets one agent run builder agents for you through planning, review gates, live tests, and reports.",
     lead: "This skill turns your agent into a coordinator of builder agents. `tsk setup` installs it beside the tsk skill, which supplies the board commands.",
   },
 };
+
+// Frontmatter lines that set the page's <title> and og:title apart from its H1.
+export function headTitleFrontmatter(headTitle) {
+  const value = JSON.stringify(headTitle);
+  return [
+    "head:",
+    "  - tag: title",
+    `    content: ${value}`,
+    "  - tag: meta",
+    "    attrs:",
+    "      property: og:title",
+    `      content: ${value}`,
+  ];
+}
 
 export function slugFromDocsId(id) {
   const value = String(id);
@@ -71,7 +115,25 @@ export function stripFrontmatter(source) {
   return String(source).slice(match[0].length).replace(/^\r?\n/, "");
 }
 
-export function newestCommitIso(filePath) {
+function repoPath(filePath) {
+  return relative(REPO_ROOT, resolve(process.cwd(), filePath)).replaceAll("\\", "/");
+}
+
+let fullHistory;
+// True only when git can see the whole history: a shallow or missing clone cannot date a file.
+export function hasFullGitHistory() {
+  if (fullHistory === undefined) {
+    const result = spawnSync("git", ["rev-parse", "--is-shallow-repository"], {
+      cwd: REPO_ROOT,
+      encoding: "utf-8",
+    });
+    fullHistory = !result.error && result.status === 0 && String(result.stdout).trim() === "false";
+  }
+  return fullHistory;
+}
+
+// The last commit that touched the file, or null when git has no history for it.
+export function gitCommitIso(filePath) {
   const absolute = resolve(process.cwd(), filePath);
   const result = spawnSync(
     "git",
@@ -82,11 +144,72 @@ export function newestCommitIso(filePath) {
   if (!result.error && Number.isFinite(timestamp) && timestamp > 0) {
     return new Date(timestamp * 1000).toISOString();
   }
-  return statSync(absolute).mtime.toISOString();
+  return null;
+}
+
+let manifest;
+function docsDates() {
+  if (manifest === undefined) {
+    try {
+      manifest = JSON.parse(readFileSync(DOCS_DATES_PATH, "utf8"));
+    } catch {
+      manifest = {};
+    }
+  }
+  return manifest;
+}
+
+// When the file's content last changed: git with full history, else the dates manifest,
+// else null. Never the file's mtime, which is the checkout or upload time.
+export function newestCommitIso(filePath) {
+  if (hasFullGitHistory()) {
+    const iso = gitCommitIso(filePath);
+    if (iso) return iso;
+  }
+  return docsDates()[repoPath(filePath)] ?? null;
+}
+
+// A docs page's TechArticle. With no known date it leaves dateModified out rather than guess.
+export function techArticleJsonLd({ headline, description, dateModified }) {
+  return {
+    "@context": "https://schema.org",
+    "@type": "TechArticle",
+    headline,
+    description,
+    ...(dateModified ? { dateModified } : {}),
+    author: AUTHOR,
+    image: OG_IMAGE,
+    isPartOf: { "@type": "WebSite", url: `${SITE}/` },
+  };
 }
 
 export function serializeJsonLd(value) {
   return JSON.stringify(value).replace(/</g, "\\u003c");
+}
+
+// The files that turn a skill into its docs page: their copy (lead, tail, descriptions)
+// is page content too, so a change to them changes the page.
+export const SKILL_PAGE_GENERATOR_PATHS = [
+  "site/src/lib/agent-docs.mjs",
+  "site/scripts/sync-agents-page.mjs",
+];
+
+// The newest of the files' last commits, or null when none has a date.
+export function newestCommitIsoAcross(filePaths) {
+  const dates = filePaths.map((filePath) => newestCommitIso(filePath)).filter(Boolean);
+  return dates.length ? dates.reduce((a, b) => (Date.parse(b) > Date.parse(a) ? b : a)) : null;
+}
+
+// Repo-relative paths of every file a docs page is dated from, for scripts/docs-dates.mjs:
+// each authored page's markdown, each skill, and the skill pages' generators.
+export function docsSourcePaths(docsFileNames) {
+  return [
+    ...docsFileNames
+      .filter((name) => !SKILL_PAGES[name.replace(/\.(md|mdx)$/, "")])
+      .map((name) => `site/src/content/docs/docs/${name}`),
+    ...Object.values(SKILL_PAGES).map((page) => page.skillPath),
+    ...SKILL_PAGE_GENERATOR_PATHS,
+  ];
 }
 
 export function twinSource(slug, filePath) {
@@ -94,7 +217,9 @@ export function twinSource(slug, filePath) {
   if (skillPage) {
     return {
       sourcePath: skillPage.skillPath,
-      updatedIso: newestCommitIso(resolve(process.cwd(), "..", skillPage.skillPath)),
+      updatedIso: newestCommitIsoAcross(
+        [skillPage.skillPath, ...SKILL_PAGE_GENERATOR_PATHS].map((path) => resolve(REPO_ROOT, path)),
+      ),
     };
   }
   return {
@@ -110,7 +235,7 @@ export function formatTwin({ title, slug, sourcePath, updatedIso, body }) {
     "",
     `- html: ${htmlUrlForSlug(slug)}`,
     `- source: ${SOURCE_REPO_BASE}/${sourcePath}`,
-    `- updated: ${updatedIso}`,
+    ...(updatedIso ? [`- updated: ${updatedIso}`] : []),
     "",
     trimmed,
     "",

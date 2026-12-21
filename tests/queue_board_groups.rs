@@ -4,9 +4,9 @@
 use std::path::PathBuf;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ratatui::backend::TestBackend;
-use ratatui::layout::Rect;
-use ratatui::Terminal;
+use ratatui_core::backend::TestBackend;
+use ratatui_core::layout::Rect;
+use ratatui_core::terminal::Terminal;
 use tsk_tui::domain::{DomainState, HumanStatus, ProvenanceOrigin, TaskScope};
 use tsk_tui::ui::board::{
     apply_intent, board_hit_map, draw_board, BoardInputMode, BoardModel, FilterTab, ListPickerKind,
@@ -224,6 +224,7 @@ impl Board {
         self.model
             .queue_view()
             .sections
+            .clone()
             .into_iter()
             .find(|section| section.kind == SectionKind::InMotion)
             .expect("in motion")
@@ -375,6 +376,7 @@ fn sorting_by_assignee_puts_unassigned_rows_last() {
         .model
         .queue_view()
         .sections
+        .clone()
         .into_iter()
         .find(|section| section.kind == SectionKind::InMotion)
         .expect("in motion")
@@ -797,7 +799,7 @@ fn t_on_the_desk_opens_a_tabbed_filter_whose_choices_combine() {
             .label(&tsk_tui::scope::ProjectNames::untitled()),
         "alpha"
     );
-    let listed: Vec<Uuid> = board.model.visible_ids();
+    let listed: Vec<Uuid> = board.model.visible_ids().to_vec();
     assert_eq!(listed, [board.alpha_two, board.alpha_one]);
 
     board.pick(BoardIntent::OpenThreadFilterPicker, "#ship");
@@ -972,6 +974,7 @@ fn inbox_groups(board: &Board) -> Vec<(String, Vec<Uuid>, Uuid)> {
         .model
         .queue_view()
         .sections
+        .clone()
         .into_iter()
         .find(|section| section.kind == SectionKind::Inbox)
         .expect("inbox")
@@ -1617,4 +1620,52 @@ fn an_at_name_view_drops_the_peeks_assignee() {
     let footer = peek_footer(&board, "alpha one");
     assert!(!footer.contains("@claude"), "{footer}");
     assert!(footer.contains("#ship"), "{footer}");
+}
+
+/// A filter that hides the selected task moves the cursor to its nearest survivor in the
+/// order the user was looking at, not to the filtered list's first row.
+#[test]
+fn a_filter_that_hides_the_cursor_lands_on_its_nearest_survivor() {
+    let mut domain = DomainState::new();
+    let threads = [Some("ship"), None, None, Some("ship"), None];
+    // The newest task is listed first, so create the last row first.
+    let mut ids: Vec<Uuid> = threads
+        .iter()
+        .enumerate()
+        .rev()
+        .map(|(index, thread)| {
+            add(
+                &mut domain,
+                &format!("task {index}"),
+                TaskScope::Global,
+                *thread,
+                HumanStatus::Started,
+            )
+        })
+        .collect();
+    ids.reverse();
+    let model = BoardModel::from_domain(&domain, None);
+    let mut board = Board {
+        domain,
+        model,
+        alpha_one: ids[0],
+        alpha_two: ids[1],
+        beta: ids[2],
+        desk: ids[3],
+        blocked: ids[4],
+    };
+    board.apply(BoardIntent::SelectNavTab(NavTab::Desk));
+    assert_eq!(board.visible_tasks(), ids, "shown in this order");
+    board.select(ids[2]);
+
+    board.apply(BoardIntent::OpenThreadFilterPicker);
+    board.apply(BoardIntent::ListPickerQueryInsertText("ship".into()));
+    board.apply(BoardIntent::ConfirmListPicker);
+    assert_eq!(board.model.input_mode(), BoardInputMode::Normal);
+    assert_eq!(board.visible_tasks(), [ids[0], ids[3]]);
+    assert_eq!(
+        board.model.selected_id(),
+        Some(ids[3]),
+        "task 3 sat next to task 2; task 0 was two rows away"
+    );
 }

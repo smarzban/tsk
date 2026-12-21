@@ -1,0 +1,135 @@
+---
+import InfoPage from '../layouts/InfoPage.astro';
+import { SITE } from '../lib/agent-docs.mjs';
+
+const UPDATED = '2026-12-18';
+const REPO = 'https://github.com/smarzban/tsk';
+const TITLE = 'tsk privacy: what gettsk.sh and the tsk app collect';
+const DESCRIPTION =
+  'What gettsk.sh and the tsk app collect: cookie-free visit counts on the website, a daily GitHub release check in the app, and no telemetry or task data.';
+
+const jsonLd = {
+  '@context': 'https://schema.org',
+  '@type': 'WebPage',
+  name: 'Privacy: what gettsk.sh and tsk collect',
+  url: `${SITE}/privacy/`,
+  description: DESCRIPTION,
+  dateModified: UPDATED,
+  isPartOf: { '@type': 'WebSite', url: `${SITE}/` },
+};
+---
+
+<InfoPage
+  title={TITLE}
+  description={DESCRIPTION}
+  path="/privacy/"
+  heading="Privacy: what gettsk.sh and tsk collect"
+  updated={UPDATED}
+  jsonLd={jsonLd}
+>
+  <p>
+    What this website and the tsk app collect, and what leaves your machine. In short: no
+    accounts, no cookies, no telemetry, and your tasks stay on your disk.
+  </p>
+
+  <h2 id="website">The website</h2>
+
+  <h3 id="hosting">Hosting</h3>
+  <p>The hosting provider handles standard HTTP request logs as part of serving pages.</p>
+
+  <h3 id="analytics">Analytics</h3>
+  <p>
+    Each page loads a small analytics script from gettsk.sh itself. It reports the page address
+    and, when you arrive from another site, that site's address.
+  </p>
+  <p>
+    The analytics provider turns these reports into anonymized, aggregated visit counts, such as
+    views per page and top referrers. The script sets no cookies and writes nothing to your
+    browser's storage.
+  </p>
+
+  <h3 id="other-sites">Requests to other sites</h3>
+  <p>
+    Fonts, icons, and scripts all come from gettsk.sh. The site's security policy lets pages
+    contact only gettsk.sh and GitHub's API.
+  </p>
+  <p>
+    Pages show the project's GitHub star count, built in when the site is published. If that
+    count is more than a day old, your browser asks GitHub's API (<code>api.github.com</code>)
+    for a fresh one. After a successful answer, it waits six hours before asking again.
+  </p>
+  <p>
+    That request goes from your browser straight to GitHub, which sees it like any other visit.
+    It asks only for the repository's public details.
+  </p>
+
+  <h3 id="cookies-and-storage">Cookies and browser storage</h3>
+  <p>
+    gettsk.sh sets no cookies. It keeps three small values in your browser's local storage, and
+    they never leave your browser:
+  </p>
+  <table>
+    <thead>
+      <tr><th>Key</th><th>Holds</th></tr>
+    </thead>
+    <tbody>
+      <tr><td><code>tsk-theme</code></td><td>Your light or dark choice</td></tr>
+      <tr><td><code>starlight-theme</code></td><td>The same choice, for the docs pages</td></tr>
+      <tr><td><code>tsk-gh-stars</code></td><td>The last GitHub star count and when it was fetched</td></tr>
+    </tbody>
+  </table>
+  <p>
+    The board demo on the home page keeps your changes in the page. Reloading or
+    <b>reset</b> clears them.
+  </p>
+
+  <h2 id="app">The tsk app</h2>
+
+  <h3 id="your-tasks">Your tasks</h3>
+  <p>
+    tsk keeps tasks and settings on your disk: <code>~/.tsk</code> on macOS and Linux,
+    <code>%LOCALAPPDATA%\tsk</code> on Windows. There is no account and no tsk server.
+    <a href="/docs/storage/">Storage</a> lists every file.
+  </p>
+
+  <h3 id="update-check">Update check</h3>
+  <p>
+    When the board opens, tsk asks GitHub for the latest release if its last check is more than
+    24 hours old. A board left open checks again once a day.
+  </p>
+  <p>
+    The request goes to <code>https://api.github.com/repos/smarzban/tsk/releases/latest</code>
+    and sends no task data. Quick capture and the CLI never check.
+  </p>
+  <p>
+    Set <code>TSK_NO_UPDATE_CHECK</code> to turn off the release check and the update notice. See
+    <a href="/docs/storage/#update-check">Update check</a>.
+  </p>
+
+  <h3 id="telemetry">No telemetry</h3>
+  <p>tsk sends no telemetry or usage data beyond the optional daily GitHub release check.</p>
+  <p>
+    Other network use comes only from features you run: git and the GitHub CLI when you dispatch,
+    clean up, or back up. The installers and <code>tsk update</code> download releases from
+    GitHub.
+  </p>
+
+  <h3 id="backups">Backups</h3>
+  <p>
+    Backups are off until you add a target with <code>tsk backup setup</code> or
+    <code>tsk backup add</code>. tsk then pushes to the git repository you chose, after every save
+    or once a day.
+  </p>
+  <p>
+    A backup holds your tasks, your <code>config.toml</code> with agent <code>env</code> values
+    removed, and the machine's host name and tsk version. Backups are not encrypted, so keep the
+    repository private. See <a href="/docs/storage/#git-backups">Git backups</a>.
+  </p>
+
+  <h2 id="contact">Contact</h2>
+  <p>
+    Questions about privacy: open an <a href={`${REPO}/issues`} rel="noopener noreferrer">issue on
+    GitHub</a> or message <a href="https://x.com/smarzban" rel="noopener noreferrer">@smarzban on X</a>.
+    Leave private details out of public issues.
+  </p>
+</InfoPage>

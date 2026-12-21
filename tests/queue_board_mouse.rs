@@ -9,9 +9,9 @@
 use std::path::{Path, PathBuf};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
-use ratatui::backend::TestBackend;
-use ratatui::layout::{Position, Rect};
-use ratatui::Terminal;
+use ratatui_core::backend::TestBackend;
+use ratatui_core::layout::{Position, Rect};
+use ratatui_core::terminal::Terminal;
 
 use tsk_tui::app::{drag_content_area, tick_drag_autoscroll};
 use tsk_tui::domain::{DomainState, HumanStatus, ProvenanceOrigin, TaskScope};
@@ -1082,13 +1082,13 @@ fn wrapped_footer_field_hits_follow_unicode_cells_and_every_continuation_clicks(
             assert!(
                 buffer[(x, row)]
                     .modifier
-                    .contains(ratatui::style::Modifier::REVERSED),
+                    .contains(ratatui_core::style::Modifier::REVERSED),
                 "selected thread continuation at ({x}, {row})"
             );
         }
         assert!(!buffer[(1, row)]
             .modifier
-            .contains(ratatui::style::Modifier::REVERSED));
+            .contains(ratatui_core::style::Modifier::REVERSED));
     }
     apply_intent(
         &mut domain,
@@ -2847,7 +2847,7 @@ fn clicking_a_step_row_opens_its_inline_editor() {
 /// stay out of the clipboard string).
 #[test]
 fn drag_selection_copies_painted_task_title_not_undeclared_chrome() {
-    use ratatui::layout::Position;
+    use ratatui_core::layout::Position;
     use tsk_tui::ui::text_select::{selection_text, TextSelection};
 
     let (_domain, mut model, _id) = board_with_task("copyable title text", HumanStatus::Ready);
@@ -2908,7 +2908,7 @@ fn drag_selection_copies_painted_task_title_not_undeclared_chrome() {
 /// same surface that felt broken when copyable rects spanned the full row.
 #[test]
 fn peek_on_project_board_copy_excludes_pipe_gutter() {
-    use ratatui::layout::Position;
+    use ratatui_core::layout::Position;
     use tsk_tui::ui::text_select::{selection_text, TextSelection};
 
     let mut domain = DomainState::new();
@@ -3014,7 +3014,7 @@ fn peek_on_project_board_copy_excludes_pipe_gutter() {
 /// the right-aligned status word.
 #[test]
 fn task_page_title_copy_excludes_glyph_and_status_word() {
-    use ratatui::layout::Position;
+    use ratatui_core::layout::Position;
     use tsk_tui::ui::text_select::{selection_text, TextSelection};
 
     let (mut domain, mut model, _id) = board_with_task("title only please", HumanStatus::Started);
@@ -3066,7 +3066,7 @@ fn task_page_title_copy_excludes_glyph_and_status_word() {
 /// card's border/footer paints no clipboard text, only its actual binding lines do.
 #[test]
 fn the_modal_cards_copyable_rects_exclude_its_own_border_and_footer() {
-    use ratatui::layout::Position;
+    use ratatui_core::layout::Position;
     use tsk_tui::ui::text_select::{selection_text, TextSelection};
 
     let (mut domain, mut model, _id) = board_with_task("modal card copyable", HumanStatus::Ready);

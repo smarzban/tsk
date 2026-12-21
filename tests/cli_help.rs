@@ -59,6 +59,20 @@ verb_help_test!(
     ]
 );
 verb_help_test!(
+    watch_help_has_reference_sections,
+    ["watch", "--help"],
+    [
+        "usage:",
+        "Arguments",
+        "Tasks",
+        "Options",
+        "Output",
+        "Examples:",
+        "Refusals (exit 1):",
+        "Exit:"
+    ]
+);
+verb_help_test!(
     list_help_has_reference_sections,
     ["list", "--help"],
     [
@@ -296,6 +310,7 @@ fn command_help_lines_have_no_trailing_whitespace() {
         &["--help"][..],
         &["add", "--help"],
         &["list", "--help"],
+        &["watch", "--help"],
         &["status", "--help"],
         &["edit", "--help"],
         &["steps", "--help"],
@@ -332,6 +347,7 @@ fn help_fits_80_columns_and_examples_never_wrap() {
         "",
         "add",
         "list",
+        "watch",
         "status",
         "edit",
         "steps",
@@ -382,6 +398,7 @@ fn every_command_help_purpose_is_a_capitalized_sentence() {
     for args in [
         &["add", "--help"][..],
         &["list", "--help"],
+        &["watch", "--help"],
         &["status", "--help"],
         &["edit", "--help"],
         &["steps", "--help"],
@@ -477,4 +494,119 @@ fn version_flags_print_the_package_version() {
             format!("tsk {}\n", env!("CARGO_PKG_VERSION"))
         );
     }
+}
+
+#[test]
+fn dash_h_is_help_for_tsk_and_every_command() {
+    // The binary routes `tsk -h`, `capture -h` and `update -h` before the headless runner.
+    for args in [
+        &["-h"][..],
+        &["capture", "-h"],
+        &["update", "-h"],
+        &["guide", "-h"],
+        &["setup", "-h"],
+        &["help", "-h"],
+    ] {
+        let short = executable(args);
+        let mut long_args: Vec<&str> = args.to_vec();
+        for arg in &mut long_args {
+            if *arg == "-h" {
+                *arg = "--help";
+            }
+        }
+        let long = executable(&long_args);
+        assert_eq!(short.status.code(), Some(0), "{args:?}: {short:?}");
+        assert_eq!(short.stdout, long.stdout, "{args:?}");
+        assert!(!short.stdout.is_empty(), "{args:?}");
+    }
+    for verb in [
+        "add",
+        "list",
+        "watch",
+        "status",
+        "edit",
+        "steps",
+        "checks",
+        "reply",
+        "dispatch",
+        "clean",
+        "trash",
+        "backup",
+        "restore",
+        "archive",
+        "unarchive",
+        "project",
+    ] {
+        let short = help(&["tsk", verb, "-h"]);
+        let long = help(&["tsk", verb, "--help"]);
+        assert_eq!(short.code, 0, "{verb}: {short:?}");
+        assert_eq!(short, long, "{verb}");
+    }
+}
+
+#[test]
+fn dash_h_after_a_double_dash_stays_text() {
+    let output = help(&[
+        "tsk",
+        "reply",
+        "T1",
+        "--",
+        "-h",
+        "--state-dir",
+        "/nonexistent",
+    ]);
+    assert_ne!(output.code, 0);
+    assert!(!output.stdout.starts_with("usage:"), "{output:?}");
+}
+
+#[test]
+fn unknown_flags_print_a_one_line_hint_before_the_usage() {
+    for (args, hint) in [
+        (
+            &["tsk", "add", "-t", "x", "--description", "y"][..],
+            "hint: use -n or --notes for the notes",
+        ),
+        (
+            &["tsk", "edit", "T1", "--description", "y"],
+            "hint: use --notes for the notes, or --append-notes to add to them",
+        ),
+        (
+            &["tsk", "edit", "T1", "--state", "done"],
+            "hint: set a status with tsk status <task> <status>",
+        ),
+        (
+            &["tsk", "reply", "T1", "-m", "yes"],
+            "hint: the reply text is an argument: tsk reply <task> <text>",
+        ),
+        (
+            &["tsk", "status", "T1", "blocked", "--message", "why"],
+            "hint: say why with --why (blocked), or what was done with --done (review)",
+        ),
+        (
+            &["tsk", "add", "-t", "x", "--name", "y"],
+            "hint: use -t or --title for the title",
+        ),
+        (
+            &["tsk", "list", "--stauts", "open"],
+            "hint: did you mean --status?",
+        ),
+        (
+            &["tsk", "edit", "T1", "--titel=x"],
+            "hint: did you mean --title?",
+        ),
+        (
+            &["tsk", "status", "T1", "done", "--cleen"],
+            "hint: did you mean --clean?",
+        ),
+    ] {
+        let output = help(args);
+        assert_eq!(output.code, 2, "{args:?}");
+        let lines: Vec<&str> = output.stderr.lines().collect();
+        assert!(lines[0].contains("unknown"), "{args:?}: {}", output.stderr);
+        assert_eq!(lines[1], hint, "{args:?}");
+        assert!(lines[2].starts_with("usage: "), "{args:?}");
+    }
+    // A flag far from every known one gets no guess.
+    let output = help(&["tsk", "edit", "T1", "--zzzzzzzz"]);
+    assert!(!output.stderr.contains("hint:"), "{}", output.stderr);
 }

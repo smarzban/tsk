@@ -1,6 +1,13 @@
 ---
 title: Dispatch
-description: Hand a task to an agent in its own worktree and a Herdr workspace or Rex tab, then merge and clean up.
+description: "Dispatch hands a tsk task to a coding agent in its own Git branch, worktree, and Herdr workspace or Rex tab, then tidies them up when you complete it."
+head:
+  - tag: title
+    content: "tsk dispatch: hand a task to an agent in its own worktree"
+  - tag: meta
+    attrs:
+      property: og:title
+      content: "tsk dispatch: hand a task to an agent in its own worktree"
 ---
 
 Dispatch hands a task to a coding agent. The agent gets its own Git branch, worktree, and a Herdr workspace or Rex tab. When you complete the task, tsk tidies them up.
@@ -55,11 +62,15 @@ Start an assigned task to dispatch it: `ctrl+s`, palette **set status: started**
 3. runs the assignee's profile command there,
 4. records the dispatch on the task and sets it to started, in one save.
 
+On the board, the launch runs in the background and the status row reads `dispatching T12 to @claude…`. The board stays usable meanwhile. Quitting and other dispatches wait until the launch lands. A status you change meanwhile is kept.
+
 If the launch fails, the task stays unstarted with no dispatch, and the status row says why. tsk removes the worktree, workspace, and new branch that launch created. A worktree with changes stays, but its workspace or tab still closes. The message names anything left. A started task with a live dispatch shows `◉` instead of `●`.
 
 If Rex answers without naming the tab it opened, the worktree and branch stay, since the agent may run there. Check the session before you dispatch again.
 
-The agent's instructions come from the profile's prompt. Without one, a default prompt asks it to open a pull request into the base and set the task to review. A profile's `prompt_append` adds your own lines to the default, and a project's settings can add more and name who gets the review. See [prompt and placeholders](/docs/storage/#prompt-and-placeholders) and [project settings](/docs/storage/#project-settings). `tsk dispatch T12 --show-prompt` prints what an agent would get.
+The agent's instructions come from the profile's `prompt`. Without one, a default prompt asks it to open a pull request into the base and set the task to review.
+
+A profile's `prompt_append` adds lines to the default, and a project's settings can add more and name who reviews the work. See [prompt and placeholders](/docs/storage/#prompt-and-placeholders) and [project settings](/docs/storage/#project-settings). Run `tsk dispatch T12 --show-prompt` to preview the final prompt.
 
 `ctrl+u` right after a dispatch undoes the start only. The agent keeps running in its worktree, and the status row says so:
 
@@ -90,18 +101,39 @@ Names come from the task number and title. For T12 `Fix login timeout`, assigned
 | Branch | `tsk/t12-fix-login-timeout` |
 | Worktree directory | `tsk-t12-fix-login-timeout` |
 | Herdr workspace | `T12 Fix login timeout` |
-| Herdr agent, Rex tab and its pane | `t12-claude` |
+| Herdr agent and its pane, Rex tab and its pane | `t12-claude` |
 
 - The title part keeps whole words within 30 characters.
 - The worktree directory keeps only ASCII letters and digits.
 - When a name is taken, tsk appends `-2`, `-3`, and so on.
 - The worktree goes under `<worktrees>/<repo>/`, such as `~/.tsk/worktrees/app/tsk-t12-fix-login-timeout`. `<worktrees>` is the `worktrees` folder in the [state directory](/docs/storage/#location), or the folder set in [`[dispatch]`](/docs/storage/#worktree-location).
 - tsk names the agent once Herdr detects it, so `herdr agent get t12-claude` finds it. If Herdr detects no agent within 30 seconds, it stays unnamed.
+- Once the agent has its name, tsk gives its Herdr pane the same name. The pane name outlives a [Herdr restart](#after-a-herdr-restart); the agent name does not.
 - In Rex, the tab opens in the session you dispatch from, without taking focus. The tab and its pane carry the agent name from the start. tsk finds the agent by its pane name, so renaming the tab is safe.
+- A Rex tab you move to another session with `rex window move --to` stays the agent's tab. Checks, replies, relaunch, and cleanup find it there.
 - In Rex, the pane stays open after the agent exits, so an error it printed stays readable. Cleanup closes the tab, never the session.
 - A Rex dispatch made before tabs keeps its own session: tsk checks and relaunches into that whole session. Cleanup closes that session only while it holds one tab with the task's agent and no other task's pane. Otherwise it closes nothing: close the session yourself once its work is done, and cleanup finishes.
 
 The task page shows the worktree, the branch, and where the dispatch started, such as `from origin/main @ 3333b79`.
+
+### After a Herdr restart
+
+With `resume_agents_on_restore = true`, Herdr brings a dispatched agent back after its server restarts, but without its name. tsk finds the agent again by its pane name.
+
+Before it sends a reply or feedback to an unnamed agent, tsk checks:
+
+- the pane carries this task's agent name, such as `t12-claude`;
+- the pane works inside the task's worktree.
+
+When both hold, tsk names the agent again and sends. Otherwise nothing is sent, and the status row says the agent is not in its pane.
+
+tsk trusts the labelled pane: an unnamed agent you start there yourself also gets the message.
+
+A task dispatched with an older tsk has no pane name until tsk next sends it something. If Herdr restarted before that, name the agent once yourself:
+
+```sh
+herdr agent rename <pane id> t12-claude
+```
 
 ## Base branch
 
@@ -200,9 +232,11 @@ branch    tsk/t12-fix-login-timeout
 
 On the card, **agent pane** means the dispatch's Herdr workspace. For a Rex dispatch the card says **agent tab**.
 
+The card opens once tsk has checked the worktree, which runs in the background. Meanwhile the status row says `checking T12's worktree…` and the board stays usable. `Esc` cancels the check. If the task, the cursor, or the marked set changes first, nothing opens and the status row says `cleanup check dropped · ctrl+d again`.
+
 | Where the branch stands | Options |
 | --- | --- |
-| Open pull request | `m` merges it ([below](#merge-the-pull-request)); `y` keeps the branch and pull request; `n` keeps everything |
+| Open pull request | `m` merges it ([below](#merge-the-pull-request)). `y` keeps the branch and pull request. `n` keeps everything |
 | Merged, such as `Merged into main ✓` | `y` removes the worktree, branch, and workspace or tab; `n` keeps everything |
 | Not merged, or the merge cannot be confirmed | `y` removes the worktree and workspace or tab, and keeps the branch; `n` keeps everything |
 | Uncommitted files in the worktree | Only `n`: commit or discard them first to tidy up |
@@ -222,9 +256,11 @@ Completion is one save and one undo step, saved before any worktree is touched. 
 
 ### What cleanup removes
 
-Cleanup closes the dispatch's Herdr workspace or Rex tab and removes its worktree. It never closes your other tabs, or your Rex session unless it is a [dispatch made before tabs](#names) holding only that task's agent. In Rex, it removes only a worktree Git lists at the recorded path, in the folder dispatch names for the branch. It deletes the branch only when the branch is merged into the recorded base:
+Cleanup closes the dispatch's Herdr workspace or Rex tab and removes its worktree. It never closes your other tabs, or your Rex session unless it is a [dispatch made before tabs](#names) holding only that task's agent.
 
-- It fetches the base first, so a merge on GitHub counts without a local pull.
+In Rex, cleanup removes only a worktree Git lists at the recorded path, inside the folder dispatch names for the branch. It deletes the branch only when merged into the recorded base:
+
+- It fetches the base first, so a merge on GitHub counts without a local pull. Right after `m` or `--merge`, it reuses the merge's pull request check and skips the fetch.
 - A squash or rebase merge leaves no Git ancestry, so with `gh` logged in, cleanup asks GitHub. It deletes the branch only when the pull request merged into the recorded base and its head is exactly the local branch tip.
 - Otherwise it keeps the branch and says why: not merged, fetch failed, base gone, or branch checked out elsewhere.
 

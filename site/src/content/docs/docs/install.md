@@ -1,6 +1,13 @@
 ---
 title: Install
-description: Install tsk, connect Herdr or Rex, give your agent the skill, and upgrade or remove tsk.
+description: "Install tsk on macOS, Linux, or Windows 10/11 with one command, connect it to Herdr or Rex, give your agent the skill, then upgrade or remove it."
+head:
+  - tag: title
+    content: "Install tsk on macOS, Linux, or Windows, with Herdr or Rex"
+  - tag: meta
+    attrs:
+      property: og:title
+      content: "Install tsk on macOS, Linux, or Windows, with Herdr or Rex"
 ---
 
 Install tsk on macOS, Linux, or Windows 10/11, on ARM64 or x86-64. Then connect it to Herdr or Rex and give your agent the skill. Windows builds are checksum-verified but not code-signed, and are not in a Windows package manager yet.
@@ -37,14 +44,16 @@ It installs `tsk.exe` in `%LOCALAPPDATA%\Programs\tsk\bin` and adds that directo
 2. Installs `tsk` without sudo and adds it to your [PATH](#path).
 3. If Herdr is installed, asks whether to run `tsk setup herdr`.
 4. If Rex is installed, asks whether to run `tsk setup rex`.
-5. If it finds coding agents, asks once whether to install the tsk skill for them.
+5. If it finds coding agents, asks whether to install `tsk-cli` for them, then whether to install `tsk-coordinator`.
 6. Ends with a [closing message](#prompts-and-closing-message) naming any setup step still to run.
 
 Homebrew never asks. Its formula prints `tsk setup herdr` and `tsk setup agents` for you to run. Run `tsk setup rex` yourself for Rex.
 
 ## Add to Herdr
 
-[Install Herdr](https://herdr.dev/docs/install/) 0.9 or newer, then:
+tsk ships as the `herdr-tsk` plugin for Herdr 0.9 or newer. Run `tsk setup herdr` and `herdr server reload-config`, then press `prefix+t` for a workspace's board and `prefix+a` for quick capture. Every workspace shares one local store, and starting an assigned project task dispatches its agent into a Git worktree and Herdr workspace.
+
+[Install Herdr](https://herdr.dev/tui/docs/install/) 0.9 or newer, then:
 
 ```sh
 tsk setup herdr
@@ -56,7 +65,7 @@ herdr server reload-config
 | `prefix+t` | Open the board in this workspace, or focus it across tabs |
 | `prefix+a` | Quick capture |
 
-- Use your configured Herdr prefix. See the [Herdr keyboard guide](https://herdr.dev/docs/keyboard/).
+- Use your configured Herdr prefix. See the [Herdr keyboard guide](https://herdr.dev/tui/docs/keyboard/).
 - Focusing an open board keeps its view. Other workspaces keep their own boards.
 - Herdr's Windows plugin support is a preview.
 
@@ -64,7 +73,7 @@ More: [Herdr setup details](#herdr-setup-details).
 
 ## Add to Rex
 
-With [Rex](https://www.superlogical.com/rex/) running on macOS or Linux:
+With [Rex](https://www.superlogical.com/rex) running on macOS or Linux:
 
 ```sh
 tsk setup rex
@@ -88,14 +97,17 @@ More: [Rex setup details](#rex-setup-details).
 | Skill | Teaches your agent to |
 | --- | --- |
 | `tsk-cli` | Read and update the board |
-| `tsk-coordinator` | Run builder agents for you: brief them, review their pull requests, and live-test. [Coordinator skill](/docs/coordinator/) |
+| `tsk-coordinator` | Run builder agents for you: assign tasks, review pull requests, and run live tests. [Coordinator skill](/docs/coordinator/) |
 
 ```sh
-tsk setup        # find your agents and ask once
-tsk setup pi     # install for one agent
+tsk setup           # find your agents and ask about each skill
+tsk setup pi        # install tsk-cli for one agent
+tsk setup pi --all  # install both skills for one agent
 ```
 
-In a terminal, bare `tsk setup` finds your installed agents and asks once to install or update the skills for all of them. To install for one agent, name it: `pi`, `omp`, `claude`, `cursor`, `grok`, `codex`, or `opencode`.
+In a terminal, bare `tsk setup` finds your installed agents and asks about each skill in turn: `tsk-cli`, then `tsk-coordinator`. Answer each one yes or no.
+
+To install for one agent, name it: `pi`, `omp`, `claude`, `cursor`, `grok`, `codex`, or `opencode`. Naming an agent installs `tsk-cli`. Add `--coordinator` for the other skill, or `--all` for both.
 
 Skill directories and options: [`tsk setup`](/docs/cli/#setup).
 
@@ -123,7 +135,7 @@ After it replaces the binary, `tsk update` refreshes what you already set up:
 
 - **Herdr plugin:** re-registered without asking when both plugin shortcuts are bound, on any keys. Reload Herdr's config afterwards. If Herdr is installed but not set up, it asks as a first install does.
 - **Rex keys:** rewritten without asking when the Rex config loads them, keeping your keys. If Rex is installed but not set up, it asks as a first install does.
-- **Agent skills:** outdated skills are updated. In a terminal it asks once, for example `tsk skill installed for claude (v1.2.0), codex (v1.2.0); update to v1.3.0? [Y/n]`; without one it updates them unattended. An agent with the tsk skill also gets the coordinator skill. It never adds a skill for an agent that had none, unless no agent has one: then it offers the first-install ask.
+- **Agent skills:** outdated skills are updated. In a terminal it asks once (for example `tsk skill installed for claude (v1.2.0), codex (v1.2.0); update to v1.3.0? [Y/n]`), and without a terminal it updates unattended. It refreshes only the skills an agent already has, so a skill you declined stays out. It never adds a skill for an agent that had none, unless no agent has one: then it asks the first-install questions.
 - A refresh that fails leaves the new binary in place and prints the `tsk setup` command to run.
 
 Close and reopen running boards to use the new binary.
@@ -185,7 +197,8 @@ The installer asks only in an interactive terminal, and only when it installs in
 | --- | --- | --- |
 | `Herdr detected. Set up the Herdr plugin now? [y/N]` | Herdr is on PATH | `tsk setup herdr` |
 | `Rex detected. Add the tsk board (alt+t) and quick capture (alt+a) keys to Rex now? [y/N]` | Rex is on PATH | `tsk setup rex` |
-| `Agents detected: claude, pi. Install the tsk skill for them? [y/N]` | Coding agents are found | `tsk setup agents --yes` |
+| `Agents detected: claude, pi. Install tsk-cli, the skill for the board, for them? [y/N]` | Coding agents are found | `tsk setup agents --yes --cli` |
+| `Install tsk-coordinator, the skill for running builder agents, for them too? [y/N]` | Right after, whatever the first answer | `tsk setup agents --yes --coordinator` |
 
 With `CI` set, or without a terminal, it skips every prompt so it never hangs. A setup that fails never undoes the install.
 
@@ -202,7 +215,7 @@ Done. Run tsk in a project directory to open the board.
 - After Herdr setup ran, the first line ends `, or press prefix+t in Herdr.` instead. After only Rex setup ran, it names the board key setup bound, such as `, or press alt+t in Rex.`
 - `Herdr plugin:` appears when Herdr is installed but its setup was declined, skipped, or failed.
 - `Rex keys:` appears the same way for Rex.
-- `Agent skills:` appears when agents were found but the skill prompt was declined or skipped.
+- `Agent skills:` appears when agents were found but `tsk-cli` was declined, skipped, or failed.
 - With `TSK_INSTALL_DIR`, the installer never runs the new binary. It prints `Custom install directory: setup was not run. When you are ready:`, then the setup rows with the binary's full path.
 
 ## Herdr setup details
@@ -217,7 +230,7 @@ Done. Run tsk in a project directory to open the board.
 - **Your own keys:** a plugin command you already bound to another key keeps it. Setup does not add the default shortcut beside it.
 - **Reruns:** running setup again updates the registration without duplicating bindings.
 - **Binary path:** setup records the `tsk` you ran. Run the one on your PATH, not a versioned Homebrew Cellar path, so upgrades keep working.
-- **Windows:** setup writes PowerShell launchers.
+- **Shortcuts:** `prefix+t` and `prefix+a` run your `tsk` directly, with no shell or PowerShell script in between.
 
 Installing a new tsk does not refresh the registration by itself. `tsk update` refreshes it, and so does running `tsk setup herdr` again.
 

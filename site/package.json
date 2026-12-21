@@ -6,15 +6,15 @@
   "scripts": {
     "dev": "node scripts/generate-apple-touch.mjs && node scripts/sync-agents-page.mjs && astro dev",
     "start": "npm run dev",
-    "prebuild": "node scripts/generate-apple-touch.mjs && node scripts/sync-agents-page.mjs",
+    "prebuild": "node scripts/generate-apple-touch.mjs && node scripts/sync-agents-page.mjs && node scripts/docs-dates.mjs",
     "build": "astro build",
     "preview": "astro preview",
     "astro": "astro",
     "generate-apple-touch": "node scripts/generate-apple-touch.mjs",
     "test": "npm run build && node --test test/*.test.mjs",
     "test:parity": "cargo build --release --manifest-path ../Cargo.toml --bin tsk && npm run build && npm run parity:reference && playwright test",
-    "parity:reference": "TSK_PARITY_OUTPUT=\"$PWD/parity-reference\" cargo test --manifest-path ../Cargo.toml --test demo_parity -- --ignored",
-    "format": "prettier --write public/board-demo.js public/task-steps.js public/board-wrap.js public/landing.js \"parity/*.mjs\" playwright.config.mjs"
+    "parity:reference": "TSK_PARITY_OUTPUT=\"$PWD/parity-reference\" cargo test --release --manifest-path ../Cargo.toml --test demo_parity -- --ignored",
+    "format": "prettier --write src/scripts/board-demo.js src/scripts/task-steps.js src/scripts/board-wrap.js src/scripts/landing.js \"parity/*.mjs\" playwright.config.mjs"
   },
   "dependencies": {
     "@astrojs/markdown-remark": "^7.3.6",
@@ -28,6 +28,7 @@
     "@playwright/test": "^1.63.0",
     "@vercel/routing-utils": "6.5.0",
     "js-yaml": "^4.3.2",
-    "prettier": "^3.9.6"
+    "prettier": "^3.9.6",
+    "rolldown": "1.2.14"
   }
 }

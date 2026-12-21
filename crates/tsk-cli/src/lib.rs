@@ -1,0 +1,17 @@
+//! Headless CLI verbs, parser, router, presenter, host setup, and agent skill installation.
+
+#[allow(unused_imports)]
+pub(crate) use tsk_dispatch::{dispatch, git_base};
+#[allow(unused_imports)]
+pub(crate) use tsk_domain::{activity, age, context, domain, queue, scope, text, wrap};
+#[allow(unused_imports)]
+pub(crate) use tsk_store::{
+    agents, backup, delivery, fsperm, net, process, store, update, worker_hub,
+};
+
+pub mod cli;
+pub mod setup;
+pub mod setup_agent;
+#[cfg(all(test, unix))]
+#[path = "../../../tests/support/stub.rs"]
+pub(crate) mod test_stub;

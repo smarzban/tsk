@@ -3,10 +3,10 @@
 use std::path::PathBuf;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ratatui::backend::TestBackend;
-use ratatui::layout::Rect;
-use ratatui::style::Modifier;
-use ratatui::Terminal;
+use ratatui_core::backend::TestBackend;
+use ratatui_core::layout::Rect;
+use ratatui_core::style::Modifier;
+use ratatui_core::terminal::Terminal;
 use tsk_tui::domain::{DomainState, HumanStatus, ProvenanceOrigin, TaskScope};
 use tsk_tui::ui::board::{
     apply_intent, board_hit_map, draw_board, BoardInputMode, BoardModel, IntentOutcome,
@@ -301,7 +301,7 @@ fn title_edit_cursor_and_window_track_the_actual_paint_width_not_a_hardcoded_one
         let cursor = terminal.get_cursor_position().expect("cursor position");
         assert_eq!(
             cursor,
-            ratatui::layout::Position::new(4 + 62, title_y),
+            ratatui_core::layout::Position::new(4 + 62, title_y),
             "cursor must land immediately after the full draft, not a 40-wide-window column"
         );
     }
@@ -334,7 +334,7 @@ fn title_edit_cursor_and_window_track_the_actual_paint_width_not_a_hardcoded_one
         let cursor = terminal.get_cursor_position().expect("cursor position");
         assert_eq!(
             cursor,
-            ratatui::layout::Position::new(4 + 31, tail_row.0),
+            ratatui_core::layout::Position::new(4 + 31, tail_row.0),
             "caret lands at the wrapped title's past-end column"
         );
     }
@@ -2532,5 +2532,96 @@ fn a_due_only_page_save_is_not_undoable() {
         domain.get(id).expect("task").due.as_deref(),
         Some("2026-11-30"),
         "the saved day stays"
+    );
+}
+
+/// Assignee, Base and After are choosers with no text cursor: the text fields' line, word
+/// and AltGr chords map to nothing there, so they can never edit a draft behind the row.
+#[test]
+fn chooser_rows_take_no_text_edit_chords() {
+    let ctrl = KeyModifiers::CONTROL;
+    let alt = KeyModifiers::ALT;
+    let chords = [
+        KeyEvent::new(KeyCode::Char('a'), ctrl),
+        KeyEvent::new(KeyCode::Char('e'), ctrl),
+        KeyEvent::new(KeyCode::Char('u'), ctrl),
+        KeyEvent::new(KeyCode::Char('k'), ctrl),
+        KeyEvent::new(KeyCode::Char('w'), ctrl),
+        KeyEvent::new(KeyCode::Left, ctrl),
+        KeyEvent::new(KeyCode::Right, ctrl),
+        KeyEvent::new(KeyCode::Char('b'), alt),
+        KeyEvent::new(KeyCode::Char('f'), alt),
+        KeyEvent::new(KeyCode::Char('d'), alt),
+        KeyEvent::new(KeyCode::Backspace, alt),
+        KeyEvent::new(KeyCode::Char('@'), ctrl | alt),
+    ];
+    let text_edit = |intent: &Option<BoardIntent>| {
+        matches!(
+            intent,
+            Some(
+                BoardIntent::EditMoveLineStart
+                    | BoardIntent::EditMoveLineEnd
+                    | BoardIntent::EditDeleteToLineStart
+                    | BoardIntent::EditDeleteToLineEnd
+                    | BoardIntent::EditMoveWordLeft
+                    | BoardIntent::EditMoveWordRight
+                    | BoardIntent::EditDeleteWordLeft
+                    | BoardIntent::EditDeleteWordRight
+                    | BoardIntent::EditInsert(_)
+            )
+        )
+    };
+    for key in chords {
+        let mapped = map_key(BoardInputMode::EditAssignee, key);
+        assert!(!text_edit(&mapped), "EditAssignee {key:?} -> {mapped:?}");
+        for field in [
+            CaptureField::Assignee,
+            CaptureField::Base,
+            CaptureField::After,
+        ] {
+            for mapped in [
+                map_board_form_key(field, false, key),
+                map_task_form_key(field, false, key),
+            ] {
+                assert!(!text_edit(&mapped), "{field:?} {key:?} -> {mapped:?}");
+            }
+        }
+        // A text row keeps every chord.
+        let title = map_task_form_key(CaptureField::Title, false, key);
+        assert!(text_edit(&title), "Title {key:?} -> {title:?}");
+    }
+}
+
+/// Where hit regions overlap, the topmost one owns the click, and the cursor row and column
+/// are measured from that same region: never from an earlier region with the same target.
+#[test]
+fn an_overlapping_click_measures_from_the_region_it_hit() {
+    use ratatui_core::layout::Rect;
+    use tsk_tui::ui::mouse::{left_click, map_board_mouse};
+    use tsk_tui::ui::render::{QueueHit, QueueHitMap};
+
+    let mut domain = DomainState::new();
+    let mut model = BoardModel::from_domain(&domain, None);
+    apply_intent(&mut domain, &mut model, BoardIntent::OpenCapture, None).expect("capture");
+    apply_intent(&mut domain, &mut model, BoardIntent::ExpandQuickAdd, None).expect("expand");
+    assert!(model.expanded_capture_open());
+    assert_eq!(model.input_mode(), BoardInputMode::EditNotes);
+    let hits = QueueHitMap {
+        regions: vec![
+            QueueHit {
+                target: QueueHitTarget::FormTitle,
+                area: Rect::new(0, 5, 40, 4),
+            },
+            // Painted later, so on top.
+            QueueHit {
+                target: QueueHitTarget::FormTitle,
+                area: Rect::new(2, 7, 30, 2),
+            },
+        ],
+        ..QueueHitMap::default()
+    };
+    assert_eq!(
+        map_board_mouse(&model, &hits, left_click(10, 8)),
+        Some(BoardIntent::FocusFormCursor(CaptureField::Title, 1, 4))
     );
 }

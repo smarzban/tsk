@@ -9,6 +9,10 @@ pub(crate) mod pty;
 #[path = "support/stub.rs"]
 pub(crate) mod stub;
 
+#[cfg(unix)]
+#[path = "support/lock_probe.rs"]
+pub(crate) mod lock_probe;
+
 mod archive_launch_card;
 mod board_backup_process;
 mod board_blocks;
@@ -20,17 +24,21 @@ mod cli_after;
 mod cli_archive;
 mod cli_backup;
 mod cli_checks;
+mod cli_compound;
 mod cli_discovery;
 mod cli_dispatch;
 mod cli_due;
 mod cli_edit;
 mod cli_guide;
 mod cli_help;
+mod cli_list_agent;
+mod cli_receipts;
 mod cli_router_process;
 mod cli_status;
 mod cli_steps;
 mod cli_terminal_escape;
 mod cli_trash;
+mod cli_watch;
 mod docs_parity;
 mod e2e_persist;
 mod edit_target_binding;
@@ -40,6 +48,7 @@ mod git_base;
 mod host_scripts;
 mod host_scripts_windows;
 mod manifest;
+mod no_lib_test_path_swap;
 mod queue_board_edit;
 mod queue_board_groups;
 mod queue_board_model;

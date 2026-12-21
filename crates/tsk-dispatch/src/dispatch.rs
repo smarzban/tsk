@@ -1,0 +1,79 @@
+//! Dispatch a task to its configured agent profile through Herdr.
+
+mod batch;
+mod caps;
+mod check;
+mod cleanup;
+mod error;
+mod host;
+mod launch;
+mod launcher;
+mod naming;
+pub mod pr;
+mod released;
+mod reply;
+pub mod review;
+pub mod rex;
+mod route;
+mod seam;
+mod system;
+
+#[cfg(all(test, unix))]
+mod perf_tests;
+#[cfg(test)]
+mod tests;
+
+pub use batch::spawn_launches;
+#[cfg(any(test, feature = "test-support"))]
+pub use batch::thread_probe;
+pub use batch::{GitChecks, InspectionBatch, LaunchBatch, ReplyBatch, RepoProbeCache};
+pub use check::{
+    check_task, check_task_again, check_with_host, preview_prompt, EligibleDispatch, PromptPreview,
+};
+pub use cleanup::{
+    clean_planned_with_host, clean_with_host, cleanup_plan, close_orphaned_workspace,
+    inspect_cleanup_cached_with_host, inspect_planned, join_warnings, run_cleanup_job,
+    run_cleanup_row, untouched_workspace, BranchCleanup, BranchDeletion, BranchRetentionReason,
+    CleanupError, CleanupInspection, CleanupJob, CleanupPlanRow, CleanupPreview, CleanupRefs,
+    CleanupResult, CleanupSlot, MergeCheck, MergeVerdict, RemovalBlock, RemovalState,
+    WorkspaceCleanup, WorktreeCleanup, MERGE_CHECK_TIMEOUT,
+};
+pub use error::{
+    AgentNaming, DispatchError, DispatchResult, BOARD_NO_ASSIGNEE, LONG_PATHS_OFF,
+    NEEDS_GIT_PROJECT, NO_ASSIGNEE, NO_HOST, UNSUPPORTED_PLATFORM,
+};
+pub use host::HostKind;
+pub use launch::{
+    commit_launch, commit_launch_with_status, launch_bulk_job, launch_with_host, run_with_host,
+    run_with_host_base, undo_launch, unrecorded, unrecorded_save, LaunchUndo, Launched, Leftover,
+};
+#[doc(hidden)]
+pub use launcher::test_launcher_path;
+pub use launcher::{powershell_launch_line, sh_launch_line};
+pub use naming::{
+    agent_name, agent_naming_command, ensure_platform_supported, name_agent, spawn_agent_naming,
+    spawn_agent_naming_process, workspace_label, DispatchNames, NAME_AGENT_FLAG,
+};
+pub use pr::{MergeError, MergeOutcome, MergeRow, PrLookup, PrLookupError, PrProbe, PullRequest};
+pub use released::{
+    begin_released_launches, land_released, launch_released_with_host, plan_released_with_host,
+    released_message, released_warnings, save_released, save_releasing_planned,
+    save_releasing_with_host, unsaved, Released, ReleasedLaunch, ReleasedStart,
+    NO_LAUNCH_DISPATCH_RUNNING,
+};
+pub use reply::{
+    closing_message, deliver_reply, delivery_message, delivery_text, run_reply_jobs,
+    send_back_text, ClosingMessage, Delivery, ReplyJob, ReplyOutcome,
+};
+pub use review::LabelledPane;
+pub use route::{
+    launch_unavailable, no_launch_message, other_host, owned_elsewhere, start_route,
+    start_route_checked, AgentCheck, StartRoute, NO_LAUNCH_DESK, NO_LAUNCH_NO_HOST,
+};
+pub use seam::{
+    CreatedWorktree, DispatchHost, FoundAgent, HostPlatform, OpenSessionError, PaneAgent,
+    PaneAnchor, PromptError, RenameError, Reuse, RootPaneError,
+};
+pub use system::herdr::HERDR_CALL_TIMEOUT;
+pub(crate) use system::herdr::HERDR_WORKTREE_TIMEOUT;
+pub use system::{SystemDispatchHost, WINDOWS_REMOVAL_TIMEOUT};

@@ -1,0 +1,24 @@
+[package]
+name = "tsk-tui-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[features]
+# Additive test probes only (hit-map counter, mouse capture buffer, click aging, scroll override);
+# never changes default behavior.
+test-support = []
+
+[dependencies]
+tsk-domain.workspace = true
+tsk-store.workspace = true
+tsk-dispatch.workspace = true
+crossterm.workspace = true
+ratatui-core.workspace = true
+serde_json.workspace = true
+unicode-width.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+ratatui-crossterm.workspace = true

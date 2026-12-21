@@ -6,12 +6,16 @@ use std::process::ExitCode;
 use tsk_tui::cli::router::{route, Surface};
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().collect();
-    // Saves and board opens of this binary may start a detached `tsk backup run`.
+    let args = tsk_tui::cli::help_alias(std::env::args().collect());
+    // Saves and board opens of this binary may start a detached `tsk backup run` or release check.
     tsk_tui::backup::enable_background_backups();
+    tsk_tui::update::enable_background_fetch();
     match route(&args, std::env::var(tsk_tui::app::MODE_ENV).ok().as_deref()) {
         Surface::FindBoardPane => find_board_main(false),
         Surface::FindBoardTab => find_board_main(true),
+        // Windows exit codes do not fit `ExitCode`; Herdr gets the child's code unchanged.
+        Surface::OpenBoard => std::process::exit(tsk_tui::board_pane::open_board_main()),
+        Surface::OpenCapture => std::process::exit(tsk_tui::board_pane::open_capture_main()),
         Surface::NameAgent => {
             tsk_tui::dispatch::name_agent(&args[2], &args[3]);
             ExitCode::SUCCESS
@@ -26,11 +30,33 @@ fn main() -> ExitCode {
         }
         Surface::Usage => usage_exit(),
         Surface::Update => update_main(&args),
+        // A data verb's own `--help` opens no store.
+        Surface::Add
+        | Surface::Steps
+        | Surface::Checks
+        | Surface::List
+        | Surface::Watch
+        | Surface::Status
+        | Surface::Reply
+        | Surface::Dispatch
+        | Surface::Clean
+        | Surface::Edit
+        | Surface::Trash
+        | Surface::Backup
+        | Surface::Restore
+        | Surface::Archive
+        | Surface::Unarchive
+        | Surface::Project
+            if tsk_tui::cli::verb_help_requested(&args) =>
+        {
+            headless_main(args)
+        }
         // Verbs that open the store need a home for it; setup, guide and help do not.
         Surface::Add
         | Surface::Steps
         | Surface::Checks
         | Surface::List
+        | Surface::Watch
         | Surface::Status
         | Surface::Reply
         | Surface::Dispatch

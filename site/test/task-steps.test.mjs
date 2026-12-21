@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { TaskSteps } from '../public/task-steps.js';
+import { TaskSteps } from '../src/scripts/task-steps.js';
 const task = () => ({id:'task', status:'started', steps:[{id:'one',text:'original',done:false}]});
 test('canceling a staged rename preserves independent additions and completion',()=>{
  const t=task(), s=new TaskSteps();

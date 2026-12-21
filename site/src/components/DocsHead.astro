@@ -1,13 +1,22 @@
 ---
 import Head from '@astrojs/starlight/components/Head.astro';
 import SharedHead from './SharedHead.astro';
+import fontUrl from '../assets/fonts/jetbrains-mono.woff2?url';
 import {
+  OG_IMAGE,
   serializeJsonLd,
-  SITE,
   slugFromDocsId,
+  techArticleJsonLd,
   twinSource,
   twinUrlForSlug,
 } from '../lib/agent-docs.mjs';
+import { FAVICON_DATA_URI } from '../lib/favicon.mjs';
+
+// Starlight auto-injects `<link rel="shortcut icon" href="/icon-dark.svg">`;
+// strip it so the single inline theme-aware SVG favicon below is the only icon.
+Astro.locals.starlightRoute.head = Astro.locals.starlightRoute.head.filter(
+  (item) => !(item.tag === 'link' && item.attrs?.rel === 'shortcut icon'),
+);
 
 const { entry } = Astro.locals.starlightRoute;
 const isDocsPage = entry.id !== '404' && !entry.id.endsWith('/404');
@@ -15,23 +24,29 @@ const slug = isDocsPage ? slugFromDocsId(entry.id) : '';
 const href = isDocsPage ? twinUrlForSlug(slug) : '';
 const dateModified =
   isDocsPage && entry.filePath ? twinSource(slug, entry.filePath).updatedIso : undefined;
-const techArticle =
-  isDocsPage && dateModified
-    ? {
-        '@context': 'https://schema.org',
-        '@type': 'TechArticle',
-        headline: entry.data.title,
-        description: entry.data.description,
-        dateModified,
-        author: { '@type': 'Organization', name: 'tsk', url: `${SITE}/` },
-        image: `${SITE}/og.png`,
-        isPartOf: { '@type': 'WebSite', url: `${SITE}/` },
-      }
-    : null;
+const techArticle = isDocsPage
+  ? techArticleJsonLd({
+      headline: entry.data.title,
+      description: entry.data.description,
+      dateModified,
+    })
+  : null;
 ---
 
 <Head />
+<link rel="preload" href={fontUrl} as="font" type="font/woff2" crossorigin />
+<link rel="icon" type="image/svg+xml" href={FAVICON_DATA_URI} />
+<meta property="og:image" content={OG_IMAGE} />
+<meta property="og:image:width" content="1200" />
+<meta property="og:image:height" content="630" />
+<meta name="twitter:image" content={OG_IMAGE} />
 <SharedHead />
-<script is:inline src="/github-stars.js" defer></script>
+<script>
+  // `?docs` keeps theme + github-stars inside this entry so neither `/` nor `/docs/*`
+  // pays an extra HTTP round-trip for a ~1 KB shared chunk.
+  import '../scripts/theme.js?docs';
+  import '../scripts/github-stars.js?docs';
+  import '../scripts/docs-copy.js';
+</script>
 {isDocsPage && <link rel="alternate" type="text/markdown" href={href} />}
 {techArticle && <script type="application/ld+json" set:html={serializeJsonLd(techArticle)} />}

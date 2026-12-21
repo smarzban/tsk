@@ -1,42 +1,58 @@
 // @ts-check
 import { defineConfig } from 'astro/config';
+import { rehypeHeadingIds, unified } from '@astrojs/markdown-remark';
 import sitemap from '@astrojs/sitemap';
 import starlight from '@astrojs/starlight';
-import { ExpressiveCodeTheme } from '@astrojs/starlight/expressive-code';
 
+import { optimizeDocs } from './src/integrations/optimize-docs.mjs';
+import { minifyHtmlIntegration } from './src/plugins/minify-html.mjs';
+import { rehypeCodeCopy } from './src/plugins/rehype-code-copy.mjs';
+import { rehypeHeadingAnchors } from './src/plugins/rehype-heading-anchors.mjs';
 import { rehypeKbd } from './src/plugins/rehype-kbd.mjs';
+import { tskMonoTheme, tskMonoTransformer } from './src/plugins/shiki-mono.mjs';
+import { THEME_INIT_SCRIPT } from './src/lib/theme-init.mjs';
 
-// Code blocks stay mono like the landing page: ink, a dimmer ink, and weight. No hue.
-function codeTheme(name, type, palette) {
-  return new ExpressiveCodeTheme({
-    name,
-    type,
-    colors: {
-      'editor.background': palette.bg,
-      'editor.foreground': palette.ink,
-    },
-    tokenColors: [
-      { scope: ['comment', 'punctuation.definition.comment'], settings: { foreground: palette.dim } },
-      { scope: ['string', 'string.quoted', 'punctuation.definition.string'], settings: { foreground: palette.ink2 } },
-      { scope: ['constant.other.option', 'variable.parameter'], settings: { foreground: palette.ink2 } },
-      { scope: ['keyword', 'support.function', 'entity.name.function', 'support.type.property-name'], settings: { foreground: palette.ink, fontStyle: 'bold' } },
-    ],
-  });
-}
-
-const codeDark = codeTheme('tsk-dark', 'dark', { bg: '#171719', ink: '#ebe7dc', ink2: '#aca89e', dim: '#66635c' });
-const codeLight = codeTheme('tsk-light', 'light', { bg: '#faf8f3', ink: '#151517', ink2: '#4d4b46', dim: '#8b887f' });
+const stripUnusedStarlightCss = {
+  name: 'tsk-strip-unused-starlight-css',
+  enforce: 'pre',
+  load(id) {
+    if (id === '\0vite/preload-helper.js') {
+      return 'export const __vitePreload = (fn) => fn();';
+    }
+    if (id.split('?')[0].replaceAll('\\', '/').endsWith('@astrojs/starlight/style/asides.css')) {
+      return '';
+    }
+    return null;
+  },
+};
 
 export default defineConfig({
-  site: 'https://gettsk.sh',
+  site: 'https://www.gettsk.sh',
   // Keep inter-tag whitespace: the landing copy relies on spaces between text and inline tags.
   compressHTML: false,
+  prefetch: false,
+  vite: {
+    plugins: [stripUnusedStarlightCss],
+    build: {
+      // Bundled scripts ship as files, never inline. Vercel's build bakes a per-project
+      // analytics config into one, so an inline copy would not match the CSP hashes in
+      // vercel.json, which cover only the fixed is:inline scripts.
+      assetsInlineLimit: (filePath) => (filePath.endsWith('.js') ? false : undefined),
+    },
+  },
   markdown: {
-    rehypePlugins: [rehypeKbd],
+    processor: unified({
+      rehypePlugins: [rehypeKbd, rehypeCodeCopy, rehypeHeadingIds, rehypeHeadingAnchors],
+    }),
+    shikiConfig: {
+      theme: tskMonoTheme,
+      transformers: [tskMonoTransformer],
+    },
   },
   integrations: [
     sitemap({
       filter: (page) => !page.endsWith('.md'),
+      namespaces: { news: false, xhtml: false, image: false, video: false },
     }),
     starlight({
       title: 'tsk',
@@ -54,37 +70,25 @@ export default defineConfig({
       },
       lastUpdated: true,
       customCss: ['./src/styles/starlight.css'],
-      expressiveCode: {
-        themes: [codeDark, codeLight],
-        useStarlightDarkModeSwitch: true,
-        useStarlightUiThemeColors: false,
-        defaultProps: { wrap: true, preserveIndent: true },
-        styleOverrides: {
-          borderRadius: '4px',
-          borderColor: 'var(--sl-color-gray-5)',
-          codeFontFamily: 'var(--sl-font)',
-          codeFontSize: '0.82rem',
-          codeLineHeight: '1.7',
-          codePaddingBlock: '1rem',
-          codePaddingInline: '1.25rem',
-          frames: {
-            shadowColor: 'transparent',
-            editorBackground: 'var(--sl-color-bg-nav)',
-            terminalBackground: 'var(--sl-color-bg-nav)',
-            inlineButtonForeground: 'var(--sl-color-gray-2)',
-            inlineButtonBackground: 'var(--sl-color-gray-5)',
-            inlineButtonBorder: 'var(--sl-color-gray-5)',
-            tooltipSuccessBackground: 'var(--sl-color-accent)',
-            tooltipSuccessForeground: '#121214',
-          },
-        },
+      expressiveCode: false,
+      markdown: {
+        headingLinks: false,
       },
       components: {
+        Banner: './src/components/Empty.astro',
+        DraftContentNotice: './src/components/Empty.astro',
+        FallbackContentNotice: './src/components/Empty.astro',
+        Footer: './src/components/DocsFooter.astro',
         Head: './src/components/DocsHead.astro',
+        Hero: './src/components/DocsHero.astro',
+        LanguageSelect: './src/components/Empty.astro',
         PageTitle: './src/components/DocsPageTitle.astro',
+        Search: './src/components/DocsSearch.astro',
+        Sidebar: './src/components/DocsSidebar.astro',
         SiteTitle: './src/components/DocsTitle.astro',
-        ThemeSelect: './src/components/ThemeSelect.astro',
         SocialIcons: './src/components/DocsLinks.astro',
+        ThemeProvider: './src/components/Empty.astro',
+        ThemeSelect: './src/components/ThemeSelect.astro',
       },
       sidebar: [
         {
@@ -120,52 +124,11 @@ export default defineConfig({
           // Paint the saved theme before anything renders. Must run before theme.js,
           // whose fallback would otherwise overwrite the saved choice.
           tag: 'script',
-          content: `(function(){var k='tsk-theme';var t=null;try{t=localStorage.getItem(k)||localStorage.getItem('starlight-theme');}catch(e){}if(t!=='light'&&t!=='dark')t='dark';document.documentElement.dataset.theme=t;document.documentElement.style.colorScheme=t;try{localStorage.setItem(k,t);localStorage.setItem('starlight-theme',t);}catch(e){}})();`,
-        },
-        {
-          tag: 'script',
-          attrs: { src: '/theme.js' },
-        },
-        {
-          tag: 'script',
-          attrs: { src: '/docs-copy.js' },
-        },
-        {
-          tag: 'link',
-          attrs: { rel: 'preconnect', href: 'https://fonts.googleapis.com' },
-        },
-        {
-          tag: 'link',
-          attrs: {
-            rel: 'preconnect',
-            href: 'https://fonts.gstatic.com',
-            crossorigin: true,
-          },
-        },
-        {
-          tag: 'link',
-          attrs: {
-            rel: 'stylesheet',
-            href: 'https://fonts.googleapis.com/css2?family=JetBrains+Mono:ital,wght@0,400;0,500;0,700;0,800;1,400&display=swap',
-          },
-        },
-        {
-          tag: 'link',
-          attrs: {
-            rel: 'icon',
-            href: '/icon-dark.svg',
-            type: 'image/svg+xml',
-            media: '(prefers-color-scheme: dark)',
-          },
-        },
-        {
-          tag: 'link',
-          attrs: {
-            rel: 'icon',
-            href: '/icon-light.svg',
-            type: 'image/svg+xml',
-            media: '(prefers-color-scheme: light)',
-          },
+          content: THEME_INIT_SCRIPT.includes("var k='tsk-theme'")
+            ? THEME_INIT_SCRIPT
+            : (() => {
+                throw new Error("theme-init script must declare var k='tsk-theme'");
+              })(),
         },
         {
           tag: 'link',
@@ -189,5 +152,7 @@ export default defineConfig({
         },
       ],
     }),
+    optimizeDocs(),
+    minifyHtmlIntegration(),
   ],
 });
