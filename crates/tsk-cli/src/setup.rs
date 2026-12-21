@@ -649,15 +649,21 @@ fn require_min_herdr(version_output: &str) -> io::Result<()> {
 /// How long one `herdr` or `rex` call during setup may take before setup fails.
 pub(crate) const SETUP_CALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
+fn herdr_command(args: &[&str], config: &Path, xdg_config_home: Option<&OsStr>) -> Command {
+    let mut command = Command::new("herdr");
+    command.args(args).env("HERDR_CONFIG_PATH", config);
+    // Herdr 0.9.5 reads XDG_CONFIG_HOME with std::env::var, so an empty value makes it
+    // use relative ./herdr/plugins.json while tsk treats empty as unset.
+    if xdg_config_home.is_some_and(OsStr::is_empty) {
+        command.env_remove("XDG_CONFIG_HOME");
+    }
+    command
+}
+
 fn herdr(args: &[&str], config: &Path) -> io::Result<String> {
-    let output = crate::process::output(
-        Command::new("herdr")
-            .args(args)
-            .env("HERDR_CONFIG_PATH", config),
-        "herdr",
-        SETUP_CALL_TIMEOUT,
-    )
-    .map_err(error)?;
+    let mut command = herdr_command(args, config, env::var_os("XDG_CONFIG_HOME").as_deref());
+    let output =
+        crate::process::output(&mut command, "herdr", SETUP_CALL_TIMEOUT).map_err(error)?;
     if !output.status.success() {
         // Herdr's stdout and stderr are multi-line by nature (usage dumps, diagnostics).
         // Escape control characters per line here so the text is safe to print; the

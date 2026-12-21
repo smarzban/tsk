@@ -1102,8 +1102,26 @@ fn config_path_precedence_honors_xdg_config_home_on_windows_and_unix() {
     )
     .unwrap_err()
     .to_string();
-    assert!(
-        unix_err.contains("HOME") && unix_err.contains("XDG_CONFIG_HOME"),
-        "{unix_err}"
-    );
+    assert_eq!(unix_err, "HOME or XDG_CONFIG_HOME is required");
+}
+
+#[test]
+fn herdr_command_removes_empty_xdg_config_home_and_keeps_non_empty() {
+    let config = Path::new("herdr/config.toml");
+    let env_for = |xdg: Option<&OsStr>| {
+        let cmd = herdr_command(&["--version"], config, xdg);
+        let envs: BTreeMap<_, _> = cmd.get_envs().collect();
+        assert_eq!(
+            envs.get(OsStr::new("HERDR_CONFIG_PATH")),
+            Some(&Some(config.as_os_str()))
+        );
+        // None: inherited unchanged from parent; Some(None): removed for child.
+        envs.get(OsStr::new("XDG_CONFIG_HOME"))
+            .copied()
+            .map(|v| v.map(OsStr::to_os_string))
+    };
+
+    assert_eq!(env_for(Some(OsStr::new(""))), Some(None));
+    assert_eq!(env_for(Some(OsStr::new("/custom/xdg"))), None);
+    assert_eq!(env_for(None), None);
 }

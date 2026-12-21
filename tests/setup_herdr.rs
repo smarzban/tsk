@@ -200,24 +200,17 @@ fn setup_prefers_xdg_config_home_over_appdata_on_windows() {
     let xdg_config = xdg_dir.join("config.toml");
     fs::write(&xdg_config, bound).unwrap();
 
-    let check = |xdg_value: Option<&std::ffi::OsStr>| {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_tsk"));
-        command
+    let check = |xdg_value: &std::ffi::OsStr| {
+        let output = Command::new(env!("CARGO_BIN_EXE_tsk"))
             .args(["setup", "herdr", "--check"])
             .env("APPDATA", &appdata)
+            .env("XDG_CONFIG_HOME", xdg_value)
             .env_remove("HERDR_CONFIG_PATH")
             .env_remove("USERPROFILE")
             .env_remove("HOME")
-            .stdin(std::process::Stdio::null());
-        match xdg_value {
-            Some(value) => {
-                command.env("XDG_CONFIG_HOME", value);
-            }
-            None => {
-                command.env_remove("XDG_CONFIG_HOME");
-            }
-        }
-        let output = command.output().unwrap();
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
         assert!(
             output.status.success(),
             "{}",
@@ -226,15 +219,15 @@ fn setup_prefers_xdg_config_home_over_appdata_on_windows() {
         String::from_utf8_lossy(&output.stdout).trim().to_string()
     };
 
-    assert_eq!(check(Some(xdg.as_os_str())), "bound");
+    assert_eq!(check(xdg.as_os_str()), "bound");
 
     // Removing the XDG config must report unbound even when APPDATA has a bound config.
     fs::remove_file(&xdg_config).unwrap();
     fs::write(appdata_dir.join("config.toml"), bound).unwrap();
-    assert_eq!(check(Some(xdg.as_os_str())), "unbound");
+    assert_eq!(check(xdg.as_os_str()), "unbound");
 
     // Empty XDG_CONFIG_HOME falls through to APPDATA.
-    assert_eq!(check(Some(std::ffi::OsStr::new(""))), "bound");
+    assert_eq!(check(std::ffi::OsStr::new("")), "bound");
     fs::remove_dir_all(root).unwrap();
 }
 
