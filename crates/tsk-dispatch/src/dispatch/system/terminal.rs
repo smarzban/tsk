@@ -5,14 +5,16 @@ use std::process::Command;
 
 use super::super::{
     host::{self, worktree_path},
+    review::{ReviewPane, ReviewPaneState},
     rex, CreatedWorktree, FoundAgent, OpenSessionError, PaneAgent, PaneAnchor, PromptError,
     RenameError, Reuse, RootPaneError,
 };
 use super::git::system_remove_git_worktree;
 use super::herdr::{
-    created_worktree_from_value, herdr_agent_pane, herdr_agent_pane_labelled, herdr_json,
-    herdr_label_pane, herdr_pane_list, pane_agent_outcome, pane_anchor_of, prompt_outcome,
-    rename_outcome, HERDR_CALL_TIMEOUT, HERDR_LABEL_TIMEOUT, HERDR_WORKTREE_TIMEOUT,
+    created_worktree_from_value, herdr_agent_pane, herdr_agent_pane_labelled, herdr_close_pane,
+    herdr_json, herdr_label_pane, herdr_pane_is_shell, herdr_pane_list, herdr_review_pane_entry,
+    herdr_split_pane_id, pane_agent_outcome, pane_anchor_of, prompt_outcome, rename_outcome,
+    HERDR_CALL_TIMEOUT, HERDR_LABEL_TIMEOUT, HERDR_WORKTREE_TIMEOUT,
 };
 use super::SystemDispatchHost;
 
@@ -231,6 +233,80 @@ impl SystemDispatchHost {
             return rex::label_block(&self.rex, pane_id, label);
         }
         herdr_label_pane(pane_id, label, HERDR_LABEL_TIMEOUT)
+    }
+
+    pub(super) fn labelled_review_pane_impl(
+        &mut self,
+        workspace_id: &str,
+        label: &str,
+    ) -> Result<Option<ReviewPane>, RootPaneError> {
+        if self.rex() {
+            return rex::review_block(&self.rex, workspace_id, label);
+        }
+        let list = herdr_pane_list(workspace_id)?;
+        let Some((pane_id, has_agent, cwd)) = herdr_review_pane_entry(&list, label) else {
+            return Ok(None);
+        };
+        let state = if has_agent || !herdr_pane_is_shell(&pane_id) {
+            ReviewPaneState::Busy
+        } else {
+            ReviewPaneState::Shell { cwd }
+        };
+        Ok(Some(ReviewPane { pane_id, state }))
+    }
+
+    pub(super) fn open_review_pane_beside_impl(
+        &mut self,
+        workspace_id: &str,
+        builder_agent: Option<&str>,
+        label: &str,
+        cwd: &Path,
+        command: Option<&[String]>,
+    ) -> Result<String, RootPaneError> {
+        if self.rex() {
+            let command = command.ok_or_else(|| {
+                RootPaneError::Failed("rex reviewer launch requires a command".into())
+            })?;
+            return rex::open_review_block(
+                &self.rex,
+                workspace_id,
+                builder_agent,
+                label,
+                cwd,
+                command,
+            );
+        }
+        let list = herdr_pane_list(workspace_id)?;
+        let (anchor, _) = herdr_agent_pane_labelled(&list, builder_agent).ok_or_else(|| {
+            RootPaneError::WorkspaceGone(format!(
+                "herdr workspace {workspace_id} has no builder pane"
+            ))
+        })?;
+        let output = crate::process::output(
+            Command::new("herdr")
+                .args(["pane", "split", &anchor, "--direction", "right", "--cwd"])
+                .arg(cwd)
+                .arg("--no-focus"),
+            "herdr",
+            HERDR_CALL_TIMEOUT,
+        )
+        .map_err(RootPaneError::Failed)?;
+        let value = herdr_json(output).map_err(RootPaneError::Failed)?;
+        let pane_id = herdr_split_pane_id(&value).ok_or_else(|| {
+            RootPaneError::Failed("herdr pane split response is missing pane_id".into())
+        })?;
+        if let Err(error) = herdr_label_pane(&pane_id, label, HERDR_LABEL_TIMEOUT) {
+            let _ = herdr_close_pane(&pane_id);
+            return Err(RootPaneError::Failed(error));
+        }
+        Ok(pane_id)
+    }
+
+    pub(super) fn close_review_pane_impl(&mut self, pane_id: &str) -> Result<(), String> {
+        if self.rex() {
+            return rex::close_block(&self.rex, pane_id);
+        }
+        herdr_close_pane(pane_id)
     }
 
     pub(super) fn pane_anchor_impl(&mut self, pane_id: &str) -> Result<PaneAnchor, String> {

@@ -1,9 +1,13 @@
 pub(super) mod bulk;
 pub(super) mod replies;
+pub(super) mod review;
 pub(super) mod start;
 
 pub use bulk::{land_bulk_dispatch_with_host, open_bulk_dispatch_card};
 pub(in crate::app) use replies::ClosingSummary;
+pub(in crate::app) use review::{
+    land_review_launch, launch_reviewer_from_board, REVIEW_LAUNCH_RUNNING,
+};
 
 use crate::agents::AgentProfiles;
 use crate::dispatch::{self, DispatchError, DispatchHost, DispatchResult, HostKind};

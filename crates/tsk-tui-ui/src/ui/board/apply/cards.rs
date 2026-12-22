@@ -164,6 +164,10 @@ pub(super) fn apply_cards_and_steps(
             // Host work and its one durable save are owned by the application boundary.
             return Ok(ArmResult::Handled(IntentOutcome::None));
         }
+        BoardIntent::LaunchReviewer => {
+            // Host work (zero store mutation) is owned by the application boundary.
+            return Ok(ArmResult::Handled(IntentOutcome::None));
+        }
         BoardIntent::ConfirmCleanup | BoardIntent::KeepCleanup | BoardIntent::MergeCleanup => {
             // Cleanup host work and completion persistence are owned by the app boundary.
             return Ok(ArmResult::Handled(IntentOutcome::None));

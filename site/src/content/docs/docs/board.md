@@ -235,7 +235,7 @@ Press `r` on a blocked or review row to reply, or give feedback, right under it.
 You can unblock a dispatched task whose agent still runs, or send its review back. Once that is saved, tsk sends your answers to the agent:
 
 - An unblock sends every reply you left on the block, oldest first: `[tsk T12 unblocked] <your reply>`. With no reply of yours, a start sends the bare tag and a return to ready sends nothing.
-- A send-back sends every feedback entry of the round, then the failed checks: `[tsk T12 sent back] <feedback> Failed checks: <check>; <check>`.
+- A send-back sends every unsent feedback entry and reviewer reply of the round, then the failed checks: `[tsk T12 sent back] <feedback> Failed checks: <check>; <check>` ([send back](/docs/dispatch/#send-back)).
 
 Two or more entries are numbered, one per line. Each reply goes out once: one already sent with [`tsk reply --send`](/docs/cli/#reply) is skipped. Saving a reply without unblocking sends nothing.
 

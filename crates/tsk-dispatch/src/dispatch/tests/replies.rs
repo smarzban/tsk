@@ -27,6 +27,107 @@ fn send_back_text_numbers_several_entries() {
     assert_eq!(send_back_text(&[], &[]), None);
 }
 
+#[test]
+fn closing_message_forwards_reviewer_findings_and_skips_builder_replies() {
+    use crate::domain::{
+        Check, CheckState, DomainState, HumanStatus, ProvenanceOrigin, ReviewDraft, TaskScope,
+        OWNER,
+    };
+    let mut state = DomainState::new();
+    let id = state
+        .create(
+            "feature",
+            None,
+            TaskScope::Global,
+            ProvenanceOrigin::Manual,
+            None,
+        )
+        .expect("create");
+    state.assign(id, Some("claude".into())).expect("assign");
+    state
+        .review(
+            id,
+            ReviewDraft {
+                checks: vec![Check {
+                    text: "tests pass".into(),
+                    state: CheckState::Open,
+                }],
+                ..ReviewDraft::default()
+            },
+            "claude",
+        )
+        .expect("review");
+    state.set_check(id, 0, CheckState::Failed).expect("fail");
+    state
+        .reply(id, "file.rs:10 off by one", "pi")
+        .expect("reviewer reply");
+    state
+        .reply(id, "builder note", "claude")
+        .expect("builder reply");
+    state
+        .reply(id, "already sent", OWNER)
+        .expect("sent owner reply");
+    state
+        .reply(id, "deleted finding", OWNER)
+        .expect("deleted owner reply");
+    let key = state.get(id).expect("task").block.as_ref().unwrap().key();
+    assert!(
+        state
+            .mark_reply_sent(id, &key, 2, "already sent")
+            .expect("mark sent"),
+        "owner reply should be marked sent"
+    );
+    state.delete_reply(id, 3).expect("delete reply");
+    // Reviewer findings alone (no owner text) still send back with failed checks.
+    state
+        .set_status(id, HumanStatus::Started)
+        .expect("send back");
+    let task = state.get(id).expect("task");
+    let msg = closing_message(task).expect("closing message");
+    assert_eq!(msg.label, "sent back");
+    assert_eq!(msg.entries, 1);
+    assert_eq!(msg.noun, "feedback");
+    assert_eq!(
+        msg.text.as_deref(),
+        Some("@pi: file.rs:10 off by one Failed checks: tests pass")
+    );
+
+    // Owner + reviewer entries are numbered in chronological order without builder echoes.
+    let mut state2 = DomainState::new();
+    let id2 = state2
+        .create(
+            "feature",
+            None,
+            TaskScope::Global,
+            ProvenanceOrigin::Manual,
+            None,
+        )
+        .expect("create");
+    state2.assign(id2, Some("claude".into())).expect("assign");
+    state2
+        .review(id2, ReviewDraft::default(), "claude")
+        .expect("review");
+    state2
+        .reply(id2, "first finding", "pi")
+        .expect("reviewer reply");
+    state2
+        .reply(id2, "should not echo", "claude")
+        .expect("builder reply");
+    state2
+        .reply(id2, "fix both please", OWNER)
+        .expect("owner reply");
+    state2
+        .set_status(id2, HumanStatus::Started)
+        .expect("send back");
+    let msg2 = closing_message(state2.get(id2).expect("task")).expect("closing message");
+    assert_eq!(msg2.entries, 2);
+    assert_eq!(msg2.noun, "2 feedback entries");
+    assert_eq!(
+        msg2.text.as_deref(),
+        Some("1. @pi: first finding\n2. fix both please")
+    );
+}
+
 mod herdr_outcome_tests {
     use super::{pane_agent_outcome, prompt_outcome, PaneAgent, PromptError};
 

@@ -467,6 +467,9 @@ fn section_action_keys(
     }
     keys.push(if review { "r feedback" } else { "r reply" }.to_string());
     if review {
+        if let Some(reviewer) = crate::ui::board::block::review_launch_agent(task) {
+            keys.push(format!("ctrl+w launch @{reviewer}"));
+        }
         keys.push("ctrl+s send back".to_string());
         keys.push("ctrl+d approve".to_string());
     } else if block_wait(task, model.snapshot.tasks()) == Some(BlockWait::You) {

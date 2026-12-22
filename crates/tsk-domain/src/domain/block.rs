@@ -434,6 +434,31 @@ impl Block {
             .collect()
     }
 
+    /// Live, unsent entries to forward when a review round is sent back, oldest first.
+    ///
+    /// Includes your entries as written and entries from anyone other than `builder`
+    /// (such as a reviewer agent or another person) prefixed with `@<author>: `.
+    /// Deleted, already-sent, blank, and `builder`'s own replies are skipped.
+    pub fn send_back_entries(&self, builder: Option<&str>) -> Vec<String> {
+        self.replies
+            .iter()
+            .filter(|reply| !reply.deleted && !reply.sent)
+            .filter_map(|reply| {
+                let text = reply.text.trim();
+                if text.is_empty() {
+                    return None;
+                }
+                if reply.is_owner() {
+                    Some(text.to_string())
+                } else if Some(reply.by.as_str()) != builder {
+                    Some(format!("@{}: {text}", reply.by))
+                } else {
+                    None
+                }
+            })
+            .collect()
+    }
+
     /// The last reply that was not deleted.
     pub fn last_reply(&self) -> Option<&Reply> {
         self.replies.iter().rev().find(|reply| !reply.deleted)
@@ -695,6 +720,47 @@ mod tests {
             reply(OWNER, "second", false),
         ];
         assert_eq!(block.owner_entries(), ["first", "second"]);
+    }
+
+    #[test]
+    fn send_back_entries_include_owner_and_reviewer_skip_builder_deleted_and_sent() {
+        let at = std::time::SystemTime::UNIX_EPOCH;
+        let reply = |by: &str, text: &str, deleted: bool, sent: bool| Reply {
+            by: by.into(),
+            at,
+            text: text.into(),
+            edited: false,
+            deleted,
+            sent,
+        };
+        let mut block = Block::open_review(ReviewDraft::default(), "builder", at, 1);
+        block.replies = vec![
+            reply("pi", "  missing check on empty input  ", false, false),
+            reply("builder", "my own note", false, false),
+            reply("pi", "deleted finding", true, false),
+            reply("pi", "already sent", false, true),
+            reply(OWNER, "  please fix both  ", false, false),
+            reply("sam", "also check docs", false, false),
+            reply("pi", "   ", false, false),
+        ];
+        assert_eq!(
+            block.send_back_entries(Some("builder")),
+            vec![
+                "@pi: missing check on empty input",
+                "please fix both",
+                "@sam: also check docs",
+            ]
+        );
+        // Without an agent builder assignee, non-owner entries are forwarded too.
+        assert_eq!(
+            block.send_back_entries(None),
+            vec![
+                "@pi: missing check on empty input",
+                "@builder: my own note",
+                "please fix both",
+                "@sam: also check docs",
+            ]
+        );
     }
 
     #[test]

@@ -271,6 +271,12 @@ fn help_bindings() -> Vec<HelpBinding> {
         ),
         help_binding(
             HelpGroup::TaskActions,
+            "ctrl+w (review)",
+            "launch waiting-on agent as reviewer",
+            "review launch agent pane",
+        ),
+        help_binding(
+            HelpGroup::TaskActions,
             "enter (check)",
             "cycle check: open → passed → failed",
             "review check pass fail",

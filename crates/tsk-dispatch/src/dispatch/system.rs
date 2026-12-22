@@ -23,6 +23,7 @@ use super::{
     launcher::{launcher_file_name, launcher_stem},
     pr,
     reply::ReplyJob,
+    review::{ReviewLaunchJob, ReviewLaunchRequest, ReviewPane},
     rex, CreatedWorktree, DispatchHost, FoundAgent, HostKind, HostPlatform, MergeRow,
     OpenSessionError, PaneAgent, PaneAnchor, PrLookup, PrProbe, PromptError, PullRequest,
     RenameError, Reuse, RootPaneError,
@@ -399,6 +400,29 @@ impl DispatchHost for SystemDispatchHost {
         self.label_pane_impl(pane_id, label)
     }
 
+    fn labelled_review_pane(
+        &mut self,
+        workspace_id: &str,
+        label: &str,
+    ) -> Result<Option<ReviewPane>, RootPaneError> {
+        self.labelled_review_pane_impl(workspace_id, label)
+    }
+
+    fn open_review_pane_beside(
+        &mut self,
+        workspace_id: &str,
+        builder_agent: Option<&str>,
+        label: &str,
+        cwd: &Path,
+        command: Option<&[String]>,
+    ) -> Result<String, RootPaneError> {
+        self.open_review_pane_beside_impl(workspace_id, builder_agent, label, cwd, command)
+    }
+
+    fn close_review_pane(&mut self, pane_id: &str) -> Result<(), String> {
+        self.close_review_pane_impl(pane_id)
+    }
+
     fn pane_anchor(&mut self, pane_id: &str) -> Result<PaneAnchor, String> {
         self.pane_anchor_impl(pane_id)
     }
@@ -536,5 +560,9 @@ impl DispatchHost for SystemDispatchHost {
 
     fn begin_replies(&mut self, jobs: Vec<ReplyJob>) -> ReplyBatch {
         self.begin_replies_impl(jobs)
+    }
+
+    fn begin_review_launch(&mut self, request: ReviewLaunchRequest) -> ReviewLaunchJob {
+        self.begin_review_launch_impl(request)
     }
 }

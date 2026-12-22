@@ -36,7 +36,8 @@ use std::time::Duration;
 use serde_json::{json, Value};
 
 use super::{
-    CreatedWorktree, FoundAgent, OpenSessionError, PaneAgent, PromptError, Reuse, RootPaneError,
+    CreatedWorktree, FoundAgent, OpenSessionError, PaneAgent, PromptError, Reuse, ReviewPane,
+    ReviewPaneState, RootPaneError,
 };
 
 /// Rex's exit status for a target that does not exist (`session target … not found`).
@@ -309,6 +310,100 @@ pub fn add_block(
         Ok(new_block) => Ok(pane_id(session, &new_block)),
         Err(Split::Refused(error) | Split::Unreadable(error)) => Err(error),
     }
+}
+
+/// Close only `pane` (`<session>/<block>`), leaving its tab and other blocks untouched.
+pub fn close_block(program: &Path, pane: &str) -> Result<(), String> {
+    let (session, block) = split_pane(pane)?;
+    if !is_session_id(session) || session.starts_with(PENDING_PREFIX) {
+        return Err(format!("{session} is not a Rex session"));
+    }
+    let request = json!({"session_id": session, "block_id": block}).to_string();
+    rex_json(rex(program, &["api", "call", "block.close", &request])?).map(drop)
+}
+
+/// Look up a reviewer block labelled exactly `label` in the recorded workspace `workspace_id`,
+/// reporting whether it is busy, at a bare shell (with its cwd if known), or exited.
+pub fn review_block(
+    program: &Path,
+    workspace_id: &str,
+    label: &str,
+) -> Result<Option<ReviewPane>, RootPaneError> {
+    if workspace_id.starts_with(PENDING_PREFIX) {
+        return Err(RootPaneError::WorkspaceGone(format!(
+            "rex tab for {workspace_id} never opened"
+        )));
+    }
+    let at = workspace(workspace_id)?;
+    let (session, blocks) = workspace_blocks(program, at)
+        .map_err(RootPaneError::Failed)?
+        .ok_or_else(|| RootPaneError::WorkspaceGone(format!("rex {} not found", described(at))))?;
+    let Some(entry) = blocks.iter().find(|block| label_of(block) == Some(label)) else {
+        return Ok(None);
+    };
+    let Some(block_id) = entry.get("block_id").and_then(Value::as_str) else {
+        return Err(RootPaneError::Failed(format!(
+            "rex block ls gave no id for {label}"
+        )));
+    };
+    let pane = pane_id(&session, block_id);
+    let state = match pane_program(program, &pane) {
+        Err(RootPaneError::WorkspaceGone(_)) => return Ok(None),
+        Err(error) => return Err(error),
+        Ok(BlockProgram::Busy { .. }) => ReviewPaneState::Busy,
+        Ok(BlockProgram::Exited) => ReviewPaneState::Exited,
+        Ok(BlockProgram::Shell { cwd }) => ReviewPaneState::Shell {
+            cwd: cwd.map(std::path::PathBuf::from),
+        },
+    };
+    Ok(Some(ReviewPane {
+        pane_id: pane,
+        state,
+    }))
+}
+
+/// Open a reviewer block labelled `label` running `command` in `cwd`, beside the builder's
+/// block (else the first block in that tab). Returns `WorkspaceGone` when the tab is closed
+/// or empty.
+pub fn open_review_block(
+    program: &Path,
+    workspace_id: &str,
+    builder_agent: Option<&str>,
+    label: &str,
+    cwd: &Path,
+    command: &[String],
+) -> Result<String, RootPaneError> {
+    if workspace_id.starts_with(PENDING_PREFIX) {
+        return Err(RootPaneError::WorkspaceGone(format!(
+            "rex tab for {workspace_id} never opened"
+        )));
+    }
+    let at = workspace(workspace_id)?;
+    let (session, blocks) = workspace_blocks(program, at)
+        .map_err(RootPaneError::Failed)?
+        .ok_or_else(|| RootPaneError::WorkspaceGone(format!("rex {} not found", described(at))))?;
+    let anchor_entry = builder_agent
+        .and_then(|agent| blocks.iter().find(|block| label_of(block) == Some(agent)))
+        .or_else(|| {
+            blocks
+                .iter()
+                .find(|block| label_of(block).is_some_and(is_agent_label))
+        })
+        .or_else(|| blocks.first())
+        .ok_or_else(|| {
+            RootPaneError::WorkspaceGone(format!(
+                "rex {} {workspace_id} has no blocks",
+                noun(workspace_id)
+            ))
+        })?;
+    let anchor_block = anchor_entry
+        .get("block_id")
+        .and_then(Value::as_str)
+        .ok_or_else(|| {
+            RootPaneError::Failed(format!("rex block ls gave no id in {workspace_id}"))
+        })?;
+    let anchor = pane_id(&session, anchor_block);
+    add_block(program, &anchor, label, cwd, command).map_err(RootPaneError::Failed)
 }
 
 /// The PATH entries of this process, for [`window_request`].
@@ -1229,14 +1324,7 @@ fn same_worktree_dir(cwd: &str, worktree: &Path) -> bool {
 }
 
 fn same_worktree_dir_on(cwd: &str, worktree: &Path, windows: bool) -> bool {
-    let canonical = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-    let (cwd, worktree) = (canonical(Path::new(cwd)), canonical(worktree));
-    if windows {
-        super::system::git::normalize_windows_path(&cwd.to_string_lossy())
-            == super::system::git::normalize_windows_path(&worktree.to_string_lossy())
-    } else {
-        cwd == worktree
-    }
+    super::review::same_worktree_dir_on(Path::new(cwd), worktree, windows)
 }
 
 /// Where a relaunch runs the agent in the recorded tab (or legacy session) `workspace_id`: its

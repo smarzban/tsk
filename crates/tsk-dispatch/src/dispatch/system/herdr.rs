@@ -90,6 +90,8 @@ pub(in crate::dispatch) fn herdr_agent_pane(list: &Value, agent: Option<&str>) -
 }
 
 /// [`herdr_agent_pane`], with the label the list gives that pane (`None` for none or empty).
+/// The fallback skips reviewer panes (`review-t<n>-<profile>`) so a closed builder pane never
+/// makes `start_route` or `dispatch again` confuse an open reviewer for the builder.
 pub(in crate::dispatch) fn herdr_agent_pane_labelled(
     list: &Value,
     agent: Option<&str>,
@@ -100,12 +102,89 @@ pub(in crate::dispatch) fn herdr_agent_pane_labelled(
     }
     let found = agent
         .and_then(|agent| panes.iter().find(|pane| label(pane) == Some(agent)))
-        .or_else(|| panes.first())?;
+        .or_else(|| {
+            panes
+                .iter()
+                .find(|pane| !label(pane).is_some_and(super::super::review::is_review_label))
+        })?;
     let pane = found.get("pane_id")?.as_str()?.to_string();
     let label = label(found)
         .filter(|label| !label.is_empty())
         .map(str::to_string);
     Some((pane, label))
+}
+
+/// Find the pane in a `herdr pane list` answer labelled exactly `label`, returning
+/// `(pane_id, has_agent, cwd)`.
+pub(in crate::dispatch) fn herdr_review_pane_entry(
+    list: &Value,
+    label: &str,
+) -> Option<(String, bool, Option<PathBuf>)> {
+    let panes = list.pointer("/result/panes")?.as_array()?;
+    let found = panes
+        .iter()
+        .find(|pane| pane.get("label").and_then(Value::as_str) == Some(label))?;
+    let pane_id = found.get("pane_id")?.as_str()?.to_string();
+    let has_agent = found
+        .get("agent")
+        .and_then(Value::as_str)
+        .is_some_and(|agent| !agent.is_empty());
+    let non_empty = |field: &str| {
+        found
+            .get(field)
+            .and_then(Value::as_str)
+            .filter(|text| !text.is_empty())
+    };
+    let cwd = non_empty("foreground_cwd")
+        .or_else(|| non_empty("cwd"))
+        .map(PathBuf::from);
+    Some((pane_id, has_agent, cwd))
+}
+
+/// Whether a `herdr pane process-info` answer positively confirms a bare shell is in the
+/// foreground (`foreground_process_group_id == shell_pid`, both present). Unreadable or missing
+/// fields return `false` so callers treat the pane conservatively as busy.
+pub(in crate::dispatch) fn herdr_process_info_is_shell(value: &Value) -> bool {
+    let Some(info) = value.pointer("/result/process_info") else {
+        return false;
+    };
+    let fg = info
+        .get("foreground_process_group_id")
+        .and_then(Value::as_u64);
+    let shell = info.get("shell_pid").and_then(Value::as_u64);
+    matches!((fg, shell), (Some(fg), Some(shell)) if fg == shell)
+}
+
+/// Extract the new pane's id from a `herdr pane split` answer (`result.pane.pane_id`).
+pub(in crate::dispatch) fn herdr_split_pane_id(value: &Value) -> Option<String> {
+    value
+        .pointer("/result/pane/pane_id")
+        .and_then(Value::as_str)
+        .filter(|pane_id| !pane_id.is_empty())
+        .map(str::to_string)
+}
+
+/// `herdr pane process-info --pane <pane_id>`: returns `true` only when Herdr positively
+/// confirms the pane holds a bare shell.
+pub(super) fn herdr_pane_is_shell(pane_id: &str) -> bool {
+    let Ok(output) = crate::process::output(
+        Command::new("herdr").args(["pane", "process-info", "--pane", pane_id]),
+        "herdr",
+        HERDR_CALL_TIMEOUT,
+    ) else {
+        return false;
+    };
+    herdr_json(output).is_ok_and(|value| herdr_process_info_is_shell(&value))
+}
+
+/// `herdr pane close <pane_id>`.
+pub(super) fn herdr_close_pane(pane_id: &str) -> Result<(), String> {
+    let output = crate::process::output(
+        Command::new("herdr").args(["pane", "close", pane_id]),
+        "herdr",
+        HERDR_CALL_TIMEOUT,
+    )?;
+    herdr_json(output).map(drop)
 }
 
 /// How long a pane label waits on Herdr before giving up: it is best effort.

@@ -17,6 +17,7 @@ use super::{
     launcher::unwritten_launcher,
     pr,
     reply::{run_reply_jobs, ReplyJob},
+    review::{launch_reviewer_with_host, ReviewLaunchJob, ReviewLaunchRequest, ReviewPane},
     HostKind, MergeRow, PrLookup, PrLookupError, PrProbe, PullRequest,
 };
 
@@ -417,6 +418,36 @@ pub trait DispatchHost {
     fn label_pane(&mut self, _pane_id: &str, _label: &str) -> Result<(), String> {
         Ok(())
     }
+    /// Look up an existing reviewer pane or block labelled `label` in `workspace_id`, and
+    /// report whether it is busy, at a bare shell (with its cwd if known), or exited.
+    fn labelled_review_pane(
+        &mut self,
+        _workspace_id: &str,
+        _label: &str,
+    ) -> Result<Option<ReviewPane>, RootPaneError> {
+        Err(RootPaneError::Failed(
+            "this host cannot look up reviewer panes".into(),
+        ))
+    }
+    /// Open a reviewer pane or block labelled `label` beside `builder_agent`'s pane (or a
+    /// fallback pane in `workspace_id`), in `cwd`, running `command` directly when the host
+    /// launches as a command (Rex). Returns the new pane id.
+    fn open_review_pane_beside(
+        &mut self,
+        _workspace_id: &str,
+        _builder_agent: Option<&str>,
+        _label: &str,
+        _cwd: &Path,
+        _command: Option<&[String]>,
+    ) -> Result<String, RootPaneError> {
+        Err(RootPaneError::Failed(
+            "this host cannot open a reviewer pane".into(),
+        ))
+    }
+    /// Close only the reviewer pane or block `pane_id` (used to roll back a failed launch).
+    fn close_review_pane(&mut self, _pane_id: &str) -> Result<(), String> {
+        Err("this host cannot close a reviewer pane".into())
+    }
     /// The label and working directory of `pane_id`. Hosts that keep neither answer an empty
     /// anchor, which never lets [`deliver_reply`] rename an unnamed agent.
     fn pane_anchor(&mut self, _pane_id: &str) -> Result<PaneAnchor, String> {
@@ -626,5 +657,21 @@ pub trait DispatchHost {
         let batch = ReplyBatch::default();
         batch.finish(run_reply_jobs(&jobs, self));
         batch
+    }
+    /// Launch a reviewer off the event loop where the host can. The default runs inline before
+    /// returning so inline test hosts land synchronously.
+    fn begin_review_launch(&mut self, request: ReviewLaunchRequest) -> ReviewLaunchJob
+    where
+        Self: Sized,
+    {
+        let job = ReviewLaunchJob::default();
+        job.finish(launch_reviewer_with_host(
+            &request.task,
+            &request.profiles,
+            request.project_archived,
+            request.host_kind,
+            self,
+        ));
+        job
     }
 }

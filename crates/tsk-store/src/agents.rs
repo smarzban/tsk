@@ -741,7 +741,18 @@ impl AgentProfile {
         .filter(|layer| !layer.trim().is_empty())
         .collect::<Vec<_>>()
         .join("\n\n");
-        let prompt = render_template(&template, context, on);
+        self.render_with_prompt(&template, context, on)
+    }
+
+    /// Substitute this profile's `command` and `env` with an explicit prompt template and `{on}`
+    /// value, ignoring `[agent]`, `[project]`, and `[dispatch]` prompt and `prompt_append`.
+    pub fn render_with_prompt(
+        &self,
+        template: &str,
+        context: &RenderContext<'_>,
+        on: &str,
+    ) -> RenderedLaunch {
+        let prompt = render_template(template, context, on);
         let mut argv = self
             .command
             .iter()

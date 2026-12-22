@@ -268,23 +268,32 @@ pub fn closing_message(task: &Task) -> Option<ClosingMessage> {
         return None;
     }
     let record = task.past_blocks.last()?;
-    let entries = record.owner_entries();
-    let count = entries.len();
-    let counted = |one: &str, many: &str| match count {
-        0 | 1 => one.to_string(),
-        count => format!("{count} {many}"),
-    };
     if record.is_review() {
-        (record.resolution == Some(crate::domain::Resolution::SentBack)).then(|| ClosingMessage {
-            label: "sent back",
-            noun: counted("feedback", "feedback entries"),
-            text: send_back_text(&entries, &record.failed_checks()),
-            entries: count,
+        (record.resolution == Some(crate::domain::Resolution::SentBack)).then(|| {
+            let entries = record.send_back_entries(task.agent_assignee());
+            let refs: Vec<&str> = entries.iter().map(String::as_str).collect();
+            let count = entries.len();
+            let noun = match count {
+                0 | 1 => "feedback".to_string(),
+                count => format!("{count} feedback entries"),
+            };
+            ClosingMessage {
+                label: "sent back",
+                noun,
+                text: send_back_text(&refs, &record.failed_checks()),
+                entries: count,
+            }
         })
     } else {
+        let entries = record.owner_entries();
+        let count = entries.len();
+        let noun = match count {
+            0 | 1 => "reply".to_string(),
+            count => format!("{count} replies"),
+        };
         matches!(task.status, HumanStatus::Started | HumanStatus::Ready).then(|| ClosingMessage {
             label: "unblocked",
-            noun: counted("reply", "replies"),
+            noun,
             text: numbered_entries(&entries),
             entries: count,
         })

@@ -33,6 +33,8 @@ pub enum WorkerEvent {
     Merge,
     /// A reply or closing message sent to a running agent.
     Reply,
+    /// A reviewer launch finished (or failed).
+    ReviewLaunch,
     /// The release check finished.
     UpdateCheck,
 }

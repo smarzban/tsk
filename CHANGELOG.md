@@ -26,6 +26,7 @@ first added in the same Unreleased section is not an entry: edit that entry inst
 - `tsk watch --once` waits until a task matching `list`'s filters changes, then prints it; a 240-second default timeout prints `timeout` ([watch](https://gettsk.sh/docs/cli/#watch)).
 - Rex on Windows: `tsk setup rex`, dispatch, relaunch, replies, and cleanup work with Rex ([Add to Rex](https://gettsk.sh/docs/install/#add-to-rex)).
 - `[dispatch]` accepts `prompt` and `prompt_append`, and `[project."<path>"]` accepts `prompt` and `worktrees` to override worktree location and prompt defaults ([storage](https://gettsk.sh/docs/storage/#prompt-and-placeholders)).
+- Task page: press `ctrl+w` on a review waiting on an agent profile to launch it as an independent reviewer in Herdr or Rex ([task page](https://gettsk.sh/docs/task-page/#launch-a-reviewer)).
 
 ### Changed
 
@@ -42,6 +43,7 @@ first added in the same Unreleased section is not an entry: edit that entry inst
 - `tsk dispatch` refuses person assignees with `assignee-not-agent` instead of `no-assignee`, and `--compact` keeps `assignee_kind` for named people other than `you` ([CLI](https://gettsk.sh/docs/cli/#list)).
 - `tsk dispatch --show-prompt` prints a `worktree:` line noting `[project]` or `[dispatch]` `worktrees`, `tsk help dispatch` names both, and inside-project refusals name the checkout path ([worktree location](https://gettsk.sh/docs/storage/#worktree-location)).
 - Default dispatch prompt step 4 lets appended prompt lines override opening a pull request ([storage](https://gettsk.sh/docs/storage/#prompt-and-placeholders)).
+- Sending a review back forwards unsent reviewer replies alongside your feedback and failed checks, leaving the builder's own replies out ([dispatch](https://gettsk.sh/docs/dispatch/#send-back)).
 
 ### Fixed
 

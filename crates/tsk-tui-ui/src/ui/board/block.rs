@@ -734,6 +734,25 @@ pub(super) fn page_section_open(model: &BoardModel) -> bool {
     page_block_task(model).is_some()
 }
 
+/// Whether the page shows an open REVIEW section (view mode, no edit session).
+pub(super) fn page_review_open(model: &BoardModel) -> bool {
+    page_block_task(model).is_some_and(|task| task.block.as_ref().is_some_and(Block::is_review))
+}
+
+/// The waiting-on agent profile when `task` is in review with an active (uncleaned) dispatch:
+/// `ctrl+w` can launch that profile as an independent reviewer.
+pub(crate) fn review_launch_agent(task: &Task) -> Option<&str> {
+    if task.status != HumanStatus::Review
+        || task.dispatch.as_ref().is_none_or(|record| record.cleaned)
+    {
+        return None;
+    }
+    match task.block.as_ref().filter(|block| block.is_review())?.on {
+        BlockOn::Agent(ref name) => Some(name.as_str()),
+        _ => None,
+    }
+}
+
 /// The review checks in page order: the checks shown in place, then the ones folded under their
 /// `N passed` line. The page's frozen fold decides which fold; without one for this round, the
 /// passed checks do (a fresh paint).

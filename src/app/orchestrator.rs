@@ -29,8 +29,8 @@ use crate::app::dispatch_flow::start::{
     approve_review, ask_before_starting_waiting, open_relaunch_card, route_board_start,
 };
 use crate::app::dispatch_flow::{
-    dispatch_running, report_released, run_board_dispatch, save_releasing, start_plain_and_save,
-    with_released,
+    dispatch_running, launch_reviewer_from_board, report_released, run_board_dispatch,
+    save_releasing, start_plain_and_save, with_released, REVIEW_LAUNCH_RUNNING,
 };
 use crate::app::persistence::{
     apply_board_intent_presenting_rejection, board_rejection_message, fail_board_save,
@@ -170,6 +170,11 @@ pub(in crate::app) fn handle_board_intent_with_host(
             "{} · quit when it finishes",
             dispatch_running(model)
         ));
+        return Ok(false);
+    }
+    // Quitting mid-launch could interrupt a reviewer pane mid-setup.
+    if quit_requested && model.review_launch_running() {
+        model.set_message(format!("{REVIEW_LAUNCH_RUNNING} · quit when it finishes"));
         return Ok(false);
     }
     // A running cleanup finishes its git and Herdr steps before the board exits (bounded), so
@@ -466,6 +471,11 @@ pub(in crate::app) fn handle_board_intent_with_host(
             host,
             name_agent,
         );
+        return Ok(false);
+    }
+
+    if intent == BoardIntent::LaunchReviewer && !save_recovery.is_pending() {
+        launch_reviewer_from_board(store, model, host_kind, host, name_agent)?;
         return Ok(false);
     }
 

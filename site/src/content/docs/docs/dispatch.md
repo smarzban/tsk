@@ -135,6 +135,14 @@ A task dispatched with an older tsk has no pane name until tsk next sends it som
 herdr agent rename <pane id> t12-claude
 ```
 
+### Send back
+
+When you send a review round back, tsk forwards every unsent entry from you and any reviewer to the running builder agent, in order.
+
+- Reviewer replies carry their author prefix, such as `@pi: missing check on empty input`.
+- Your entries are sent as written, followed by any failed checks.
+- Deleted entries, entries already sent, and the builder's own replies are skipped.
+
 ## Base branch
 
 A dispatch starts from the task's base branch, or from the repository's default branch (`origin/HEAD`) when none is set. It never starts from whatever your board or terminal has checked out.

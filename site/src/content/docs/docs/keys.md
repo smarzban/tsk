@@ -146,6 +146,7 @@ On a blocked page or a review:
 | Reply to the block, or give feedback on the review | `r` |
 | Reply with option N, prefilled | `1`…`9`, or `Enter` on the option |
 | Unblock, or send the review back, with nothing typed | `ctrl+s` |
+| Launch the waiting-on agent profile as a reviewer | `ctrl+w` |
 | Approve the review | `ctrl+d` |
 | Change who it [waits on](/docs/task-page/#waiting-on) | `w`, or `Enter` on the top line |
 | Cycle the selected check: open → passed → failed → open | `Enter` |

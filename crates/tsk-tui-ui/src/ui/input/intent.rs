@@ -338,6 +338,9 @@ pub enum BoardIntent {
     PrimaryVerb,
     /// Palette-only explicit relaunch of an existing dispatch.
     DispatchAgain,
+    /// Task page `ctrl+w` on an open review round: launch the waiting-on agent profile as an
+    /// independent reviewer in the task's worktree.
+    LaunchReviewer,
     /// Cleanup modal choices. y removes safely, n completes only, Esc cancels both.
     ConfirmCleanup,
     KeepCleanup,

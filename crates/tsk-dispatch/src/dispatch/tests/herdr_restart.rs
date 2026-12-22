@@ -231,6 +231,73 @@ mod herdr_restart_tests {
     }
 
     #[test]
+    fn herdr_agent_pane_labelled_never_falls_back_to_review_pane() {
+        let only_reviewer = serde_json::json!({"result": {"panes": [
+            {"pane_id": "w1:p2", "label": "review-t12-pi"},
+        ]}});
+        assert_eq!(
+            herdr_agent_pane_labelled(&only_reviewer, Some("t12-claude")),
+            None
+        );
+        assert_eq!(herdr_agent_pane_labelled(&only_reviewer, None), None);
+
+        let reviewer_first_then_unlabelled = serde_json::json!({"result": {"panes": [
+            {"pane_id": "w1:p2", "label": "review-t12-pi"},
+            {"pane_id": "w1:p1", "label": ""},
+        ]}});
+        assert_eq!(
+            herdr_agent_pane_labelled(&reviewer_first_then_unlabelled, Some("t12-claude")),
+            Some(("w1:p1".into(), None))
+        );
+    }
+
+    #[test]
+    fn herdr_review_pane_helpers_read_protocol_22_shapes() {
+        use super::super::super::system::herdr::{
+            herdr_process_info_is_shell, herdr_review_pane_entry, herdr_split_pane_id,
+        };
+        let list = serde_json::json!({"result": {"panes": [
+            {"pane_id": "w1:p1", "label": "t12-claude", "agent": "claude", "cwd": "/w"},
+            {"pane_id": "w1:p2", "label": "review-t12-pi", "cwd": "/w", "foreground_cwd": "/w/sub"},
+            {"pane_id": "w1:p3", "label": "review-t12-codex", "agent": "codex", "cwd": ""},
+        ]}});
+        assert_eq!(
+            herdr_review_pane_entry(&list, "review-t12-pi"),
+            Some(("w1:p2".into(), false, Some(PathBuf::from("/w/sub"))))
+        );
+        assert_eq!(
+            herdr_review_pane_entry(&list, "review-t12-codex"),
+            Some(("w1:p3".into(), true, None))
+        );
+        assert_eq!(herdr_review_pane_entry(&list, "review-t12-missing"), None);
+
+        assert!(herdr_process_info_is_shell(&serde_json::json!({
+            "result": {"type": "pane_process_info", "process_info": {
+                "pane_id": "w1:p2", "shell_pid": 123, "foreground_process_group_id": 123
+            }}
+        })));
+        assert!(!herdr_process_info_is_shell(&serde_json::json!({
+            "result": {"type": "pane_process_info", "process_info": {
+                "pane_id": "w1:p2", "shell_pid": 123, "foreground_process_group_id": 456
+            }}
+        })));
+        assert!(!herdr_process_info_is_shell(&serde_json::json!({
+            "result": {"type": "pane_process_info", "process_info": {
+                "pane_id": "w1:p2", "shell_pid": null, "foreground_process_group_id": null
+            }}
+        })));
+        assert!(!herdr_process_info_is_shell(&serde_json::json!({})));
+
+        assert_eq!(
+            herdr_split_pane_id(&serde_json::json!({
+                "result": {"type": "pane_info", "pane": {"pane_id": "w1:p9"}}
+            })),
+            Some("w1:p9".into())
+        );
+        assert_eq!(herdr_split_pane_id(&serde_json::json!({})), None);
+    }
+
+    #[test]
     fn an_unnamed_agent_in_its_labelled_pane_inside_the_worktree_is_named_again_then_sent() {
         let scratch = Scratch::new();
         let task = dispatched(&scratch.worktree(), AgentHost::Herdr);

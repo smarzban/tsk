@@ -18,7 +18,7 @@ use crate::domain::Dispatch;
 use super::{
     BranchDeletion, CleanupInspection, CreatedWorktree, DispatchHost, FoundAgent, HostKind,
     HostPlatform, MergeCheck, OpenSessionError, PaneAgent, PaneAnchor, PrLookup, PromptError,
-    PullRequest, RemovalBlock, RemovalState, RenameError, Reuse, RootPaneError,
+    PullRequest, RemovalBlock, RemovalState, RenameError, Reuse, ReviewPane, RootPaneError,
 };
 
 macro_rules! capability_view_trait_items {
@@ -196,6 +196,20 @@ capability_view! {
         agent: Option<&str>,
     ) -> Result<FoundAgent, RootPaneError>;
     fn label_pane(&mut self, _pane_id: &str, _label: &str) -> Result<(), String>;
+    fn labelled_review_pane(
+        &mut self,
+        _workspace_id: &str,
+        _label: &str,
+    ) -> Result<Option<ReviewPane>, RootPaneError>;
+    fn open_review_pane_beside(
+        &mut self,
+        _workspace_id: &str,
+        _builder_agent: Option<&str>,
+        _label: &str,
+        _cwd: &Path,
+        _command: Option<&[String]>,
+    ) -> Result<String, RootPaneError>;
+    fn close_review_pane(&mut self, _pane_id: &str) -> Result<(), String>;
     fn pane_anchor(&mut self, _pane_id: &str) -> Result<PaneAnchor, String>;
     fn rename_agent(&mut self, _pane_id: &str, _name: &str) -> Result<(), RenameError>;
     fn run_in_pane(&mut self, pane_id: &str, command: &str) -> Result<(), String>;

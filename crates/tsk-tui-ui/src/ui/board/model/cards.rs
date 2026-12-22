@@ -557,6 +557,19 @@ impl BoardModel {
         super::super::block::page_section_open(self)
     }
 
+    /// Whether the task page shows an open REVIEW section (view mode, no edit session).
+    pub fn page_review_open(&self) -> bool {
+        super::super::block::page_review_open(self)
+    }
+
+    /// The task bound to the open task page, if any.
+    pub fn page_task_id(&self) -> Option<Uuid> {
+        self.form
+            .as_ref()
+            .filter(|form| form.is_task())
+            .and_then(BoardForm::task_id)
+    }
+
     /// Open the empty reply (feedback) box on the page's BLOCKED or REVIEW section.
     pub fn open_page_reply_box(&mut self) -> bool {
         super::super::block::begin_reply(self, "", None)
