@@ -2552,6 +2552,10 @@ fn review_launch_slot_is_shared_with_focused_project_preview() {
     )
     .expect("launch from preview");
     assert!(
+        model.input_target_mut().review_launch_running(),
+        "preview seat sees running launch"
+    );
+    assert!(
         model.review_launch_running(),
         "outer board sees running launch"
     );
@@ -2559,6 +2563,25 @@ fn review_launch_slot_is_shared_with_focused_project_preview() {
     assert_eq!(
         model.input_target_mut().message(),
         Some("launching @pi to review T1…")
+    );
+
+    // Pressing ctrl+w again from the preview seat refuses without spawning a duplicate.
+    handle_board_intent_with_host(
+        &temp.store,
+        &mut domain,
+        &mut model,
+        BoardIntent::LaunchReviewer,
+        &mut recovery,
+        false,
+        HostKind::Herdr,
+        &mut host,
+        &mut |naming| named.push(naming),
+    )
+    .expect("duplicate launch from preview");
+    assert_eq!(host.requests.len(), 1);
+    assert_eq!(
+        model.input_target_mut().message(),
+        Some("a reviewer launch is already running")
     );
 
     // Quitting the outer board waits while the preview-triggered launch runs.
@@ -2599,6 +2622,7 @@ fn review_launch_slot_is_shared_with_focused_project_preview() {
     )
     .expect("land launch");
     assert!(!model.review_launch_running());
+    assert!(!model.input_target_mut().review_launch_running());
     assert_eq!(
         model.input_target_mut().message(),
         Some("launched @pi to review T1 (review-t1-pi)")

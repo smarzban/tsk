@@ -4,8 +4,10 @@
 //! runs in its own labelled pane or block (`review-t<n>-<profile>`) with a distinct launcher
 //! file so it never collides with the builder's pane, agent label, or launcher script.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use crate::agents::{AgentProfile, AgentProfiles, RenderContext};
 use crate::domain::{AgentHost, BlockOn, Dispatch, HumanStatus, Task, TaskScope};
@@ -18,11 +20,16 @@ use super::{
     AgentNaming, DispatchError, DispatchHost, HostKind, HostPlatform, RootPaneError,
 };
 
+/// How long a launcher file still sitting on disk blocks shell reuse before being treated as
+/// stale (matches agent-detection timeout so a failed login shell never locks out retry).
+pub(super) const LAUNCHER_PENDING_WINDOW: Duration = super::system::AGENT_DETECTION_TIMEOUT;
+
 /// The pane or block label given to a launched reviewer, e.g. `review-t12-pi`.
-/// Clean, dot-free names up to 32 characters stay verbatim. When sanitization (`.` → `-`) or
-/// truncation (>32 characters) is needed, a deterministic 6-hex-character FNV-1a suffix keeps
-/// distinct profile names from colliding while staying valid for Herdr pane labels and
-/// `herdr agent rename`.
+/// Clean, dot-free names up to 32 characters stay verbatim (no `_`). When sanitization
+/// (`.` → `-`) or truncation (>32 characters) is needed, a deterministic 6-hex-character
+/// FNV-1a suffix is appended after `_`. Because tsk profile names never contain `_`, hashed
+/// labels are disjoint from every verbatim profile name while staying valid for Herdr pane
+/// labels and `herdr agent rename`.
 /// Never matches [`super::rex::is_agent_label`] (`t<digits>-<profile>`).
 pub fn review_label(number: u64, reviewer: &str) -> String {
     const MAX: usize = 32;
@@ -30,22 +37,20 @@ pub fn review_label(number: u64, reviewer: &str) -> String {
     if raw.len() <= MAX && !reviewer.contains('.') {
         return raw;
     }
-    let hex = short_hash_hex(reviewer);
+    let hash = short_hash_hex(reviewer);
     let prefix = format!("review-t{number}-");
-    let suffix = format!("-{hex}");
-    let room = MAX.saturating_sub(prefix.len() + suffix.len());
-    let profile: String = reviewer.replace('.', "-").chars().take(room).collect();
-    let trimmed = profile.trim_end_matches('-');
-    if trimmed.is_empty() {
-        let fallback = format!("review-t{number}-{hex}");
-        if fallback.len() <= MAX {
-            fallback
-        } else {
-            format!("review-t{number}").chars().take(MAX).collect()
+    let suffix = format!("_{hash}");
+    if prefix.len() + suffix.len() < MAX {
+        let room = MAX - prefix.len() - suffix.len();
+        let profile: String = reviewer.replace('.', "-").chars().take(room).collect();
+        let trimmed = profile.trim_end_matches('-');
+        if !trimmed.is_empty() {
+            return format!("{prefix}{trimmed}{suffix}");
         }
-    } else {
-        format!("{prefix}{trimmed}{suffix}")
     }
+    let head = format!("review-t{number}_");
+    let keep = MAX.saturating_sub(head.len()).min(hash.len());
+    format!("{head}{}", &hash[..keep])
 }
 
 fn short_hash_hex(input: &str) -> String {
@@ -57,20 +62,17 @@ fn short_hash_hex(input: &str) -> String {
     format!("{:06x}", hash & 0x00ff_ffff)
 }
 
-/// Whether `label` has the shape [`review_label`] produces: `review-t<digits>-<non-empty>` or
-/// `review-t<digits>` (when sanitization or truncation leaves no room for a suffix).
+/// Whether `label` has the shape [`review_label`] produces: `review-t<digits>-<non-empty>`,
+/// `review-t<digits>_<non-empty>`, or `review-t<digits>`.
 pub fn is_review_label(label: &str) -> bool {
     let Some(rest) = label.strip_prefix("review-t") else {
         return false;
     };
-    match rest.split_once('-') {
-        Some((number, profile)) => {
-            !number.is_empty()
-                && number.bytes().all(|byte| byte.is_ascii_digit())
-                && !profile.is_empty()
-        }
-        None => !rest.is_empty() && rest.bytes().all(|byte| byte.is_ascii_digit()),
-    }
+    let Some(sep) = rest.find(['-', '_']) else {
+        return !rest.is_empty() && rest.bytes().all(|byte| byte.is_ascii_digit());
+    };
+    let (number, profile) = (&rest[..sep], &rest[sep + 1..]);
+    !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit()) && !profile.is_empty()
 }
 
 /// Launcher key for a reviewer launch: double-hyphen delimiter separates `session` from
@@ -141,8 +143,24 @@ pub struct ReviewLaunchRequest {
     pub task: Task,
     pub profiles: AgentProfiles,
     pub project_archived: bool,
+    pub archived_projects: BTreeSet<String>,
     pub host_kind: HostKind,
     pub reviewer: String,
+}
+
+/// Check whether `request`'s project is archived, including canonical/symlink path equivalence.
+/// Runs off the board event loop inside `begin_review_launch` so the UI never calls
+/// `fs::canonicalize`.
+pub(crate) fn request_project_archived(request: &ReviewLaunchRequest) -> bool {
+    request.project_archived
+        || matches!(
+            &request.task.scope,
+            TaskScope::Project { path }
+                if request
+                    .archived_projects
+                    .iter()
+                    .any(|stored| crate::scope::paths_equivalent(stored, path))
+        )
 }
 
 /// Outcome of a completed reviewer launch.
@@ -196,6 +214,7 @@ pub enum ReviewLaunchError {
     WorktreeMissing(String),
     WorkspaceGone(String),
     AlreadyRunning(String),
+    Starting(String),
     CloseToRelaunch(String),
     PaneMoved(String),
     UnsupportedPlatform(String),
@@ -227,6 +246,11 @@ impl ReviewLaunchError {
             Self::WorktreeMissing(path) => format!("T{number}'s worktree {path} is missing"),
             Self::WorkspaceGone(reason) => reason.clone(),
             Self::AlreadyRunning(label) => format!("reviewer {label} is already running"),
+            Self::Starting(label) => {
+                format!(
+                    "reviewer {label} is still starting; wait a moment or close the pane to relaunch"
+                )
+            }
             Self::CloseToRelaunch(label) => {
                 format!("reviewer pane {label} is still open; close it to relaunch")
             }
@@ -437,6 +461,9 @@ pub fn launch_reviewer_with_host(
         None
     };
 
+    // Snapshot pending state BEFORE inspecting the pane to seal the TOCTOU window where the
+    // launcher deletes itself and starts the agent while `labelled_review_pane` runs.
+    let pending_before = host.launcher_pending(&launcher_key);
     let existing = host.labelled_review_pane(&eligible.record.session, &label)?;
     match existing {
         Some(ReviewPane {
@@ -451,14 +478,14 @@ pub fn launch_reviewer_with_host(
             pane_id,
             state: ReviewPaneState::Shell { cwd },
         }) => {
+            if pending_before || host.launcher_pending(&launcher_key) {
+                return Err(ReviewLaunchError::Starting(label));
+            }
             if !cwd
                 .as_deref()
                 .is_some_and(|dir| same_worktree_dir(dir, worktree, platform))
             {
                 return Err(ReviewLaunchError::PaneMoved(label));
-            }
-            if host.launcher_exists(&launcher_key) {
-                return Err(ReviewLaunchError::AlreadyRunning(label));
             }
             let line = write_review_launch_line(
                 host,

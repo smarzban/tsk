@@ -88,6 +88,19 @@ pub(in crate::dispatch) fn restore_checked_aside(worktree: &Path) -> Result<(), 
     Ok(())
 }
 
+/// Whether a launcher file's `modified` time falls inside the pending-startup `window`
+/// (treating future timestamps from clock skew as pending so a fresh launch is never doubled).
+pub(in crate::dispatch) fn is_pending_mtime(
+    modified: std::time::SystemTime,
+    now: std::time::SystemTime,
+    window: Duration,
+) -> bool {
+    match now.duration_since(modified) {
+        Ok(age) => age < window,
+        Err(_) => true,
+    }
+}
+
 impl SystemDispatchHost {
     pub(super) fn pull_request_impl(&mut self, project: &Path, branch: &str) -> PrLookup {
         let noted = self
@@ -222,9 +235,18 @@ impl SystemDispatchHost {
         Ok(path)
     }
 
-    pub(super) fn launcher_exists_impl(&self, workspace_id: &str) -> bool {
-        self.launcher_file(workspace_id)
-            .is_ok_and(|path| path.exists())
+    pub(super) fn launcher_pending_impl(&self, workspace_id: &str) -> bool {
+        let Ok(path) = self.launcher_file(workspace_id) else {
+            return false;
+        };
+        let Ok(modified) = std::fs::metadata(&path).and_then(|meta| meta.modified()) else {
+            return false;
+        };
+        is_pending_mtime(
+            modified,
+            std::time::SystemTime::now(),
+            super::super::review::LAUNCHER_PENDING_WINDOW,
+        )
     }
 
     pub(super) fn remove_launcher_impl(&mut self, workspace_id: &str) {

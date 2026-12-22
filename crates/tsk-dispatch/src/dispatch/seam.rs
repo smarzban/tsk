@@ -510,8 +510,8 @@ pub trait DispatchHost {
     fn write_launcher(&mut self, workspace_id: &str, _script: &str) -> Result<PathBuf, String> {
         unwritten_launcher(workspace_id)
     }
-    /// Whether the launcher file for `workspace_id` still sits on disk waiting to execute.
-    fn launcher_exists(&self, _workspace_id: &str) -> bool {
+    /// Whether a fresh launcher file for `workspace_id` still sits on disk waiting to execute.
+    fn launcher_pending(&self, _workspace_id: &str) -> bool {
         false
     }
     /// Delete a launcher the agent never ran (a launched one deletes itself). Best effort.
@@ -669,10 +669,11 @@ pub trait DispatchHost {
         Self: Sized,
     {
         let job = ReviewLaunchJob::default();
+        let project_archived = super::review::request_project_archived(&request);
         job.finish(launch_reviewer_with_host(
             &request.task,
             &request.profiles,
-            request.project_archived,
+            project_archived,
             request.host_kind,
             self,
         ));

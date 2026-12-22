@@ -210,10 +210,11 @@ impl SystemDispatchHost {
         std::thread::spawn(move || {
             // A panicking launch still settles, or quit would wait on it forever.
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let project_archived = super::super::review::request_project_archived(&request);
                 launch_reviewer_with_host(
                     &request.task,
                     &request.profiles,
-                    request.project_archived,
+                    project_archived,
                     request.host_kind,
                     &mut host,
                 )

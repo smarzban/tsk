@@ -67,7 +67,8 @@ struct ReviewHost {
     replace_result: Option<Result<(String, Option<String>), String>>,
     fail_write: Option<String>,
     fail_run: Option<String>,
-    launcher_exists: bool,
+    launcher_pending: std::cell::Cell<bool>,
+    clear_pending_on_lookup: bool,
     launchers: Vec<(String, String)>,
     removed_launchers: Vec<String>,
     opened: Vec<OpenedPane>,
@@ -144,8 +145,8 @@ impl DispatchHost for ReviewHost {
             .push((workspace_id.to_string(), script.to_string()));
         Ok(path)
     }
-    fn launcher_exists(&self, _: &str) -> bool {
-        self.launcher_exists
+    fn launcher_pending(&self, _: &str) -> bool {
+        self.launcher_pending.get()
     }
     fn remove_launcher(&mut self, workspace_id: &str) {
         self.order.push("remove_launcher");
@@ -166,6 +167,9 @@ impl DispatchHost for ReviewHost {
         _: &str,
         _: &str,
     ) -> Result<Option<ReviewPane>, RootPaneError> {
+        if self.clear_pending_on_lookup {
+            self.launcher_pending.set(false);
+        }
         self.existing_pane.clone().unwrap_or(Ok(None))
     }
     fn open_review_pane_beside(
@@ -272,29 +276,40 @@ fn review_task(worktree: &Path, host: AgentHost, on: BlockOn) -> Task {
 #[test]
 fn review_labels_never_collide_with_builder_labels() {
     assert_eq!(review_label(12, "pi"), "review-t12-pi");
+    assert!(!review_label(12, "pi").contains('_'));
     assert_eq!(
         review_label(12, "review-strict"),
         "review-t12-review-strict"
     );
-    assert_ne!(
-        review_label(12, "review.strict"),
-        review_label(12, "review-strict")
-    );
+    assert!(!review_label(12, "review-strict").contains('_'));
+
+    let dotted = review_label(12, "review.strict");
+    assert!(dotted.contains('_'), "{dotted}");
+    assert_ne!(dotted, review_label(12, "review-strict"));
+    let (_, hex) = dotted.split_once('_').expect("underscore hash");
+    assert_eq!(hex.len(), 6, "{dotted}");
+    assert_ne!(dotted, review_label(12, &format!("review-strict-{hex}")));
+
     assert_ne!(
         review_label(12, "very-long-reviewer-profile-name-alpha"),
         review_label(12, "very-long-reviewer-profile-name-beta")
     );
     assert!(is_review_label("review-t12-pi"));
     assert!(is_review_label("review-t1234-review-strict"));
+    assert!(is_review_label("review-t12-review-strict_abcdef"));
+    assert!(is_review_label("review-t18446744073709551615_abc"));
     assert!(is_review_label("review-t12"));
     assert!(!is_review_label("t12-pi"));
     assert!(!is_review_label("review-t-pi"));
     assert!(!is_review_label("review-t12-"));
+    assert!(!is_review_label("review-t12_"));
     assert!(!is_review_label("review-tx-pi"));
+    assert!(!is_review_label("review-tx_abc"));
     assert!(!rex::is_agent_label("review-t12-pi"));
+    assert!(!rex::is_agent_label("review-t12_abc"));
     assert!(!rex::is_agent_label("review-t12"));
 
-    // Dotted and over-32-character profiles stay valid, <= 32 chars, without `.` or trailing `-`.
+    // Dotted and over-32-character profiles stay valid, <= 32 chars, with `_`, no `.` or trailing `-`.
     for (num, name) in [
         (12, "review.strict"),
         (12, "very.long.reviewer.profile.name.exceeding.cap"),
@@ -303,6 +318,7 @@ fn review_labels_never_collide_with_builder_labels() {
         (12, "12345678901234567890.extra"),
         (12, "...---..."),
         (u64::MAX, "pi"),
+        (u64::MAX, "codex"),
         (u64::MAX, "..."),
     ] {
         let label = review_label(num, name);
@@ -312,10 +328,16 @@ fn review_labels_never_collide_with_builder_labels() {
         assert!(is_review_label(&label), "{num} {name} -> {label:?}");
         assert!(!rex::is_agent_label(&label), "{num} {name} -> {label:?}");
     }
-    assert_eq!(
-        review_label(u64::MAX, "pi"),
-        "review-t18446744073709551615-pi"
-    );
+    // Short dot-free u64::MAX stays verbatim (31 chars <= 32); longer names keep distinct `_<hex>` suffixes.
+    let max_pi = review_label(u64::MAX, "pi");
+    let max_codex = review_label(u64::MAX, "codex");
+    let max_gemini = review_label(u64::MAX, "gemini");
+    assert_eq!(max_pi, "review-t18446744073709551615-pi");
+    assert!(max_codex.contains('_'), "{max_codex}");
+    assert!(max_gemini.contains('_'), "{max_gemini}");
+    assert_ne!(max_codex, max_gemini);
+    assert_ne!(max_pi, max_codex);
+    assert_ne!(max_pi, max_gemini);
 }
 
 #[test]
@@ -990,16 +1012,106 @@ fn shell_reuse_refuses_when_pending_launcher_exists() {
                 cwd: Some(wt.path().to_path_buf()),
             },
         }))),
-        launcher_exists: true,
+        launcher_pending: std::cell::Cell::new(true),
         ..ReviewHost::default()
     };
     assert_eq!(
         launch_reviewer_with_host(&task, &profs, false, HostKind::Herdr, &mut host),
-        Err(ReviewLaunchError::AlreadyRunning("review-t1-pi".into()))
+        Err(ReviewLaunchError::Starting("review-t1-pi".into()))
     );
     assert!(host.launchers.is_empty());
     assert!(host.runs.is_empty());
     assert!(host.opened.is_empty());
+
+    // TOCTOU case: launcher was pending before `labelled_review_pane` and cleared during it.
+    let mut toctou = ReviewHost {
+        existing_pane: Some(Ok(Some(ReviewPane {
+            pane_id: "w9:p7".into(),
+            state: ReviewPaneState::Shell {
+                cwd: Some(wt.path().to_path_buf()),
+            },
+        }))),
+        launcher_pending: std::cell::Cell::new(true),
+        clear_pending_on_lookup: true,
+        ..ReviewHost::default()
+    };
+    assert_eq!(
+        launch_reviewer_with_host(&task, &profs, false, HostKind::Herdr, &mut toctou),
+        Err(ReviewLaunchError::Starting("review-t1-pi".into()))
+    );
+    assert!(!toctou.launcher_pending.get());
+    assert!(toctou.launchers.is_empty());
+    assert!(toctou.runs.is_empty());
+}
+
+#[test]
+fn stale_launcher_mtime_is_not_pending_and_rex_windows_stays_unconfirmed() {
+    use std::time::Duration;
+
+    use super::super::review::LAUNCHER_PENDING_WINDOW;
+    use super::super::system::platform::is_pending_mtime;
+
+    let now = SystemTime::UNIX_EPOCH + Duration::from_secs(100);
+    // Fresh and future-skewed timestamps are still pending; >= window is stale.
+    assert!(is_pending_mtime(
+        now - Duration::from_secs(5),
+        now,
+        LAUNCHER_PENDING_WINDOW
+    ));
+    assert!(is_pending_mtime(
+        now + Duration::from_secs(2),
+        now,
+        LAUNCHER_PENDING_WINDOW
+    ));
+    assert!(!is_pending_mtime(
+        now - LAUNCHER_PENDING_WINDOW,
+        now,
+        LAUNCHER_PENDING_WINDOW
+    ));
+    assert!(!is_pending_mtime(
+        now - LAUNCHER_PENDING_WINDOW - Duration::from_secs(1),
+        now,
+        LAUNCHER_PENDING_WINDOW
+    ));
+
+    // Rex on Windows cannot tell a launching powershell.exe from a bare prompt.
+    assert_eq!(
+        rex::rex_review_pane_state(
+            rex::BlockProgram::Shell {
+                cwd: Some("/wt".into())
+            },
+            true
+        ),
+        ReviewPaneState::Unconfirmed
+    );
+    assert_eq!(
+        rex::rex_review_pane_state(
+            rex::BlockProgram::Shell {
+                cwd: Some("/wt".into())
+            },
+            false
+        ),
+        ReviewPaneState::Shell {
+            cwd: Some(PathBuf::from("/wt"))
+        }
+    );
+    assert_eq!(
+        rex::rex_review_pane_state(rex::BlockProgram::Exited, true),
+        ReviewPaneState::Exited
+    );
+    assert_eq!(
+        rex::rex_review_pane_state(rex::BlockProgram::Exited, false),
+        ReviewPaneState::Exited
+    );
+    assert_eq!(
+        rex::rex_review_pane_state(
+            rex::BlockProgram::Busy {
+                process: "pi".into()
+            },
+            true
+        ),
+        ReviewPaneState::Busy
+    );
 }
 
 #[test]

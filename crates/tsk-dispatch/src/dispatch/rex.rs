@@ -374,16 +374,29 @@ fn review_block_once(
             return review_block_once(program, workspace_id, label, true);
         }
         Err(error) => return Err(error),
-        Ok(BlockProgram::Busy { .. }) => ReviewPaneState::Busy,
-        Ok(BlockProgram::Exited) => ReviewPaneState::Exited,
-        Ok(BlockProgram::Shell { cwd }) => ReviewPaneState::Shell {
-            cwd: cwd.map(std::path::PathBuf::from),
-        },
+        Ok(program) => rex_review_pane_state(program, cfg!(windows)),
     };
     Ok(Some(ReviewPane {
         pane_id: pane,
         state,
     }))
+}
+
+/// Classify a Rex reviewer block's process report. On Windows, `leftover_program` cannot tell
+/// a running `powershell.exe -File <launcher.ps1>` (after `Remove-Item $PSCommandPath`) from a
+/// bare PowerShell prompt, so a `Shell` report stays [`ReviewPaneState::Unconfirmed`].
+pub(in crate::dispatch) fn rex_review_pane_state(
+    program: BlockProgram,
+    windows: bool,
+) -> ReviewPaneState {
+    match program {
+        BlockProgram::Busy { .. } => ReviewPaneState::Busy,
+        BlockProgram::Exited => ReviewPaneState::Exited,
+        BlockProgram::Shell { .. } if windows => ReviewPaneState::Unconfirmed,
+        BlockProgram::Shell { cwd } => ReviewPaneState::Shell {
+            cwd: cwd.map(std::path::PathBuf::from),
+        },
+    }
 }
 
 /// Open a reviewer block labelled `label` running `command` in `cwd`, beside the builder's

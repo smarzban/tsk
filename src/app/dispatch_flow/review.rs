@@ -25,7 +25,7 @@ pub(in crate::app) fn launch_reviewer_from_board(
     host: &mut impl DispatchHost,
     name_agent: &mut dyn FnMut(dispatch::AgentNaming),
 ) -> io::Result<()> {
-    if model.review_launch_running() {
+    if model.input_target_mut().review_launch_running() {
         model
             .input_target_mut()
             .set_message(REVIEW_LAUNCH_ALREADY_RUNNING);
@@ -69,9 +69,11 @@ pub(in crate::app) fn launch_reviewer_from_board(
             return Ok(());
         }
     };
+    // Pure in-memory exact check on the event loop; canonical symlink matching runs on the worker.
+    let archived_projects = baseline.archived_projects();
     let project_archived = match &task.scope {
         TaskScope::Global => false,
-        TaskScope::Project { path } => baseline.is_project_archived(path),
+        TaskScope::Project { path } => archived_projects.contains(path),
     };
     let eligible = match dispatch::check_review_launch(task, &profiles, project_archived, host_kind)
     {
@@ -86,6 +88,7 @@ pub(in crate::app) fn launch_reviewer_from_board(
         task: task.clone(),
         profiles,
         project_archived,
+        archived_projects,
         host_kind,
         reviewer: eligible.reviewer.clone(),
     };
@@ -94,11 +97,13 @@ pub(in crate::app) fn launch_reviewer_from_board(
         eligible.reviewer, eligible.number
     ));
     let job = host.begin_review_launch(request);
-    model.begin_review_launch(ReviewLaunchRun {
-        number: eligible.number,
-        reviewer: eligible.reviewer,
-        job,
-    });
+    model
+        .input_target_mut()
+        .begin_review_launch(ReviewLaunchRun {
+            number: eligible.number,
+            reviewer: eligible.reviewer,
+            job,
+        });
     // Inline test hosts finish inside `begin_review_launch`: land them right away.
     land_review_launch(model, name_agent);
     Ok(())

@@ -493,8 +493,8 @@ impl DispatchHost for SystemDispatchHost {
         self.write_launcher_impl(workspace_id, script)
     }
 
-    fn launcher_exists(&self, workspace_id: &str) -> bool {
-        self.launcher_exists_impl(workspace_id)
+    fn launcher_pending(&self, workspace_id: &str) -> bool {
+        self.launcher_pending_impl(workspace_id)
     }
 
     fn remove_launcher(&mut self, workspace_id: &str) {
