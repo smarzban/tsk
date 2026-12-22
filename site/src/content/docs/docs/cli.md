@@ -671,7 +671,7 @@ tsk artifacts <task> remove <n> [--json] [--compact] [--state-dir <dir>]
 | `add` | `added <n> …`, `labeled <n> …`, or `unchanged <n> …` | Yes: a target already attached is never added twice |
 | `remove` | `removed <n> …` | No: the ones after it move up |
 
-- The target is an `http://` or `https://` URL without spaces, or an absolute path. Anything else refuses with `invalid-artifact`.
+- The target is an `http://` or `https://` URL with a host and no spaces, or an absolute path on this computer. Anything else refuses with `invalid-artifact`, network shares such as `\\server\share` included.
 - `<n>` is the artifact's position, from 1, as the list prints it.
 - Adding a target again with a new `--label` changes its label.
 - A target or label is at most 4 KB.

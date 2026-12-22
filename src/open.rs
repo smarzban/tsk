@@ -6,10 +6,11 @@
 
 use std::fmt;
 use std::io;
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 
-use crate::domain::validate_target;
+use crate::domain::{is_http_url, validate_target};
 
 /// Which opener a system has.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,6 +56,7 @@ impl Opener {
             open_with(
                 Platform::current(),
                 |name| std::env::var_os(name).is_some_and(|value| !value.is_empty()),
+                |path| path.exists(),
                 target,
                 spawn_detached,
             )
@@ -68,10 +70,12 @@ impl Opener {
 }
 
 /// Build the opener's argv for `target` and hand it to `spawn`. `env_set` says whether an
-/// environment variable has a value.
+/// environment variable has a value, and `path_exists` whether a local file is there: the
+/// opener runs detached, so nothing would report a missing one afterwards.
 pub fn open_with(
     platform: Platform,
     env_set: impl Fn(&str) -> bool,
+    path_exists: impl Fn(&Path) -> bool,
     target: &str,
     spawn: impl FnOnce(&str, &[&str]) -> io::Result<()>,
 ) -> Result<(), String> {
@@ -80,6 +84,9 @@ pub fn open_with(
     let target =
         validate_target(target).map_err(|error| format!("could not open {target}: {error}"))?;
     let target = target.as_str();
+    if !is_http_url(target) && !path_exists(Path::new(target)) {
+        return Err(format!("could not open {target}: file does not exist"));
+    }
     let (program, args): (&str, Vec<&str>) = match platform {
         Platform::Mac => ("open", vec![target]),
         Platform::Windows => ("rundll32", vec!["url.dll,FileProtocolHandler", target]),
@@ -137,6 +144,7 @@ mod tests {
         open_with(
             platform,
             |name| display == Some(name),
+            |path| panic!("probed {path:?}"),
             target,
             |program, args| {
                 seen.borrow_mut().push(program.to_string());
@@ -173,9 +181,17 @@ mod tests {
 
     #[test]
     fn a_target_that_is_not_a_url_or_absolute_path_never_reaches_the_opener() {
-        for target in ["-a Calculator", "notes.md", "file:///etc/hosts", ""] {
+        for target in [
+            "-a Calculator",
+            "notes.md",
+            "file:///etc/hosts",
+            r"\\server\share\a.txt",
+            "//server/share/a.txt",
+            "",
+        ] {
             let refusal = open_with(
                 Platform::Mac,
+                |_| true,
                 |_| true,
                 target,
                 |_, _| panic!("{target:?} was opened"),
@@ -186,9 +202,44 @@ mod tests {
     }
 
     #[test]
+    fn a_missing_file_is_refused_before_anything_starts_and_a_url_is_never_probed() {
+        let file = if cfg!(windows) {
+            r"C:\tmp\my shot.png"
+        } else {
+            "/tmp/my shot.png"
+        };
+        let started = std::cell::Cell::new(0);
+        let open = |target: &str, exists: bool| {
+            open_with(
+                Platform::Mac,
+                |_| true,
+                |path| {
+                    assert_eq!(path, Path::new(file), "only a local file is looked up");
+                    exists
+                },
+                target,
+                |_, args| {
+                    assert_eq!(args, [target]);
+                    started.set(started.get() + 1);
+                    Ok(())
+                },
+            )
+        };
+        assert_eq!(
+            open(file, false).unwrap_err(),
+            format!("could not open {file}: file does not exist")
+        );
+        assert_eq!(started.get(), 0);
+        open(file, true).expect("an existing file opens");
+        open(URL, false).expect("a URL opens");
+        assert_eq!(started.get(), 2);
+    }
+
+    #[test]
     fn a_failed_spawn_says_what_did_not_start() {
         let refusal = open_with(
             Platform::OtherUnix,
+            |_| true,
             |_| true,
             URL,
             |_, _| Err(io::Error::new(io::ErrorKind::NotFound, "not found")),

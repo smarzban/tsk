@@ -39,6 +39,9 @@ pub enum BlockTarget {
 pub(crate) struct BlockPageState {
     /// The selected ring stop. A selected step outranks it, so a stale target is inert.
     pub(crate) target: Option<BlockTarget>,
+    /// What the selected artifact points at. Positions shift when another writer removes one,
+    /// so a refresh finds the selection again by this.
+    pub(crate) artifact: Option<String>,
     /// The open reply box.
     pub(crate) reply: Option<ReplyEditor>,
     /// The passed checks are unfolded under their `N passed ▾` line.
@@ -890,11 +893,37 @@ pub(super) fn select_stop(model: &mut BoardModel, target: BlockTarget) -> bool {
     true
 }
 
+/// After a refresh, keep the selection on the artifact it was on, wherever that is now. One
+/// that was removed leaves nothing selected, so `o` never opens a different one.
+pub(super) fn follow_selected_artifact(model: &mut BoardModel) {
+    let Some(form) = model.form.as_mut() else {
+        return;
+    };
+    if !matches!(form.block.target, Some(BlockTarget::Artifact(_))) {
+        return;
+    }
+    let artifacts = form
+        .task_id()
+        .and_then(|id| model.snapshot.task(id))
+        .map_or(&[][..], |task| task.artifacts.as_slice());
+    form.block.target = artifacts
+        .iter()
+        .position(|artifact| Some(&artifact.target) == form.block.artifact.as_ref())
+        .map(BlockTarget::Artifact);
+}
+
 fn select_block_target(model: &mut BoardModel, target: Option<BlockTarget>) {
+    let artifact = match target {
+        Some(BlockTarget::Artifact(index)) => page_ring_task(model)
+            .and_then(|task| task.artifacts.get(index))
+            .map(|artifact| artifact.target.clone()),
+        _ => None,
+    };
     let Some(form) = model.form.as_mut() else {
         return;
     };
     form.block.target = target;
+    form.block.artifact = artifact;
     if target.is_some() {
         form.steps.cursor = None;
         form.steps.add_selected = false;

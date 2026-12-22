@@ -1006,6 +1006,50 @@ mod tests {
     }
 
     #[test]
+    fn opening_an_artifact_disarms_a_delete_waiting_for_its_second_press() {
+        for click in [false, true] {
+            let (mut h, opened) = artifact_board("artifacts-delete", 80);
+            let id = h.session.domain.tasks()[0].id;
+            h.press(KeyCode::Enter);
+            h.press(KeyCode::Tab);
+            let delete = Event::Key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL));
+            h.send(delete.clone());
+            if click {
+                h.click_text(PR);
+            } else {
+                h.press(KeyCode::Char('o'));
+            }
+            assert_eq!(taken(&opened), [PR]);
+            h.send(delete.clone());
+            let live = |h: &Harness| !h.session.domain.get(id).expect("task").soft_deleted;
+            assert!(live(&h), "the second press only arms again, click: {click}");
+            h.send(delete);
+            assert!(!live(&h), "two presses in a row still delete");
+        }
+    }
+
+    #[test]
+    fn o_after_another_process_removes_an_artifact_never_opens_a_different_one() {
+        for (tabs, then_opens) in [(1, None), (2, Some(SHOT))] {
+            let (mut h, opened) = artifact_board("artifacts-refresh", 80);
+            h.press(KeyCode::Enter);
+            for _ in 0..tabs {
+                h.press(KeyCode::Tab);
+            }
+            let writer = TaskStore::new(&h.dir);
+            let mut written = writer.load().expect("load");
+            let id = written.tasks()[0].id;
+            written.remove_artifact(id, 1, "claude").expect("remove");
+            writer.save(&written).expect("save");
+            h.step();
+            h.step();
+            h.find("ARTIFACTS · 1");
+            h.press(KeyCode::Char('o'));
+            assert_eq!(taken(&opened), Vec::from_iter(then_opens), "{tabs} tabs");
+        }
+    }
+
+    #[test]
     fn o_and_a_click_open_the_artifact_in_the_wide_split_and_rail() {
         let (mut h, opened) = artifact_board("artifacts-wide", 130);
         h.press(KeyCode::Right);

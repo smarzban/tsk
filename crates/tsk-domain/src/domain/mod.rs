@@ -13,7 +13,9 @@ mod undo;
 
 pub use after::dedupe as dedupe_after;
 pub use after::{parse_task_number, status_word};
-pub use artifact::{validate_label, validate_target, Artifact, ArtifactDraft, ArtifactError};
+pub use artifact::{
+    is_http_url, validate_label, validate_target, Artifact, ArtifactDraft, ArtifactError,
+};
 pub use block::*;
 pub use due::*;
 pub use events::*;

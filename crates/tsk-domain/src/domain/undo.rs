@@ -5,7 +5,7 @@
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use super::{Artifact, AssigneeKind, BlockOn, DomainError, DomainState, HumanStatus, Step};
+use super::{Artifact, AssigneeKind, Block, BlockOn, DomainError, DomainState, HumanStatus, Step};
 
 /// Maximum undo entries retained in a saved document.
 pub const UNDO_CAP: usize = 50;
@@ -79,6 +79,14 @@ pub enum UndoEntry {
         previous: Vec<Artifact>,
         expected_revision: Uuid,
     },
+    /// New text on the open block or review round, in an entry with the artifacts attached by
+    /// the same command; reversing puts the `previous` text back on the same record. Its
+    /// replies are not part of the edit, so `previous` carries none.
+    EditRecord {
+        id: Uuid,
+        previous: Box<Block>,
+        expected_revision: Uuid,
+    },
     /// A board archive or unarchive (`ctrl+f`); reversing puts the `previous` flag back.
     Archive {
         id: Uuid,
@@ -140,6 +148,7 @@ impl UndoEntry {
                 | UndoEntry::Status { .. }
                 | UndoEntry::Steps { .. }
                 | UndoEntry::Artifacts { .. }
+                | UndoEntry::EditRecord { .. }
                 | UndoEntry::Archive { .. }
                 | UndoEntry::SetAfter { .. }
                 | UndoEntry::SetOn { .. }
@@ -198,6 +207,11 @@ impl UndoEntry {
                     ..
                 }
                 | UndoEntry::Artifacts {
+                    id,
+                    expected_revision,
+                    ..
+                }
+                | UndoEntry::EditRecord {
                     id,
                     expected_revision,
                     ..
@@ -277,6 +291,11 @@ impl UndoEntry {
                 expected_revision,
                 ..
             }
+            | UndoEntry::EditRecord {
+                id: target,
+                expected_revision,
+                ..
+            }
             | UndoEntry::Archive {
                 id: target,
                 expected_revision,
@@ -319,6 +338,7 @@ impl UndoEntry {
             }
             UndoEntry::Steps { id, previous, .. } => state.restore_steps(id, previous),
             UndoEntry::Artifacts { id, previous, .. } => state.restore_artifacts(id, previous),
+            UndoEntry::EditRecord { id, previous, .. } => state.restore_record(id, *previous),
             UndoEntry::Archive { id, previous, .. } => state.restore_archived(id, previous),
             UndoEntry::SetAfter { id, previous, .. } => state.restore_after(id, previous),
             UndoEntry::SetOn { id, previous, .. } => state.restore_on(id, previous),
@@ -394,6 +414,11 @@ impl UndoEntry {
                 ..
             }
             | UndoEntry::Artifacts {
+                id,
+                expected_revision,
+                ..
+            }
+            | UndoEntry::EditRecord {
                 id,
                 expected_revision,
                 ..

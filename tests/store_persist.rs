@@ -419,6 +419,42 @@ fn literal_v7_fixture_migrates_to_canonical_current_and_takes_artifacts() {
     assert_eq!(reloaded.get(id).expect("task").artifacts.len(), 1);
 }
 
+/// The literal v8 names of everything an artifact adds: the record on the task, its events, and
+/// both undo entries. Renaming a field breaks this before it breaks a user's store.
+#[test]
+fn literal_v8_artifacts_events_and_undo_round_trip_field_for_field() {
+    let dir = temp_state_dir();
+    let _guard = TempDirGuard(dir.clone());
+    let literal = include_str!("fixtures/artifacts_store_v8.json");
+    for name in [
+        r#""artifacts":[{"target":"https://example.com/pull/42","label":"PR #42","by":"you","round":1,"at":["#,
+        r#""kind":"artifact_added""#,
+        r#""kind":"artifact_labeled""#,
+        r#""detail":{"artifact":"https://example.com/pull/42","label":"PR #42"}"#,
+        r#"{"edit_record":{"id":"#,
+        r#"{"artifacts":{"id":"#,
+    ] {
+        assert!(literal.contains(name), "the fixture carries {name}");
+    }
+    fs::write(dir.join("tsk.json"), literal).expect("install fixture");
+    let store = TaskStore::new(&dir);
+    let mut loaded = store.load().expect("load fixture");
+    store.save(&loaded).expect("save");
+    let json = |text: &str| serde_json::from_str::<serde_json::Value>(text).expect("json");
+    assert_eq!(
+        json(&fs::read_to_string(dir.join("tsk.json")).expect("live")),
+        json(literal)
+    );
+    // The entry is live, not just readable.
+    loaded
+        .undo()
+        .expect("undo the second summary and its artifact");
+    let task = &loaded.tasks()[0];
+    let record = task.block.as_ref().expect("round");
+    assert_eq!(record.done.as_deref(), Some("First summary"));
+    assert_eq!(task.artifacts.len(), 1);
+}
+
 /// A v7 store with an untitled archived project record migrates to the current format, and the
 /// archived project stays archived and untitled.
 #[test]

@@ -9,7 +9,8 @@ use tsk_tui::domain::{
     ArtifactDraft, BlockOn, DomainState, HumanStatus, ProvenanceOrigin, ReviewDraft, TaskScope,
 };
 use tsk_tui::ui::board::{
-    apply_intent, board_hit_map, board_intent_may_persist, draw_board, BlockTarget, BoardModel,
+    apply_intent, board_hit_map, board_intent_may_persist, draw_board, BlockTarget, BoardInputMode,
+    BoardModel,
 };
 use tsk_tui::ui::input::{intent_repeats, map_key, BoardIntent};
 use tsk_tui::ui::render::QueueHitTarget;
@@ -263,4 +264,75 @@ fn every_painted_artifact_row_is_clickable_and_opening_saves_and_repeats_nothing
         apply_intent(&mut domain, &mut model, intent, None).expect("apply");
         assert_eq!(serde_json::to_string(&domain).expect("state"), before);
     }
+}
+
+/// Two artifacts, the page open, and the second write another process would make.
+fn two_artifact_page() -> (DomainState, BoardModel, Uuid) {
+    let (mut domain, id) = one_task("ship it");
+    domain.add_artifact(id, OLD, None, 0, "you").expect("add");
+    domain.add_artifact(id, NEW, None, 0, "you").expect("add");
+    let model = page(&mut domain);
+    (domain, model, id)
+}
+
+#[test]
+fn a_refresh_that_removes_the_selected_artifact_selects_no_other() {
+    let (mut domain, mut model, id) = two_artifact_page();
+    key(&mut domain, &mut model, KeyCode::Tab);
+    assert_eq!(model.selected_artifact().expect("first").target, OLD);
+    domain.remove_artifact(id, 1, "claude").expect("remove");
+    model.sync_from_domain(&domain);
+    assert_eq!(model.selected_artifact(), None, "{NEW} took its place");
+    assert_eq!(model.block_target(), None);
+}
+
+#[test]
+fn a_refresh_that_shifts_the_selected_artifact_keeps_it_selected() {
+    let (mut domain, mut model, id) = two_artifact_page();
+    key(&mut domain, &mut model, KeyCode::Tab);
+    key(&mut domain, &mut model, KeyCode::Tab);
+    assert_eq!(model.block_target(), Some(BlockTarget::Artifact(1)));
+    domain.remove_artifact(id, 1, "claude").expect("remove");
+    model.sync_from_domain(&domain);
+    assert_eq!(model.block_target(), Some(BlockTarget::Artifact(0)));
+    assert_eq!(model.selected_artifact().expect("still").target, NEW);
+}
+
+#[test]
+fn shift_tab_as_the_first_key_wraps_to_the_last_stop_and_starts_no_edit() {
+    let (mut domain, id) = one_task("ship it");
+    domain.add_artifact(id, OLD, None, 0, "you").expect("add");
+    let mut model = page(&mut domain);
+    key(&mut domain, &mut model, KeyCode::BackTab);
+    assert_eq!(model.input_mode(), BoardInputMode::TaskPage);
+    assert!(!model.task_editing());
+    assert_eq!(model.block_target(), Some(BlockTarget::TrailHeading));
+}
+
+#[test]
+fn ctrl_u_reverts_an_artifact_change_and_a_stale_one_says_so() {
+    let undo = |domain: &mut DomainState, model: &mut BoardModel| {
+        model.sync_from_domain(domain);
+        let event = KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL);
+        let intent = map_key(model.input_mode(), event).expect("mapped");
+        // A refusal is an error the app shows; either way the message is on the model.
+        let refused = apply_intent(domain, model, intent, None).err();
+        let shown = model.message().map(str::to_string);
+        (refused, shown.unwrap_or_default())
+    };
+    let (mut domain, id) = one_task("ship it");
+    domain.add_artifact(id, OLD, None, 0, "you").expect("add");
+    let mut model = BoardModel::from_domain(&domain, None);
+    let (refused, message) = undo(&mut domain, &mut model);
+    assert_eq!(refused, None);
+    assert!(message.contains("artifacts undone"), "{message}");
+    assert!(domain.get(id).expect("task").artifacts.is_empty());
+
+    domain.add_artifact(id, NEW, None, 0, "you").expect("add");
+    domain
+        .edit(id, "renamed elsewhere", None, TaskScope::Global, None)
+        .expect("edit");
+    let (_, message) = undo(&mut domain, &mut model);
+    assert!(message.contains("since its artifact change"), "{message:?}");
+    assert_eq!(domain.get(id).expect("task").artifacts.len(), 1);
 }

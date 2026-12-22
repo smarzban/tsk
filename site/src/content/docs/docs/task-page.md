@@ -225,7 +225,7 @@ ARTIFACTS · 2
 | Select an artifact | `Tab` / `shift+Tab` |
 | Open the selected artifact | `o`, or click any artifact |
 
-Your system opens the target in its default app: your browser for a URL, the file's own app for a path. On Linux this needs `xdg-open` and a display. Without a display, such as over SSH, the status row says `no display to open <target> on`.
+Your system opens the target in its default app: your browser for a URL, the file's own app for a path. On Linux this needs `xdg-open` and a display. Without a display, such as over SSH, the status row says `no display to open <target> on`. A file that is gone says `file does not exist`.
 
 Check who attached a file before you open it. An agent can attach any path, and some files run when opened.
 

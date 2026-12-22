@@ -218,32 +218,41 @@ fn refusals_exit_1_with_their_code_and_persist_nothing() {
     let before = store_bytes(&board.0);
     let long = format!("https://a.dev/{}", "x".repeat(BLOCK_TEXT_MAX));
     let long_label = "x".repeat(BLOCK_TEXT_MAX + 1);
-    for (args, says) in [
+    for (args, code) in [
         (
             &["artifacts", "T1", "add", "notes.md"][..],
-            "http(s) URL or an absolute path",
+            "invalid-artifact",
         ),
         (
             &["artifacts", "T1", "add", "ftp://a.dev/x"],
-            "http(s) URL or an absolute path",
+            "invalid-artifact",
         ),
-        (&["artifacts", "T1", "add", &long], "at most"),
-        (&["artifacts", "T1", "add", URL, "--label", " "], "label"),
+        (
+            &["artifacts", "T1", "add", r"\\server\share\a.txt"],
+            "invalid-artifact",
+        ),
+        (&["artifacts", "T1", "add", &long], "artifact-too-long"),
+        (
+            &["artifacts", "T1", "add", URL, "--label", " "],
+            "empty-artifact-label",
+        ),
         (
             &["artifacts", "T1", "add", URL, "--label", &long_label],
-            "at most",
+            "artifact-label-too-long",
         ),
-        (
-            &["artifacts", "T1", "remove", "2"],
-            "T1 has no artifact at that position",
-        ),
-        (&["artifacts", "T9", "add", URL], "T9"),
+        (&["artifacts", "T1", "remove", "2"], "unknown-artifact"),
+        (&["artifacts", "T9", "add", URL], "unknown-task"),
     ] {
         let output = board.run(args);
         assert_eq!(output.code, 1, "{args:?}: {output:?}");
         assert!(output.stdout.is_empty());
-        assert!(output.stderr.starts_with("tsk artifacts: "), "{output:?}");
-        assert!(output.stderr.contains(says), "{args:?}: {}", output.stderr);
+        assert!(
+            output
+                .stderr
+                .starts_with(&format!("tsk artifacts: {code}: ")),
+            "{args:?}: {}",
+            output.stderr
+        );
         assert_eq!(store_bytes(&board.0), before, "{args:?}");
     }
     for args in [
@@ -329,6 +338,42 @@ fn a_block_attaches_artifacts_outside_any_round() {
     let state = board.load();
     assert_eq!(state.tasks()[0].status, HumanStatus::Blocked);
     assert_eq!(state.tasks()[0].artifacts[0].round, 0);
+
+    // The same command on the open block adds to it and keeps the reason.
+    let second = "https://example.com/runs/7";
+    let output = board.run(&["status", "T1", "blocked", "--artifact", second]);
+    assert_eq!(output.code, 0, "{output:?}");
+    let state = board.load();
+    let task = &state.tasks()[0];
+    let attached: Vec<(&str, u32)> = task
+        .artifacts
+        .iter()
+        .map(|artifact| (artifact.target.as_str(), artifact.round))
+        .collect();
+    assert_eq!(attached, [(URL, 0), (second, 0)]);
+    let block = task.block.as_ref().expect("open block");
+    assert_eq!(block.why.as_deref(), Some("broken"));
+}
+
+#[test]
+fn one_undo_takes_back_a_status_edit_and_the_artifact_it_attached() {
+    for (status, flag) in [("review", "--done"), ("blocked", "--why")] {
+        let board = Board::new("edit-undo");
+        for (text, target) in [("A", URL), ("B", "https://example.com/runs/7")] {
+            let output = board.run(&["status", "T1", status, flag, text, "--artifact", target]);
+            assert_eq!(output.code, 0, "{output:?}");
+        }
+        let text = |state: &DomainState| {
+            let block = state.tasks()[0].block.clone().expect("open record");
+            block.done.or(block.why)
+        };
+        let mut state = board.load();
+        assert_eq!(text(&state).as_deref(), Some("B"));
+        assert_eq!(state.tasks()[0].artifacts.len(), 2);
+        state.undo().expect("undo");
+        assert_eq!(text(&state).as_deref(), Some("A"), "{status}");
+        assert_eq!(state.tasks()[0].artifacts.len(), 1, "{status}");
+    }
 }
 
 #[test]
@@ -346,7 +391,10 @@ fn a_refused_status_artifact_changes_nothing() {
             "relative/path",
         ]);
         assert_eq!(output.code, 1, "{output:?}");
-        assert!(output.stderr.contains("absolute path"), "{output:?}");
+        assert!(
+            output.stderr.starts_with("tsk status: invalid-artifact: "),
+            "{output:?}"
+        );
         assert_eq!(store_bytes(&board.0), before);
     }
     let output = board.run(&["status", "T1", "started", "--artifact", URL]);

@@ -1664,6 +1664,7 @@ impl DomainState {
             return edit(self);
         }
         self.check_takes_artifacts(id)?;
+        let previous = self.get(id).and_then(|task| task.block.clone());
         self.as_one_change(id, |state| {
             let edited = edit(state)?;
             let round = state
@@ -1672,8 +1673,57 @@ impl DomainState {
                 .map_or(0, |block| block.round);
             let by = current_actor();
             let attached = state.attach_as_one_change(id, artifacts, round, &by)?;
+            if edited && attached > 0 {
+                state.undo_record_with_artifacts(id, previous)?;
+            }
             Ok(edited || attached > 0)
         })
+    }
+
+    /// Fold the artifact entry on top of the undo stack into one entry with the record's text
+    /// from before the same command, so one undo takes back both.
+    fn undo_record_with_artifacts(
+        &mut self,
+        id: Uuid,
+        previous: Option<Block>,
+    ) -> Result<(), DomainError> {
+        let expected_revision = self.get(id).ok_or(DomainError::UnknownId(id))?.revision;
+        if let (Some(previous), Some(artifacts)) = (previous, self.undo_stack.pop()) {
+            let previous = Box::new(Block {
+                replies: Vec::new(),
+                ..previous
+            });
+            self.undo_stack.push(UndoEntry::Batch {
+                entries: vec![
+                    UndoEntry::EditRecord {
+                        id,
+                        previous,
+                        expected_revision,
+                    },
+                    artifacts,
+                ],
+            });
+        }
+        Ok(())
+    }
+
+    /// Undo of a text edit on the open record: put `previous` back. The replies stay as they
+    /// are now: marking one sent is no new revision, and an older copy would send it twice.
+    pub(crate) fn restore_record(&mut self, id: Uuid, previous: Block) -> Result<(), DomainError> {
+        let task = self.task_mut(id)?;
+        let block = task.block.as_mut().ok_or(DomainError::NotBlocked(id))?;
+        let replies = std::mem::take(&mut block.replies);
+        let kind = if previous.is_review() {
+            TaskEventKind::ReviewEdited
+        } else {
+            TaskEventKind::BlockEdited
+        };
+        *block = Block {
+            replies,
+            ..previous
+        };
+        record_mutation(task, kind);
+        Ok(())
     }
 
     fn edit_review_text(&mut self, id: Uuid, patch: ReviewPatch) -> Result<bool, DomainError> {
@@ -3299,6 +3349,7 @@ impl DomainState {
                             UndoEntry::Status { .. }
                             | UndoEntry::Steps { .. }
                             | UndoEntry::Artifacts { .. }
+                            | UndoEntry::EditRecord { .. }
                             | UndoEntry::Archive { .. } => Some(task.updated_at),
                             UndoEntry::Batch { .. } => unreachable!("batches are flattened"),
                         }

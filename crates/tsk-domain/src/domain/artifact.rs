@@ -3,6 +3,7 @@
 //! tsk stores the reference, never the thing it points at: nothing is fetched, opened, or
 //! checked for existence here.
 
+use std::net::Ipv6Addr;
 use std::path::Path;
 use std::time::SystemTime;
 
@@ -17,20 +18,77 @@ use super::{
 
 /// One reference attached to a task.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "ArtifactWire")]
 pub struct Artifact {
     /// An http(s) URL or an absolute file path.
     pub target: String,
     /// An optional short name shown beside the target.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
     /// `you`, or the agent profile that attached it.
     pub by: String,
     /// The review round it was attached with, from 1. Zero outside a review.
-    #[serde(default, skip_serializing_if = "is_zero")]
+    #[serde(skip_serializing_if = "is_zero")]
     pub round: u32,
     #[serde(with = "super::time_serde")]
     pub at: SystemTime,
+}
+
+/// An artifact as a store holds it, before its text is checked.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ArtifactWire {
+    target: String,
+    #[serde(default)]
+    label: Option<String>,
+    by: String,
+    #[serde(default)]
+    round: u32,
+    #[serde(with = "super::time_serde")]
+    at: SystemTime,
+}
+
+impl TryFrom<ArtifactWire> for Artifact {
+    type Error = ArtifactError;
+
+    /// Text that could add a line to `{artifacts}` or a sequence to the terminal never loads,
+    /// from a task or from an undo entry. Whether a path is absolute is not checked here: a
+    /// store synced between macOS and Windows holds paths only one of them calls absolute.
+    fn try_from(wire: ArtifactWire) -> Result<Self, ArtifactError> {
+        check_text(&wire.target, ArtifactError::Invalid, ArtifactError::TooLong)?;
+        if let Some(label) = &wire.label {
+            check_text(
+                label,
+                ArtifactError::EmptyLabel,
+                ArtifactError::LabelTooLong,
+            )?;
+        }
+        Ok(Self {
+            target: wire.target,
+            label: wire.label,
+            by: wire.by,
+            round: wire.round,
+            at: wire.at,
+        })
+    }
+}
+
+/// The rules every stored target and label meets on any platform: one line, something in it,
+/// and at most [`BLOCK_TEXT_MAX`] bytes.
+fn check_text(
+    text: &str,
+    empty: ArtifactError,
+    too_long: ArtifactError,
+) -> Result<(), ArtifactError> {
+    if text.chars().any(char::is_control) {
+        Err(ArtifactError::Invalid)
+    } else if text.trim().is_empty() {
+        Err(empty)
+    } else if text.len() > BLOCK_TEXT_MAX {
+        Err(too_long)
+    } else {
+        Ok(())
+    }
 }
 
 fn is_zero(value: &u32) -> bool {
@@ -77,7 +135,7 @@ impl std::fmt::Display for ArtifactError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Invalid => f.write_str(
-                "use an http(s) URL or an absolute path, with no control characters in it or its label",
+                "use an http(s) URL or an absolute local path, with no control characters in it or its label",
             ),
             Self::TooLong => write!(f, "an artifact is at most {BLOCK_TEXT_MAX} bytes"),
             Self::EmptyLabel => f.write_str("the artifact label is empty"),
@@ -89,25 +147,18 @@ impl std::fmt::Display for ArtifactError {
     }
 }
 
-/// Trim and check a target: an http(s) URL without whitespace, or an absolute path of this
+/// Trim and check a target: an http(s) URL with a usable host, or an absolute path of this
 /// platform. Control characters refuse, so a stored target never carries terminal sequences.
 pub fn validate_target(input: &str) -> Result<String, ArtifactError> {
-    let target = input.trim();
-    if target.is_empty() || input.chars().any(char::is_control) {
+    // Trimming would hide a control character at either end.
+    if input.chars().any(char::is_control) {
         return Err(ArtifactError::Invalid);
     }
-    if target.len() > BLOCK_TEXT_MAX {
-        return Err(ArtifactError::TooLong);
-    }
-    let after_scheme = ["http://", "https://"].into_iter().find_map(|scheme| {
-        target
-            .get(..scheme.len())
-            .is_some_and(|head| head.eq_ignore_ascii_case(scheme))
-            .then(|| &target[scheme.len()..])
-    });
-    let valid = match after_scheme {
-        Some(rest) => !rest.is_empty() && !rest.contains(char::is_whitespace),
-        None => Path::new(target).is_absolute(),
+    let target = input.trim();
+    check_text(target, ArtifactError::Invalid, ArtifactError::TooLong)?;
+    let valid = match http_remainder(target) {
+        Some(rest) => !rest.contains(char::is_whitespace) && valid_authority(rest),
+        None => Path::new(target).is_absolute() && !is_network_path(target),
     };
     if valid {
         Ok(target.to_string())
@@ -116,21 +167,72 @@ pub fn validate_target(input: &str) -> Result<String, ArtifactError> {
     }
 }
 
+/// Whether a checked target is an http(s) URL rather than a path.
+pub fn is_http_url(target: &str) -> bool {
+    http_remainder(target).is_some()
+}
+
+/// What follows `http://` or `https://`, in any case.
+fn http_remainder(target: &str) -> Option<&str> {
+    ["http://", "https://"].into_iter().find_map(|scheme| {
+        target
+            .get(..scheme.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(scheme))
+            .then(|| &target[scheme.len()..])
+    })
+}
+
+/// A Windows network path (`\\server\share`, with either slash). Opening one makes Windows
+/// sign in to that server, which hands it the user's password hash.
+fn is_network_path(target: &str) -> bool {
+    let mut chars = target.chars();
+    matches!(chars.next(), Some('/' | '\\')) && matches!(chars.next(), Some('/' | '\\'))
+}
+
+/// Whether the URL text after the scheme starts with a host, and any port is a real one.
+fn valid_authority(rest: &str) -> bool {
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let host_port = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host_port)| host_port);
+    let (host_is_valid, port) = if let Some(bracketed) = host_port.strip_prefix('[') {
+        let Some((address, after)) = bracketed.split_once(']') else {
+            return false;
+        };
+        let port = match after.strip_prefix(':') {
+            Some(port) => Some(port),
+            None if after.is_empty() => None,
+            None => return false,
+        };
+        (address.parse::<Ipv6Addr>().is_ok(), port)
+    } else {
+        let (host, port) = match host_port.split_once(':') {
+            Some((host, port)) => (host, Some(port)),
+            None => (host_port, None),
+        };
+        (!host.is_empty() && !host.contains(['[', ']', '\\']), port)
+    };
+    // `parse` alone would take `+80`.
+    let port_is_valid = port.is_none_or(|port| {
+        port.bytes().all(|byte| byte.is_ascii_digit()) && port.parse::<u16>().is_ok()
+    });
+    host_is_valid && port_is_valid
+}
+
 /// Trim and check an optional label. A label that was given must say something.
 pub fn validate_label(input: Option<&str>) -> Result<Option<String>, ArtifactError> {
     let Some(input) = input else {
         return Ok(None);
     };
-    let label = input.trim();
     if input.chars().any(char::is_control) {
         return Err(ArtifactError::Invalid);
     }
-    if label.is_empty() {
-        return Err(ArtifactError::EmptyLabel);
-    }
-    if label.len() > BLOCK_TEXT_MAX {
-        return Err(ArtifactError::LabelTooLong);
-    }
+    let label = input.trim();
+    check_text(
+        label,
+        ArtifactError::EmptyLabel,
+        ArtifactError::LabelTooLong,
+    )?;
     Ok(Some(label.to_string()))
 }
 
@@ -702,6 +804,159 @@ mod tests {
         let block = state.get(id).expect("task").block.clone().expect("block");
         assert_eq!(block.why.as_deref(), Some("which?"));
         assert!(block.edited_at.is_some());
+    }
+
+    #[test]
+    fn one_undo_takes_back_an_edit_of_the_open_record_and_its_artifacts() {
+        let mut state = DomainState::new();
+        let id = sample(&mut state);
+        let review = ReviewDraft {
+            artifacts: vec![draft(PR)],
+            ..ReviewDraft::from_input(Some("A"), &[], None, BlockOn::You).expect("draft")
+        };
+        state.review(id, review, "claude").expect("review");
+        state.reply(id, "look again", "you").expect("reply");
+        let before = state.get(id).expect("task").clone();
+        let patch = ReviewPatch {
+            done: Some(Some("B".into())),
+            artifacts: vec![draft(DEPLOY)],
+            ..ReviewPatch::default()
+        };
+        assert!(state.edit_review(id, patch).expect("edit"));
+        assert_eq!(targets(&state, id), [(PR, 1), (DEPLOY, 1)]);
+        // The entry survives the store, and one undo is enough.
+        let mut state: DomainState =
+            serde_json::from_value(serde_json::to_value(&state).expect("encode")).expect("decode");
+        state.undo().expect("undo");
+        let after = state.get(id).expect("task");
+        assert_eq!(after.block, before.block, "summary A, its reply kept");
+        assert_eq!(after.artifacts, before.artifacts);
+
+        state
+            .block(
+                id,
+                BlockDraft::from_input(Some("A"), None, &[], BlockOn::You).expect("draft"),
+                "claude",
+            )
+            .expect("block");
+        let before = state.get(id).expect("task").clone();
+        let patch = BlockPatch {
+            why: Some(Some("B".into())),
+            artifacts: vec![draft(SHOT)],
+            ..BlockPatch::default()
+        };
+        assert!(state.edit_block(id, patch).expect("edit"));
+        state.undo().expect("undo");
+        let after = state.get(id).expect("task");
+        assert_eq!(after.block, before.block, "why A");
+        assert_eq!(after.artifacts, before.artifacts);
+    }
+
+    #[test]
+    fn undoing_a_record_edit_never_makes_a_sent_reply_unsent() {
+        let mut state = DomainState::new();
+        let id = sample(&mut state);
+        state
+            .review(id, ReviewDraft::default(), "claude")
+            .expect("review");
+        state.reply(id, "look again", "you").expect("reply");
+        let patch = ReviewPatch {
+            done: Some(Some("B".into())),
+            artifacts: vec![draft(PR)],
+            ..ReviewPatch::default()
+        };
+        state.edit_review(id, patch).expect("edit");
+        // A delivery marks the reply without a new revision, so the undo is still live.
+        state
+            .task_mut(id)
+            .expect("task")
+            .block
+            .as_mut()
+            .expect("round")
+            .replies[0]
+            .sent = true;
+        state.undo().expect("undo");
+        let block = state.get(id).expect("task").block.clone().expect("round");
+        assert_eq!(block.done, None);
+        assert!(block.replies[0].sent);
+    }
+
+    #[test]
+    fn a_url_needs_a_host_and_a_real_port_and_a_path_is_never_a_network_share() {
+        for good in [
+            "http://localhost:3000/x",
+            "https://[::1]:8080/a?b=1",
+            "https://[2001:db8::1]",
+            "https://example.com/pull/42",
+            "https://example.com?q=a:b",
+            "https://example.com/@user:x",
+            "https://me:secret@example.com:443/x",
+            "https://bücher.example/",
+        ] {
+            assert_eq!(validate_target(good).as_deref(), Ok(good));
+        }
+        for bad in [
+            "https://?x",
+            "https://#frag",
+            "https:///foo",
+            "https://:8080",
+            "https://user@",
+            "https://user@:80/x",
+            "https://example.org:bad",
+            "https://example.org:99999",
+            "https://example.org:",
+            "https://example.org:+80",
+            "https://a:1:2",
+            "https://[::1",
+            "https://[]",
+            "https://[nope]",
+            "https://[::1]x",
+            "https://[::1]:",
+            "https://\\server",
+            "\\\\server\\share\\a.txt",
+            "//server/share/a.txt",
+            "/\\server/share/a.txt",
+            "\\\\?\\C:\\a.txt",
+        ] {
+            assert_eq!(validate_target(bad), Err(ArtifactError::Invalid), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_stored_artifact_with_broken_text_refuses_to_load_wherever_it_sits() {
+        let long = "x".repeat(BLOCK_TEXT_MAX + 1);
+        let artifact = |target: &str, label: &str| serde_json::json!({ "target": target, "label": label, "by": "you", "at": [0, 0] });
+        // A path of either platform loads on both, so a synced store keeps opening.
+        for target in ["/Users/me/a.png", "C:\\Users\\me\\a.png", PR] {
+            assert!(serde_json::from_value::<Artifact>(artifact(target, "ok")).is_ok());
+        }
+        let mut state = DomainState::new();
+        let id = sample(&mut state);
+        state.add_artifact(id, PR, None, 0, "you").expect("add");
+        state.remove_artifact(id, 1, "you").expect("remove");
+        state.add_artifact(id, DEPLOY, None, 0, "you").expect("add");
+        let store = serde_json::to_value(&state).expect("encode");
+        assert!(serde_json::from_value::<DomainState>(store.clone()).is_ok());
+        for (target, label) in [
+            ("https://a.dev/\n- injected", "ok"),
+            (PR, "ok\n- injected"),
+            ("  ", "ok"),
+            (PR, " "),
+            (&long, "ok"),
+            (PR, &long),
+        ] {
+            let broken = artifact(target, label);
+            assert!(serde_json::from_value::<Artifact>(broken.clone()).is_err());
+            let mut on_task = store.clone();
+            on_task["tasks"][0]["artifacts"][0] = broken.clone();
+            assert!(serde_json::from_value::<DomainState>(on_task).is_err());
+            // The remove's entry holds the list from before it.
+            let mut in_undo = store.clone();
+            let entry = &mut in_undo["undo_stack"][1]["artifacts"]["previous"][0];
+            assert_eq!(entry["target"], PR);
+            *entry = broken;
+            assert!(serde_json::from_value::<DomainState>(in_undo).is_err());
+        }
     }
 
     #[test]

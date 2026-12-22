@@ -88,6 +88,9 @@ pub(in crate::app) fn handle_board_intent_in(
         BoardIntent::OpenArtifact | BoardIntent::OpenArtifactAt(_)
     ) {
         if !save_recovery.is_pending() {
+            // The reducer first: like any other intent, this disarms a delete waiting for its
+            // second `ctrl+x`.
+            let _ = apply_intent(domain, model, intent.clone(), None);
             open_artifact(model, &intent, &env.opener);
         }
         return Ok(false);
