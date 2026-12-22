@@ -688,7 +688,8 @@ impl OwnerName {
 pub struct AgentProfile {
     pub command: Vec<String>,
     pub prompt: Option<String>,
-    /// Text added after the default prompt; never set together with `prompt`.
+    /// Text added after the prompt, after `[dispatch]` and project `prompt_append`; never set
+    /// together with `prompt`.
     pub prompt_append: Option<String>,
     pub env: BTreeMap<String, String>,
 }
@@ -1157,9 +1158,9 @@ pub struct DispatchSettings {
     pub prompt: Option<String>,
     /// Text added after the prompt, before project and profile `prompt_append`.
     pub prompt_append: Option<String>,
-    /// Per-project `[project."<path>"] worktrees` entries in file order; the first matching
-    /// project path wins.
-    project_worktrees: Vec<(String, PathBuf)>,
+    /// Every `[project."<path>"]` entry in file order, keeping `None` when it omits
+    /// `worktrees`, so the first matching table wins without falling through to a shadowed one.
+    project_worktrees: Vec<(String, Option<PathBuf>)>,
 }
 
 impl DispatchSettings {
@@ -1177,10 +1178,14 @@ impl DispatchSettings {
     /// The configured worktree root for `project` and which table supplied it.
     pub fn worktrees_for(&self, project: &Path) -> (Option<&Path>, WorktreeSource) {
         let project = project.to_string_lossy();
-        if let Some((_, path)) = self.project_worktrees.iter().find(|(key, _)| {
+        // Stop at the first matching project table even when it omits `worktrees`, matching
+        // `AgentProfiles::project`: never fall through to a shadowed entry.
+        if let Some((_, worktrees)) = self.project_worktrees.iter().find(|(key, _)| {
             crate::scope::paths_equivalent(&crate::scope::expand_home(key), &project)
         }) {
-            return (Some(path.as_path()), WorktreeSource::Project);
+            if let Some(path) = worktrees.as_deref() {
+                return (Some(path), WorktreeSource::Project);
+            }
         }
         if let Some(path) = self.worktrees.as_deref() {
             return (Some(path), WorktreeSource::Dispatch);
@@ -1234,17 +1239,18 @@ impl DispatchSettings {
             .and_then(|item| item.as_table_like())
         {
             for (path, item) in projects.iter() {
-                let Some(worktrees_item) = item
-                    .as_table_like()
-                    .and_then(|table| table.get("worktrees"))
-                else {
+                let Some(table) = item.as_table_like() else {
                     continue;
                 };
-                let expanded =
-                    parse_worktrees(worktrees_item, |message| AgentLoadError::InvalidDocument {
-                        message: format!("project {path:?}: {message}"),
-                    })?;
-                project_worktrees.push((path.to_string(), expanded));
+                let worktrees = table
+                    .get("worktrees")
+                    .map(|worktrees_item| {
+                        parse_worktrees(worktrees_item, |message| AgentLoadError::InvalidDocument {
+                            message: format!("project {path:?}: {message}"),
+                        })
+                    })
+                    .transpose()?;
+                project_worktrees.push((path.to_string(), worktrees));
             }
         }
         Ok(Self {
@@ -2510,6 +2516,59 @@ then set review again.
     }
 
     #[test]
+    fn shadowed_project_table_does_not_supply_worktrees_when_first_match_omits_it() {
+        let dir = TempDir::new("shadowed-project-worktrees");
+        let repo = dir.path().join("app");
+        let global_wt = dir.path().join("global-wt");
+        let shadowed_wt = dir.path().join("shadowed-wt");
+        fs::create_dir_all(&repo).expect("repo");
+
+        // Trailing-slash spelling matches first and omits `worktrees`; the later entry must stay shadowed.
+        let with_dispatch = format!(
+            "[dispatch]\nworktrees = '{}'\n\
+             [project.'{}/']\nreview_on = \"lead\"\n\
+             [project.'{}']\nworktrees = '{}'\n",
+            global_wt.display(),
+            repo.display(),
+            repo.display(),
+            shadowed_wt.display(),
+        );
+        let settings = DispatchSettings::parse(&with_dispatch).expect("with dispatch");
+        assert_eq!(
+            settings.worktrees_for(&repo),
+            (Some(global_wt.as_path()), WorktreeSource::Dispatch)
+        );
+
+        let without_dispatch = format!(
+            "[project.'{}/']\nprompt = \"Custom.\"\n\
+             [project.'{}']\nworktrees = '{}'\n",
+            repo.display(),
+            repo.display(),
+            shadowed_wt.display(),
+        );
+        let settings = DispatchSettings::parse(&without_dispatch).expect("without dispatch");
+        assert_eq!(
+            settings.worktrees_for(&repo),
+            (None, WorktreeSource::Default)
+        );
+
+        let home = crate::scope::expand_home("~");
+        if home != "~" {
+            let aliased = format!(
+                "[project.\"~/tsk-shadow-test-proj\"]\nreview_on = \"lead\"\n\
+                 [project.\"{}\"]\nworktrees = '{}'\n",
+                Path::new(&home).join("tsk-shadow-test-proj").display(),
+                shadowed_wt.display(),
+            );
+            let settings = DispatchSettings::parse(&aliased).expect("aliased");
+            assert_eq!(
+                settings.worktrees_for(&Path::new(&home).join("tsk-shadow-test-proj")),
+                (None, WorktreeSource::Default)
+            );
+        }
+    }
+
+    #[test]
     fn project_keys_expand_home_and_match_symlinked_or_slashed_spellings() {
         let dir = TempDir::new("project-match");
         let repo = dir.path().join("repo");
@@ -2894,8 +2953,6 @@ then set review again.
             "prompt = ",
             "prompt_append = ",
             "[agent.<name>.env]",
-            "review_on ",
-            "worktrees ",
             "method ",
             "group ",
             "sort ",
@@ -2910,6 +2967,28 @@ then set review again.
             assert!(
                 STARTER_CONFIG.contains(&format!("#   {key}")),
                 "the starter defines {key:?}"
+            );
+        }
+        let project_section = STARTER_CONFIG
+            .split("# Project settings\n")
+            .nth(1)
+            .and_then(|rest| rest.split("# Global config\n").next())
+            .expect("Project settings section");
+        for key in ["review_on ", "prompt ", "prompt_append ", "worktrees "] {
+            assert!(
+                project_section.contains(&format!("#   {key}")),
+                "Project settings documents {key:?}"
+            );
+        }
+        let dispatch_section = STARTER_CONFIG
+            .split("# Worktree location and global prompt defaults")
+            .nth(1)
+            .and_then(|rest| rest.split("\n\n").next())
+            .expect("[dispatch] section");
+        for key in ["worktrees ", "prompt ", "prompt_append "] {
+            assert!(
+                dispatch_section.contains(&format!("#   {key}")),
+                "[dispatch] documents {key:?}"
             );
         }
     }

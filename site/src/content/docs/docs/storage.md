@@ -43,7 +43,7 @@ Where tsk keeps your tasks and settings, how to configure it, and how to back it
 | `fetch-stamps.json` | When each repository's remote was last fetched. Dispatch, the base picker, and cleanup reuse a fetch from the last 60 seconds. Safe to delete |
 | `launchers/` | Dispatch launchers. Each one deletes itself once its agent starts |
 | `cleanups/` | Marks of worktree removals under way. After an interrupted removal, the next cleanup refuses and says how to finish by hand |
-| `worktrees/` | [Dispatch](/docs/dispatch/#names) worktrees, one folder per repository, unless [`[dispatch]`](#worktree-location) moves them. Never backed up |
+| `worktrees/` | [Dispatch](/docs/dispatch/#names) worktrees, one folder per repository, unless [`[project."<path>"]`](#project-settings) or [`[dispatch]`](#worktree-location) moves them. Never backed up |
 
 `tsk.json` is plain JSON with each task on a line of its own, so a change to one task is a one-line diff in a [git backup](#git-backups).
 
@@ -240,7 +240,7 @@ An unknown key or a bad value in one table never blocks the others. A file that 
 | Unknown top-level key or table | Ignored, so a file written for a newer tsk still loads |
 | Unknown key inside `[agent.<name>]`, `[project."<path>"]`, `[dispatch]`, `[merge]`, `[board]`, or `[[backup]]` | That table is an error |
 | Broken profile or `[project."<path>"]` | The board opens without profiles and shows the error on its status row. `tsk add` and `tsk edit` with an assignee exit 2 without saving |
-| Broken `[dispatch]`, a bad `[project."<path>"]` `worktrees`, or a `worktrees` folder that puts worktrees inside the project | Only dispatch and `--show-prompt` refuse, with `agent-config`. Profiles, assignment, and cleanup still work |
+| Broken `[dispatch]`, any invalid `[project."<path>"]` `worktrees`, or a `worktrees` folder that puts worktrees inside the project | Only dispatch and `--show-prompt` refuse, with `agent-config`. The board, profiles, assignment, and cleanup still work |
 | Broken `[merge]` | Only merging refuses: the cleanup card says why, and the CLI refuses with `merge-config` |
 | Broken `[board]` | The board opens at the default layout and shows the error on its status row. A bad `me` leaves the layout alone and names you `you` |
 | Broken `[[backup]]` | No backup runs. Every full board open shows `backup off:` and the error on its status row. `tsk backup`, `tsk backup list`, and `tsk restore` exit 1 with the error |

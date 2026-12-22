@@ -262,9 +262,10 @@ pub(super) fn worktree_path(root: &Path, project: &Path, branch: &str) -> Option
         .map(|repo| root.join(repo).join(herdr_worktree_directory(branch)))
 }
 
-/// The root new worktrees of `project` go under: `[dispatch] worktrees` in `config.toml`, or
-/// `<state_dir>/worktrees`, made absolute. A root that puts checkouts (`<root>/<repo>/…`)
-/// inside the project refuses: the checkout would sit in the tree it was cut from.
+/// The root new worktrees of `project` go under: `[project."<path>"] worktrees`, then
+/// `[dispatch] worktrees`, or `<state_dir>/worktrees`, made absolute. A root that puts
+/// checkouts (`<root>/<repo>/…`) inside the project refuses: the checkout would sit in the
+/// tree it was cut from.
 pub(super) fn worktree_root(state_dir: &Path, project: &Path) -> Result<PathBuf, String> {
     worktree_root_with_source(state_dir, project).map(|(root, _)| root)
 }

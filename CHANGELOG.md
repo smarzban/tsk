@@ -40,8 +40,8 @@ first added in the same Unreleased section is not an entry: edit that entry inst
 - `prefix+t` and `prefix+a` in Herdr run `tsk` directly, without a shell or PowerShell script, so they open faster; rerun `tsk setup herdr` or `tsk update` to switch ([Herdr setup](https://gettsk.sh/docs/install/#herdr-setup-details)).
 - Batch dispatch and bulk cleanup run repositories side by side. `--merge` skips a fetch, and the branch-deletion wait where GitHub keeps branches. Replies use fewer Herdr and Rex calls.
 - `tsk dispatch` refuses person assignees with `assignee-not-agent` instead of `no-assignee`, and `--compact` keeps `assignee_kind` for named people other than `you` ([CLI](https://gettsk.sh/docs/cli/#list)).
-- `tsk dispatch --show-prompt` prints a `worktree:` line, `tsk help dispatch` names `[dispatch] worktrees`, and inside-project refusals name the checkout path ([worktree location](https://gettsk.sh/docs/storage/#worktree-location)).
-- Default dispatch prompt step 4 lets appended prompt lines override opening a pull request; `--show-prompt` notes `[project] worktrees` when used ([storage](https://gettsk.sh/docs/storage/#prompt-and-placeholders)).
+- `tsk dispatch --show-prompt` prints a `worktree:` line noting `[project]` or `[dispatch]` `worktrees`, `tsk help dispatch` names both, and inside-project refusals name the checkout path ([worktree location](https://gettsk.sh/docs/storage/#worktree-location)).
+- Default dispatch prompt step 4 lets appended prompt lines override opening a pull request ([storage](https://gettsk.sh/docs/storage/#prompt-and-placeholders)).
 
 ### Fixed
 
