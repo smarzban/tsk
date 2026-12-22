@@ -238,6 +238,77 @@ fn compact_rows_drop_ids_nulls_and_empty_lists() {
 }
 
 #[test]
+fn compact_keeps_assignee_kind_only_for_named_people_other_than_you() {
+    use tsk_tui::domain::{Assignee, DomainState, ProvenanceOrigin, TaskScope, OWNER};
+    use tsk_tui::store::TaskStore;
+
+    let dir = std::env::temp_dir().join(format!(
+        "tsk-list-compact-person-{}-{}",
+        std::process::id(),
+        SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let store = TaskStore::new(&dir);
+    let mut state = DomainState::new();
+    let create = |state: &mut DomainState, title: &str, assignee: Option<Assignee>| {
+        let id = state
+            .create(
+                title,
+                None,
+                TaskScope::Global,
+                ProvenanceOrigin::Manual,
+                None,
+            )
+            .expect("task");
+        state.assign(id, assignee).expect("assign");
+    };
+    create(&mut state, "unassigned", None);
+    create(&mut state, "agent", Some(Assignee::agent("claude")));
+    create(&mut state, "mine", Some(Assignee::person(OWNER)));
+    create(&mut state, "named person", Some(Assignee::person("dana")));
+    store.save(&state).expect("save");
+
+    let by_number = |rows: &serde_json::Value, number: u64| {
+        rows.as_array()
+            .expect("array")
+            .iter()
+            .find(|row| row["number"] == number)
+            .cloned()
+            .expect("row")
+    };
+    for rows in [
+        json(&dir, &["list", "--all", "--json", "--compact"]),
+        json(
+            &dir,
+            &["list", "T1", "T2", "T3", "T4", "--json", "--compact"],
+        ),
+    ] {
+        assert!(by_number(&rows, 1).get("assignee_kind").is_none(), "{rows}");
+        assert!(by_number(&rows, 2).get("assignee_kind").is_none(), "{rows}");
+        assert!(by_number(&rows, 3).get("assignee_kind").is_none(), "{rows}");
+        let dana = by_number(&rows, 4);
+        assert_eq!(dana["assignee"], "dana", "{dana}");
+        assert_eq!(dana["assignee_kind"], "person", "{dana}");
+    }
+    let watched = json(
+        &dir,
+        &[
+            "watch",
+            "--once",
+            "--all",
+            "--json",
+            "--compact",
+            "--immediate",
+        ],
+    );
+    let watched_rows = &watched["tasks"];
+    assert!(by_number(watched_rows, 2).get("assignee_kind").is_none());
+    assert!(by_number(watched_rows, 3).get("assignee_kind").is_none());
+    assert_eq!(by_number(watched_rows, 4)["assignee_kind"], "person");
+    std::fs::remove_dir_all(dir).expect("cleanup");
+}
+
+#[test]
 fn a_task_in_full_compacts_and_includes_parts_on_request() {
     let dir = fixture_state();
     let full = tsk(&dir, &["list", "T41", "--json"]).stdout;

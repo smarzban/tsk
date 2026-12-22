@@ -198,6 +198,11 @@ pub trait DispatchHost {
     fn worktree_root(&self, _project: &Path) -> Result<Option<PathBuf>, String> {
         Ok(None)
     }
+    /// Like [`Self::worktree_root`], also reporting whether `[dispatch] worktrees` supplied it.
+    fn worktree_root_with_source(&self, project: &Path) -> Result<Option<(PathBuf, bool)>, String> {
+        self.worktree_root(project)
+            .map(|root| root.map(|path| (path, false)))
+    }
     fn create_worktree(
         &mut self,
         project: &Path,

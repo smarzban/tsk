@@ -25,6 +25,10 @@ pub(in crate::app) const REPLY_RUNNING: &str = "a reply is still being sent";
 fn bulk_dispatch_skip_reason(error: &DispatchError) -> String {
     match error {
         DispatchError::NoAssignee => "unassigned".into(),
+        DispatchError::AssigneeNotAgent { name, .. } if name == crate::domain::OWNER => {
+            "assigned to you".into()
+        }
+        DispatchError::AssigneeNotAgent { name, .. } => format!("assigned to @{name} (person)"),
         DispatchError::AlreadyDispatched(_) => "already dispatched (use dispatch again)".into(),
         DispatchError::NeedsGitProject => "not a project in a git repo".into(),
         DispatchError::DoneTask => "done".into(),

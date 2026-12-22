@@ -236,7 +236,7 @@ These flags cut what a read costs an agent. Plain `--json` output stays as descr
 
 | Flag | Prints |
 | --- | --- |
-| `--compact` | With `--json`: leaves out ids, `null` values, empty lists, and zero step counts. A task in full also drops its paper trail and closed records, and adds `activity_count`, `past_blocks_count`, and `past_reviews_count` |
+| `--compact` | With `--json`: leaves out ids, `assignee_kind` (except for a named person other than `you`), `null` values, empty lists, and zero step counts. A task in full also drops its paper trail and closed records, and adds `activity_count`, `past_blocks_count`, and `past_reviews_count` |
 | `--fields <keys>` | With `--json`: only these keys, comma-separated, such as `number,title,status` |
 | `--include <parts>` | With a task and `--json`: adds parts back. `last-closed`, `history` (or `history:<n>`, the newest `n`), `past`, `argv`, `ids` |
 | `--format tsv` | One tab-separated line per task: `T<n>`, status, project, thread, assignee, title. An empty value reads `-` |
@@ -707,11 +707,12 @@ tsk dispatch T12 --base main
 
 ### Preview the prompt
 
-`--show-prompt` works for any status, on the desk, and outside Herdr or Rex. It still needs an assignee with a profile: otherwise it refuses with `no-assignee` or `unknown-agent`.
+`--show-prompt` works for any status, on the desk, and outside Herdr or Rex. It still needs an assignee with a profile: otherwise it refuses with `no-assignee`, `assignee-not-agent`, or `unknown-agent`.
 
-- A dispatched task shows its recorded worktree, branch, and base. `--base` does not change them.
-- Any other task shows the branch, worktree, and base a first dispatch would pick, and says so. It picks them the same way, skipping branch names already taken, but from what was last fetched: the preview never fetches.
-- The worktree path follows the [worktree location](/docs/storage/#worktree-location).
+- A dispatched task with a live worktree shows its recorded worktree, branch, and base. `--base` does not change them.
+- A cleaned dispatch keeps its recorded branch and base, and predicts its worktree from the current [worktree location](/docs/storage/#worktree-location).
+- Any other project task shows the branch, worktree, and base a first dispatch would pick, and says so. It picks them the same way, skipping branch names already taken, from what was last fetched: the preview never fetches.
+- Project tasks print a `worktree:` line above `prompt:`, noting whether the path comes from `[dispatch] worktrees` or the default location.
 - A desk task keeps `{worktree}`, `{branch}`, and `{base}` as written, and says so.
 - `env` values never print, only their names.
 
@@ -719,6 +720,7 @@ tsk dispatch T12 --base main
 T12 for @claude, nothing launched
 command: claude
 env: TSK_AGENT (values not shown)
+worktree: ~/.tsk/worktrees/app/tsk-t12-fix-the-parser (default; set [dispatch] worktrees in config.toml)
 not dispatched yet: worktree and branch are what a dispatch would pick
 prompt:
 You were dispatched to T12 (Fix the parser) in worktree …
@@ -1055,7 +1057,7 @@ A refusal prints `tsk <command>: <code>: <message>` on stderr, such as `tsk stat
 | `steps` | `unknown-task`, `soft-deleted-task`, `empty-step-text`, `invalid-step-text`, `unknown-step`, `ambiguous-step`, `same-step` |
 | `checks` | `unknown-task`, `soft-deleted-task`, `not-in-review`, `unknown-check` |
 | `reply` | `unknown-task`, `soft-deleted-task`, `not-blocked`, `empty-reply`, `text-too-long` |
-| `dispatch` | `unknown-task`, `soft-deleted-task`, `done-task`, `archived-task`, `no-assignee`, `unknown-agent`, `agent-config`, `already-dispatched`, `other-host`, `no-host`, `needs-git-project`, `unknown-base`, `no-default-base`, `host-failed`, `unsafe-state-dir`; on Windows `unsupported-platform` |
+| `dispatch` | `unknown-task`, `soft-deleted-task`, `done-task`, `archived-task`, `no-assignee`, `assignee-not-agent`, `unknown-agent`, `agent-config`, `already-dispatched`, `other-host`, `no-host`, `needs-git-project`, `unknown-base`, `no-default-base`, `host-failed`, `unsafe-state-dir`; on Windows `unsupported-platform` |
 | `clean` | `unknown-task`, `not-dispatched`, `already-cleaned`, `dirty-worktree`, `worktree-mismatch`, `other-host`, `host-failed`. Windows: `files-in-use`, `path-too-long`, `removal-timed-out`, `partly-removed`. With `--merge`: `gh-unavailable`, `no-pr`, `pr-not-open`, `pr-base-mismatch`, `merge-failed`, `merge-config` |
 | `archive`, `unarchive` | `unknown-task`, `soft-deleted-task` |
 | `project title` | `unknown-project`, `title-taken`, `invalid-title` |

@@ -87,6 +87,13 @@ impl SystemDispatchHost {
         host::worktree_root(&self.state_dir, project).map(Some)
     }
 
+    pub(super) fn worktree_root_with_source_impl(
+        &self,
+        project: &Path,
+    ) -> Result<Option<(PathBuf, bool)>, String> {
+        host::worktree_root_with_source(&self.state_dir, project).map(Some)
+    }
+
     pub(super) fn launches_as_command_impl(&self) -> bool {
         self.rex()
     }

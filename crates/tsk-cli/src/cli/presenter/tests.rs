@@ -7,7 +7,16 @@ use std::path::PathBuf;
 #[test]
 fn dispatch_refusal_lists_use_host_neutral_codes() {
     for (verb, output, codes) in [
-        ("dispatch", dispatch_help(), &["no-host", "host-failed"][..]),
+        (
+            "dispatch",
+            dispatch_help(),
+            &[
+                "no-host",
+                "host-failed",
+                "assignee-not-agent",
+                "[dispatch] worktrees",
+            ][..],
+        ),
         ("status", status_help(), &["host-failed"][..]),
         ("clean", clean_help(), &["host-failed"][..]),
     ] {
@@ -22,6 +31,52 @@ fn dispatch_refusal_lists_use_host_neutral_codes() {
             );
         }
     }
+}
+
+#[test]
+fn prompt_preview_prints_worktree_line_and_source_note() {
+    let preview = |worktree: Option<&str>, worktree_configured, predicted, cleaned, desk| {
+        prompt_preview(crate::dispatch::PromptPreview {
+            number: 12,
+            assignee: "claude".into(),
+            argv: vec!["claude".into(), "prompt text".into()],
+            env_names: vec!["TSK_AGENT".into()],
+            worktree: worktree.map(str::to_string),
+            worktree_configured,
+            predicted,
+            cleaned,
+            desk,
+        })
+        .stdout
+    };
+    let default_predicted = preview(
+        Some("/state/worktrees/app/tsk-t12"),
+        false,
+        true,
+        false,
+        false,
+    );
+    assert!(
+        default_predicted.contains(
+            "worktree: /state/worktrees/app/tsk-t12 (default; set [dispatch] worktrees in config.toml)\nnot dispatched yet:"
+        ),
+        "{default_predicted}"
+    );
+    let custom_cleaned = preview(Some("/wt/app/tsk-t12"), true, true, true, false);
+    assert!(
+        custom_cleaned.contains(
+            "worktree: /wt/app/tsk-t12 (from [dispatch] worktrees)\nprevious dispatch was cleaned: --again recreates the worktree here on the recorded branch\nprompt:\n"
+        ),
+        "{custom_cleaned}"
+    );
+    let active = preview(Some("/kept/t12"), true, false, false, false);
+    assert!(
+        active.contains("worktree: /kept/t12\nprompt:\n"),
+        "{active}"
+    );
+    let desk = preview(None, false, false, false, true);
+    assert!(!desk.contains("worktree:"), "{desk}");
+    assert!(desk.contains("desk task:"), "{desk}");
 }
 
 /// A reply or feedback entry that went out on its own carries `sent: true`, like

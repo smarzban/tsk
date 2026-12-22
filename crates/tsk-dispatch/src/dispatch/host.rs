@@ -266,9 +266,19 @@ pub(super) fn worktree_path(root: &Path, project: &Path, branch: &str) -> Option
 /// `<state_dir>/worktrees`, made absolute. A root that puts checkouts (`<root>/<repo>/…`)
 /// inside the project refuses: the checkout would sit in the tree it was cut from.
 pub(super) fn worktree_root(state_dir: &Path, project: &Path) -> Result<PathBuf, String> {
+    worktree_root_with_source(state_dir, project).map(|(root, _)| root)
+}
+
+/// Like [`worktree_root`], also returning whether `[dispatch] worktrees` in `config.toml`
+/// supplied the root (`true`) rather than the default `<state_dir>/worktrees` (`false`).
+pub(super) fn worktree_root_with_source(
+    state_dir: &Path,
+    project: &Path,
+) -> Result<(PathBuf, bool), String> {
     let configured = crate::agents::DispatchSettings::load(state_dir)
         .map_err(|error| error.to_string())?
         .worktrees;
+    let is_configured = configured.is_some();
     let root = configured.unwrap_or_else(|| state_dir.join("worktrees"));
     let root = std::path::absolute(&root)
         .map_err(|error| format!("could not resolve {}: {error}", root.display()))?;
@@ -284,13 +294,23 @@ pub(super) fn worktree_root(state_dir: &Path, project: &Path) -> Result<PathBuf,
             .any(|project| path_within(checkouts, project))
     });
     if inside {
+        let suggestion = project
+            .file_name()
+            .map(|repo| {
+                format!(
+                    ", such as a sibling like {}-worktrees",
+                    repo.to_string_lossy()
+                )
+            })
+            .unwrap_or_default();
         return Err(format!(
-            "config.toml: [dispatch] worktrees {} puts worktrees inside the project {}; pick a folder outside it",
+            "config.toml: [dispatch] worktrees {} puts checkouts at {}, inside the project {}; pick a folder outside it{suggestion}",
             root.display(),
+            checkouts.display(),
             project.display()
         ));
     }
-    Ok(root)
+    Ok((root, is_configured))
 }
 
 /// `path` with its longest existing ancestor canonicalized, so symlinks resolve before a
@@ -424,7 +444,11 @@ mod tests {
         configure(&root);
         let error = worktree_root(&state, &project).unwrap_err();
         assert!(
-            error.contains("puts worktrees inside the project"),
+            error.contains(&format!(
+                "puts checkouts at {}, inside the project {}",
+                project.display(),
+                project.display()
+            )) && error.contains("such as a sibling like app-worktrees"),
             "{error}"
         );
         configure(&root.join("not-yet/.."));

@@ -38,6 +38,8 @@ first added in the same Unreleased section is not an entry: edit that entry inst
 - The board stays usable while a task dispatches, a released task launches, a reply is sent, or the cleanup card checks a worktree. Quitting waits for launches and replies.
 - `prefix+t` and `prefix+a` in Herdr run `tsk` directly, without a shell or PowerShell script, so they open faster; rerun `tsk setup herdr` or `tsk update` to switch ([Herdr setup](https://gettsk.sh/docs/install/#herdr-setup-details)).
 - Batch dispatch and bulk cleanup run repositories side by side. `--merge` skips a fetch, and the branch-deletion wait where GitHub keeps branches. Replies use fewer Herdr and Rex calls.
+- `tsk dispatch` refuses person assignees with `assignee-not-agent` instead of `no-assignee`, and `--compact` keeps `assignee_kind` for named people other than `you` ([CLI](https://gettsk.sh/docs/cli/#list)).
+- `tsk dispatch --show-prompt` prints a `worktree:` line, `tsk help dispatch` names `[dispatch] worktrees`, and inside-project refusals name the checkout path ([worktree location](https://gettsk.sh/docs/storage/#worktree-location)).
 
 ### Fixed
 
@@ -58,6 +60,7 @@ first added in the same Unreleased section is not an entry: edit that entry inst
 - `tsk setup rex` treats a `require "tsk"` inside a `--[[ ]]` block comment as commented out, and `--check` refuses a symlinked `tsk.lua` as setup does.
 - Rex: opening quick capture beside a zero-size window falls back to the default size.
 - Backups with `every = "save"` pack the backup clone every 500 backups, so its disk use stays bounded without a manual `tsk backup`.
+- `tsk dispatch --show-prompt` on a cleaned dispatch previews the worktree from the current `[dispatch] worktrees` setting instead of the removed path ([preview](https://gettsk.sh/docs/cli/#preview-the-prompt)).
 
 ## v0.14.1
 

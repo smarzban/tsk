@@ -645,18 +645,20 @@ fn show_prompt_prints_the_layered_launch_for_any_status_and_writes_nothing() {
     );
     assert_eq!(output.code, 0, "{}", output.stderr);
     let stdout = &output.stdout;
+    let default_worktree = dir.join("worktrees").join("app").join("tsk-t1-ship-it-2");
     assert!(
-        stdout.starts_with(
+        stdout.starts_with(&format!(
             "T1 for @implementer, nothing launched\ncommand: runner --flag\n\
              env: API_TOKEN, TSK_AGENT (values not shown)\n\
+             worktree: {} (default; set [dispatch] worktrees in config.toml)\n\
              not dispatched yet: worktree and branch are what a dispatch would pick\n\
-             prompt:\nYou were dispatched to T1 (Ship it) in worktree "
-        ),
+             prompt:\nYou were dispatched to T1 (Ship it) in worktree ",
+            default_worktree.display()
+        )),
         "{stdout}"
     );
     // The default base, and the next free branch name: origin already has the first one.
     // The worktree goes under the state dir's `worktrees/<repo>`.
-    let default_worktree = dir.join("worktrees").join("app").join("tsk-t1-ship-it-2");
     assert!(
         stdout.contains(&format!(
             "in worktree {} on branch tsk/t1-ship-it-2, based on main.\n",
@@ -767,10 +769,14 @@ fn show_prompt_prints_the_layered_launch_for_any_status_and_writes_nothing() {
     let elsewhere = repos.join("elsewhere");
     let moved = preview(&elsewhere);
     assert_eq!(moved.code, 0, "{}", moved.stderr);
+    let moved_worktree = elsewhere.join("app").join("tsk-t1-ship-it-2");
     assert!(
         moved.stdout.contains(&format!(
+            "worktree: {} (from [dispatch] worktrees)\n",
+            moved_worktree.display()
+        )) && moved.stdout.contains(&format!(
             "in worktree {} on branch",
-            elsewhere.join("app").join("tsk-t1-ship-it-2").display()
+            moved_worktree.display()
         )),
         "{}",
         moved.stdout
@@ -780,9 +786,56 @@ fn show_prompt_prints_the_layered_launch_for_any_status_and_writes_nothing() {
     assert_eq!(inside.code, 1, "{}", inside.stdout);
     assert!(
         inside.stderr.starts_with("tsk dispatch: agent-config:")
-            && inside.stderr.contains("puts worktrees inside the project"),
+            && inside.stderr.contains(&format!(
+                "puts checkouts at {}, inside the project {}",
+                clone.join("worktrees").join("app").display(),
+                clone.display()
+            ))
+            && inside
+                .stderr
+                .contains("such as a sibling like app-worktrees"),
         "{}",
         inside.stderr
+    );
+
+    // A cleaned dispatch previews the worktree from the current `[dispatch] worktrees` root.
+    let mut state = store.load().expect("reload");
+    state
+        .record_dispatch(
+            id,
+            tsk_tui::domain::Dispatch {
+                argv: vec!["runner".into()],
+                worktree: "/old/removed/tsk-t1-kept".into(),
+                branch: "tsk/t1-kept".into(),
+                base: Some("origin/release".into()),
+                base_ref: Some("refs/remotes/origin/release".into()),
+                base_commit: None,
+                base_remote: Some("origin".into()),
+                host: tsk_tui::domain::AgentHost::Herdr,
+                session: "w1".into(),
+                at: std::time::SystemTime::now(),
+                cleaned: false,
+            },
+        )
+        .expect("record dispatch");
+    state
+        .record_dispatch_cleaned(id, tsk_tui::domain::CleanupOutcome::Removed)
+        .expect("mark cleaned");
+    store.save(&state).expect("save cleaned");
+    let cleaned_preview = preview(&elsewhere);
+    assert_eq!(cleaned_preview.code, 0, "{}", cleaned_preview.stderr);
+    let cleaned_worktree = elsewhere.join("app").join("tsk-t1-kept");
+    assert!(
+        cleaned_preview.stdout.contains(&format!(
+            "worktree: {} (from [dispatch] worktrees)\n\
+             previous dispatch was cleaned: --again recreates the worktree here on the recorded branch\n",
+            cleaned_worktree.display()
+        )) && cleaned_preview.stdout.contains(&format!(
+            "in worktree {} on branch tsk/t1-kept, based on release.\n",
+            cleaned_worktree.display()
+        )) && !cleaned_preview.stdout.contains("/old/removed/tsk-t1-kept"),
+        "{}",
+        cleaned_preview.stdout
     );
     fs::remove_dir_all(dir).expect("cleanup");
     fs::remove_dir_all(repos).expect("cleanup repos");
@@ -2862,4 +2915,58 @@ fn a_rex_block_terminal_dispatches_into_the_blocks_session_with_an_unscoped_look
     let record = saved.tasks()[0].dispatch.clone().expect("dispatch record");
     assert_eq!(record.session, "session:mine/window:w");
     fs::remove_dir_all(root).expect("cleanup");
+}
+
+#[test]
+fn cli_dispatch_refuses_person_assignees_with_assignee_not_agent() {
+    use tsk_tui::domain::{Assignee, OWNER};
+
+    let dir = std::env::temp_dir().join(format!(
+        "tsk-cli-dispatch-person-{}-{}",
+        std::process::id(),
+        SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
+    fs::create_dir_all(&dir).expect("mkdir");
+    fs::write(dir.join("config.toml"), "[agent.pi]\ncommand = [\"pi\"]\n").expect("config");
+    let store = TaskStore::new(&dir);
+    let mut state = DomainState::new();
+    let scope = || TaskScope::Project {
+        path: "/repos/app".into(),
+    };
+    let you_id = state
+        .create("mine", None, scope(), ProvenanceOrigin::Manual, None)
+        .expect("you task");
+    state
+        .assign(you_id, Some(Assignee::person(OWNER)))
+        .expect("assign you");
+    let dana_id = state
+        .create("dana", None, scope(), ProvenanceOrigin::Manual, None)
+        .expect("dana task");
+    state
+        .assign(dana_id, Some(Assignee::person("dana")))
+        .expect("assign dana");
+    let pi_person_id = state
+        .create("pi person", None, scope(), ProvenanceOrigin::Manual, None)
+        .expect("pi person task");
+    state
+        .assign(pi_person_id, Some(Assignee::person("pi")))
+        .expect("assign pi person");
+    store.save(&state).expect("save");
+    let state_arg = dir.to_str().expect("utf-8 path");
+
+    for (task, expected) in [
+        ("T1", "tsk dispatch: assignee-not-agent: assigned to you, not an agent profile\n"),
+        ("T2", "tsk dispatch: assignee-not-agent: @dana is a person, not an agent profile\n"),
+        ("T3", "tsk dispatch: assignee-not-agent: @pi is assigned as a person; run tsk edit T3 --assignee pi to dispatch the matching profile\n"),
+    ] {
+        for extra in [&[][..], &["--show-prompt"][..]] {
+            let mut args = vec!["tsk", "dispatch", task];
+            args.extend_from_slice(extra);
+            args.extend_from_slice(&["--state-dir", state_arg]);
+            let output = run_with(args, Cursor::new(Vec::<u8>::new()), true);
+            assert_eq!(output.code, 1, "{task} {extra:?}");
+            assert_eq!(output.stderr, expected, "{task} {extra:?}");
+        }
+    }
+    fs::remove_dir_all(dir).expect("cleanup");
 }

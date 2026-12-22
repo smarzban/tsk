@@ -157,6 +157,13 @@ pub fn dispatch_help() -> CliOutput {
                     ("--compact", "with --json: leave out null and empty fields"),
                 ],
             ),
+            group(
+                "Configuration",
+                &[(
+                    "[dispatch] worktrees",
+                    "in config.toml; defaults to <state dir>/worktrees, layout <worktrees>/<repo>/<directory>",
+                )],
+            ),
         ],
         examples: vec![
             "tsk dispatch T12".into(),
@@ -166,9 +173,10 @@ pub fn dispatch_help() -> CliOutput {
         ],
         refusals: vec![
             "unknown-task, soft-deleted-task, done-task, archived-task".into(),
-            "no-assignee, unknown-agent, agent-config, already-dispatched, other-host".into(),
-            "no-host, needs-git-project, unknown-base, no-default-base, host-failed".into(),
-            "unsafe-state-dir; Windows: unsupported-platform".into(),
+            "no-assignee, assignee-not-agent, unknown-agent, agent-config".into(),
+            "already-dispatched, other-host, no-host, needs-git-project".into(),
+            "unknown-base, no-default-base, host-failed, unsafe-state-dir".into(),
+            "Windows: unsupported-platform".into(),
         ],
         exit: format!(
             "{} (code store-error)",

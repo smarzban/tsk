@@ -78,6 +78,24 @@ PI_PROVIDER = "anthropic"
 - A name follows the thread rules: lowercase letters, digits, `-` and `.`, starting with a letter or digit, up to 32 characters. Quote a name with dots: `[agent."review.strict"]`.
 - tsk sets `TSK_AGENT` to the profile name, so the agent's blocks, reviews, and replies carry that name.
 
+#### Using `direnv`
+
+To load a project's `.envrc` when an agent launches, wrap the command with `direnv exec`:
+
+```toml
+# direnv.toml
+[whitelist]
+prefix = ["~/.tsk/worktrees/app"]
+```
+
+```toml
+# config.toml
+[agent.implementer]
+command = ["direnv", "exec", "{worktree}", "pi"]
+```
+
+The whitelist trusts every `.envrc` under that prefix, so scope it to one repository.
+
 ### Prompt and placeholders
 
 The prompt goes to the command as its last argument. `command`, `prompt`, and both `prompt_append` keys can use these placeholders; tsk replaces nothing else.
@@ -155,7 +173,8 @@ worktrees = "~/code/worktrees"   # the default is worktrees in the state directo
 
 - Each worktree goes under `<worktrees>/<repo>/`, such as `~/code/worktrees/app/tsk-t12-fix-login-timeout`.
 - The path must be absolute or start with `~`.
-- Worktrees must land outside the task's project, so the project folder and its parent folder are refused.
+- Worktrees must land outside the task's project. The project's parent folder is refused because `<worktrees>/<repo>` lands on the project itself. Use a sibling folder such as `~/code/app-worktrees` instead.
+- Inside-project paths are refused to avoid embedded repositories after `git add -A`. They also keep file watchers, builds, searches, and parent config lookups away from nested checkouts.
 - A task already dispatched keeps its worktree where it is. Cleanup removes it from there.
 - A relaunch after cleanup recreates the worktree under the current setting.
 
