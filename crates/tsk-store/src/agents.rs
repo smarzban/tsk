@@ -57,9 +57,10 @@ pub const STARTER_CONFIG: &str = r##"# tsk configuration
 # message as a trailing argument (`claude "…"`, `pi "…"`, `codex "…"`).
 #
 # Optional:
-#   prompt = "…"         replaces the default prompt below
-#   prompt_append = "…"  adds to the end of the default prompt; setting it
-#                        together with `prompt` is a config error
+#   prompt = "…"         replaces `[project] prompt`, `[dispatch] prompt`,
+#                        and the default prompt below
+#   prompt_append = "…"  adds to the end of the prompt; setting it together
+#                        with `prompt` is a config error
 #   [agent.<name>.env]   extra environment variables, as strings
 #   KEY = "value"
 #
@@ -75,7 +76,7 @@ pub const STARTER_CONFIG: &str = r##"# tsk configuration
 #               `review_on`, or `you`
 
 # =============================================================================
-# The default prompt, used when a profile has no `prompt`:
+# The default prompt, used when no table sets `prompt`:
 #
 #   You were dispatched to T{number} ({title}) in worktree {worktree} on
 #   branch {branch}, based on {base}.
@@ -87,7 +88,8 @@ pub const STARTER_CONFIG: &str = r##"# tsk configuration
 #      present.
 #   3. Work only on {branch}. Run the project's checks before saying you are
 #      done.
-#   4. Push and open a pull request into {base}. Never merge it.
+#   4. Push and open a pull request into {base}, unless the lines after this
+#      list say otherwise. Never merge it.
 #   5. Set the task to review with what you did and what to check: `tsk
 #      status {number} review --on {on} --done "…" --check "…" --json`, one
 #      `--check` per thing to verify, adding `--next` for what comes after.
@@ -174,8 +176,12 @@ pub const STARTER_CONFIG: &str = r##"# tsk configuration
 #                  other name. A task handed to anyone but you stays out of
 #                  NEEDS YOU until someone hands it on, e.g.
 #                  `tsk edit T12 --on you`.
-#   prompt_append  added after the prompt, before the profile's own
-#                  `prompt_append`
+#   prompt         replaces the default and `[dispatch] prompt` for this
+#                  project; setting it with `prompt_append` is an error
+#   prompt_append  added after the prompt, after `[dispatch] prompt_append`
+#                  and before the profile's own `prompt_append`
+#   worktrees      worktree root for this project, overriding `[dispatch]`
+#                  `worktrees`; absolute or starting with `~`
 # [project."~/code/my-app"]
 # review_on = "coordinator"
 # prompt_append = "Run `make check` before review."
@@ -191,10 +197,14 @@ pub const STARTER_CONFIG: &str = r##"# tsk configuration
 # [merge]
 # method = "merge"
 
-# Where dispatch puts each new worktree: `<worktrees>/<repo>/<directory>`.
-#   worktrees  an absolute path or one starting with `~`, outside every
-#              project; the default is the `worktrees` folder beside this
-#              file
+# Worktree location and global prompt defaults for every project dispatch.
+#   worktrees      an absolute path or one starting with `~`, outside every
+#                  project; the default is the `worktrees` folder beside this
+#                  file. `[project."<path>"]` `worktrees` overrides it
+#   prompt         replaces the default prompt for every dispatch; setting
+#                  it with `prompt_append` is an error
+#   prompt_append  added after the prompt for every dispatch, before project
+#                  and profile `prompt_append`
 # [dispatch]
 # worktrees = "~/code/worktrees"
 
@@ -339,7 +349,7 @@ pub const DEFAULT_PROMPT: &str = "You were dispatched to T{number} ({title}) in 
 1. Run `tsk guide worker` (skip it if the tsk-cli skill is loaded), then `tsk list {number} --json --compact --include last-closed`. The task notes are your brief.
 2. Read the repo's agent instructions (AGENTS.md or CLAUDE.md) if present.
 3. Work only on {branch}. Run the project's checks before saying you are done.
-4. Push and open a pull request into {base}. Never merge it.
+4. Push and open a pull request into {base}, unless the lines after this list say otherwise. Never merge it.
 5. Set the task to review with what you did and what to check: `tsk status {number} review --on {on} --done \"…\" --check \"…\" --json`, one `--check` per thing to verify, adding `--next` for what comes after. When you need a decision, block it with your question: `tsk status {number} blocked --on {on} --why \"…\" --json`, adding `--needs` and one `--option` per choice, then stop. If your notes name someone else to hand it to, use that name instead of {on}.
 6. On a relaunch, first read `last_closed` in that JSON, the record that closed last: its `replies`, or its `feedback` and failed `checks` when it was `sent_back`.
 7. A message `[tsk T{number} sent back] …` is review feedback, with any failed checks: address it, then set review again.
@@ -688,7 +698,11 @@ pub struct AgentProfile {
 pub struct ProjectSettings {
     /// Who the launched agent hands review to, the `{on}` placeholder. `None` is you.
     pub review_on: Option<String>,
-    /// Text added after the prompt, before the profile's own `prompt_append`.
+    /// Prompt template replacing `[dispatch] prompt` and the built-in default; never set
+    /// together with `prompt_append`.
+    pub prompt: Option<String>,
+    /// Text added after the prompt, after `[dispatch] prompt_append` and before the
+    /// profile's own `prompt_append`.
     pub prompt_append: Option<String>,
 }
 
@@ -700,15 +714,23 @@ impl ProjectSettings {
 }
 
 impl AgentProfile {
-    /// Substitute this profile for one task, adding the task's project settings, if any.
+    /// Substitute this profile for one task, applying the project and `[dispatch]` layers.
     pub fn render(
         &self,
         context: &RenderContext<'_>,
         project: Option<&ProjectSettings>,
+        dispatch: Option<&DispatchSettings>,
     ) -> RenderedLaunch {
         let on = project.map_or(crate::domain::OWNER, ProjectSettings::on);
+        let base = self
+            .prompt
+            .as_deref()
+            .or_else(|| project.and_then(|project| project.prompt.as_deref()))
+            .or_else(|| dispatch.and_then(|dispatch| dispatch.prompt.as_deref()))
+            .unwrap_or(DEFAULT_PROMPT);
         let template = [
-            Some(self.prompt.as_deref().unwrap_or(DEFAULT_PROMPT)),
+            Some(base),
+            dispatch.and_then(|dispatch| dispatch.prompt_append.as_deref()),
             project.and_then(|project| project.prompt_append.as_deref()),
             self.prompt_append.as_deref(),
         ]
@@ -1114,16 +1136,35 @@ impl BoardDefaults {
     }
 }
 
-/// Where dispatch checks out new worktrees: `[dispatch] worktrees` in `config.toml`.
+/// Which `config.toml` setting (or the default) chose a task's worktree root.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum WorktreeSource {
+    #[default]
+    Default,
+    Dispatch,
+    Project,
+}
+
+const PROMPT_AND_APPEND_CONFLICT: &str =
+    "set prompt or prompt_append, not both: prompt replaces the default, prompt_append adds to it";
+
+/// `[dispatch]` settings and per-project `worktrees` overrides from `config.toml`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DispatchSettings {
-    /// The worktree root, `~` expanded and absolute. `None`: `<state dir>/worktrees`.
+    /// The global worktree root, `~` expanded and absolute. `None`: `<state dir>/worktrees`.
     pub worktrees: Option<PathBuf>,
+    /// Prompt template replacing the built-in default; never set together with `prompt_append`.
+    pub prompt: Option<String>,
+    /// Text added after the prompt, before project and profile `prompt_append`.
+    pub prompt_append: Option<String>,
+    /// Per-project `[project."<path>"] worktrees` entries in file order; the first matching
+    /// project path wins.
+    project_worktrees: Vec<(String, PathBuf)>,
 }
 
 impl DispatchSettings {
-    /// Read `[dispatch]` from `<state_dir>/config.toml`. A missing file, table, or key is the
-    /// default; only the `[dispatch]` table is validated, so a broken profile never blocks it.
+    /// Read `[dispatch]` and per-project `worktrees` from `<state_dir>/config.toml`. A missing
+    /// file, table, or key is the default; a broken profile never blocks it.
     pub fn load(state_dir: impl AsRef<Path>) -> Result<Self, AgentLoadError> {
         ConfigDocument::read(state_dir).dispatch_settings()
     }
@@ -1133,38 +1174,102 @@ impl DispatchSettings {
         ConfigDocument::parse(content).dispatch_settings()
     }
 
+    /// The configured worktree root for `project` and which table supplied it.
+    pub fn worktrees_for(&self, project: &Path) -> (Option<&Path>, WorktreeSource) {
+        let project = project.to_string_lossy();
+        if let Some((_, path)) = self.project_worktrees.iter().find(|(key, _)| {
+            crate::scope::paths_equivalent(&crate::scope::expand_home(key), &project)
+        }) {
+            return (Some(path.as_path()), WorktreeSource::Project);
+        }
+        if let Some(path) = self.worktrees.as_deref() {
+            return (Some(path), WorktreeSource::Dispatch);
+        }
+        (None, WorktreeSource::Default)
+    }
+
     fn from_table(document: &toml_edit::Table) -> Result<Self, AgentLoadError> {
         let invalid = |message: String| AgentLoadError::InvalidDocument {
             message: format!("[dispatch] {message}"),
         };
-        let Some(dispatch) = document.get("dispatch") else {
-            return Ok(Self::default());
-        };
-        let table = dispatch
-            .as_table_like()
-            .ok_or_else(|| invalid("must be a table".into()))?;
-        if let Some(key) = table
-            .iter()
-            .map(|(key, _)| key)
-            .find(|key| *key != "worktrees")
-        {
-            return Err(invalid(format!("unknown key {key:?}")));
-        }
-        let worktrees = match table.get("worktrees").map(|item| item.as_str()) {
-            None => None,
-            Some(None) => return Err(invalid("worktrees must be a string".into())),
-            Some(Some(raw)) => {
-                let expanded = PathBuf::from(crate::scope::expand_home(raw.trim()));
-                if !expanded.is_absolute() {
-                    return Err(invalid(format!(
-                        "worktrees {raw:?} must be an absolute path or start with ~"
-                    )));
+        let (worktrees, prompt, prompt_append) = match document.get("dispatch") {
+            None => (None, None, None),
+            Some(dispatch) => {
+                let table = dispatch
+                    .as_table_like()
+                    .ok_or_else(|| invalid("must be a table".into()))?;
+                if let Some(key) = table
+                    .iter()
+                    .map(|(key, _)| key)
+                    .find(|key| !matches!(*key, "worktrees" | "prompt" | "prompt_append"))
+                {
+                    return Err(invalid(format!("unknown key {key:?}")));
                 }
-                Some(expanded)
+                let worktrees = table
+                    .get("worktrees")
+                    .map(|item| parse_worktrees(item, |message| invalid(message.to_string())))
+                    .transpose()?;
+                let string = |key: &str| {
+                    table
+                        .get(key)
+                        .map(|item| {
+                            item.as_str()
+                                .map(str::to_string)
+                                .ok_or_else(|| invalid(format!("{key} must be a string")))
+                        })
+                        .transpose()
+                };
+                let prompt = string("prompt")?;
+                let prompt_append = string("prompt_append")?;
+                if prompt.is_some() && prompt_append.is_some() {
+                    return Err(invalid(PROMPT_AND_APPEND_CONFLICT.into()));
+                }
+                (worktrees, prompt, prompt_append)
             }
         };
-        Ok(Self { worktrees })
+        let mut project_worktrees = Vec::new();
+        // If `[project]` or an entry is not a table, let `AgentProfiles` report that error.
+        if let Some(projects) = document
+            .get("project")
+            .and_then(|item| item.as_table_like())
+        {
+            for (path, item) in projects.iter() {
+                let Some(worktrees_item) = item
+                    .as_table_like()
+                    .and_then(|table| table.get("worktrees"))
+                else {
+                    continue;
+                };
+                let expanded =
+                    parse_worktrees(worktrees_item, |message| AgentLoadError::InvalidDocument {
+                        message: format!("project {path:?}: {message}"),
+                    })?;
+                project_worktrees.push((path.to_string(), expanded));
+            }
+        }
+        Ok(Self {
+            worktrees,
+            prompt,
+            prompt_append,
+            project_worktrees,
+        })
     }
+}
+
+fn parse_worktrees(
+    item: &toml_edit::Item,
+    refuse: impl FnOnce(&str) -> AgentLoadError,
+) -> Result<PathBuf, AgentLoadError> {
+    let Some(raw) = item.as_str() else {
+        return Err(refuse("worktrees must be a string"));
+    };
+    let expanded = PathBuf::from(crate::scope::expand_home(raw.trim()));
+    if !expanded.is_absolute() {
+        return Err(refuse(&format!(
+            "worktrees {raw:?} must be an absolute path or start with ~"
+        )));
+    }
+    Ok(expanded)
 }
 
 /// Typed failures from reading or validating `config.toml`.
@@ -1274,10 +1379,7 @@ fn parse_profile(name: &str, table: &dyn TableLike) -> Result<AgentProfile, Agen
         })
         .transpose()?;
     if prompt.is_some() && prompt_append.is_some() {
-        return Err(invalid_profile(
-            name,
-            "set prompt or prompt_append, not both: prompt replaces the default, prompt_append adds to it",
-        ));
+        return Err(invalid_profile(name, PROMPT_AND_APPEND_CONFLICT));
     }
 
     let env = match table.get("env") {
@@ -1317,10 +1419,11 @@ fn parse_projects(
             let table = item
                 .as_table_like()
                 .ok_or_else(|| refuse("must be a [project.\"<path>\"] table"))?;
+            // `worktrees` is validated by `DispatchSettings` so a bad value keeps profiles usable.
             if let Some(key) = table
                 .iter()
                 .map(|(key, _)| key)
-                .find(|key| !matches!(*key, "review_on" | "prompt_append"))
+                .find(|key| !matches!(*key, "review_on" | "prompt" | "prompt_append" | "worktrees"))
             {
                 return Err(refuse(&format!("unknown key {key:?}")));
             }
@@ -1338,11 +1441,17 @@ fn parse_projects(
                 .map(|value| parse_review_on(&value).map_err(|message| refuse(&message)))
                 .transpose()?
                 .flatten();
+            let prompt = string("prompt")?;
+            let prompt_append = string("prompt_append")?;
+            if prompt.is_some() && prompt_append.is_some() {
+                return Err(refuse(PROMPT_AND_APPEND_CONFLICT));
+            }
             Ok((
                 path.to_string(),
                 ProjectSettings {
                     review_on,
-                    prompt_append: string("prompt_append")?,
+                    prompt,
+                    prompt_append,
                 },
             ))
         })
@@ -1547,7 +1656,10 @@ mod tests {
     #[test]
     fn base_placeholder_uses_the_target_branch() {
         let profiles = AgentProfiles::parse("[agent.builder]\ncommand = [\"echo\", \"{base}\"]\nprompt = \"Open the PR into {base}\"\n").unwrap();
-        let rendered = profiles.get("builder").unwrap().render(&context(), None);
+        let rendered = profiles
+            .get("builder")
+            .unwrap()
+            .render(&context(), None, None);
         assert_eq!(
             rendered.argv,
             vec!["echo", "dispatch", "Open the PR into dispatch"]
@@ -1971,7 +2083,7 @@ command = ["pi"]
             env: Default::default(),
         };
 
-        let rendered = profile.render(&context(), None);
+        let rendered = profile.render(&context(), None, None);
         assert_eq!(
             rendered.argv,
             [
@@ -1998,7 +2110,7 @@ command = ["pi"]
             env: Default::default(),
         };
 
-        let rendered = profile.render(&context(), None);
+        let rendered = profile.render(&context(), None, None);
         assert_eq!(
             rendered.argv,
             [
@@ -2017,7 +2129,7 @@ command = ["pi"]
             env: Default::default(),
         };
 
-        let rendered = profile.render(&context(), None);
+        let rendered = profile.render(&context(), None, None);
         assert_eq!(
             rendered.argv,
             ["pi", "--model", "opus", "Review T101: Load profiles"]
@@ -2034,7 +2146,7 @@ command = ["pi"]
             env: Default::default(),
         };
 
-        let rendered = profile.render(&context(), None);
+        let rendered = profile.render(&context(), None, None);
         assert_eq!(
             rendered.argv.last().expect("appended prompt"),
             "You were dispatched to T101 (Load profiles) in worktree /tmp/tsk-t101 on branch \
@@ -2044,7 +2156,7 @@ tsk/t101-load-profiles, based on dispatch.
 `tsk list 101 --json --compact --include last-closed`. The task notes are your brief.
 2. Read the repo's agent instructions (AGENTS.md or CLAUDE.md) if present.
 3. Work only on tsk/t101-load-profiles. Run the project's checks before saying you are done.
-4. Push and open a pull request into dispatch. Never merge it.
+4. Push and open a pull request into dispatch, unless the lines after this list say otherwise. Never merge it.
 5. Set the task to review with what you did and what to check: `tsk status 101 review --on you \
 --done \"…\" --check \"…\" --json`, one `--check` per thing to verify, adding `--next` for what \
 comes after. When you need a decision, block it with your question: `tsk status 101 blocked --on \
@@ -2073,7 +2185,7 @@ then set review again.
             profiles
                 .get(name)
                 .expect("profile")
-                .render(&context(), project)
+                .render(&context(), project, None)
                 .argv
                 .pop()
                 .expect("prompt")
@@ -2099,7 +2211,7 @@ then set review again.
         let desk = profiles
             .get("plain")
             .expect("plain")
-            .render(&context(), None);
+            .render(&context(), None, None);
         assert_eq!(desk.argv[1], "you");
         assert_eq!(
             desk.argv[2],
@@ -2144,10 +2256,257 @@ then set review again.
 
         for you in ["", "you", "ME", "@you"] {
             let content = format!("[project.\"/a\"]\nreview_on = \"{you}\"\n");
-            let profiles = AgentProfiles::parse(&content).expect("you");
+            let profiles = AgentProfiles::parse(&content).expect("parse");
             let project = profiles.project(Path::new("/a")).expect("project");
             assert_eq!((project.review_on.as_deref(), project.on()), (None, "you"));
         }
+    }
+
+    #[test]
+    fn three_tier_prompt_precedence_and_append_order_with_placeholders() {
+        let render = |config: &str, project_path: Option<&Path>| {
+            let profiles = AgentProfiles::parse(config).expect("profiles");
+            let dispatch = DispatchSettings::parse(config).expect("dispatch");
+            let project = project_path.and_then(|path| profiles.project(path));
+            profiles
+                .get("pi")
+                .expect("pi")
+                .render(&context(), project, Some(&dispatch))
+                .argv
+                .pop()
+                .expect("prompt")
+        };
+        let app = Path::new("/repos/app");
+
+        // 4. Built-in default base when nothing sets `prompt`.
+        let default = render_template(DEFAULT_PROMPT, &context(), "you");
+        assert_eq!(
+            render("[agent.pi]\ncommand = [\"pi\"]\n", Some(app)),
+            default
+        );
+
+        // 3. `[dispatch] prompt` replaces default; placeholders render.
+        let dispatch_base = render(
+            "[dispatch]\nprompt = \"Dispatch T{number} ({title}) on {branch} from {base} for {on}.\"\n\
+             [project.\"/repos/app\"]\nreview_on = \"lead\"\n\
+             [agent.pi]\ncommand = [\"pi\"]\n",
+            Some(app),
+        );
+        assert_eq!(
+            dispatch_base,
+            "Dispatch T101 (Load profiles) on tsk/t101-load-profiles from dispatch for lead."
+        );
+
+        // 2. `[project] prompt` overrides `[dispatch] prompt`.
+        let project_base = render(
+            "[dispatch]\nprompt = \"Global base.\"\n\
+             [project.\"/repos/app\"]\nreview_on = \"lead\"\nprompt = \"Project {worktree} for {on}: {notes} | {steps}\"\n\
+             [agent.pi]\ncommand = [\"pi\"]\n",
+            Some(app),
+        );
+        assert_eq!(
+            project_base,
+            "Project /tmp/tsk-t101 for lead: First line\nSecond line | [ ] parse\n[x] validate"
+        );
+
+        // 1. `[agent] prompt` overrides both `[project] prompt` and `[dispatch] prompt`.
+        let profile_base = render(
+            "[dispatch]\nprompt = \"Global base.\"\n\
+             [project.\"/repos/app\"]\nprompt = \"Project base.\"\n\
+             [agent.pi]\ncommand = [\"pi\"]\nprompt = \"Profile base.\"\n",
+            Some(app),
+        );
+        assert_eq!(profile_base, "Profile base.");
+
+        // Append order: `[dispatch]`, then `[project]`, then `[agent]`, after whichever base won.
+        let stacked_default = render(
+            "[dispatch]\nprompt_append = \"D: {base}\"\n\
+             [project.\"/repos/app\"]\nreview_on = \"lead\"\nprompt_append = \"P: {on}\"\n\
+             [agent.pi]\ncommand = [\"pi\"]\nprompt_append = \"A: T{number}\"\n",
+            Some(app),
+        );
+        let default_lead = render_template(DEFAULT_PROMPT, &context(), "lead");
+        assert_eq!(
+            stacked_default,
+            format!("{default_lead}\n\nD: dispatch\n\nP: lead\n\nA: T101")
+        );
+
+        // Cross-table mixing: `[dispatch] prompt` + `[project] prompt_append` + `[agent] prompt_append`.
+        let cross_dispatch = render(
+            "[dispatch]\nprompt = \"Global base.\"\n\
+             [project.\"/repos/app\"]\nprompt_append = \"Project append.\"\n\
+             [agent.pi]\ncommand = [\"pi\"]\nprompt_append = \"Profile append.\"\n",
+            Some(app),
+        );
+        assert_eq!(
+            cross_dispatch,
+            "Global base.\n\nProject append.\n\nProfile append."
+        );
+
+        // Cross-table mixing: `[project] prompt` + `[dispatch] prompt_append` + `[agent] prompt_append`.
+        let cross_project = render(
+            "[dispatch]\nprompt_append = \"Global append.\"\n\
+             [project.\"/repos/app\"]\nprompt = \"Project base.\"\n\
+             [agent.pi]\ncommand = [\"pi\"]\nprompt_append = \"Profile append.\"\n",
+            Some(app),
+        );
+        assert_eq!(
+            cross_project,
+            "Project base.\n\nGlobal append.\n\nProfile append."
+        );
+
+        // Blank/whitespace appends are omitted; desk tasks still use `[dispatch]` layers with `you`.
+        let desk = render(
+            "[dispatch]\nprompt = \"Global {on}.\"\n\
+             [project.\"/repos/app\"]\nprompt = \"Ignored.\"\n\
+             [agent.pi]\ncommand = [\"pi\"]\nprompt_append = \"   \"\n",
+            None,
+        );
+        assert_eq!(desk, "Global you.");
+        let desk_append = render(
+            "[dispatch]\nprompt_append = \"Global append for {on}.\"\n\
+             [project.\"/repos/app\"]\nprompt_append = \"Ignored.\"\n\
+             [agent.pi]\ncommand = [\"pi\"]\n",
+            None,
+        );
+        assert_eq!(desk_append, format!("{default}\n\nGlobal append for you."));
+    }
+
+    #[test]
+    fn dispatch_and_project_prompt_conflicts_and_bad_values_refuse() {
+        for (content, expected) in [
+            (
+                "[dispatch]\nprompt = \"a\"\nprompt_append = \"b\"\n",
+                "config.toml: [dispatch] set prompt or prompt_append, not both: prompt replaces the default, prompt_append adds to it",
+            ),
+            (
+                "[dispatch]\nprompt = 1\n",
+                "config.toml: [dispatch] prompt must be a string",
+            ),
+            (
+                "[dispatch]\nprompt_append = []\n",
+                "config.toml: [dispatch] prompt_append must be a string",
+            ),
+        ] {
+            assert_eq!(
+                DispatchSettings::parse(content).unwrap_err().to_string(),
+                expected,
+                "{content}"
+            );
+        }
+        for (content, expected) in [
+            (
+                "[project.\"/repos/app\"]\nprompt = \"a\"\nprompt_append = \"b\"\n",
+                "config.toml: project \"/repos/app\": set prompt or prompt_append, not both: prompt replaces the default, prompt_append adds to it",
+            ),
+            (
+                "[project.\"/repos/app\"]\nprompt = 2\n",
+                "config.toml: project \"/repos/app\": prompt must be a string",
+            ),
+        ] {
+            assert_eq!(
+                AgentProfiles::parse(content).unwrap_err().to_string(),
+                expected,
+                "{content}"
+            );
+        }
+    }
+
+    #[test]
+    fn project_worktrees_precedence_matching_and_error_isolation() {
+        let dir = TempDir::new("project-worktrees");
+        let repo = dir.path().join("app");
+        let other = dir.path().join("other");
+        let global_wt = dir.path().join("global-wt");
+        let proj_wt = dir.path().join("proj-wt");
+        let second_wt = dir.path().join("second-wt");
+        fs::create_dir_all(&repo).expect("repo");
+        fs::create_dir_all(&other).expect("other");
+
+        // Works without any `[dispatch]` table.
+        let only_project = format!(
+            "[project.'{}']\nworktrees = '{}'\n",
+            repo.display(),
+            proj_wt.display()
+        );
+        let settings = DispatchSettings::parse(&only_project).expect("parses without [dispatch]");
+        assert_eq!(
+            settings.worktrees_for(&repo),
+            (Some(proj_wt.as_path()), WorktreeSource::Project)
+        );
+        assert_eq!(
+            settings.worktrees_for(&other),
+            (None, WorktreeSource::Default)
+        );
+
+        // Precedence: project > dispatch > default; first matching project key wins (trailing slash).
+        let layered = format!(
+            "[dispatch]\nworktrees = '{}'\n\
+             [project.'{}/']\nworktrees = '{}'\n\
+             [project.'{}']\nworktrees = '{}'\n",
+            global_wt.display(),
+            repo.display(),
+            proj_wt.display(),
+            repo.display(),
+            second_wt.display(),
+        );
+        let settings = DispatchSettings::parse(&layered).expect("layered");
+        assert_eq!(
+            settings.worktrees_for(&repo),
+            (Some(proj_wt.as_path()), WorktreeSource::Project)
+        );
+        assert_eq!(
+            settings.worktrees_for(&other),
+            (Some(global_wt.as_path()), WorktreeSource::Dispatch)
+        );
+
+        #[cfg(unix)]
+        {
+            let link = dir.path().join("app-link");
+            std::os::unix::fs::symlink(&repo, &link).expect("symlink");
+            assert_eq!(
+                settings.worktrees_for(&link),
+                (Some(proj_wt.as_path()), WorktreeSource::Project)
+            );
+        }
+
+        let home = crate::scope::expand_home("~");
+        if home != "~" {
+            let tilde = "[project.\"~/tsk-wt-test-proj\"]\nworktrees = \"~/tsk-wt-test-root\"\n";
+            let settings = DispatchSettings::parse(tilde).expect("tilde");
+            let expected = Path::new(&home).join("tsk-wt-test-root");
+            assert_eq!(
+                settings.worktrees_for(&Path::new(&home).join("tsk-wt-test-proj")),
+                (Some(expected.as_path()), WorktreeSource::Project)
+            );
+        }
+
+        // Error isolation: bad `[project] worktrees` fails `DispatchSettings`, NOT `AgentProfiles`.
+        for (value, needle) in [
+            ("123", "worktrees must be a string"),
+            (
+                "\"rel/path\"",
+                "worktrees \"rel/path\" must be an absolute path or start with ~",
+            ),
+        ] {
+            let content = format!(
+                "[project.\"/repos/app\"]\nworktrees = {value}\n[agent.claude]\ncommand = [\"claude\"]\n"
+            );
+            let profiles = AgentProfiles::parse(&content)
+                .expect("bad project worktrees must not break AgentProfiles::load");
+            assert_eq!(profiles.names().collect::<Vec<_>>(), ["claude"]);
+            let error = DispatchSettings::parse(&content).unwrap_err().to_string();
+            assert_eq!(
+                error,
+                format!("config.toml: project \"/repos/app\": {needle}")
+            );
+        }
+
+        // Non-table `[project]` or entry lets `AgentProfiles` report the error without panicking.
+        assert!(DispatchSettings::parse("project = 1\n").is_ok());
+        assert!(AgentProfiles::parse("project = 1\n").is_err());
+        assert!(DispatchSettings::parse("[project]\n\"/repos/app\" = 1\n").is_ok());
+        assert!(AgentProfiles::parse("[project]\n\"/repos/app\" = 1\n").is_err());
     }
 
     #[test]
@@ -2233,7 +2592,7 @@ then set review again.
             prompt_append: None,
             env: [("TSK_TEST_KEY".to_string(), "secret value".to_string())].into(),
         };
-        let rendered = profile.render(&RenderContext { title, ..context() }, None);
+        let rendered = profile.render(&RenderContext { title, ..context() }, None, None);
         let launchers = dir.path().join("launchers");
         fs::create_dir_all(&launchers).expect("launchers");
         let launcher = launchers.join("dispatch-w1.sh");
@@ -2350,7 +2709,7 @@ then set review again.
             prompt_append: None,
             env: [("API_TOKEN".to_string(), "it's secret".to_string())].into(),
         };
-        let rendered = profile.render(&context(), None);
+        let rendered = profile.render(&context(), None, None);
         let script = rendered.shell_script("/state/launchers/dispatch-w1.sh");
         let (login, rest) = script.split_once("\nrm -f").expect("login stage");
         assert!(
@@ -2462,6 +2821,7 @@ then set review again.
                 ..context()
             },
             None,
+            None,
         );
         let script = rendered.powershell_script();
 
@@ -2535,6 +2895,7 @@ then set review again.
             "prompt_append = ",
             "[agent.<name>.env]",
             "review_on ",
+            "worktrees ",
             "method ",
             "group ",
             "sort ",
@@ -2635,10 +2996,11 @@ LITERAL = "{branch}"
         );
 
         let profiles = AgentProfiles::load(dir.path()).expect("valid environment");
-        let rendered = profiles
-            .get("implementer")
-            .expect("implementer")
-            .render(&context(), None);
+        let rendered =
+            profiles
+                .get("implementer")
+                .expect("implementer")
+                .render(&context(), None, None);
         assert_eq!(rendered.env["PI_MODEL"], "anthropic/claude");
         assert_eq!(rendered.env["LITERAL"], "{branch}");
         let script = rendered.shell_script("/state/launchers/dispatch-w1.sh");

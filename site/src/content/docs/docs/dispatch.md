@@ -68,9 +68,9 @@ If the launch fails, the task stays unstarted with no dispatch, and the status r
 
 If Rex answers without naming the tab it opened, the worktree and branch stay, since the agent may run there. Check the session before you dispatch again.
 
-The agent's instructions come from the profile's `prompt`. Without one, a default prompt asks it to open a pull request into the base and set the task to review.
+The agent's instructions come from the most specific `prompt` (profile, project, or `[dispatch]`), or the default prompt.
 
-A profile's `prompt_append` adds lines to the default, and a project's settings can add more and name who reviews the work. See [prompt and placeholders](/docs/storage/#prompt-and-placeholders) and [project settings](/docs/storage/#project-settings). Run `tsk dispatch T12 --show-prompt` to preview the final prompt.
+Any `prompt_append` lines from `[dispatch]`, the project, and the profile stack after it. Project settings can also name who reviews the work. See [prompt and placeholders](/docs/storage/#prompt-and-placeholders) and [project settings](/docs/storage/#project-settings). Run `tsk dispatch T12 --show-prompt` to preview the final prompt.
 
 `ctrl+u` right after a dispatch undoes the start only. The agent keeps running in its worktree, and the status row says so:
 
@@ -106,7 +106,7 @@ Names come from the task number and title. For T12 `Fix login timeout`, assigned
 - The title part keeps whole words within 30 characters.
 - The worktree directory keeps only ASCII letters and digits.
 - When a name is taken, tsk appends `-2`, `-3`, and so on.
-- The worktree goes under `<worktrees>/<repo>/`, such as `~/.tsk/worktrees/app/tsk-t12-fix-login-timeout`. `<worktrees>` is the `worktrees` folder in the [state directory](/docs/storage/#location), or the folder set in [`[dispatch]`](/docs/storage/#worktree-location).
+- The worktree goes under `<worktrees>/<repo>/`, such as `~/.tsk/worktrees/app/tsk-t12-fix-login-timeout`. `<worktrees>` comes from [`[project."<path>"]`](/docs/storage/#project-settings), then [`[dispatch]`](/docs/storage/#worktree-location), then the `worktrees` folder in the [state directory](/docs/storage/#location).
 - tsk names the agent once Herdr detects it, so `herdr agent get t12-claude` finds it. If Herdr detects no agent within 30 seconds, it stays unnamed.
 - Once the agent has its name, tsk gives its Herdr pane the same name. The pane name outlives a [Herdr restart](#after-a-herdr-restart); the agent name does not.
 - In Rex, the tab opens in the session you dispatch from, without taking focus. The tab and its pane carry the agent name from the start. tsk finds the agent by its pane name, so renaming the tab is safe.

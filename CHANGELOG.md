@@ -25,6 +25,7 @@ first added in the same Unreleased section is not an entry: edit that entry inst
 - `tsk status T12 started --reply "…"` answers a block or review and starts the task in one call ([start](https://gettsk.sh/docs/cli/#start)).
 - `tsk watch --once` waits until a task matching `list`'s filters changes, then prints it; a 240-second default timeout prints `timeout` ([watch](https://gettsk.sh/docs/cli/#watch)).
 - Rex on Windows: `tsk setup rex`, dispatch, relaunch, replies, and cleanup work with Rex ([Add to Rex](https://gettsk.sh/docs/install/#add-to-rex)).
+- `[dispatch]` accepts `prompt` and `prompt_append`, and `[project."<path>"]` accepts `prompt` and `worktrees` to override worktree location and prompt defaults ([storage](https://gettsk.sh/docs/storage/#prompt-and-placeholders)).
 
 ### Changed
 
@@ -40,6 +41,7 @@ first added in the same Unreleased section is not an entry: edit that entry inst
 - Batch dispatch and bulk cleanup run repositories side by side. `--merge` skips a fetch, and the branch-deletion wait where GitHub keeps branches. Replies use fewer Herdr and Rex calls.
 - `tsk dispatch` refuses person assignees with `assignee-not-agent` instead of `no-assignee`, and `--compact` keeps `assignee_kind` for named people other than `you` ([CLI](https://gettsk.sh/docs/cli/#list)).
 - `tsk dispatch --show-prompt` prints a `worktree:` line, `tsk help dispatch` names `[dispatch] worktrees`, and inside-project refusals name the checkout path ([worktree location](https://gettsk.sh/docs/storage/#worktree-location)).
+- Default dispatch prompt step 4 lets appended prompt lines override opening a pull request; `--show-prompt` notes `[project] worktrees` when used ([storage](https://gettsk.sh/docs/storage/#prompt-and-placeholders)).
 
 ### Fixed
 

@@ -236,6 +236,10 @@ pub fn launch_with_host(
     let number = *number;
     let project = project.as_path();
     let platform = host.platform();
+    // Validate and load `[dispatch]` (and per-project `worktrees`) before any side effects.
+    let dispatch_settings = host
+        .dispatch_settings()
+        .map_err(DispatchError::AgentConfig)?;
     // Checked before anything is created; an unanswered check stays quiet rather than nag.
     let long_paths_off =
         platform == HostPlatform::Windows && host.long_paths_enabled(project) == Ok(false);
@@ -420,6 +424,7 @@ pub fn launch_with_host(
             base: &short_base,
         },
         settings.as_ref(),
+        Some(&dispatch_settings),
     );
     let launch = run_launch(
         host,

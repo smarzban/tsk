@@ -71,8 +71,8 @@ PI_PROVIDER = "anthropic"
 | Key | Required | Value |
 | --- | --- | --- |
 | `command` | Yes | The program and its arguments, as a list of strings |
-| `prompt` | No | The agent's first message. Without it, tsk uses its default prompt |
-| `prompt_append` | No | Text added after the default prompt. A profile sets `prompt` or `prompt_append`, not both |
+| `prompt` | No | The agent's first message. Replaces project `prompt`, `[dispatch] prompt`, and the default |
+| `prompt_append` | No | Text added after the prompt, after `[dispatch]` and project `prompt_append`. A table sets `prompt` or `prompt_append`, not both |
 | `env` | No | Environment variables for this agent only, as strings |
 
 - A name follows the thread rules: lowercase letters, digits, `-` and `.`, starting with a letter or digit, up to 32 characters. Quote a name with dots: `[agent."review.strict"]`.
@@ -98,7 +98,7 @@ The whitelist trusts every `.envrc` under that prefix, so scope it to one reposi
 
 ### Prompt and placeholders
 
-The prompt goes to the command as its last argument. `command`, `prompt`, and both `prompt_append` keys can use these placeholders; tsk replaces nothing else.
+The prompt goes to the command as its last argument. `command`, every `prompt`, and every `prompt_append` can use these placeholders; tsk replaces nothing else.
 
 | Placeholder | Value |
 | --- | --- |
@@ -111,7 +111,7 @@ The prompt goes to the command as its last argument. `command`, `prompt`, and bo
 | `{base}` | The short base branch name, such as `dispatch` for `origin/dispatch` |
 | `{on}` | Who the agent hands review to: the project's [`review_on`](#project-settings), or `you` |
 
-Without `prompt`, tsk sends this default. A profile's own `prompt` replaces it entirely. To keep the default and add to it, use `prompt_append`.
+Without any `prompt`, tsk sends this default. A `prompt` replaces the default and any broader `prompt`. To keep the base prompt and add to it, use `prompt_append`.
 
 ```text
 You were dispatched to T{number} ({title}) in worktree {worktree} on branch {branch}, based on {base}.
@@ -119,17 +119,24 @@ You were dispatched to T{number} ({title}) in worktree {worktree} on branch {bra
 1. Run `tsk guide worker` (skip it if the tsk-cli skill is loaded), then `tsk list {number} --json --compact --include last-closed`. The task notes are your brief.
 2. Read the repo's agent instructions (AGENTS.md or CLAUDE.md) if present.
 3. Work only on {branch}. Run the project's checks before saying you are done.
-4. Push and open a pull request into {base}. Never merge it.
+4. Push and open a pull request into {base}, unless the lines after this list say otherwise. Never merge it.
 5. Set the task to review with what you did and what to check: `tsk status {number} review --on {on} --done "…" --check "…" --json`, one `--check` per thing to verify, adding `--next` for what comes after. When you need a decision, block it with your question: `tsk status {number} blocked --on {on} --why "…" --json`, adding `--needs` and one `--option` per choice, then stop. If your notes name someone else to hand it to, use that name instead of {on}.
 6. On a relaunch, first read `last_closed` in that JSON, the record that closed last: its `replies`, or its `feedback` and failed `checks` when it was `sent_back`.
 7. A message `[tsk T{number} sent back] …` is review feedback, with any failed checks: address it, then set review again.
 8. Never set the task to done; the person who reviews it does.
 ```
 
-The prompt an agent gets is built in this order, with a blank line between parts:
+The base prompt is the first one set:
 
-1. The profile's `prompt`, or the default.
-2. The project's `prompt_append`, for a task in that project.
+1. The profile's `prompt`.
+2. The project's `prompt`.
+3. `[dispatch]` `prompt`.
+4. The default prompt above.
+
+Then tsk adds each non-empty `prompt_append`, with a blank line between parts:
+
+1. `[dispatch]` `prompt_append`.
+2. The project's `prompt_append`.
 3. The profile's `prompt_append`.
 
 [`tsk dispatch T12 --show-prompt`](/docs/cli/#dispatch) prints the result for one task without launching anything.
@@ -142,17 +149,21 @@ A `[project."<path>"]` table holds dispatch settings for one repository. It live
 [project."~/code/my-app"]
 review_on = "coordinator"
 prompt_append = "Run `make check` before review."
+worktrees = "~/code/my-app-worktrees"
 ```
 
 | Key | Value |
 | --- | --- |
 | `review_on` | Who agents hand review to (`{on}`): `you` (default, also written `me`), an agent profile name, or a name matching [thread rules](/docs/capture/#thread-names) (lowercase letters, digits, `-`, `.`, up to 32 characters; does not expand `[board] me`) |
-| `prompt_append` | Text added after the prompt, before the profile's own `prompt_append` |
+| `prompt` | Prompt replacing `[dispatch]` `prompt` and the default for this project |
+| `prompt_append` | Text added after the prompt, after `[dispatch]` `prompt_append` and before the profile's own `prompt_append`. A table sets `prompt` or `prompt_append`, not both |
+| `worktrees` | Worktree root for this repository, overriding [`[dispatch]` `worktrees`](#worktree-location). Must be absolute or start with `~`, outside the project |
 
 - The key is the repository's path. `~` is your home folder, and a trailing slash or a symlinked spelling of the same folder still matches.
 - When two keys name the same repository, the first one in the file wins.
 - Desk tasks have no project, so they get no project settings and `{on}` is `you`.
-- An unknown key, or a `review_on` that is not a valid name, is an [error](#errors) like a broken profile.
+- An unknown key, a `review_on` that is not a valid name, or setting both `prompt` and `prompt_append` is an [error](#errors) like a broken profile.
+- A bad `worktrees` value inside `[project."<path>"]` keeps profiles usable and only refuses dispatch and `--show-prompt` with `agent-config`.
 
 How tsk launches the command:
 
@@ -164,13 +175,21 @@ How tsk launches the command:
 
 ### Worktree location
 
-The `[dispatch]` table sets where [dispatch](/docs/dispatch/#names) puts new worktrees:
+The `[dispatch]` table sets where [dispatch](/docs/dispatch/#names) puts new worktrees and sets global [prompt defaults](#prompt-and-placeholders):
 
 ```toml
 [dispatch]
 worktrees = "~/code/worktrees"   # the default is worktrees in the state directory
+prompt_append = "Skip opening a pull request until tests pass."
 ```
 
+| Key | Value |
+| --- | --- |
+| `worktrees` | Worktree root for all projects, unless [`[project."<path>"]` `worktrees`](#project-settings) overrides it |
+| `prompt` | Prompt replacing the default for every dispatch |
+| `prompt_append` | Text added after the prompt for every dispatch, before project and profile `prompt_append`. A table sets `prompt` or `prompt_append`, not both |
+
+- tsk picks the worktree root from `[project."<path>"]` `worktrees`, then `[dispatch]` `worktrees`, then `worktrees` in the state directory.
 - Each worktree goes under `<worktrees>/<repo>/`, such as `~/code/worktrees/app/tsk-t12-fix-login-timeout`.
 - The path must be absolute or start with `~`.
 - Worktrees must land outside the task's project. The project's parent folder is refused because `<worktrees>/<repo>` lands on the project itself. Use a sibling folder such as `~/code/app-worktrees` instead.
@@ -221,7 +240,7 @@ An unknown key or a bad value in one table never blocks the others. A file that 
 | Unknown top-level key or table | Ignored, so a file written for a newer tsk still loads |
 | Unknown key inside `[agent.<name>]`, `[project."<path>"]`, `[dispatch]`, `[merge]`, `[board]`, or `[[backup]]` | That table is an error |
 | Broken profile or `[project."<path>"]` | The board opens without profiles and shows the error on its status row. `tsk add` and `tsk edit` with an assignee exit 2 without saving |
-| Broken `[dispatch]`, or a `worktrees` folder that puts worktrees inside the project | Only dispatch and `--show-prompt` refuse, with `agent-config`. Cleanup still works |
+| Broken `[dispatch]`, a bad `[project."<path>"]` `worktrees`, or a `worktrees` folder that puts worktrees inside the project | Only dispatch and `--show-prompt` refuse, with `agent-config`. Profiles, assignment, and cleanup still work |
 | Broken `[merge]` | Only merging refuses: the cleanup card says why, and the CLI refuses with `merge-config` |
 | Broken `[board]` | The board opens at the default layout and shows the error on its status row. A bad `me` leaves the layout alone and names you `you` |
 | Broken `[[backup]]` | No backup runs. Every full board open shows `backup off:` and the error on its status row. `tsk backup`, `tsk backup list`, and `tsk restore` exit 1 with the error |

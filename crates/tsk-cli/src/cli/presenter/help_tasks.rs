@@ -159,10 +159,20 @@ pub fn dispatch_help() -> CliOutput {
             ),
             group(
                 "Configuration",
-                &[(
-                    "[dispatch] worktrees",
-                    "in config.toml; defaults to <state dir>/worktrees, layout <worktrees>/<repo>/<directory>",
-                )],
+                &[
+                    (
+                        "[dispatch] worktrees",
+                        "in config.toml; defaults to <state dir>/worktrees, layout <worktrees>/<repo>/<directory>",
+                    ),
+                    (
+                        "[project.\"<path>\"] worktrees",
+                        "overrides [dispatch] worktrees for one repository",
+                    ),
+                    (
+                        "prompt, prompt_append",
+                        "in [dispatch], [project.\"<path>\"], or [agent.<name>]; more specific prompt wins, appends stack",
+                    ),
+                ],
             ),
         ],
         examples: vec![

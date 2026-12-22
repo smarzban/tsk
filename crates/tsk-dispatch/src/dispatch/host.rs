@@ -269,17 +269,19 @@ pub(super) fn worktree_root(state_dir: &Path, project: &Path) -> Result<PathBuf,
     worktree_root_with_source(state_dir, project).map(|(root, _)| root)
 }
 
-/// Like [`worktree_root`], also returning whether `[dispatch] worktrees` in `config.toml`
-/// supplied the root (`true`) rather than the default `<state_dir>/worktrees` (`false`).
+/// Like [`worktree_root`], also returning which `config.toml` table (or the default) supplied
+/// the root.
 pub(super) fn worktree_root_with_source(
     state_dir: &Path,
     project: &Path,
-) -> Result<(PathBuf, bool), String> {
-    let configured = crate::agents::DispatchSettings::load(state_dir)
-        .map_err(|error| error.to_string())?
-        .worktrees;
-    let is_configured = configured.is_some();
-    let root = configured.unwrap_or_else(|| state_dir.join("worktrees"));
+) -> Result<(PathBuf, crate::agents::WorktreeSource), String> {
+    use crate::agents::WorktreeSource;
+    let settings =
+        crate::agents::DispatchSettings::load(state_dir).map_err(|error| error.to_string())?;
+    let (configured, source) = settings.worktrees_for(project);
+    let root = configured
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| state_dir.join("worktrees"));
     let root = std::path::absolute(&root)
         .map_err(|error| format!("could not resolve {}: {error}", root.display()))?;
     // Checkouts land in `<root>/<repo>`, so that folder is what must stay outside.
@@ -298,14 +300,29 @@ pub(super) fn worktree_root_with_source(
             .file_name()
             .map(|repo| format!(", such as {}-worktrees", repo.to_string_lossy()))
             .unwrap_or_default();
-        return Err(format!(
-            "config.toml: [dispatch] worktrees {} puts checkouts at {}, inside the project {}; pick a folder outside it{suggestion}",
-            root.display(),
-            checkouts.display(),
-            project.display()
-        ));
+        let message = match source {
+            WorktreeSource::Project => format!(
+                "config.toml: [project] worktrees {} puts checkouts at {}, inside the project {}; pick a folder outside it{suggestion}",
+                root.display(),
+                checkouts.display(),
+                project.display()
+            ),
+            WorktreeSource::Dispatch => format!(
+                "config.toml: [dispatch] worktrees {} puts checkouts at {}, inside the project {}; pick a folder outside it{suggestion}",
+                root.display(),
+                checkouts.display(),
+                project.display()
+            ),
+            WorktreeSource::Default => format!(
+                "state directory worktrees {} puts checkouts at {}, inside the project {}; set [dispatch] or [project] worktrees outside it{suggestion}",
+                root.display(),
+                checkouts.display(),
+                project.display()
+            ),
+        };
+        return Err(message);
     }
-    Ok((root, is_configured))
+    Ok((root, source))
 }
 
 /// `path` with its longest existing ancestor canonicalized, so symlinks resolve before a
@@ -454,11 +471,81 @@ mod tests {
         // A state dir inside the project puts its default root there too: refused.
         let nested = project.join(".tsk");
         fs::create_dir_all(&nested).expect("nested");
-        assert!(worktree_root(&nested, &project).is_err());
+        let default_inside = worktree_root(&nested, &project).unwrap_err();
+        assert!(
+            default_inside.starts_with("state directory worktrees "),
+            "{default_inside}"
+        );
 
         fs::write(state.join("config.toml"), "[dispatch]\nworktrees = 'rel'\n").expect("config");
         let error = worktree_root(&state, &project).unwrap_err();
         assert!(error.starts_with("config.toml: [dispatch] "), "{error}");
+        fs::remove_dir_all(root).expect("cleanup");
+    }
+
+    #[test]
+    fn project_worktrees_override_dispatch_and_refuse_inside_project_with_source_prefix() {
+        use crate::agents::WorktreeSource;
+        let root = temp_root("project-worktree-root");
+        let (state, project, other) = (root.join("state"), root.join("app"), root.join("other"));
+        let (dispatch_wt, project_wt) = (root.join("dispatch-wt"), root.join("project-wt"));
+        fs::create_dir_all(&state).expect("state");
+        fs::create_dir_all(&project).expect("project");
+        fs::create_dir_all(&other).expect("other");
+
+        assert_eq!(
+            worktree_root_with_source(&state, &project),
+            Ok((state.join("worktrees"), WorktreeSource::Default))
+        );
+
+        fs::write(
+            state.join("config.toml"),
+            format!(
+                "[dispatch]\nworktrees = '{}'\n[project.'{}']\nworktrees = '{}'\n",
+                dispatch_wt.display(),
+                project.display(),
+                project_wt.display()
+            ),
+        )
+        .expect("config");
+        assert_eq!(
+            worktree_root_with_source(&state, &project),
+            Ok((project_wt, WorktreeSource::Project))
+        );
+        assert_eq!(
+            worktree_root_with_source(&state, &other),
+            Ok((dispatch_wt, WorktreeSource::Dispatch))
+        );
+
+        fs::write(
+            state.join("config.toml"),
+            format!(
+                "[project.'{}']\nworktrees = '{}'\n",
+                project.display(),
+                project.join("wt").display()
+            ),
+        )
+        .expect("config");
+        let error = worktree_root(&state, &project).unwrap_err();
+        assert!(
+            error.starts_with("config.toml: [project] worktrees ")
+                && error.contains("inside the project"),
+            "{error}"
+        );
+
+        fs::write(
+            state.join("config.toml"),
+            format!("[project.'{}']\nworktrees = 'rel'\n", project.display()),
+        )
+        .expect("config");
+        let error = worktree_root(&state, &project).unwrap_err();
+        assert!(
+            error.starts_with(&format!(
+                "config.toml: project {:?}: worktrees ",
+                project.display()
+            )),
+            "{error}"
+        );
         fs::remove_dir_all(root).expect("cleanup");
     }
 

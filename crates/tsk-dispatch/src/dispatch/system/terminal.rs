@@ -90,7 +90,7 @@ impl SystemDispatchHost {
     pub(super) fn worktree_root_with_source_impl(
         &self,
         project: &Path,
-    ) -> Result<Option<(PathBuf, bool)>, String> {
+    ) -> Result<Option<(PathBuf, crate::agents::WorktreeSource)>, String> {
         host::worktree_root_with_source(&self.state_dir, project).map(Some)
     }
 

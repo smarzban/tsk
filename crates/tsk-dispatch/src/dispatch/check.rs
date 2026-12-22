@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use uuid::Uuid;
 
-use crate::agents::{AgentProfiles, RenderContext};
+use crate::agents::{AgentProfiles, RenderContext, WorktreeSource};
 use crate::domain::{AgentHost, Dispatch, DomainState, HumanStatus, Task, TaskScope};
 
 use super::{
@@ -215,9 +215,9 @@ pub struct PromptPreview {
     /// The worktree path: recorded for an active dispatch, or predicted from the current root
     /// for a first dispatch or cleaned relaunch. `None` on the desk or when no root is known.
     pub worktree: Option<String>,
-    /// Whether `worktree` comes from `[dispatch] worktrees` in `config.toml` rather than the
-    /// default `<state dir>/worktrees`. Meaningful when `predicted` is `true`.
-    pub worktree_configured: bool,
+    /// Which `config.toml` setting (or the default) supplied `worktree`. Meaningful when
+    /// `predicted` is `true`.
+    pub worktree_source: WorktreeSource,
     /// The worktree is predicted from the current root (no dispatch record, or a cleaned one).
     pub predicted: bool,
     /// The task's previous dispatch was cleaned: branch and base come from its record, while
@@ -246,6 +246,10 @@ pub fn preview_prompt(
     let profile = profiles
         .get(&assignee)
         .ok_or_else(|| DispatchError::UnknownAgent(assignee.clone()))?;
+    // Validate and load `[dispatch]` (and per-project `worktrees`) for desk tasks too.
+    let dispatch_settings = host
+        .dispatch_settings()
+        .map_err(DispatchError::AgentConfig)?;
     let project = match &task.scope {
         TaskScope::Project { path } => Some(PathBuf::from(path)),
         TaskScope::Global => None,
@@ -253,7 +257,7 @@ pub fn preview_prompt(
     let settings = project
         .as_deref()
         .and_then(|project| profiles.project(project));
-    let mut worktree_configured = false;
+    let mut worktree_source = WorktreeSource::Default;
     let mut cleaned = false;
     let (worktree, preview_worktree, branch, base, predicted) = match (&task.dispatch, &project) {
         (Some(record), Some(project)) if record.cleaned => {
@@ -262,7 +266,9 @@ pub fn preview_prompt(
             let root = host
                 .worktree_root_with_source(project)
                 .map_err(DispatchError::AgentConfig)?;
-            worktree_configured = root.as_ref().is_some_and(|(_, configured)| *configured);
+            worktree_source = root
+                .as_ref()
+                .map_or(WorktreeSource::Default, |(_, source)| *source);
             let computed = root
                 .and_then(|(root, _)| worktree_path(&root, project, &record.branch))
                 .map(|path| path.to_string_lossy().into_owned());
@@ -317,7 +323,9 @@ pub fn preview_prompt(
             let root = host
                 .worktree_root_with_source(project)
                 .map_err(DispatchError::AgentConfig)?;
-            worktree_configured = root.as_ref().is_some_and(|(_, configured)| *configured);
+            worktree_source = root
+                .as_ref()
+                .map_or(WorktreeSource::Default, |(_, source)| *source);
             let names = DispatchNames::new(number, &task.title);
             let branch = free_branch(host, project, &names, number)?;
             let computed = root
@@ -346,6 +354,7 @@ pub fn preview_prompt(
             base: &base,
         },
         settings,
+        Some(&dispatch_settings),
     );
     let mut env_names = rendered.env.keys().cloned().collect::<Vec<_>>();
     env_names.push(crate::domain::AGENT_ENV.to_string());
@@ -356,7 +365,7 @@ pub fn preview_prompt(
         argv: rendered.argv,
         env_names,
         worktree: preview_worktree,
-        worktree_configured,
+        worktree_source,
         predicted,
         cleaned,
         desk: project.is_none(),

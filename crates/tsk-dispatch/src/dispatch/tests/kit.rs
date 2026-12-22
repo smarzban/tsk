@@ -40,7 +40,9 @@ pub(super) struct FakeHost {
     pub(super) git: bool,
     pub(super) taken: Vec<String>,
     pub(super) fail_taken: Option<String>,
-    /// What `worktree_root` refuses with: a bad `[dispatch] worktrees`.
+    /// What `dispatch_settings` returns; defaults to empty settings.
+    pub(super) dispatch_settings: Option<Result<crate::agents::DispatchSettings, String>>,
+    /// What `worktree_root` refuses with: a bad `[dispatch]` or `[project]` `worktrees`.
     pub(super) fail_root: Option<String>,
     pub(super) created_labels: Vec<String>,
     pub(super) fail_create: Option<String>,
@@ -247,6 +249,12 @@ impl DispatchHost for FakeHost {
         _: &std::collections::BTreeMap<String, String>,
     ) -> Option<PathBuf> {
         self.batch_only.clone()
+    }
+
+    fn dispatch_settings(&self) -> Result<crate::agents::DispatchSettings, String> {
+        self.dispatch_settings
+            .clone()
+            .unwrap_or_else(|| Ok(crate::agents::DispatchSettings::default()))
     }
 
     fn worktree_root(&self, _: &Path) -> Result<Option<PathBuf>, String> {
