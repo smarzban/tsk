@@ -113,8 +113,8 @@ fn setup_help_is_headless_and_bad_arguments_are_usage_errors() {
     assert_eq!(output.status.code(), Some(2));
 }
 
-/// On Windows, `tsk setup herdr` must read/write keybindings at
-/// `%APPDATA%\herdr\config.toml`, the path Herdr actually reads -- not
+/// On Windows, when `XDG_CONFIG_HOME` is unset or empty, `tsk setup herdr` must
+/// read/write keybindings at `%APPDATA%\herdr\config.toml` -- not
 /// `%USERPROFILE%\.config\herdr\config.toml` (the Unix path). This test
 /// verifies `tsk setup herdr --check` finds a config at the APPDATA path.
 #[cfg(windows)]
@@ -146,7 +146,7 @@ fn setup_reads_config_from_appdata_not_userprofile_config() {
         .args(["setup", "herdr", "--check"])
         .env("APPDATA", &appdata)
         .env_remove("HERDR_CONFIG_PATH")
-        .env("XDG_CONFIG_HOME", root.join("xdg-must-not-win"))
+        .env_remove("XDG_CONFIG_HOME")
         .env_remove("USERPROFILE")
         .env_remove("HOME")
         .stdin(std::process::Stdio::null())
@@ -171,7 +171,7 @@ fn setup_reads_config_from_appdata_not_userprofile_config() {
         .args(["setup", "herdr", "--check"])
         .env("APPDATA", &appdata)
         .env_remove("HERDR_CONFIG_PATH")
-        .env("XDG_CONFIG_HOME", root.join("xdg-must-not-win"))
+        .env("XDG_CONFIG_HOME", "")
         .env_remove("USERPROFILE")
         .env_remove("HOME")
         .stdin(std::process::Stdio::null())
@@ -183,6 +183,51 @@ fn setup_reads_config_from_appdata_not_userprofile_config() {
         "unbound",
         "--check must report unbound when the config is missing from APPDATA"
     );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+fn setup_prefers_xdg_config_home_over_appdata_on_windows() {
+    let root = temp();
+    let xdg = root.join("xdg");
+    let appdata = root.join("appdata");
+    let xdg_dir = xdg.join("herdr");
+    let appdata_dir = appdata.join("herdr");
+    fs::create_dir_all(&xdg_dir).unwrap();
+    fs::create_dir_all(&appdata_dir).unwrap();
+    let bound = "[keys]\n\n[[keys.command]]\nkey = 'prefix+t'\ntype = 'plugin_action'\ncommand = 'herdr-tsk.open-board-windows'\n\n[[keys.command]]\nkey = 'prefix+a'\ntype = 'plugin_action'\ncommand = 'herdr-tsk.quick-capture-windows'\n";
+    let xdg_config = xdg_dir.join("config.toml");
+    fs::write(&xdg_config, bound).unwrap();
+
+    let check = |xdg_value: &std::ffi::OsStr| {
+        let output = Command::new(env!("CARGO_BIN_EXE_tsk"))
+            .args(["setup", "herdr", "--check"])
+            .env("APPDATA", &appdata)
+            .env("XDG_CONFIG_HOME", xdg_value)
+            .env_remove("HERDR_CONFIG_PATH")
+            .env_remove("USERPROFILE")
+            .env_remove("HOME")
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout).trim().to_string()
+    };
+
+    assert_eq!(check(xdg.as_os_str()), "bound");
+
+    // Removing the XDG config must report unbound even when APPDATA has a bound config.
+    fs::remove_file(&xdg_config).unwrap();
+    fs::write(appdata_dir.join("config.toml"), bound).unwrap();
+    assert_eq!(check(xdg.as_os_str()), "unbound");
+
+    // Empty XDG_CONFIG_HOME falls through to APPDATA.
+    assert_eq!(check(std::ffi::OsStr::new("")), "bound");
     fs::remove_dir_all(root).unwrap();
 }
 

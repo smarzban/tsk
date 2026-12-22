@@ -945,7 +945,7 @@ tsk setup --detected-ids | --skill-states
 
 `tsk setup herdr` adds `prefix+t` (board) and `prefix+a` (quick capture) to the Herdr config:
 
-- The config is `HERDR_CONFIG_PATH`, else `$XDG_CONFIG_HOME/herdr/config.toml`, else `~/.config/herdr/config.toml`. On Windows it is `HERDR_CONFIG_PATH`, else `%APPDATA%\herdr\config.toml`.
+- The config is `HERDR_CONFIG_PATH`, else `$XDG_CONFIG_HOME/herdr/config.toml`, else `~/.config/herdr/config.toml`. On Windows it is `HERDR_CONFIG_PATH`, else `%XDG_CONFIG_HOME%\herdr\config.toml`, else `%APPDATA%\herdr\config.toml`, else `%USERPROFILE%\AppData\Roaming\herdr\config.toml`.
 - A plugin command you already bound to another key keeps that key.
 - A shortcut that clashes with yours asks first. Without a terminal to ask in, setup stops before writing anything.
 

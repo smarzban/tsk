@@ -287,31 +287,46 @@ fn absolute(path: PathBuf) -> io::Result<PathBuf> {
         Ok(env::current_dir()?.join(path))
     }
 }
-fn config_path() -> io::Result<PathBuf> {
-    if let Some(path) = env::var_os("HERDR_CONFIG_PATH").filter(|v| !v.is_empty()) {
-        return absolute(path.into());
+fn config_path_for(
+    windows: bool,
+    herdr_config_path: Option<&OsStr>,
+    xdg_config_home: Option<&OsStr>,
+    home: Option<&OsStr>,
+    appdata: Option<&OsStr>,
+    userprofile: Option<&OsStr>,
+) -> io::Result<PathBuf> {
+    let non_empty = |v: Option<&OsStr>| v.filter(|s| !s.is_empty()).map(PathBuf::from);
+    if let Some(path) = non_empty(herdr_config_path) {
+        return absolute(path);
     }
-    #[cfg(unix)]
-    let root = env::var_os("XDG_CONFIG_HOME")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
+    let root = non_empty(xdg_config_home)
         .or_else(|| {
-            env::var_os("HOME")
-                .filter(|v| !v.is_empty())
-                .map(|h| PathBuf::from(h).join(".config"))
+            if windows {
+                non_empty(appdata)
+                    .or_else(|| non_empty(userprofile).map(|p| p.join("AppData").join("Roaming")))
+            } else {
+                non_empty(home).map(|h| h.join(".config"))
+            }
         })
-        .ok_or_else(|| error("HOME or XDG_CONFIG_HOME is required"))?;
-    #[cfg(windows)]
-    let root = env::var_os("APPDATA")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| {
-            env::var_os("USERPROFILE")
-                .filter(|v| !v.is_empty())
-                .map(|profile| PathBuf::from(profile).join("AppData").join("Roaming"))
-        })
-        .ok_or_else(|| error("APPDATA or USERPROFILE is required to locate the Herdr config"))?;
+        .ok_or_else(|| {
+            if windows {
+                error("XDG_CONFIG_HOME, APPDATA, or USERPROFILE is required to locate the Herdr config")
+            } else {
+                error("HOME or XDG_CONFIG_HOME is required")
+            }
+        })?;
     absolute(root.join("herdr").join("config.toml"))
+}
+
+fn config_path() -> io::Result<PathBuf> {
+    config_path_for(
+        cfg!(windows),
+        env::var_os("HERDR_CONFIG_PATH").as_deref(),
+        env::var_os("XDG_CONFIG_HOME").as_deref(),
+        env::var_os("HOME").as_deref(),
+        env::var_os("APPDATA").as_deref(),
+        env::var_os("USERPROFILE").as_deref(),
+    )
 }
 /// Preserve the invocation symlink (e.g. Homebrew's bin/tsk), not its versioned Cellar target.
 fn installed_binary() -> io::Result<PathBuf> {
@@ -634,15 +649,21 @@ fn require_min_herdr(version_output: &str) -> io::Result<()> {
 /// How long one `herdr` or `rex` call during setup may take before setup fails.
 pub(crate) const SETUP_CALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
+fn herdr_command(args: &[&str], config: &Path, xdg_config_home: Option<&OsStr>) -> Command {
+    let mut command = Command::new("herdr");
+    command.args(args).env("HERDR_CONFIG_PATH", config);
+    // Herdr 0.9.5 reads XDG_CONFIG_HOME with std::env::var, so an empty value makes it
+    // use relative ./herdr/plugins.json while tsk treats empty as unset.
+    if xdg_config_home.is_some_and(OsStr::is_empty) {
+        command.env_remove("XDG_CONFIG_HOME");
+    }
+    command
+}
+
 fn herdr(args: &[&str], config: &Path) -> io::Result<String> {
-    let output = crate::process::output(
-        Command::new("herdr")
-            .args(args)
-            .env("HERDR_CONFIG_PATH", config),
-        "herdr",
-        SETUP_CALL_TIMEOUT,
-    )
-    .map_err(error)?;
+    let mut command = herdr_command(args, config, env::var_os("XDG_CONFIG_HOME").as_deref());
+    let output =
+        crate::process::output(&mut command, "herdr", SETUP_CALL_TIMEOUT).map_err(error)?;
     if !output.status.success() {
         // Herdr's stdout and stderr are multi-line by nature (usage dumps, diagnostics).
         // Escape control characters per line here so the text is safe to print; the

@@ -222,8 +222,9 @@ How `tsk setup herdr` edits Herdr's config and registers the plugin. What users 
   with `herdr --version` before any write. An older host is refused with an update
   message.
 - Config path: `HERDR_CONFIG_PATH`, else `$XDG_CONFIG_HOME/herdr/config.toml`, else
-  `~/.config/herdr/config.toml`. On Windows the fallback is `%APPDATA%\herdr\config.toml`.
-  Empty values count as unset.
+  `~/.config/herdr/config.toml`. On Windows, when `XDG_CONFIG_HOME` is unset, the
+  fallback is `%APPDATA%\herdr\config.toml`, then
+  `%USERPROFILE%\AppData\Roaming\herdr\config.toml`. Empty values count as unset.
 - A symlinked config file or config directory (dotfiles managers) is followed: setup edits
   the link's target in place and keeps the link. The staged candidate, atomic rename, and
   backup land beside the real file; generated assets and the lock stay beside the

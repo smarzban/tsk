@@ -557,6 +557,8 @@ $env:TSK_UPDATE_PID = $PID
                     TSK_CURRENT_VERSION="v1.2.2",
                     TSK_UPDATE_HELPER_RETRY_SECONDS="1",
                 )
+                update_environment.pop("XDG_CONFIG_HOME", None)
+                update_environment.pop("HERDR_CONFIG_PATH", None)
                 update = subprocess.run(
                     ["powershell.exe", "-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", update_harness],
                     env=update_environment,
@@ -663,6 +665,7 @@ $env:TSK_UPDATE_PID = $PID
                     HERDR_SOCKET_PATH=str(root / "no-herdr.sock"),
                 )
                 environment.pop("TSK_VERSION", None)
+                environment.pop("HERDR_CONFIG_PATH", None)
                 update = subprocess.run(
                     [pwsh, "-NoLogo", "-NoProfile", "-Command", harness],
                     env=environment,

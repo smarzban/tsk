@@ -934,3 +934,194 @@ fn follow_links_resolves_relative_targets_and_refuses_dangling_and_loops() {
         assert!(error.to_string().contains("points at missing"), "{error}");
     }
 }
+
+#[test]
+fn config_path_precedence_honors_xdg_config_home_on_windows_and_unix() {
+    let root = Temp::new();
+    let custom = root.0.join("custom.toml");
+    let xdg = root.0.join("xdg");
+    let home = root.0.join("home");
+    let appdata = root.0.join("appdata");
+    let profile = root.0.join("profile");
+    let empty = OsStr::new("");
+
+    // Windows precedence: HERDR_CONFIG_PATH > XDG_CONFIG_HOME > APPDATA > USERPROFILE\AppData\Roaming.
+    assert_eq!(
+        config_path_for(
+            true,
+            Some(custom.as_os_str()),
+            Some(xdg.as_os_str()),
+            Some(home.as_os_str()),
+            Some(appdata.as_os_str()),
+            Some(profile.as_os_str()),
+        )
+        .unwrap(),
+        custom
+    );
+    assert_eq!(
+        config_path_for(
+            true,
+            None,
+            Some(xdg.as_os_str()),
+            Some(home.as_os_str()),
+            Some(appdata.as_os_str()),
+            Some(profile.as_os_str()),
+        )
+        .unwrap(),
+        xdg.join("herdr").join("config.toml")
+    );
+    assert_eq!(
+        config_path_for(
+            true,
+            Some(empty),
+            Some(empty),
+            Some(home.as_os_str()),
+            Some(appdata.as_os_str()),
+            Some(profile.as_os_str()),
+        )
+        .unwrap(),
+        appdata.join("herdr").join("config.toml")
+    );
+    assert_eq!(
+        config_path_for(
+            true,
+            None,
+            None,
+            Some(home.as_os_str()),
+            Some(appdata.as_os_str()),
+            Some(profile.as_os_str()),
+        )
+        .unwrap(),
+        appdata.join("herdr").join("config.toml")
+    );
+    assert_eq!(
+        config_path_for(
+            true,
+            None,
+            Some(empty),
+            Some(home.as_os_str()),
+            Some(empty),
+            Some(profile.as_os_str()),
+        )
+        .unwrap(),
+        profile
+            .join("AppData")
+            .join("Roaming")
+            .join("herdr")
+            .join("config.toml")
+    );
+    assert_eq!(
+        config_path_for(
+            true,
+            None,
+            None,
+            Some(home.as_os_str()),
+            None,
+            Some(profile.as_os_str()),
+        )
+        .unwrap(),
+        profile
+            .join("AppData")
+            .join("Roaming")
+            .join("herdr")
+            .join("config.toml")
+    );
+    let win_err = config_path_for(
+        true,
+        Some(empty),
+        Some(empty),
+        Some(home.as_os_str()),
+        Some(empty),
+        Some(empty),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        win_err.contains("XDG_CONFIG_HOME")
+            && win_err.contains("APPDATA")
+            && win_err.contains("USERPROFILE"),
+        "{win_err}"
+    );
+
+    // Unix precedence: HERDR_CONFIG_PATH > XDG_CONFIG_HOME > HOME/.config.
+    assert_eq!(
+        config_path_for(
+            false,
+            Some(custom.as_os_str()),
+            Some(xdg.as_os_str()),
+            Some(home.as_os_str()),
+            Some(appdata.as_os_str()),
+            Some(profile.as_os_str()),
+        )
+        .unwrap(),
+        custom
+    );
+    assert_eq!(
+        config_path_for(
+            false,
+            None,
+            Some(xdg.as_os_str()),
+            Some(home.as_os_str()),
+            Some(appdata.as_os_str()),
+            Some(profile.as_os_str()),
+        )
+        .unwrap(),
+        xdg.join("herdr").join("config.toml")
+    );
+    assert_eq!(
+        config_path_for(
+            false,
+            Some(empty),
+            Some(empty),
+            Some(home.as_os_str()),
+            Some(appdata.as_os_str()),
+            Some(profile.as_os_str()),
+        )
+        .unwrap(),
+        home.join(".config").join("herdr").join("config.toml")
+    );
+    assert_eq!(
+        config_path_for(
+            false,
+            None,
+            None,
+            Some(home.as_os_str()),
+            Some(appdata.as_os_str()),
+            Some(profile.as_os_str()),
+        )
+        .unwrap(),
+        home.join(".config").join("herdr").join("config.toml")
+    );
+    let unix_err = config_path_for(
+        false,
+        Some(empty),
+        Some(empty),
+        Some(empty),
+        Some(appdata.as_os_str()),
+        Some(profile.as_os_str()),
+    )
+    .unwrap_err()
+    .to_string();
+    assert_eq!(unix_err, "HOME or XDG_CONFIG_HOME is required");
+}
+
+#[test]
+fn herdr_command_removes_empty_xdg_config_home_and_keeps_non_empty() {
+    let config = Path::new("herdr/config.toml");
+    let env_for = |xdg: Option<&OsStr>| {
+        let cmd = herdr_command(&["--version"], config, xdg);
+        let envs: BTreeMap<_, _> = cmd.get_envs().collect();
+        assert_eq!(
+            envs.get(OsStr::new("HERDR_CONFIG_PATH")),
+            Some(&Some(config.as_os_str()))
+        );
+        // None: inherited unchanged from parent; Some(None): removed for child.
+        envs.get(OsStr::new("XDG_CONFIG_HOME"))
+            .copied()
+            .map(|v| v.map(OsStr::to_os_string))
+    };
+
+    assert_eq!(env_for(Some(OsStr::new(""))), Some(None));
+    assert_eq!(env_for(Some(OsStr::new("/custom/xdg"))), None);
+    assert_eq!(env_for(None), None);
+}
