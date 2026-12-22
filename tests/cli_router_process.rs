@@ -321,6 +321,7 @@ fn verb_help_needs_no_home() {
         "add",
         "steps",
         "checks",
+        "artifacts",
         "list",
         "watch",
         "status",

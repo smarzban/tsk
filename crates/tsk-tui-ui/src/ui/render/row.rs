@@ -344,6 +344,11 @@ pub(super) fn row_wait_label_linked(
     (!lead.is_empty()).then_some(lead)
 }
 
+/// `◆2`: how many artifacts a board row's task has; `None` without any.
+pub fn row_artifact_label(task: &Task) -> Option<String> {
+    (!task.artifacts.is_empty()).then(|| format!("◆{}", task.artifacts.len()))
+}
+
 /// [`step_progress_label`] for a board row; archived tasks and notices say nothing.
 pub fn row_step_label(task: &Task) -> Option<String> {
     if task.archived || task.is_notice() {

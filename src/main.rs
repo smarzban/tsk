@@ -34,6 +34,7 @@ fn main() -> ExitCode {
         Surface::Add
         | Surface::Steps
         | Surface::Checks
+        | Surface::Artifacts
         | Surface::List
         | Surface::Watch
         | Surface::Status
@@ -55,6 +56,7 @@ fn main() -> ExitCode {
         Surface::Add
         | Surface::Steps
         | Surface::Checks
+        | Surface::Artifacts
         | Surface::List
         | Surface::Watch
         | Surface::Status

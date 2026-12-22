@@ -1,14 +1,15 @@
 //! Usage error, refusal, and hint formatters for CLI commands.
 
 use super::help::{
-    ADD_USAGE, BACKUP_USAGE, CAPTURE_USAGE, CHECKS_USAGE, CLEAN_USAGE, DISPATCH_USAGE, EDIT_USAGE,
-    GUIDE_USAGE, LIST_USAGE, PROJECT_USAGE, REPLY_USAGE, RESTORE_USAGE, STATUS_USAGE, STEPS_USAGE,
-    TRASH_USAGE, WATCH_USAGE,
+    ADD_USAGE, ARTIFACTS_USAGE, BACKUP_USAGE, CAPTURE_USAGE, CHECKS_USAGE, CLEAN_USAGE,
+    DISPATCH_USAGE, EDIT_USAGE, GUIDE_USAGE, LIST_USAGE, PROJECT_USAGE, REPLY_USAGE, RESTORE_USAGE,
+    STATUS_USAGE, STEPS_USAGE, TRASH_USAGE, WATCH_USAGE,
 };
 use super::list_human::wrap_list_document;
 use crate::cli::add::AddError;
 use crate::cli::archive::{ArchiveCliError, ProjectTitleError};
 use crate::cli::args::{flag_hint, unknown_flag};
+use crate::cli::artifacts::ArtifactsError;
 use crate::cli::checks::ChecksError;
 use crate::cli::edit::EditError;
 use crate::cli::list::ListError;
@@ -18,6 +19,7 @@ use crate::cli::steps::StepsError;
 use crate::cli::trash::TrashCliError;
 use crate::cli::CliOutput;
 use crate::dispatch::{CleanupError, DispatchError};
+use crate::domain::ArtifactError;
 use crate::text::terminal_text;
 
 pub(super) fn human_reason(reason: &str) -> String {
@@ -100,6 +102,11 @@ fn task_refusal_message(code: &str, task: TaskAddress) -> String {
         "same-step" => "a step cannot be placed relative to itself".to_string(),
         "not-in-review" => format!("{display} has no open review round"),
         "unknown-check" => format!("{display}'s review round has no check at that position"),
+        "unknown-artifact" => format!("{display} has no artifact at that position"),
+        "invalid-artifact" => ArtifactError::Invalid.to_string(),
+        "artifact-too-long" => ArtifactError::TooLong.to_string(),
+        "empty-artifact-label" => ArtifactError::EmptyLabel.to_string(),
+        "artifact-label-too-long" => ArtifactError::LabelTooLong.to_string(),
         _ => return code.to_string(),
     };
     format!("{code}: {message}")
@@ -129,6 +136,22 @@ pub fn checks_rejected(error: ChecksError, task: TaskAddress) -> CliOutput {
     CliOutput {
         stdout: String::new(),
         stderr: format!("tsk checks: {detail}\n"),
+        code,
+    }
+}
+
+pub fn artifacts_usage(reason: &str) -> CliOutput {
+    usage_error("artifacts", reason, ARTIFACTS_USAGE)
+}
+
+pub fn artifacts_rejected(error: ArtifactsError, task: TaskAddress) -> CliOutput {
+    let (detail, code) = match error {
+        ArtifactsError::Store(detail) => (detail, 3),
+        other => (task_refusal_message(other.code(), task), 1),
+    };
+    CliOutput {
+        stdout: String::new(),
+        stderr: format!("tsk artifacts: {detail}\n"),
         code,
     }
 }

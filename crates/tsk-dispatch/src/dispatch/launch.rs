@@ -17,7 +17,9 @@ use super::{
         remove_windows_worktree, BranchDeletion, CleanupError, CleanupInspection, CleanupPreview,
     },
     launcher::{powershell_launch_line, sh_launch_line},
-    naming::{agent_name, free_branch, rendered_steps, workspace_label, DispatchNames},
+    naming::{
+        agent_name, free_branch, rendered_artifacts, rendered_steps, workspace_label, DispatchNames,
+    },
     AgentNaming, DispatchError, DispatchHost, DispatchResult, HostKind, HostPlatform,
     OpenSessionError, Reuse, RootPaneError, LONG_PATHS_OFF,
 };
@@ -409,6 +411,7 @@ pub fn launch_with_host(
     let name_launch = !host.launches_as_command()
         && (task.dispatch.is_none() || host.pane_has_agent(&pane_id) == Ok(false));
     let steps = rendered_steps(task);
+    let artifacts = rendered_artifacts(task);
     let short_base = base
         .as_deref()
         .map(|base| crate::git_base::short_name_for_remote(base, base_remote.as_deref()))
@@ -419,6 +422,7 @@ pub fn launch_with_host(
             title: &task.title,
             notes: task.notes.as_deref().unwrap_or_default(),
             steps: &steps,
+            artifacts: &artifacts,
             worktree: &worktree,
             branch: &branch,
             base: &short_base,

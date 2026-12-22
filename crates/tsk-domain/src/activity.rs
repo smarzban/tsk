@@ -262,12 +262,32 @@ pub fn event_text(event: &TaskEvent) -> Option<Cow<'static, str>> {
         TaskEventKind::StepUnchecked => Cow::Borrowed("step unchecked"),
         TaskEventKind::StepRenamed => Cow::Borrowed("step renamed"),
         TaskEventKind::StepRemoved => Cow::Borrowed("step removed"),
+        TaskEventKind::ArtifactAdded => artifact_text("artifact added", detail),
+        TaskEventKind::ArtifactLabeled => artifact_text("artifact labeled", detail),
+        TaskEventKind::ArtifactRemoved => artifact_text("artifact removed", detail),
         TaskEventKind::BlockEdited
         | TaskEventKind::Replied
         | TaskEventKind::ReplyEdited
         | TaskEventKind::ReplyDeleted
         | TaskEventKind::ReviewEdited
         | TaskEventKind::CheckSet => return None,
+    })
+}
+
+/// `artifact added · PR #42 · https://…`: the verb, the label when there is one, the target.
+fn artifact_text(
+    verb: &'static str,
+    detail: Option<&crate::domain::EventDetail>,
+) -> Cow<'static, str> {
+    let Some(target) = detail.and_then(|detail| detail.artifact.as_deref()) else {
+        return Cow::Borrowed(verb);
+    };
+    let label = detail
+        .and_then(|detail| detail.label.as_deref())
+        .filter(|label| *label != target);
+    Cow::Owned(match label {
+        Some(label) => format!("{verb} · {label} · {target}"),
+        None => format!("{verb} · {target}"),
     })
 }
 
@@ -414,6 +434,46 @@ pub fn record_lines(block: &Block, now: SystemTime) -> Vec<RecordLine> {
         ));
     }
     lines
+}
+
+#[cfg(test)]
+mod artifact_tests {
+    use super::*;
+    use crate::domain::EventDetail;
+
+    #[test]
+    fn artifact_events_name_the_label_and_the_target_once() {
+        let text = |kind, label: Option<&str>| {
+            let event = TaskEvent {
+                kind,
+                at: SystemTime::UNIX_EPOCH,
+                by: None,
+                detail: Some(EventDetail {
+                    artifact: Some("https://example.com/pull/42".into()),
+                    label: label.map(str::to_string),
+                    ..EventDetail::default()
+                }),
+            };
+            event_text(&event).expect("on the trail").into_owned()
+        };
+        assert_eq!(
+            text(TaskEventKind::ArtifactAdded, None),
+            "artifact added · https://example.com/pull/42"
+        );
+        assert_eq!(
+            text(TaskEventKind::ArtifactLabeled, Some("PR #42")),
+            "artifact labeled · PR #42 · https://example.com/pull/42"
+        );
+        assert_eq!(
+            text(
+                TaskEventKind::ArtifactRemoved,
+                Some("https://example.com/pull/42")
+            ),
+            "artifact removed · https://example.com/pull/42"
+        );
+        let bare = TaskEvent::new(TaskEventKind::ArtifactAdded, SystemTime::UNIX_EPOCH);
+        assert_eq!(event_text(&bare).as_deref(), Some("artifact added"));
+    }
 }
 
 #[cfg(test)]

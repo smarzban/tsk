@@ -1,5 +1,6 @@
 use crate::dispatch::{self, DispatchHost, HostKind};
 use crate::domain::{DomainState, HumanStatus};
+use crate::open::Opener;
 use crate::save_recovery::SaveRecovery;
 use crate::store::TaskStore;
 use crate::ui::board::{
@@ -82,6 +83,15 @@ pub(in crate::app) fn handle_board_intent_in(
     save_recovery: &mut SaveRecovery<DomainState>,
     quick_capture: bool,
 ) -> io::Result<bool> {
+    if matches!(
+        intent,
+        BoardIntent::OpenArtifact | BoardIntent::OpenArtifactAt(_)
+    ) {
+        if !save_recovery.is_pending() {
+            open_artifact(model, &intent, &env.opener);
+        }
+        return Ok(false);
+    }
     let host_kind = env.host_kind;
     handle_board_intent_with_host(
         store,
@@ -95,6 +105,30 @@ pub(in crate::app) fn handle_board_intent_in(
         // Detached: the board never waits on Herdr's agent detection.
         &mut |naming| drop(dispatch::spawn_agent_naming(host_kind, naming)),
     )
+}
+
+/// `o` on the selected artifact, or a click on one: open its target. Nothing is saved, and a
+/// refusal takes the status row.
+fn open_artifact(model: &mut BoardModel, intent: &BoardIntent, opener: &Opener) {
+    if let BoardIntent::OpenArtifactAt(index) = intent {
+        // A row the page no longer shows opens nothing, never whatever is selected instead.
+        if !model.select_artifact(*index) {
+            return;
+        }
+    }
+    let Some(target) = model
+        .selected_artifact()
+        .map(|artifact| artifact.target.clone())
+    else {
+        if model.page_shows_artifacts() {
+            model.set_message("tab to an artifact, then o opens it");
+        }
+        return;
+    };
+    match opener.open(&target) {
+        Ok(()) => model.clear_message(),
+        Err(refusal) => model.set_message(crate::ui::terminal_text(&refusal)),
+    }
 }
 
 /// A decision card's `Enter` or option click becomes the option it runs; a choice key the card

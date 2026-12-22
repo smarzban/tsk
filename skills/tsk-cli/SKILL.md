@@ -19,14 +19,16 @@ user https://gettsk.sh/docs/install.md and stop.
    task launches its agent). `after-not-done`: it waits on a task; `--force` only if told.
 3. **Work.** Tick steps when done: `tsk steps T12 check <short_id>... --json`.
 4. **Hand back:** `tsk status T12 review --done "…" --check "…" [--next "…"] --json`, one short
-   `--done` sentence, one `--check` per thing to verify. **Or block:**
+   `--done` sentence, one `--check` per thing to verify, `--artifact <url|/abs/path>` per link
+   or file. **Or block:**
    `tsk status T12 blocked --why "<question>" [--needs "…"] [--option "…"]... --json`.
    `--on T202` or `--on <agent>` waits elsewhere; `tsk edit T12 --on <who>` changes only that.
-5. **Stop** and wait. `[tsk T12 unblocked] …` answers the block, `[tsk T12 reply] …` is a reply,
-   `[tsk T12 sent back] …` means `started` again: fix it, then review again.
+5. **Stop** and wait. `[tsk T12 unblocked] …` answers the block, `[tsk T12 reply] …` replies,
+   `[tsk T12 sent back] …` means `started`: fix it, then review again.
 
 `tsk reply T12 "…"` answers the open block or review (`--send` also sends it to the running
 agent). `tsk checks T12 set 1=passed 2=failed` only on a review that is on you.
+`tsk artifacts T12 add <url|/abs/path>` attaches a link or file.
 
 ## Rules
 
@@ -58,8 +60,8 @@ Show what needs the user first, then in motion, then on deck. Add to `tsk list -
 | a thread, a person, words | `--thread X`, `--assignee <name>`, `-q <words>` |
 | done, archived, deleted | `--done`, `--archived`, `--deleted` |
 
-Many rows: `--format tsv` (no `--json`), `--limit`, `--offset`. Wait with `tsk watch --once --json`
-and these filters, never a `list` loop.
+Many rows: `--format tsv` (no `--json`), `--limit`, `--offset`. Wait with these filters on
+`tsk watch --once --json`, never a `list` loop.
 
 ## Exit codes
 
@@ -74,24 +76,23 @@ A refusal starts with a stable code (`tsk status: unknown-task: …`): branch on
 
 ## Dispatch and cleanup
 
-Only when the user asks. `tsk dispatch T12 --json` launches the assignee's agent in a
-worktree.
+Only when asked. `tsk dispatch T12 --json` launches the assignee's agent in a worktree.
 
 - `already-dispatched`, `agent-gone`: `--again` relaunches, only if asked.
 - `other-host`, `no-host`, `host-failed`, or `no_launch` in a receipt: tell the user; no retry.
-- After merge: `tsk clean T12`, or `tsk status T12 done --clean`; never the worktree you run in.
+- After merge: `tsk clean T12`, or `tsk status T12 done --clean`; never your own worktree.
   Merge only when asked: `tsk status T12 done --merge`.
 
 ## Refine a task
 
-To refine, discuss, or rewrite a task. Shape it; do not build.
+Shape it; do not build.
 
-**Hard gate: propose, then write.** Show the new title and notes, and get a yes before writing.
+**Hard gate: propose, then write.** Show the new title and notes, and get a yes.
 `--notes` replaces the notes; `--append-notes` adds.
 
-1. Read the task (`tsk list T12 --json`) and its neighbours.
+1. Read the task and its neighbours.
 2. Check it against the code; do not ask what the code answers.
-3. Offer two or three approaches, your pick first.
+3. Offer 2-3 approaches, your pick first.
 4. Ask one multiple-choice question at a time.
 5. Propose the rewrite and the exact commands; wait.
 6. On a yes: `tsk edit T12 --title "…" --notes "…"` or `tsk add -t "…" -n "…"`. Keep the status.

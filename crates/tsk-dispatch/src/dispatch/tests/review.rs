@@ -341,6 +341,34 @@ fn review_labels_never_collide_with_builder_labels() {
 }
 
 #[test]
+fn a_reviewer_launch_renders_the_tasks_artifacts() {
+    let wt = TempDir::new("artifacts");
+    let mut task = review_task(wt.path(), AgentHost::Herdr, BlockOn::Agent("pi".into()));
+    let mut state = DomainState::new();
+    let id = state
+        .create(
+            "Refs",
+            None,
+            TaskScope::Global,
+            ProvenanceOrigin::Manual,
+            None,
+        )
+        .expect("create");
+    state
+        .add_artifact(id, "https://example.com/pull/42", Some("PR #42"), 0, "you")
+        .expect("add");
+    task.artifacts = state.get(id).expect("task").artifacts.clone();
+    let profs = profiles("[agent.pi]\ncommand = [\"pi\", \"--refs={artifacts}\"]\n");
+    let mut host = ReviewHost::default();
+    launch_reviewer_with_host(&task, &profs, false, HostKind::Herdr, &mut host).expect("launch");
+    let script = &host.launchers[0].1;
+    assert!(
+        script.contains("--refs=- PR #42: https://example.com/pull/42"),
+        "{script}"
+    );
+}
+
+#[test]
 fn herdr_unix_launches_distinct_reviewer_pane_ignoring_builder_prompts() {
     let wt = TempDir::new("herdr-unix");
     let task = review_task(wt.path(), AgentHost::Herdr, BlockOn::Agent("pi".into()));

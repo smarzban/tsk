@@ -30,6 +30,7 @@ tsk list
 | [`tsk edit`](#edit) | Change a task's title, notes, assignee, thread, base, due date, after list, or who its block or review waits on |
 | [`tsk steps`](#steps) | Add, toggle, rename, move, or remove a step |
 | [`tsk checks`](#checks) | Mark a review check open, passed, or failed |
+| [`tsk artifacts`](#artifacts) | List, attach, or remove a task's URLs and file paths |
 | [`tsk reply`](#reply) | Answer a block, or give feedback on a review |
 | [`tsk dispatch`](#dispatch) | Launch a task's assigned agent in its own worktree |
 | [`tsk clean`](#clean) | Remove a dispatched task's worktree and merged branch |
@@ -45,7 +46,7 @@ tsk list
 - `tsk --help` lists the commands. `tsk help <command>` and `tsk <command> --help` print the same reference for one command: usage, flags, examples, refusals, and exit codes. Help wraps at 80 columns.
 - `-h` is the same as `--help`, for `tsk` and every command.
 - An unknown flag prints a `hint:` line above the usage, such as `hint: use -n or --notes for the notes` or `hint: did you mean --thread?`.
-- `add`, `status`, `edit`, `steps`, `checks`, `reply`, `dispatch`, `clean`, `archive`, and `unarchive` take `--json` for a [receipt](#receipts) of the change.
+- `add`, `status`, `edit`, `steps`, `checks`, `artifacts`, `reply`, `dispatch`, `clean`, `archive`, and `unarchive` take `--json` for a [receipt](#receipts) of the change.
 - `tsk --version` (or `-V`) prints `tsk <version>`. It takes no command.
 - Every command that reads or writes tasks takes `--state-dir <dir>` to use another store. `setup`, `update`, and `guide` do not.
 - A flag value starting with `-` needs the `=` form (`--title="-fix parser"`, `--notes="-5 degrees"`). [`tsk reply`](#reply) and [`tsk steps`](#steps) take `--` before such text instead.
@@ -294,6 +295,7 @@ A task waits while any `after` entry has `done: false`.
 | --- | --- |
 | `notes` | Notes, or `null` |
 | `steps` | Each step's `id`, `done`, `short_id` (for [`tsk steps`](#steps)), and `text` |
+| `artifacts` | Each artifact's `target`, `label` (or `null`), `by`, `round` (the review round it came with, `0` for none), and `at` |
 | `dispatch` | Present once dispatched: `argv`, `worktree`, `branch`, `host` (`herdr` or `rex`), `session` (Herdr workspace, or Rex `<session>/<window>` where the tab opened), `at`, and `cleaned: true` once cleaned. Includes `base`, `base_ref`, `base_commit`, `base_remote` when set, and `herdr_workspace_id` on Herdr |
 | `past_blocks`, `past_reviews` | Closed blocks and rounds, oldest first. Each adds `closed_at` and `closed_by`. Absent when empty |
 | `activity` | Every event on the task, newest first, below |
@@ -329,7 +331,7 @@ Times such as `at` are `[seconds, nanoseconds]` since the Unix epoch.
 | --- | --- |
 | `at` | When |
 | `by` | `you`, the agent profile that made the change, or `null` on old events |
-| `kind` | `created`, `edited`, `status_set`, `completed`, `reopened`, `soft_deleted`, `restored`, `archived`, `unarchived`, `step_added`, `step_checked`, `step_unchecked`, `step_renamed`, `step_removed`, `assigned`, `base_set`, `dispatched`, `cleaned`, `block_edited`, `replied`, `reply_edited`, `reply_deleted`, `review_edited`, `check_set`, or `on_set` |
+| `kind` | `created`, `edited`, `status_set`, `completed`, `reopened`, `soft_deleted`, `restored`, `archived`, `unarchived`, `step_added`, `step_checked`, `step_unchecked`, `step_renamed`, `step_removed`, `assigned`, `base_set`, `dispatched`, `cleaned`, `block_edited`, `replied`, `reply_edited`, `reply_deleted`, `review_edited`, `check_set`, `on_set`, `artifact_added`, `artifact_labeled`, or `artifact_removed` |
 | `detail` | What changed, below, or `null` |
 
 | Event | `detail` |
@@ -340,6 +342,7 @@ Times such as `at` are `[seconds, nanoseconds]` since the Unix epoch.
 | `dispatched` | `branch`, `base`, `sha`, `relaunch: true` on a relaunch, and `after` as above |
 | `cleaned` | `outcome`: `removed`, `branch_kept`, or `missing` |
 | `on_set` | `on_from` and `on_to`, shaped like a block's `on` |
+| `artifact_added`, `artifact_labeled`, `artifact_removed` | `artifact` (the target), and `label` when it has one |
 | `edited` | `fields`: any of `title`, `notes`, `thread`, `project`, `after`, `due` |
 
 ## watch
@@ -418,8 +421,8 @@ tsk status <task>... <status> [--json] [--compact] [--state-dir <dir>]
 tsk status <task>... started [--no-dispatch | --again] [--force]
 tsk status <task> started --reply <text> [--send]
 tsk status <task> done [--clean | --merge]
-tsk status <task> blocked [--why <text>] [--needs <text>] [--option <text>]... [--on <who>]
-tsk status <task> review [--done <text>] [--check <text>]... [--next <text>] [--on <who>]
+tsk status <task> blocked [--why <text>] [--needs <text>] [--option <text>]... [--artifact <url|path>]... [--on <who>]
+tsk status <task> review [--done <text>] [--check <text>]... [--next <text>] [--artifact <url|path>]... [--on <who>]
 ```
 
 `<status>` is `open`, `ready`, `started` (or `start`), `blocked`, `review`, or `done`. The command sets that status directly, and repeating it is safe. Output is `status T12 <status> <title>`, sometimes followed by a second line that says what else happened.
@@ -517,6 +520,7 @@ tsk status T12 done --merge
 | `--why <text>` | What stops the work |
 | `--needs <text>` | What would unblock it |
 | `--option <text>` | One suggested answer; repeat for more |
+| `--artifact <url\|path>` | An [artifact](#artifacts) to attach to the task; repeat for more |
 | `--on <who>` | Who it waits on: `you` (the default), another task (`T202`), an agent profile (`pi` or `@pi`), or any other text |
 
 - Each text is at most 4 KB (`text-too-long`). A task number for `--on` must name another task on the board (`invalid-blocker`).
@@ -539,16 +543,18 @@ tsk status T12 blocked --why "Which database?" --option postgres --option sqlite
 | `--done <text>` | What was done |
 | `--check <text>` | One thing to check; repeat for more |
 | `--next <text>` | What comes after |
+| `--artifact <url\|path>` | An [artifact](#artifacts) to attach to this round; repeat for more |
 | `--on <who>` | Who reviews: `you` (the default), an agent profile (`pi` or `@pi`), or any other text |
 
 - Each text is at most 4 KB (`text-too-long`).
 - Running the command again during the round edits it, replacing only the fields given. A check with unchanged text keeps its state.
 - Mark a check with [`tsk checks`](#checks).
+- `--artifact` adds to the round's artifacts and never replaces them. A target already on the task stays where it is. One refused target refuses the whole command.
 - Leaving `review` closes the round into `past_reviews`. The next review opens the next round.
 - A review on you shows under NEEDS YOU. One on an agent or on anything else stays IN MOTION.
 
 ```sh
-tsk status T12 review --done "Opened PR #42" --check "tests pass" --next "docs"
+tsk status T12 review --done "Opened PR #42" --check "tests pass" --artifact https://example.com/pull/42
 ```
 
 ## edit
@@ -647,6 +653,34 @@ tsk checks <task> set <n>=<state>... [--json] [--compact] [--state-dir <dir>]
 
 ```sh
 tsk checks T12 set 2 passed
+```
+
+## artifacts
+
+Lists, attaches, or removes a task's artifacts: URLs and file paths kept with the task. [Artifacts on the task page](/docs/task-page/#artifacts).
+
+```text
+tsk artifacts <task> [--json] [--compact] [--state-dir <dir>]
+tsk artifacts <task> add <url|path> [--label <text>] [--json] [--compact] [--state-dir <dir>]
+tsk artifacts <task> remove <n> [--json] [--compact] [--state-dir <dir>]
+```
+
+| Action | Output | Safe to repeat |
+| --- | --- | --- |
+| none | `<n> <label> · <target>`, one line per artifact | Yes |
+| `add` | `added <n> …`, `labeled <n> …`, or `unchanged <n> …` | Yes: a target already attached is never added twice |
+| `remove` | `removed <n> …` | No: the ones after it move up |
+
+- The target is an `http://` or `https://` URL without spaces, or an absolute path. Anything else refuses with `invalid-artifact`.
+- `<n>` is the artifact's position, from 1, as the list prints it.
+- Adding a target again with a new `--label` changes its label.
+- A target or label is at most 4 KB.
+- To attach while handing a task over, use `--artifact` with [`tsk status`](#review).
+
+**Refusals:** codes and exits in the [exit contract](#exit-contract).
+
+```sh
+tsk artifacts T12 add https://example.com/pull/42 --label "PR #42"
 ```
 
 ## reply
@@ -1021,6 +1055,7 @@ tsk guide worker
 | `edit` | `number`, `status`, `title`, `updated` (the fields changed), and the new value of each changed `assignee`, `thread`, `base`, `due`, `after`, or `on` |
 | `steps` | `number`, `action`, `step` (`short_id`, `text`, `done`), `steps_done`, `steps_total`. `check` and `uncheck` give `steps`, a list, in place of `step` |
 | `checks` | `number`, `check`, `state`, and every check's `index`, `text`, and `state`. Pairs give `set` (each `check` and `state`) in place of `check` and `state` |
+| `artifacts` | `number`, `action`, `changed`, `artifact` (its `index` and the fields in [`list`](#list)), and `artifacts_total`. Without an action: `number` and `artifacts`, a list |
 | `reply` | `number`, `kind` (`block` or `review`), `by`; with `--send`, `sent` and `send_note` |
 | `dispatch` | `number`, `status`, `assignee`, `host`, `session`, `worktree`, `branch`, `base` |
 | `archive`, `unarchive` | `number`, `archived` |
@@ -1049,13 +1084,14 @@ A refusal prints `tsk <command>: <code>: <message>` on stderr, such as `tsk stat
 | --- | --- |
 | `add` | `empty-title`, `invalid-title`, `unknown-project`, `project-archived`, `unknown-base`, `invalid-due`, `invalid-after`, `empty-step-text`, `invalid-step-text`; in a plan also `invalid-item`, `invalid-ref`, `invalid-thread`, `invalid-assignee` |
 | `list`, `watch` | `unknown-project` |
-| `status` | `unknown-task`, `soft-deleted-task`, `text-too-long`, `invalid-blocker` |
+| `status` | `unknown-task`, `soft-deleted-task`, `text-too-long`, `invalid-blocker`; with `--artifact` also `invalid-artifact`, `artifact-too-long` |
 | `status … started` | `after-not-done`, `agent-gone`, `would-dispatch` (several tasks, or `--reply`); with `--reply` also `not-blocked`, `empty-reply`; and the `dispatch` codes `other-host`, `needs-git-project`, `unknown-agent`, `agent-config`, `unknown-base`, `no-default-base`, `host-failed`, `unsafe-state-dir`; on Windows `unsupported-platform` |
 | `status … done --clean` | The `clean` codes except `not-dispatched` and `already-cleaned` |
 | `status … done --merge` | Every `clean` code, with `--merge` |
 | `edit` | `unknown-task`, `soft-deleted-task`, `empty-title`, `invalid-title`, `unknown-base`, `invalid-due`, `invalid-after`, `after-loop`; with `--on` also `not-blocked`, `invalid-blocker`, `text-too-long` |
 | `steps` | `unknown-task`, `soft-deleted-task`, `empty-step-text`, `invalid-step-text`, `unknown-step`, `ambiguous-step`, `same-step` |
 | `checks` | `unknown-task`, `soft-deleted-task`, `not-in-review`, `unknown-check` |
+| `artifacts` | `unknown-task`, `soft-deleted-task`, `unknown-artifact`, `invalid-artifact`, `artifact-too-long`, `empty-artifact-label`, `artifact-label-too-long` |
 | `reply` | `unknown-task`, `soft-deleted-task`, `not-blocked`, `empty-reply`, `text-too-long` |
 | `dispatch` | `unknown-task`, `soft-deleted-task`, `done-task`, `archived-task`, `no-assignee`, `assignee-not-agent`, `unknown-agent`, `agent-config`, `already-dispatched`, `other-host`, `no-host`, `needs-git-project`, `unknown-base`, `no-default-base`, `host-failed`, `unsafe-state-dir`; on Windows `unsupported-platform` |
 | `clean` | `unknown-task`, `not-dispatched`, `already-cleaned`, `dirty-worktree`, `worktree-mismatch`, `other-host`, `host-failed`. Windows: `files-in-use`, `path-too-long`, `removal-timed-out`, `partly-removed`. With `--merge`: `gh-unavailable`, `no-pr`, `pr-not-open`, `pr-base-mismatch`, `merge-failed`, `merge-config` |

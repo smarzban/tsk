@@ -32,6 +32,7 @@ pub(super) const DIRECT_FIELDS: &[&str] = &[
     "activity",
     "activity_count",
     "after",
+    "artifacts",
     "assignee",
     "assignee_kind",
     "base",
@@ -288,6 +289,30 @@ impl<'a> From<&'a crate::domain::Dispatch> for DispatchJson<'a> {
     }
 }
 
+/// One artifact, with its label and round always spelled out.
+#[derive(serde::Serialize)]
+pub(super) struct ArtifactJson<'a> {
+    target: &'a str,
+    label: Option<&'a str>,
+    by: &'a str,
+    /// The review round it came with, `0` outside a review.
+    round: u32,
+    #[serde(with = "crate::domain::time_serde")]
+    at: std::time::SystemTime,
+}
+
+impl<'a> From<&'a crate::domain::Artifact> for ArtifactJson<'a> {
+    fn from(artifact: &'a crate::domain::Artifact) -> Self {
+        Self {
+            target: &artifact.target,
+            label: artifact.label.as_deref(),
+            by: &artifact.by,
+            round: artifact.round,
+            at: artifact.at,
+        }
+    }
+}
+
 /// A directly addressed task: its complete readable content in a stable field order.
 #[derive(serde::Serialize)]
 struct DirectRow<'a> {
@@ -302,6 +327,7 @@ struct DirectRow<'a> {
     steps: &'a [StepLine],
     steps_done: usize,
     steps_total: usize,
+    artifacts: Vec<ArtifactJson<'a>>,
     assignee: &'a Option<String>,
     assignee_kind: Option<&'static str>,
     base: &'a Option<String>,
@@ -345,6 +371,7 @@ fn direct_row(result: &ListResult) -> DirectRow<'_> {
         steps: &direct.steps,
         steps_done: row.steps_done,
         steps_total: row.steps_total,
+        artifacts: direct.artifacts.iter().map(ArtifactJson::from).collect(),
         assignee: &row.assignee,
         assignee_kind: row.assignee_kind,
         base: &row.base,

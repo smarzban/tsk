@@ -14,12 +14,12 @@ mod setup;
 mod tests;
 
 pub use error::{
-    archive_rejected, archive_usage, backup_usage, capture_usage, checks_rejected, checks_usage,
-    clean_rejected, clean_usage, dispatch_rejected, dispatch_usage, edit_rejected, edit_usage,
-    guide_usage, help_usage, list_rejected, list_usage, merge_rejected, project_title_rejected,
-    project_usage, rejected, reply_rejected, reply_usage, restore_usage, setup_error,
-    setup_herdr_error, status_rejected, status_usage, steps_rejected, steps_usage, trash_rejected,
-    trash_usage, usage, watch_rejected, watch_usage,
+    archive_rejected, archive_usage, artifacts_rejected, artifacts_usage, backup_usage,
+    capture_usage, checks_rejected, checks_usage, clean_rejected, clean_usage, dispatch_rejected,
+    dispatch_usage, edit_rejected, edit_usage, guide_usage, help_usage, list_rejected, list_usage,
+    merge_rejected, project_title_rejected, project_usage, rejected, reply_rejected, reply_usage,
+    restore_usage, setup_error, setup_herdr_error, status_rejected, status_usage, steps_rejected,
+    steps_usage, trash_rejected, trash_usage, usage, watch_rejected, watch_usage,
 };
 pub use help::{add_help, list_help, top_level_help, watch_help};
 pub use help_board::{
@@ -27,20 +27,21 @@ pub use help_board::{
     trash_help, update_help,
 };
 pub use help_tasks::{
-    checks_help, clean_help, dispatch_help, edit_help, reply_help, status_help, steps_help,
+    artifacts_help, checks_help, clean_help, dispatch_help, edit_help, reply_help, status_help,
+    steps_help,
 };
 pub use human::status_name;
 pub use human::{
-    added, archived, archived_many, checks, checks_many, cleaned, cleaned_merged, dispatched,
-    edited, edited_many, merged, plan, project_archived, project_titled, prompt_preview, replied,
-    replied_and_sent, status, status_dispatched, status_many, status_replied, steps,
-    trash_restored, watch_event,
+    added, archived, archived_many, artifacts, checks, checks_many, cleaned, cleaned_merged,
+    dispatched, edited, edited_many, merged, plan, project_archived, project_titled,
+    prompt_preview, replied, replied_and_sent, status, status_dispatched, status_many,
+    status_replied, steps, trash_restored, watch_event,
 };
 pub(crate) use json::dispatch_receipt;
 pub use json::{
-    archived_json, archived_many_json, checks_json, checks_many_json, compact_stdout,
-    dispatched_json, edited_json, edited_many_json, merge_partial_json, replied_json, status_json,
-    status_many_json, steps_json, StatusExtras,
+    archived_json, archived_many_json, artifacts_json, checks_json, checks_many_json,
+    compact_stdout, dispatched_json, edited_json, edited_many_json, merge_partial_json,
+    replied_json, status_json, status_many_json, steps_json, StatusExtras,
 };
 pub use list_human::list;
 pub(crate) use list_json::{check_watch_fields, list_row_value};

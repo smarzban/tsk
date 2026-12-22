@@ -80,6 +80,9 @@ this file names things.
   back (started), or unresolved by any other route out of review.
 - **check**: one item a review round asks the reviewer to verify: open, passed, or failed.
   Checks never become steps.
+- **artifact**: a reference attached to a task: an http(s) URL or an absolute file path, with an
+  optional label, who attached it, and the review round it came with (0 for none). tsk stores
+  the reference only. A target appears at most once per task.
 - **feedback**: a reply in a review round. A send-back sends the unsent feedback and the
   failed checks to the running agent.
 - **paper trail**: a task's history, newest first: who did what and when, including its

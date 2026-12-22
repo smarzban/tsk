@@ -4,6 +4,7 @@ use super::json::{added_json, merge_json, receipt, status_value, StatusExtras};
 use super::list_json::compact_row;
 use crate::cli::add::FlagAddResult;
 use crate::cli::archive::{ArchiveResult, ProjectResult, ProjectTitleResult};
+use crate::cli::artifacts::{AddOutcome, ArtifactsDone, ArtifactsResult};
 use crate::cli::checks::ChecksResult;
 use crate::cli::edit::EditResult;
 use crate::cli::list::{ListFormat, ListOutput};
@@ -168,6 +169,49 @@ pub fn checks(result: ChecksResult) -> CliOutput {
             result.state.name(),
             terminal_text(&result.text)
         ),
+        stderr: String::new(),
+        code: 0,
+    }
+}
+
+/// `2 PR #42 · https://…`: an artifact's position, its label when it has one, its target.
+fn artifact_line(position: usize, artifact: &crate::domain::Artifact) -> String {
+    let target = terminal_text(&artifact.target);
+    match artifact.distinct_label() {
+        Some(label) => format!("{position} {} · {target}\n", terminal_text(label)),
+        None => format!("{position} {target}\n"),
+    }
+}
+
+/// `added 2 PR #42 · https://…` for a change; one line per artifact for the list.
+pub fn artifacts(done: &ArtifactsDone) -> CliOutput {
+    let stdout = match &done.result {
+        ArtifactsResult::Listed(artifacts) if artifacts.is_empty() => {
+            format!("T{} has no artifacts\n", done.number)
+        }
+        ArtifactsResult::Listed(artifacts) => artifacts
+            .iter()
+            .enumerate()
+            .map(|(index, artifact)| artifact_line(index + 1, artifact))
+            .collect(),
+        ArtifactsResult::Added {
+            position,
+            artifact,
+            outcome,
+        } => {
+            let verb = match outcome {
+                AddOutcome::Added => "added",
+                AddOutcome::Labeled => "labeled",
+                AddOutcome::Unchanged => "unchanged",
+            };
+            format!("{verb} {}", artifact_line(*position, artifact))
+        }
+        ArtifactsResult::Removed { position, artifact } => {
+            format!("removed {}", artifact_line(*position, artifact))
+        }
+    };
+    CliOutput {
+        stdout,
         stderr: String::new(),
         code: 0,
     }

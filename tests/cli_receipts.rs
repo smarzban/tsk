@@ -224,6 +224,8 @@ fn compact_without_json_is_a_usage_error_on_every_writing_verb() {
         &["edit", "T1", "--title", "y", "--compact"],
         &["steps", "T1", "add", "s", "--compact"],
         &["checks", "T1", "set", "1", "passed", "--compact"],
+        &["artifacts", "T1", "add", "https://a.dev", "--compact"],
+        &["artifacts", "T1", "--compact"],
         &["reply", "T1", "hi", "--compact"],
         &["archive", "T1", "--compact"],
         &["unarchive", "T1", "--compact"],

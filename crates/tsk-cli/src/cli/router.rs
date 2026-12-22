@@ -10,6 +10,7 @@ pub enum Surface {
     Add,
     Steps,
     Checks,
+    Artifacts,
     List,
     Watch,
     Status,
@@ -121,6 +122,7 @@ pub fn route<S: AsRef<str>>(
             "add" => Surface::Add,
             "steps" => Surface::Steps,
             "checks" => Surface::Checks,
+            "artifacts" => Surface::Artifacts,
             "list" => Surface::List,
             "watch" => Surface::Watch,
             "status" => Surface::Status,
@@ -284,6 +286,11 @@ mod tests {
             route(["tsk", "checks", "T12", "set", "1", "passed"], None),
             Surface::Checks
         );
+    }
+
+    #[test]
+    fn artifacts_positional_selects_artifacts_surface() {
+        assert_eq!(route(["tsk", "artifacts", "T12"], None), Surface::Artifacts);
     }
 
     #[test]

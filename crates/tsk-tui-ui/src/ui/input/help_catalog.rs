@@ -295,6 +295,12 @@ fn help_bindings() -> Vec<HelpBinding> {
         ),
         help_binding(
             HelpGroup::Navigation,
+            "o",
+            "open selected artifact (task page)",
+            "url link file browser reference",
+        ),
+        help_binding(
+            HelpGroup::Navigation,
             "enter (paper trail)",
             "expand trail or record (task page)",
             "activity history",

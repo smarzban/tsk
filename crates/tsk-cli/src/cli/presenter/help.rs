@@ -104,8 +104,8 @@ pub(super) const STATUS_USAGE: &[&str] = &[
     "tsk status <task>... started [--no-dispatch | --again] [--force]",
     "tsk status <task> started --reply <text> [--send]",
     "tsk status <task> done [--clean | --merge]",
-    "tsk status <task> blocked [--why <text>] [--needs <text>] [--option <text>]... [--on <who>]",
-    "tsk status <task> review [--done <text>] [--check <text>]... [--next <text>] [--on <who>]",
+    "tsk status <task> blocked [--why <text>] [--needs <text>] [--option <text>]... [--artifact <url|path>]... [--on <who>]",
+    "tsk status <task> review [--done <text>] [--check <text>]... [--next <text>] [--artifact <url|path>]... [--on <who>]",
 ];
 pub(super) const EDIT_USAGE: &[&str] = &[
     "tsk edit <task>... [--title <title>] [--notes <notes> | --append-notes <text>] [--assignee <name> | --unassign] [--thread <name> | --clear-thread] [--base <branch> | --clear-base] [--due <date> | --clear-due] [--after <task>]... [--clear-after] [--on <who>] [--json] [--compact] [--state-dir <dir>]",
@@ -121,6 +121,11 @@ pub(super) const STEPS_USAGE: &[&str] = &[
 pub(super) const CHECKS_USAGE: &[&str] = &[
     "tsk checks <task> set <n> open|passed|failed [--json] [--compact] [--state-dir <dir>]",
     "tsk checks <task> set <n>=<state>... [--json] [--compact] [--state-dir <dir>]",
+];
+pub(super) const ARTIFACTS_USAGE: &[&str] = &[
+    "tsk artifacts <task> [--json] [--compact] [--state-dir <dir>]",
+    "tsk artifacts <task> add <url|path> [--label <text>] [--json] [--compact] [--state-dir <dir>]",
+    "tsk artifacts <task> remove <n> [--json] [--compact] [--state-dir <dir>]",
 ];
 pub(super) const REPLY_USAGE: &[&str] =
     &["tsk reply <task> <text> [--send] [--json] [--compact] [--state-dir <dir>]"];
@@ -171,16 +176,17 @@ pub fn top_level_help() -> String {
     concat!(
         "usage: tsk [capture] | <command> [args] | help [<command>] | --help | --version\n\n",
         "Tasks\n",
-        "  add      create a task, or every task in a JSON plan\n",
-        "  list     read tasks\n",
-        "  watch    wait until matching tasks change\n",
-        "  status   set a task's status, block it, or put it up for review\n",
-        "  edit     change title, notes, assignee, base, due, after, or who it waits on\n",
-        "  steps    add, toggle, rename, move, or remove a step\n",
-        "  checks   mark a review check open, passed, or failed\n",
-        "  reply    answer a block, or give feedback on a review\n",
-        "  dispatch launch a task's assigned agent in its own worktree\n",
-        "  clean    remove a dispatched task's worktree and merged branch\n\n",
+        "  add       create a task, or every task in a JSON plan\n",
+        "  list      read tasks\n",
+        "  watch     wait until matching tasks change\n",
+        "  status    set a task's status, block it, or put it up for review\n",
+        "  edit      change title, notes, assignee, base, due, after, or who it waits on\n",
+        "  steps     add, toggle, rename, move, or remove a step\n",
+        "  checks    mark a review check open, passed, or failed\n",
+        "  artifacts attach URLs or file paths to a task\n",
+        "  reply     answer a block, or give feedback on a review\n",
+        "  dispatch  launch a task's assigned agent in its own worktree\n",
+        "  clean     remove a dispatched task's worktree and merged branch\n\n",
         "Board\n",
         "  archive    hide a task from the working views\n",
         "  unarchive  put an archived task back\n",

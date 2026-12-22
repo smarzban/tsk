@@ -27,6 +27,7 @@ use super::{
 };
 use crate::dispatch::{self, HostKind, SystemDispatchHost};
 use crate::domain::DomainState;
+use crate::open::Opener;
 use crate::save_recovery::SaveRecovery;
 use crate::store::TaskStore;
 use crate::ui::board::{draw_board, BoardModel};
@@ -69,6 +70,8 @@ pub(crate) struct SessionEnv {
     pub(crate) update_opt_out: bool,
     /// Wakes the session's loop when work its hosts run off the event loop lands.
     pub(crate) waker: WorkerWaker,
+    /// Opens an artifact in the system's own app.
+    pub(crate) opener: Opener,
 }
 
 impl SessionEnv {
@@ -78,6 +81,12 @@ impl SessionEnv {
             rex_here: HostKind::rex_here(),
             update_opt_out: crate::update::opt_out(),
             waker: WorkerWaker::none(),
+            // A unit test that forgets to pass its own opener launches nothing.
+            opener: if cfg!(test) {
+                Opener::new(|_| Ok(()))
+            } else {
+                Opener::system()
+            },
         }
     }
 
@@ -742,6 +751,7 @@ mod tests {
     use std::collections::VecDeque;
     use std::rc::Rc;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
 
     use crossterm::event::{KeyEvent, MouseButton, MouseEvent, MouseEventKind};
     use ratatui_core::backend::TestBackend;
@@ -880,6 +890,165 @@ mod tests {
                 })
                 .unwrap_or_else(|| panic!("{text:?} on screen:\n{}", self.rows().join("\n")))
         }
+    }
+
+    const PR: &str = "https://example.com/pull/42";
+    const SHOT: &str = if cfg!(windows) {
+        r"C:\tmp\shot.png"
+    } else {
+        "/tmp/shot.png"
+    };
+
+    /// A one-task board at `width` whose task has a labeled URL and an unlabeled path, and
+    /// what its opener was asked to open.
+    fn artifact_board(label: &str, width: u16) -> (Harness, Arc<Mutex<Vec<String>>>) {
+        let mut h = Harness::new(label, &["ship it"]);
+        let id = h.session.domain.tasks()[0].id;
+        for (target, name) in [(PR, Some("PR #42")), (SHOT, None)] {
+            h.session
+                .domain
+                .add_artifact(id, target, name, 0, "claude")
+                .expect("artifact");
+        }
+        h.session.store.save(&h.session.domain).expect("save");
+        h.session.model.sync_from_domain(&h.session.domain);
+        let opened = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&opened);
+        h.session.env.opener = Opener::new(move |target| {
+            sink.lock().expect("sink").push(target.to_string());
+            Ok(())
+        });
+        h.terminal.backend_mut().0.resize(width, 30);
+        h.events.0.push_back(Event::Resize(width, 30));
+        h.step();
+        h.step();
+        (h, opened)
+    }
+
+    impl Harness {
+        fn press(&mut self, code: KeyCode) {
+            self.send(Event::Key(KeyEvent::new(code, KeyModifiers::NONE)));
+        }
+
+        fn click_text(&mut self, text: &str) {
+            let at = self.find(text);
+            self.mouse(MouseEventKind::Down(MouseButton::Left), at.x + 1, at.y);
+            self.mouse(MouseEventKind::Up(MouseButton::Left), at.x + 1, at.y);
+        }
+    }
+
+    /// Take what was opened since the last call.
+    fn taken(opened: &Mutex<Vec<String>>) -> Vec<String> {
+        std::mem::take(&mut *opened.lock().expect("opened"))
+    }
+
+    #[test]
+    fn o_and_a_click_open_the_artifact_on_a_narrow_page() {
+        let (mut h, opened) = artifact_board("artifacts-narrow", 80);
+        let saved = std::fs::read(h.dir.join("tsk.json")).expect("store");
+        // Bare `o` means nothing on the board itself.
+        h.press(KeyCode::Char('o'));
+        h.press(KeyCode::Enter);
+        h.find("ARTIFACTS · 2");
+        assert!(!h.rows().join("\n").contains("o open"));
+        h.press(KeyCode::Char('o'));
+        assert_eq!(taken(&opened), [""; 0], "nothing is selected yet");
+        h.find("tab to an artifact, then o opens it");
+
+        h.press(KeyCode::Tab);
+        h.find("▸ ◆ PR #42   https://example.com/pull/42");
+        h.find("o open");
+        h.press(KeyCode::Char('o'));
+        assert_eq!(taken(&opened), [PR]);
+        h.press(KeyCode::Tab);
+        h.press(KeyCode::Char('o'));
+        assert_eq!(taken(&opened), [SHOT]);
+        h.press(KeyCode::BackTab);
+        // The footer's own `o open` is the key, not `ctrl+o inbox`.
+        h.click_text("o open");
+        assert_eq!(taken(&opened), [PR]);
+        h.click_text(SHOT);
+        assert_eq!(taken(&opened), [SHOT], "a click opens the row under it");
+        h.find(&format!("▸ ◆ {SHOT}"));
+        assert_eq!(
+            std::fs::read(h.dir.join("tsk.json")).expect("store"),
+            saved,
+            "opening saves nothing"
+        );
+    }
+
+    #[test]
+    fn a_refused_open_says_why_on_the_status_row_without_control_characters() {
+        let (mut h, _) = artifact_board("artifacts-refused", 80);
+        h.session.env.opener = Opener::new(|_| Err("no display to open \u{1b}[2J on".into()));
+        h.press(KeyCode::Enter);
+        h.press(KeyCode::Tab);
+        h.press(KeyCode::Char('o'));
+        h.find("no display to open");
+        assert!(!h.rows().join("\n").contains('\u{1b}'));
+        h.find("ARTIFACTS · 2");
+    }
+
+    #[test]
+    fn every_wrapped_row_of_a_long_artifact_opens_it_whole() {
+        let (mut h, opened) = artifact_board("artifacts-wrapped", 80);
+        let long = format!("https://example.com/{}/tail-end", "segment/".repeat(20));
+        let id = h.session.domain.tasks()[0].id;
+        h.session
+            .domain
+            .add_artifact(id, &long, None, 0, "you")
+            .expect("artifact");
+        h.session.store.save(&h.session.domain).expect("save");
+        h.session.model.sync_from_domain(&h.session.domain);
+        h.press(KeyCode::Enter);
+        h.click_text("tail-end");
+        assert_eq!(taken(&opened), [long]);
+    }
+
+    #[test]
+    fn o_and_a_click_open_the_artifact_in_the_wide_split_and_rail() {
+        let (mut h, opened) = artifact_board("artifacts-wide", 130);
+        h.press(KeyCode::Right);
+        assert_eq!(
+            h.session.model.wide_stage(),
+            crate::ui::tier::WideStage::Split
+        );
+        h.find("ARTIFACTS · 2");
+        // The board column has the focus: the click hands it to the task and opens the row.
+        h.click_text(PR);
+        assert_eq!(taken(&opened), [PR]);
+        assert_eq!(
+            h.session.model.focused_surface(),
+            crate::ui::tier::FocusedSurface::Task
+        );
+        assert_eq!(
+            h.session.model.wide_stage(),
+            crate::ui::tier::WideStage::Rail
+        );
+        h.press(KeyCode::Tab);
+        h.press(KeyCode::Char('o'));
+        assert_eq!(taken(&opened), [SHOT]);
+        h.click_text(PR);
+        assert_eq!(taken(&opened), [PR]);
+    }
+
+    #[test]
+    fn o_and_a_click_open_the_artifact_in_the_project_preview() {
+        let (mut h, opened) = artifact_board("artifacts-preview", 150);
+        h.press(KeyCode::Char('3'));
+        h.press(KeyCode::Right);
+        h.press(KeyCode::Right);
+        assert!(h.session.model.project_right_seat_focused());
+        h.press(KeyCode::Enter);
+        h.find("ARTIFACTS · 2");
+        h.press(KeyCode::Tab);
+        h.press(KeyCode::Char('o'));
+        assert_eq!(taken(&opened), [PR]);
+        h.click_text(SHOT);
+        assert_eq!(taken(&opened), [SHOT]);
+        h.session.env.opener = Opener::new(|_| Err("no opener here".into()));
+        h.press(KeyCode::Char('o'));
+        h.find("no opener here");
     }
 
     const TITLES: [&str; 6] = [

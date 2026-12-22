@@ -29,6 +29,9 @@ pub enum BlockTarget {
     /// The dim `N passed ▸` line the passed checks fold into.
     PassedFold,
     Reply(usize),
+    /// An artifact, by its index on the task, wherever the page paints it: under Artifacts in
+    /// the open REVIEW section or in the ARTIFACTS section.
+    Artifact(usize),
 }
 
 /// Session state of the BLOCKED section, carried by the task page form.
@@ -551,6 +554,7 @@ pub(super) fn confirm_block_card(
                     needs: Some(draft.needs),
                     options: None,
                     on: Some(draft.on),
+                    artifacts: Vec::new(),
                 },
             )?
         }
@@ -729,6 +733,39 @@ fn page_block_task(model: &BoardModel) -> Option<&Task> {
         .filter(|task| has_open_section(task))
 }
 
+/// The task the page's section ring walks: one with an open block or review round, or with
+/// artifacts. Reply, check and send-back keys stay on [`page_block_task`]; artifacts alone
+/// give them nothing to act on.
+fn page_ring_task(model: &BoardModel) -> Option<&Task> {
+    let form = model.form.as_ref().filter(|form| form.is_task())?;
+    if form.editing {
+        return None;
+    }
+    let id = form.task_id()?;
+    model
+        .snapshot
+        .task(id)
+        .filter(|task| has_open_section(task) || (!task.is_notice() && !task.artifacts.is_empty()))
+}
+
+/// Whether Tab has a section stop to land on before the steps.
+pub(super) fn page_ring_open(model: &BoardModel) -> bool {
+    page_ring_task(model).is_some()
+}
+
+/// Where the page paints each artifact, by index: the open review round's own go under
+/// Artifacts in REVIEW, every other one in the ARTIFACTS section. The ring, the rows and the
+/// clicks all read this one split, so no artifact shows twice or goes missing.
+pub(crate) fn artifact_places(task: &Task) -> (Vec<usize>, Vec<usize>) {
+    let round = task
+        .block
+        .as_ref()
+        .filter(|block| block.is_review() && has_open_section(task))
+        .map(|block| block.round)
+        .filter(|round| *round > 0);
+    (0..task.artifacts.len()).partition(|index| round == Some(task.artifacts[*index].round))
+}
+
 /// Whether the page shows its BLOCKED or REVIEW section.
 pub(super) fn page_section_open(model: &BoardModel) -> bool {
     page_block_task(model).is_some()
@@ -787,16 +824,20 @@ pub(crate) fn initial_target(task: &Task, fold: Option<&CheckFold>) -> Option<Bl
         .or_else(|| (!passed.is_empty()).then_some(BlockTarget::PassedFold))
 }
 
-/// The ring stops of the page's open block or review round, in order.
+/// The ring stops of the page's open block or review round and its ARTIFACTS section, in
+/// paint order.
 pub(super) fn block_ring(
     task: &Task,
     passed_open: bool,
     fold: Option<&CheckFold>,
 ) -> Vec<BlockTarget> {
-    let Some(block) = task.block.as_ref() else {
-        return Vec::new();
+    let (in_round, in_section) = artifact_places(task);
+    let in_section = in_section.into_iter().map(BlockTarget::Artifact);
+    let Some(block) = task.block.as_ref().filter(|_| has_open_section(task)) else {
+        return in_section.collect();
     };
     let mut ring = vec![BlockTarget::Heading];
+    ring.extend(in_round.into_iter().map(BlockTarget::Artifact));
     ring.extend((0..block.options.len()).map(BlockTarget::Option));
     if block.is_review() {
         let (shown, passed) = review_check_order(block, fold);
@@ -816,10 +857,12 @@ pub(super) fn block_ring(
             .filter(|(_, reply)| !reply.deleted)
             .map(|(index, _)| BlockTarget::Reply(index)),
     );
+    ring.extend(in_section);
     ring
 }
 
-/// The selected BLOCKED or PAPER TRAIL stop. A selected step or `+ step` outranks it.
+/// The selected BLOCKED, REVIEW, ARTIFACTS or PAPER TRAIL stop. A selected step or `+ step`
+/// outranks it.
 pub(super) fn selected_block_target(model: &BoardModel) -> Option<BlockTarget> {
     let form = model.form.as_ref()?;
     if form.steps.cursor.is_some() || form.steps.add_selected {
@@ -829,15 +872,15 @@ pub(super) fn selected_block_target(model: &BoardModel) -> Option<BlockTarget> {
     if matches!(target, BlockTarget::Trail(_) | BlockTarget::TrailHeading) {
         return trail_stops(model).contains(&target).then_some(target);
     }
-    let task = page_block_task(model)?;
+    let task = page_ring_task(model)?;
     block_ring(task, form.block.passed_open, form.block.fold.as_ref())
         .contains(&target)
         .then_some(target)
 }
 
-/// Select `target` when the page's open section has it as a stop (a click). False otherwise.
+/// Select `target` when the page's sections have it as a stop (a click). False otherwise.
 pub(super) fn select_stop(model: &mut BoardModel, target: BlockTarget) -> bool {
-    let Some(task) = page_block_task(model) else {
+    let Some(task) = page_ring_task(model) else {
         return false;
     };
     if !page_ring(model, task).contains(&target) {
@@ -999,7 +1042,7 @@ pub(super) fn toggle_trail_record(model: &mut BoardModel, index: Option<usize>) 
     }
 }
 
-/// Where Tab goes next on a blocked task page.
+/// Where Tab goes next on a task page with sections above its steps.
 pub(super) enum PageTab {
     /// The ring moved within the BLOCKED section.
     Moved,
@@ -1010,9 +1053,10 @@ pub(super) enum PageTab {
     NotHandled,
 }
 
-/// Move the page's Tab ring through the BLOCKED section. Steps and `+ step` follow it.
+/// Move the page's Tab ring through the BLOCKED, REVIEW and ARTIFACTS sections. Steps and
+/// `+ step` follow it.
 pub(super) fn move_block_tab(model: &mut BoardModel, forward: bool) -> PageTab {
-    let Some(task) = page_block_task(model) else {
+    let Some(task) = page_ring_task(model) else {
         return PageTab::NotHandled;
     };
     let ring = page_ring(model, task);
@@ -1040,9 +1084,9 @@ pub(super) fn move_block_tab(model: &mut BoardModel, forward: bool) -> PageTab {
     }
 }
 
-/// Enter the ring at its heading (forward) or its last stop (backward). False without a block.
+/// Enter the ring at its first stop (forward) or its last (backward). False without a section.
 pub(super) fn enter_block_ring(model: &mut BoardModel, forward: bool) -> bool {
-    let Some(task) = page_block_task(model) else {
+    let Some(task) = page_ring_task(model) else {
         return false;
     };
     let ring = page_ring(model, task);

@@ -9,7 +9,7 @@ use crate::ui::{display_width, present_line};
 
 use super::overlays::wrapped_rows;
 use super::primitives::bound_line;
-use super::types::{QueueFrameModel, QueueHitTarget, VerbEntry, COMMANDS_VERB};
+use super::types::{QueueFrameModel, QueueHitTarget, VerbEntry, COMMANDS_VERB, OPEN_ARTIFACT_VERB};
 use super::{style_bold, style_dim, style_heading, style_plain};
 
 /// Measured selector tabs. Desk and Projects are reserved controls, so only the
@@ -340,7 +340,7 @@ pub(super) fn paint_verb_bar(
     let keys: Vec<String> = entries
         .iter()
         .map(|entry| {
-            if prefix && mutating_verb_key(entry.key) {
+            if prefix && *entry != OPEN_ARTIFACT_VERB && mutating_verb_key(entry.key) {
                 format!("ctrl+{}", entry.key)
             } else {
                 entry.key.to_string()

@@ -80,6 +80,7 @@ fn oracle_domain(count: usize) -> DomainState {
                         needs: Some("a yes or no".into()),
                         options: Vec::new(),
                         on: BlockOn::You,
+                        artifacts: Vec::new(),
                     },
                     "pi",
                 )

@@ -12,6 +12,10 @@ first added in the same Unreleased section is not an entry: edit that entry inst
 
 ## Unreleased
 
+### Breaking
+
+- This release updates your task file on its first save, and tsk 0.14 or older cannot open it afterwards. To go back, restore the `tsk.json.v7` copy beside it.
+
 ### Added
 
 - `tsk list` filters and short output for agents: `--needs-you`, `--in-motion`, `--on`, `--status`, `-q`, `--since`, `--limit`, `--compact`, `--fields`, `--format tsv`, `--count`, `--summary`, and several tasks ([list](https://gettsk.sh/docs/cli/#list)).
@@ -27,6 +31,8 @@ first added in the same Unreleased section is not an entry: edit that entry inst
 - Rex on Windows: `tsk setup rex`, dispatch, relaunch, replies, and cleanup work with Rex ([Add to Rex](https://gettsk.sh/docs/install/#add-to-rex)).
 - `[dispatch]` accepts `prompt` and `prompt_append`, and `[project."<path>"]` accepts `prompt` and `worktrees` to override worktree location and prompt defaults ([storage](https://gettsk.sh/docs/storage/#prompt-and-placeholders)).
 - Task page: press `ctrl+w` on a review waiting on an agent profile to launch it as an independent reviewer in Herdr or Rex ([task page](https://gettsk.sh/docs/task-page/#launch-a-reviewer)).
+- Artifacts: attach URLs and file paths with `tsk artifacts` or `tsk status … --artifact`, then open them from the task page with `o` or a click ([artifacts](https://gettsk.sh/docs/task-page/#artifacts)).
+- Dispatch and reviewer commands and prompts take an `{artifacts}` placeholder ([placeholders](https://gettsk.sh/docs/storage/#prompt-and-placeholders)).
 
 ### Changed
 

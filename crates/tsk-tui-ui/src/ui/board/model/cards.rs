@@ -518,6 +518,32 @@ impl BoardModel {
         super::super::block::selected_block_target(self)
     }
 
+    /// The artifact selected on the task page, if any.
+    pub fn selected_artifact(&self) -> Option<&crate::domain::Artifact> {
+        let super::super::block::BlockTarget::Artifact(index) = self.block_target()? else {
+            return None;
+        };
+        self.snapshot
+            .task(self.page_task_id()?)?
+            .artifacts
+            .get(index)
+    }
+
+    /// Select the page's artifact at `index` (a click on its row). False when the page does
+    /// not show it.
+    pub fn select_artifact(&mut self, index: usize) -> bool {
+        super::super::block::select_stop(self, super::super::block::BlockTarget::Artifact(index))
+    }
+
+    /// Whether the open task page shows any artifact (view mode, no edit session).
+    pub fn page_shows_artifacts(&self) -> bool {
+        super::super::block::page_ring_open(self)
+            && self
+                .page_task_id()
+                .and_then(|id| self.snapshot.task(id))
+                .is_some_and(|task| !task.artifacts.is_empty())
+    }
+
     /// Whether `Enter` on the task page lands on a block option.
     pub fn block_option_selected(&self) -> bool {
         matches!(

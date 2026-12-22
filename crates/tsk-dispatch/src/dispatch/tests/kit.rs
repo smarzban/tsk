@@ -548,19 +548,22 @@ pub(super) fn launcher_values(script: &str) -> Vec<String> {
 /// The pane types one fixed line; task text and `env` values reach the agent only through
 /// the launcher file, and never the stored record (tsk.json, `tsk list --json`, backups).
 pub(super) fn layered_profiles() -> AgentProfiles {
+    profiles_from(
+        "[project.\"/repos/app/\"]\nreview_on = \"coordinator\"\n\
+         prompt_append = \"Project rule for T{number}.\"\n\
+         [agent.implementer]\ncommand = [\"runner\"]\nprompt_append = \"Profile rule.\"\n",
+    )
+}
+
+/// The profiles a `config.toml` with this text gives.
+pub(super) fn profiles_from(config: &str) -> AgentProfiles {
     let path = std::env::temp_dir().join(format!(
         "tsk-dispatch-layered-{}-{}",
         std::process::id(),
         SEQ.fetch_add(1, Ordering::Relaxed)
     ));
     fs::create_dir_all(&path).expect("mkdir");
-    fs::write(
-        path.join("config.toml"),
-        "[project.\"/repos/app/\"]\nreview_on = \"coordinator\"\n\
-         prompt_append = \"Project rule for T{number}.\"\n\
-         [agent.implementer]\ncommand = [\"runner\"]\nprompt_append = \"Profile rule.\"\n",
-    )
-    .expect("config");
+    fs::write(path.join("config.toml"), config).expect("config");
     let profiles = AgentProfiles::load(&path).expect("profiles");
     fs::remove_dir_all(path).expect("cleanup");
     profiles

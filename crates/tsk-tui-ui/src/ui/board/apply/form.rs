@@ -172,12 +172,12 @@ pub(super) fn apply_form_focus(
                         // Shift+Tab before the top line wraps to the ring's last stop.
                         super::super::block::PageTab::LeaveBlock => select_last_page_stop(model),
                         super::super::block::PageTab::NotHandled
-                            if model.page_section_open()
+                            if super::super::block::page_ring_open(model)
                                 && model.form.as_ref().is_some_and(|form| {
                                     form.steps.cursor.is_none() && !form.steps.add_selected
                                 }) =>
                         {
-                            // Nothing selected yet (a blocked page opens so): the last stop.
+                            // Nothing selected yet (most pages open so): the last stop.
                             select_last_page_stop(model);
                         }
                         super::super::block::PageTab::NotHandled => {

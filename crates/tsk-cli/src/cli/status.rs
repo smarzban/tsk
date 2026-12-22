@@ -8,8 +8,8 @@ use crate::cli::common::{self, MultiTaskLookupError};
 use crate::cli::parser::{BlockFlags, TaskAddress};
 use crate::dispatch::{self, DispatchError, DispatchHost, DispatchResult, HostKind, StartRoute};
 use crate::domain::{
-    actor_from_env, BlockDraft, BlockField, BlockKind, BlockOn, BlockPatch, DomainError,
-    DomainState, HumanStatus, ReviewDraft, ReviewPatch, Task, OWNER,
+    actor_from_env, ArtifactDraft, ArtifactError, BlockDraft, BlockField, BlockKind, BlockOn,
+    BlockPatch, DomainError, DomainState, HumanStatus, ReviewDraft, ReviewPatch, Task, OWNER,
 };
 use crate::store::TaskStore;
 use uuid::Uuid;
@@ -33,6 +33,8 @@ pub enum StatusError {
     TextTooLong(BlockField),
     /// `--on` names the task itself or a task that is not on the board.
     InvalidBlocker,
+    /// An `--artifact` target is refused.
+    Artifact(ArtifactError),
     /// Starting a dispatched task whose agent is gone, without `--again` or `--no-dispatch`.
     AgentGone(String),
     /// Starting an assigned task dispatched it, and the dispatch refused.
@@ -57,6 +59,7 @@ impl StatusError {
             Self::SoftDeletedTask => "soft-deleted-task",
             Self::TextTooLong(_) => "text-too-long",
             Self::InvalidBlocker => "invalid-blocker",
+            Self::Artifact(error) => error.code(),
             Self::AgentGone(_) => "agent-gone",
             Self::Dispatch(error) => error.code(),
             Self::AfterNotDone(_) => "after-not-done",
@@ -900,6 +903,16 @@ fn apply(
     if found.soft_deleted {
         return (Err(StatusError::SoftDeletedTask), false);
     }
+    // Every target is checked before any change, so a refused one persists nothing.
+    let artifacts = match flags
+        .artifacts
+        .iter()
+        .map(|target| ArtifactDraft::from_input(target, None))
+        .collect::<Result<Vec<_>, _>>()
+    {
+        Ok(artifacts) => artifacts,
+        Err(error) => return (Err(StatusError::Artifact(error)), false),
+    };
     let result = StatusResult {
         number,
         title: found.title,
@@ -908,7 +921,7 @@ fn apply(
     };
     let outcome = if status == HumanStatus::Blocked && !flags.is_empty() {
         let draft = match block_draft(state, flags, on, number) {
-            Ok(draft) => draft,
+            Ok(draft) => BlockDraft { artifacts, ..draft },
             Err(error) => return (Err(error), false),
         };
         if found.open == Some(BlockKind::Blocked) {
@@ -923,7 +936,7 @@ fn apply(
             flags.next.as_deref(),
             on.unwrap_or_default(),
         ) {
-            Ok(draft) => draft,
+            Ok(draft) => ReviewDraft { artifacts, ..draft },
             Err(field) => return (Err(StatusError::TextTooLong(field)), false),
         };
         if found.open == Some(BlockKind::Review) {
@@ -976,6 +989,7 @@ fn patch_from(flags: &BlockFlags, draft: BlockDraft) -> BlockPatch {
         needs: flags.needs.is_some().then_some(draft.needs),
         options: (!flags.options.is_empty()).then_some(draft.options),
         on: flags.on.is_some().then_some(draft.on),
+        artifacts: draft.artifacts,
     }
 }
 
@@ -986,6 +1000,7 @@ fn review_patch_from(flags: &BlockFlags, draft: ReviewDraft) -> ReviewPatch {
         checks: (!flags.checks.is_empty()).then_some(draft.checks),
         next: flags.next.is_some().then_some(draft.next),
         on: flags.on.is_some().then_some(draft.on),
+        artifacts: draft.artifacts,
     }
 }
 

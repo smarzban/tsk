@@ -1,0 +1,26 @@
+┌──────────────────────────────────────────────────────────────────────────────┐
+│                                                                              │
+│  ▲ T202 Review the capture draft                                     review  │
+│  ──────────────────────────────────────────────────────────────────────────  │
+│  @claude needs your review · 5m                                             ▌│
+│                                                                             ▌│
+│  Drafts survive a restart.                                                  ▌│
+│                                                                             ▌│
+│  Artifacts                                                                  ▌│
+│   ◆ PR #42   https://example.com/pull/42   @claude · 5m                     ▌│
+│▸  ◆ https://example.com/runs/7   @claude · 5m                               ▌│
+│                                                                             ▌│
+│  Check                                                                      ▌│
+│   ○ A draft comes back after a restart                                      ▌│
+│                                                                             ▌│
+│  tab next field · o open · r feedback · ctrl+s send back · ctrl+d approve    │
+│  w waiting on                                                                │
+│  ─────────────────────────────────────────────────────────────────────────   │
+│                                                                              │
+│  ARTIFACTS · 1                                                               │
+│  ◆ https://example.com/spec   you · 2h                                       │
+│  ⎇ default · tsk                                                             │
+│──────────────────────────────────────────────────────────────────────────────│
+│ tsk                                                                          │
+│ ctrl+e edit · o open · ctrl+d done · ctrl+b block · esc close · : commands   │
+└──────────────────────────────────────────────────────────────────────────────┘

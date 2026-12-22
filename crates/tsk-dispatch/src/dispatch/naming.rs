@@ -160,6 +160,19 @@ pub fn agent_name(number: u64, assignee: &str) -> String {
     name.trim_end_matches('-').to_string()
 }
 
+/// The `{artifacts}` value: one line per artifact, `- <label>: <target>`, or `- <target>`
+/// without a label. Empty when the task has none.
+pub(super) fn rendered_artifacts(task: &Task) -> String {
+    task.artifacts
+        .iter()
+        .map(|artifact| match artifact.distinct_label() {
+            Some(label) => format!("- {label}: {}", artifact.target),
+            None => format!("- {}", artifact.target),
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 pub(super) fn rendered_steps(task: &Task) -> String {
     task.steps
         .iter()

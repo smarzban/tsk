@@ -18,8 +18,8 @@ use super::projects_index::{
     paint_rail_row_lines, paint_section_header, rail_row_layout,
 };
 use super::row::{
-    assignee_handle, labelled_row_layout, paint_labelled_task_row_lines, row_live_line,
-    row_step_label, row_wait_label_linked, task_row_cells, FrameLinks, TaskRowPaint,
+    assignee_handle, labelled_row_layout, paint_labelled_task_row_lines, row_artifact_label,
+    row_live_line, row_step_label, row_wait_label_linked, task_row_cells, FrameLinks, TaskRowPaint,
 };
 use super::types::{BoardSurface, QueueFrameModel, QueueOverlay};
 use super::{style_dim, task_status_glyph};
@@ -73,7 +73,7 @@ pub(super) fn push_task_rows(
                 .filter(|_| assignee_label)
                 .map(assignee_handle),
             task.base.as_deref().map(|name| format!("⎇ {name}")),
-            None,
+            row_artifact_label(task),
             Some(meta.clone()),
         )
     } else {
@@ -100,12 +100,12 @@ pub(super) fn push_task_rows(
         && (live_text.is_some() || (rail && row_live_line(task, model.tasks, model.now).is_some()));
     let live_text = live_text.filter(|_| !model.messages_hidden);
     // Where the row stands in a chain (`waiting on @pi`, `after T202`, `before T5`) leads
-    // its label, then step progress; the peek says it in its own lines, so the peek's
-    // footer keeps the plain label.
+    // its label, then step progress and the artifact count; the peek says the first two in its
+    // own lines, so the peek's footer keeps the plain label and the count.
     let row_meta = fit_row_meta(
-        None,
         row_wait_label_linked(task, model.tasks, || build.links.before(task)),
         row_step_label(task),
+        row_artifact_label(task),
         Some(meta.clone()),
     );
     let row_meta = if hidden_message {

@@ -1,0 +1,731 @@
+//! Artifacts: named references attached to a task, an http(s) URL or an absolute file path.
+//!
+//! tsk stores the reference, never the thing it points at: nothing is fetched, opened, or
+//! checked for existence here.
+
+use std::path::Path;
+use std::time::SystemTime;
+
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use super::task::record_event;
+use super::{
+    DomainError, DomainState, EventDetail, Task, TaskEvent, TaskEventKind, UndoEntry,
+    BLOCK_TEXT_MAX,
+};
+
+/// One reference attached to a task.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Artifact {
+    /// An http(s) URL or an absolute file path.
+    pub target: String,
+    /// An optional short name shown beside the target.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// `you`, or the agent profile that attached it.
+    pub by: String,
+    /// The review round it was attached with, from 1. Zero outside a review.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub round: u32,
+    #[serde(with = "super::time_serde")]
+    pub at: SystemTime,
+}
+
+fn is_zero(value: &u32) -> bool {
+    *value == 0
+}
+
+impl Artifact {
+    /// The label, when it says something the target does not.
+    pub fn distinct_label(&self) -> Option<&str> {
+        self.label.as_deref().filter(|label| *label != self.target)
+    }
+}
+
+/// Why an artifact is refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArtifactError {
+    /// The target is not an http(s) URL or an absolute path, or it or its label holds a
+    /// control character.
+    Invalid,
+    /// The target is longer than [`BLOCK_TEXT_MAX`] bytes.
+    TooLong,
+    /// The label was given but is empty after trim.
+    EmptyLabel,
+    /// The label is longer than [`BLOCK_TEXT_MAX`] bytes.
+    LabelTooLong,
+    /// The task has no artifact at that position.
+    Unknown,
+}
+
+impl ArtifactError {
+    /// The stable refusal code the CLI prints.
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Invalid => "invalid-artifact",
+            Self::TooLong => "artifact-too-long",
+            Self::EmptyLabel => "empty-artifact-label",
+            Self::LabelTooLong => "artifact-label-too-long",
+            Self::Unknown => "unknown-artifact",
+        }
+    }
+}
+
+impl std::fmt::Display for ArtifactError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Invalid => f.write_str(
+                "use an http(s) URL or an absolute path, with no control characters in it or its label",
+            ),
+            Self::TooLong => write!(f, "an artifact is at most {BLOCK_TEXT_MAX} bytes"),
+            Self::EmptyLabel => f.write_str("the artifact label is empty"),
+            Self::LabelTooLong => {
+                write!(f, "an artifact label is at most {BLOCK_TEXT_MAX} bytes")
+            }
+            Self::Unknown => f.write_str("no artifact at that position"),
+        }
+    }
+}
+
+/// Trim and check a target: an http(s) URL without whitespace, or an absolute path of this
+/// platform. Control characters refuse, so a stored target never carries terminal sequences.
+pub fn validate_target(input: &str) -> Result<String, ArtifactError> {
+    let target = input.trim();
+    if target.is_empty() || input.chars().any(char::is_control) {
+        return Err(ArtifactError::Invalid);
+    }
+    if target.len() > BLOCK_TEXT_MAX {
+        return Err(ArtifactError::TooLong);
+    }
+    let after_scheme = ["http://", "https://"].into_iter().find_map(|scheme| {
+        target
+            .get(..scheme.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(scheme))
+            .then(|| &target[scheme.len()..])
+    });
+    let valid = match after_scheme {
+        Some(rest) => !rest.is_empty() && !rest.contains(char::is_whitespace),
+        None => Path::new(target).is_absolute(),
+    };
+    if valid {
+        Ok(target.to_string())
+    } else {
+        Err(ArtifactError::Invalid)
+    }
+}
+
+/// Trim and check an optional label. A label that was given must say something.
+pub fn validate_label(input: Option<&str>) -> Result<Option<String>, ArtifactError> {
+    let Some(input) = input else {
+        return Ok(None);
+    };
+    let label = input.trim();
+    if input.chars().any(char::is_control) {
+        return Err(ArtifactError::Invalid);
+    }
+    if label.is_empty() {
+        return Err(ArtifactError::EmptyLabel);
+    }
+    if label.len() > BLOCK_TEXT_MAX {
+        return Err(ArtifactError::LabelTooLong);
+    }
+    Ok(Some(label.to_string()))
+}
+
+/// A checked target and label, ready to attach.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArtifactDraft {
+    target: String,
+    label: Option<String>,
+}
+
+impl ArtifactDraft {
+    pub fn from_input(target: &str, label: Option<&str>) -> Result<Self, ArtifactError> {
+        Ok(Self {
+            target: validate_target(target)?,
+            label: validate_label(label)?,
+        })
+    }
+
+    /// The trimmed target.
+    pub fn target(&self) -> &str {
+        &self.target
+    }
+}
+
+/// Detail of an artifact event: the target, and the label it had or gained.
+fn artifact_detail(artifact: &Artifact) -> Option<EventDetail> {
+    Some(EventDetail {
+        artifact: Some(artifact.target.clone()),
+        label: artifact.label.clone(),
+        ..EventDetail::default()
+    })
+}
+
+/// Attach `drafts` to `task`, returning one event per change and leaving the revision to the
+/// caller. A target already on the task is not added twice: a new label replaces its label,
+/// and anything else about it, its round included, stays.
+pub(super) fn attach(
+    task: &mut Task,
+    drafts: &[ArtifactDraft],
+    round: u32,
+    by: &str,
+    at: SystemTime,
+) -> Vec<TaskEvent> {
+    let mut events = Vec::new();
+    for draft in drafts {
+        let existing = task
+            .artifacts
+            .iter_mut()
+            .find(|artifact| artifact.target == draft.target);
+        let (kind, detail) = match existing {
+            Some(existing) => {
+                if draft.label.is_none() || existing.label == draft.label {
+                    continue;
+                }
+                existing.label = draft.label.clone();
+                (TaskEventKind::ArtifactLabeled, artifact_detail(existing))
+            }
+            None => {
+                let artifact = Artifact {
+                    target: draft.target.clone(),
+                    label: draft.label.clone(),
+                    by: by.to_string(),
+                    round,
+                    at,
+                };
+                let detail = artifact_detail(&artifact);
+                task.artifacts.push(artifact);
+                (TaskEventKind::ArtifactAdded, detail)
+            }
+        };
+        events.push(TaskEvent {
+            kind,
+            at,
+            by: Some(by.to_string()),
+            detail,
+        });
+    }
+    events
+}
+
+/// Record `events` as one mutation of `task`: one new revision, whatever their number.
+fn record_all(task: &mut Task, at: SystemTime, events: Vec<TaskEvent>) {
+    let mut events = events.into_iter();
+    let Some(first) = events.next() else {
+        return;
+    };
+    record_event(task, first.kind, at, first.by.as_deref(), first.detail);
+    task.history.extend(events);
+}
+
+impl DomainState {
+    /// Attach one artifact, or relabel the one already attached to the same target. `round` is
+    /// the open review round it comes with, or zero. Repeating an add with nothing new changes
+    /// nothing. One event and one undo entry. Returns whether it changed.
+    pub fn add_artifact(
+        &mut self,
+        id: Uuid,
+        target: &str,
+        label: Option<&str>,
+        round: u32,
+        by: &str,
+    ) -> Result<bool, DomainError> {
+        let draft = ArtifactDraft::from_input(target, label).map_err(DomainError::Artifact)?;
+        Ok(self.attach_as_one_change(id, &[draft], round, by)? > 0)
+    }
+
+    /// Attach `drafts` in one revision with one undo entry. Returns how many changed.
+    pub(super) fn attach_as_one_change(
+        &mut self,
+        id: Uuid,
+        drafts: &[ArtifactDraft],
+        round: u32,
+        by: &str,
+    ) -> Result<usize, DomainError> {
+        self.check_takes_artifacts(id)?;
+        let at = SystemTime::now();
+        let task = self.task_mut(id)?;
+        let previous = task.artifacts.clone();
+        let events = attach(task, drafts, round, by, at);
+        let changed = events.len();
+        if changed > 0 {
+            record_all(task, at, events);
+            let expected_revision = task.revision;
+            self.undo_stack.push(UndoEntry::Artifacts {
+                id,
+                previous,
+                expected_revision,
+            });
+        }
+        Ok(changed)
+    }
+
+    /// Remove the artifact at `position`, counted from 1 in listed order. One event and one
+    /// undo entry. Returns the removed artifact.
+    pub fn remove_artifact(
+        &mut self,
+        id: Uuid,
+        position: usize,
+        by: &str,
+    ) -> Result<Artifact, DomainError> {
+        self.check_takes_artifacts(id)?;
+        let task = self.task_mut(id)?;
+        let index = position
+            .checked_sub(1)
+            .filter(|index| *index < task.artifacts.len())
+            .ok_or(DomainError::Artifact(ArtifactError::Unknown))?;
+        let previous = task.artifacts.clone();
+        let removed = task.artifacts.remove(index);
+        record_event(
+            task,
+            TaskEventKind::ArtifactRemoved,
+            SystemTime::now(),
+            Some(by),
+            artifact_detail(&removed),
+        );
+        let expected_revision = task.revision;
+        self.undo_stack.push(UndoEntry::Artifacts {
+            id,
+            previous,
+            expected_revision,
+        });
+        Ok(removed)
+    }
+
+    /// Refuse an artifact change on a deleted task or a notice row.
+    pub(super) fn check_takes_artifacts(&self, id: Uuid) -> Result<(), DomainError> {
+        let task = self.get(id).ok_or(DomainError::UnknownId(id))?;
+        if task.soft_deleted {
+            return Err(DomainError::SoftDeleted(id));
+        }
+        if task.is_notice() {
+            return Err(DomainError::NoticeTask(id));
+        }
+        Ok(())
+    }
+
+    /// Reverse an artifact change: put `previous` back, journaling each artifact it adds back,
+    /// removes, or relabels.
+    pub(crate) fn restore_artifacts(
+        &mut self,
+        id: Uuid,
+        previous: Vec<Artifact>,
+    ) -> Result<(), DomainError> {
+        let by = super::current_actor();
+        let at = SystemTime::now();
+        let task = self.task_mut(id)?;
+        let event = |kind, artifact: &Artifact| TaskEvent {
+            kind,
+            at,
+            by: Some(by.clone()),
+            detail: artifact_detail(artifact),
+        };
+        let mut events: Vec<TaskEvent> = previous
+            .iter()
+            .filter_map(|artifact| {
+                let current = task
+                    .artifacts
+                    .iter()
+                    .find(|current| current.target == artifact.target);
+                match current {
+                    None => Some(event(TaskEventKind::ArtifactAdded, artifact)),
+                    Some(current) if current.label != artifact.label => {
+                        Some(event(TaskEventKind::ArtifactLabeled, artifact))
+                    }
+                    Some(_) => None,
+                }
+            })
+            .collect();
+        events.extend(
+            task.artifacts
+                .iter()
+                .filter(|current| !previous.iter().any(|old| old.target == current.target))
+                .map(|current| event(TaskEventKind::ArtifactRemoved, current)),
+        );
+        task.artifacts = previous;
+        record_all(task, at, events);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::{
+        BlockDraft, BlockOn, BlockPatch, HumanStatus, ProvenanceOrigin, ReviewDraft, ReviewPatch,
+        TaskScope,
+    };
+
+    const PR: &str = "https://example.com/pull/42";
+    const DEPLOY: &str = "https://example.com/deploy";
+    #[cfg(not(windows))]
+    const SHOT: &str = "/tmp/my shot.png";
+    #[cfg(windows)]
+    const SHOT: &str = "C:\\tmp\\my shot.png";
+
+    fn sample(state: &mut DomainState) -> Uuid {
+        state
+            .create(
+                "Fix flake",
+                None,
+                TaskScope::Global,
+                ProvenanceOrigin::Manual,
+                None,
+            )
+            .expect("task")
+    }
+
+    fn draft(target: &str) -> ArtifactDraft {
+        ArtifactDraft::from_input(target, None).expect("draft")
+    }
+
+    fn targets(state: &DomainState, id: Uuid) -> Vec<(&str, u32)> {
+        state
+            .get(id)
+            .expect("task")
+            .artifacts
+            .iter()
+            .map(|artifact| (artifact.target.as_str(), artifact.round))
+            .collect()
+    }
+
+    fn kinds(state: &DomainState, id: Uuid) -> Vec<TaskEventKind> {
+        state
+            .get(id)
+            .expect("task")
+            .history
+            .iter()
+            .map(|event| event.kind)
+            .collect()
+    }
+
+    #[test]
+    fn targets_are_http_urls_or_absolute_paths_within_the_cap() {
+        for (input, stored) in [
+            (" https://example.com/pull/42 ", PR),
+            ("HTTPS://example.com", "HTTPS://example.com"),
+            ("http://host", "http://host"),
+            (SHOT, SHOT),
+        ] {
+            assert_eq!(validate_target(input).as_deref(), Ok(stored), "{input:?}");
+        }
+        for bad in [
+            "",
+            "   ",
+            "docs/readme.md",
+            "./shot.png",
+            "~/shot.png",
+            "https://",
+            "http://  ",
+            "https://example.com/a b",
+            "https://example.com/a\u{a0}b",
+            "file:///tmp/shot.png",
+            "ftp://host/file",
+            "javascript:alert(1)",
+            "https:/example.com",
+            "https://example.com/\n",
+            "https://example.com/\u{1b}]8;;x",
+            "/tmp/a\u{7}b",
+            "/tmp/a\u{9b}b",
+            "é",
+        ] {
+            assert_eq!(
+                validate_target(bad),
+                Err(ArtifactError::Invalid),
+                "{bad:?} must refuse"
+            );
+        }
+        let at_cap = format!("https://{}", "a".repeat(BLOCK_TEXT_MAX - 8));
+        assert_eq!(validate_target(&at_cap).as_deref(), Ok(at_cap.as_str()));
+        assert_eq!(
+            validate_target(&format!("{at_cap}a")),
+            Err(ArtifactError::TooLong)
+        );
+    }
+
+    #[test]
+    fn labels_trim_and_refuse_empty_control_and_long_text() {
+        assert_eq!(validate_label(None), Ok(None));
+        assert_eq!(validate_label(Some(" PR #42 ")), Ok(Some("PR #42".into())));
+        assert_eq!(validate_label(Some("  ")), Err(ArtifactError::EmptyLabel));
+        assert_eq!(validate_label(Some("a\tb")), Err(ArtifactError::Invalid));
+        assert_eq!(
+            validate_label(Some(&"a".repeat(BLOCK_TEXT_MAX + 1))),
+            Err(ArtifactError::LabelTooLong)
+        );
+    }
+
+    #[test]
+    fn repeating_an_add_changes_nothing_and_a_new_label_replaces_only_the_label() {
+        let mut state = DomainState::new();
+        let id = sample(&mut state);
+        assert!(state.add_artifact(id, PR, None, 0, "claude").expect("add"));
+        let added = state.get(id).expect("task").artifacts[0].clone();
+        let (revision, undo) = (state.get(id).expect("task").revision, state.undo_len());
+
+        assert!(!state.add_artifact(id, PR, None, 0, "you").expect("repeat"));
+        assert!(!state.add_artifact(id, PR, None, 3, "you").expect("round"));
+        assert_eq!(state.get(id).expect("task").revision, revision);
+        assert_eq!(state.undo_len(), undo);
+
+        assert!(state
+            .add_artifact(id, PR, Some("PR #42"), 0, "you")
+            .expect("label"));
+        assert!(!state
+            .add_artifact(id, PR, Some(" PR #42 "), 0, "you")
+            .expect("same label"));
+        assert!(!state.add_artifact(id, PR, None, 0, "you").expect("keep"));
+        assert_eq!(
+            state.get(id).expect("task").artifacts,
+            [Artifact {
+                label: Some("PR #42".into()),
+                ..added
+            }]
+        );
+        assert_eq!(state.undo_len(), undo + 1);
+        assert_eq!(
+            kinds(&state, id),
+            [
+                TaskEventKind::Created,
+                TaskEventKind::ArtifactAdded,
+                TaskEventKind::ArtifactLabeled
+            ]
+        );
+        let relabel = state.get(id).expect("task").history.last().cloned();
+        let detail = relabel.and_then(|event| event.detail).expect("detail");
+        assert_eq!(detail.artifact.as_deref(), Some(PR));
+        assert_eq!(detail.label.as_deref(), Some("PR #42"));
+
+        state.undo().expect("undo the label");
+        assert_eq!(state.get(id).expect("task").artifacts[0].label, None);
+        assert_eq!(
+            kinds(&state, id).last(),
+            Some(&TaskEventKind::ArtifactLabeled)
+        );
+    }
+
+    #[test]
+    fn remove_counts_from_one_and_undo_puts_it_back_in_place() {
+        let mut state = DomainState::new();
+        let id = sample(&mut state);
+        for target in [PR, DEPLOY, SHOT] {
+            state.add_artifact(id, target, None, 0, "you").expect("add");
+        }
+        let undo = state.undo_len();
+        for position in [0, 4] {
+            assert_eq!(
+                state.remove_artifact(id, position, "you"),
+                Err(DomainError::Artifact(ArtifactError::Unknown))
+            );
+        }
+        assert_eq!(state.undo_len(), undo, "a refusal records nothing");
+        let removed = state.remove_artifact(id, 2, "claude").expect("remove");
+        assert_eq!(removed.target, DEPLOY);
+        assert_eq!(targets(&state, id), [(PR, 0), (SHOT, 0)]);
+        let event = state.get(id).expect("task").history.last().cloned();
+        let event = event.expect("event");
+        assert_eq!(event.kind, TaskEventKind::ArtifactRemoved);
+        assert_eq!(event.by.as_deref(), Some("claude"));
+        assert_eq!(
+            event.detail.and_then(|detail| detail.artifact).as_deref(),
+            Some(DEPLOY)
+        );
+
+        state.undo().expect("undo");
+        assert_eq!(targets(&state, id), [(PR, 0), (DEPLOY, 0), (SHOT, 0)]);
+        assert_eq!(
+            kinds(&state, id).last(),
+            Some(&TaskEventKind::ArtifactAdded)
+        );
+    }
+
+    #[test]
+    fn deleted_tasks_and_notices_refuse_artifacts() {
+        let mut state = DomainState::new();
+        let id = sample(&mut state);
+        state.add_artifact(id, PR, None, 0, "you").expect("add");
+        state.soft_delete(id).expect("delete");
+        assert_eq!(
+            state.add_artifact(id, DEPLOY, None, 0, "you"),
+            Err(DomainError::SoftDeleted(id))
+        );
+        assert_eq!(
+            state.remove_artifact(id, 1, "you"),
+            Err(DomainError::SoftDeleted(id))
+        );
+        let notice = state
+            .create_notice(
+                "announcement:1",
+                "What's new",
+                None,
+                HumanStatus::Ready,
+                TaskScope::Global,
+                Vec::new(),
+            )
+            .expect("notice");
+        assert_eq!(
+            state.add_artifact(notice, PR, None, 0, "you"),
+            Err(DomainError::NoticeTask(notice))
+        );
+        assert_eq!(
+            state.remove_artifact(notice, 1, "you"),
+            Err(DomainError::NoticeTask(notice))
+        );
+    }
+
+    #[test]
+    fn a_review_with_artifacts_is_one_revision_and_one_undo() {
+        let mut state = DomainState::new();
+        let id = sample(&mut state);
+        state
+            .add_artifact(id, DEPLOY, None, 0, "you")
+            .expect("earlier artifact");
+        state.set_status(id, HumanStatus::Started).expect("start");
+        let undo = state.undo_len();
+        let review = ReviewDraft {
+            artifacts: vec![draft(PR), draft(SHOT), draft(PR), draft(DEPLOY)],
+            ..ReviewDraft::from_input(Some("done"), &[], None, BlockOn::You).expect("draft")
+        };
+        state.review(id, review, "claude").expect("review");
+
+        let task = state.get(id).expect("task");
+        assert_eq!(task.status, HumanStatus::Review);
+        assert_eq!(task.block.as_ref().expect("round").round, 1);
+        assert_eq!(targets(&state, id), [(DEPLOY, 0), (PR, 1), (SHOT, 1)]);
+        assert_eq!(state.undo_len(), undo + 1);
+        assert!(state.top_undo_is_live());
+
+        state.undo().expect("one undo");
+        let task = state.get(id).expect("task");
+        assert_eq!(task.status, HumanStatus::Started);
+        assert_eq!(task.block, None);
+        assert_eq!(targets(&state, id), [(DEPLOY, 0)]);
+    }
+
+    #[test]
+    fn a_block_attaches_outside_any_round_and_undoes_as_one() {
+        let mut state = DomainState::new();
+        let id = sample(&mut state);
+        let block = BlockDraft {
+            artifacts: vec![draft(PR)],
+            ..BlockDraft::from_input(Some("which?"), None, &[], BlockOn::You).expect("draft")
+        };
+        state.block(id, block, "claude").expect("block");
+        assert_eq!(targets(&state, id), [(PR, 0)]);
+        assert_eq!(state.undo_len(), 1);
+        state.undo().expect("one undo");
+        let task = state.get(id).expect("task");
+        assert_eq!(task.status, HumanStatus::Open);
+        assert_eq!(task.block, None);
+        assert!(task.artifacts.is_empty());
+    }
+
+    #[test]
+    fn a_marked_set_attaches_to_every_task_in_one_undo() {
+        let mut state = DomainState::new();
+        let ids = [sample(&mut state), sample(&mut state)];
+        let review = ReviewDraft {
+            artifacts: vec![draft(PR)],
+            ..ReviewDraft::default()
+        };
+        state.review_batch(&ids, &review, "you").expect("review");
+        for id in ids {
+            assert_eq!(targets(&state, id), [(PR, 1)]);
+        }
+        assert_eq!(state.undo_len(), 1);
+        state.undo().expect("one undo");
+        for id in ids {
+            assert!(state.get(id).expect("task").artifacts.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_round_keeps_its_artifacts_when_a_later_one_names_the_same_target() {
+        let mut state = DomainState::new();
+        let id = sample(&mut state);
+        let review = |targets: &[&str]| ReviewDraft {
+            artifacts: targets.iter().map(|target| draft(target)).collect(),
+            ..ReviewDraft::default()
+        };
+        state.review(id, review(&[PR]), "claude").expect("round 1");
+        state
+            .set_status(id, HumanStatus::Started)
+            .expect("send back");
+        state
+            .review(id, review(&[PR, DEPLOY]), "claude")
+            .expect("round 2");
+        assert_eq!(targets(&state, id), [(PR, 1), (DEPLOY, 2)]);
+    }
+
+    #[test]
+    fn re_running_a_review_or_block_attaches_to_the_open_record() {
+        let mut state = DomainState::new();
+        let id = sample(&mut state);
+        state
+            .review(id, ReviewDraft::default(), "claude")
+            .expect("review");
+        let patch = ReviewPatch {
+            artifacts: vec![draft(PR)],
+            ..ReviewPatch::default()
+        };
+        assert!(state.edit_review(id, patch.clone()).expect("attach"));
+        assert_eq!(targets(&state, id), [(PR, 1)]);
+        assert_eq!(
+            state
+                .get(id)
+                .expect("task")
+                .block
+                .as_ref()
+                .unwrap()
+                .edited_at,
+            None,
+            "the round's own text did not change"
+        );
+        assert!(!state.edit_review(id, patch).expect("repeat"));
+        state.undo().expect("undo");
+        assert!(state.get(id).expect("task").artifacts.is_empty());
+        assert_eq!(state.get(id).expect("task").status, HumanStatus::Review);
+
+        state
+            .block(id, BlockDraft::default(), "claude")
+            .expect("block");
+        let patch = BlockPatch {
+            why: Some(Some("which?".into())),
+            artifacts: vec![draft(DEPLOY)],
+            ..BlockPatch::default()
+        };
+        assert!(state.edit_block(id, patch).expect("attach"));
+        assert_eq!(targets(&state, id), [(DEPLOY, 0)]);
+        let block = state.get(id).expect("task").block.clone().expect("block");
+        assert_eq!(block.why.as_deref(), Some("which?"));
+        assert!(block.edited_at.is_some());
+    }
+
+    #[test]
+    fn the_wire_omits_defaults_and_refuses_unknown_fields() {
+        let artifact = Artifact {
+            target: PR.into(),
+            label: None,
+            by: "you".into(),
+            round: 0,
+            at: SystemTime::UNIX_EPOCH,
+        };
+        let wire = serde_json::json!({ "target": PR, "by": "you", "at": [0, 0] });
+        assert_eq!(serde_json::to_value(&artifact).expect("encode"), wire);
+        assert_eq!(
+            serde_json::from_value::<Artifact>(wire.clone()).expect("decode"),
+            artifact
+        );
+        let mut extra = wire;
+        extra["size"] = 3.into();
+        assert!(serde_json::from_value::<Artifact>(extra).is_err());
+
+        let mut state = DomainState::new();
+        let id = sample(&mut state);
+        let task = serde_json::to_value(state.get(id).expect("task")).expect("encode");
+        assert!(task.get("artifacts").is_none(), "{task}");
+    }
+}
