@@ -244,9 +244,8 @@ pub fn delivery_message(status: &str, assignee: &str, noun: &str, delivery: &Del
 }
 
 /// What a status change that closed a task's block or review round sends its running agent:
-/// every entry you left on that record, oldest first, so feedback saved earlier in the round
-/// (`Shift+Enter`) goes out with the send-back that closes it. Each record closes once, so
-/// each entry is delivered once.
+/// oldest first, saved feedback on a block, or maintainer feedback and reviewer replies on a
+/// sent-back review round. Each record closes once, so each entry is delivered once.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClosingMessage {
     /// `sent back` or `unblocked`.
@@ -256,7 +255,7 @@ pub struct ClosingMessage {
     pub noun: String,
     /// The body after `[tsk T<n> <label>]`, if any.
     pub text: Option<String>,
-    /// How many of your entries `text` carries.
+    /// How many entries `text` carries.
     pub entries: usize,
 }
 
@@ -268,23 +267,32 @@ pub fn closing_message(task: &Task) -> Option<ClosingMessage> {
         return None;
     }
     let record = task.past_blocks.last()?;
-    let entries = record.owner_entries();
-    let count = entries.len();
-    let counted = |one: &str, many: &str| match count {
-        0 | 1 => one.to_string(),
-        count => format!("{count} {many}"),
-    };
     if record.is_review() {
-        (record.resolution == Some(crate::domain::Resolution::SentBack)).then(|| ClosingMessage {
-            label: "sent back",
-            noun: counted("feedback", "feedback entries"),
-            text: send_back_text(&entries, &record.failed_checks()),
-            entries: count,
+        (record.resolution == Some(crate::domain::Resolution::SentBack)).then(|| {
+            let entries = record.send_back_entries(task.agent_assignee());
+            let refs: Vec<&str> = entries.iter().map(String::as_str).collect();
+            let count = entries.len();
+            let noun = match count {
+                0 | 1 => "feedback".to_string(),
+                count => format!("{count} feedback entries"),
+            };
+            ClosingMessage {
+                label: "sent back",
+                noun,
+                text: send_back_text(&refs, &record.failed_checks()),
+                entries: count,
+            }
         })
     } else {
+        let entries = record.owner_entries();
+        let count = entries.len();
+        let noun = match count {
+            0 | 1 => "reply".to_string(),
+            count => format!("{count} replies"),
+        };
         matches!(task.status, HumanStatus::Started | HumanStatus::Ready).then(|| ClosingMessage {
             label: "unblocked",
-            noun: counted("reply", "replies"),
+            noun,
             text: numbered_entries(&entries),
             entries: count,
         })

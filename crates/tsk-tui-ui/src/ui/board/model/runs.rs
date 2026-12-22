@@ -253,6 +253,18 @@ pub struct ReplyRun {
 #[derive(Debug, Clone, Default)]
 pub struct SharedReplies(Rc<std::cell::RefCell<Vec<ReplyRun>>>);
 
+/// One reviewer launch in flight off the event loop (`ctrl+w`).
+#[derive(Debug, Clone)]
+pub struct ReviewLaunchRun {
+    pub number: u64,
+    pub reviewer: String,
+    pub job: crate::dispatch::ReviewLaunchJob,
+}
+
+/// The running reviewer launch slot, shared between a board and its project preview.
+#[derive(Debug, Clone, Default)]
+pub struct SharedReviewLaunch(Rc<std::cell::RefCell<Option<ReviewLaunchRun>>>);
+
 impl SharedBulkDispatch {
     /// A dispatch is still landing.
     pub fn running(&self) -> bool {
@@ -811,6 +823,7 @@ impl BoardModel {
             ((!self.cleanup_running() && !self.merge_running()) || Instant::now() >= deadline)
                 && !self.bulk_dispatch_running()
                 && !self.replies_running()
+                && !self.review_launch_running()
         })
     }
 
@@ -897,6 +910,29 @@ impl BoardModel {
     /// A reply or closing message is still being sent.
     pub fn replies_running(&self) -> bool {
         !self.replies.0.borrow().is_empty()
+    }
+
+    /// Track a reviewer launch running off the event loop until it settles; quit waits for it.
+    pub fn begin_review_launch(&mut self, run: ReviewLaunchRun) {
+        *self.review_launch.0.borrow_mut() = Some(run);
+    }
+
+    /// A reviewer launch started on this board or its project preview is still running.
+    pub fn review_launch_running(&self) -> bool {
+        self.review_launch.0.borrow().is_some()
+    }
+
+    /// Take the finished reviewer launch result, if it has settled.
+    pub fn take_review_launch(
+        &mut self,
+    ) -> Option<(
+        u64,
+        Result<crate::dispatch::ReviewLaunch, crate::dispatch::ReviewLaunchError>,
+    )> {
+        let mut slot = self.review_launch.0.borrow_mut();
+        let result = slot.as_ref()?.job.take()?;
+        let run = slot.take()?;
+        Some((run.number, result))
     }
 
     /// The deliveries that landed since the last call, each with whether it was a closing one.

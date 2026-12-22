@@ -173,6 +173,7 @@ From the page:
 | Show / fold the passed checks | `Enter` on the `N passed` line, or click it |
 | Open the feedback box | `r` |
 | Send back, with nothing typed | `ctrl+s` |
+| Launch the waiting-on agent profile as a reviewer | `ctrl+w` |
 | Approve | `ctrl+d` |
 | Change who it [waits on](#waiting-on) | `w`, or `Enter` on the top line |
 | Edit done, checks, next, and on (top line selected), or your selected feedback | `ctrl+e` |
@@ -188,11 +189,21 @@ In the box:
 | Approve | `ctrl+d` |
 | Cancel | `Esc` |
 
-- Send back sets the task to started and sends the round's feedback and failed checks to its running agent. With nothing typed, it needs a failed check.
+- Send back sets the task to started and sends the round's feedback, reviewer replies, and failed checks to its running agent. With nothing typed, it needs saved feedback, a reviewer reply, or a failed check.
 - Approve marks the task done, through the [cleanup card](/docs/dispatch/#complete-and-clean-up) when its dispatch is live. Nothing is sent.
 - Saved feedback waits for the send-back.
 - The empty box reads `feedback to @claude…`. Like the reply box, it belongs to the round it opened on.
 - Editing the checks keeps the state of every check whose text is unchanged.
+
+### Launch a reviewer
+
+Press `ctrl+w` on a review round waiting on an agent profile to launch that profile as a reviewer. It works in Herdr and Rex on macOS, Linux, and Windows.
+
+- The task must have an active dispatch worktree on the same host, and the reviewer must be a different agent profile from the task's assignee. The footer shows `ctrl+w launch @pi` when available.
+- The reviewer runs in a separate pane or tab block labelled `review-t12-pi`, using the profile's command and environment with a built-in review prompt.
+- Builder prompts and `prompt_append` layers are ignored. The reviewer reads the task, checks the diff, marks checks, replies with findings, and hands the round back.
+- A running reviewer pane refuses a second launch. An idle shell in the worktree is reused; a shell elsewhere refuses. In Herdr on Windows, close an existing reviewer pane before relaunching. An exited Rex block is replaced.
+- Launching a reviewer never modifies the task, its status, or its dispatch record. It runs in the background, and quitting waits until it finishes.
 
 ## Waiting on
 

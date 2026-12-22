@@ -23,6 +23,7 @@ use super::{
     launcher::{launcher_file_name, launcher_stem},
     pr,
     reply::ReplyJob,
+    review::{ReviewLaunchJob, ReviewLaunchRequest, ReviewPane},
     rex, CreatedWorktree, DispatchHost, FoundAgent, HostKind, HostPlatform, MergeRow,
     OpenSessionError, PaneAgent, PaneAnchor, PrLookup, PrProbe, PromptError, PullRequest,
     RenameError, Reuse, RootPaneError,
@@ -55,6 +56,8 @@ pub struct SystemDispatchHost {
     /// Rex worktrees this host created whose tab has not opened yet, by provisional
     /// workspace id: `(project, worktree)`, so a failed launch can take the worktree back.
     rex_pending: std::collections::HashMap<String, (PathBuf, PathBuf)>,
+    /// The Herdr CLI: `herdr` from PATH. Tests point it at a stub.
+    herdr: PathBuf,
     /// The Rex CLI: `rex` from PATH. Tests point it at a stub.
     rex: PathBuf,
     /// Where in Rex tsk runs (`REX_BLOCK`, `REX_SESSION`): a dispatch opens its tab in that
@@ -84,6 +87,7 @@ impl SystemDispatchHost {
             gh: PathBuf::from("gh"),
             kind: HostKind::Herdr,
             rex_pending: std::collections::HashMap::new(),
+            herdr: PathBuf::from("herdr"),
             rex: PathBuf::from("rex"),
             rex_here: rex::RexHere::default(),
             merged: MergedPrs::default(),
@@ -133,6 +137,12 @@ impl SystemDispatchHost {
     /// git and Rex; anything else keeps Herdr's.
     pub fn on(mut self, kind: HostKind) -> Self {
         self.kind = kind;
+        self
+    }
+
+    /// Run this `herdr` instead of the one on PATH: tests point it at a stub.
+    pub fn with_herdr(mut self, program: impl Into<PathBuf>) -> Self {
+        self.herdr = program.into();
         self
     }
 
@@ -399,6 +409,29 @@ impl DispatchHost for SystemDispatchHost {
         self.label_pane_impl(pane_id, label)
     }
 
+    fn labelled_review_pane(
+        &mut self,
+        workspace_id: &str,
+        label: &str,
+    ) -> Result<Option<ReviewPane>, RootPaneError> {
+        self.labelled_review_pane_impl(workspace_id, label)
+    }
+
+    fn open_review_pane_beside(
+        &mut self,
+        workspace_id: &str,
+        builder_agent: Option<&str>,
+        label: &str,
+        cwd: &Path,
+        command: Option<&[String]>,
+    ) -> Result<String, RootPaneError> {
+        self.open_review_pane_beside_impl(workspace_id, builder_agent, label, cwd, command)
+    }
+
+    fn close_review_pane(&mut self, pane_id: &str) -> Result<(), String> {
+        self.close_review_pane_impl(pane_id)
+    }
+
     fn pane_anchor(&mut self, pane_id: &str) -> Result<PaneAnchor, String> {
         self.pane_anchor_impl(pane_id)
     }
@@ -458,6 +491,10 @@ impl DispatchHost for SystemDispatchHost {
 
     fn write_launcher(&mut self, workspace_id: &str, script: &str) -> Result<PathBuf, String> {
         self.write_launcher_impl(workspace_id, script)
+    }
+
+    fn launcher_pending(&self, workspace_id: &str) -> bool {
+        self.launcher_pending_impl(workspace_id)
     }
 
     fn remove_launcher(&mut self, workspace_id: &str) {
@@ -536,5 +573,9 @@ impl DispatchHost for SystemDispatchHost {
 
     fn begin_replies(&mut self, jobs: Vec<ReplyJob>) -> ReplyBatch {
         self.begin_replies_impl(jobs)
+    }
+
+    fn begin_review_launch(&mut self, request: ReviewLaunchRequest) -> ReviewLaunchJob {
+        self.begin_review_launch_impl(request)
     }
 }

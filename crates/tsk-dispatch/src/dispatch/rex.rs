@@ -36,7 +36,8 @@ use std::time::Duration;
 use serde_json::{json, Value};
 
 use super::{
-    CreatedWorktree, FoundAgent, OpenSessionError, PaneAgent, PromptError, Reuse, RootPaneError,
+    CreatedWorktree, FoundAgent, OpenSessionError, PaneAgent, PromptError, Reuse, ReviewPane,
+    ReviewPaneState, RootPaneError,
 };
 
 /// Rex's exit status for a target that does not exist (`session target … not found`).
@@ -309,6 +310,137 @@ pub fn add_block(
         Ok(new_block) => Ok(pane_id(session, &new_block)),
         Err(Split::Refused(error) | Split::Unreadable(error)) => Err(error),
     }
+}
+
+/// Close only `pane` (`<session>/<block>`), leaving its tab and other blocks untouched.
+pub fn close_block(program: &Path, pane: &str) -> Result<(), String> {
+    let (session, block) = split_pane(pane)?;
+    if !is_session_id(session) || session.starts_with(PENDING_PREFIX) {
+        return Err(format!("{session} is not a Rex session"));
+    }
+    let request = json!({"session_id": session, "block_id": block}).to_string();
+    rex_json(rex(program, &["api", "call", "block.close", &request])?).map(drop)
+}
+
+/// Look up a reviewer block labelled exactly `label` in the recorded workspace `workspace_id`,
+/// reporting whether it is busy, at a bare shell (with its cwd if known), or exited.
+pub fn review_block(
+    program: &Path,
+    workspace_id: &str,
+    label: &str,
+) -> Result<Option<ReviewPane>, RootPaneError> {
+    review_block_once(program, workspace_id, label, false)
+}
+
+/// [`review_block`]. A reviewer block found and then gone before its program is read may have
+/// moved with its tab: look up the workspace again, once, and read it where it is.
+fn review_block_once(
+    program: &Path,
+    workspace_id: &str,
+    label: &str,
+    again: bool,
+) -> Result<Option<ReviewPane>, RootPaneError> {
+    if workspace_id.starts_with(PENDING_PREFIX) {
+        return Err(RootPaneError::WorkspaceGone(format!(
+            "rex tab for {workspace_id} never opened"
+        )));
+    }
+    let at = workspace(workspace_id)?;
+    let (session, blocks) = workspace_blocks(program, at)
+        .map_err(RootPaneError::Failed)?
+        .ok_or_else(|| RootPaneError::WorkspaceGone(format!("rex {} not found", described(at))))?;
+    let Some(entry) = blocks.iter().find(|block| label_of(block) == Some(label)) else {
+        return Ok(None);
+    };
+    let Some(block_id) = entry.get("block_id").and_then(Value::as_str) else {
+        return Err(RootPaneError::Failed(format!(
+            "rex block ls gave no id for {label}"
+        )));
+    };
+    let pane = pane_id(&session, block_id);
+    let state = match pane_process(program, &pane)
+        .and_then(|process| leftover_program(&process).map_err(RootPaneError::Failed))
+    {
+        Err(RootPaneError::WorkspaceGone(reason)) => {
+            if !workspace_exists(program, workspace_id).map_err(RootPaneError::Failed)? {
+                return Err(RootPaneError::WorkspaceGone(reason));
+            }
+            if again {
+                return Err(RootPaneError::Failed(format!(
+                    "rex {} {workspace_id} moved while tsk read it; try again",
+                    noun(workspace_id)
+                )));
+            }
+            return review_block_once(program, workspace_id, label, true);
+        }
+        Err(error) => return Err(error),
+        Ok(program) => rex_review_pane_state(program, cfg!(windows)),
+    };
+    Ok(Some(ReviewPane {
+        pane_id: pane,
+        state,
+    }))
+}
+
+/// Classify a Rex reviewer block's process report. On Windows, `leftover_program` cannot tell
+/// a running `powershell.exe -File <launcher.ps1>` (after `Remove-Item $PSCommandPath`) from a
+/// bare PowerShell prompt, so a `Shell` report stays [`ReviewPaneState::Unconfirmed`].
+pub(in crate::dispatch) fn rex_review_pane_state(
+    program: BlockProgram,
+    windows: bool,
+) -> ReviewPaneState {
+    match program {
+        BlockProgram::Busy { .. } => ReviewPaneState::Busy,
+        BlockProgram::Exited => ReviewPaneState::Exited,
+        BlockProgram::Shell { .. } if windows => ReviewPaneState::Unconfirmed,
+        BlockProgram::Shell { cwd } => ReviewPaneState::Shell {
+            cwd: cwd.map(std::path::PathBuf::from),
+        },
+    }
+}
+
+/// Open a reviewer block labelled `label` running `command` in `cwd`, beside the builder's
+/// block (else the first block in that tab). Returns `WorkspaceGone` when the tab is closed
+/// or empty.
+pub fn open_review_block(
+    program: &Path,
+    workspace_id: &str,
+    builder_agent: Option<&str>,
+    label: &str,
+    cwd: &Path,
+    command: &[String],
+) -> Result<String, RootPaneError> {
+    if workspace_id.starts_with(PENDING_PREFIX) {
+        return Err(RootPaneError::WorkspaceGone(format!(
+            "rex tab for {workspace_id} never opened"
+        )));
+    }
+    let at = workspace(workspace_id)?;
+    let (session, blocks) = workspace_blocks(program, at)
+        .map_err(RootPaneError::Failed)?
+        .ok_or_else(|| RootPaneError::WorkspaceGone(format!("rex {} not found", described(at))))?;
+    let anchor_entry = builder_agent
+        .and_then(|agent| blocks.iter().find(|block| label_of(block) == Some(agent)))
+        .or_else(|| {
+            blocks
+                .iter()
+                .find(|block| label_of(block).is_some_and(is_agent_label))
+        })
+        .or_else(|| blocks.first())
+        .ok_or_else(|| {
+            RootPaneError::WorkspaceGone(format!(
+                "rex {} {workspace_id} has no blocks",
+                noun(workspace_id)
+            ))
+        })?;
+    let anchor_block = anchor_entry
+        .get("block_id")
+        .and_then(Value::as_str)
+        .ok_or_else(|| {
+            RootPaneError::Failed(format!("rex block ls gave no id in {workspace_id}"))
+        })?;
+    let anchor = pane_id(&session, anchor_block);
+    add_block(program, &anchor, label, cwd, command).map_err(RootPaneError::Failed)
 }
 
 /// The PATH entries of this process, for [`window_request`].
@@ -784,6 +916,10 @@ fn without_agent(program: &Path, at: Workspace) -> Result<Leftover, RootPaneErro
             continue;
         };
         let pane = pane_id(session, block);
+        if label_of(entry).is_some_and(super::review::is_review_label) {
+            anchor.get_or_insert(pane);
+            continue;
+        }
         match pane_process(program, &pane)
             .and_then(|process| leftover_program(&process).map_err(RootPaneError::Failed))
         {
@@ -1095,7 +1231,7 @@ fn is_windows_shell(name: &str) -> bool {
 /// Whether the foreground program is a bare shell. `login` is not: Rex starts a block's
 /// command under `/usr/bin/login`, which stays the foreground process group leader while the
 /// agent runs as its child, so `login` in the foreground means the launch is still running.
-fn is_shell(name: &str) -> bool {
+pub(in crate::dispatch) fn is_shell(name: &str) -> bool {
     matches!(
         shell_basename(name).as_str(),
         "sh" | "bash"
@@ -1229,14 +1365,7 @@ fn same_worktree_dir(cwd: &str, worktree: &Path) -> bool {
 }
 
 fn same_worktree_dir_on(cwd: &str, worktree: &Path, windows: bool) -> bool {
-    let canonical = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-    let (cwd, worktree) = (canonical(Path::new(cwd)), canonical(worktree));
-    if windows {
-        super::system::git::normalize_windows_path(&cwd.to_string_lossy())
-            == super::system::git::normalize_windows_path(&worktree.to_string_lossy())
-    } else {
-        cwd == worktree
-    }
+    super::review::same_worktree_dir_on(Path::new(cwd), worktree, windows)
 }
 
 /// Where a relaunch runs the agent in the recorded tab (or legacy session) `workspace_id`: its

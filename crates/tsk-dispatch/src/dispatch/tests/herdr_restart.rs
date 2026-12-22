@@ -231,6 +231,155 @@ mod herdr_restart_tests {
     }
 
     #[test]
+    fn herdr_agent_pane_labelled_never_falls_back_to_review_pane() {
+        let only_reviewer = serde_json::json!({"result": {"panes": [
+            {"pane_id": "w1:p2", "label": "review-t12-pi"},
+        ]}});
+        assert_eq!(
+            herdr_agent_pane_labelled(&only_reviewer, Some("t12-claude")),
+            None
+        );
+        assert_eq!(herdr_agent_pane_labelled(&only_reviewer, None), None);
+
+        let reviewer_first_then_unlabelled = serde_json::json!({"result": {"panes": [
+            {"pane_id": "w1:p2", "label": "review-t12-pi"},
+            {"pane_id": "w1:p1", "label": ""},
+        ]}});
+        assert_eq!(
+            herdr_agent_pane_labelled(&reviewer_first_then_unlabelled, Some("t12-claude")),
+            Some(("w1:p1".into(), None))
+        );
+    }
+
+    #[test]
+    fn herdr_review_pane_helpers_read_protocol_22_shapes() {
+        use super::super::super::system::herdr::{
+            herdr_process_info_is_shell, herdr_review_pane_entry, herdr_split_pane_id,
+        };
+        let list = serde_json::json!({"result": {"panes": [
+            {"pane_id": "w1:p1", "label": "t12-claude", "agent": "claude", "cwd": "/w"},
+            {"pane_id": "w1:p2", "label": "review-t12-pi", "cwd": "/w", "foreground_cwd": "/w/sub"},
+            {"pane_id": "w1:p3", "label": "review-t12-codex", "agent": "codex", "cwd": ""},
+        ]}});
+        assert_eq!(
+            herdr_review_pane_entry(&list, "review-t12-pi"),
+            Some(("w1:p2".into(), false, Some(PathBuf::from("/w/sub"))))
+        );
+        assert_eq!(
+            herdr_review_pane_entry(&list, "review-t12-codex"),
+            Some(("w1:p3".into(), true, None))
+        );
+        assert_eq!(herdr_review_pane_entry(&list, "review-t12-missing"), None);
+
+        assert!(herdr_process_info_is_shell(&serde_json::json!({
+            "result": {"type": "pane_process_info", "process_info": {
+                "pane_id": "w1:p2", "shell_pid": 123, "foreground_process_group_id": 123,
+                "foreground_processes": [{"pid": 123, "name": "zsh", "argv": ["-zsh"]}]
+            }}
+        })));
+        // `exec vim` keeps shell_pid == fg_pgid, but foreground_processes names vim.
+        assert!(!herdr_process_info_is_shell(&serde_json::json!({
+            "result": {"type": "pane_process_info", "process_info": {
+                "pane_id": "w1:p2", "shell_pid": 123, "foreground_process_group_id": 123,
+                "foreground_processes": [{"pid": 123, "name": "vim", "argv": ["vim"]}]
+            }}
+        })));
+        // Missing or empty foreground_processes stays conservatively busy.
+        assert!(!herdr_process_info_is_shell(&serde_json::json!({
+            "result": {"type": "pane_process_info", "process_info": {
+                "pane_id": "w1:p2", "shell_pid": 123, "foreground_process_group_id": 123
+            }}
+        })));
+        assert!(!herdr_process_info_is_shell(&serde_json::json!({
+            "result": {"type": "pane_process_info", "process_info": {
+                "pane_id": "w1:p2", "shell_pid": 123, "foreground_process_group_id": 123,
+                "foreground_processes": []
+            }}
+        })));
+        assert!(!herdr_process_info_is_shell(&serde_json::json!({
+            "result": {"type": "pane_process_info", "process_info": {
+                "pane_id": "w1:p2", "shell_pid": 123, "foreground_process_group_id": 456,
+                "foreground_processes": [{"pid": 456, "name": "zsh", "argv": ["-zsh"]}]
+            }}
+        })));
+        assert!(!herdr_process_info_is_shell(&serde_json::json!({
+            "result": {"type": "pane_process_info", "process_info": {
+                "pane_id": "w1:p2", "shell_pid": null, "foreground_process_group_id": null
+            }}
+        })));
+        assert!(!herdr_process_info_is_shell(&serde_json::json!({})));
+
+        assert_eq!(
+            herdr_split_pane_id(&serde_json::json!({
+                "result": {"type": "pane_info", "pane": {"pane_id": "w1:p9"}}
+            })),
+            Some("w1:p9".into())
+        );
+        assert_eq!(herdr_split_pane_id(&serde_json::json!({})), None);
+    }
+
+    #[test]
+    fn herdr_review_pane_state_never_reuses_a_windows_pane_on_a_guess() {
+        use super::super::super::review::ReviewPaneState;
+        use super::super::super::system::herdr::herdr_review_pane_state;
+
+        let cwd = Some(PathBuf::from("/w"));
+        // Unix: agent -> Busy; confirmed shell -> Shell { cwd }; unconfirmed -> Busy.
+        assert_eq!(
+            herdr_review_pane_state(true, false, cwd.clone(), false),
+            ReviewPaneState::Busy
+        );
+        assert_eq!(
+            herdr_review_pane_state(true, true, cwd.clone(), false),
+            ReviewPaneState::Busy
+        );
+        assert_eq!(
+            herdr_review_pane_state(false, true, cwd.clone(), false),
+            ReviewPaneState::Shell { cwd: cwd.clone() }
+        );
+        assert_eq!(
+            herdr_review_pane_state(false, false, cwd.clone(), false),
+            ReviewPaneState::Busy
+        );
+
+        // Windows: agent -> Busy; no agent -> Unconfirmed regardless of process-info result.
+        assert_eq!(
+            herdr_review_pane_state(true, false, cwd.clone(), true),
+            ReviewPaneState::Busy
+        );
+        assert_eq!(
+            herdr_review_pane_state(false, true, cwd.clone(), true),
+            ReviewPaneState::Unconfirmed
+        );
+        assert_eq!(
+            herdr_review_pane_state(false, false, None, true),
+            ReviewPaneState::Unconfirmed
+        );
+    }
+
+    #[test]
+    fn herdr_missing_builder_pane_distinguishes_empty_and_reviewer_only_workspaces() {
+        use super::super::super::system::herdr::herdr_missing_builder_pane;
+
+        let empty = serde_json::json!({"result": {"panes": []}});
+        assert_eq!(
+            herdr_missing_builder_pane(&empty, "w1"),
+            RootPaneError::Failed("herdr workspace w1 has no root pane".into())
+        );
+
+        let only_reviewer = serde_json::json!({"result": {"panes": [
+            {"pane_id": "w1:p2", "label": "review-t12-pi"},
+            {"pane_id": "w1:p3", "label": "review-t12"},
+        ]}});
+        assert_eq!(
+            herdr_missing_builder_pane(&only_reviewer, "w1"),
+            RootPaneError::Failed(
+                "herdr workspace w1 has only a reviewer pane left; close it to relaunch".into()
+            )
+        );
+    }
+
+    #[test]
     fn an_unnamed_agent_in_its_labelled_pane_inside_the_worktree_is_named_again_then_sent() {
         let scratch = Scratch::new();
         let task = dispatched(&scratch.worktree(), AgentHost::Herdr);

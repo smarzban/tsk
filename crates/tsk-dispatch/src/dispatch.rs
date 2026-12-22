@@ -12,6 +12,7 @@ mod naming;
 pub mod pr;
 mod released;
 mod reply;
+mod review;
 pub mod rex;
 mod route;
 mod seam;
@@ -64,6 +65,11 @@ pub use released::{
 pub use reply::{
     closing_message, deliver_reply, delivery_message, delivery_text, run_reply_jobs,
     send_back_text, ClosingMessage, Delivery, ReplyJob, ReplyOutcome,
+};
+pub use review::{
+    check_review_launch, is_review_label, launch_reviewer_with_host, review_label, EligibleReview,
+    ReviewLaunch, ReviewLaunchError, ReviewLaunchJob, ReviewLaunchRequest, ReviewPane,
+    ReviewPaneState,
 };
 pub use route::{
     launch_unavailable, no_launch_message, other_host, owned_elsewhere, start_route,

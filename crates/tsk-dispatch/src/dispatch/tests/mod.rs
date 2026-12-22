@@ -9,6 +9,7 @@ mod pr;
 mod profiles;
 mod relaunch;
 mod replies;
+mod review;
 mod rex;
 mod windows;
 mod worker_hub;

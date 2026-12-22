@@ -734,6 +734,28 @@ pub(super) fn page_section_open(model: &BoardModel) -> bool {
     page_block_task(model).is_some()
 }
 
+/// Whether the page shows an open REVIEW section (view mode, no edit session).
+pub(super) fn page_review_open(model: &BoardModel) -> bool {
+    page_block_task(model).is_some_and(|task| task.block.as_ref().is_some_and(Block::is_review))
+}
+
+/// The waiting-on agent profile when `task` is in review with an active (uncleaned) dispatch
+/// and the waiting-on profile differs from the task's assignee: `ctrl+w` can launch that
+/// profile as an independent reviewer.
+pub(crate) fn review_launch_agent(task: &Task) -> Option<&str> {
+    if task.status != HumanStatus::Review
+        || task.dispatch.as_ref().is_none_or(|record| record.cleaned)
+    {
+        return None;
+    }
+    match task.block.as_ref().filter(|block| block.is_review())?.on {
+        BlockOn::Agent(ref name) if task.agent_assignee() != Some(name.as_str()) => {
+            Some(name.as_str())
+        }
+        _ => None,
+    }
+}
+
 /// The review checks in page order: the checks shown in place, then the ones folded under their
 /// `N passed` line. The page's frozen fold decides which fold; without one for this round, the
 /// passed checks do (a fresh paint).
@@ -1323,12 +1345,18 @@ pub(super) fn save_reply(
     if text.is_empty() && !unblock_only {
         return refuse(model, "type a reply first".to_string());
     }
-    // An empty send-back says nothing unless a check failed.
-    let failed = domain
+    // An empty send-back says nothing unless there are unsent send-back entries or a failed check.
+    let has_content = domain
         .get(id)
-        .and_then(|task| task.block.as_ref())
-        .is_some_and(|block| !block.failed_checks().is_empty());
-    if unblock_only && editor_review && !failed {
+        .and_then(|task| {
+            let block = task.block.as_ref()?;
+            Some(
+                !block.failed_checks().is_empty()
+                    || !block.send_back_entries(task.agent_assignee()).is_empty(),
+            )
+        })
+        .unwrap_or(false);
+    if unblock_only && editor_review && !has_content {
         return refuse(model, NOTHING_TO_SEND_BACK.to_string());
     }
     if text.len() > BLOCK_TEXT_MAX {

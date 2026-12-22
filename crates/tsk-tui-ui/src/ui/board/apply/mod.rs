@@ -586,6 +586,7 @@ fn read_only_focus_refuses(model: &BoardModel, intent: &BoardIntent) -> bool {
             | BoardIntent::OpenBasePicker
             | BoardIntent::OpenAfterPicker
             | BoardIntent::OpenOnPicker
+            | BoardIntent::LaunchReviewer
             | BoardIntent::BeginAddStep
             | BoardIntent::BeginAppendStep
             | BoardIntent::ToggleThreadEditing

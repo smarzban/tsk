@@ -229,6 +229,15 @@ pub(in crate::app) fn board_keyboard_intent(
     {
         return Some(BoardIntent::PageReplyUnblock);
     }
+    // `ctrl+w` on a page showing its REVIEW section launches the waiting-on agent profile
+    // as an independent reviewer; text editors keep `ctrl+w` as delete-word.
+    if mode == BoardInputMode::TaskPage
+        && key.code == KeyCode::Char('w')
+        && key.modifiers == KeyModifiers::CONTROL
+        && model.page_review_open()
+    {
+        return Some(BoardIntent::LaunchReviewer);
+    }
     // Bare Enter on a stored step toggles it. Resolved here, where the model is in reach,
     // so the persisting intent is classified before the save boundary sees it.
     if mode == BoardInputMode::TaskPage

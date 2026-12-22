@@ -18,6 +18,7 @@ use super::super::{
     launch::launch_bulk_job,
     pr,
     reply::{run_reply_jobs, ReplyJob},
+    review::{launch_reviewer_with_host, ReviewLaunchError, ReviewLaunchJob, ReviewLaunchRequest},
     DispatchError, HostKind, MergeRow, PrLookupError, PrProbe,
 };
 use super::git::merge_verdict;
@@ -197,5 +198,35 @@ impl SystemDispatchHost {
             host.waker.wake(WorkerEvent::Reply);
         });
         batch
+    }
+
+    pub(super) fn begin_review_launch_impl(
+        &mut self,
+        request: ReviewLaunchRequest,
+    ) -> ReviewLaunchJob {
+        let job = ReviewLaunchJob::default();
+        let finishing = job.clone();
+        let mut host = self.clone();
+        std::thread::spawn(move || {
+            // A panicking launch still settles, or quit would wait on it forever.
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let project_archived = super::super::review::request_project_archived(&request);
+                launch_reviewer_with_host(
+                    &request.task,
+                    &request.profiles,
+                    project_archived,
+                    request.host_kind,
+                    &mut host,
+                )
+            }))
+            .unwrap_or_else(|_| {
+                Err(ReviewLaunchError::Host(
+                    "reviewer launch failed unexpectedly".into(),
+                ))
+            });
+            finishing.finish(result);
+            host.waker.wake(WorkerEvent::ReviewLaunch);
+        });
+        job
     }
 }

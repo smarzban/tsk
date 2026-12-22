@@ -224,6 +224,7 @@ impl BoardModel {
         right.chrome.update_notice = self.chrome.update_notice.clone();
         right.bulk_dispatch = self.bulk_dispatch.clone();
         right.replies = self.replies.clone();
+        right.review_launch = self.review_launch.clone();
         right.cleanup_run = self.cleanup_run.clone();
         right.attach_worker_waker(self.worker_waker.clone());
         right.seed_selection();

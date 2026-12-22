@@ -1854,3 +1854,777 @@ fn reply_and_unblock_on_an_unassigned_task_still_goes_to_ready() {
     assert_eq!(last_reply(&saved, ids[0]).as_deref(), Some("postgres"));
     assert_eq!(host.ran, 0);
 }
+
+#[derive(Default)]
+struct ReviewLaunchTestHost {
+    held: Option<Vec<(dispatch::ReviewLaunchRequest, dispatch::ReviewLaunchJob)>>,
+    result: Option<Result<dispatch::ReviewLaunch, dispatch::ReviewLaunchError>>,
+    requests: Vec<dispatch::ReviewLaunchRequest>,
+}
+
+impl DispatchHost for ReviewLaunchTestHost {
+    fn is_git_repo(&mut self, _: &Path) -> Result<bool, String> {
+        Ok(true)
+    }
+    fn create_worktree(
+        &mut self,
+        _: &Path,
+        _: &str,
+        _: Option<&str>,
+        _: &str,
+    ) -> Result<CreatedWorktree, String> {
+        Err("unused".into())
+    }
+    fn root_pane(&mut self, _: &str) -> Result<String, dispatch::RootPaneError> {
+        Err(dispatch::RootPaneError::Failed("unused".into()))
+    }
+    fn run_in_pane(&mut self, _: &str, _: &str) -> Result<(), String> {
+        Ok(())
+    }
+    fn begin_review_launch(
+        &mut self,
+        request: dispatch::ReviewLaunchRequest,
+    ) -> dispatch::ReviewLaunchJob {
+        self.requests.push(request.clone());
+        let job = dispatch::ReviewLaunchJob::default();
+        if let Some(held) = self.held.as_mut() {
+            held.push((request, job.clone()));
+        } else {
+            let outcome = self.result.clone().unwrap_or_else(|| {
+                Ok(dispatch::ReviewLaunch {
+                    reviewer: request.reviewer.clone(),
+                    label: dispatch::review_label(request.number, &request.reviewer),
+                    pane_id: "w9:p2".into(),
+                    naming: Some(dispatch::AgentNaming {
+                        pane_id: "w9:p2".into(),
+                        name: dispatch::review_label(request.number, &request.reviewer),
+                    }),
+                    reused: false,
+                    warning: None,
+                })
+            });
+            job.finish(outcome);
+        }
+        job
+    }
+}
+
+fn dispatched_review_page(
+    temp: &Temp,
+    on: crate::domain::BlockOn,
+    cleaned: bool,
+) -> (DomainState, BoardModel, uuid::Uuid) {
+    let (mut domain, mut model, ids) = board(temp, &["ship feature"]);
+    let id = ids[0];
+    domain.assign(id, Some("builder".into())).expect("assign");
+    temp.store.reload_merge_save(&mut domain).expect("save");
+    domain
+        .record_dispatch(
+            id,
+            crate::domain::Dispatch {
+                argv: vec!["true".into()],
+                worktree: temp.dir.to_string_lossy().into_owned(),
+                branch: "tsk/t1-ship-feature".into(),
+                base: Some("main".into()),
+                base_ref: Some("refs/heads/main".into()),
+                base_commit: None,
+                base_remote: None,
+                host: crate::domain::AgentHost::Herdr,
+                session: "w9".into(),
+                at: std::time::SystemTime::UNIX_EPOCH,
+                cleaned: false,
+            },
+        )
+        .expect("dispatch");
+    if cleaned {
+        temp.store.reload_merge_save(&mut domain).expect("save");
+        domain
+            .record_dispatch_cleaned(id, crate::domain::CleanupOutcome::Removed)
+            .expect("clean");
+    }
+    temp.store.reload_merge_save(&mut domain).expect("save");
+    domain
+        .review(
+            id,
+            crate::domain::ReviewDraft::from_input(Some("done"), &["tests".into()], None, on)
+                .expect("draft"),
+            "builder",
+        )
+        .expect("review");
+    temp.store.reload_merge_save(&mut domain).expect("save");
+    model.sync_from_domain(&domain);
+    select(&mut domain, &mut model, id);
+    apply_intent(&mut domain, &mut model, BoardIntent::OpenTaskPage, None).expect("open page");
+    (domain, model, id)
+}
+
+#[test]
+fn ctrl_w_launches_reviewer_through_keyboard_without_mutating_store() {
+    let temp = Temp::new("review-launch-inline", &["builder", "pi"]);
+    let (mut domain, mut model, _id) =
+        dispatched_review_page(&temp, crate::domain::BlockOn::Agent("pi".into()), false);
+    let before = std::fs::read(temp.store.path().join("tsk.json")).expect("read before");
+
+    let intent = board_keyboard_intent(
+        &model,
+        model.input_mode(),
+        KeyEvent::new(KeyCode::Char('w'), KeyModifiers::CONTROL),
+    );
+    assert_eq!(intent, Some(BoardIntent::LaunchReviewer));
+    assert!(!board_intent_may_persist(
+        &model,
+        &BoardIntent::LaunchReviewer
+    ));
+
+    let mut host = ReviewLaunchTestHost::default();
+    let mut named = Vec::new();
+    let mut recovery = SaveRecovery::new();
+    let quit = handle_board_intent_with_host(
+        &temp.store,
+        &mut domain,
+        &mut model,
+        intent.expect("intent"),
+        &mut recovery,
+        false,
+        HostKind::Herdr,
+        &mut host,
+        &mut |naming| named.push(naming),
+    )
+    .expect("handle");
+    assert!(!quit);
+    assert_eq!(host.requests.len(), 1);
+    assert_eq!(
+        model.message(),
+        Some("launched @pi to review T1 (review-t1-pi)")
+    );
+    assert_eq!(
+        named,
+        vec![dispatch::AgentNaming {
+            pane_id: "w9:p2".into(),
+            name: "review-t1-pi".into(),
+        }]
+    );
+    let after = std::fs::read(temp.store.path().join("tsk.json")).expect("read after");
+    assert_eq!(before, after, "launching a reviewer never mutates tsk.json");
+}
+
+#[test]
+fn ctrl_w_runs_off_event_loop_blocks_duplicates_and_quit_then_lands() {
+    let temp = Temp::new("review-launch-async", &["builder", "pi"]);
+    let (mut domain, mut model, _id) =
+        dispatched_review_page(&temp, crate::domain::BlockOn::Agent("pi".into()), false);
+    let before = std::fs::read(temp.store.path().join("tsk.json")).expect("read before");
+
+    let mut host = ReviewLaunchTestHost {
+        held: Some(Vec::new()),
+        ..ReviewLaunchTestHost::default()
+    };
+    let mut recovery = SaveRecovery::new();
+    let mut named = Vec::new();
+
+    handle_board_intent_with_host(
+        &temp.store,
+        &mut domain,
+        &mut model,
+        BoardIntent::LaunchReviewer,
+        &mut recovery,
+        false,
+        HostKind::Herdr,
+        &mut host,
+        &mut |naming| named.push(naming),
+    )
+    .expect("first launch");
+    assert!(model.review_launch_running());
+    assert_eq!(model.message(), Some("launching @pi to review T1…"));
+    assert!(named.is_empty());
+
+    // Double press refuses without spawning a second launch.
+    handle_board_intent_with_host(
+        &temp.store,
+        &mut domain,
+        &mut model,
+        BoardIntent::LaunchReviewer,
+        &mut recovery,
+        false,
+        HostKind::Herdr,
+        &mut host,
+        &mut |naming| named.push(naming),
+    )
+    .expect("second launch");
+    assert_eq!(host.requests.len(), 1);
+    assert_eq!(
+        model.message(),
+        Some("a reviewer launch is already running")
+    );
+
+    // Quit waits while the reviewer launch is still in flight.
+    let quit = handle_board_intent_with_host(
+        &temp.store,
+        &mut domain,
+        &mut model,
+        BoardIntent::Quit,
+        &mut recovery,
+        false,
+        HostKind::Herdr,
+        &mut host,
+        &mut |naming| named.push(naming),
+    )
+    .expect("quit");
+    assert!(!quit);
+    assert!(model
+        .message()
+        .unwrap()
+        .contains("reviewer launch is still running"));
+    model.begin_quit_after_cleanup();
+    assert!(!model.quit_after_cleanup_due());
+
+    // Finish the worker job and drain via board_background_step.
+    let (req, job) = host.held.as_mut().unwrap().pop().expect("held job");
+    job.finish(Ok(dispatch::ReviewLaunch {
+        reviewer: req.reviewer,
+        label: "review-t1-pi".into(),
+        pane_id: "w9:p2".into(),
+        naming: Some(dispatch::AgentNaming {
+            pane_id: "w9:p2".into(),
+            name: "review-t1-pi".into(),
+        }),
+        reused: false,
+        warning: None,
+    }));
+    super::board_background_step(
+        &temp.store,
+        &mut domain,
+        &mut model,
+        &mut recovery,
+        HostKind::Herdr,
+        &mut host,
+        &mut |naming| named.push(naming),
+    )
+    .expect("background step");
+    assert!(!model.review_launch_running());
+    assert!(model.quit_after_cleanup_due());
+    assert_eq!(
+        model.message(),
+        Some("launched @pi to review T1 (review-t1-pi)")
+    );
+    assert_eq!(named.len(), 1);
+    assert_eq!(
+        std::fs::read(temp.store.path().join("tsk.json")).expect("read after"),
+        before
+    );
+}
+
+#[test]
+fn review_footer_hint_and_ctrl_w_routing_match_eligibility() {
+    let temp = Temp::new("review-footer", &["builder", "pi"]);
+
+    // Review waiting on an agent with an active dispatch shows the hint.
+    let (_d, model, _id) =
+        dispatched_review_page(&temp, crate::domain::BlockOn::Agent("pi".into()), false);
+    let (screen, _) = board_screen(&model, 100, 24);
+    assert!(screen.contains("ctrl+w launch @pi"), "{screen}");
+
+    // Cleaned dispatch hides the hint.
+    let temp_cleaned = Temp::new("review-footer-cleaned", &["builder", "pi"]);
+    let (_d, cleaned_model, _id) = dispatched_review_page(
+        &temp_cleaned,
+        crate::domain::BlockOn::Agent("pi".into()),
+        true,
+    );
+    let (screen, _) = board_screen(&cleaned_model, 100, 24);
+    assert!(!screen.contains("ctrl+w launch"), "{screen}");
+
+    // Review waiting on `you` hides the hint, and ctrl+w surfaces a clear refusal.
+    let temp_you = Temp::new("review-footer-you", &["builder", "pi"]);
+    let (mut domain, mut you_model, _id) =
+        dispatched_review_page(&temp_you, crate::domain::BlockOn::You, false);
+    let (screen, _) = board_screen(&you_model, 100, 24);
+    assert!(!screen.contains("ctrl+w launch"), "{screen}");
+    let intent = board_keyboard_intent(
+        &you_model,
+        you_model.input_mode(),
+        KeyEvent::new(KeyCode::Char('w'), KeyModifiers::CONTROL),
+    );
+    assert_eq!(intent, Some(BoardIntent::LaunchReviewer));
+    let mut host = ReviewLaunchTestHost::default();
+    let mut recovery = SaveRecovery::new();
+    handle_board_intent_with_host(
+        &temp_you.store,
+        &mut domain,
+        &mut you_model,
+        intent.expect("intent"),
+        &mut recovery,
+        false,
+        HostKind::Herdr,
+        &mut host,
+        &mut |_| {},
+    )
+    .expect("refuse");
+    assert!(host.requests.is_empty());
+    assert_eq!(
+        you_model.message(),
+        Some("T1 is waiting on you, not an agent profile")
+    );
+
+    // Blocked page leaves ctrl+w unmapped.
+    let temp_blocked = Temp::new("review-blocked-ctrl-w", &["builder", "pi"]);
+    let (mut domain, mut blocked_model, ids) = board(&temp_blocked, &["blocked task"]);
+    domain
+        .block(ids[0], crate::domain::BlockDraft::default(), "builder")
+        .expect("block");
+    temp_blocked
+        .store
+        .reload_merge_save(&mut domain)
+        .expect("save");
+    blocked_model.sync_from_domain(&domain);
+    select(&mut domain, &mut blocked_model, ids[0]);
+    apply_intent(
+        &mut domain,
+        &mut blocked_model,
+        BoardIntent::OpenTaskPage,
+        None,
+    )
+    .expect("open page");
+    assert_eq!(
+        board_keyboard_intent(
+            &blocked_model,
+            blocked_model.input_mode(),
+            KeyEvent::new(KeyCode::Char('w'), KeyModifiers::CONTROL),
+        ),
+        None
+    );
+
+    // Text editors keep ctrl+w as delete-word-left.
+    assert_eq!(
+        map_key(
+            BoardInputMode::EditReply,
+            KeyEvent::new(KeyCode::Char('w'), KeyModifiers::CONTROL),
+        ),
+        Some(BoardIntent::EditDeleteWordLeft)
+    );
+}
+
+#[test]
+fn review_footer_hides_ctrl_w_and_refuses_when_waiting_on_the_builder() {
+    let temp = Temp::new("review-same-as-builder", &["builder"]);
+    let (mut domain, mut model, _id) = dispatched_review_page(
+        &temp,
+        crate::domain::BlockOn::Agent("builder".into()),
+        false,
+    );
+    let (screen, _) = board_screen(&model, 100, 24);
+    assert!(!screen.contains("ctrl+w launch"), "{screen}");
+
+    let intent = board_keyboard_intent(
+        &model,
+        model.input_mode(),
+        KeyEvent::new(KeyCode::Char('w'), KeyModifiers::CONTROL),
+    );
+    assert_eq!(intent, Some(BoardIntent::LaunchReviewer));
+    let mut host = ReviewLaunchTestHost::default();
+    let mut recovery = SaveRecovery::new();
+    handle_board_intent_with_host(
+        &temp.store,
+        &mut domain,
+        &mut model,
+        intent.expect("intent"),
+        &mut recovery,
+        false,
+        HostKind::Herdr,
+        &mut host,
+        &mut |_| {},
+    )
+    .expect("refuse");
+    assert!(host.requests.is_empty());
+    assert_eq!(
+        model.message(),
+        Some("T1 was built by @builder; set waiting on to another agent profile to review it")
+    );
+}
+
+#[test]
+fn empty_send_back_allows_reviewer_findings_and_skips_builder_or_deleted_replies() {
+    let temp = Temp::new("review-send-back-findings", &["builder", "pi"]);
+    let (mut domain, mut model, ids) = board(&temp, &["builder-only", "reviewer-left"]);
+    for id in ids.iter().copied() {
+        domain.assign(id, Some("builder".into())).expect("assign");
+    }
+    temp.store.reload_merge_save(&mut domain).expect("save");
+    let mut host = fake_host(&temp);
+
+    // Only builder reply, deleted owner reply, and already-sent owner reply -> still refused.
+    review_page(&temp, &mut domain, &mut model, ids[0], &["tests pass"]);
+    domain
+        .reply(ids[0], "my own builder note", "builder")
+        .expect("builder reply");
+    temp.store.reload_merge_save(&mut domain).expect("save");
+    domain
+        .reply(ids[0], "removed note", crate::domain::OWNER)
+        .expect("owner reply");
+    temp.store.reload_merge_save(&mut domain).expect("save");
+    domain.delete_reply(ids[0], 1).expect("delete");
+    temp.store.reload_merge_save(&mut domain).expect("save");
+    domain
+        .reply(ids[0], "old note", crate::domain::OWNER)
+        .expect("sent owner reply");
+    temp.store.reload_merge_save(&mut domain).expect("save");
+    let key = domain
+        .get(ids[0])
+        .expect("task")
+        .block
+        .as_ref()
+        .expect("block")
+        .key();
+    assert!(domain
+        .mark_reply_sent(ids[0], &key, 2, "old note")
+        .expect("mark sent"));
+    temp.store.reload_merge_save(&mut domain).expect("save");
+    model.sync_from_domain(&domain);
+    apply_intent(&mut domain, &mut model, BoardIntent::BeginReply, None).expect("r");
+    handle(
+        &temp,
+        &mut domain,
+        &mut model,
+        BoardIntent::ReplySaveUnblock,
+        &mut host,
+    );
+    assert_eq!(model.reply_draft(), Some(""), "the box stays");
+    let (screen, _) = board_screen(&model, 100, 30);
+    assert!(
+        screen.contains(crate::ui::board::NOTHING_TO_SEND_BACK),
+        "{screen}"
+    );
+    assert_eq!(
+        temp.store
+            .load()
+            .expect("reload")
+            .get(ids[0])
+            .expect("task")
+            .status,
+        HumanStatus::Review
+    );
+
+    // Reviewer finding with no owner feedback and no failed check -> sends back.
+    apply_intent(&mut domain, &mut model, BoardIntent::CloseLayer, None).expect("esc");
+    review_page(&temp, &mut domain, &mut model, ids[1], &["tests pass"]);
+    domain
+        .reply(ids[1], "src/lib.rs:10 misses empty case", "pi")
+        .expect("reviewer finding");
+    temp.store.reload_merge_save(&mut domain).expect("save");
+    model.sync_from_domain(&domain);
+    apply_intent(&mut domain, &mut model, BoardIntent::BeginReply, None).expect("r");
+    handle(
+        &temp,
+        &mut domain,
+        &mut model,
+        BoardIntent::ReplySaveUnblock,
+        &mut host,
+    );
+    assert_eq!(
+        temp.store
+            .load()
+            .expect("reload")
+            .get(ids[1])
+            .expect("task")
+            .status,
+        HumanStatus::Started
+    );
+}
+
+#[test]
+fn ctrl_w_launches_reviewer_in_wide_rail() {
+    let temp = Temp::new("review-launch-wide-rail", &["builder", "pi"]);
+    let (mut domain, mut model, _id) =
+        dispatched_review_page(&temp, crate::domain::BlockOn::Agent("pi".into()), false);
+    // From FullTask, one StageLeft enters Rail (board rail + focused task page at 120 cols).
+    apply_intent(&mut domain, &mut model, BoardIntent::StageLeft, None).expect("rail");
+    let (screen, _) = board_screen(&model, 120, 30);
+    assert_eq!(model.wide_stage(), crate::ui::tier::WideStage::Rail);
+    assert_eq!(model.input_mode(), BoardInputMode::TaskPage);
+    assert!(screen.contains("ctrl+w launch @pi"), "{screen}");
+    assert!(screen.contains("ship feature"), "{screen}");
+
+    let intent = board_keyboard_intent(
+        &model,
+        model.input_mode(),
+        KeyEvent::new(KeyCode::Char('w'), KeyModifiers::CONTROL),
+    );
+    assert_eq!(intent, Some(BoardIntent::LaunchReviewer));
+    let mut host = ReviewLaunchTestHost::default();
+    let mut recovery = SaveRecovery::new();
+    let mut named = Vec::new();
+    handle_board_intent_with_host(
+        &temp.store,
+        &mut domain,
+        &mut model,
+        intent.expect("intent"),
+        &mut recovery,
+        false,
+        HostKind::Herdr,
+        &mut host,
+        &mut |naming| named.push(naming),
+    )
+    .expect("handle");
+    assert_eq!(host.requests.len(), 1);
+    assert_eq!(
+        model.message(),
+        Some("launched @pi to review T1 (review-t1-pi)")
+    );
+    assert_eq!(named.len(), 1);
+    let (screen, _) = board_screen(&model, 120, 30);
+    assert!(
+        screen.contains("launched @pi to review T1 (review-t1-pi)"),
+        "{screen}"
+    );
+}
+
+#[test]
+fn ctrl_w_lands_off_loop_error_without_calling_name_agent() {
+    let temp = Temp::new("review-launch-async-err", &["builder", "pi"]);
+    let (mut domain, mut model, _id) =
+        dispatched_review_page(&temp, crate::domain::BlockOn::Agent("pi".into()), false);
+    let mut host = ReviewLaunchTestHost {
+        held: Some(Vec::new()),
+        ..ReviewLaunchTestHost::default()
+    };
+    let mut recovery = SaveRecovery::new();
+    let mut named = Vec::new();
+
+    handle_board_intent_with_host(
+        &temp.store,
+        &mut domain,
+        &mut model,
+        BoardIntent::LaunchReviewer,
+        &mut recovery,
+        false,
+        HostKind::Herdr,
+        &mut host,
+        &mut |naming| named.push(naming),
+    )
+    .expect("start launch");
+    assert!(model.review_launch_running());
+
+    let (_req, job) = host.held.as_mut().unwrap().pop().expect("held job");
+    job.finish(Err(dispatch::ReviewLaunchError::AlreadyRunning(
+        "review-t1-pi".into(),
+    )));
+    super::board_background_step(
+        &temp.store,
+        &mut domain,
+        &mut model,
+        &mut recovery,
+        HostKind::Herdr,
+        &mut host,
+        &mut |naming| named.push(naming),
+    )
+    .expect("background step");
+    assert!(!model.review_launch_running());
+    assert!(named.is_empty());
+    assert_eq!(
+        model.message(),
+        Some("reviewer review-t1-pi is already running")
+    );
+}
+
+#[test]
+fn ctrl_w_refuses_and_syncs_when_review_round_changed_on_disk() {
+    let temp = Temp::new("review-launch-stale-on", &["builder", "pi", "codex"]);
+    let (mut domain, mut model, id) =
+        dispatched_review_page(&temp, crate::domain::BlockOn::Agent("pi".into()), false);
+
+    // Another client switches waiting-on from @pi to @codex before ctrl+w runs.
+    let mut other = temp.store.load().expect("load");
+    other
+        .set_on(id, crate::domain::BlockOn::Agent("codex".into()))
+        .expect("switch waiting on");
+    temp.store.reload_merge_save(&mut other).expect("save");
+
+    let mut host = ReviewLaunchTestHost::default();
+    let mut recovery = SaveRecovery::new();
+    handle_board_intent_with_host(
+        &temp.store,
+        &mut domain,
+        &mut model,
+        BoardIntent::LaunchReviewer,
+        &mut recovery,
+        false,
+        HostKind::Herdr,
+        &mut host,
+        &mut |_| {},
+    )
+    .expect("handle stale ctrl+w");
+
+    assert!(host.requests.is_empty(), "must not launch @codex blindly");
+    assert_eq!(
+        model.message(),
+        Some("review round changed elsewhere; check the page and press ctrl+w again")
+    );
+    let (_disp_id, _key, synced_on) = model.page_review_snapshot().expect("synced review round");
+    assert_eq!(synced_on, crate::domain::BlockOn::Agent("codex".into()));
+}
+
+#[test]
+fn review_launch_slot_is_shared_with_focused_project_preview() {
+    let temp = Temp::new("review-launch-preview", &["builder", "pi"]);
+    let mut domain = DomainState::new();
+    let id = domain
+        .create(
+            "preview review",
+            Some("notes".into()),
+            TaskScope::Project {
+                path: "/repos/preview".into(),
+            },
+            ProvenanceOrigin::Manual,
+            None,
+        )
+        .expect("create");
+    domain.assign(id, Some("builder".into())).expect("assign");
+    domain
+        .record_dispatch(
+            id,
+            crate::domain::Dispatch {
+                argv: vec!["true".into()],
+                worktree: temp.dir.to_string_lossy().into_owned(),
+                branch: "tsk/t1-preview-review".into(),
+                base: Some("main".into()),
+                base_ref: Some("refs/heads/main".into()),
+                base_commit: None,
+                base_remote: None,
+                host: crate::domain::AgentHost::Herdr,
+                session: "w9".into(),
+                at: std::time::SystemTime::UNIX_EPOCH,
+                cleaned: false,
+            },
+        )
+        .expect("dispatch");
+    domain
+        .review(
+            id,
+            crate::domain::ReviewDraft::from_input(
+                Some("done"),
+                &["tests".into()],
+                None,
+                crate::domain::BlockOn::Agent("pi".into()),
+            )
+            .expect("draft"),
+            "builder",
+        )
+        .expect("review");
+    temp.store.reload_merge_save(&mut domain).expect("save");
+    domain = temp.store.load().expect("reload");
+
+    let mut model = BoardModel::from_domain(&domain, None);
+    apply_intent(
+        &mut domain,
+        &mut model,
+        BoardIntent::SelectNavTab(crate::ui::queue::NavTab::Projects),
+        None,
+    )
+    .expect("projects overview");
+    // Open the project preview rail and open the review task page inside the right seat.
+    crate::app::tests::stage_right(&mut domain, &mut model, 2);
+    apply_intent(
+        &mut domain,
+        model.input_target_mut(),
+        BoardIntent::OpenTaskPage,
+        None,
+    )
+    .expect("open preview task page");
+    assert!(model.input_target_mut().page_review_open());
+
+    let mut host = ReviewLaunchTestHost {
+        held: Some(Vec::new()),
+        ..ReviewLaunchTestHost::default()
+    };
+    let mut recovery = SaveRecovery::new();
+    let mut named = Vec::new();
+
+    handle_board_intent_with_host(
+        &temp.store,
+        &mut domain,
+        &mut model,
+        BoardIntent::LaunchReviewer,
+        &mut recovery,
+        false,
+        HostKind::Herdr,
+        &mut host,
+        &mut |naming| named.push(naming),
+    )
+    .expect("launch from preview");
+    assert!(
+        model.input_target_mut().review_launch_running(),
+        "preview seat sees running launch"
+    );
+    assert!(
+        model.review_launch_running(),
+        "outer board sees running launch"
+    );
+    assert_eq!(host.requests.len(), 1);
+    assert_eq!(
+        model.input_target_mut().message(),
+        Some("launching @pi to review T1…")
+    );
+
+    // Pressing ctrl+w again from the preview seat refuses without spawning a duplicate.
+    handle_board_intent_with_host(
+        &temp.store,
+        &mut domain,
+        &mut model,
+        BoardIntent::LaunchReviewer,
+        &mut recovery,
+        false,
+        HostKind::Herdr,
+        &mut host,
+        &mut |naming| named.push(naming),
+    )
+    .expect("duplicate launch from preview");
+    assert_eq!(host.requests.len(), 1);
+    assert_eq!(
+        model.input_target_mut().message(),
+        Some("a reviewer launch is already running")
+    );
+
+    // Quitting the outer board waits while the preview-triggered launch runs.
+    let quit = handle_board_intent_with_host(
+        &temp.store,
+        &mut domain,
+        &mut model,
+        BoardIntent::Quit,
+        &mut recovery,
+        false,
+        HostKind::Herdr,
+        &mut host,
+        &mut |naming| named.push(naming),
+    )
+    .expect("quit");
+    assert!(!quit);
+    assert!(model
+        .message()
+        .is_some_and(|msg| msg.contains("reviewer launch is still running")));
+
+    let (req, job) = host.held.as_mut().unwrap().pop().expect("held job");
+    job.finish(Ok(dispatch::ReviewLaunch {
+        reviewer: req.reviewer,
+        label: "review-t1-pi".into(),
+        pane_id: "w9:p2".into(),
+        naming: None,
+        reused: false,
+        warning: None,
+    }));
+    super::board_background_step(
+        &temp.store,
+        &mut domain,
+        &mut model,
+        &mut recovery,
+        HostKind::Herdr,
+        &mut host,
+        &mut |naming| named.push(naming),
+    )
+    .expect("land launch");
+    assert!(!model.review_launch_running());
+    assert!(!model.input_target_mut().review_launch_running());
+    assert_eq!(
+        model.input_target_mut().message(),
+        Some("launched @pi to review T1 (review-t1-pi)")
+    );
+}

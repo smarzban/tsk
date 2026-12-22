@@ -88,6 +88,19 @@ pub(in crate::dispatch) fn restore_checked_aside(worktree: &Path) -> Result<(), 
     Ok(())
 }
 
+/// Whether a launcher file's `modified` time falls inside the pending-startup `window`
+/// (treating future timestamps from clock skew as pending so a fresh launch is never doubled).
+pub(in crate::dispatch) fn is_pending_mtime(
+    modified: std::time::SystemTime,
+    now: std::time::SystemTime,
+    window: Duration,
+) -> bool {
+    match now.duration_since(modified) {
+        Ok(age) => age < window,
+        Err(_) => true,
+    }
+}
+
 impl SystemDispatchHost {
     pub(super) fn pull_request_impl(&mut self, project: &Path, branch: &str) -> PrLookup {
         let noted = self
@@ -202,17 +215,65 @@ impl SystemDispatchHost {
                 _ => Ok(()),
             })
             .and_then(|()| crate::fsperm::create_private_file(&path))
-            .and_then(|mut file| std::io::Write::write_all(&mut file, script.as_bytes()));
+            .and_then(|mut file| {
+                let result = std::io::Write::write_all(&mut file, script.as_bytes());
+                if result.is_err() {
+                    drop(file);
+                    let _ = std::fs::remove_file(&path);
+                }
+                result
+            });
         #[cfg(not(unix))]
-        let written =
-            std::fs::create_dir_all(directory).and_then(|()| std::fs::write(&path, script));
+        let written = std::fs::create_dir_all(directory).and_then(|()| {
+            let result = std::fs::write(&path, script);
+            if result.is_err() {
+                let _ = std::fs::remove_file(&path);
+            }
+            result
+        });
         written.map_err(|error| format!("could not write {}: {error}", path.display()))?;
         Ok(path)
     }
 
+    pub(super) fn launcher_pending_impl(&self, workspace_id: &str) -> bool {
+        let Ok(path) = self.launcher_file(workspace_id) else {
+            return false;
+        };
+        let Ok(modified) = std::fs::metadata(&path).and_then(|meta| meta.modified()) else {
+            return false;
+        };
+        is_pending_mtime(
+            modified,
+            std::time::SystemTime::now(),
+            super::super::review::LAUNCHER_PENDING_WINDOW,
+        )
+    }
+
     pub(super) fn remove_launcher_impl(&mut self, workspace_id: &str) {
         if let Ok(path) = self.launcher_file(workspace_id) {
-            let _ = std::fs::remove_file(path);
+            let directory = path.parent().map(Path::to_path_buf);
+            let _ = std::fs::remove_file(&path);
+            if !workspace_id.starts_with("review-") {
+                if let Some(directory) = directory {
+                    let prefix = format!(
+                        "{}--",
+                        super::super::launcher::launcher_stem(&format!("review-{workspace_id}"))
+                    );
+                    if let Ok(entries) = std::fs::read_dir(directory) {
+                        for entry in entries.flatten() {
+                            let name = entry.file_name();
+                            let Some(name) = name.to_str() else {
+                                continue;
+                            };
+                            if name.starts_with(&prefix)
+                                && (name.ends_with(".sh") || name.ends_with(".ps1"))
+                            {
+                                let _ = std::fs::remove_file(entry.path());
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 
