@@ -18,22 +18,44 @@ use super::{
     AgentNaming, DispatchError, DispatchHost, HostKind, HostPlatform, RootPaneError,
 };
 
-/// The pane or block label given to a launched reviewer: `review-t<number>-<reviewer>`.
+/// The pane or block label given to a launched reviewer, e.g. `review-t12-pi`.
+/// Applies the same sanitization and 32-character cap as [`agent_name`] so Herdr's pane label
+/// and detached `herdr agent rename` name match and stay valid for dotted or long profiles.
 /// Never matches [`super::rex::is_agent_label`] (`t<digits>-<profile>`).
 pub fn review_label(number: u64, reviewer: &str) -> String {
-    format!("review-t{number}-{reviewer}")
+    const MAX: usize = 32;
+    let prefix = format!("review-t{number}-");
+    let room = MAX.saturating_sub(prefix.len());
+    let profile: String = reviewer.replace('.', "-").chars().take(room).collect();
+    let trimmed = profile.trim_end_matches('-');
+    if trimmed.is_empty() {
+        prefix.trim_end_matches('-').to_string()
+    } else {
+        format!("{prefix}{trimmed}")
+    }
 }
 
-/// Whether `label` has the shape [`review_label`] produces: `review-t<digits>-<non-empty>`.
+/// Whether `label` has the shape [`review_label`] produces: `review-t<digits>-<non-empty>` or
+/// `review-t<digits>` (when the number fills the 32-character cap).
 pub fn is_review_label(label: &str) -> bool {
-    label
-        .strip_prefix("review-t")
-        .and_then(|rest| rest.split_once('-'))
-        .is_some_and(|(number, profile)| {
+    let Some(rest) = label.strip_prefix("review-t") else {
+        return false;
+    };
+    match rest.split_once('-') {
+        Some((number, profile)) => {
             !number.is_empty()
                 && number.bytes().all(|byte| byte.is_ascii_digit())
                 && !profile.is_empty()
-        })
+        }
+        None => !rest.is_empty() && rest.bytes().all(|byte| byte.is_ascii_digit()),
+    }
+}
+
+/// Launcher key for a reviewer launch: double-hyphen delimiter separates `session` from
+/// `reviewer` so cleanup of `session` removes its review launchers without matching `w10` when
+/// cleaning `w1`.
+pub(super) fn review_launcher_key(session: &str, reviewer: &str) -> String {
+    format!("review-{session}--{reviewer}")
 }
 
 /// Built-in prompt template for a launched reviewer.
@@ -68,6 +90,9 @@ pub enum ReviewPaneState {
     Shell { cwd: Option<PathBuf> },
     /// The pane's previous command exited and left the block open (Rex).
     Exited,
+    /// The pane is open, but the host cannot confirm whether it holds a bare shell (Herdr on
+    /// Windows ConPTY lacks POSIX process groups).
+    Unconfirmed,
 }
 
 /// An existing labelled reviewer pane or block found in the task's workspace or tab.
@@ -142,6 +167,7 @@ pub enum ReviewLaunchError {
     NotInReview,
     NotAnAgent(String),
     UnknownAgent(String),
+    SameAsBuilder(String),
     NoHost,
     NotDispatched,
     Cleaned,
@@ -149,6 +175,7 @@ pub enum ReviewLaunchError {
     WorktreeMissing(String),
     WorkspaceGone(String),
     AlreadyRunning(String),
+    CloseToRelaunch(String),
     PaneMoved(String),
     UnsupportedPlatform(String),
     UnsafeStateDir(String),
@@ -167,6 +194,11 @@ impl ReviewLaunchError {
                 format!("T{number} is waiting on {label}, not an agent profile")
             }
             Self::UnknownAgent(name) => format!("unknown agent profile {name}"),
+            Self::SameAsBuilder(name) => {
+                format!(
+                    "T{number} was built by @{name}; set waiting on to another agent profile to review it"
+                )
+            }
             Self::NoHost => "launching a reviewer works inside Herdr or Rex".to_string(),
             Self::NotDispatched => format!("T{number} has no dispatch worktree yet"),
             Self::Cleaned => format!("T{number}'s worktree was cleaned up"),
@@ -174,6 +206,9 @@ impl ReviewLaunchError {
             Self::WorktreeMissing(path) => format!("T{number}'s worktree {path} is missing"),
             Self::WorkspaceGone(reason) => reason.clone(),
             Self::AlreadyRunning(label) => format!("reviewer {label} is already running"),
+            Self::CloseToRelaunch(label) => {
+                format!("reviewer pane {label} is still open; close it to relaunch")
+            }
             Self::PaneMoved(label) => {
                 format!(
                     "reviewer pane {label} is not in the worktree (or its cwd is unknown); close it to relaunch"
@@ -255,6 +290,9 @@ pub fn check_review_launch(
     let Some(profile) = profiles.get(reviewer) else {
         return Err(ReviewLaunchError::UnknownAgent(reviewer.clone()));
     };
+    if task.agent_assignee() == Some(reviewer.as_str()) {
+        return Err(ReviewLaunchError::SameAsBuilder(reviewer.clone()));
+    }
     if !host_kind.is_hosted() {
         return Err(ReviewLaunchError::NoHost);
     }
@@ -312,7 +350,7 @@ pub fn launch_reviewer_with_host(
     }
     let platform = host.platform();
     let label = review_label(eligible.number, &eligible.reviewer);
-    let launcher_key = format!("review-{}-{}", eligible.record.session, eligible.reviewer);
+    let launcher_key = review_launcher_key(&eligible.record.session, &eligible.reviewer);
     let base = review_base(&eligible.record);
     let steps = rendered_steps(task);
     let template = review_prompt_template(base.is_some());
@@ -373,6 +411,10 @@ pub fn launch_reviewer_with_host(
             state: ReviewPaneState::Busy,
             ..
         }) => Err(ReviewLaunchError::AlreadyRunning(label)),
+        Some(ReviewPane {
+            state: ReviewPaneState::Unconfirmed,
+            ..
+        }) => Err(ReviewLaunchError::CloseToRelaunch(label)),
         Some(ReviewPane {
             pane_id,
             state: ReviewPaneState::Shell { cwd },

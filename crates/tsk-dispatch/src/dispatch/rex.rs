@@ -329,6 +329,17 @@ pub fn review_block(
     workspace_id: &str,
     label: &str,
 ) -> Result<Option<ReviewPane>, RootPaneError> {
+    review_block_once(program, workspace_id, label, false)
+}
+
+/// [`review_block`]. A reviewer block found and then gone before its program is read may have
+/// moved with its tab: look up the workspace again, once, and read it where it is.
+fn review_block_once(
+    program: &Path,
+    workspace_id: &str,
+    label: &str,
+    again: bool,
+) -> Result<Option<ReviewPane>, RootPaneError> {
     if workspace_id.starts_with(PENDING_PREFIX) {
         return Err(RootPaneError::WorkspaceGone(format!(
             "rex tab for {workspace_id} never opened"
@@ -348,7 +359,18 @@ pub fn review_block(
     };
     let pane = pane_id(&session, block_id);
     let state = match pane_program(program, &pane) {
-        Err(RootPaneError::WorkspaceGone(_)) => return Ok(None),
+        Err(RootPaneError::WorkspaceGone(reason)) => {
+            if !workspace_exists(program, workspace_id).map_err(RootPaneError::Failed)? {
+                return Err(RootPaneError::WorkspaceGone(reason));
+            }
+            if again {
+                return Err(RootPaneError::Failed(format!(
+                    "rex {} {workspace_id} moved while tsk read it; try again",
+                    noun(workspace_id)
+                )));
+            }
+            return review_block_once(program, workspace_id, label, true);
+        }
         Err(error) => return Err(error),
         Ok(BlockProgram::Busy { .. }) => ReviewPaneState::Busy,
         Ok(BlockProgram::Exited) => ReviewPaneState::Exited,

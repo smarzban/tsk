@@ -141,9 +141,60 @@ pub(in crate::dispatch) fn herdr_review_pane_entry(
     Some((pane_id, has_agent, cwd))
 }
 
+/// Error when [`herdr_agent_pane_labelled`] finds no builder pane: calls out a workspace left
+/// holding only reviewer panes so the maintainer knows to close them before relaunching.
+pub(in crate::dispatch) fn herdr_missing_builder_pane(
+    list: &Value,
+    workspace_id: &str,
+) -> RootPaneError {
+    let only_reviewers = list
+        .pointer("/result/panes")
+        .and_then(Value::as_array)
+        .is_some_and(|panes| {
+            !panes.is_empty()
+                && panes.iter().all(|pane| {
+                    pane.get("label")
+                        .and_then(Value::as_str)
+                        .is_some_and(super::super::review::is_review_label)
+                })
+        });
+    if only_reviewers {
+        RootPaneError::Failed(format!(
+            "herdr workspace {workspace_id} has only a reviewer pane left; close it to relaunch"
+        ))
+    } else {
+        RootPaneError::Failed(format!("herdr workspace {workspace_id} has no root pane"))
+    }
+}
+
+/// Classify a labelled Herdr reviewer pane. On Windows ConPTY, `pane process-info` lacks POSIX
+/// process groups and reports `foreground_process_group_id == shell_pid` even with a child
+/// running, so an agentless pane stays [`ReviewPaneState::Unconfirmed`] rather than risking
+/// typing into a live process.
+pub(in crate::dispatch) fn herdr_review_pane_state(
+    has_agent: bool,
+    shell_confirmed: bool,
+    cwd: Option<PathBuf>,
+    windows: bool,
+) -> super::super::review::ReviewPaneState {
+    use super::super::review::ReviewPaneState;
+    if has_agent {
+        ReviewPaneState::Busy
+    } else if windows {
+        ReviewPaneState::Unconfirmed
+    } else if shell_confirmed {
+        ReviewPaneState::Shell { cwd }
+    } else {
+        ReviewPaneState::Busy
+    }
+}
+
 /// Whether a `herdr pane process-info` answer positively confirms a bare shell is in the
-/// foreground (`foreground_process_group_id == shell_pid`, both present). Unreadable or missing
-/// fields return `false` so callers treat the pane conservatively as busy.
+/// foreground on Unix/POSIX (`foreground_process_group_id == shell_pid`, both present).
+///
+/// Unix/POSIX only: Windows ConPTY lacks POSIX process groups and reports equality even while
+/// an unrecognized child runs. Unreadable or missing fields return `false` so callers treat
+/// the pane conservatively as busy.
 pub(in crate::dispatch) fn herdr_process_info_is_shell(value: &Value) -> bool {
     let Some(info) = value.pointer("/result/process_info") else {
         return false;

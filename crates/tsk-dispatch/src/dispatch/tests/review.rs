@@ -262,13 +262,41 @@ fn review_task(worktree: &Path, host: AgentHost, on: BlockOn) -> Task {
 #[test]
 fn review_labels_never_collide_with_builder_labels() {
     assert_eq!(review_label(12, "pi"), "review-t12-pi");
+    assert_eq!(
+        review_label(12, "review.strict"),
+        "review-t12-review-strict"
+    );
     assert!(is_review_label("review-t12-pi"));
     assert!(is_review_label("review-t1234-review-strict"));
+    assert!(is_review_label("review-t12"));
     assert!(!is_review_label("t12-pi"));
     assert!(!is_review_label("review-t-pi"));
     assert!(!is_review_label("review-t12-"));
     assert!(!is_review_label("review-tx-pi"));
     assert!(!rex::is_agent_label("review-t12-pi"));
+    assert!(!rex::is_agent_label("review-t12"));
+
+    // Dotted and over-32-character profiles stay valid, <= 32 chars, without `.` or trailing `-`.
+    for (num, name) in [
+        (12, "review.strict"),
+        (12, "very.long.reviewer.profile.name.exceeding.cap"),
+        (12, "12345678901234567890.extra"),
+        (12, "...---..."),
+        (u64::MAX, "pi"),
+        (u64::MAX, "..."),
+    ] {
+        let label = review_label(num, name);
+        assert!(label.len() <= 32, "{num} {name} -> {label:?}");
+        assert!(!label.contains('.'), "{num} {name} -> {label:?}");
+        assert!(!label.ends_with('-'), "{num} {name} -> {label:?}");
+        assert!(is_review_label(&label), "{num} {name} -> {label:?}");
+        assert!(!rex::is_agent_label(&label), "{num} {name} -> {label:?}");
+    }
+    assert_eq!(
+        review_label(12, "12345678901234567890.extra"),
+        "review-t12-12345678901234567890"
+    );
+    assert_eq!(review_label(12, "...---..."), "review-t12");
 }
 
 #[test]
@@ -309,7 +337,7 @@ MY_FLAG = "1"
     assert_eq!(host.order, ["open", "write", "run"]);
     assert_eq!(host.opened[0].builder_agent.as_deref(), Some("t1-claude"));
     assert_eq!(host.opened[0].command, None);
-    assert_eq!(host.launchers[0].0, "review-w9-pi");
+    assert_eq!(host.launchers[0].0, "review-w9--pi");
     let script = &host.launchers[0].1;
     assert!(script.contains("export 'TSK_AGENT'='pi'"), "{script}");
     assert!(script.contains("export 'MY_FLAG'='1'"), "{script}");
@@ -362,7 +390,7 @@ prompt = "AGENT BUILDER PROMPT"
         host.runs[0],
         (
             "w9:p2".into(),
-            "/bin/sh \"/tsk/launchers/dispatch-review-w9-pi.sh\"".into()
+            "/bin/sh \"/tsk/launchers/dispatch-review-w9--pi.sh\"".into()
         )
     );
 }
@@ -451,7 +479,7 @@ fn herdr_windows_validates_and_launches_powershell_script() {
     assert!(
         host.runs[0]
             .1
-            .starts_with("C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"C:/Users/Some One/tsk/launchers/dispatch-review-w9-pi.ps1\""),
+            .starts_with("C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe -NoProfile -ExecutionPolicy Bypass -File \"C:/Users/Some One/tsk/launchers/dispatch-review-w9--pi.ps1\""),
         "{}",
         host.runs[0].1
     );
@@ -478,7 +506,7 @@ fn rex_unix_and_windows_handle_new_reuse_exited_busy_and_moved_panes() {
         host.opened[0].command,
         Some(vec![
             "/bin/sh".into(),
-            "/tsk/launchers/dispatch-review-session_s1_window_w1-pi.sh".into(),
+            "/tsk/launchers/dispatch-review-session_s1_window_w1--pi.sh".into(),
         ])
     );
 
@@ -511,7 +539,7 @@ fn rex_unix_and_windows_handle_new_reuse_exited_busy_and_moved_panes() {
             "-ExecutionPolicy".into(),
             "Bypass".into(),
             "-File".into(),
-            r"C:\Users\Some One\tsk\launchers\dispatch-review-session_s1_window_w1-pi.ps1".into(),
+            r"C:\Users\Some One\tsk\launchers\dispatch-review-session_s1_window_w1--pi.ps1".into(),
         ])
     );
 
@@ -585,6 +613,36 @@ fn rex_unix_and_windows_handle_new_reuse_exited_busy_and_moved_panes() {
         assert!(moved.launchers.is_empty() && moved.runs.is_empty());
     }
 
+    let herdr_task = review_task(wt.path(), AgentHost::Herdr, BlockOn::Agent("pi".into()));
+    let mut unconfirmed = ReviewHost {
+        existing_pane: Some(Ok(Some(ReviewPane {
+            pane_id: "w9:p2".into(),
+            state: ReviewPaneState::Unconfirmed,
+        }))),
+        ..ReviewHost::default()
+    };
+    let err = launch_reviewer_with_host(
+        &herdr_task,
+        &profs,
+        false,
+        HostKind::Herdr,
+        &mut unconfirmed,
+    )
+    .expect_err("unconfirmed pane");
+    assert_eq!(
+        err,
+        ReviewLaunchError::CloseToRelaunch("review-t1-pi".into())
+    );
+    assert_eq!(
+        err.message(1),
+        "reviewer pane review-t1-pi is still open; close it to relaunch"
+    );
+    assert!(
+        unconfirmed.opened.is_empty()
+            && unconfirmed.launchers.is_empty()
+            && unconfirmed.runs.is_empty()
+    );
+
     // Windows worktree cwd normalization.
     assert!(same_worktree_dir_on(
         Path::new(r"\\?\C:\Users\Dev\wt"),
@@ -657,6 +715,20 @@ fn all_eligibility_refusals_fire_before_host_calls() {
         ReviewLaunchError::UnknownAgent("missing".into())
     );
 
+    let mut same_as_builder = base.clone();
+    same_as_builder.block.as_mut().expect("block").on = BlockOn::Agent("claude".into());
+    let mut profs_with_claude = profiles(
+        "[agent.pi]\ncommand = [\"pi\"]\n[agent.claude]\ncommand = [\"claude\"]\n[agent.badenv]\ncommand = [\"pi\"]\n[agent.badenv.env]\n\"BAD-KEY\" = \"1\"\n",
+    );
+    let err = check_review_launch(&same_as_builder, &profs_with_claude, false, HostKind::Herdr)
+        .unwrap_err();
+    assert_eq!(err, ReviewLaunchError::SameAsBuilder("claude".into()));
+    assert_eq!(
+        err.message(1),
+        "T1 was built by @claude; set waiting on to another agent profile to review it"
+    );
+    let _ = &mut profs_with_claude;
+
     assert_eq!(
         check_review_launch(&base, &profs, false, HostKind::Standalone).unwrap_err(),
         ReviewLaunchError::NoHost
@@ -724,7 +796,7 @@ fn failures_roll_back_only_newly_opened_panes_and_remove_launchers() {
         launch_reviewer_with_host(&herdr_task, &profs, false, HostKind::Herdr, &mut host).is_err()
     );
     assert_eq!(host.closed_panes, ["w9:p2"]);
-    assert_eq!(host.removed_launchers, ["review-w9-pi"]);
+    assert_eq!(host.removed_launchers, ["review-w9--pi"]);
 
     // Herdr new pane: run failure closes the new pane and removes launcher.
     let mut host = ReviewHost {
@@ -735,7 +807,7 @@ fn failures_roll_back_only_newly_opened_panes_and_remove_launchers() {
         launch_reviewer_with_host(&herdr_task, &profs, false, HostKind::Herdr, &mut host).is_err()
     );
     assert_eq!(host.closed_panes, ["w9:p2"]);
-    assert_eq!(host.removed_launchers, ["review-w9-pi"]);
+    assert_eq!(host.removed_launchers, ["review-w9--pi"]);
 
     // Herdr reused shell pane: run failure leaves the pane open and removes launcher.
     let mut host = ReviewHost {
@@ -752,7 +824,7 @@ fn failures_roll_back_only_newly_opened_panes_and_remove_launchers() {
         launch_reviewer_with_host(&herdr_task, &profs, false, HostKind::Herdr, &mut host).is_err()
     );
     assert!(host.closed_panes.is_empty());
-    assert_eq!(host.removed_launchers, ["review-w9-pi"]);
+    assert_eq!(host.removed_launchers, ["review-w9--pi"]);
 
     // Rex new pane: open failure removes launcher and closes nothing.
     let mut host = ReviewHost {
@@ -762,7 +834,7 @@ fn failures_roll_back_only_newly_opened_panes_and_remove_launchers() {
     };
     assert!(launch_reviewer_with_host(&rex_task, &profs, false, HostKind::Rex, &mut host).is_err());
     assert!(host.closed_panes.is_empty());
-    assert_eq!(host.removed_launchers, ["review-session:s1/window:w1-pi"]);
+    assert_eq!(host.removed_launchers, ["review-session:s1/window:w1--pi"]);
 
     // Rex exited pane: replace failure removes launcher and closes nothing.
     let mut host = ReviewHost {
@@ -776,7 +848,7 @@ fn failures_roll_back_only_newly_opened_panes_and_remove_launchers() {
     };
     assert!(launch_reviewer_with_host(&rex_task, &profs, false, HostKind::Rex, &mut host).is_err());
     assert!(host.closed_panes.is_empty());
-    assert_eq!(host.removed_launchers, ["review-session:s1/window:w1-pi"]);
+    assert_eq!(host.removed_launchers, ["review-session:s1/window:w1--pi"]);
 }
 
 #[cfg(unix)]
@@ -857,4 +929,127 @@ esac
         calls.contains(r#"block.close {"block_id":"block:r","session_id":"session:s1"}"#),
         "{calls}"
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn rex_review_block_retries_when_tab_moves_or_reviewer_block_closes() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let write_stub = |dir: &Path, body: &str| {
+        let stub = dir.join("rex");
+        fs::write(&stub, body).expect("write stub");
+        let mut perms = fs::metadata(&stub).expect("meta").permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&stub, perms).expect("chmod");
+        stub
+    };
+
+    // (a) Tab moves from session:s1 to session:s2 between `block ls` and `block call`.
+    let moved_dir = TempDir::new("rex-review-moved");
+    let moved_stub = write_stub(
+        moved_dir.path(),
+        &format!(
+            r#"#!/bin/sh
+case "$1 $2" in
+  "window ls")
+    if [ "$4" = "session:s1" ]; then
+      if [ -e "{dir}/moved" ]; then
+        echo '{{"windows":[]}}'
+      else
+        echo '{{"windows":[{{"window_id":"window:w1"}}]}}'
+      fi
+    else
+      echo '{{"windows":[{{"window_id":"window:w1"}}]}}'
+    fi
+    ;;
+  "block ls")
+    if [ "$4" = "session:s1" ]; then
+      echo '{{"blocks":[{{"block_id":"block:b","window_id":"window:w1","label":"t1-claude"}},{{"block_id":"block:r","window_id":"window:w1","label":"review-t1-pi"}}]}}'
+    else
+      echo '{{"blocks":[{{"block_id":"block:b2","window_id":"window:w1","label":"t1-claude"}},{{"block_id":"block:r2","window_id":"window:w1","label":"review-t1-pi"}}]}}'
+    fi
+    ;;
+  "block call")
+    if [ "$4" = "session:s1" ]; then
+      touch "{dir}/moved"
+      echo "block not found" >&2
+      exit 3
+    else
+      echo '{{"foreground":{{"pid":42,"name":"pi","cwd":"/wt"}}}}'
+    fi
+    ;;
+  "api call")
+    if [ "$3" = "target.resolve" ]; then
+      echo '{{"results":[{{"query":"window:w1","status":"resolved","target":{{"kind":"window","session_id":"session:s2","window_id":"window:w1"}}}}]}}'
+    fi
+    ;;
+esac
+"#,
+            dir = moved_dir.path().display()
+        ),
+    );
+    assert_eq!(
+        rex::review_block(&moved_stub, "session:s1/window:w1", "review-t1-pi").expect("moved"),
+        Some(ReviewPane {
+            pane_id: "session:s2/block:r2".into(),
+            state: ReviewPaneState::Busy,
+        })
+    );
+
+    // (b) Reviewer block closes while its tab stays open -> retry returns Ok(None).
+    let closed_dir = TempDir::new("rex-review-closed");
+    let closed_stub = write_stub(
+        closed_dir.path(),
+        &format!(
+            r#"#!/bin/sh
+case "$1 $2" in
+  "window ls")
+    echo '{{"windows":[{{"window_id":"window:w1"}}]}}'
+    ;;
+  "block ls")
+    if [ -e "{dir}/closed" ]; then
+      echo '{{"blocks":[{{"block_id":"block:b","window_id":"window:w1","label":"t1-claude"}}]}}'
+    else
+      echo '{{"blocks":[{{"block_id":"block:b","window_id":"window:w1","label":"t1-claude"}},{{"block_id":"block:r","window_id":"window:w1","label":"review-t1-pi"}}]}}'
+    fi
+    ;;
+  "block call")
+    touch "{dir}/closed"
+    echo "block not found" >&2
+    exit 3
+    ;;
+esac
+"#,
+            dir = closed_dir.path().display()
+        ),
+    );
+    assert_eq!(
+        rex::review_block(&closed_stub, "session:s1/window:w1", "review-t1-pi").expect("closed"),
+        None
+    );
+}
+
+#[test]
+fn remove_launcher_cleans_session_review_scripts_without_touching_prefix_neighbors() {
+    let dir = TempDir::new("rm-review-launchers");
+    let launchers = dir.path().join("launchers");
+    fs::create_dir_all(&launchers).expect("mkdir");
+    let mut host = super::super::SystemDispatchHost::in_state_dir(dir.path());
+    let main = host.launcher_path("w1").expect("main path");
+    let rev_sh = launchers.join("dispatch-review-w1--pi.sh");
+    let rev_ps1 = launchers.join("dispatch-review-w1--codex.ps1");
+    let neighbor = launchers.join("dispatch-review-w10--pi.sh");
+    let neighbor_main = host.launcher_path("w10").expect("neighbor main");
+    for path in [&main, &rev_sh, &rev_ps1, &neighbor, &neighbor_main] {
+        fs::write(path, "script").expect("write");
+    }
+
+    host.remove_launcher("w1");
+
+    assert!(!main.exists(), "builder launcher removed");
+    assert!(!rev_sh.exists(), "matching .sh review launcher removed");
+    assert!(!rev_ps1.exists(), "matching .ps1 review launcher removed");
+    assert!(neighbor.exists(), "w10 review launcher kept");
+    assert!(neighbor_main.exists(), "w10 builder launcher kept");
 }

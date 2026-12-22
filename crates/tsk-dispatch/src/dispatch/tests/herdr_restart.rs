@@ -298,6 +298,67 @@ mod herdr_restart_tests {
     }
 
     #[test]
+    fn herdr_review_pane_state_never_reuses_a_windows_pane_on_a_guess() {
+        use super::super::super::review::ReviewPaneState;
+        use super::super::super::system::herdr::herdr_review_pane_state;
+
+        let cwd = Some(PathBuf::from("/w"));
+        // Unix: agent -> Busy; confirmed shell -> Shell { cwd }; unconfirmed -> Busy.
+        assert_eq!(
+            herdr_review_pane_state(true, false, cwd.clone(), false),
+            ReviewPaneState::Busy
+        );
+        assert_eq!(
+            herdr_review_pane_state(true, true, cwd.clone(), false),
+            ReviewPaneState::Busy
+        );
+        assert_eq!(
+            herdr_review_pane_state(false, true, cwd.clone(), false),
+            ReviewPaneState::Shell { cwd: cwd.clone() }
+        );
+        assert_eq!(
+            herdr_review_pane_state(false, false, cwd.clone(), false),
+            ReviewPaneState::Busy
+        );
+
+        // Windows: agent -> Busy; no agent -> Unconfirmed regardless of process-info result.
+        assert_eq!(
+            herdr_review_pane_state(true, false, cwd.clone(), true),
+            ReviewPaneState::Busy
+        );
+        assert_eq!(
+            herdr_review_pane_state(false, true, cwd.clone(), true),
+            ReviewPaneState::Unconfirmed
+        );
+        assert_eq!(
+            herdr_review_pane_state(false, false, None, true),
+            ReviewPaneState::Unconfirmed
+        );
+    }
+
+    #[test]
+    fn herdr_missing_builder_pane_distinguishes_empty_and_reviewer_only_workspaces() {
+        use super::super::super::system::herdr::herdr_missing_builder_pane;
+
+        let empty = serde_json::json!({"result": {"panes": []}});
+        assert_eq!(
+            herdr_missing_builder_pane(&empty, "w1"),
+            RootPaneError::Failed("herdr workspace w1 has no root pane".into())
+        );
+
+        let only_reviewer = serde_json::json!({"result": {"panes": [
+            {"pane_id": "w1:p2", "label": "review-t12-pi"},
+            {"pane_id": "w1:p3", "label": "review-t12"},
+        ]}});
+        assert_eq!(
+            herdr_missing_builder_pane(&only_reviewer, "w1"),
+            RootPaneError::Failed(
+                "herdr workspace w1 has only a reviewer pane left; close it to relaunch".into()
+            )
+        );
+    }
+
+    #[test]
     fn an_unnamed_agent_in_its_labelled_pane_inside_the_worktree_is_named_again_then_sent() {
         let scratch = Scratch::new();
         let task = dispatched(&scratch.worktree(), AgentHost::Herdr);

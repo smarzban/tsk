@@ -212,7 +212,29 @@ impl SystemDispatchHost {
 
     pub(super) fn remove_launcher_impl(&mut self, workspace_id: &str) {
         if let Ok(path) = self.launcher_file(workspace_id) {
-            let _ = std::fs::remove_file(path);
+            let directory = path.parent().map(Path::to_path_buf);
+            let _ = std::fs::remove_file(&path);
+            if !workspace_id.starts_with("review-") {
+                if let Some(directory) = directory {
+                    let prefix = format!(
+                        "{}--",
+                        super::super::launcher::launcher_stem(&format!("review-{workspace_id}"))
+                    );
+                    if let Ok(entries) = std::fs::read_dir(directory) {
+                        for entry in entries.flatten() {
+                            let name = entry.file_name();
+                            let Some(name) = name.to_str() else {
+                                continue;
+                            };
+                            if name.starts_with(&prefix)
+                                && (name.ends_with(".sh") || name.ends_with(".ps1"))
+                            {
+                                let _ = std::fs::remove_file(entry.path());
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 

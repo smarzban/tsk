@@ -4,7 +4,7 @@ use std::io;
 
 use crate::agents::AgentProfiles;
 use crate::dispatch::{self, DispatchHost, HostKind, ReviewLaunchRequest};
-use crate::domain::{DomainState, TaskScope};
+use crate::domain::TaskScope;
 use crate::store::TaskStore;
 use crate::ui::board::{BoardModel, ReviewLaunchRun};
 
@@ -103,8 +103,3 @@ pub(in crate::app) fn land_review_launch(
         }
     }
 }
-
-/// Unused helper guard: kept so the domain state contract (no store mutation) is explicit at
-/// the call site.
-#[allow(dead_code)]
-fn _never_mutates(_domain: &DomainState) {}

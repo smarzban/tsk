@@ -2203,3 +2203,177 @@ fn review_footer_hint_and_ctrl_w_routing_match_eligibility() {
         Some(BoardIntent::EditDeleteWordLeft)
     );
 }
+
+#[test]
+fn review_footer_hides_ctrl_w_and_refuses_when_waiting_on_the_builder() {
+    let temp = Temp::new("review-same-as-builder", &["builder"]);
+    let (mut domain, mut model, _id) = dispatched_review_page(
+        &temp,
+        crate::domain::BlockOn::Agent("builder".into()),
+        false,
+    );
+    let (screen, _) = board_screen(&model, 100, 24);
+    assert!(!screen.contains("ctrl+w launch"), "{screen}");
+
+    let intent = board_keyboard_intent(
+        &model,
+        model.input_mode(),
+        KeyEvent::new(KeyCode::Char('w'), KeyModifiers::CONTROL),
+    );
+    assert_eq!(intent, Some(BoardIntent::LaunchReviewer));
+    let mut host = ReviewLaunchTestHost::default();
+    let mut recovery = SaveRecovery::new();
+    handle_board_intent_with_host(
+        &temp.store,
+        &mut domain,
+        &mut model,
+        intent.expect("intent"),
+        &mut recovery,
+        false,
+        HostKind::Herdr,
+        &mut host,
+        &mut |_| {},
+    )
+    .expect("refuse");
+    assert!(host.requests.is_empty());
+    assert_eq!(
+        model.message(),
+        Some("T1 was built by @builder; set waiting on to another agent profile to review it")
+    );
+}
+
+#[test]
+fn empty_send_back_allows_reviewer_findings_and_skips_builder_or_deleted_replies() {
+    let temp = Temp::new("review-send-back-findings", &["builder", "pi"]);
+    let (mut domain, mut model, ids) = board(&temp, &["builder-only", "reviewer-left"]);
+    for id in ids.iter().copied() {
+        domain.assign(id, Some("builder".into())).expect("assign");
+    }
+    temp.store.reload_merge_save(&mut domain).expect("save");
+    let mut host = fake_host(&temp);
+
+    // Only builder reply, deleted owner reply, and already-sent owner reply -> still refused.
+    review_page(&temp, &mut domain, &mut model, ids[0], &["tests pass"]);
+    domain
+        .reply(ids[0], "my own builder note", "builder")
+        .expect("builder reply");
+    temp.store.reload_merge_save(&mut domain).expect("save");
+    domain
+        .reply(ids[0], "removed note", crate::domain::OWNER)
+        .expect("owner reply");
+    temp.store.reload_merge_save(&mut domain).expect("save");
+    domain.delete_reply(ids[0], 1).expect("delete");
+    temp.store.reload_merge_save(&mut domain).expect("save");
+    domain
+        .reply(ids[0], "old note", crate::domain::OWNER)
+        .expect("sent owner reply");
+    temp.store.reload_merge_save(&mut domain).expect("save");
+    let key = domain
+        .get(ids[0])
+        .expect("task")
+        .block
+        .as_ref()
+        .expect("block")
+        .key();
+    assert!(domain
+        .mark_reply_sent(ids[0], &key, 2, "old note")
+        .expect("mark sent"));
+    temp.store.reload_merge_save(&mut domain).expect("save");
+    model.sync_from_domain(&domain);
+    apply_intent(&mut domain, &mut model, BoardIntent::BeginReply, None).expect("r");
+    handle(
+        &temp,
+        &mut domain,
+        &mut model,
+        BoardIntent::ReplySaveUnblock,
+        &mut host,
+    );
+    assert_eq!(model.reply_draft(), Some(""), "the box stays");
+    let (screen, _) = board_screen(&model, 100, 30);
+    assert!(
+        screen.contains(crate::ui::board::NOTHING_TO_SEND_BACK),
+        "{screen}"
+    );
+    assert_eq!(
+        temp.store
+            .load()
+            .expect("reload")
+            .get(ids[0])
+            .expect("task")
+            .status,
+        HumanStatus::Review
+    );
+
+    // Reviewer finding with no owner feedback and no failed check -> sends back.
+    apply_intent(&mut domain, &mut model, BoardIntent::CloseLayer, None).expect("esc");
+    review_page(&temp, &mut domain, &mut model, ids[1], &["tests pass"]);
+    domain
+        .reply(ids[1], "src/lib.rs:10 misses empty case", "pi")
+        .expect("reviewer finding");
+    temp.store.reload_merge_save(&mut domain).expect("save");
+    model.sync_from_domain(&domain);
+    apply_intent(&mut domain, &mut model, BoardIntent::BeginReply, None).expect("r");
+    handle(
+        &temp,
+        &mut domain,
+        &mut model,
+        BoardIntent::ReplySaveUnblock,
+        &mut host,
+    );
+    assert_eq!(
+        temp.store
+            .load()
+            .expect("reload")
+            .get(ids[1])
+            .expect("task")
+            .status,
+        HumanStatus::Started
+    );
+}
+
+#[test]
+fn ctrl_w_launches_reviewer_in_wide_split() {
+    let temp = Temp::new("review-launch-wide-split", &["builder", "pi"]);
+    let (mut domain, mut model, _id) =
+        dispatched_review_page(&temp, crate::domain::BlockOn::Agent("pi".into()), false);
+    // From FullTask, one StageLeft enters Rail (board rail + focused task page at 120 cols).
+    apply_intent(&mut domain, &mut model, BoardIntent::StageLeft, None).expect("rail");
+    let (screen, _) = board_screen(&model, 120, 30);
+    assert_eq!(model.wide_stage(), crate::ui::tier::WideStage::Rail);
+    assert_eq!(model.input_mode(), BoardInputMode::TaskPage);
+    assert!(screen.contains("ctrl+w launch @pi"), "{screen}");
+    assert!(screen.contains("ship feature"), "{screen}");
+
+    let intent = board_keyboard_intent(
+        &model,
+        model.input_mode(),
+        KeyEvent::new(KeyCode::Char('w'), KeyModifiers::CONTROL),
+    );
+    assert_eq!(intent, Some(BoardIntent::LaunchReviewer));
+    let mut host = ReviewLaunchTestHost::default();
+    let mut recovery = SaveRecovery::new();
+    let mut named = Vec::new();
+    handle_board_intent_with_host(
+        &temp.store,
+        &mut domain,
+        &mut model,
+        intent.expect("intent"),
+        &mut recovery,
+        false,
+        HostKind::Herdr,
+        &mut host,
+        &mut |naming| named.push(naming),
+    )
+    .expect("handle");
+    assert_eq!(host.requests.len(), 1);
+    assert_eq!(
+        model.message(),
+        Some("launched @pi to review T1 (review-t1-pi)")
+    );
+    assert_eq!(named.len(), 1);
+    let (screen, _) = board_screen(&model, 120, 30);
+    assert!(
+        screen.contains("launched @pi to review T1 (review-t1-pi)"),
+        "{screen}"
+    );
+}

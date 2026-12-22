@@ -244,9 +244,8 @@ pub fn delivery_message(status: &str, assignee: &str, noun: &str, delivery: &Del
 }
 
 /// What a status change that closed a task's block or review round sends its running agent:
-/// every entry you left on that record, oldest first, so feedback saved earlier in the round
-/// (`Shift+Enter`) goes out with the send-back that closes it. Each record closes once, so
-/// each entry is delivered once.
+/// oldest first, saved feedback on a block, or maintainer feedback and reviewer replies on a
+/// sent-back review round. Each record closes once, so each entry is delivered once.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClosingMessage {
     /// `sent back` or `unblocked`.
@@ -256,7 +255,7 @@ pub struct ClosingMessage {
     pub noun: String,
     /// The body after `[tsk T<n> <label>]`, if any.
     pub text: Option<String>,
-    /// How many of your entries `text` carries.
+    /// How many entries `text` carries.
     pub entries: usize,
 }
 

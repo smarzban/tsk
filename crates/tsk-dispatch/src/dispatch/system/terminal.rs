@@ -5,16 +5,17 @@ use std::process::Command;
 
 use super::super::{
     host::{self, worktree_path},
-    review::{ReviewPane, ReviewPaneState},
+    review::ReviewPane,
     rex, CreatedWorktree, FoundAgent, OpenSessionError, PaneAgent, PaneAnchor, PromptError,
     RenameError, Reuse, RootPaneError,
 };
 use super::git::system_remove_git_worktree;
 use super::herdr::{
     created_worktree_from_value, herdr_agent_pane, herdr_agent_pane_labelled, herdr_close_pane,
-    herdr_json, herdr_label_pane, herdr_pane_is_shell, herdr_pane_list, herdr_review_pane_entry,
-    herdr_split_pane_id, pane_agent_outcome, pane_anchor_of, prompt_outcome, rename_outcome,
-    HERDR_CALL_TIMEOUT, HERDR_LABEL_TIMEOUT, HERDR_WORKTREE_TIMEOUT,
+    herdr_json, herdr_label_pane, herdr_missing_builder_pane, herdr_pane_is_shell, herdr_pane_list,
+    herdr_review_pane_entry, herdr_review_pane_state, herdr_split_pane_id, pane_agent_outcome,
+    pane_anchor_of, prompt_outcome, rename_outcome, HERDR_CALL_TIMEOUT, HERDR_LABEL_TIMEOUT,
+    HERDR_WORKTREE_TIMEOUT,
 };
 use super::SystemDispatchHost;
 
@@ -155,9 +156,8 @@ impl SystemDispatchHost {
         if self.rex() {
             return rex::agent_block(&self.rex, workspace_id, None);
         }
-        herdr_agent_pane(&herdr_pane_list(workspace_id)?, None).ok_or_else(|| {
-            RootPaneError::Failed(format!("herdr workspace {workspace_id} has no root pane"))
-        })
+        let list = herdr_pane_list(workspace_id)?;
+        herdr_agent_pane(&list, None).ok_or_else(|| herdr_missing_builder_pane(&list, workspace_id))
     }
 
     pub(super) fn reusable_pane_impl(
@@ -206,9 +206,9 @@ impl SystemDispatchHost {
         if self.rex() {
             return rex::agent_block(&self.rex, workspace_id, Some(agent));
         }
-        herdr_agent_pane(&herdr_pane_list(workspace_id)?, Some(agent)).ok_or_else(|| {
-            RootPaneError::Failed(format!("herdr workspace {workspace_id} has no root pane"))
-        })
+        let list = herdr_pane_list(workspace_id)?;
+        herdr_agent_pane(&list, Some(agent))
+            .ok_or_else(|| herdr_missing_builder_pane(&list, workspace_id))
     }
 
     pub(super) fn find_agent_impl(
@@ -220,10 +220,9 @@ impl SystemDispatchHost {
             return rex::find_agent(&self.rex, workspace_id, agent);
         }
         // The pane list that finds the pane carries its label: no `pane get` for it later.
-        let (pane, label) = herdr_agent_pane_labelled(&herdr_pane_list(workspace_id)?, agent)
-            .ok_or_else(|| {
-                RootPaneError::Failed(format!("herdr workspace {workspace_id} has no root pane"))
-            })?;
+        let list = herdr_pane_list(workspace_id)?;
+        let (pane, label) = herdr_agent_pane_labelled(&list, agent)
+            .ok_or_else(|| herdr_missing_builder_pane(&list, workspace_id))?;
         let agent = self.pane_agent_impl(&pane).map_err(RootPaneError::Failed)?;
         Ok(FoundAgent { pane, label, agent })
     }
@@ -247,11 +246,8 @@ impl SystemDispatchHost {
         let Some((pane_id, has_agent, cwd)) = herdr_review_pane_entry(&list, label) else {
             return Ok(None);
         };
-        let state = if has_agent || !herdr_pane_is_shell(&pane_id) {
-            ReviewPaneState::Busy
-        } else {
-            ReviewPaneState::Shell { cwd }
-        };
+        let shell_confirmed = !has_agent && !cfg!(windows) && herdr_pane_is_shell(&pane_id);
+        let state = herdr_review_pane_state(has_agent, shell_confirmed, cwd, cfg!(windows));
         Ok(Some(ReviewPane { pane_id, state }))
     }
 
