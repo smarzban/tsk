@@ -30,5 +30,9 @@
     "js-yaml": "^4.3.2",
     "prettier": "^3.9.6",
     "rolldown": "1.2.14"
+  },
+  "overrides": {
+    "css-select": "^7.0.0",
+    "css-what": "^8.1.0"
   }
 }
