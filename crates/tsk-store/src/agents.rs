@@ -2555,8 +2555,8 @@ then set review again.
         let home = crate::scope::expand_home("~");
         if home != "~" {
             let aliased = format!(
-                "[project.\"~/tsk-shadow-test-proj\"]\nreview_on = \"lead\"\n\
-                 [project.\"{}\"]\nworktrees = '{}'\n",
+                "[project.'~/tsk-shadow-test-proj']\nreview_on = \"lead\"\n\
+                 [project.'{}']\nworktrees = '{}'\n",
                 Path::new(&home).join("tsk-shadow-test-proj").display(),
                 shadowed_wt.display(),
             );
