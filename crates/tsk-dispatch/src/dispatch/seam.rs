@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::agents::MergeMethod;
+use crate::agents::{DispatchSettings, MergeMethod, WorktreeSource};
 use crate::domain::Dispatch;
 
 use super::{
@@ -192,16 +192,24 @@ pub trait DispatchHost {
     fn branch_taken(&mut self, _project: &Path, _branch: &str) -> Result<bool, String> {
         Ok(false)
     }
+    /// `[dispatch]` settings and per-project `worktrees` overrides from `config.toml`.
+    /// Test hosts default to empty settings; an error is a `config.toml` fault.
+    fn dispatch_settings(&self) -> Result<DispatchSettings, String> {
+        Ok(DispatchSettings::default())
+    }
     /// The root a new worktree of `project` checks out under, as `<root>/<repo>/<directory>`:
     /// what `--show-prompt` predicts from. `None` when the host cannot tell; an error is a
     /// `config.toml` fault, checked before anything is created.
     fn worktree_root(&self, _project: &Path) -> Result<Option<PathBuf>, String> {
         Ok(None)
     }
-    /// Like [`Self::worktree_root`], also reporting whether `[dispatch] worktrees` supplied it.
-    fn worktree_root_with_source(&self, project: &Path) -> Result<Option<(PathBuf, bool)>, String> {
+    /// Like [`Self::worktree_root`], also reporting which setting supplied it.
+    fn worktree_root_with_source(
+        &self,
+        project: &Path,
+    ) -> Result<Option<(PathBuf, WorktreeSource)>, String> {
         self.worktree_root(project)
-            .map(|root| root.map(|path| (path, false)))
+            .map(|root| root.map(|path| (path, WorktreeSource::Default)))
     }
     fn create_worktree(
         &mut self,

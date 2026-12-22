@@ -13,6 +13,7 @@ use crate::cli::trash::TrashRestoreResult;
 use crate::cli::CliOutput;
 use crate::dispatch::{
     BranchCleanup, CleanupResult, DispatchResult, PromptPreview, WorkspaceCleanup, WorktreeCleanup,
+    WorktreeSource,
 };
 use crate::domain::HumanStatus;
 use crate::text::terminal_text;
@@ -312,10 +313,14 @@ pub fn prompt_preview(preview: PromptPreview) -> CliOutput {
     if let Some(worktree) = &preview.worktree {
         let source = if !preview.predicted {
             ""
-        } else if preview.worktree_configured {
-            " (from [dispatch] worktrees)"
         } else {
-            " (default; set [dispatch] worktrees in config.toml)"
+            match preview.worktree_source {
+                WorktreeSource::Project => " (from [project] worktrees)",
+                WorktreeSource::Dispatch => " (from [dispatch] worktrees)",
+                WorktreeSource::Default => {
+                    " (default; set [dispatch] or [project] worktrees in config.toml)"
+                }
+            }
         };
         stdout.push_str(&format!("worktree: {}{source}\n", terminal_text(worktree)));
     }

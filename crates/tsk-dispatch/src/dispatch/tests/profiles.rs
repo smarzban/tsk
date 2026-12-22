@@ -242,6 +242,92 @@ fn a_prompt_preview_of_a_cleaned_dispatch_moved_to_the_desk_keeps_placeholders()
 }
 
 #[test]
+fn dispatch_and_preview_apply_dispatch_prompt_layers_and_refuse_broken_config_before_side_effects()
+{
+    let dir = std::env::temp_dir().join(format!(
+        "tsk-dispatch-layers-{}-{}",
+        std::process::id(),
+        SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
+    fs::create_dir_all(&dir).expect("mkdir");
+    fs::write(
+        dir.join("config.toml"),
+        "[dispatch]\nprompt = \"Global base for T{number} to {on}.\"\n\
+         [project.\"/repos/app\"]\nreview_on = \"coordinator\"\nprompt_append = \"Project append.\"\n\
+         [agent.implementer]\ncommand = [\"runner\"]\nprompt_append = \"Profile append.\"\n",
+    )
+    .expect("config");
+    let profiles = AgentProfiles::load(&dir).expect("profiles");
+    let dispatch_settings = crate::agents::DispatchSettings::load(&dir).expect("dispatch");
+    let (mut state, id) = task();
+    let mut host = FakeHost {
+        git: true,
+        dispatch_settings: Some(Ok(dispatch_settings.clone())),
+        ..FakeHost::default()
+    };
+
+    let launched = run_with_host(&mut state, id, &profiles, false, HostKind::Herdr, &mut host)
+        .expect("dispatch");
+    assert_eq!(
+        launched.record.argv.last().map(String::as_str),
+        Some("Global base for T1 to coordinator.\n\nProject append.\n\nProfile append.")
+    );
+
+    // Desk task receives `[dispatch] prompt` with `{on}` = `you` and no project layer.
+    let desk = state
+        .create_assigned(
+            "Desk work",
+            None,
+            TaskScope::Global,
+            ProvenanceOrigin::Manual,
+            None,
+            Some("implementer".into()),
+        )
+        .expect("desk");
+    state.assign_numbers_for_persistence();
+    let desk_preview = preview_prompt(&state, desk, &profiles, None, &mut host).expect("desk");
+    assert_eq!(
+        desk_preview.argv.last().map(String::as_str),
+        Some("Global base for T2 to you.\n\nProfile append.")
+    );
+
+    // Broken `[dispatch]` refuses `launch_with_host` before any worktree, workspace, or launcher.
+    let (mut fresh_state, fresh_id) = task();
+    let before = serde_json::to_string(&fresh_state).expect("before");
+    let mut broken = FakeHost {
+        git: true,
+        dispatch_settings: Some(Err(
+            "config.toml: [dispatch] set prompt or prompt_append, not both: prompt replaces the default, prompt_append adds to it".into(),
+        )),
+        ..FakeHost::default()
+    };
+    let error = run_with_host(
+        &mut fresh_state,
+        fresh_id,
+        &profiles,
+        false,
+        HostKind::Herdr,
+        &mut broken,
+    )
+    .expect_err("broken dispatch refuses");
+    assert_eq!(error.code(), "agent-config");
+    assert_eq!(broken.creates, 0);
+    assert!(broken.runs.is_empty() && broken.launchers.is_empty());
+    assert_eq!(serde_json::to_string(&fresh_state).expect("after"), before);
+
+    // Broken `[dispatch]` refuses `preview_prompt` on both project and desk tasks.
+    assert!(matches!(
+        preview_prompt(&fresh_state, fresh_id, &profiles, None, &mut broken),
+        Err(DispatchError::AgentConfig(_))
+    ));
+    assert!(matches!(
+        preview_prompt(&state, desk, &profiles, None, &mut broken),
+        Err(DispatchError::AgentConfig(_))
+    ));
+    fs::remove_dir_all(dir).expect("cleanup");
+}
+
+#[test]
 fn unix_dispatch_types_a_fixed_line_and_keeps_task_text_and_env_values_off_it() {
     let path = std::env::temp_dir().join(format!(
         "tsk-dispatch-env-profiles-{}-{}",

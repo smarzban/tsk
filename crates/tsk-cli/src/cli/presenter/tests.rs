@@ -15,6 +15,8 @@ fn dispatch_refusal_lists_use_host_neutral_codes() {
                 "host-failed",
                 "assignee-not-agent",
                 "[dispatch] worktrees",
+                "[project.\"<path>\"] worktrees",
+                "prompt, prompt_append",
             ][..],
         ),
         ("status", status_help(), &["host-failed"][..]),
@@ -35,14 +37,15 @@ fn dispatch_refusal_lists_use_host_neutral_codes() {
 
 #[test]
 fn prompt_preview_prints_worktree_line_and_source_note() {
-    let preview = |worktree: Option<&str>, worktree_configured, predicted, cleaned, desk| {
+    use crate::dispatch::WorktreeSource;
+    let preview = |worktree: Option<&str>, worktree_source, predicted, cleaned, desk| {
         prompt_preview(crate::dispatch::PromptPreview {
             number: 12,
             assignee: "claude".into(),
             argv: vec!["claude".into(), "prompt text".into()],
             env_names: vec!["TSK_AGENT".into()],
             worktree: worktree.map(str::to_string),
-            worktree_configured,
+            worktree_source,
             predicted,
             cleaned,
             desk,
@@ -51,30 +54,55 @@ fn prompt_preview_prints_worktree_line_and_source_note() {
     };
     let default_predicted = preview(
         Some("/state/worktrees/app/tsk-t12"),
-        false,
+        WorktreeSource::Default,
         true,
         false,
         false,
     );
     assert!(
         default_predicted.contains(
-            "worktree: /state/worktrees/app/tsk-t12 (default; set [dispatch] worktrees in config.toml)\nnot dispatched yet:"
+            "worktree: /state/worktrees/app/tsk-t12 (default; set [dispatch] or [project] worktrees in config.toml)\nnot dispatched yet:"
         ),
         "{default_predicted}"
     );
-    let custom_cleaned = preview(Some("/wt/app/tsk-t12"), true, true, true, false);
+    let dispatch_cleaned = preview(
+        Some("/wt/app/tsk-t12"),
+        WorktreeSource::Dispatch,
+        true,
+        true,
+        false,
+    );
     assert!(
-        custom_cleaned.contains(
+        dispatch_cleaned.contains(
             "worktree: /wt/app/tsk-t12 (from [dispatch] worktrees)\nprevious dispatch was cleaned: --again recreates the worktree here on the recorded branch\nprompt:\n"
         ),
-        "{custom_cleaned}"
+        "{dispatch_cleaned}"
     );
-    let active = preview(Some("/kept/t12"), true, false, false, false);
+    let project_predicted = preview(
+        Some("/proj-wt/app/tsk-t12"),
+        WorktreeSource::Project,
+        true,
+        false,
+        false,
+    );
+    assert!(
+        project_predicted.contains(
+            "worktree: /proj-wt/app/tsk-t12 (from [project] worktrees)\nnot dispatched yet:"
+        ),
+        "{project_predicted}"
+    );
+    let active = preview(
+        Some("/kept/t12"),
+        WorktreeSource::Project,
+        false,
+        false,
+        false,
+    );
     assert!(
         active.contains("worktree: /kept/t12\nprompt:\n"),
         "{active}"
     );
-    let desk = preview(None, false, false, false, true);
+    let desk = preview(None, WorktreeSource::Default, false, false, true);
     assert!(!desk.contains("worktree:"), "{desk}");
     assert!(desk.contains("desk task:"), "{desk}");
 }

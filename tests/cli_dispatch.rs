@@ -650,7 +650,7 @@ fn show_prompt_prints_the_layered_launch_for_any_status_and_writes_nothing() {
         stdout.starts_with(&format!(
             "T1 for @implementer, nothing launched\ncommand: runner --flag\n\
              env: API_TOKEN, TSK_AGENT (values not shown)\n\
-             worktree: {} (default; set [dispatch] worktrees in config.toml)\n\
+             worktree: {} (default; set [dispatch] or [project] worktrees in config.toml)\n\
              not dispatched yet: worktree and branch are what a dispatch would pick\n\
              prompt:\nYou were dispatched to T1 (Ship it) in worktree ",
             default_worktree.display()
@@ -702,7 +702,9 @@ fn show_prompt_prints_the_layered_launch_for_any_status_and_writes_nothing() {
         based.stdout
     );
     assert!(
-        based.stdout.contains("pull request into release."),
+        based
+            .stdout
+            .contains("pull request into release, unless the lines after this list say otherwise. Never merge it."),
         "{}",
         based.stdout
     );
@@ -839,6 +841,247 @@ fn show_prompt_prints_the_layered_launch_for_any_status_and_writes_nothing() {
     fs::remove_dir_all(repos).expect("cleanup repos");
 }
 
+#[test]
+fn project_worktrees_and_prompt_layers_flow_through_cli_and_keep_assign_working() {
+    let dir = std::env::temp_dir().join(format!(
+        "tsk-cli-project-wt-{}-{}",
+        std::process::id(),
+        SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
+    fs::create_dir_all(&dir).expect("mkdir");
+    let repos = dir.with_extension("repos");
+    let (origin, clone, other) = (repos.join("origin"), repos.join("app"), repos.join("other"));
+    let (global_wt, project_wt) = (repos.join("global-wt"), repos.join("project-wt"));
+    fs::create_dir_all(&origin).expect("origin");
+    let git = |path: &Path, args: &[&str]| {
+        let output = std::process::Command::new("git")
+            .arg("-C")
+            .arg(path)
+            .args(args)
+            .output()
+            .expect("git");
+        assert!(output.status.success(), "git {args:?}: {output:?}");
+    };
+    git(&origin, &["init", "-q", "-b", "main"]);
+    git(
+        &origin,
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.com",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "init",
+        ],
+    );
+    git(
+        &repos,
+        &["clone", "-q", origin.to_str().expect("utf-8"), "app"],
+    );
+    git(
+        &repos,
+        &["clone", "-q", origin.to_str().expect("utf-8"), "other"],
+    );
+    let project = clone.to_str().expect("utf-8 path");
+    let other_project = other.to_str().expect("utf-8 path");
+    fs::write(
+        dir.join("config.toml"),
+        format!(
+            "[dispatch]\nworktrees = '{}'\nprompt_append = \"Global append.\"\n\
+             [project.'{project}']\nworktrees = '{}'\nprompt = \"Project base for T{{number}}.\"\n\
+             [agent.implementer]\ncommand = [\"runner\"]\n",
+            global_wt.display(),
+            project_wt.display()
+        ),
+    )
+    .expect("config");
+
+    let store = TaskStore::new(&dir);
+    let mut state = DomainState::new();
+    let app_task = state
+        .create_assigned(
+            "Ship it",
+            None,
+            TaskScope::Project {
+                path: project.into(),
+            },
+            ProvenanceOrigin::Manual,
+            None,
+            Some("implementer".into()),
+        )
+        .expect("app task");
+    state
+        .create_assigned(
+            "Other task",
+            None,
+            TaskScope::Project {
+                path: other_project.into(),
+            },
+            ProvenanceOrigin::Manual,
+            None,
+            Some("implementer".into()),
+        )
+        .expect("other task");
+    store.save(&state).expect("save");
+
+    // Branch collision check uses `[project] worktrees`, not `[dispatch] worktrees`.
+    let colliding = project_wt.join("app").join("tsk-t1-ship-it");
+    fs::create_dir_all(&colliding).expect("colliding dir");
+    let mut real_host = tsk_tui::dispatch::SystemDispatchHost::in_state_dir(&dir);
+    assert!(real_host
+        .branch_taken(&clone, "tsk/t1-ship-it")
+        .expect("check"));
+    assert!(!real_host
+        .branch_taken(&other, "tsk/t1-ship-it")
+        .expect("other check"));
+
+    let show = |task: &str| {
+        run_with(
+            [
+                "tsk",
+                "dispatch",
+                task,
+                "--show-prompt",
+                "--state-dir",
+                dir.to_str().expect("utf-8 path"),
+            ],
+            Cursor::new(Vec::<u8>::new()),
+            true,
+        )
+    };
+    let app_out = show("T1");
+    assert_eq!(app_out.code, 0, "{}", app_out.stderr);
+    let expected_app_wt = project_wt.join("app").join("tsk-t1-ship-it-2");
+    assert!(
+        app_out.stdout.contains(&format!(
+            "worktree: {} (from [project] worktrees)\n",
+            expected_app_wt.display()
+        )) && app_out
+            .stdout
+            .ends_with("prompt:\nProject base for T1.\n\nGlobal append.\n"),
+        "{}",
+        app_out.stdout
+    );
+
+    let other_out = show("T2");
+    assert_eq!(other_out.code, 0, "{}", other_out.stderr);
+    let expected_other_wt = global_wt.join("other").join("tsk-t2-other-task");
+    assert!(
+        other_out.stdout.contains(&format!(
+            "worktree: {} (from [dispatch] worktrees)\n",
+            expected_other_wt.display()
+        )) && other_out.stdout.ends_with("\n\nGlobal append.\n"),
+        "{}",
+        other_out.stdout
+    );
+
+    // Cleaned dispatch also predicts from `[project] worktrees`.
+    let mut state = store.load().expect("reload");
+    state
+        .record_dispatch(
+            app_task,
+            tsk_tui::domain::Dispatch {
+                argv: vec!["runner".into()],
+                worktree: "/old/removed/tsk-t1-kept".into(),
+                branch: "tsk/t1-kept".into(),
+                base: Some("origin/main".into()),
+                base_ref: Some("refs/remotes/origin/main".into()),
+                base_commit: None,
+                base_remote: Some("origin".into()),
+                host: tsk_tui::domain::AgentHost::Herdr,
+                session: "w1".into(),
+                at: std::time::SystemTime::now(),
+                cleaned: false,
+            },
+        )
+        .expect("record");
+    state
+        .record_dispatch_cleaned(app_task, tsk_tui::domain::CleanupOutcome::Removed)
+        .expect("cleaned");
+    store.save(&state).expect("save cleaned");
+    let cleaned_out = show("T1");
+    assert_eq!(cleaned_out.code, 0, "{}", cleaned_out.stderr);
+    let cleaned_wt = project_wt.join("app").join("tsk-t1-kept");
+    assert!(
+        cleaned_out.stdout.contains(&format!(
+            "worktree: {} (from [project] worktrees)\n\
+             previous dispatch was cleaned: --again recreates the worktree here on the recorded branch\n",
+            cleaned_wt.display()
+        )),
+        "{}",
+        cleaned_out.stdout
+    );
+
+    // Broken `[project] worktrees` keeps `tsk add --assignee` and `tsk edit --assignee` working,
+    // while `--show-prompt` refuses with `agent-config`.
+    fs::write(
+        dir.join("config.toml"),
+        format!(
+            "[project.'{project}']\nworktrees = 'relative'\n\
+             [agent.implementer]\ncommand = [\"runner\"]\n"
+        ),
+    )
+    .expect("bad config");
+    let added = run_with(
+        [
+            "tsk",
+            "add",
+            "--desk",
+            "-t",
+            "Assign still works",
+            "--assignee",
+            "implementer",
+            "--state-dir",
+            dir.to_str().expect("utf-8 path"),
+        ],
+        Cursor::new(Vec::<u8>::new()),
+        true,
+    );
+    assert_eq!(added.code, 0, "{}", added.stderr);
+    let edited = run_with(
+        [
+            "tsk",
+            "edit",
+            "T1",
+            "--assignee",
+            "implementer",
+            "--state-dir",
+            dir.to_str().expect("utf-8 path"),
+        ],
+        Cursor::new(Vec::<u8>::new()),
+        true,
+    );
+    assert_eq!(edited.code, 0, "{}", edited.stderr);
+    let bad_show = show("T1");
+    assert_eq!(bad_show.code, 1, "{}", bad_show.stdout);
+    assert!(
+        bad_show.stderr.starts_with("tsk dispatch: agent-config:")
+            && bad_show.stderr.contains("config.toml: project ")
+            && bad_show.stderr.contains("worktrees \"relative\""),
+        "{}",
+        bad_show.stderr
+    );
+    let bad_dispatch = dispatch::run_with_host(
+        TaskAddress::Number(2),
+        false,
+        Some(dir.clone()),
+        HostKind::Herdr,
+        &mut real_host,
+    )
+    .expect_err("dispatch refuses bad project worktrees");
+    assert_eq!(bad_dispatch.code(), "agent-config");
+    assert!(
+        bad_dispatch.to_string().contains("config.toml: project "),
+        "{bad_dispatch}"
+    );
+
+    fs::remove_dir_all(dir).expect("cleanup");
+    fs::remove_dir_all(repos).expect("cleanup repos");
+}
+
 /// The Windows launcher hands a hostile prompt and the profile's env to a real program
 /// (`tsk.exe`, which stores the prompt as a task's notes) through Windows PowerShell 5.1
 /// exactly: quotes, `$`, `%`, cmd metacharacters, a newline, backslashes, non-ASCII.
@@ -884,6 +1127,7 @@ fn windows_launcher_delivers_argv_and_env_verbatim_through_powershell() {
             base: "main",
         },
         None,
+        None,
     );
     let launcher = dir.join("launcher.ps1");
     fs::write(&launcher, rendered.powershell_script()).expect("launcher");
@@ -925,6 +1169,7 @@ fn run_windows_launcher(
             branch: "tsk/t1",
             base: "main",
         },
+        None,
         None,
     );
     let launcher = dir.join(format!(

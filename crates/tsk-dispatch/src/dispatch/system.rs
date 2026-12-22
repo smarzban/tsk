@@ -9,7 +9,7 @@ mod terminal;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::agents::MergeMethod;
+use crate::agents::{DispatchSettings, MergeMethod, WorktreeSource};
 use crate::domain::Dispatch;
 use crate::worker_hub::WorkerWaker;
 
@@ -218,11 +218,18 @@ impl DispatchHost for SystemDispatchHost {
         self.branch_taken_impl(project, branch)
     }
 
+    fn dispatch_settings(&self) -> Result<DispatchSettings, String> {
+        DispatchSettings::load(&self.state_dir).map_err(|error| error.to_string())
+    }
+
     fn worktree_root(&self, project: &Path) -> Result<Option<PathBuf>, String> {
         self.worktree_root_impl(project)
     }
 
-    fn worktree_root_with_source(&self, project: &Path) -> Result<Option<(PathBuf, bool)>, String> {
+    fn worktree_root_with_source(
+        &self,
+        project: &Path,
+    ) -> Result<Option<(PathBuf, WorktreeSource)>, String> {
         self.worktree_root_with_source_impl(project)
     }
 
