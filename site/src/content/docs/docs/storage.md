@@ -85,7 +85,7 @@ To load a project's `.envrc` when an agent launches, wrap the command with `dire
 ```toml
 # direnv.toml
 [whitelist]
-prefix = ["~/.tsk/worktrees/app/"]
+prefix = ["/home/you/.tsk/worktrees/app/"]
 ```
 
 ```toml
@@ -94,7 +94,7 @@ prefix = ["~/.tsk/worktrees/app/"]
 command = ["direnv", "exec", "{worktree}", "pi"]
 ```
 
-The whitelist trusts every `.envrc` under that prefix, so scope it to one repository. The trailing `/` keeps direnv from also trusting sibling folders such as `app-fork`.
+The whitelist trusts every `.envrc` under that prefix, so scope it to one repository. Use an absolute path with a trailing `/` so direnv skips sibling folders such as `app-fork`. A leading `~/` strips the trailing slash in direnv.
 
 ### Prompt and placeholders
 
