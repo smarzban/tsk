@@ -26,7 +26,8 @@ end
 
 local function url_path(s)
   s = s:gsub("^file://[^/]*", "")
-  return (s:gsub("%%(%x%x)", function(h) return string.char(tonumber(h, 16)) end))
+  s = (s:gsub("%%(%x%x)", function(h) return string.char(tonumber(h, 16)) end))
+  return (s:gsub("^/([A-Za-z]:)", "%1"))
 end
 
 -- The block the action runs for: the caller's, else the focused block of the session's
@@ -52,7 +53,7 @@ local function block_cwd(block_id)
     local d = rex.block.call(TERMINAL, "pwd", { block_id = block_id })
     if d and d.pwd then return url_path(d.pwd) end
   end
-  return os.getenv("HOME")
+  return os.getenv("HOME") or os.getenv("USERPROFILE")
 end
 
 local function tsk_block(label, cwd, argv)

@@ -671,3 +671,140 @@ fn a_symlinked_init_lua_is_edited_through_the_link() {
         .is_symlink());
     assert!(leftovers(&dotfiles).is_empty() && leftovers(&temp.0.join("rex")).is_empty());
 }
+
+#[test]
+fn windows_config_path_prefers_rex_config_then_appdata_then_userprofile_and_ignores_xdg() {
+    use std::ffi::OsString;
+    let root = env::temp_dir().join("tsk-rex-config-path");
+    let custom = root.join("custom").join("rex").join("init.lua");
+    let roaming = root.join("roaming");
+    let profile = root.join("profile");
+    let xdg = root.join("xdg");
+    let home = root.join("home").join("u");
+    let lookup = |vars: Vec<(&'static str, OsString)>| {
+        move |name: &str| {
+            vars.iter()
+                .find(|(k, _)| *k == name)
+                .map(|(_, v)| v.clone())
+        }
+    };
+    assert_eq!(
+        config_path_with(
+            true,
+            lookup(vec![
+                ("REX_CONFIG", custom.clone().into_os_string()),
+                ("APPDATA", roaming.clone().into_os_string()),
+                ("USERPROFILE", profile.clone().into_os_string()),
+                ("XDG_CONFIG_HOME", xdg.clone().into_os_string()),
+            ])
+        )
+        .unwrap(),
+        custom
+    );
+    assert_eq!(
+        config_path_with(
+            true,
+            lookup(vec![
+                ("APPDATA", roaming.clone().into_os_string()),
+                ("USERPROFILE", profile.clone().into_os_string()),
+                ("XDG_CONFIG_HOME", xdg.clone().into_os_string()),
+            ])
+        )
+        .unwrap(),
+        roaming.join("rex").join("init.lua")
+    );
+    assert_eq!(
+        config_path_with(
+            true,
+            lookup(vec![
+                ("APPDATA", OsString::new()),
+                ("USERPROFILE", profile.clone().into_os_string()),
+                ("XDG_CONFIG_HOME", xdg.clone().into_os_string()),
+            ])
+        )
+        .unwrap(),
+        profile
+            .join("AppData")
+            .join("Roaming")
+            .join("rex")
+            .join("init.lua")
+    );
+    let err = config_path_with(
+        true,
+        lookup(vec![("XDG_CONFIG_HOME", xdg.clone().into_os_string())]),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        err.contains("APPDATA") && err.contains("USERPROFILE"),
+        "{err}"
+    );
+    assert_eq!(
+        config_path_with(
+            false,
+            lookup(vec![
+                ("XDG_CONFIG_HOME", xdg.clone().into_os_string()),
+                ("HOME", home.clone().into_os_string()),
+            ])
+        )
+        .unwrap(),
+        xdg.join("rex").join("init.lua")
+    );
+    assert_eq!(
+        config_path_with(false, lookup(vec![("HOME", home.clone().into_os_string())])).unwrap(),
+        home.join(".config").join("rex").join("init.lua")
+    );
+}
+
+#[test]
+fn windows_config_path_comparison_ignores_case_separators_and_verbatim_prefix() {
+    let canonical = Path::new(r"\\?\C:\Users\DevBoxWin\AppData\Roaming\rex\init.lua");
+    let slash = Path::new("c:/users/devboxwin/appdata/roaming/rex/init.lua");
+    let other = Path::new(r"C:\Users\DevBoxWin\AppData\Roaming\other\init.lua");
+    assert!(same_config_path(canonical, slash, true));
+    assert!(!same_config_path(canonical, other, true));
+    assert!(!same_config_path(canonical, slash, false));
+}
+
+#[test]
+fn bom_prefixed_init_lua_is_explained_on_check_error_and_stripped_on_rewrite() {
+    assert_eq!(
+        with_require(Some("\u{feff}-- mine\n")),
+        format!("-- mine\n\n{REQUIRE_LINE}\n")
+    );
+    assert_eq!(
+        with_require(Some("\u{feff}require(\"tsk\")\n")),
+        "require(\"tsk\")\n"
+    );
+    assert!(!requires_tsk("\u{feff}require(\"tsk\")\n"));
+
+    let temp = Temp::new();
+    temp.write_init("\u{feff}-- mine\n");
+    let mut failing = Fake::new();
+    failing.error_marker = Some("\u{feff}");
+    let err = run(&temp, &failing, Options::default(), false, "")
+        .0
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(
+        err.contains("UTF-8 byte order mark") && err.contains("no changes made"),
+        "{err}"
+    );
+    assert!(!temp.managed().exists());
+    assert_eq!(
+        fs::read_to_string(temp.config()).unwrap(),
+        "\u{feff}-- mine\n"
+    );
+
+    let fake = Fake::new();
+    let result = run(&temp, &fake, Options::default(), false, "").0.unwrap();
+    let backup = result.backup.expect("backup keeps original BOM file");
+    assert_eq!(fs::read_to_string(backup).unwrap(), "\u{feff}-- mine\n");
+    let rewritten = fs::read_to_string(temp.config()).unwrap();
+    assert!(!rewritten.starts_with('\u{feff}'), "{rewritten:?}");
+    assert!(requires_tsk(&rewritten));
+    let managed = fs::read_to_string(temp.managed()).unwrap();
+    assert!(!managed.starts_with('\u{feff}'));
+    assert!(rex_setup_present_at(&temp.config()).unwrap());
+}

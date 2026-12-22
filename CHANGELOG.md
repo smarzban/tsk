@@ -24,6 +24,7 @@ first added in the same Unreleased section is not an entry: edit that entry inst
 - `tsk status`, `edit`, `archive`, and `unarchive` take several tasks, changed in one save and undone as one ([several tasks](https://gettsk.sh/docs/cli/#several-tasks)).
 - `tsk status T12 started --reply "…"` answers a block or review and starts the task in one call ([start](https://gettsk.sh/docs/cli/#start)).
 - `tsk watch --once` waits until a task matching `list`'s filters changes, then prints it; a 240-second default timeout prints `timeout` ([watch](https://gettsk.sh/docs/cli/#watch)).
+- Rex on Windows: `tsk setup rex`, dispatch, relaunch, replies, and cleanup work with Rex ([Add to Rex](https://gettsk.sh/docs/install/#add-to-rex)).
 
 ### Changed
 

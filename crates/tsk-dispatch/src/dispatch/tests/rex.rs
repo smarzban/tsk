@@ -2613,3 +2613,154 @@ fn rex_cleanup_closes_the_session_then_removes_the_worktree_with_git() {
     fs::remove_dir_all(path).expect("cleanup");
     fs::remove_dir_all(path2).expect("cleanup");
 }
+
+#[test]
+fn windows_rex_launch_replace_add_and_type_use_powershell_launcher() {
+    let (path, profiles) = profiles();
+    let (mut state, id) = task();
+    let number = state.get(id).and_then(|task| task.number).expect("number");
+    let agent = format!("t{number}-implementer");
+    let mut host = FakeHost {
+        command_session: Some(Ok((
+            "session:s1/window:w1".into(),
+            "session:s1/block:b1".into(),
+        ))),
+        ..windows_host()
+    };
+
+    // PaneUse::New writes a .ps1 launcher and opens the tab with PowerShell directly.
+    let result = run_with_host(&mut state, id, &profiles, false, HostKind::Rex, &mut host)
+        .expect("windows rex dispatch");
+    assert_eq!(result.record.session, "session:s1/window:w1");
+    assert_eq!(result.naming, None);
+    assert!(host.runs.is_empty());
+    assert_eq!(host.launchers.len(), 1);
+    let written = host.launcher_path(&host.launchers[0].0).expect("launcher");
+    assert_eq!(
+        written.extension().and_then(|ext| ext.to_str()),
+        Some("ps1")
+    );
+    assert!(host.launchers[0].1.is_ascii());
+    let ps = host
+        .powershell_path()
+        .expect("powershell")
+        .to_string_lossy()
+        .into_owned();
+    let expected_cmd = vec![
+        ps.clone(),
+        "-NoProfile".to_string(),
+        "-ExecutionPolicy".to_string(),
+        "Bypass".to_string(),
+        "-File".to_string(),
+        written.to_string_lossy().into_owned(),
+    ];
+    let (label, worktree, command) = &host.sessions[0];
+    assert_eq!(label, &agent);
+    assert_eq!(worktree, Path::new("/tmp/worktree"));
+    assert_eq!(command, &expected_cmd);
+
+    // PaneUse::Replace replaces the exited block using PowerShell + .ps1 launcher.
+    let mut replace_host = FakeHost {
+        command_session: Some(Ok((
+            "session:s1/window:w1".into(),
+            "session:s1/block:b1".into(),
+        ))),
+        reuse: Some(Ok(Reuse::Replace("session:s1/block:b1".into()))),
+        ..windows_host()
+    };
+    run_with_host(
+        &mut state,
+        id,
+        &profiles,
+        true,
+        HostKind::Rex,
+        &mut replace_host,
+    )
+    .expect("windows rex replace");
+    let replace_launcher = replace_host
+        .launcher_path("session:s1/window:w1")
+        .expect("launcher");
+    assert_eq!(replace_host.replaced.len(), 1);
+    assert_eq!(
+        replace_host.replaced[0].3,
+        vec![
+            ps.clone(),
+            "-NoProfile".to_string(),
+            "-ExecutionPolicy".to_string(),
+            "Bypass".to_string(),
+            "-File".to_string(),
+            replace_launcher.to_string_lossy().into_owned(),
+        ]
+    );
+
+    // PaneUse::Add adds a block beside an idle anchor using PowerShell + .ps1 launcher.
+    let mut add_host = FakeHost {
+        command_session: Some(Ok((
+            "session:s1/window:w1".into(),
+            "session:s1/block:b1".into(),
+        ))),
+        reuse: Some(Ok(Reuse::Add("session:s1/block:x1".into()))),
+        ..windows_host()
+    };
+    run_with_host(
+        &mut state,
+        id,
+        &profiles,
+        true,
+        HostKind::Rex,
+        &mut add_host,
+    )
+    .expect("windows rex add");
+    let add_launcher = add_host
+        .launcher_path("session:s1/window:w1")
+        .expect("launcher");
+    assert_eq!(add_host.added.len(), 1);
+    assert_eq!(
+        add_host.added[0].3,
+        vec![
+            ps,
+            "-NoProfile".to_string(),
+            "-ExecutionPolicy".to_string(),
+            "Bypass".to_string(),
+            "-File".to_string(),
+            add_launcher.to_string_lossy().into_owned(),
+        ]
+    );
+
+    // PaneUse::Type labels the bare shell pane and types the PowerShell launch line.
+    let mut type_host = FakeHost {
+        command_session: Some(Ok((
+            "session:s1/window:w1".into(),
+            "session:s1/block:b1".into(),
+        ))),
+        reuse: Some(Ok(Reuse::Type("session:s1/block:b1".into()))),
+        ..windows_host()
+    };
+    run_with_host(
+        &mut state,
+        id,
+        &profiles,
+        true,
+        HostKind::Rex,
+        &mut type_host,
+    )
+    .expect("windows rex type");
+    assert_eq!(
+        type_host.labels,
+        vec![("session:s1/block:b1".to_string(), agent)]
+    );
+    assert_eq!(type_host.runs.len(), 1);
+    assert!(
+        type_host.runs[0]
+            .1
+            .contains("-NoProfile -ExecutionPolicy Bypass -File \""),
+        "{}",
+        type_host.runs[0].1
+    );
+    assert!(
+        type_host.runs[0].1.ends_with(".ps1\""),
+        "{}",
+        type_host.runs[0].1
+    );
+    fs::remove_dir_all(path).expect("cleanup");
+}

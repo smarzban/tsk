@@ -236,14 +236,6 @@ pub fn launch_with_host(
     let number = *number;
     let project = project.as_path();
     let platform = host.platform();
-    if host.launches_as_command() {
-        // Rex has no Windows build.
-        if platform == HostPlatform::Windows {
-            return Err(DispatchError::UnsupportedPlatform(
-                "dispatch into Rex on Windows is not built yet".into(),
-            ));
-        }
-    }
     // Checked before anything is created; an unanswered check stays quiet rather than nag.
     let long_paths_off =
         platform == HostPlatform::Windows && host.long_paths_enabled(project) == Ok(false);
@@ -550,21 +542,39 @@ fn run_launch(
         host.label_pane(pane_id, session.0)
             .map_err(DispatchError::Host)?;
     } else if host.launches_as_command() {
-        let launcher = host
-            .write_launcher(
-                workspace_id,
-                &rendered.shell_script(
-                    &host
-                        .launcher_path(workspace_id)
-                        .map_err(DispatchError::Host)?
-                        .to_string_lossy(),
-                ),
-            )
-            .map_err(DispatchError::Host)?;
-        let command = [
-            "/bin/sh".to_string(),
-            launcher.to_string_lossy().into_owned(),
-        ];
+        let command = match platform {
+            HostPlatform::Unix => {
+                let launcher = host
+                    .write_launcher(
+                        workspace_id,
+                        &rendered.shell_script(
+                            &host
+                                .launcher_path(workspace_id)
+                                .map_err(DispatchError::Host)?
+                                .to_string_lossy(),
+                        ),
+                    )
+                    .map_err(DispatchError::Host)?;
+                vec![
+                    "/bin/sh".to_string(),
+                    launcher.to_string_lossy().into_owned(),
+                ]
+            }
+            HostPlatform::Windows => {
+                let launcher = host
+                    .write_launcher(workspace_id, &rendered.powershell_script())
+                    .map_err(DispatchError::Host)?;
+                let powershell = powershell.expect("checked before launch");
+                vec![
+                    powershell.to_string_lossy().into_owned(),
+                    "-NoProfile".to_string(),
+                    "-ExecutionPolicy".to_string(),
+                    "Bypass".to_string(),
+                    "-File".to_string(),
+                    launcher.to_string_lossy().into_owned(),
+                ]
+            }
+        };
         let opened = if pane_use == PaneUse::Replace {
             host.replace_agent_pane(pane_id, session.0, session.1, &command)
                 .map(|(pane, note)| (workspace_id.to_string(), pane, note))

@@ -70,6 +70,8 @@ pub(super) struct FakeHost {
     pub(super) closed: usize,
     /// Every workspace closed by id, in order.
     pub(super) closed_ids: Vec<String>,
+    /// Every task-scoped workspace close `(workspace_id, number)`, in order.
+    pub(super) closed_task_ids: Vec<(String, u64)>,
     /// What a workspace close returns instead of closing.
     pub(super) close_error: Option<String>,
     /// The state dir launchers go under; `C:\Users\Some One\tsk` when unset.
@@ -108,8 +110,14 @@ pub(super) struct FakeHost {
     pub(super) restore_on_run: Option<(PathBuf, Vec<u8>)>,
     /// Launch as a session's command, as Rex does: what opening the session returns.
     pub(super) command_session: Option<Result<(String, String), String>>,
+    /// What `reusable_pane` returns for a relaunch; falls back to `agent_pane` when `None`.
+    pub(super) reuse: Option<Result<Reuse, RootPaneError>>,
     /// Every session opened: label, worktree, command.
     pub(super) sessions: Vec<(String, PathBuf, Vec<String>)>,
+    /// Every replaced agent pane: pane, label, worktree, command.
+    pub(super) replaced: Vec<(String, String, PathBuf, Vec<String>)>,
+    /// Every added agent pane: anchor, label, worktree, command.
+    pub(super) added: Vec<(String, String, PathBuf, Vec<String>)>,
     /// Every pane labelled before a relaunch typed into it: pane, label.
     pub(super) labels: Vec<(String, String)>,
     /// Workspace closes and git worktree removals, in the order they ran.
@@ -144,6 +152,50 @@ impl DispatchHost for FakeHost {
             .clone()
             .expect("a command-session host")
             .map_err(OpenSessionError::Failed)
+    }
+
+    fn reusable_pane(
+        &mut self,
+        workspace_id: &str,
+        agent: &str,
+        _worktree: &Path,
+    ) -> Result<Reuse, RootPaneError> {
+        match &self.reuse {
+            Some(result) => result.clone(),
+            None => self.agent_pane(workspace_id, agent).map(Reuse::Type),
+        }
+    }
+
+    fn replace_agent_pane(
+        &mut self,
+        pane_id: &str,
+        label: &str,
+        worktree: &Path,
+        command: &[String],
+    ) -> Result<(String, Option<String>), String> {
+        self.replaced.push((
+            pane_id.into(),
+            label.into(),
+            worktree.to_path_buf(),
+            command.to_vec(),
+        ));
+        Ok(("session:s1/block:c1".into(), None))
+    }
+
+    fn add_agent_pane(
+        &mut self,
+        anchor: &str,
+        label: &str,
+        worktree: &Path,
+        command: &[String],
+    ) -> Result<String, String> {
+        self.added.push((
+            anchor.into(),
+            label.into(),
+            worktree.to_path_buf(),
+            command.to_vec(),
+        ));
+        Ok("session:s1/block:c2".into())
     }
 
     fn is_git_repo(&mut self, _: &Path) -> Result<bool, String> {
@@ -318,6 +370,11 @@ impl DispatchHost for FakeHost {
 
     fn wait_before_retry(&mut self) {
         self.retry_waits += 1;
+    }
+
+    fn close_task_workspace(&mut self, workspace_id: &str, number: u64) -> Result<(), String> {
+        self.closed_task_ids.push((workspace_id.into(), number));
+        self.close_workspace(workspace_id)
     }
 
     fn close_workspace(&mut self, workspace_id: &str) -> Result<(), String> {
