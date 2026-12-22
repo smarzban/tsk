@@ -3,7 +3,7 @@
 //! tsk stores the reference, never the thing it points at: nothing is fetched, opened, or
 //! checked for existence here.
 
-use std::net::Ipv6Addr;
+use std::net::{Ipv4Addr, Ipv6Addr};
 use std::path::Path;
 use std::time::SystemTime;
 
@@ -158,7 +158,7 @@ pub fn validate_target(input: &str) -> Result<String, ArtifactError> {
     check_text(target, ArtifactError::Invalid, ArtifactError::TooLong)?;
     let valid = match http_remainder(target) {
         Some(rest) => !rest.contains(char::is_whitespace) && valid_authority(rest),
-        None => Path::new(target).is_absolute() && !is_network_path(target),
+        None => Path::new(target).is_absolute() && !is_network_path_on(target, cfg!(windows)),
     };
     if valid {
         Ok(target.to_string())
@@ -182,19 +182,39 @@ fn http_remainder(target: &str) -> Option<&str> {
     })
 }
 
-/// A Windows network path (`\\server\share`, with either slash). Opening one makes Windows
-/// sign in to that server, which hands it the user's password hash.
-fn is_network_path(target: &str) -> bool {
-    let mut chars = target.chars();
-    matches!(chars.next(), Some('/' | '\\')) && matches!(chars.next(), Some('/' | '\\'))
+/// Whether `target` is a network or device path rather than a local one. Opening a share makes
+/// Windows sign in to its server, which hands over the user's password hash.
+///
+/// On Windows that is any path starting with two slashes of either kind, except the long form
+/// of a drive path (`\\?\C:\…`). Elsewhere it is exactly two: POSIX leaves `//host` to the
+/// system, while three or more mean the root.
+fn is_network_path_on(target: &str, windows: bool) -> bool {
+    if !windows {
+        return target.starts_with(r"\\")
+            || (target.starts_with("//") && !target.starts_with("///"));
+    }
+    let is_slash = |byte: &u8| matches!(byte, b'/' | b'\\');
+    match target.as_bytes() {
+        [a, b, b'?', c, drive, b':', d, ..]
+            if [a, b, c, d].into_iter().all(is_slash) && drive.is_ascii_alphabetic() =>
+        {
+            false
+        }
+        [a, b, ..] => is_slash(a) && is_slash(b),
+        _ => false,
+    }
 }
 
-/// Whether the URL text after the scheme starts with a host, and any port is a real one.
+/// Whether the URL text after the scheme starts with a well-formed `user@host:port`. The path,
+/// query, and fragment after it are free.
 fn valid_authority(rest: &str) -> bool {
     let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    let host_port = authority
-        .rsplit_once('@')
-        .map_or(authority, |(_, host_port)| host_port);
+    // A second `@` lands in the host and refuses there.
+    let host_port = match authority.split_once('@') {
+        Some((userinfo, _)) if !valid_userinfo(userinfo) => return false,
+        Some((_, host_port)) => host_port,
+        None => authority,
+    };
     let (host_is_valid, port) = if let Some(bracketed) = host_port.strip_prefix('[') {
         let Some((address, after)) = bracketed.split_once(']') else {
             return false;
@@ -206,17 +226,55 @@ fn valid_authority(rest: &str) -> bool {
         };
         (address.parse::<Ipv6Addr>().is_ok(), port)
     } else {
-        let (host, port) = match host_port.split_once(':') {
-            Some((host, port)) => (host, Some(port)),
-            None => (host_port, None),
-        };
-        (!host.is_empty() && !host.contains(['[', ']', '\\']), port)
+        match host_port.split_once(':') {
+            Some((host, port)) => (valid_host(host), Some(port)),
+            None => (valid_host(host_port), None),
+        }
     };
-    // `parse` alone would take `+80`.
-    let port_is_valid = port.is_none_or(|port| {
-        port.bytes().all(|byte| byte.is_ascii_digit()) && port.parse::<u16>().is_ok()
-    });
-    host_is_valid && port_is_valid
+    host_is_valid && port.is_none_or(valid_port)
+}
+
+/// RFC 3986 userinfo: unreserved characters, sub-delimiters, `:`, and `%HH` escapes.
+fn valid_userinfo(userinfo: &str) -> bool {
+    let mut bytes = userinfo.bytes();
+    while let Some(byte) = bytes.next() {
+        let valid = match byte {
+            b'%' => (0..2).all(|_| bytes.next().is_some_and(|hex| hex.is_ascii_hexdigit())),
+            _ => byte.is_ascii_alphanumeric() || b"._~-!$&'()*+,;=:".contains(&byte),
+        };
+        if !valid {
+            return false;
+        }
+    }
+    true
+}
+
+/// 1 to 65535, digits only: `parse` alone would take `+80`.
+fn valid_port(port: &str) -> bool {
+    port.bytes().all(|byte| byte.is_ascii_digit()) && port.parse::<u16>().is_ok_and(|port| port > 0)
+}
+
+/// An IPv4 address, or a host name: dot-separated labels of letters, digits, `-`, and non-ASCII
+/// letters, with at most one trailing dot. A name whose last label is a number is a mistyped
+/// address.
+fn valid_host(host: &str) -> bool {
+    let host = host.strip_suffix('.').unwrap_or(host);
+    if host.parse::<Ipv4Addr>().is_ok() {
+        return true;
+    }
+    let valid_label = |label: &str| {
+        !label.is_empty()
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+            && label
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || !c.is_ascii())
+    };
+    let ends_in_number = host
+        .rsplit('.')
+        .next()
+        .is_some_and(|label| label.bytes().all(|byte| byte.is_ascii_digit()));
+    host.split('.').all(valid_label) && !ends_in_number
 }
 
 /// Trim and check an optional label. A label that was given must say something.
@@ -882,44 +940,128 @@ mod tests {
     }
 
     #[test]
-    fn a_url_needs_a_host_and_a_real_port_and_a_path_is_never_a_network_share() {
+    fn a_url_needs_a_well_formed_host_and_a_real_port() {
         for good in [
-            "http://localhost:3000/x",
-            "https://[::1]:8080/a?b=1",
-            "https://[2001:db8::1]",
-            "https://example.com/pull/42",
+            "http://localhost:3000/app",
+            "https://example.com/pull/42?a=1&b=$(id);x",
             "https://example.com?q=a:b",
             "https://example.com/@user:x",
-            "https://me:secret@example.com:443/x",
+            "https://example.com#a@b",
+            "https://example.com./a",
+            "https://a-b.example-1.com:65535",
+            "https://1password.com",
+            "https://3com.123.example",
             "https://bücher.example/",
+            "https://127.0.0.1:8080",
+            "https://[::1]:8080/x",
+            "https://[2001:db8::1]",
+            "https://user:pass@example.org/p",
+            "https://me%40work:p!$&'()*+,;=._~-@example.org:1/p",
+            "https://user@[::1]:80",
         ] {
             assert_eq!(validate_target(good).as_deref(), Ok(good));
         }
         for bad in [
+            // No host.
             "https://?x",
             "https://#frag",
-            "https:///foo",
-            "https://:8080",
+            "https:///path",
+            "https://:80",
             "https://user@",
             "https://user@:80/x",
+            // Ports.
+            "https://example.org:",
+            "https://example.org:0",
             "https://example.org:bad",
             "https://example.org:99999",
-            "https://example.org:",
             "https://example.org:+80",
             "https://a:1:2",
+            "https://[::1]:",
+            "https://[::1]:0",
+            // Labels.
+            "https://.",
+            "https://..",
+            "https://...",
+            "https://.example.org",
+            "https://example..org",
+            "https://example.org..",
+            "https://-bad.example",
+            "https://bad-.example",
+            "https://-",
+            // Characters.
+            "https://foo!bar",
+            "https://foo<bar>",
+            "https://foo\"bar",
+            "https://foo_bar",
+            "https://foo%20bar",
+            "https://foo\\bar",
+            "https://\\\\server",
+            // Userinfo.
+            "https://a@b@example.org",
+            "https://user\\x@example.org",
+            "https://user<x>@example.org",
+            "https://us[er@example.org",
+            "https://user%4@example.org",
+            "https://user%zz@example.org",
+            "https://üser@example.org",
+            // Addresses.
+            "https://1.2.3.999",
+            "https://999.999.999.999",
+            "https://1.2.3",
+            "https://127.0.0.1.5",
+            "https://[::1]extra",
             "https://[::1",
             "https://[]",
             "https://[nope]",
-            "https://[::1]x",
-            "https://[::1]:",
-            "https://\\server",
-            "\\\\server\\share\\a.txt",
-            "//server/share/a.txt",
-            "/\\server/share/a.txt",
-            "\\\\?\\C:\\a.txt",
+            "https://x[::1]",
         ] {
             assert_eq!(validate_target(bad), Err(ArtifactError::Invalid), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn a_network_path_refuses_and_a_local_one_in_long_form_does_not() {
+        for (target, on_unix, on_windows) in [
+            // Local on both, or local where the platform has such a path.
+            ("/tmp/shot.png", false, false),
+            (r"C:\work\shot.png", false, false),
+            ("C:/work/shot.png", false, false),
+            ("/", false, false),
+            ("", false, false),
+            // Three or more slashes are the root on Unix; Windows reads two as a share.
+            ("///tmp/shot.png", false, true),
+            ("////tmp/shot.png", false, true),
+            // Shares.
+            ("//server/share/a.png", true, true),
+            ("//", true, true),
+            (r"\\server\share\a.png", true, true),
+            (r"\/server/share/a.png", false, true),
+            (r"/\server\share\a.png", false, true),
+            // The long form of a drive path is local; every other long or device path is not.
+            (r"\\?\C:\work\shot.png", true, false),
+            ("//?/c:/work/shot.png", true, false),
+            (r"\\?\UNC\server\share\a.png", true, true),
+            (r"\\?\Volume{1}\a.png", true, true),
+            (r"\\?\C:", true, true),
+            (r"\\?\é:\a.png", true, true),
+            (r"\\.\C:\a.png", true, true),
+            (r"\\.\pipe\x", true, true),
+        ] {
+            assert_eq!(is_network_path_on(target, false), on_unix, "Unix {target}");
+            assert_eq!(
+                is_network_path_on(target, true),
+                on_windows,
+                "Windows {target}"
+            );
+        }
+        // The rule reaches the check itself.
+        let (local, share) = if cfg!(windows) {
+            (r"\\?\C:\work\shot.png", r"\\server\share\a.png")
+        } else {
+            ("///tmp/shot.png", "//server/share/a.png")
+        };
+        assert_eq!(validate_target(local).as_deref(), Ok(local));
+        assert_eq!(validate_target(share), Err(ArtifactError::Invalid));
     }
 
     #[test]
