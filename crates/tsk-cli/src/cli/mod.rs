@@ -10,6 +10,7 @@ use crate::dispatch::{CleanupError, HostKind};
 pub mod add;
 pub mod archive;
 mod args;
+pub mod artifacts;
 pub mod backup;
 pub mod checks;
 pub mod clean;
@@ -103,6 +104,7 @@ pub fn verb_help_requested(args: &[String]) -> bool {
         Some("add") => parser::parse_flag_add(args).is_ok_and(|input| input.help),
         Some("steps") => parser::parse_flag_steps(args).is_ok_and(|input| input.help),
         Some("checks") => parser::parse_flag_checks(args).is_ok_and(|input| input.help),
+        Some("artifacts") => parser::parse_flag_artifacts(args).is_ok_and(|input| input.help),
         Some("list") => list::parse(args).is_ok_and(|input| input.help),
         Some("watch") => watch::parse(args).is_ok_and(|input| input.help),
         Some("status") => parser::parse_flag_status(args).is_ok_and(|input| input.help),
@@ -147,6 +149,7 @@ fn run_verb<R: Read>(
         Some("add") => run_add(args, &mut stdin, stdin_is_tty),
         Some("steps") => run_steps(args),
         Some("checks") => run_checks(args),
+        Some("artifacts") => run_artifacts(args),
         Some("list") => run_list(args, terminal_width),
         Some("watch") => run_watch(args),
         Some("status") => run_status(args),
@@ -167,7 +170,7 @@ fn run_verb<R: Read>(
             run_archive(args, verb, archive)
         }
         _ => presenter::usage(
-            "expected add, steps, checks, list, watch, status, reply, dispatch, clean, edit, trash, backup, restore, archive, unarchive, or project command",
+            "expected add, steps, checks, artifacts, list, watch, status, reply, dispatch, clean, edit, trash, backup, restore, archive, unarchive, or project command",
         ),
     }
 }
@@ -195,6 +198,7 @@ fn run_help(args: Vec<String>) -> CliOutput {
             "add" => presenter::add_help(),
             "steps" => presenter::steps_help(),
             "checks" => presenter::checks_help(),
+            "artifacts" => presenter::artifacts_help(),
             "list" => presenter::list_help(None),
             "watch" => presenter::watch_help(),
             "status" => presenter::status_help(),
@@ -259,6 +263,27 @@ fn run_checks(args: Vec<String>) -> CliOutput {
         Ok(result) if input.json => presenter::checks_json(&result, input.compact),
         Ok(result) => presenter::checks(result),
         Err(error) => presenter::checks_rejected(error, task),
+    }
+}
+
+fn run_artifacts(args: Vec<String>) -> CliOutput {
+    let input = match parser::parse_flag_artifacts(&args) {
+        Ok(input) => input,
+        Err(reason) => return presenter::artifacts_usage(&reason),
+    };
+    if input.help {
+        return presenter::artifacts_help();
+    }
+    if input.compact && !input.json {
+        return presenter::artifacts_usage("--compact needs --json");
+    }
+    let (Some(task), Some(action)) = (input.task, input.action) else {
+        return presenter::artifacts_usage("task id is required");
+    };
+    match artifacts::run(task, action, input.state_dir) {
+        Ok(done) if input.json => presenter::artifacts_json(&done, input.compact),
+        Ok(done) => presenter::artifacts(&done),
+        Err(error) => presenter::artifacts_rejected(error, task),
     }
 }
 

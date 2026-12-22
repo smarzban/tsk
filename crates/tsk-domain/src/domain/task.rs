@@ -5,6 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use super::artifact::{attach, ArtifactDraft};
 use super::DomainIndex;
 use std::time::{Duration, SystemTime};
 
@@ -12,9 +13,10 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::{
-    block_text, current_actor, Block, BlockDraft, BlockField, BlockKey, BlockKind, BlockOn,
-    BlockPatch, CheckState, CleanupOutcome, EditedField, EventDetail, ProvenanceOrigin, Reply,
-    Resolution, ReviewDraft, ReviewPatch, TaskEvent, TaskEventKind, UndoEntry, UNDO_CAP,
+    block_text, current_actor, Artifact, ArtifactError, Block, BlockDraft, BlockField, BlockKey,
+    BlockKind, BlockOn, BlockPatch, CheckState, CleanupOutcome, EditedField, EventDetail,
+    ProvenanceOrigin, Reply, Resolution, ReviewDraft, ReviewPatch, TaskEvent, TaskEventKind,
+    UndoEntry, UNDO_CAP,
 };
 use crate::scope::paths_equivalent;
 
@@ -248,6 +250,10 @@ pub struct Task {
     /// Flat, ordered steps. Only an explicit insert or move changes a step's position.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub steps: Vec<Step>,
+    /// Named references, in the order they were attached. They outlive the block or review
+    /// round they came with.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub artifacts: Vec<Artifact>,
     pub soft_deleted: bool,
     /// Kept, off the radar: hidden from every working lens, visible only in the
     /// archived group of the done drawer. Human status is independent of it.
@@ -432,6 +438,10 @@ pub enum DomainError {
     StaleProjectUndo(String),
     /// A due date that is not a real `YYYY-MM-DD` day.
     InvalidDue(super::DueError),
+    /// An artifact target, label, or position that is refused.
+    Artifact(ArtifactError),
+    /// Command refused because the row is a notice, not a task.
+    NoticeTask(Uuid),
 }
 
 impl std::fmt::Display for DomainError {
@@ -473,6 +483,8 @@ impl std::fmt::Display for DomainError {
                 write!(f, "project {path} changed since the title change")
             }
             DomainError::InvalidDue(error) => write!(f, "{error}"),
+            DomainError::Artifact(error) => write!(f, "{error}"),
+            DomainError::NoticeTask(id) => write!(f, "{id} is a notice, not a task"),
         }
     }
 }
@@ -552,6 +564,35 @@ fn reopen_last_record(task: &mut Task, previous: HumanStatus) {
         block.resolution = None;
         task.block = Some(block);
     }
+}
+
+/// Attach `artifacts` to a task whose block or review round just opened (in the revision that
+/// opened it), and return the undo leaves that reverse the opening and the attaching.
+fn opened_record_undo(
+    task: &mut Task,
+    previous: HumanStatus,
+    artifacts: &[ArtifactDraft],
+    by: &str,
+    at: SystemTime,
+) -> Vec<UndoEntry> {
+    let expected_revision = task.revision;
+    let mut entries = vec![UndoEntry::Block {
+        id: task.id,
+        previous,
+        expected_revision,
+    }];
+    let round = task.block.as_ref().map_or(0, |block| block.round);
+    let earlier = task.artifacts.clone();
+    let events = attach(task, artifacts, round, by, at);
+    if !events.is_empty() {
+        task.history.extend(events);
+        entries.push(UndoEntry::Artifacts {
+            id: task.id,
+            previous: earlier,
+            expected_revision,
+        });
+    }
+    entries
 }
 
 fn record_mutation(task: &mut Task, kind: TaskEventKind) {
@@ -646,7 +687,7 @@ fn base_detail(base: &Option<String>) -> Option<EventDetail> {
 }
 
 /// Document version written by this binary.
-pub const STORE_FORMAT_VERSION: u32 = 7;
+pub const STORE_FORMAT_VERSION: u32 = 8;
 
 fn default_next_notice_number() -> u64 {
     1
@@ -1344,6 +1385,7 @@ impl DomainState {
             provenance,
             history: vec![event(TaskEventKind::Created, now, None, None)],
             steps: Vec::new(),
+            artifacts: Vec::new(),
             soft_deleted: false,
             archived: false,
             created_at: now,
@@ -1435,8 +1477,28 @@ impl DomainState {
 
     /// Block a task with reasons. A task that is not blocked becomes blocked with a new
     /// block; a blocked task without an open block (an older store's) gains one. A task that
-    /// already has an open block is refused: edit it with [`Self::edit_block`].
+    /// already has an open block is refused: edit it with [`Self::edit_block`]. A draft with
+    /// artifacts attaches them in the same change, which one undo reverses whole.
     pub fn block(&mut self, id: Uuid, draft: BlockDraft, by: &str) -> Result<(), DomainError> {
+        let attaches = !draft.artifacts.is_empty();
+        let entries = self.open_block(id, draft, by)?;
+        if attaches {
+            self.undo_stack.push(UndoEntry::Batch { entries });
+        }
+        Ok(())
+    }
+
+    /// [`Self::block`] without the undo entry: returns the leaves that reverse it.
+    fn open_block(
+        &mut self,
+        id: Uuid,
+        mut draft: BlockDraft,
+        by: &str,
+    ) -> Result<Vec<UndoEntry>, DomainError> {
+        let artifacts = std::mem::take(&mut draft.artifacts);
+        if !artifacts.is_empty() {
+            self.check_takes_artifacts(id)?;
+        }
         let task = self.task_mut(id)?;
         if task.block.as_ref().is_some_and(|block| !block.is_review()) {
             return Err(DomainError::AlreadyBlocked(id));
@@ -1455,7 +1517,7 @@ impl DomainState {
         task.status = HumanStatus::Blocked;
         task.block = Some(Block::open(draft, by, at));
         record_event(task, kind, at, Some(by), detail);
-        Ok(())
+        Ok(opened_record_undo(task, from, &artifacts, by, at))
     }
 
     /// Block an ordered set with one draft as one atomic, undoable action. Tasks that
@@ -1480,13 +1542,7 @@ impl DomainState {
         }
         let mut entries = Vec::with_capacity(ids.len());
         for id in ids {
-            let previous = self.task_mut(id)?.status;
-            self.block(id, draft.clone(), by)?;
-            entries.push(UndoEntry::Block {
-                id,
-                previous,
-                expected_revision: self.task_mut(id)?.revision,
-            });
+            entries.extend(self.open_block(id, draft.clone(), by)?);
         }
         self.undo_stack.push(UndoEntry::Batch { entries });
         Ok(true)
@@ -1516,8 +1572,29 @@ impl DomainState {
 
     /// Put a task up for review with what was done, what to check and what is next. A task
     /// not in review enters it with a new round; one in review without an open round (an older
-    /// store's) gains one. An open round is refused: edit it with [`Self::edit_review`].
+    /// store's) gains one. An open round is refused: edit it with [`Self::edit_review`]. A
+    /// draft with artifacts attaches them under the new round in the same change, which one
+    /// undo reverses whole.
     pub fn review(&mut self, id: Uuid, draft: ReviewDraft, by: &str) -> Result<(), DomainError> {
+        let attaches = !draft.artifacts.is_empty();
+        let entries = self.open_review(id, draft, by)?;
+        if attaches {
+            self.undo_stack.push(UndoEntry::Batch { entries });
+        }
+        Ok(())
+    }
+
+    /// [`Self::review`] without the undo entry: returns the leaves that reverse it.
+    fn open_review(
+        &mut self,
+        id: Uuid,
+        mut draft: ReviewDraft,
+        by: &str,
+    ) -> Result<Vec<UndoEntry>, DomainError> {
+        let artifacts = std::mem::take(&mut draft.artifacts);
+        if !artifacts.is_empty() {
+            self.check_takes_artifacts(id)?;
+        }
         let task = self.task_mut(id)?;
         if task.block.as_ref().is_some_and(Block::is_review) {
             return Err(DomainError::AlreadyBlocked(id));
@@ -1536,7 +1613,7 @@ impl DomainState {
         task.status = HumanStatus::Review;
         task.block = Some(Block::open_review(draft, by, at, next_round(task)));
         record_event(task, kind, at, Some(by), detail);
-        Ok(())
+        Ok(opened_record_undo(task, from, &artifacts, by, at))
     }
 
     /// Put an ordered set up for review with one draft as one atomic, undoable action. Tasks
@@ -1560,13 +1637,7 @@ impl DomainState {
         }
         let mut entries = Vec::with_capacity(ids.len());
         for id in ids {
-            let previous = self.task_mut(id)?.status;
-            self.review(id, draft.clone(), by)?;
-            entries.push(UndoEntry::Block {
-                id,
-                previous,
-                expected_revision: self.task_mut(id)?.revision,
-            });
+            entries.extend(self.open_review(id, draft.clone(), by)?);
         }
         self.undo_stack.push(UndoEntry::Batch { entries });
         Ok(true)
@@ -1574,8 +1645,88 @@ impl DomainState {
 
     /// Change the open review round's content and mark it edited: re-running review while the
     /// task is in review updates the same round. A replaced check list keeps the state of each
-    /// check whose text is unchanged. An empty patch changes nothing.
+    /// check whose text is unchanged. An empty patch changes nothing. Artifacts attach under
+    /// the open round, with an undo entry of their own.
     pub fn edit_review(&mut self, id: Uuid, patch: ReviewPatch) -> Result<bool, DomainError> {
+        let artifacts = patch.artifacts.clone();
+        self.edit_open_record(id, &artifacts, |state| state.edit_review_text(id, patch))
+    }
+
+    /// Run `edit` on the open record of `id`, then attach `artifacts` under its round, as one
+    /// change. Returns whether either changed anything.
+    fn edit_open_record(
+        &mut self,
+        id: Uuid,
+        artifacts: &[ArtifactDraft],
+        edit: impl FnOnce(&mut Self) -> Result<bool, DomainError>,
+    ) -> Result<bool, DomainError> {
+        if artifacts.is_empty() {
+            return edit(self);
+        }
+        self.check_takes_artifacts(id)?;
+        let previous = self.get(id).and_then(|task| task.block.clone());
+        self.as_one_change(id, |state| {
+            let edited = edit(state)?;
+            let round = state
+                .get(id)
+                .and_then(|task| task.block.as_ref())
+                .map_or(0, |block| block.round);
+            let by = current_actor();
+            let attached = state.attach_as_one_change(id, artifacts, round, &by)?;
+            if edited && attached > 0 {
+                state.undo_record_with_artifacts(id, previous)?;
+            }
+            Ok(edited || attached > 0)
+        })
+    }
+
+    /// Fold the artifact entry on top of the undo stack into one entry with the record's text
+    /// from before the same command, so one undo takes back both.
+    fn undo_record_with_artifacts(
+        &mut self,
+        id: Uuid,
+        previous: Option<Block>,
+    ) -> Result<(), DomainError> {
+        let expected_revision = self.get(id).ok_or(DomainError::UnknownId(id))?.revision;
+        if let (Some(previous), Some(artifacts)) = (previous, self.undo_stack.pop()) {
+            let previous = Box::new(Block {
+                replies: Vec::new(),
+                ..previous
+            });
+            self.undo_stack.push(UndoEntry::Batch {
+                entries: vec![
+                    UndoEntry::EditRecord {
+                        id,
+                        previous,
+                        expected_revision,
+                    },
+                    artifacts,
+                ],
+            });
+        }
+        Ok(())
+    }
+
+    /// Undo of a text edit on the open record: put `previous` back. The replies stay as they
+    /// are now: marking one sent is no new revision, and an older copy would send it twice.
+    pub(crate) fn restore_record(&mut self, id: Uuid, previous: Block) -> Result<(), DomainError> {
+        let task = self.task_mut(id)?;
+        let block = task.block.as_mut().ok_or(DomainError::NotBlocked(id))?;
+        let replies = std::mem::take(&mut block.replies);
+        let kind = if previous.is_review() {
+            TaskEventKind::ReviewEdited
+        } else {
+            TaskEventKind::BlockEdited
+        };
+        *block = Block {
+            replies,
+            ..previous
+        };
+        record_mutation(task, kind);
+        Ok(())
+    }
+
+    fn edit_review_text(&mut self, id: Uuid, patch: ReviewPatch) -> Result<bool, DomainError> {
         let task = self.task_mut(id)?;
         let block = task
             .block
@@ -1639,7 +1790,13 @@ impl DomainState {
     }
 
     /// Change the open block's content and mark it edited. An empty patch changes nothing.
+    /// Artifacts attach to the task, with an undo entry of their own.
     pub fn edit_block(&mut self, id: Uuid, patch: BlockPatch) -> Result<bool, DomainError> {
+        let artifacts = patch.artifacts.clone();
+        self.edit_open_record(id, &artifacts, |state| state.edit_block_text(id, patch))
+    }
+
+    fn edit_block_text(&mut self, id: Uuid, patch: BlockPatch) -> Result<bool, DomainError> {
         let task = self.task_mut(id)?;
         let block = task
             .block
@@ -3191,6 +3348,8 @@ impl DomainState {
                             // A live entry's target was last changed by the action it records.
                             UndoEntry::Status { .. }
                             | UndoEntry::Steps { .. }
+                            | UndoEntry::Artifacts { .. }
+                            | UndoEntry::EditRecord { .. }
                             | UndoEntry::Archive { .. } => Some(task.updated_at),
                             UndoEntry::Batch { .. } => unreachable!("batches are flattened"),
                         }

@@ -21,7 +21,9 @@ use super::capture::{
     CAPTURE_SCOPE_CONTROLS,
 };
 use super::input::{BoardIntent, CaptureIntent, PrimaryCaptureAction, PRIMARY_CAPTURE_ACTIONS};
-use super::render::{form_verb_items, QueueHit, QueueHitMap, QueueHitTarget, QUICK_ADD_VERBS};
+use super::render::{
+    form_verb_items, QueueHit, QueueHitMap, QueueHitTarget, OPEN_ARTIFACT_VERB, QUICK_ADD_VERBS,
+};
 use super::tier::{FocusedSurface, ResponsivePresentation, WideStage};
 
 /// Transient presentation that still exists on the V1 queue board.
@@ -375,6 +377,9 @@ fn point(column: u16, row: u16) -> Position {
 
 fn verb_intent(model: &BoardModel, index: usize) -> Option<BoardIntent> {
     let entry = *board_verb_items(model).get(index)?;
+    if entry == OPEN_ARTIFACT_VERB {
+        return Some(BoardIntent::OpenArtifact);
+    }
     match entry.key {
         "shift+enter" => Some(BoardIntent::ConfirmEditNext),
         "enter" if model.input_mode() == BoardInputMode::EditStep => Some(BoardIntent::ConfirmEdit),
@@ -1002,6 +1007,7 @@ pub fn map_board_mouse(
             Some(QueueHitTarget::TrailHeading) => Some(BoardIntent::ToggleTrail),
             Some(QueueHitTarget::PageCheck(index)) => Some(BoardIntent::ClickCheck(index)),
             Some(QueueHitTarget::PassedFold) => Some(BoardIntent::ClickPassedFold),
+            Some(QueueHitTarget::Artifact(index)) => Some(BoardIntent::OpenArtifactAt(index)),
             Some(QueueHitTarget::PageScroll(offset)) => Some(BoardIntent::PageScrollTo(offset)),
             Some(QueueHitTarget::Verb(index)) => verb_intent(model, index),
             _ => None,

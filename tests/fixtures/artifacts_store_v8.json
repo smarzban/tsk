@@ -1,0 +1,12 @@
+{
+  "format_version": 8,
+  "next_task_number": 2,
+  "next_notice_number": 1,
+  "tasks": [
+    {"id":"11111111-1111-4111-8111-111111111111","number":1,"revision":"22222222-2222-4222-8222-222222222222","title":"Pinned artifact task","notes":null,"status":"review","block":{"kind":"review","done":"Second summary","round":1,"by":"you","at":[1700000050,123456800],"edited_at":[1700000150,123457000]},"scope":"global","provenance":"capture","history":[{"kind":"created","at":[1700000000,123456700],"by":"you"},{"kind":"status_set","at":[1700000050,123456800],"by":"you","detail":{"from":"open","to":"review"}},{"kind":"artifact_added","at":[1700000050,123456800],"by":"you","detail":{"artifact":"https://example.com/pull/42"}},{"kind":"artifact_labeled","at":[1700000100,123456900],"by":"you","detail":{"artifact":"https://example.com/pull/42","label":"PR #42"}},{"kind":"review_edited","at":[1700000150,123457000],"by":"you"},{"kind":"artifact_added","at":[1700000200,123457100],"by":"you","detail":{"artifact":"https://example.com/runs/7"}}],"artifacts":[{"target":"https://example.com/pull/42","label":"PR #42","by":"you","round":1,"at":[1700000050,123456800]},{"target":"https://example.com/runs/7","by":"you","round":1,"at":[1700000200,123457100]}],"soft_deleted":false,"created_at":[1700000000,123456700],"updated_at":[1700000200,123457100]}
+  ],
+  "projects": {},
+  "undo_stack": [
+    {"batch":{"entries":[{"edit_record":{"id":"11111111-1111-4111-8111-111111111111","previous":{"kind":"review","done":"First summary","round":1,"by":"you","at":[1700000050,123456800]},"expected_revision":"22222222-2222-4222-8222-222222222222"}},{"artifacts":{"id":"11111111-1111-4111-8111-111111111111","previous":[{"target":"https://example.com/pull/42","label":"PR #42","by":"you","round":1,"at":[1700000050,123456800]}],"expected_revision":"22222222-2222-4222-8222-222222222222"}}]}}
+  ]
+}

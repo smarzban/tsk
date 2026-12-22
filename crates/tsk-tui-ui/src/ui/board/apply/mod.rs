@@ -162,6 +162,14 @@ fn undo_action_word(domain: &DomainState, leaf: &UndoEntry) -> &'static str {
         UndoEntry::SetAfter { .. } => "after",
         UndoEntry::SetOn { .. } => "waiting on",
         UndoEntry::Steps { .. } => "steps",
+        UndoEntry::Artifacts { .. } => "artifacts",
+        UndoEntry::EditRecord { previous, .. } => {
+            if previous.is_review() {
+                "review edit"
+            } else {
+                "block edit"
+            }
+        }
         UndoEntry::HideAssignee { .. } => "remove",
         UndoEntry::ShowAssignee { .. } => "assignee",
         UndoEntry::ProjectTitle { .. } => "project title",
@@ -364,6 +372,8 @@ fn stale_undo_message(domain: &DomainState, id: Uuid) -> String {
         Some(UndoEntry::SetAfter { .. }) => "since its after change",
         Some(UndoEntry::SetOn { .. }) => "since its waiting-on change",
         Some(UndoEntry::Steps { .. }) => "since its step change",
+        Some(UndoEntry::Artifacts { .. }) => "since its artifact change",
+        Some(UndoEntry::EditRecord { .. }) => "since its block or review edit",
         Some(
             UndoEntry::HideAssignee { .. }
             | UndoEntry::ShowAssignee { .. }
@@ -866,6 +876,10 @@ fn apply_board_intent(
         BoardIntent::CloseCommandSurface => return Ok(IntentOutcome::None),
         // The app loop performs the OSC 52 write so pure reducer tests stay terminal-free.
         BoardIntent::CopyTaskNumber(_) => return Ok(IntentOutcome::None),
+        // The app loop starts the opener, so pure reducer tests never launch a browser.
+        BoardIntent::OpenArtifact | BoardIntent::OpenArtifactAt(_) => {
+            return Ok(IntentOutcome::None)
+        }
         BoardIntent::ConfirmCommand | BoardIntent::SelectCommand(_) => {
             // Resolve to the existing intent, then run that exact route. `SelectCommand`
             // reaches here only defensively: every real caller -- the key, paste and

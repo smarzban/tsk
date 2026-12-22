@@ -69,6 +69,7 @@ pub const STARTER_CONFIG: &str = r##"# tsk configuration
 #   {title}     task title
 #   {notes}     task notes
 #   {steps}     task steps, one per line as [ ] or [x]
+#   {artifacts} task artifacts, one per line as - label: target
 #   {worktree}  path of the task's worktree
 #   {branch}    the task's branch
 #   {base}      the branch the work starts from, e.g. main
@@ -773,6 +774,7 @@ pub struct RenderContext<'a> {
     pub title: &'a str,
     pub notes: &'a str,
     pub steps: &'a str,
+    pub artifacts: &'a str,
     pub worktree: &'a str,
     pub branch: &'a str,
     pub base: &'a str,
@@ -1501,6 +1503,7 @@ fn render_template(template: &str, context: &RenderContext<'_>, on: &str) -> Str
         ("{title}", context.title),
         ("{notes}", context.notes),
         ("{steps}", context.steps),
+        ("{artifacts}", context.artifacts),
         ("{worktree}", context.worktree),
         ("{branch}", context.branch),
         ("{base}", context.base),
@@ -1664,6 +1667,7 @@ mod tests {
             title: "Load profiles",
             notes: "First line\nSecond line",
             steps: "[ ] parse\n[x] validate",
+            artifacts: "- PR #42: https://example.com/pull/42\n- /tmp/shot.png",
             worktree: "/tmp/tsk-t101",
             branch: "tsk/t101-load-profiles",
             base: "dispatch",
@@ -2090,6 +2094,7 @@ command = ["pi"]
                 "{title}".into(),
                 "{notes}".into(),
                 "{steps}".into(),
+                "{artifacts}".into(),
                 "{worktree}".into(),
                 "{branch}".into(),
                 "{prompt}".into(),
@@ -2109,6 +2114,7 @@ command = ["pi"]
                 "Load profiles",
                 "First line\nSecond line",
                 "[ ] parse\n[x] validate",
+                "- PR #42: https://example.com/pull/42\n- /tmp/shot.png",
                 "/tmp/tsk-t101",
                 "tsk/t101-load-profiles",
                 "{prompt}",

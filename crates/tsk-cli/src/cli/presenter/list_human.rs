@@ -206,6 +206,7 @@ fn list_human(result: &ListResult, terminal_width: Option<usize>) -> String {
                     &mut output,
                     direct.notes.as_deref(),
                     &direct.steps,
+                    &direct.artifacts,
                     rows[0],
                     " ",
                     output_width,
@@ -374,11 +375,12 @@ fn append_row(
 }
 
 /// Direct detail is an ordered set of present blocks. Blank rows separate only
-/// adjacent blocks that exist: notes, steps, assignee, base, then thread.
+/// adjacent blocks that exist: notes, steps, artifacts, assignee, base, then thread.
 fn append_direct_details(
     output: &mut String,
     notes: Option<&str>,
     steps: &[StepLine],
+    artifacts: &[crate::domain::Artifact],
     row: &ListRow,
     indent: &str,
     output_width: usize,
@@ -397,6 +399,25 @@ fn append_direct_details(
             output.push('\n');
         }
         append_step_lines(output, steps, indent, output_width);
+        has_prior = true;
+    }
+    if !artifacts.is_empty() {
+        if has_prior {
+            output.push('\n');
+        }
+        for artifact in artifacts {
+            let line = match artifact.distinct_label() {
+                Some(label) => format!("◆ {label} · {}", artifact.target),
+                None => format!("◆ {}", artifact.target),
+            };
+            append_wrapped(
+                output,
+                &detail_prefix,
+                &detail_prefix,
+                &terminal_text(&line),
+                output_width,
+            );
+        }
         has_prior = true;
     }
     if let Some(assignee) = assignee {

@@ -14,7 +14,7 @@ use crate::ui::terminal_text;
 use crate::ui::tier;
 
 use super::super::model::{BoardForm, BoardInputMode, BoardModel};
-use super::task_page_rows::{block_page_rows, trail_page_rows};
+use super::task_page_rows::{artifact_page_rows, block_page_rows, trail_page_rows};
 
 /// Build the task page's paint payload from the open task form. View mode wraps the notes
 /// draft and windows it by the page scroll; field edits reuse the form's cursor windowing.
@@ -576,12 +576,19 @@ pub(super) fn build_task_page_overlay<'a>(
     }
     // A blocked task leads its page with the BLOCKED section, a task in review with the REVIEW
     // section, outside an edit session.
-    let (block_rows, block_stops, block_cursor) = match bound_task {
+    let (mut block_rows, mut block_stops, block_cursor) = match bound_task {
         Some(task) if !editing_session && super::super::block::has_open_section(task) => {
             block_page_rows(model, form, task, notes_width)
         }
         _ => (Vec::new(), Vec::new(), None),
     };
+    // The ARTIFACTS section follows it, or leads the page of a task with no open section.
+    if let Some(task) = bound_task.filter(|task| !editing_session && !task.is_notice()) {
+        let (rows, stops) = artifact_page_rows(model, form, task, notes_width);
+        let start = block_rows.len();
+        block_stops.extend(stops.into_iter().map(|(stop, row)| (stop, start + row)));
+        block_rows.extend(rows);
+    }
     // The task's own form draws the trail, so the wide task column paints it too, through an
     // edit session as well (the page body never jumps as one starts or ends).
     let (trail_rows, trail_stops) = match bound_task.filter(|task| !task.is_notice()) {

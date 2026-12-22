@@ -390,6 +390,10 @@ pub enum BoardIntent {
     /// Task page `Enter` on a closed block or review round on the PAPER TRAIL (`None`), or a
     /// click on one (its `past_blocks` index): expand it in place or fold it.
     ToggleTrailRecord(Option<usize>),
+    /// Task page `o`: open the selected artifact with the system opener.
+    OpenArtifact,
+    /// A click on an artifact row on the task page, by its index on the task: select and open it.
+    OpenArtifactAt(usize),
     /// Task page `r`: open the reply box under the last reply of the open block.
     BeginReply,
     /// Task page `Enter` on a block option: open the reply box prefilled with it.

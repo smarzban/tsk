@@ -49,8 +49,8 @@ type MigrationStep = fn(serde_json::Value) -> Result<serde_json::Value, StoreErr
 ///
 /// v1 documents gain the empty per-project record map, v2 documents the notice
 /// counter, v3 documents rewrite ready to open, v4 documents gain batch undo, v5
-/// documents gain everything [`migrate_v5_to_v6`] lists, and v6 documents everything
-/// [`migrate_v6_to_v7`] lists.
+/// documents gain everything [`migrate_v5_to_v6`] lists, v6 documents everything
+/// [`migrate_v6_to_v7`] lists, and v7 documents what [`migrate_v7_to_v8`] lists.
 const MIGRATIONS: &[MigrationStep] = &[
     migrate_v1_to_v2,
     migrate_v2_to_v3,
@@ -58,6 +58,7 @@ const MIGRATIONS: &[MigrationStep] = &[
     migrate_v4_to_v5,
     migrate_v5_to_v6,
     migrate_v6_to_v7,
+    migrate_v7_to_v8,
 ];
 
 const _: () = assert!(
@@ -187,6 +188,14 @@ fn migrate_v6_to_v7(mut document: serde_json::Value) -> Result<serde_json::Value
             .entry("host".to_string())
             .or_insert_with(|| serde_json::json!(host));
     }
+    Ok(document)
+}
+
+/// v7 -> v8: artifacts. A task gains an optional `artifacts` list, task events the
+/// `artifact_added`, `artifact_labeled` and `artifact_removed` kinds with an `artifact` and
+/// `label` detail, and the undo stack an `artifacts` entry. All of it is absent when unused,
+/// so no existing wire value changes and a v7 document reads as v8 as it is.
+fn migrate_v7_to_v8(document: serde_json::Value) -> Result<serde_json::Value, StoreError> {
     Ok(document)
 }
 
@@ -2353,7 +2362,7 @@ mod tests {
         let value: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(dir.join(STATE_FILE)).expect("read"))
                 .expect("json");
-        assert_eq!(value["format_version"], 7);
+        assert_eq!(value["format_version"], STORE_FORMAT_VERSION);
         assert_eq!(value["next_notice_number"], 1);
     }
 
@@ -2371,7 +2380,7 @@ mod tests {
             error,
             StoreError::UnsupportedFormat {
                 found: 0,
-                supported: 7
+                supported: STORE_FORMAT_VERSION
             }
         ));
         let on_disk: serde_json::Value =
@@ -2400,7 +2409,7 @@ mod tests {
                     error,
                     StoreError::UnsupportedFormat {
                         found,
-                        supported: 7
+                        supported: STORE_FORMAT_VERSION
                     } if found == format_version
                 ),
                 "{error}"
@@ -2431,7 +2440,7 @@ mod tests {
             error,
             StoreError::UnsupportedFormat {
                 found: 19,
-                supported: 7
+                supported: STORE_FORMAT_VERSION
             }
         ));
         assert!(!dir.join(STATE_FILE).exists());
@@ -2459,7 +2468,7 @@ mod tests {
             error,
             StoreError::UnsupportedFormat {
                 found: 19,
-                supported: 7
+                supported: STORE_FORMAT_VERSION
             }
         ));
         assert_eq!(
@@ -2487,7 +2496,7 @@ mod tests {
                 error,
                 StoreError::UnsupportedFormat {
                     found: 19,
-                    supported: 7
+                    supported: STORE_FORMAT_VERSION
                 }
             ),
             "{error}"
@@ -3840,7 +3849,8 @@ mod tests {
                 "{format_version}: {error}"
             );
         }
-        for (format_version, found) in [(serde_json::json!(0), 0), (serde_json::json!(8), 8)] {
+        for found in [0, STORE_FORMAT_VERSION + 1] {
+            let format_version = serde_json::json!(found);
             let dir = temp_dir("format-unsupported");
             let _guard = TempDirGuard(dir.clone());
             write_state_json(
@@ -3857,7 +3867,7 @@ mod tests {
                 .load()
                 .expect_err("an unversioned or newer store is refused");
             assert!(
-                matches!(error, StoreError::UnsupportedFormat { found: f, supported: 7 } if f == found),
+                matches!(error, StoreError::UnsupportedFormat { found: f, supported: STORE_FORMAT_VERSION } if f == found),
                 "{error}"
             );
         }
@@ -3976,7 +3986,9 @@ mod tests {
             "an edit to one task is a one-line diff:\n{before}\n---\n{after}"
         );
         assert!(
-            after.starts_with("{\n  \"format_version\": 7,\n"),
+            after.starts_with(&format!(
+                "{{\n  \"format_version\": {STORE_FORMAT_VERSION},\n"
+            )),
             "{after}"
         );
     }
@@ -4064,7 +4076,8 @@ mod tests {
 
     #[test]
     fn load_refuses_a_higher_version_and_changes_nothing_in_the_state_dir() {
-        for (format_version, supported) in [(19u32, 7u32), (20, 7)] {
+        for (format_version, supported) in [(19, STORE_FORMAT_VERSION), (20, STORE_FORMAT_VERSION)]
+        {
             let dir = temp_dir("format-higher");
             let _guard = TempDirGuard(dir.clone());
             let document = serde_json::json!({
@@ -4085,7 +4098,7 @@ mod tests {
             assert!(
                 matches!(
                     error,
-                    StoreError::UnsupportedFormat { found, supported: 7 } if found == format_version
+                    StoreError::UnsupportedFormat { found, supported: STORE_FORMAT_VERSION } if found == format_version
                 ),
                 "{error}"
             );
@@ -4609,7 +4622,7 @@ mod tests {
 
     #[test]
     fn a_pre_host_dispatch_migrates_to_a_herdr_record_with_the_same_session() {
-        for version in [6, 7] {
+        for version in [6, 7, STORE_FORMAT_VERSION] {
             let dir = temp_dir("migrate-host");
             let _guard = TempDirGuard(dir.clone());
             let original = pre_host_document(version);
@@ -4631,7 +4644,7 @@ mod tests {
             assert_eq!(dispatch["session"], "w9");
             assert!(dispatch.get("herdr_workspace_id").is_none(), "{dispatch}");
             if version == STORE_FORMAT_VERSION {
-                // A dispatch dev v7 document already carries the current number.
+                // The document already carries the current number.
                 assert!(!dir.join(format!("tsk.json.v{version}")).exists());
             } else {
                 assert_eq!(

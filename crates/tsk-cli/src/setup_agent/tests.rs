@@ -73,7 +73,7 @@ fn embedded_skill_declares_semver() {
         hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
     }
     assert_eq!(
-        hash, 0xf7f8_f053_a186_bbc3,
+        hash, 0x8963_83d6_2f10_e572,
         "skills/tsk-cli/SKILL.md changed: refresh this hash pin, and bump `version:` only if this is the first skill edit since the last release"
     );
 }

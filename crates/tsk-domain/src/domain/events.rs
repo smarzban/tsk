@@ -31,6 +31,10 @@ pub enum TaskEventKind {
     StepUnchecked,
     StepRenamed,
     StepRemoved,
+    ArtifactAdded,
+    /// An attached artifact got its first or a new label.
+    ArtifactLabeled,
+    ArtifactRemoved,
     Assigned,
     BaseSet,
     Dispatched,
@@ -136,6 +140,12 @@ pub struct EventDetail {
     pub on_from: Option<super::BlockOn>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on_to: Option<super::BlockOn>,
+    /// The target an artifact event is about.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artifact: Option<String>,
+    /// The label that artifact had or gained.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
 }
 
 impl EventDetail {

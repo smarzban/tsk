@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use uuid::Uuid;
 
 use super::args::ArgCursor;
+use super::artifacts::ArtifactsAction;
 use super::checks::ChecksAction;
 use super::steps::{StepPlacement, StepsAction};
 use crate::domain::{normalize_thread, thread_refusal_message, CheckState, HumanStatus};
@@ -418,11 +419,16 @@ pub struct BlockFlags {
     pub done: Option<String>,
     pub checks: Vec<String>,
     pub next: Option<String>,
+    /// `--artifact` (repeatable), on either status: targets to attach with it.
+    pub artifacts: Vec<String>,
 }
 
 impl BlockFlags {
     pub fn is_empty(&self) -> bool {
-        !self.has_block_fields() && !self.has_review_fields() && self.on.is_none()
+        !self.has_block_fields()
+            && !self.has_review_fields()
+            && self.on.is_none()
+            && self.artifacts.is_empty()
     }
 
     fn has_block_fields(&self) -> bool {
@@ -570,12 +576,27 @@ pub fn parse_flag_status(args: &[String]) -> Result<FlagStatus, String> {
         {
             return Err("--on requires blocked or review status".into());
         }
+        if !parsed.block.artifacts.is_empty()
+            && !matches!(
+                parsed.status,
+                Some(HumanStatus::Blocked | HumanStatus::Review)
+            )
+        {
+            return Err("--artifact requires blocked or review status".into());
+        }
     }
     Ok(parsed)
 }
 
-const BLOCK_FLAGS: [&str; 7] = [
-    "--why", "--needs", "--option", "--on", "--done", "--check", "--next",
+const BLOCK_FLAGS: [&str; 8] = [
+    "--why",
+    "--needs",
+    "--option",
+    "--on",
+    "--done",
+    "--check",
+    "--next",
+    "--artifact",
 ];
 
 fn set_block_flag(block: &mut BlockFlags, flag: &str, value: String) -> Result<(), String> {
@@ -587,6 +608,10 @@ fn set_block_flag(block: &mut BlockFlags, flag: &str, value: String) -> Result<(
         "--next" => &mut block.next,
         "--check" => {
             block.checks.push(value);
+            return Ok(());
+        }
+        "--artifact" => {
+            block.artifacts.push(value);
             return Ok(());
         }
         _ => {
@@ -866,10 +891,11 @@ pub fn parse_flag_edit(args: &[String]) -> Result<FlagEdit, String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        parse_flag_add, parse_flag_checks, parse_flag_dispatch, parse_flag_edit, parse_flag_status,
-        parse_flag_steps, parse_flag_trash, parse_task_address, FlagEdit, FlagStatus, TaskAddress,
-        TrashAction,
+        parse_flag_add, parse_flag_artifacts, parse_flag_checks, parse_flag_dispatch,
+        parse_flag_edit, parse_flag_status, parse_flag_steps, parse_flag_trash, parse_task_address,
+        FlagEdit, FlagStatus, TaskAddress, TrashAction,
     };
+    use crate::cli::artifacts::ArtifactsAction;
     use crate::cli::checks::ChecksAction;
     use crate::cli::steps::{StepPlacement, StepsAction};
     use crate::domain::{CheckState, HumanStatus};
@@ -1488,6 +1514,89 @@ mod tests {
     }
 
     #[test]
+    fn artifacts_parse_list_add_and_remove() {
+        let parse = |rest: &[&str]| {
+            let args: Vec<String> = ["tsk", "artifacts"]
+                .iter()
+                .chain(rest)
+                .map(|arg| arg.to_string())
+                .collect();
+            parse_flag_artifacts(&args)
+        };
+        let url = "https://example.com/pull/42";
+        assert_eq!(
+            parse(&["T12"]).expect("list").action,
+            Some(ArtifactsAction::List)
+        );
+        for args in [
+            &["T12", "add", url, "--label", "PR #42"][..],
+            &["--label=PR #42", "T12", "add", url],
+        ] {
+            let parsed = parse(args).expect("add");
+            assert_eq!(parsed.task, Some(TaskAddress::Number(12)));
+            assert_eq!(
+                parsed.action,
+                Some(ArtifactsAction::Add {
+                    target: url.into(),
+                    label: Some("PR #42".into()),
+                })
+            );
+        }
+        assert_eq!(
+            parse(&["T12", "remove", "2"]).expect("remove").action,
+            Some(ArtifactsAction::Remove { position: 2 })
+        );
+        for (args, reason) in [
+            (&[][..], "task id is required"),
+            (&["T12", "add"], "a URL or path is required"),
+            (&["T12", "remove"], "artifact position is required"),
+            (
+                &["T12", "remove", "0"],
+                "invalid artifact position 0, expected a number from 1",
+            ),
+            (&["T12", "drop", "1"], "unknown artifacts action drop"),
+            (&["T12", "add", url, "x"], "unexpected artifacts argument x"),
+            (
+                &["T12", "remove", "1", "--label", "x"],
+                "--label only applies to add",
+            ),
+            (&["T12", "--label", "x"], "--label only applies to add"),
+            (
+                &["T12", "add", url, "--label=a", "--label=b"],
+                "--label given more than once",
+            ),
+        ] {
+            assert_eq!(parse(args).unwrap_err(), reason, "{args:?}");
+        }
+    }
+
+    #[test]
+    fn status_takes_repeated_artifacts_only_when_blocked_or_in_review() {
+        let parse = |rest: &[&str]| {
+            let args: Vec<String> = ["tsk", "status", "T12"]
+                .iter()
+                .chain(rest)
+                .map(|arg| arg.to_string())
+                .collect();
+            parse_flag_status(&args)
+        };
+        for status in ["review", "blocked"] {
+            let parsed =
+                parse(&[status, "--artifact", "https://a.dev", "--artifact=/tmp/x"]).expect(status);
+            assert_eq!(parsed.block.artifacts, ["https://a.dev", "/tmp/x"]);
+            assert!(parsed.block.options.is_empty() && !parsed.block.is_empty());
+        }
+        assert_eq!(
+            parse(&["started", "--artifact", "https://a.dev"]).unwrap_err(),
+            "--artifact requires blocked or review status"
+        );
+        assert_eq!(
+            parse(&["T13", "review", "--artifact", "https://a.dev"]).unwrap_err(),
+            "block and review flags take one task"
+        );
+    }
+
+    #[test]
     fn checks_parse_set_takes_a_position_from_one_and_a_state_word() {
         let args = |rest: &[&str]| {
             ["tsk", "checks"]
@@ -1923,6 +2032,99 @@ pub fn parse_flag_steps(args: &[String]) -> Result<FlagSteps, String> {
         });
         parsed.task = Some(task);
     }
+    Ok(parsed)
+}
+
+/// Parsed `artifacts` input. The positionals are task id, action, and the action's operand.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FlagArtifacts {
+    pub task: Option<TaskAddress>,
+    pub action: Option<ArtifactsAction>,
+    pub state_dir: Option<PathBuf>,
+    pub help: bool,
+    /// `--json`: print the list, or a JSON receipt of the change.
+    pub json: bool,
+    /// `--compact`: with `--json`, leave out null and empty fields.
+    pub compact: bool,
+}
+
+/// Parse `tsk artifacts` arguments, including argv0 and the `artifacts` subcommand. A task
+/// with no action word lists its artifacts.
+pub fn parse_flag_artifacts(args: &[String]) -> Result<FlagArtifacts, String> {
+    let mut cursor = ArgCursor::for_verb(args, "artifacts")?;
+
+    let mut parsed = FlagArtifacts {
+        task: None,
+        action: None,
+        state_dir: None,
+        help: false,
+        json: false,
+        compact: false,
+    };
+    let mut positionals: Vec<&str> = Vec::new();
+    let mut label: Option<String> = None;
+    while let Some(arg) = cursor.peek() {
+        if !arg.starts_with('-') {
+            positionals.push(arg);
+            cursor.advance();
+            continue;
+        }
+        if let Some(value) = cursor.take_value_flag("--label")? {
+            if label.replace(value).is_some() {
+                return Err("--label given more than once".into());
+            }
+            continue;
+        }
+        if let Some(dir) = cursor.take_state_dir()? {
+            parsed.state_dir = Some(dir);
+            continue;
+        }
+        match arg {
+            "--json" => parsed.json = true,
+            "--compact" => parsed.compact = true,
+            "--help" => parsed.help = true,
+            flag => return Err(format!("unknown artifacts argument {flag}")),
+        }
+        cursor.advance();
+    }
+
+    if parsed.help {
+        return Ok(parsed);
+    }
+    let task = positionals
+        .first()
+        .ok_or_else(|| "task id is required".to_owned())?;
+    if let Some(extra) = positionals.get(3) {
+        return Err(format!("unexpected artifacts argument {extra}"));
+    }
+    let action = positionals.get(1).copied();
+    if label.is_some() && action != Some("add") {
+        return Err("--label only applies to add".into());
+    }
+    let operand = positionals.get(2).copied();
+    parsed.task = Some(parse_task_address(task)?);
+    parsed.action = Some(match action {
+        None => ArtifactsAction::List,
+        Some("add") => ArtifactsAction::Add {
+            target: operand
+                .ok_or_else(|| "a URL or path is required".to_owned())?
+                .to_owned(),
+            label,
+        },
+        Some("remove") => {
+            let position = operand.ok_or_else(|| "artifact position is required".to_owned())?;
+            ArtifactsAction::Remove {
+                position: position
+                    .parse::<usize>()
+                    .ok()
+                    .filter(|position| *position > 0)
+                    .ok_or_else(|| {
+                        format!("invalid artifact position {position}, expected a number from 1")
+                    })?,
+            }
+        }
+        Some(other) => return Err(format!("unknown artifacts action {other}")),
+    });
     Ok(parsed)
 }
 

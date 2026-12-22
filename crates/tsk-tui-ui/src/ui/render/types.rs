@@ -37,6 +37,14 @@ pub const COMMANDS_VERB: VerbEntry<'static> = VerbEntry {
     shed: 0,
 };
 
+/// `o open`, on a task page with an artifact selected. It is a bare key, unlike `ctrl+o inbox`,
+/// so the bar and its clicks compare the whole entry rather than the letter.
+pub const OPEN_ARTIFACT_VERB: VerbEntry<'static> = VerbEntry {
+    key: "o",
+    label: "open",
+    shed: 0,
+};
+
 /// One palette command row for overlay paint.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PaletteCommandRow {
@@ -585,6 +593,8 @@ pub enum QueueHitTarget {
     PageCheck(usize),
     /// The REVIEW section's `N passed` line: a click shows or folds the passed checks.
     PassedFold,
+    /// An artifact on the task page, by its index on the task: a click opens it.
+    Artifact(usize),
     /// One painted option in a shared form footer dropdown, indexed into that field's choices.
     FormDropdownOption(usize),
     /// One cell of the board list's overflow scrollbar (track or thumb). The usize is the

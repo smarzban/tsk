@@ -14,6 +14,8 @@ pub(crate) mod stub;
 pub(crate) mod lock_probe;
 
 mod archive_launch_card;
+mod artifact_opener_process;
+mod board_artifacts;
 mod board_backup_process;
 mod board_blocks;
 mod board_cleanup_card;
@@ -22,6 +24,7 @@ mod board_project_title;
 mod board_start_cards;
 mod cli_after;
 mod cli_archive;
+mod cli_artifacts;
 mod cli_backup;
 mod cli_checks;
 mod cli_compound;

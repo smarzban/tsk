@@ -179,6 +179,8 @@ A row that waits leads its label with why:
 
 A started, blocked, or review task with [steps](/docs/steps/) shows how many are done next in its label: `waiting on @pi · steps 2/5 · #auth`. Tasks without steps, and tasks in other statuses, show no count.
 
+A task with [artifacts](/docs/task-page/#artifacts) shows how many before its thread and project: `◆2 · #auth`.
+
 A row addressed to you carries a dim **live line** under it, starting `└─`, with the asker's own words:
 
 | Row | Live line |

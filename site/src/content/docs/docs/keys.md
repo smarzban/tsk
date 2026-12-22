@@ -125,7 +125,7 @@ In view mode, before you start an edit:
 | --- | --- |
 | Close the page | `Esc` |
 | Move among steps (`↓` selects the first); otherwise scroll | `↑` / `↓` or `k` / `j` |
-| Walk the top line, options or checks, replies, steps, **+ step**, and the paper trail | `Tab` / `shift+Tab` |
+| Walk the top line, options or checks, replies, artifacts, steps, **+ step**, and the paper trail | `Tab` / `shift+Tab` |
 | Check / uncheck the selected step | `Enter` |
 | Add a step below the selected one, else at the end | `ctrl+a` |
 | Move the selected step up / down | `alt+↑` / `alt+↓` |
@@ -133,6 +133,7 @@ In view mode, before you start an edit:
 | Mark the selected step for removal, then remove it | `ctrl+x` or `ctrl+Delete` |
 | Delete your selected reply; with nothing selected, delete the task | `ctrl+x` or `ctrl+Delete` |
 | Assign to an agent, you, or a person | `@` |
+| Open the selected [artifact](/docs/task-page/#artifacts) | `o` |
 | Expand / collapse the paper trail | `g`, or `Enter` on its heading |
 | Expand / fold a closed block or review round | `Enter` |
 | Status, undo, and archive, on this task | the [board's](#board) `ctrl` keys |

@@ -1,8 +1,9 @@
 //! JSON receipt serializers for mutating CLI commands.
 
 use super::human::{released_warning_lines, status_name};
-use super::list_json::drop_empty;
+use super::list_json::{drop_empty, ArtifactJson};
 use crate::cli::archive::ArchiveResult;
+use crate::cli::artifacts::{AddOutcome, ArtifactsDone, ArtifactsResult};
 use crate::cli::checks::ChecksResult;
 use crate::cli::edit::EditResult;
 use crate::cli::status::StatusResult;
@@ -179,6 +180,50 @@ pub fn checks_many_json(result: &ChecksResult, compact: bool) -> CliOutput {
             serde_json::json!({ "number": result.number, "set": set, "checks": checks }),
             compact,
         ),
+        stderr: String::new(),
+        code: 0,
+    }
+}
+
+/// `tsk artifacts --json`: every artifact with its position, or the change, the artifact it
+/// was about, and how many the task has after it.
+pub fn artifacts_json(done: &ArtifactsDone, compact: bool) -> CliOutput {
+    let indexed = |position: usize, artifact: &crate::domain::Artifact| {
+        let mut value =
+            serde_json::to_value(ArtifactJson::from(artifact)).expect("artifact is serializable");
+        value["index"] = position.into();
+        value
+    };
+    let value = match &done.result {
+        ArtifactsResult::Listed(artifacts) => serde_json::json!({
+            "number": done.number,
+            "artifacts": artifacts
+                .iter()
+                .enumerate()
+                .map(|(index, artifact)| indexed(index + 1, artifact))
+                .collect::<Vec<_>>(),
+        }),
+        ArtifactsResult::Added {
+            position,
+            artifact,
+            outcome,
+        } => serde_json::json!({
+            "number": done.number,
+            "action": "add",
+            "changed": *outcome != AddOutcome::Unchanged,
+            "artifact": indexed(*position, artifact),
+            "artifacts_total": done.total,
+        }),
+        ArtifactsResult::Removed { position, artifact } => serde_json::json!({
+            "number": done.number,
+            "action": "remove",
+            "changed": true,
+            "artifact": indexed(*position, artifact),
+            "artifacts_total": done.total,
+        }),
+    };
+    CliOutput {
+        stdout: receipt(value, compact),
         stderr: String::new(),
         code: 0,
     }

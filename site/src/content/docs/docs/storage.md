@@ -106,6 +106,7 @@ The prompt goes to the command as its last argument. `command`, every `prompt`, 
 | `{title}` | Title |
 | `{notes}` | Notes |
 | `{steps}` | Steps, one per line as `[ ]` or `[x]` |
+| `{artifacts}` | [Artifacts](/docs/task-page/#artifacts), one per line as `- <label>: <target>`, or `- <target>` without a label |
 | `{worktree}` | The task's worktree path |
 | `{branch}` | The task branch |
 | `{base}` | The short base branch name, such as `dispatch` for `origin/dispatch` |
@@ -368,7 +369,7 @@ tsk restore
 
 ## Store version
 
-This version writes store format 7. tsk 0.13 and older refuse a format 7 store, as older tsk refuses any newer store. tsk keeps a `tsk.json.v<N>` copy when it upgrades the file.
+This version writes store format 8. tsk 0.14 and older refuse a format 8 store, as older tsk refuses any newer store. tsk keeps a `tsk.json.v<N>` copy when it upgrades the file.
 
 To roll back: quit every board, then copy `tsk.json.v<N>` over `tsk.json`. Changes made since the upgrade are lost.
 

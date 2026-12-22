@@ -10,6 +10,7 @@ pub mod announcements;
 pub mod app;
 pub mod board_pane;
 pub mod guides;
+pub mod open;
 
 pub use board_pane::{find_board_pane_from_stdin, find_board_pane_id};
 

@@ -176,10 +176,12 @@ pub(super) fn block_page_rows(
         selected,
         target: None,
     };
-    // A click on a check cycles it; on the `N passed` line it shows or folds them.
+    // A click on a check cycles it; on the `N passed` line it shows or folds them; on an
+    // artifact it opens it.
     let click = |stop: Option<BlockTarget>| match stop {
         Some(BlockTarget::Check(index)) => Some(render::QueueHitTarget::PageCheck(index)),
         Some(BlockTarget::PassedFold) => Some(render::QueueHitTarget::PassedFold),
+        Some(BlockTarget::Artifact(index)) => Some(render::QueueHitTarget::Artifact(index)),
         _ => None,
     };
     // `lead` pads to `column` on the first wrapped row; continuations align under the text.
@@ -228,6 +230,21 @@ pub(super) fn block_page_rows(
         blank(&mut rows);
         for text in body {
             push(&mut rows, "", 0, text, BlockRowKind::Plain, None);
+        }
+    }
+    let (in_round, _) = crate::ui::board::block::artifact_places(task);
+    if !in_round.is_empty() {
+        blank(&mut rows);
+        push(&mut rows, "", 0, "Artifacts", BlockRowKind::Dim, None);
+        for index in in_round {
+            push(
+                &mut rows,
+                " ◆ ",
+                0,
+                &artifact_text(&task.artifacts[index], now),
+                BlockRowKind::Plain,
+                Some(BlockTarget::Artifact(index)),
+            );
         }
     }
     if review {
@@ -395,6 +412,76 @@ pub(super) fn block_page_rows(
     (rows, stops, caret)
 }
 
+/// One artifact's row text after its `◆`: `PR #42   https://…   @claude · 2m`, or the target
+/// once when there is no label that says something else.
+fn artifact_text(artifact: &crate::domain::Artifact, now: std::time::SystemTime) -> String {
+    let what = match artifact.distinct_label() {
+        Some(label) => format!("{label}   {}", artifact.target),
+        None => artifact.target.clone(),
+    };
+    format!(
+        "{what}   {} · {}",
+        crate::activity::author(&artifact.by),
+        render::format_age(now, artifact.at)
+    )
+}
+
+/// The ARTIFACTS section: every artifact the open REVIEW section does not already show, under a
+/// dim `ARTIFACTS · N` heading, then the closing rule. No rows when there is none to show. Also
+/// returns each stop's row, counted from the section's first row.
+pub(super) fn artifact_page_rows(
+    model: &BoardModel,
+    form: &BoardForm,
+    task: &crate::domain::Task,
+    width: usize,
+) -> (
+    Vec<render::BlockPageRow>,
+    Vec<(crate::ui::board::BlockTarget, usize)>,
+) {
+    use crate::ui::board::BlockTarget;
+    use render::{BlockPageRow, BlockRowKind, QueueHitTarget};
+
+    let (_, indices) = crate::ui::board::block::artifact_places(task);
+    if indices.is_empty() {
+        return (Vec::new(), Vec::new());
+    }
+    let width = width.max(8);
+    let now = model.now();
+    // Selection belongs to the page form; another seat's form never paints it.
+    let selected = model.block_target().filter(|_| {
+        model
+            .form
+            .as_ref()
+            .is_some_and(|own| std::ptr::eq(own, form))
+    });
+    let row = |text: String, kind: BlockRowKind| BlockPageRow {
+        text,
+        kind,
+        selected: false,
+        target: None,
+    };
+    let mut rows = vec![row(
+        format!("ARTIFACTS · {}", indices.len()),
+        BlockRowKind::Dim,
+    )];
+    let mut stops = Vec::new();
+    for index in indices {
+        let stop = BlockTarget::Artifact(index);
+        stops.push((stop, rows.len()));
+        let text = artifact_text(&task.artifacts[index], now);
+        for (line, text) in beside_lead("◆ ", 0, &text, width).into_iter().enumerate() {
+            rows.push(BlockPageRow {
+                selected: line == 0 && selected == Some(stop),
+                target: Some(QueueHitTarget::Artifact(index)),
+                ..row(text, BlockRowKind::Plain)
+            });
+        }
+    }
+    rows.push(row(String::new(), BlockRowKind::Rule));
+    rows.push(row(String::new(), BlockRowKind::Plain));
+    (rows, stops)
+}
+
 /// Narrowest reply text worth keeping beside the thread's name column.
 const THREAD_MIN_TEXT: usize = 12;
 
@@ -444,6 +531,7 @@ fn section_action_keys(
             {
                 Some("ctrl+e edit · ctrl+x delete")
             }
+            Some(BlockTarget::Artifact(_)) => Some("o open"),
             Some(BlockTarget::TrailHeading) if form.block.trail_expanded => Some("enter collapse"),
             Some(BlockTarget::Trail(index)) if form.block.trail_open.contains(&index) => {
                 Some("enter collapse")

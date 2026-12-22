@@ -66,6 +66,7 @@ fn task(id: u128, title: &str, status: HumanStatus, scope: TaskScope, secs_ago: 
         archived: false,
         created_at: at,
         updated_at: at,
+        artifacts: Vec::new(),
     }
 }
 
@@ -3831,7 +3832,110 @@ fn golden_scenes() -> Vec<GoldenScene> {
     ]
     .into_iter()
     .chain(grouping_scenes())
+    .chain(artifact_scenes())
     .collect()
+}
+
+/// Artifacts: the board rows' `◆N`, and a review page with this round's own under Artifacts and
+/// an earlier one in the ARTIFACTS section.
+fn artifact_scenes() -> Vec<GoldenScene> {
+    use tsk_tui::domain::{Artifact, Block, BlockOn, Check, CheckState, ReviewDraft, OWNER};
+    let artifact =
+        |target: &str, label: Option<&str>, by: &str, round: u32, secs_ago: u64| Artifact {
+            target: target.into(),
+            label: label.map(Into::into),
+            by: by.into(),
+            round,
+            at: at_secs_ago(secs_ago),
+        };
+    let mut shipping = task(
+        202,
+        "Review the capture draft",
+        HumanStatus::Review,
+        project("/repos/tsk"),
+        2 * 3600,
+    );
+    shipping.number = Some(202);
+    shipping.block = Some(Block::open_review(
+        ReviewDraft {
+            done: Some("Drafts survive a restart.".into()),
+            checks: vec![Check {
+                text: "A draft comes back after a restart".into(),
+                state: CheckState::Open,
+            }],
+            on: BlockOn::You,
+            ..ReviewDraft::default()
+        },
+        "claude",
+        at_secs_ago(300),
+        2,
+    ));
+    shipping.artifacts = vec![
+        artifact("https://example.com/spec", None, OWNER, 0, 7200),
+        artifact(
+            "https://example.com/pull/42",
+            Some("PR #42"),
+            "claude",
+            2,
+            300,
+        ),
+        artifact("https://example.com/runs/7", None, "claude", 2, 300),
+    ];
+    let mut threaded = task(
+        12,
+        "Load the profiles once",
+        HumanStatus::Ready,
+        project("/repos/tsk"),
+        3600,
+    );
+    threaded.number = Some(12);
+    threaded.thread = Some("release".into());
+    threaded.artifacts = vec![artifact("https://example.com/spec", None, OWNER, 0, 60)];
+    let mut plain = task(
+        205,
+        "A task without artifacts",
+        HumanStatus::Ready,
+        project("/repos/tsk"),
+        3600,
+    );
+    plain.number = Some(205);
+    let tasks = vec![shipping, threaded, plain];
+    let mut domain: DomainState = serde_json::from_value(serde_json::json!({
+        "format_version": STORE_FORMAT_VERSION,
+        "next_task_number": 206,
+        "tasks": tasks,
+        "undo_stack": [],
+    }))
+    .expect("artifact fixture domain");
+    let mut model = clocked(BoardModel::from_tasks(
+        tasks,
+        Some(PathBuf::from("/repos/tsk")),
+    ));
+    apply_intent(
+        &mut domain,
+        &mut model,
+        BoardIntent::SelectNavTab(NavTab::ProjectBoard),
+        None,
+    )
+    .expect("project board");
+    let board = scene_rows(&model, 78, 24);
+    assert_eq!(model.selected_id(), Some(Uuid::from_u128(202)));
+    apply_intent(&mut domain, &mut model, BoardIntent::OpenTaskPage, None).expect("open the page");
+    // The page opens on its check; one stop up is the round's last artifact.
+    apply_intent(&mut domain, &mut model, BoardIntent::FormFocusPrev, None).expect("shift+tab");
+    let page = scene_rows(&model, 78, 24);
+    vec![
+        GoldenScene {
+            name: "artifacts_board_row_78x24",
+            rows: board,
+            width: 78,
+        },
+        GoldenScene {
+            name: "artifacts_review_page_78x24",
+            rows: page,
+            width: 78,
+        },
+    ]
 }
 
 /// The fixture board with `/repos/tsk` titled `Task Board` (T459): the Projects view
@@ -7254,6 +7358,7 @@ fn live_line_tasks() -> Vec<Task> {
             .collect(),
             next: None,
             on,
+            artifacts: Vec::new(),
         };
         task.block = Some(Block::open_review(
             draft,
@@ -7277,6 +7382,7 @@ fn live_line_tasks() -> Vec<Task> {
             needs: Some("a decision".into()),
             options: vec!["Drop move-aside".into(), "Keep it and fix F-1/F-2".into()],
             on: BlockOn::You,
+            artifacts: Vec::new(),
         },
         2 * 3600,
     );
@@ -8032,6 +8138,7 @@ fn notice_rows_carry_no_live_line_and_peek_their_notes() {
             checks: Vec::new(),
             next: None,
             on: BlockOn::You,
+            artifacts: Vec::new(),
         },
         "claude",
         at_secs_ago(60),

@@ -62,7 +62,7 @@ pub use self::types::{
     BlockCardPaint, BlockPageRow, BlockRowKind, BoardSurface, BottomInputSlot, FormDropdown,
     InlineStepEditor, LayoutPaint, NavChipKind, NavChipPaint, NavPaint, PaletteCommandRow,
     PickerTabsPaint, QueueFrameModel, QueueHit, QueueHitMap, QueueHitTarget, QueueOverlay,
-    RowReplyPaint, StepView, VerbEntry, COMMANDS_VERB,
+    RowReplyPaint, StepView, VerbEntry, COMMANDS_VERB, OPEN_ARTIFACT_VERB,
 };
 pub(crate) use super::display_width;
 

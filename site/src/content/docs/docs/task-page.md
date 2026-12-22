@@ -20,7 +20,7 @@ The task page shows one task in full: notes, steps, metadata, any open block or 
 
 ## What the page shows
 
-From the top: the title and status, a BLOCKED or REVIEW section while the task has one, the notes, the [steps](/docs/steps/), and the [paper trail](#paper-trail). After a [dispatch](/docs/dispatch/#dispatch), the page also shows the worktree, branch, `from <ref> @ <short sha>`, when it was dispatched, and whether the worktree was cleaned up.
+From the top: the title and status, a BLOCKED or REVIEW section while the task has one, its [artifacts](#artifacts), the notes, the [steps](/docs/steps/), and the [paper trail](#paper-trail). After a [dispatch](/docs/dispatch/#dispatch), the page also shows the worktree, branch, `from <ref> @ <short sha>`, when it was dispatched, and whether the worktree was cleaned up.
 
 Click the task's `T` number to copy it.
 
@@ -156,7 +156,7 @@ w waiting on
 ```
 
 - The top line names who asked for the review, who reviews it, and its age (`@claude needs your review · 40m` or `@claude needs a review from @pi · 1m`).
-- Below it come what was done, what is next, the checks, and your feedback. Checks are `✓` passed, `✗` failed, or `○` open.
+- Below it come what was done, what is next, the round's [artifacts](#artifacts), the checks, and your feedback. Checks are `✓` passed, `✗` failed, or `○` open.
 - Passed checks fold into a dim `N passed ▸` line. A check you pass stays in place until the page opens again, or until you fold the line.
 - The page opens on the first open check.
 - Checks belong to the review and never become steps.
@@ -205,6 +205,30 @@ Press `ctrl+w` on a review round waiting on an agent profile to launch that prof
 - A running reviewer pane refuses a second launch. An idle shell in the worktree is reused; a shell elsewhere refuses. In Herdr on Windows, close an existing reviewer pane before relaunching. An exited Rex block is replaced.
 - Launching a reviewer never modifies the task, its status, or its dispatch record. It runs in the background, and quitting waits until it finishes.
 
+## Artifacts
+
+An artifact is a reference on a task: a URL, or the absolute path of a file. tsk keeps the reference and never copies, fetches, or checks what it points at. Attach one with [`tsk artifacts`](/docs/cli/#artifacts), or with `--artifact` when you [block](/docs/cli/#block) a task or [put it up for review](/docs/cli/#review).
+
+```
+ARTIFACTS · 2
+◆ PR #42   https://example.com/pull/42   @claude · 5m
+◆ /tmp/screenshot.png   you · 1h
+────────────────────────────────────────────────
+```
+
+- Each row shows the label when there is one, the target, who attached it, and its age.
+- While a review is open, the artifacts that came with it show under **Artifacts** in the REVIEW section. ARTIFACTS lists the others, and hides when there are none.
+- When the round closes, every artifact shows under ARTIFACTS.
+
+| Action | Key |
+| --- | --- |
+| Select an artifact | `Tab` / `shift+Tab` |
+| Open the selected artifact | `o`, or click any artifact |
+
+Your system opens the target in its default app: your browser for a URL, the file's own app for a path. On Linux this needs `xdg-open` and a display. Without a display, such as over SSH, the status row says `no display to open <target> on`. A file that is gone says `file does not exist`.
+
+Check who attached a file before you open it. An agent can attach any path, and some files run when opened.
+
 ## Waiting on
 
 Hand an open block or review to someone else without touching the rest of it. On a blocked or review page, press `w` wherever the cursor is, or `Enter` on the top line. On the board, use **set waiting on…** in the palette for the selected task or a marked set.
@@ -241,6 +265,7 @@ Below the steps, the paper trail lists who did what to the task, newest first. I
 | Cleanup | `cleaned · worktree removed, branch kept` |
 | Edits | `title edited`, `notes edited`, `after edited`: which fields, never the text |
 | Steps | `step added`, `step checked` |
+| Artifacts | `artifact added · PR #42 · https://example.com/pull/42`, `artifact labeled …`, `artifact removed …` |
 | Archive and delete | `archived`, `unarchived`, `deleted`, `restored` |
 | A closed block | `blocked on you · need creds · 1 reply ▸` |
 | A closed review round | `review round 2 · sent back · 1 failed ▸` |

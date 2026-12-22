@@ -107,6 +107,41 @@ fn a_prompt_preview_renders_like_a_dispatch_and_changes_nothing() {
 }
 
 #[test]
+fn a_dispatch_and_its_preview_render_the_tasks_artifacts() {
+    let profiles = profiles_from(
+        "[agent.implementer]\ncommand = [\"runner\", \"refs={artifacts}\"]\n\
+         prompt = \"Read:\\n{artifacts}\"\n",
+    );
+    let (mut state, id) = task();
+    let mut host = FakeHost {
+        git: true,
+        ..FakeHost::default()
+    };
+    // Nothing attached renders as nothing, not as a literal placeholder.
+    let preview = preview_prompt(&state, id, &profiles, None, &mut host).expect("preview");
+    assert_eq!(preview.argv, ["runner", "refs=", "Read:\n"]);
+
+    let url = "https://example.com/pull/42";
+    state
+        .add_artifact(id, url, Some("PR #42"), 0, "you")
+        .expect("add");
+    state
+        .add_artifact(id, "https://example.com/run/7", None, 0, "you")
+        .expect("add");
+    let list = "- PR #42: https://example.com/pull/42\n- https://example.com/run/7";
+    let expected = [
+        "runner".to_owned(),
+        format!("refs={list}"),
+        format!("Read:\n{list}"),
+    ];
+    let preview = preview_prompt(&state, id, &profiles, None, &mut host).expect("preview");
+    assert_eq!(preview.argv, expected);
+    let result = run_with_host(&mut state, id, &profiles, false, HostKind::Herdr, &mut host)
+        .expect("dispatch");
+    assert_eq!(result.record.argv, expected);
+}
+
+#[test]
 fn a_prompt_preview_of_a_dispatched_task_reads_its_record() {
     let profiles = layered_profiles();
     let (mut state, id) = task();

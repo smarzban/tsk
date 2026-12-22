@@ -365,12 +365,15 @@ pub(super) fn task_page_verb_items(
             render::COMMANDS_VERB,
         ];
     }
-    let mut entries = Vec::with_capacity(7);
+    let mut entries = Vec::with_capacity(8);
     entries.push(VerbEntry {
         key: "e",
         label: "edit",
         shed: 0,
     });
+    if model.selected_artifact().is_some() {
+        entries.push(render::OPEN_ARTIFACT_VERB);
+    }
     entries.extend(status_verbs(task.status));
     entries.push(VerbEntry {
         key: "esc",

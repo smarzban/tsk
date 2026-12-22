@@ -14,7 +14,7 @@ use crate::domain::{AgentHost, BlockOn, Dispatch, HumanStatus, Task, TaskScope};
 
 use super::{
     launcher::{powershell_launch_line, sh_launch_line},
-    naming::{agent_name, rendered_steps},
+    naming::{agent_name, rendered_artifacts, rendered_steps},
     route::{other_host, owned_elsewhere},
     system::git::normalize_windows_path,
     AgentNaming, DispatchError, DispatchHost, HostKind, HostPlatform, RootPaneError,
@@ -402,6 +402,7 @@ pub fn launch_reviewer_with_host(
     let launcher_key = review_launcher_key(&eligible.record.session, &eligible.reviewer);
     let base = review_base(&eligible.record);
     let steps = rendered_steps(task);
+    let artifacts = rendered_artifacts(task);
     let hand_back_on = review_hand_back_on(task, profiles, &eligible.reviewer);
     let template = review_prompt_template(base.is_some());
     let mut rendered = eligible.profile.render_with_prompt(
@@ -411,6 +412,7 @@ pub fn launch_reviewer_with_host(
             title: &task.title,
             notes: task.notes.as_deref().unwrap_or_default(),
             steps: &steps,
+            artifacts: &artifacts,
             worktree: &eligible.record.worktree,
             branch: &eligible.record.branch,
             base: base.unwrap_or_default(),

@@ -130,6 +130,20 @@ verb_help_test!(
     ]
 );
 verb_help_test!(
+    artifacts_help_has_reference_sections,
+    ["artifacts", "--help"],
+    [
+        "usage:",
+        "Arguments",
+        "Actions",
+        "Options",
+        "Output",
+        "Examples:",
+        "Refusals (exit 1):",
+        "Exit:"
+    ]
+);
+verb_help_test!(
     checks_help_has_reference_sections,
     ["checks", "--help"],
     [
@@ -315,6 +329,7 @@ fn command_help_lines_have_no_trailing_whitespace() {
         &["edit", "--help"],
         &["steps", "--help"],
         &["checks", "--help"],
+        &["artifacts", "--help"],
         &["reply", "--help"],
         &["dispatch", "--help"],
         &["clean", "--help"],
@@ -352,6 +367,7 @@ fn help_fits_80_columns_and_examples_never_wrap() {
         "edit",
         "steps",
         "checks",
+        "artifacts",
         "reply",
         "dispatch",
         "clean",
@@ -403,6 +419,7 @@ fn every_command_help_purpose_is_a_capitalized_sentence() {
         &["edit", "--help"],
         &["steps", "--help"],
         &["checks", "--help"],
+        &["artifacts", "--help"],
         &["reply", "--help"],
         &["dispatch", "--help"],
         &["clean", "--help"],
@@ -527,6 +544,7 @@ fn dash_h_is_help_for_tsk_and_every_command() {
         "edit",
         "steps",
         "checks",
+        "artifacts",
         "reply",
         "dispatch",
         "clean",

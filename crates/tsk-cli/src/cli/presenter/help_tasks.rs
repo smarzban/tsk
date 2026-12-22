@@ -1,8 +1,8 @@
 //! Help screens for task mutation commands.
 
 use super::help::{
-    exit_line, group, help, lines, HelpDoc, CHECKS_USAGE, CLEAN_USAGE, DISPATCH_USAGE, EDIT_USAGE,
-    REPLY_USAGE, STATUS_USAGE, STEPS_USAGE,
+    exit_line, group, help, lines, HelpDoc, ARTIFACTS_USAGE, CHECKS_USAGE, CLEAN_USAGE,
+    DISPATCH_USAGE, EDIT_USAGE, REPLY_USAGE, STATUS_USAGE, STEPS_USAGE,
 };
 use crate::cli::CliOutput;
 
@@ -72,6 +72,70 @@ pub fn steps_help() -> CliOutput {
         exit: exit_line(
             "step created, toggled, renamed, moved, or removed",
             Some("step refusal, verify with list before retrying"),
+            true,
+        ),
+    })
+}
+
+pub fn artifacts_help() -> CliOutput {
+    help(HelpDoc {
+        usage: lines(ARTIFACTS_USAGE),
+        purpose: "List, attach, or remove a task's artifacts: URLs and file paths. tsk stores the reference only; it never opens, copies, or checks the target.".into(),
+        groups: vec![
+            group(
+                "Arguments",
+                &[
+                    ("<task>", "a task number or UUID"),
+                    (
+                        "<url|path>",
+                        "an http:// or https:// URL, or an absolute file path",
+                    ),
+                    (
+                        "<n>",
+                        "the artifact's position, from 1, as tsk artifacts <task> prints it",
+                    ),
+                ],
+            ),
+            group(
+                "Actions",
+                &[
+                    ("(none)", "list the task's artifacts"),
+                    (
+                        "add",
+                        "attach a target, or give one already attached a new label",
+                    ),
+                    ("remove", "remove the artifact at that position"),
+                ],
+            ),
+            group(
+                "Options",
+                &[
+                    ("--label <text>", "with add: a short name for the target"),
+                    ("--state-dir <dir>", "use another board store"),
+                ],
+            ),
+            group(
+                "Output",
+                &[
+                    ("--json", "print the list, or a receipt of the change, as JSON"),
+                    ("--compact", "with --json: leave out null and empty fields"),
+                ],
+            ),
+        ],
+        examples: vec![
+            "tsk artifacts T12".into(),
+            "tsk artifacts T12 add https://example.com/pull/42 --label \"PR #42\"".into(),
+            "tsk artifacts T12 add /tmp/screenshot.png".into(),
+            "tsk artifacts T12 remove 2".into(),
+        ],
+        refusals: vec![
+            "unknown-task, soft-deleted-task, unknown-artifact".into(),
+            "invalid-artifact, artifact-too-long, empty-artifact-label, artifact-label-too-long"
+                .into(),
+        ],
+        exit: exit_line(
+            "listed, attached, relabeled, already attached, or removed",
+            Some("artifact refusal, nothing persisted"),
             true,
         ),
     })
@@ -295,6 +359,7 @@ pub fn status_help() -> CliOutput {
                     ("--why <text>", "what stops the work"),
                     ("--needs <text>", "what would unblock it"),
                     ("--option <text>", "one suggested answer; repeat for more"),
+                    ("--artifact <url|path>", "attach a reference; repeat for more"),
                     (
                         "--on <who>",
                         "you (the default), another task such as T202, an agent profile, or any other text",
@@ -310,6 +375,10 @@ pub fn status_help() -> CliOutput {
                         "one thing the reviewer should check; repeat for more",
                     ),
                     ("--next <text>", "what comes after"),
+                    (
+                        "--artifact <url|path>",
+                        "attach a reference to this round; repeat for more",
+                    ),
                     (
                         "--on <who>",
                         "you (the default), an agent profile, or any other text",
@@ -343,6 +412,7 @@ pub fn status_help() -> CliOutput {
         ],
         refusals: vec![
             "unknown-task, soft-deleted-task, text-too-long, invalid-blocker".into(),
+            "--artifact: invalid-artifact, artifact-too-long".into(),
             "several tasks, or --reply: would-dispatch; --reply: not-blocked, empty-reply".into(),
             "started: after-not-done, agent-gone, other-host, needs-git-project, unknown-agent, agent-config, unknown-base, no-default-base, host-failed, unsafe-state-dir, and on Windows unsupported-platform".into(),
             "done --clean: the clean codes except not-dispatched and already-cleaned".into(),

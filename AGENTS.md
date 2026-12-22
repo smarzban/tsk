@@ -67,8 +67,9 @@ Do not add `crates/*/tests/` directories (`tests/cli_discovery.rs` keeps root ta
 | `src/main.rs`, `src/lib.rs` | `tsk` binary entry (enables background backups & release checks); facade re-exports |
 | `src/app/` | application orchestration split by concern: `bootstrap`, `cleanup/`, `dispatch_flow/`, `orchestrator`, `persistence`, `routing/`, `runtime`, `selection_drag`, `session` (board loop), `terminal` |
 | `src/board_pane.rs` | board pane lookup, and the installed plugin's launchers (`tsk --open-board`, `tsk --open-capture`) |
+| `src/open.rs` | the shell-free system opener for artifacts, behind the `Opener` seam in `SessionEnv` so tests never launch a browser |
 | `src/guides.rs`, `src/announcements.rs`, `src/announcements/catalog.toml` | seeded notice tasks (kept in root so only full board open seeds them, and `parity-pty-smoke.py` reads them directly) |
-| `crates/tsk-domain/src/` | pure core: `domain/` (`after`, `block`, `due`, `events`, `index`, `task`, `thread`, `time_serde`, `undo`), `scope`, `context`, `text` (escaping, width, base64), `wrap` (the one wrap engine), `age`, `activity`, `queue` |
+| `crates/tsk-domain/src/` | pure core: `domain/` (`after`, `artifact`, `block`, `due`, `events`, `index`, `task`, `thread`, `time_serde`, `undo`), `scope`, `context`, `text` (escaping, width, base64), `wrap` (the one wrap engine), `age`, `activity`, `queue` |
 | `crates/tsk-store/src/` | `store` (`tsk.json` format, migrations, trash), `fsperm`, `process`, `delivery`, `backup/`, `agents` (`config.toml` profiles), `update` (release check), `net` (shared HTTPS/PowerShell helpers), `worker_hub` |
 | `crates/tsk-dispatch/src/` | `dispatch.rs` + `dispatch/` (host seam, launch, launcher, naming, cleanup, `pr`, `review`, `rex`, `batch`, `released`, `reply`, `route`, `system/`), `git_base` |
 | `crates/tsk-cli/src/` | `cli/` (headless verbs, `parser`, `router`, `presenter/`), `setup.rs` + `setup/` (`tsk setup herdr`, `tsk setup rex`, `rex.lua`), `setup_agent/` (skill install for `tsk-cli` and `tsk-coordinator`) |
@@ -378,8 +379,8 @@ migration or design work they imply. What the behaviour *is* lives in the docs
   thread normalizer and exact-match a defined profile at the boundary; a task keeps a name
   whose profile was removed and renders it as-is.
 - Profiles are argv templates plus an optional prompt. tsk substitutes
-  `{number} {title} {notes} {steps} {worktree} {branch} {base}` and nothing else; the
-  prompt is appended as the last argument; the launch is a per-workspace launcher script in
+  `{number} {title} {notes} {steps} {artifacts} {worktree} {branch} {base} {on}` and nothing
+  else; the prompt is appended as the last argument; the launch is a per-workspace launcher script in
   the state dir (`launchers/`, owner-only on Unix): POSIX `sh` on Unix, PowerShell on
   Windows. The pane types only the fixed line that runs it (`sh_launch_line`,
   `powershell_launch_line`); task text and `env` values never go through the pane's shell,

@@ -9,7 +9,7 @@ use crate::domain::{AgentHost, Dispatch, DomainState, HumanStatus, Task, TaskSco
 
 use super::{
     host::worktree_path,
-    naming::{free_branch, rendered_steps, DispatchNames},
+    naming::{free_branch, rendered_artifacts, rendered_steps, DispatchNames},
     route::owned_elsewhere,
     DispatchError, DispatchHost, HostKind,
 };
@@ -343,12 +343,14 @@ pub fn preview_prompt(
         ),
     };
     let steps = rendered_steps(task);
+    let artifacts = rendered_artifacts(task);
     let rendered = profile.render(
         &RenderContext {
             number,
             title: &task.title,
             notes: task.notes.as_deref().unwrap_or_default(),
             steps: &steps,
+            artifacts: &artifacts,
             worktree: &worktree,
             branch: &branch,
             base: &base,

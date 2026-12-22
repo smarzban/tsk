@@ -9,6 +9,8 @@ use std::time::SystemTime;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
+use super::ArtifactDraft;
+
 /// The author name of the board's owner, for blocks, replies and closers.
 pub const OWNER: &str = "you";
 
@@ -505,6 +507,8 @@ pub struct BlockDraft {
     pub needs: Option<String>,
     pub options: Vec<String>,
     pub on: BlockOn,
+    /// Attached to the task with the block, in the same change and undo step.
+    pub artifacts: Vec<ArtifactDraft>,
 }
 
 /// Which block or review text was too long.
@@ -572,6 +576,7 @@ impl BlockDraft {
                 .flatten()
                 .collect(),
             on,
+            artifacts: Vec::new(),
         })
     }
 }
@@ -583,6 +588,8 @@ pub struct ReviewDraft {
     pub checks: Vec<Check>,
     pub next: Option<String>,
     pub on: BlockOn,
+    /// Attached to the task under the new round, in the same change and undo step.
+    pub artifacts: Vec<ArtifactDraft>,
 }
 
 impl ReviewDraft {
@@ -616,11 +623,16 @@ impl ReviewDraft {
                 .collect(),
             next: block_text(next, BlockField::Next)?,
             on,
+            artifacts: Vec::new(),
         })
     }
 
     pub fn is_empty(&self) -> bool {
-        self.done.is_none() && self.checks.is_empty() && self.next.is_none() && self.on.is_you()
+        self.done.is_none()
+            && self.checks.is_empty()
+            && self.next.is_none()
+            && self.on.is_you()
+            && self.artifacts.is_empty()
     }
 }
 
@@ -632,11 +644,17 @@ pub struct ReviewPatch {
     pub checks: Option<Vec<Check>>,
     pub next: Option<Option<String>>,
     pub on: Option<BlockOn>,
+    /// Attached to the task under the open round. Never replaces what is there.
+    pub artifacts: Vec<ArtifactDraft>,
 }
 
 impl ReviewPatch {
     pub fn is_empty(&self) -> bool {
-        self.done.is_none() && self.checks.is_none() && self.next.is_none() && self.on.is_none()
+        self.done.is_none()
+            && self.checks.is_none()
+            && self.next.is_none()
+            && self.on.is_none()
+            && self.artifacts.is_empty()
     }
 
     /// Every field of `draft`, replacing the round's content wholesale.
@@ -646,6 +664,7 @@ impl ReviewPatch {
             checks: Some(draft.checks),
             next: Some(draft.next),
             on: Some(draft.on),
+            artifacts: draft.artifacts,
         }
     }
 }
@@ -657,11 +676,17 @@ pub struct BlockPatch {
     pub needs: Option<Option<String>>,
     pub options: Option<Vec<String>>,
     pub on: Option<BlockOn>,
+    /// Attached to the task. Never replaces what is there.
+    pub artifacts: Vec<ArtifactDraft>,
 }
 
 impl BlockPatch {
     pub fn is_empty(&self) -> bool {
-        self.why.is_none() && self.needs.is_none() && self.options.is_none() && self.on.is_none()
+        self.why.is_none()
+            && self.needs.is_none()
+            && self.options.is_none()
+            && self.on.is_none()
+            && self.artifacts.is_empty()
     }
 
     /// Every field of `draft`, replacing the block's content wholesale.
@@ -671,6 +696,7 @@ impl BlockPatch {
             needs: Some(draft.needs),
             options: Some(draft.options),
             on: Some(draft.on),
+            artifacts: draft.artifacts,
         }
     }
 }
