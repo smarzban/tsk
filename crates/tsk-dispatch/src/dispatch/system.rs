@@ -222,6 +222,10 @@ impl DispatchHost for SystemDispatchHost {
         self.worktree_root_impl(project)
     }
 
+    fn worktree_root_with_source(&self, project: &Path) -> Result<Option<(PathBuf, bool)>, String> {
+        self.worktree_root_with_source_impl(project)
+    }
+
     fn launches_as_command(&self) -> bool {
         self.launches_as_command_impl()
     }

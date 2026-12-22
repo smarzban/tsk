@@ -309,7 +309,21 @@ pub fn prompt_preview(preview: PromptPreview) -> CliOutput {
         terminal_text(&preview.assignee),
         terminal_text(&preview.env_names.join(", ")),
     );
-    if preview.predicted {
+    if let Some(worktree) = &preview.worktree {
+        let source = if !preview.predicted {
+            ""
+        } else if preview.worktree_configured {
+            " (from [dispatch] worktrees)"
+        } else {
+            " (default; set [dispatch] worktrees in config.toml)"
+        };
+        stdout.push_str(&format!("worktree: {}{source}\n", terminal_text(worktree)));
+    }
+    if preview.cleaned {
+        stdout.push_str(
+            "previous dispatch was cleaned: --again recreates the worktree here on the recorded branch\n",
+        );
+    } else if preview.predicted {
         stdout.push_str("not dispatched yet: worktree and branch are what a dispatch would pick\n");
     }
     if preview.desk {

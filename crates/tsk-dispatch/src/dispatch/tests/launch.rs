@@ -648,6 +648,14 @@ fn refusal_codes_are_stable() {
         (DispatchError::UnknownTask, "unknown-task"),
         (DispatchError::SoftDeletedTask, "soft-deleted-task"),
         (DispatchError::NoAssignee, "no-assignee"),
+        (
+            DispatchError::AssigneeNotAgent {
+                number: 12,
+                name: "dana".into(),
+                profile_exists: false,
+            },
+            "assignee-not-agent",
+        ),
         (DispatchError::NoHost, "no-host"),
         (
             DispatchError::UnsupportedPlatform(UNSUPPORTED_PLATFORM.into()),
@@ -682,6 +690,76 @@ fn refusal_codes_are_stable() {
     for (error, code) in cases {
         assert_eq!(error.code(), code);
     }
+}
+
+#[test]
+fn person_assignee_refuses_with_assignee_not_agent_and_never_promotes() {
+    use crate::domain::{Assignee, OWNER};
+
+    let (path, profiles) = profiles();
+    let (base, id) = task();
+    let number = base.get(id).and_then(|task| task.number).expect("number");
+    let cases = [
+        (
+            OWNER,
+            false,
+            "assigned to you, not an agent profile".to_string(),
+        ),
+        (
+            "dana",
+            false,
+            "@dana is a person, not an agent profile".to_string(),
+        ),
+        (
+            "implementer",
+            true,
+            format!(
+                "@implementer is assigned as a person; run tsk edit T{number} --assignee implementer to dispatch the matching profile"
+            ),
+        ),
+    ];
+    for (name, profile_exists, expected_message) in cases {
+        let mut state = base.clone();
+        state
+            .assign(id, Some(Assignee::person(name)))
+            .expect("assign person");
+        let before = serde_json::to_value(&state).expect("before");
+        let mut host = FakeHost {
+            git: true,
+            ..FakeHost::default()
+        };
+        let expected = DispatchError::AssigneeNotAgent {
+            number,
+            name: name.into(),
+            profile_exists,
+        };
+        assert_eq!(
+            run_with_host(&mut state, id, &profiles, false, HostKind::Herdr, &mut host),
+            Err(expected.clone()),
+            "{name}"
+        );
+        assert_eq!(expected.code(), "assignee-not-agent");
+        assert_eq!(expected.to_string(), expected_message, "{name}");
+        assert_eq!(
+            preview_prompt(&state, id, &profiles, None, &mut host).map(|_| ()),
+            Err(expected),
+            "preview {name}"
+        );
+        assert_eq!(
+            start_route(
+                state.get(id).expect("task"),
+                OWNER,
+                HostKind::Herdr,
+                &mut host
+            ),
+            StartRoute::Plain,
+            "start_route stays plain for {name}"
+        );
+        assert_eq!(serde_json::to_value(&state).expect("after"), before);
+        assert_eq!(host.creates, 0);
+        assert!(host.runs.is_empty());
+    }
+    fs::remove_dir_all(path).expect("cleanup");
 }
 
 /// An agent Herdr detects only after a slow start (ten seconds, as Claude Code and Pi took

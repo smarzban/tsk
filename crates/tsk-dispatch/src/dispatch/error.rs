@@ -38,6 +38,12 @@ pub struct AgentNaming {
 pub enum DispatchError {
     UnknownTask,
     NoAssignee,
+    /// Assigned as a person (`you`, or a named person), never promoted to an agent profile.
+    AssigneeNotAgent {
+        number: u64,
+        name: String,
+        profile_exists: bool,
+    },
     NoHost,
     /// Windows cannot launch here: no Windows PowerShell, or a path the pane's shell would
     /// rewrite.
@@ -67,6 +73,7 @@ impl DispatchError {
         match self {
             Self::UnknownTask => "unknown-task",
             Self::NoAssignee => "no-assignee",
+            Self::AssigneeNotAgent { .. } => "assignee-not-agent",
             Self::NoHost => "no-host",
             Self::UnsupportedPlatform(_) => "unsupported-platform",
             Self::UnsafeStateDir(_) => "unsafe-state-dir",
@@ -104,6 +111,22 @@ impl std::fmt::Display for DispatchError {
         match self {
             Self::UnknownTask => write!(formatter, "task is not on the board"),
             Self::NoAssignee => write!(formatter, "{NO_ASSIGNEE}"),
+            Self::AssigneeNotAgent {
+                number,
+                name,
+                profile_exists,
+            } => {
+                if name == crate::domain::OWNER {
+                    write!(formatter, "assigned to you, not an agent profile")
+                } else if *profile_exists {
+                    write!(
+                        formatter,
+                        "@{name} is assigned as a person; run tsk edit T{number} --assignee {name} to dispatch the matching profile"
+                    )
+                } else {
+                    write!(formatter, "@{name} is a person, not an agent profile")
+                }
+            }
             Self::NoHost => write!(formatter, "{NO_HOST}"),
             Self::NeedsGitProject => write!(formatter, "{NEEDS_GIT_PROJECT}"),
             Self::DoneTask => write!(formatter, "completed tasks cannot be dispatched"),

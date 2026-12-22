@@ -210,6 +210,21 @@ pub(in crate::app) fn run_board_dispatch(
             model.set_message(dispatch::BOARD_NO_ASSIGNEE);
             return;
         }
+        Err(DispatchError::AssigneeNotAgent {
+            name,
+            profile_exists,
+            ..
+        }) => {
+            let message = if name == crate::domain::OWNER {
+                "assigned to you, not an agent profile".to_string()
+            } else if profile_exists {
+                format!("@{name} is assigned as a person: press @ to pick the agent profile")
+            } else {
+                format!("@{name} is a person, not an agent profile")
+            };
+            model.set_message(message);
+            return;
+        }
         Err(error) => {
             model.set_message(error.to_string());
             return;

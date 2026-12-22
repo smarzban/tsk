@@ -117,14 +117,30 @@ pub(super) fn list_agent_json(
     Ok(format!("{}\n", serde_json::Value::Array(values)))
 }
 
-/// `--compact` on a filtered row: no UUID, no `assignee_kind`, no step counts on a task
-/// without steps, and no null or empty value at any depth.
+/// Under `--compact`, drop `assignee_kind` unless it disambiguates a named person from an
+/// agent profile (no extra bytes on agent, `you`, or unassigned rows).
+fn drop_compact_assignee_kind(object: &mut serde_json::Map<String, serde_json::Value>) {
+    let named_person = object
+        .get("assignee_kind")
+        .and_then(serde_json::Value::as_str)
+        == Some("person")
+        && object
+            .get("assignee")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|name| name != crate::domain::OWNER);
+    if !named_person {
+        object.remove("assignee_kind");
+    }
+}
+
+/// `--compact` on a filtered row: no UUID, no `assignee_kind` (except for a named person other
+/// than `you`), no step counts on a task without steps, and no null or empty value at any depth.
 pub(super) fn compact_row(value: &mut serde_json::Value) {
     let Some(object) = value.as_object_mut() else {
         return;
     };
     object.remove("id");
-    object.remove("assignee_kind");
+    drop_compact_assignee_kind(object);
     if object
         .get("steps_total")
         .and_then(serde_json::Value::as_u64)
@@ -185,7 +201,7 @@ fn shape_direct(value: &mut serde_json::Value, result: &ListResult, output: &Lis
             }
         }
     }
-    object.remove("assignee_kind");
+    drop_compact_assignee_kind(object);
     if object
         .get("steps_total")
         .and_then(serde_json::Value::as_u64)

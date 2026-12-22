@@ -129,3 +129,61 @@ fn board_dispatch_never_retargets_after_a_refresh_moves_the_cursor() {
     assert!(state.get(second).expect("second").dispatch.is_none());
     assert_eq!(host.launched, 0);
 }
+
+#[test]
+fn board_and_bulk_dispatch_report_person_assignees_without_calling_them_unassigned() {
+    use crate::domain::{Assignee, OWNER};
+
+    let temp = Temp::new("person-refusal", &["builder"]);
+    let profiles = temp.profiles();
+    let (mut state, mut model, ids) = super::board(&temp, &["you task", "dana task", "same name"]);
+    let mut recovery = crate::save_recovery::SaveRecovery::default();
+    let mut host = fake_host(&temp);
+
+    state
+        .assign(ids[0], Some(Assignee::person(OWNER)))
+        .expect("you");
+    state
+        .assign(ids[1], Some(Assignee::person("dana")))
+        .expect("dana");
+    state
+        .assign(ids[2], Some(Assignee::person("builder")))
+        .expect("person matching profile");
+    temp.store.save(&state).expect("save");
+    model.sync_from_domain(&state);
+
+    for (id, expected) in [
+        (ids[0], "assigned to you, not an agent profile"),
+        (ids[1], "@dana is a person, not an agent profile"),
+        (
+            ids[2],
+            "@builder is assigned as a person: press @ to pick the agent profile",
+        ),
+    ] {
+        crate::app::dispatch_flow::run_board_dispatch(
+            &temp.store,
+            &mut state,
+            &mut model,
+            &mut recovery,
+            Some(id),
+            false,
+            HostKind::Herdr,
+            &mut host,
+            &mut |_| {},
+        );
+        assert_eq!(model.message(), Some(expected));
+    }
+
+    let (launch, skipped) =
+        super::check_marked_dispatches(&state, ids.clone(), &profiles, HostKind::Herdr);
+    assert!(launch.is_empty());
+    assert_eq!(
+        skipped,
+        vec![
+            ("T1".into(), "assigned to you".into()),
+            ("T2".into(), "assigned to @dana (person)".into()),
+            ("T3".into(), "assigned to @builder (person)".into()),
+        ]
+    );
+    assert_eq!(host.launched, 0);
+}

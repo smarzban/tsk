@@ -115,6 +115,27 @@ pub fn check_task_again(
     check_inner(state, id, profiles, again, host_kind, &mut |_| true)
 }
 
+/// Resolve a task's assignee for dispatch: only `AssigneeKind::Agent` resolves to a profile.
+/// A person (you, or a named one) is never silently promoted, even when a profile later takes
+/// their name.
+fn agent_assignee_for_dispatch(
+    task: &Task,
+    number: u64,
+    profiles: &AgentProfiles,
+) -> Result<String, DispatchError> {
+    match task.assigned() {
+        None => Err(DispatchError::NoAssignee),
+        Some(assignee) if assignee.kind == crate::domain::AssigneeKind::Person => {
+            Err(DispatchError::AssigneeNotAgent {
+                number,
+                profile_exists: profiles.get(&assignee.name).is_some(),
+                name: assignee.name,
+            })
+        }
+        Some(assignee) => Ok(assignee.name),
+    }
+}
+
 fn check_inner(
     state: &DomainState,
     id: Uuid,
@@ -125,12 +146,7 @@ fn check_inner(
 ) -> Result<EligibleDispatch, DispatchError> {
     let task = state.get(id).cloned().ok_or(DispatchError::UnknownTask)?;
     let number = task.number.ok_or(DispatchError::UnknownTask)?;
-    // A person (you, or a named one) is never dispatched, even when a profile later takes
-    // their name.
-    let assignee = task
-        .agent_assignee()
-        .map(str::to_string)
-        .ok_or(DispatchError::NoAssignee)?;
+    let assignee = agent_assignee_for_dispatch(&task, number, profiles)?;
     if !host_kind.is_hosted() {
         return Err(DispatchError::NoHost);
     }
@@ -196,16 +212,27 @@ pub struct PromptPreview {
     pub argv: Vec<String>,
     /// The names of the profile's `env` variables; their values are never shown.
     pub env_names: Vec<String>,
-    /// The task has no dispatch record, so its worktree and branch are predicted.
+    /// The worktree path: recorded for an active dispatch, or predicted from the current root
+    /// for a first dispatch or cleaned relaunch. `None` on the desk or when no root is known.
+    pub worktree: Option<String>,
+    /// Whether `worktree` comes from `[dispatch] worktrees` in `config.toml` rather than the
+    /// default `<state dir>/worktrees`. Meaningful when `predicted` is `true`.
+    pub worktree_configured: bool,
+    /// The worktree is predicted from the current root (no dispatch record, or a cleaned one).
     pub predicted: bool,
+    /// The task's previous dispatch was cleaned: branch and base come from its record, while
+    /// the worktree path is predicted from the current root.
+    pub cleaned: bool,
     /// A desk task: nothing dispatches it, and its worktree, branch, and base stay unfilled.
     pub desk: bool,
 }
 
 /// Render the launch the task's assignee would get, without launching or writing anything.
-/// Any status works, and Herdr is not needed. A dispatched task renders from its record; any
-/// other project task from the branch and base a first dispatch would take, resolved the same
-/// way from refs already fetched. A desk task keeps the placeholders it cannot fill.
+/// Any status works, and Herdr is not needed. An active dispatch renders from its record; a
+/// cleaned dispatch keeps its recorded branch and base and predicts its worktree from the
+/// current root; any other project task uses the branch and base a first dispatch would take,
+/// resolved the same way from refs already fetched. A desk task keeps the placeholders it
+/// cannot fill.
 pub fn preview_prompt(
     state: &DomainState,
     id: Uuid,
@@ -215,10 +242,7 @@ pub fn preview_prompt(
 ) -> Result<PromptPreview, DispatchError> {
     let task = state.get(id).ok_or(DispatchError::UnknownTask)?;
     let number = task.number.ok_or(DispatchError::UnknownTask)?;
-    let assignee = task
-        .agent_assignee()
-        .map(str::to_string)
-        .ok_or(DispatchError::NoAssignee)?;
+    let assignee = agent_assignee_for_dispatch(task, number, profiles)?;
     let profile = profiles
         .get(&assignee)
         .ok_or_else(|| DispatchError::UnknownAgent(assignee.clone()))?;
@@ -229,48 +253,86 @@ pub fn preview_prompt(
     let settings = project
         .as_deref()
         .and_then(|project| profiles.project(project));
-    let (worktree, branch, base) = match &task.dispatch {
-        Some(record) => (
-            record.worktree.clone(),
-            record.branch.clone(),
-            record
+    let mut worktree_configured = false;
+    let mut cleaned = false;
+    let (worktree, preview_worktree, branch, base, predicted) = match (&task.dispatch, &project) {
+        (Some(record), Some(project)) if record.cleaned => {
+            // Matches `launch_with_host`: a cleaned record keeps its branch and base, while
+            // `--again` recreates the checkout under today's root.
+            let root = host
+                .worktree_root_with_source(project)
+                .map_err(DispatchError::AgentConfig)?;
+            worktree_configured = root.as_ref().is_some_and(|(_, configured)| *configured);
+            let computed = root
+                .and_then(|(root, _)| worktree_path(&root, project, &record.branch))
+                .map(|path| path.to_string_lossy().into_owned());
+            let worktree = computed.clone().unwrap_or_else(|| "{worktree}".into());
+            let base = record
                 .base
                 .as_deref()
                 .map(|base| {
                     crate::git_base::short_name_for_remote(base, record.base_remote.as_deref())
                 })
-                .unwrap_or_default(),
+                .unwrap_or_default();
+            cleaned = true;
+            (worktree, computed, record.branch.clone(), base, true)
+        }
+        (Some(record), None) if record.cleaned => (
+            "{worktree}".into(),
+            None,
+            "{branch}".into(),
+            "{base}".into(),
+            false,
         ),
-        None => match &project {
-            Some(project) => {
-                // The same choices `launch_with_host` makes for a first dispatch.
-                let explicit = base_override.or(task.base.as_deref());
-                let choice = host
-                    .resolve_base_cached(project, explicit)
-                    .map_err(|reason| {
-                        if explicit.is_some() {
-                            DispatchError::UnknownBase(reason)
-                        } else {
-                            DispatchError::NoDefaultBase(reason)
-                        }
-                    })?;
-                let base = crate::git_base::short_name_for_remote(
-                    &choice.reference,
-                    choice.remote.as_deref(),
-                );
-                let root = host
-                    .worktree_root(project)
-                    .map_err(DispatchError::AgentConfig)?;
-                let names = DispatchNames::new(number, &task.title);
-                let branch = free_branch(host, project, &names, number)?;
-                let worktree = root
-                    .and_then(|root| worktree_path(&root, project, &branch))
-                    .map(|path| path.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| "{worktree}".into());
-                (worktree, branch, base)
-            }
-            None => ("{worktree}".into(), "{branch}".into(), "{base}".into()),
-        },
+        (Some(record), _) => {
+            let base = record
+                .base
+                .as_deref()
+                .map(|base| {
+                    crate::git_base::short_name_for_remote(base, record.base_remote.as_deref())
+                })
+                .unwrap_or_default();
+            (
+                record.worktree.clone(),
+                Some(record.worktree.clone()),
+                record.branch.clone(),
+                base,
+                false,
+            )
+        }
+        (None, Some(project)) => {
+            // The same choices `launch_with_host` makes for a first dispatch.
+            let explicit = base_override.or(task.base.as_deref());
+            let choice = host
+                .resolve_base_cached(project, explicit)
+                .map_err(|reason| {
+                    if explicit.is_some() {
+                        DispatchError::UnknownBase(reason)
+                    } else {
+                        DispatchError::NoDefaultBase(reason)
+                    }
+                })?;
+            let base =
+                crate::git_base::short_name_for_remote(&choice.reference, choice.remote.as_deref());
+            let root = host
+                .worktree_root_with_source(project)
+                .map_err(DispatchError::AgentConfig)?;
+            worktree_configured = root.as_ref().is_some_and(|(_, configured)| *configured);
+            let names = DispatchNames::new(number, &task.title);
+            let branch = free_branch(host, project, &names, number)?;
+            let computed = root
+                .and_then(|(root, _)| worktree_path(&root, project, &branch))
+                .map(|path| path.to_string_lossy().into_owned());
+            let worktree = computed.clone().unwrap_or_else(|| "{worktree}".into());
+            (worktree, computed, branch, base, true)
+        }
+        (None, None) => (
+            "{worktree}".into(),
+            None,
+            "{branch}".into(),
+            "{base}".into(),
+            false,
+        ),
     };
     let steps = rendered_steps(task);
     let rendered = profile.render(
@@ -293,7 +355,10 @@ pub fn preview_prompt(
         assignee,
         argv: rendered.argv,
         env_names,
-        predicted: task.dispatch.is_none() && project.is_some(),
+        worktree: preview_worktree,
+        worktree_configured,
+        predicted,
+        cleaned,
         desk: project.is_none(),
     })
 }
