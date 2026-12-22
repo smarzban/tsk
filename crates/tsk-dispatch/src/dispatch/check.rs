@@ -277,6 +277,13 @@ pub fn preview_prompt(
             cleaned = true;
             (worktree, computed, record.branch.clone(), base, true)
         }
+        (Some(record), None) if record.cleaned => (
+            "{worktree}".into(),
+            None,
+            "{branch}".into(),
+            "{base}".into(),
+            false,
+        ),
         (Some(record), _) => {
             let base = record
                 .base

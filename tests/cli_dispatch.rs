@@ -791,9 +791,7 @@ fn show_prompt_prints_the_layered_launch_for_any_status_and_writes_nothing() {
                 clone.join("worktrees").join("app").display(),
                 clone.display()
             ))
-            && inside
-                .stderr
-                .contains("such as a sibling like app-worktrees"),
+            && inside.stderr.contains("such as app-worktrees"),
         "{}",
         inside.stderr
     );

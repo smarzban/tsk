@@ -54,9 +54,12 @@ fn a_prompt_preview_renders_like_a_dispatch_and_changes_nothing() {
     let preview = preview_prompt(&state, id, &profiles, None, &mut host).expect("preview");
     assert_eq!(serde_json::to_string(&state).expect("state"), before);
     assert!(preview.predicted && !preview.cleaned && !preview.desk);
+    let expected_worktree = Path::new("/worktrees")
+        .join("app")
+        .join("tsk-t1-ship-dispatch-2");
     assert_eq!(
         preview.worktree.as_deref(),
-        Some("/worktrees/app/tsk-t1-ship-dispatch-2")
+        Some(expected_worktree.to_string_lossy().as_ref())
     );
     assert_eq!(preview.env_names, [crate::domain::AGENT_ENV]);
     let prompt = preview.argv.last().expect("prompt");
@@ -170,15 +173,17 @@ fn a_prompt_preview_of_a_cleaned_dispatch_uses_the_current_worktree_root() {
     let preview = preview_prompt(&state, id, &profiles, Some("main"), &mut fresh).expect("preview");
     assert_eq!(serde_json::to_string(&state).expect("state"), before);
     assert!(preview.predicted && preview.cleaned && !preview.desk);
+    let expected_worktree = Path::new("/worktrees").join("app").join("tsk-t1-kept");
+    let expected_worktree = expected_worktree.to_string_lossy();
     assert_eq!(
         preview.worktree.as_deref(),
-        Some("/worktrees/app/tsk-t1-kept")
+        Some(expected_worktree.as_ref())
     );
     let prompt = preview.argv.last().expect("prompt");
     assert!(
-        prompt.contains(
-            "in worktree /worktrees/app/tsk-t1-kept on branch tsk/t1-kept, based on release."
-        ),
+        prompt.contains(&format!(
+            "in worktree {expected_worktree} on branch tsk/t1-kept, based on release."
+        )),
         "{prompt}"
     );
     assert!(!prompt.contains("/old/removed-T1"), "{prompt}");
@@ -192,6 +197,48 @@ fn a_prompt_preview_of_a_cleaned_dispatch_uses_the_current_worktree_root() {
         preview_prompt(&state, id, &profiles, None, &mut bad),
         Err(DispatchError::AgentConfig(_))
     ));
+}
+
+#[test]
+fn a_prompt_preview_of_a_cleaned_dispatch_moved_to_the_desk_keeps_placeholders() {
+    let profiles = layered_profiles();
+    let (mut state, id) = task();
+    let mut host = FakeHost {
+        git: true,
+        ..FakeHost::default()
+    };
+    run_with_host(&mut state, id, &profiles, false, HostKind::Herdr, &mut host).expect("dispatch");
+    let mut record = state
+        .get(id)
+        .and_then(|task| task.dispatch.clone())
+        .expect("record");
+    record.worktree = "/old/removed-T1".into();
+    record.branch = "tsk/t1-kept".into();
+    state.record_dispatch(id, record).expect("record");
+    state
+        .record_dispatch_cleaned(id, crate::domain::CleanupOutcome::Removed)
+        .expect("mark cleaned");
+    state
+        .edit_with_assignee_and_base(
+            id,
+            "Ship Dispatch!!!",
+            Some("notes".into()),
+            TaskScope::Global,
+            None,
+            Some("implementer".into()),
+            None,
+        )
+        .expect("move to desk");
+
+    let preview = preview_prompt(&state, id, &profiles, None, &mut host).expect("preview");
+    assert!(preview.desk && !preview.predicted && !preview.cleaned);
+    assert_eq!(preview.worktree, None);
+    let prompt = preview.argv.last().expect("prompt");
+    assert!(
+        prompt.contains("in worktree {worktree} on branch {branch}, based on {base}."),
+        "{prompt}"
+    );
+    assert!(!prompt.contains("/old/removed-T1"), "{prompt}");
 }
 
 #[test]

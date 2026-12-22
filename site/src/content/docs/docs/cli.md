@@ -712,7 +712,7 @@ tsk dispatch T12 --base main
 - A dispatched task with a live worktree shows its recorded worktree, branch, and base. `--base` does not change them.
 - A cleaned dispatch keeps its recorded branch and base, and predicts its worktree from the current [worktree location](/docs/storage/#worktree-location).
 - Any other project task shows the branch, worktree, and base a first dispatch would pick, and says so. It picks them the same way, skipping branch names already taken, from what was last fetched: the preview never fetches.
-- Project tasks print a `worktree:` line above `prompt:`, noting whether the path comes from `[dispatch] worktrees` or the default location.
+- Project tasks print a `worktree:` line above `prompt:`. Predicted paths (before dispatch, or after cleanup) note whether they come from `[dispatch] worktrees` or the default location. An active dispatch prints its recorded path with no note.
 - A desk task keeps `{worktree}`, `{branch}`, and `{base}` as written, and says so.
 - `env` values never print, only their names.
 

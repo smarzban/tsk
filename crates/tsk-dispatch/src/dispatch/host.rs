@@ -296,12 +296,7 @@ pub(super) fn worktree_root_with_source(
     if inside {
         let suggestion = project
             .file_name()
-            .map(|repo| {
-                format!(
-                    ", such as a sibling like {}-worktrees",
-                    repo.to_string_lossy()
-                )
-            })
+            .map(|repo| format!(", such as {}-worktrees", repo.to_string_lossy()))
             .unwrap_or_default();
         return Err(format!(
             "config.toml: [dispatch] worktrees {} puts checkouts at {}, inside the project {}; pick a folder outside it{suggestion}",
@@ -448,7 +443,7 @@ mod tests {
                 "puts checkouts at {}, inside the project {}",
                 project.display(),
                 project.display()
-            )) && error.contains("such as a sibling like app-worktrees"),
+            )) && error.contains("such as app-worktrees"),
             "{error}"
         );
         configure(&root.join("not-yet/.."));
