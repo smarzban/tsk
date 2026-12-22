@@ -562,6 +562,17 @@ impl BoardModel {
         super::super::block::page_review_open(self)
     }
 
+    /// The displayed task's open review round key and waiting-on target, if the task page
+    /// currently shows one.
+    pub fn page_review_snapshot(
+        &self,
+    ) -> Option<(Uuid, crate::domain::BlockKey, crate::domain::BlockOn)> {
+        let id = self.page_task_id()?;
+        let task = self.snapshot.task(id)?;
+        let round = task.block.as_ref().filter(|block| block.is_review())?;
+        Some((id, round.key(), round.on.clone()))
+    }
+
     /// The task bound to the open task page, if any.
     pub fn page_task_id(&self) -> Option<Uuid> {
         self.form

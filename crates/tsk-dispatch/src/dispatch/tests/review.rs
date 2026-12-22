@@ -48,7 +48,10 @@ impl Drop for TempDir {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct OpenedPane {
+    workspace_id: String,
     builder_agent: Option<String>,
+    label: String,
+    cwd: PathBuf,
     command: Option<Vec<String>>,
 }
 
@@ -64,6 +67,7 @@ struct ReviewHost {
     replace_result: Option<Result<(String, Option<String>), String>>,
     fail_write: Option<String>,
     fail_run: Option<String>,
+    launcher_exists: bool,
     launchers: Vec<(String, String)>,
     removed_launchers: Vec<String>,
     opened: Vec<OpenedPane>,
@@ -140,6 +144,9 @@ impl DispatchHost for ReviewHost {
             .push((workspace_id.to_string(), script.to_string()));
         Ok(path)
     }
+    fn launcher_exists(&self, _: &str) -> bool {
+        self.launcher_exists
+    }
     fn remove_launcher(&mut self, workspace_id: &str) {
         self.order.push("remove_launcher");
         self.removed_launchers.push(workspace_id.to_string());
@@ -163,15 +170,18 @@ impl DispatchHost for ReviewHost {
     }
     fn open_review_pane_beside(
         &mut self,
-        _workspace_id: &str,
+        workspace_id: &str,
         builder_agent: Option<&str>,
-        _label: &str,
-        _cwd: &Path,
+        label: &str,
+        cwd: &Path,
         command: Option<&[String]>,
     ) -> Result<String, RootPaneError> {
         self.order.push("open");
         self.opened.push(OpenedPane {
+            workspace_id: workspace_id.to_string(),
             builder_agent: builder_agent.map(str::to_string),
+            label: label.to_string(),
+            cwd: cwd.to_path_buf(),
             command: command.map(<[String]>::to_vec),
         });
         self.open_result.clone().unwrap_or_else(|| {
@@ -263,8 +273,16 @@ fn review_task(worktree: &Path, host: AgentHost, on: BlockOn) -> Task {
 fn review_labels_never_collide_with_builder_labels() {
     assert_eq!(review_label(12, "pi"), "review-t12-pi");
     assert_eq!(
-        review_label(12, "review.strict"),
+        review_label(12, "review-strict"),
         "review-t12-review-strict"
+    );
+    assert_ne!(
+        review_label(12, "review.strict"),
+        review_label(12, "review-strict")
+    );
+    assert_ne!(
+        review_label(12, "very-long-reviewer-profile-name-alpha"),
+        review_label(12, "very-long-reviewer-profile-name-beta")
     );
     assert!(is_review_label("review-t12-pi"));
     assert!(is_review_label("review-t1234-review-strict"));
@@ -280,6 +298,8 @@ fn review_labels_never_collide_with_builder_labels() {
     for (num, name) in [
         (12, "review.strict"),
         (12, "very.long.reviewer.profile.name.exceeding.cap"),
+        (12, "very-long-reviewer-profile-name-alpha"),
+        (12, "very-long-reviewer-profile-name-beta"),
         (12, "12345678901234567890.extra"),
         (12, "...---..."),
         (u64::MAX, "pi"),
@@ -293,10 +313,9 @@ fn review_labels_never_collide_with_builder_labels() {
         assert!(!rex::is_agent_label(&label), "{num} {name} -> {label:?}");
     }
     assert_eq!(
-        review_label(12, "12345678901234567890.extra"),
-        "review-t12-12345678901234567890"
+        review_label(u64::MAX, "pi"),
+        "review-t18446744073709551615-pi"
     );
-    assert_eq!(review_label(12, "...---..."), "review-t12");
 }
 
 #[test]
@@ -335,7 +354,10 @@ MY_FLAG = "1"
         })
     );
     assert_eq!(host.order, ["open", "write", "run"]);
+    assert_eq!(host.opened[0].workspace_id, "w9");
     assert_eq!(host.opened[0].builder_agent.as_deref(), Some("t1-claude"));
+    assert_eq!(host.opened[0].label, "review-t1-pi");
+    assert_eq!(host.opened[0].cwd, wt.path());
     assert_eq!(host.opened[0].command, None);
     assert_eq!(host.launchers[0].0, "review-w9--pi");
     let script = &host.launchers[0].1;
@@ -717,7 +739,7 @@ fn all_eligibility_refusals_fire_before_host_calls() {
 
     let mut same_as_builder = base.clone();
     same_as_builder.block.as_mut().expect("block").on = BlockOn::Agent("claude".into());
-    let mut profs_with_claude = profiles(
+    let profs_with_claude = profiles(
         "[agent.pi]\ncommand = [\"pi\"]\n[agent.claude]\ncommand = [\"claude\"]\n[agent.badenv]\ncommand = [\"pi\"]\n[agent.badenv.env]\n\"BAD-KEY\" = \"1\"\n",
     );
     let err = check_review_launch(&same_as_builder, &profs_with_claude, false, HostKind::Herdr)
@@ -727,7 +749,6 @@ fn all_eligibility_refusals_fire_before_host_calls() {
         err.message(1),
         "T1 was built by @claude; set waiting on to another agent profile to review it"
     );
-    let _ = &mut profs_with_claude;
 
     assert_eq!(
         check_review_launch(&base, &profs, false, HostKind::Standalone).unwrap_err(),
@@ -849,13 +870,170 @@ fn failures_roll_back_only_newly_opened_panes_and_remove_launchers() {
     assert!(launch_reviewer_with_host(&rex_task, &profs, false, HostKind::Rex, &mut host).is_err());
     assert!(host.closed_panes.is_empty());
     assert_eq!(host.removed_launchers, ["review-session:s1/window:w1--pi"]);
+
+    // Write failures on Rex new, Rex replace, and reused-shell branches remove launchers.
+    let mut rex_new_write_fail = ReviewHost {
+        rex: true,
+        fail_write: Some("disk full".into()),
+        ..ReviewHost::default()
+    };
+    assert!(launch_reviewer_with_host(
+        &rex_task,
+        &profs,
+        false,
+        HostKind::Rex,
+        &mut rex_new_write_fail
+    )
+    .is_err());
+    assert!(rex_new_write_fail.opened.is_empty());
+    assert!(rex_new_write_fail.closed_panes.is_empty());
+    assert_eq!(
+        rex_new_write_fail.removed_launchers,
+        ["review-session:s1/window:w1--pi"]
+    );
+
+    let mut rex_replace_write_fail = ReviewHost {
+        rex: true,
+        existing_pane: Some(Ok(Some(ReviewPane {
+            pane_id: "session:s1/block:old".into(),
+            state: ReviewPaneState::Exited,
+        }))),
+        fail_write: Some("disk full".into()),
+        ..ReviewHost::default()
+    };
+    assert!(launch_reviewer_with_host(
+        &rex_task,
+        &profs,
+        false,
+        HostKind::Rex,
+        &mut rex_replace_write_fail
+    )
+    .is_err());
+    assert!(rex_replace_write_fail.replaced.is_empty());
+    assert_eq!(
+        rex_replace_write_fail.removed_launchers,
+        ["review-session:s1/window:w1--pi"]
+    );
+
+    let mut reuse_write_fail = ReviewHost {
+        existing_pane: Some(Ok(Some(ReviewPane {
+            pane_id: "w9:p7".into(),
+            state: ReviewPaneState::Shell {
+                cwd: Some(wt.path().to_path_buf()),
+            },
+        }))),
+        fail_write: Some("disk full".into()),
+        ..ReviewHost::default()
+    };
+    assert!(launch_reviewer_with_host(
+        &herdr_task,
+        &profs,
+        false,
+        HostKind::Herdr,
+        &mut reuse_write_fail
+    )
+    .is_err());
+    assert!(reuse_write_fail.runs.is_empty());
+    assert!(reuse_write_fail.closed_panes.is_empty());
+    assert_eq!(reuse_write_fail.removed_launchers, ["review-w9--pi"]);
+}
+
+#[test]
+fn windows_launch_strips_case_insensitive_tsk_agent_aliases() {
+    let wt = TempDir::new("win-tsk-agent-alias");
+    let task = review_task(wt.path(), AgentHost::Herdr, BlockOn::Agent("pi".into()));
+    let profs = profiles(
+        r#"
+[agent.pi]
+command = ["pi"]
+[agent.pi.env]
+tsk_agent = "builder"
+OTHER = "keep"
+"#,
+    );
+    let mut host = ReviewHost {
+        platform: Some(HostPlatform::Windows),
+        ..ReviewHost::default()
+    };
+    launch_reviewer_with_host(&task, &profs, false, HostKind::Herdr, &mut host).expect("ok");
+    let script = &host.launchers[0].1;
+    let b64 = |text: &str| crate::text::base64_encode(text.as_bytes());
+    assert!(
+        script.contains(&format!(
+            "(TskText '{}'), (TskText '{}')",
+            b64("TSK_AGENT"),
+            b64("pi")
+        )),
+        "{script}"
+    );
+    assert!(
+        script.contains(&format!(
+            "(TskText '{}'), (TskText '{}')",
+            b64("OTHER"),
+            b64("keep")
+        )),
+        "{script}"
+    );
+    assert!(!script.contains(&b64("tsk_agent")), "{script}");
+    assert!(!script.contains(&b64("builder")), "{script}");
+}
+
+#[test]
+fn shell_reuse_refuses_when_pending_launcher_exists() {
+    let wt = TempDir::new("pending-launcher");
+    let task = review_task(wt.path(), AgentHost::Herdr, BlockOn::Agent("pi".into()));
+    let profs = profiles("[agent.pi]\ncommand = [\"pi\"]\n");
+    let mut host = ReviewHost {
+        existing_pane: Some(Ok(Some(ReviewPane {
+            pane_id: "w9:p7".into(),
+            state: ReviewPaneState::Shell {
+                cwd: Some(wt.path().to_path_buf()),
+            },
+        }))),
+        launcher_exists: true,
+        ..ReviewHost::default()
+    };
+    assert_eq!(
+        launch_reviewer_with_host(&task, &profs, false, HostKind::Herdr, &mut host),
+        Err(ReviewLaunchError::AlreadyRunning("review-t1-pi".into()))
+    );
+    assert!(host.launchers.is_empty());
+    assert!(host.runs.is_empty());
+    assert!(host.opened.is_empty());
+}
+
+#[test]
+fn herdr_unix_reuses_idle_shell_pane_in_worktree() {
+    let wt = TempDir::new("herdr-reuse-shell");
+    let task = review_task(wt.path(), AgentHost::Herdr, BlockOn::Agent("pi".into()));
+    let profs = profiles("[agent.pi]\ncommand = [\"pi\"]\n");
+    let mut host = ReviewHost {
+        existing_pane: Some(Ok(Some(ReviewPane {
+            pane_id: "w9:p7".into(),
+            state: ReviewPaneState::Shell {
+                cwd: Some(wt.path().to_path_buf()),
+            },
+        }))),
+        ..ReviewHost::default()
+    };
+    let launched =
+        launch_reviewer_with_host(&task, &profs, false, HostKind::Herdr, &mut host).expect("ok");
+    assert!(launched.reused);
+    assert_eq!(
+        launched.naming,
+        Some(AgentNaming {
+            pane_id: "w9:p7".into(),
+            name: "review-t1-pi".into(),
+        })
+    );
+    assert_eq!(host.order, ["write", "run"]);
+    assert!(host.opened.is_empty());
+    assert_eq!(host.runs[0].0, "w9:p7");
 }
 
 #[cfg(unix)]
 #[test]
 fn rex_review_helpers_issue_expected_commands_and_close_only_the_review_block() {
-    use std::os::unix::fs::PermissionsExt;
-
     let dir = TempDir::new("rex-stub");
     let stub = dir.path().join("rex");
     let log = dir.path().join("calls.log");
@@ -874,7 +1052,11 @@ case "$1 $2" in
     fi
     ;;
   "block call")
-    echo '{{"foreground":{{"pid":9,"name":"-zsh","cwd":"/wt"}}}}'
+    if [ -e "{dir}/non-login" ]; then
+      echo '{{"foreground":{{"pid":9,"name":"zsh","argv0":"/bin/zsh","cwd":"/wt"}}}}'
+    else
+      echo '{{"foreground":{{"pid":9,"name":"zsh","argv0":"-zsh","cwd":"/wt"}}}}'
+    fi
     ;;
   "api call")
     case "$3" in
@@ -891,22 +1073,20 @@ esac
         log = log.display(),
         dir = dir.path().display(),
     );
-    fs::write(&stub, script).expect("write stub");
-    let mut perms = fs::metadata(&stub).expect("meta").permissions();
-    perms.set_mode(0o755);
-    fs::set_permissions(&stub, perms).expect("chmod");
+    crate::test_stub::write_stub(&stub, script, 0o755);
 
     assert_eq!(
         rex::review_block(&stub, "session:s1/window:w1", "review-t1-pi").expect("lookup"),
         None
     );
+    let command = vec!["/bin/sh".into(), "/state/launchers/r.sh".into()];
     let opened = rex::open_review_block(
         &stub,
         "session:s1/window:w1",
         Some("t1-claude"),
         "review-t1-pi",
         Path::new("/wt"),
-        &["/bin/sh".into(), "/state/launchers/r.sh".into()],
+        &command,
     )
     .expect("open");
     assert_eq!(opened, "session:s1/block:r");
@@ -922,9 +1102,32 @@ esac
         })
     );
 
+    // Non-login launcher shell (`/bin/zsh`) is classified as Busy, never Shell.
+    fs::write(dir.path().join("non-login"), "").expect("flag");
+    assert_eq!(
+        rex::review_block(&stub, "session:s1/window:w1", "review-t1-pi").expect("non-login"),
+        Some(ReviewPane {
+            pane_id: "session:s1/block:r".into(),
+            state: ReviewPaneState::Busy,
+        })
+    );
+
     rex::close_block(&stub, "session:s1/block:r").expect("close");
     let calls = fs::read_to_string(&log).expect("log");
-    assert!(calls.contains("session.new_split"), "{calls}");
+    let split_line = calls
+        .lines()
+        .find(|line| line.starts_with("api call session.new_split "))
+        .expect("split call logged");
+    let split_json: serde_json::Value =
+        serde_json::from_str(split_line.trim_start_matches("api call session.new_split "))
+            .expect("split json");
+    assert_eq!(split_json["anchor_id"], "block:b");
+    assert_eq!(split_json["layout"]["block"]["label"], "review-t1-pi");
+    assert_eq!(split_json["layout"]["block"]["options"]["cwd"], "/wt");
+    assert_eq!(
+        split_json["layout"]["block"]["options"]["command"],
+        serde_json::json!(command)
+    );
     assert!(
         calls.contains(r#"block.close {"block_id":"block:r","session_id":"session:s1"}"#),
         "{calls}"
@@ -934,14 +1137,9 @@ esac
 #[cfg(unix)]
 #[test]
 fn rex_review_block_retries_when_tab_moves_or_reviewer_block_closes() {
-    use std::os::unix::fs::PermissionsExt;
-
     let write_stub = |dir: &Path, body: &str| {
         let stub = dir.join("rex");
-        fs::write(&stub, body).expect("write stub");
-        let mut perms = fs::metadata(&stub).expect("meta").permissions();
-        perms.set_mode(0o755);
-        fs::set_permissions(&stub, perms).expect("chmod");
+        crate::test_stub::write_stub(&stub, body, 0o755);
         stub
     };
 
@@ -1052,4 +1250,175 @@ fn remove_launcher_cleans_session_review_scripts_without_touching_prefix_neighbo
     assert!(!rev_ps1.exists(), "matching .ps1 review launcher removed");
     assert!(neighbor.exists(), "w10 review launcher kept");
     assert!(neighbor_main.exists(), "w10 builder launcher kept");
+}
+
+#[cfg(unix)]
+#[test]
+fn rex_without_agent_skips_review_block_for_find_agent_and_reusable_pane() {
+    let dir = TempDir::new("rex-review-only");
+    let stub = dir.path().join("rex");
+    crate::test_stub::write_stub(
+        &stub,
+        r#"#!/bin/sh
+case "$1 $2" in
+  "window ls")
+    echo '{"windows":[{"window_id":"window:w1"}]}'
+    ;;
+  "block ls")
+    echo '{"blocks":[{"block_id":"block:r","window_id":"window:w1","label":"review-t1-pi"}]}'
+    ;;
+  "block call")
+    echo '{"foreground":{"pid":42,"name":"pi","cwd":"/wt"}}'
+    ;;
+esac
+"#,
+        0o755,
+    );
+    // Builder closed, reviewer running: find_agent reports WorkspaceGone (AgentGone) and
+    // reusable_pane adds a new builder block beside the reviewer block.
+    assert!(matches!(
+        rex::find_agent(&stub, "session:s1/window:w1", Some("t1-claude")),
+        Err(RootPaneError::WorkspaceGone(_))
+    ));
+    assert_eq!(
+        rex::reusable_pane(
+            &stub,
+            "session:s1/window:w1",
+            Some("t1-claude"),
+            Path::new("/wt")
+        ),
+        Ok(super::super::Reuse::Add("session:s1/block:r".into()))
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn herdr_system_host_review_and_find_agent_paths() {
+    let dir = TempDir::new("herdr-stub");
+    let stub = dir.path().join("herdr");
+    let log = dir.path().join("calls.log");
+    let wt = dir.path().join("wt");
+    fs::create_dir_all(&wt).expect("wt");
+    let script = format!(
+        r#"#!/bin/sh
+echo "$*" >> "{log}"
+case "$1 $2" in
+  "pane list")
+    if [ -e "{dir}/reviewer-only" ]; then
+      echo '{{"result":{{"panes":[{{"pane_id":"w9:p2","label":"review-t1-pi","cwd":"{wt}"}}]}}}}'
+    elif [ -e "{dir}/agent-busy" ]; then
+      echo '{{"result":{{"panes":[{{"pane_id":"w9:p1","label":"t1-claude"}},{{"pane_id":"w9:p2","label":"review-t1-pi","agent":"pi","cwd":"{wt}"}}]}}}}'
+    elif [ -e "{dir}/with-review" ]; then
+      echo '{{"result":{{"panes":[{{"pane_id":"w9:p1","label":"t1-claude"}},{{"pane_id":"w9:p2","label":"review-t1-pi","cwd":"{wt}"}}]}}}}'
+    else
+      echo '{{"result":{{"panes":[{{"pane_id":"w9:p1","label":"t1-claude"}}]}}}}'
+    fi
+    ;;
+  "pane split")
+    echo '{{"result":{{"type":"pane_info","pane":{{"pane_id":"w9:p2"}}}}}}'
+    ;;
+  "pane rename")
+    if [ -e "{dir}/fail-rename" ]; then
+      echo '{{"error":{{"code":"rename_failed","message":"rename refused"}}}}' >&2
+      exit 1
+    fi
+    echo '{{"result":{{}}}}'
+    ;;
+  "pane close")
+    echo '{{"result":{{}}}}'
+    ;;
+  "pane process-info")
+    if [ -e "{dir}/exec-vim" ]; then
+      echo '{{"result":{{"type":"pane_process_info","process_info":{{"pane_id":"w9:p2","shell_pid":123,"foreground_process_group_id":123,"foreground_processes":[{{"pid":123,"name":"vim","argv":["vim"]}}]}}}}}}'
+    else
+      echo '{{"result":{{"type":"pane_process_info","process_info":{{"pane_id":"w9:p2","shell_pid":123,"foreground_process_group_id":123,"foreground_processes":[{{"pid":123,"name":"zsh","argv":["-zsh"]}}]}}}}}}'
+    fi
+    ;;
+esac
+"#,
+        log = log.display(),
+        dir = dir.path().display(),
+        wt = wt.display(),
+    );
+    crate::test_stub::write_stub(&stub, script, 0o755);
+
+    let mut host = super::super::SystemDispatchHost::in_state_dir(dir.path()).with_herdr(&stub);
+
+    // 1. open_review_pane_beside splits right beside builder and renames the new pane.
+    let opened = host
+        .open_review_pane_beside("w9", Some("t1-claude"), "review-t1-pi", &wt, None)
+        .expect("open review pane");
+    assert_eq!(opened, "w9:p2");
+    let calls = fs::read_to_string(&log).expect("log");
+    assert!(
+        calls.contains(&format!(
+            "pane split w9:p1 --direction right --cwd {} --no-focus",
+            wt.display()
+        )),
+        "{calls}"
+    );
+    assert!(calls.contains("pane rename w9:p2 review-t1-pi"), "{calls}");
+
+    // 2. Rename failure rolls back by closing the newly opened pane.
+    fs::write(&log, "").expect("clear log");
+    fs::write(dir.path().join("fail-rename"), "").expect("flag");
+    assert!(host
+        .open_review_pane_beside("w9", Some("t1-claude"), "review-t1-pi", &wt, None)
+        .is_err());
+    let calls = fs::read_to_string(&log).expect("log");
+    assert!(calls.contains("pane close w9:p2"), "{calls}");
+    fs::remove_file(dir.path().join("fail-rename")).expect("clear flag");
+
+    // 3. labelled_review_pane covers Busy (agent), Busy (exec vim), and Shell (zsh).
+    fs::write(dir.path().join("agent-busy"), "").expect("flag");
+    assert_eq!(
+        host.labelled_review_pane("w9", "review-t1-pi")
+            .expect("agent busy"),
+        Some(ReviewPane {
+            pane_id: "w9:p2".into(),
+            state: ReviewPaneState::Busy,
+        })
+    );
+    fs::remove_file(dir.path().join("agent-busy")).expect("clear flag");
+
+    fs::write(dir.path().join("with-review"), "").expect("flag");
+    fs::write(dir.path().join("exec-vim"), "").expect("flag");
+    assert_eq!(
+        host.labelled_review_pane("w9", "review-t1-pi")
+            .expect("exec vim"),
+        Some(ReviewPane {
+            pane_id: "w9:p2".into(),
+            state: ReviewPaneState::Busy,
+        })
+    );
+    fs::remove_file(dir.path().join("exec-vim")).expect("clear flag");
+
+    assert_eq!(
+        host.labelled_review_pane("w9", "review-t1-pi")
+            .expect("bare shell"),
+        Some(ReviewPane {
+            pane_id: "w9:p2".into(),
+            state: ReviewPaneState::Shell {
+                cwd: Some(wt.clone()),
+            },
+        })
+    );
+
+    // 4. Reviewer-only workspace: find_agent returns PaneAgent::Absent, agent_pane refuses.
+    fs::write(dir.path().join("reviewer-only"), "").expect("flag");
+    assert_eq!(
+        host.find_agent("w9", Some("t1-claude"))
+            .expect("find agent"),
+        super::super::FoundAgent {
+            pane: String::new(),
+            label: None,
+            agent: super::super::PaneAgent::Absent,
+        }
+    );
+    assert_eq!(
+        host.agent_pane("w9", "t1-claude"),
+        Err(RootPaneError::Failed(
+            "herdr workspace w9 has only a reviewer pane left; close it to relaunch".into()
+        ))
+    );
 }

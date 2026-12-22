@@ -358,7 +358,9 @@ fn review_block_once(
         )));
     };
     let pane = pane_id(&session, block_id);
-    let state = match pane_program(program, &pane) {
+    let state = match pane_process(program, &pane)
+        .and_then(|process| leftover_program(&process).map_err(RootPaneError::Failed))
+    {
         Err(RootPaneError::WorkspaceGone(reason)) => {
             if !workspace_exists(program, workspace_id).map_err(RootPaneError::Failed)? {
                 return Err(RootPaneError::WorkspaceGone(reason));
@@ -901,6 +903,10 @@ fn without_agent(program: &Path, at: Workspace) -> Result<Leftover, RootPaneErro
             continue;
         };
         let pane = pane_id(session, block);
+        if label_of(entry).is_some_and(super::review::is_review_label) {
+            anchor.get_or_insert(pane);
+            continue;
+        }
         match pane_process(program, &pane)
             .and_then(|process| leftover_program(&process).map_err(RootPaneError::Failed))
         {
@@ -1212,7 +1218,7 @@ fn is_windows_shell(name: &str) -> bool {
 /// Whether the foreground program is a bare shell. `login` is not: Rex starts a block's
 /// command under `/usr/bin/login`, which stays the foreground process group leader while the
 /// agent runs as its child, so `login` in the foreground means the launch is still running.
-fn is_shell(name: &str) -> bool {
+pub(in crate::dispatch) fn is_shell(name: &str) -> bool {
     matches!(
         shell_basename(name).as_str(),
         "sh" | "bash"

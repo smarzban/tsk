@@ -13,6 +13,8 @@ use crate::app::runtime::load_baseline;
 pub(in crate::app) const REVIEW_LAUNCH_RUNNING: &str = "a reviewer launch is still running";
 pub(in crate::app) const REVIEW_LAUNCH_ALREADY_RUNNING: &str =
     "a reviewer launch is already running";
+pub(in crate::app) const REVIEW_ROUND_CHANGED: &str =
+    "review round changed elsewhere; check the page and press ctrl+w again";
 
 /// Reload the durable task, check non-IO eligibility, hand the launch to the host worker, and
 /// immediately drain inline hosts so test hosts settle within the same intent call.
@@ -24,25 +26,46 @@ pub(in crate::app) fn launch_reviewer_from_board(
     name_agent: &mut dyn FnMut(dispatch::AgentNaming),
 ) -> io::Result<()> {
     if model.review_launch_running() {
-        model.set_message(REVIEW_LAUNCH_ALREADY_RUNNING);
+        model
+            .input_target_mut()
+            .set_message(REVIEW_LAUNCH_ALREADY_RUNNING);
         return Ok(());
     }
-    let Some(target) = model.page_task_id().or_else(|| model.selected_id()) else {
-        model.set_message("select a task first");
+    let displayed = model.input_target_mut().page_review_snapshot();
+    let Some(target) = model
+        .input_target_mut()
+        .page_task_id()
+        .or_else(|| model.input_target_mut().selected_id())
+    else {
+        model.input_target_mut().set_message("select a task first");
         return Ok(());
     };
     let Some(baseline) = load_baseline(store, model)? else {
         return Ok(());
     };
     let Some(task) = baseline.get(target) else {
-        model.set_message("task is not on the board");
+        model
+            .input_target_mut()
+            .set_message("task is not on the board");
         return Ok(());
     };
+    if let Some((disp_id, disp_key, disp_on)) = displayed {
+        if disp_id == target {
+            let unchanged = task.block.as_ref().is_some_and(|round| {
+                round.is_review() && round.key() == disp_key && round.on == disp_on
+            });
+            if !unchanged {
+                model.sync_from_domain(&baseline);
+                model.input_target_mut().set_message(REVIEW_ROUND_CHANGED);
+                return Ok(());
+            }
+        }
+    }
     let number = task.number.unwrap_or(0);
     let profiles = match AgentProfiles::load(store.path()) {
         Ok(profiles) => profiles,
         Err(error) => {
-            model.set_message(error.to_string());
+            model.input_target_mut().set_message(error.to_string());
             return Ok(());
         }
     };
@@ -54,7 +77,7 @@ pub(in crate::app) fn launch_reviewer_from_board(
     {
         Ok(eligible) => eligible,
         Err(error) => {
-            model.set_message(error.message(number));
+            model.input_target_mut().set_message(error.message(number));
             return Ok(());
         }
     };
@@ -66,7 +89,7 @@ pub(in crate::app) fn launch_reviewer_from_board(
         host_kind,
         reviewer: eligible.reviewer.clone(),
     };
-    model.set_message(format!(
+    model.input_target_mut().set_message(format!(
         "launching @{} to review T{}…",
         eligible.reviewer, eligible.number
     ));

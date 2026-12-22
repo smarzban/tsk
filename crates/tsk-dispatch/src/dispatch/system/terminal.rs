@@ -12,10 +12,10 @@ use super::super::{
 use super::git::system_remove_git_worktree;
 use super::herdr::{
     created_worktree_from_value, herdr_agent_pane, herdr_agent_pane_labelled, herdr_close_pane,
-    herdr_json, herdr_label_pane, herdr_missing_builder_pane, herdr_pane_is_shell, herdr_pane_list,
-    herdr_review_pane_entry, herdr_review_pane_state, herdr_split_pane_id, pane_agent_outcome,
-    pane_anchor_of, prompt_outcome, rename_outcome, HERDR_CALL_TIMEOUT, HERDR_LABEL_TIMEOUT,
-    HERDR_WORKTREE_TIMEOUT,
+    herdr_json, herdr_label_pane_with, herdr_missing_builder_pane, herdr_only_review_panes,
+    herdr_pane_is_shell, herdr_pane_list, herdr_review_pane_entry, herdr_review_pane_state,
+    herdr_split_pane_id, pane_agent_outcome, pane_anchor_of, prompt_outcome, rename_outcome,
+    HERDR_CALL_TIMEOUT, HERDR_LABEL_TIMEOUT, HERDR_WORKTREE_TIMEOUT,
 };
 use super::SystemDispatchHost;
 
@@ -38,7 +38,7 @@ impl SystemDispatchHost {
             );
             return Ok(created);
         }
-        let mut command = Command::new("herdr");
+        let mut command = Command::new(&self.herdr);
         command
             .args(["worktree", "create", "--cwd"])
             .arg(project)
@@ -74,7 +74,7 @@ impl SystemDispatchHost {
             });
         }
         let output = crate::process::output(
-            Command::new("herdr")
+            Command::new(&self.herdr)
                 .args(["worktree", "open", "--cwd"])
                 .arg(project)
                 .arg("--path")
@@ -145,7 +145,7 @@ impl SystemDispatchHost {
             return Ok(());
         }
         let output = crate::process::output(
-            Command::new("herdr").args(["worktree", "remove", "--workspace", workspace_id]),
+            Command::new(&self.herdr).args(["worktree", "remove", "--workspace", workspace_id]),
             "herdr",
             HERDR_WORKTREE_TIMEOUT,
         )?;
@@ -156,7 +156,7 @@ impl SystemDispatchHost {
         if self.rex() {
             return rex::agent_block(&self.rex, workspace_id, None);
         }
-        let list = herdr_pane_list(workspace_id)?;
+        let list = herdr_pane_list(&self.herdr, workspace_id)?;
         herdr_agent_pane(&list, None).ok_or_else(|| herdr_missing_builder_pane(&list, workspace_id))
     }
 
@@ -206,7 +206,7 @@ impl SystemDispatchHost {
         if self.rex() {
             return rex::agent_block(&self.rex, workspace_id, Some(agent));
         }
-        let list = herdr_pane_list(workspace_id)?;
+        let list = herdr_pane_list(&self.herdr, workspace_id)?;
         herdr_agent_pane(&list, Some(agent))
             .ok_or_else(|| herdr_missing_builder_pane(&list, workspace_id))
     }
@@ -220,9 +220,17 @@ impl SystemDispatchHost {
             return rex::find_agent(&self.rex, workspace_id, agent);
         }
         // The pane list that finds the pane carries its label: no `pane get` for it later.
-        let list = herdr_pane_list(workspace_id)?;
-        let (pane, label) = herdr_agent_pane_labelled(&list, agent)
-            .ok_or_else(|| herdr_missing_builder_pane(&list, workspace_id))?;
+        let list = herdr_pane_list(&self.herdr, workspace_id)?;
+        let Some((pane, label)) = herdr_agent_pane_labelled(&list, agent) else {
+            if herdr_only_review_panes(&list) {
+                return Ok(FoundAgent {
+                    pane: String::new(),
+                    label: None,
+                    agent: PaneAgent::Absent,
+                });
+            }
+            return Err(herdr_missing_builder_pane(&list, workspace_id));
+        };
         let agent = self.pane_agent_impl(&pane).map_err(RootPaneError::Failed)?;
         Ok(FoundAgent { pane, label, agent })
     }
@@ -231,7 +239,7 @@ impl SystemDispatchHost {
         if self.rex() {
             return rex::label_block(&self.rex, pane_id, label);
         }
-        herdr_label_pane(pane_id, label, HERDR_LABEL_TIMEOUT)
+        herdr_label_pane_with(&self.herdr, pane_id, label, HERDR_LABEL_TIMEOUT)
     }
 
     pub(super) fn labelled_review_pane_impl(
@@ -242,11 +250,12 @@ impl SystemDispatchHost {
         if self.rex() {
             return rex::review_block(&self.rex, workspace_id, label);
         }
-        let list = herdr_pane_list(workspace_id)?;
+        let list = herdr_pane_list(&self.herdr, workspace_id)?;
         let Some((pane_id, has_agent, cwd)) = herdr_review_pane_entry(&list, label) else {
             return Ok(None);
         };
-        let shell_confirmed = !has_agent && !cfg!(windows) && herdr_pane_is_shell(&pane_id);
+        let shell_confirmed =
+            !has_agent && !cfg!(windows) && herdr_pane_is_shell(&self.herdr, &pane_id);
         let state = herdr_review_pane_state(has_agent, shell_confirmed, cwd, cfg!(windows));
         Ok(Some(ReviewPane { pane_id, state }))
     }
@@ -272,14 +281,14 @@ impl SystemDispatchHost {
                 command,
             );
         }
-        let list = herdr_pane_list(workspace_id)?;
+        let list = herdr_pane_list(&self.herdr, workspace_id)?;
         let (anchor, _) = herdr_agent_pane_labelled(&list, builder_agent).ok_or_else(|| {
             RootPaneError::WorkspaceGone(format!(
                 "herdr workspace {workspace_id} has no builder pane"
             ))
         })?;
         let output = crate::process::output(
-            Command::new("herdr")
+            Command::new(&self.herdr)
                 .args(["pane", "split", &anchor, "--direction", "right", "--cwd"])
                 .arg(cwd)
                 .arg("--no-focus"),
@@ -291,8 +300,9 @@ impl SystemDispatchHost {
         let pane_id = herdr_split_pane_id(&value).ok_or_else(|| {
             RootPaneError::Failed("herdr pane split response is missing pane_id".into())
         })?;
-        if let Err(error) = herdr_label_pane(&pane_id, label, HERDR_LABEL_TIMEOUT) {
-            let _ = herdr_close_pane(&pane_id);
+        if let Err(error) = herdr_label_pane_with(&self.herdr, &pane_id, label, HERDR_LABEL_TIMEOUT)
+        {
+            let _ = herdr_close_pane(&self.herdr, &pane_id);
             return Err(RootPaneError::Failed(error));
         }
         Ok(pane_id)
@@ -302,7 +312,7 @@ impl SystemDispatchHost {
         if self.rex() {
             return rex::close_block(&self.rex, pane_id);
         }
-        herdr_close_pane(pane_id)
+        herdr_close_pane(&self.herdr, pane_id)
     }
 
     pub(super) fn pane_anchor_impl(&mut self, pane_id: &str) -> Result<PaneAnchor, String> {
@@ -310,7 +320,7 @@ impl SystemDispatchHost {
             return Ok(PaneAnchor::default());
         }
         let output = crate::process::output(
-            Command::new("herdr").args(["pane", "get", pane_id]),
+            Command::new(&self.herdr).args(["pane", "get", pane_id]),
             "herdr",
             HERDR_CALL_TIMEOUT,
         )?;
@@ -328,7 +338,7 @@ impl SystemDispatchHost {
             ));
         }
         let output = crate::process::output(
-            Command::new("herdr").args(["agent", "rename", pane_id, name]),
+            Command::new(&self.herdr).args(["agent", "rename", pane_id, name]),
             "herdr",
             HERDR_CALL_TIMEOUT,
         )
@@ -342,7 +352,7 @@ impl SystemDispatchHost {
             return rex::type_line(&self.rex, pane_id, command);
         }
         let output = crate::process::output(
-            Command::new("herdr")
+            Command::new(&self.herdr)
                 .args(["pane", "run", pane_id])
                 .arg(command),
             "herdr",
@@ -361,7 +371,7 @@ impl SystemDispatchHost {
             return rex::pane_agent(&self.rex, pane_id);
         }
         let output = crate::process::output(
-            Command::new("herdr").args(["agent", "get", pane_id]),
+            Command::new(&self.herdr).args(["agent", "get", pane_id]),
             "herdr",
             HERDR_CALL_TIMEOUT,
         )?;
@@ -403,7 +413,7 @@ impl SystemDispatchHost {
             ));
         }
         let output = crate::process::output(
-            Command::new("herdr")
+            Command::new(&self.herdr)
                 .args(["agent", "prompt", pane_id])
                 .arg(text),
             "herdr",
@@ -429,7 +439,7 @@ impl SystemDispatchHost {
             return rex::close_workspace(&self.rex, workspace_id);
         }
         let output = crate::process::output(
-            Command::new("herdr").args(["workspace", "close", workspace_id]),
+            Command::new(&self.herdr).args(["workspace", "close", workspace_id]),
             "herdr",
             HERDR_CALL_TIMEOUT,
         )?;

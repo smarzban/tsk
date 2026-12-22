@@ -19,24 +19,46 @@ use super::{
 };
 
 /// The pane or block label given to a launched reviewer, e.g. `review-t12-pi`.
-/// Applies the same sanitization and 32-character cap as [`agent_name`] so Herdr's pane label
-/// and detached `herdr agent rename` name match and stay valid for dotted or long profiles.
+/// Clean, dot-free names up to 32 characters stay verbatim. When sanitization (`.` → `-`) or
+/// truncation (>32 characters) is needed, a deterministic 6-hex-character FNV-1a suffix keeps
+/// distinct profile names from colliding while staying valid for Herdr pane labels and
+/// `herdr agent rename`.
 /// Never matches [`super::rex::is_agent_label`] (`t<digits>-<profile>`).
 pub fn review_label(number: u64, reviewer: &str) -> String {
     const MAX: usize = 32;
+    let raw = format!("review-t{number}-{reviewer}");
+    if raw.len() <= MAX && !reviewer.contains('.') {
+        return raw;
+    }
+    let hex = short_hash_hex(reviewer);
     let prefix = format!("review-t{number}-");
-    let room = MAX.saturating_sub(prefix.len());
+    let suffix = format!("-{hex}");
+    let room = MAX.saturating_sub(prefix.len() + suffix.len());
     let profile: String = reviewer.replace('.', "-").chars().take(room).collect();
     let trimmed = profile.trim_end_matches('-');
     if trimmed.is_empty() {
-        prefix.trim_end_matches('-').to_string()
+        let fallback = format!("review-t{number}-{hex}");
+        if fallback.len() <= MAX {
+            fallback
+        } else {
+            format!("review-t{number}").chars().take(MAX).collect()
+        }
     } else {
-        format!("{prefix}{trimmed}")
+        format!("{prefix}{trimmed}{suffix}")
     }
 }
 
+fn short_hash_hex(input: &str) -> String {
+    let mut hash: u32 = 0x811c_9dc5;
+    for byte in input.bytes() {
+        hash ^= u32::from(byte);
+        hash = hash.wrapping_mul(0x0100_0193);
+    }
+    format!("{:06x}", hash & 0x00ff_ffff)
+}
+
 /// Whether `label` has the shape [`review_label`] produces: `review-t<digits>-<non-empty>` or
-/// `review-t<digits>` (when the number fills the 32-character cap).
+/// `review-t<digits>` (when sanitization or truncation leaves no room for a suffix).
 pub fn is_review_label(label: &str) -> bool {
     let Some(rest) = label.strip_prefix("review-t") else {
         return false;
@@ -110,7 +132,6 @@ pub struct EligibleReview {
     pub profile: AgentProfile,
     pub record: Dispatch,
     pub builder_agent: Option<String>,
-    pub hand_back_on: String,
 }
 
 /// Owned snapshot handed to [`DispatchHost::begin_review_launch`].
@@ -308,18 +329,6 @@ pub fn check_review_launch(
     let number = task
         .number
         .ok_or_else(|| ReviewLaunchError::Host("task has no number".into()))?;
-    let project_settings = match &task.scope {
-        TaskScope::Project { path } => profiles.project(Path::new(path)),
-        TaskScope::Global => None,
-    };
-    // Prevent an infinite self-handback loop when the project's review_on names this reviewer.
-    let hand_back_on = match project_settings {
-        Some(settings) if settings.review_on.as_deref() == Some(reviewer.as_str()) => {
-            crate::domain::OWNER.to_string()
-        }
-        Some(settings) => settings.on().to_string(),
-        None => crate::domain::OWNER.to_string(),
-    };
     let builder_agent = task
         .agent_assignee()
         .map(|assignee| agent_name(number, assignee));
@@ -329,8 +338,24 @@ pub fn check_review_launch(
         profile: profile.clone(),
         record: record.clone(),
         builder_agent,
-        hand_back_on,
     })
+}
+
+/// Who the reviewer should hand the round back to (`tsk edit <n> --on <on>`).
+/// Calls `profiles.project` (which may canonicalize paths), so only run off the event loop.
+fn review_hand_back_on(task: &Task, profiles: &AgentProfiles, reviewer: &str) -> String {
+    let project_settings = match &task.scope {
+        TaskScope::Project { path } => profiles.project(Path::new(path)),
+        TaskScope::Global => None,
+    };
+    // Prevent an infinite self-handback loop when the project's review_on names this reviewer.
+    match project_settings {
+        Some(settings) if settings.review_on.as_deref() == Some(reviewer) => {
+            crate::domain::OWNER.to_string()
+        }
+        Some(settings) => settings.on().to_string(),
+        None => crate::domain::OWNER.to_string(),
+    }
 }
 
 /// Launch the waiting-on agent profile as an independent reviewer without mutating `tsk.json`.
@@ -353,6 +378,7 @@ pub fn launch_reviewer_with_host(
     let launcher_key = review_launcher_key(&eligible.record.session, &eligible.reviewer);
     let base = review_base(&eligible.record);
     let steps = rendered_steps(task);
+    let hand_back_on = review_hand_back_on(task, profiles, &eligible.reviewer);
     let template = review_prompt_template(base.is_some());
     let mut rendered = eligible.profile.render_with_prompt(
         &template,
@@ -365,8 +391,14 @@ pub fn launch_reviewer_with_host(
             branch: &eligible.record.branch,
             base: base.unwrap_or_default(),
         },
-        &eligible.hand_back_on,
+        &hand_back_on,
     );
+    if platform == HostPlatform::Windows {
+        // Strip case-insensitive aliases (e.g. `tsk_agent`) so nothing overwrites `TSK_AGENT`.
+        rendered
+            .env
+            .retain(|key, _| !key.eq_ignore_ascii_case(crate::domain::AGENT_ENV));
+    }
     rendered.env.insert(
         crate::domain::AGENT_ENV.to_string(),
         eligible.reviewer.clone(),
@@ -424,6 +456,9 @@ pub fn launch_reviewer_with_host(
                 .is_some_and(|dir| same_worktree_dir(dir, worktree, platform))
             {
                 return Err(ReviewLaunchError::PaneMoved(label));
+            }
+            if host.launcher_exists(&launcher_key) {
+                return Err(ReviewLaunchError::AlreadyRunning(label));
             }
             let line = write_review_launch_line(
                 host,
@@ -521,7 +556,6 @@ pub fn launch_reviewer_with_host(
             ) {
                 Ok(line) => line,
                 Err(error) => {
-                    host.remove_launcher(&launcher_key);
                     let _ = host.close_review_pane(&pane_id);
                     return Err(error);
                 }
@@ -591,8 +625,10 @@ fn write_review_script(
         }
         HostPlatform::Windows => rendered.powershell_script(),
     };
-    host.write_launcher(launcher_key, &script)
-        .map_err(ReviewLaunchError::Host)
+    host.write_launcher(launcher_key, &script).map_err(|error| {
+        host.remove_launcher(launcher_key);
+        ReviewLaunchError::Host(error)
+    })
 }
 
 fn write_review_launch_line(

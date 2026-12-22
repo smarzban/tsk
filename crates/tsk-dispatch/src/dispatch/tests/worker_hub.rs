@@ -75,3 +75,89 @@ fn the_system_host_lands_cleanup_inspections_and_wakes_the_hub() {
         [Err(CleanupError::OtherHost(_))]
     ));
 }
+
+#[test]
+fn the_system_host_lands_review_launches_and_wakes_the_hub() {
+    use crate::agents::ConfigDocument;
+    use crate::dispatch::review::{ReviewLaunchError, ReviewLaunchRequest};
+    use crate::domain::{BlockOn, DomainState, ProvenanceOrigin, ReviewDraft, TaskScope};
+
+    let hub = WorkerHub::new();
+    static SEQ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "tsk-hub-review-{}-{}",
+        std::process::id(),
+        SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    let mut state = DomainState::new();
+    let id = state
+        .create(
+            "Review off loop",
+            None,
+            TaskScope::Project {
+                path: "/repos/app".into(),
+            },
+            ProvenanceOrigin::Manual,
+            None,
+        )
+        .expect("create");
+    state.assign(id, Some("claude".into())).expect("assign");
+    state
+        .record_dispatch(
+            id,
+            Dispatch {
+                argv: vec!["claude".into()],
+                worktree: dir.join("missing-wt").to_string_lossy().into_owned(),
+                branch: "tsk/t1-review".into(),
+                base: None,
+                base_ref: None,
+                base_commit: None,
+                base_remote: None,
+                host: AgentHost::Herdr,
+                session: "w1".into(),
+                at: std::time::SystemTime::UNIX_EPOCH,
+                cleaned: false,
+            },
+        )
+        .expect("dispatch");
+    state
+        .review(
+            id,
+            ReviewDraft::from_input(
+                Some("done"),
+                &["check".into()],
+                None,
+                BlockOn::Agent("pi".into()),
+            )
+            .expect("draft"),
+            "claude",
+        )
+        .expect("review");
+    state.assign_numbers_for_persistence();
+    let task = state.get(id).expect("task").clone();
+    let profiles = ConfigDocument::parse("[agent.pi]\ncommand = [\"pi\"]\n")
+        .agent_profiles()
+        .expect("profiles");
+    let request = ReviewLaunchRequest {
+        number: task.number.expect("number"),
+        task,
+        profiles,
+        project_archived: false,
+        host_kind: HostKind::Herdr,
+        reviewer: "pi".into(),
+    };
+    let mut host = SystemDispatchHost::in_state_dir(&dir).waking(hub.waker());
+    let job = DispatchHost::begin_review_launch(&mut host, request);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let mut events = Vec::new();
+    while events.is_empty() {
+        assert!(std::time::Instant::now() < deadline, "review launch lands");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        events = hub.drain();
+    }
+    assert_eq!(events, vec![WorkerEvent::ReviewLaunch]);
+    assert!(matches!(
+        job.take(),
+        Some(Err(ReviewLaunchError::WorktreeMissing(_)))
+    ));
+}

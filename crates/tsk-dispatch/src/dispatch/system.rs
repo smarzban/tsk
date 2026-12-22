@@ -56,6 +56,8 @@ pub struct SystemDispatchHost {
     /// Rex worktrees this host created whose tab has not opened yet, by provisional
     /// workspace id: `(project, worktree)`, so a failed launch can take the worktree back.
     rex_pending: std::collections::HashMap<String, (PathBuf, PathBuf)>,
+    /// The Herdr CLI: `herdr` from PATH. Tests point it at a stub.
+    herdr: PathBuf,
     /// The Rex CLI: `rex` from PATH. Tests point it at a stub.
     rex: PathBuf,
     /// Where in Rex tsk runs (`REX_BLOCK`, `REX_SESSION`): a dispatch opens its tab in that
@@ -85,6 +87,7 @@ impl SystemDispatchHost {
             gh: PathBuf::from("gh"),
             kind: HostKind::Herdr,
             rex_pending: std::collections::HashMap::new(),
+            herdr: PathBuf::from("herdr"),
             rex: PathBuf::from("rex"),
             rex_here: rex::RexHere::default(),
             merged: MergedPrs::default(),
@@ -134,6 +137,12 @@ impl SystemDispatchHost {
     /// git and Rex; anything else keeps Herdr's.
     pub fn on(mut self, kind: HostKind) -> Self {
         self.kind = kind;
+        self
+    }
+
+    /// Run this `herdr` instead of the one on PATH: tests point it at a stub.
+    pub fn with_herdr(mut self, program: impl Into<PathBuf>) -> Self {
+        self.herdr = program.into();
         self
     }
 
@@ -482,6 +491,10 @@ impl DispatchHost for SystemDispatchHost {
 
     fn write_launcher(&mut self, workspace_id: &str, script: &str) -> Result<PathBuf, String> {
         self.write_launcher_impl(workspace_id, script)
+    }
+
+    fn launcher_exists(&self, workspace_id: &str) -> bool {
+        self.launcher_exists_impl(workspace_id)
     }
 
     fn remove_launcher(&mut self, workspace_id: &str) {

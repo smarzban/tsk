@@ -273,12 +273,33 @@ mod herdr_restart_tests {
 
         assert!(herdr_process_info_is_shell(&serde_json::json!({
             "result": {"type": "pane_process_info", "process_info": {
+                "pane_id": "w1:p2", "shell_pid": 123, "foreground_process_group_id": 123,
+                "foreground_processes": [{"pid": 123, "name": "zsh", "argv": ["-zsh"]}]
+            }}
+        })));
+        // `exec vim` keeps shell_pid == fg_pgid, but foreground_processes names vim.
+        assert!(!herdr_process_info_is_shell(&serde_json::json!({
+            "result": {"type": "pane_process_info", "process_info": {
+                "pane_id": "w1:p2", "shell_pid": 123, "foreground_process_group_id": 123,
+                "foreground_processes": [{"pid": 123, "name": "vim", "argv": ["vim"]}]
+            }}
+        })));
+        // Missing or empty foreground_processes stays conservatively busy.
+        assert!(!herdr_process_info_is_shell(&serde_json::json!({
+            "result": {"type": "pane_process_info", "process_info": {
                 "pane_id": "w1:p2", "shell_pid": 123, "foreground_process_group_id": 123
             }}
         })));
         assert!(!herdr_process_info_is_shell(&serde_json::json!({
             "result": {"type": "pane_process_info", "process_info": {
-                "pane_id": "w1:p2", "shell_pid": 123, "foreground_process_group_id": 456
+                "pane_id": "w1:p2", "shell_pid": 123, "foreground_process_group_id": 123,
+                "foreground_processes": []
+            }}
+        })));
+        assert!(!herdr_process_info_is_shell(&serde_json::json!({
+            "result": {"type": "pane_process_info", "process_info": {
+                "pane_id": "w1:p2", "shell_pid": 123, "foreground_process_group_id": 456,
+                "foreground_processes": [{"pid": 456, "name": "zsh", "argv": ["-zsh"]}]
             }}
         })));
         assert!(!herdr_process_info_is_shell(&serde_json::json!({

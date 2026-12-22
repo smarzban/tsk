@@ -255,6 +255,7 @@ capability_view! {
     ) -> Option<PathBuf>;
     fn powershell_path(&self) -> Result<PathBuf, String>;
     fn write_launcher(&mut self, workspace_id: &str, _script: &str) -> Result<PathBuf, String>;
+    fn launcher_exists(&self, _workspace_id: &str) -> bool;
     fn remove_launcher(&mut self, _workspace_id: &str);
     fn pause(&mut self, _duration: Duration);
     fn wait_before_retry(&mut self);

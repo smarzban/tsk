@@ -202,12 +202,29 @@ impl SystemDispatchHost {
                 _ => Ok(()),
             })
             .and_then(|()| crate::fsperm::create_private_file(&path))
-            .and_then(|mut file| std::io::Write::write_all(&mut file, script.as_bytes()));
+            .and_then(|mut file| {
+                let result = std::io::Write::write_all(&mut file, script.as_bytes());
+                if result.is_err() {
+                    drop(file);
+                    let _ = std::fs::remove_file(&path);
+                }
+                result
+            });
         #[cfg(not(unix))]
-        let written =
-            std::fs::create_dir_all(directory).and_then(|()| std::fs::write(&path, script));
+        let written = std::fs::create_dir_all(directory).and_then(|()| {
+            let result = std::fs::write(&path, script);
+            if result.is_err() {
+                let _ = std::fs::remove_file(&path);
+            }
+            result
+        });
         written.map_err(|error| format!("could not write {}: {error}", path.display()))?;
         Ok(path)
+    }
+
+    pub(super) fn launcher_exists_impl(&self, workspace_id: &str) -> bool {
+        self.launcher_file(workspace_id)
+            .is_ok_and(|path| path.exists())
     }
 
     pub(super) fn remove_launcher_impl(&mut self, workspace_id: &str) {

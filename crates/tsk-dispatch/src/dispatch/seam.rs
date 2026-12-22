@@ -510,6 +510,10 @@ pub trait DispatchHost {
     fn write_launcher(&mut self, workspace_id: &str, _script: &str) -> Result<PathBuf, String> {
         unwritten_launcher(workspace_id)
     }
+    /// Whether the launcher file for `workspace_id` still sits on disk waiting to execute.
+    fn launcher_exists(&self, _workspace_id: &str) -> bool {
+        false
+    }
     /// Delete a launcher the agent never ran (a launched one deletes itself). Best effort.
     fn remove_launcher(&mut self, _workspace_id: &str) {}
     /// Whether Git may create paths longer than Windows' MAX_PATH in `project`'s checkouts.

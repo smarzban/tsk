@@ -1,6 +1,6 @@
 //! Herdr CLI JSON parsing, timeouts, and pane/agent outcome decoding.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::Duration;
 
@@ -67,9 +67,9 @@ pub(super) fn command_failure(name: &str, output: &Output) -> String {
 
 /// `herdr pane list --workspace <id>`. Only Herdr's own `workspace_not_found` is
 /// [`RootPaneError::WorkspaceGone`].
-pub(super) fn herdr_pane_list(workspace_id: &str) -> Result<Value, RootPaneError> {
+pub(super) fn herdr_pane_list(program: &Path, workspace_id: &str) -> Result<Value, RootPaneError> {
     let output = crate::process::output(
-        Command::new("herdr").args(["pane", "list", "--workspace", workspace_id]),
+        Command::new(program).args(["pane", "list", "--workspace", workspace_id]),
         "herdr",
         HERDR_CALL_TIMEOUT,
     )?;
@@ -141,14 +141,10 @@ pub(in crate::dispatch) fn herdr_review_pane_entry(
     Some((pane_id, has_agent, cwd))
 }
 
-/// Error when [`herdr_agent_pane_labelled`] finds no builder pane: calls out a workspace left
-/// holding only reviewer panes so the maintainer knows to close them before relaunching.
-pub(in crate::dispatch) fn herdr_missing_builder_pane(
-    list: &Value,
-    workspace_id: &str,
-) -> RootPaneError {
-    let only_reviewers = list
-        .pointer("/result/panes")
+/// Whether a `herdr pane list` answer contains at least one pane and every pane is labelled as
+/// a reviewer pane (`review-t<n>-...`).
+pub(in crate::dispatch) fn herdr_only_review_panes(list: &Value) -> bool {
+    list.pointer("/result/panes")
         .and_then(Value::as_array)
         .is_some_and(|panes| {
             !panes.is_empty()
@@ -157,8 +153,16 @@ pub(in crate::dispatch) fn herdr_missing_builder_pane(
                         .and_then(Value::as_str)
                         .is_some_and(super::super::review::is_review_label)
                 })
-        });
-    if only_reviewers {
+        })
+}
+
+/// Error when [`herdr_agent_pane_labelled`] finds no builder pane: calls out a workspace left
+/// holding only reviewer panes so the maintainer knows to close them before relaunching.
+pub(in crate::dispatch) fn herdr_missing_builder_pane(
+    list: &Value,
+    workspace_id: &str,
+) -> RootPaneError {
+    if herdr_only_review_panes(list) {
         RootPaneError::Failed(format!(
             "herdr workspace {workspace_id} has only a reviewer pane left; close it to relaunch"
         ))
@@ -190,11 +194,13 @@ pub(in crate::dispatch) fn herdr_review_pane_state(
 }
 
 /// Whether a `herdr pane process-info` answer positively confirms a bare shell is in the
-/// foreground on Unix/POSIX (`foreground_process_group_id == shell_pid`, both present).
+/// foreground on Unix/POSIX (`foreground_process_group_id == shell_pid`, both present, and
+/// `foreground_processes` is a non-empty array whose every entry names a shell).
 ///
 /// Unix/POSIX only: Windows ConPTY lacks POSIX process groups and reports equality even while
-/// an unrecognized child runs. Unreadable or missing fields return `false` so callers treat
-/// the pane conservatively as busy.
+/// an unrecognized child runs. Missing/empty `foreground_processes`, unreadable fields, or any
+/// non-shell foreground process (such as `exec vim` keeping `shell_pid`) return `false` so
+/// callers treat the pane conservatively as busy.
 pub(in crate::dispatch) fn herdr_process_info_is_shell(value: &Value) -> bool {
     let Some(info) = value.pointer("/result/process_info") else {
         return false;
@@ -203,7 +209,19 @@ pub(in crate::dispatch) fn herdr_process_info_is_shell(value: &Value) -> bool {
         .get("foreground_process_group_id")
         .and_then(Value::as_u64);
     let shell = info.get("shell_pid").and_then(Value::as_u64);
-    matches!((fg, shell), (Some(fg), Some(shell)) if fg == shell)
+    if !matches!((fg, shell), (Some(fg), Some(shell)) if fg == shell) {
+        return false;
+    }
+    let Some(processes) = info.get("foreground_processes").and_then(Value::as_array) else {
+        return false;
+    };
+    !processes.is_empty()
+        && processes.iter().all(|proc_entry| {
+            proc_entry
+                .get("name")
+                .and_then(Value::as_str)
+                .is_some_and(super::super::rex::is_shell)
+        })
 }
 
 /// Extract the new pane's id from a `herdr pane split` answer (`result.pane.pane_id`).
@@ -217,9 +235,9 @@ pub(in crate::dispatch) fn herdr_split_pane_id(value: &Value) -> Option<String> 
 
 /// `herdr pane process-info --pane <pane_id>`: returns `true` only when Herdr positively
 /// confirms the pane holds a bare shell.
-pub(super) fn herdr_pane_is_shell(pane_id: &str) -> bool {
+pub(super) fn herdr_pane_is_shell(program: &Path, pane_id: &str) -> bool {
     let Ok(output) = crate::process::output(
-        Command::new("herdr").args(["pane", "process-info", "--pane", pane_id]),
+        Command::new(program).args(["pane", "process-info", "--pane", pane_id]),
         "herdr",
         HERDR_CALL_TIMEOUT,
     ) else {
@@ -229,9 +247,9 @@ pub(super) fn herdr_pane_is_shell(pane_id: &str) -> bool {
 }
 
 /// `herdr pane close <pane_id>`.
-pub(super) fn herdr_close_pane(pane_id: &str) -> Result<(), String> {
+pub(super) fn herdr_close_pane(program: &Path, pane_id: &str) -> Result<(), String> {
     let output = crate::process::output(
-        Command::new("herdr").args(["pane", "close", pane_id]),
+        Command::new(program).args(["pane", "close", pane_id]),
         "herdr",
         HERDR_CALL_TIMEOUT,
     )?;
@@ -255,7 +273,17 @@ pub(in crate::dispatch) fn herdr_label_pane(
     label: &str,
     left: Duration,
 ) -> Result<(), String> {
-    let mut rename = Command::new("herdr");
+    herdr_label_pane_with(Path::new("herdr"), pane_id, label, left)
+}
+
+/// `herdr pane rename <pane> <label>` using `program`, bounded by `left`.
+pub(in crate::dispatch) fn herdr_label_pane_with(
+    program: &Path,
+    pane_id: &str,
+    label: &str,
+    left: Duration,
+) -> Result<(), String> {
+    let mut rename = Command::new(program);
     rename.args(["pane", "rename", pane_id, label]);
     let output = crate::git_base::bounded_process_output(rename, "herdr", left)?;
     herdr_json(output).map(drop)
