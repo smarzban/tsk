@@ -532,13 +532,9 @@ fn a_restored_task_accepts_the_draft_the_deletion_refused() {
         "an explicitly restored task must stop being refused as deleted, immediately"
     );
 
-    // Then the board catches up the way it always does, through its own idle poll, and the
-    // confirm writes. The poll is what refreshes local revisions; decision 8 deliberately does
-    // not, because merging here would defeat same-task conflict detection (see
-    // `a_concurrent_edit_to_the_bound_task_still_reaches_the_save_conflict`). Without the poll
-    // this board's copy is older than the delete-and-restore round trip left on disk, and the
-    // confirm collides at `merge_for_save` exactly as it did before — pre-existing behavior
-    // this feature neither introduces nor removes.
+    // Then the board catches up through its idle poll, and the confirm writes. The confirm merges
+    // the record itself; the poll before it is the everyday order, and it must leave the open
+    // session alone.
     merge_disk_into_board(&store, &mut domain, &mut model);
     assert_eq!(
         model.edit_buffer(),

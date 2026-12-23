@@ -351,6 +351,10 @@ migration or design work they imply. What the behaviour *is* lives in the docs
 - A missing `tsk.json` beside `tsk.json.1` is `StoreError::Missing`, never an empty board: two
   saves from empty would replace both copies. Only a state that was read from the lost file
   (an open board, a launch under way) writes it back.
+- A store that cannot be read never ends an open board: exiting would drop its drafts and any
+  launch under way. `load_baseline` (`src/app/runtime.rs`) refuses the key instead, so call it
+  before the key changes anything in memory. `BoardModel::set_store_trouble` holds the reason,
+  and only a read that succeeds clears it.
 - The pushed `config.toml` is rebuilt from keys and values alone
   (`backup::config::without_comments`): a comment can hold a secret nothing can recognise.
 - The state dir must be a real directory on a local disk (flock plus rename replace);
@@ -390,6 +394,14 @@ migration or design work they imply. What the behaviour *is* lives in the docs
 - A form and its input mode must outlive the save call. Never clear the form or switch
   mode before the persistence boundary confirms: a cancelled failed save otherwise
   leaves an edit mode with no form, which no key can escape.
+- A task page saves a `TaskEdit` of the drafts that differ from the form's `task_snapshot`,
+  never a field the user left alone. The stored task is merged first, so the store's revision
+  guard cannot see a conflict: that snapshot is the only record of what the user started from.
+  Change it through `BoardForm::follow_task`, never by assigning the current task.
+- The project picker paints and acts on one list, `ProjectPickerState`, which
+  `sync_from_domain` refreshes. Never rebuild the options while painting.
+- A drag copies by position, never by matching text. Painters declare what can be copied
+  (`QueueHitMap::copyable`) and which rows scroll (`scrolled`), for the focused column only.
 - Anything painted on the status-row slot hides `status_message`. A surface living
   there owns its own refusals and clears them on close, or the message is invisible and
   then leaks onto the board afterwards.
