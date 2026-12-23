@@ -149,8 +149,8 @@ python3 scripts/release.py assemble <tag> <output-directory>
 ### Rehearsal traps
 
 - Never run `tsk update` on a pre-release copy before promotion. It follows
-  `releases/latest`, still the previous stable, so it downgrades the binary, and the
-  downgraded binary then refuses the store the pre-release migrated.
+  `releases/latest`, still the previous stable, and both installers refuse to go back to an
+  older version, so it changes nothing and proves nothing about the update.
 - Never point a candidate binary at a store you did not create for the rehearsal. Pass the
   state override as `env TSK_STATE_DIR=… /path/tsk`. In a Herdr pane, read until an idle
   prompt first: a pending shell prompt can eat the first character of a `VAR=value`
