@@ -601,3 +601,44 @@ fn system_inspection_converges_a_pruned_missing_worktree_before_the_registration
 
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// A process that ended but was never collected still answers signals. Cleanup would wait for
+/// it, and hold back how to finish the removal, until the mark's deadline.
+#[cfg(unix)]
+#[test]
+fn a_git_that_ended_uncollected_no_longer_runs() {
+    use super::super::system::platform::{ended_uncollected, process_running};
+    let proc = std::env::temp_dir().join(format!(
+        "tsk-proc-{}-{}",
+        std::process::id(),
+        SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
+    fs::create_dir_all(proc.join("7")).expect("proc");
+    for (stat, ended) in [
+        ("7 (git) Z 1 7 7", true),
+        ("7 (git) X 1 7 7", true),
+        ("7 (git) S 1 7 7", false),
+        ("7 (git) R 1 7 7", false),
+        ("7 (a) Z (b) S 1 7 7", false),
+        ("7 (a) S (b) Z 1 7 7", true),
+        ("", false),
+    ] {
+        fs::write(proc.join("7/stat"), stat).expect("stat");
+        assert_eq!(ended_uncollected(&proc, 7), ended, "{stat:?}");
+    }
+    assert!(!ended_uncollected(&proc, 8), "no such process");
+    fs::remove_dir_all(proc).expect("cleanup");
+
+    assert!(process_running(std::process::id()));
+    assert!(!process_running(0));
+    assert!(!process_running(u32::MAX), "never a process group");
+    // A real one, where the system says so: a child this test has not waited for.
+    let mut child = std::process::Command::new("true").spawn().expect("true");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while Path::new("/proc/self/stat").exists() && process_running(child.id()) {
+        assert!(std::time::Instant::now() < deadline, "still running");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    child.wait().expect("collected");
+    assert!(!process_running(child.id()));
+}

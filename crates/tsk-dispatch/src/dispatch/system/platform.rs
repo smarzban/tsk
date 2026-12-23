@@ -110,7 +110,25 @@ pub(in crate::dispatch) fn process_running(pid: u32) -> bool {
         return false;
     };
     // SAFETY: signal 0 only checks that the process exists; nothing is sent.
-    unsafe { libc::kill(pid, 0) == 0 }
+    unsafe { libc::kill(pid, 0) == 0 && !ended_uncollected(Path::new("/proc"), pid) }
+}
+
+/// Whether the process has ended and only waits for its parent to collect it, which still
+/// answers signals. A git whose tsk was killed stays like that in a Linux container whose first
+/// process collects none. Read from `proc`; where there is none, as on macOS, the system's
+/// first process collects every orphan at once.
+#[cfg(unix)]
+pub(in crate::dispatch) fn ended_uncollected(proc: &Path, pid: libc::pid_t) -> bool {
+    std::fs::read(proc.join(pid.to_string()).join("stat")).is_ok_and(|stat| {
+        // `<pid> (<name>) <state> …`, where the name may hold spaces and parentheses.
+        let state = stat
+            .iter()
+            .rposition(|byte| *byte == b')')
+            .map(|end| end + 2);
+        state
+            .and_then(|state| stat.get(state))
+            .is_some_and(|state| matches!(state, b'Z' | b'X' | b'x'))
+    })
 }
 
 #[cfg(windows)]
