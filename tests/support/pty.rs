@@ -103,6 +103,7 @@ pub struct Session {
     root: PathBuf,
     query_tail: Vec<u8>,
     pending_replies: usize,
+    reply_to_queries: bool,
 }
 
 impl Drop for Session {
@@ -196,7 +197,16 @@ impl Session {
             root,
             query_tail: Vec::new(),
             pending_replies: 0,
+            reply_to_queries: true,
         }
+    }
+
+    /// Leave terminal capability probes unanswered, simulating a terminal that lets
+    /// crossterm's keyboard-enhancement query time out.
+    #[allow(dead_code)]
+    pub fn without_query_replies(mut self) -> Session {
+        self.reply_to_queries = false;
+        self
     }
 
     fn tty(&mut self) -> &mut File {
@@ -217,11 +227,13 @@ impl Session {
     }
 
     fn read_tty(&mut self, buf: &mut [u8]) -> usize {
-        self.flush_replies();
+        if self.reply_to_queries {
+            self.flush_replies();
+        }
         let Ok(n) = self.tty().read(buf) else {
             return 0;
         };
-        if n > 0 {
+        if n > 0 && self.reply_to_queries {
             let mut window = Vec::with_capacity(self.query_tail.len() + n);
             window.extend_from_slice(&self.query_tail);
             window.extend_from_slice(&buf[..n]);
@@ -254,6 +266,9 @@ impl Session {
                 return out;
             }
             if n == 0 {
+                if let Some(status) = self.child.try_wait().unwrap() {
+                    panic!("process exited ({status}) before painting {needle}: {out}");
+                }
                 std::thread::sleep(Duration::from_millis(20));
             }
         }
