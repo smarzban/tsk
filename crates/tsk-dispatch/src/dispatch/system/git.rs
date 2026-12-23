@@ -418,21 +418,34 @@ pub(super) fn base_ref_exists(
     }
 }
 
-/// What a mark of a started removal holds.
-pub(in crate::dispatch) const REMOVAL_STARTED: &[u8] = b"git worktree remove started\n";
+/// The first line of a started removal's mark. The process id of the Git that removes follows
+/// on a line of its own; a mark from before tsk wrote one ends here.
+pub(super) const REMOVAL_STARTED: &str = "git worktree remove started\n";
+
+/// The process id a removal's mark names, if it names one, or `None` for a file that no started
+/// removal wrote.
+pub(super) fn marked_removal(content: &[u8]) -> Option<Option<u32>> {
+    let rest = std::str::from_utf8(content)
+        .ok()?
+        .strip_prefix(REMOVAL_STARTED)?;
+    if rest.is_empty() {
+        return Some(None);
+    }
+    rest.strip_suffix('\n')?.parse().ok().map(Some)
+}
 
 /// `git worktree remove`. Its Git tree outlives tsk, because a removal stopped midway strands a
-/// half-deleted checkout, and `started` runs once Git is running.
+/// half-deleted checkout, and `started` gets Git's process id once it is running.
 pub(in crate::dispatch) fn system_remove_git_worktree(
     project: &Path,
     worktree: &Path,
-    started: Option<&mut dyn FnMut()>,
+    started: Option<&mut dyn FnMut(u32)>,
 ) -> Result<(), String> {
     let worktree = worktree
         .to_str()
         .ok_or_else(|| "worktree path is not UTF-8".to_string())?;
     let args = ["worktree", "remove", worktree];
-    let mut nothing = || {};
+    let mut nothing = |_: u32| {};
     let output = crate::git_base::git_process_output_outliving_tsk(
         project,
         &args,

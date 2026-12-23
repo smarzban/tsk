@@ -90,13 +90,13 @@ pub fn status(
 
 /// The runner behind [`output`]. `outlive_tsk` is for work that must not stop halfway when
 /// tsk exits (see `git_base::git_process_output_outliving_tsk`): the tree still stops at
-/// `timeout` while tsk waits, and the callback runs once the child has started.
+/// `timeout` while tsk waits, and the callback gets the child's process id once it has started.
 pub fn run(
     command: &mut Command,
     program: &str,
     timeout: Duration,
     capture: bool,
-    outlive_tsk: Option<&mut dyn FnMut()>,
+    outlive_tsk: Option<&mut dyn FnMut(u32)>,
 ) -> Result<Output, String> {
     run_limited(
         command,
@@ -121,7 +121,7 @@ fn run_limited(
     program: &str,
     timeout: Duration,
     capture: bool,
-    outlive_tsk: Option<&mut dyn FnMut()>,
+    outlive_tsk: Option<&mut dyn FnMut(u32)>,
     limit: usize,
 ) -> Result<Output, String> {
     let deadline = Instant::now() + timeout;
@@ -143,7 +143,7 @@ fn run_limited(
         .map_err(|error| format!("could not run {program}: {error}"))?;
     let tree = ProcessTree::contain(&child, outlive_tsk.is_some());
     if let Some(started) = outlive_tsk {
-        started();
+        started(child.id());
     }
     match platform::wait(&mut child, deadline, limit) {
         Waited::Exited(output) => {
@@ -1181,19 +1181,19 @@ mod tests {
     }
 
     #[test]
-    fn an_outliving_call_runs_its_callback_once_started() {
-        let mut started = 0;
-        let mut callback = || started += 1;
+    fn an_outliving_call_gives_its_callback_the_childs_process_id() {
+        let mut started = Vec::new();
+        let mut callback = |pid| started.push(pid);
         let output = run(
-            &mut sh("echo ok"),
+            &mut sh("echo $$"),
             "sh",
             Duration::from_secs(20),
             true,
             Some(&mut callback),
         )
         .expect("run");
-        assert_eq!(output.stdout, b"ok\n");
-        assert_eq!(started, 1);
+        let own_id = String::from_utf8(output.stdout).expect("utf-8");
+        assert_eq!(started, [own_id.trim().parse::<u32>().expect("pid")]);
     }
 }
 

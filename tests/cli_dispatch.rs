@@ -3564,38 +3564,115 @@ fn a_look_at_a_running_removal_never_costs_it_its_mark() {
     tsk.kill().expect("kill tsk");
     tsk.wait().expect("tsk ended");
     fs::write(&go, "").expect("let git go on");
-    wait_until("git deleted nothing", || {
-        !repo.worktree.join("a.txt").exists()
+    wait_until("the look never told git's deletion from other work", || {
+        look().is_err_and(|refused| refused.code() == "partly-removed")
     });
-    assert_eq!(
-        look().expect_err("halfway").code(),
-        "partly-removed",
-        "not uncommitted work"
-    );
 }
 
-/// Past the time any removal may take, a mark on a whole worktree is only a leftover: the look
-/// that finds it clears it, so it never vouches for a deletion made afterwards.
+/// A mark vouches for deletions only while the git it names can still make them. Once that git
+/// is gone and left the worktree whole, the look that finds it clears it, and a file the agent
+/// deletes next is uncommitted work rather than something to restore.
 #[test]
-fn a_mark_older_than_any_removal_is_cleared_from_a_whole_worktree() {
+fn a_mark_on_a_whole_worktree_lasts_only_while_its_git_runs() {
+    let minutes = |minutes: u64| std::time::Duration::from_secs(minutes * 60);
+    let mut ended = std::process::Command::new("git")
+        .arg("--version")
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .expect("git");
+    // Kept until the end: on Windows the handle keeps the id from being given out again.
+    let (own, gone) = (std::process::id(), ended.id());
+    ended.wait().expect("git ended");
+    let started = "git worktree remove started\n";
+    for (label, content, age, kept) in [
+        ("git runs", format!("{started}{own}\n"), minutes(0), true),
+        ("git ended", format!("{started}{gone}\n"), minutes(0), false),
+        (
+            "past any removal's deadline",
+            format!("{started}{own}\n"),
+            minutes(20),
+            false,
+        ),
+        ("no process id", started.to_string(), minutes(0), false),
+        ("process id 0", format!("{started}0\n"), minutes(0), false),
+        ("not a mark", format!("{started}soon\n"), minutes(0), false),
+    ] {
+        let repo = CleanupRepo::new();
+        repo.commit_files(&[("a.txt", "a")]);
+        let (state, id) = repo.state("base", None);
+        let mark = removal_mark(&repo);
+        fs::create_dir_all(mark.parent().unwrap()).unwrap();
+        fs::write(&mark, content).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&mark)
+            .and_then(|file| file.set_modified(std::time::SystemTime::now() - age))
+            .expect("age");
+        let look = || {
+            tsk_tui::dispatch::inspect_cleanup_cached_with_host(
+                &state,
+                id,
+                HostKind::Standalone,
+                &mut tsk_tui::dispatch::SystemDispatchHost::in_state_dir(repo.root.join("state")),
+            )
+        };
+        assert!(!look().expect(label).inspection.dirty, "{label}");
+        assert_eq!(mark.exists(), kept, "{label}");
+
+        fs::remove_file(repo.worktree.join("a.txt")).unwrap();
+        if kept {
+            // No advice to restore the files while git still deletes them.
+            let refused = look().expect_err(label);
+            assert_eq!(refused.code(), "host-failed", "{label}");
+            assert!(
+                refused.to_string().contains("git is still removing"),
+                "{label}: {refused}"
+            );
+            assert!(mark.exists(), "{label}");
+        } else {
+            assert!(look().expect(label).inspection.dirty, "{label}");
+        }
+    }
+}
+
+/// Git can delete a file and end while a look is under way: the look saw the worktree whole,
+/// yet the mark must stay to explain the deletion to the next one.
+#[cfg(unix)]
+#[test]
+fn a_removal_that_ends_during_a_look_keeps_its_mark() {
     let repo = CleanupRepo::new();
-    let (state, id) = repo.state("base", None);
-    let mut host = tsk_tui::dispatch::SystemDispatchHost::in_state_dir(repo.root.join("state"));
-    host.mark_removal("w1", true);
-    fs::File::options()
-        .write(true)
-        .open(removal_mark(&repo))
-        .expect("mark")
-        .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(20 * 60))
-        .expect("age");
-    tsk_tui::dispatch::inspect_cleanup_cached_with_host(
-        &state,
-        id,
-        HostKind::Standalone,
-        &mut host,
+    repo.commit_files(&[("a.txt", "a")]);
+    let state = saved_dispatch(&repo);
+    // Stands in for the removing git. Not a child of this test, so once killed it is gone
+    // rather than waiting to be reaped.
+    let removing = std::process::Command::new("sh")
+        .args(["-c", "sleep 60 >/dev/null 2>&1 & echo $!"])
+        .output()
+        .expect("sh");
+    let removing = String::from_utf8(removing.stdout).expect("utf-8");
+    let removing = removing.trim();
+    fs::create_dir_all(removal_mark(&repo).parent().unwrap()).unwrap();
+    fs::write(
+        removal_mark(&repo),
+        format!("git worktree remove started\n{removing}\n"),
     )
-    .expect("the look");
-    assert!(!removal_mark(&repo).exists());
+    .unwrap();
+    // The look's own `git status` answers first; then the removal deletes the file and ends.
+    let bin = git_shim(
+        &repo,
+        &format!(
+            "exit 9 ;; *' status '*) \"$real\" \"$@\"; code=$?; rm -f \"$worktree/a.txt\"; \
+             kill {removing} 2>/dev/null; while kill -0 {removing} 2>/dev/null; do sleep 0.02; done; \
+             exit $code"
+        ),
+    );
+    tsk_with_path(&state, &bin, &[], &["clean", "T1"]);
+    assert!(!repo.worktree.join("a.txt").exists());
+    let next = tsk_with_path(&state, &repo.root.join("no-shim"), &[], &["clean", "T1"]);
+    assert!(
+        next.stderr.starts_with("tsk clean: partly-removed: "),
+        "{next:?}"
+    );
 }
 
 /// tsk tells git's refusals apart by their text, so git answers in English in every locale. In

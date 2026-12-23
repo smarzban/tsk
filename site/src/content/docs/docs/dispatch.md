@@ -280,6 +280,7 @@ Removing a worktree also deletes its build output, so it can take minutes. When 
 | --- | --- |
 | uncommitted changes | Commit or discard the changes, then clean again |
 | removal timed out | Clean again |
+| git is still removing the worktree | Wait until it has finished, then clean again |
 | partly removed | Follow the message. Every commit is on the task's branch |
 
 [Windows](#windows-preview) adds two more.

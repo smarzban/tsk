@@ -373,7 +373,7 @@ fn run_git_env(
     timeout: std::time::Duration,
     capture: bool,
     // Some: the Git tree outlives tsk, and the callback runs once it has started.
-    outlive_tsk: Option<&mut dyn FnMut()>,
+    outlive_tsk: Option<&mut dyn FnMut(u32)>,
 ) -> Result<std::process::Output, String> {
     #[cfg(test)]
     GIT_CALLS.with(|calls| calls.set(calls.get() + 1));
@@ -409,14 +409,14 @@ pub fn git_process_output_timeout(
 
 /// Captured Git work that must never stop halfway because tsk exits: it still stops at
 /// `timeout` while tsk waits, but if tsk exits first (a board quit outliving its bound) the
-/// Git tree finishes on its own instead of dying with tsk's job handle. `started` runs once
-/// Git is running. Git speaks English here whatever the locale: the caller tells its refusals
+/// Git tree finishes on its own instead of dying with tsk's job handle. `started` gets Git's
+/// process id once it is running. Git speaks English here whatever the locale: the caller tells its refusals
 /// apart by their text.
 pub fn git_process_output_outliving_tsk(
     project: &Path,
     args: &[&str],
     timeout: std::time::Duration,
-    started: &mut dyn FnMut(),
+    started: &mut dyn FnMut(u32),
 ) -> Result<std::process::Output, String> {
     run_git_env(
         project,
@@ -1080,14 +1080,14 @@ mod tests {
             return;
         };
         let outlive = std::env::var("TSK_OUTLIVE").as_deref() == Ok("1");
-        let mut started = || {};
+        let mut started = |_: u32| {};
         let _ = run_git_env(
             Path::new(&dir),
             &["-c", &alias, "hang"],
             &[],
             std::time::Duration::from_secs(120),
             true,
-            outlive.then_some(&mut started as &mut dyn FnMut()),
+            outlive.then_some(&mut started as &mut dyn FnMut(u32)),
         );
     }
 
