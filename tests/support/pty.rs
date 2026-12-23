@@ -1,6 +1,6 @@
 use std::ffi::OsStr;
 use std::fs::{self, File};
-use std::io::{Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -85,10 +85,24 @@ pub fn run_with_tty_stdin_and_piped_output(
         .unwrap()
 }
 
+// Crossterm writes ESC [ ? u ESC [ c once to probe kitty keyboard support. Replying with
+// DA1 alone (no kitty flags response) makes it return Ok(false) immediately, matching a
+// non-kitty terminal without waiting for the 2s timeout.
+const KEYBOARD_QUERY: &[u8] = b"\x1b[?u\x1b[c";
+const DA1_REPLY: &[u8] = b"\x1b[?62;c";
+
+fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack
+        .windows(needle.len())
+        .position(|window| window == needle)
+}
+
 pub struct Session {
     child: Child,
     tty: Option<File>,
     root: PathBuf,
+    query_tail: Vec<u8>,
+    pending_replies: usize,
 }
 
 impl Drop for Session {
@@ -180,11 +194,49 @@ impl Session {
             child,
             tty: Some(tty),
             root,
+            query_tail: Vec::new(),
+            pending_replies: 0,
         }
     }
 
     fn tty(&mut self) -> &mut File {
         self.tty.as_mut().expect("session tty open")
+    }
+
+    fn flush_replies(&mut self) {
+        while self.pending_replies > 0 {
+            match self.tty().write_all(DA1_REPLY) {
+                Ok(()) => self.pending_replies -= 1,
+                Err(err) if err.kind() == ErrorKind::WouldBlock => break,
+                Err(_) => {
+                    self.pending_replies = 0;
+                    break;
+                }
+            }
+        }
+    }
+
+    fn read_tty(&mut self, buf: &mut [u8]) -> usize {
+        self.flush_replies();
+        let Ok(n) = self.tty().read(buf) else {
+            return 0;
+        };
+        if n > 0 {
+            let mut window = Vec::with_capacity(self.query_tail.len() + n);
+            window.extend_from_slice(&self.query_tail);
+            window.extend_from_slice(&buf[..n]);
+            let mut rest = window.as_slice();
+            while let Some(pos) = find_subslice(rest, KEYBOARD_QUERY) {
+                self.pending_replies += 1;
+                rest = &rest[pos + KEYBOARD_QUERY.len()..];
+            }
+            let keep = rest.len().min(KEYBOARD_QUERY.len() - 1);
+            self.query_tail.clear();
+            self.query_tail
+                .extend_from_slice(&rest[rest.len() - keep..]);
+            self.flush_replies();
+        }
+        n
     }
 
     /// Read the terminal until `needle` paints, panicking with the output after a minute: a
@@ -194,13 +246,16 @@ impl Session {
         let mut out = String::new();
         while Instant::now() < deadline {
             let mut bytes = [0; 8192];
-            if let Ok(n) = self.tty().read(&mut bytes) {
+            let n = self.read_tty(&mut bytes);
+            if n > 0 {
                 out.push_str(&String::from_utf8_lossy(&bytes[..n]));
             }
             if out.contains(needle) {
                 return out;
             }
-            std::thread::sleep(Duration::from_millis(20));
+            if n == 0 {
+                std::thread::sleep(Duration::from_millis(20));
+            }
         }
         panic!("missing {needle}: {out}");
     }
@@ -214,7 +269,7 @@ impl Session {
         let deadline = Instant::now() + timeout;
         loop {
             let mut drain = [0; 8192];
-            let _ = self.tty().read(&mut drain);
+            let n = self.read_tty(&mut drain);
             if let Some(status) = self.child.try_wait().unwrap() {
                 return status;
             }
@@ -222,7 +277,9 @@ impl Session {
                 Instant::now() < deadline,
                 "process did not exit in {timeout:?}"
             );
-            std::thread::sleep(Duration::from_millis(20));
+            if n == 0 {
+                std::thread::sleep(Duration::from_millis(20));
+            }
         }
     }
 }

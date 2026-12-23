@@ -156,6 +156,22 @@ class RunnerTests(unittest.TestCase):
             self.assertNotEqual(proc.returncode, 0)
             self.assertIn("SyntaxError", proc.stderr)
 
+    def test_default_jobs_clamps_to_six_through_eight_and_respects_env(self):
+        import importlib.util
+        from unittest import mock
+
+        spec = importlib.util.spec_from_file_location("run_packaging_tests", RUNNER)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        for cpus, expected in [(None, 6), (1, 6), (3, 6), (4, 6), (6, 6), (7, 7), (8, 8), (16, 8)]:
+            with self.subTest(cpus=cpus):
+                with mock.patch.dict(os.environ, {}, clear=False):
+                    os.environ.pop("TSK_PACKAGING_JOBS", None)
+                    with mock.patch("os.cpu_count", return_value=cpus):
+                        self.assertEqual(module.default_jobs(), expected)
+        with mock.patch.dict(os.environ, {"TSK_PACKAGING_JOBS": "2"}, clear=False):
+            self.assertEqual(module.default_jobs(), 2)
+
 
 if __name__ == "__main__":
     unittest.main()
