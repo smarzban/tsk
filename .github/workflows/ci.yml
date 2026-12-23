@@ -74,6 +74,8 @@ jobs:
 
       # The source has no target_arch or target_env cfg, so one leg lints every OS's cfg
       # paths: clippy only type-checks, it never links. The other legs only test.
+      # `cargo check --lib --bins` type-checks the shipped code without dev-dependencies
+      # (no test-support), which a PR otherwise never builds.
       - name: Lint (fmt, clippy for Linux, macOS and Windows)
         if: steps.changes.outputs.rust == 'true' && matrix.os == 'ubuntu-latest'
         run: |
@@ -81,6 +83,9 @@ jobs:
           cargo clippy --locked --all-targets -- -D warnings
           cargo clippy --locked --all-targets --target aarch64-apple-darwin -- -D warnings
           cargo clippy --locked --all-targets --target x86_64-pc-windows-msvc -- -D warnings
+          cargo check --locked --workspace --lib --bins
+          cargo check --locked --workspace --lib --bins --target aarch64-apple-darwin
+          cargo check --locked --workspace --lib --bins --target x86_64-pc-windows-msvc
 
       - name: Verify
         if: steps.changes.outputs.rust == 'true'

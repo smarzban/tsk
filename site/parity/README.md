@@ -15,8 +15,9 @@ npm run test:parity
 ```
 
 The command builds the site, regenerates references (which also builds the
-release CLI), and runs Playwright in parallel. Installed Chrome is used on
-macOS; `PARITY_CHROME` overrides it.
+release CLI), and runs Playwright. Tests run one at a time locally, since specs
+share the OS clipboard, and in parallel on headless Linux CI. Installed Chrome
+is used on macOS; `PARITY_CHROME` overrides it.
 To regenerate references alone, run `npm run parity:reference`.
 The ignored Rust generator writes to `site/parity-reference/`.
 

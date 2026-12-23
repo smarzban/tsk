@@ -60,6 +60,26 @@ test("Vercel ignores unchanged files relative to the site root", async () => {
   assert.equal(config.ignoreCommand, "git diff --quiet HEAD^ HEAD -- . ../skills");
 });
 
+test("the site workflow builds once, then tests that build", async () => {
+  const workflow = await read("../../.github/workflows/site.yml");
+  // `npm test` builds too: running it beside the build step would build twice.
+  assert.equal(workflow.match(/npm run build/g)?.length, 1);
+  assert.doesNotMatch(workflow, /run: npm test\b/);
+  const build = workflow.indexOf("run: npm run build\n");
+  const tests = workflow.indexOf("run: node --test test/*.test.mjs\n");
+  assert.ok(build > 0 && tests > build, "build runs before the tests");
+});
+
+test("parity reuses the release binary its reference run builds", async () => {
+  const { scripts } = JSON.parse(await read("../package.json"));
+  // `cargo test --test demo_parity` builds target/release/tsk too; a separate
+  // `cargo build` compiles the workspace again without the test-support features.
+  assert.doesNotMatch(scripts["test:parity"], /cargo build/);
+  assert.match(scripts["parity:reference"], /cargo test --release .*--test demo_parity/);
+  const reference = scripts["test:parity"].indexOf("npm run parity:reference");
+  assert.ok(reference >= 0 && reference < scripts["test:parity"].indexOf("playwright test"));
+});
+
 test("demo capture keeps an absolute project path verbatim", () => {
   assert.deepEqual(parseCapture("Ship it !p /workspace/herdr-tsk !t Site-Docs", null), {
     title: "Ship it",

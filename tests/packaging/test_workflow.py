@@ -164,6 +164,10 @@ class WorkflowTests(unittest.TestCase):
             "cargo clippy --locked --all-targets -- -D warnings",
             "cargo clippy --locked --all-targets --target aarch64-apple-darwin -- -D warnings",
             "cargo clippy --locked --all-targets --target x86_64-pc-windows-msvc -- -D warnings",
+            # The shipped code without dev-dependencies, so without test-support.
+            "cargo check --locked --workspace --lib --bins\n",
+            "cargo check --locked --workspace --lib --bins --target aarch64-apple-darwin\n",
+            "cargo check --locked --workspace --lib --bins --target x86_64-pc-windows-msvc\n",
         ]:
             self.assertIn(command, lint)
         # Every OS runs the full test suite; no leg drops it.
@@ -192,19 +196,13 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(len(re.findall(r"python(?:3)? -m unittest discover -s tests/packaging", source)), 1)
         self.assertLess(source.index("cargo build --release --locked"), source.index('TSK_TEST_BINARY="$test_binary" python -m unittest discover -s tests/packaging'))
 
-    def test_site_builds_once_and_parity_reuses_the_reference_build(self):
-        site = (ROOT / ".github/workflows/site.yml").read_text()
-        self.assertEqual(site.count("npm run build"), 1)
-        self.assertNotIn("run: npm test", site)
-        self.assertLess(site.index("run: npm run build"), site.index("run: node --test test/*.test.mjs"))
-        scripts = json.loads((ROOT / "site/package.json").read_text())["scripts"]
-        # `cargo test --test demo_parity` builds target/release/tsk too; a separate
-        # `cargo build` compiles the workspace again without the test-support features.
-        self.assertNotIn("cargo build", scripts["test:parity"])
-        self.assertIn("cargo test --release", scripts["parity:reference"])
-        self.assertLess(scripts["test:parity"].index("npm run parity:reference"), scripts["test:parity"].index("playwright test"))
+    # site.yml and site/package.json contracts live in site/test/site.test.mjs, which
+    # runs on the site-only PRs that can change them.
+    def test_parity_builds_the_release_profile_without_lto(self):
         parity = (ROOT / ".github/workflows/parity.yml").read_text()
         self.assertIn('CARGO_PROFILE_RELEASE_LTO: "off"', parity)
+        self.assertIn('CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"', parity)
+        self.assertIn("run: npm run test:parity", parity)
 
     def test_release_builds_and_packages_windows_natively(self):
         source = WORKFLOW.read_text()
