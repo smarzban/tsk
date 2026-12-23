@@ -471,8 +471,8 @@ fn split_pane(pane: &str) -> Result<(&str, &str), String> {
 /// When Rex names the tab but no block, the tab is closed again (wherever it moved), or the
 /// agent runs in a worktree the failed launch is about to remove. A tab that will not close is
 /// [`OpenSessionError::Uncertain`], so the worktree stays for whatever runs in it. When Rex answers success but names no tab,
-/// nothing can be closed: the outcome is [`OpenSessionError::Uncertain`], and the worktree
-/// stays for the agent that may run there.
+/// or does not answer in time, nothing can be closed: the outcome is
+/// [`OpenSessionError::Uncertain`], and the worktree stays for the agent that may run there.
 pub fn open_tab(
     program: &Path,
     session: &str,
@@ -480,11 +480,32 @@ pub fn open_tab(
     cwd: &Path,
     command: &[String],
 ) -> Result<(String, String), OpenSessionError> {
+    open_tab_within(program, session, label, cwd, command, REX_CALL_TIMEOUT)
+}
+
+/// [`open_tab`], waiting `timeout` for Rex's answer.
+pub(super) fn open_tab_within(
+    program: &Path,
+    session: &str,
+    label: &str,
+    cwd: &Path,
+    command: &[String],
+    timeout: Duration,
+) -> Result<(String, String), OpenSessionError> {
     if !session.starts_with("session:") || session.contains('/') {
         return Err(format!("{session} is not a Rex session").into());
     }
     let request = window_request(session, label, cwd, command, &inherited_path()).to_string();
-    let output = rex(program, &["api", "call", "session.new_window", &request])?;
+    let args = ["api", "call", "session.new_window", &request];
+    let output = crate::process::output(Command::new(program).args(args), "rex", timeout);
+    // Rex has the request, and may open the tab after tsk stopped waiting for it.
+    let output = output.map_err(|error| match super::launch::timed_out(&error) {
+        true => OpenSessionError::Uncertain(format!(
+            "{error}; a {label} tab may still open in {session}, so check the session before \
+             dispatching again"
+        )),
+        false => OpenSessionError::Failed(error),
+    })?;
     if !output.status.success() {
         return Err(rex_failure(&output).into());
     }

@@ -2763,3 +2763,38 @@ fn windows_rex_launch_replace_add_and_type_use_powershell_launcher() {
     );
     fs::remove_dir_all(path).expect("cleanup");
 }
+
+/// Rex has the request when tsk stops waiting: the tab may open a moment later, its agent in the
+/// worktree a plain failure would remove.
+#[cfg(unix)]
+#[test]
+fn a_tab_rex_does_not_answer_for_in_time_may_still_open() {
+    let (path, profiles) = profiles();
+    let (_, _, _, root, project) = rex_dispatched("slow-tab", &profiles);
+    let slow = root.join("slow-rex");
+    // Written by another process: a file this one held open for writing may still be busy.
+    let written = Command::new("sh")
+        .args([
+            "-c",
+            "printf '#!/bin/sh\\nexec sleep 30\\n' > \"$0\" && chmod +x \"$0\"",
+        ])
+        .arg(&slow)
+        .status()
+        .expect("sh");
+    assert!(written.success());
+    let command = ["true".to_string()];
+    let open = |program: &Path| {
+        let timeout = std::time::Duration::from_millis(100);
+        rex::open_tab_within(program, "session:s", "t1-x", &project, &command, timeout)
+    };
+    let error = open(&slow).expect_err("no answer");
+    assert!(
+        matches!(&error, OpenSessionError::Uncertain(reason)
+            if reason.starts_with("rex timed out; a t1-x tab may still open in session:s")),
+        "{error:?}"
+    );
+    let error = open(&root.join("no-rex")).expect_err("no rex");
+    assert!(matches!(error, OpenSessionError::Failed(_)), "{error:?}");
+    fs::remove_dir_all(root).expect("cleanup");
+    fs::remove_dir_all(path).expect("cleanup");
+}

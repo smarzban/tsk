@@ -88,8 +88,8 @@ A task is launched once at a time: while one launch runs, another dispatch of th
 | A worktree | Launches the agent in it |
 | A worktree and a started agent | Records both and launches nothing. If the agent is gone, [relaunch](#relaunch) it |
 
-- For a few seconds the stopped launch may still be finishing. The dispatch then refuses and asks you to try again.
-- To drop what it left instead, run [`tsk clean T12`](/docs/cli/#clean).
+- For up to half a minute the stopped launch may still be finishing. The dispatch then refuses and asks you to try again.
+- To drop what it left instead, run [`tsk clean T12`](/docs/cli/#clean). The task then has a cleaned dispatch, so [relaunch](#relaunch) it to start over.
 - Pick it up from the same host, Herdr or Rex. The other one refuses.
 
 ### What a start does

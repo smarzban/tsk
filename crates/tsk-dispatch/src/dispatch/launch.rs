@@ -231,8 +231,8 @@ pub fn undo_launch(
 }
 
 /// Said when an interrupted launch may have started the agent: nothing launches beside it.
-const ADOPTED: &str = "an earlier launch was interrupted: its worktree and agent are recorded now \
-                       and nothing new launched; if the agent is gone, relaunch it";
+const ADOPTED: &str = "an interrupted launch had started the agent: recorded it, launched \
+                       nothing new; relaunch it if it is gone";
 
 /// Create or reuse the worktree and launch the agent in its pane. Touches no task state, so
 /// it can run on another thread; [`super::record_launch`] records the result.
@@ -590,6 +590,7 @@ pub fn launch_with_host(
             error,
             tab_uncertain: true,
         }) => {
+            note_again(&claim, &mut note);
             return Err(error.noting(&format!(
                 "worktree {} and branch {} kept",
                 record.worktree, record.branch
@@ -598,22 +599,29 @@ pub fn launch_with_host(
         Err(LaunchFailure { error, .. }) => {
             // Nothing records this launch: take back what it created, or `tsk clean` never could.
             let left = undo_launch(host, &record, &undo);
+            // An interrupted launch's worktree is not this launch's to remove.
+            let kept = resumed.is_some() && !matches!(undo.created, Created::Worktree { .. });
+            if kept || left.as_ref().is_some_and(|left| left.workspace_open) {
+                // A host that did not answer in time may have started the agent; any other
+                // failure left a worktree to launch in, found by its branch.
+                if !matches!(&error, DispatchError::Host(reason) if timed_out(reason)) {
+                    note.stage = LaunchStage::Creating;
+                }
+                note_again(&claim, &mut note);
+            } else {
+                claim.clear();
+            }
             let error = match &left {
                 None => error,
                 Some(left) => error.noting(&format!("left behind: {}", left.what)),
             };
-            if resumed.is_none() || matches!(undo.created, Created::Worktree { .. }) {
-                claim.clear();
-                return Err(error);
-            }
-            // The interrupted launch's worktree is not this launch's to remove: the next one
-            // finds it by its branch again.
-            note.stage = LaunchStage::Creating;
-            let _ = claim.note(&note);
-            return Err(error.noting(&format!(
-                "worktree {} kept from an interrupted launch; dispatch again to use it",
-                record.worktree
-            )));
+            return Err(match kept {
+                false => error,
+                true => error.noting(&format!(
+                    "worktree {} kept from an interrupted launch; dispatch again to use it",
+                    record.worktree
+                )),
+            });
         }
     }
     if long_paths_off {
@@ -646,10 +654,24 @@ fn create_failed(
     reason: String,
 ) -> DispatchError {
     let by = WorktreeBy::Branch(&note.record.branch);
-    if !reason.ends_with("timed out") && host.find_worktree(&note.project, by) == Ok(None) {
+    if timed_out(&reason) {
+        note_again(claim, &mut note.clone());
+    } else if host.find_worktree(&note.project, by) == Ok(None) {
         claim.clear();
     }
     DispatchError::Host(reason)
+}
+
+/// Whether `reason` is a host command tsk stopped waiting for ([`crate::process::output`]).
+pub(super) fn timed_out(reason: &str) -> bool {
+    reason.ends_with(" timed out")
+}
+
+/// Leave `note` for the next launch as of now: what this one asked for may still happen, and the
+/// time it is given for that starts here, not when it was asked.
+fn note_again(claim: &LaunchClaim, note: &mut LaunchNote) {
+    note.record.at = SystemTime::now();
+    let _ = claim.note(note);
 }
 
 /// Type the launch line into the pane: a fixed line that runs a launcher script, deleted again

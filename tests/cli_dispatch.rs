@@ -3958,7 +3958,7 @@ fn a_dispatch_killed_midway_is_picked_up_by_the_next() {
     let rex = [("REX_SESSION", "session:mine")];
     for (made_worktree, opened_tab, said) in [
         (KILL_ONCE, "", "continued in its worktree"),
-        ("", KILL_ONCE, "nothing new launched"),
+        ("", KILL_ONCE, "launched nothing new"),
     ] {
         let repo = CleanupRepo::new();
         let state = saved_dispatch(&repo);

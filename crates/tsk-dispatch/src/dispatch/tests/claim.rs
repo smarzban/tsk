@@ -1,8 +1,11 @@
 //! One launch per task at a time, and what the next dispatch makes of an interrupted one.
 
+use std::cell::Cell;
 use std::fs;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
+use std::rc::Rc;
+use std::time::{Duration, SystemTime};
 
 use uuid::Uuid;
 
@@ -249,7 +252,7 @@ fn a_launch_stopped_after_its_agent_started_is_recorded_not_repeated() {
         ("w9:p1", "t1-implementer")
     );
     let warning = result.warning.expect("it says what it did");
-    assert!(warning.contains("nothing new launched"), "{warning}");
+    assert!(warning.contains("launched nothing new"), "{warning}");
     let task = board.saved(0);
     assert_eq!(task.dispatch, Some(result.record));
     assert_eq!(task.status, HumanStatus::Started);
@@ -403,6 +406,76 @@ fn a_launch_that_failed_and_was_taken_back_leaves_no_note() {
     };
     dispatch(&board, false, &mut slow).expect_err("timed out");
     assert!(note(&board).exists());
+}
+
+/// tsk stopped waiting for a slow host, which may still do what it was asked. It gets its time
+/// from then on, however long tsk had waited already.
+#[test]
+fn what_a_slow_host_may_still_do_is_waited_for_from_the_timeout_on() {
+    let answered = Rc::new(Cell::new(SystemTime::UNIX_EPOCH));
+    let slow = || {
+        let answered = answered.clone();
+        Some(Box::new(move || {
+            std::thread::sleep(Duration::from_millis(5));
+            answered.set(SystemTime::now());
+        }) as Box<dyn FnMut()>)
+    };
+    let creating = |board: &Board| FakeHost {
+        fail_create: Some("herdr timed out".into()),
+        on_create: slow(),
+        ..host(board)
+    };
+    let opening = |board: &Board| FakeHost {
+        command_session: Some(Err("rex timed out; a tab may still open".into())),
+        session_uncertain: true,
+        on_session: slow(),
+        ..host(board)
+    };
+    let hosts: [&dyn Fn(&Board) -> FakeHost; 2] = [&creating, &opening];
+    for slow_host in hosts {
+        let board = Board::new(1);
+        dispatch(&board, false, &mut slow_host(&board)).expect_err("timed out");
+        let (claim, note) = LaunchClaim::take(&board.dir, board.ids[0]).expect("free");
+        assert!(note.expect("a note").record.at >= answered.get());
+        drop(claim);
+
+        let mut next = FakeHost {
+            command_session: Some(Ok(("session:s/window:new".into(), "p".into()))),
+            launched_tab: Some(Ok(None)),
+            ..host(&board)
+        };
+        let refused = dispatch(&board, false, &mut next).expect_err("too early");
+        assert!(
+            refused.to_string().contains("may still be finishing"),
+            "{refused}"
+        );
+        assert_eq!((next.creates, next.sessions.len()), (0, 0));
+    }
+}
+
+/// The launch failed and its workspace would not close. The next dispatch uses that workspace,
+/// and starts nothing in it when the agent may be running there.
+#[test]
+fn a_failed_launch_whose_workspace_stayed_is_picked_up() {
+    for (reason, launches) in [("pane refused", 1), ("herdr timed out", 0)] {
+        let board = Board::new(1);
+        let mut failing = FakeHost {
+            fail_run: Some(reason.into()),
+            dirty: true,
+            close_error: Some("herdr is busy".into()),
+            ..host(&board)
+        };
+        let error = dispatch(&board, false, &mut failing).expect_err(reason);
+        assert!(error.to_string().contains("left behind: "), "{error}");
+        let mut next = FakeHost {
+            listed: listed(false),
+            ..host(&board)
+        };
+        let result = dispatch(&board, false, &mut next).expect(reason);
+        assert_eq!((next.creates, next.runs.len()), (0, launches), "{reason}");
+        assert_eq!(result.record.worktree, WORKTREE);
+        assert!(!note(&board).exists());
+    }
 }
 
 /// The record cannot be saved. A launch that could be undone is forgotten. One whose agent may
@@ -569,6 +642,22 @@ fn a_cleanup_first_records_what_an_interrupted_launch_left() {
         assert_eq!(task.status, HumanStatus::Open);
         assert!(!note(&board).exists());
     }
+
+    // A note the task has moved on from says nothing about the dispatch it has.
+    let board = Board::new(1);
+    killed_after_the_launch_line(&board);
+    write(&board.dir, |state| {
+        state
+            .record_dispatch(board.ids[0], elsewhere())
+            .expect("recorded");
+    });
+    let mut unasked = FakeHost {
+        listed: listed(false),
+        ..host(&board)
+    };
+    record(&board, HostKind::Rex, &mut unasked).expect("nothing to record");
+    assert_eq!(board.saved(0).dispatch, Some(elsewhere()));
+    assert!(!note(&board).exists());
 
     // One under way is not to be cleaned, and one that left nothing has nothing to clean.
     let board = Board::new(1);

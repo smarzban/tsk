@@ -128,6 +128,8 @@ pub(super) struct FakeHost {
     pub(super) on_agent_check: Option<Box<dyn FnMut()>>,
     /// Launch as a session's command, as Rex does: what opening the session returns.
     pub(super) command_session: Option<Result<(String, String), String>>,
+    /// That answer's failure leaves open whether a tab opened.
+    pub(super) session_uncertain: bool,
     /// What `reusable_pane` returns for a relaunch; falls back to `agent_pane` when `None`.
     pub(super) reuse: Option<Result<Reuse, RootPaneError>>,
     /// Every session opened: label, worktree, command.
@@ -205,7 +207,10 @@ impl DispatchHost for FakeHost {
         self.command_session
             .clone()
             .expect("a command-session host")
-            .map_err(OpenSessionError::Failed)
+            .map_err(match self.session_uncertain {
+                true => OpenSessionError::Uncertain,
+                false => OpenSessionError::Failed,
+            })
     }
 
     fn reusable_pane(

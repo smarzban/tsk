@@ -32,9 +32,10 @@ const LAUNCHING_DIR: &str = "launching";
 /// process could lock a file another one just removed, and a third could claim the same task.
 const GATE_FILE: &str = "gate.lock";
 
-/// How long the commands of an interrupted launch may go on unseen. They run in their own
-/// process group, so what stopped tsk did not stop them.
-pub(super) const SETTLING: Duration = Duration::from_secs(15);
+/// How long after its note the commands of an interrupted launch may go on unseen. They run in
+/// their own process group, so what stopped tsk did not stop them. Twice the time tsk itself
+/// gives a host to answer.
+pub(super) const SETTLING: Duration = Duration::from_secs(30);
 
 /// How far a launch got, noted before each step that leaves something behind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -267,7 +268,7 @@ pub(super) fn leftover(
     let still_going = || {
         DispatchError::Host(
             "its last launch was interrupted moments ago and may still be finishing; try again \
-             in a few seconds"
+             in half a minute"
                 .into(),
         )
     };

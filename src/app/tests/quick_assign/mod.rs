@@ -198,6 +198,20 @@ impl DispatchHost for FakeHost {
         let state = self.store.load().map_err(|error| error.to_string())?;
         Ok(state.get(task).map(|task| task.dispatch.clone()))
     }
+    /// An interrupted launch's worktree is still there.
+    fn find_worktree(
+        &mut self,
+        _: &Path,
+        by: dispatch::WorktreeBy<'_>,
+    ) -> Result<Option<dispatch::ListedWorktree>, String> {
+        Ok(match by {
+            dispatch::WorktreeBy::Path(path) => Some(dispatch::ListedWorktree {
+                path: path.to_path_buf(),
+                locked: false,
+            }),
+            dispatch::WorktreeBy::Branch(_) => None,
+        })
+    }
     fn begin_cleanup_inspections(
         &mut self,
         plans: Vec<dispatch::CleanupPlanRow>,
