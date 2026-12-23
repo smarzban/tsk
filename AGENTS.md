@@ -134,13 +134,13 @@ A regression test must fail without its fix:
 ### CI
 
 - CI runs on pushes to `main` and PRs targeting `main`.
-- `Verify` runs `cargo nextest run --workspace --no-fail-fast && cargo test --doc` with
-  debug-only `TSK_TEST_NO_FSYNC=1` on ubuntu, macOS, Windows x64 and Windows ARM64 (Windows
-  points `TMP`/`TEMP` at `runner.temp`). Only ubuntu runs `cargo fmt --check`, clippy, and
+- `Verify` runs `cargo test` with debug-only `TSK_TEST_NO_FSYNC=1` on ubuntu, macOS,
+  Windows x64 and Windows ARM64 (Windows points `TMP`/`TEMP` at `runner.temp`). Only
+  ubuntu runs `cargo fmt --check`, clippy, and
   `cargo check --locked --workspace --lib --bins` across targets (`aarch64-apple-darwin`,
   `x86_64-pc-windows-msvc`): the source has no `target_arch` or `target_env` cfg.
 - A PR smokes the packaging tests (`scripts/run-packaging-tests.py`) against
-  `target/debug/tsk`, which nextest already built. A push to `main` runs
+  `target/debug/tsk`, which `cargo test` already built. A push to `main` runs
   `cargo build --release` on every OS and smokes that binary. `release.yml` never sets
   `TSK_TEST_NO_FSYNC`.
 - The ubuntu bench and the `Demo parity` workflow build the release profile with LTO off

@@ -195,6 +195,16 @@ pub fn sync_dir(path: &Path) -> io::Result<()> {
     File::open(path)?.sync_all()
 }
 
+#[cfg(any(windows, test))]
+fn is_transient_replace_error(error: &io::Error) -> bool {
+    const ERROR_ACCESS_DENIED: u32 = 5;
+    const ERROR_SHARING_VIOLATION: u32 = 32;
+    matches!(
+        error.raw_os_error().map(|code| code as u32),
+        Some(ERROR_ACCESS_DENIED | ERROR_SHARING_VIOLATION)
+    )
+}
+
 /// Atomically publish `from` at `to`. Windows requests write-through replacement so a
 /// successful save includes the directory-entry update, matching the durability boundary Unix
 /// gets from the following directory sync.
@@ -202,7 +212,6 @@ pub fn replace_file(from: &Path, to: &Path) -> io::Result<()> {
     #[cfg(windows)]
     {
         use std::os::windows::ffi::OsStrExt;
-        use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION};
         use windows_sys::Win32::Storage::FileSystem::{
             MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
         };
@@ -235,11 +244,7 @@ pub fn replace_file(from: &Path, to: &Path) -> io::Result<()> {
                 return Ok(());
             }
             let error = io::Error::last_os_error();
-            let transient = matches!(
-                error.raw_os_error().map(|code| code as u32),
-                Some(ERROR_ACCESS_DENIED | ERROR_SHARING_VIOLATION)
-            );
-            if !transient || attempt >= RETRY_DELAYS_MS.len() {
+            if !is_transient_replace_error(&error) || attempt >= RETRY_DELAYS_MS.len() {
                 return Err(error);
             }
             std::thread::sleep(std::time::Duration::from_millis(RETRY_DELAYS_MS[attempt]));
@@ -552,6 +557,21 @@ mod tests {
         );
     }
 
+    #[test]
+    fn is_transient_replace_error_matches_only_windows_sharing_and_access_codes() {
+        assert!(is_transient_replace_error(&io::Error::from_raw_os_error(5)));
+        assert!(is_transient_replace_error(&io::Error::from_raw_os_error(
+            32
+        )));
+        assert!(!is_transient_replace_error(&io::Error::from_raw_os_error(
+            2
+        )));
+        assert!(!is_transient_replace_error(&io::Error::new(
+            io::ErrorKind::NotFound,
+            "missing"
+        )));
+    }
+
     #[cfg(debug_assertions)]
     #[test]
     fn skip_fsync_value_accepts_only_truthy_values() {
@@ -569,16 +589,38 @@ mod tests {
             std::env::temp_dir().join(format!("tsk-fsperm-real-sync-{}-{seq}", std::process::id()));
         fs::create_dir_all(&root).expect("mkdir root");
         let _guard = TempDirGuard(root.clone());
-        #[cfg(debug_assertions)]
-        {
-            let _real_sync = force_real_sync_guard();
-            assert!(!skip_fsync_for_tests());
+        let check_real_sync = || {
             let file_path = root.join("durable.txt");
             let mut file = create_private_file(&file_path).expect("create file");
             std::io::Write::write_all(&mut file, b"durable").expect("write");
             sync_file(&file).expect("real file sync_all");
             #[cfg(any(target_os = "linux", target_os = "macos"))]
-            sync_dir(&root).expect("real dir sync_all");
+            {
+                use std::os::unix::io::FromRawFd;
+                sync_dir(&root).expect("real dir sync_all");
+                assert_eq!(
+                    sync_dir(&root.join("missing-dir"))
+                        .expect_err("sync_dir must fail on missing dir")
+                        .kind(),
+                    io::ErrorKind::NotFound
+                );
+                let mut fds = [0 as libc::c_int; 2];
+                // SAFETY: `fds` points to writable storage for two pipe descriptors.
+                assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0, "pipe");
+                // SAFETY: both descriptors were freshly returned by `pipe` and are owned here.
+                let (pipe_read, _pipe_write) =
+                    unsafe { (File::from_raw_fd(fds[0]), File::from_raw_fd(fds[1])) };
+                assert!(
+                    sync_file(&pipe_read).is_err(),
+                    "sync_file must invoke OS sync_all and fail on a pipe"
+                );
+            }
+        };
+        #[cfg(debug_assertions)]
+        {
+            let _real_sync = force_real_sync_guard();
+            assert!(!skip_fsync_for_tests());
+            check_real_sync();
             drop(_real_sync);
             assert_eq!(
                 skip_fsync_for_tests(),
@@ -586,14 +628,7 @@ mod tests {
             );
         }
         #[cfg(not(debug_assertions))]
-        {
-            let file_path = root.join("durable.txt");
-            let mut file = create_private_file(&file_path).expect("create file");
-            std::io::Write::write_all(&mut file, b"durable").expect("write");
-            sync_file(&file).expect("real file sync_all");
-            #[cfg(any(target_os = "linux", target_os = "macos"))]
-            sync_dir(&root).expect("real dir sync_all");
-        }
+        check_real_sync();
     }
 }
 
@@ -652,6 +687,46 @@ mod windows_tests {
         fs::write(&destination, "old").expect("destination");
 
         replace_file(&source, &destination).expect("replace");
+
+        assert_eq!(fs::read_to_string(&destination).expect("published"), "new");
+        assert!(!source.exists());
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn replace_file_retries_past_a_transient_sharing_violation() {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+
+        let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!(
+            "tsk-fsperm-replace-retry-{}-{seq}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&root).expect("root");
+        let source = root.join("source");
+        let destination = root.join("destination");
+        fs::write(&source, "new").expect("source");
+        fs::write(&destination, "old").expect("destination");
+
+        let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+        let locked_path = destination.clone();
+        let holder = std::thread::spawn(move || {
+            // Omit FILE_SHARE_DELETE so MoveFileExW fails with SHARING_VIOLATION / ACCESS_DENIED
+            // until this handle drops.
+            let handle = OpenOptions::new()
+                .read(true)
+                .share_mode(FILE_SHARE_READ)
+                .open(&locked_path)
+                .expect("open destination without FILE_SHARE_DELETE");
+            locked_tx.send(()).expect("signal locked");
+            std::thread::sleep(std::time::Duration::from_millis(40));
+            drop(handle);
+        });
+        locked_rx.recv().expect("wait for destination lock");
+
+        replace_file(&source, &destination).expect("replace retries past sharing violation");
+        holder.join().expect("holder thread");
 
         assert_eq!(fs::read_to_string(&destination).expect("published"), "new");
         assert!(!source.exists());

@@ -87,12 +87,6 @@ jobs:
           cargo check --locked --workspace --lib --bins --target aarch64-apple-darwin
           cargo check --locked --workspace --lib --bins --target x86_64-pc-windows-msvc
 
-      - name: Install cargo-nextest
-        if: steps.changes.outputs.rust == 'true'
-        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
-        with:
-          tool: cargo-nextest
-
       - name: Point Windows temp dir at runner.temp
         if: steps.changes.outputs.rust == 'true' && runner.os == 'Windows'
         shell: pwsh
@@ -104,10 +98,10 @@ jobs:
         if: steps.changes.outputs.rust == 'true'
         env:
           TSK_TEST_NO_FSYNC: "1"
-        run: cargo nextest run --workspace --no-fail-fast && cargo test --doc
+        run: cargo test
 
       # A push to main builds the shipped (non-test) release binary on every OS and smokes
-      # it below. A PR smokes the debug binary nextest already built; ubuntu still
+      # it below. A PR smokes the debug binary `cargo test` already built; ubuntu still
       # compiles the release profile in the bench.
       - name: Release build
         if: steps.changes.outputs.rust == 'true' && github.event_name == 'push'

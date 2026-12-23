@@ -171,15 +171,13 @@ class WorkflowTests(unittest.TestCase):
             "cargo check --locked --workspace --lib --bins --target x86_64-pc-windows-msvc\n",
         ]:
             self.assertIn(command, lint)
-        # Every OS runs the full test suite via cargo-nextest (plus doctests); no leg drops it.
-        nextest = steps["Install cargo-nextest"]
-        self.assertIn("if: steps.changes.outputs.rust == 'true'\n", nextest)
-        self.assertRegex(nextest, r"uses: taiki-e/install-action@[0-9a-f]{40}")
-        self.assertIn("tool: cargo-nextest", nextest)
+        # Every OS runs the full test suite with `cargo test` and debug-only TSK_TEST_NO_FSYNC.
+        self.assertNotIn("cargo-nextest", steps)
+        self.assertNotIn("taiki-e/install-action", (ROOT / ".github/workflows/ci.yml").read_text())
         verify = steps["Verify"]
         self.assertIn("if: steps.changes.outputs.rust == 'true'\n", verify)
         self.assertIn('TSK_TEST_NO_FSYNC: "1"', verify)
-        self.assertIn("run: cargo nextest run --workspace --no-fail-fast && cargo test --doc\n", verify)
+        self.assertIn("run: cargo test\n", verify)
         self.assertNotIn("TSK_TEST_NO_FSYNC", steps["Packaging contract tests"])
         self.assertNotIn("TSK_TEST_NO_FSYNC", steps["Windows packaging contract tests"])
         self.assertIn("if: steps.changes.outputs.rust == 'true' && github.event_name == 'push'\n", steps["Release build"])

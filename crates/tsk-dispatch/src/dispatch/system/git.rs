@@ -707,9 +707,17 @@ mod tests {
     #[test]
     fn shipped_cleanup_query_timeout_matches_contract() {
         assert_eq!(CLEANUP_QUERY_TIMEOUT, Duration::from_secs(10));
+        assert_eq!(cleanup_query_timeout(), Duration::from_secs(10));
         assert_eq!(
             crate::dispatch::cleanup::MERGE_CHECK_TIMEOUT,
             Duration::from_secs(15)
         );
+        #[cfg(debug_assertions)]
+        {
+            let guard = cleanup_query_timeout_guard(Duration::from_millis(2500));
+            assert_eq!(cleanup_query_timeout(), Duration::from_millis(2500));
+            drop(guard);
+            assert_eq!(cleanup_query_timeout(), Duration::from_secs(10));
+        }
     }
 }

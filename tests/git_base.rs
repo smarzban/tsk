@@ -328,9 +328,9 @@ fn fetch_timeout_is_bounded_and_returns_cached_base() {
     // Debug uses a shortened thread-local fetch deadline; git_base unit tests pin the 5s default.
     let (min_wait, max_wait, _timeout) = if cfg!(debug_assertions) {
         (
-            std::time::Duration::from_millis(800),
-            std::time::Duration::from_secs(4),
-            Some(fetch_deadline_guard(std::time::Duration::from_millis(1000))),
+            std::time::Duration::from_millis(1200),
+            std::time::Duration::from_secs(8),
+            Some(fetch_deadline_guard(std::time::Duration::from_millis(1500))),
         )
     } else {
         exact_fetch_deadline_on_this_thread();

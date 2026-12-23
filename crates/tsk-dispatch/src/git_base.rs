@@ -1973,14 +1973,24 @@ mod tests {
     fn shipped_git_deadline_constants_match_contract() {
         assert_eq!(LOCAL_TIMEOUT, std::time::Duration::from_millis(250));
         assert_eq!(NETWORK_TIMEOUT, std::time::Duration::from_secs(5));
-        let (local, fetch) = std::thread::spawn(|| {
+        let (local, fetch, overridden, restored) = std::thread::spawn(|| {
             exact_local_deadline_on_this_thread();
             exact_fetch_deadline_on_this_thread();
-            (local_deadline(), fetch_deadline())
+            let local = local_deadline();
+            let fetch = fetch_deadline();
+            let guard = fetch_deadline_guard(std::time::Duration::from_millis(1500));
+            let overridden = fetch_deadline();
+            drop(guard);
+            (local, fetch, overridden, fetch_deadline())
         })
         .join()
         .expect("deadline thread");
         assert_eq!(local, std::time::Duration::from_millis(250));
         assert_eq!(fetch, std::time::Duration::from_secs(5));
+        #[cfg(debug_assertions)]
+        assert_eq!(overridden, std::time::Duration::from_millis(1500));
+        #[cfg(not(debug_assertions))]
+        assert_eq!(overridden, std::time::Duration::from_secs(5));
+        assert_eq!(restored, std::time::Duration::from_secs(5));
     }
 }

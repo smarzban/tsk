@@ -86,6 +86,36 @@ class RunnerTests(unittest.TestCase):
             self.assertNotEqual(proc.returncode, 0)
             self.assertIn("invalid --jobs 0", proc.stderr)
 
+    def test_rejects_invalid_jobs_env(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = dict(os.environ, TSK_PACKAGING_JOBS="abc")
+            proc = self.run_runner("--start-dir", tmp, env=env)
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("invalid TSK_PACKAGING_JOBS='abc'", proc.stderr)
+
+    def test_exits_nonzero_when_worker_crashes_without_results(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "test_crash.py").write_text(
+                "import os, unittest\n"
+                "class T(unittest.TestCase):\n"
+                "    def test_crash(self):\n"
+                "        os._exit(1)\n",
+                encoding="utf-8",
+            )
+            proc = self.run_runner("--start-dir", str(root), "--jobs", "1")
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("WORKER ERROR:", proc.stderr)
+            self.assertIn("without valid results", proc.stderr)
+
+    def test_exits_nonzero_on_syntax_or_import_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "test_broken.py").write_text("def broken(:\n", encoding="utf-8")
+            proc = self.run_runner("--start-dir", str(root), "--jobs", "1")
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("SyntaxError", proc.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
