@@ -5,7 +5,13 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { headTitleFrontmatter, SITE, SKILL_PAGES, stripFrontmatter } from "../src/lib/agent-docs.mjs";
+import {
+  headTitleFrontmatter,
+  SITE,
+  SKILL_PAGES,
+  stripFrontmatter,
+  withTopics,
+} from "../src/lib/agent-docs.mjs";
 
 const siteRoot = dirname(fileURLToPath(new URL("../package.json", import.meta.url)));
 const repoRoot = dirname(siteRoot);
@@ -14,7 +20,8 @@ const destDir = join(siteRoot, "src/content/docs/docs");
 mkdirSync(destDir, { recursive: true });
 for (const [slug, page] of Object.entries(SKILL_PAGES)) {
   const skill = readFileSync(join(repoRoot, page.skillPath), "utf8");
-  const body = stripFrontmatter(skill)
+  const topics = (page.topicPaths ?? []).map((path) => readFileSync(join(repoRoot, path), "utf8"));
+  const body = withTopics(stripFrontmatter(skill), topics)
     .replace(/^﻿/, "")
     .replace(/^# [^\n]+\n+/, "")
     .replace(/\s+$/, "")

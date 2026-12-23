@@ -661,7 +661,7 @@ fn show_prompt_prints_the_layered_launch_for_any_status_and_writes_nothing() {
     // The worktree goes under the state dir's `worktrees/<repo>`.
     assert!(
         stdout.contains(&format!(
-            "in worktree {} on branch tsk/t1-ship-it-2, based on main.\n",
+            "in worktree {} on branch tsk/t1-ship-it-2, based on main. tsk sets",
             default_worktree.display()
         )),
         "{stdout}"
@@ -671,7 +671,7 @@ fn show_prompt_prints_the_layered_launch_for_any_status_and_writes_nothing() {
         "{stdout}"
     );
     assert!(
-        stdout.ends_with("reviews it does.\n\nRun the full gate.\n\nSay hi to coordinator.\n"),
+        stdout.ends_with("before you retry.\n\nRun the full gate.\n\nSay hi to coordinator.\n"),
         "{stdout}"
     );
     assert!(!stdout.contains("sk-secret-value"), "{stdout}");
@@ -697,7 +697,7 @@ fn show_prompt_prints_the_layered_launch_for_any_status_and_writes_nothing() {
     assert!(
         based
             .stdout
-            .contains("on branch tsk/t1-ship-it-2, based on release.\n"),
+            .contains("on branch tsk/t1-ship-it-2, based on release. tsk sets"),
         "{}",
         based.stdout
     );
@@ -831,7 +831,7 @@ fn show_prompt_prints_the_layered_launch_for_any_status_and_writes_nothing() {
              previous dispatch was cleaned: --again recreates the worktree here on the recorded branch\n",
             cleaned_worktree.display()
         )) && cleaned_preview.stdout.contains(&format!(
-            "in worktree {} on branch tsk/t1-kept, based on release.\n",
+            "in worktree {} on branch tsk/t1-kept, based on release. tsk sets",
             cleaned_worktree.display()
         )) && !cleaned_preview.stdout.contains("/old/removed/tsk-t1-kept"),
         "{}",

@@ -413,7 +413,12 @@ MY_FLAG = "1"
     let script = &host.launchers[0].1;
     assert!(script.contains("export 'TSK_AGENT'='pi'"), "{script}");
     assert!(script.contains("export 'MY_FLAG'='1'"), "{script}");
-    assert!(script.contains("tsk guide worker"), "{script}");
+    // The worker guide says to start the task and set it to review, which a reviewer must not.
+    assert!(!script.contains("tsk guide"), "{script}");
+    assert!(
+        script.contains("tsk checks 1 set 1=passed 2=failed"),
+        "{script}"
+    );
     assert!(
         script.contains("tsk list 1 --json --compact --include last-closed"),
         "{script}"

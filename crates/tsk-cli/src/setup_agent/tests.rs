@@ -65,15 +65,15 @@ impl Drop for OmpEnvGuard {
 #[test]
 fn embedded_skill_declares_semver() {
     let version = embedded_skill_version();
-    assert_eq!(version, "1.9.0");
-    assert_eq!(frontmatter_version(SKILL_MD).as_deref(), Some("1.9.0"));
+    assert_eq!(version, "1.10.0");
+    assert_eq!(frontmatter_version(SKILL_MD).as_deref(), Some("1.10.0"));
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for byte in SKILL_MD.bytes() {
         hash ^= u64::from(byte);
         hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
     }
     assert_eq!(
-        hash, 0x8963_83d6_2f10_e572,
+        hash, 0x2d95_1a77_8f85_4d32,
         "skills/tsk-cli/SKILL.md changed: refresh this hash pin, and bump `version:` only if this is the first skill edit since the last release"
     );
 }
@@ -98,7 +98,7 @@ fn embedded_coordinator_skill_shares_the_version_and_pins_its_hash() {
     assert!(COORDINATOR_MD.contains("\nname: tsk-coordinator\n"));
     assert_eq!(
         fnv1a(COORDINATOR_MD),
-        0x6c17_9cc3_511f_6f2b,
+        0x5b21_89e5_b3a5_4904,
         "skills/tsk-coordinator/SKILL.md changed: refresh this hash pin, and bump both skills' `version:` only if this is the first skill edit since the last release"
     );
 }

@@ -126,16 +126,17 @@ The prompt goes to the command as its last argument. `command`, every `prompt`, 
 Without any `prompt`, tsk sends this default. A `prompt` replaces the default and any broader `prompt`. To keep the base prompt and add to it, use `prompt_append`.
 
 ```text
-You were dispatched to T{number} ({title}) in worktree {worktree} on branch {branch}, based on {base}.
+You were dispatched to T{number} ({title}) in worktree {worktree} on branch {branch}, based on {base}. tsk sets its status on launch: do not start it yourself.
 
-1. Run `tsk guide worker` (skip it if the tsk-cli skill is loaded), then `tsk list {number} --json --compact --include last-closed`. The task notes are your brief.
-2. Read the repo's agent instructions (AGENTS.md or CLAUDE.md) if present.
-3. Work only on {branch}. Run the project's checks before saying you are done.
+1. Read the task: `tsk list {number} --json --compact --include last-closed`. The notes are your brief. On a relaunch, start with `last_closed`, the record that closed last: its `replies`, or its `feedback` and failed `checks` when it was `sent_back`.
+2. Follow the repo's agent instructions: read AGENTS.md or CLAUDE.md, unless it is already in your context.
+3. Work only on {branch}. Tick steps as you finish them: `tsk steps {number} check <short_id>... --json`. Run the project's checks before saying you are done.
 4. Push and open a pull request into {base}, unless the lines after this list say otherwise. Never merge it.
-5. Set the task to review with what you did and what to check: `tsk status {number} review --on {on} --done "…" --check "…" --json`, one `--check` per thing to verify, adding `--next` for what comes after. When you need a decision, block it with your question: `tsk status {number} blocked --on {on} --why "…" --json`, adding `--needs` and one `--option` per choice, then stop. If your notes name someone else to hand it to, use that name instead of {on}.
-6. On a relaunch, first read `last_closed` in that JSON, the record that closed last: its `replies`, or its `feedback` and failed `checks` when it was `sent_back`.
-7. A message `[tsk T{number} sent back] …` is review feedback, with any failed checks: address it, then set review again.
-8. Never set the task to done; the person who reviews it does.
+5. Hand back: `tsk status {number} review --on {on} --done "…" --check "…" --json`, one short `--done`, one `--check` per thing to verify, `--next` for what comes after, `--artifact <url|/abs/path>` per link. When you need a decision, block it with your question: `tsk status {number} blocked --on {on} --why "…" --json`, adding `--needs` and one `--option` per choice. If your notes name someone else to hand it to, use that name instead of {on}. Then stop and wait.
+6. `[tsk T{number} unblocked] …` answers your block, and `[tsk T{number} reply] …` is a reply. `[tsk T{number} sent back] …` is review feedback, with any failed checks: address it, then set review again.
+7. Never set the task to done; the person who reviews it does.
+
+These commands are all you need; `tsk guide worker` has the rest. Exit 1 is a refusal: fix the cause it names. Exit 2 saved nothing: fix the command. Exit 3 is unsure: read the task before you retry.
 ```
 
 The base prompt is the first one set:

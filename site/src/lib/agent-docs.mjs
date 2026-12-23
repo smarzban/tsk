@@ -53,10 +53,12 @@ const AGENTS_QUESTIONS = [
 
 // Docs pages generated from a skill (scripts/sync-agents-page.mjs), keyed by slug.
 // `title` is the H1 and sidebar label; `headTitle` is the browser and og:title.
-// `lead` comes before the skill body and `tail`, when set, after it.
+// `lead` comes before the skill body and `tail`, when set, after it. `topicPaths` are the
+// `tsk guide` topics whose whole text replaces the short section the skill keeps of each.
 export const SKILL_PAGES = {
   agents: {
     skillPath: AGENTS_SKILL_REPO_PATH,
+    topicPaths: ["skills/tsk-cli/topics/dispatch.md", "skills/tsk-cli/topics/refine.md"],
     title: "tsk for agents",
     headTitle: "tsk for agents: a shared task list for Claude Code and Codex",
     description:
@@ -113,6 +115,20 @@ export function stripFrontmatter(source) {
   const match = String(source).match(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/);
   if (!match) return String(source);
   return String(source).slice(match[0].length).replace(/^\r?\n/, "");
+}
+
+// A skill body with each topic's whole text in place of the section under the same heading.
+export function withTopics(body, topics) {
+  return topics.reduce((text, topic) => {
+    const heading = topic.slice(0, topic.indexOf("\n") + 1);
+    const start = text.indexOf(`\n${heading}`) + 1;
+    if (!heading.startsWith("## ") || start === 0) {
+      throw new Error(`the skill has no section ${JSON.stringify(heading)}`);
+    }
+    const next = text.indexOf("\n## ", start + heading.length);
+    const rest = next === -1 ? "" : `\n${text.slice(next)}`;
+    return `${text.slice(0, start)}${topic.trimEnd()}${rest}`;
+  }, body);
 }
 
 function repoPath(filePath) {
@@ -200,14 +216,19 @@ export function newestCommitIsoAcross(filePaths) {
   return dates.length ? dates.reduce((a, b) => (Date.parse(b) > Date.parse(a) ? b : a)) : null;
 }
 
+// The skill a page is generated from, with the topics it prints whole.
+export function skillPageSources(page) {
+  return [page.skillPath, ...(page.topicPaths ?? [])];
+}
+
 // Repo-relative paths of every file a docs page is dated from, for scripts/docs-dates.mjs:
-// each authored page's markdown, each skill, and the skill pages' generators.
+// each authored page's markdown, each skill and its topics, and the skill pages' generators.
 export function docsSourcePaths(docsFileNames) {
   return [
     ...docsFileNames
       .filter((name) => !SKILL_PAGES[name.replace(/\.(md|mdx)$/, "")])
       .map((name) => `site/src/content/docs/docs/${name}`),
-    ...Object.values(SKILL_PAGES).map((page) => page.skillPath),
+    ...Object.values(SKILL_PAGES).flatMap(skillPageSources),
     ...SKILL_PAGE_GENERATOR_PATHS,
   ];
 }
@@ -218,7 +239,9 @@ export function twinSource(slug, filePath) {
     return {
       sourcePath: skillPage.skillPath,
       updatedIso: newestCommitIsoAcross(
-        [skillPage.skillPath, ...SKILL_PAGE_GENERATOR_PATHS].map((path) => resolve(REPO_ROOT, path)),
+        [...skillPageSources(skillPage), ...SKILL_PAGE_GENERATOR_PATHS].map((path) =>
+          resolve(REPO_ROOT, path),
+        ),
       ),
     };
   }

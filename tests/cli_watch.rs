@@ -465,3 +465,46 @@ fn an_ambiguous_project_refuses_and_an_unreadable_store_exits_3() {
     assert_eq!(output.code, 3, "{output:?}");
     assert!(output.stderr.starts_with("tsk watch: "), "{output:?}");
 }
+
+/// The coordinator skill's own watch, run as written: a hand-back it is waiting for must end it.
+/// `tsk watch --needs-you` is what waits on you, so a builder told to hand back to a name is
+/// watched by that name.
+#[test]
+fn the_coordinator_skills_watch_fires_on_the_hand_back_it_waits_for() {
+    let skill = include_str!("../skills/tsk-coordinator/SKILL.md");
+    let start = skill.find("`tsk watch T12 ").expect("the skill's watch") + 1;
+    let command = skill[start..].split('`').next().expect("closing backtick");
+    assert!(command.ends_with(" --needs-you --immediate"), "{command}");
+    assert!(skill.contains("hands back `--on coordinator`, swap `--needs-you` for that"));
+    let watch = |dir: &std::path::Path, waits_on: &str| {
+        let command = command
+            .replace("T12", "T1")
+            .replace("--needs-you", waits_on);
+        let mut args: Vec<&str> = command.split(' ').skip(1).collect();
+        args.extend(["--timeout", "0"]);
+        let output = tsk(dir, &args);
+        assert_eq!(output.code, 0, "{args:?}: {output:?}");
+        let event: serde_json::Value = serde_json::from_str(&output.stdout).expect("JSON");
+        event["event"].as_str().expect("event").to_string()
+    };
+    for hand_back in [
+        &["status", "T1", "review", "--done", "built"][..],
+        &["status", "T1", "blocked", "--why", "Which one?"],
+    ] {
+        let dir = desk();
+        assert_eq!(watch(&dir, "--needs-you"), "timeout");
+        ok(&dir, hand_back);
+        assert_eq!(watch(&dir, "--needs-you"), "matched", "{hand_back:?}");
+
+        // `review_on = "coordinator"`, or a brief that says so.
+        let dir = desk();
+        ok(&dir, &[hand_back, &["--on", "coordinator"]].concat());
+        assert_eq!(watch(&dir, "--on coordinator"), "matched", "{hand_back:?}");
+        assert_eq!(watch(&dir, "--needs-you"), "timeout", "{hand_back:?}");
+
+        // The hand-over to you ends the coordinator's own wait.
+        ok(&dir, &["edit", "T1", "--on", "you"]);
+        assert_eq!(watch(&dir, "--on coordinator"), "timeout", "{hand_back:?}");
+        assert_eq!(watch(&dir, "--needs-you"), "matched", "{hand_back:?}");
+    }
+}
