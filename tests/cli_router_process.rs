@@ -128,7 +128,8 @@ fn update_directs_a_homebrew_binary_to_brew_without_a_path_lookup() {
     assert!(output.stderr.is_empty());
     assert_eq!(
         String::from_utf8(output.stdout).expect("UTF-8 guidance"),
-        "tsk was installed with Homebrew. Run:\n  brew update && brew upgrade tsk\n"
+        "tsk was installed with Homebrew. Run:\n  brew update && brew upgrade tsk\n\
+         Then update the agent skills you installed:\n  tsk setup agents --yes --installed\n"
     );
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -836,4 +837,79 @@ esac
     assert!(!args.exists(), "another agent never gets a prompt");
     assert!(still_blocked(&dir));
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The outdated-skill notice is for a person at a terminal: after the command's own output,
+/// once, and never beside output a script or an agent reads.
+#[cfg(unix)]
+#[test]
+fn an_outdated_skill_is_named_once_after_a_command_on_a_terminal() {
+    use std::ffi::OsStr;
+
+    const NOTICE: &str = "tsk: the agent skill is out of date for claude. Update it with: tsk setup agents --yes --installed";
+    const SKILL: &str = ".claude/skills/tsk-cli/SKILL.md";
+    // Each run's session removes its own root, so the board and the home live outside it.
+    let shared = crate::pty::scratch_root("skill-notice");
+    let (state, home) = (shared.join("state"), shared.join("home"));
+    std::fs::create_dir_all(&state).expect("state");
+    std::fs::create_dir_all(home.join(SKILL).parent().expect("skill folder")).expect("home");
+    std::fs::write(
+        home.join(SKILL),
+        "---\nname: tsk-cli\nversion: 1.2.0\n---\nold\n",
+    )
+    .expect("old skill");
+    let on_a_terminal = |args: &[&str], extra: &[(&str, &OsStr)], until: &str| {
+        let mut envs = vec![
+            ("TSK_STATE_DIR", state.as_os_str()),
+            ("HOME", home.as_os_str()),
+        ];
+        envs.extend(extra);
+        let root = crate::pty::scratch_root("skill-notice-run");
+        let mut session = crate::pty::Session::spawn(root, &shared, args, &envs, 24, 200);
+        let mut output = session.output_until(until);
+        output.push_str(&session.rest());
+        output
+    };
+    let piped = |args: &[&str]| {
+        let output = Command::new(binary())
+            .args(args)
+            .current_dir(&shared)
+            .env("TSK_STATE_DIR", &state)
+            .env("HOME", &home)
+            .env_remove("TSK_AGENT")
+            .stdin(Stdio::null())
+            .output()
+            .expect("run tsk");
+        assert!(output.status.success(), "{args:?}: {output:?}");
+        String::from_utf8([output.stdout, output.stderr].concat()).expect("UTF-8")
+    };
+
+    // None of these shows it, and none uses up the one time it shows.
+    assert!(!piped(&["add", "-t", "Ship the notes"]).contains("out of date"));
+    assert!(!piped(&["list", "--all", "--json"]).contains("out of date"));
+    let list = ["list", "--all"];
+    for (args, extra) in [
+        (&["list", "--all", "--json"][..], None),
+        (&["list", "--all", "--format", "tsv"], None),
+        (&list, Some(("TSK_AGENT", OsStr::new("claude")))),
+    ] {
+        let output = on_a_terminal(args, extra.as_slice(), "Ship the notes");
+        assert!(!output.contains("out of date"), "{args:?}: {output}");
+    }
+    for args in [
+        &["guide", "refine"][..],
+        &["list", "--help"],
+        &["list", "T99"],
+    ] {
+        let output = on_a_terminal(args, &[], "\n");
+        assert!(!output.contains("out of date"), "{args:?}: {output}");
+    }
+    assert!(!state.join("skill-notice").exists());
+
+    let first = on_a_terminal(&list, &[], "Ship the notes");
+    let (before, _) = first.split_once(NOTICE).expect(&first);
+    assert!(before.contains("Ship the notes"), "{first}");
+    let second = on_a_terminal(&list, &[], "Ship the notes");
+    assert!(!second.contains("out of date"), "{second}");
+    let _ = std::fs::remove_dir_all(shared);
 }

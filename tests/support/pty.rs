@@ -24,9 +24,21 @@ pub fn scratch_root(label: &str) -> PathBuf {
 /// Clear the host context a child would otherwise inherit: the developer's own Herdr pane
 /// (`HERDR_ENV`, pane and workspace ids) or Rex terminal (`REX_SESSION`, `REX_BLOCK`) and any `HERDR_PLUGIN_CONTEXT_JSON` a sibling test
 /// set under its env lock while this one spawned. The context key is removed by name: a
-/// sibling may set it after the snapshot below. Callers pass what they need in `envs`.
-fn clear_host_env(command: &mut Command) {
+/// sibling may set it after the snapshot below. The home is one under `root` too: a verb on a
+/// terminal looks for outdated agent skills there, and must not find the developer's own.
+/// Callers pass what they need in `envs`.
+fn clear_host_env(command: &mut Command, root: &Path) {
     command.env_remove("HERDR_PLUGIN_CONTEXT_JSON");
+    command.env("HOME", root.join("home"));
+    for key in [
+        "TSK_AGENT",
+        "PI_CODING_AGENT_DIR",
+        "PI_CONFIG_DIR",
+        "PI_PROFILE",
+        "OMP_PROFILE",
+    ] {
+        command.env_remove(key);
+    }
     for (key, _) in std::env::vars_os() {
         let key_text = key.to_string_lossy();
         if key_text.starts_with("HERDR_") || key_text.starts_with("REX_") {
@@ -70,7 +82,7 @@ pub fn run_with_tty_stdin_and_piped_output(
     let _master = unsafe { File::from_raw_fd(master) };
     let input = unsafe { File::from_raw_fd(slave) };
     let mut command = Command::new(env!("CARGO_BIN_EXE_tsk"));
-    clear_host_env(&mut command);
+    clear_host_env(&mut command, root);
     command
         .args(args)
         .current_dir(cwd)
@@ -159,7 +171,7 @@ impl Session {
             assert_ne!(libc::fcntl(slave, libc::F_SETFD, libc::FD_CLOEXEC), -1);
         }
         let mut command = Command::new(env!("CARGO_BIN_EXE_tsk"));
-        clear_host_env(&mut command);
+        clear_host_env(&mut command, &root);
         command
             .args(args)
             .current_dir(cwd)
@@ -288,6 +300,26 @@ impl Session {
 
     pub fn send(&mut self, bytes: &[u8]) {
         self.tty().write_all(bytes).unwrap();
+    }
+
+    /// What the child still prints until it exits.
+    #[allow(dead_code)]
+    pub fn rest(&mut self) -> String {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let mut out = String::new();
+        loop {
+            let ended = self.child.try_wait().unwrap().is_some();
+            let mut bytes = [0; 8192];
+            let n = self.read_tty(&mut bytes);
+            out.push_str(&String::from_utf8_lossy(&bytes[..n]));
+            if n == 0 {
+                if ended {
+                    return out;
+                }
+                assert!(Instant::now() < deadline, "process did not exit: {out}");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
     }
 
     /// Drain output until the child exits, panicking after `timeout`.

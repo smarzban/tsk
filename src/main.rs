@@ -70,7 +70,18 @@ fn main() -> ExitCode {
         | Surface::Archive
         | Surface::Unarchive
         | Surface::Project => match tsk_tui::store::require_home_or_override(&args) {
-            Ok(()) => headless_main(args),
+            Ok(()) => {
+                let code = headless_main(args.clone());
+                if code == ExitCode::SUCCESS
+                    && io::stdout().is_terminal()
+                    && io::stderr().is_terminal()
+                {
+                    if let Some(notice) = tsk_tui::cli::outdated_skill_notice(&args) {
+                        eprint!("{notice}");
+                    }
+                }
+                code
+            }
             Err(message) => {
                 eprintln!("tsk: {message}");
                 ExitCode::from(1)
@@ -122,7 +133,10 @@ fn update_main(args: &[String]) -> ExitCode {
 
     match tsk_tui::cli::update::run() {
         Ok(tsk_tui::cli::update::UpdateOutcome::Homebrew) => {
-            println!("tsk was installed with Homebrew. Run:\n  brew update && brew upgrade tsk");
+            println!(
+                "tsk was installed with Homebrew. Run:\n  brew update && brew upgrade tsk\n\
+                 Then update the agent skills you installed:\n  tsk setup agents --yes --installed"
+            );
             ExitCode::SUCCESS
         }
         Ok(tsk_tui::cli::update::UpdateOutcome::Installed) => ExitCode::SUCCESS,

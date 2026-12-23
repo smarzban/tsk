@@ -478,3 +478,115 @@ fn setup_listing_escapes_control_characters_in_home_derived_paths() {
     }
     let _ = fs::remove_dir_all(root);
 }
+
+fn agent_with(id: &str, skills: &[(&'static str, SkillState, Option<&str>)]) -> AgentStatus {
+    AgentStatus {
+        id: id.into(),
+        skills_root: PathBuf::new(),
+        skill_path: PathBuf::new(),
+        present: true,
+        installed_version: None,
+        state: SkillState::Current,
+        skills: skills
+            .iter()
+            .map(|(name, state, version)| SkillFileStatus {
+                name,
+                path: PathBuf::new(),
+                installed_version: version.map(str::to_string),
+                state: *state,
+            })
+            .collect(),
+    }
+}
+
+/// Which installed skills the notice is about: those `tsk setup agents --yes --installed`
+/// brings forward.
+#[test]
+fn the_skill_notice_names_agents_with_an_older_copy() {
+    use super::notice::notice_with;
+
+    let root = test_root("skill-notice-names");
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).expect("state dir");
+    let notice = |agents: Vec<AgentStatus>| {
+        let _ = fs::remove_file(root.join("skill-notice"));
+        notice_with(&root, "1.10.0", || Ok(agents))
+    };
+    let old = ("tsk-cli", SkillState::Outdated, Some("1.9.0"));
+    let current = ("tsk-cli", SkillState::Current, Some("1.10.0"));
+    assert_eq!(
+        notice(vec![
+            agent_with("claude", &[old]),
+            agent_with("codex", &[current]),
+            // A copy with no version at all is older than any that has one.
+            agent_with(
+                "pi",
+                &[current, ("tsk-coordinator", SkillState::Outdated, None)]
+            ),
+        ])
+        .as_deref(),
+        Some(
+            "tsk: the agent skill is out of date for claude, pi. Update it with: \
+             tsk setup agents --yes --installed\n"
+        )
+    );
+    for quiet in [
+        current,
+        ("tsk-cli", SkillState::Missing, None),
+        ("tsk-cli", SkillState::Blocked, None),
+        // An older tsk on the same machine: its command would take the skill back.
+        ("tsk-cli", SkillState::Outdated, Some("1.11.0")),
+    ] {
+        assert_eq!(
+            notice(vec![agent_with("claude", &[quiet])]),
+            None,
+            "{quiet:?}"
+        );
+    }
+    fs::remove_dir_all(root).expect("cleanup");
+}
+
+#[test]
+fn the_skill_notice_shows_once_per_skill_version() {
+    use super::notice::notice_with;
+
+    let root = test_root("skill-notice-once");
+    let _ = fs::remove_dir_all(&root);
+    let looks = std::cell::Cell::new(0);
+    let notice = |embedded: &str| {
+        notice_with(&root, embedded, || {
+            looks.set(looks.get() + 1);
+            Ok(vec![agent_with(
+                "claude",
+                &[("tsk-cli", SkillState::Outdated, Some("1.2.0"))],
+            )])
+        })
+        .is_some()
+    };
+    // No state directory: a command that read an empty board leaves none behind.
+    assert!(!notice("1.10.0"));
+    assert!(!root.exists());
+    assert_eq!(looks.get(), 0);
+
+    fs::create_dir_all(&root).expect("state dir");
+    assert!(notice("1.10.0"));
+    assert!(!notice("1.10.0"), "once per version");
+    assert!(!notice("1.9.0"), "an older tsk on the same board");
+    assert_eq!(looks.get(), 1, "the agents' folders are read once");
+    assert!(notice("1.11.0"), "the next skill version asks again");
+
+    // A record cut short is no record.
+    fs::write(root.join("skill-notice"), "1.").expect("torn record");
+    assert!(notice("1.11.0"));
+
+    // A failed look, or a record that cannot be written, says nothing.
+    let _ = fs::remove_file(root.join("skill-notice"));
+    assert_eq!(
+        notice_with(&root, "1.11.0", || Err(Error::NotInstalled(root.clone()))),
+        None
+    );
+    assert!(!root.join("skill-notice").exists());
+    fs::create_dir(root.join("skill-notice")).expect("a folder in its place");
+    assert!(!notice("1.11.0"));
+    fs::remove_dir_all(root).expect("cleanup");
+}
