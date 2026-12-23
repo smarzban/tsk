@@ -796,7 +796,7 @@ fn a_released_task_that_changed_while_it_waited_stays_as_it_was_left() {
                     .expect("assign")
             },
             HumanStatus::Ready,
-            "T2 was reassigned while its launch waited; nothing launched",
+            "T2 was reassigned just before its launch; nothing launched",
         ),
     ];
     for (change, status, why) in cases {

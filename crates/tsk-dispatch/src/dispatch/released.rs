@@ -16,7 +16,7 @@ use super::{
     naming::ensure_platform_supported,
     record::{record_launch, save_recording},
     route::{route_without_host, start_route, KnownRoute, StartRoute},
-    DispatchError, DispatchHost, DispatchResult, HostKind,
+    DispatchError, DispatchHost, DispatchResult, HostKind, HERDR_WORKTREE_TIMEOUT,
 };
 
 /// What starting one released task did: a task in `ready` whose last prerequisite just became
@@ -168,10 +168,10 @@ impl PlannedRelease {
 }
 
 /// How long a released task waits for another launch of it to end. That launch may fail, and then
-/// nobody else starts this task's agent, so this outlasts the slowest one: ten minutes for its
-/// worktree, and as long again to take it back. Only one that waits for a person, with a save to
+/// nobody else starts this task's agent, so this outlasts the slowest one: its worktree may take
+/// [`HERDR_WORKTREE_TIMEOUT`] to make, and as long again to take back. Only one that waits for a person, with a save to
 /// retry, is still there after that, and its agent runs already.
-const TURN: Duration = Duration::from_secs(30 * 60);
+const TURN: Duration = Duration::from_secs(3 * HERDR_WORKTREE_TIMEOUT.as_secs());
 
 /// Launch the agent of each of `launches` ([`take_launches`]), one after the other, after
 /// the save that started them and outside the store lock. Each outcome is saved as it lands

@@ -308,7 +308,7 @@ fn still_to_launch(job: &EligibleDispatch, stored: &Task) -> Result<(), Dispatch
     }
     let changed = |what: &str| {
         DispatchError::Host(format!(
-            "T{} {what} while its launch waited; nothing launched",
+            "T{} {what} just before its launch; nothing launched",
             job.number
         ))
     };
