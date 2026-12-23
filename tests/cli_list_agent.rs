@@ -668,6 +668,8 @@ fn conflicting_agent_flags_are_usage_errors() {
         &["list", "--json", "--format", "tsv"],
         &["list", "--json", "--include", "past"],
         &["list", "T41", "--include", "past"],
+        &["list", "--json", "--include", "dispatch"],
+        &["list", "T41", "--include", "dispatch"],
         &["list", "T41", "--json", "--include", "everything"],
         &["list", "T41", "--count"],
         &["list", "T41", "--needs-you"],
