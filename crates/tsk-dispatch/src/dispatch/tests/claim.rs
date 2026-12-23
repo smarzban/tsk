@@ -11,6 +11,7 @@ use uuid::Uuid;
 
 use super::kit::FakeHost;
 use super::record::{elsewhere, write, Board};
+use crate::dispatch::check::ReleasedTurn;
 use crate::dispatch::{
     check_with_host, dispatch_and_save, launch_with_host, record_interrupted, save_recording,
     save_released, save_releasing_planned, save_releasing_with_host, take_launches,
@@ -699,10 +700,14 @@ fn a_released_task_whose_turn_never_comes_stays_started() {
         &mut host,
     )
     .expect("eligible");
-    job.waits_for_turn = Duration::from_millis(150);
+    let wait = Duration::from_millis(150);
+    job.released = Some(Box::new(ReleasedTurn {
+        wait,
+        started: board.saved(1),
+    }));
     let asked = std::time::Instant::now();
     let refused = launch_with_host(&job, None, &mut host).expect_err("no turn");
-    assert!(asked.elapsed() >= job.waits_for_turn);
+    assert!(asked.elapsed() >= wait);
     assert_eq!(refused, DispatchError::AlreadyLaunching);
     let released = save_released(&board.store, &mut state, vec![(launch, Err(refused))]);
     assert_eq!(
@@ -766,13 +771,80 @@ fn a_task_that_changed_while_its_launch_waited_is_not_launched() {
             let mut job = check_with_host(&state, id, profiles, false, HostKind::Herdr, &mut host)
                 .expect("eligible");
             if released {
-                job.waits_for_turn = Duration::from_secs(60);
+                job.released = Some(Box::new(ReleasedTurn {
+                    wait: Duration::from_secs(60),
+                    started: board.saved(0),
+                }));
             }
             write(&board.dir, |state| change(state, id));
             let launched = launch_with_host(&job, None, &mut host);
             assert_eq!(launched.is_ok(), launches, "{label}, released {released}");
             assert_eq!(host.creates, usize::from(launches), "{label}");
         }
+    }
+}
+
+/// One done releases two tasks, and their agents launch one after the other. What a person does
+/// to the second while the first launches is read with the first one's record: the second is
+/// still held to how the done left it.
+#[test]
+fn a_released_task_that_changed_while_another_launched_is_not_launched() {
+    type Change = fn(&mut DomainState, Uuid);
+    let cases: [(Change, HumanStatus, &str); 3] = [
+        (
+            |state, id| state.set_status(id, HumanStatus::Blocked).expect("block"),
+            HumanStatus::Blocked,
+            "T3 was given a status just before its launch; nothing launched",
+        ),
+        (
+            |state, id| {
+                state
+                    .assign(id, Some("reviewer".into()))
+                    .map(drop)
+                    .expect("assign")
+            },
+            HumanStatus::Ready,
+            "T3 was reassigned just before its launch; nothing launched",
+        ),
+        (
+            |state, id| {
+                let scope = TaskScope::Project {
+                    path: "/repos/other".into(),
+                };
+                state.edit(id, "task 3", None, scope, None).expect("move");
+            },
+            HumanStatus::Ready,
+            "T3 moved to another project just before its launch; nothing launched",
+        ),
+    ];
+    for (change, status, why) in cases {
+        let board = Board::releasing(3);
+        let (dir, third) = (board.dir.clone(), board.ids[2]);
+        let config = dir.join("config.toml");
+        let mut agents = fs::read_to_string(&config).expect("profiles");
+        agents.push_str("\n[agent.reviewer]\ncommand = [\"reviewer\"]\n");
+        fs::write(config, agents).expect("a reviewer too");
+        let mut host = FakeHost {
+            on_run: Some(Box::new(move |_| {
+                write(&dir, |state| change(state, third));
+            })),
+            ..host(&board)
+        };
+        let mut state = board.store.load().expect("load");
+        state.complete(board.ids[0]).expect("done");
+        let (store, you) = (&board.store, "you");
+        let released =
+            save_releasing_with_host(store, &mut state, you, HostKind::Herdr, None, &mut host)
+                .expect("done");
+        assert_eq!(host.runs.len(), 1, "only T2's agent: {why}");
+        assert!(board.saved(1).dispatch.is_some());
+        assert_eq!(board.saved(2).status, status, "{why}");
+        let (ReleasedStart::LaunchFailed(reason) | ReleasedStart::BackToReady(reason)) =
+            &released[1].start
+        else {
+            panic!("{:?}", released[1].start);
+        };
+        assert_eq!(reason, why);
     }
 }
 

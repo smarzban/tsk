@@ -19,7 +19,7 @@ use super::{
         CleanupPreview,
     },
     host::worktree_path,
-    launcher::{powershell_launch_line, sh_launch_line},
+    launcher::{own_launcher, powershell_launch_line, sh_launch_line},
     naming::{
         agent_name, free_branch, rendered_artifacts, rendered_steps, workspace_label, DispatchNames,
     },
@@ -404,6 +404,7 @@ pub fn launch_with_host(
             cleaned: false,
         },
         agent: agent.clone(),
+        launcher: String::new(),
         naming: None,
         tabs_before: None,
     };
@@ -613,12 +614,18 @@ pub fn launch_with_host(
         resumed: resumed.is_some() && !matches!(made, Created::Worktree { .. }),
         created: made,
     };
+    // A pane that is handed two lines runs them in turn; two tabs run side by side.
+    let launcher = match host.launches_as_command() {
+        true => own_launcher(&record.session),
+        false => record.session.clone(),
+    };
     let mut note = LaunchNote {
         stage: LaunchStage::Launching,
         project: project.to_path_buf(),
         replaces: task.dispatch.clone(),
         record: record.clone(),
         agent: agent.clone(),
+        launcher: launcher.clone(),
         naming: name_launch.then(|| AgentNaming {
             pane_id: pane_id.clone(),
             name: agent.clone(),
@@ -633,6 +640,7 @@ pub fn launch_with_host(
         host,
         platform,
         powershell.as_deref(),
+        &launcher,
         (
             &record.session,
             &pane_id,
@@ -681,7 +689,7 @@ pub fn launch_with_host(
                 || left.as_ref().is_some_and(|left| left.workspace_open);
             // Kept for a pane that might still run it, which is closed now.
             if may_run && !open {
-                host.remove_launcher(&record.session);
+                host.remove_launcher(&launcher);
             }
             leave_for_next(&claim, &undo, left.as_ref(), may_run);
             let error = match &left {
@@ -767,6 +775,7 @@ fn run_launch(
     host: &mut (impl caps::TerminalHost + caps::PlatformRuntime),
     platform: HostPlatform,
     powershell: Option<&Path>,
+    launcher: &str,
     (workspace_id, pane_id, pane_use): (&str, &str, PaneUse),
     rendered: &crate::agents::RenderedLaunch,
     session: (&str, &Path),
@@ -781,10 +790,10 @@ fn run_launch(
             HostPlatform::Unix => {
                 let launcher = host
                     .write_launcher(
-                        workspace_id,
+                        launcher,
                         &rendered.shell_script(
                             &host
-                                .launcher_path(workspace_id)
+                                .launcher_path(launcher)
                                 .map_err(DispatchError::Host)?
                                 .to_string_lossy(),
                         ),
@@ -797,7 +806,7 @@ fn run_launch(
             }
             HostPlatform::Windows => {
                 let launcher = host
-                    .write_launcher(workspace_id, &rendered.powershell_script())
+                    .write_launcher(launcher, &rendered.powershell_script())
                     .map_err(DispatchError::Host)?;
                 let powershell = powershell.expect("checked before launch");
                 vec![
@@ -834,30 +843,25 @@ fn run_launch(
         return opened.map(Some).inspect_err(|failure| {
             // A tab that opens after all still runs it.
             if failure.started != Started::TabUnknown {
-                host.remove_launcher(workspace_id);
+                host.remove_launcher(launcher);
             }
         });
     }
     let line = match platform {
         HostPlatform::Unix => {
-            let launcher = host
-                .launcher_path(workspace_id)
+            let path = host.launcher_path(launcher).map_err(DispatchError::Host)?;
+            let line = sh_launch_line(&path)?;
+            host.write_launcher(launcher, &rendered.shell_script(&path.to_string_lossy()))
                 .map_err(DispatchError::Host)?;
-            let line = sh_launch_line(&launcher)?;
-            host.write_launcher(
-                workspace_id,
-                &rendered.shell_script(&launcher.to_string_lossy()),
-            )
-            .map_err(DispatchError::Host)?;
             line
         }
         HostPlatform::Windows => {
-            let launcher = host
-                .write_launcher(workspace_id, &rendered.powershell_script())
+            let path = host
+                .write_launcher(launcher, &rendered.powershell_script())
                 .map_err(DispatchError::Host)?;
             let powershell = powershell.expect("checked before launch");
-            powershell_launch_line(powershell, &launcher).inspect_err(|_| {
-                host.remove_launcher(workspace_id);
+            powershell_launch_line(powershell, &path).inspect_err(|_| {
+                host.remove_launcher(launcher);
             })?
         }
     };
@@ -871,7 +875,7 @@ fn run_launch(
             };
             // The pane may run the line after all, and then needs it.
             if started == Started::No {
-                host.remove_launcher(workspace_id);
+                host.remove_launcher(launcher);
             }
             LaunchFailure {
                 error: DispatchError::Host(error),

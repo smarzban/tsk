@@ -3902,7 +3902,8 @@ fn dispatch_and_merge_from_another_repositorys_hook_act_on_the_project() {
 }
 
 /// Stub `git` and `rex` that keep what a launch made: `made_worktree` runs after git created
-/// one, `opened_tab` after Rex opened a tab. `tabs` holds one line per tab opened.
+/// one, `opened_tab` after Rex opened a tab. `tabs` holds one line per tab opened, and `cwd.<n>`
+/// where the agent of the n-th runs; without it, Rex shows one that runs elsewhere.
 #[cfg(unix)]
 fn launch_shims(repo: &CleanupRepo, made_worktree: &str, opened_tab: &str) -> (PathBuf, PathBuf) {
     let real = std::env::split_paths(&std::env::var_os("PATH").expect("PATH"))
@@ -3922,8 +3923,10 @@ fn launch_shims(repo: &CleanupRepo, made_worktree: &str, opened_tab: &str) -> (P
     );
     let rex = format!(
         "{start}case \"$1 $2 $3\" in\n\
-         'api call session.new_window') echo tab >> \"$tabs\"\n{opened_tab}\n\
+         'api call session.new_window') echo tab >> \"$tabs\"\n\
          n=$(($(wc -l < \"$tabs\")))\n\
+         printf '%s' \"$4\" | sed 's/.*\"cwd\":\"\\([^\"]*\\)\".*/\\1/' > \"$root/cwd.$n\"\n\
+         {opened_tab}\n\
          printf '{{\"window_id\":\"window:%s\",\"block_ids\":[\"block:%s\"],\"revision\":1}}' $n $n ;;\n\
          'session ls --json') printf '{{\"sessions\":[{{\"session_id\":\"session:mine\"}}]}}' ;;\n\
          'block ls -s') n=0; sep=''; printf '{{\"blocks\":['\n\
@@ -3931,6 +3934,8 @@ fn launch_shims(repo: &CleanupRepo, made_worktree: &str, opened_tab: &str) -> (P
          printf '%s{{\"block_id\":\"block:%s\",\"window_id\":\"window:%s\",\"label\":\"t2-implementer\"}}' \
          \"$sep\" $n $n; sep=','; done < \"$tabs\"\n\
          printf ']}}' ;;\n\
+         'block call -s') cwd=\"$(cat \"$root/cwd.${{6#block:}}\" 2>/dev/null || echo /)\"\n\
+         printf '{{\"foreground\":{{\"pid\":7,\"name\":\"claude\",\"cwd\":\"%s\"}}}}' \"$cwd\" ;;\n\
          *) printf '{{}}' ;;\nesac\n"
     );
     stub::write_stub(&bin.join("git"), git, 0o755);
@@ -4218,6 +4223,14 @@ fn a_tab_another_board_opened_since_is_never_picked_up() {
     let dispatch = || tsk_with_path(&state, &bin, &rex, &["dispatch", "T2"]);
     assert_eq!(dispatch().code, None, "killed");
     fs::write(&tabs, "tab\n").expect("their tab");
+    let launchers = || -> Vec<PathBuf> {
+        fs::read_dir(state.join("launchers"))
+            .expect("launchers")
+            .map(|entry| entry.expect("entry").path())
+            .collect()
+    };
+    let first = launchers();
+    assert_eq!(first.len(), 1, "never run");
 
     let early = dispatch();
     assert_eq!(early.code, Some(1), "{early:?}");
@@ -4251,4 +4264,32 @@ fn a_tab_another_board_opened_since_is_never_picked_up() {
     assert_eq!(record.expect("record").session, "session:mine/window:2");
     assert_eq!(fs::read_to_string(&tabs).expect("tabs"), "tab\ntab\n");
     assert_eq!(worktrees_of_t2(&repo), 1);
+    // Should the first tab open after all, it must not run the second one's launcher.
+    let second = launchers();
+    assert_eq!(second.len(), 1);
+    assert_ne!(first, second);
+}
+
+/// The agent had started, and its tab was closed before anyone recorded it. Another board's T2 has
+/// one of the same name: tsk asks instead of taking it, and starts nothing beside it.
+#[cfg(unix)]
+#[test]
+fn a_tab_whose_agent_runs_elsewhere_is_never_recorded() {
+    let rex = [("REX_SESSION", "session:mine")];
+    let repo = CleanupRepo::new();
+    let state = saved_dispatch(&repo);
+    assigned_task(&repo, &state, &[]);
+    let closed = format!("{LAUNCHER_RUNS}\nrm \"$tabs\" \"$root\"/cwd.*\n{KILL_ONCE}");
+    let (bin, tabs) = launch_shims(&repo, "", &closed);
+    let dispatch = || tsk_with_path(&state, &bin, &rex, &["dispatch", "T2"]);
+    assert_eq!(dispatch().code, None, "killed");
+    fs::write(&tabs, "tab\n").expect("their tab");
+
+    let refused = dispatch();
+    assert_eq!(refused.code, Some(1), "{refused:?}");
+    let said = "opened the rex tab labelled t2-implementer (session:mine/window:1)";
+    assert!(refused.stderr.contains(said), "{refused:?}");
+    let task = TaskStore::new(&state).load().expect("load");
+    assert_eq!(task.task_by_number(2).expect("T2").dispatch, None);
+    assert_eq!(fs::read_to_string(&tabs).expect("tabs"), "tab\n");
 }

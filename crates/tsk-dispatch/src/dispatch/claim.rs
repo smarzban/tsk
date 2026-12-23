@@ -21,8 +21,10 @@ use crate::fsperm;
 use crate::store::{StoreError, TaskStore};
 
 use super::{
-    check::EligibleDispatch, cleanup::CleanupError, naming::workspace_label, record, AgentNaming,
-    DispatchError, DispatchHost, HostKind,
+    check::{status_touched, EligibleDispatch},
+    cleanup::CleanupError,
+    naming::workspace_label,
+    record, AgentNaming, DispatchError, DispatchHost, HostKind,
 };
 
 /// Where launch claims live, beside the store.
@@ -65,6 +67,8 @@ pub struct LaunchNote {
     pub record: Dispatch,
     /// The agent's name in its host.
     pub agent: String,
+    /// The launcher's own name ([`DispatchHost::write_launcher`]), empty before there is one.
+    pub launcher: String,
     /// The naming still owed to the agent once its record is saved.
     pub naming: Option<AgentNaming>,
     /// The tabs that carried the agent's name before the launch opened its own, so none of them
@@ -273,7 +277,7 @@ pub(super) fn claim_job(
     let asked = Instant::now();
     let taken = loop {
         match host.claim_launch(job.id) {
-            Err(ClaimError::Taken) if asked.elapsed() < job.waits_for_turn => {
+            Err(ClaimError::Taken) if asked.elapsed() < job.waits_for_turn() => {
                 std::thread::sleep(TURN_POLL);
             }
             taken => break taken,
@@ -293,10 +297,12 @@ pub(super) fn claim_job(
 }
 
 /// Whether the `stored` task is still one to launch `job` for: not dispatched, finished, or put
-/// away since the job was checked, and its project and agent the same. A task that starts by
-/// itself must not have been given a status since either; one a person started launches, and
-/// keeps the status.
+/// away since the job was checked, and its project and agent the same. A task a done started is
+/// held to how that done left it, since the job may have been checked long after: it must not
+/// have been given a status since either. One a person started launches, and keeps the status.
 fn still_to_launch(job: &EligibleDispatch, stored: &Task) -> Result<(), DispatchError> {
+    let started = job.released.as_ref().map(|turn| &turn.started);
+    let decided_on = [&job.task, started.unwrap_or(&job.task)];
     if stored.dispatch.as_ref() != job.checked_dispatch() {
         return Err(match &stored.dispatch {
             Some(record) => DispatchError::AlreadyDispatched(record.worktree.clone()),
@@ -318,11 +324,14 @@ fn still_to_launch(job: &EligibleDispatch, stored: &Task) -> Result<(), Dispatch
         Err(DispatchError::ArchivedTask)
     } else if stored.status == HumanStatus::Done {
         Err(DispatchError::DoneTask)
-    } else if stored.scope != job.task.scope {
+    } else if decided_on.iter().any(|task| task.scope != stored.scope) {
         Err(changed("moved to another project"))
-    } else if stored.agent_assignee() != Some(job.assignee.as_str()) {
+    } else if decided_on
+        .iter()
+        .any(|task| task.agent_assignee() != stored.agent_assignee())
+    {
         Err(changed("was reassigned"))
-    } else if job.starts_by_itself() && job.status_touched_since(stored) {
+    } else if started.is_some_and(|started| status_touched(started, stored)) {
         Err(changed("was given a status"))
     } else {
         Ok(())
@@ -396,11 +405,11 @@ pub(super) fn leftover(
         }
         // Its launcher deletes itself as the agent starts: while it is there, none has, and no
         // tab of that name is this launch's.
-        LaunchStage::Launching if host.launcher_unused(&record.session) => match settling {
+        LaunchStage::Launching if host.launcher_unused(&note.launcher) => match settling {
             true => Err(still_going()),
             false => {
                 // Whatever may still open finds nothing to run.
-                host.remove_launcher(&record.session);
+                host.remove_launcher(&note.launcher);
                 Ok(Leftover::Worktree(record))
             }
         },

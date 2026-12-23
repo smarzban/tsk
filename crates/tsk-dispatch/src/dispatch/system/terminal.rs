@@ -133,7 +133,12 @@ impl SystemDispatchHost {
         note: &super::super::LaunchNote,
     ) -> Result<Option<String>, String> {
         if self.rex() && note.record.session.starts_with(rex::PENDING_PREFIX) {
-            return rex::opened_tab(&self.rex, &note.agent, note.tabs_before.as_deref());
+            return rex::opened_tab(
+                &self.rex,
+                &note.agent,
+                Path::new(&note.record.worktree),
+                note.tabs_before.as_deref().unwrap_or_default(),
+            );
         }
         Ok(Some(note.record.session.clone()))
     }

@@ -30,8 +30,17 @@ pub struct EligibleDispatch {
     pub(super) again: bool,
     /// The host the launch runs in, recorded on the dispatch.
     pub(super) host: AgentHost,
+    /// Set when a done started the task, not a person.
+    pub(super) released: Option<Box<ReleasedTurn>>,
+}
+
+/// A launch nobody asked for by hand: what it waits for, and what it was decided on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct ReleasedTurn {
     /// How long the launch waits for another launch of its task to end, instead of refusing.
-    pub(super) waits_for_turn: Duration,
+    pub(super) wait: Duration,
+    /// The task as the save that started it left it, however long ago.
+    pub(super) started: Task,
 }
 
 impl EligibleDispatch {
@@ -51,9 +60,11 @@ impl EligibleDispatch {
         self.task.dispatch.as_ref()
     }
 
-    /// Whether a done started the task, not a person: such a launch waits its turn.
-    pub(super) fn starts_by_itself(&self) -> bool {
-        !self.waits_for_turn.is_zero()
+    /// How long the launch waits for another launch of its task.
+    pub(super) fn waits_for_turn(&self) -> Duration {
+        self.released
+            .as_ref()
+            .map_or(Duration::ZERO, |turn| turn.wait)
     }
 
     /// Whether a human changed `current`'s status (or archived, deleted, restored it) since this
@@ -213,7 +224,7 @@ fn check_inner(
         settings,
         again,
         host,
-        waits_for_turn: Duration::ZERO,
+        released: None,
     })
 }
 

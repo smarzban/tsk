@@ -14,6 +14,8 @@ use crate::domain::{AgentHost, DomainState};
 #[cfg(unix)]
 use crate::domain::{ProvenanceOrigin, TaskScope};
 
+#[cfg(unix)]
+use super::super::launcher::is_own_launcher;
 use super::super::*;
 use super::kit::*;
 
@@ -629,7 +631,17 @@ fn rex_relaunch_replaces_only_the_exited_agent_block_and_keeps_the_session() {
         "{split}"
     );
     // The new block runs exactly the launcher, as a new session's block does.
-    let launcher = host.launcher_path(STUB_TAB).expect("launcher");
+    let shared = host.launcher_path(STUB_TAB).expect("launcher");
+    let launchers = fs::read_dir(shared.parent().expect("launchers")).expect("launchers");
+    let launchers: Vec<_> = launchers
+        .map(|entry| entry.expect("entry").path())
+        .filter(|launcher| {
+            is_own_launcher(&launcher.file_name().unwrap().to_string_lossy(), STUB_TAB)
+        })
+        .collect();
+    let [launcher] = &launchers[..] else {
+        panic!("one launcher, its own: {launchers:?}");
+    };
     let command = serde_json::json!(["/bin/sh", launcher.to_string_lossy()]).to_string();
     assert!(
         split.contains(&format!("\"command\":{command}")),
@@ -2677,7 +2689,7 @@ fn windows_rex_launch_replace_add_and_type_use_powershell_launcher() {
     )
     .expect("windows rex replace");
     let replace_launcher = replace_host
-        .launcher_path("session:s1/window:w1")
+        .launcher_path(&replace_host.launchers[0].0)
         .expect("launcher");
     assert_eq!(replace_host.replaced.len(), 1);
     assert_eq!(
@@ -2711,7 +2723,7 @@ fn windows_rex_launch_replace_add_and_type_use_powershell_launcher() {
     )
     .expect("windows rex add");
     let add_launcher = add_host
-        .launcher_path("session:s1/window:w1")
+        .launcher_path(&add_host.launchers[0].0)
         .expect("launcher");
     assert_eq!(add_host.added.len(), 1);
     assert_eq!(
@@ -2799,13 +2811,14 @@ fn a_tab_rex_does_not_answer_for_in_time_may_still_open() {
     fs::remove_dir_all(path).expect("cleanup");
 }
 
-/// The tab an interrupted launch opened is the one with its label that was not there before.
-/// tsk never picks one of several.
+/// The tab an interrupted launch opened is the one with its label whose agent runs in its
+/// worktree. tsk never picks one it is not sure of.
 #[cfg(unix)]
 #[test]
 fn the_tab_an_interrupted_launch_opened_is_new_and_the_only_one() {
     let root = std::env::temp_dir().join(format!("tsk-opened-tab-{}", Uuid::new_v4()));
-    fs::create_dir_all(&root).expect("root");
+    let worktree = root.join("worktree");
+    fs::create_dir_all(&worktree).expect("root");
     let stub = rex_stub(&root, "t1-implementer");
     fs::write(
         root.join("sessions.json"),
@@ -2822,37 +2835,70 @@ fn the_tab_an_interrupted_launch_opened_is_new_and_the_only_one() {
         let listed = serde_json::json!({ "blocks": blocks }).to_string();
         fs::write(root.join("blocks.json"), listed).expect("blocks");
     };
-    let opened = |before: Option<&[&str]>| {
-        let before = before.map(|tabs| tabs.iter().map(|tab| tab.to_string()).collect::<Vec<_>>());
-        rex::opened_tab(&stub, "t1-implementer", before.as_deref())
+    let opened = |before: &[&str]| {
+        let before: Vec<_> = before.iter().map(|tab| tab.to_string()).collect();
+        rex::opened_tab(&stub, "t1-implementer", &worktree, &before)
     };
+    // What runs in each block, and where.
+    let runs = |block: &str, process: serde_json::Value| {
+        let file = root.join(format!("process-{block}.json"));
+        fs::write(file, process.to_string()).expect("process");
+    };
+    let agent_in =
+        |cwd: &Path| serde_json::json!({"foreground": {"pid": 5, "name": "claude", "cwd": cwd}});
+    let inside = worktree.join("src");
+    fs::create_dir_all(&inside).expect("worktree");
+    for block in ["block:a", "block:b"] {
+        runs(block, agent_in(&inside));
+    }
+    runs("block:c", agent_in(&root));
     let ours = "session:stub/window:1".to_string();
 
     blocks(&[("block:x", "t2-implementer", "window:9")]);
-    assert_eq!(opened(Some(&[])), Ok(None), "another task's tab");
-    assert_eq!(opened(None), Ok(None));
+    assert_eq!(opened(&[]), Ok(None), "another task's tab");
 
     // A split of the agent's tab is still one tab.
     blocks(&[
         ("block:a", "t1-implementer", "window:1"),
         ("block:b", "t1-implementer", "window:1"),
     ]);
-    assert_eq!(opened(Some(&[])), Ok(Some(ours.clone())));
+    assert_eq!(opened(&[]), Ok(Some(ours.clone())));
     // It was there before, in the session it has moved from since.
-    assert_eq!(opened(Some(&["session:old/window:1"])), Ok(None));
-    let error = opened(None).expect_err("nobody knows what was there before");
-    assert!(error.contains("tsk cannot tell which rex tab"), "{error}");
+    assert_eq!(opened(&["session:old/window:1"]), Ok(None));
 
     blocks(&[
         ("block:a", "t1-implementer", "window:1"),
         ("block:c", "t1-implementer", "window:2"),
     ]);
-    assert_eq!(
-        opened(Some(&["session:stub/window:2"])),
-        Ok(Some(ours)),
-        "the other board's stays out of it"
+    assert_eq!(opened(&[]), Ok(Some(ours)), "the one in the worktree");
+    let theirs = "whether the interrupted launch opened the rex tab labelled t1-implementer \
+                  (session:stub/window:2)";
+    // Ours is closed, and another board's opened since; or Rex does not say where it runs.
+    blocks(&[("block:c", "t1-implementer", "window:2")]);
+    let nowhere = serde_json::json!({"foreground": {"pid": 5, "name": "login"}});
+    for process in [agent_in(&root), nowhere] {
+        runs("block:c", process);
+        let error = opened(&[]).expect_err("not known to be ours");
+        assert!(error.contains(theirs), "{error}");
+        assert_eq!(opened(&["session:stub/window:2"]), Ok(None));
+    }
+    // Its agent ended: there is none to find.
+    runs("block:c", serde_json::json!({"last_exit": {"code": 1}}));
+    assert_eq!(opened(&[]), Ok(None));
+    // Rex names a login wrapper first, and the agent it started after it.
+    let login = serde_json::json!({"pid": 3, "name": "login"});
+    let agent = serde_json::json!({"pid": 5, "name": "claude", "cwd": worktree});
+    runs(
+        "block:c",
+        serde_json::json!({"foreground": login, "child": agent}),
     );
-    let error = opened(Some(&[])).expect_err("two new ones");
+    assert_eq!(opened(&[]), Ok(Some("session:stub/window:2".into())));
+
+    blocks(&[
+        ("block:a", "t1-implementer", "window:1"),
+        ("block:c", "t1-implementer", "window:2"),
+    ]);
+    let error = opened(&[]).expect_err("two in the worktree");
     assert!(
         error.contains("(session:stub/window:1, session:stub/window:2)"),
         "{error}"
@@ -2863,7 +2909,7 @@ fn the_tab_an_interrupted_launch_opened_is_new_and_the_only_one() {
         r#"{"blocks":[{"block_id":"block:a","label":"t1-implementer"}]}"#,
     )
     .expect("blocks");
-    let error = opened(Some(&[])).expect_err("a tab without an id");
+    let error = opened(&[]).expect_err("a tab without an id");
     assert!(error.contains("no readable tab"), "{error}");
     fs::remove_dir_all(root).expect("cleanup");
 }

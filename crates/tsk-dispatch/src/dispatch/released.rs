@@ -11,7 +11,7 @@ use crate::store::{StoreError, TaskStore};
 
 use super::{
     batch::LaunchBatch,
-    check::{check_task, check_with_host, status_touched, EligibleDispatch},
+    check::{check_task, check_with_host, status_touched, EligibleDispatch, ReleasedTurn},
     launch::{launch_with_host, Launched, RESTORED_LAUNCH_KEPT},
     naming::ensure_platform_supported,
     record::{record_launch, save_recording},
@@ -197,7 +197,7 @@ pub fn launch_released_with_host(
             ))),
             None => profiles.clone().and_then(|profiles| {
                 let mut job = check_with_host(local, launch.id, &profiles, false, host_kind, host)?;
-                job.waits_for_turn = TURN;
+                job.released = launch.turn();
                 let launched = launch_with_host(&job, None, host)?;
                 Ok((job, launched))
             }),
@@ -222,6 +222,15 @@ pub struct ReleasedLaunch {
     pub assignee: String,
     /// The task as the save that started it left it.
     started: Task,
+}
+
+impl ReleasedLaunch {
+    fn turn(&self) -> Option<Box<ReleasedTurn>> {
+        Some(Box::new(ReleasedTurn {
+            wait: TURN,
+            started: self.started.clone(),
+        }))
+    }
 }
 
 /// How a released launch went: what launched, or why nothing did.
@@ -328,7 +337,7 @@ pub fn begin_released_launches(
                 .and_then(|profiles| check_task(state, launch.id, &profiles, host_kind));
             match checked {
                 Ok(mut job) => {
-                    job.waits_for_turn = TURN;
+                    job.released = launch.turn();
                     launches.push(launch);
                     jobs.push(job);
                 }

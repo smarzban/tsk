@@ -93,6 +93,7 @@ When tsk stops in the middle of a launch, such as when its terminal closes, the 
 - For up to half a minute the stopped launch may still be finishing. The dispatch then refuses and asks you to try again.
 - To drop what it left instead, run [`tsk clean T12`](/docs/cli/#clean). The task then has a cleaned dispatch, so [relaunch](#relaunch) it to start over.
 - Pick it up from the same host, Herdr or Rex. The other one refuses.
+- In Rex, tsk records the agent only when Rex shows it running in the task's worktree. Otherwise it names the tab: close it if it is the task's, then dispatch again.
 
 ### What a start does
 
