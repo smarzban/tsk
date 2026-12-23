@@ -87,15 +87,17 @@ pub fn run_with_tty_stdin_and_piped_output(
 
 pub struct Session {
     child: Child,
-    tty: File,
+    tty: Option<File>,
     root: PathBuf,
 }
 
 impl Drop for Session {
     fn drop(&mut self) {
         let _ = self.child.kill();
-        let mut drain = [0; 8192];
-        while matches!(self.tty.read(&mut drain), Ok(n) if n > 0) {}
+        // Close the PTY master before waiting: on macOS, a killed session leader closing
+        // its PTY slave can block in kernel ttydrain() while the master stays open with
+        // unread output, deadlocking `child.wait()`.
+        drop(self.tty.take());
         let _ = self.child.wait();
         let _ = fs::remove_dir_all(&self.root);
     }
@@ -174,7 +176,15 @@ impl Session {
                 -1
             );
         }
-        Session { child, tty, root }
+        Session {
+            child,
+            tty: Some(tty),
+            root,
+        }
+    }
+
+    fn tty(&mut self) -> &mut File {
+        self.tty.as_mut().expect("session tty open")
     }
 
     /// Read the terminal until `needle` paints, panicking with the output after a minute: a
@@ -184,7 +194,7 @@ impl Session {
         let mut out = String::new();
         while Instant::now() < deadline {
             let mut bytes = [0; 8192];
-            if let Ok(n) = self.tty.read(&mut bytes) {
+            if let Ok(n) = self.tty().read(&mut bytes) {
                 out.push_str(&String::from_utf8_lossy(&bytes[..n]));
             }
             if out.contains(needle) {
@@ -196,7 +206,7 @@ impl Session {
     }
 
     pub fn send(&mut self, bytes: &[u8]) {
-        self.tty.write_all(bytes).unwrap();
+        self.tty().write_all(bytes).unwrap();
     }
 
     /// Drain output until the child exits, panicking after `timeout`.
@@ -204,7 +214,7 @@ impl Session {
         let deadline = Instant::now() + timeout;
         loop {
             let mut drain = [0; 8192];
-            let _ = self.tty.read(&mut drain);
+            let _ = self.tty().read(&mut drain);
             if let Some(status) = self.child.try_wait().unwrap() {
                 return status;
             }
