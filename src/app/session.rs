@@ -1340,6 +1340,12 @@ mod tests {
             format!("check\n{}", text(2, 5)),
             "from the middle of a repeated line"
         );
+
+        let neighbours = "first\nsame\nsame\nsame\nlast";
+        let mut h = Harness::page("neighbours", neighbours, 80, 24);
+        let top = h.find("first");
+        let end = Position::new(40, top.y + 4);
+        assert_eq!(h.drag(top, end, 0), neighbours, "one right after another");
     }
 
     #[test]
@@ -1931,14 +1937,17 @@ mod tests {
         assert_eq!(h.session.model.edit_buffer(), "the page two");
     }
 
+    /// Its name, what breaks the store file, and how the status row's line about it starts.
+    type StoreFault = (&'static str, fn(&std::path::Path), &'static str);
+
     /// What can happen to the store file under an open board, and the line that says so.
-    fn store_faults() -> Vec<(&'static str, fn(&std::path::Path), &'static str)> {
+    fn store_faults() -> Vec<StoreFault> {
         fn rewrite(file: &std::path::Path, change: impl Fn(&str) -> String) {
             let text = std::fs::read_to_string(file).expect("read");
             std::fs::write(file, change(&text)).expect("write");
         }
         #[allow(unused_mut)]
-        let mut faults: Vec<(&'static str, fn(&std::path::Path), &'static str)> = vec![
+        let mut faults: Vec<StoreFault> = vec![
             (
                 "torn",
                 |file| rewrite(file, |text| text[..text.len() / 2].to_string()),

@@ -1454,9 +1454,7 @@ mod tests {
             domain.archive_project(filed).expect("archive");
         }
         let state = root.join("state");
-        TaskStore::new(state.clone())
-            .save(&mut domain)
-            .expect("save");
+        TaskStore::new(state.clone()).save(&domain).expect("save");
 
         for (view, rows) in [(vec!["--all"], 40), (vec!["--all", "--archived"], 40)] {
             let args: Vec<String> = ["tsk", "list"]
