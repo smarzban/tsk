@@ -418,9 +418,14 @@ pub fn land_bulk_dispatch_with_host(
     for (job, outcome) in run.batch.take_landed() {
         match outcome {
             Ok(launch) => launched.push((job, launch)),
-            Err(error) => run
-                .failed
-                .push((format!("T{}", job.number), error.to_string())),
+            Err(error) => {
+                let reason = match &error {
+                    // Its own text names the CLI's flag.
+                    DispatchError::AlreadyDispatched(_) => bulk_dispatch_skip_reason(&error),
+                    error => error.to_string(),
+                };
+                run.failed.push((format!("T{}", job.number), reason));
+            }
         }
     }
     if !launched.is_empty() {

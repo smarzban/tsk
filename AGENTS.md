@@ -71,7 +71,7 @@ Do not add `crates/*/tests/` directories (`tests/cli_discovery.rs` keeps root ta
 | `src/guides.rs`, `src/announcements.rs`, `src/announcements/catalog.toml` | seeded notice tasks (kept in root so only full board open seeds them, and `parity-pty-smoke.py` reads them directly) |
 | `crates/tsk-domain/src/` | pure core: `domain/` (`after`, `artifact`, `block`, `due`, `events`, `index`, `task`, `thread`, `time_serde`, `undo`), `scope`, `context`, `text` (escaping, width, base64), `wrap` (the one wrap engine), `age`, `activity`, `queue` |
 | `crates/tsk-store/src/` | `store` (`tsk.json` format, migrations, trash), `fsperm`, `process`, `delivery`, `backup/`, `agents` (`config.toml` profiles), `update` (release check), `net` (shared HTTPS/PowerShell helpers), `worker_hub` |
-| `crates/tsk-dispatch/src/` | `dispatch.rs` + `dispatch/` (host seam, launch, launcher, naming, cleanup, `pr`, `review`, `rex`, `batch`, `released`, `reply`, `route`, `system/`), `git_base` |
+| `crates/tsk-dispatch/src/` | `dispatch.rs` + `dispatch/` (host seam, `claim`, launch, `record`, launcher, naming, cleanup, `pr`, `review`, `rex`, `batch`, `released`, `reply`, `route`, `system/`), `git_base` |
 | `crates/tsk-cli/src/` | `cli/` (headless verbs, `parser`, `router`, `presenter/`), `setup.rs` + `setup/` (`tsk setup herdr`, `tsk setup rex`, `rex.lua`), `setup_agent/` (skill install for `tsk-cli` and `tsk-coordinator`) |
 | `crates/tsk-tui-ui/src/` | `ui/` (`input/`, `mouse`, `render/`, `edit` re-exporting `tsk_domain::wrap`, `markdown`, `tier`, `board/` with `model/`, `apply/`, `draw/`, cards, commands, selector), `capture`, `save_recovery` |
 | `scripts/open-board.sh`, `scripts/open-capture.sh`, `scripts/*.ps1` | Herdr launchers for a source checkout's `herdr plugin link .`; `tsk setup herdr` registers the native flags instead |
@@ -301,6 +301,8 @@ migration or design work they imply. What the behaviour *is* lives in the docs
   launching off the event loop) or `save_releasing_with_host` and its CLI twin, which decide
   the release under the save's lock on the merged state, never a stale copy. The done and
   every released start share one save and one undo entry.
+- The host is asked about released tasks after that save (`PlannedRelease::ask_host`), never under
+  the store lock: the answer changes the message, not what was saved.
 - A released assigned task's agent launches after that save; a failed launch puts the task
   back to ready unless its status changed meanwhile. Quit waits for the launches. The
   mechanism is in the doc comments of `crates/tsk-dispatch/src/dispatch/released.rs`.
@@ -316,6 +318,11 @@ migration or design work they imply. What the behaviour *is* lives in the docs
   `TaskScope::Global` internally. Do not rename either without a store migration.
 - Existing task scopes never move when scope resolution rules change.
 - Archive is a flag, never a move: archived tasks and projects stay in `tsk.json`.
+- A save drops a local task the disk no longer has only when it is unchanged here and was
+  numbered there (`drop_tasks_trashed_elsewhere`): another process moved it to trash. Unsaved
+  changes, restored deletes, and new tasks stay.
+- An agent's hand-back (`block`, `review`, and their edits) pushes no undo entry, with artifacts
+  or without: it would take over the person's `ctrl+u` and let their last delete go to trash.
 - Store format is versioned (`STORE_FORMAT_VERSION`). Any schema change bumps it and adds
   a `vN → vN+1` step to `MIGRATIONS` in `crates/tsk-store/src/store.rs`. `deny_unknown_fields` stays on
   `Task` and `DomainState` so an older binary refuses a newer file instead of dropping
@@ -416,6 +423,13 @@ migration or design work they imply. What the behaviour *is* lives in the docs
   removal-mark files key on it). Every recorded-tab lookup goes through `rex::locate_window`,
   which follows a moved tab by window id; only a readable "no session holds it" reads as gone.
   `REX_BLOCK` wins over `REX_SESSION`, resolved to a session only when a tab opens.
+- A launch is recorded only through `dispatch::record_launch` inside `save_recording`: on the
+  merged state, under the save's lock, never on the copy it was checked with. A status, archive,
+  or delete made meanwhile stays.
+- A launch holds its task's lock in `launching/` from before it creates anything until its record
+  is saved, and notes each step there first. A note nobody holds is an interrupted launch: the
+  next dispatch or `tsk clean` picks it up. Clear a claim only once the record is saved or
+  nothing is left to pick up (`crates/tsk-dispatch/src/dispatch/claim.rs`).
 - Dispatch sets `started` in the same save as the record; a failed launch leaves the task
   unstarted. Only a single-task start that dispatched is undoable (`UndoEntry::Start`:
   status only, the agent keeps running).

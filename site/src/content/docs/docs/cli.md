@@ -528,6 +528,7 @@ tsk status T12 done --merge
 - A task has one open block. Running the command again edits it, replacing only the fields given.
 - `blocked` with no flags opens a block with no reason.
 - Leaving `blocked` by any route closes the block into `past_blocks`.
+- Blocking from the CLI, with or without artifacts, adds no undo step: `ctrl+u` on the board still reverses the last change before it.
 - `me` and your [configured name](/docs/storage/#board-defaults) also mean you, on a block and a review.
 - A block on you shows under NEEDS YOU. One on another task stays IN MOTION until that task is done or gone, then needs you. One on anything else stays IN MOTION ([sections](/docs/board/#sections-and-status)).
 
@@ -552,6 +553,7 @@ tsk status T12 blocked --why "Which database?" --option postgres --option sqlite
 - Mark a check with [`tsk checks`](#checks).
 - `--artifact` adds to the round's artifacts and never replaces them. A target already on the task stays where it is. One refused target refuses the whole command.
 - Leaving `review` closes the round into `past_reviews`. The next review opens the next round.
+- Like a block, a review from the CLI adds no undo step.
 - A review on you shows under NEEDS YOU. One on an agent or on anything else stays IN MOTION.
 
 ```sh
@@ -727,11 +729,13 @@ tsk dispatch <task> --show-prompt [--base <branch>] [--state-dir <dir>]
 
 - Dispatch needs Herdr or Rex, a task in a project that is a Git repository, and an assignee with a profile in [`config.toml`](/docs/storage/#configuration).
 - The base is `--base`, else the task's base, else the repository's default branch. Never the branch you run the command in. [Base branch](/docs/dispatch/#base-branch).
-- A dispatched task refuses with `already-dispatched`. Use `--again` to relaunch on purpose.
+- A dispatched task refuses with `already-dispatched`. Use `--again` to relaunch on purpose. A task whose agent is launching right now refuses with the same code.
+- After a launch that stopped halfway, dispatch the task again: tsk [picks it up](/docs/dispatch/#interrupted-launches).
+- A status set while the agent launches stays, and a warning says so. `--json` prints that status.
 - A task dispatched in the other host (Herdr or Rex) refuses `--again` with `other-host` until its dispatch is cleaned. Relaunch it from that host.
 - Output is `dispatched T12 to @claude in <worktree>`.
 - A refusal changes nothing. A launch that fails removes what it created ([Dispatch](/docs/dispatch/#dispatch)).
-- Exit 3 after a launch means its record was not saved. tsk takes the launch back and prints `launch undone` or names what stayed. If it says `the agent may still run`, check Herdr (`herdr agent get t12-claude`) or the Rex tab `t12-claude`, and read the task before retrying. The same holds for `tsk status T12 started`.
+- Exit 3 after a launch means its record was not saved. tsk takes the launch back and prints `launch undone` or names what stayed. If it says `the agent may still run`, look for it in Herdr (`herdr agent get t12-claude`) or in the Rex tab `t12-claude`. The next `tsk dispatch T12` records that agent instead of starting a second one. The same holds for `tsk status T12 started`.
 - On Windows dispatch is a preview ([Windows](/docs/dispatch/#windows-preview)).
 
 **Refusals:** codes and exits in the [exit contract](#exit-contract).
@@ -779,6 +783,7 @@ tsk clean <task> [--merge] [--json] [--compact] [--state-dir <dir>]
 - A dispatch made in the other host (Herdr or Rex) refuses with `other-host`. Clean it up from that host.
 - The branch is deleted only when it is merged into the recorded base. With `gh`, a pull request merged at the branch tip counts too. Otherwise the branch stays and the output says why.
 - A worktree already gone counts as cleaned.
+- What an [interrupted launch](/docs/dispatch/#interrupted-launches) left is cleaned like any dispatch.
 - The task keeps its dispatch record, marked `cleaned`.
 - What counts as merged, and what stays: [complete and clean up](/docs/dispatch/#complete-and-clean-up).
 
@@ -1086,7 +1091,7 @@ A refusal prints `tsk <command>: <code>: <message>` on stderr, such as `tsk stat
 | `add` | `empty-title`, `invalid-title`, `unknown-project`, `project-archived`, `unknown-base`, `invalid-due`, `invalid-after`, `empty-step-text`, `invalid-step-text`; in a plan also `invalid-item`, `invalid-ref`, `invalid-thread`, `invalid-assignee` |
 | `list`, `watch` | `unknown-project` |
 | `status` | `unknown-task`, `soft-deleted-task`, `text-too-long`, `invalid-blocker`; with `--artifact` also `invalid-artifact`, `artifact-too-long` |
-| `status … started` | `after-not-done`, `agent-gone`, `would-dispatch` (several tasks, or `--reply`); with `--reply` also `not-blocked`, `empty-reply`; and the `dispatch` codes `other-host`, `needs-git-project`, `unknown-agent`, `agent-config`, `unknown-base`, `no-default-base`, `host-failed`, `unsafe-state-dir`; on Windows `unsupported-platform` |
+| `status … started` | `after-not-done`, `agent-gone`, `would-dispatch` (several tasks, or `--reply`); with `--reply` also `not-blocked`, `empty-reply`; and the `dispatch` codes `already-dispatched`, `other-host`, `needs-git-project`, `unknown-agent`, `agent-config`, `unknown-base`, `no-default-base`, `host-failed`, `unsafe-state-dir`; on Windows `unsupported-platform` |
 | `status … done --clean` | The `clean` codes except `not-dispatched` and `already-cleaned` |
 | `status … done --merge` | Every `clean` code, with `--merge` |
 | `edit` | `unknown-task`, `soft-deleted-task`, `empty-title`, `invalid-title`, `unknown-base`, `invalid-due`, `invalid-after`, `after-loop`; with `--on` also `not-blocked`, `invalid-blocker`, `text-too-long` |

@@ -90,6 +90,7 @@ fn a_done_dispatches_an_assigned_released_task_and_undo_keeps_its_agent() {
         task.dispatch.is_some(),
         "dispatch recorded right after the done"
     );
+    assert_no_launch_noted(&temp);
     assert_eq!(
         model.message(),
         Some(format!("T{second} dispatched to @builder · T{first} done").as_str())

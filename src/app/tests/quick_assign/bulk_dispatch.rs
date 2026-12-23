@@ -1541,7 +1541,8 @@ fn launches_never_overwrite_a_dispatch_made_meanwhile() {
         1,
         "the recheck at y drops it"
     );
-    // And the first one while its launch is in flight.
+    // And the first one while its launch is in flight, by a tsk too old to claim it first.
+    host.land_next();
     let mut other = temp.store.load().expect("load");
     other
         .record_dispatch(ids[0], earlier_dispatch())
@@ -1549,7 +1550,6 @@ fn launches_never_overwrite_a_dispatch_made_meanwhile() {
     temp.store
         .reload_merge_save(&mut other)
         .expect("save elsewhere");
-    host.land_next();
     land(&temp, &mut domain, &mut model, &mut recovery, &mut names);
 
     for id in &ids {
@@ -1570,6 +1570,50 @@ fn launches_never_overwrite_a_dispatch_made_meanwhile() {
         "{message}"
     );
     assert!(names.is_empty());
+}
+
+/// Tasks wait in the batch until their turn. One dispatched elsewhere by then, or being launched
+/// there right now, gets no second agent.
+#[test]
+fn a_waiting_launch_never_starts_on_a_task_another_process_has() {
+    let (temp, mut domain, mut model, ids) = two_marked("bulk-waiting");
+    let mut host = deferred(&temp);
+    let mut recovery = SaveRecovery::new();
+    let mut names = Vec::new();
+    for intent in [BoardIntent::PrimaryVerb, BoardIntent::ConfirmDispatch] {
+        step(
+            &temp,
+            &mut domain,
+            &mut model,
+            intent,
+            &mut recovery,
+            &mut host,
+            &mut names,
+        );
+    }
+    let mut other = temp.store.load().expect("load");
+    other
+        .record_dispatch(ids[0], earlier_dispatch())
+        .expect("dispatch elsewhere");
+    temp.store
+        .reload_merge_save(&mut other)
+        .expect("save elsewhere");
+    let (claim, _) = dispatch::LaunchClaim::take(temp.store.path(), ids[1]).expect("claim");
+    host.land_next();
+    host.land_next();
+    land(&temp, &mut domain, &mut model, &mut recovery, &mut names);
+    drop(claim);
+
+    assert_eq!((host.inner.launched, host.inner.ran), (0, 0));
+    assert_eq!(saved(&temp, ids[1]).dispatch, None);
+    let (one, two) = (number(&domain, ids[0]), number(&domain, ids[1]));
+    let message = model.message().expect("outcome");
+    assert!(
+        message.contains(&format!(
+            "{one} failed: already dispatched (use dispatch again)"
+        )) && message.contains(&format!("{two} failed: already being dispatched")),
+        "{message}"
+    );
 }
 
 /// A task the human marked done while its launch was in flight gets the record but

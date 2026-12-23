@@ -3992,6 +3992,39 @@ fn a_dispatch_killed_midway_is_picked_up_by_the_next() {
     }
 }
 
+/// Git locks a worktree while it creates it, and goes on after tsk was killed. Half a checkout is
+/// no place for an agent.
+#[cfg(unix)]
+#[test]
+fn a_dispatch_waits_for_a_worktree_git_is_still_creating() {
+    let rex = [("REX_SESSION", "session:mine")];
+    let repo = CleanupRepo::new();
+    let state = saved_dispatch(&repo);
+    assigned_task(&repo, &state, &[]);
+    let (bin, tabs) = launch_shims(&repo, KILL_ONCE, "");
+    let dispatch = || tsk_with_path(&state, &bin, &rex, &["dispatch", "T2"]);
+    assert_eq!(dispatch().code, None, "killed");
+    let listed = repo.git(&["worktree", "list", "--porcelain"]);
+    let made = listed
+        .split("\n\n")
+        .find(|worktree| worktree.contains("branch refs/heads/tsk/t2-"))
+        .and_then(|worktree| worktree.lines().next()?.strip_prefix("worktree "))
+        .expect("the worktree it made");
+    repo.git(&["worktree", "lock", "--reason", "initializing", made]);
+
+    let waits = dispatch();
+    assert_eq!(waits.code, Some(1), "{waits:?}");
+    assert!(
+        waits.stderr.contains("host-failed: git is still creating "),
+        "{waits:?}"
+    );
+    assert!(!tabs.exists(), "no agent");
+    repo.git(&["worktree", "unlock", made]);
+    let done = dispatch();
+    assert_eq!(done.code, Some(0), "{done:?}");
+    assert_eq!(worktrees_of_t2(&repo), 1);
+}
+
 /// Two dispatches of one task overlap: the first is still opening its agent's tab.
 #[cfg(unix)]
 #[test]

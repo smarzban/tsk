@@ -66,7 +66,7 @@ On the board, the launch runs in the background and the status row reads `dispat
 
 If the launch fails, the task stays unstarted with no dispatch, and the status row says why. tsk removes the worktree, workspace, and new branch that launch created. A worktree with changes stays, but its workspace or tab still closes. The message names anything left. A started task with a live dispatch shows `◉` instead of `●`.
 
-If Rex answers without naming the tab it opened, the worktree and branch stay, since the agent may run there. Check the session before you dispatch again.
+If Rex answers without naming the tab it opened, the worktree and branch stay, since the agent may run there. The next dispatch looks for that tab first.
 
 The agent's instructions come from the most specific `prompt` (profile, project, or `[dispatch]`), or the default prompt.
 
@@ -77,6 +77,20 @@ Any `prompt_append` lines from `[dispatch]`, the project, and the profile stack 
 ```text
 start undone · T12 back to ready · @claude kept running
 ```
+
+### Interrupted launches
+
+A task is launched once at a time: while one launch runs, another dispatch of the same task refuses, from any terminal. When tsk stops in the middle of a launch, such as when its terminal closes, the task shows no dispatch. Dispatch it again:
+
+| The stopped launch left | The next dispatch |
+| --- | --- |
+| Nothing | Starts over |
+| A worktree | Launches the agent in it |
+| A worktree and a started agent | Records both and launches nothing. If the agent is gone, [relaunch](#relaunch) it |
+
+- For a few seconds the stopped launch may still be finishing. The dispatch then refuses and asks you to try again.
+- To drop what it left instead, run [`tsk clean T12`](/docs/cli/#clean).
+- Pick it up from the same host, Herdr or Rex. The other one refuses.
 
 ### What a start does
 

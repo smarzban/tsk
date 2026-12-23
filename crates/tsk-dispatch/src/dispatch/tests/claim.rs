@@ -324,6 +324,28 @@ fn an_interrupted_relaunch_is_asked_again_in_the_workspace_it_opened() {
     assert_eq!(board.saved(0).dispatch, Some(result.record));
 }
 
+/// Rex cannot see a Herdr workspace, nor say whether an agent runs there.
+#[test]
+fn an_interrupted_launch_is_picked_up_from_its_own_host_only() {
+    for stopped in [killed_while_creating, killed_after_the_launch_line] {
+        let board = Board::new(1);
+        stopped(&board);
+        an_hour_later(&board);
+        let mut state = board.store.load().expect("load");
+        let (id, profiles) = (board.ids[0], &board.profiles);
+        let mut rex = host(&board);
+        let job = check_with_host(&state, id, profiles, false, HostKind::Rex, &mut rex)
+            .expect("nothing on the board says so");
+        let refused = dispatch_and_save(&board.store, &mut state, job, None, &mut rex);
+        assert_eq!(
+            refused,
+            Err(DispatchError::OtherHost(crate::domain::AgentHost::Herdr))
+        );
+        assert_eq!((rex.creates, rex.runs.len()), (0, 0));
+        assert!(note(&board).exists(), "Herdr can still pick it up");
+    }
+}
+
 /// The launch into an interrupted launch's worktree fails: that worktree is kept, and the next
 /// dispatch uses it.
 #[test]
