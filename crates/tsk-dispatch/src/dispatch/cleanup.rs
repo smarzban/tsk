@@ -11,7 +11,7 @@ use crate::domain::{AgentHost, Dispatch};
 
 use super::{
     route::other_host,
-    system::{git::CLEANUP_QUERY_TIMEOUT, WINDOWS_REMOVAL_TIMEOUT},
+    system::{git::CLEANUP_QUERY_TIMEOUT, REMOVAL_TIMEOUT},
 };
 
 pub use engine::{
@@ -346,7 +346,7 @@ impl CleanupError {
             }
             Self::RemovalTimedOut => format!(
                 "removal timed out after {} minutes (retry when the disk is less busy)",
-                WINDOWS_REMOVAL_TIMEOUT.as_secs() / 60
+                REMOVAL_TIMEOUT.as_secs() / 60
             ),
             Self::OtherHost(host) => other_host(*host, "clean it up"),
             Self::PartlyRemoved(reason) | Self::Host(reason) | Self::Store(reason) => {

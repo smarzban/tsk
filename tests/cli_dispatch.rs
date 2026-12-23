@@ -3287,3 +3287,607 @@ fn cli_dispatch_refuses_person_assignees_with_assignee_not_agent() {
     }
     fs::remove_dir_all(dir).expect("cleanup");
 }
+
+/// The real host, except that an agent writes `late.txt` right after cleanup inspected the
+/// worktree, the look at it before the removal can fail, and a Herdr removal is only recorded.
+struct WritesAfterInspection {
+    inner: tsk_tui::dispatch::SystemDispatchHost,
+    worktree: PathBuf,
+    last_look: Result<(), String>,
+    herdr_removals: usize,
+}
+
+impl DispatchHost for WritesAfterInspection {
+    fn is_git_repo(&mut self, project: &Path) -> Result<bool, String> {
+        self.inner.is_git_repo(project)
+    }
+    fn create_worktree(
+        &mut self,
+        project: &Path,
+        branch: &str,
+        base: Option<&str>,
+        label: &str,
+    ) -> Result<CreatedWorktree, String> {
+        self.inner.create_worktree(project, branch, base, label)
+    }
+    fn root_pane(
+        &mut self,
+        workspace_id: &str,
+    ) -> Result<String, tsk_tui::dispatch::RootPaneError> {
+        self.inner.root_pane(workspace_id)
+    }
+    fn run_in_pane(&mut self, pane_id: &str, command: &str) -> Result<(), String> {
+        self.inner.run_in_pane(pane_id, command)
+    }
+    fn platform(&self) -> tsk_tui::dispatch::HostPlatform {
+        tsk_tui::dispatch::HostPlatform::Unix
+    }
+    fn inspect_cleanup(
+        &mut self,
+        project: &Path,
+        dispatch: &tsk_tui::domain::Dispatch,
+        _: HostKind,
+    ) -> Result<CleanupInspection, String> {
+        let inspection = self
+            .inner
+            .inspect_cleanup(project, dispatch, HostKind::Standalone)?;
+        assert!(!inspection.dirty, "clean when it was inspected");
+        fs::write(self.worktree.join("late.txt"), "written late").unwrap();
+        Ok(CleanupInspection {
+            workspace_exists: true,
+            ..inspection
+        })
+    }
+    fn worktree_dirty(&mut self, worktree: &Path) -> Result<bool, String> {
+        self.last_look.clone()?;
+        self.inner.worktree_dirty(worktree)
+    }
+    fn remove_host_worktree(&mut self, _: &str) -> Result<(), String> {
+        self.herdr_removals += 1;
+        Ok(())
+    }
+}
+
+/// Herdr removes the checkout itself, and tsk cannot tell whether it would refuse new work.
+#[test]
+fn work_written_after_the_inspection_never_reaches_a_herdr_removal() {
+    use tsk_tui::dispatch::CleanupError;
+    // A look that cannot answer is no permission either.
+    for (last_look, refusal) in [
+        (Ok(()), CleanupError::DirtyWorktree),
+        (
+            Err("git timed out".to_string()),
+            CleanupError::Host("git timed out".into()),
+        ),
+    ] {
+        let repo = CleanupRepo::new();
+        let (mut state, id) = repo.state("base", None);
+        let mut host = WritesAfterInspection {
+            inner: tsk_tui::dispatch::SystemDispatchHost::in_state_dir(repo.root.join("state")),
+            worktree: repo.worktree.clone(),
+            last_look,
+            herdr_removals: 0,
+        };
+        assert_eq!(
+            tsk_tui::dispatch::clean_with_host(&mut state, id, HostKind::Herdr, &mut host),
+            Err(refusal)
+        );
+        assert_eq!(host.herdr_removals, 0, "Herdr was never asked to remove it");
+        assert_eq!(
+            fs::read_to_string(repo.worktree.join("late.txt")).unwrap(),
+            "written late"
+        );
+        assert!(!state.get(id).unwrap().dispatch.as_ref().unwrap().cleaned);
+    }
+}
+
+/// `tsk` as its own process outside any host, with `bin` first on PATH.
+#[cfg(unix)]
+fn tsk_with_path(state: &Path, bin: &Path, envs: &[(&str, &str)], args: &[&str]) -> CliRun {
+    let output = tsk_command(state, bin, envs, args)
+        .output()
+        .expect("run tsk");
+    CliRun {
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        code: output.status.code(),
+    }
+}
+
+#[cfg(unix)]
+fn tsk_command(
+    state: &Path,
+    bin: &Path,
+    envs: &[(&str, &str)],
+    args: &[&str],
+) -> std::process::Command {
+    let path = format!(
+        "{}:{}",
+        bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_tsk"));
+    command
+        .args(args)
+        .arg("--state-dir")
+        .arg(state)
+        .env_remove("HERDR_ENV")
+        .env_remove("REX_BLOCK")
+        .env_remove("REX_SESSION")
+        .env_remove("TSK_AGENT")
+        .env("PATH", path)
+        .env("TSK_NO_UPDATE_CHECK", "1")
+        .env(tsk_tui::git_base::STRETCH_DEADLINES_ENV, "1")
+        .envs(envs.iter().copied())
+        .stdin(std::process::Stdio::null());
+    command
+}
+
+#[cfg(unix)]
+#[derive(Debug)]
+struct CliRun {
+    stderr: String,
+    code: Option<i32>,
+}
+
+/// A `git` that runs `on_remove` for `git worktree remove`, and the real git for the rest.
+#[cfg(unix)]
+fn git_shim(repo: &CleanupRepo, on_remove: &str) -> PathBuf {
+    let real = std::env::split_paths(&std::env::var_os("PATH").expect("PATH"))
+        .map(|dir| dir.join("git"))
+        .find(|git| git.is_file())
+        .expect("git on PATH");
+    let bin = repo.root.join("bin");
+    fs::create_dir_all(&bin).expect("bin");
+    stub::write_stub(
+        &bin.join("git"),
+        format!(
+            "#!/bin/sh\nreal='{}'\nmark='{}'\nworktree='{}'\n\
+             case \" $* \" in *' worktree remove '*) {on_remove} ;; esac\n\
+             exec \"$real\" \"$@\"\n",
+            real.display(),
+            removal_mark(repo).display(),
+            repo.worktree.display(),
+        ),
+        0o755,
+    );
+    bin
+}
+
+#[cfg(unix)]
+fn wait_until(what: &str, done: impl Fn() -> bool) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !done() {
+        assert!(std::time::Instant::now() < deadline, "{what}");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+/// The dispatch `CleanupRepo` describes, saved where the binary reads it.
+#[cfg(unix)]
+fn saved_dispatch(repo: &CleanupRepo) -> PathBuf {
+    let (mut state, _) = repo.state("base", None);
+    let dir = repo.root.join("state");
+    TaskStore::new(&dir)
+        .reload_merge_save(&mut state)
+        .expect("save the dispatch");
+    dir
+}
+
+/// Git deletes ignored build output file by file, which takes longer than any query: five
+/// seconds used to stop it halfway. While it works, a mark says so.
+#[cfg(unix)]
+#[test]
+fn a_slow_worktree_removal_is_marked_and_finishes() {
+    let repo = CleanupRepo::new();
+    let state = saved_dispatch(&repo);
+    let bin = git_shim(
+        &repo,
+        "n=0; while [ ! -s \"$mark\" ]; do n=$((n+1)); [ $n -gt 100 ] && \
+         { echo 'no removal mark' >&2; exit 9; }; sleep 0.05; done; sleep 5.5",
+    );
+    let run = tsk_with_path(&state, &bin, &[], &["clean", "T1"]);
+    assert_eq!(run.code, Some(0), "{run:?}");
+    assert!(!repo.worktree.exists(), "{run:?}");
+    assert!(
+        !removal_mark(&repo).exists(),
+        "a finished removal is unmarked"
+    );
+}
+
+/// A removal git gave up halfway used to read as uncommitted changes, with no way forward.
+#[cfg(unix)]
+#[test]
+fn a_removal_git_stopped_halfway_says_how_to_finish_it() {
+    let repo = CleanupRepo::new();
+    repo.commit_files(&[("a.txt", "a"), ("b.txt", "b")]);
+    let state = saved_dispatch(&repo);
+    let bin = git_shim(
+        &repo,
+        "rm \"$worktree/a.txt\"; echo \"error: failed to delete '$worktree': Permission denied\" >&2; exit 255",
+    );
+    let halfway = tsk_with_path(&state, &bin, &[], &["clean", "T1"]);
+    assert_eq!(halfway.code, Some(1), "{halfway:?}");
+    assert!(
+        halfway.stderr.starts_with("tsk clean: partly-removed: ")
+            && halfway.stderr.contains("restore . and clean again")
+            && halfway.stderr.contains("Permission denied"),
+        "{halfway:?}"
+    );
+    assert!(removal_mark(&repo).exists());
+    // It stays that way, whichever git runs next, until the files are back.
+    let empty = repo.root.join("no-shim");
+    let again = tsk_with_path(&state, &empty, &[], &["clean", "T1"]);
+    assert!(
+        again.stderr.starts_with("tsk clean: partly-removed: "),
+        "{again:?}"
+    );
+    repo.in_worktree(&["restore", "."]);
+    let cleaned = tsk_with_path(&state, &empty, &[], &["clean", "T1"]);
+    assert_eq!(cleaned.code, Some(0), "{cleaned:?}");
+    assert!(!repo.worktree.exists() && !removal_mark(&repo).exists());
+}
+
+/// A cleanup card opened while git works finds every tracked file still there. The mark stays
+/// anyway: when git then stops halfway, with no tsk left to say so, the next cleanup can still
+/// tell its deletions from uncommitted work.
+#[cfg(unix)]
+#[test]
+fn a_look_at_a_running_removal_never_costs_it_its_mark() {
+    let repo = CleanupRepo::new();
+    repo.commit_files(&[("a.txt", "a")]);
+    let state = saved_dispatch(&repo);
+    let go = repo.root.join("go");
+    let bin = git_shim(
+        &repo,
+        &format!(
+            "n=0; while [ ! -e '{}' ]; do n=$((n+1)); [ $n -gt 600 ] && exit 9; sleep 0.05; done; \
+             rm \"$worktree/a.txt\"; exit 255",
+            go.display()
+        ),
+    );
+    let mut tsk = tsk_command(&state, &bin, &[], &["clean", "T1"])
+        .spawn()
+        .expect("run tsk");
+    wait_until("the removal never started", || removal_mark(&repo).exists());
+    let tasks = TaskStore::new(&state).load().expect("load");
+    let look = || {
+        tsk_tui::dispatch::inspect_cleanup_cached_with_host(
+            &tasks,
+            tasks.tasks()[0].id,
+            HostKind::Standalone,
+            &mut tsk_tui::dispatch::SystemDispatchHost::in_state_dir(&state),
+        )
+    };
+    look().expect("nothing is missing yet");
+    assert!(removal_mark(&repo).exists());
+
+    tsk.kill().expect("kill tsk");
+    tsk.wait().expect("tsk ended");
+    fs::write(&go, "").expect("let git go on");
+    wait_until("the look never told git's deletion from other work", || {
+        look().is_err_and(|refused| refused.code() == "partly-removed")
+    });
+}
+
+/// A mark vouches for deletions only while the git it names can still make them. Once that git
+/// is gone and left the worktree whole, the look that finds it clears it, and a file the agent
+/// deletes next is uncommitted work rather than something to restore.
+#[test]
+fn a_mark_on_a_whole_worktree_lasts_only_while_its_git_runs() {
+    let minutes = |minutes: u64| std::time::Duration::from_secs(minutes * 60);
+    let mut ended = std::process::Command::new("git")
+        .arg("--version")
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .expect("git");
+    // Kept until the end: on Windows the handle keeps the id from being given out again.
+    let (own, gone) = (std::process::id(), ended.id());
+    ended.wait().expect("git ended");
+    let started = "git worktree remove started\n";
+    for (label, content, age, kept) in [
+        ("git runs", format!("{started}{own}\n"), minutes(0), true),
+        ("git ended", format!("{started}{gone}\n"), minutes(0), false),
+        (
+            "past any removal's deadline",
+            format!("{started}{own}\n"),
+            minutes(20),
+            false,
+        ),
+        ("no process id", started.to_string(), minutes(0), false),
+        ("process id 0", format!("{started}0\n"), minutes(0), false),
+        ("not a mark", format!("{started}soon\n"), minutes(0), false),
+    ] {
+        let repo = CleanupRepo::new();
+        repo.commit_files(&[("a.txt", "a")]);
+        let (state, id) = repo.state("base", None);
+        let mark = removal_mark(&repo);
+        fs::create_dir_all(mark.parent().unwrap()).unwrap();
+        fs::write(&mark, content).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&mark)
+            .and_then(|file| file.set_modified(std::time::SystemTime::now() - age))
+            .expect("age");
+        let look = || {
+            tsk_tui::dispatch::inspect_cleanup_cached_with_host(
+                &state,
+                id,
+                HostKind::Standalone,
+                &mut tsk_tui::dispatch::SystemDispatchHost::in_state_dir(repo.root.join("state")),
+            )
+        };
+        assert!(!look().expect(label).inspection.dirty, "{label}");
+        assert_eq!(mark.exists(), kept, "{label}");
+
+        fs::remove_file(repo.worktree.join("a.txt")).unwrap();
+        if kept {
+            // No advice to restore the files while git still deletes them.
+            let refused = look().expect_err(label);
+            assert_eq!(refused.code(), "host-failed", "{label}");
+            assert!(
+                refused.to_string().contains("git is still removing"),
+                "{label}: {refused}"
+            );
+            assert!(mark.exists(), "{label}");
+        } else {
+            assert!(look().expect(label).inspection.dirty, "{label}");
+        }
+    }
+}
+
+/// Git can delete a file and end while a look is under way: the look saw the worktree whole,
+/// yet the mark must stay to explain the deletion to the next one.
+#[cfg(unix)]
+#[test]
+fn a_removal_that_ends_during_a_look_keeps_its_mark() {
+    let repo = CleanupRepo::new();
+    repo.commit_files(&[("a.txt", "a")]);
+    let state = saved_dispatch(&repo);
+    // Stands in for the removing git. Not a child of this test, so once killed it is gone
+    // rather than waiting to be reaped.
+    let removing = std::process::Command::new("sh")
+        .args(["-c", "sleep 60 >/dev/null 2>&1 & echo $!"])
+        .output()
+        .expect("sh");
+    let removing = String::from_utf8(removing.stdout).expect("utf-8");
+    let removing = removing.trim();
+    fs::create_dir_all(removal_mark(&repo).parent().unwrap()).unwrap();
+    fs::write(
+        removal_mark(&repo),
+        format!("git worktree remove started\n{removing}\n"),
+    )
+    .unwrap();
+    // The look's own `git status` answers first; then the removal deletes the file and ends.
+    let bin = git_shim(
+        &repo,
+        &format!(
+            "exit 9 ;; *' status '*) \"$real\" \"$@\"; code=$?; rm -f \"$worktree/a.txt\"; \
+             kill {removing} 2>/dev/null; while kill -0 {removing} 2>/dev/null; do sleep 0.02; done; \
+             exit $code"
+        ),
+    );
+    tsk_with_path(&state, &bin, &[], &["clean", "T1"]);
+    assert!(!repo.worktree.join("a.txt").exists());
+    let next = tsk_with_path(&state, &repo.root.join("no-shim"), &[], &["clean", "T1"]);
+    assert!(
+        next.stderr.starts_with("tsk clean: partly-removed: "),
+        "{next:?}"
+    );
+}
+
+/// tsk tells git's refusals apart by their text, so git answers in English in every locale. In
+/// another language, a file the agent deleted would read as one git deleted, and the advice
+/// would be to bring it back.
+#[cfg(unix)]
+#[test]
+fn a_deletion_the_agent_made_is_uncommitted_work_in_every_locale() {
+    let repo = CleanupRepo::new();
+    repo.commit_files(&[("a.txt", "a")]);
+    let state = saved_dispatch(&repo);
+    let bin = git_shim(
+        &repo,
+        "rm \"$worktree/a.txt\"; [ \"$LC_ALL\" = C ] || \
+         { echo 'fatal: enthaelt geaenderte oder nicht versionierte Dateien' >&2; exit 128; }",
+    );
+    let german = [("LC_ALL", "de_DE.UTF-8"), ("LANG", "de_DE.UTF-8")];
+    let run = tsk_with_path(&state, &bin, &german, &["clean", "T1"]);
+    assert!(
+        run.stderr.starts_with("tsk clean: dirty-worktree: "),
+        "{run:?}"
+    );
+    assert!(!removal_mark(&repo).exists());
+}
+
+/// tsk can end while git still deletes (a killed terminal, a quit that waited long enough):
+/// git finishes on its own, and the next cleanup records it.
+#[cfg(unix)]
+#[test]
+fn a_removal_outlives_the_tsk_that_started_it() {
+    let repo = CleanupRepo::new();
+    let state = saved_dispatch(&repo);
+    let go = repo.root.join("go");
+    let bin = git_shim(
+        &repo,
+        &format!(
+            "n=0; while [ ! -e '{}' ]; do n=$((n+1)); [ $n -gt 600 ] && exit 9; sleep 0.05; done",
+            go.display()
+        ),
+    );
+    let mut tsk = tsk_command(&state, &bin, &[], &["clean", "T1"])
+        .spawn()
+        .expect("run tsk");
+    wait_until("the removal never started", || removal_mark(&repo).exists());
+    tsk.kill().expect("kill tsk");
+    tsk.wait().expect("tsk ended");
+    assert!(repo.worktree.exists());
+
+    fs::write(&go, "").expect("let git go on");
+    wait_until("git stopped with tsk", || !repo.worktree.exists());
+    let next = tsk_with_path(&state, &repo.root.join("no-shim"), &[], &["clean", "T1"]);
+    assert_eq!(next.code, Some(0), "{next:?}");
+}
+
+/// What an agent wrote after the inspection is uncommitted work to git's own check too, and
+/// nothing was deleted, so no mark stays to call it a partial removal later.
+#[cfg(unix)]
+#[test]
+fn work_written_just_before_git_removes_the_worktree_is_kept() {
+    let repo = CleanupRepo::new();
+    let state = saved_dispatch(&repo);
+    let bin = git_shim(&repo, "echo late > \"$worktree/late.txt\"");
+    let run = tsk_with_path(&state, &bin, &[], &["clean", "T1"]);
+    assert_eq!(run.code, Some(1), "{run:?}");
+    assert!(
+        run.stderr.starts_with("tsk clean: dirty-worktree: "),
+        "{run:?}"
+    );
+    assert!(repo.worktree.join("late.txt").exists() && !removal_mark(&repo).exists());
+}
+
+/// A failure that deleted nothing is git's own refusal, in its words, and leaves no mark. Only
+/// on Windows does "permission denied" mean that something holds a file open.
+#[cfg(unix)]
+#[test]
+fn a_removal_git_refuses_outright_keeps_its_reason() {
+    let repo = CleanupRepo::new();
+    let state = saved_dispatch(&repo);
+    let bin = git_shim(
+        &repo,
+        "echo \"error: failed to delete '$worktree': Permission denied\" >&2; exit 255",
+    );
+    let denied = tsk_with_path(&state, &bin, &[], &["clean", "T1"]);
+    assert_eq!(denied.code, Some(1), "{denied:?}");
+    assert!(
+        denied.stderr.starts_with("tsk clean: host-failed: ")
+            && denied.stderr.contains("Permission denied"),
+        "{denied:?}"
+    );
+    assert!(repo.worktree.exists() && !removal_mark(&repo).exists());
+
+    repo.git(&["worktree", "lock", repo.worktree.to_str().unwrap()]);
+    let run = tsk_with_path(&state, &repo.root.join("no-shim"), &[], &["clean", "T1"]);
+    assert_eq!(run.code, Some(1), "{run:?}");
+    assert!(
+        run.stderr.starts_with("tsk clean: host-failed: ") && run.stderr.contains("locked"),
+        "{run:?}"
+    );
+    assert!(repo.worktree.exists() && !removal_mark(&repo).exists());
+}
+
+/// A task in `repo`'s project for the `implementer` profile, saved in `state`.
+#[cfg(unix)]
+fn assigned_task(repo: &CleanupRepo, state: &Path, after: &[u64]) {
+    fs::write(
+        state.join("config.toml"),
+        "[agent.implementer]\ncommand = [\"true\"]\n",
+    )
+    .expect("profiles");
+    let store = TaskStore::new(state);
+    let mut tasks = store.load().expect("load");
+    let id = tasks
+        .create_assigned(
+            "for the agent",
+            None,
+            TaskScope::Project {
+                path: repo.project.to_string_lossy().into(),
+            },
+            ProvenanceOrigin::Manual,
+            None,
+            Some("implementer".into()),
+        )
+        .expect("task");
+    tasks.set_base(id, Some("main".into())).expect("base");
+    tasks.set_after_on_create(id, after).expect("after");
+    tasks.set_status(id, HumanStatus::Ready).expect("ready");
+    store.reload_merge_save(&mut tasks).expect("save");
+}
+
+/// A `rex` on PATH that opens tabs, running `on_open` first.
+#[cfg(unix)]
+fn rex_shim(repo: &CleanupRepo, on_open: &str) -> PathBuf {
+    let bin = repo.root.join("bin");
+    fs::create_dir_all(&bin).expect("bin");
+    stub::write_stub(
+        &bin.join("rex"),
+        format!(
+            "#!/bin/sh\ncase \"$1 $2 $3\" in\n\
+             'api call session.new_window') {on_open}\n\
+             printf '%s' '{{\"window_id\":\"window:w\",\"block_ids\":[\"block:b\"],\"revision\":1}}' ;;\n\
+             *) printf '{{}}' ;;\nesac\n"
+        ),
+        0o755,
+    );
+    bin
+}
+
+/// `done --clean` has two things to say when the cleanup refuses too: an agent runs with no
+/// record of it, and the worktree stayed.
+#[cfg(unix)]
+#[test]
+fn done_with_clean_keeps_a_lost_record_warning_beside_a_cleanup_refusal() {
+    let repo = CleanupRepo::new();
+    let state = saved_dispatch(&repo);
+    assigned_task(&repo, &state, &[1]);
+    // The tab opens, and a restore lands before its record does.
+    let bin = rex_shim(
+        &repo,
+        &format!(
+            "printf restored > '{}/tsk.json.restore-token'",
+            state.display()
+        ),
+    );
+    let run = tsk_with_path(
+        &state,
+        &bin,
+        &[("REX_SESSION", "session:mine")],
+        &["status", "T1", "done", "--clean"],
+    );
+    assert_eq!(run.code, Some(1), "{run:?}");
+    assert!(
+        run.stderr.contains("tsk status: other-host: "),
+        "the cleanup refusal: {run:?}"
+    );
+    assert!(
+        run.stderr
+            .contains("T2's agent @implementer is running but its record did not save"),
+        "the lost record: {run:?}"
+    );
+}
+
+/// Git names a hook's repository to everything the hook runs, and that beats `git -C`: an
+/// agent's `tsk dispatch` or `tsk clean --merge` there still acts on the task's project.
+#[cfg(unix)]
+#[test]
+fn dispatch_and_merge_from_another_repositorys_hook_act_on_the_project() {
+    let repo = CleanupRepo::new();
+    let state = saved_dispatch(&repo);
+    assigned_task(&repo, &state, &[]);
+    let hook = CleanupRepo::new();
+    let hook_dir = hook.project.join(".git");
+    let hook_env = ("GIT_DIR", hook_dir.to_str().expect("utf-8"));
+
+    let bin = rex_shim(&repo, ":");
+    let log = repo.root.join("gh.log");
+    stub::write_stub(
+        &bin.join("gh"),
+        format!(
+            "#!/bin/sh\necho \"${{GIT_DIR-unset}}\" >> '{}'\necho 'no pull requests found' >&2; exit 1\n",
+            log.display()
+        ),
+        0o755,
+    );
+    let dispatched = tsk_with_path(
+        &state,
+        &bin,
+        &[("REX_SESSION", "session:mine"), hook_env],
+        &["dispatch", "T2"],
+    );
+    assert_eq!(dispatched.code, Some(0), "{dispatched:?}");
+    assert!(!repo.git(&["branch", "--list", "tsk/t2-*"]).is_empty());
+    assert!(hook.git(&["branch", "--list", "tsk/t2-*"]).is_empty());
+
+    let refused = tsk_with_path(&state, &bin, &[hook_env], &["clean", "T1", "--merge"]);
+    assert_eq!(refused.code, Some(1), "{refused:?}");
+    let seen = fs::read_to_string(&log).expect("gh ran");
+    assert!(seen.lines().all(|dir| dir == "unset"), "{seen}");
+}

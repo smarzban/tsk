@@ -1978,12 +1978,14 @@ fn plan_projects_and_item_validation_follow_the_contract() {
 
     assert_eq!(output.code, 1);
     let result: serde_json::Value = serde_json::from_str(&output.stdout).expect("tiny result JSON");
-    assert_eq!(result["created"].as_array().expect("created").len(), 3);
+    assert_eq!(result["created"].as_array().expect("created").len(), 2);
     assert_eq!(result["failed"][0]["code"], "invalid-item");
-    assert_eq!(result["failed"][0]["title"], "bad notes");
+    assert_eq!(result["failed"][0]["title"], "extra");
     assert_eq!(result["failed"][1]["code"], "invalid-item");
-    assert_eq!(result["failed"][1]["title"], "bad project");
-    assert_eq!(result["failed"][2]["code"], "invalid-title");
+    assert_eq!(result["failed"][1]["title"], "bad notes");
+    assert_eq!(result["failed"][2]["code"], "invalid-item");
+    assert_eq!(result["failed"][2]["title"], "bad project");
+    assert_eq!(result["failed"][3]["code"], "invalid-title");
     let state = task_store(&dir).load().expect("load state");
     assert_eq!(state.tasks()[0].scope, TaskScope::Global);
     assert_eq!(
@@ -1992,10 +1994,53 @@ fn plan_projects_and_item_validation_follow_the_contract() {
             path: repo.to_string_lossy().into_owned()
         }
     );
-    assert_eq!(state.tasks()[2].title, "extra");
-    assert!(state.tasks()[2].notes.is_none());
+    assert_eq!(state.tasks().len(), 2);
 
     let _ = std::fs::remove_dir_all(repo);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A key tsk does not know holds text someone meant to save, so the item says so instead of
+/// reporting success without it. An item with every known key still saves whole.
+#[test]
+fn a_plan_item_with_an_unknown_field_refuses_and_names_the_known_ones() {
+    let _env = env_lock();
+    let dir = temp_state_dir("plan-unknown-field");
+    let output = run_with(
+        [
+            "tsk",
+            "add",
+            "--state-dir",
+            &state_dir_arg(&dir),
+            "--file",
+            "-",
+        ],
+        Cursor::new(
+            r#"[{"title":"lost","description":"the whole brief","ref":"a"},
+                {"title":"runs after it","after":["@a"]},
+                {"title":"every field","notes":"n","project":null,"thread":"t","assignee":"dana",
+                 "base":null,"due":"2026-12-31","steps":["s"],"status":"ready","after":null,"ref":"b"}]"#,
+        ),
+        true,
+    );
+    assert_eq!(output.code, 1);
+    let result: serde_json::Value = serde_json::from_str(&output.stdout).expect("result JSON");
+    let failed = &result["failed"];
+    assert_eq!(failed[0]["code"], "invalid-item");
+    assert_eq!(failed[0]["title"], "lost");
+    assert_eq!(failed[0]["ref"], "a");
+    assert_eq!(
+        failed[0]["error"],
+        "unknown field \"description\"; the fields are title, notes, project, thread, assignee, base, due, steps, status, after, ref"
+    );
+    assert_eq!(
+        failed[1]["code"], "invalid-after",
+        "its prerequisite failed"
+    );
+    let state = task_store(&dir).load().expect("load state");
+    assert_eq!(state.tasks().len(), 1);
+    assert_eq!(state.tasks()[0].title, "every field");
+    assert_eq!(state.tasks()[0].due.as_deref(), Some("2026-12-31"));
     let _ = std::fs::remove_dir_all(dir);
 }
 

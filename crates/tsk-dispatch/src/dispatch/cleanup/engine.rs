@@ -8,7 +8,10 @@ use crate::domain::{AgentHost, Dispatch, DomainState, TaskScope};
 
 use super::super::{pr, rex, route::owned_elsewhere, DispatchHost, HostKind, HostPlatform};
 use super::{
-    removal::{partly_removed, remove_windows_worktree, RemovalState},
+    removal::{
+        partly_removed, refuse_new_work, remove_marked_worktree, remove_windows_worktree,
+        RemovalState,
+    },
     BranchCleanup, BranchDeletion, BranchRetentionReason, CleanupError, CleanupInspection,
     CleanupPreview, CleanupRefs, CleanupResult, WorkspaceCleanup, WorktreeCleanup,
 };
@@ -142,22 +145,22 @@ pub fn clean_planned_with_host(
     let mut close_warning = None;
     let (worktree, deletion, workspace) = if preview.inspection.worktree_exists {
         let workspace_removed = host_kind.is_hosted() && preview.inspection.workspace_exists;
-        let worktree = Path::new(&preview.record.worktree);
         if host.platform() == HostPlatform::Windows {
             remove_windows_worktree(host, &preview, workspace_removed)?;
-        } else if workspace_removed && host.launches_as_command() {
-            // Rex has no worktree of its own to remove: close the tab, so no agent runs
-            // in the checkout, then remove it with git, which still refuses uncommitted work.
-            host.close_task_workspace(&preview.record.session, preview.number)
-                .map_err(CleanupError::Host)?;
-            host.remove_git_worktree(&preview.project, worktree)
-                .map_err(CleanupError::Host)?;
-        } else if workspace_removed {
+        } else if workspace_removed && !host.launches_as_command() {
+            // Herdr closes the workspace and removes its worktree in one call, so this is the
+            // last look at what the agent wrote since the inspection.
+            refuse_new_work(host, &preview)?;
             host.remove_host_worktree(&preview.record.session)
                 .map_err(CleanupError::Host)?;
         } else {
-            host.remove_git_worktree(&preview.project, worktree)
-                .map_err(CleanupError::Host)?;
+            if workspace_removed {
+                // Rex has no worktree of its own to remove: close the tab, so no agent runs
+                // in the checkout, then remove it with git, which refuses uncommitted work.
+                host.close_task_workspace(&preview.record.session, preview.number)
+                    .map_err(CleanupError::Host)?;
+            }
+            remove_marked_worktree(host, &preview)?;
         }
         let deletion = if preview.record.base_ref.is_none() {
             BranchDeletion::Kept(BranchRetentionReason::NoRecordedBase)

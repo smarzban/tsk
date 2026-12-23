@@ -1,10 +1,10 @@
-//! Windows worktree removal guardrails and interrupted/partial removal state.
+//! Marked git worktree removal, Windows guardrails, and interrupted/partial removal state.
 
 use std::path::Path;
 
 use crate::domain::Dispatch;
 
-use super::super::caps;
+use super::super::{caps, HostPlatform};
 use super::{CleanupError, CleanupPreview};
 
 /// Why Windows would refuse to delete a worktree right now. Git deletes a worktree file by
@@ -47,9 +47,30 @@ pub(in crate::dispatch) fn remove_windows_worktree(
     }
     // The agent ran until the workspace closed and may have written after the inspection:
     // check again now that nothing else writes, before anything is marked or deleted.
-    if host.worktree_dirty(worktree).map_err(CleanupError::Host)? {
-        return Err(CleanupError::DirtyWorktree);
+    refuse_new_work(host, preview)?;
+    remove_marked_worktree(host, preview)
+}
+
+/// Refuse a worktree that gained uncommitted work since the inspection, which may be a fetch
+/// and several host calls old.
+pub(in crate::dispatch) fn refuse_new_work(
+    host: &mut (impl caps::GitBackend + caps::PlatformRuntime),
+    preview: &CleanupPreview,
+) -> Result<(), CleanupError> {
+    match host.worktree_dirty(Path::new(&preview.record.worktree)) {
+        Ok(false) => Ok(()),
+        Ok(true) => Err(CleanupError::DirtyWorktree),
+        Err(error) => Err(CleanupError::Host(error)),
     }
+}
+
+/// Remove the worktree with git and, when that fails, report what is left of it.
+pub(in crate::dispatch) fn remove_marked_worktree(
+    host: &mut (impl caps::GitBackend + caps::PlatformRuntime),
+    preview: &CleanupPreview,
+) -> Result<(), CleanupError> {
+    let (project, worktree) = (&preview.project, Path::new(&preview.record.worktree));
+    let on_windows = host.platform() == HostPlatform::Windows;
     // Marked once git starts and until the removal is known to have finished or touched
     // nothing: if tsk exits or git stops midway, the next inspection reads git's deletions
     // as a partial removal rather than as uncommitted work.
@@ -58,10 +79,14 @@ pub(in crate::dispatch) fn remove_windows_worktree(
         return Ok(());
     };
     // Git checks the worktree itself before deleting anything: its dirty refusal means
-    // something changed it after the recheck, whatever the leftovers look like.
+    // something changed it after the last look, whatever the leftovers look like.
     if error.contains("contains modified or untracked files") {
         host.mark_removal(workspace, false);
         return Err(CleanupError::DirtyWorktree);
+    }
+    // Git never ran, so whatever is missing from the worktree is not its doing.
+    if error.starts_with("could not run git") {
+        return Err(CleanupError::Host(error));
     }
     // Something opened a file after the check, or the delete outlived its deadline. Git may
     // have deleted part of the checkout and unregistered it: report what is actually left.
@@ -72,7 +97,9 @@ pub(in crate::dispatch) fn remove_windows_worktree(
         RemovalState::Gone => Ok(()),
         RemovalState::Intact => {
             host.mark_removal(workspace, false);
-            Err(match removal_failure(&error) {
+            // Only on Windows do these messages mean a held file or a long path.
+            let cause = removal_failure(&error).filter(|_| on_windows);
+            Err(match cause {
                 _ if error == "git timed out" => CleanupError::RemovalTimedOut,
                 Some(RemovalBlock::FilesInUse) => CleanupError::FilesInUse,
                 Some(RemovalBlock::PathTooLong) => CleanupError::PathTooLong,
@@ -83,7 +110,15 @@ pub(in crate::dispatch) fn remove_windows_worktree(
             host.mark_removal(workspace, false);
             Err(CleanupError::DirtyWorktree)
         }
-        RemovalState::Partial { registered } => Err(partly_removed(&preview.record, registered)),
+        RemovalState::Partial { registered } => {
+            Err(match partly_removed(&preview.record, registered) {
+                // Elsewhere nothing but git's own words says why it stopped.
+                CleanupError::PartlyRemoved(advice) if !on_windows => {
+                    CleanupError::PartlyRemoved(format!("{advice} ({error})"))
+                }
+                refused => refused,
+            })
+        }
     }
 }
 
@@ -108,7 +143,7 @@ pub(in crate::dispatch) fn partly_removed(record: &Dispatch, registered: bool) -
     })
 }
 
-/// What a Windows removal that failed left of the worktree.
+/// What a removal that failed left of the worktree.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RemovalState {
     /// The directory is gone: the removal finished after all.

@@ -934,3 +934,42 @@ fn inherited_git_config_entries_survive_the_remote_default_refresh() {
         "and the remote default was refreshed alongside it"
     );
 }
+
+/// A `tsk` an agent runs from a Git hook inherits the hook's repository. The project the task
+/// names decides which branches exist, not that one.
+#[test]
+fn a_base_is_checked_in_its_project_from_inside_another_repositorys_hook() {
+    let project = repo();
+    let hook = repo();
+    git(&project.local, &["branch", "only-here"]);
+    git(&hook.local, &["branch", "only-in-the-hook"]);
+    let state = project.root.join("state");
+    let add = |title: &str, base: &str| {
+        Command::new(env!("CARGO_BIN_EXE_tsk"))
+            .args(["add", "-t", title, "--base", base, "-p"])
+            .arg(&project.local)
+            .arg("--state-dir")
+            .arg(&state)
+            .current_dir(&hook.local)
+            .env("GIT_DIR", hook.local.join(".git"))
+            .env("GIT_WORK_TREE", &hook.local)
+            .env(STRETCH_DEADLINES_ENV, "1")
+            .env("TSK_NO_UPDATE_CHECK", "1")
+            .stdin(std::process::Stdio::null())
+            .output()
+            .expect("run tsk")
+    };
+    let found = add("found", "only-here");
+    assert!(
+        found.status.success(),
+        "{}",
+        String::from_utf8_lossy(&found.stderr)
+    );
+    let refused = add("refused", "only-in-the-hook");
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("unknown-base"),
+        "{}",
+        String::from_utf8_lossy(&refused.stderr)
+    );
+}

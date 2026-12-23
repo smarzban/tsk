@@ -174,6 +174,7 @@ A whole graph of tasks takes one call: items name each other by `ref`, in any or
 
 - Valid items save even when others fail. To retry, resend the whole plan: saved items return in `existing`. A `@ref` names only an item of the same plan.
 - An item's refusal codes include `invalid-item`, `invalid-thread`, `invalid-assignee`, `invalid-after` (an unknown or done task), `invalid-due`, `empty-step-text`, and `invalid-step-text`.
+- A field that is not in the table refuses its item with `invalid-item`.
 - A `ref` that is not letters, digits, `-`, or `_`, or that two items share, refuses with `invalid-ref`.
 - An `"@<ref>"` that names no item, the item itself, an item that failed, or a loop of items refuses with `invalid-after`. So does each item that runs after it.
 - Item flags and `--file` do not mix. With item flags, piped input is ignored.
@@ -1094,10 +1095,12 @@ A refusal prints `tsk <command>: <code>: <message>` on stderr, such as `tsk stat
 | `artifacts` | `unknown-task`, `soft-deleted-task`, `unknown-artifact`, `invalid-artifact`, `artifact-too-long`, `empty-artifact-label`, `artifact-label-too-long` |
 | `reply` | `unknown-task`, `soft-deleted-task`, `not-blocked`, `empty-reply`, `text-too-long` |
 | `dispatch` | `unknown-task`, `soft-deleted-task`, `done-task`, `archived-task`, `no-assignee`, `assignee-not-agent`, `unknown-agent`, `agent-config`, `already-dispatched`, `other-host`, `no-host`, `needs-git-project`, `unknown-base`, `no-default-base`, `host-failed`, `unsafe-state-dir`; on Windows `unsupported-platform` |
-| `clean` | `unknown-task`, `not-dispatched`, `already-cleaned`, `dirty-worktree`, `worktree-mismatch`, `other-host`, `host-failed`. Windows: `files-in-use`, `path-too-long`, `removal-timed-out`, `partly-removed`. With `--merge`: `gh-unavailable`, `no-pr`, `pr-not-open`, `pr-base-mismatch`, `merge-failed`, `merge-config` |
+| `clean` | `unknown-task`, `not-dispatched`, `already-cleaned`, `dirty-worktree`, `worktree-mismatch`, `other-host`, `host-failed`, `removal-timed-out`, `partly-removed`. Windows: `files-in-use`, `path-too-long`. With `--merge`: `gh-unavailable`, `no-pr`, `pr-not-open`, `pr-base-mismatch`, `merge-failed`, `merge-config` |
 | `archive`, `unarchive` | `unknown-task`, `soft-deleted-task` |
 | `project title` | `unknown-project`, `title-taken`, `invalid-title` |
 
 `project archive`, `project unarchive`, `trash`, `backup`, and `restore` refuse with a message only: `tsk <command>: <message>`, exit 1. A store that cannot be read or written exits 3 from `project`, `trash`, and `restore`. `dispatch` and `clean` print `store-error` as the code of an exit 3.
+
+Every command that reads tasks exits 3 when `tsk.json` is missing but its last copy is there. [Recover it](/docs/storage/#a-missing-tskjson) before retrying.
 
 After an uncertain `add`, check `tsk list --all --json`, and `--done` or `--archived` when a match could be there. With a task number, read the task directly.

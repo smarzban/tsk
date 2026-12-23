@@ -3,7 +3,7 @@
 use std::fs;
 use std::path::Path;
 
-use toml_edit::{DocumentMut, TableLike};
+use toml_edit::{DocumentMut, Item, Table, TableLike, Value};
 
 use super::fnv1a;
 use super::redact::{redacted, shown_location, without_credentials};
@@ -410,8 +410,9 @@ pub fn plain_path(path: &str) -> String {
 
 /// `config.toml` as a backup pushes it: every value of every `[agent.<name>.env]` table
 /// replaced by [`ENV_PLACEHOLDER`] (the keys stay, so a restore shows what to fill in), under a
-/// comment saying so. A file that does not parse is not pushed at all, since its secrets
-/// cannot be found.
+/// comment saying so. No comment of the user's is pushed: a commented-out key or an old token
+/// noted after a value is still a secret, and nothing can tell it from prose. A file that does
+/// not parse is not pushed at all, since its secrets cannot be found.
 pub fn sanitized_config(content: &str) -> Option<String> {
     let mut document: DocumentMut = content.parse().ok()?;
     if let Some(agents) = document
@@ -427,11 +428,7 @@ pub fn sanitized_config(content: &str) -> Option<String> {
                 continue;
             };
             for (_, value) in env.iter_mut() {
-                let decor = value.as_value().map(|v| v.decor().clone());
                 *value = toml_edit::value(ENV_PLACEHOLDER);
-                if let (Some(decor), Some(v)) = (decor, value.as_value_mut()) {
-                    *v.decor_mut() = decor;
-                }
             }
         }
     }
@@ -444,15 +441,55 @@ pub fn sanitized_config(content: &str) -> Option<String> {
                 .and_then(|url| url.as_str())
                 .and_then(without_credentials);
             if let (Some(stripped), Some(url)) = (stripped, table.get_mut("url")) {
-                let decor = url.as_value().map(|v| v.decor().clone());
                 *url = toml_edit::value(stripped);
-                if let (Some(decor), Some(v)) = (decor, url.as_value_mut()) {
-                    *v.decor_mut() = decor;
-                }
             }
         }
     }
+    let document = DocumentMut::from(without_comments(document.as_table()));
     Some(format!(
-        "# Backed up by tsk. Values under [agent.<name>.env] and credentials in backup URLs\n# are never pushed: env values read \"{ENV_PLACEHOLDER}\" here. Fill them in by\n# hand after copying a profile over.\n{document}"
+        "# Backed up by tsk. Values under [agent.<name>.env], credentials in backup URLs and\n# comments are never pushed: env values read \"{ENV_PLACEHOLDER}\" here. Fill them in\n# by hand after copying a profile over.\n{document}"
     ))
+}
+
+/// `table` built again from its keys and values alone. TOML allows a comment beside any of
+/// them, inside arrays and inline tables too, so nothing of the original formatting is kept.
+fn without_comments(table: &Table) -> Table {
+    let mut plain = Table::new();
+    plain.set_implicit(table.is_implicit());
+    plain.set_dotted(table.is_dotted());
+    plain.set_position(table.position());
+    for (key, item) in table {
+        plain.insert(
+            key,
+            match item {
+                Item::None => Item::None,
+                Item::Value(value) => Item::Value(value_without_comments(value)),
+                Item::Table(table) => Item::Table(without_comments(table)),
+                Item::ArrayOfTables(tables) => {
+                    Item::ArrayOfTables(tables.iter().map(without_comments).collect())
+                }
+            },
+        );
+    }
+    plain
+}
+
+fn value_without_comments(value: &Value) -> Value {
+    match value {
+        Value::String(text) => text.value().as_str().into(),
+        Value::Integer(number) => (*number.value()).into(),
+        Value::Float(number) => (*number.value()).into(),
+        Value::Boolean(flag) => (*flag.value()).into(),
+        Value::Datetime(time) => (*time.value()).into(),
+        Value::Array(values) => values
+            .iter()
+            .map(value_without_comments)
+            .collect::<toml_edit::Array>()
+            .into(),
+        Value::InlineTable(table) => table
+            .iter()
+            .map(|(key, value)| (key, value_without_comments(value)))
+            .collect::<toml_edit::InlineTable>()
+            .into(),
+    }
 }

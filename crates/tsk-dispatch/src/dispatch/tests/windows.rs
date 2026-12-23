@@ -376,7 +376,10 @@ fn a_failed_windows_removal_reports_what_git_left_behind() {
     assert_eq!(error.code(), "removal-timed-out");
     assert_eq!(
         error.to_string(),
-        "kept: removal timed out after 15 minutes (retry when the disk is less busy)"
+        format!(
+            "kept: removal timed out after {} minutes (retry when the disk is less busy)",
+            if cfg!(windows) { 15 } else { 10 }
+        )
     );
 
     // The removal finished after all: the cleanup succeeds.
@@ -469,6 +472,35 @@ fn gits_own_dirty_refusal_is_uncommitted_work_even_when_only_deletions_show() {
     assert_eq!(
         host.marks,
         vec![("w9".to_string(), true), ("w9".to_string(), false)]
+    );
+    fs::remove_dir_all(path).expect("cleanup");
+}
+
+/// A git that never started deleted nothing: a file the agent deleted meanwhile is not blamed
+/// on it, with advice that would bring the file back.
+#[test]
+fn a_git_that_never_ran_is_not_blamed_for_a_deletion() {
+    let (path, profiles) = profiles();
+    let (mut state, id) = task();
+    run_with_host(
+        &mut state,
+        id,
+        &profiles,
+        false,
+        HostKind::Herdr,
+        &mut windows_host(),
+    )
+    .expect("dispatch");
+    let error = "could not run git: Resource temporarily unavailable";
+    let mut host = FakeHost {
+        cleanup: Some(clean_inspection()),
+        git_remove_errors: vec![error.into()],
+        left_behind: Some(RemovalState::Partial { registered: true }),
+        ..windows_host()
+    };
+    assert_eq!(
+        clean_with_host(&mut state, id, HostKind::Herdr, &mut host),
+        Err(CleanupError::Host(error.into()))
     );
     fs::remove_dir_all(path).expect("cleanup");
 }

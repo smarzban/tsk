@@ -274,6 +274,17 @@ In Rex, cleanup removes only a worktree Git lists at the recorded path, inside t
 
 Cleanup never touches uncommitted changes, the project root, or any path other than the recorded worktree. tsk never deletes remote branches. The task keeps its dispatch record, marked cleaned. From a script, use [`tsk clean`](/docs/cli/#clean).
 
+Removing a worktree also deletes its build output, so it can take minutes. When cleanup stops with one of these, the task keeps its dispatch until a later cleanup succeeds:
+
+| Message | What to do |
+| --- | --- |
+| uncommitted changes | Commit or discard the changes, then clean again |
+| removal timed out | Clean again |
+| git is still removing the worktree | Wait until it has finished, then clean again |
+| partly removed | Follow the message. Every commit is on the task's branch |
+
+[Windows](#windows-preview) adds two more.
+
 ### A marked set
 
 `ctrl+d` on a marked set holding live dispatches opens one card, titled for example `Done 3 tasks`. Each task gets one row saying where it stands:
@@ -319,12 +330,9 @@ Herdr and Rex on Windows are previews, and so is dispatch there.
 - The [state directory](/docs/storage/#location) must not contain `$`, `` ` ``, `%`, `"`, or `!`. Dispatch refuses one that does.
 - If Git's `core.longpaths` is off, each dispatch says so. Turn it on with `git config --global core.longpaths true`.
 
-Cleanup on Windows can stop with one of these. The task keeps its dispatch until a later cleanup succeeds.
+Cleanup on Windows can also stop with one of these:
 
 | Message | What to do |
 | --- | --- |
 | files in use | Close what runs in the worktree, then clean again |
 | path too long | Turn on `core.longpaths`, then clean again |
-| removal timed out | Clean again |
-| partly removed | Follow the message. Every commit is on the task's branch |
-| uncommitted changes | Commit or discard the changes, then clean again |

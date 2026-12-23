@@ -882,6 +882,10 @@ pub struct DomainState {
     /// that finds it on disk is looking at this state's own write. Transient.
     #[serde(skip)]
     merge_saved: Option<StoreSignature>,
+    /// Whether a saved document held this state: it was read from one, merged with one, or
+    /// written as one. Transient.
+    #[serde(skip)]
+    was_saved: bool,
     /// Lookups over `tasks` and `projects`, built on first use and dropped by every mutable
     /// access to either. Transient.
     #[serde(skip)]
@@ -913,6 +917,7 @@ impl DomainState {
             pending_launches: Vec::new(),
             restore_token: None,
             merge_saved: None,
+            was_saved: false,
             index: std::sync::OnceLock::new(),
             version: 0,
         }
@@ -939,6 +944,16 @@ impl DomainState {
 
     pub fn set_merge_saved_signature(&mut self, signature: Option<StoreSignature>) {
         self.merge_saved = signature;
+    }
+
+    /// Whether a saved document held this state, an empty one included. Only such a state may
+    /// write back a document that went missing (see `TaskStore::reload_merge_save`).
+    pub fn was_saved(&self) -> bool {
+        self.was_saved
+    }
+
+    pub fn mark_saved(&mut self) {
+        self.was_saved = true;
     }
 
     /// Inspect the top undo entry without consuming it.
@@ -3056,6 +3071,7 @@ impl DomainState {
     /// because this method has no mutation baseline and must not guess with wall-clock
     /// timestamps.
     pub fn merge_tasks_from_disk(&mut self, other: &DomainState) {
+        self.was_saved |= other.was_saved;
         let mut positions = self.positions();
         let tasks = self.tasks_mut();
         for incoming in &other.tasks {

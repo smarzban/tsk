@@ -9,8 +9,8 @@ use super::super::{
     cleanup::{RemovalBlock, RemovalState},
     pr, HostPlatform, PrLookup, PullRequest,
 };
-use super::git::{leftover_state, system_remove_git_worktree, REMOVAL_STARTED};
-use super::{SystemDispatchHost, REMOVAL_RETRY_DELAY};
+use super::git::{leftover_state, marked_removal, system_remove_git_worktree, REMOVAL_STARTED};
+use super::{SystemDispatchHost, REMOVAL_RETRY_DELAY, REMOVAL_TIMEOUT};
 
 /// Windows' MAX_PATH, in UTF-16 units, including the terminating null.
 pub(in crate::dispatch) const MAX_PATH: usize = 260;
@@ -88,7 +88,7 @@ pub(in crate::dispatch) fn restore_checked_aside(worktree: &Path) -> Result<(), 
     Ok(())
 }
 
-/// Whether a launcher file's `modified` time falls inside the pending-startup `window`
+/// Whether a launcher's or removal mark's `modified` time falls inside the pending `window`
 /// (treating future timestamps from clock skew as pending so a fresh launch is never doubled).
 pub(in crate::dispatch) fn is_pending_mtime(
     modified: std::time::SystemTime,
@@ -98,6 +98,58 @@ pub(in crate::dispatch) fn is_pending_mtime(
     match now.duration_since(modified) {
         Ok(age) => age < window,
         Err(_) => true,
+    }
+}
+
+/// Whether a process with this id runs now. Another user's counts as none: tsk asks only about
+/// a git it started itself.
+#[cfg(unix)]
+pub(in crate::dispatch) fn process_running(pid: u32) -> bool {
+    // Zero and negative ids name process groups, never one process.
+    let Some(pid) = libc::pid_t::try_from(pid).ok().filter(|pid| *pid > 0) else {
+        return false;
+    };
+    // SAFETY: signal 0 only checks that the process exists; nothing is sent.
+    unsafe { libc::kill(pid, 0) == 0 && !ended_uncollected(Path::new("/proc"), pid) }
+}
+
+/// Whether the process has ended and only waits for its parent to collect it, which still
+/// answers signals. A git whose tsk was killed stays like that in a Linux container whose first
+/// process collects none. Read from `proc`; where there is none, as on macOS, the system's
+/// first process collects every orphan at once.
+#[cfg(unix)]
+pub(in crate::dispatch) fn ended_uncollected(proc: &Path, pid: libc::pid_t) -> bool {
+    std::fs::read(proc.join(pid.to_string()).join("stat")).is_ok_and(|stat| {
+        // `<pid> (<name>) <state> …`, where the name may hold spaces and parentheses.
+        let state = stat
+            .iter()
+            .rposition(|byte| *byte == b')')
+            .map(|end| end + 2);
+        state
+            .and_then(|state| stat.get(state))
+            .is_some_and(|state| matches!(state, b'Z' | b'X' | b'x'))
+    })
+}
+
+#[cfg(windows)]
+pub(in crate::dispatch) fn process_running(pid: u32) -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, WAIT_TIMEOUT};
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE,
+    };
+    if pid == 0 {
+        return false;
+    }
+    // SAFETY: plain Win32 calls; the handle is checked, waited on without blocking, and closed
+    // exactly once. A process that ended is signalled, whatever its exit code was.
+    unsafe {
+        let handle = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
+        if handle.is_null() {
+            return false;
+        }
+        let running = WaitForSingleObject(handle, 0) == WAIT_TIMEOUT;
+        CloseHandle(handle);
+        running
     }
 }
 
@@ -282,16 +334,26 @@ impl SystemDispatchHost {
     }
 
     pub(super) fn mark_removal_impl(&mut self, workspace_id: &str, started: bool) {
+        if started {
+            self.write_removal_mark(workspace_id, REMOVAL_STARTED);
+        } else if let Ok(mark) = self.removal_mark(workspace_id) {
+            let _ = std::fs::remove_file(mark);
+        }
+    }
+
+    /// Whole or not at all: a look that read half a mark would take it for a stale file.
+    fn write_removal_mark(&self, workspace_id: &str, content: &str) {
         let Ok(mark) = self.removal_mark(workspace_id) else {
             return;
         };
-        if started {
-            if let Some(directory) = mark.parent() {
-                let _ = std::fs::create_dir_all(directory);
-            }
-            let _ = std::fs::write(&mark, REMOVAL_STARTED);
-        } else {
-            let _ = std::fs::remove_file(mark);
+        if let Some(directory) = mark.parent() {
+            let _ = std::fs::create_dir_all(directory);
+        }
+        let written = mark.with_extension("tmp");
+        if std::fs::write(&written, content).is_ok()
+            && crate::fsperm::replace_file(&written, &mark).is_err()
+        {
+            let _ = std::fs::remove_file(&written);
         }
     }
 
@@ -302,18 +364,42 @@ impl SystemDispatchHost {
         workspace_id: &str,
     ) -> Result<Option<RemovalState>, String> {
         let mark = self.removal_mark(workspace_id)?;
-        match std::fs::read(&mark) {
-            Ok(content) if content == REMOVAL_STARTED => {}
-            // Only a mark git's start wrote is evidence; any other is stale.
-            Ok(_) => {
+        let Ok(content) = std::fs::read(&mark) else {
+            return Ok(None);
+        };
+        // Another removal may have started and written its own mark since that read.
+        let clear = || {
+            if std::fs::read(&mark).is_ok_and(|now| now == content) {
                 let _ = std::fs::remove_file(&mark);
-                return Ok(None);
             }
-            Err(_) => return Ok(None),
-        }
+        };
+        // Only a mark git's start wrote is evidence; any other is stale.
+        let Some(pid) = marked_removal(&content) else {
+            clear();
+            return Ok(None);
+        };
+        // Asked before the worktree is looked at. A git that has ended deletes nothing more, so
+        // the look finds what it left; asked afterwards, one that deleted files and ended in
+        // between would read as a removal that touched nothing. Past the deadline no removal
+        // runs, and the id belongs to some other process.
+        let running = pid.is_some_and(process_running)
+            && std::fs::metadata(&mark)
+                .and_then(|mark| mark.modified())
+                .is_ok_and(|started| {
+                    is_pending_mtime(started, std::time::SystemTime::now(), REMOVAL_TIMEOUT)
+                });
         let state = leftover_state(project, worktree)?;
-        if matches!(state, RemovalState::Intact | RemovalState::Dirty) {
-            let _ = std::fs::remove_file(&mark);
+        match state {
+            // Restoring the files now, as a stopped removal's advice says, would fight git.
+            RemovalState::Partial { .. } if running => {
+                return Err(
+                    "git is still removing the worktree (clean again when it has finished)".into(),
+                );
+            }
+            // The removal ended without deleting a tracked file: a deletion made from here on
+            // is someone's work, and the mark must not vouch for it.
+            RemovalState::Intact | RemovalState::Dirty if !running => clear(),
+            _ => {}
         }
         Ok(Some(state))
     }
@@ -332,18 +418,15 @@ impl SystemDispatchHost {
         worktree: &Path,
         workspace_id: &str,
     ) -> Result<(), String> {
-        if !cfg!(windows) {
-            self.mark_removal_impl(workspace_id, true);
-            return self.remove_git_worktree_impl(project, worktree);
-        }
         // The mark is written once git runs, so it proves a removal started, not just that
         // one was about to.
-        let mut host = self.clone();
-        let workspace_id = workspace_id.to_string();
+        let host = &*self;
         system_remove_git_worktree(
             project,
             worktree,
-            Some(&mut move || host.mark_removal_impl(&workspace_id, true)),
+            Some(&mut |pid| {
+                host.write_removal_mark(workspace_id, &format!("{REMOVAL_STARTED}{pid}\n"))
+            }),
         )
     }
 

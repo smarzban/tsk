@@ -294,8 +294,8 @@ pub fn clean_help() -> CliOutput {
         ],
         refusals: vec![
             "unknown-task, not-dispatched, already-cleaned, dirty-worktree".into(),
-            "worktree-mismatch, other-host, host-failed".into(),
-            "Windows: files-in-use, path-too-long, removal-timed-out, partly-removed".into(),
+            "worktree-mismatch, other-host, host-failed, removal-timed-out, partly-removed".into(),
+            "Windows: files-in-use, path-too-long".into(),
             "--merge: gh-unavailable, no-pr, pr-not-open, pr-base-mismatch, merge-failed, merge-config".into(),
         ],
         exit: format!(

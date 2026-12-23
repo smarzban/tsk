@@ -13,7 +13,7 @@ use super::super::{
     host::{self, herdr_worktree_directory, worktree_path},
     HostKind, SystemDispatchHost,
 };
-use super::{herdr::command_failure, platform::restore_checked_aside, WINDOWS_REMOVAL_TIMEOUT};
+use super::{herdr::command_failure, platform::restore_checked_aside, REMOVAL_TIMEOUT};
 
 /// Cleanup metadata queries (full untracked-file status, merge-base ancestry) read a real
 /// checkout rather than a quick plumbing ref, so git_base's 250ms metadata deadline false-times
@@ -418,31 +418,40 @@ pub(super) fn base_ref_exists(
     }
 }
 
-/// What a mark of a started Windows removal holds.
-pub(in crate::dispatch) const REMOVAL_STARTED: &[u8] = b"git worktree remove started\n";
+/// The first line of a started removal's mark. The process id of the Git that removes follows
+/// on a line of its own; a mark from before tsk wrote one ends here.
+pub(super) const REMOVAL_STARTED: &str = "git worktree remove started\n";
 
-/// `git worktree remove`. On Windows its Git tree outlives tsk, because a removal stopped
-/// midway strands a half-deleted checkout, and `started` runs once Git is running.
+/// The process id a removal's mark names, if it names one, or `None` for a file that no started
+/// removal wrote.
+pub(super) fn marked_removal(content: &[u8]) -> Option<Option<u32>> {
+    let rest = std::str::from_utf8(content)
+        .ok()?
+        .strip_prefix(REMOVAL_STARTED)?;
+    if rest.is_empty() {
+        return Some(None);
+    }
+    rest.strip_suffix('\n')?.parse().ok().map(Some)
+}
+
+/// `git worktree remove`. Its Git tree outlives tsk, because a removal stopped midway strands a
+/// half-deleted checkout, and `started` gets Git's process id once it is running.
 pub(in crate::dispatch) fn system_remove_git_worktree(
     project: &Path,
     worktree: &Path,
-    started: Option<&mut dyn FnMut()>,
+    started: Option<&mut dyn FnMut(u32)>,
 ) -> Result<(), String> {
     let worktree = worktree
         .to_str()
         .ok_or_else(|| "worktree path is not UTF-8".to_string())?;
     let args = ["worktree", "remove", worktree];
-    let output = if cfg!(windows) {
-        let mut nothing = || {};
-        crate::git_base::git_process_output_outliving_tsk(
-            project,
-            &args,
-            WINDOWS_REMOVAL_TIMEOUT,
-            started.unwrap_or(&mut nothing),
-        )
-    } else {
-        crate::git_base::git_process_output_timeout(project, &args, Duration::from_secs(5))
-    }?;
+    let mut nothing = |_: u32| {};
+    let output = crate::git_base::git_process_output_outliving_tsk(
+        project,
+        &args,
+        REMOVAL_TIMEOUT,
+        started.unwrap_or(&mut nothing),
+    )?;
     if output.status.success() {
         Ok(())
     } else {
