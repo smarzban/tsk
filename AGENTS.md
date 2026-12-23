@@ -354,7 +354,8 @@ migration or design work they imply. What the behaviour *is* lives in the docs
 - A store that cannot be read never ends an open board: exiting would drop its drafts and any
   launch under way. `load_baseline` (`src/app/runtime.rs`) refuses the key instead, so call it
   before the key changes anything in memory. `BoardModel::set_store_trouble` holds the reason,
-  and only a read that succeeds clears it.
+  and only a read that succeeds clears it. It hands the reason to the Projects preview too, a
+  board of its own that paints its own status row.
 - The pushed `config.toml` is rebuilt from keys and values alone
   (`backup::config::without_comments`): a comment can hold a secret nothing can recognise.
 - The state dir must be a real directory on a local disk (flock plus rename replace);

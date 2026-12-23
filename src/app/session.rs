@@ -2068,6 +2068,20 @@ mod tests {
         h.press(KeyCode::Enter);
         pin_mine_beside_theirs(&mut h);
         assert_eq!(h.stored().after, [2, 4, 5]);
+
+        // Unpinned here, still listed there: it goes, and what they added stays.
+        let mut h = board("after-unpinned");
+        h.press(KeyCode::Char(':'));
+        h.type_text("set after");
+        h.press(KeyCode::Enter);
+        h.find("\u{2713} T2 kept");
+        h.press(KeyCode::Enter);
+        assert!(!h.screen().contains("\u{2713} T2 kept"), "{}", h.screen());
+        h.elsewhere(|domain, id| domain.set_after(id, &[2, 3, 4]).map(|_| ()).expect("after"));
+        h.step();
+        h.step();
+        h.save_edit();
+        assert_eq!(h.stored().after, [3, 4]);
     }
 
     /// Opening the edit and saving it untouched changes nothing and records nothing, also for
