@@ -83,6 +83,42 @@ pub(in crate::ui::board) struct StepsPageState {
     pub(in crate::ui::board) text_width: std::cell::Cell<usize>,
 }
 
+impl StepsPageState {
+    /// The steps' half of [`BoardForm::follow_task`]. A step whose rename or removal is staged
+    /// keeps in `base` the text it had when that began. An unchanged rename draft shows the
+    /// step's current text, and goes with a step another writer removed.
+    pub(super) fn follow_task(&mut self, seen: &Task, task: &Task, base: &mut Task) {
+        let text_in = |task: &Task, id: Uuid| {
+            let step = task.steps.iter().find(|step| step.id == id);
+            step.map(|step| step.text.clone())
+        };
+        self.removals.retain(|id| text_in(task, *id).is_some());
+        self.drafts.retain(|id, draft| {
+            text_in(task, *id).is_some()
+                || text_in(seen, *id).is_none_or(|text| draft.value() != text)
+        });
+        for step in &mut base.steps {
+            let Some(before) = text_in(seen, step.id).filter(|before| *before != step.text) else {
+                continue;
+            };
+            let editing = self
+                .editor
+                .as_mut()
+                .filter(|editor| editor.rename == Some(step.id))
+                .map(|editor| &mut editor.buffer);
+            let draft = editing.or_else(|| self.drafts.get_mut(&step.id));
+            let renamed = draft
+                .as_ref()
+                .is_some_and(|draft| draft.value() != before && draft.value() != step.text);
+            if renamed || self.removals.contains(&step.id) {
+                step.text = before;
+            } else if let Some(draft) = draft {
+                *draft = seeded_draft(&step.text);
+            }
+        }
+    }
+}
+
 /// Keep the selected step in the renderer-recorded shared content viewport.
 pub(in crate::ui::board) fn steps_scroll_to_cursor(form: &mut BoardForm, cursor: usize) {
     let counts = form.steps.row_counts.borrow();
@@ -150,10 +186,8 @@ impl BoardModel {
         if !landed {
             return;
         }
-        let saved_snapshot = self.snapshot.task(task_id).cloned();
         let form = self.form.as_mut().expect("task form checked above");
         form.steps.pending_save = None;
-        form.task_snapshot = saved_snapshot.map(Box::new);
         if pending.exit_editing {
             form.editing = false;
             form.steps.editor = None;

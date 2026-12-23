@@ -32,9 +32,6 @@ fn resolve_save_recovery(model: &mut BoardModel, domain: &DomainState, resolutio
         }
     };
     let after_sync = |board: &mut BoardModel| {
-        board.finish_form_assignee_sync(retried);
-        board.finish_form_base_sync(retried);
-        board.finish_form_after_sync(retried);
         let cancelled_quick_add = board.end_save_recovery(resolution);
         if retried && !board.has_saved_task() {
             board.set_message("saved");
@@ -212,9 +209,6 @@ pub fn apply_board_intent_with_save_recovery(
     }
     model.release_task_edit_save();
     model.sync_from_domain(domain);
-    model.finish_form_assignee_sync(true);
-    model.finish_form_base_sync(true);
-    model.finish_form_after_sync(true);
     Ok(IntentOutcome::Persisted)
 }
 
@@ -264,26 +258,23 @@ pub(in crate::app) fn board_rejection_message(error: &DomainError) -> String {
 /// The intents whose **decision** depends on state another actor may have changed, and which
 /// therefore must not be decided against a possibly stale in-memory snapshot.
 ///
-/// Undo compares against the latest durable revision before mutating.
+/// Undo compares against the latest durable revision before mutating. A task-page save
+/// (`ConfirmEdit`, `ConfirmEditNext`) compares each field the user changed: with the task as it
+/// is now, and with the value the page showed when they changed it. Merging first is what lets
+/// changes to different fields both land. It is safe only because the page remembers those
+/// values itself (`BoardForm::follow_task`): a field both sides changed is refused there, not by
+/// the save, which sees a merge base that matches the disk.
 ///
 /// This is deliberately **narrower than "may persist"**: every intent in
 /// [`board_intent_may_persist`] loads the durable baseline, because a save needs it, but only
-/// these three are *decided* against it. Merging is not free and it re-derives the visible list,
+/// these are *decided* against it. Merging is not free and it re-derives the visible list,
 /// so an intent that merely writes does not pay for one.
-///
-/// **`ConfirmEdit` is deliberately NOT here**, though resolved decision 8 requires it to judge
-/// the bound task's availability against the durable record. Merging would satisfy the letter of
-/// that and break something else: `merge_tasks_from_disk` replaces the local task wholesale, so
-/// the subsequent `edit` records a merge base taken from the *disk* revision, `merge_for_save`
-/// then sees a base that matches, and a concurrent same-task edit by another actor is silently
-/// overwritten instead of raising a save conflict. That was measured, not assumed — see
-/// `a_concurrent_edit_to_the_bound_task_still_reaches_the_save_conflict` in
-/// `tests/edit_target_binding.rs`. The availability judgment is made instead by
-/// [`confirm_edit_refusal_against_the_record`], which *reads* the baseline and never merges it.
 pub fn board_intent_needs_fresh_state(intent: &BoardIntent) -> bool {
     matches!(
         intent,
         BoardIntent::Undo
+            | BoardIntent::ConfirmEdit
+            | BoardIntent::ConfirmEditNext
             | BoardIntent::DispatchAgain
             | BoardIntent::ConfirmDispatch
             | BoardIntent::StartWithoutRelaunch
@@ -299,15 +290,8 @@ pub fn board_intent_needs_fresh_state(intent: &BoardIntent) -> bool {
 /// persist it. The user can confirm first, and nothing else on this path would catch it in
 /// time. So the confirm consults the freshly loaded durable record for this one judgment.
 ///
-/// It **reads** the record and returns a verdict; it does not merge it. That distinction is the
-/// whole design: merging would hand `merge_for_save` a merge base this board never earned and
-/// silently defeat same-task conflict detection (see [`board_intent_needs_fresh_state`]).
-/// Consulting leaves every local revision exactly where it was, so a concurrent edit still
-/// collides at save time the way it always did.
-///
-/// Absence from the record is deliberately *not* refused here: the task moved to trash elsewhere,
-/// and the confirmed edit is newer than that, so the save keeps the task with the edit on it.
-/// Only the soft-deleted verdict is read from the record.
+/// Absence from the record is deliberately *not* refused here: a task moved to trash elsewhere
+/// is refused by the edit itself, which no longer finds it.
 pub fn confirm_edit_refusal_against_the_record(
     record: &DomainState,
     model: &BoardModel,

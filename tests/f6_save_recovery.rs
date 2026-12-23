@@ -1860,8 +1860,15 @@ fn successful_task_page_save_refreshes_the_retained_form_once() {
     let mut recovery = SaveRecovery::new();
     apply_intent(&mut domain, &mut model, BoardIntent::OpenTaskPage, None).expect("open page");
     apply_intent(&mut domain, &mut model, BoardIntent::BeginEditTitle, None).expect("open title");
-    apply_intent(&mut domain, &mut model, BoardIntent::EditInsert(' '), None)
-        .expect("append boundary whitespace");
+    for typed in ['!', ' '] {
+        apply_intent(
+            &mut domain,
+            &mut model,
+            BoardIntent::EditInsert(typed),
+            None,
+        )
+        .expect("append with boundary whitespace");
+    }
 
     assert_eq!(
         apply_board_intent_with_save_recovery(
@@ -1883,11 +1890,11 @@ fn successful_task_page_save_refreshes_the_retained_form_once() {
         "successful save retains the task edit session on the page"
     );
     assert_eq!(model.input_mode(), BoardInputMode::TaskPage);
-    assert_eq!(domain.get(id).expect("task").title, "Delete me");
+    assert_eq!(domain.get(id).expect("task").title, "Delete me!");
     apply_intent(&mut domain, &mut model, BoardIntent::BeginEditTitle, None).expect("reopen title");
     assert_eq!(
         model.edit_buffer(),
-        "Delete me",
+        "Delete me!",
         "the retained draft reflects domain normalization, not the pre-save whitespace"
     );
     apply_intent(&mut domain, &mut model, BoardIntent::CancelEdit, None).expect("return page");

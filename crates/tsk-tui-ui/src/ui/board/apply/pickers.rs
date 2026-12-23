@@ -478,7 +478,6 @@ pub(super) fn apply_list_pickers(
             if !changed {
                 return Ok(ArmResult::Handled(IntentOutcome::None));
             }
-            model.pending_form_after_sync = Some(target.ids.clone());
             let subject = match target.ids.as_slice() {
                 [id] => domain
                     .get(*id)
@@ -611,7 +610,6 @@ pub(super) fn apply_list_pickers(
             if !changed {
                 return Ok(ArmResult::Handled(IntentOutcome::None));
             }
-            model.pending_form_base_sync = Some(target.ids.clone());
             let subject = match target.ids.as_slice() {
                 [id] => domain
                     .get(*id)
@@ -654,7 +652,6 @@ pub(super) fn apply_list_pickers(
             if !changed {
                 return Ok(ArmResult::Handled(IntentOutcome::None));
             }
-            model.pending_form_assignee_sync = Some(target.ids.clone());
             // Every task already had the name: the assignment only put it back on the list.
             if let Some(UndoEntry::ShowAssignee { name }) = domain.last_undo() {
                 model.set_message(format!(

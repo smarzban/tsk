@@ -1,13 +1,13 @@
 //! Board model submodule: `form`.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
 
 use uuid::Uuid;
 
 use crate::context::InvocationSnapshot;
-use crate::domain::{Assignee, Task, TaskScope};
+use crate::domain::{Assignee, Task, TaskEdit, TaskScope};
 use crate::scope::{ArchivedProjects, PathIdentityCache};
 use crate::ui::capture::CaptureField;
 use crate::ui::edit::{seeded_draft, EditBuffer};
@@ -29,22 +29,75 @@ pub(in crate::ui::board) enum BoardFormBinding {
 #[derive(Debug, Clone)]
 pub(in crate::ui::board) struct TaskEditSave {
     pub(in crate::ui::board) id: Uuid,
-    pub(in crate::ui::board) title: String,
-    pub(in crate::ui::board) notes: Option<String>,
-    pub(in crate::ui::board) scope: TaskScope,
-    pub(in crate::ui::board) thread: Option<String>,
-    pub(in crate::ui::board) assignee: Option<Assignee>,
-    pub(in crate::ui::board) base: Option<String>,
-    pub(in crate::ui::board) due: Option<String>,
-    pub(in crate::ui::board) after: Vec<u64>,
-    /// Existing-step names staged alongside the ordinary task fields. They reach the
-    /// domain only when the task session is confirmed with Shift+Enter.
-    pub(in crate::ui::board) step_renames: BTreeMap<Uuid, String>,
-    /// Existing steps staged for removal by the task edit session.
-    pub(in crate::ui::board) step_removals: BTreeSet<Uuid>,
+    /// The fields and steps the save changes. Nothing else has to match for it to have landed:
+    /// another writer's change may land with it.
+    pub(in crate::ui::board) edit: TaskEdit,
     /// Stable identity of the selected step when the save began. Source indices shift after
     /// removals, so the retained page cursor must reanchor through this id after sync.
     pub(in crate::ui::board) selected_step: Option<Uuid>,
+}
+
+impl TaskEditSave {
+    /// Whether `task` holds everything this save changed.
+    fn landed_in(&self, task: &Task) -> bool {
+        fn holds<T: PartialEq>(saved: &Option<T>, now: &T) -> bool {
+            saved.as_ref().is_none_or(|saved| saved == now)
+        }
+        let step = |id: Uuid| task.steps.iter().find(|step| step.id == id);
+        let edit = &self.edit;
+        task.id == self.id
+            && holds(&edit.title, &task.title)
+            && holds(&edit.notes, &task.notes)
+            && holds(&edit.scope, &task.scope)
+            && holds(&edit.thread, &task.thread)
+            && holds(&edit.assignee, &task.assigned())
+            && holds(&edit.base, &task.base)
+            && holds(&edit.due, &task.due)
+            && holds(&edit.after, &task.after)
+            && edit
+                .step_renames
+                .iter()
+                .all(|(id, text)| step(*id).is_some_and(|step| step.text == *text))
+            && edit.step_removals.iter().all(|id| step(*id).is_none())
+    }
+}
+
+/// Every task field a page edits.
+const TASK_FIELDS: [CaptureField; 8] = [
+    CaptureField::Title,
+    CaptureField::Notes,
+    CaptureField::Scope,
+    CaptureField::Thread,
+    CaptureField::Assignee,
+    CaptureField::Base,
+    CaptureField::Due,
+    CaptureField::After,
+];
+
+/// Copy one editable field between tasks.
+fn copy_field(field: CaptureField, from: &Task, to: &mut Task) {
+    match field {
+        CaptureField::Title => to.title.clone_from(&from.title),
+        CaptureField::Notes => to.notes.clone_from(&from.notes),
+        CaptureField::Thread => to.thread.clone_from(&from.thread),
+        CaptureField::Scope => to.scope = from.scope.clone(),
+        CaptureField::Assignee => {
+            to.assignee.clone_from(&from.assignee);
+            to.assignee_kind = from.assignee_kind;
+        }
+        CaptureField::Base => to.base.clone_from(&from.base),
+        CaptureField::Due => to.due.clone_from(&from.due),
+        CaptureField::After => to.after.clone_from(&from.after),
+    }
+}
+
+/// Give an untouched draft its new value, with the cursor where it was as far as it fits: at the
+/// end when it rested there.
+fn follow_text(draft: &mut EditBuffer, value: &str) {
+    let len = value.chars().count();
+    let at_end = draft.cursor() >= draft.value().chars().count();
+    let cursor = if at_end { len } else { draft.cursor().min(len) };
+    *draft = EditBuffer::new(value, cursor);
 }
 
 #[derive(Debug, Clone)]
@@ -75,9 +128,9 @@ pub(in crate::ui::board) struct BoardForm {
     pub(in crate::ui::board) scope_options: Vec<TaskScope>,
     pub(in crate::ui::board) scope_selected: usize,
     pub(in crate::ui::board) binding: BoardFormBinding,
-    /// Editable values as they stood when this task session bound or last saved successfully.
-    /// Dirty checks use this immutable baseline rather than the live domain snapshot, which can
-    /// advance independently while the user is editing.
+    /// The task each draft started from. A field the user has not changed follows the stored task
+    /// ([`Self::follow_task`]), so its value here is the current one. A changed field keeps the
+    /// value the user saw, which is what tells their change from another writer's.
     pub(in crate::ui::board) task_snapshot: Option<Box<Task>>,
     /// View-mode scroll of the task page's shared notes-and-steps body, never used by capture.
     pub(in crate::ui::board) title_wrap_width: std::cell::Cell<usize>,
@@ -299,6 +352,27 @@ impl BoardForm {
 
     /// Restore one field's draft to its bound task's saved value (Esc on the task page).
     pub(in crate::ui::board) fn reset_field_to_saved(&mut self, field: CaptureField, task: &Task) {
+        self.seed_field(field, task);
+        if let Some(snapshot) = self.task_snapshot.as_mut() {
+            copy_field(field, task, snapshot);
+        }
+    }
+
+    /// Restore every draft to `task` and end the edit session: a save landed, or was cancelled.
+    pub(super) fn reset_to_saved(&mut self, task: Task) {
+        for field in TASK_FIELDS {
+            self.seed_field(field, &task);
+        }
+        self.editing = false;
+        self.steps.editor = None;
+        self.steps.pending_save = None;
+        self.steps.drafts.clear();
+        self.steps.removals.clear();
+        self.steps.add_selected = false;
+        self.task_snapshot = Some(Box::new(task));
+    }
+
+    fn seed_field(&mut self, field: CaptureField, task: &Task) {
         match field {
             CaptureField::Title => self.title = seeded_draft(&task.title),
             CaptureField::Notes => {
@@ -323,21 +397,57 @@ impl BoardForm {
             }
             CaptureField::After => self.after = task.after.clone(),
         }
-        if let Some(snapshot) = self.task_snapshot.as_mut() {
+    }
+
+    /// Whether `field`'s draft reads differently from `task`, as typed: a trailing space counts,
+    /// so nothing half-typed is ever replaced.
+    pub(in crate::ui::board) fn field_differs(&self, field: CaptureField, task: &Task) -> bool {
+        match field {
+            CaptureField::Title => self.title.value() != task.title,
+            CaptureField::Notes => self.notes.value() != task.notes.as_deref().unwrap_or_default(),
+            CaptureField::Thread => {
+                self.thread.value() != task.thread.as_deref().unwrap_or_default()
+            }
+            CaptureField::Scope => self.scope != task.scope,
+            CaptureField::Assignee => self.assignee != task.assigned(),
+            CaptureField::Base => self.base != task.base,
+            CaptureField::Due => self.due.value() != task.due.as_deref().unwrap_or_default(),
+            CaptureField::After => self.after != task.after,
+        }
+    }
+
+    /// Take in the stored task as it is now. Drafts the user has not changed show its values, so
+    /// the page never paints or saves what another writer replaced. A draft they did change
+    /// stays, and so does the value it started from, until the save finds both sides changed it.
+    ///
+    /// `dropdown_open`: the list of the focused field is up, and its highlight must not move.
+    pub(super) fn follow_task(&mut self, task: &Task, dropdown_open: bool) {
+        let Some(seen) = self.task_snapshot.take() else {
+            return;
+        };
+        let mut base = task.clone();
+        let highlights = (self.scope_selected, self.assignee_selected);
+        for field in TASK_FIELDS {
+            if !self.field_differs(field, task) {
+                continue;
+            }
+            if self.field_differs(field, &seen) {
+                copy_field(field, &seen, &mut base);
+                continue;
+            }
             match field {
-                CaptureField::Title => snapshot.title = task.title.clone(),
-                CaptureField::Notes => snapshot.notes = task.notes.clone(),
-                CaptureField::Thread => snapshot.thread = task.thread.clone(),
-                CaptureField::Scope => snapshot.scope = task.scope.clone(),
-                CaptureField::Assignee => {
-                    snapshot.assignee = task.assignee.clone();
-                    snapshot.assignee_kind = task.assignee_kind;
+                CaptureField::Title => follow_text(&mut self.title, &task.title),
+                CaptureField::Notes => {
+                    follow_text(&mut self.notes, task.notes.as_deref().unwrap_or_default());
                 }
-                CaptureField::Base => snapshot.base = task.base.clone(),
-                CaptureField::Due => snapshot.due = task.due.clone(),
-                CaptureField::After => snapshot.after = task.after.clone(),
+                _ => self.seed_field(field, task),
             }
         }
+        if dropdown_open {
+            (self.scope_selected, self.assignee_selected) = highlights;
+        }
+        self.steps.follow_task(&seen, task, &mut base);
+        self.task_snapshot = Some(Box::new(base));
     }
 
     pub(in crate::ui::board) fn focus_next(&mut self) {
@@ -447,6 +557,10 @@ impl BoardForm {
     }
 
     pub(in crate::ui::board) fn select_current_scope(&mut self) {
+        // Another writer may have moved the task to a project this page did not offer yet.
+        if !self.scope_options.contains(&self.scope) {
+            self.scope_options.push(self.scope.clone());
+        }
         self.scope_selected = self
             .scope_options
             .iter()
@@ -518,6 +632,19 @@ fn board_form_scope_options(
 }
 
 impl BoardModel {
+    /// Bring the open page up to date with the stored task ([`BoardForm::follow_task`]). A task
+    /// that is gone or deleted leaves the page as it is: its save says so.
+    pub(super) fn follow_page_task(&mut self) {
+        let dropdown_open = self.ui.base_mode() == BoardInputMode::FormDropdown;
+        let Some(form) = self.form.as_mut() else {
+            return;
+        };
+        let task = form.task_id().and_then(|id| self.snapshot.task(id));
+        if let Some(task) = task.filter(|task| !task.soft_deleted) {
+            form.follow_task(task, dropdown_open);
+        }
+    }
+
     pub(super) fn finish_task_edit_save(&mut self) {
         if self.hold_task_edit_save {
             return;
@@ -525,62 +652,23 @@ impl BoardModel {
         let Some(pending) = self.task_edit_save.take() else {
             return;
         };
-        let landed = self.snapshot.tasks().iter().any(|task| {
-            task.id == pending.id
-                && task.title == pending.title
-                && task.notes == pending.notes
-                && task.scope == pending.scope
-                && task.thread == pending.thread
-                && task.assigned() == pending.assignee
-                && task.base == pending.base
-                && task.due == pending.due
-                && task.after == pending.after
-                && pending.step_renames.iter().all(|(step_id, text)| {
-                    task.steps
-                        .iter()
-                        .any(|step| step.id == *step_id && step.text == *text)
-                })
-                && pending
-                    .step_removals
-                    .iter()
-                    .all(|step_id| !task.steps.iter().any(|step| step.id == *step_id))
-        });
-        if !landed {
+        let Some(saved) = self
+            .snapshot
+            .task(pending.id)
+            .filter(|task| pending.landed_in(task))
+            .cloned()
+        else {
             self.task_edit_save = Some(pending);
             return;
-        }
-        let saved_snapshot = self.snapshot.task(pending.id).cloned();
-        let selected_step_cursor = pending.selected_step.and_then(|selected_step| {
-            saved_snapshot
-                .as_ref()
-                .and_then(|task| task.steps.iter().position(|step| step.id == selected_step))
-        });
+        };
+        let selected_step_cursor = pending
+            .selected_step
+            .and_then(|selected| saved.steps.iter().position(|step| step.id == selected));
         if let Some(form) = self.form.as_mut().filter(|form| form.is_task()) {
-            // Domain normalization (notably title trimming) is now durable. Refresh the
-            // retained drafts so the page never paints a value that was not saved.
-            form.title = seeded_draft(&pending.title);
-            form.notes = seeded_draft(pending.notes.as_deref().unwrap_or_default());
-            form.scope = pending.scope;
-            form.scope_selected = form
-                .scope_options
-                .iter()
-                .position(|option| option == &form.scope)
-                .unwrap_or(0);
-            form.thread = seeded_draft(pending.thread.as_deref().unwrap_or_default());
-            form.thread_refusal = None;
-            form.assignee = pending.assignee;
-            form.base = pending.base;
-            form.due = seeded_draft(pending.due.as_deref().unwrap_or_default());
-            form.due_refusal = None;
-            form.after = pending.after;
-            form.select_current_assignee();
-            form.editing = false;
-            form.steps.editor = None;
-            form.steps.drafts.clear();
-            form.steps.removals.clear();
+            // Domain normalization (notably title trimming) is now durable, and other writers'
+            // changes may have landed with it: the page shows the task as it was saved.
+            form.reset_to_saved(saved);
             form.steps.cursor = selected_step_cursor;
-            form.steps.add_selected = false;
-            form.task_snapshot = saved_snapshot.map(Box::new);
             self.set_page(PageFocus::View);
         }
         self.clear_message();
@@ -753,14 +841,9 @@ impl BoardModel {
         let Some(snapshot) = form.task_snapshot.as_deref() else {
             return false;
         };
-        if form.title.value() != snapshot.title
-            || form.notes.value() != snapshot.notes.as_deref().unwrap_or_default()
-            || form.thread.value() != snapshot.thread.as_deref().unwrap_or_default()
-            || form.assignee != snapshot.assigned()
-            || form.base != snapshot.base
-            || form.due.value() != snapshot.due.as_deref().unwrap_or_default()
-            || form.after != snapshot.after
-            || form.scope != snapshot.scope
+        if TASK_FIELDS
+            .iter()
+            .any(|field| form.field_differs(*field, snapshot))
             || !form.steps.removals.is_empty()
         {
             return true;

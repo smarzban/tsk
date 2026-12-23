@@ -8,7 +8,7 @@ use std::sync::{Arc, Barrier};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use tsk_tui::domain::{
-    DomainState, HumanStatus, ProvenanceOrigin, Step, TaskEventKind, TaskScope,
+    DomainState, HumanStatus, ProvenanceOrigin, Step, TaskEdit, TaskEventKind, TaskScope,
     STORE_FORMAT_VERSION,
 };
 use tsk_tui::store::TaskStore;
@@ -1896,18 +1896,12 @@ fn every_assignment_path_shows_a_removed_name() {
         .expect("create");
     assert!(state.hide_assignee("dana"));
     state
-        .edit_with_step_changes_and_base(
+        .edit_task(
             id,
-            "Paged",
-            None,
-            TaskScope::Global,
-            None,
-            dana(),
-            None,
-            &[],
-            &[],
-            &[],
-            None,
+            &TaskEdit {
+                assignee: Some(dana()),
+                ..TaskEdit::default()
+            },
         )
         .expect("page edit");
     assert!(state.hidden_assignees().is_empty(), "page edit");
@@ -2011,18 +2005,13 @@ fn editing_a_task_that_keeps_a_removed_name_leaves_it_hidden() {
     state.assign(id, dnaa()).expect("assign");
     assert!(state.hide_assignee("dnaa"));
     state
-        .edit_with_step_changes_and_base(
+        .edit_task(
             id,
-            "T11",
-            Some("new notes".into()),
-            TaskScope::Global,
-            None,
-            dnaa(),
-            None,
-            &[],
-            &[],
-            &[],
-            None,
+            &TaskEdit {
+                notes: Some(Some("new notes".into())),
+                assignee: Some(dnaa()),
+                ..TaskEdit::default()
+            },
         )
         .expect("page edit");
     assert!(state.hidden_assignees().contains("dnaa"), "page edit");

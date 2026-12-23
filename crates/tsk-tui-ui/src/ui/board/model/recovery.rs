@@ -2,8 +2,6 @@
 
 use std::time::Instant;
 
-use crate::ui::edit::seeded_draft;
-
 use super::*;
 
 /// How an unresolved failed save ended.
@@ -147,24 +145,8 @@ impl BoardModel {
             if let Some(pending) = self.task_edit_save.take() {
                 let task = self.snapshot.task(pending.id).cloned();
                 if let (Some(form), Some(task)) = (self.form.as_mut(), task) {
-                    form.title = seeded_draft(&task.title);
-                    form.notes = seeded_draft(task.notes.as_deref().unwrap_or_default());
-                    form.thread = seeded_draft(task.thread.as_deref().unwrap_or_default());
-                    form.thread_refusal = None;
-                    form.assignee = task.assigned();
-                    form.base = task.base.clone();
-                    form.due = seeded_draft(task.due.as_deref().unwrap_or_default());
-                    form.due_refusal = None;
-                    form.scope = task.scope.clone();
-                    form.select_current_scope();
-                    form.editing = false;
-                    form.steps.editor = None;
-                    form.steps.pending_save = None;
-                    form.steps.drafts.clear();
-                    form.steps.removals.clear();
-                    form.steps.add_selected = false;
+                    form.reset_to_saved(task);
                     form.steps.delete_mark = None;
-                    form.task_snapshot = Some(Box::new(task));
                 }
                 self.hold_task_edit_save = false;
                 if self.form.is_some() {

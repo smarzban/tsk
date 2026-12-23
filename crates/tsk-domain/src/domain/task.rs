@@ -632,6 +632,39 @@ fn event(
     }
 }
 
+/// What one edit changes. A field left `None` keeps whatever the task holds when the edit
+/// applies, so writers who change different fields all keep their change.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TaskEdit {
+    pub title: Option<String>,
+    /// `Some(None)` clears the notes. The other optional fields read the same way.
+    pub notes: Option<Option<String>>,
+    pub scope: Option<TaskScope>,
+    pub thread: Option<Option<String>>,
+    pub assignee: Option<Option<Assignee>>,
+    pub base: Option<Option<String>>,
+    pub due: Option<Option<String>>,
+    pub after: Option<Vec<u64>>,
+    /// New text for existing steps.
+    pub step_renames: Vec<(Uuid, String)>,
+    pub step_removals: Vec<Uuid>,
+    /// New steps, placed after `step_adds_after` when that step remains, else at the end.
+    pub step_adds: Vec<String>,
+    pub step_adds_after: Option<Uuid>,
+}
+
+impl TaskEdit {
+    /// Whether the edit changes nothing.
+    pub fn is_empty(&self) -> bool {
+        let anchor = self.step_adds_after;
+        *self
+            == Self {
+                step_adds_after: anchor,
+                ..Self::default()
+            }
+    }
+}
+
 /// The task fields that differ between `before` and `after`.
 fn edited_fields(before: &Task, after: &Task) -> Vec<EditedField> {
     let mut fields = Vec::new();
@@ -649,6 +682,9 @@ fn edited_fields(before: &Task, after: &Task) -> Vec<EditedField> {
     }
     if before.after != after.after {
         fields.push(EditedField::After);
+    }
+    if before.due != after.due {
+        fields.push(EditedField::Due);
     }
     fields
 }
@@ -2647,25 +2683,16 @@ impl DomainState {
         scope: TaskScope,
         thread: Option<String>,
     ) -> Result<(), DomainError> {
-        let title = title.as_ref().trim();
-        if title.is_empty() {
-            return Err(DomainError::EmptyTitle);
-        }
-        let task = self.task_mut(id)?;
-        let before = task.clone();
-        task.title = title.to_string();
-        task.notes = notes;
-        task.scope = scope;
-        task.thread = thread;
-        let fields = edited_fields(&before, task);
-        record_event(
-            task,
-            TaskEventKind::Edited,
-            SystemTime::now(),
-            None,
-            edited_detail(fields),
-        );
-        Ok(())
+        self.edit_task(
+            id,
+            &TaskEdit {
+                title: Some(title.as_ref().to_string()),
+                notes: Some(notes),
+                scope: Some(scope),
+                thread: Some(thread),
+                ..TaskEdit::default()
+            },
+        )
     }
 
     /// Edit ordinary fields, assignee, and base without creating a standalone undo entry.
@@ -2680,97 +2707,51 @@ impl DomainState {
         assignee: Option<Assignee>,
         base: Option<String>,
     ) -> Result<(), DomainError> {
-        let changed_assignee = self.get(id).is_some_and(|task| task.assigned() != assignee);
-        let changed_base = self.get(id).is_some_and(|task| task.base != base);
-        self.edit(id, title, notes, scope, thread)?;
-        if changed_assignee {
-            self.show_assigned(assignee.as_ref());
-        }
-        let task = self.task_mut(id)?;
-        let at = task.updated_at;
-        if changed_assignee {
-            let name = assignee.as_ref().map(|assignee| assignee.name.clone());
-            task.history.push(event(
-                TaskEventKind::Assigned,
-                at,
-                None,
-                assigned_detail(&name),
-            ));
-        }
-        if changed_base {
-            task.history
-                .push(event(TaskEventKind::BaseSet, at, None, base_detail(&base)));
-        }
-        task.set_assigned(assignee);
-        task.base = base;
-        Ok(())
-    }
-
-    /// Atomically apply task fields, staged step renames, staged step removals, and new steps
-    /// (placed after `step_adds_after` when that step remains, otherwise appended).
-    ///
-    /// All input is validated before the task changes. The session takes one revision based on
-    /// the pre-edit task, which keeps a locked store save mergeable instead of making each
-    /// staged step point at the previous staged revision. Duplicate changes collapse to one;
-    /// removal wins over a rename of the same step, and unchanged text is not journaled.
-    #[allow(clippy::too_many_arguments)] // Mirrors the stable edit-with-renames field list.
-    pub fn edit_with_step_changes(
-        &mut self,
-        id: Uuid,
-        title: impl AsRef<str>,
-        notes: Option<String>,
-        scope: TaskScope,
-        thread: Option<String>,
-        assignee: Option<Assignee>,
-        step_renames: &[(Uuid, String)],
-        step_removals: &[Uuid],
-        step_adds: &[String],
-        step_adds_after: Option<Uuid>,
-    ) -> Result<(), DomainError> {
-        let base = self.get(id).and_then(|task| task.base.clone());
-        self.edit_with_step_changes_and_base(
+        self.edit_task(
             id,
-            title,
-            notes,
-            scope,
-            thread,
-            assignee,
-            base,
-            step_renames,
-            step_removals,
-            step_adds,
-            step_adds_after,
+            &TaskEdit {
+                title: Some(title.as_ref().to_string()),
+                notes: Some(notes),
+                scope: Some(scope),
+                thread: Some(thread),
+                assignee: Some(assignee),
+                base: Some(base),
+                ..TaskEdit::default()
+            },
         )
     }
 
-    /// Apply task fields including base plus staged step changes in one edit mutation.
-    #[allow(clippy::too_many_arguments)]
-    pub fn edit_with_step_changes_and_base(
-        &mut self,
-        id: Uuid,
-        title: impl AsRef<str>,
-        notes: Option<String>,
-        scope: TaskScope,
-        thread: Option<String>,
-        assignee: Option<Assignee>,
-        base: Option<String>,
-        step_renames: &[(Uuid, String)],
-        step_removals: &[Uuid],
-        step_adds: &[String],
-        step_adds_after: Option<Uuid>,
-    ) -> Result<(), DomainError> {
-        let title = title.as_ref().trim();
-        if title.is_empty() {
+    /// Atomically apply the fields, prerequisites, and step changes `edit` names, leaving every
+    /// other field as the task has it.
+    ///
+    /// All input is validated before the task changes. The edit takes one revision based on
+    /// the pre-edit task, which keeps a locked store save mergeable instead of making each
+    /// staged step point at the previous staged revision. Duplicate changes collapse to one;
+    /// removal wins over a rename of the same step, and unchanged text is not journaled.
+    pub fn edit_task(&mut self, id: Uuid, edit: &TaskEdit) -> Result<(), DomainError> {
+        let title = edit.title.as_deref().map(str::trim);
+        if title.is_some_and(str::is_empty) {
             return Err(DomainError::EmptyTitle);
         }
-        if step_renames.iter().any(|(_, text)| text.trim().is_empty())
-            || step_adds.iter().any(|text| text.trim().is_empty())
+        if edit
+            .step_renames
+            .iter()
+            .map(|(_, text)| text)
+            .chain(&edit.step_adds)
+            .any(|text| text.trim().is_empty())
         {
             return Err(DomainError::EmptyStepText);
         }
+        let due = edit.due.clone().map(super::due::stored_due).transpose()?;
+        let after = edit.after.as_deref().map(super::after::dedupe);
+        let current = self.get(id).ok_or(DomainError::UnknownId(id))?;
+        if let Some(after) = after.as_ref().filter(|after| **after != current.after) {
+            self.check_after(id, after)?;
+        }
         let task = self.task_mut(id)?;
-        let removals = step_removals.iter().copied().collect::<BTreeSet<_>>();
-        let renames = step_renames
+        let removals = edit.step_removals.iter().copied().collect::<BTreeSet<_>>();
+        let renames = edit
+            .step_renames
             .iter()
             .map(|(step_id, text)| (*step_id, text.trim().to_string()))
             .collect::<BTreeMap<_, _>>();
@@ -2797,22 +2778,38 @@ impl DomainState {
             .collect::<Vec<_>>();
 
         let before = task.clone();
-        task.title = title.to_string();
-        task.notes = notes;
-        let changed_assignee = task.assigned() != assignee;
-        let changed_base = task.base != base;
-        task.scope = scope;
-        task.thread = thread;
-        let shown = assignee.clone();
-        task.set_assigned(assignee);
-        task.base = base;
+        if let Some(title) = title {
+            task.title = title.to_string();
+        }
+        if let Some(notes) = &edit.notes {
+            task.notes.clone_from(notes);
+        }
+        if let Some(scope) = &edit.scope {
+            task.scope = scope.clone();
+        }
+        if let Some(thread) = &edit.thread {
+            task.thread.clone_from(thread);
+        }
+        if let Some(assignee) = &edit.assignee {
+            task.set_assigned(assignee.clone());
+        }
+        if let Some(base) = &edit.base {
+            task.base.clone_from(base);
+        }
+        if let Some(due) = due {
+            task.due = due;
+        }
+        if let Some(after) = after {
+            task.after = after;
+        }
         task.steps.retain(|step| !removals.contains(&step.id));
         for (step_id, text) in &actual_renames {
             if let Some(step) = task.steps.iter_mut().find(|step| step.id == *step_id) {
                 step.text.clone_from(text);
             }
         }
-        let added: Vec<Step> = step_adds
+        let added: Vec<Step> = edit
+            .step_adds
             .iter()
             .map(|text| Step {
                 id: Uuid::new_v4(),
@@ -2822,7 +2819,8 @@ impl DomainState {
             .collect();
         let added_count = added.len();
         // Adds land after their anchor step, or at the end when it is absent or removed.
-        let insert_at = step_adds_after
+        let insert_at = edit
+            .step_adds_after
             .and_then(|anchor| task.steps.iter().position(|step| step.id == anchor))
             .map_or(task.steps.len(), |anchor| anchor + 1);
         task.steps.splice(insert_at..insert_at, added);
@@ -2835,12 +2833,13 @@ impl DomainState {
             edited_detail(fields),
         );
         let at = task.updated_at;
+        let changed_assignee = task.assigned() != before.assigned();
         if changed_assignee {
             let detail = assigned_detail(&task.assignee);
             task.history
                 .push(event(TaskEventKind::Assigned, at, None, detail));
         }
-        if changed_base {
+        if task.base != before.base {
             let detail = base_detail(&task.base);
             task.history
                 .push(event(TaskEventKind::BaseSet, at, None, detail));
@@ -2857,6 +2856,7 @@ impl DomainState {
         );
         task.history
             .extend((0..added_count).map(|_| event(TaskEventKind::StepAdded, at, None, None)));
+        let shown = task.assigned();
         if changed_assignee {
             self.show_assigned(shown.as_ref());
         }
@@ -4134,6 +4134,111 @@ mod tests {
         assert_eq!(task.scope, project);
     }
 
+    /// An edit changes the fields it names and nothing else, all under one revision.
+    #[test]
+    fn an_edit_leaves_the_fields_it_does_not_name() {
+        let mut state = DomainState::new();
+        let first = state
+            .create(
+                "First",
+                None,
+                TaskScope::Global,
+                ProvenanceOrigin::Manual,
+                None,
+            )
+            .expect("create");
+        let id = state
+            .create(
+                "Kept title",
+                Some("kept notes".into()),
+                TaskScope::Global,
+                ProvenanceOrigin::Manual,
+                Some("kept-thread".into()),
+            )
+            .expect("create");
+        state.assign_numbers_for_persistence();
+        let number = state
+            .get(first)
+            .and_then(|task| task.number)
+            .expect("number");
+        let step = state.add_step(id, "kept step").expect("step");
+        state
+            .assign(id, Some(Assignee::person("sam")))
+            .expect("assign");
+        let before = state.get(id).expect("task").clone();
+
+        assert!(TaskEdit::default().is_empty());
+        let due = TaskEdit {
+            due: Some(Some("2026-11-30".into())),
+            after: Some(vec![number, number]),
+            ..TaskEdit::default()
+        };
+        assert!(!due.is_empty());
+        state.edit_task(id, &due).expect("edit");
+        let task = state.get(id).expect("task").clone();
+        assert_eq!(task.due.as_deref(), Some("2026-11-30"));
+        assert_eq!(task.after, [number]);
+        assert_eq!(
+            (
+                &task.title,
+                &task.notes,
+                &task.thread,
+                &task.scope,
+                &task.steps
+            ),
+            (
+                &before.title,
+                &before.notes,
+                &before.thread,
+                &before.scope,
+                &before.steps
+            )
+        );
+        assert_eq!(task.assigned(), before.assigned());
+        assert_eq!(task.history.len(), before.history.len() + 1);
+        assert_eq!(
+            task.history
+                .last()
+                .and_then(|event| event.detail.as_ref())
+                .map(|d| d.fields.clone()),
+            Some(vec![EditedField::After, EditedField::Due])
+        );
+
+        // One bad part refuses the whole edit.
+        let itself = state.get(id).and_then(|task| task.number).expect("number");
+        for refused in [
+            TaskEdit {
+                after: Some(vec![itself]),
+                ..TaskEdit::default()
+            },
+            TaskEdit {
+                step_renames: vec![(step, " ".into())],
+                ..TaskEdit::default()
+            },
+            TaskEdit {
+                step_removals: vec![Uuid::new_v4()],
+                ..TaskEdit::default()
+            },
+        ] {
+            let refused = TaskEdit {
+                title: Some("Changed".into()),
+                ..refused
+            };
+            assert!(state.edit_task(id, &refused).is_err(), "{refused:?}");
+            assert_eq!(state.get(id), Some(&task), "{refused:?}");
+        }
+        // Clearing is a change too.
+        let cleared = TaskEdit {
+            notes: Some(None),
+            due: Some(None),
+            ..TaskEdit::default()
+        };
+        state.edit_task(id, &cleared).expect("clear");
+        let task = state.get(id).expect("task");
+        assert_eq!((&task.notes, &task.due), (&None, &None));
+        assert_eq!(task.title, "Kept title");
+    }
+
     #[test]
     fn task_session_edit_renames_steps_on_one_revision() {
         let mut state = DomainState::new();
@@ -4143,20 +4248,17 @@ mod tests {
         let before = state.get(id).expect("task").clone();
 
         state
-            .edit_with_step_changes(
+            .edit_task(
                 id,
-                "Edited title",
-                Some("edited notes".into()),
-                TaskScope::Global,
-                None,
-                None,
-                &[
-                    (first, "first revised".into()),
-                    (second, "second revised".into()),
-                ],
-                &[],
-                &[],
-                None,
+                &TaskEdit {
+                    title: Some("Edited title".into()),
+                    notes: Some(Some("edited notes".into())),
+                    step_renames: vec![
+                        (first, "first revised".into()),
+                        (second, "second revised".into()),
+                    ],
+                    ..TaskEdit::default()
+                },
             )
             .expect("atomic session edit");
 
@@ -4190,20 +4292,16 @@ mod tests {
         let before = state.get(id).expect("task").history.len();
 
         state
-            .edit_with_step_changes(
+            .edit_task(
                 id,
-                "Sample task",
-                None,
-                TaskScope::Global,
-                None,
-                None,
-                &[
-                    (unchanged, " unchanged ".into()),
-                    (removed, "renamed but removed".into()),
-                ],
-                &[removed, removed],
-                &[],
-                None,
+                &TaskEdit {
+                    step_renames: vec![
+                        (unchanged, " unchanged ".into()),
+                        (removed, "renamed but removed".into()),
+                    ],
+                    step_removals: vec![removed, removed],
+                    ..TaskEdit::default()
+                },
             )
             .expect("normalize overlapping changes");
 
@@ -4391,17 +4489,13 @@ mod tests {
         let first = state.add_step(id, "first").expect("first");
         let second = state.add_step(id, "second").expect("second");
         state
-            .edit_with_step_changes(
+            .edit_task(
                 id,
-                "Sample task",
-                None,
-                TaskScope::Global,
-                None,
-                None,
-                &[],
-                &[],
-                &["between".into()],
-                Some(first),
+                &TaskEdit {
+                    step_adds: vec!["between".into()],
+                    step_adds_after: Some(first),
+                    ..TaskEdit::default()
+                },
             )
             .expect("anchored add");
         let texts = |state: &DomainState| {
@@ -4416,17 +4510,14 @@ mod tests {
         assert_eq!(texts(&state), vec!["first", "between", "second"]);
         // A removed anchor falls back to the end.
         state
-            .edit_with_step_changes(
+            .edit_task(
                 id,
-                "Sample task",
-                None,
-                TaskScope::Global,
-                None,
-                None,
-                &[],
-                &[first],
-                &["last".into()],
-                Some(first),
+                &TaskEdit {
+                    step_removals: vec![first],
+                    step_adds: vec!["last".into()],
+                    step_adds_after: Some(first),
+                    ..TaskEdit::default()
+                },
             )
             .expect("anchor removed");
         assert_eq!(texts(&state), vec!["between", "second", "last"]);

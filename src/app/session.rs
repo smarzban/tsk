@@ -1634,6 +1634,268 @@ mod tests {
         assert!(hidden.is_empty(), "hidden on:\n{}", hidden.join("\n\n"));
     }
 
+    impl Harness {
+        /// Another process changes the page's task on disk. The board has not looked yet.
+        fn elsewhere(&self, change: impl FnOnce(&mut DomainState, uuid::Uuid)) {
+            let id = self.session.domain.tasks()[0].id;
+            let store = TaskStore::new(&self.dir);
+            let mut other = store.load().expect("load");
+            change(&mut other, id);
+            store.reload_merge_save(&mut other).expect("save elsewhere");
+        }
+
+        /// The page's task as it is on disk.
+        fn stored(&self) -> crate::domain::Task {
+            let id = self.session.domain.tasks()[0].id;
+            let disk = self.session.store.load().expect("load");
+            disk.get(id).expect("task").clone()
+        }
+    }
+
+    use crate::domain::{HumanStatus, TaskEdit};
+
+    fn edit_elsewhere(edit: TaskEdit) -> impl FnOnce(&mut DomainState, uuid::Uuid) {
+        move |domain, id| domain.edit_task(id, &edit).expect("edit")
+    }
+
+    /// The page saves only what the user changed. Everything another writer changed while it
+    /// was open stays, whether or not the board had noticed yet.
+    #[test]
+    fn a_page_save_keeps_what_another_writer_changed_meanwhile() {
+        for noticed in [false, true] {
+            let mut h = Harness::page(&format!("disjoint-{noticed}"), "their notes", 80, 30);
+            h.ctrl('e');
+            h.type_text(" renamed");
+            h.elsewhere(edit_elsewhere(TaskEdit {
+                notes: Some(Some("their new notes".into())),
+                thread: Some(Some("their-thread".into())),
+                due: Some(Some("2026-11-30".into())),
+                assignee: Some(Some(crate::domain::Assignee::person("sam"))),
+                step_adds: vec!["their step".into()],
+                ..TaskEdit::default()
+            }));
+            h.elsewhere(|domain, id| {
+                domain.set_status(id, HumanStatus::Started).expect("start");
+            });
+            if noticed {
+                h.step();
+                h.step();
+                h.find("their new notes");
+                h.find("their step");
+            }
+            h.save_edit();
+            let saved = h.stored();
+            assert_eq!(saved.title, "the page renamed", "noticed: {noticed}");
+            assert_eq!(saved.notes.as_deref(), Some("their new notes"));
+            assert_eq!(saved.thread.as_deref(), Some("their-thread"));
+            assert_eq!(saved.due.as_deref(), Some("2026-11-30"));
+            assert_eq!(saved.assignee.as_deref(), Some("sam"));
+            assert_eq!(saved.steps.len(), 1);
+            assert_eq!(saved.status, HumanStatus::Started);
+            assert_eq!(h.session.model.input_mode(), BoardInputMode::TaskPage);
+            assert!(!h.session.model.task_session_dirty());
+            h.find("their new notes");
+        }
+    }
+
+    /// A page nobody is editing shows the task as it is now, and a later edit of one field
+    /// starts from there.
+    #[test]
+    fn an_open_page_follows_the_task_it_shows() {
+        let mut h = Harness::page("follows", "old notes", 80, 30);
+        h.elsewhere(edit_elsewhere(TaskEdit {
+            title: Some("their title".into()),
+            notes: Some(Some("their notes".into())),
+            ..TaskEdit::default()
+        }));
+        h.step();
+        h.step();
+        h.find("their title");
+        h.find("their notes");
+        h.ctrl('e');
+        h.type_text("!");
+        h.save_edit();
+        assert_eq!(h.stored().title, "their title!");
+        assert_eq!(h.stored().notes.as_deref(), Some("their notes"));
+    }
+
+    /// Both sides changed one field: the save is refused, the editor and its text stay, and
+    /// nothing is lost on disk. Esc shows the other writer's version.
+    #[test]
+    fn a_field_changed_on_both_sides_is_refused_with_the_draft_kept() {
+        for noticed in [false, true] {
+            let mut h = Harness::page(&format!("same-field-{noticed}"), "old", 80, 30);
+            h.ctrl('e');
+            h.press(KeyCode::Tab);
+            h.type_text(" mine");
+            h.elsewhere(edit_elsewhere(TaskEdit {
+                notes: Some(Some("theirs".into())),
+                due: Some(Some("2026-11-30".into())),
+                ..TaskEdit::default()
+            }));
+            if noticed {
+                h.step();
+                h.step();
+            }
+            h.save_edit();
+            h.find("notes changed elsewhere");
+            h.find("old mine");
+            assert_eq!(h.session.model.input_mode(), BoardInputMode::EditNotes);
+            assert_eq!(h.stored().notes.as_deref(), Some("theirs"));
+            h.press(KeyCode::Esc);
+            h.find("theirs");
+            assert!(!h.session.model.task_session_dirty());
+            assert!(!h.screen().contains("changed elsewhere"), "{}", h.screen());
+        }
+    }
+
+    /// The same change made on both sides is no conflict.
+    #[test]
+    fn a_field_changed_to_the_same_value_on_both_sides_saves() {
+        let mut h = Harness::page("same-value", "old", 80, 30);
+        h.ctrl('e');
+        h.type_text("!");
+        h.elsewhere(edit_elsewhere(TaskEdit {
+            title: Some("the page!".into()),
+            ..TaskEdit::default()
+        }));
+        h.save_edit();
+        assert_eq!(h.stored().title, "the page!");
+        assert_eq!(h.session.model.input_mode(), BoardInputMode::TaskPage);
+    }
+
+    /// A step added from the page saves at once. That save brings in the other writer's notes,
+    /// and must not make them look like the ones the user started from.
+    #[test]
+    fn a_step_added_mid_edit_does_not_hide_a_conflict() {
+        let mut h = Harness::page("mid-edit-step", "old", 80, 30);
+        h.ctrl('e');
+        h.press(KeyCode::Tab);
+        h.type_text(" mine");
+        h.elsewhere(edit_elsewhere(TaskEdit {
+            notes: Some(Some("theirs".into())),
+            ..TaskEdit::default()
+        }));
+        // Tab leaves the notes for the `+ step` row.
+        h.press(KeyCode::Tab);
+        h.press(KeyCode::Enter);
+        h.type_text("a step");
+        h.press(KeyCode::Enter);
+        assert_eq!(h.stored().steps.len(), 1, "the step saved");
+        // Saving the whole edit from the next step's row, its text typed.
+        h.type_text("another");
+        h.save_edit();
+        h.find("notes changed elsewhere");
+        h.find("another");
+        assert_eq!(h.stored().steps.len(), 1);
+        assert_eq!(h.stored().notes.as_deref(), Some("theirs"));
+    }
+
+    /// Steps are judged one by one: renames of different steps both land, the same step renamed
+    /// twice is refused, and a rename of a step that is gone says so once.
+    #[test]
+    fn step_renames_merge_step_by_step() {
+        let with_steps = |label: &str| {
+            let h = Harness::page(label, "notes", 80, 30);
+            h.elsewhere(edit_elsewhere(TaskEdit {
+                step_adds: vec!["one".into(), "two".into()],
+                ..TaskEdit::default()
+            }));
+            let mut h = h;
+            h.step();
+            h.step();
+            // The first step, renamed on its row.
+            h.press(KeyCode::Down);
+            h.ctrl('e');
+            assert_eq!(h.session.model.input_mode(), BoardInputMode::EditStep);
+            h.type_text(" mine");
+            let steps = h
+                .stored()
+                .steps
+                .iter()
+                .map(|step| step.id)
+                .collect::<Vec<_>>();
+            (h, steps)
+        };
+        let texts = |h: &Harness| {
+            let steps = h.stored().steps;
+            steps.into_iter().map(|step| step.text).collect::<Vec<_>>()
+        };
+
+        let (mut h, steps) = with_steps("steps-apart");
+        h.elsewhere(edit_elsewhere(TaskEdit {
+            step_renames: vec![(steps[1], "two theirs".into())],
+            ..TaskEdit::default()
+        }));
+        h.save_edit();
+        assert_eq!(texts(&h), ["one mine", "two theirs"]);
+
+        let (mut h, steps) = with_steps("steps-same");
+        h.elsewhere(edit_elsewhere(TaskEdit {
+            step_renames: vec![(steps[0], "one theirs".into())],
+            ..TaskEdit::default()
+        }));
+        h.save_edit();
+        h.find("a step changed elsewhere");
+        h.find("one mine");
+        assert_eq!(texts(&h), ["one theirs", "two"]);
+
+        let (mut h, steps) = with_steps("steps-gone");
+        h.elsewhere(edit_elsewhere(TaskEdit {
+            step_removals: vec![steps[0]],
+            ..TaskEdit::default()
+        }));
+        h.save_edit();
+        h.find("a step you renamed was removed elsewhere");
+        assert_eq!(texts(&h), ["two"]);
+        h.save_edit();
+        assert!(!h.screen().contains("removed elsewhere"), "{}", h.screen());
+        assert_eq!(texts(&h), ["two"]);
+        assert_eq!(h.session.model.input_mode(), BoardInputMode::TaskPage);
+    }
+
+    /// Opening the edit and saving it untouched changes nothing and records nothing, also for
+    /// values the page would write differently: spaces around notes, a thread from before names
+    /// were normalised, a profile that is gone.
+    #[test]
+    fn an_untouched_page_save_records_nothing() {
+        let mut h = Harness::page("untouched", "  spaced  \n\n", 80, 30);
+        h.elsewhere(edit_elsewhere(TaskEdit {
+            thread: Some(Some("Old Thread Name".into())),
+            assignee: Some(Some(crate::domain::Assignee::agent("removed-profile"))),
+            ..TaskEdit::default()
+        }));
+        h.step();
+        h.step();
+        let before = h.stored();
+        h.ctrl('e');
+        h.save_edit();
+        assert_eq!(h.stored(), before);
+        assert_eq!(h.session.model.input_mode(), BoardInputMode::TaskPage);
+    }
+
+    /// Whatever is half typed stays as typed when another writer changes the task: only drafts
+    /// that still read as they did when the page showed them follow it.
+    #[test]
+    fn a_half_typed_field_is_never_replaced() {
+        let mut h = Harness::page("half-typed", "old", 80, 30);
+        h.ctrl('e');
+        h.type_text(" ");
+        h.elsewhere(edit_elsewhere(TaskEdit {
+            title: Some("their title".into()),
+            notes: Some(Some("their notes".into())),
+            ..TaskEdit::default()
+        }));
+        h.step();
+        h.step();
+        assert_eq!(h.session.model.edit_buffer(), "the page ");
+        h.find("their notes");
+        h.type_text("two");
+        h.save_edit();
+        h.find("title changed elsewhere");
+        assert_eq!(h.session.model.edit_buffer(), "the page two");
+    }
+
     /// What can happen to the store file under an open board, and the line that says so.
     fn store_faults() -> Vec<(&'static str, fn(&std::path::Path), &'static str)> {
         fn rewrite(file: &std::path::Path, change: impl Fn(&str) -> String) {

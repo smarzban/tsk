@@ -286,30 +286,6 @@ impl DomainState {
         Ok(true)
     }
 
-    /// Fold an `after` change into the edit just recorded on `id`: same revision, and its
-    /// `edited` event names the field. Checked first by [`Self::check_after`].
-    pub fn stage_after_in_edit(&mut self, id: Uuid, after: &[u64]) -> Result<(), DomainError> {
-        let after = dedupe(after);
-        if self.get(id).ok_or(DomainError::UnknownId(id))?.after == after {
-            return Ok(());
-        }
-        self.check_after(id, &after)?;
-        let task = self.task_mut(id)?;
-        task.after = after;
-        if let Some(detail) = task
-            .history
-            .iter_mut()
-            .rev()
-            .find(|event| event.kind == TaskEventKind::Edited)
-            .and_then(|event| event.detail.as_mut())
-        {
-            if !detail.fields.contains(&EditedField::After) {
-                detail.fields.push(EditedField::After);
-            }
-        }
-        Ok(())
-    }
-
     /// Undo's half of [`Self::set_after`]: put back an earlier list.
     pub(crate) fn restore_after(&mut self, id: Uuid, after: Vec<u64>) -> Result<(), DomainError> {
         let task = self.task_mut(id)?;

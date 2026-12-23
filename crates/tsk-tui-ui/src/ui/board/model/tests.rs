@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -277,16 +277,11 @@ fn a_task_edit_save_lands_only_once_its_after_list_has() {
         .expect("number")];
     model.task_edit_save = Some(TaskEditSave {
         id,
-        title: task.title.clone(),
-        notes: task.notes.clone(),
-        scope: task.scope.clone(),
-        thread: task.thread.clone(),
-        assignee: task.assigned(),
-        base: task.base.clone(),
-        due: task.due.clone(),
-        after: after.clone(),
-        step_renames: BTreeMap::new(),
-        step_removals: BTreeSet::new(),
+        edit: crate::domain::TaskEdit {
+            title: Some(task.title.clone()),
+            after: Some(after.clone()),
+            ..Default::default()
+        },
         selected_step: None,
     });
     model.sync_from_domain(&domain);
