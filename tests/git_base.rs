@@ -329,7 +329,7 @@ fn fetch_timeout_is_bounded_and_returns_cached_base() {
     let (min_wait, max_wait, _timeout) = if cfg!(debug_assertions) {
         (
             std::time::Duration::from_millis(1200),
-            std::time::Duration::from_secs(8),
+            std::time::Duration::from_millis(4500),
             Some(fetch_deadline_guard(std::time::Duration::from_millis(1500))),
         )
     } else {

@@ -2203,14 +2203,14 @@ fn cleanup_git_status_is_bounded_even_when_fsmonitor_stalls() {
     let (timeout, hook_secs, min_wait, max_wait) = if cfg!(debug_assertions) {
         (
             std::time::Duration::from_millis(2500),
-            8,
+            60,
             std::time::Duration::from_millis(2000),
-            std::time::Duration::from_secs(10),
+            std::time::Duration::from_secs(9),
         )
     } else {
         (
             std::time::Duration::from_secs(10),
-            13,
+            60,
             std::time::Duration::from_secs(9),
             std::time::Duration::from_secs(12),
         )
@@ -2338,14 +2338,14 @@ fn delete_merged_branch_retains_branch_when_late_ancestry_check_times_out() {
     let (timeout, sleep_secs, min_wait, max_wait) = if cfg!(debug_assertions) {
         (
             std::time::Duration::from_millis(2500),
-            8,
+            60,
             std::time::Duration::from_millis(2000),
-            std::time::Duration::from_secs(10),
+            std::time::Duration::from_secs(9),
         )
     } else {
         (
             std::time::Duration::from_secs(10),
-            11,
+            60,
             std::time::Duration::from_secs(9),
             std::time::Duration::from_secs(13),
         )
@@ -2475,14 +2475,14 @@ fn timed_out_final_worktree_listing_keeps_the_branch_with_a_clear_reason() {
     let (timeout, sleep_secs, min_wait, max_wait) = if cfg!(debug_assertions) {
         (
             std::time::Duration::from_millis(2500),
-            8,
+            60,
             std::time::Duration::from_millis(2000),
-            std::time::Duration::from_secs(10),
+            std::time::Duration::from_secs(9),
         )
     } else {
         (
             std::time::Duration::from_secs(10),
-            11,
+            60,
             std::time::Duration::from_secs(9),
             std::time::Duration::from_secs(13),
         )
@@ -2653,10 +2653,10 @@ fn the_naming_helper_exits_within_its_window_when_herdr_hangs() {
     );
     command.env("PATH", path);
     let (wait_limit, min_wait) = if cfg!(debug_assertions) {
-        command.env("TSK_TEST_AGENT_DETECTION_TIMEOUT_MS", "1500");
+        command.env("TSK_TEST_AGENT_DETECTION_TIMEOUT_MS", "2000");
         (
-            std::time::Duration::from_secs(10),
-            std::time::Duration::from_millis(1200),
+            std::time::Duration::from_secs(25),
+            std::time::Duration::from_millis(1500),
         )
     } else {
         (

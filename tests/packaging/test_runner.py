@@ -34,8 +34,8 @@ class RunnerTests(unittest.TestCase):
                     "        self.assertTrue(True)\n",
                     encoding="utf-8",
                 )
-            env = dict(os.environ, TSK_RUNNER_MARKER="yes")
-            proc = self.run_runner("--start-dir", str(root), "--jobs", "2", env=env)
+            env = dict(os.environ, TSK_RUNNER_MARKER="yes", TSK_PACKAGING_JOBS="2")
+            proc = self.run_runner("--start-dir", str(root), env=env)
             self.assertEqual(proc.returncode, 0, proc.stderr)
             self.assertIn("Ran 4 tests", proc.stderr)
             self.assertIn("(2 shards)", proc.stderr)
@@ -93,20 +93,60 @@ class RunnerTests(unittest.TestCase):
             self.assertNotEqual(proc.returncode, 0)
             self.assertIn("invalid TSK_PACKAGING_JOBS='abc'", proc.stderr)
 
-    def test_exits_nonzero_when_worker_crashes_without_results(self):
+    def test_exits_nonzero_and_prints_traceback_on_error(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            (root / "test_crash.py").write_text(
-                "import os, unittest\n"
+            (root / "test_err.py").write_text(
+                "import unittest\n"
                 "class T(unittest.TestCase):\n"
-                "    def test_crash(self):\n"
-                "        os._exit(1)\n",
+                "    def test_boom(self):\n"
+                "        raise RuntimeError('boom')\n",
                 encoding="utf-8",
             )
             proc = self.run_runner("--start-dir", str(root), "--jobs", "1")
             self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("ERROR: test_err.T.test_boom", proc.stderr)
+            self.assertIn("RuntimeError: boom", proc.stderr)
+            self.assertIn("FAILED (errors=1)", proc.stderr)
+
+    def test_exits_nonzero_on_unexpected_success(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "test_unexpected.py").write_text(
+                "import unittest\n"
+                "class T(unittest.TestCase):\n"
+                "    @unittest.expectedFailure\n"
+                "    def test_passes(self):\n"
+                "        self.assertTrue(True)\n",
+                encoding="utf-8",
+            )
+            proc = self.run_runner("--start-dir", str(root), "--jobs", "1")
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("UNEXPECTED SUCCESS: test_unexpected.T.test_passes", proc.stderr)
+            self.assertIn("FAILED (unexpected successes=1)", proc.stderr)
+
+    def test_exits_nonzero_when_worker_crashes_without_results(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "test_a_crash.py").write_text(
+                "import os, unittest\n"
+                "class T(unittest.TestCase):\n"
+                "    def test_crash(self):\n"
+                "        os._exit(0)\n",
+                encoding="utf-8",
+            )
+            (root / "test_b_ok.py").write_text(
+                "import unittest\n"
+                "class T(unittest.TestCase):\n"
+                "    def test_ok(self):\n"
+                "        self.assertTrue(True)\n",
+                encoding="utf-8",
+            )
+            proc = self.run_runner("--start-dir", str(root), "--jobs", "2")
+            self.assertNotEqual(proc.returncode, 0)
             self.assertIn("WORKER ERROR:", proc.stderr)
             self.assertIn("without valid results", proc.stderr)
+            self.assertIn("worker errors=1", proc.stderr)
 
     def test_exits_nonzero_on_syntax_or_import_error(self):
         with tempfile.TemporaryDirectory() as tmp:
