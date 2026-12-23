@@ -267,6 +267,17 @@ impl Session {
             }
             if n == 0 {
                 if let Some(status) = self.child.try_wait().unwrap() {
+                    // Drain any output written between the previous read and child exit.
+                    loop {
+                        let extra = self.read_tty(&mut bytes);
+                        if extra == 0 {
+                            break;
+                        }
+                        out.push_str(&String::from_utf8_lossy(&bytes[..extra]));
+                    }
+                    if out.contains(needle) {
+                        return out;
+                    }
                     panic!("process exited ({status}) before painting {needle}: {out}");
                 }
                 std::thread::sleep(Duration::from_millis(20));
