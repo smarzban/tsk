@@ -600,33 +600,31 @@ fn the_skill_notice_shows_once_per_skill_version() {
     fs::remove_dir_all(root).expect("cleanup");
 }
 
-/// The record is written in a folder that holds the board: a link under its name is replaced,
-/// never followed.
+/// The record is written in a folder that holds the board: a link under its name, or under the
+/// temporary one, is replaced and never followed.
 #[cfg(unix)]
 #[test]
 fn the_skill_notice_never_writes_through_a_link() {
     use super::notice::notice_with;
 
-    let root = test_root("skill-notice-link");
-    let _ = fs::remove_dir_all(&root);
-    fs::create_dir_all(&root).expect("state dir");
-    let board = root.join("tsk.json");
-    fs::write(&board, "{\"tasks\":[]}").expect("board");
-    let record = root.join("skill-notice");
-    std::os::unix::fs::symlink(&board, &record).expect("link");
-    let current = ("tsk-cli", SkillState::Current, Some("1.10.0"));
-    assert_eq!(
-        notice_with(&root, "1.10.0", || Ok(vec![agent_with(
-            "claude",
-            &[current]
-        )])),
-        None
-    );
-    assert_eq!(fs::read_to_string(&board).expect("board"), "{\"tasks\":[]}");
-    assert_eq!(fs::read_to_string(&record).expect("record"), "1.10.0");
-    assert!(!fs::symlink_metadata(&record)
-        .expect("record")
-        .file_type()
-        .is_symlink());
-    fs::remove_dir_all(root).expect("cleanup");
+    const BOARD: &str = "{\"tasks\":[]}";
+    let temporary = format!(".skill-notice.tmp.{}", std::process::id());
+    for link in ["skill-notice", &temporary] {
+        let root = test_root("skill-notice-link");
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).expect("state dir");
+        let board = root.join("tsk.json");
+        fs::write(&board, BOARD).expect("board");
+        std::os::unix::fs::symlink(&board, root.join(link)).expect("link");
+        let current = ("tsk-cli", SkillState::Current, Some("1.10.0"));
+        let agents = vec![agent_with("claude", &[current])];
+        assert_eq!(notice_with(&root, "1.10.0", || Ok(agents)), None);
+        assert_eq!(fs::read_to_string(&board).expect("board"), BOARD, "{link}");
+        let record = root.join("skill-notice");
+        assert_eq!(fs::read_to_string(&record).expect("record"), "1.10.0");
+        let kind = fs::symlink_metadata(&record).expect("record").file_type();
+        assert!(!kind.is_symlink(), "{link}");
+        assert!(fs::symlink_metadata(root.join(&temporary)).is_err());
+        fs::remove_dir_all(root).expect("cleanup");
+    }
 }

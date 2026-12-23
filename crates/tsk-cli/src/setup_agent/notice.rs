@@ -36,11 +36,13 @@ pub(super) fn notice_with(
     notice
 }
 
-/// Write the record beside itself and rename it into place: a link under its name is replaced,
-/// never written through.
+/// Write the record beside itself and rename it into place. A link under either name is replaced,
+/// never written through: the folder holds the board.
 fn remember(state_dir: &Path, record: &Path, embedded: &str) -> io::Result<()> {
     let tmp = state_dir.join(format!(".{SKILL_NOTICE_FILE}.tmp.{}", std::process::id()));
-    let written = fsperm::create_private_file(&tmp)
+    // Left by a tsk that was stopped here, with the same process id.
+    let _ = fs::remove_file(&tmp);
+    let written = fsperm::create_new_private_file(&tmp)
         .and_then(|mut file| file.write_all(embedded.as_bytes()))
         .and_then(|()| fsperm::replace_file(&tmp, record));
     if written.is_err() {
