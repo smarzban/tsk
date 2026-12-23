@@ -66,7 +66,7 @@ pub struct ListOutput {
     pub format: ListFormat,
     /// `--compact`: JSON without empty, null and internal fields.
     pub compact: bool,
-    /// `--fields a,b`: JSON objects keep only these keys.
+    /// `--fields a,b.c`: JSON objects keep only these keys, or these keys inside an object.
     pub fields: Option<Vec<String>>,
     pub include: ListInclude,
     /// `--count`: only the number of matching tasks.
@@ -90,6 +90,8 @@ pub struct ListInclude {
     /// `history` (`Some(None)`, every entry) or `history:<n>` (the newest `n`).
     pub history: Option<Option<usize>>,
     pub past: bool,
+    /// The whole dispatch record but its launch command, which `argv` adds.
+    pub dispatch: bool,
     pub argv: bool,
     pub ids: bool,
 }
@@ -681,6 +683,7 @@ fn parse_include(value: &str) -> Result<ListInclude, String> {
         match part.as_str() {
             "last-closed" => include.last_closed = true,
             "past" => include.past = true,
+            "dispatch" => include.dispatch = true,
             "argv" => include.argv = true,
             "ids" => include.ids = true,
             "history" => include.history = Some(None),
@@ -688,7 +691,7 @@ fn parse_include(value: &str) -> Result<ListInclude, String> {
                 Some(count) => include.history = Some(Some(parse_count("--include history", count)?)),
                 None => {
                     return Err(format!(
-                        "unknown --include {other}, expected last-closed, history, history:<n>, past, argv, or ids"
+                        "unknown --include {other}, expected last-closed, history, history:<n>, past, dispatch, argv, or ids"
                     ))
                 }
             },

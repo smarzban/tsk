@@ -1,7 +1,7 @@
 //! Human-readable output formatters for mutating CLI commands and `tsk watch`.
 
 use super::json::{added_json, merge_json, receipt, status_value, StatusExtras};
-use super::list_json::compact_row;
+use super::list_json::{compact_row, keep_fields};
 use crate::cli::add::FlagAddResult;
 use crate::cli::archive::{ArchiveResult, ProjectResult, ProjectTitleResult};
 use crate::cli::artifacts::{AddOutcome, ArtifactsDone, ArtifactsResult};
@@ -586,10 +586,10 @@ pub fn watch_event(event: &crate::cli::watch::WatchEvent, output: &ListOutput) -
                 if output.compact {
                     compact_row(&mut value);
                 }
+                if let Some(fields) = &output.fields {
+                    keep_fields(&mut value, fields);
+                }
                 if let Some(object) = value.as_object_mut() {
-                    if let Some(fields) = &output.fields {
-                        object.retain(|key, _| fields.iter().any(|field| field == key));
-                    }
                     object.insert("change".into(), change.kind.name().into());
                 }
                 value

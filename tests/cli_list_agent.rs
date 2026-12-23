@@ -352,6 +352,265 @@ fn a_task_in_full_compacts_and_includes_parts_on_request() {
     assert!(task.get("activity_count").is_none());
 }
 
+/// The keys of an object, sorted.
+fn keys(value: &serde_json::Value) -> Vec<&str> {
+    let mut keys: Vec<&str> = value
+        .as_object()
+        .unwrap_or_else(|| panic!("object: {value}"))
+        .keys()
+        .map(String::as_str)
+        .collect();
+    keys.sort_unstable();
+    keys
+}
+
+#[test]
+fn compact_leaves_out_closed_bookkeeping_and_marks_that_are_false() {
+    let dir = fixture_state();
+    let included = |flags: &[&str]| {
+        let mut args = vec!["list", "T41", "--json"];
+        args.extend(flags);
+        json(&dir, &args)[0].clone()
+    };
+    let full = included(&["--include", "last-closed,past"]);
+    let compact = included(&["--compact", "--include", "last-closed,past"]);
+    assert_eq!(
+        keys(&full["last_closed"]),
+        [
+            "answered",
+            "at",
+            "by",
+            "checks",
+            "closed_at",
+            "closed_by",
+            "done",
+            "edited",
+            "feedback",
+            "kind",
+            "next",
+            "on",
+            "resolution",
+            "round",
+        ]
+    );
+    assert_eq!(
+        keys(&compact["last_closed"]),
+        [
+            "by",
+            "done",
+            "feedback",
+            "kind",
+            "next",
+            "resolution",
+            "round"
+        ],
+        "what was asked, what came back, and how it closed"
+    );
+    // The open review keeps when it was handed back and on whom, in the same JSON types.
+    assert_eq!(full["review"]["edited"], false);
+    assert_eq!(full["review"]["answered"], false);
+    assert_eq!(
+        keys(&compact["review"]),
+        ["at", "by", "checks", "done", "on", "round"]
+    );
+    assert_eq!(compact["review"]["at"], full["review"]["at"]);
+    assert!(compact["review"]["at"].is_array());
+    // A mark that is true stays, and a past record keeps its dates.
+    let past = &compact["past_blocks"][0];
+    assert_eq!(past["answered"], true);
+    assert!(past.get("edited").is_none(), "{past}");
+    assert!(past["closed_at"].is_array(), "{past}");
+
+    // A filtered row, on list and on watch.
+    let row = |value: &serde_json::Value| {
+        value
+            .as_array()
+            .expect("rows")
+            .iter()
+            .find(|row| row["number"] == 41)
+            .cloned()
+            .expect("T41")
+    };
+    let filter = ["--all", "--needs-you", "--json", "--compact"];
+    let listed = row(&json(&dir, &[&["list"][..], &filter].concat()));
+    let watched = json(
+        &dir,
+        &[&["watch", "--once", "--immediate"][..], &filter].concat(),
+    );
+    let watched = row(&watched["tasks"]);
+    for row in [&listed, &watched] {
+        assert_eq!(
+            keys(&row["review"]),
+            ["at", "by", "checks", "done", "on", "round"]
+        );
+    }
+}
+
+#[test]
+fn compact_says_where_a_dispatched_agent_works_and_include_adds_the_rest() {
+    use tsk_tui::domain::{AgentHost, Dispatch};
+    use tsk_tui::store::TaskStore;
+
+    let dir = fixture_state();
+    let store = TaskStore::new(&dir);
+    let mut state = store.load().expect("load");
+    let id = state
+        .tasks()
+        .iter()
+        .find(|task| task.number == Some(12))
+        .expect("T12")
+        .id;
+    state
+        .record_dispatch(
+            id,
+            Dispatch {
+                argv: vec!["claude".into(), "a long prompt".into()],
+                worktree: "/tmp/w/tsk-t12".into(),
+                branch: "tsk/t12".into(),
+                base: Some("main".into()),
+                base_ref: Some("refs/heads/main".into()),
+                base_commit: Some("0123456789abcdef".into()),
+                base_remote: Some("origin".into()),
+                host: AgentHost::Herdr,
+                session: "w1".into(),
+                at: std::time::SystemTime::now(),
+                cleaned: false,
+            },
+        )
+        .expect("record dispatch");
+    state
+        .record_dispatch_cleaned(id, tsk_tui::domain::CleanupOutcome::Removed)
+        .expect("cleaned");
+    store.save(&state).expect("save");
+
+    let dispatch = |flags: &[&str]| {
+        let mut args = vec!["list", "T12", "--json"];
+        args.extend(flags);
+        json(&dir, &args)[0]["dispatch"].clone()
+    };
+    let whole = dispatch(&[]);
+    assert_eq!(keys(&whole).len(), 12, "{whole}");
+    let where_it_works = ["base", "branch", "cleaned", "host", "session", "worktree"];
+    assert_eq!(keys(&dispatch(&["--compact"])), where_it_works);
+    let mut with_argv = where_it_works.to_vec();
+    with_argv.insert(0, "argv");
+    assert_eq!(
+        keys(&dispatch(&["--compact", "--include", "argv"])),
+        with_argv
+    );
+    let details = dispatch(&["--compact", "--include", "dispatch"]);
+    assert!(details.get("argv").is_none(), "{details}");
+    assert_eq!(keys(&details).len(), 11, "{details}");
+    assert_eq!(
+        dispatch(&["--compact", "--include", "dispatch,argv"]),
+        whole
+    );
+    assert_eq!(
+        dispatch(&["--fields", "dispatch.branch,dispatch.host"]),
+        serde_json::json!({ "branch": "tsk/t12", "host": "herdr" })
+    );
+}
+
+#[test]
+fn fields_pick_keys_inside_an_object() {
+    let dir = fixture_state();
+    let filter = ["--all", "--needs-you", "--json", "--fields"];
+    let listed = |fields: &str| {
+        let rows = json(&dir, &[&["list"][..], &filter, &[fields]].concat());
+        rows.as_array().expect("rows").clone()
+    };
+    // Each row carries only the objects it has, and nests the key as the full output does.
+    assert_eq!(
+        listed("number,block.why,review.done,review.round"),
+        [
+            serde_json::json!({ "number": 30, "block": { "why": "Which database?" } }),
+            serde_json::json!({ "number": 41, "review": { "done": "Fixed smoke", "round": 2 } }),
+            serde_json::json!({ "number": 33, "review": { "done": "Shipped the fix", "round": 1 } }),
+        ]
+    );
+    // The whole object wins over one key in it.
+    assert_eq!(
+        listed("block,block.why"),
+        listed("block"),
+        "block with block.why is block"
+    );
+    let watched = json(
+        &dir,
+        &[
+            &["watch", "--once", "--immediate"][..],
+            &filter,
+            &["number,block.why"],
+        ]
+        .concat(),
+    );
+    assert_eq!(
+        watched["tasks"][0],
+        serde_json::json!({ "change": "matched", "number": 30, "block": { "why": "Which database?" } })
+    );
+    let closed = json(
+        &dir,
+        &[
+            "list",
+            "T41",
+            "--json",
+            "--include",
+            "last-closed",
+            "--fields",
+            "last_closed.resolution",
+        ],
+    );
+    assert_eq!(
+        closed,
+        serde_json::json!([{ "last_closed": { "resolution": "sent_back" } }])
+    );
+}
+
+/// A bad key is refused before any task is read, whatever the tasks hold.
+#[test]
+fn fields_refuse_a_key_an_object_does_not_have() {
+    let dir = fixture_state();
+    for (field, reason) in [
+        (
+            "block.colour",
+            "unknown --fields block.colour, block has answered, at, by, edited, needs, on, \
+             options, replies, why\n",
+        ),
+        (
+            "review.why",
+            "unknown --fields review.why, review has answered, at, by, checks, done, edited, \
+             feedback, next, on, round\n",
+        ),
+        (
+            "title.length",
+            "unknown --fields title.length: title has no keys to pick from\n",
+        ),
+        (
+            "colour.why",
+            "unknown --fields colour.why, expected some of ",
+        ),
+        ("block.", "unknown --fields block., block has "),
+        (
+            "review.checks.text",
+            "unknown --fields review.checks.text, review has ",
+        ),
+    ] {
+        for (verb, args) in [
+            ("list", &["list", "--ready", "--all"][..]),
+            ("watch", &["watch", "--once", "--timeout", "0", "--all"]),
+        ] {
+            let output = tsk(&dir, &[args, &["--json", "--fields", field]].concat());
+            assert_eq!(output.code, 2, "{verb} {field}: {output:?}");
+            assert!(output.stdout.is_empty(), "{verb} {field}");
+            let expected = format!("tsk {verb}: {reason}");
+            assert!(
+                output.stderr.starts_with(&expected),
+                "{verb} {field}: {}",
+                output.stderr
+            );
+        }
+    }
+}
+
 #[test]
 fn several_tasks_list_in_the_order_given() {
     let dir = fixture_state();

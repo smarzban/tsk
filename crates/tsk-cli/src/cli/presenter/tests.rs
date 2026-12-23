@@ -1,5 +1,7 @@
 use super::help::{append_usage_wrapped, group, HelpDoc};
-use super::list_json::reply_json;
+use super::list_json::{
+    last_closed_json, reply_json, BlockJson, DispatchJson, ReviewJson, NESTED_FIELDS,
+};
 use super::*;
 use crate::dispatch::{BranchCleanup, CleanupResult, WorkspaceCleanup, WorktreeCleanup};
 use std::path::PathBuf;
@@ -32,6 +34,95 @@ fn dispatch_refusal_lists_use_host_neutral_codes() {
                 "{verb} help still lists {old}:\n{text}"
             );
         }
+    }
+}
+
+/// Every key an object can print is one `--fields` takes inside it, and no other.
+#[test]
+fn nested_fields_are_the_keys_each_object_prints() {
+    use crate::domain::{AgentHost, Block, BlockKind, BlockOn, Dispatch, Resolution};
+    use std::collections::BTreeSet;
+    use std::time::SystemTime;
+
+    let now = SystemTime::now();
+    let record = |kind: BlockKind| Block {
+        kind,
+        why: Some("why".into()),
+        needs: Some("needs".into()),
+        options: vec!["a".into()],
+        done: Some("done".into()),
+        checks: Vec::new(),
+        next: Some("next".into()),
+        round: 1,
+        on: BlockOn::You,
+        by: "claude".into(),
+        at: now,
+        edited_at: Some(now),
+        replies: Vec::new(),
+        closed_at: None,
+        closed_by: None,
+        resolution: None,
+    };
+    let closed = |kind: BlockKind| Block {
+        closed_at: Some(now),
+        closed_by: Some("you".into()),
+        resolution: Some(Resolution::Approved),
+        ..record(kind)
+    };
+    let dispatch = Dispatch {
+        argv: vec!["claude".into()],
+        worktree: "/tmp/w".into(),
+        branch: "tsk/t12".into(),
+        base: Some("main".into()),
+        base_ref: Some("refs/heads/main".into()),
+        base_commit: Some("0123".into()),
+        base_remote: Some("origin".into()),
+        host: AgentHost::Herdr,
+        session: "w1".into(),
+        at: now,
+        cleaned: true,
+    };
+    let keys = |values: Vec<serde_json::Value>| -> BTreeSet<String> {
+        values
+            .iter()
+            .flat_map(|value| value.as_object().expect("object").keys().cloned())
+            .collect()
+    };
+    let printed = [
+        (
+            "block",
+            keys(vec![serde_json::to_value(BlockJson::from(&record(
+                BlockKind::Blocked,
+            )))
+            .unwrap()]),
+        ),
+        (
+            "review",
+            keys(vec![serde_json::to_value(ReviewJson::from(&record(
+                BlockKind::Review,
+            )))
+            .unwrap()]),
+        ),
+        (
+            "last_closed",
+            keys(
+                [BlockKind::Blocked, BlockKind::Review]
+                    .map(|kind| last_closed_json(&[closed(kind)]).expect("closed"))
+                    .to_vec(),
+            ),
+        ),
+        (
+            "dispatch",
+            keys(vec![
+                serde_json::to_value(DispatchJson::from(&dispatch)).unwrap()
+            ]),
+        ),
+    ];
+    assert_eq!(printed.len(), NESTED_FIELDS.len());
+    for ((name, printed), (parent, listed)) in printed.iter().zip(NESTED_FIELDS) {
+        assert_eq!(*name, parent);
+        let listed: BTreeSet<String> = listed.iter().map(|key| key.to_string()).collect();
+        assert_eq!(*printed, listed, "{parent}");
     }
 }
 

@@ -59,6 +59,116 @@ pub(super) const DIRECT_FIELDS: &[&str] = &[
     "title",
 ];
 
+/// The keys `--fields` can pick inside a row's object, as `block.why`. One level only.
+pub(super) const NESTED_FIELDS: [(&str, &[&str]); 4] = [
+    (
+        "block",
+        &[
+            "answered", "at", "by", "edited", "needs", "on", "options", "replies", "why",
+        ],
+    ),
+    (
+        "review",
+        &[
+            "answered", "at", "by", "checks", "done", "edited", "feedback", "next", "on", "round",
+        ],
+    ),
+    (
+        "last_closed",
+        &[
+            "answered",
+            "at",
+            "by",
+            "checks",
+            "closed_at",
+            "closed_by",
+            "done",
+            "edited",
+            "feedback",
+            "kind",
+            "needs",
+            "next",
+            "on",
+            "options",
+            "replies",
+            "resolution",
+            "round",
+            "why",
+        ],
+    ),
+    (
+        "dispatch",
+        &[
+            "argv",
+            "at",
+            "base",
+            "base_commit",
+            "base_ref",
+            "base_remote",
+            "branch",
+            "cleaned",
+            "herdr_workspace_id",
+            "host",
+            "session",
+            "worktree",
+        ],
+    ),
+];
+
+/// Refuse a `--fields` name the output cannot carry: a key outside `valid`, or one its object
+/// does not have.
+fn check_fields(fields: &[String], valid: &[&str]) -> Result<(), String> {
+    for field in fields {
+        let (key, inner) = match field.split_once('.') {
+            Some((key, inner)) => (key, Some(inner)),
+            None => (field.as_str(), None),
+        };
+        if !valid.contains(&key) {
+            return Err(format!(
+                "unknown --fields {field}, expected some of {}",
+                valid.join(", ")
+            ));
+        }
+        let Some(inner) = inner else {
+            continue;
+        };
+        let Some((_, keys)) = NESTED_FIELDS.iter().find(|(parent, _)| *parent == key) else {
+            return Err(format!(
+                "unknown --fields {field}: {key} has no keys to pick from"
+            ));
+        };
+        if !keys.contains(&inner) {
+            return Err(format!(
+                "unknown --fields {field}, {key} has {}",
+                keys.join(", ")
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Keep only the `--fields` keys of a row: a key whole, or some keys inside it (`block.why`). An
+/// object left with none of them goes too.
+pub(super) fn keep_fields(value: &mut serde_json::Value, fields: &[String]) {
+    let Some(object) = value.as_object_mut() else {
+        return;
+    };
+    object.retain(|key, child| {
+        if fields.iter().any(|field| field == key) {
+            return true;
+        }
+        let Some(child) = child.as_object_mut() else {
+            return false;
+        };
+        child.retain(|inner, _| {
+            fields
+                .iter()
+                .any(|field| field.split_once('.') == Some((key.as_str(), inner.as_str())))
+        });
+        !child.is_empty()
+    });
+}
+
 /// `tsk list --json`: the default schema unless `--compact`, `--fields` or `--include` asks
 /// for less or more. A `--fields` name the output cannot carry is a usage error.
 pub(super) fn list_agent_json(
@@ -79,12 +189,7 @@ pub(super) fn list_agent_json(
     }
     let valid = if direct { DIRECT_FIELDS } else { ROW_FIELDS };
     if let Some(fields) = &output.fields {
-        if let Some(unknown) = fields.iter().find(|field| !valid.contains(&field.as_str())) {
-            return Err(format!(
-                "unknown --fields {unknown}, expected some of {}",
-                valid.join(", ")
-            ));
-        }
+        check_fields(fields, valid)?;
     }
     let mut values: Vec<serde_json::Value> = if direct {
         results
@@ -110,9 +215,7 @@ pub(super) fn list_agent_json(
     };
     if let Some(fields) = &output.fields {
         for value in &mut values {
-            if let Some(object) = value.as_object_mut() {
-                object.retain(|key, _| fields.iter().any(|field| field == key));
-            }
+            keep_fields(value, fields);
         }
     }
     Ok(format!("{}\n", serde_json::Value::Array(values)))
@@ -134,14 +237,38 @@ fn drop_compact_assignee_kind(object: &mut serde_json::Map<String, serde_json::V
     }
 }
 
+/// Under `--compact`, an open block or review says `answered` and `edited` only when they are
+/// true. So does every closed one.
+fn drop_false_marks(object: &mut serde_json::Map<String, serde_json::Value>) {
+    let strip = |record: &mut serde_json::Value| {
+        if let Some(record) = record.as_object_mut() {
+            for mark in ["answered", "edited"] {
+                if record.get(mark) == Some(&serde_json::Value::Bool(false)) {
+                    record.remove(mark);
+                }
+            }
+        }
+    };
+    for key in ["block", "review", "last_closed"] {
+        object.get_mut(key).into_iter().for_each(strip);
+    }
+    for key in ["past_blocks", "past_reviews"] {
+        if let Some(serde_json::Value::Array(records)) = object.get_mut(key) {
+            records.iter_mut().for_each(strip);
+        }
+    }
+}
+
 /// `--compact` on a filtered row: no UUID, no `assignee_kind` (except for a named person other
-/// than `you`), no step counts on a task without steps, and no null or empty value at any depth.
+/// than `you`), no step counts on a task without steps, no `answered` or `edited` that is false,
+/// and no null or empty value at any depth.
 pub(super) fn compact_row(value: &mut serde_json::Value) {
     let Some(object) = value.as_object_mut() else {
         return;
     };
     object.remove("id");
     drop_compact_assignee_kind(object);
+    drop_false_marks(object);
     if object
         .get("steps_total")
         .and_then(serde_json::Value::as_u64)
@@ -152,6 +279,15 @@ pub(super) fn compact_row(value: &mut serde_json::Value) {
     }
     drop_empty(value);
 }
+
+/// What `--compact` leaves of a dispatch: where the agent works. The rest is for cleanup, and
+/// `herdr_workspace_id` repeats `session`.
+const COMPACT_DISPATCH: [&str; 6] = ["base", "branch", "cleaned", "host", "session", "worktree"];
+
+/// What `--compact` leaves out of `last_closed`: when and by whom a record that is over was
+/// asked and closed.
+const LAST_CLOSED_BOOKKEEPING: [&str; 6] =
+    ["answered", "at", "closed_at", "closed_by", "edited", "on"];
 
 /// Remove null values and empty arrays from every object, depth first.
 pub(super) fn drop_empty(value: &mut serde_json::Value) {
@@ -171,8 +307,9 @@ pub(super) fn drop_empty(value: &mut serde_json::Value) {
     }
 }
 
-/// A task in full under `--compact` and `--include`. `--compact` leaves out ids, the launch
-/// argv, past records and activity, and counts what it left out; `--include` brings parts back.
+/// A task in full under `--compact` and `--include`. `--compact` leaves out ids, most of the
+/// dispatch, past records and activity, and counts the records and entries it left out;
+/// `--include` brings parts back.
 fn shape_direct(value: &mut serde_json::Value, result: &ListResult, output: &ListOutput) {
     let include = output.include;
     let direct = result.direct.as_ref().expect("a task in full");
@@ -211,14 +348,22 @@ fn shape_direct(value: &mut serde_json::Value, result: &ListResult, output: &Lis
         object.remove("steps_total");
         object.remove("steps_done");
     }
-    if !include.argv {
-        if let Some(dispatch) = object
-            .get_mut("dispatch")
-            .and_then(|value| value.as_object_mut())
-        {
-            dispatch.remove("argv");
-        }
+    if let Some(dispatch) = object
+        .get_mut("dispatch")
+        .and_then(|value| value.as_object_mut())
+    {
+        dispatch.retain(|key, _| match key.as_str() {
+            "argv" => include.argv,
+            key => include.dispatch || COMPACT_DISPATCH.contains(&key),
+        });
     }
+    if let Some(closed) = object
+        .get_mut("last_closed")
+        .and_then(|value| value.as_object_mut())
+    {
+        closed.retain(|key, _| !LAST_CLOSED_BOOKKEEPING.contains(&key.as_str()));
+    }
+    drop_false_marks(object);
     let mut counted = |key: &str, keep: bool| {
         if keep {
             return;
@@ -239,7 +384,7 @@ fn shape_direct(value: &mut serde_json::Value, result: &ListResult, output: &Lis
 
 /// The most recently closed block or review round, with its kind, and a review's checks cut
 /// to the failed ones.
-fn last_closed_json(past: &[crate::domain::Block]) -> Option<serde_json::Value> {
+pub(super) fn last_closed_json(past: &[crate::domain::Block]) -> Option<serde_json::Value> {
     let record = past
         .iter()
         .filter(|record| record.closed_at.is_some())
@@ -272,7 +417,7 @@ fn last_closed_json(past: &[crate::domain::Block]) -> Option<serde_json::Value> 
 /// A dispatch record in `tsk list T12 --json`: the record as stored, plus the Herdr workspace
 /// id under its original key for a Herdr dispatch, so scripts reading it keep working.
 #[derive(serde::Serialize)]
-struct DispatchJson<'a> {
+pub(super) struct DispatchJson<'a> {
     #[serde(flatten)]
     record: &'a crate::domain::Dispatch,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -468,7 +613,7 @@ impl<'a> From<&'a crate::domain::TaskEvent> for ActivityJson<'a> {
 /// The agent-facing block shape: deleted replies are left out, and `answered` says whether
 /// the owner has the last word.
 #[derive(serde::Serialize)]
-struct BlockJson<'a> {
+pub(super) struct BlockJson<'a> {
     why: Option<&'a str>,
     needs: Option<&'a str>,
     options: &'a [String],
@@ -491,7 +636,7 @@ struct BlockJson<'a> {
 /// The agent-facing review round: `feedback` is the reply thread (deleted entries left out),
 /// `answered` says whether the owner has the last word, and a closed round says how it closed.
 #[derive(serde::Serialize)]
-struct ReviewJson<'a> {
+pub(super) struct ReviewJson<'a> {
     round: u32,
     done: Option<&'a str>,
     checks: Vec<CheckJson<'a>>,
@@ -603,14 +748,10 @@ impl<'a> From<&'a crate::domain::Block> for BlockJson<'a> {
 
 /// `--fields` for a watch: a filtered row's keys. `change` is always printed.
 pub(crate) fn check_watch_fields(fields: &[String]) -> Result<(), String> {
-    match fields
+    let row: Vec<String> = fields
         .iter()
-        .find(|field| *field != "change" && !ROW_FIELDS.contains(&field.as_str()))
-    {
-        Some(unknown) => Err(format!(
-            "unknown --fields {unknown}, expected some of {}",
-            ROW_FIELDS.join(", ")
-        )),
-        None => Ok(()),
-    }
+        .filter(|field| *field != "change")
+        .cloned()
+        .collect();
+    check_fields(&row, ROW_FIELDS)
 }
