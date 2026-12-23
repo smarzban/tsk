@@ -160,6 +160,14 @@ pub(super) fn lines(usage: &[&str]) -> Vec<String> {
     usage.iter().map(|line| (*line).to_string()).collect()
 }
 
+/// What `list` and `watch` refuse.
+fn list_refusals() -> Vec<String> {
+    vec![
+        "unknown-task: a task address that is not on the board".into(),
+        "unknown-project: a -p name shared by two or more projects".into(),
+    ]
+}
+
 pub(super) fn exit_line(success: &str, refusal: Option<&str>, store_io: bool) -> String {
     let mut clauses = vec![format!("0 {success}")];
     if let Some(refusal) = refusal {
@@ -430,10 +438,10 @@ pub fn list_help(_terminal_width: Option<usize>) -> CliOutput {
             "tsk list --all --group project --sort title".into(),
             "tsk list --archived --all".into(),
         ],
-        refusals: vec!["unknown-project: a -p name shared by two or more projects".into()],
+        refusals: list_refusals(),
         exit: exit_line(
             "tasks listed",
-            Some("a -p name matches more than one project"),
+            Some("unknown task, or a -p name matches more than one project"),
             true,
         ),
     })
@@ -602,10 +610,10 @@ pub fn watch_help() -> CliOutput {
             "tsk watch --once --json T12 --needs-you --immediate".into(),
             "tsk watch --once --all --status review --timeout 600".into(),
         ],
-        refusals: vec!["unknown-project: a -p name shared by two or more projects".into()],
+        refusals: list_refusals(),
         exit: exit_line(
             "a change, the tasks already matching, or the timeout",
-            Some("a -p name matches more than one project"),
+            Some("unknown task, or a -p name matches more than one project"),
             true,
         ),
     })

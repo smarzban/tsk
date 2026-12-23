@@ -376,9 +376,12 @@ fn several_tasks_list_in_the_order_given() {
         "{human}"
     );
     let missing = tsk(&dir, &["list", "T41", "T999", "--json"]);
-    assert_eq!(missing.code, 2);
+    assert_eq!(missing.code, 1);
     assert!(missing.stdout.is_empty());
-    assert!(missing.stderr.starts_with("tsk list: unknown task T999\n"));
+    assert_eq!(
+        missing.stderr,
+        "tsk list: unknown-task: T999 is not on the board\n"
+    );
 }
 
 #[test]

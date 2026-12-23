@@ -514,7 +514,7 @@ pub fn parse_flag_status(args: &[String]) -> Result<FlagStatus, String> {
             for task in &tasks[1..] {
                 parsed.more.push(parse_task_address(task)?);
             }
-            parsed.status = Some(parse_human_status(status)?);
+            parsed.status = Some(parse_human_status("status", status)?);
         }
     }
     if parsed.send && parsed.reply.is_none() {
@@ -688,7 +688,8 @@ pub fn parse_flag_reply(args: &[String]) -> Result<FlagReply, String> {
     Ok(parsed)
 }
 
-fn parse_human_status(value: &str) -> Result<HumanStatus, String> {
+/// A status as every command reads it. `what` names it in the refusal, which lists the words.
+pub(super) fn parse_human_status(what: &str, value: &str) -> Result<HumanStatus, String> {
     match value {
         "open" => Ok(HumanStatus::Open),
         "ready" => Ok(HumanStatus::Ready),
@@ -696,7 +697,9 @@ fn parse_human_status(value: &str) -> Result<HumanStatus, String> {
         "blocked" => Ok(HumanStatus::Blocked),
         "review" => Ok(HumanStatus::Review),
         "done" => Ok(HumanStatus::Done),
-        other => Err(format!("unknown status {other}")),
+        other => Err(format!(
+            "unknown {what} {other}, expected open, ready, started, blocked, review, or done"
+        )),
     }
 }
 

@@ -316,7 +316,14 @@ pub fn watch_rejected(error: ListError) -> CliOutput {
             stderr: format!("tsk watch: {}\n", human_reason(&detail)),
             code: 3,
         },
-        ListError::UnknownTask(task) => watch_usage(&format!("unknown task {}", task.display())),
+        ListError::UnknownTask(task) => CliOutput {
+            stdout: String::new(),
+            stderr: format!(
+                "tsk watch: {}\n",
+                task_refusal_message("unknown-task", task)
+            ),
+            code: 1,
+        },
         ListError::UnknownProject(detail) => CliOutput {
             stdout: String::new(),
             stderr: format!("tsk watch: unknown-project: {}\n", terminal_text(&detail)),
@@ -399,10 +406,14 @@ pub fn list_rejected(error: ListError, terminal_width: Option<usize>) -> CliOutp
             ),
             code: 3,
         },
-        // A well-formed address that addresses no task: the invocation is wrong, not the store.
-        ListError::UnknownTask(task) => {
-            list_usage(&format!("unknown task {}", task.display()), terminal_width)
-        }
+        ListError::UnknownTask(task) => CliOutput {
+            stdout: String::new(),
+            stderr: wrap_list_document(
+                &format!("tsk list: {}\n", task_refusal_message("unknown-task", task)),
+                terminal_width,
+            ),
+            code: 1,
+        },
         ListError::UnknownProject(detail) => CliOutput {
             stdout: String::new(),
             stderr: wrap_list_document(

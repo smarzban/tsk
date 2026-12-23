@@ -2362,8 +2362,12 @@ fn list_unknown_number_matches_unknown_uuid_refusal() {
             .stderr
             .replace("00000000-0000-4000-8000-000000000001", "<task>")
     );
-    assert!(unknown_number.stderr.contains("unknown task T999"));
-    assert!(!unknown_number.stderr.contains("invalid task id"));
+    // One line with the code every other verb gives, and no usage: the command was fine.
+    assert_eq!(unknown_number.code, 1);
+    assert_eq!(
+        unknown_number.stderr,
+        "tsk list: unknown-task: T999 is not on the board\n"
+    );
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -2620,8 +2624,8 @@ fn every_list_view_omits_notices_and_a_notice_uuid_is_unknown() {
         "--state-dir".into(),
         state_dir_arg(&dir),
     ]);
-    assert_eq!(by_uuid.code, 2);
-    assert!(by_uuid.stderr.contains("unknown task"), "{by_uuid:?}");
+    assert_eq!(by_uuid.code, 1);
+    assert!(by_uuid.stderr.contains("unknown-task: "), "{by_uuid:?}");
 }
 
 #[test]

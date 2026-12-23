@@ -3122,3 +3122,44 @@ fn adds_from_an_aliased_launch_repo_keep_the_stored_project_spelling() {
     let _ = std::fs::remove_dir_all(root);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// `tsk add --json` without its title, in a harness that closes stdin: nobody wrote a plan, so
+/// the refusal is about the title. A plan that is there, or a file that is empty, is still judged
+/// as one.
+#[test]
+fn add_without_a_title_or_a_plan_asks_for_the_title() {
+    let dir = temp_state_dir("no-title-no-plan");
+    let state_dir = state_dir_arg(&dir);
+    let add = |extra: &[&str], stdin: &str, stdin_is_tty| {
+        let mut args = vec!["tsk", "add", "--state-dir", &state_dir];
+        args.extend(extra);
+        run_with(args, Cursor::new(stdin.as_bytes().to_vec()), stdin_is_tty)
+    };
+    let title = "tsk add: title is required: use -t <title>, or pipe a JSON plan\n";
+    for (stdin, stdin_is_tty) in [
+        ("", false),
+        (" \n", false),
+        ("\u{feff}\r\n", false),
+        ("", true),
+    ] {
+        let refused = add(&["--json"], stdin, stdin_is_tty);
+        assert_eq!(refused.code, 2, "{stdin:?}");
+        assert!(refused.stdout.is_empty());
+        assert!(refused.stderr.starts_with(title), "{}", refused.stderr);
+    }
+    let broken = add(&["--json"], "[", false);
+    assert!(
+        broken.stderr.contains("invalid JSON plan"),
+        "{}",
+        broken.stderr
+    );
+    let file = dir.join("plan.json");
+    std::fs::write(&file, "").expect("empty plan");
+    let empty = add(&["--file", &file.to_string_lossy()], "", false);
+    assert!(
+        empty.stderr.contains("invalid JSON plan"),
+        "{}",
+        empty.stderr
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}

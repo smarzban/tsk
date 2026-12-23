@@ -654,19 +654,7 @@ fn csv(value: &str) -> Vec<String> {
 fn parse_statuses(value: &str) -> Result<Vec<HumanStatus>, String> {
     let mut statuses = Vec::new();
     for word in csv(value) {
-        let status = match word.as_str() {
-            "open" => HumanStatus::Open,
-            "ready" => HumanStatus::Ready,
-            "started" | "start" => HumanStatus::Started,
-            "blocked" => HumanStatus::Blocked,
-            "review" => HumanStatus::Review,
-            "done" => HumanStatus::Done,
-            _ => {
-                return Err(format!(
-                "unknown --status {word}, expected open, ready, started, blocked, review, or done"
-            ))
-            }
-        };
+        let status = super::parser::parse_human_status("--status", &word)?;
         if !statuses.contains(&status) {
             statuses.push(status);
         }

@@ -310,7 +310,6 @@ fn watch_refuses_bad_input_before_waiting() {
             "unknown --fields bogus",
         ),
         (&["watch", "--once", "--compact"], "--compact needs --json"),
-        (&["watch", "--once", "T9"], "unknown task T9"),
         (
             &["watch", "--once", "--bogus"],
             "unknown watch argument --bogus",
@@ -330,6 +329,19 @@ fn watch_refuses_bad_input_before_waiting() {
             "{args:?} waited"
         );
     }
+}
+
+/// The command is fine and the task is not there: the refusal every other verb gives.
+#[test]
+fn watch_refuses_an_unknown_task_with_its_code() {
+    let dir = desk();
+    let output = tsk(&dir, &["watch", "--once", "T1", "T9", "--json"]);
+    assert_eq!(output.code, 1);
+    assert!(output.stdout.is_empty());
+    assert_eq!(
+        output.stderr,
+        "tsk watch: unknown-task: T9 is not on the board\n"
+    );
 }
 
 #[test]
