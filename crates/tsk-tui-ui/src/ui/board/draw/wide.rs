@@ -200,15 +200,18 @@ pub(super) fn draw_wide_board(
                 follow_list: true,
                 ..board_frame.clone()
             };
+            // The rail is never the focused column, so a drag copies nothing from it.
             let mut rail_hits =
                 render::draw_rail_frame(frame, &rail_frame, &board_geo, column_rect(board_area));
             hits.regions.append(&mut rail_hits.regions);
-            hits.copyable.append(&mut rail_hits.copyable);
         } else {
             let (mut board_hits, painted_list_scroll) =
                 render::draw_queue_frame(frame, &board_frame, &board_geo, column_rect(board_area));
             hits.regions.append(&mut board_hits.regions);
-            hits.copyable.append(&mut board_hits.copyable);
+            if !task_focus {
+                hits.copyable.append(&mut board_hits.copyable);
+                hits.scrolled = board_hits.scrolled;
+            }
             hits.help_max_scroll = hits.help_max_scroll.or(board_hits.help_max_scroll);
             hits.cleanup_max_scroll = hits.cleanup_max_scroll.or(board_hits.cleanup_max_scroll);
             hits.cleanup_layout = hits
@@ -245,7 +248,10 @@ pub(super) fn draw_wide_board(
         // A board-owned preview keeps its control hits, but only the focus router reads
         // them: a click there moves the stage first, then dispatches against this frame.
         hits.regions.append(&mut task_hits.regions);
-        hits.copyable.append(&mut task_hits.copyable);
+        if task_focus {
+            hits.copyable.append(&mut task_hits.copyable);
+            hits.scrolled = task_hits.scrolled;
+        }
     }
     let (crumb, keys) = wide_status_hint(model);
     let mut footer_hits = render::draw_queue_footer(
@@ -516,7 +522,10 @@ pub(super) fn draw_projects_wide_board(
             board_hits
         };
         hits.regions.append(&mut board_hits.regions);
-        hits.copyable.append(&mut board_hits.copyable);
+        if !right_focused {
+            hits.copyable.append(&mut board_hits.copyable);
+            hits.scrolled = board_hits.scrolled;
+        }
         hits.help_max_scroll = hits.help_max_scroll.or(board_hits.help_max_scroll);
         hits.cleanup_max_scroll = hits.cleanup_max_scroll.or(board_hits.cleanup_max_scroll);
         hits.cleanup_layout = hits
@@ -572,7 +581,10 @@ pub(super) fn draw_projects_wide_board(
                 )
             };
         hits.regions.append(&mut right_hits.regions);
-        hits.copyable.append(&mut right_hits.copyable);
+        if right_focused {
+            hits.copyable.append(&mut right_hits.copyable);
+            hits.scrolled = right_hits.scrolled;
+        }
         hits.help_max_scroll = hits.help_max_scroll.or(right_hits.help_max_scroll);
         hits.cleanup_max_scroll = hits.cleanup_max_scroll.or(right_hits.cleanup_max_scroll);
         hits.cleanup_layout = hits

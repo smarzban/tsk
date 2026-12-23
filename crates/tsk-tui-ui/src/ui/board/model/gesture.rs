@@ -5,6 +5,7 @@ use std::time::Instant;
 
 use super::{ActiveModal, BoardModel};
 use crate::ui::input::BoardIntent;
+use crate::ui::render::{QueueHitMap, RowPlace};
 use crate::ui::tier::FocusedSurface;
 use ratatui_core::layout::Position;
 use uuid::Uuid;
@@ -18,6 +19,9 @@ pub(in crate::ui::board) struct MouseGestureState {
     pub(in crate::ui::board) press: Option<Position>,
     /// Scroll offset at press time so the anchor tracks the content row during edge scroll.
     pub(in crate::ui::board) press_scroll: Option<usize>,
+    /// The press's column and its row's place in the surface, which no scroll changes. Kept
+    /// past the release: the copy reads it.
+    pub(in crate::ui::board) anchor: Option<(u16, RowPlace)>,
     /// Live drag-selected screen region, cleared on the next press.
     pub(in crate::ui::board) text_selection: Option<TextSelection>,
     /// Last task-row click (time + id) for double-click detection.
@@ -103,13 +107,15 @@ impl BoardModel {
     /// Record a left-button press cell and drop any finished selection's highlight.
     ///
     /// The press cell is what a following drag grows the selection from; a plain
-    /// click never reads it. Called for every left press, whatever the input mode.
-    pub fn begin_mouse_press(&mut self, position: Position) {
+    /// click never reads it. Called for every left press, whatever the input mode. `hits` is
+    /// the frame the press landed on.
+    pub fn begin_mouse_press(&mut self, position: Position, hits: &QueueHitMap) {
         if self.project_right_seat_focused() {
             self.gesture.text_selection = None;
-            self.input_target_mut().begin_mouse_press(position);
+            self.input_target_mut().begin_mouse_press(position, hits);
             return;
         }
+        self.gesture.anchor = Some((position.x, hits.place_of(position.y)));
         self.gesture.press = Some(position);
         self.gesture.press_scroll = Some(self.content_scroll());
         self.gesture.text_selection = None;
@@ -200,6 +206,42 @@ impl BoardModel {
                 .and_then(BoardModel::text_selection);
         }
         self.gesture.text_selection
+    }
+
+    /// The live drag's two ends on the frame `hits` was painted with, as column and row place:
+    /// the press, then the pointer.
+    pub fn selection_ends(&self, hits: &QueueHitMap) -> Option<[(u16, RowPlace); 2]> {
+        if self.project_right_seat_focused() {
+            return self
+                .right_seat
+                .as_deref()
+                .and_then(|right| right.selection_ends(hits));
+        }
+        let head = self.gesture.text_selection?.head;
+        Some([self.gesture.anchor?, (head.x, hits.place_of(head.y))])
+    }
+
+    /// The live drag's region on the frame `hits` was painted with. A press that scrolled out
+    /// of view starts the region at the edge it left through.
+    pub fn selection_on(&self, hits: &QueueHitMap) -> Option<TextSelection> {
+        let selection = self.text_selection()?;
+        let [(x, place), _] = self.selection_ends(hits)?;
+        let anchor = match (place, hits.scrolled) {
+            (RowPlace::Scrolled(row), Some(rows)) if row < rows.first => {
+                Position::new(0, rows.area.y)
+            }
+            (RowPlace::Scrolled(row), Some(rows)) => {
+                let below = u16::try_from(row - rows.first).unwrap_or(u16::MAX);
+                if below < rows.area.height {
+                    Position::new(x, rows.area.y + below)
+                } else {
+                    Position::new(u16::MAX, rows.area.bottom().saturating_sub(1))
+                }
+            }
+            (RowPlace::Above(y) | RowPlace::Below(y), _) => Position::new(x, y),
+            (RowPlace::Scrolled(_), None) => selection.anchor,
+        };
+        Some(TextSelection::new(anchor, selection.head))
     }
 
     /// Scroll the board list by `rows` without moving the pinned selection.

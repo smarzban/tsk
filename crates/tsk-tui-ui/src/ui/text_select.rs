@@ -14,16 +14,21 @@
 //! the intersection of the drag region with those rects, so chrome (scrollbars,
 //! borders, verb bars, dividers) is excluded by construction instead of by
 //! pattern-matching glyphs after the fact. The selection is still purely
-//! geometric: screen cells, not document ranges, re-read from the last painted
-//! frame at copy time.
+//! geometric: painted cells, not document ranges. While the button is held every
+//! painted frame is kept row by row, each row under its place in the scrolling
+//! content, so a drag that scrolled copies the rows it passed over in order, once
+//! each, whatever their text.
 
+use std::collections::BTreeMap;
 use std::io::{self, Write};
+use std::ops::Range;
 
-use ratatui_core::buffer::Buffer;
+use ratatui_core::buffer::{Buffer, CellWidth};
 use ratatui_core::layout::{Position, Rect};
 use ratatui_core::style::Modifier;
 use ratatui_core::terminal::Frame;
-use unicode_width::UnicodeWidthChar;
+
+use crate::ui::render::{QueueHitMap, RowPlace};
 
 // ---------------------------------------------------------------------------
 // Drag edge auto-scroll
@@ -103,12 +108,17 @@ pub struct DragSelectGesture {
     autoscroll: Option<DragAutoScrollState>,
     /// Last pointer row seen during an active drag (feeds idle ticks).
     last_drag_row: Option<u16>,
-    /// Copyable lines that scrolled out of the top of the selection.
-    captured_before: Vec<String>,
-    /// Copyable lines that scrolled out of the bottom of the selection.
-    captured_after: Vec<String>,
-    /// Copyable text on the press row; copy never includes lines before this.
-    copy_origin: Option<String>,
+    /// The copyable rows painted since the press, by their place in the surface.
+    seen: BTreeMap<RowPlace, SeenRow>,
+    /// Width of the frames in `seen`: another width wraps the content into other rows.
+    seen_width: usize,
+}
+
+/// One painted row and its copyable columns.
+#[derive(Debug, Clone)]
+struct SeenRow {
+    row: FrameRow,
+    spans: Vec<(u16, u16)>,
 }
 
 /// One phase of [`DragSelectGesture::handle`].
@@ -140,9 +150,7 @@ impl DragSelectGesture {
         self.pending_down = None;
         self.autoscroll = None;
         self.last_drag_row = None;
-        self.captured_before.clear();
-        self.captured_after.clear();
-        self.copy_origin = None;
+        self.seen.clear();
     }
 
     /// Whether edge auto-scroll is armed and needs short idle ticks.
@@ -159,66 +167,67 @@ impl DragSelectGesture {
         self.last_drag_row
     }
 
-    /// Lines that left the selection through the top of the viewport.
-    pub fn captured_before(&self) -> &[String] {
-        &self.captured_before
-    }
-
-    /// Lines that left the selection through the bottom of the viewport.
-    pub fn captured_after(&self) -> &[String] {
-        &self.captured_after
-    }
-
-    pub fn copy_origin(&self) -> Option<&str> {
-        self.copy_origin.as_deref()
-    }
-
-    /// Remember the press-row title once, before autoscroll moves it.
-    pub fn ensure_copy_origin(&mut self, line: String) {
-        if self.copy_origin.is_none() && !line.is_empty() {
-            self.copy_origin = Some(line);
+    /// Keep a frame painted while the button is held, so its rows can still be copied once
+    /// they scroll away. A row painted again replaces what it held.
+    pub fn record_frame(&mut self, rows: Vec<FrameRow>, hits: &QueueHitMap) {
+        let width = rows.first().map_or(0, FrameRow::width);
+        if width != self.seen_width {
+            self.seen.clear();
+            self.seen_width = width;
         }
-    }
-
-    /// Keep copyable lines that just scrolled out of the live highlight.
-    pub fn capture_leaving_rows(
-        &mut self,
-        rows: &[String],
-        copyable: &[Rect],
-        selection: TextSelection,
-        content: Rect,
-        direction: AutoScrollDirection,
-        delta: usize,
-    ) {
-        if delta == 0 || content.height == 0 {
-            return;
-        }
-        let delta = u16::try_from(delta).unwrap_or(u16::MAX);
-        // Sticky headers pin at content.y, so titles leave below them. Use the
-        // first copyable row in the viewport as the top of scrolling content.
-        let origin = first_copyable_row(copyable, content).unwrap_or(content.y);
-        let (from, to, prefix) = match direction {
-            AutoScrollDirection::Down => {
-                let from = origin;
-                let to = origin.saturating_add(delta.saturating_sub(1));
-                (from, to, true)
+        // Rows outside the scrolling part belong to the latest frame alone.
+        self.seen
+            .retain(|place, _| matches!(place, RowPlace::Scrolled(_)));
+        for (y, row) in rows.into_iter().enumerate() {
+            let y = y as u16;
+            let place = hits.place_of(y);
+            let spans = copyable_spans(&hits.copyable, y);
+            if spans.is_empty() {
+                self.seen.remove(&place);
+            } else {
+                self.seen.insert(place, SeenRow { row, spans });
             }
-            AutoScrollDirection::Up => {
-                let end = last_copyable_row(copyable, content)
-                    .unwrap_or_else(|| content.y.saturating_add(content.height.saturating_sub(1)));
-                let from = end.saturating_sub(delta.saturating_sub(1));
-                (from, end, false)
-            }
-        };
-        let lines = selection_lines(rows, copyable, &selection, from, to);
-        if lines.is_empty() {
-            return;
         }
-        if prefix {
-            self.captured_before.extend(lines);
+    }
+
+    /// The text between a drag's two `ends` ([`crate::ui::board::BoardModel::selection_ends`]),
+    /// from the frames kept since the press. `hits` is the last of those frames.
+    ///
+    /// Each covered row contributes its cells between the selection edges (the first row from
+    /// its start column onward, the last up to its end column, rows between them whole), and
+    /// rows join with newlines. Only cells inside the painters' declared `copyable` rects are
+    /// taken, so chrome never reaches the clipboard. Every line is trimmed on both ends: tsk
+    /// paints rows with a chrome gutter, and painted padding is never part of what a drag meant
+    /// to copy. Empty rows drop entirely. `None` when the region covers no copyable text.
+    pub fn copied_text(&self, ends: [(u16, RowPlace); 2], hits: &QueueHitMap) -> Option<String> {
+        let [(ax, anchor), (hx, head)] = ends;
+        let ((x0, first), (x1, last)) = if (anchor, ax) <= (head, hx) {
+            ((ax, anchor), (hx, head))
         } else {
-            self.captured_after.splice(0..0, lines);
-        }
+            ((hx, head), (ax, anchor))
+        };
+        // The pointer rests on a fixed row past the scrolling part: the drag ends at the rows
+        // in view there, not at others that scrolled out past that edge earlier.
+        let in_view = |place: RowPlace| match (place, hits.scrolled) {
+            (RowPlace::Scrolled(row), Some(rows)) => match head {
+                RowPlace::Above(_) => row >= rows.first,
+                RowPlace::Below(_) => row < rows.first + usize::from(rows.area.height),
+                RowPlace::Scrolled(_) => true,
+            },
+            _ => true,
+        };
+        let lines: Vec<String> = self
+            .seen
+            .range(first..=last)
+            .filter(|(place, _)| in_view(**place))
+            .map(|(place, seen)| {
+                let start = if *place == first { x0 } else { 0 };
+                let end = if *place == last { x1 } else { u16::MAX };
+                seen.text_between(start, end)
+            })
+            .filter(|line| !line.is_empty())
+            .collect();
+        (!lines.is_empty()).then(|| lines.join("\n"))
     }
 
     /// Recompute auto-scroll from the pointer row and content area.
@@ -255,9 +264,7 @@ impl DragSelectGesture {
                 self.pending_down = Some(position);
                 self.autoscroll = None;
                 self.last_drag_row = Some(position.y);
-                self.captured_before.clear();
-                self.captured_after.clear();
-                self.copy_origin = None;
+                self.seen.clear();
                 DragSelectOutcome::Continue
             }
             DragSelectPhase::Move => {
@@ -323,172 +330,79 @@ impl TextSelection {
     }
 }
 
-/// The painted frame's text, one `String` per row, cells concatenated in order.
-///
-/// Empty cells read as spaces, so padded chrome rows reconstruct exactly as
-/// painted; this snapshot is what [`selection_text`] slices at copy time.
-pub fn frame_text_rows(buffer: &Buffer) -> Vec<String> {
-    let width = buffer.area.width as usize;
-    let height = buffer.area.height as usize;
-    let mut rows = Vec::with_capacity(height);
-    for y in 0..height {
-        let mut row = String::with_capacity(width);
-        for x in 0..width {
-            // Default cells are already `" "`; wide-glyph continuations leave an
-            // empty symbol and must not invent a column or unicode-width walks
-            // drift from the buffer.
-            row.push_str(buffer[(x as u16, y as u16)].symbol());
-        }
-        rows.push(row);
-    }
-    rows
+/// One painted row, kept so it can be cut at any cell.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FrameRow {
+    /// Each glyph once, left to right.
+    text: String,
+    /// The bytes of `text` each cell shows. The cells a wide glyph covers all name that glyph.
+    cells: Vec<Range<usize>>,
 }
 
-/// The text a selection covers, taken from the frame snapshot.
-///
-/// Each covered row contributes its cells between the selection edges (the first
-/// row from its start column onward, the last from the line start to its end
-/// column, interior rows whole); rows join with newlines. Only cells inside the
-/// painters' declared `copyable` rects are taken, so chrome never reaches the
-/// clipboard. Every line is trimmed on both ends: tsk paints rows with a chrome
-/// gutter, and painted padding is never part of what a drag meant to copy. Empty
-/// rows drop entirely. `None` when the region covers no copyable text at all.
-pub fn selection_text(
-    rows: &[String],
-    copyable: &[Rect],
-    selection: &TextSelection,
-) -> Option<String> {
-    if !selection.has_area() {
-        return None;
+impl FrameRow {
+    /// The row as it reads on screen.
+    pub fn text(&self) -> &str {
+        &self.text
     }
-    let (_, y0, _, y1) = selection.normalized();
-    let lines = selection_lines(rows, copyable, selection, y0, y1);
-    if lines.is_empty() {
-        None
-    } else {
-        Some(lines.join("\n"))
-    }
-}
 
-fn first_copyable_row(copyable: &[Rect], content: Rect) -> Option<u16> {
-    copyable
-        .iter()
-        .filter(|area| {
-            area.width > 0
-                && area.height > 0
-                && area.y >= content.y
-                && area.y < content.y.saturating_add(content.height)
-        })
-        .map(|area| area.y)
-        .min()
-}
-
-fn last_copyable_row(copyable: &[Rect], content: Rect) -> Option<u16> {
-    copyable
-        .iter()
-        .filter(|area| {
-            area.width > 0
-                && area.height > 0
-                && area.y >= content.y
-                && area.y < content.y.saturating_add(content.height)
-        })
-        .map(|area| area.y.saturating_add(area.height.saturating_sub(1)))
-        .max()
-}
-
-/// Copyable lines of `selection` whose screen row sits in `y_from..=y_to`.
-/// One-row slices are kept; this is how autoscroll records lines that left the window.
-fn selection_lines(
-    rows: &[String],
-    copyable: &[Rect],
-    selection: &TextSelection,
-    y_from: u16,
-    y_to: u16,
-) -> Vec<String> {
-    if y_from > y_to {
-        return Vec::new();
+    /// How many cells the row has.
+    pub fn width(&self) -> usize {
+        self.cells.len()
     }
-    let (x0, y0, x1, y1) = selection.normalized();
-    let top = y0.max(y_from);
-    let bottom = y1.min(y_to);
-    if top > bottom {
-        return Vec::new();
-    }
-    let mut lines = Vec::new();
-    for y in top..=bottom {
-        let Some(row) = rows.get(y as usize) else {
-            continue;
+
+    /// The glyphs any part of which sits in columns `from..=to`: a wide one whole, and a
+    /// letter with the accents painted on it.
+    fn cut(&self, from: u16, to: u16) -> &str {
+        let Some(last) = self.cells.len().checked_sub(1) else {
+            return "";
         };
-        let start = if y == y0 { x0 } else { 0 };
-        let end = if y == y1 { x1 } else { u16::MAX };
-        let mut pieces: Vec<String> = Vec::new();
-        for (span_start, span_end) in copyable_spans(copyable, y) {
-            let from = span_start.max(start);
-            let to = span_end.min(end);
-            if from > to {
-                continue;
-            }
-            let piece = slice_cells(row, from, to);
-            let piece = piece.trim();
-            if !piece.is_empty() {
-                pieces.push(piece.to_string());
-            }
+        let (from, to) = (usize::from(from), usize::from(to).min(last));
+        if from > to {
+            return "";
         }
-        if !pieces.is_empty() {
-            lines.push(pieces.join(" "));
-        }
+        &self.text[self.cells[from].start..self.cells[to].end]
     }
-    lines
 }
 
-/// Copyable text on one screen row, same trim as a drag copy.
-pub fn copyable_line_at(rows: &[String], copyable: &[Rect], y: u16) -> Option<String> {
-    let dummy = TextSelection::new(Position::new(0, y), Position::new(u16::MAX, y));
-    selection_lines(rows, copyable, &dummy, y, y)
-        .into_iter()
-        .next()
+/// The painted frame, one [`FrameRow`] per screen row.
+///
+/// A wide glyph is painted in its first cell and hides the ones after it, whatever those still
+/// hold, so they add no text. Width is measured as the painter measures it.
+pub fn frame_rows(buffer: &Buffer) -> Vec<FrameRow> {
+    let area = buffer.area;
+    (area.top()..area.bottom())
+        .map(|y| {
+            let mut row = FrameRow::default();
+            let mut covered = 0u16;
+            for x in area.left()..area.right() {
+                if covered > 0 {
+                    covered -= 1;
+                    let glyph = row.cells.last().cloned().unwrap_or_default();
+                    row.cells.push(glyph);
+                    continue;
+                }
+                let symbol = buffer[(x, y)].symbol();
+                let start = row.text.len();
+                row.text
+                    .push_str(if symbol.is_empty() { " " } else { symbol });
+                row.cells.push(start..row.text.len());
+                covered = symbol.cell_width().saturating_sub(1);
+            }
+            row
+        })
+        .collect()
 }
 
-/// Prefix (scrolled off the top) + live frame + suffix (scrolled off the bottom).
-/// `origin` is the press-row title. `from_origin` is a downward drag: drop lines
-/// before origin. Upward: drop lines after origin. Seam de-dupe is exact equality
-/// only, so `fix` and `fix bug` stay two titles.
-pub fn compose_selection_copy(
-    before: &[String],
-    live: Option<String>,
-    after: &[String],
-    origin: Option<&str>,
-    from_origin: bool,
-) -> Option<String> {
-    let mut lines: Vec<String> = Vec::new();
-    lines.extend(before.iter().cloned());
-    if let Some(live) = live {
-        let live_lines: Vec<String> = live.split('\n').map(str::to_string).collect();
-        if let (Some(last), Some(first)) = (lines.last(), live_lines.first()) {
-            if last == first {
-                lines.extend(live_lines.into_iter().skip(1));
-            } else {
-                lines.extend(live_lines);
-            }
-        } else {
-            lines.extend(live_lines);
-        }
-    }
-    lines.extend(after.iter().cloned());
-    lines.retain(|line| !line.is_empty());
-    if let Some(origin) = origin {
-        if let Some(i) = lines.iter().position(|line| line == origin) {
-            if from_origin {
-                lines.drain(..i);
-            } else {
-                lines.truncate(i.saturating_add(1));
-            }
-        }
-    }
-    if lines.is_empty() {
-        None
-    } else {
-        Some(lines.join("\n"))
+impl SeenRow {
+    /// The row's copyable text in columns `start..=end`, each region trimmed.
+    fn text_between(&self, start: u16, end: u16) -> String {
+        self.spans
+            .iter()
+            .filter(|(from, to)| *from.max(&start) <= *to.min(&end))
+            .map(|(from, to)| self.row.cut(*from.max(&start), *to.min(&end)).trim())
+            .filter(|piece| !piece.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ")
     }
 }
 
@@ -521,30 +435,9 @@ fn copyable_spans(copyable: &[Rect], y: u16) -> Vec<(u16, u16)> {
     merged
 }
 
-/// Slice `row` by display-cell columns `[start, end]` inclusive.
-fn slice_cells(row: &str, start: u16, end: u16) -> String {
-    let mut out = String::new();
-    let mut col: u16 = 0;
-    for ch in row.chars() {
-        let width = UnicodeWidthChar::width(ch).unwrap_or(0) as u16;
-        if width == 0 {
-            continue;
-        }
-        let ch_end = col.saturating_add(width.saturating_sub(1));
-        if ch_end >= start && col <= end {
-            out.push(ch);
-        }
-        col = col.saturating_add(width);
-        if col > end {
-            break;
-        }
-    }
-    out
-}
-
 /// Reverse-highlight the cells a selection covers, clipped to `copyable`.
 ///
-/// Geometry matches [`selection_text`]: first/last rows use the drag edges, interior
+/// Geometry matches [`DragSelectGesture::copied_text`]: first/last rows use the drag edges, interior
 /// rows span their copyable columns. Chrome outside those rects (peek `│` gutter,
 /// glyphs, meta) stays unhighlighted — the same content bounds the copy path
 /// uses, rather than painting full terminal rows.
@@ -567,6 +460,13 @@ pub fn paint_selection(frame: &mut Frame<'_>, selection: &TextSelection, copyabl
             if from > to {
                 continue;
             }
+            // Starting on a wide glyph's second half selects the glyph, as the copy does.
+            let from = match from.checked_sub(1) {
+                Some(before) if buffer[(before, y)].symbol().cell_width() > 1 => {
+                    before.max(span_start)
+                }
+                _ => from,
+            };
             for x in from..=to {
                 let cell = &mut buffer[(x, y)];
                 let style = cell.style().add_modifier(Modifier::REVERSED);
@@ -608,6 +508,31 @@ mod tests {
 
     fn pos(x: u16, y: u16) -> Position {
         Position::new(x, y)
+    }
+
+    /// What releasing a drag over `rows` copies, painted as the board paints them.
+    fn selection_text(rows: &[String], copyable: &[Rect], sel: &TextSelection) -> Option<String> {
+        let width = rows.iter().map(|row| crate::ui::display_width(row)).max();
+        let area = Rect::new(0, 0, width.unwrap_or(0) as u16, rows.len() as u16);
+        let mut buffer = Buffer::empty(area);
+        for (y, row) in rows.iter().enumerate() {
+            let line = ratatui_core::text::Line::from(row.as_str());
+            crate::ui::render::paint_line_in(
+                &mut buffer,
+                Rect::new(0, y as u16, area.width, 1),
+                &line,
+            );
+        }
+        let hits = QueueHitMap {
+            copyable: copyable.to_vec(),
+            ..QueueHitMap::default()
+        };
+        let mut gesture = DragSelectGesture::new();
+        gesture.record_frame(frame_rows(&buffer), &hits);
+        let end = |at: Position| (at.x, hits.place_of(at.y));
+        sel.has_area()
+            .then(|| gesture.copied_text([end(sel.anchor), end(sel.head)], &hits))
+            .flatten()
     }
 
     #[test]
@@ -907,145 +832,5 @@ mod tests {
         assert!(g.has_autoscroll());
         let _ = g.handle(DragSelectPhase::Release, pos(0, 0), None);
         assert!(!g.has_autoscroll());
-    }
-
-    #[test]
-    fn autoscroll_keeps_scrolled_out_copyable_lines() {
-        let rows = vec![
-            "....title-one..........".to_string(),
-            "....title-two..........".to_string(),
-            "....title-three........".to_string(),
-        ];
-        let copyable = vec![Rect::new(4, 0, 12, 3)];
-        let sel = TextSelection::new(pos(4, 0), pos(10, 2));
-        let mut g = DragSelectGesture::new();
-        // One viewport row leaving, tall selection: must still keep that line
-        // (the old clip required has_area and dropped single rows).
-        g.capture_leaving_rows(
-            &rows,
-            &copyable,
-            sel,
-            Rect::new(0, 0, 40, 3),
-            AutoScrollDirection::Down,
-            1,
-        );
-        assert!(
-            g.captured_before()
-                .first()
-                .is_some_and(|line| line.starts_with("title-one")),
-            "start title must be kept, got {:?}",
-            g.captured_before()
-        );
-        let live = Some("title-two\ntitle-three".to_string());
-        let text =
-            compose_selection_copy(g.captured_before(), live, g.captured_after(), None, true)
-                .expect("stitched copy");
-        assert!(
-            text.starts_with("title-one"),
-            "copy must keep the start title: {text:?}"
-        );
-        assert!(text.contains("title-three"), "{text:?}");
-    }
-
-    #[test]
-    fn downward_autoscroll_captures_titles_below_a_sticky_header() {
-        let rows = vec![
-            "....HEADER..............".to_string(),
-            "....HEADER..............".to_string(),
-            "....start-title.........".to_string(),
-            "....next-title..........".to_string(),
-        ];
-        let copyable = vec![Rect::new(4, 2, 12, 2)];
-        let sel = TextSelection::new(pos(4, 2), pos(10, 3));
-        let mut g = DragSelectGesture::new();
-        g.capture_leaving_rows(
-            &rows,
-            &copyable,
-            sel,
-            Rect::new(0, 0, 40, 4),
-            AutoScrollDirection::Down,
-            1,
-        );
-        assert!(
-            g.captured_before()
-                .first()
-                .is_some_and(|line| line.contains("start-title")),
-            "top-to-bottom crawl must keep the start title under a sticky header, got {:?}",
-            g.captured_before()
-        );
-    }
-
-    #[test]
-    fn compose_drops_unselected_titles_above_the_origin() {
-        let text = compose_selection_copy(
-            &["above".into(), "start".into(), "next".into()],
-            Some("next\nbelow".into()),
-            &[],
-            Some("start"),
-            true,
-        )
-        .expect("copy");
-        assert_eq!(text, "start\nnext\nbelow");
-    }
-
-    #[test]
-    fn compose_keeps_adjacent_titles_that_share_a_prefix() {
-        let text = compose_selection_copy(
-            &["fix".into()],
-            Some("fix bug".into()),
-            &[],
-            Some("fix"),
-            true,
-        )
-        .expect("copy");
-        assert_eq!(text, "fix\nfix bug");
-    }
-
-    #[test]
-    fn compose_upward_keeps_through_origin_and_drops_titles_below() {
-        let text = compose_selection_copy(
-            &[],
-            Some("top\nstart\nbelow".into()),
-            &["below".into(), "further".into()],
-            Some("start"),
-            false,
-        )
-        .expect("copy");
-        assert_eq!(text, "top\nstart");
-    }
-
-    #[test]
-    fn upward_autoscroll_captures_the_last_copyable_row() {
-        let rows = vec![
-            "....top-title...........".to_string(),
-            "....mid-title...........".to_string(),
-            "....end-title...........".to_string(),
-            "....STATUS..............".to_string(),
-        ];
-        let copyable = vec![Rect::new(4, 0, 12, 3)];
-        let sel = TextSelection::new(pos(16, 2), pos(4, 0));
-        let mut g = DragSelectGesture::new();
-        g.capture_leaving_rows(
-            &rows,
-            &copyable,
-            sel,
-            Rect::new(0, 0, 40, 4),
-            AutoScrollDirection::Up,
-            1,
-        );
-        assert!(
-            g.captured_after()
-                .last()
-                .is_some_and(|line| line.contains("end-title")),
-            "bottom-to-top crawl must keep the press row, got {:?}",
-            g.captured_after()
-        );
-        assert!(
-            !g.captured_after()
-                .iter()
-                .any(|line| line.contains("STATUS")),
-            "status chrome must not be captured, got {:?}",
-            g.captured_after()
-        );
     }
 }

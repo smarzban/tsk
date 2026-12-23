@@ -52,7 +52,7 @@ pub(super) fn board_surface(model: &BoardModel) -> BoardSurface {
 /// recovery banner via message) are layered lightly on top where session mode requires it.
 pub fn draw_board(frame: &mut Frame, model: &BoardModel) -> render::QueueHitMap {
     let hits = draw_board_impl(frame, model);
-    if let Some(selection) = model.text_selection() {
+    if let Some(selection) = model.selection_on(&hits) {
         crate::ui::text_select::paint_selection(frame, &selection, &hits.copyable);
     }
     hits

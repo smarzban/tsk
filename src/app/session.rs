@@ -38,7 +38,7 @@ use crate::ui::mouse::{
 };
 use crate::ui::render::QueueHitMap;
 use crate::ui::scheduler;
-use crate::ui::text_select::{copyable_line_at, frame_text_rows, selection_text};
+use crate::ui::text_select::{frame_rows, FrameRow};
 
 /// Where the board loop's events come from: the terminal, or a test's script.
 pub(crate) trait BoardEvents {
@@ -106,15 +106,14 @@ pub(crate) enum Step {
     Quit,
 }
 
-/// The last frame painted: its hit map, the size and render generation it was painted at,
-/// and its text while a left-button gesture needs it.
+/// The last frame painted: its hit map, and the size and render generation it was painted at.
 #[derive(Debug, Default)]
 struct PaintedFrame {
     hits: QueueHitMap,
     key: Option<(Rect, u64)>,
-    /// Painted rows, captured only while a press, drag, or selection is live: a drag slices
-    /// its copy from these, and nothing else reads them.
-    rows: Vec<String>,
+    /// Painted rows, captured only while a press, drag, or selection is live, and handed to
+    /// the gesture as soon as the paint is done.
+    rows: Vec<FrameRow>,
 }
 
 impl PaintedFrame {
@@ -151,8 +150,6 @@ pub(crate) struct BoardSession {
     render_gen: u64,
     /// When the soonest painted age label next reads differently.
     age_repaint_at: Option<Instant>,
-    /// A left press whose row text becomes the drag's copy origin once the next frame paints.
-    pending_copy_origin: Option<u16>,
     clipboard: Box<dyn FnMut(&str) -> bool>,
     /// Where background work says it landed.
     hub: WorkerHub,
@@ -195,7 +192,6 @@ impl BoardSession {
             dirty: true,
             render_gen: 0,
             age_repaint_at: None,
-            pending_copy_origin: None,
             clipboard: Box::new(crate::ui::text_select::copy_to_clipboard),
             hub,
             redraws: 0,
@@ -218,9 +214,7 @@ impl BoardSession {
     /// `last_drag_row` and only a release or a cancel clears it, so a frame painted while the
     /// button is held (with or without Drag events) keeps its rows for the copy on release.
     fn wants_rows(&self) -> bool {
-        self.pending_copy_origin.is_some()
-            || self.drag_gesture.last_drag_row().is_some()
-            || self.model.text_selection().is_some()
+        self.drag_gesture.last_drag_row().is_some() || self.model.text_selection().is_some()
     }
 
     /// One turn of the loop: background work, a paint when due, then one event or an idle
@@ -303,7 +297,7 @@ impl BoardSession {
                 autoscroll,
             )?;
             if painted {
-                self.settle_copy_origin();
+                self.keep_rows_for_the_drag();
             }
             if self.store_watch != watch_before {
                 // A merge from disk landed after the paint.
@@ -311,15 +305,7 @@ impl BoardSession {
             }
             if poll == FramePoll::Idle {
                 if let Some(auto) = self.drag_gesture.autoscroll() {
-                    let content = drag_content_area(&self.model, self.area);
-                    tick_drag_autoscroll(
-                        &mut self.model,
-                        &mut self.drag_gesture,
-                        auto,
-                        &self.frame.rows,
-                        &self.frame.hits.copyable,
-                        content,
-                    );
+                    tick_drag_autoscroll(&mut self.model, &self.drag_gesture, auto);
                     self.mark_dirty();
                 }
                 return Ok(Step::Continue);
@@ -363,18 +349,16 @@ impl BoardSession {
         self.age_repaint_at = crate::ui::render::take_age_change();
         self.dirty = false;
         self.redraws += 1;
-        self.settle_copy_origin();
+        self.keep_rows_for_the_drag();
         Ok(())
     }
 
-    /// A press waits for the next frame's text to name its copy origin: the row under it,
-    /// as painted.
-    fn settle_copy_origin(&mut self) {
-        let Some(y) = self.pending_copy_origin.take() else {
-            return;
-        };
-        if let Some(line) = copyable_line_at(&self.frame.rows, &self.frame.hits.copyable, y) {
-            self.drag_gesture.ensure_copy_origin(line);
+    /// Hand a frame painted while the button is held to the gesture: the rows under a drag are
+    /// copied from it, on release and after they scroll away.
+    fn keep_rows_for_the_drag(&mut self) {
+        let rows = std::mem::take(&mut self.frame.rows);
+        if !rows.is_empty() {
+            self.drag_gesture.record_frame(rows, &self.frame.hits);
         }
     }
 
@@ -408,7 +392,6 @@ impl BoardSession {
                 // A key while the mouse button is held abandons the deferred click so
                 // Up does not fire a stale peek/select after the keyboard moved on.
                 self.drag_gesture.clear();
-                self.pending_copy_origin = None;
                 self.scrollbar_drag = false;
                 let Some(RoutedBoardIntent {
                     intent,
@@ -509,7 +492,6 @@ impl BoardSession {
             scrollbar_drag,
             reflow_click,
             render_gen,
-            pending_copy_origin,
             clipboard,
             ..
         } = self;
@@ -543,7 +525,6 @@ impl BoardSession {
             ScrollbarMouse::Intent(intent) => {
                 reflow_click.clear();
                 drag_gesture.clear();
-                *pending_copy_origin = None;
                 let target = mouse_intent_target(model, area, mouse, frame_hits, &intent);
                 if dispatch_board_intent_in(
                     env,
@@ -562,7 +543,6 @@ impl BoardSession {
             ScrollbarMouse::Consumed => {
                 reflow_click.clear();
                 drag_gesture.clear();
-                *pending_copy_origin = None;
                 return Ok(Step::Continue);
             }
         }
@@ -576,15 +556,7 @@ impl BoardSession {
                 model.drag_text_selection(pos);
                 if model.text_selection().is_none() {
                     drag_gesture.clear();
-                    *pending_copy_origin = None;
                     return Ok(Step::Continue);
-                }
-                if let Some(sel) = model.text_selection() {
-                    if let Some(text) = selection_text(&frame.rows, &frame.hits.copyable, &sel) {
-                        if let Some(first) = text.lines().next() {
-                            drag_gesture.ensure_copy_origin(first.to_string());
-                        }
-                    }
                 }
                 let _ = drag_gesture.handle(DragSelectPhase::Move, pos, model.text_selection());
                 drag_gesture.update_autoscroll(
@@ -610,18 +582,9 @@ impl BoardSession {
                     model.drag_text_selection(pos);
                 }
                 model.end_mouse_press();
-                *pending_copy_origin = None;
                 match drag_gesture.handle(DragSelectPhase::Release, pos, model.text_selection()) {
                     DragSelectOutcome::Copy => {
-                        copy_drag_selection(
-                            model,
-                            &frame.rows,
-                            &frame.hits.copyable,
-                            drag_gesture.captured_before(),
-                            drag_gesture.captured_after(),
-                            drag_gesture.copy_origin(),
-                            clipboard,
-                        );
+                        copy_drag_selection(model, drag_gesture, &frame.hits, clipboard);
                         return Ok(Step::Continue);
                     }
                     DragSelectOutcome::Click(down) => {
@@ -661,19 +624,16 @@ impl BoardSession {
                 {
                     model.end_mouse_press();
                     drag_gesture.clear();
-                    *pending_copy_origin = None;
                     return Ok(Step::Continue);
                 }
                 if focused {
-                    model.begin_mouse_press(pos);
+                    model.begin_mouse_press(pos, frame_hits);
                 } else {
                     model.end_mouse_press();
                 }
                 let _ = drag_gesture.handle(DragSelectPhase::Press, pos, None);
-                // The press row's text names the copy origin. The frame painted before this
-                // press kept no text, so the origin is read from the next one: a press alone
-                // changes no row's text.
-                *pending_copy_origin = Some(pos.y);
+                // The frame painted before this press kept no rows. The next one does, before
+                // any drag is read: a press alone changes no row.
                 return Ok(Step::Continue);
             }
             _ => {}
@@ -736,7 +696,7 @@ fn paint_frame<B: Backend<Error = io::Error>>(
     terminal.draw(|f| {
         frame.hits = draw_board(f, model);
         if capture_rows {
-            frame.rows = frame_text_rows(f.buffer_mut());
+            frame.rows = frame_rows(f.buffer_mut());
         } else {
             frame.rows.clear();
         }
@@ -760,7 +720,6 @@ mod tests {
     use super::*;
     use crate::domain::{ProvenanceOrigin, TaskScope};
     use crate::ui::mouse::enable_terminal_input_on;
-    use crate::ui::text_select::TextSelection;
     use crate::worker_hub::WorkerEvent;
 
     const THIS_REPO: &str = "/repos/app";
@@ -874,7 +833,10 @@ mod tests {
         }
 
         fn rows(&self) -> Vec<String> {
-            frame_text_rows(self.terminal.backend().0.buffer())
+            frame_rows(self.terminal.backend().0.buffer())
+                .iter()
+                .map(|row| row.text().to_string())
+                .collect()
         }
 
         /// Screen cell where `text` starts.
@@ -1241,21 +1203,15 @@ mod tests {
         let from = h.find("copy bravo");
         let delta = h.find("copy delta");
         let to = Position::new(delta.x + "copy delta".len() as u16 - 1, delta.y);
-        let painted = h.rows();
-        let copyable = crate::ui::board::board_hit_map(h.session.area, &h.session.model).copyable;
-
         h.mouse(MouseEventKind::Down(MouseButton::Left), from.x, from.y);
         h.mouse(MouseEventKind::Drag(MouseButton::Left), to.x, to.y);
         h.mouse(MouseEventKind::Up(MouseButton::Left), to.x, to.y);
 
-        let expected = selection_text(&painted, &copyable, &TextSelection::new(from, to))
-            .expect("the selection covers text");
-        assert_eq!(*h.copied.borrow(), vec![expected.clone()]);
-        assert!(
-            expected.starts_with("copy bravo") && expected.ends_with("copy delta"),
-            "{expected:?}"
+        assert_eq!(
+            *h.copied.borrow(),
+            ["copy bravo\nT3 copy charlie\nT4 copy delta"],
+            "from the press to the pointer, the rows between them whole"
         );
-        assert!(expected.contains("copy charlie"), "{expected:?}");
     }
 
     #[test]
@@ -1265,9 +1221,6 @@ mod tests {
         let from = h.find("copy bravo");
         let delta = h.find("copy delta");
         let to = Position::new(delta.x + "copy delta".len() as u16 - 1, delta.y);
-        let painted = h.rows();
-        let copyable = crate::ui::board::board_hit_map(h.session.area, &h.session.model).copyable;
-
         // A host that sends no Drag: Down, a frame painted while the button is held, then Up.
         h.mouse(MouseEventKind::Down(MouseButton::Left), from.x, from.y);
         let redraws = h.session.redraws;
@@ -1276,9 +1229,276 @@ mod tests {
         assert_eq!(h.session.redraws, redraws + 1, "the held press repaints");
         h.mouse(MouseEventKind::Up(MouseButton::Left), to.x, to.y);
 
-        let expected = selection_text(&painted, &copyable, &TextSelection::new(from, to))
-            .expect("the selection covers text");
-        assert_eq!(*h.copied.borrow(), vec![expected]);
+        assert_eq!(
+            *h.copied.borrow(),
+            ["copy bravo\nT3 copy charlie\nT4 copy delta"]
+        );
+    }
+
+    impl Harness {
+        /// The first task's page with `notes`, on a `width` by `height` board.
+        fn page(label: &str, notes: &str, width: u16, height: u16) -> Self {
+            let mut h = Self::new(label, &["the page"]);
+            let task = h.session.domain.tasks()[0].clone();
+            h.session
+                .domain
+                .edit(
+                    task.id,
+                    "the page",
+                    Some(notes.into()),
+                    task.scope.clone(),
+                    None,
+                )
+                .expect("notes");
+            h.session.store.save(&h.session.domain).expect("save");
+            h.session.model.sync_from_domain(&h.session.domain);
+            h.resize(width, height);
+            h.press(KeyCode::Enter);
+            h
+        }
+
+        fn resize(&mut self, width: u16, height: u16) {
+            self.terminal.backend_mut().0.resize(width, height);
+            self.events.0.push_back(Event::Resize(width, height));
+            self.step();
+            self.step();
+        }
+
+        /// Press at `from`, drag to `to`, let the edge scroll for `ticks`, and release there.
+        fn drag(&mut self, from: Position, to: Position, ticks: usize) -> String {
+            self.copied.borrow_mut().clear();
+            self.mouse(MouseEventKind::Down(MouseButton::Left), from.x, from.y);
+            self.mouse(MouseEventKind::Drag(MouseButton::Left), to.x, to.y);
+            for _ in 0..ticks {
+                self.step();
+            }
+            self.step();
+            let highlighted = self.highlighted();
+            self.mouse(MouseEventKind::Up(MouseButton::Left), to.x, to.y);
+            let copied = self.copied.borrow().join("\n===\n");
+            // The highlight is what gets copied. A drag that scrolled also copies what left the
+            // screen, and the row its last tick brought in.
+            if ticks == 0 {
+                assert_eq!(copied, highlighted);
+            } else {
+                assert!(
+                    copied.contains(&highlighted),
+                    "highlighted:\n{highlighted}\ncopied:\n{copied}"
+                );
+            }
+            copied
+        }
+
+        /// The text under the drag's highlight, row by row.
+        fn highlighted(&self) -> String {
+            let buffer = self.terminal.backend().0.buffer();
+            let mut lines = Vec::new();
+            for y in 0..buffer.area.height {
+                let mut line = String::new();
+                let mut covered = 0;
+                for x in 0..buffer.area.width {
+                    let cell = &buffer[(x, y)];
+                    if covered > 0 {
+                        covered -= 1;
+                        continue;
+                    }
+                    if cell
+                        .modifier
+                        .contains(ratatui_core::style::Modifier::REVERSED)
+                    {
+                        line.push_str(cell.symbol());
+                        covered = crate::ui::display_width(cell.symbol()).saturating_sub(1);
+                    }
+                }
+                if !line.trim().is_empty() {
+                    lines.push(line.trim().to_string());
+                }
+            }
+            lines.join("\n")
+        }
+    }
+
+    const REPEATS: &str = "alpha\n- check\nbeta\n- check\ngamma\n- check\ndelta";
+
+    #[test]
+    fn a_drag_over_repeated_lines_copies_every_one() {
+        let mut h = Harness::page("repeats", REPEATS, 80, 24);
+        let top = h.find("alpha");
+        let at = |column: u16, line: u16| Position::new(column, top.y + line);
+        let text =
+            |from: usize, to: usize| REPEATS.lines().collect::<Vec<_>>()[from..=to].join("\n");
+        assert_eq!(h.drag(at(2, 1), at(40, 5), 0), text(1, 5));
+        assert_eq!(h.drag(at(40, 5), at(2, 0), 0), text(0, 5), "upward");
+        assert_eq!(
+            h.drag(at(40, 3), at(2, 0), 0),
+            text(0, 3),
+            "to a line it repeats"
+        );
+        assert_eq!(
+            h.drag(at(4, 1), at(40, 5), 0),
+            format!("check\n{}", text(2, 5)),
+            "from the middle of a repeated line"
+        );
+    }
+
+    #[test]
+    fn a_drag_copies_wide_letters_and_accents_as_painted() {
+        let notes = "ab\u{65e5}\u{672c}\u{8a9e}cd\ncafe\u{301} noe\u{308}l ok\n\u{2705} done";
+        let mut h = Harness::page("wide-letters", notes, 80, 24);
+        let top = h.find("ab");
+        let mut cells = |line: u16, from: u16, to: u16| {
+            h.drag(
+                Position::new(top.x + from, top.y + line),
+                Position::new(top.x + to, top.y + line),
+                0,
+            )
+        };
+        assert_eq!(cells(0, 0, 40), "ab\u{65e5}\u{672c}\u{8a9e}cd");
+        assert_eq!(cells(0, 2, 5), "\u{65e5}\u{672c}", "two cells each");
+        assert_eq!(
+            cells(0, 3, 6),
+            "\u{65e5}\u{672c}\u{8a9e}",
+            "half a letter takes the letter"
+        );
+        assert_eq!(cells(0, 8, 40), "cd", "columns after wide letters line up");
+        assert_eq!(
+            cells(1, 0, 40),
+            "cafe\u{301} noe\u{308}l ok",
+            "accents stay"
+        );
+        assert_eq!(cells(1, 5, 8), "noe\u{308}l", "and take no column");
+        assert_eq!(cells(2, 0, 40), "\u{2705} done");
+    }
+
+    /// The page scrolls under a held drag. What scrolled away is copied once, in order, though
+    /// every third line reads the same.
+    #[test]
+    fn a_drag_that_scrolls_the_page_copies_every_line_it_passed() {
+        let lines: Vec<String> = (0..60)
+            .map(|line| match line % 3 {
+                0 => "same".to_string(),
+                _ => format!("line {line:02}"),
+            })
+            .collect();
+        let mut h = Harness::page("scrolled", &lines.join("\n"), 80, 24);
+        let from = h.find("line 04");
+        let bottom = Position::new(40, 19);
+        let copied = h.drag(from, bottom, 12);
+        let expected = lines[4..4 + copied.lines().count()].join("\n");
+        assert_eq!(copied, expected);
+        assert!(copied.lines().count() > 20, "it scrolled: {copied}");
+
+        // And back up from the middle of the page.
+        let last = h
+            .rows()
+            .iter()
+            .rposition(|row| row.contains("line "))
+            .expect("a line") as u16;
+        let end = h.rows()[last as usize].trim().to_string();
+        let end = lines
+            .iter()
+            .position(|line| end.starts_with(line.as_str()))
+            .expect("its line");
+        let copied = h.drag(Position::new(40, last), Position::new(2, 3), 12);
+        let count = copied.lines().count();
+        assert_eq!(copied, lines[end + 1 - count..=end].join("\n"));
+        assert!(count > 18, "it scrolled: {copied}");
+    }
+
+    /// The list pins its section header once it scrolls, which shifts every row down. Tasks
+    /// that share a title are still copied once each.
+    #[test]
+    fn a_drag_that_scrolls_the_list_copies_each_same_named_task_once() {
+        let titles: Vec<String> = (0..40).map(|task| format!("twin {}", task % 2)).collect();
+        let titles: Vec<&str> = titles.iter().map(String::as_str).collect();
+        let mut h = Harness::new("scrolled-list", &titles);
+        h.step();
+        let from = h.find("twin");
+        let order: Vec<String> = {
+            let model = &h.session.model;
+            let ids = model.visible_ids();
+            ids.iter()
+                .filter_map(|id| h.session.domain.get(*id))
+                .map(|task| {
+                    format!(
+                        "{} {}",
+                        task.board_identifier().expect("numbered"),
+                        task.title
+                    )
+                })
+                .collect()
+        };
+        // From the third task down, past the sticky header, and to the end of the list.
+        let copied = h.drag(Position::new(from.x, from.y + 2), Position::new(70, 20), 60);
+        let copied: Vec<&str> = copied.lines().collect();
+        assert!(
+            order[2].ends_with(copied[0]),
+            "{} is not {}",
+            copied[0],
+            order[2]
+        );
+        assert_eq!(copied[1..], order[3..]);
+        // And from the last one back up, resting on the pinned header until the list is at its
+        // top. The header is chrome: the first task is copied whole.
+        let last = h
+            .rows()
+            .iter()
+            .rposition(|row| row.contains("twin"))
+            .expect("a task") as u16;
+        let copied = h.drag(Position::new(70, last), Position::new(from.x, 3), 60);
+        assert_eq!(copied.lines().collect::<Vec<_>>(), order);
+        // Scrolled up and back down while held: only what is under the highlight.
+        let last = Position::new(70, from.y + 9);
+        h.copied.borrow_mut().clear();
+        h.mouse(MouseEventKind::Down(MouseButton::Left), from.x, from.y + 1);
+        h.mouse(MouseEventKind::Drag(MouseButton::Left), last.x, 20);
+        for _ in 0..8 {
+            h.step();
+        }
+        h.mouse(MouseEventKind::Drag(MouseButton::Left), last.x, 3);
+        for _ in 0..12 {
+            h.step();
+        }
+        h.mouse(MouseEventKind::Drag(MouseButton::Left), last.x, last.y);
+        let highlighted = h.highlighted();
+        h.mouse(MouseEventKind::Up(MouseButton::Left), last.x, last.y);
+        assert_eq!(*h.copied.borrow(), [highlighted]);
+        assert_eq!(h.copied.borrow()[0].lines().count(), 9);
+    }
+
+    /// Side by side, a drag down one column takes that column's rows alone.
+    #[test]
+    fn a_drag_in_the_wide_split_copies_its_own_column() {
+        let mut h = Harness::page("columns", REPEATS, 80, 30);
+        h.press(KeyCode::Esc);
+        for title in ["second task", "third task", "fourth task"] {
+            let scope = h.session.domain.tasks()[0].scope.clone();
+            h.session
+                .domain
+                .create(title, None, scope, ProvenanceOrigin::Capture, None)
+                .expect("task");
+        }
+        h.session.store.save(&h.session.domain).expect("save");
+        h.session.model.sync_from_domain(&h.session.domain);
+        h.resize(140, 30);
+
+        // The board has the focus, its preview beside it.
+        h.press(KeyCode::Right);
+        let (task, notes) = (h.find("second task"), h.find("alpha"));
+        assert_eq!(
+            h.drag(task, Position::new(task.x + 10, task.y + 2), 0),
+            "second task\nthird task\nfourth task"
+        );
+        // The page has it, the board's rows beside it.
+        h.press(KeyCode::Right);
+        let task = h.find("second task");
+        assert!(task.x < h.find("alpha").x, "both columns are up");
+        let start = h.find("alpha");
+        assert_eq!(start.y, notes.y);
+        assert_eq!(
+            h.drag(start, Position::new(start.x + 40, start.y + 4), 0),
+            "alpha\n- check\nbeta\n- check\ngamma"
+        );
     }
 
     #[test]

@@ -2842,13 +2842,31 @@ fn clicking_a_step_row_opens_its_inline_editor() {
     );
 }
 
+/// What a drag over `selection` copies from the frame `model` paints.
+fn selection_text(
+    model: &BoardModel,
+    selection: &tsk_tui::ui::text_select::TextSelection,
+) -> Option<String> {
+    let mut terminal =
+        Terminal::new(TestBackend::new(STANDARD.width, STANDARD.height)).expect("test terminal");
+    let mut hits = None;
+    terminal
+        .draw(|frame| hits = Some(draw_board(frame, model)))
+        .expect("draw");
+    let hits = hits.expect("painted");
+    let mut gesture = DragSelectGesture::new();
+    gesture.record_frame(text_select::frame_rows(terminal.backend().buffer()), &hits);
+    let end = |at: Position| (at.x, hits.place_of(at.y));
+    gesture.copied_text([end(selection.anchor), end(selection.head)], &hits)
+}
+
 /// Painters declare copyable content rects beside the paint; a drag selection
 /// over those cells yields the painted text (chrome columns outside `copyable`
 /// stay out of the clipboard string).
 #[test]
 fn drag_selection_copies_painted_task_title_not_undeclared_chrome() {
     use ratatui_core::layout::Position;
-    use tsk_tui::ui::text_select::{selection_text, TextSelection};
+    use tsk_tui::ui::text_select::TextSelection;
 
     let (_domain, mut model, _id) = board_with_task("copyable title text", HumanStatus::Ready);
     let hits = board_hit_map(STANDARD, &model);
@@ -2857,32 +2875,16 @@ fn drag_selection_copies_painted_task_title_not_undeclared_chrome() {
         "task rows must push copyable content rects"
     );
 
-    let mut terminal =
-        Terminal::new(TestBackend::new(STANDARD.width, STANDARD.height)).expect("test terminal");
-    terminal
-        .draw(|frame| {
-            let _ = draw_board(frame, &model);
-        })
-        .expect("draw");
-    let buffer = terminal.backend().buffer();
-    let rows: Vec<String> = (0..STANDARD.height)
-        .map(|y| {
-            (0..STANDARD.width)
-                .map(|x| buffer[(x, y)].symbol().to_string())
-                .collect::<String>()
-        })
-        .collect();
-
     // Anchor on the title content, drag across it.
     let area = hits.copyable[0];
-    model.begin_mouse_press(Position::new(area.x, area.y));
+    model.begin_mouse_press(Position::new(area.x, area.y), &hits);
     model.drag_text_selection(Position::new(
         area.x.saturating_add(area.width.saturating_sub(1)),
         area.y,
     ));
     model.end_mouse_press();
     let selection = model.text_selection().expect("drag left a selection");
-    let text = selection_text(&rows, &hits.copyable, &selection).expect("copyable text");
+    let text = selection_text(&model, &selection).expect("copyable text");
     assert!(
         text.contains("copyable title text"),
         "selection should include the task title, got {text:?}"
@@ -2893,14 +2895,14 @@ fn drag_selection_copies_painted_task_title_not_undeclared_chrome() {
     );
 
     // A bare click (no drag) leaves no copyable text.
-    model.begin_mouse_press(Position::new(area.x + 2, area.y));
+    model.begin_mouse_press(Position::new(area.x + 2, area.y), &hits);
     model.end_mouse_press();
     assert!(model.text_selection().is_none());
     let bare = TextSelection::new(
         Position::new(area.x + 2, area.y),
         Position::new(area.x + 2, area.y),
     );
-    assert_eq!(selection_text(&rows, &hits.copyable, &bare), None);
+    assert!(!bare.has_area(), "a bare click copies nothing");
 }
 
 /// Peek accordion body paints a `│` gutter; that pipe is chrome. A drag across the
@@ -2909,7 +2911,7 @@ fn drag_selection_copies_painted_task_title_not_undeclared_chrome() {
 #[test]
 fn peek_on_project_board_copy_excludes_pipe_gutter() {
     use ratatui_core::layout::Position;
-    use tsk_tui::ui::text_select::{selection_text, TextSelection};
+    use tsk_tui::ui::text_select::TextSelection;
 
     let mut domain = DomainState::new();
     let notes = "Fixed. It wasn't a bug in the terminal-selection sense.";
@@ -2999,7 +3001,7 @@ fn peek_on_project_board_copy_excludes_pipe_gutter() {
         Position::new(0, note_y),
         Position::new(STANDARD.width - 1, note_y),
     );
-    let text = selection_text(&rows, &hits.copyable, &selection).expect("peek notes copy");
+    let text = selection_text(&model, &selection).expect("peek notes copy");
     assert!(
         text.contains("Fixed. It wasn't a bug"),
         "notes text must copy, got {text:?}"
@@ -3015,12 +3017,11 @@ fn peek_on_project_board_copy_excludes_pipe_gutter() {
 #[test]
 fn task_page_title_copy_excludes_glyph_and_status_word() {
     use ratatui_core::layout::Position;
-    use tsk_tui::ui::text_select::{selection_text, TextSelection};
+    use tsk_tui::ui::text_select::TextSelection;
 
     let (mut domain, mut model, _id) = board_with_task("title only please", HumanStatus::Started);
     apply_intent(&mut domain, &mut model, BoardIntent::OpenTaskPage, None).expect("open page");
 
-    let hits = board_hit_map(STANDARD, &model);
     let mut terminal =
         Terminal::new(TestBackend::new(STANDARD.width, STANDARD.height)).expect("test terminal");
     terminal
@@ -3054,7 +3055,7 @@ fn task_page_title_copy_excludes_glyph_and_status_word() {
         Position::new(0, title_y),
         Position::new(STANDARD.width - 1, title_y),
     );
-    let text = selection_text(&rows, &hits.copyable, &selection).expect("title copy");
+    let text = selection_text(&model, &selection).expect("title copy");
     assert_eq!(
         text, "title only please",
         "copy must be the title alone, got {text:?}"
@@ -3067,7 +3068,7 @@ fn task_page_title_copy_excludes_glyph_and_status_word() {
 #[test]
 fn the_modal_cards_copyable_rects_exclude_its_own_border_and_footer() {
     use ratatui_core::layout::Position;
-    use tsk_tui::ui::text_select::{selection_text, TextSelection};
+    use tsk_tui::ui::text_select::TextSelection;
 
     let (mut domain, mut model, _id) = board_with_task("modal card copyable", HumanStatus::Ready);
     apply_intent(&mut domain, &mut model, BoardIntent::OpenHelp, None).expect("open help");
@@ -3110,7 +3111,7 @@ fn the_modal_cards_copyable_rects_exclude_its_own_border_and_footer() {
         Position::new(STANDARD.width - 1, top_border_y),
     );
     assert_eq!(
-        selection_text(&rows, &hits.copyable, &border),
+        selection_text(&model, &border),
         None,
         "a drag across the card's border must yield no copyable text"
     );
@@ -3142,7 +3143,7 @@ fn the_modal_cards_copyable_rects_exclude_its_own_border_and_footer() {
             body_y,
         ),
     );
-    let text = selection_text(&rows, &hits.copyable, &body).expect("copyable body text");
+    let text = selection_text(&model, &body).expect("copyable body text");
     assert!(
         !text.trim().is_empty(),
         "the card's first body row should yield its painted binding text, got {text:?}"
@@ -3434,81 +3435,6 @@ fn painting_clamps_an_oversize_list_scroll_back_into_the_model() {
 }
 
 #[test]
-fn downward_autoscroll_copy_excludes_titles_above_the_press_row() {
-    let (_, mut model) = deck_of(40);
-    let _ = page_rows(&model);
-    let hits = board_hit_map(STANDARD, &model);
-    let rows = page_rows(&model);
-    let start_y = rows
-        .iter()
-        .position(|row| row.contains("task 9"))
-        .expect("task 9 visible") as u16;
-    let origin = text_select::copyable_line_at(&rows, &hits.copyable, start_y)
-        .expect("press row is copyable");
-    assert!(
-        origin.contains("task 9"),
-        "origin must be the pressed title, got {origin:?}"
-    );
-
-    model.begin_mouse_press(Position::new(10, start_y));
-    model.drag_text_selection(Position::new(10, 20));
-    let mut gesture = DragSelectGesture::new();
-    let _ = gesture.handle(
-        DragSelectPhase::Move,
-        Position::new(10, 20),
-        model.text_selection(),
-    );
-    gesture.ensure_copy_origin(origin.clone());
-
-    let content = drag_content_area(&model, STANDARD);
-    let auto = DragAutoScrollState {
-        direction: AutoScrollDirection::Down,
-        speed: 1,
-    };
-    for _ in 0..12 {
-        let rows = page_rows(&model);
-        let hits = board_hit_map(STANDARD, &model);
-        let before = model.list_scroll();
-        tick_drag_autoscroll(
-            &mut model,
-            &mut gesture,
-            auto,
-            &rows,
-            &hits.copyable,
-            content,
-        );
-        if model.list_scroll() == before {
-            break;
-        }
-    }
-
-    let rows = page_rows(&model);
-    let hits = board_hit_map(STANDARD, &model);
-    let live = model
-        .text_selection()
-        .and_then(|sel| text_select::selection_text(&rows, &hits.copyable, &sel));
-    let from_origin = model
-        .text_selection()
-        .is_some_and(|sel| sel.anchor.y <= sel.head.y);
-    let text = text_select::compose_selection_copy(
-        gesture.captured_before(),
-        live,
-        gesture.captured_after(),
-        gesture.copy_origin(),
-        from_origin,
-    )
-    .expect("copy");
-    assert!(
-        !text.contains("task 0"),
-        "copy must not include titles above the press row:\n{text}"
-    );
-    assert!(
-        text.contains("task 9"),
-        "copy must include the press row:\n{text}"
-    );
-}
-
-#[test]
 fn wide_task_drag_uses_task_column_content_edges_for_autoscroll() {
     let mut domain = DomainState::new();
     domain
@@ -3567,7 +3493,8 @@ fn task_page_autoscroll_tick_moves_notes() {
         content.y > 0 && content.height > 0,
         "task-page content must sit below the header, got {content:?}"
     );
-    model.begin_mouse_press(Position::new(10, content.y.saturating_add(2)));
+    let hits = board_hit_map(STANDARD, &model);
+    model.begin_mouse_press(Position::new(10, content.y.saturating_add(2)), &hits);
     model.drag_text_selection(Position::new(10, content.y.saturating_add(content.height)));
     let mut gesture = DragSelectGesture::new();
     let head = Position::new(
@@ -3576,17 +3503,13 @@ fn task_page_autoscroll_tick_moves_notes() {
     );
     let _ = gesture.handle(DragSelectPhase::Move, head, model.text_selection());
     let before = page_rows(&model);
-    let hits = board_hit_map(STANDARD, &model);
     tick_drag_autoscroll(
         &mut model,
-        &mut gesture,
+        &gesture,
         DragAutoScrollState {
             direction: AutoScrollDirection::Down,
             speed: 2,
         },
-        &before,
-        &hits.copyable,
-        content,
     );
     let after = page_rows(&model);
     assert_ne!(

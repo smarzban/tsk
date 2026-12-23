@@ -57,8 +57,8 @@ pub(super) use self::form::{BoardForm, TaskEditSave};
 pub(super) use self::gesture::MouseGestureState;
 pub(super) use self::navigation::{BoardLocation, DIRTY_TASK_SWITCH_REFUSAL};
 pub use self::navigation::{FilterTab, ProjectsView};
+pub(super) use self::project_picker::ProjectPickerState;
 pub use self::project_picker::{project_option_label, PickerTab, ProjectScopeOption};
-pub(super) use self::project_picker::{project_scope_option_label, ProjectPickerState};
 pub(super) use self::quick_add::{QuickAddSave, QuickAddState};
 pub use self::recovery::SaveResolution;
 pub use self::runs::{
