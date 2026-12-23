@@ -21,10 +21,54 @@ use super::{herdr::command_failure, platform::restore_checked_aside, WINDOWS_REM
 /// instead of hanging a `tsk clean`.
 pub(in crate::dispatch) const CLEANUP_QUERY_TIMEOUT: Duration = Duration::from_secs(10);
 
+#[cfg(debug_assertions)]
+thread_local! {
+    static TEST_CLEANUP_QUERY_TIMEOUT: std::cell::Cell<Option<Duration>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// Restores the calling thread's cleanup query timeout on drop.
+#[doc(hidden)]
+pub struct CleanupQueryTimeoutGuard {
+    #[cfg(debug_assertions)]
+    previous: Option<Duration>,
+}
+
+impl Drop for CleanupQueryTimeoutGuard {
+    fn drop(&mut self) {
+        #[cfg(debug_assertions)]
+        TEST_CLEANUP_QUERY_TIMEOUT.with(|slot| slot.set(self.previous));
+    }
+}
+
+/// Test hook: override [`CLEANUP_QUERY_TIMEOUT`] on the calling thread only (debug builds).
+/// Release builds compile this to a no-op and always enforce the shipped 10s constant.
+#[doc(hidden)]
+pub fn cleanup_query_timeout_guard(timeout: Duration) -> CleanupQueryTimeoutGuard {
+    #[cfg(debug_assertions)]
+    {
+        let previous = TEST_CLEANUP_QUERY_TIMEOUT.with(|slot| slot.replace(Some(timeout)));
+        CleanupQueryTimeoutGuard { previous }
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        let _ = timeout;
+        CleanupQueryTimeoutGuard {}
+    }
+}
+
+fn cleanup_query_timeout() -> Duration {
+    #[cfg(debug_assertions)]
+    if let Some(timeout) = TEST_CLEANUP_QUERY_TIMEOUT.with(std::cell::Cell::get) {
+        return timeout;
+    }
+    CLEANUP_QUERY_TIMEOUT
+}
+
 /// Dedicated timeout for cleanup's worktree listings, full untracked-file status and
 /// ancestry checks, which can exceed the short board metadata deadline.
 pub(super) fn cleanup_query(project: &Path, args: &[&str]) -> Result<std::process::Output, String> {
-    crate::git_base::git_process_output_timeout(project, args, CLEANUP_QUERY_TIMEOUT)
+    crate::git_base::git_process_output_timeout(project, args, cleanup_query_timeout())
 }
 
 pub(super) fn cleanup_inspection_error(operation: &str, error: String) -> String {
@@ -653,5 +697,19 @@ impl SystemDispatchHost {
             return Err(command_failure("git status", &status));
         }
         Ok(!status.stdout.is_empty())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shipped_cleanup_query_timeout_matches_contract() {
+        assert_eq!(CLEANUP_QUERY_TIMEOUT, Duration::from_secs(10));
+        assert_eq!(
+            crate::dispatch::cleanup::MERGE_CHECK_TIMEOUT,
+            Duration::from_secs(15)
+        );
     }
 }

@@ -127,7 +127,7 @@ impl Dir {
     pub fn write_new(&self, child: &Path, text: &str) -> io::Result<()> {
         let mut file = self.file(child, libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL)?;
         file.write_all(text.as_bytes())?;
-        file.sync_all()
+        crate::fsperm::sync_file(&file)
     }
     pub fn lock(&self) -> io::Result<File> {
         let file = self.file(Path::new(".tsk-setup.lock"), libc::O_RDWR | libc::O_CREAT)?;
@@ -175,7 +175,7 @@ impl Dir {
         {
             return Err(io::Error::last_os_error());
         }
-        self.file.sync_all()
+        crate::fsperm::sync_file(&self.file)
     }
     pub fn remove(&self, child: &Path, directory: bool) -> io::Result<()> {
         let n = name(child)?;

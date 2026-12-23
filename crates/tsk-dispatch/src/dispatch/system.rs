@@ -35,6 +35,24 @@ use super::{
 /// a thread, the CLI from a detached helper process.
 pub(in crate::dispatch) const AGENT_DETECTION_TIMEOUT: Duration = Duration::from_secs(30);
 pub(in crate::dispatch) const AGENT_DETECTION_POLL: Duration = Duration::from_millis(250);
+#[cfg(debug_assertions)]
+pub(in crate::dispatch) const AGENT_DETECTION_TIMEOUT_ENV: &str =
+    "TSK_TEST_AGENT_DETECTION_TIMEOUT_MS";
+
+/// Effective agent-detection timeout. Release builds always return [`AGENT_DETECTION_TIMEOUT`].
+/// Debug builds honor `TSK_TEST_AGENT_DETECTION_TIMEOUT_MS` (positive integer milliseconds) so
+/// subprocess tests can exercise the real kill path without sleeping 30 seconds.
+pub(in crate::dispatch) fn agent_detection_timeout() -> Duration {
+    #[cfg(debug_assertions)]
+    if let Some(timeout) = std::env::var(AGENT_DETECTION_TIMEOUT_ENV)
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+        .filter(|&ms| ms > 0)
+    {
+        return Duration::from_millis(timeout);
+    }
+    AGENT_DETECTION_TIMEOUT
+}
 /// How long cleanup waits before its one retry of a removal refused by files in use.
 const REMOVAL_RETRY_DELAY: Duration = Duration::from_secs(2);
 /// How long a Windows `git worktree remove` may take. It deletes ignored build output too
@@ -577,5 +595,20 @@ impl DispatchHost for SystemDispatchHost {
 
     fn begin_review_launch(&mut self, request: ReviewLaunchRequest) -> ReviewLaunchJob {
         self.begin_review_launch_impl(request)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shipped_agent_detection_constants_match_contract() {
+        assert_eq!(AGENT_DETECTION_TIMEOUT, Duration::from_secs(30));
+        assert_eq!(AGENT_DETECTION_POLL, Duration::from_millis(250));
+        assert_eq!(
+            super::super::review::LAUNCHER_PENDING_WINDOW,
+            Duration::from_secs(30)
+        );
     }
 }

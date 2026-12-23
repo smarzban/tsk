@@ -323,7 +323,7 @@ impl AtomicFilesystem for StdFilesystem {
     }
 
     fn sync_file(&self, file: &Self::File) -> io::Result<()> {
-        file.sync_all()
+        fsperm::sync_file(file)
     }
 
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
@@ -332,7 +332,7 @@ impl AtomicFilesystem for StdFilesystem {
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     fn sync_directory(&self, path: &Path) -> io::Result<()> {
-        File::open(path)?.sync_all()
+        fsperm::sync_dir(path)
     }
 
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
@@ -1000,11 +1000,8 @@ impl TaskStore {
                 fs::copy(&file, &kept)?;
                 fsperm::tighten_file(&kept);
                 // Write access: Windows flushes only a handle opened for writing.
-                fs::OpenOptions::new()
-                    .read(true)
-                    .write(true)
-                    .open(&kept)?
-                    .sync_all()?;
+                let kept_file = fs::OpenOptions::new().read(true).write(true).open(&kept)?;
+                fsperm::sync_file(&kept_file)?;
                 StdFilesystem.sync_directory(&self.path)
             })()
             .map_err(|e| RestoreError::Store(e.into()))?;
@@ -1031,7 +1028,7 @@ impl TaskStore {
         let write_result = (|| -> io::Result<()> {
             let mut temp_file = fsperm::create_private_file(&tmp)?;
             temp_file.write_all(content)?;
-            temp_file.sync_all()?;
+            fsperm::sync_file(&temp_file)?;
             drop(temp_file);
             fsperm::replace_file(&tmp, target)?;
             StdFilesystem.sync_directory(&self.path)
@@ -1925,6 +1922,29 @@ mod tests {
             );
             assert_eq!(filesystem.events(), expected[..=index]);
         }
+    }
+
+    #[test]
+    fn save_succeeds_with_real_os_fsync_even_when_test_no_fsync_is_set() {
+        let dir = temp_dir("real-os-fsync");
+        fs::create_dir_all(&dir).expect("mkdir");
+        let _guard = TempDirGuard(dir.clone());
+        #[cfg(debug_assertions)]
+        let _real_sync = fsperm::force_real_sync_guard();
+        let store = TaskStore::new(&dir);
+        let mut state = DomainState::new();
+        let id = state
+            .create(
+                "Durable task",
+                None,
+                crate::domain::TaskScope::Global,
+                crate::domain::ProvenanceOrigin::Manual,
+                None,
+            )
+            .expect("create");
+        store.save(&state).expect("save with real fsync");
+        let reloaded = store.load().expect("reload");
+        assert_eq!(reloaded.get(id).expect("task").title, "Durable task");
     }
 
     /// A delivery-record read-modify-write holds the exclusive store lock for its whole
@@ -3344,7 +3364,7 @@ mod tests {
             if self.fail_at == Some(stage) {
                 return Err(io::Error::other("injected failure"));
             }
-            file.file.sync_all()
+            fsperm::sync_file(&file.file)
         }
 
         fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
@@ -3353,7 +3373,7 @@ mod tests {
 
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         fn sync_directory(&self, path: &Path) -> io::Result<()> {
-            File::open(path)?.sync_all()
+            fsperm::sync_dir(path)
         }
 
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]

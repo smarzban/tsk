@@ -132,6 +132,69 @@ pub fn is_reparse_or_symlink(metadata: &fs::Metadata) -> bool {
     false
 }
 
+#[cfg(debug_assertions)]
+const TEST_NO_FSYNC_ENV: &str = "TSK_TEST_NO_FSYNC";
+
+#[cfg(all(test, debug_assertions))]
+thread_local! {
+    static FORCE_REAL_SYNC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(all(test, debug_assertions))]
+pub(crate) struct ForceRealSyncGuard {
+    previous: bool,
+}
+
+#[cfg(all(test, debug_assertions))]
+impl Drop for ForceRealSyncGuard {
+    fn drop(&mut self) {
+        FORCE_REAL_SYNC.with(|slot| slot.set(self.previous));
+    }
+}
+
+/// Test hook: force [`sync_file`] and [`sync_dir`] on the calling thread to run the real OS
+/// `sync_all()` syscall even when `TSK_TEST_NO_FSYNC=1` is set in the environment.
+#[cfg(all(test, debug_assertions))]
+pub(crate) fn force_real_sync_guard() -> ForceRealSyncGuard {
+    let previous = FORCE_REAL_SYNC.with(|slot| slot.replace(true));
+    ForceRealSyncGuard { previous }
+}
+
+#[cfg(debug_assertions)]
+fn skip_fsync_value(value: Option<&std::ffi::OsStr>) -> bool {
+    value.is_some_and(|raw| !raw.is_empty() && raw != "0")
+}
+
+#[cfg(debug_assertions)]
+fn skip_fsync_for_tests() -> bool {
+    #[cfg(test)]
+    if FORCE_REAL_SYNC.with(std::cell::Cell::get) {
+        return false;
+    }
+    skip_fsync_value(std::env::var_os(TEST_NO_FSYNC_ENV).as_deref())
+}
+
+/// Flush `file` to stable storage. Release builds unconditionally call [`File::sync_all`].
+/// Debug builds skip the syscall only when `TSK_TEST_NO_FSYNC` is set to a non-empty value
+/// other than `"0"`.
+pub fn sync_file(file: &File) -> io::Result<()> {
+    #[cfg(debug_assertions)]
+    if skip_fsync_for_tests() {
+        return Ok(());
+    }
+    file.sync_all()
+}
+
+/// Flush directory metadata at `path` to stable storage (same debug opt-out as [`sync_file`]).
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub fn sync_dir(path: &Path) -> io::Result<()> {
+    #[cfg(debug_assertions)]
+    if skip_fsync_for_tests() {
+        return Ok(());
+    }
+    File::open(path)?.sync_all()
+}
+
 /// Atomically publish `from` at `to`. Windows requests write-through replacement so a
 /// successful save includes the directory-entry update, matching the durability boundary Unix
 /// gets from the following directory sync.
@@ -139,6 +202,7 @@ pub fn replace_file(from: &Path, to: &Path) -> io::Result<()> {
     #[cfg(windows)]
     {
         use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION};
         use windows_sys::Win32::Storage::FileSystem::{
             MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
         };
@@ -153,19 +217,34 @@ pub fn replace_file(from: &Path, to: &Path) -> io::Result<()> {
             .encode_wide()
             .chain(std::iter::once(0))
             .collect::<Vec<_>>();
-        // SAFETY: both buffers are stable, NUL-terminated UTF-16 strings for the duration of
-        // the call. MoveFileExW does not retain either pointer.
-        if unsafe {
-            MoveFileExW(
-                from.as_ptr(),
-                to.as_ptr(),
-                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
-            )
-        } == 0
-        {
-            return Err(io::Error::last_os_error());
+        // Concurrent readers (e.g. `tsk watch` polling `state_signature`) or Windows indexers
+        // can briefly trigger ACCESS_DENIED / SHARING_VIOLATION against MoveFileExW.
+        const RETRY_DELAYS_MS: [u64; 6] = [5, 10, 20, 40, 80, 100];
+        let mut attempt = 0;
+        loop {
+            // SAFETY: both buffers are stable, NUL-terminated UTF-16 strings for the duration of
+            // the call. MoveFileExW does not retain either pointer.
+            if unsafe {
+                MoveFileExW(
+                    from.as_ptr(),
+                    to.as_ptr(),
+                    MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+                )
+            } != 0
+            {
+                return Ok(());
+            }
+            let error = io::Error::last_os_error();
+            let transient = matches!(
+                error.raw_os_error().map(|code| code as u32),
+                Some(ERROR_ACCESS_DENIED | ERROR_SHARING_VIOLATION)
+            );
+            if !transient || attempt >= RETRY_DELAYS_MS.len() {
+                return Err(error);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(RETRY_DELAYS_MS[attempt]));
+            attempt += 1;
         }
-        Ok(())
     }
     #[cfg(not(windows))]
     fs::rename(from, to)
@@ -471,6 +550,50 @@ mod tests {
             0o500,
             "rejecting the symlink must not grant permissions on its target"
         );
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn skip_fsync_value_accepts_only_truthy_values() {
+        assert!(!skip_fsync_value(None));
+        assert!(!skip_fsync_value(Some(std::ffi::OsStr::new(""))));
+        assert!(!skip_fsync_value(Some(std::ffi::OsStr::new("0"))));
+        assert!(skip_fsync_value(Some(std::ffi::OsStr::new("1"))));
+        assert!(skip_fsync_value(Some(std::ffi::OsStr::new("true"))));
+    }
+
+    #[test]
+    fn sync_file_and_dir_exercise_real_os_sync_even_when_skipped() {
+        let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let root =
+            std::env::temp_dir().join(format!("tsk-fsperm-real-sync-{}-{seq}", std::process::id()));
+        fs::create_dir_all(&root).expect("mkdir root");
+        let _guard = TempDirGuard(root.clone());
+        #[cfg(debug_assertions)]
+        {
+            let _real_sync = force_real_sync_guard();
+            assert!(!skip_fsync_for_tests());
+            let file_path = root.join("durable.txt");
+            let mut file = create_private_file(&file_path).expect("create file");
+            std::io::Write::write_all(&mut file, b"durable").expect("write");
+            sync_file(&file).expect("real file sync_all");
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            sync_dir(&root).expect("real dir sync_all");
+            drop(_real_sync);
+            assert_eq!(
+                skip_fsync_for_tests(),
+                skip_fsync_value(std::env::var_os(TEST_NO_FSYNC_ENV).as_deref())
+            );
+        }
+        #[cfg(not(debug_assertions))]
+        {
+            let file_path = root.join("durable.txt");
+            let mut file = create_private_file(&file_path).expect("create file");
+            std::io::Write::write_all(&mut file, b"durable").expect("write");
+            sync_file(&file).expect("real file sync_all");
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            sync_dir(&root).expect("real dir sync_all");
+        }
     }
 }
 

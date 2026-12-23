@@ -326,7 +326,7 @@ fn write_replace(folder: &Path, dest: &Path, contents: &str) -> Result<(), Error
     // From here the staging file is ours; remove it on any failure.
     let result = (|| {
         io::Write::write_all(&mut file, contents.as_bytes()).map_err(io_error)?;
-        file.sync_all().map_err(io_error)?;
+        crate::fsperm::sync_file(&file).map_err(io_error)?;
         crate::fsperm::replace_file(&staged, dest).map_err(io_error)
     })();
     if result.is_err() {

@@ -102,7 +102,7 @@ pub(super) fn save_status(state_dir: &Path, status: &StatusFile) -> io::Result<(
     let result = (|| -> io::Result<()> {
         let mut file = fsperm::create_private_file(&tmp)?;
         file.write_all(&data)?;
-        file.sync_all()?;
+        fsperm::sync_file(&file)?;
         drop(file);
         fsperm::replace_file(&tmp, &state_dir.join(STATUS_FILE))
     })();
