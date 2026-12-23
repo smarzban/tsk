@@ -21,15 +21,16 @@ pub const OUTPUT_LIMIT: usize = 8 * 1024 * 1024;
 /// What ties Git to one repository, index or object store whatever `-C` says. Git sets these
 /// for hooks, `rebase --exec` and shell aliases (in a linked worktree, `GIT_DIR` as an absolute
 /// path), so a `tsk` run from one inherits them. This is `git rev-parse --local-env-vars` plus
-/// `GIT_NAMESPACE` and `GIT_QUARANTINE_PATH`, without its `GIT_CONFIG*`: configuration a user
+/// `GIT_NAMESPACE`, `GIT_QUARANTINE_PATH` and a name only Git before 2.40 lists, without its `GIT_CONFIG*`: configuration a user
 /// passes to Git through the environment still applies.
-pub const GIT_REPOSITORY_ENV: [&str; 14] = [
+pub const GIT_REPOSITORY_ENV: [&str; 15] = [
     "GIT_ALTERNATE_OBJECT_DIRECTORIES",
     "GIT_COMMON_DIR",
     "GIT_DIR",
     "GIT_GRAFT_FILE",
     "GIT_IMPLICIT_WORK_TREE",
     "GIT_INDEX_FILE",
+    "GIT_INTERNAL_SUPER_PREFIX",
     "GIT_NAMESPACE",
     "GIT_NO_REPLACE_OBJECTS",
     "GIT_OBJECT_DIRECTORY",

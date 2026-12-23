@@ -107,6 +107,9 @@ pub(in crate::dispatch) fn remove_marked_worktree(
             Err(CleanupError::DirtyWorktree)
         }
         RemovalState::Partial { registered } => {
+            // Again: a cleanup card opened meanwhile finds the checkout still whole, takes the
+            // mark for an old one and clears it.
+            host.mark_removal(workspace, true);
             Err(match partly_removed(&preview.record, registered) {
                 // Elsewhere nothing but git's own words says why it stopped.
                 CleanupError::PartlyRemoved(advice) if !on_windows => {

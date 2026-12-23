@@ -531,7 +531,8 @@ fn a_windows_removal_is_marked_until_it_settles_and_an_unsettled_one_reads_as_pa
         ..windows_host()
     };
     clean_with_host(&mut state, id, HostKind::Herdr, &mut host).expect_err("partly");
-    assert_eq!(host.marks, vec![("w9".to_string(), true)]);
+    assert_eq!(host.marks.last(), Some(&("w9".to_string(), true)));
+    assert!(host.marks.iter().all(|(_, marked)| *marked));
 
     // The next run (the card's preview and the cleanup) sees its deletions as a partial
     // removal, not as uncommitted changes.

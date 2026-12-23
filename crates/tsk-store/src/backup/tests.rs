@@ -1368,17 +1368,20 @@ fn a_history_reads_the_same_in_pages_of_any_size() {
     let remote = bare_repo(&root.0);
     let messages: Vec<String> = (0..7).map(|n| format!("backup {n}\n")).collect();
     import_history(&remote, "devbox-664a1c4a", &messages);
-    let whole = backup_log(&remote, "trunk", 100).expect("log");
+    let log = |page: usize| {
+        let mut records = Vec::new();
+        backup_log(&remote, "trunk", page, |record| {
+            records.push(record.trim().to_string())
+        })
+        .expect("log");
+        records
+    };
+    let whole = log(100);
     assert_eq!(whole.len(), 7);
     assert!(whole[0].contains("backup 6") && whole[6].contains("backup 0"));
     // A last page that is full, short, or empty.
     for page in [1, 2, 3, 6, 7, 8] {
-        let paged = backup_log(&remote, "trunk", page).expect("log");
-        assert_eq!(
-            paged.iter().map(|record| record.trim()).collect::<Vec<_>>(),
-            whole.iter().map(|record| record.trim()).collect::<Vec<_>>(),
-            "{page} a page"
-        );
+        assert_eq!(log(page), whole, "{page} a page");
     }
 }
 

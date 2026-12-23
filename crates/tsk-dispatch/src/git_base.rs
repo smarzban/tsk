@@ -410,14 +410,22 @@ pub fn git_process_output_timeout(
 /// Captured Git work that must never stop halfway because tsk exits: it still stops at
 /// `timeout` while tsk waits, but if tsk exits first (a board quit outliving its bound) the
 /// Git tree finishes on its own instead of dying with tsk's job handle. `started` runs once
-/// Git is running.
+/// Git is running. Git speaks English here whatever the locale: the caller tells its refusals
+/// apart by their text.
 pub fn git_process_output_outliving_tsk(
     project: &Path,
     args: &[&str],
     timeout: std::time::Duration,
     started: &mut dyn FnMut(),
 ) -> Result<std::process::Output, String> {
-    run_git_env(project, args, &[], timeout, true, Some(started))
+    run_git_env(
+        project,
+        args,
+        &[("LC_ALL", "C")],
+        timeout,
+        true,
+        Some(started),
+    )
 }
 
 /// Bounded, noninteractive local query with deadlock-free output capture.

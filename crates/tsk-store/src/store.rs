@@ -698,29 +698,33 @@ impl TaskStore {
     ) -> Result<T, StoreError> {
         check_format_version(local.format_version())?;
         let guard = self.lock_exclusive()?;
-        let (disk, disk_version) = match self.load_unlocked() {
-            // Only a saved task has a number, so `local` was read from the document that is now
-            // gone (an open board, a launch under way). Writing it back recovers the store, and
-            // with no document to retain `tsk.json.1` stays as it is.
-            Err(StoreError::Missing { .. })
-                if local.tasks().iter().any(|task| task.number.is_some()) =>
-            {
-                let mut disk = DomainState::new();
-                disk.set_restore_token(self.restore_token()?);
-                (disk, None)
-            }
-            loaded => loaded?,
+        let loaded = match self.load_unlocked() {
+            // `local` was read from the document that is now gone (an open board, a launch under
+            // way). Writing it back recovers the store, and with no document to retain,
+            // `tsk.json.1` stays as it is.
+            Err(StoreError::Missing { .. }) if local.was_saved() => None,
+            loaded => Some(loaded?),
         };
-        check_format_version(disk.format_version())?;
+        let restore_token = match &loaded {
+            Some((disk, _)) => disk.restore_token().unwrap_or_default().to_string(),
+            None => self.restore_token()?,
+        };
         if local
             .restore_token()
-            .is_some_and(|token| Some(token) != disk.restore_token())
+            .is_some_and(|token| token != restore_token)
         {
             return Err(StoreError::Restored);
         }
-        local
-            .merge_for_save(&disk)
-            .map_err(|message| StoreError::Io(io::Error::other(message)))?;
+        let mut disk_version = None;
+        // Without a document there is nothing to merge. An empty one in its place would read as
+        // another process having removed every project record, hidden name and deleted task.
+        if let Some((disk, version)) = loaded {
+            check_format_version(disk.format_version())?;
+            local
+                .merge_for_save(&disk)
+                .map_err(|message| StoreError::Io(io::Error::other(message)))?;
+            disk_version = version;
+        }
         let result = merged(local);
         let mut durable = local.clone();
         durable.assign_numbers_for_persistence();

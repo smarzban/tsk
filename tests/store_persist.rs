@@ -2366,3 +2366,77 @@ fn a_state_read_before_the_store_went_missing_writes_it_back() {
         last_good
     );
 }
+
+/// The write-back holds the whole document, not only its open tasks: nothing else on disk
+/// still has the project records, the hidden names, or a delete that can be undone.
+#[test]
+fn a_state_written_back_keeps_projects_hidden_names_and_undo() {
+    let dir = temp_state_dir();
+    let _guard = TempDirGuard(dir.clone());
+    let (store, mut board) = store_with_last_good(&dir);
+    let project = "/w/atlas";
+    board
+        .create(
+            "in the project",
+            None,
+            TaskScope::Project {
+                path: project.into(),
+            },
+            ProvenanceOrigin::Manual,
+            None,
+        )
+        .expect("create");
+    board.set_project_title(project, "Atlas").expect("title");
+    board.archive_project(project).expect("archive");
+    assert!(board.hide_assignee("dana"));
+    let deleted = board.tasks()[0].id;
+    board.soft_delete(deleted).expect("delete");
+    store.reload_merge_save(&mut board).expect("save");
+
+    fs::remove_file(dir.join("tsk.json")).expect("remove");
+    board
+        .create(
+            "after",
+            None,
+            TaskScope::Global,
+            ProvenanceOrigin::Manual,
+            None,
+        )
+        .expect("create");
+    store.reload_merge_save(&mut board).expect("saved");
+
+    let mut saved = store.load().expect("load");
+    assert_eq!(saved.tasks().len(), 4);
+    assert_eq!(saved.project_title(project), Some("Atlas"));
+    assert!(saved.is_project_archived(project));
+    assert!(saved.hidden_assignees().contains("dana"));
+    assert!(saved.get(deleted).expect("task").soft_deleted);
+    saved.undo().expect("undo");
+    assert!(!saved.get(deleted).expect("task").soft_deleted);
+}
+
+/// A board whose tasks were all deleted for good was saved too, so its next task still lands.
+#[test]
+fn an_emptied_board_writes_its_next_task_back_when_the_store_goes_missing() {
+    let dir = temp_state_dir();
+    let _guard = TempDirGuard(dir.clone());
+    let (store, _) = store_with_last_good(&dir);
+    let mut emptied = DomainState::new();
+    emptied.next_task_number = 3;
+    store.save(&emptied).expect("save");
+    let mut board = store.load().expect("load");
+    assert!(board.tasks().is_empty());
+
+    fs::remove_file(dir.join("tsk.json")).expect("remove");
+    board
+        .create(
+            "third",
+            None,
+            TaskScope::Global,
+            ProvenanceOrigin::Manual,
+            None,
+        )
+        .expect("create");
+    store.reload_merge_save(&mut board).expect("saved");
+    assert_eq!(store.load().expect("load").tasks()[0].number, Some(3));
+}

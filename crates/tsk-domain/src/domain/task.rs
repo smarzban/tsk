@@ -941,6 +941,21 @@ impl DomainState {
         self.merge_saved = signature;
     }
 
+    /// Whether this state came from a saved document or was written to one. Only a save gives
+    /// out numbers, and the counters outlive the tasks, so this holds for a board whose tasks
+    /// were all deleted too.
+    pub fn was_saved(&self) -> bool {
+        self.next_task_number > 1
+            || self.next_notice_number > 1
+            || self.tasks.iter().any(|task| {
+                task.number.is_some()
+                    || task
+                        .notice
+                        .as_ref()
+                        .is_some_and(|notice| notice.number.is_some())
+            })
+    }
+
     /// Inspect the top undo entry without consuming it.
     pub fn last_undo(&self) -> Option<&UndoEntry> {
         self.undo_stack.last()

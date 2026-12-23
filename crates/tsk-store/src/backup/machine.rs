@@ -123,19 +123,21 @@ fn git_versions(
     let mut per_machine: BTreeMap<String, usize> = BTreeMap::new();
     let mut versions = Vec::new();
     // Newest first: the first record gets the highest order.
-    for (position, record) in backup_log(&clone.dir, &tip, LOG_PAGE)?.iter().enumerate() {
-        let order = u32::MAX - u32::try_from(position).unwrap_or(u32::MAX);
+    let mut next_order = u32::MAX;
+    backup_log(&clone.dir, &tip, LOG_PAGE, |record| {
+        let order = next_order;
+        next_order = next_order.saturating_sub(1);
         let Some((head, rest)) = record.split_once('\u{2}') else {
-            continue;
+            return;
         };
         let Some((message, names)) = rest.split_once('\u{3}') else {
-            continue;
+            return;
         };
         let Some((commit, time)) = head.trim().split_once(' ') else {
-            continue;
+            return;
         };
         let Ok(at) = time.trim().parse::<u64>() else {
-            continue;
+            return;
         };
         let field = |key: &str| {
             message.lines().find_map(|line| {
@@ -176,15 +178,20 @@ fn git_versions(
                 source,
             });
         }
-    }
+    })?;
     Ok((versions, unreachable))
 }
 
-/// Every commit up to `tip` that touched `machines/`, newest first, `page` commits a call.
-/// Each record is `<hash> <time>`, then between control characters the message, which carries
-/// the host name and task count, then the files it changed.
-pub(super) fn backup_log(dir: &Path, tip: &str, page: usize) -> Result<Vec<String>, String> {
-    let mut records = Vec::new();
+/// Hand `each` every commit up to `tip` that touched `machines/`, newest first, reading `page`
+/// commits a call and keeping no more than that in memory. Each record is `<hash> <time>`, then
+/// between control characters the message, which carries the host name and task count, then the
+/// files it changed.
+pub(super) fn backup_log(
+    dir: &Path,
+    tip: &str,
+    page: usize,
+    mut each: impl FnMut(&str),
+) -> Result<(), String> {
     for skipped in (0..).step_by(page) {
         let log = git_ok_up_to(
             dir,
@@ -200,17 +207,19 @@ pub(super) fn backup_log(dir: &Path, tip: &str, page: usize) -> Result<Vec<Strin
             ],
             LOG_PAGE_LIMIT,
         )?;
-        let before = records.len();
-        records.extend(
-            log.split('\u{1}')
-                .filter(|record| !record.trim().is_empty())
-                .map(str::to_string),
-        );
-        if records.len() - before < page {
+        let mut read = 0;
+        for record in log
+            .split('\u{1}')
+            .filter(|record| !record.trim().is_empty())
+        {
+            each(record);
+            read += 1;
+        }
+        if read < page {
             break;
         }
     }
-    Ok(records)
+    Ok(())
 }
 
 /// The git command that prints the `config.toml` backed up with `version`, for people.
