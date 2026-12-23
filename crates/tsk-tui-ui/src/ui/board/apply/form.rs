@@ -1038,7 +1038,7 @@ fn conflict_message(conflicts: &[&str]) -> String {
         [rest @ .., last] if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
         fields => fields.concat(),
     };
-    format!("{fields} changed elsewhere · not saved · esc keeps theirs")
+    format!("{fields} changed elsewhere · shift+Enter again saves yours · esc keeps theirs")
 }
 
 pub(super) fn confirm_edit(
@@ -1097,6 +1097,11 @@ pub(super) fn confirm_edit(
     // Both sides changed one field: neither is dropped. The page stays as it is.
     if !conflicts.is_empty() {
         model.set_message(conflict_message(&conflicts));
+        // The user has seen it said: saving again puts their version over the one stored now.
+        // A change after this one is a new conflict.
+        if let Some(form) = model.form.as_mut() {
+            form.start_from(&task);
+        }
         return Ok(IntentOutcome::None);
     }
     let selected_step = model

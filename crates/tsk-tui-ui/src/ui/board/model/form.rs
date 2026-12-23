@@ -416,6 +416,11 @@ impl BoardForm {
         }
     }
 
+    /// Count every staged change as a change to `task`, whatever value its draft started from.
+    pub(in crate::ui::board) fn start_from(&mut self, task: &Task) {
+        self.task_snapshot = Some(Box::new(task.clone()));
+    }
+
     /// Take in the stored task as it is now. Drafts the user has not changed show its values, so
     /// the page never paints or saves what another writer replaced. A draft they did change
     /// stays, and so does the value it started from, until the save finds both sides changed it.

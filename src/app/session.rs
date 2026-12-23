@@ -1749,6 +1749,41 @@ mod tests {
         }
     }
 
+    /// Saving again after the refusal puts the user's version over the one they were told about,
+    /// and only that field. A change they have not been told about refuses again.
+    #[test]
+    fn saving_again_after_a_refusal_keeps_the_users_version() {
+        let theirs = |notes: &str| {
+            edit_elsewhere(TaskEdit {
+                notes: Some(Some(notes.into())),
+                due: Some(Some("2026-11-30".into())),
+                ..TaskEdit::default()
+            })
+        };
+        let mut h = Harness::page("save-again", "old", 80, 30);
+        h.ctrl('e');
+        h.press(KeyCode::Tab);
+        h.type_text(" mine");
+        h.elsewhere(theirs("theirs"));
+        h.save_edit();
+        h.find("notes changed elsewhere · shift+Enter again saves yours · esc keeps theirs");
+        h.elsewhere(theirs("theirs, later"));
+        h.save_edit();
+        h.find("notes changed elsewhere");
+        assert_eq!(h.stored().notes.as_deref(), Some("theirs, later"));
+
+        h.save_edit();
+        let saved = h.stored();
+        assert_eq!(saved.notes.as_deref(), Some("old mine"));
+        assert_eq!(
+            saved.due.as_deref(),
+            Some("2026-11-30"),
+            "their other field"
+        );
+        assert_eq!(h.session.model.input_mode(), BoardInputMode::TaskPage);
+        assert!(!h.screen().contains("changed elsewhere"), "{}", h.screen());
+    }
+
     /// The same change made on both sides is no conflict.
     #[test]
     fn a_field_changed_to_the_same_value_on_both_sides_saves() {
