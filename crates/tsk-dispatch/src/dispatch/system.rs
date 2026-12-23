@@ -13,9 +13,12 @@ use crate::agents::{DispatchSettings, MergeMethod, WorktreeSource};
 use crate::domain::Dispatch;
 use crate::worker_hub::WorkerWaker;
 
+use uuid::Uuid;
+
 use super::{
     batch::{GitChecks, InspectionBatch, LaunchBatch, ReplyBatch, RepoProbeCache},
     check::EligibleDispatch,
+    claim::{ClaimError, LaunchClaim, LaunchNote, ListedWorktree, WorktreeBy},
     cleanup::{
         BranchDeletion, CleanupInspection, CleanupJob, CleanupPlanRow, MergeCheck, RemovalBlock,
         RemovalState,
@@ -214,6 +217,39 @@ impl SystemDispatchHost {
 impl DispatchHost for SystemDispatchHost {
     fn is_git_repo(&mut self, project: &Path) -> Result<bool, String> {
         self.is_git_repo_impl(project)
+    }
+
+    fn claim_launch(
+        &mut self,
+        task: Uuid,
+    ) -> Result<(LaunchClaim, Option<LaunchNote>), ClaimError> {
+        LaunchClaim::take(&self.state_dir, task)
+    }
+
+    fn stored_dispatch(&mut self, task: Uuid) -> Result<Option<Option<Dispatch>>, String> {
+        use crate::store::{StoreError, TaskStore};
+        match TaskStore::new(&self.state_dir).load() {
+            Ok(state) => Ok(state.get(task).map(|task| task.dispatch.clone())),
+            // An open board still holds the tasks, and its next save writes them back.
+            Err(StoreError::Missing { .. }) => Ok(None),
+            Err(error) => Err(error.to_string()),
+        }
+    }
+
+    fn find_worktree(
+        &mut self,
+        project: &Path,
+        by: WorktreeBy<'_>,
+    ) -> Result<Option<ListedWorktree>, String> {
+        git::find_listed_worktree(project, by)
+    }
+
+    fn launched_session(
+        &mut self,
+        record: &Dispatch,
+        agent: &str,
+    ) -> Result<Option<String>, String> {
+        self.launched_session_impl(record, agent)
     }
 
     fn resolve_base_choice(

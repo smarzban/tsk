@@ -132,15 +132,16 @@ pub fn dispatch_and_save(
     host: &mut impl DispatchHost,
 ) -> Result<DispatchResult, DispatchError> {
     let launched = launch_with_host(&job, base_override, host)?;
-    let (record, undo) = (launched.record.clone(), launched.undo.clone());
+    let launch = launched.clone();
     let (recorded, saved) = save_recording(store, local, launched, |state, launched| {
         record_launch(state, job, launched, true)
     });
-    saved.map_err(|error| unrecorded_save(host, &record, &undo, &error))?;
+    saved.map_err(|error| unrecorded_save(host, &launch, &error))?;
     let mut result = recorded.map_err(|(result, reason)| {
         let error = DispatchError::Store(format!("T{} launched, but {reason}", result.number));
-        unrecorded(host, &record, &undo, error)
+        unrecorded(host, &launch, error)
     })?;
+    result.claim.clear();
     let started = KeptState::Status(HumanStatus::Started);
     if let Some(kept) = result.kept.filter(|kept| *kept != started) {
         let note = format!(

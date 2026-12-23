@@ -13,8 +13,10 @@ use super::batch::thread_probe;
 use super::{
     caps,
     check::{check_with_host, EligibleDispatch},
+    claim::{claim_job, leftover, LaunchClaim, LaunchNote, LaunchStage, Leftover, WorktreeBy},
     cleanup::{
-        remove_windows_worktree, BranchDeletion, CleanupError, CleanupInspection, CleanupPreview,
+        join_warnings, remove_windows_worktree, BranchDeletion, CleanupError, CleanupInspection,
+        CleanupPreview,
     },
     launcher::{powershell_launch_line, sh_launch_line},
     naming::{
@@ -49,9 +51,8 @@ pub fn run_with_host_base(
 ) -> Result<DispatchResult, DispatchError> {
     let eligible = check_with_host(state, id, profiles, again, host_kind, host)?;
     let launched = launch_with_host(&eligible, base_override, host)?;
-    let (record, undo) = (launched.record.clone(), launched.undo.clone());
-    commit_launch(state, eligible, launched)
-        .map_err(|error| unrecorded(host, &record, &undo, error))
+    let launch = launched.clone();
+    commit_launch(state, eligible, launched).map_err(|error| unrecorded(host, &launch, error))
 }
 
 /// The next step after a restore refused a launch's record: the launch was taken back.
@@ -59,26 +60,31 @@ const RESTORED_LAUNCH_UNDONE: &str = "run it again";
 /// The next step after a restore refused a launch's record: an agent or its leftovers remain.
 pub(super) const RESTORED_LAUNCH_KEPT: &str = "check or stop it before running again";
 
-/// A launch whose record did not land: take it back, so a retry never starts a second agent
-/// beside it, and say whether that worked.
+/// A launch its task cannot hold (gone, or dispatched elsewhere): take it back, so no second
+/// agent runs, and say whether that worked. Nothing could pick up what stayed, so the task is
+/// free again either way.
 pub fn unrecorded(
     host: &mut impl DispatchHost,
-    record: &Dispatch,
-    undo: &LaunchUndo,
+    launch: &Launched,
     error: DispatchError,
 ) -> DispatchError {
-    error.noting(&take_back(host, record, undo).0)
+    let (note, _) = take_back(host, &launch.record, &launch.undo);
+    launch.claim.clear();
+    error.noting(&note)
 }
 
 /// [`unrecorded`] for a failed record save. A save a restore refused also names the next step:
-/// run it again once the launch is undone, otherwise check or stop what stayed first.
+/// run it again once the launch is undone, otherwise check or stop what stayed first. What stayed
+/// keeps the launch's note, so the next dispatch records it instead of starting a second agent.
 pub fn unrecorded_save(
     host: &mut impl DispatchHost,
-    record: &Dispatch,
-    undo: &LaunchUndo,
+    launch: &Launched,
     error: &crate::store::StoreError,
 ) -> DispatchError {
-    let (note, undone) = take_back(host, record, undo);
+    let (note, undone) = take_back(host, &launch.record, &launch.undo);
+    if undone {
+        launch.claim.clear();
+    }
     let note = match (error, undone) {
         (crate::store::StoreError::Restored, true) => format!("{note}: {RESTORED_LAUNCH_UNDONE}"),
         (crate::store::StoreError::Restored, false) => format!("{note}: {RESTORED_LAUNCH_KEPT}"),
@@ -108,6 +114,8 @@ pub struct Launched {
     pub naming: Option<AgentNaming>,
     pub warning: Option<String>,
     pub undo: LaunchUndo,
+    /// Holds the task until the record is saved: clear it then, or once the launch is undone.
+    pub claim: LaunchClaim,
 }
 
 /// What a launch created that was not there before it, so a failure after it can take that
@@ -131,7 +139,7 @@ enum Created {
 
 /// What an undone launch had to leave.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Leftover {
+pub struct LeftBehind {
     /// What stayed and why, for the error to name.
     pub what: String,
     /// The launch's workspace stayed open, so its agent may still run.
@@ -147,28 +155,31 @@ pub fn undo_launch(
     host: &mut impl DispatchHost,
     record: &Dispatch,
     undo: &LaunchUndo,
-) -> Option<Leftover> {
+) -> Option<LeftBehind> {
     let workspace = &record.session;
     let noun = AgentHost::noun_of(workspace);
     let worktree = Path::new(&record.worktree);
     let branch_from = match &undo.created {
         Created::Nothing => return None,
         Created::Workspace => {
-            return host.close_workspace(workspace).err().map(|error| Leftover {
-                what: format!("{noun} {workspace} ({error})"),
-                workspace_open: true,
-            });
+            return host
+                .close_workspace(workspace)
+                .err()
+                .map(|error| LeftBehind {
+                    what: format!("{noun} {workspace} ({error})"),
+                    workspace_open: true,
+                });
         }
         Created::Worktree { branch_from } => branch_from,
     };
-    let both = |reason: String| Leftover {
+    let both = |reason: String| LeftBehind {
         what: format!(
             "worktree {} and {noun} {workspace} ({reason})",
             record.worktree
         ),
         workspace_open: true,
     };
-    let checkout = |reason: String| Leftover {
+    let checkout = |reason: String| LeftBehind {
         what: format!(
             "worktree {} ({reason}); {noun} {workspace} closed",
             record.worktree
@@ -206,7 +217,7 @@ pub fn undo_launch(
         return Some(left);
     }
     let tip = branch_from.as_deref()?;
-    let branch = |reason: String| Leftover {
+    let branch = |reason: String| LeftBehind {
         what: format!("branch {} ({reason})", record.branch),
         workspace_open: false,
     };
@@ -219,8 +230,16 @@ pub fn undo_launch(
     }
 }
 
+/// Said when an interrupted launch may have started the agent: nothing launches beside it.
+const ADOPTED: &str = "an earlier launch was interrupted: its worktree and agent are recorded now \
+                       and nothing new launched; if the agent is gone, relaunch it";
+
 /// Create or reuse the worktree and launch the agent in its pane. Touches no task state, so
-/// it can run on another thread; [`commit_launch`] records the result.
+/// it can run on another thread; [`super::record_launch`] records the result.
+///
+/// The task is claimed before anything is created, and stays claimed until the caller saved the
+/// record ([`Launched::claim`]). A launch interrupted earlier is picked up instead of repeated:
+/// its worktree is used, and an agent it may have started is recorded, not doubled.
 pub fn launch_with_host(
     eligible: &EligibleDispatch,
     base_override: Option<&str>,
@@ -270,140 +289,211 @@ pub fn launch_with_host(
         }
         None
     };
+    let agent = agent_name(number, assignee);
+    let (claim, interrupted) = claim_job(eligible, host)?;
     let mut warning = None;
+    let mut resumed = None;
+    if let Some(note) = interrupted {
+        if note.record.host != eligible.host {
+            return Err(DispatchError::OtherHost(note.record.host));
+        }
+        match leftover(&note, &workspace_label(number, &task.title), host)? {
+            Leftover::Agent(record) if !eligible.again => {
+                return Ok(Launched {
+                    record,
+                    naming: note.naming,
+                    warning: Some(ADOPTED.into()),
+                    undo: LaunchUndo {
+                        project: note.project,
+                        created: Created::Nothing,
+                    },
+                    claim,
+                });
+            }
+            Leftover::Agent(record) => resumed = Some(record),
+            Leftover::Worktree(record) => {
+                warning = Some(format!(
+                    "an earlier launch was interrupted: continued in its worktree {}",
+                    record.worktree
+                ));
+                resumed = Some(record);
+            }
+            Leftover::Nothing => {
+                // A branch it got as far as making holds nothing; without it the name is free.
+                if let (LaunchStage::Creating, None, Some(tip)) =
+                    (note.stage, &note.replaces, &note.record.base_commit)
+                {
+                    let _ = host.delete_branch_at_tip(&note.project, &note.record.branch, tip);
+                }
+            }
+        }
+    }
+    // What a note says of this launch: complete but for what the step it names still makes.
+    let creating = |branch: &str, base: LaunchBase| LaunchNote {
+        stage: LaunchStage::Creating,
+        project: project.to_path_buf(),
+        replaces: task.dispatch.clone(),
+        record: Dispatch {
+            argv: Vec::new(),
+            worktree: String::new(),
+            branch: branch.to_string(),
+            base: base.0,
+            base_ref: base.1,
+            base_commit: base.2,
+            base_remote: base.3,
+            host: eligible.host,
+            session: String::new(),
+            at: SystemTime::now(),
+            cleaned: false,
+        },
+        agent: agent.clone(),
+        naming: None,
+    };
     let mut pane_use = PaneUse::Type;
-    let (
-        worktree,
-        branch,
-        base,
-        base_ref,
-        base_commit,
-        base_remote,
-        mut workspace_id,
-        mut pane_id,
-        made,
-    ) = if let Some(existing) = task.dispatch.as_ref().filter(|_| eligible.again) {
-        if existing.cleaned {
-            let label = workspace_label(number, &task.title);
-            // The recreated checkout goes under today's root; the record takes its path.
+    let (worktree, branch, base, base_ref, base_commit, base_remote, workspace_id, pane_id, made) =
+        if let Some(existing) = resumed
+            .as_ref()
+            .or(task.dispatch.as_ref().filter(|_| eligible.again))
+        {
+            if existing.cleaned {
+                let label = workspace_label(number, &task.title);
+                // The recreated checkout goes under today's root; the record takes its path.
+                host.worktree_root(project)
+                    .map_err(DispatchError::AgentConfig)?;
+                let note = creating(
+                    &existing.branch,
+                    (
+                        existing.base.clone(),
+                        existing.base_ref.clone(),
+                        existing.base_commit.clone(),
+                        existing.base_remote.clone(),
+                    ),
+                );
+                claim.note(&note).map_err(DispatchError::Host)?;
+                // Herdr's create command deliberately handles both cases: it creates a missing
+                // branch from the recorded base, or checks out an existing retained branch.
+                let recreated = host
+                    .create_worktree(
+                        project,
+                        &existing.branch,
+                        existing.base_commit.as_deref().or(existing.base.as_deref()),
+                        &label,
+                    )
+                    .map_err(|reason| create_failed(host, &claim, &note, reason))?;
+                (
+                    recreated.path.to_string_lossy().into_owned(),
+                    recreated.branch,
+                    existing.base.clone(),
+                    existing.base_ref.clone(),
+                    existing.base_commit.clone(),
+                    existing.base_remote.clone(),
+                    recreated.workspace_id,
+                    recreated.root_pane_id,
+                    // A missing branch comes back from the recorded base; either way it is
+                    // the recorded one and stays.
+                    Created::Worktree { branch_from: None },
+                )
+            } else if let Some(reuse) =
+                match host.reusable_pane(&existing.session, &agent, Path::new(&existing.worktree)) {
+                    Ok(reuse) => Some(reuse),
+                    // Only a workspace Herdr says is gone is reopened; any other failure may leave
+                    // the agent running there, so nothing launches.
+                    Err(RootPaneError::WorkspaceGone(_)) => None,
+                    Err(RootPaneError::Failed(reason)) => return Err(DispatchError::Host(reason)),
+                }
+            {
+                let pane = match reuse {
+                    Reuse::Type(pane) => pane,
+                    Reuse::Replace(pane) => {
+                        pane_use = PaneUse::Replace;
+                        pane
+                    }
+                    Reuse::Add(anchor) => {
+                        pane_use = PaneUse::Add;
+                        anchor
+                    }
+                };
+                (
+                    existing.worktree.clone(),
+                    existing.branch.clone(),
+                    existing.base.clone(),
+                    existing.base_ref.clone(),
+                    existing.base_commit.clone(),
+                    existing.base_remote.clone(),
+                    existing.session.clone(),
+                    pane,
+                    Created::Nothing,
+                )
+            } else {
+                // The workspace was closed but the worktree is kept: open a new workspace on it.
+                let label = workspace_label(number, &task.title);
+                let reopened = host
+                    .open_worktree(project, Path::new(&existing.worktree), &label)
+                    .map_err(DispatchError::Host)?;
+                (
+                    reopened.path.to_string_lossy().into_owned(),
+                    existing.branch.clone(),
+                    existing.base.clone(),
+                    existing.base_ref.clone(),
+                    existing.base_commit.clone(),
+                    existing.base_remote.clone(),
+                    reopened.workspace_id,
+                    reopened.root_pane_id,
+                    Created::Workspace,
+                )
+            }
+        } else {
+            let names = DispatchNames::new(number, &task.title);
+            let label = names.label.clone();
+            let explicit = base_override.or(task.base.as_deref());
+            let choice = host
+                .resolve_base_choice(project, explicit)
+                .map_err(|reason| {
+                    if explicit.is_some() {
+                        DispatchError::UnknownBase(reason)
+                    } else {
+                        DispatchError::NoDefaultBase(reason)
+                    }
+                })?;
+            let base = choice.reference;
+            warning = join_warnings(warning, choice.warning);
             host.worktree_root(project)
                 .map_err(DispatchError::AgentConfig)?;
-            // Herdr's create command deliberately handles both cases: it creates a missing
-            // branch from the recorded base, or checks out an existing retained branch.
-            let recreated = host
+            let requested_branch = free_branch(host, project, &names, number)?;
+            let note = creating(
+                &requested_branch,
+                (
+                    Some(base.clone()),
+                    Some(choice.full_ref.clone()),
+                    choice.commit.clone(),
+                    choice.remote.clone(),
+                ),
+            );
+            claim.note(&note).map_err(DispatchError::Host)?;
+            let created = host
                 .create_worktree(
                     project,
-                    &existing.branch,
-                    existing.base_commit.as_deref().or(existing.base.as_deref()),
+                    &requested_branch,
+                    Some(choice.commit.as_deref().unwrap_or(&base)),
                     &label,
                 )
-                .map_err(DispatchError::Host)?;
-            (
-                recreated.path.to_string_lossy().into_owned(),
-                recreated.branch,
-                existing.base.clone(),
-                existing.base_ref.clone(),
-                existing.base_commit.clone(),
-                existing.base_remote.clone(),
-                recreated.workspace_id,
-                recreated.root_pane_id,
-                // A missing branch comes back from the recorded base; either way it is
-                // the recorded one and stays.
-                Created::Worktree { branch_from: None },
-            )
-        } else if let Some(reuse) = match host.reusable_pane(
-            &existing.session,
-            &agent_name(number, assignee),
-            Path::new(&existing.worktree),
-        ) {
-            Ok(reuse) => Some(reuse),
-            // Only a workspace Herdr says is gone is reopened; any other failure may leave
-            // the agent running there, so nothing launches.
-            Err(RootPaneError::WorkspaceGone(_)) => None,
-            Err(RootPaneError::Failed(reason)) => return Err(DispatchError::Host(reason)),
-        } {
-            let pane = match reuse {
-                Reuse::Type(pane) => pane,
-                Reuse::Replace(pane) => {
-                    pane_use = PaneUse::Replace;
-                    pane
-                }
-                Reuse::Add(anchor) => {
-                    pane_use = PaneUse::Add;
-                    anchor
-                }
+                .map_err(|reason| create_failed(host, &claim, &note, reason))?;
+            // `free_branch` found no branch of this name, so Herdr made it at the base.
+            let made = Created::Worktree {
+                branch_from: choice.commit.clone(),
             };
             (
-                existing.worktree.clone(),
-                existing.branch.clone(),
-                existing.base.clone(),
-                existing.base_ref.clone(),
-                existing.base_commit.clone(),
-                existing.base_remote.clone(),
-                existing.session.clone(),
-                pane,
-                Created::Nothing,
+                created.path.to_string_lossy().into_owned(),
+                created.branch,
+                Some(base),
+                Some(choice.full_ref),
+                choice.commit,
+                choice.remote,
+                created.workspace_id,
+                created.root_pane_id,
+                made,
             )
-        } else {
-            // The workspace was closed but the worktree is kept: open a new workspace on it.
-            let label = workspace_label(number, &task.title);
-            let reopened = host
-                .open_worktree(project, Path::new(&existing.worktree), &label)
-                .map_err(DispatchError::Host)?;
-            (
-                reopened.path.to_string_lossy().into_owned(),
-                existing.branch.clone(),
-                existing.base.clone(),
-                existing.base_ref.clone(),
-                existing.base_commit.clone(),
-                existing.base_remote.clone(),
-                reopened.workspace_id,
-                reopened.root_pane_id,
-                Created::Workspace,
-            )
-        }
-    } else {
-        let names = DispatchNames::new(number, &task.title);
-        let label = names.label.clone();
-        let explicit = base_override.or(task.base.as_deref());
-        let choice = host
-            .resolve_base_choice(project, explicit)
-            .map_err(|reason| {
-                if explicit.is_some() {
-                    DispatchError::UnknownBase(reason)
-                } else {
-                    DispatchError::NoDefaultBase(reason)
-                }
-            })?;
-        let base = choice.reference;
-        warning = choice.warning;
-        host.worktree_root(project)
-            .map_err(DispatchError::AgentConfig)?;
-        let requested_branch = free_branch(host, project, &names, number)?;
-        let created = host
-            .create_worktree(
-                project,
-                &requested_branch,
-                Some(choice.commit.as_deref().unwrap_or(&base)),
-                &label,
-            )
-            .map_err(DispatchError::Host)?;
-        // `free_branch` found no branch of this name, so Herdr made it at the base.
-        let made = Created::Worktree {
-            branch_from: choice.commit.clone(),
         };
-        (
-            created.path.to_string_lossy().into_owned(),
-            created.branch,
-            Some(base),
-            Some(choice.full_ref),
-            choice.commit,
-            choice.remote,
-            created.workspace_id,
-            created.root_pane_id,
-            made,
-        )
-    };
 
     // A relaunch reuses the pane; never rename an agent that is still running there, it may be
     // the previous launch under another assignee. An unanswered check counts as occupied.
@@ -430,41 +520,8 @@ pub fn launch_with_host(
         settings.as_ref(),
         Some(&dispatch_settings),
     );
-    let launch = run_launch(
-        host,
-        platform,
-        powershell.as_deref(),
-        (
-            &workspace_id,
-            &pane_id,
-            if made == Created::Nothing {
-                pane_use
-            } else {
-                PaneUse::New
-            },
-        ),
-        &rendered,
-        (&agent_name(number, assignee), Path::new(&worktree)),
-        // A relaunch's new tab goes back to the recorded tab's session while it is open.
-        task.dispatch
-            .as_ref()
-            .filter(|_| eligible.again)
-            .map(|record| record.session.as_str()),
-    );
-    if let Ok(Some((session, block, note))) = &launch {
-        // Rex opens the tab with the launch: it replaces the provisional id. A replaced or
-        // added agent block keeps its tab, so the record's id does not change.
-        workspace_id = session.clone();
-        pane_id = block.clone();
-        if let Some(note) = note {
-            warning = Some(match warning.take() {
-                Some(earlier) => format!("{earlier}; {note}"),
-                None => note.clone(),
-            });
-        }
-    }
-    let record = Dispatch {
-        argv: rendered.argv,
+    let mut record = Dispatch {
+        argv: rendered.argv.clone(),
         worktree,
         branch,
         base,
@@ -480,39 +537,119 @@ pub fn launch_with_host(
         project: project.to_path_buf(),
         created: made,
     };
-    if let Err(LaunchFailure {
-        error,
-        tab_uncertain,
-    }) = launch
-    {
-        if tab_uncertain {
+    let mut note = LaunchNote {
+        stage: LaunchStage::Launching,
+        project: project.to_path_buf(),
+        replaces: task.dispatch.clone(),
+        record: record.clone(),
+        agent: agent.clone(),
+        naming: name_launch.then(|| AgentNaming {
+            pane_id: pane_id.clone(),
+            name: agent.clone(),
+        }),
+    };
+    let launch = claim
+        .note(&note)
+        .map_err(LaunchFailure::from)
+        .and_then(|()| {
+            run_launch(
+                host,
+                platform,
+                powershell.as_deref(),
+                (
+                    &record.session,
+                    &pane_id,
+                    if undo.created == Created::Nothing {
+                        pane_use
+                    } else {
+                        PaneUse::New
+                    },
+                ),
+                &rendered,
+                (&agent, Path::new(&record.worktree)),
+                // A relaunch's new tab goes back to the recorded tab's session while it is open.
+                task.dispatch
+                    .as_ref()
+                    .filter(|_| eligible.again)
+                    .map(|record| record.session.as_str()),
+            )
+        });
+    match launch {
+        // Rex opens the tab with the launch: it replaces the provisional id. A replaced or
+        // added agent block keeps its tab, so the record's id does not change.
+        Ok(Some((session, _, tidied))) => {
+            record.session = session;
+            warning = join_warnings(warning, tidied);
+            note.record = record.clone();
+            // Without it the tab is still found by its label.
+            let _ = claim.note(&note);
+        }
+        Ok(None) => {}
+        // The claim keeps its note: the next launch looks for that tab.
+        Err(LaunchFailure {
+            error,
+            tab_uncertain: true,
+        }) => {
             return Err(error.noting(&format!(
                 "worktree {} and branch {} kept",
                 record.worktree, record.branch
             )));
         }
-        // Nothing records this launch: take back what it created, or `tsk clean` never could.
-        return Err(match undo_launch(host, &record, &undo) {
-            None => error,
-            Some(left) => error.noting(&format!("left behind: {}", left.what)),
-        });
+        Err(LaunchFailure { error, .. }) => {
+            // Nothing records this launch: take back what it created, or `tsk clean` never could.
+            let left = undo_launch(host, &record, &undo);
+            let error = match &left {
+                None => error,
+                Some(left) => error.noting(&format!("left behind: {}", left.what)),
+            };
+            if resumed.is_none() || matches!(undo.created, Created::Worktree { .. }) {
+                claim.clear();
+                return Err(error);
+            }
+            // The interrupted launch's worktree is not this launch's to remove: the next one
+            // finds it by its branch again.
+            note.stage = LaunchStage::Creating;
+            let _ = claim.note(&note);
+            return Err(error.noting(&format!(
+                "worktree {} kept from an interrupted launch; dispatch again to use it",
+                record.worktree
+            )));
+        }
     }
     if long_paths_off {
-        warning = Some(match warning {
-            Some(earlier) => format!("{earlier}; {LONG_PATHS_OFF}"),
-            None => LONG_PATHS_OFF.to_string(),
-        });
+        warning = join_warnings(warning, Some(LONG_PATHS_OFF.to_string()));
     }
 
     Ok(Launched {
         record,
-        naming: name_launch.then(|| AgentNaming {
-            pane_id,
-            name: agent_name(number, assignee),
-        }),
+        naming: note.naming,
         warning,
         undo,
+        claim,
     })
+}
+
+/// A note's base: its name, full ref, commit, and remote, as [`Dispatch`] keeps them.
+type LaunchBase = (
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+);
+
+/// A worktree create that failed. When git lists none for its branch, nothing is left to pick
+/// up. A create that timed out may still finish, so its note stays.
+fn create_failed(
+    host: &mut impl DispatchHost,
+    claim: &LaunchClaim,
+    note: &LaunchNote,
+    reason: String,
+) -> DispatchError {
+    let by = WorktreeBy::Branch(&note.record.branch);
+    if !reason.ends_with("timed out") && host.find_worktree(&note.project, by) == Ok(None) {
+        claim.clear();
+    }
+    DispatchError::Host(reason)
 }
 
 /// Type the launch line into the pane: a fixed line that runs a launcher script, deleted again
@@ -689,6 +826,7 @@ pub fn commit_launch(
         .map_err(|error| DispatchError::Store(error.to_string()))?;
     let mut result = launch_result(eligible, launched);
     result.status = state.get(id).map_or(result.status, |task| task.status);
+    result.claim.clear();
     Ok(result)
 }
 
@@ -704,5 +842,6 @@ pub(super) fn launch_result(eligible: EligibleDispatch, launched: Launched) -> D
         undo: launched.undo,
         status: eligible.task.status,
         kept: None,
+        claim: launched.claim,
     }
 }

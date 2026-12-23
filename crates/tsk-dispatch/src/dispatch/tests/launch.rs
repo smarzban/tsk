@@ -501,8 +501,7 @@ fn an_unrecorded_launch_says_whether_its_agent_may_still_run() {
         let mut host = host;
         let error = unrecorded(
             &mut host,
-            &result.record,
-            &result.undo,
+            &launch_of(result),
             DispatchError::Store("disk full".into()),
         );
         assert_eq!(error.code(), "store-error");

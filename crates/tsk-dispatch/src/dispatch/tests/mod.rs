@@ -1,5 +1,6 @@
 //! Dispatch unit tests split by domain concern.
 
+mod claim;
 mod cleanup;
 mod herdr_restart;
 mod kit;

@@ -3,6 +3,7 @@
 mod batch;
 mod caps;
 mod check;
+mod claim;
 mod cleanup;
 mod error;
 mod host;
@@ -32,6 +33,10 @@ pub use batch::{GitChecks, InspectionBatch, LaunchBatch, ReplyBatch, RepoProbeCa
 pub use check::{
     check_task, check_task_again, check_with_host, preview_prompt, EligibleDispatch, PromptPreview,
 };
+pub use claim::{
+    record_interrupted, ClaimError, LaunchClaim, LaunchNote, LaunchStage, ListedWorktree,
+    WorktreeBy,
+};
 pub use cleanup::{
     clean_planned_with_host, clean_with_host, cleanup_plan, close_orphaned_workspace,
     inspect_cleanup_cached_with_host, inspect_planned, join_warnings, run_cleanup_job,
@@ -47,7 +52,7 @@ pub use error::{
 pub use host::HostKind;
 pub use launch::{
     commit_launch, launch_bulk_job, launch_with_host, run_with_host, run_with_host_base,
-    undo_launch, unrecorded, unrecorded_save, LaunchUndo, Launched, Leftover,
+    undo_launch, unrecorded, unrecorded_save, LaunchUndo, Launched, LeftBehind,
 };
 #[doc(hidden)]
 pub use launcher::test_launcher_path;

@@ -715,11 +715,10 @@ fn resolve(program: &Path, kind: &str, id: &str) -> Result<Option<Value>, String
     }
 }
 
-/// [`resolve`] on a Rex without `target.resolve`: every session's windows (or blocks) are
-/// listed. A session that closes meanwhile is skipped.
-fn resolve_by_listing(program: &Path, kind: &str, id: &str) -> Result<Option<Value>, String> {
+/// Every open session's id.
+fn session_ids(program: &Path) -> Result<Vec<String>, String> {
     let unreadable = || "rex session ls gave no readable sessions".to_string();
-    let sessions = rex_json(rex(program, &["session", "ls", "--json"])?)?
+    rex_json(rex(program, &["session", "ls", "--json"])?)?
         .get("sessions")
         .and_then(Value::as_array)
         .ok_or_else(unreadable)?
@@ -731,9 +730,14 @@ fn resolve_by_listing(program: &Path, kind: &str, id: &str) -> Result<Option<Val
                 .map(str::to_string)
                 .ok_or_else(unreadable)
         })
-        .collect::<Result<Vec<_>, _>>()?;
+        .collect()
+}
+
+/// [`resolve`] on a Rex without `target.resolve`: every session's windows (or blocks) are
+/// listed. A session that closes meanwhile is skipped.
+fn resolve_by_listing(program: &Path, kind: &str, id: &str) -> Result<Option<Value>, String> {
     let mut found = Vec::new();
-    for session in sessions {
+    for session in session_ids(program)? {
         let held = if kind == "window" {
             session_windows(program, &session)?
                 .is_some_and(|windows| windows.iter().any(|window| window == id))
@@ -844,6 +848,36 @@ pub fn agent_block(
         return Ok(pane);
     }
     Err(no_agent_block(program, workspace_id, agent)?)
+}
+
+/// The tab holding the block labelled `label`, in any session: how a launch that never learned
+/// its tab's id finds it. `None` when no session has one. Two are nobody's to choose between.
+pub fn labelled_tab(program: &Path, label: &str) -> Result<Option<String>, String> {
+    let mut tabs = Vec::new();
+    for session in session_ids(program)? {
+        // A session that closes meanwhile is skipped.
+        for block in session_blocks(program, &session)?.unwrap_or_default() {
+            if label_of(&block) != Some(label) {
+                continue;
+            }
+            let window = block.get("window_id").and_then(Value::as_str);
+            let window = window.ok_or_else(|| {
+                format!("rex block ls gave no readable tab for {label} in {session}")
+            })?;
+            let tab = tab_id(&session, window);
+            if !tabs.contains(&tab) {
+                tabs.push(tab);
+            }
+        }
+    }
+    match tabs.len() {
+        0 | 1 => Ok(tabs.pop()),
+        _ => Err(format!(
+            "rex has more than one tab labelled {label} ({}); close the ones without the agent, \
+             then try again",
+            tabs.join(", ")
+        )),
+    }
 }
 
 /// [`agent_block`], then [`pane_agent`] on the block it found, reading the block's label and

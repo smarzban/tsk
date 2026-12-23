@@ -112,6 +112,18 @@ pub(super) struct FakeHost {
     pub(super) restore_on_run: Option<(PathBuf, Vec<u8>)>,
     /// What another process does as each pane command runs, given its number from 1.
     pub(super) on_run: Option<Box<dyn FnMut(usize)>>,
+    /// The state directory launches are claimed in and stored dispatches read from; without
+    /// one nothing is claimed.
+    pub(super) claims: Option<PathBuf>,
+    /// The worktree git lists for an interrupted launch.
+    pub(super) listed: Option<ListedWorktree>,
+    /// What Rex answers when asked for an interrupted launch's tab; the noted one when unset.
+    pub(super) launched_tab: Option<Result<Option<String>, String>>,
+    /// Every worktree a workspace was opened on.
+    pub(super) opened: Vec<PathBuf>,
+    /// Runs as a worktree is created, and as an agent's session is opened.
+    pub(super) on_create: Option<Box<dyn FnMut()>>,
+    pub(super) on_session: Option<Box<dyn FnMut()>>,
     /// Runs as the host is asked whether a pane has an agent.
     pub(super) on_agent_check: Option<Box<dyn FnMut()>>,
     /// Launch as a session's command, as Rex does: what opening the session returns.
@@ -136,6 +148,39 @@ pub(super) struct FakeHost {
 }
 
 impl DispatchHost for FakeHost {
+    fn claim_launch(
+        &mut self,
+        task: Uuid,
+    ) -> Result<(LaunchClaim, Option<LaunchNote>), ClaimError> {
+        match &self.claims {
+            Some(dir) => LaunchClaim::take(dir, task),
+            None => Ok((LaunchClaim::default(), None)),
+        }
+    }
+
+    fn stored_dispatch(&mut self, task: Uuid) -> Result<Option<Option<Dispatch>>, String> {
+        let Some(dir) = &self.claims else {
+            return Ok(None);
+        };
+        let state = crate::store::TaskStore::new(dir).load();
+        let state = state.map_err(|error| error.to_string())?;
+        Ok(state.get(task).map(|task| task.dispatch.clone()))
+    }
+
+    fn find_worktree(
+        &mut self,
+        _: &Path,
+        _: WorktreeBy<'_>,
+    ) -> Result<Option<ListedWorktree>, String> {
+        Ok(self.listed.clone())
+    }
+
+    fn launched_session(&mut self, record: &Dispatch, _: &str) -> Result<Option<String>, String> {
+        self.launched_tab
+            .clone()
+            .unwrap_or_else(|| Ok(Some(record.session.clone())))
+    }
+
     fn launches_as_command(&self) -> bool {
         self.command_session.is_some()
     }
@@ -154,6 +199,9 @@ impl DispatchHost for FakeHost {
     ) -> Result<(String, String), OpenSessionError> {
         self.sessions
             .push((label.into(), worktree.to_path_buf(), command.to_vec()));
+        if let Some(on_session) = &mut self.on_session {
+            on_session();
+        }
         self.command_session
             .clone()
             .expect("a command-session host")
@@ -239,6 +287,7 @@ impl DispatchHost for FakeHost {
         worktree: &Path,
         _: &str,
     ) -> Result<CreatedWorktree, String> {
+        self.opened.push(worktree.to_path_buf());
         Ok(CreatedWorktree {
             path: worktree.to_path_buf(),
             branch: String::new(),
@@ -283,6 +332,9 @@ impl DispatchHost for FakeHost {
         label: &str,
     ) -> Result<CreatedWorktree, String> {
         self.creates += 1;
+        if let Some(on_create) = &mut self.on_create {
+            on_create();
+        }
         self.created_bases.push(base.map(str::to_string));
         self.created_labels.push(label.into());
         if let Some(error) = self.fail_create.clone() {
@@ -496,6 +548,17 @@ impl DispatchHost for FakeHost {
             on_check();
         }
         self.pane_agent.ok_or_else(|| "herdr unreachable".into())
+    }
+}
+
+/// The launch behind a dispatch result, as its caller holds it until the record is saved.
+pub(super) fn launch_of(result: &DispatchResult) -> Launched {
+    Launched {
+        record: result.record.clone(),
+        naming: result.naming.clone(),
+        warning: result.warning.clone(),
+        undo: result.undo.clone(),
+        claim: result.claim.clone(),
     }
 }
 

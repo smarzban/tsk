@@ -117,8 +117,7 @@ fn an_unrecorded_rex_launch_closes_its_tab_and_takes_worktree_and_branch_back() 
     // The record save fails after the tab opened: the launch is taken back.
     let error = unrecorded(
         &mut host,
-        &result.record,
-        &result.undo,
+        &launch_of(&result),
         DispatchError::Store("disk full".into()),
     );
     assert!(!error.to_string().contains("left behind"), "{error}");

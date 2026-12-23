@@ -128,6 +128,17 @@ impl SystemDispatchHost {
         Ok(opened)
     }
 
+    pub(super) fn launched_session_impl(
+        &mut self,
+        record: &crate::domain::Dispatch,
+        agent: &str,
+    ) -> Result<Option<String>, String> {
+        if self.rex() && record.session.starts_with(rex::PENDING_PREFIX) {
+            return rex::labelled_tab(&self.rex, agent);
+        }
+        Ok(Some(record.session.clone()))
+    }
+
     pub(super) fn remove_host_worktree_impl(&mut self, workspace_id: &str) -> Result<(), String> {
         if self.rex() {
             // Only a launch this host started and could not record is taken back here; cleanup

@@ -185,22 +185,18 @@ pub fn launch_released_with_host(
     let mut lost = None;
     for launch in launches {
         let outcome = match &lost {
-            Some(error) => Err(format!("an earlier record did not save: {error}")),
+            Some(error) => Err(DispatchError::Store(format!(
+                "an earlier record did not save: {error}"
+            ))),
             None => profiles.clone().and_then(|profiles| {
-                let job = check_with_host(local, launch.id, &profiles, false, host_kind, host)
-                    .map_err(|error| error.to_string())?;
-                let launched =
-                    launch_with_host(&job, None, host).map_err(|error| error.to_string())?;
+                let job = check_with_host(local, launch.id, &profiles, false, host_kind, host)?;
+                let launched = launch_with_host(&job, None, host)?;
                 Ok((job, launched))
             }),
         };
-        let settled = save_released(store, local, vec![(launch, outcome)]);
-        for released in &settled {
-            if let ReleasedStart::Unrecorded(_, error) | ReleasedStart::NotLaunched(_, error) =
-                &released.start
-            {
-                lost.get_or_insert_with(|| error.clone());
-            }
+        let (settled, saved) = settle_and_save(store, local, vec![(launch, outcome)]);
+        if let Err(error) = saved {
+            lost.get_or_insert(error);
         }
         released.extend(settled);
     }
@@ -221,7 +217,7 @@ pub struct ReleasedLaunch {
 }
 
 /// How a released launch went: what launched, or why nothing did.
-pub type ReleasedOutcome = Result<(EligibleDispatch, Launched), String>;
+pub type ReleasedOutcome = Result<(EligibleDispatch, Launched), DispatchError>;
 
 /// The launches `state` holds, with each task as its start was saved.
 fn take_launches(state: &mut DomainState) -> Vec<ReleasedLaunch> {
@@ -241,18 +237,17 @@ fn take_launches(state: &mut DomainState) -> Vec<ReleasedLaunch> {
         .collect()
 }
 
-fn launch_profiles(state_dir: &Path) -> Result<AgentProfiles, String> {
-    ensure_platform_supported()
-        .map_err(|error| error.to_string())
-        .and_then(|()| AgentProfiles::load(state_dir).map_err(|error| error.to_string()))
+fn launch_profiles(state_dir: &Path) -> Result<AgentProfiles, DispatchError> {
+    ensure_platform_supported()?;
+    AgentProfiles::load(state_dir).map_err(|error| DispatchError::AgentConfig(error.to_string()))
 }
 
 /// Record one released launch on `state`, against the task as it is now:
 ///
 /// - launched: its dispatch is recorded ([`record_launch`]), unless the task is gone or was
 ///   dispatched elsewhere meanwhile, which reports the running agent as unrecorded;
-/// - failed: the task goes back to ready, unless it is gone, was dispatched elsewhere, or had a
-///   status set meanwhile. That stays, and the launch is reported as failed.
+/// - failed: the task goes back to ready, unless it is gone, another launch has it, or a status
+///   was set on it meanwhile. That stays, and the launch is reported as failed.
 fn settle_released(
     state: &mut DomainState,
     launch: &ReleasedLaunch,
@@ -268,19 +263,26 @@ fn settle_released(
                 let _ = state.note_released_dispatch(launch.id, launch.after, undone_with_the_done);
                 ReleasedStart::Dispatched(Box::new(result))
             }
-            Err((result, reason)) => ReleasedStart::Unrecorded(result, reason.to_string()),
+            Err((result, reason)) => {
+                result.claim.clear();
+                ReleasedStart::Unrecorded(result, reason.to_string())
+            }
         },
-        Err(reason) => {
+        Err(error) => {
+            let taken = matches!(
+                error,
+                DispatchError::AlreadyLaunching | DispatchError::AlreadyDispatched(_)
+            );
             let untouched = state.get(launch.id).is_some_and(|task| {
                 !task.soft_deleted
                     && task.dispatch == launch.started.dispatch
                     && !status_touched(&launch.started, task)
             });
-            if untouched {
+            if untouched && !taken {
                 let _ = state.return_released_to_ready(launch.id, started_revision);
-                ReleasedStart::BackToReady(reason)
+                ReleasedStart::BackToReady(error.to_string())
             } else {
-                ReleasedStart::LaunchFailed(reason)
+                ReleasedStart::LaunchFailed(error.to_string())
             }
         }
     };
@@ -312,16 +314,15 @@ pub fn begin_released_launches(
     if !held.is_empty() {
         let profiles = launch_profiles(state_dir);
         for launch in held {
-            let checked = profiles.clone().and_then(|profiles| {
-                check_task(state, launch.id, &profiles, host_kind)
-                    .map_err(|error| error.to_string())
-            });
+            let checked = profiles
+                .clone()
+                .and_then(|profiles| check_task(state, launch.id, &profiles, host_kind));
             match checked {
                 Ok(job) => {
                     launches.push(launch);
                     jobs.push(job);
                 }
-                Err(reason) => refused.push((launch, Err(reason))),
+                Err(error) => refused.push((launch, Err(error))),
             }
         }
     }
@@ -342,11 +343,7 @@ pub fn pair_landed(
         .into_iter()
         .filter_map(|(job, outcome)| {
             let launch = launches.iter().find(|launch| launch.id == job.id)?;
-            let outcome = match outcome {
-                Ok(launched) => Ok((job, launched)),
-                Err(error) => Err(error.to_string()),
-            };
-            Some((launch.clone(), outcome))
+            Some((launch.clone(), outcome.map(|launched| (job, launched))))
         })
         .collect()
 }
@@ -407,6 +404,15 @@ pub fn save_released(
     if outcomes.is_empty() {
         return Vec::new();
     }
+    settle_and_save(store, local, outcomes).0
+}
+
+/// [`save_released`], with whether the save landed.
+fn settle_and_save(
+    store: &TaskStore,
+    local: &mut DomainState,
+    outcomes: Vec<(ReleasedLaunch, ReleasedOutcome)>,
+) -> (Vec<Released>, Result<(), StoreError>) {
     let (mut settled, saved) = save_recording(store, local, outcomes, |state, outcomes| {
         outcomes
             .into_iter()
@@ -421,11 +427,18 @@ pub fn save_released(
                 ..released
             })
             .collect();
+        // The claims keep their notes: the next dispatch of each task records its agent.
         if let Ok(fresh) = store.load() {
             *local = fresh;
         }
+        return (settled, saved);
     }
-    settled
+    for released in &settled {
+        if let ReleasedStart::Dispatched(result) = &released.start {
+            result.claim.clear();
+        }
+    }
+    (settled, saved)
 }
 
 /// What a released launch's outcome means once the save after it failed: the done and the start

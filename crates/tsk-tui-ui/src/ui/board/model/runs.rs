@@ -19,6 +19,9 @@ pub struct PendingLaunch {
     pub naming: Option<crate::dispatch::AgentNaming>,
     /// The human status kept instead of `started`, when it changed after `y`.
     pub kept_status: Option<String>,
+    /// Holds the task until the save is confirmed. Dropped uncleared, it leaves the launch for
+    /// the next dispatch to record.
+    pub claim: crate::dispatch::LaunchClaim,
 }
 
 /// The cursor task's own launch (`ctrl+s`, the relaunch card, **dispatch again**), landing as a

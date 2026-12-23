@@ -323,6 +323,7 @@ fn settle_saved_launch(
     pending: crate::ui::board::PendingLaunch,
     name_agent: &mut dyn FnMut(dispatch::AgentNaming),
 ) {
+    pending.claim.clear();
     if let Some(kept) = pending.kept_status {
         run.kept_status.push((pending.identifier.clone(), kept));
     }
@@ -346,6 +347,7 @@ fn record_landed(
     let result = match dispatch::record_launch(domain, job, launch, true) {
         Ok(result) => result,
         Err((launch, reason)) => {
+            launch.claim.clear();
             let worktree = launch.record.worktree;
             run.failed
                 .push((identifier, format!("launched in {worktree}, but {reason}")));
@@ -366,6 +368,7 @@ fn record_landed(
         record: result.record,
         naming: result.naming,
         kept_status: result.kept.map(|kept| kept.word().to_string()),
+        claim: result.claim,
     });
 }
 

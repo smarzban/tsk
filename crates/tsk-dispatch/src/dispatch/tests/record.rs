@@ -16,11 +16,11 @@ use crate::domain::{
 use crate::store::TaskStore;
 
 /// A store holding assigned tasks in one project, and its profiles.
-struct Board {
-    dir: PathBuf,
-    store: TaskStore,
-    profiles: AgentProfiles,
-    ids: Vec<Uuid>,
+pub(super) struct Board {
+    pub(super) dir: PathBuf,
+    pub(super) store: TaskStore,
+    pub(super) profiles: AgentProfiles,
+    pub(super) ids: Vec<Uuid>,
 }
 
 impl Drop for Board {
@@ -36,7 +36,7 @@ fn project() -> TaskScope {
 }
 
 impl Board {
-    fn new(count: usize) -> Self {
+    pub(super) fn new(count: usize) -> Self {
         let (dir, profiles) = profiles();
         let store = TaskStore::new(&dir);
         let mut state = DomainState::new();
@@ -64,7 +64,7 @@ impl Board {
     }
 
     /// T1 releases every other task, all ready and assigned.
-    fn releasing(count: usize) -> Self {
+    pub(super) fn releasing(count: usize) -> Self {
         let board = Self::new(count);
         write(&board.dir, |state| {
             for id in &board.ids[1..] {
@@ -115,14 +115,14 @@ impl Board {
             .expect("the done saves")
     }
 
-    fn saved(&self, index: usize) -> crate::domain::Task {
+    pub(super) fn saved(&self, index: usize) -> crate::domain::Task {
         let state = self.store.load().expect("load");
         state.get(self.ids[index]).expect("task").clone()
     }
 }
 
 /// A change another process makes and saves.
-fn write(dir: &Path, change: impl FnOnce(&mut DomainState)) {
+pub(super) fn write(dir: &Path, change: impl FnOnce(&mut DomainState)) {
     let store = TaskStore::new(dir);
     let mut state = store.load().expect("load elsewhere");
     change(&mut state);
@@ -136,7 +136,7 @@ fn git_host() -> FakeHost {
     }
 }
 
-fn elsewhere() -> Dispatch {
+pub(super) fn elsewhere() -> Dispatch {
     Dispatch {
         argv: vec!["runner".into()],
         worktree: "/tmp/elsewhere".into(),

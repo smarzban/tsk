@@ -3900,3 +3900,146 @@ fn dispatch_and_merge_from_another_repositorys_hook_act_on_the_project() {
     let seen = fs::read_to_string(&log).expect("gh ran");
     assert!(seen.lines().all(|dir| dir == "unset"), "{seen}");
 }
+
+/// Stub `git` and `rex` that keep what a launch made: `made_worktree` runs after git created
+/// one, `opened_tab` after Rex opened a tab. `tabs` holds one line per tab opened.
+#[cfg(unix)]
+fn launch_shims(repo: &CleanupRepo, made_worktree: &str, opened_tab: &str) -> (PathBuf, PathBuf) {
+    let real = std::env::split_paths(&std::env::var_os("PATH").expect("PATH"))
+        .map(|dir| dir.join("git"))
+        .find(|git| git.is_file())
+        .expect("git on PATH");
+    let (bin, tabs) = (repo.root.join("bin"), repo.root.join("tabs"));
+    fs::create_dir_all(&bin).expect("bin");
+    let start = format!(
+        "#!/bin/sh\nroot='{}'\ntabs=\"$root/tabs\"\n",
+        repo.root.display()
+    );
+    let git = format!(
+        "{start}case \" $* \" in *' worktree add '*) '{0}' \"$@\" || exit\n{made_worktree}\nexit ;; esac\n\
+         exec '{0}' \"$@\"\n",
+        real.display()
+    );
+    let rex = format!(
+        "{start}case \"$1 $2 $3\" in\n\
+         'api call session.new_window') echo tab >> \"$tabs\"\n{opened_tab}\n\
+         n=$(($(wc -l < \"$tabs\")))\n\
+         printf '{{\"window_id\":\"window:%s\",\"block_ids\":[\"block:%s\"],\"revision\":1}}' $n $n ;;\n\
+         'session ls --json') printf '{{\"sessions\":[{{\"session_id\":\"session:mine\"}}]}}' ;;\n\
+         'block ls -s') n=0; sep=''; printf '{{\"blocks\":['\n\
+         [ ! -e \"$tabs\" ] || while read -r _; do n=$((n+1))\n\
+         printf '%s{{\"block_id\":\"block:%s\",\"window_id\":\"window:%s\",\"label\":\"t2-implementer\"}}' \
+         \"$sep\" $n $n; sep=','; done < \"$tabs\"\n\
+         printf ']}}' ;;\n\
+         *) printf '{{}}' ;;\nesac\n"
+    );
+    stub::write_stub(&bin.join("git"), git, 0o755);
+    stub::write_stub(&bin.join("rex"), rex, 0o755);
+    (bin, tabs)
+}
+
+/// Stops the tsk that ran the stub, the first time only.
+#[cfg(unix)]
+const KILL_ONCE: &str = "[ -e \"$root/killed\" ] || { : > \"$root/killed\"; kill -9 $PPID; }";
+
+/// Worktrees git made for T2.
+#[cfg(unix)]
+fn worktrees_of_t2(repo: &CleanupRepo) -> usize {
+    repo.git(&["worktree", "list", "--porcelain"])
+        .matches("branch refs/heads/tsk/t2-")
+        .count()
+}
+
+/// tsk is killed right after its worktree was made, or its agent's tab opened, before anything
+/// was saved. The next dispatch ends with one of each, on the board.
+#[cfg(unix)]
+#[test]
+fn a_dispatch_killed_midway_is_picked_up_by_the_next() {
+    let rex = [("REX_SESSION", "session:mine")];
+    for (made_worktree, opened_tab, said) in [
+        (KILL_ONCE, "", "continued in its worktree"),
+        ("", KILL_ONCE, "nothing new launched"),
+    ] {
+        let repo = CleanupRepo::new();
+        let state = saved_dispatch(&repo);
+        assigned_task(&repo, &state, &[]);
+        let (bin, tabs) = launch_shims(&repo, made_worktree, opened_tab);
+        let dispatch = || tsk_with_path(&state, &bin, &rex, &["dispatch", "T2"]);
+        let saved = || {
+            let state = TaskStore::new(&state).load().expect("load");
+            state.task_by_number(2).expect("T2").clone()
+        };
+
+        assert_eq!(dispatch().code, None, "killed");
+        assert_eq!(saved().dispatch, None);
+        assert_eq!(worktrees_of_t2(&repo), 1);
+
+        let next = dispatch();
+        assert_eq!(next.code, Some(0), "{next:?}");
+        assert!(next.stderr.contains(said), "{next:?}");
+        assert_eq!(worktrees_of_t2(&repo), 1, "{said}");
+        assert_eq!(fs::read_to_string(&tabs).expect("tabs"), "tab\n", "{said}");
+        let task = saved();
+        assert_eq!(task.status, HumanStatus::Started);
+        let record = task.dispatch.expect("recorded");
+        assert_eq!(record.session, "session:mine/window:1");
+        assert!(Path::new(&record.worktree).is_dir());
+
+        // It is an ordinary dispatch from here on.
+        let again = dispatch();
+        assert_eq!(again.code, Some(1), "{again:?}");
+        assert!(again.stderr.contains("already-dispatched"), "{again:?}");
+    }
+}
+
+/// Two dispatches of one task overlap: the first is still opening its agent's tab.
+#[cfg(unix)]
+#[test]
+fn a_dispatch_refuses_while_another_process_launches_the_task() {
+    let rex = [("REX_SESSION", "session:mine")];
+    let repo = CleanupRepo::new();
+    let state = saved_dispatch(&repo);
+    assigned_task(&repo, &state, &[]);
+    let wait = "i=0; while [ ! -e \"$root/go\" ] && [ $i -lt 300 ]; do sleep 0.1; i=$((i+1)); done";
+    let (bin, tabs) = launch_shims(&repo, "", wait);
+    let first = tsk_command(&state, &bin, &rex, &["dispatch", "T2"])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("run tsk");
+    wait_until("the first opens its tab", || tabs.exists());
+
+    let second = tsk_with_path(&state, &bin, &rex, &["dispatch", "T2"]);
+    fs::write(repo.root.join("go"), "").expect("go");
+    let first = first.wait_with_output().expect("the first");
+    assert_eq!(second.code, Some(1), "{second:?}");
+    assert!(
+        second
+            .stderr
+            .contains("tsk dispatch: already-dispatched: already being dispatched"),
+        "{second:?}"
+    );
+    assert!(first.status.success(), "{first:?}");
+    assert_eq!(fs::read_to_string(&tabs).expect("tabs"), "tab\n");
+    assert_eq!(worktrees_of_t2(&repo), 1);
+}
+
+/// The interrupted launch's worktree is on no record, and `tsk clean` removes it all the same.
+#[cfg(unix)]
+#[test]
+fn clean_removes_what_a_killed_dispatch_left() {
+    let rex = [("REX_SESSION", "session:mine")];
+    let repo = CleanupRepo::new();
+    let state = saved_dispatch(&repo);
+    assigned_task(&repo, &state, &[]);
+    let (bin, _) = launch_shims(&repo, KILL_ONCE, "");
+    let dispatch = tsk_with_path(&state, &bin, &rex, &["dispatch", "T2"]);
+    assert_eq!(dispatch.code, None, "killed");
+    assert_eq!(worktrees_of_t2(&repo), 1);
+
+    let clean = tsk_with_path(&state, &bin, &rex, &["clean", "T2"]);
+    assert_eq!(clean.code, Some(0), "{clean:?}");
+    assert_eq!(worktrees_of_t2(&repo), 0);
+    let branches = repo.git(&["branch", "--list", "tsk/t2-*"]);
+    assert_eq!(branches, "", "its branch had nothing on it");
+}

@@ -7,6 +7,7 @@ use crate::domain::Dispatch;
 
 use super::super::{
     batch::RepoProbeCache,
+    claim::{ListedWorktree, WorktreeBy},
     cleanup::{
         BranchDeletion, BranchRetentionReason, CleanupInspection, MergeVerdict, RemovalState,
     },
@@ -169,6 +170,42 @@ pub(in crate::dispatch) fn git_worktree_entries(
         }
     }
     Ok(entries)
+}
+
+/// The worktree git lists for `by`, unless its directory is gone.
+pub(super) fn find_listed_worktree(
+    project: &Path,
+    by: WorktreeBy<'_>,
+) -> Result<Option<ListedWorktree>, String> {
+    let listed = cleanup_query(project, &["worktree", "list", "--porcelain"])?;
+    if !listed.status.success() {
+        return Err(command_failure("git worktree list", &listed));
+    }
+    // One block per worktree, its path first.
+    for block in String::from_utf8_lossy(&listed.stdout).split("\n\n") {
+        let field = |name: &str| block.lines().find_map(|line| line.strip_prefix(name));
+        // A stale entry's directory is gone.
+        let Some(path) = field("worktree ")
+            .and_then(|path| canonical_cleanup_path(Path::new(path)).ok())
+            .filter(|path| path.is_dir())
+        else {
+            continue;
+        };
+        let ours = match by {
+            WorktreeBy::Branch(branch) => {
+                field("branch refs/heads/").is_some_and(|listed| listed == branch)
+            }
+            WorktreeBy::Path(wanted) => {
+                canonical_cleanup_path(wanted).is_ok_and(|wanted| same_path(&wanted, &path))
+            }
+        };
+        if ours {
+            // `locked`, with the reason when git or a person gave one.
+            let locked = field("locked").is_some();
+            return Ok(Some(ListedWorktree { path, locked }));
+        }
+    }
+    Ok(None)
 }
 
 /// The branch is checked out in a worktree (or the listing timed out): a deletion keeps it.

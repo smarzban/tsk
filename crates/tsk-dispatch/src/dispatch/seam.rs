@@ -6,9 +6,12 @@ use std::time::Duration;
 use crate::agents::{DispatchSettings, MergeMethod, WorktreeSource};
 use crate::domain::Dispatch;
 
+use uuid::Uuid;
+
 use super::{
     batch::{check_git_projects, GitChecks, InspectionBatch, LaunchBatch, ReplyBatch},
     check::EligibleDispatch,
+    claim::{ClaimError, LaunchClaim, LaunchNote, ListedWorktree, WorktreeBy},
     cleanup::{
         inspect_planned, run_cleanup_job, BranchDeletion, CleanupInspection, CleanupJob,
         CleanupPlanRow, MergeCheck, RemovalBlock, RemovalState,
@@ -160,6 +163,36 @@ pub struct CreatedWorktree {
 /// Process seam for git and Herdr. Tests implement this without spawning either binary.
 pub trait DispatchHost {
     fn is_git_repo(&mut self, project: &Path) -> Result<bool, String>;
+    /// Claim `task` for one launch, with the note an interrupted one left. A host with no
+    /// store beside it (a test's) claims nothing.
+    fn claim_launch(
+        &mut self,
+        _task: Uuid,
+    ) -> Result<(LaunchClaim, Option<LaunchNote>), ClaimError> {
+        Ok((LaunchClaim::default(), None))
+    }
+    /// The dispatch `task` has in the store now, `None` when no store holds the task.
+    fn stored_dispatch(&mut self, _task: Uuid) -> Result<Option<Option<Dispatch>>, String> {
+        Ok(None)
+    }
+    /// The worktree of `project` that git lists for `by`, if its directory is there.
+    fn find_worktree(
+        &mut self,
+        _project: &Path,
+        _by: WorktreeBy<'_>,
+    ) -> Result<Option<ListedWorktree>, String> {
+        Ok(None)
+    }
+    /// The workspace a launch noted as `record` sent its agent to, `None` when it never opened
+    /// one. Only a host that launches as a command learns the id after the launch: it looks for
+    /// the tab labelled `agent`.
+    fn launched_session(
+        &mut self,
+        record: &Dispatch,
+        _agent: &str,
+    ) -> Result<Option<String>, String> {
+        Ok(Some(record.session.clone()))
+    }
     fn resolve_base(&mut self, _project: &Path) -> Result<String, String> {
         Err("dispatch base resolution is not supported".into())
     }
