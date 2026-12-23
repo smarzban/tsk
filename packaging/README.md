@@ -45,7 +45,7 @@ python3 scripts/release.py check-version vX.Y.Z
   PTY test.
 - The `Installer` workflow runs the packaging tests and ShellCheck on installer,
   release-script, or packaging-test changes, without rebuilding Rust. Rust CI runs the
-  binary smokes after its release build.
+  binary smokes against the debug binary on a PR and the release build on a push to `main`.
 
 To package by hand, build from the release tag with
 `cargo build --release --locked --target <target>`, then:

@@ -1,10 +1,17 @@
 import { existsSync } from "node:fs";
 import { defineConfig } from "@playwright/test";
+const headlessLinuxCi =
+  Boolean(process.env.CI) &&
+  process.platform === "linux" &&
+  !process.env.DISPLAY &&
+  !process.env.PARITY_CHROME;
 export default defineConfig({
   testDir: "./parity",
   testMatch: "*.spec.mjs",
-  fullyParallel: false,
-  workers: 1,
+  // Specs copy through the OS clipboard, which parallel browsers share on macOS and
+  // desktop Linux. Only headless Linux CI gives each browser its own.
+  fullyParallel: headlessLinuxCi,
+  workers: headlessLinuxCi ? 4 : 1,
   outputDir: "./parity-results",
   reporter: "list",
   use: {

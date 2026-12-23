@@ -91,8 +91,6 @@ jobs:
         run: |
           set -euo pipefail
           python scripts/release.py check-version "$TAG"
-          if [ "$RUNNER_OS" != Windows ]; then python -m unittest discover -s tests/packaging; fi
-          if [ "$RUNNER_OS" = Windows ]; then python tests/packaging/test_install_windows.py; fi
           if [ "$RUNNER_OS" = Linux ]; then export RUSTFLAGS='-C linker=musl-gcc'; fi
           cargo test --locked --target "$TARGET"
           cargo build --release --locked --target "$TARGET"

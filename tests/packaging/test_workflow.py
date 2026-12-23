@@ -136,8 +136,73 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("windows-11-arm", ci)
         self.assertIn("&& runner.os != 'Windows'", ci)
         self.assertIn("&& runner.os == 'Windows'", ci)
-        self.assertIn("TSK_TEST_BINARY: ${{ github.workspace }}/target/release/tsk", ci)
+        # A push smokes the shipped release binary; a PR smokes the debug one `cargo test` built.
+        profile = "${{ github.event_name == 'push' && 'release' || 'debug' }}"
+        self.assertIn(f"TSK_TEST_BINARY: ${{{{ github.workspace }}}}/target/{profile}/tsk\n", ci)
+        self.assertIn(f"TSK_TEST_BINARY: ${{{{ github.workspace }}}}/target/{profile}/tsk.exe\n", ci)
         self.assertLess(ci.index("name: Verify"), ci.index("name: Packaging contract tests"))
+
+    def _ci_steps(self):
+        source = (ROOT / ".github/workflows/ci.yml").read_text()
+        job = source.split("\n  verify:\n", 1)[1]
+        steps = re.split(r"(?m)^      - ", job.split("\n    steps:\n", 1)[1])[1:]
+        return {re.search(r"(?m)^(?:name|uses): (.+)$", step).group(1): step for step in steps}
+
+    def test_ci_lints_every_target_on_ubuntu_and_tests_on_every_os(self):
+        steps = self._ci_steps()
+        ubuntu = "if: steps.changes.outputs.rust == 'true' && matrix.os == 'ubuntu-latest'\n"
+        lint_toolchain = steps["Install Rust toolchain with lint components"]
+        self.assertIn(ubuntu, lint_toolchain)
+        self.assertIn("components: rustfmt, clippy", lint_toolchain)
+        self.assertIn("aarch64-apple-darwin", lint_toolchain)
+        self.assertIn("x86_64-pc-windows-msvc", lint_toolchain)
+        self.assertIn("if: steps.changes.outputs.rust == 'true' && matrix.os != 'ubuntu-latest'\n", steps["Install Rust toolchain"])
+        lint = steps["Lint (fmt, clippy for Linux, macOS and Windows)"]
+        self.assertIn(ubuntu, lint)
+        for command in [
+            "cargo fmt --check",
+            "cargo clippy --locked --all-targets -- -D warnings",
+            "cargo clippy --locked --all-targets --target aarch64-apple-darwin -- -D warnings",
+            "cargo clippy --locked --all-targets --target x86_64-pc-windows-msvc -- -D warnings",
+            # The shipped code without dev-dependencies, so without test-support.
+            "cargo check --locked --workspace --lib --bins\n",
+            "cargo check --locked --workspace --lib --bins --target aarch64-apple-darwin\n",
+            "cargo check --locked --workspace --lib --bins --target x86_64-pc-windows-msvc\n",
+        ]:
+            self.assertIn(command, lint)
+        # Every OS runs the full test suite; no leg drops it.
+        self.assertRegex(steps["Verify"], r"if: steps\.changes\.outputs\.rust == 'true'\n\s+run: cargo test\n")
+        self.assertIn("if: steps.changes.outputs.rust == 'true' && github.event_name == 'push'\n", steps["Release build"])
+        self.assertIn("run: cargo build --release\n", steps["Release build"])
+        bench = steps["Performance bench"]
+        self.assertIn(ubuntu, bench)
+        self.assertIn("cargo test --release --test queue_board_bench -- --ignored --test-threads=1", bench)
+        self.assertIn('CARGO_PROFILE_RELEASE_LTO: "off"', bench)
+
+    def test_windows_help_smoke_runs_windows_powershell_under_a_pwsh_wrapper(self):
+        command = "run: powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File site/public/install.ps1 -Help"
+        for name, step_name in [("ci", "Windows installer syntax and help smoke"), ("installer", "Windows PowerShell syntax and help smoke")]:
+            with self.subTest(workflow=name):
+                source = (ROOT / f".github/workflows/{name}.yml").read_text()
+                step = source.split(f"name: {step_name}\n", 1)[1].split("\n      - ", 1)[0]
+                self.assertIn("shell: pwsh\n", step)
+                self.assertIn(command, step)
+
+    def test_release_keeps_fat_lto_and_smokes_only_the_built_binary(self):
+        source = WORKFLOW.read_text()
+        self.assertIn('CARGO_PROFILE_RELEASE_LTO: "fat"', source)
+        self.assertIn('MACOSX_DEPLOYMENT_TARGET: "11.0"', source)
+        self.assertNotIn("rust-cache", source)
+        self.assertEqual(len(re.findall(r"python(?:3)? -m unittest discover -s tests/packaging", source)), 1)
+        self.assertLess(source.index("cargo build --release --locked"), source.index('TSK_TEST_BINARY="$test_binary" python -m unittest discover -s tests/packaging'))
+
+    # site.yml and site/package.json contracts live in site/test/site.test.mjs, which
+    # runs on the site-only PRs that can change them.
+    def test_parity_builds_the_release_profile_without_lto(self):
+        parity = (ROOT / ".github/workflows/parity.yml").read_text()
+        self.assertIn('CARGO_PROFILE_RELEASE_LTO: "off"', parity)
+        self.assertIn('CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"', parity)
+        self.assertIn("run: npm run test:parity", parity)
 
     def test_release_builds_and_packages_windows_natively(self):
         source = WORKFLOW.read_text()

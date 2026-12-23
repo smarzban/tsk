@@ -1,7 +1,7 @@
 import { readReference } from "./reference.mjs";
 import { execFileSync } from "node:child_process";
-import { createHash } from "node:crypto";
-import { readFile, writeFile } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import { readFile, rename, writeFile } from "node:fs/promises";
 import { test, expect } from "@playwright/test";
 test.beforeAll(async ({ browser }) => {
   const root = new URL("../../", import.meta.url);
@@ -23,8 +23,18 @@ test.beforeAll(async ({ browser }) => {
       ]),
     ),
   );
+  // Every parallel worker runs this hook: write a private file, then rename it into
+  // place, so no reader sees a half-written file.
+  const target = new URL(
+    "../parity-reference/browser-provenance.json",
+    import.meta.url,
+  );
+  const temp = new URL(
+    `../parity-reference/browser-provenance.${process.pid}.${randomUUID()}.tmp`,
+    import.meta.url,
+  );
   await writeFile(
-    new URL("../parity-reference/browser-provenance.json", import.meta.url),
+    temp,
     JSON.stringify(
       {
         kind: "actual Chrome screenshots cropped to board root; not approved baselines",
@@ -39,6 +49,7 @@ test.beforeAll(async ({ browser }) => {
       2,
     ),
   );
+  await rename(temp, target);
 });
 const id = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const row = (page, n) => page.locator(`[data-task="${id(n)}"]`);
