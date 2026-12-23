@@ -3662,11 +3662,20 @@ fn a_removal_that_ends_during_a_look_keeps_its_mark() {
         &repo,
         &format!(
             "exit 9 ;; *' status '*) \"$real\" \"$@\"; code=$?; rm -f \"$worktree/a.txt\"; \
-             kill {removing} 2>/dev/null; while kill -0 {removing} 2>/dev/null; do sleep 0.02; done; \
+             kill {removing} 2>/dev/null; n=0; \
+             while kill -0 {removing} 2>/dev/null && ! grep -q '^State:.Z' /proc/{removing}/status 2>/dev/null; \
+             do n=$((n+1)); [ $n -gt 500 ] && {{ echo 'the removal never ended' >&2; exit 9; }}; sleep 0.02; done; \
              exit $code"
         ),
     );
-    tsk_with_path(&state, &bin, &[], &["clean", "T1"]);
+    // The status was read before the deletion, so this look finds nothing wrong and goes on to
+    // git's own check, which refuses the missing file.
+    let first = tsk_with_path(&state, &bin, &[], &["clean", "T1"]);
+    assert_eq!(first.code, Some(1), "{first:?}");
+    assert!(
+        first.stderr.starts_with("tsk clean: dirty-worktree: "),
+        "{first:?}"
+    );
     assert!(!repo.worktree.join("a.txt").exists());
     let next = tsk_with_path(&state, &repo.root.join("no-shim"), &[], &["clean", "T1"]);
     assert!(
