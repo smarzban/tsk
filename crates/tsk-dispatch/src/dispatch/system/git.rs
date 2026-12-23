@@ -191,15 +191,10 @@ pub(super) fn find_listed_worktree(
         else {
             continue;
         };
-        let ours = match by {
-            WorktreeBy::Branch(branch) => {
-                field("branch refs/heads/").is_some_and(|listed| listed == branch)
-            }
-            WorktreeBy::Path(wanted) => {
-                canonical_cleanup_path(wanted).is_ok_and(|wanted| same_path(&wanted, &path))
-            }
-        };
-        if ours {
+        let on_branch = by
+            .branch
+            .is_none_or(|branch| field("branch refs/heads/") == Some(branch));
+        if on_branch && canonical_cleanup_path(by.path).is_ok_and(|by| same_path(&by, &path)) {
             // `locked`, with the reason when git or a person gave one.
             let locked = field("locked").is_some();
             return Ok(Some(ListedWorktree { path, locked }));

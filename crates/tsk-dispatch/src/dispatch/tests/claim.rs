@@ -12,11 +12,13 @@ use uuid::Uuid;
 use super::kit::FakeHost;
 use super::record::{elsewhere, write, Board};
 use crate::dispatch::{
-    check_with_host, dispatch_and_save, record_interrupted, save_releasing_with_host, ClaimError,
-    CleanupError, DispatchError, DispatchResult, HostKind, LaunchClaim, ListedWorktree,
-    ReleasedStart, Reuse, RootPaneError,
+    check_with_host, dispatch_and_save, launch_with_host, record_interrupted, save_released,
+    save_releasing_planned, save_releasing_with_host, take_launches, ClaimError, CleanupError,
+    DispatchError, DispatchResult, HostKind, LaunchClaim, ListedWorktree, ReleasedStart, Reuse,
+    RootPaneError, StoredTask, SystemDispatchHost,
 };
 use crate::domain::HumanStatus;
+use crate::store::TaskStore;
 
 /// Where [`FakeHost`] puts a worktree.
 const WORKTREE: &str = "/tmp/worktree";
@@ -589,16 +591,70 @@ fn a_launch_that_never_learned_its_tab_looks_for_it() {
     assert_eq!(result.record.session, "session:s/window:new");
 }
 
-/// Another process launches a released task's agent first. That launch owns the task, so it is
-/// not put back to ready under it.
+/// Another process launches a released task's agent when the done lands. The released launch waits
+/// for it: only one that ends without a dispatch leaves the agent to start.
 #[test]
-fn a_released_task_another_launch_has_stays_started() {
+fn a_released_task_waits_for_the_launch_another_process_has() {
+    for dispatched in [false, true] {
+        let board = Board::releasing(2);
+        let id = board.ids[1];
+        let (claim, _) = LaunchClaim::take(&board.dir, id).expect("another process");
+        let dir = board.dir.clone();
+        let other = std::thread::spawn(move || {
+            // The done is saved, and the task started, before the other launch ends.
+            while TaskStore::new(&dir)
+                .load()
+                .expect("load")
+                .get(id)
+                .map(|task| task.status)
+                != Some(HumanStatus::Started)
+            {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            if dispatched {
+                write(&dir, |state| {
+                    state.record_dispatch(id, elsewhere()).expect("record");
+                });
+            }
+            claim.clear();
+        });
+        let mut state = board.store.load().expect("load");
+        state.complete(board.ids[0]).expect("done");
+        let mut host = host(&board);
+        let released = save_releasing_with_host(
+            &board.store,
+            &mut state,
+            "you",
+            HostKind::Herdr,
+            None,
+            &mut host,
+        )
+        .expect("done");
+        other.join().expect("the other launch");
+        assert_eq!(host.runs.len(), usize::from(!dispatched), "one agent");
+        let task = board.saved(1);
+        assert_eq!(task.status, HumanStatus::Started);
+        match (dispatched, &released[0].start) {
+            (false, ReleasedStart::Dispatched(result)) => {
+                assert_eq!(task.dispatch.as_ref(), Some(&result.record));
+            }
+            (true, ReleasedStart::LaunchFailed(reason)) => {
+                assert!(reason.starts_with("already dispatched in "), "{reason}");
+                assert_eq!(task.dispatch, Some(elsewhere()));
+            }
+            (_, start) => panic!("{start:?}"),
+        }
+    }
+}
+
+/// The other launch outlasts the wait. It still has the task, which stays started for it.
+#[test]
+fn a_released_task_whose_turn_never_comes_stays_started() {
     let board = Board::releasing(2);
-    let (claim, _) = LaunchClaim::take(&board.dir, board.ids[1]).expect("another process");
     let mut state = board.store.load().expect("load");
     state.complete(board.ids[0]).expect("done");
     let mut host = host(&board);
-    let released = save_releasing_with_host(
+    save_releasing_planned(
         &board.store,
         &mut state,
         "you",
@@ -607,13 +663,316 @@ fn a_released_task_another_launch_has_stays_started() {
         &mut host,
     )
     .expect("done");
+    let launch = take_launches(&mut state).remove(0);
+    let (_claim, _) = LaunchClaim::take(&board.dir, board.ids[1]).expect("another process");
+    let mut job = check_with_host(
+        &state,
+        launch.id,
+        &board.profiles,
+        false,
+        HostKind::Herdr,
+        &mut host,
+    )
+    .expect("eligible");
+    job.waits_for_turn = Duration::from_millis(150);
+    let asked = std::time::Instant::now();
+    let refused = launch_with_host(&job, None, &mut host).expect_err("no turn");
+    assert!(asked.elapsed() >= job.waits_for_turn);
+    assert_eq!(refused, DispatchError::AlreadyLaunching);
+    let released = save_released(&board.store, &mut state, vec![(launch, Err(refused))]);
     assert_eq!(
         released[0].start,
         ReleasedStart::LaunchFailed(DispatchError::AlreadyLaunching.to_string())
     );
     assert_eq!(board.saved(1).status, HumanStatus::Started);
     assert!(host.runs.is_empty());
-    drop(claim);
+}
+
+/// A queued launch reaches its turn after the task went to trash elsewhere.
+#[test]
+fn a_task_that_left_the_board_is_not_launched() {
+    let board = Board::new(2);
+    let mut state = board.store.load().expect("load");
+    let mut host = host(&board);
+    let job = check_with_host(
+        &state,
+        board.ids[0],
+        &board.profiles,
+        false,
+        HostKind::Herdr,
+        &mut host,
+    )
+    .expect("eligible");
+    write(&board.dir, |state| {
+        state.soft_delete(board.ids[0]).expect("delete");
+    });
+    write(&board.dir, |state| {
+        state.complete(board.ids[1]).expect("a later action");
+    });
+    let refused = dispatch_and_save(&board.store, &mut state, job, None, &mut host);
+    assert_eq!(refused, Err(DispatchError::UnknownTask));
+    assert_eq!((host.creates, host.runs.len()), (0, 0));
+}
+
+/// The task moved to another project after its launch was interrupted. What that launch left is
+/// in the old one: it is named, never used, and never removed for this task.
+#[test]
+fn an_interrupted_launch_in_another_project_is_named_not_used() {
+    let moved = || {
+        let board = Board::new(1);
+        killed_after_the_launch_line(&board);
+        write(&board.dir, |state| {
+            let scope = crate::domain::TaskScope::Project {
+                path: "/repos/other".into(),
+            };
+            let id = board.ids[0];
+            state.edit(id, "task 1", None, scope, None).expect("move");
+        });
+        board
+    };
+    let board = moved();
+    let mut host = FakeHost {
+        listed: listed(false),
+        ..host(&board)
+    };
+    let mut state = board.store.load().expect("load");
+    let clean = record_interrupted(
+        &board.store,
+        &mut state,
+        board.ids[0],
+        HostKind::Herdr,
+        &mut host,
+    );
+    let Err(CleanupError::Host(left)) = clean else {
+        panic!("nothing of this project to clean: {clean:?}");
+    };
+    assert!(
+        left.starts_with("an interrupted launch left /tmp/worktree in /repos/app, "),
+        "{left}"
+    );
+    let result = dispatch(&board, false, &mut host).expect("a new launch");
+    assert_eq!((host.creates, host.runs.len()), (1, 1));
+    assert!(host.opened.is_empty() && host.deleted_at_tip.is_empty());
+    assert_eq!(result.warning, Some(left));
+
+    // Removed by hand: nothing to say.
+    let board = moved();
+    let mut host = super::claim::host(&board);
+    let mut state = board.store.load().expect("load");
+    record_interrupted(
+        &board.store,
+        &mut state,
+        board.ids[0],
+        HostKind::Herdr,
+        &mut host,
+    )
+    .expect("nothing left");
+    let result = dispatch(&board, false, &mut host).expect("a new launch");
+    assert_eq!(result.warning, None);
+}
+
+/// The branch may be checked out in the user's own checkout. Only the worktree at the path the
+/// launch asked for is its own, and once an agent ran there only the path tells.
+#[test]
+fn an_interrupted_launch_looks_for_the_worktree_it_asked_for() {
+    let asked = PathBuf::from("/worktrees/app/tsk-t1-task-1");
+    let branch = Some("tsk/t1-task-1".to_string());
+    let board = Board::new(1);
+    killed_while_creating(&board);
+    let mut next = FakeHost {
+        listed: listed(false),
+        ..host(&board)
+    };
+    dispatch(&board, false, &mut next).expect("continued");
+    assert_eq!(next.looked_for, [(asked.clone(), branch.clone())]);
+
+    let board = Board::new(1);
+    killed_after_the_launch_line(&board);
+    let mut next = FakeHost {
+        listed: listed(false),
+        ..host(&board)
+    };
+    dispatch(&board, false, &mut next).expect("recorded");
+    assert_eq!(next.looked_for, [(PathBuf::from(WORKTREE), None)]);
+
+    // A create that failed asks the same way whether it left anything.
+    let board = Board::new(1);
+    let mut failing = FakeHost {
+        fail_create: Some("branch is checked out elsewhere".into()),
+        ..host(&board)
+    };
+    dispatch(&board, false, &mut failing).expect_err("refused");
+    assert_eq!(failing.looked_for, [(asked, branch)]);
+    assert!(!note(&board).exists());
+}
+
+/// `tsk clean` loaded the board, then a dispatch was recorded elsewhere and its relaunch was
+/// interrupted. The note is of that relaunch, not one the task has moved on from.
+#[test]
+fn a_cleanup_judges_a_note_by_the_board_as_it_is_now() {
+    let board = Board::new(1);
+    let mut stale = board.store.load().expect("load");
+    write(&board.dir, |state| {
+        state
+            .record_dispatch(board.ids[0], elsewhere())
+            .expect("record");
+    });
+    let mut stopped = FakeHost {
+        workspace_gone: true,
+        on_run: Some(Box::new(|_| panic!("killed"))),
+        ..host(&board)
+    };
+    killed(&board, true, &mut stopped);
+    let mut host = FakeHost {
+        listed: listed(false),
+        ..host(&board)
+    };
+    record_interrupted(
+        &board.store,
+        &mut stale,
+        board.ids[0],
+        HostKind::Herdr,
+        &mut host,
+    )
+    .expect("recorded");
+    let saved = board.saved(0).dispatch.expect("record");
+    assert_eq!(saved.session, "w10", "the workspace the relaunch opened");
+    let local = stale.get(board.ids[0]).expect("task").dispatch.clone();
+    assert_eq!(local, Some(saved), "what is cleaned next");
+}
+
+/// tsk took the launch back, but the worktree had changes in it and stays. Its workspace is
+/// closed and the agent with it, so the next dispatch launches there.
+#[test]
+fn a_worktree_that_outlives_its_launch_is_launched_in_again() {
+    for lost in ["launch", "save"] {
+        let board = Board::new(1);
+        let (dir, whole) = (board.dir.clone(), board.dir.join("whole.json"));
+        fs::copy(board.dir.join("tsk.json"), &whole).expect("copy");
+        let mut failing = FakeHost {
+            dirty: true,
+            fail_run: (lost == "launch").then(|| "pane refused".into()),
+            on_run: (lost == "save").then(|| {
+                Box::new(move |_: usize| fs::write(dir.join("tsk.json"), "{").expect("break")) as _
+            }),
+            ..host(&board)
+        };
+        let error = dispatch(&board, false, &mut failing).expect_err(lost);
+        assert!(
+            error.to_string().contains("left behind: worktree"),
+            "{error}"
+        );
+        assert_eq!(failing.closed_ids, ["w9"], "{lost}: the agent is stopped");
+        fs::copy(&whole, board.dir.join("tsk.json")).expect("repair");
+
+        let mut next = FakeHost {
+            listed: listed(false),
+            ..host(&board)
+        };
+        let result = dispatch(&board, false, &mut next).expect(lost);
+        assert_eq!((next.creates, next.runs.len()), (0, 1), "{lost}");
+        assert_eq!(next.looked_for, [(PathBuf::from(WORKTREE), None)]);
+        assert_eq!(result.record.worktree, WORKTREE);
+        assert!(!note(&board).exists());
+    }
+}
+
+/// A launch continued in an interrupted launch's worktree is lost in turn: that worktree is
+/// still on no record, whatever was undone of the second launch.
+#[test]
+fn a_continued_launch_that_is_lost_leaves_the_worktree_to_the_next() {
+    for lost in ["save", "timeout"] {
+        let board = Board::new(1);
+        killed_while_creating(&board);
+        let (dir, whole) = (board.dir.clone(), board.dir.join("whole.json"));
+        fs::copy(board.dir.join("tsk.json"), &whole).expect("copy");
+        let mut failing = FakeHost {
+            listed: listed(false),
+            reuse: Some(Err(RootPaneError::WorkspaceGone("closed meanwhile".into()))),
+            fail_run: (lost == "timeout").then(|| "herdr timed out".into()),
+            on_run: (lost == "save").then(|| {
+                Box::new(move |_: usize| fs::write(dir.join("tsk.json"), "{").expect("break")) as _
+            }),
+            ..host(&board)
+        };
+        let error = dispatch(&board, false, &mut failing).expect_err(lost);
+        assert!(
+            error
+                .to_string()
+                .contains("worktree /tmp/worktree kept from an interrupted launch"),
+            "{error}"
+        );
+        assert_eq!(failing.closed, 1, "{lost}: its workspace is closed");
+        fs::copy(&whole, board.dir.join("tsk.json")).expect("repair");
+
+        let mut next = FakeHost {
+            listed: listed(false),
+            ..host(&board)
+        };
+        dispatch(&board, false, &mut next).expect(lost);
+        assert_eq!((next.creates, next.runs.len()), (0, 1), "{lost}");
+    }
+}
+
+/// The launcher holds what the agent is started with. A host that may still run it needs it;
+/// once nothing may, it goes.
+#[test]
+fn a_launcher_stays_while_the_host_may_still_run_it() {
+    let removed = |host: FakeHost, board: &Board| {
+        let mut host = host;
+        dispatch(board, false, &mut host).expect_err("failed");
+        !host.removed_launchers.is_empty()
+    };
+    let tab = |board: &Board, uncertain| FakeHost {
+        command_session: Some(Err("rex timed out".into())),
+        session_uncertain: uncertain,
+        ..host(board)
+    };
+    let pane = |board: &Board, closes: bool| FakeHost {
+        fail_run: Some("herdr timed out".into()),
+        dirty: true,
+        close_error: (!closes).then(|| "herdr is busy".into()),
+        ..host(board)
+    };
+    let board = Board::new(1);
+    assert!(removed(tab(&board, false), &board), "no tab opened");
+    let board = Board::new(1);
+    assert!(removed(pane(&board, true), &board), "its pane is closed");
+    let board = Board::new(1);
+    assert!(!removed(pane(&board, false), &board), "its pane is open");
+    let board = Board::new(1);
+    assert!(!removed(tab(&board, true), &board), "a tab may open");
+
+    // Time is up and there is no tab: one that opens now must not start a second agent.
+    an_hour_later(&board);
+    let mut next = FakeHost {
+        command_session: Some(Ok(("session:s/window:new".into(), "p".into()))),
+        reuse: Some(Err(RootPaneError::WorkspaceGone("never opened".into()))),
+        launched_tab: Some(Ok(None)),
+        listed: listed(false),
+        ..host(&board)
+    };
+    dispatch(&board, false, &mut next).expect("launched");
+    assert_eq!(next.removed_launchers, ["w9"]);
+}
+
+/// Another board's task with the same number and profile has a tab of the same name. The note
+/// says which tabs were there before.
+#[test]
+fn a_launch_notes_the_tabs_that_already_have_its_name() {
+    let board = Board::new(1);
+    let mut stopped = FakeHost {
+        named_tabs: vec!["session:s/window:theirs".into()],
+        command_session: Some(Ok(("session:s/window:ours".into(), "p".into()))),
+        on_session: Some(Box::new(|| panic!("killed"))),
+        ..host(&board)
+    };
+    killed(&board, false, &mut stopped);
+    let (_claim, note) = LaunchClaim::take(&board.dir, board.ids[0]).expect("free");
+    assert_eq!(
+        note.expect("a note").tabs_before,
+        Some(vec!["session:s/window:theirs".to_string()])
+    );
 }
 
 /// Cleanup only removes what a record names, so an interrupted launch is recorded for it. The
@@ -674,4 +1033,34 @@ fn a_cleanup_first_records_what_an_interrupted_launch_left() {
     record(&board, HostKind::Herdr, &mut host(&board)).expect("nothing left");
     assert_eq!(board.saved(0).dispatch, None);
     assert!(!note(&board).exists());
+}
+
+/// What the real host reads before a launch: the task as it is saved, or that nothing can say.
+#[test]
+fn the_host_reads_a_task_as_the_store_holds_it() {
+    use crate::dispatch::DispatchHost;
+    let board = Board::new(1);
+    let id = board.ids[0];
+    let mut host = SystemDispatchHost::in_state_dir(&board.dir);
+    assert_eq!(host.stored_task(id), Ok(StoredTask::Dispatch(None)));
+    write(&board.dir, |state| {
+        state.record_dispatch(id, elsewhere()).expect("record");
+    });
+    assert_eq!(
+        host.stored_task(id),
+        Ok(StoredTask::Dispatch(Some(Box::new(elsewhere()))))
+    );
+    assert_eq!(host.stored_task(Uuid::new_v4()), Ok(StoredTask::Gone));
+
+    let live = board.dir.join("tsk.json");
+    fs::write(&live, "{").expect("break");
+    assert!(
+        host.stored_task(id).is_err(),
+        "unreadable: nothing launches"
+    );
+    fs::remove_file(&live).expect("lose it");
+    assert!(board.dir.join("tsk.json.1").exists());
+    assert_eq!(host.stored_task(id), Ok(StoredTask::NoStore));
+    fs::remove_file(board.dir.join("tsk.json.1")).expect("lose that too");
+    assert_eq!(host.stored_task(id), Ok(StoredTask::NoStore));
 }

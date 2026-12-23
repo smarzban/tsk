@@ -3964,6 +3964,8 @@ fn a_dispatch_killed_midway_is_picked_up_by_the_next() {
         let state = saved_dispatch(&repo);
         assigned_task(&repo, &state, &[]);
         let (bin, tabs) = launch_shims(&repo, made_worktree, opened_tab);
+        // Another board's T2 has an agent of the same name in this Rex.
+        fs::write(&tabs, "tab\n").expect("their tab");
         let dispatch = || tsk_with_path(&state, &bin, &rex, &["dispatch", "T2"]);
         let saved = || {
             let state = TaskStore::new(&state).load().expect("load");
@@ -3978,11 +3980,12 @@ fn a_dispatch_killed_midway_is_picked_up_by_the_next() {
         assert_eq!(next.code, Some(0), "{next:?}");
         assert!(next.stderr.contains(said), "{next:?}");
         assert_eq!(worktrees_of_t2(&repo), 1, "{said}");
-        assert_eq!(fs::read_to_string(&tabs).expect("tabs"), "tab\n", "{said}");
+        let opened = fs::read_to_string(&tabs).expect("tabs");
+        assert_eq!(opened, "tab\ntab\n", "{said}: one tab of its own");
         let task = saved();
         assert_eq!(task.status, HumanStatus::Started);
         let record = task.dispatch.expect("recorded");
-        assert_eq!(record.session, "session:mine/window:1");
+        assert_eq!(record.session, "session:mine/window:2");
         assert!(Path::new(&record.worktree).is_dir());
 
         // It is an ordinary dispatch from here on.
@@ -4075,4 +4078,122 @@ fn clean_removes_what_a_killed_dispatch_left() {
     assert_eq!(worktrees_of_t2(&repo), 0);
     let branches = repo.git(&["branch", "--list", "tsk/t2-*"]);
     assert_eq!(branches, "", "its branch had nothing on it");
+}
+
+/// Git refuses a second checkout of a branch. The one the user has it in is theirs: however often
+/// the dispatch is tried again, no agent starts there.
+#[cfg(unix)]
+#[test]
+fn a_relaunch_never_moves_into_the_users_own_checkout() {
+    let rex = [("REX_SESSION", "session:mine")];
+    let repo = CleanupRepo::new();
+    repo.commit_files(&[("a.txt", "a")]);
+    let state = saved_dispatch(&repo);
+    assigned_task(&repo, &state, &[]);
+    let (bin, tabs) = launch_shims(&repo, "", "");
+    let no_shim = repo.root.join("no-shim");
+    for args in [
+        &["edit", "T1", "--assignee", "implementer"][..],
+        &["clean", "T1"][..],
+    ] {
+        let run = tsk_with_path(&state, &no_shim, &[], args);
+        assert_eq!(run.code, Some(0), "{run:?}");
+    }
+    repo.git(&["checkout", "-q", "tsk/t1-clean"]);
+    for _ in 0..3 {
+        let again = tsk_with_path(&state, &bin, &rex, &["dispatch", "T1", "--again"]);
+        assert_eq!(again.code, Some(1), "{again:?}");
+        assert!(
+            again.stderr.contains("host-failed: ") && again.stderr.contains("tsk/t1-clean"),
+            "git's own refusal: {again:?}"
+        );
+    }
+    assert!(!tabs.exists(), "no agent anywhere");
+    repo.git(&["checkout", "-q", "main"]);
+    let again = tsk_with_path(&state, &bin, &rex, &["dispatch", "T1", "--again"]);
+    assert_eq!(again.code, Some(0), "{again:?}");
+}
+
+/// An interrupted launch's worktree is the one at its path, on its branch while it is made. A
+/// folder deleted by hand is gone, though git still lists it.
+#[test]
+fn a_worktree_is_found_by_the_path_it_was_made_at() {
+    use tsk_tui::dispatch::{ListedWorktree, WorktreeBy};
+    let repo = CleanupRepo::new();
+    let path = fs::canonicalize(&repo.worktree).expect("worktree");
+    let find = |path: &Path, branch: Option<&str>| {
+        system_host()
+            .find_worktree(&repo.project, WorktreeBy { path, branch })
+            .expect("git")
+    };
+    let listed = |locked| {
+        Some(ListedWorktree {
+            path: path.clone(),
+            locked,
+        })
+    };
+    let branch = Some("tsk/t1-clean");
+    assert_eq!(find(&repo.worktree, branch), listed(false));
+    assert_eq!(find(&repo.worktree, None), listed(false));
+    assert_eq!(find(&repo.worktree, Some("tsk/t1")), None, "another branch");
+    let elsewhere = repo.root.join("elsewhere");
+    assert_eq!(find(&elsewhere, branch), None, "the branch alone");
+    assert_eq!(find(Path::new(""), branch), None, "no path is known");
+
+    let worktree = repo.worktree.to_str().expect("utf-8");
+    repo.git(&["worktree", "lock", worktree]);
+    assert_eq!(find(&repo.worktree, branch), listed(true));
+    repo.git(&["worktree", "unlock", worktree]);
+    fs::remove_dir_all(&repo.worktree).expect("deleted by hand");
+    assert!(repo.git(&["worktree", "list"]).contains("tsk/t1-clean"));
+    assert_eq!(find(&repo.worktree, branch), None);
+    assert_eq!(find(&repo.worktree, None), None);
+}
+
+/// A removal can take minutes, and the task is edited meanwhile: the edit stays, and the dispatch
+/// is marked cleaned all the same.
+#[cfg(unix)]
+#[test]
+fn clean_marks_a_task_that_was_edited_during_the_removal() {
+    let repo = CleanupRepo::new();
+    let state = saved_dispatch(&repo);
+    let tsk = env!("CARGO_BIN_EXE_tsk");
+    let edit = format!("'{tsk}' steps T1 add meanwhile --state-dir \"$root/state\" >/dev/null");
+    let bin = git_shim(
+        &repo,
+        &format!("root='{}'; {edit} || exit 9", repo.root.display()),
+    );
+    let clean = tsk_with_path(&state, &bin, &[], &["clean", "T1"]);
+    assert_eq!(clean.code, Some(0), "{clean:?}");
+    let task = task_on_disk(&state);
+    assert_eq!(task.steps.len(), 1, "the edit");
+    assert!(task.dispatch.expect("record").cleaned, "the mark");
+}
+
+/// The task is finished while its agent launches. The receipts say what it is, not what a
+/// dispatch usually makes of it.
+#[cfg(unix)]
+#[test]
+fn dispatch_receipts_name_the_status_the_task_kept() {
+    for args in [
+        &["dispatch", "T2", "--json"][..],
+        &["status", "T2", "started", "--json"][..],
+    ] {
+        let repo = CleanupRepo::new();
+        let state = saved_dispatch(&repo);
+        assigned_task(&repo, &state, &[]);
+        let done = format!(
+            "'{}' status T2 done --state-dir \"$root/state\" >/dev/null",
+            env!("CARGO_BIN_EXE_tsk")
+        );
+        let (bin, _) = launch_shims(&repo, "", &done);
+        let rex = [("REX_SESSION", "session:mine")];
+        let output = tsk_command(&state, &bin, &rex, args)
+            .output()
+            .expect("run tsk");
+        assert!(output.status.success(), "{args:?}: {output:?}");
+        let receipt: serde_json::Value =
+            serde_json::from_slice(&output.stdout).expect("one JSON object");
+        assert_eq!(receipt["status"], "done", "{args:?}: {receipt}");
+    }
 }

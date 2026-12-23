@@ -191,12 +191,8 @@ impl DispatchHost for FakeHost {
     ) -> Result<(dispatch::LaunchClaim, Option<dispatch::LaunchNote>), dispatch::ClaimError> {
         dispatch::LaunchClaim::take(self.store.path(), task)
     }
-    fn stored_dispatch(
-        &mut self,
-        task: uuid::Uuid,
-    ) -> Result<Option<Option<crate::domain::Dispatch>>, String> {
-        let state = self.store.load().map_err(|error| error.to_string())?;
-        Ok(state.get(task).map(|task| task.dispatch.clone()))
+    fn stored_task(&mut self, task: uuid::Uuid) -> Result<dispatch::StoredTask, String> {
+        board_dispatch_host(&self.store).stored_task(task)
     }
     /// An interrupted launch's worktree is still there.
     fn find_worktree(
@@ -204,13 +200,10 @@ impl DispatchHost for FakeHost {
         _: &Path,
         by: dispatch::WorktreeBy<'_>,
     ) -> Result<Option<dispatch::ListedWorktree>, String> {
-        Ok(match by {
-            dispatch::WorktreeBy::Path(path) => Some(dispatch::ListedWorktree {
-                path: path.to_path_buf(),
-                locked: false,
-            }),
-            dispatch::WorktreeBy::Branch(_) => None,
-        })
+        Ok((self.ran > 0).then(|| dispatch::ListedWorktree {
+            path: by.path.to_path_buf(),
+            locked: false,
+        }))
     }
     fn begin_cleanup_inspections(
         &mut self,

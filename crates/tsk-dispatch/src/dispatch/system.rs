@@ -18,7 +18,7 @@ use uuid::Uuid;
 use super::{
     batch::{GitChecks, InspectionBatch, LaunchBatch, ReplyBatch, RepoProbeCache},
     check::EligibleDispatch,
-    claim::{ClaimError, LaunchClaim, LaunchNote, ListedWorktree, WorktreeBy},
+    claim::{ClaimError, LaunchClaim, LaunchNote, ListedWorktree, StoredTask, WorktreeBy},
     cleanup::{
         BranchDeletion, CleanupInspection, CleanupJob, CleanupPlanRow, MergeCheck, RemovalBlock,
         RemovalState,
@@ -226,12 +226,15 @@ impl DispatchHost for SystemDispatchHost {
         LaunchClaim::take(&self.state_dir, task)
     }
 
-    fn stored_dispatch(&mut self, task: Uuid) -> Result<Option<Option<Dispatch>>, String> {
+    fn stored_task(&mut self, task: Uuid) -> Result<StoredTask, String> {
         use crate::store::{StoreError, TaskStore};
         match TaskStore::new(&self.state_dir).load() {
-            Ok(state) => Ok(state.get(task).map(|task| task.dispatch.clone())),
-            // An open board still holds the tasks, and its next save writes them back.
-            Err(StoreError::Missing { .. }) => Ok(None),
+            Ok(state) if !state.was_saved() => Ok(StoredTask::NoStore),
+            Ok(state) => Ok(match state.get(task) {
+                Some(task) => StoredTask::Dispatch(task.dispatch.clone().map(Box::new)),
+                None => StoredTask::Gone,
+            }),
+            Err(StoreError::Missing { .. }) => Ok(StoredTask::NoStore),
             Err(error) => Err(error.to_string()),
         }
     }
@@ -244,12 +247,12 @@ impl DispatchHost for SystemDispatchHost {
         git::find_listed_worktree(project, by)
     }
 
-    fn launched_session(
-        &mut self,
-        record: &Dispatch,
-        agent: &str,
-    ) -> Result<Option<String>, String> {
-        self.launched_session_impl(record, agent)
+    fn launched_session(&mut self, note: &LaunchNote) -> Result<Option<String>, String> {
+        self.launched_session_impl(note)
+    }
+
+    fn tabs_named(&mut self, agent: &str) -> Result<Vec<String>, String> {
+        self.tabs_named_impl(agent)
     }
 
     fn resolve_base_choice(

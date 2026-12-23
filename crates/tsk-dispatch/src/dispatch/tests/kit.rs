@@ -117,6 +117,10 @@ pub(super) struct FakeHost {
     pub(super) claims: Option<PathBuf>,
     /// The worktree git lists for an interrupted launch.
     pub(super) listed: Option<ListedWorktree>,
+    /// Every worktree looked for: its path, and its branch when that was asked too.
+    pub(super) looked_for: Vec<(PathBuf, Option<String>)>,
+    /// The tabs Rex says carry the agent's name.
+    pub(super) named_tabs: Vec<String>,
     /// What Rex answers when asked for an interrupted launch's tab; the noted one when unset.
     pub(super) launched_tab: Option<Result<Option<String>, String>>,
     /// Every worktree a workspace was opened on.
@@ -160,27 +164,31 @@ impl DispatchHost for FakeHost {
         }
     }
 
-    fn stored_dispatch(&mut self, task: Uuid) -> Result<Option<Option<Dispatch>>, String> {
-        let Some(dir) = &self.claims else {
-            return Ok(None);
-        };
-        let state = crate::store::TaskStore::new(dir).load();
-        let state = state.map_err(|error| error.to_string())?;
-        Ok(state.get(task).map(|task| task.dispatch.clone()))
+    fn stored_task(&mut self, task: Uuid) -> Result<StoredTask, String> {
+        match &self.claims {
+            Some(dir) => SystemDispatchHost::in_state_dir(dir).stored_task(task),
+            None => Ok(StoredTask::NoStore),
+        }
     }
 
     fn find_worktree(
         &mut self,
         _: &Path,
-        _: WorktreeBy<'_>,
+        by: WorktreeBy<'_>,
     ) -> Result<Option<ListedWorktree>, String> {
+        self.looked_for
+            .push((by.path.to_path_buf(), by.branch.map(str::to_string)));
         Ok(self.listed.clone())
     }
 
-    fn launched_session(&mut self, record: &Dispatch, _: &str) -> Result<Option<String>, String> {
+    fn launched_session(&mut self, note: &LaunchNote) -> Result<Option<String>, String> {
         self.launched_tab
             .clone()
-            .unwrap_or_else(|| Ok(Some(record.session.clone())))
+            .unwrap_or_else(|| Ok(Some(note.record.session.clone())))
+    }
+
+    fn tabs_named(&mut self, _: &str) -> Result<Vec<String>, String> {
+        Ok(self.named_tabs.clone())
     }
 
     fn launches_as_command(&self) -> bool {

@@ -80,7 +80,9 @@ start undone · T12 back to ready · @claude kept running
 
 ### Interrupted launches
 
-A task is launched once at a time: while one launch runs, another dispatch of the same task refuses, from any terminal. When tsk stops in the middle of a launch, such as when its terminal closes, the task shows no dispatch. Dispatch it again:
+A task is launched once at a time. While one launch runs, another dispatch of the same task refuses, from any terminal. A task that starts by itself after a prerequisite waits for that launch instead.
+
+When tsk stops in the middle of a launch, such as when its terminal closes, the task shows no dispatch. Dispatch it again:
 
 | The stopped launch left | The next dispatch |
 | --- | --- |

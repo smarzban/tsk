@@ -35,7 +35,7 @@ pub use check::{
 };
 pub use claim::{
     record_interrupted, ClaimError, LaunchClaim, LaunchNote, LaunchStage, ListedWorktree,
-    WorktreeBy,
+    StoredTask, WorktreeBy,
 };
 pub use cleanup::{
     clean_planned_with_host, clean_with_host, cleanup_plan, close_orphaned_workspace,
@@ -68,8 +68,8 @@ pub use record::{
 pub use released::{
     begin_released_launches, launch_released_with_host, pair_landed, plan_released,
     released_message, released_warnings, save_released, save_releasing_planned,
-    save_releasing_with_host, PlannedRelease, Released, ReleasedLaunch, ReleasedOutcome,
-    ReleasedStart, NO_LAUNCH_DISPATCH_RUNNING,
+    save_releasing_with_host, take_launches, PlannedRelease, Released, ReleasedLaunch,
+    ReleasedOutcome, ReleasedStart, NO_LAUNCH_DISPATCH_RUNNING,
 };
 pub use reply::{
     closing_message, deliver_reply, delivery_message, delivery_text, run_reply_jobs,

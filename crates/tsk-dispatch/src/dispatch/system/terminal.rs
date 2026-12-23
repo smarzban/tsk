@@ -130,13 +130,19 @@ impl SystemDispatchHost {
 
     pub(super) fn launched_session_impl(
         &mut self,
-        record: &crate::domain::Dispatch,
-        agent: &str,
+        note: &super::super::LaunchNote,
     ) -> Result<Option<String>, String> {
-        if self.rex() && record.session.starts_with(rex::PENDING_PREFIX) {
-            return rex::labelled_tab(&self.rex, agent);
+        if self.rex() && note.record.session.starts_with(rex::PENDING_PREFIX) {
+            return rex::opened_tab(&self.rex, &note.agent, note.tabs_before.as_deref());
         }
-        Ok(Some(record.session.clone()))
+        Ok(Some(note.record.session.clone()))
+    }
+
+    pub(super) fn tabs_named_impl(&mut self, agent: &str) -> Result<Vec<String>, String> {
+        match self.rex() {
+            true => rex::labelled_tabs(&self.rex, agent),
+            false => Ok(Vec::new()),
+        }
     }
 
     pub(super) fn remove_host_worktree_impl(&mut self, workspace_id: &str) -> Result<(), String> {

@@ -2798,3 +2798,72 @@ fn a_tab_rex_does_not_answer_for_in_time_may_still_open() {
     fs::remove_dir_all(root).expect("cleanup");
     fs::remove_dir_all(path).expect("cleanup");
 }
+
+/// The tab an interrupted launch opened is the one with its label that was not there before.
+/// tsk never picks one of several.
+#[cfg(unix)]
+#[test]
+fn the_tab_an_interrupted_launch_opened_is_new_and_the_only_one() {
+    let root = std::env::temp_dir().join(format!("tsk-opened-tab-{}", Uuid::new_v4()));
+    fs::create_dir_all(&root).expect("root");
+    let stub = rex_stub(&root, "t1-implementer");
+    fs::write(
+        root.join("sessions.json"),
+        r#"{"sessions":[{"session_id":"session:stub"}]}"#,
+    )
+    .expect("sessions");
+    let blocks = |blocks: &[(&str, &str, &str)]| {
+        let blocks: Vec<_> = blocks
+            .iter()
+            .map(|(block, label, window)| {
+                serde_json::json!({"block_id": block, "label": label, "window_id": window})
+            })
+            .collect();
+        let listed = serde_json::json!({ "blocks": blocks }).to_string();
+        fs::write(root.join("blocks.json"), listed).expect("blocks");
+    };
+    let opened = |before: Option<&[&str]>| {
+        let before = before.map(|tabs| tabs.iter().map(|tab| tab.to_string()).collect::<Vec<_>>());
+        rex::opened_tab(&stub, "t1-implementer", before.as_deref())
+    };
+    let ours = "session:stub/window:1".to_string();
+
+    blocks(&[("block:x", "t2-implementer", "window:9")]);
+    assert_eq!(opened(Some(&[])), Ok(None), "another task's tab");
+    assert_eq!(opened(None), Ok(None));
+
+    // A split of the agent's tab is still one tab.
+    blocks(&[
+        ("block:a", "t1-implementer", "window:1"),
+        ("block:b", "t1-implementer", "window:1"),
+    ]);
+    assert_eq!(opened(Some(&[])), Ok(Some(ours.clone())));
+    // It was there before, in the session it has moved from since.
+    assert_eq!(opened(Some(&["session:old/window:1"])), Ok(None));
+    let error = opened(None).expect_err("nobody knows what was there before");
+    assert!(error.contains("tsk cannot tell which rex tab"), "{error}");
+
+    blocks(&[
+        ("block:a", "t1-implementer", "window:1"),
+        ("block:c", "t1-implementer", "window:2"),
+    ]);
+    assert_eq!(
+        opened(Some(&["session:stub/window:2"])),
+        Ok(Some(ours)),
+        "the other board's stays out of it"
+    );
+    let error = opened(Some(&[])).expect_err("two new ones");
+    assert!(
+        error.contains("(session:stub/window:1, session:stub/window:2)"),
+        "{error}"
+    );
+
+    fs::write(
+        root.join("blocks.json"),
+        r#"{"blocks":[{"block_id":"block:a","label":"t1-implementer"}]}"#,
+    )
+    .expect("blocks");
+    let error = opened(Some(&[])).expect_err("a tab without an id");
+    assert!(error.contains("no readable tab"), "{error}");
+    fs::remove_dir_all(root).expect("cleanup");
+}

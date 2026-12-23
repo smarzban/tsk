@@ -1,6 +1,7 @@
 //! Automatic starts released when a blocking prerequisite becomes done.
 
 use std::path::Path;
+use std::time::Duration;
 
 use uuid::Uuid;
 
@@ -166,17 +167,21 @@ impl PlannedRelease {
     }
 }
 
-/// Launch the agent of each released task `local` holds for a launch, one after the other, after
+/// How long a released task waits for another launch of it to end: as long as a slow worktree
+/// takes. That launch may fail, and then nobody else starts this task's agent.
+const TURN: Duration = Duration::from_secs(10 * 60);
+
+/// Launch the agent of each of `launches` ([`take_launches`]), one after the other, after
 /// the save that started them and outside the store lock. Each outcome is saved as it lands
 /// ([`save_released`]), so work on one task while the next launches never costs a record. Once a
 /// launch could not be recorded, none after it runs: its agent would be lost the same way.
 pub fn launch_released_with_host(
     store: &TaskStore,
     local: &mut DomainState,
+    launches: Vec<ReleasedLaunch>,
     host_kind: HostKind,
     host: &mut impl DispatchHost,
 ) -> Vec<Released> {
-    let launches = take_launches(local);
     if launches.is_empty() {
         return Vec::new();
     }
@@ -189,7 +194,8 @@ pub fn launch_released_with_host(
                 "an earlier record did not save: {error}"
             ))),
             None => profiles.clone().and_then(|profiles| {
-                let job = check_with_host(local, launch.id, &profiles, false, host_kind, host)?;
+                let mut job = check_with_host(local, launch.id, &profiles, false, host_kind, host)?;
+                job.waits_for_turn = TURN;
                 let launched = launch_with_host(&job, None, host)?;
                 Ok((job, launched))
             }),
@@ -219,8 +225,9 @@ pub struct ReleasedLaunch {
 /// How a released launch went: what launched, or why nothing did.
 pub type ReleasedOutcome = Result<(EligibleDispatch, Launched), DispatchError>;
 
-/// The launches `state` holds, with each task as its start was saved.
-fn take_launches(state: &mut DomainState) -> Vec<ReleasedLaunch> {
+/// The launches `state` holds, with each task as its start was saved. Take them from the state
+/// that save made, before anything else is awaited: a status set later is the user's.
+pub fn take_launches(state: &mut DomainState) -> Vec<ReleasedLaunch> {
     state
         .take_pending_launches()
         .into_iter()
@@ -318,7 +325,8 @@ pub fn begin_released_launches(
                 .clone()
                 .and_then(|profiles| check_task(state, launch.id, &profiles, host_kind));
             match checked {
-                Ok(job) => {
+                Ok(mut job) => {
+                    job.waits_for_turn = TURN;
                     launches.push(launch);
                     jobs.push(job);
                 }
@@ -363,7 +371,10 @@ pub fn save_releasing_with_host(
 ) -> Result<Vec<Released>, StoreError> {
     let mut released =
         save_releasing_planned(store, local, actor, host_kind, launch_blocked, host)?;
-    released.extend(launch_released_with_host(store, local, host_kind, host));
+    let launches = take_launches(local);
+    released.extend(launch_released_with_host(
+        store, local, launches, host_kind, host,
+    ));
     released.sort_by_key(|released| released.number);
     Ok(released)
 }

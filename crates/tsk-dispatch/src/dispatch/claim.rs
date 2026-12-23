@@ -11,14 +11,14 @@ use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::domain::{Dispatch, DomainState};
+use crate::domain::{Dispatch, DomainState, TaskScope};
 use crate::fsperm;
-use crate::store::TaskStore;
+use crate::store::{StoreError, TaskStore};
 
 use super::{
     check::EligibleDispatch, cleanup::CleanupError, naming::workspace_label, record, AgentNaming,
@@ -37,12 +37,18 @@ const GATE_FILE: &str = "gate.lock";
 /// gives a host to answer.
 pub(super) const SETTLING: Duration = Duration::from_secs(30);
 
+/// How often a launch that waits its turn tries again.
+const TURN_POLL: Duration = Duration::from_millis(100);
+
 /// How far a launch got, noted before each step that leaves something behind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LaunchStage {
-    /// The worktree is being created on the record's branch. Its path and workspace are unknown.
+    /// The worktree is being created, at the record's path on its branch. Its workspace is
+    /// unknown.
     Creating,
+    /// The worktree is there and no agent runs in it: the launch failed or was taken back.
+    Created,
     /// The launch line is being sent: from here on an agent may run.
     Launching,
 }
@@ -61,6 +67,9 @@ pub struct LaunchNote {
     pub agent: String,
     /// The naming still owed to the agent once its record is saved.
     pub naming: Option<AgentNaming>,
+    /// The tabs that carried the agent's name before the launch opened its own, so none of them
+    /// is taken for it. `None` when the host could not say.
+    pub tabs_before: Option<Vec<String>>,
 }
 
 /// Why a task could not be claimed.
@@ -95,6 +104,8 @@ struct Held {
     noted: bool,
     /// The note is this launch's: whatever was there before is overwritten.
     own: bool,
+    /// What the file says, as last read or written.
+    last: Option<LaunchNote>,
 }
 
 impl LaunchClaim {
@@ -125,6 +136,7 @@ impl LaunchClaim {
             path,
             noted: note.is_some(),
             own: false,
+            last: note.clone(),
         };
         Ok((Self(Some(Arc::new(Mutex::new(held)))), note))
     }
@@ -141,6 +153,7 @@ impl LaunchClaim {
         };
         let own = std::mem::replace(&mut held.own, true);
         held.noted = true;
+        held.last = Some(note.clone());
         let Some(file) = held.file.as_mut() else {
             return Ok(());
         };
@@ -154,6 +167,18 @@ impl LaunchClaim {
             file.write_all(&line)
         };
         write(file).map_err(|error| format!("could not note the launch: {error}"))
+    }
+
+    /// Leave the last note for the next launch, at `stage`, as of now: what this launch asked for
+    /// may still happen, and the time it is given for that starts here, not when it was asked.
+    pub(super) fn leave(&self, stage: LaunchStage) {
+        let last = self.held().and_then(|held| held.last.clone());
+        if let Some(mut note) = last {
+            note.stage = stage;
+            note.record.at = SystemTime::now();
+            // Without it the note from before the step stands, which says less but not wrong.
+            let _ = self.note(&note);
+        }
     }
 
     /// The launch is recorded, or nothing of it is left to pick up: free the task.
@@ -203,11 +228,13 @@ fn open_gate(directory: &Path) -> io::Result<File> {
     Ok(gate)
 }
 
-/// A worktree of a project, by what an interrupted launch knew of it.
+/// The worktree an interrupted launch made, by what is known of it. Never by its branch alone:
+/// that one may be checked out in the user's own checkout.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WorktreeBy<'a> {
-    Branch(&'a str),
-    Path(&'a Path),
+pub struct WorktreeBy<'a> {
+    pub path: &'a Path,
+    /// The branch it was made on. `None` once an agent may have switched it.
+    pub branch: Option<&'a str>,
 }
 
 /// A worktree git lists and whose directory is there.
@@ -216,6 +243,18 @@ pub struct ListedWorktree {
     pub path: PathBuf,
     /// Git keeps a worktree locked while it creates it.
     pub locked: bool,
+}
+
+/// A task as the store holds it now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StoredTask {
+    /// There is no store to ask. An open board still holds its tasks, and its next save writes
+    /// them back.
+    NoStore,
+    /// The store no longer has the task.
+    Gone,
+    /// The task's dispatch.
+    Dispatch(Option<Box<Dispatch>>),
 }
 
 /// What an interrupted launch left.
@@ -229,29 +268,65 @@ pub(super) enum Leftover {
     Agent(Dispatch),
 }
 
-/// Claim `job`'s task for a launch. Another launch may have finished since the job was checked,
-/// so the dispatch the board holds now has to be the one it was checked with. Returns the note
-/// of an interrupted launch when the task has not moved on from it.
+/// Claim `job`'s task for a launch, waiting for another launch of it when the job says so. The
+/// job was checked before the claim, so the task has to be on the board still, with the dispatch
+/// it was checked with. Returns the note of an interrupted launch when the task has not moved on
+/// from it.
 pub(super) fn claim_job(
     job: &EligibleDispatch,
     host: &mut impl DispatchHost,
 ) -> Result<(LaunchClaim, Option<LaunchNote>), DispatchError> {
-    let (claim, note) = host.claim_launch(job.id).map_err(|error| match error {
+    let asked = Instant::now();
+    let taken = loop {
+        match host.claim_launch(job.id) {
+            Err(ClaimError::Taken) if asked.elapsed() < job.waits_for_turn => {
+                std::thread::sleep(TURN_POLL);
+            }
+            taken => break taken,
+        }
+    };
+    let (claim, note) = taken.map_err(|error| match error {
         ClaimError::Taken => DispatchError::AlreadyLaunching,
         ClaimError::Failed(reason) => DispatchError::Host(reason),
     })?;
-    let stored = host.stored_dispatch(job.id).map_err(DispatchError::Store)?;
-    if let Some(stored) = stored.filter(|stored| stored.as_ref() != job.checked_dispatch()) {
-        return Err(match stored {
-            Some(record) => DispatchError::AlreadyDispatched(record.worktree),
-            None => DispatchError::Store(format!(
+    match host.stored_task(job.id).map_err(DispatchError::Store)? {
+        StoredTask::NoStore => {}
+        StoredTask::Dispatch(stored) if stored.as_deref() == job.checked_dispatch() => {}
+        StoredTask::Gone => return Err(DispatchError::UnknownTask),
+        StoredTask::Dispatch(Some(record)) => {
+            return Err(DispatchError::AlreadyDispatched(record.worktree))
+        }
+        StoredTask::Dispatch(None) => {
+            return Err(DispatchError::Store(format!(
                 "T{}'s dispatch is no longer in the store; nothing launched",
                 job.number
-            )),
-        });
+            )))
+        }
     }
     let note = note.filter(|note| note.replaces.as_ref() == job.checked_dispatch());
     Ok((claim, note))
+}
+
+impl LaunchNote {
+    /// The worktree this launch made, or was making.
+    pub(super) fn worktree(&self) -> WorktreeBy<'_> {
+        WorktreeBy {
+            path: Path::new(&self.record.worktree),
+            branch: (self.stage == LaunchStage::Creating).then_some(self.record.branch.as_str()),
+        }
+    }
+
+    /// What this launch left in `self.project`, for a task that belongs to another project now:
+    /// nothing there is the task's to use or remove. `None` when git lists no worktree of it.
+    pub(super) fn left_elsewhere(&self, host: &mut impl DispatchHost) -> Option<String> {
+        let found = host.find_worktree(&self.project, self.worktree()).ok()??;
+        Some(format!(
+            "an interrupted launch left {} in {}, the task's project then; stop any agent there \
+             and remove it with git worktree remove",
+            found.path.display(),
+            self.project.display()
+        ))
+    }
 }
 
 /// Find out what `note`'s launch left. Refuses while its commands may still be running: what
@@ -272,18 +347,13 @@ pub(super) fn leftover(
                 .into(),
         )
     };
-    let by = match note.stage {
-        LaunchStage::Creating => WorktreeBy::Branch(&note.record.branch),
-        // Its agent may have switched branches since.
-        LaunchStage::Launching => WorktreeBy::Path(Path::new(&note.record.worktree)),
-    };
     let found = host
-        .find_worktree(&note.project, by)
+        .find_worktree(&note.project, note.worktree())
         .map_err(DispatchError::Host)?;
     let Some(worktree) = found else {
-        return match settling {
-            true => Err(still_going()),
-            false => Ok(Leftover::Nothing),
+        return match note.stage {
+            LaunchStage::Creating | LaunchStage::Launching if settling => Err(still_going()),
+            _ => Ok(Leftover::Nothing),
         };
     };
     match note.stage {
@@ -293,7 +363,7 @@ pub(super) fn leftover(
             worktree.path.display(),
             worktree.path.display()
         ))),
-        LaunchStage::Creating => {
+        LaunchStage::Creating | LaunchStage::Created => {
             // Opening a worktree that is open already answers with its workspace.
             let opened = host
                 .open_worktree(&note.project, &worktree.path, label)
@@ -303,16 +373,17 @@ pub(super) fn leftover(
             Ok(Leftover::Worktree(record))
         }
         LaunchStage::Launching => {
-            match host
-                .launched_session(&record, &note.agent)
-                .map_err(DispatchError::Host)?
-            {
+            match host.launched_session(note).map_err(DispatchError::Host)? {
                 Some(session) => {
                     record.session = session;
                     Ok(Leftover::Agent(record))
                 }
                 None if settling => Err(still_going()),
-                None => Ok(Leftover::Worktree(record)),
+                None => {
+                    // Should that tab open after all, it finds nothing to run.
+                    host.remove_launcher(&record.session);
+                    Ok(Leftover::Worktree(record))
+                }
             }
         }
     }
@@ -328,13 +399,6 @@ pub fn record_interrupted(
     host_kind: HostKind,
     host: &mut impl DispatchHost,
 ) -> Result<(), CleanupError> {
-    let Some(task) = local.get(id) else {
-        return Ok(());
-    };
-    let (held, label) = (
-        task.dispatch.clone(),
-        workspace_label(task.number.unwrap_or_default(), &task.title),
-    );
     let (claim, note) = host.claim_launch(id).map_err(|error| {
         CleanupError::Host(match error {
             ClaimError::Taken => DispatchError::AlreadyLaunching.to_string(),
@@ -344,10 +408,27 @@ pub fn record_interrupted(
     let Some(note) = note else {
         return Ok(());
     };
-    if note.replaces != held {
+    // Read under the claim: a launch may have been recorded since `local` was loaded, and the
+    // note may be of one after it.
+    match store.load() {
+        Ok(fresh) => *local = fresh,
+        Err(StoreError::Missing { .. }) => {}
+        Err(error) => return Err(CleanupError::Store(error.to_string())),
+    }
+    let Some(task) = local.get(id) else {
+        return Ok(());
+    };
+    if note.replaces != task.dispatch {
         claim.clear();
         return Ok(());
     }
+    if !matches!(&task.scope, TaskScope::Project { path } if Path::new(path) == note.project) {
+        return match note.left_elsewhere(host) {
+            Some(left) => Err(CleanupError::Host(left)),
+            None => Ok(()),
+        };
+    }
+    let label = workspace_label(task.number.unwrap_or_default(), &task.title);
     if host_kind.agent_host() != Some(note.record.host) {
         return Err(CleanupError::OtherHost(note.record.host));
     }

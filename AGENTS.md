@@ -429,7 +429,10 @@ migration or design work they imply. What the behaviour *is* lives in the docs
 - A launch holds its task's lock in `launching/` from before it creates anything until its record
   is saved, and notes each step there first. A note nobody holds is an interrupted launch: the
   next dispatch or `tsk clean` picks it up. Clear a claim only once the record is saved or
-  nothing is left to pick up (`crates/tsk-dispatch/src/dispatch/claim.rs`).
+  nothing is left to pick up (`leave_for_next`, `crates/tsk-dispatch/src/dispatch/claim.rs`).
+- A worktree is picked up by the path its launch asked for, never by branch alone: the user may
+  have that branch checked out. A Rex tab is picked up only when it was not there before the
+  launch: another board's task can have the same agent name.
 - Dispatch sets `started` in the same save as the record; a failed launch leaves the task
   unstarted. Only a single-task start that dispatched is undoable (`UndoEntry::Start`:
   status only, the agent keeps running).

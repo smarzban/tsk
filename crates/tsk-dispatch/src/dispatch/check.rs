@@ -1,6 +1,7 @@
 //! Dispatch preconditions, eligibility snapshot, and prompt preview rendering.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use uuid::Uuid;
 
@@ -29,6 +30,8 @@ pub struct EligibleDispatch {
     pub(super) again: bool,
     /// The host the launch runs in, recorded on the dispatch.
     pub(super) host: AgentHost,
+    /// How long the launch waits for another launch of its task to end, instead of refusing.
+    pub(super) waits_for_turn: Duration,
 }
 
 impl EligibleDispatch {
@@ -205,6 +208,7 @@ fn check_inner(
         settings,
         again,
         host,
+        waits_for_turn: Duration::ZERO,
     })
 }
 

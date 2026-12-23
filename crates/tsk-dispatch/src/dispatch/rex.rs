@@ -871,9 +871,8 @@ pub fn agent_block(
     Err(no_agent_block(program, workspace_id, agent)?)
 }
 
-/// The tab holding the block labelled `label`, in any session: how a launch that never learned
-/// its tab's id finds it. `None` when no session has one. Two are nobody's to choose between.
-pub fn labelled_tab(program: &Path, label: &str) -> Result<Option<String>, String> {
+/// The tabs holding a block labelled `label`, in any session.
+pub fn labelled_tabs(program: &Path, label: &str) -> Result<Vec<String>, String> {
     let mut tabs = Vec::new();
     for session in session_ids(program)? {
         // A session that closes meanwhile is skipped.
@@ -891,11 +890,30 @@ pub fn labelled_tab(program: &Path, label: &str) -> Result<Option<String>, Strin
             }
         }
     }
-    match tabs.len() {
-        0 | 1 => Ok(tabs.pop()),
+    Ok(tabs)
+}
+
+/// The tab a launch opened for `label` without learning its id: the one with that label that was
+/// not there `before`, which another board's task or an earlier launch may have. `None` when no
+/// new one opened. When that is not certain, it is nobody's to choose.
+pub fn opened_tab(
+    program: &Path,
+    label: &str,
+    before: Option<&[String]>,
+) -> Result<Option<String>, String> {
+    // A tab keeps its window id when it moves to another session.
+    let window = |tab: &str| tab.rsplit('/').next().map(str::to_string);
+    let mut tabs = labelled_tabs(program, label)?;
+    tabs.retain(|tab| {
+        let old = before.unwrap_or_default();
+        !old.iter().any(|old| window(old) == window(tab))
+    });
+    match (tabs.len(), before) {
+        (0, _) => Ok(None),
+        (1, Some(_)) => Ok(tabs.pop()),
         _ => Err(format!(
-            "rex has more than one tab labelled {label} ({}); close the ones without the agent, \
-             then try again",
+            "tsk cannot tell which rex tab labelled {label} the interrupted launch opened ({}); \
+             close the ones without its agent, then try again",
             tabs.join(", ")
         )),
     }
