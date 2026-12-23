@@ -140,7 +140,17 @@ impl SystemDispatchHost {
                 note.tabs_before.as_deref().unwrap_or_default(),
             );
         }
-        Ok(Some(note.record.session.clone()))
+        // The launch learned its workspace. It may have been closed since, its agent with it.
+        let session = &note.record.session;
+        let open = match self.rex() {
+            true => rex::agent_block(&self.rex, session, Some(&note.agent)).map(drop),
+            false => herdr_pane_list(&self.herdr, session).map(drop),
+        };
+        match open {
+            Ok(()) => Ok(Some(session.clone())),
+            Err(RootPaneError::WorkspaceGone(_)) => Ok(None),
+            Err(RootPaneError::Failed(reason)) => Err(reason),
+        }
     }
 
     pub(super) fn tabs_named_impl(&mut self, agent: &str) -> Result<Vec<String>, String> {

@@ -119,6 +119,10 @@ pub(super) struct FakeHost {
     pub(super) listed: Option<ListedWorktree>,
     /// Every worktree looked for: its path, and its branch when that was asked too.
     pub(super) looked_for: Vec<(PathBuf, Option<String>)>,
+    /// From when on the disk is full for launch notes: the `claim`, or the `run`.
+    pub(super) notes_fail_from: Option<&'static str>,
+    /// The claim whose notes fail later.
+    pub(super) claimed: Option<LaunchClaim>,
     /// Runs as a launcher is written.
     pub(super) on_launcher: Option<Box<dyn FnMut()>>,
     /// The launcher of the interrupted launch never ran.
@@ -163,7 +167,13 @@ impl DispatchHost for FakeHost {
         task: Uuid,
     ) -> Result<(LaunchClaim, Option<LaunchNote>), ClaimError> {
         match &self.claims {
-            Some(dir) => LaunchClaim::take(dir, task),
+            Some(dir) => {
+                LaunchClaim::take(dir, task).inspect(|(claim, _)| match self.notes_fail_from {
+                    Some("claim") => claim.fail_notes(),
+                    Some(_) => self.claimed = Some(claim.clone()),
+                    None => {}
+                })
+            }
             None => Ok((LaunchClaim::default(), None)),
         }
     }
@@ -551,6 +561,9 @@ impl DispatchHost for FakeHost {
 
     fn run_in_pane(&mut self, pane: &str, command: &str) -> Result<(), String> {
         self.runs.push((pane.into(), command.into()));
+        if let Some(claim) = self.claimed.take() {
+            claim.fail_notes();
+        }
         if let Some(on_run) = &mut self.on_run {
             on_run(self.runs.len());
         }

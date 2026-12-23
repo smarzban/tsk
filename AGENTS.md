@@ -434,8 +434,9 @@ migration or design work they imply. What the behaviour *is* lives in the docs
   have that branch checked out. A Rex tab is picked up only when Rex shows its agent running in
   that worktree: another board's task can have the same agent name. Unsure refuses.
 - A launcher deletes itself as its agent starts, so one still in `launchers/` proves no agent
-  did. A Rex launch has a launcher name of its own (`own_launcher`): a tab that is slow to start
-  must never run a later launch's.
+  did, and a missing one reads as an agent that started. Note what is left before deleting one,
+  and keep it when that note fails. A Rex launch has a launcher name of its own
+  (`own_launcher`): a tab that is slow to start must never run a later launch's.
 - A launch checks the stored task again under its claim (`still_to_launch`): what a person did
   to the task meanwhile wins. A released task is held to how its done left it, since the ones
   before it may have launched for minutes.

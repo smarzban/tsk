@@ -170,14 +170,22 @@ impl LaunchClaim {
 
     /// Leave the last note for the next launch, at `stage`, as of now: what this launch asked for
     /// may still happen, and the time it is given for that starts here, not when it was asked.
-    pub(super) fn leave(&self, stage: LaunchStage) {
+    /// When it cannot be written, the note before it stands.
+    pub(super) fn leave(&self, stage: LaunchStage) -> Result<(), String> {
         let last = self.held().and_then(|held| held.last.clone());
-        if let Some(mut note) = last {
-            note.stage = stage;
-            note.record.at = SystemTime::now();
-            // Without it the note from before the step stands, which says less but not wrong.
-            let _ = self.note(&note);
-        }
+        let Some(mut note) = last else {
+            return Ok(());
+        };
+        note.stage = stage;
+        note.record.at = SystemTime::now();
+        self.note(&note)
+    }
+
+    /// From here on no note can be written, as on a full disk.
+    #[cfg(test)]
+    pub(super) fn fail_notes(&self) {
+        let mut held = self.held().expect("a real claim");
+        held.file = Some(File::open(&held.path).expect("read only"));
     }
 
     /// The launch is recorded, or nothing of it is left to pick up: free the task.
@@ -363,6 +371,7 @@ impl LaunchNote {
 /// Find out what `note`'s launch left. Refuses while its commands may still be running: what
 /// they make next would be missed, and a second launch would run beside it.
 pub(super) fn leftover(
+    claim: &LaunchClaim,
     note: &LaunchNote,
     label: &str,
     host: &mut impl DispatchHost,
@@ -408,6 +417,10 @@ pub(super) fn leftover(
         LaunchStage::Launching if host.launcher_unused(&note.launcher) => match settling {
             true => Err(still_going()),
             false => {
+                // Noted first: a note of a launch without its launcher says that an agent started.
+                claim
+                    .leave(LaunchStage::Created)
+                    .map_err(DispatchError::Host)?;
                 // Whatever may still open finds nothing to run.
                 host.remove_launcher(&note.launcher);
                 Ok(Leftover::Worktree(record))
@@ -469,7 +482,7 @@ pub fn record_interrupted(
     if host_kind.agent_host() != Some(note.record.host) {
         return Err(CleanupError::OtherHost(note.record.host));
     }
-    let left = leftover(&note, &label, host).map_err(|error| match error {
+    let left = leftover(&claim, &note, &label, host).map_err(|error| match error {
         DispatchError::Host(reason) => CleanupError::Host(reason),
         error => CleanupError::Host(error.to_string()),
     })?;

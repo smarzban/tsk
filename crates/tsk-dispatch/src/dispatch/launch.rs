@@ -83,7 +83,8 @@ pub fn unrecorded_save(
     error: &crate::store::StoreError,
 ) -> DispatchError {
     let (note, undone, left) = take_back(host, &launch.record, &launch.undo);
-    leave_for_next(&launch.claim, &launch.undo, left.as_ref(), true);
+    // Without the note, the next launch asks the host whether the agent's workspace is there.
+    let _ = leave_for_next(&launch.claim, &launch.undo, left.as_ref(), true);
     let note = match (error, undone) {
         (crate::store::StoreError::Restored, true) => format!("{note}: {RESTORED_LAUNCH_UNDONE}"),
         (crate::store::StoreError::Restored, false) => format!("{note}: {RESTORED_LAUNCH_KEPT}"),
@@ -125,20 +126,21 @@ fn kept_worktree(worktree: &str) -> String {
 /// Settle the claim of a launch that ends without a record, once it was undone and `left` is
 /// what stayed. The next launch or cleanup of the task picks up what no record names: an agent
 /// that `may_run` in a workspace that is still open, or else a worktree. With neither, the task
-/// is free.
+/// is free. Fails when the note cannot be written.
 fn leave_for_next(
     claim: &LaunchClaim,
     undo: &LaunchUndo,
     left: Option<&LeftBehind>,
     may_run: bool,
-) {
+) -> Result<(), String> {
     let open = undo.created == Created::Nothing || left.is_some_and(|left| left.workspace_open);
     if open && may_run {
-        claim.leave(LaunchStage::Launching);
+        claim.leave(LaunchStage::Launching)
     } else if undo.resumed || left.is_some_and(|left| left.worktree) {
-        claim.leave(LaunchStage::Created);
+        claim.leave(LaunchStage::Created)
     } else {
         claim.clear();
+        Ok(())
     }
 }
 
@@ -349,7 +351,7 @@ pub fn launch_with_host(
         if note.record.host != eligible.host {
             return Err(DispatchError::OtherHost(note.record.host));
         }
-        match leftover(&note, &workspace_label(number, &task.title), host)? {
+        match leftover(&claim, &note, &workspace_label(number, &task.title), host)? {
             Leftover::Agent(record) if !eligible.again => {
                 return Ok(Launched {
                     record,
@@ -675,7 +677,8 @@ pub fn launch_with_host(
             error,
             started: Started::TabUnknown,
         }) => {
-            claim.leave(LaunchStage::Launching);
+            // The note of the launch line says the same, only with less time to look.
+            let _ = claim.leave(LaunchStage::Launching);
             return Err(error.noting(&format!(
                 "worktree {} and branch {} kept",
                 record.worktree, record.branch
@@ -687,11 +690,12 @@ pub fn launch_with_host(
             let may_run = started == Started::Unknown;
             let open = undo.created == Created::Nothing
                 || left.as_ref().is_some_and(|left| left.workspace_open);
-            // Kept for a pane that might still run it, which is closed now.
-            if may_run && !open {
+            let noted = leave_for_next(&claim, &undo, left.as_ref(), may_run);
+            // It stays for a pane that might still run it, and while the note says it was sent:
+            // without its launcher that reads as an agent that started.
+            if noted.is_ok() && !(may_run && open) {
                 host.remove_launcher(&launcher);
             }
-            leave_for_next(&claim, &undo, left.as_ref(), may_run);
             let error = match &left {
                 None => error,
                 Some(left) => error.noting(&format!("left behind: {}", left.what)),
@@ -732,7 +736,8 @@ fn create_failed(
     reason: String,
 ) -> DispatchError {
     if timed_out(&reason) || host.find_worktree(&note.project, note.worktree()) != Ok(None) {
-        claim.leave(LaunchStage::Creating);
+        // The note of the create says the same, only with less time to look.
+        let _ = claim.leave(LaunchStage::Creating);
     } else {
         claim.clear();
     }
@@ -769,7 +774,8 @@ enum PaneUse {
 /// opened its pane, with a note on anything the launch could not tidy.
 ///
 /// `sending` runs once the launcher is written, right before the host is told to run it. From
-/// then on a launcher that is gone has run ([`DispatchHost::launcher_unused`]).
+/// then on a launcher that is gone has run ([`DispatchHost::launcher_unused`]), so a failure
+/// leaves it to the caller, who notes the failure first.
 #[allow(clippy::too_many_arguments)]
 fn run_launch(
     host: &mut (impl caps::TerminalHost + caps::PlatformRuntime),
@@ -840,12 +846,7 @@ fn run_launch(
                     },
                 })
         };
-        return opened.map(Some).inspect_err(|failure| {
-            // A tab that opens after all still runs it.
-            if failure.started != Started::TabUnknown {
-                host.remove_launcher(launcher);
-            }
-        });
+        return opened.map(Some);
     }
     let line = match platform {
         HostPlatform::Unix => {
@@ -860,9 +861,7 @@ fn run_launch(
                 .write_launcher(launcher, &rendered.powershell_script())
                 .map_err(DispatchError::Host)?;
             let powershell = powershell.expect("checked before launch");
-            powershell_launch_line(powershell, &path).inspect_err(|_| {
-                host.remove_launcher(launcher);
-            })?
+            powershell_launch_line(powershell, &path)?
         }
     };
     sending()
@@ -873,10 +872,6 @@ fn run_launch(
                 true => Started::Unknown,
                 false => Started::No,
             };
-            // The pane may run the line after all, and then needs it.
-            if started == Started::No {
-                host.remove_launcher(launcher);
-            }
             LaunchFailure {
                 error: DispatchError::Host(error),
                 started,

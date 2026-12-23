@@ -87,7 +87,7 @@ When tsk stops in the middle of a launch, such as when its terminal closes, the 
 | The stopped launch left | The next dispatch |
 | --- | --- |
 | Nothing | Starts over |
-| A worktree | Launches the agent in it |
+| A worktree, or one whose workspace or tab you closed | Launches the agent in it |
 | A worktree and a started agent | Records both and launches nothing. If the agent is gone, [relaunch](#relaunch) it |
 
 - For up to half a minute the stopped launch may still be finishing. The dispatch then refuses and asks you to try again.

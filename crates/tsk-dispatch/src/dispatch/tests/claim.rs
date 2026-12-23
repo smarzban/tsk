@@ -947,6 +947,134 @@ fn an_interrupted_launch_whose_launcher_never_ran_started_no_agent() {
     assert_ne!(result.record.session, "session:s/window:theirs");
 }
 
+/// The next launch takes that unused launcher away, and is lost before it starts anything. A
+/// missing launcher must not read as an agent that started, not even when the disk is full and
+/// what is left cannot be noted: then the launcher stays.
+#[test]
+fn a_pickup_that_is_lost_leaves_no_agent_that_never_started() {
+    for full_disk in [false, true] {
+        let board = Board::new(1);
+        killed_after_the_launch_line(&board);
+        an_hour_later(&board);
+        let mut lost = FakeHost {
+            listed: listed(false),
+            launcher_unused: true,
+            notes_fail_from: full_disk.then_some("claim"),
+            reuse: Some(Err(RootPaneError::Failed("herdr timed out".into()))),
+            ..host(&board)
+        };
+        let error = dispatch(&board, false, &mut lost).expect_err("lost");
+        let (why, removed): (_, &[&str]) = match full_disk {
+            true => ("could not note the launch", &[]),
+            false => ("herdr timed out", &["w9"]),
+        };
+        assert!(error.to_string().contains(why), "{error}");
+        assert_eq!(lost.removed_launchers, removed);
+
+        let mut next = FakeHost {
+            listed: listed(false),
+            launcher_unused: full_disk,
+            ..host(&board)
+        };
+        dispatch(&board, false, &mut next).expect("launched");
+        assert_eq!((next.creates, next.runs.len()), (0, 1), "{why}");
+    }
+}
+
+/// Herdr refuses to run the launcher, and that cannot be noted either: the launcher stays, or
+/// the note of the launch line would say that it ran.
+#[test]
+fn a_refused_launcher_goes_only_once_that_is_noted() {
+    for full_disk in [false, true] {
+        let board = Board::new(1);
+        let mut refused = FakeHost {
+            dirty: true,
+            fail_run: Some("pane refused".into()),
+            notes_fail_from: full_disk.then_some("run"),
+            ..host(&board)
+        };
+        dispatch(&board, false, &mut refused).expect_err("refused");
+        let removed: &[&str] = if full_disk { &[] } else { &["w9"] };
+        assert_eq!(refused.removed_launchers, removed, "full disk {full_disk}");
+
+        an_hour_later(&board);
+        let mut next = FakeHost {
+            listed: listed(false),
+            launcher_unused: full_disk,
+            ..host(&board)
+        };
+        dispatch(&board, false, &mut next).expect("launched");
+        assert_eq!((next.creates, next.runs.len()), (0, 1));
+    }
+}
+
+/// The workspace of an interrupted launch is closed: its agent, if it had one, is gone with it.
+/// A new one starts in the same worktree, in a workspace opened for it, and that one is recorded.
+#[test]
+fn a_launch_whose_workspace_is_closed_goes_on_in_a_new_one() {
+    for launcher_unused in [false, true] {
+        let board = Board::new(1);
+        killed_after_the_launch_line(&board);
+        let closed = || FakeHost {
+            listed: listed(false),
+            launcher_unused,
+            launched_tab: Some(Ok(None)),
+            reuse: Some(Err(RootPaneError::WorkspaceGone("w9 not found".into()))),
+            ..host(&board)
+        };
+        let early = dispatch(&board, false, &mut closed()).expect_err("too early");
+        assert!(early.to_string().contains("may still be finishing"));
+
+        an_hour_later(&board);
+        let mut next = closed();
+        let result = dispatch(&board, false, &mut next).expect("launched");
+        assert_eq!(next.creates, 0, "in the worktree it had");
+        assert_eq!(next.opened, [PathBuf::from(WORKTREE)]);
+        assert_eq!(next.runs.len(), 1);
+        assert_eq!(next.runs[0].0, "w10:p1", "never in the closed one");
+        assert_eq!(result.record.session, "w10");
+        let saved = board.saved(0).dispatch.expect("recorded");
+        assert_eq!(saved.session, "w10");
+    }
+}
+
+/// The board could not be saved, the agent was stopped, and the disk was too full to note that
+/// only its worktree is left. The note still names its workspace, which the real host then finds
+/// closed.
+#[cfg(unix)]
+#[test]
+fn the_real_host_says_whether_a_noted_workspace_is_still_open() {
+    use crate::dispatch::{DispatchHost, HostKind};
+    let board = Board::new(1);
+    killed_after_the_launch_line(&board);
+    let (_claim, note) = LaunchClaim::take(&board.dir, board.ids[0]).expect("free");
+    let mut note = note.expect("a note");
+    let stub = board.dir.join("stub");
+    let answers = |script: &str| {
+        crate::test_stub::write_stub(&stub, format!("#!/bin/sh\n{script}\n"), 0o755);
+    };
+    let herdr = SystemDispatchHost::in_state_dir(&board.dir).with_herdr(&stub);
+    let mut herdr = herdr.on(HostKind::Herdr);
+    answers("[ \"$*\" = 'pane list --workspace w9' ] && echo '{\"result\":{\"panes\":[]}}'");
+    assert_eq!(herdr.launched_session(&note), Ok(Some("w9".into())));
+    answers("echo '{\"error\":{\"code\":\"workspace_not_found\"}}' >&2; exit 1");
+    assert_eq!(herdr.launched_session(&note), Ok(None));
+    answers("echo 'herdr is busy' >&2; exit 1");
+    let error = herdr.launched_session(&note).expect_err("no answer");
+    assert!(error.contains("herdr is busy"), "{error}");
+
+    let root = board.dir.join("rex-stub");
+    fs::create_dir_all(&root).expect("stub");
+    let stub = super::rex::rex_stub(&root, &note.agent);
+    note.record.session = "session:stub/window:w".into();
+    let rex = SystemDispatchHost::in_state_dir(&board.dir).with_rex(stub);
+    let mut rex = rex.on(HostKind::Rex);
+    let open = rex.launched_session(&note);
+    assert_eq!(open, Ok(Some("session:stub/window:w".into())));
+    fs::write(root.join("gone"), "").expect("close it");
+    assert_eq!(rex.launched_session(&note), Ok(None));
+}
+
 /// Killed as the launcher is written: the note does not say yet that an agent may run.
 #[test]
 fn a_launch_is_noted_as_sent_only_once_its_launcher_is_there() {
