@@ -80,7 +80,7 @@ start undone · T12 back to ready · @claude kept running
 
 ### Interrupted launches
 
-A task is launched once at a time. While one launch runs, another dispatch of the same task refuses, from any terminal. A task that starts by itself after a prerequisite waits for that launch instead.
+A task is launched once at a time. While one launch runs, another dispatch of the same task refuses, from any terminal. A task that starts by itself after a prerequisite waits for that launch instead. Finish, move, or reassign it meanwhile and nothing launches.
 
 When tsk stops in the middle of a launch, such as when its terminal closes, the task shows no dispatch. Dispatch it again:
 

@@ -119,6 +119,10 @@ pub(super) struct FakeHost {
     pub(super) listed: Option<ListedWorktree>,
     /// Every worktree looked for: its path, and its branch when that was asked too.
     pub(super) looked_for: Vec<(PathBuf, Option<String>)>,
+    /// Runs as a launcher is written.
+    pub(super) on_launcher: Option<Box<dyn FnMut()>>,
+    /// The launcher of the interrupted launch never ran.
+    pub(super) launcher_unused: bool,
     /// The tabs Rex says carry the agent's name.
     pub(super) named_tabs: Vec<String>,
     /// What Rex answers when asked for an interrupted launch's tab; the noted one when unset.
@@ -185,6 +189,10 @@ impl DispatchHost for FakeHost {
         self.launched_tab
             .clone()
             .unwrap_or_else(|| Ok(Some(note.record.session.clone())))
+    }
+
+    fn launcher_unused(&self, _: &str) -> bool {
+        self.launcher_unused
     }
 
     fn tabs_named(&mut self, _: &str) -> Result<Vec<String>, String> {
@@ -412,6 +420,9 @@ impl DispatchHost for FakeHost {
     }
 
     fn write_launcher(&mut self, workspace_id: &str, script: &str) -> Result<PathBuf, String> {
+        if let Some(on_launcher) = &mut self.on_launcher {
+            on_launcher();
+        }
         self.launchers.push((workspace_id.into(), script.into()));
         self.launcher_path(workspace_id)
     }

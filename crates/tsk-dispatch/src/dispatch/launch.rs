@@ -429,6 +429,19 @@ pub fn launch_with_host(
                         existing.base_remote.clone(),
                     ),
                 );
+                // The user may have checked the kept branch out there themselves. Git refuses a
+                // second checkout, and theirs must not pass for one this launch made.
+                let theirs = host
+                    .find_worktree(project, note.worktree())
+                    .map_err(DispatchError::Host)?;
+                if let Some(theirs) = theirs {
+                    return Err(DispatchError::Host(format!(
+                        "{} is checked out in {} already, not by a dispatch; remove that worktree \
+                         to relaunch",
+                        existing.branch,
+                        theirs.path.display()
+                    )));
+                }
                 claim.note(&note).map_err(DispatchError::Host)?;
                 // Herdr's create command deliberately handles both cases: it creates a missing
                 // branch from the recorded base, or checks out an existing retained branch.
@@ -616,32 +629,28 @@ pub fn launch_with_host(
             _ => host.tabs_named(&agent).ok(),
         },
     };
-    let launch = claim
-        .note(&note)
-        .map_err(LaunchFailure::from)
-        .and_then(|()| {
-            run_launch(
-                host,
-                platform,
-                powershell.as_deref(),
-                (
-                    &record.session,
-                    &pane_id,
-                    if undo.created == Created::Nothing {
-                        pane_use
-                    } else {
-                        PaneUse::New
-                    },
-                ),
-                &rendered,
-                (&agent, Path::new(&record.worktree)),
-                // A relaunch's new tab goes back to the recorded tab's session while it is open.
-                task.dispatch
-                    .as_ref()
-                    .filter(|_| eligible.again)
-                    .map(|record| record.session.as_str()),
-            )
-        });
+    let launch = run_launch(
+        host,
+        platform,
+        powershell.as_deref(),
+        (
+            &record.session,
+            &pane_id,
+            if undo.created == Created::Nothing {
+                pane_use
+            } else {
+                PaneUse::New
+            },
+        ),
+        &rendered,
+        (&agent, Path::new(&record.worktree)),
+        // A relaunch's new tab goes back to the recorded tab's session while it is open.
+        task.dispatch
+            .as_ref()
+            .filter(|_| eligible.again)
+            .map(|record| record.session.as_str()),
+        &|| claim.note(&note),
+    );
     match launch {
         // Rex opens the tab with the launch: it replaces the provisional id. A replaced or
         // added agent block keeps its tab, so the record's id does not change.
@@ -750,6 +759,10 @@ enum PaneUse {
 
 /// Launch the agent: `Some((session, pane, note))` when a host that launches as a command
 /// opened its pane, with a note on anything the launch could not tidy.
+///
+/// `sending` runs once the launcher is written, right before the host is told to run it. From
+/// then on a launcher that is gone has run ([`DispatchHost::launcher_unused`]).
+#[allow(clippy::too_many_arguments)]
 fn run_launch(
     host: &mut (impl caps::TerminalHost + caps::PlatformRuntime),
     platform: HostPlatform,
@@ -758,6 +771,7 @@ fn run_launch(
     rendered: &crate::agents::RenderedLaunch,
     session: (&str, &Path),
     near: Option<&str>,
+    sending: &dyn Fn() -> Result<(), String>,
 ) -> Result<Option<(String, String, Option<String>)>, LaunchFailure> {
     if host.launches_as_command() && pane_use == PaneUse::Type {
         host.label_pane(pane_id, session.0)
@@ -796,7 +810,9 @@ fn run_launch(
                 ]
             }
         };
-        let opened = if pane_use == PaneUse::Replace {
+        let opened = if let Err(reason) = sending() {
+            Err(LaunchFailure::from(reason))
+        } else if pane_use == PaneUse::Replace {
             host.replace_agent_pane(pane_id, session.0, session.1, &command)
                 .map(|(pane, note)| (workspace_id.to_string(), pane, note))
                 .map_err(LaunchFailure::from)
@@ -845,7 +861,8 @@ fn run_launch(
             })?
         }
     };
-    host.run_in_pane(pane_id, &line)
+    sending()
+        .and_then(|()| host.run_in_pane(pane_id, &line))
         .map(|()| None)
         .map_err(|error| {
             let started = match timed_out(&error) {

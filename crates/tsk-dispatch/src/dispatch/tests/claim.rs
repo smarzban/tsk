@@ -12,12 +12,13 @@ use uuid::Uuid;
 use super::kit::FakeHost;
 use super::record::{elsewhere, write, Board};
 use crate::dispatch::{
-    check_with_host, dispatch_and_save, launch_with_host, record_interrupted, save_released,
-    save_releasing_planned, save_releasing_with_host, take_launches, ClaimError, CleanupError,
-    DispatchError, DispatchResult, HostKind, LaunchClaim, ListedWorktree, ReleasedStart, Reuse,
-    RootPaneError, StoredTask, SystemDispatchHost,
+    check_with_host, dispatch_and_save, launch_with_host, record_interrupted, save_recording,
+    save_released, save_releasing_planned, save_releasing_with_host, take_launches,
+    unrecorded_save, ClaimError, CleanupError, DispatchError, DispatchResult, HostKind,
+    LaunchClaim, ListedWorktree, ReleasedStart, Reuse, RootPaneError, StoredTask,
+    SystemDispatchHost,
 };
-use crate::domain::HumanStatus;
+use crate::domain::{CleanupOutcome, DomainState, HumanStatus, TaskScope};
 use crate::store::TaskStore;
 
 /// Where [`FakeHost`] puts a worktree.
@@ -86,6 +87,7 @@ fn an_hour_later(board: &Board) {
     let aged: String = fs::read_to_string(note(board))
         .expect("note")
         .lines()
+        .filter(|line| !line.is_empty())
         .map(|line| {
             let mut value: serde_json::Value = serde_json::from_str(line).expect("a note");
             let at = value["record"]["at"][0].as_u64().expect("seconds");
@@ -524,7 +526,7 @@ fn half_a_note_falls_back_to_the_line_before_it() {
     let board = Board::new(1);
     killed_after_the_launch_line(&board);
     let whole = fs::read_to_string(note(&board)).expect("note");
-    let lines: Vec<&str> = whole.lines().collect();
+    let lines: Vec<&str> = whole.lines().filter(|line| !line.is_empty()).collect();
     assert_eq!(lines.len(), 2, "one line per step");
     let torn = format!("{}\n{}", lines[0], &lines[1][..lines[1].len() / 2]);
     fs::write(note(&board), torn).expect("tear it");
@@ -534,6 +536,29 @@ fn half_a_note_falls_back_to_the_line_before_it() {
     };
     dispatch(&board, false, &mut host).expect("continued from the first line");
     assert_eq!((host.creates, host.runs.len()), (0, 1));
+}
+
+/// The launch that picks up after half a line is stopped too, its agent already started: what it
+/// noted below that half line is what the next one goes by.
+#[test]
+fn a_note_below_half_a_line_is_read() {
+    let board = Board::new(1);
+    killed_after_the_launch_line(&board);
+    let whole = fs::read_to_string(note(&board)).expect("note");
+    let kept = whole.trim_end().len() - 20;
+    fs::write(note(&board), &whole[..kept]).expect("tear it");
+    let mut second = FakeHost {
+        listed: listed(false),
+        on_run: Some(Box::new(|_| panic!("killed"))),
+        ..host(&board)
+    };
+    killed(&board, false, &mut second);
+    let mut third = FakeHost {
+        listed: listed(false),
+        ..host(&board)
+    };
+    dispatch(&board, false, &mut third).expect("recorded");
+    assert!(third.runs.is_empty(), "no second agent");
 }
 
 /// Rex names a tab only once it opened. An interrupted launch asks it for the agent's tab: one
@@ -688,6 +713,263 @@ fn a_released_task_whose_turn_never_comes_stays_started() {
     assert!(host.runs.is_empty());
 }
 
+/// A launch may wait minutes for its turn. The task has to be what it was when it was checked: a
+/// person who finished it, put it away, or gave it to someone else did not ask for this agent.
+#[test]
+fn a_task_that_changed_while_its_launch_waited_is_not_launched() {
+    type Change = fn(&mut DomainState, Uuid);
+    let moved: Change = |state, id| {
+        let scope = TaskScope::Project {
+            path: "/repos/other".into(),
+        };
+        state.edit(id, "task 1", None, scope, None).expect("move");
+    };
+    let reassigned: Change = |state, id| {
+        state
+            .assign(id, Some("reviewer".into()))
+            .map(drop)
+            .expect("assign")
+    };
+    let blocked: Change = |state, id| state.set_status(id, HumanStatus::Blocked).expect("block");
+    let edited: Change = |state, id| state.add_step(id, "a step").map(drop).expect("step");
+    // Whether a launch a person asked for, and one a done released, still run.
+    let cases: [(&str, Change, bool, bool); 7] = [
+        (
+            "done",
+            |state, id| state.complete(id).expect("done"),
+            false,
+            false,
+        ),
+        (
+            "archive",
+            |state, id| state.archive_task(id).map(drop).expect("archive"),
+            false,
+            false,
+        ),
+        (
+            "delete",
+            |state, id| state.soft_delete(id).expect("delete"),
+            false,
+            false,
+        ),
+        ("move", moved, false, false),
+        ("reassign", reassigned, false, false),
+        ("block", blocked, true, false),
+        ("edit", edited, true, true),
+    ];
+    for (label, change, asked, by_itself) in cases {
+        for (released, launches) in [(false, asked), (true, by_itself)] {
+            let board = Board::new(1);
+            let mut host = host(&board);
+            let state = board.store.load().expect("load");
+            let (id, profiles) = (board.ids[0], &board.profiles);
+            let mut job = check_with_host(&state, id, profiles, false, HostKind::Herdr, &mut host)
+                .expect("eligible");
+            if released {
+                job.waits_for_turn = Duration::from_secs(60);
+            }
+            write(&board.dir, |state| change(state, id));
+            let launched = launch_with_host(&job, None, &mut host);
+            assert_eq!(launched.is_ok(), launches, "{label}, released {released}");
+            assert_eq!(host.creates, usize::from(launches), "{label}");
+        }
+    }
+}
+
+/// The same, from the done on: the other launch fails, and meanwhile the released task was
+/// finished, or given to someone else. A status someone set stays; a task nobody started is
+/// ready again.
+#[test]
+fn a_released_task_that_changed_while_it_waited_stays_as_it_was_left() {
+    type Change = fn(&mut DomainState, Uuid);
+    let cases: [(Change, HumanStatus, &str); 2] = [
+        (
+            |state, id| state.complete(id).expect("done"),
+            HumanStatus::Done,
+            "completed tasks cannot be dispatched",
+        ),
+        (
+            |state, id| {
+                state
+                    .assign(id, Some("reviewer".into()))
+                    .map(drop)
+                    .expect("assign")
+            },
+            HumanStatus::Ready,
+            "T2 was reassigned while its launch waited; nothing launched",
+        ),
+    ];
+    for (change, status, why) in cases {
+        let board = Board::releasing(2);
+        let id = board.ids[1];
+        let (claim, _) = LaunchClaim::take(&board.dir, id).expect("another process");
+        let dir = board.dir.clone();
+        let other = std::thread::spawn(move || {
+            let started = |dir: &PathBuf| {
+                let state = TaskStore::new(dir).load().expect("load");
+                state.get(id).map(|task| task.status) == Some(HumanStatus::Started)
+            };
+            while !started(&dir) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            write(&dir, |state| change(state, id));
+            claim.clear();
+        });
+        let mut state = board.store.load().expect("load");
+        state.complete(board.ids[0]).expect("done");
+        let mut host = host(&board);
+        let released = save_releasing_with_host(
+            &board.store,
+            &mut state,
+            "you",
+            HostKind::Herdr,
+            None,
+            &mut host,
+        )
+        .expect("done");
+        other.join().expect("the other launch");
+        assert_eq!((host.creates, host.runs.len()), (0, 0), "{why}");
+        assert_eq!(board.saved(1).status, status, "{why}");
+        let (ReleasedStart::LaunchFailed(reason) | ReleasedStart::BackToReady(reason)) =
+            &released[0].start
+        else {
+            panic!("{released:?}");
+        };
+        assert_eq!(reason, why);
+    }
+}
+
+/// The launcher deletes itself as the agent starts. While it is there, none has: nothing is
+/// recorded, and no tab of that name is taken for this launch's, whenever it opened.
+#[test]
+fn an_interrupted_launch_whose_launcher_never_ran_started_no_agent() {
+    let board = Board::new(1);
+    killed_after_the_launch_line(&board);
+    let host = |board: &Board| FakeHost {
+        listed: listed(false),
+        launcher_unused: true,
+        launched_tab: Some(Ok(Some("session:s/window:theirs".into()))),
+        ..host(board)
+    };
+    let mut early = host(&board);
+    let refused = dispatch(&board, false, &mut early).expect_err("it may run yet");
+    assert!(
+        refused.to_string().contains("may still be finishing"),
+        "{refused}"
+    );
+    assert!(early.removed_launchers.is_empty());
+
+    an_hour_later(&board);
+    let mut next = host(&board);
+    let result = dispatch(&board, false, &mut next).expect("launched");
+    assert_eq!(
+        (next.creates, next.runs.len()),
+        (0, 1),
+        "in the worktree it had"
+    );
+    assert_eq!(
+        next.removed_launchers,
+        ["w9"],
+        "the old one cannot run any more"
+    );
+    assert_ne!(result.record.session, "session:s/window:theirs");
+}
+
+/// Killed as the launcher is written: the note does not say yet that an agent may run.
+#[test]
+fn a_launch_is_noted_as_sent_only_once_its_launcher_is_there() {
+    let board = Board::new(1);
+    let mut stopped = FakeHost {
+        on_launcher: Some(Box::new(|| panic!("killed"))),
+        ..host(&board)
+    };
+    killed(&board, false, &mut stopped);
+    let mut next = FakeHost {
+        listed: listed(false),
+        ..host(&board)
+    };
+    dispatch(&board, false, &mut next).expect("continued");
+    assert_eq!(
+        (next.creates, next.runs.len()),
+        (0, 1),
+        "launched, not recorded"
+    );
+}
+
+/// The agent runs, and the save that was to record it fails again. Whatever happens to the note
+/// that is added then, the one that names the agent is still above it.
+#[test]
+fn a_note_that_cannot_be_written_costs_none_before_it() {
+    let board = Board::new(1);
+    killed_after_the_launch_line(&board);
+    let first = fs::read_to_string(note(&board)).expect("note");
+    let (dir, whole) = (board.dir.clone(), board.dir.join("whole.json"));
+    fs::copy(board.dir.join("tsk.json"), &whole).expect("copy");
+    let mut state = board.store.load().expect("load");
+    let mut adopting = FakeHost {
+        listed: listed(false),
+        ..host(&board)
+    };
+    let (id, profiles) = (board.ids[0], &board.profiles);
+    let job = check_with_host(&state, id, profiles, false, HostKind::Herdr, &mut adopting)
+        .expect("eligible");
+    let launched = launch_with_host(&job, None, &mut adopting).expect("adopted");
+    fs::write(dir.join("tsk.json"), "{").expect("break");
+    let (_, saved) = save_recording(&board.store, &mut state, (), |_, ()| ());
+    unrecorded_save(&mut adopting, &launched, &saved.expect_err("broken"));
+    drop(launched);
+    fs::copy(&whole, dir.join("tsk.json")).expect("repair");
+
+    let notes = fs::read_to_string(note(&board)).expect("notes");
+    let added = notes.strip_prefix(first.as_str()).expect("kept above");
+    assert!(added.len() > 2, "{added:?}");
+    fs::write(note(&board), &notes[..first.len() + added.len() / 2]).expect("a full disk");
+    let mut next = FakeHost {
+        listed: listed(false),
+        ..host(&board)
+    };
+    dispatch(&board, false, &mut next).expect("recorded");
+    assert!(next.runs.is_empty(), "no second agent");
+    assert!(board.saved(0).dispatch.is_some());
+}
+
+/// The user checked the kept branch out where the dispatch had it. That checkout is theirs: the
+/// relaunch refuses, however often it is asked, and starts nothing there.
+#[test]
+fn a_checkout_the_user_made_at_the_old_path_is_not_taken_over() {
+    let board = Board::new(1);
+    write(&board.dir, |state| {
+        state
+            .record_dispatch(board.ids[0], elsewhere())
+            .expect("record");
+    });
+    write(&board.dir, |state| {
+        state
+            .record_dispatch_cleaned(board.ids[0], CleanupOutcome::BranchKept)
+            .expect("cleaned");
+    });
+    for _ in 0..2 {
+        let mut host = FakeHost {
+            listed: listed(false),
+            ..host(&board)
+        };
+        let refused = dispatch(&board, true, &mut host).expect_err("theirs");
+        assert_eq!(
+            refused.to_string(),
+            "tsk/elsewhere is checked out in /tmp/worktree already, not by a dispatch; remove \
+             that worktree to relaunch"
+        );
+        assert_eq!(
+            (host.creates, host.runs.len(), host.opened.len()),
+            (0, 0, 0)
+        );
+        assert!(!note(&board).exists());
+    }
+    let mut host = host(&board);
+    dispatch(&board, true, &mut host).expect("recreated");
+    assert_eq!((host.creates, host.runs.len()), (1, 1));
+}
+
 /// A queued launch reaches its turn after the task went to trash elsewhere.
 #[test]
 fn a_task_that_left_the_board_is_not_launched() {
@@ -722,7 +1004,7 @@ fn an_interrupted_launch_in_another_project_is_named_not_used() {
         let board = Board::new(1);
         killed_after_the_launch_line(&board);
         write(&board.dir, |state| {
-            let scope = crate::domain::TaskScope::Project {
+            let scope = TaskScope::Project {
                 path: "/repos/other".into(),
             };
             let id = board.ids[0];
@@ -943,7 +1225,7 @@ fn a_launcher_stays_while_the_host_may_still_run_it() {
     let board = Board::new(1);
     assert!(!removed(tab(&board, true), &board), "a tab may open");
 
-    // Time is up and there is no tab: one that opens now must not start a second agent.
+    // Time is up, the launcher is gone, and there is no tab: whatever ran is closed.
     an_hour_later(&board);
     let mut next = FakeHost {
         command_session: Some(Ok(("session:s/window:new".into(), "p".into()))),
@@ -953,7 +1235,7 @@ fn a_launcher_stays_while_the_host_may_still_run_it() {
         ..host(&board)
     };
     dispatch(&board, false, &mut next).expect("launched");
-    assert_eq!(next.removed_launchers, ["w9"]);
+    assert!(next.removed_launchers.is_empty(), "it ran, or never was");
 }
 
 /// Another board's task with the same number and profile has a tab of the same name. The note
@@ -1042,14 +1324,13 @@ fn the_host_reads_a_task_as_the_store_holds_it() {
     let board = Board::new(1);
     let id = board.ids[0];
     let mut host = SystemDispatchHost::in_state_dir(&board.dir);
-    assert_eq!(host.stored_task(id), Ok(StoredTask::Dispatch(None)));
+    let held = |board: &Board| Ok(StoredTask::Held(Box::new(board.saved(0))));
+    assert_eq!(host.stored_task(id), held(&board));
     write(&board.dir, |state| {
         state.record_dispatch(id, elsewhere()).expect("record");
     });
-    assert_eq!(
-        host.stored_task(id),
-        Ok(StoredTask::Dispatch(Some(Box::new(elsewhere()))))
-    );
+    assert_eq!(host.stored_task(id), held(&board));
+    assert_eq!(board.saved(0).dispatch, Some(elsewhere()));
     assert_eq!(host.stored_task(Uuid::new_v4()), Ok(StoredTask::Gone));
 
     let live = board.dir.join("tsk.json");
@@ -1063,4 +1344,18 @@ fn the_host_reads_a_task_as_the_store_holds_it() {
     assert_eq!(host.stored_task(id), Ok(StoredTask::NoStore));
     fs::remove_file(board.dir.join("tsk.json.1")).expect("lose that too");
     assert_eq!(host.stored_task(id), Ok(StoredTask::NoStore));
+}
+
+/// The real host's answer: there from the moment it is written until it ran or was removed.
+#[test]
+fn a_launcher_is_unused_until_it_is_gone() {
+    use crate::dispatch::DispatchHost;
+    let board = Board::new(1);
+    let mut host = SystemDispatchHost::in_state_dir(&board.dir);
+    assert!(!host.launcher_unused("w9"));
+    let launcher = host.write_launcher("w9", "exit 0").expect("launcher");
+    assert!(host.launcher_unused("w9"));
+    assert!(!host.launcher_unused("w1"), "another one's");
+    fs::remove_file(launcher).expect("it ran");
+    assert!(!host.launcher_unused("w9"));
 }

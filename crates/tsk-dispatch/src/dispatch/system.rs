@@ -231,7 +231,7 @@ impl DispatchHost for SystemDispatchHost {
         match TaskStore::new(&self.state_dir).load() {
             Ok(state) if !state.was_saved() => Ok(StoredTask::NoStore),
             Ok(state) => Ok(match state.get(task) {
-                Some(task) => StoredTask::Dispatch(task.dispatch.clone().map(Box::new)),
+                Some(task) => StoredTask::Held(Box::new(task.clone())),
                 None => StoredTask::Gone,
             }),
             Err(StoreError::Missing { .. }) => Ok(StoredTask::NoStore),
@@ -557,6 +557,11 @@ impl DispatchHost for SystemDispatchHost {
 
     fn write_launcher(&mut self, workspace_id: &str, script: &str) -> Result<PathBuf, String> {
         self.write_launcher_impl(workspace_id, script)
+    }
+
+    fn launcher_unused(&self, workspace_id: &str) -> bool {
+        self.launcher_path_impl(workspace_id)
+            .is_ok_and(|launcher| launcher.exists())
     }
 
     fn launcher_pending(&self, workspace_id: &str) -> bool {

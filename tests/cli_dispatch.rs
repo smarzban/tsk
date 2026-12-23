@@ -3938,6 +3938,10 @@ fn launch_shims(repo: &CleanupRepo, made_worktree: &str, opened_tab: &str) -> (P
     (bin, tabs)
 }
 
+/// What the tab does as it opens: the launcher deletes itself, then starts the agent.
+#[cfg(unix)]
+const LAUNCHER_RUNS: &str = "rm -f \"$root\"/state/launchers/*";
+
 /// Stops the tsk that ran the stub, the first time only.
 #[cfg(unix)]
 const KILL_ONCE: &str = "[ -e \"$root/killed\" ] || { : > \"$root/killed\"; kill -9 $PPID; }";
@@ -3956,9 +3960,10 @@ fn worktrees_of_t2(repo: &CleanupRepo) -> usize {
 #[test]
 fn a_dispatch_killed_midway_is_picked_up_by_the_next() {
     let rex = [("REX_SESSION", "session:mine")];
+    let runs_then_killed = format!("{LAUNCHER_RUNS}\n{KILL_ONCE}");
     for (made_worktree, opened_tab, said) in [
         (KILL_ONCE, "", "continued in its worktree"),
-        ("", KILL_ONCE, "launched nothing new"),
+        ("", runs_then_killed.as_str(), "launched nothing new"),
     ] {
         let repo = CleanupRepo::new();
         let state = saved_dispatch(&repo);
@@ -4196,4 +4201,54 @@ fn dispatch_receipts_name_the_status_the_task_kept() {
             serde_json::from_slice(&output.stdout).expect("one JSON object");
         assert_eq!(receipt["status"], "done", "{args:?}: {receipt}");
     }
+}
+
+/// tsk is killed as it asks Rex for the tab, and none opens. Another board's T2 opens one of the
+/// same name later: that is not the agent this task is waiting for.
+#[cfg(unix)]
+#[test]
+fn a_tab_another_board_opened_since_is_never_picked_up() {
+    let rex = [("REX_SESSION", "session:mine")];
+    let repo = CleanupRepo::new();
+    let state = saved_dispatch(&repo);
+    assigned_task(&repo, &state, &[]);
+    let never_opens =
+        "[ -e \"$root/killed\" ] || { : > \"$root/killed\"; rm \"$tabs\"; kill -9 $PPID; }";
+    let (bin, tabs) = launch_shims(&repo, "", never_opens);
+    let dispatch = || tsk_with_path(&state, &bin, &rex, &["dispatch", "T2"]);
+    assert_eq!(dispatch().code, None, "killed");
+    fs::write(&tabs, "tab\n").expect("their tab");
+
+    let early = dispatch();
+    assert_eq!(early.code, Some(1), "{early:?}");
+    assert!(early.stderr.contains("may still be finishing"), "{early:?}");
+
+    // An hour later.
+    let note = fs::read_dir(state.join("launching"))
+        .expect("launching")
+        .map(|entry| entry.expect("entry").path())
+        .find(|path| {
+            path.extension()
+                .is_some_and(|extension| extension == "jsonl")
+        })
+        .expect("a note");
+    let aged: String = fs::read_to_string(&note)
+        .expect("note")
+        .lines()
+        .filter(|line| !line.is_empty())
+        .map(|line| {
+            let mut value: serde_json::Value = serde_json::from_str(line).expect("a note");
+            let at = value["record"]["at"][0].as_u64().expect("seconds");
+            value["record"]["at"][0] = (at - 3600).into();
+            format!("{value}\n")
+        })
+        .collect();
+    fs::write(&note, aged).expect("age it");
+    let next = dispatch();
+    assert_eq!(next.code, Some(0), "{next:?}");
+    let task = TaskStore::new(&state).load().expect("load");
+    let record = task.task_by_number(2).expect("T2").dispatch.clone();
+    assert_eq!(record.expect("record").session, "session:mine/window:2");
+    assert_eq!(fs::read_to_string(&tabs).expect("tabs"), "tab\ntab\n");
+    assert_eq!(worktrees_of_t2(&repo), 1);
 }

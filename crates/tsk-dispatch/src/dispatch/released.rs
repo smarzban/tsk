@@ -167,9 +167,11 @@ impl PlannedRelease {
     }
 }
 
-/// How long a released task waits for another launch of it to end: as long as a slow worktree
-/// takes. That launch may fail, and then nobody else starts this task's agent.
-const TURN: Duration = Duration::from_secs(10 * 60);
+/// How long a released task waits for another launch of it to end. That launch may fail, and then
+/// nobody else starts this task's agent, so this outlasts the slowest one: ten minutes for its
+/// worktree, and as long again to take it back. Only one that waits for a person, with a save to
+/// retry, is still there after that, and its agent runs already.
+const TURN: Duration = Duration::from_secs(30 * 60);
 
 /// Launch the agent of each of `launches` ([`take_launches`]), one after the other, after
 /// the save that started them and outside the store lock. Each outcome is saved as it lands

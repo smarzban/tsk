@@ -16,7 +16,7 @@ use std::time::{Duration, Instant, SystemTime};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::domain::{Dispatch, DomainState, TaskScope};
+use crate::domain::{Dispatch, DomainState, HumanStatus, Task, TaskScope};
 use crate::fsperm;
 use crate::store::{StoreError, TaskStore};
 
@@ -102,8 +102,6 @@ struct Held {
     path: PathBuf,
     /// The file holds a note, this launch's or an interrupted one's.
     noted: bool,
-    /// The note is this launch's: whatever was there before is overwritten.
-    own: bool,
     /// What the file says, as last read or written.
     last: Option<LaunchNote>,
 }
@@ -135,7 +133,6 @@ impl LaunchClaim {
             file: Some(file),
             path,
             noted: note.is_some(),
-            own: false,
             last: note.clone(),
         };
         Ok((Self(Some(Arc::new(Mutex::new(held)))), note))
@@ -146,25 +143,23 @@ impl LaunchClaim {
         Some(held.lock().unwrap_or_else(|gone| gone.into_inner()))
     }
 
-    /// Note what this launch does next. Do it only once this succeeded.
+    /// Note what this launch does next. Do it only once this succeeded. The note is added below
+    /// the ones before it, an interrupted launch's included: one that cannot be written whole
+    /// costs none of them.
     pub(super) fn note(&self, note: &LaunchNote) -> Result<(), String> {
         let Some(mut held) = self.held() else {
             return Ok(());
         };
-        let own = std::mem::replace(&mut held.own, true);
         held.noted = true;
         held.last = Some(note.clone());
         let Some(file) = held.file.as_mut() else {
             return Ok(());
         };
         let write = |file: &mut File| -> io::Result<()> {
-            if !own {
-                file.set_len(0)?;
-            }
             file.seek(SeekFrom::End(0))?;
-            let mut line = serde_json::to_vec(note)?;
-            line.push(b'\n');
-            file.write_all(&line)
+            // On a line of its own, whatever half a line is there already.
+            let line = format!("\n{}\n", serde_json::to_string(note)?);
+            file.write_all(line.as_bytes())
         };
         write(file).map_err(|error| format!("could not note the launch: {error}"))
     }
@@ -253,8 +248,7 @@ pub enum StoredTask {
     NoStore,
     /// The store no longer has the task.
     Gone,
-    /// The task's dispatch.
-    Dispatch(Option<Box<Dispatch>>),
+    Held(Box<Task>),
 }
 
 /// What an interrupted launch left.
@@ -269,9 +263,9 @@ pub(super) enum Leftover {
 }
 
 /// Claim `job`'s task for a launch, waiting for another launch of it when the job says so. The
-/// job was checked before the claim, so the task has to be on the board still, with the dispatch
-/// it was checked with. Returns the note of an interrupted launch when the task has not moved on
-/// from it.
+/// job was checked before the claim, maybe minutes ago, so the task has to be what it was then
+/// ([`still_to_launch`]). Returns the note of an interrupted launch when the task has not moved
+/// on from it.
 pub(super) fn claim_job(
     job: &EligibleDispatch,
     host: &mut impl DispatchHost,
@@ -291,20 +285,48 @@ pub(super) fn claim_job(
     })?;
     match host.stored_task(job.id).map_err(DispatchError::Store)? {
         StoredTask::NoStore => {}
-        StoredTask::Dispatch(stored) if stored.as_deref() == job.checked_dispatch() => {}
         StoredTask::Gone => return Err(DispatchError::UnknownTask),
-        StoredTask::Dispatch(Some(record)) => {
-            return Err(DispatchError::AlreadyDispatched(record.worktree))
-        }
-        StoredTask::Dispatch(None) => {
-            return Err(DispatchError::Store(format!(
-                "T{}'s dispatch is no longer in the store; nothing launched",
-                job.number
-            )))
-        }
+        StoredTask::Held(stored) => still_to_launch(job, &stored)?,
     }
     let note = note.filter(|note| note.replaces.as_ref() == job.checked_dispatch());
     Ok((claim, note))
+}
+
+/// Whether the `stored` task is still one to launch `job` for: not dispatched, finished, or put
+/// away since the job was checked, and its project and agent the same. A task that starts by
+/// itself must not have been given a status since either; one a person started launches, and
+/// keeps the status.
+fn still_to_launch(job: &EligibleDispatch, stored: &Task) -> Result<(), DispatchError> {
+    if stored.dispatch.as_ref() != job.checked_dispatch() {
+        return Err(match &stored.dispatch {
+            Some(record) => DispatchError::AlreadyDispatched(record.worktree.clone()),
+            None => DispatchError::Store(format!(
+                "T{}'s dispatch is no longer in the store; nothing launched",
+                job.number
+            )),
+        });
+    }
+    let changed = |what: &str| {
+        DispatchError::Host(format!(
+            "T{} {what} while its launch waited; nothing launched",
+            job.number
+        ))
+    };
+    if stored.soft_deleted {
+        Err(DispatchError::SoftDeletedTask)
+    } else if stored.archived {
+        Err(DispatchError::ArchivedTask)
+    } else if stored.status == HumanStatus::Done {
+        Err(DispatchError::DoneTask)
+    } else if stored.scope != job.task.scope {
+        Err(changed("moved to another project"))
+    } else if stored.agent_assignee() != Some(job.assignee.as_str()) {
+        Err(changed("was reassigned"))
+    } else if job.starts_by_itself() && job.status_touched_since(stored) {
+        Err(changed("was given a status"))
+    } else {
+        Ok(())
+    }
 }
 
 impl LaunchNote {
@@ -372,6 +394,16 @@ pub(super) fn leftover(
             record.session = opened.workspace_id;
             Ok(Leftover::Worktree(record))
         }
+        // Its launcher deletes itself as the agent starts: while it is there, none has, and no
+        // tab of that name is this launch's.
+        LaunchStage::Launching if host.launcher_unused(&record.session) => match settling {
+            true => Err(still_going()),
+            false => {
+                // Whatever may still open finds nothing to run.
+                host.remove_launcher(&record.session);
+                Ok(Leftover::Worktree(record))
+            }
+        },
         LaunchStage::Launching => {
             match host.launched_session(note).map_err(DispatchError::Host)? {
                 Some(session) => {
@@ -379,11 +411,7 @@ pub(super) fn leftover(
                     Ok(Leftover::Agent(record))
                 }
                 None if settling => Err(still_going()),
-                None => {
-                    // Should that tab open after all, it finds nothing to run.
-                    host.remove_launcher(&record.session);
-                    Ok(Leftover::Worktree(record))
-                }
+                None => Ok(Leftover::Worktree(record)),
             }
         }
     }

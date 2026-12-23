@@ -432,7 +432,10 @@ migration or design work they imply. What the behaviour *is* lives in the docs
   nothing is left to pick up (`leave_for_next`, `crates/tsk-dispatch/src/dispatch/claim.rs`).
 - A worktree is picked up by the path its launch asked for, never by branch alone: the user may
   have that branch checked out. A Rex tab is picked up only when it was not there before the
-  launch: another board's task can have the same agent name.
+  launch: another board's task can have the same agent name. A launcher deletes itself as its
+  agent starts, so one still in `launchers/` proves no agent did: no tab is picked up then.
+- A launch that waited for another one checks the stored task again under its claim
+  (`still_to_launch`): what a person did to the task meanwhile wins.
 - Dispatch sets `started` in the same save as the record; a failed launch leaves the task
   unstarted. Only a single-task start that dispatched is undoable (`UndoEntry::Start`:
   status only, the agent keeps running).

@@ -51,6 +51,11 @@ impl EligibleDispatch {
         self.task.dispatch.as_ref()
     }
 
+    /// Whether a done started the task, not a person: such a launch waits its turn.
+    pub(super) fn starts_by_itself(&self) -> bool {
+        !self.waits_for_turn.is_zero()
+    }
+
     /// Whether a human changed `current`'s status (or archived, deleted, restored it) since this
     /// check, judged from its history rather than the value: blocking and unblocking again
     /// counts. History rewritten under the snapshot (an undo) counts too.

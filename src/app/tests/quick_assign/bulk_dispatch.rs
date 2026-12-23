@@ -1635,6 +1635,7 @@ fn a_landing_keeps_a_status_the_human_changed_meanwhile() {
             &mut names,
         );
     }
+    host.land_next();
     let mut other = temp.store.load().expect("load");
     other
         .set_status(ids[0], HumanStatus::Done)
@@ -1642,7 +1643,6 @@ fn a_landing_keeps_a_status_the_human_changed_meanwhile() {
     temp.store
         .reload_merge_save(&mut other)
         .expect("save elsewhere");
-    host.land_next();
     host.land_next();
     land(&temp, &mut domain, &mut model, &mut recovery, &mut names);
 

@@ -548,6 +548,10 @@ pub trait DispatchHost {
     fn launcher_pending(&self, _workspace_id: &str) -> bool {
         false
     }
+    /// Whether the launcher for `workspace_id` is there, however old: one that ran is gone.
+    fn launcher_unused(&self, _workspace_id: &str) -> bool {
+        false
+    }
     /// Delete a launcher the agent never ran (a launched one deletes itself). Best effort.
     fn remove_launcher(&mut self, _workspace_id: &str) {}
     /// Whether Git may create paths longer than Windows' MAX_PATH in `project`'s checkouts.
