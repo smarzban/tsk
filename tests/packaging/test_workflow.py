@@ -119,10 +119,11 @@ class WorkflowTests(unittest.TestCase):
         site = (ROOT / ".github/workflows/site.yml").read_text()
         ci = (ROOT / ".github/workflows/ci.yml").read_text()
         installer = (ROOT / ".github/workflows/installer.yml").read_text()
-        for token in ["actions/setup-python", "Packaging contract tests", "python3 -m unittest discover -s tests/packaging"]:
+        for token in ["actions/setup-python", "Packaging contract tests", "scripts/run-packaging-tests.py"]:
             self.assertNotIn(token, site)
             self.assertIn(token, ci)
             self.assertIn(token, installer)
+        self.assertIn("python scripts/run-packaging-tests.py", ci)
         # The installer must be gated before merge, not only after: the site serves it from main.
         triggers = installer.split("on:\n", 1)[1].split("\npermissions:", 1)[0]
         self.assertEqual(re.findall(r"^  ([a-z_]+):", triggers, re.M), ["push", "pull_request"])
@@ -170,8 +171,17 @@ class WorkflowTests(unittest.TestCase):
             "cargo check --locked --workspace --lib --bins --target x86_64-pc-windows-msvc\n",
         ]:
             self.assertIn(command, lint)
-        # Every OS runs the full test suite; no leg drops it.
-        self.assertRegex(steps["Verify"], r"if: steps\.changes\.outputs\.rust == 'true'\n\s+run: cargo test\n")
+        # Every OS runs the full test suite via cargo-nextest (plus doctests); no leg drops it.
+        nextest = steps["Install cargo-nextest"]
+        self.assertIn("if: steps.changes.outputs.rust == 'true'\n", nextest)
+        self.assertRegex(nextest, r"uses: taiki-e/install-action@[0-9a-f]{40}")
+        self.assertIn("tool: cargo-nextest", nextest)
+        verify = steps["Verify"]
+        self.assertIn("if: steps.changes.outputs.rust == 'true'\n", verify)
+        self.assertIn('TSK_TEST_NO_FSYNC: "1"', verify)
+        self.assertIn("run: cargo nextest run --workspace --no-fail-fast && cargo test --doc\n", verify)
+        self.assertNotIn("TSK_TEST_NO_FSYNC", steps["Packaging contract tests"])
+        self.assertNotIn("TSK_TEST_NO_FSYNC", steps["Windows packaging contract tests"])
         self.assertIn("if: steps.changes.outputs.rust == 'true' && github.event_name == 'push'\n", steps["Release build"])
         self.assertIn("run: cargo build --release\n", steps["Release build"])
         bench = steps["Performance bench"]
@@ -193,6 +203,7 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn('CARGO_PROFILE_RELEASE_LTO: "fat"', source)
         self.assertIn('MACOSX_DEPLOYMENT_TARGET: "11.0"', source)
         self.assertNotIn("rust-cache", source)
+        self.assertNotIn("TSK_TEST_NO_FSYNC", source)
         self.assertEqual(len(re.findall(r"python(?:3)? -m unittest discover -s tests/packaging", source)), 1)
         self.assertLess(source.index("cargo build --release --locked"), source.index('TSK_TEST_BINARY="$test_binary" python -m unittest discover -s tests/packaging'))
 
