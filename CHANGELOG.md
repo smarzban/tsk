@@ -50,6 +50,7 @@ first added in the same Unreleased section is not an entry: edit that entry inst
 - The `tsk-coordinator` skill waits on the name builders hand back to, so a project's `review_on` wakes it.
 - Saving a task page keeps what others changed in fields you did not touch, and refuses a field you both changed ([how](https://gettsk.sh/docs/task-page/#when-someone-else-changes-the-task)).
 - The board stays open with your drafts when `tsk.json` cannot be read, and says why ([unreadable store](https://gettsk.sh/docs/board/#when-the-store-cannot-be-read)).
+- The task picker keeps prerequisites that others added to the task while it was open ([task picker](https://gettsk.sh/docs/board/#task-picker)).
 - The project picker's keys act on the highlighted project, also when a project is added or archived elsewhere meanwhile.
 - Dragging over text copies repeated lines, wide letters, and accents as shown, and only the column you drag in on a wide board.
 - Status messages also show while the Due or Thread editor is open.

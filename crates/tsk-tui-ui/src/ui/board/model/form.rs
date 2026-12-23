@@ -358,6 +358,20 @@ impl BoardForm {
         }
     }
 
+    /// Drop the rename of one step, whether typed or staged by a refused save: it reads as
+    /// `task` has it.
+    pub(in crate::ui::board) fn reset_step_to_saved(&mut self, step: Uuid, task: &Task) {
+        self.steps.drafts.remove(&step);
+        let saved = task.steps.iter().find(|known| known.id == step);
+        let seen = self
+            .task_snapshot
+            .as_mut()
+            .and_then(|seen| seen.steps.iter_mut().find(|known| known.id == step));
+        if let (Some(seen), Some(saved)) = (seen, saved) {
+            seen.text.clone_from(&saved.text);
+        }
+    }
+
     /// Restore every draft to `task` and end the edit session: a save landed, or was cancelled.
     pub(super) fn reset_to_saved(&mut self, task: Task) {
         for field in TASK_FIELDS {

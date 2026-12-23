@@ -222,6 +222,7 @@ impl BoardModel {
         right.clock = self.clock;
         right.selection_id = None;
         right.chrome.update_notice = self.chrome.update_notice.clone();
+        right.chrome.store_trouble = self.chrome.store_trouble.clone();
         right.bulk_dispatch = self.bulk_dispatch.clone();
         right.replies = self.replies.clone();
         right.review_launch = self.review_launch.clone();

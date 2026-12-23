@@ -144,6 +144,8 @@ pub(super) struct FakeHost {
     pub(super) names: std::collections::HashMap<String, String>,
     /// Names the next agent lookups report, ahead of `names` (a pane changing hands).
     pub(super) next_names: std::collections::VecDeque<Option<String>>,
+    /// Tear the store file when a root pane is next asked for.
+    pub(super) tear_store_at_query: bool,
     /// Every workspace whose root pane was asked for, and every pane asked about.
     pub(super) root_queries: Vec<String>,
     pub(super) agent_queries: Vec<String>,
@@ -298,6 +300,9 @@ impl DispatchHost for FakeHost {
 
     fn root_pane(&mut self, workspace: &str) -> Result<String, crate::dispatch::RootPaneError> {
         self.root_queries.push(workspace.into());
+        if std::mem::take(&mut self.tear_store_at_query) {
+            std::fs::write(self.store.path().join("tsk.json"), "{").expect("tear the store");
+        }
         if self.workspace_gone {
             return Err(crate::dispatch::RootPaneError::WorkspaceGone(
                 "workspace not found".into(),
@@ -399,6 +404,7 @@ pub(super) fn fake_host(temp: &Temp) -> FakeHost {
         prompt_error: None,
         names: Default::default(),
         next_names: Default::default(),
+        tear_store_at_query: false,
         root_queries: Vec::new(),
         agent_queries: Vec::new(),
         disk_at_prompt: Vec::new(),

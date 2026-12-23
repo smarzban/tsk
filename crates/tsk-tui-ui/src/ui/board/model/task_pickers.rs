@@ -386,6 +386,7 @@ impl BoardModel {
                     ids,
                     edit_draft,
                     title,
+                    opened_with: current.clone(),
                     pinned: current,
                     unlisted,
                 }),
@@ -531,13 +532,6 @@ impl BoardModel {
             target.pinned.clear();
         }
         self.reseat_after_cursor();
-    }
-
-    /// What `shift+Enter` in the task picker saves: exactly the pinned tasks. Nothing pinned
-    /// runs after nothing.
-    pub fn after_picker_choice(&self) -> Option<Vec<u64>> {
-        let picker = self.ui.picker_state()?;
-        Some(picker.after_target.as_ref()?.pinned.clone())
     }
 
     pub(in crate::ui::board) fn close_after_picker(&mut self) -> Option<AfterPickerTarget> {

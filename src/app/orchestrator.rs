@@ -110,11 +110,6 @@ pub(in crate::app) fn handle_board_intent_in(
     )
 }
 
-/// The reply is saved, but the store stopped reading before its start: say which half happened.
-fn refuse_start_after_reply(model: &mut BoardModel) {
-    model.set_message("reply saved · not started: can't read the task store");
-}
-
 /// `o` on the selected artifact, or a click on one: open its target. Nothing is saved, and a
 /// refusal takes the status row.
 fn open_artifact(model: &mut BoardModel, intent: &BoardIntent, opener: &Opener) {
@@ -699,18 +694,26 @@ pub(in crate::app) fn handle_board_intent_with_host(
             }
         }
         if let Some((target, route)) = after_reply.filter(|_| !save_recovery.is_pending()) {
-            match route {
-                dispatch::StartRoute::AgentGone { assignee } => {
-                    // The reply box unblocks: any status but started moves.
-                    open_relaunch_card(domain, model, target, assignee, true);
-                }
-                // Only a resumed start lands here: its agent turned out to be running, or
-                // dispatch cannot work here. The start sends the closed record's replies.
-                dispatch::StartRoute::Plain | dispatch::StartRoute::NoLaunch { .. } => {
-                    let Some(baseline) = load_baseline(store, domain, model) else {
-                        refuse_start_after_reply(model);
-                        return Ok(false);
-                    };
+            if let dispatch::StartRoute::AgentGone { assignee } = route {
+                // The reply box unblocks: any status but started moves.
+                open_relaunch_card(domain, model, target, assignee, true);
+            } else if let Some(baseline) = load_baseline(store, domain, model) {
+                // The start lands on that fresh read.
+                if route == dispatch::StartRoute::Dispatch {
+                    run_board_dispatch(
+                        store,
+                        domain,
+                        model,
+                        save_recovery,
+                        Some(target),
+                        false,
+                        host_kind,
+                        host,
+                        name_agent,
+                    );
+                } else {
+                    // Only a resumed start lands here: its agent turned out to be running, or
+                    // dispatch cannot work here. The start sends the closed record's replies.
                     let started = start_plain_and_save(
                         store,
                         domain,
@@ -728,24 +731,9 @@ pub(in crate::app) fn handle_board_intent_with_host(
                         model.set_message(dispatch::no_launch_message(reason));
                     }
                 }
-                dispatch::StartRoute::Dispatch => {
-                    // The launch lands on a fresh read; an unreadable store refuses it here.
-                    if load_baseline(store, domain, model).is_none() {
-                        refuse_start_after_reply(model);
-                        return Ok(false);
-                    }
-                    run_board_dispatch(
-                        store,
-                        domain,
-                        model,
-                        save_recovery,
-                        Some(target),
-                        false,
-                        host_kind,
-                        host,
-                        name_agent,
-                    );
-                }
+            } else {
+                // The reply is on disk already: say which half happened.
+                model.set_message("reply saved · not started: can't read the task store");
             }
         }
     }

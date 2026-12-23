@@ -274,7 +274,7 @@ The task picker is a search box titled `T12 runs after`, or `3 tasks run after` 
 
 1. Type a task number (`202` or `T202`) or words from its title, such as `login timeout`. Matches list below the pinned tasks, this project's first. Others show their project. Done and archived tasks are not offered.
 2. `Enter` or a click on a match pins it and clears the search. `Enter` or a click on a pinned task unpins it. `ctrl+x` unpins every task.
-3. `shift+Enter` saves exactly the pinned tasks. With none pinned, the task runs after nothing.
+3. `shift+Enter` saves the pinned tasks. With none pinned, the task runs after nothing. A task that someone else added to T12's list meanwhile stays on it.
 
 `Esc` closes with no change. A loop is refused and the picker stays open: `T202 already runs after T205`.
 

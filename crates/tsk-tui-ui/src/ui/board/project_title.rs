@@ -204,6 +204,7 @@ pub(super) fn confirm_project_title(
         && draft.as_deref() == Some(crate::scope::project_basename(&path));
     if untitled_folder {
         let _ = model.ui.take_project_title_edit();
+        model.refresh_project_picker();
         model.follow_project(&path);
         return Ok(IntentOutcome::None);
     }
@@ -221,6 +222,7 @@ pub(super) fn confirm_project_title(
             if edit.close_picker {
                 model.close_popup();
             }
+            model.refresh_project_picker();
             Ok(IntentOutcome::None)
         }
         Err(

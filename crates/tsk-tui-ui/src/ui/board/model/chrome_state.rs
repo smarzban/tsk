@@ -90,10 +90,7 @@ impl BoardModel {
             .as_deref()
             .filter(|_| self.project_right_seat_focused())
         {
-            return right
-                .message()
-                .or(self.chrome.store_trouble.as_deref())
-                .or(self.chrome.cleanup_status.as_deref());
+            return right.message().or(self.chrome.cleanup_status.as_deref());
         }
         self.chrome
             .message
@@ -104,11 +101,7 @@ impl BoardModel {
 
     /// Why the task store cannot be read, when the last read of it failed.
     pub fn store_trouble(&self) -> Option<&str> {
-        self.chrome.store_trouble.as_deref().or_else(|| {
-            self.right_seat
-                .as_deref()
-                .and_then(|right| right.chrome.store_trouble.as_deref())
-        })
+        self.chrome.store_trouble.as_deref()
     }
 
     /// Show or drop the store's trouble on the status row, asking for a frame when that
@@ -117,8 +110,9 @@ impl BoardModel {
         if self.store_trouble() == trouble.as_deref() {
             return;
         }
+        // The preview paints its own status row while it has the focus.
         if let Some(right) = self.right_seat.as_deref_mut() {
-            right.chrome.store_trouble = None;
+            right.set_store_trouble(trouble.clone());
         }
         self.chrome.store_trouble = trouble.map(|line| terminal_text(&line));
         self.request_repaint();

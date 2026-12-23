@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::domain::TaskScope;
-use crate::scope::{paths_equivalent, PathIdentityCache};
+use crate::scope::PathIdentityCache;
 use crate::ui::queue::{self, ProjectSort};
 use crate::ui::terminal_text;
 
@@ -175,8 +175,9 @@ impl BoardModel {
 
         let mut options = self.project_options();
         let mut archived = self.archived_project_options();
+        let identities = PathIdentityCache::default();
         let same = |known: &Path, path: &Path| {
-            paths_equivalent(&known.to_string_lossy(), &path.to_string_lossy())
+            identities.equivalent(&known.to_string_lossy(), &path.to_string_lossy())
         };
         let option_at = |options: &[ProjectScopeOption], path: &Path| {
             options.iter().position(

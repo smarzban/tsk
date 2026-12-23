@@ -151,11 +151,28 @@ pub(in crate::ui::board) struct AfterPickerTarget {
     pub edit_draft: bool,
     /// The card title: `T5 runs after`, `3 tasks run after`, `new task runs after`.
     pub title: String,
-    /// The chosen numbers, in display order: Enter saves exactly these.
+    /// The list as it was when the picker opened: what `pinned` is a change to.
+    pub opened_with: Vec<u64>,
+    /// The chosen numbers, in display order.
     pub pinned: Vec<u64>,
     /// Labels for current links the search never offers (a done or archived prerequisite),
     /// so they still show pinned and can be removed.
     pub unlisted: Vec<(u64, String)>,
+}
+
+impl AfterPickerTarget {
+    /// `current` with what the user pinned added and what they unpinned left out. Another
+    /// writer may have changed the list under the open picker, which does not show it.
+    pub fn applied_to(&self, current: &[u64]) -> Vec<u64> {
+        let kept = current
+            .iter()
+            .filter(|number| self.pinned.contains(number) || !self.opened_with.contains(number));
+        let added = self
+            .pinned
+            .iter()
+            .filter(|number| !self.opened_with.contains(number) && !current.contains(number));
+        kept.chain(added).copied().collect()
+    }
 }
 
 /// An open searchable list picker (thread filter / projects view / assignee / base / after).

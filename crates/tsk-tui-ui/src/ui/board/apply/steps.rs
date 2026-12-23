@@ -490,7 +490,11 @@ pub(super) fn open_capture_pending_step_editor(model: &mut BoardModel, index: us
 pub(super) fn close_step_editor(model: &mut BoardModel) {
     if let Some(form) = model.form.as_mut() {
         form.steps.pending_save = None;
-        form.steps.editor = None;
+        let renamed = form.steps.editor.take().and_then(|editor| editor.rename);
+        let task = form.task_id().and_then(|id| model.snapshot.task(id));
+        if let (Some(step), Some(task)) = (renamed, task) {
+            form.reset_step_to_saved(step, task);
+        }
     }
     model.set_page(PageFocus::View);
     model.clear_message();

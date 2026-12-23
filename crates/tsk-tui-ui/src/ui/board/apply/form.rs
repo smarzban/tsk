@@ -1032,12 +1032,18 @@ fn drop_removed_steps(model: &mut BoardModel, removed: &[Uuid]) {
     }
 }
 
-/// The status row's line for fields both sides changed.
-fn conflict_message(conflicts: &[&str]) -> String {
+/// The status row's line for fields both sides changed, and for a renamed step that went with
+/// them: its row is gone, so this is the one time it is said.
+fn conflict_message(conflicts: &[&str], renamed_step_gone: bool) -> String {
     let fields = match conflicts {
         [rest @ .., last] if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
         fields => fields.concat(),
     };
+    if renamed_step_gone {
+        return format!(
+            "{fields} changed, a renamed step removed elsewhere · shift+Enter saves yours"
+        );
+    }
     format!("{fields} changed elsewhere · shift+Enter again saves yours · esc keeps theirs")
 }
 
@@ -1096,7 +1102,7 @@ pub(super) fn confirm_edit(
     }
     // Both sides changed one field: neither is dropped. The page stays as it is.
     if !conflicts.is_empty() {
-        model.set_message(conflict_message(&conflicts));
+        model.set_message(conflict_message(&conflicts, !removed_steps.is_empty()));
         // The user has seen it said: saving again puts their version over the one stored now.
         // A change after this one is a new conflict.
         if let Some(form) = model.form.as_mut() {

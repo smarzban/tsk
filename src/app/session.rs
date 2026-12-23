@@ -1508,6 +1508,51 @@ mod tests {
         );
     }
 
+    /// The Projects view beside a project's board: the drag copies the side with the focus.
+    #[test]
+    fn a_drag_in_the_projects_split_copies_its_own_column() {
+        let mut h = Harness::new("projects-split", &TITLES);
+        for project in ["/w/other-one", "/w/other-two"] {
+            let scope = TaskScope::Project {
+                path: project.into(),
+            };
+            h.session
+                .domain
+                .create("elsewhere", None, scope, ProvenanceOrigin::Capture, None)
+                .expect("task");
+        }
+        h.session.store.save(&h.session.domain).expect("save");
+        h.session.model.sync_from_domain(&h.session.domain);
+        h.resize(150, 30);
+        h.press(KeyCode::Char('3'));
+        h.press(KeyCode::Right);
+        assert!(!h.session.model.project_right_seat_focused());
+        let (list, preview) = (h.find("other-one"), h.find("copy bravo"));
+        assert!(list.x < preview.x, "both columns are up");
+        let end = |at: Position| Position::new(preview.x + 30, at.y + 1);
+        let copied = h.drag(list, end(list), 0);
+        assert!(copied.starts_with("other-one"), "{copied}");
+        assert!(
+            copied.contains("other-two") && !copied.contains("copy "),
+            "the list alone: {copied}"
+        );
+
+        h.press(KeyCode::Right);
+        assert!(h.session.model.project_right_seat_focused());
+        let task = h.find("copy bravo");
+        assert_eq!(
+            h.drag(task, Position::new(task.x + 30, task.y + 2), 0),
+            "copy bravo\nT3 copy charlie\nT4 copy delta"
+        );
+        // Up and into the list's column: still the preview's rows alone.
+        let copied = h.drag(
+            Position::new(task.x + 8, task.y + 1),
+            Position::new(2, task.y),
+            0,
+        );
+        assert_eq!(copied, "T2 copy bravo\nT3 copy char");
+    }
+
     impl Harness {
         fn ctrl(&mut self, letter: char) {
             self.send(Event::Key(KeyEvent::new(
@@ -1574,12 +1619,20 @@ mod tests {
             ("block card", |h| h.ctrl('b')),
             ("assignee picker", |h| h.press(KeyCode::Char('@'))),
             ("page", |h| h.press(KeyCode::Enter)),
+            ("project preview", |h| {
+                h.press(KeyCode::Char('3'));
+                h.press(KeyCode::Right);
+                h.press(KeyCode::Right);
+                let wide = h.session.area.width >= 110;
+                assert_eq!(h.session.model.project_right_seat_focused(), wide);
+            }),
             ("title edit", |h| {
                 h.press(KeyCode::Enter);
                 h.ctrl('e');
             }),
         ];
         let mut hidden = Vec::new();
+        let mut late: Vec<String> = Vec::new();
         for (width, height) in [(80, 24), (62, 30), (140, 40)] {
             for (name, open) in &surfaces {
                 let mut h = Harness::new("trouble", &TITLES);
@@ -1596,6 +1649,18 @@ mod tests {
                 h.session.model.set_store_trouble(None);
                 h.step();
                 assert!(!h.screen().contains("can't read"), "{name}: it clears");
+                // A surface opened while the store is in trouble says it too.
+                let mut h = Harness::new("trouble-first", &TITLES);
+                h.resize(width, height);
+                std::fs::write(h.dir.join("tsk.json"), "{").expect("tear the store");
+                for _ in 0..3 {
+                    h.step();
+                }
+                open(&mut h);
+                h.step();
+                if !h.screen().contains("can't read the task store: broken") {
+                    late.push(format!("{name} at {width}x{height}"));
+                }
             }
             // Every stop of the page's edit walk, and what Enter opens there.
             let mut modes = Vec::new();
@@ -1638,6 +1703,7 @@ mod tests {
             }
         }
         assert!(hidden.is_empty(), "hidden on:\n{}", hidden.join("\n\n"));
+        assert!(late.is_empty(), "opened later, hidden on: {late:?}");
     }
 
     impl Harness {
@@ -1880,6 +1946,62 @@ mod tests {
         h.find("a step changed elsewhere");
         h.find("one mine");
         assert_eq!(texts(&h), ["one theirs", "two"]);
+        // Esc keeps theirs, also through the next save.
+        h.press(KeyCode::Esc);
+        h.find("one theirs");
+        h.save_edit();
+        assert_eq!(texts(&h), ["one theirs", "two"]);
+
+        // Renamed there while the editor here was open, then let go: a new rename starts from
+        // their text and is no conflict.
+        let (mut h, steps) = with_steps("steps-again");
+        h.elsewhere(edit_elsewhere(TaskEdit {
+            step_renames: vec![(steps[0], "one theirs".into())],
+            ..TaskEdit::default()
+        }));
+        h.step();
+        h.step();
+        h.press(KeyCode::Esc);
+        h.ctrl('e');
+        h.type_text(" too");
+        h.save_edit();
+        assert_eq!(texts(&h), ["one theirs too", "two"]);
+
+        // Removed here, renamed there: refused once, and a second save removes it.
+        for noticed in [false, true] {
+            let (mut h, steps) = with_steps("steps-removed-here");
+            h.ctrl('x');
+            h.elsewhere(edit_elsewhere(TaskEdit {
+                step_renames: vec![(steps[0], "one theirs".into())],
+                ..TaskEdit::default()
+            }));
+            if noticed {
+                h.step();
+                h.step();
+            }
+            h.save_edit();
+            h.find("a step changed elsewhere");
+            assert_eq!(texts(&h), ["one theirs", "two"], "noticed: {noticed}");
+            h.save_edit();
+            assert_eq!(texts(&h), ["two"], "noticed: {noticed}");
+        }
+
+        // A field both sides changed, and a renamed step that is gone: one line says both.
+        let (mut h, steps) = with_steps("steps-gone-and-field");
+        h.press(KeyCode::BackTab);
+        assert_eq!(h.session.model.input_mode(), BoardInputMode::EditNotes);
+        h.type_text(" mine");
+        h.elsewhere(edit_elsewhere(TaskEdit {
+            notes: Some(Some("theirs".into())),
+            step_removals: vec![steps[0]],
+            ..TaskEdit::default()
+        }));
+        h.save_edit();
+        h.find("notes changed, a renamed step removed elsewhere · shift+Enter saves yours");
+        assert_eq!(h.stored().notes.as_deref(), Some("theirs"));
+        h.save_edit();
+        assert_eq!(h.stored().notes.as_deref(), Some("notes mine"));
+        assert_eq!(texts(&h), ["two"]);
 
         let (mut h, steps) = with_steps("steps-gone");
         h.elsewhere(edit_elsewhere(TaskEdit {
@@ -1893,6 +2015,59 @@ mod tests {
         assert!(!h.screen().contains("removed elsewhere"), "{}", h.screen());
         assert_eq!(texts(&h), ["two"]);
         assert_eq!(h.session.model.input_mode(), BoardInputMode::TaskPage);
+    }
+
+    /// The After picker lists the tasks it opened with. What is pinned there is added to the
+    /// list as it is when the choice is made, so a task added elsewhere meanwhile stays, and one
+    /// removed elsewhere stays gone.
+    #[test]
+    fn picked_prerequisites_join_the_ones_another_writer_changed() {
+        const TASKS: [&str; 5] = ["the page", "kept", "dropped", "theirs", "mine"];
+        let board = |label: &str| {
+            let mut h = Harness::new(label, &TASKS);
+            let id = h.session.domain.tasks()[0].id;
+            h.session.domain.set_after(id, &[2, 3]).expect("after");
+            h.session.store.save(&h.session.domain).expect("save");
+            h.session.model.sync_from_domain(&h.session.domain);
+            h.resize(80, 30);
+            while h.session.model.selected_id() != Some(id) {
+                h.press(KeyCode::Down);
+            }
+            h
+        };
+        let pin_mine_beside_theirs = |h: &mut Harness| {
+            h.find("T1 runs after");
+            h.type_text("mine");
+            h.press(KeyCode::Enter);
+            h.elsewhere(|domain, id| domain.set_after(id, &[2, 4]).map(|_| ()).expect("after"));
+            h.step();
+            h.step();
+            h.save_edit();
+        };
+
+        // On the page, as part of its edit.
+        let mut h = board("after-page");
+        h.press(KeyCode::Enter);
+        h.ctrl('e');
+        let mut stops = 0;
+        while h.session.model.input_mode() != BoardInputMode::SelectAfter {
+            h.press(KeyCode::Tab);
+            stops += 1;
+            assert!(stops < 12, "no After field:\n{}", h.screen());
+        }
+        h.press(KeyCode::Enter);
+        pin_mine_beside_theirs(&mut h);
+        assert_eq!(h.stored().after, [2, 4], "nothing saved yet");
+        h.save_edit();
+        assert_eq!(h.stored().after, [2, 4, 5]);
+
+        // From the board, saved by the picker itself.
+        let mut h = board("after-board");
+        h.press(KeyCode::Char(':'));
+        h.type_text("set after");
+        h.press(KeyCode::Enter);
+        pin_mine_beside_theirs(&mut h);
+        assert_eq!(h.stored().after, [2, 4, 5]);
     }
 
     /// Opening the edit and saving it untouched changes nothing and records nothing, also for

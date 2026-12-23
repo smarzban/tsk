@@ -404,6 +404,32 @@ fn an_open_title_draft_keeps_its_row_when_the_list_changes() {
         !frame.contains("Draft D") && !frame.contains("delta"),
         "{frame}"
     );
+
+    // Enter on an unchanged name, the folder's or a title, saves nothing and lets the row go
+    // the same way.
+    for title in [None, Some("Named D")] {
+        let (mut domain, mut model) = editing(title.unwrap_or("delta"));
+        if let Some(title) = title {
+            domain.set_project_title(DELTA, title).expect("title");
+        }
+        let id = domain
+            .tasks()
+            .iter()
+            .find(|task| task.scope == TaskScope::Project { path: DELTA.into() })
+            .expect("task")
+            .id;
+        domain.soft_delete(id).expect("delete");
+        model.sync_from_domain(&domain);
+        let name = title.unwrap_or("delta");
+        assert!(marked_row(&model).contains(name));
+        assert_eq!(
+            key(&mut domain, &mut model, press(KeyCode::Enter)),
+            IntentOutcome::None
+        );
+        assert_eq!(model.input_mode(), BoardInputMode::ProjectPicker);
+        let frame = rendered(&model, 100, 24);
+        assert!(!frame.contains(name), "{frame}");
+    }
 }
 
 #[test]
