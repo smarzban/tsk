@@ -95,13 +95,15 @@ pub(crate) fn review_prompt_template(has_base: bool) -> String {
     format!(
         "You were asked to review T{{number}} ({{title}}) in worktree {{worktree}} on branch {{branch}}{base_clause}.\n\
          \n\
-         1. Run `tsk guide worker` (skip it if the tsk-cli skill is loaded), then `tsk list {{number}} --json --compact --include last-closed`. The notes are the brief. The open review round says what was done and lists the checks to verify.\n\
-         2. Read the repo's agent instructions (AGENTS.md or CLAUDE.md) if present.\n\
+         1. Read the task: `tsk list {{number}} --json --compact --include last-closed`. The notes are the brief. The open `review` says what was done and lists the `checks` to verify.\n\
+         2. Follow the repo's agent instructions: read AGENTS.md or CLAUDE.md, unless it is already in your context.\n\
          3. Review the change on {{branch}}{diff_clause}. Do not edit files, commit, push, merge, or change the task's status.\n\
          4. Run the checks that are safe to run in this worktree.\n\
-         5. Mark each check you verified: `tsk checks {{number}} set <n> passed|failed`.\n\
-         6. Leave each finding as a reply: `tsk reply {{number}} \"…\"` with the file, line, and why it matters. If you found nothing, reply that nothing was found.\n\
-         7. Hand the round back when you finish: `tsk edit {{number}} --on {{on}}`, then stop."
+         5. Mark the checks you verified, counted from 1: `tsk checks {{number}} set 1=passed 2=failed --json`.\n\
+         6. Leave each finding as a reply: `tsk reply {{number}} \"…\"` with the file, line, and why it matters. If you found nothing, reply that nothing was found. Each run adds a reply: never repeat one blindly.\n\
+         7. Hand the round back when you finish: `tsk edit {{number}} --on {{on}}`, then stop.\n\
+         \n\
+         These commands are all you need. Exit 1 is a refusal: fix the cause it names. Exit 2 saved nothing: fix the command. Exit 3 is unsure: read the task before you retry."
     )
 }
 

@@ -211,7 +211,26 @@ fn status_unknown_name_is_usage() {
     let output = status(&dir, "T1", "nope");
     assert_eq!(output.code, 2);
     assert!(output.stdout.is_empty());
-    assert!(output.stderr.contains("unknown status"));
+    let words = "open, ready, started, blocked, review, or done";
+    assert!(
+        output.stderr.starts_with(&format!(
+            "tsk status: unknown status nope, expected {words}\n"
+        )),
+        "{}",
+        output.stderr
+    );
+    let listed = run_with(
+        ["tsk", "list", "--status", "nope"],
+        Cursor::new(Vec::<u8>::new()),
+        true,
+    );
+    assert!(
+        listed.stderr.starts_with(&format!(
+            "tsk list: unknown --status nope, expected {words}\n"
+        )),
+        "{}",
+        listed.stderr
+    );
 }
 
 #[test]

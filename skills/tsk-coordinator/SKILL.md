@@ -1,7 +1,7 @@
 ---
 name: tsk-coordinator
 description: 'Run builder agents on a plan: brief each, gate each pull request with an independent review, live-test, and report. Use to run parallel agents or a task list.'
-version: 1.9.0
+version: 1.10.0
 ---
 
 # tsk-coordinator: run builders for the user
@@ -10,8 +10,8 @@ You plan, brief, gate reviews, live-test, and report. Builders code; a reviewer 
 Project rules win: read `AGENTS.md` or `CLAUDE.md`, `AGENTS.local.md`, `HANDOFF.md`.
 
 The task list is the tsk board when `tsk` is on PATH (the brief lives in the task's notes), else
-the project's tracker, else a **Tasks** section in `HANDOFF.md`. With tsk, run `tsk guide`: the
-tsk skill owns every command.
+the project's tracker, else a **Tasks** section in `HANDOFF.md`. For tsk's commands,
+load the tsk-cli skill or run `tsk guide`.
 
 ## Workflow
 
@@ -23,14 +23,13 @@ tsk skill owns every command.
 3. **Brief** into the task ([below](#the-brief)). Notes are the user's: ask "append or replace?".
 4. **Start a builder**, one fresh session per task in its own worktree and branch. With tsk in
    Herdr or Rex, set the assignee and base, then start the task: dispatch makes the worktree,
-   its workspace or tab, and the agent. In Rex keep builders in your session
-   (`rex window new -s "${REX_BLOCK:-$REX_SESSION}" … --focus=false`), else start it yourself.
-   The prompt points at the brief: "T12: read `tsk list T12 --json`." Then read its pane: a
-   dialog can swallow a prompt.
-5. **Wait on a signal.** With tsk the builder sets `review` (`--on` you) or `blocked`: run
-   `tsk watch T12 --once --json --needs-you --immediate`, again on `timeout`. Answer and restart:
-   `tsk status T12 started --reply "…"`.
-   Without tsk, have it message you.
+   its workspace or tab, and the agent with its prompt. Else start it yourself, in Rex in
+   your session (`rex window new -s "${REX_BLOCK:-$REX_SESSION}" … --focus=false`), with
+   "T12: read `tsk list T12 --json`." Then read its pane: a dialog can swallow a prompt.
+5. **Wait on a signal:** `review` or `blocked`. With tsk:
+   `tsk watch T12 --once --json --compact --needs-you --immediate`, again on `timeout`. If
+   `review_on` or your brief hands back `--on coordinator`, swap `--needs-you` for that.
+   Answer: `tsk status T12 started --reply "…"`. Without tsk, have it message you.
 6. **Review gate** on every pull request ([below](#review-gate)).
 7. **Live test** it the way its user would ([below](#live-test)).
 8. **Hand over:** `tsk edit T12 --on you` once both pass.
@@ -61,8 +60,7 @@ A question only the user can answer blocks that task; move on. New bugs become t
 
 ## Live test
 
-- Tests and builds are not proof. Run or watch the real feature on the real system; a builder's
-  "it works" is a claim.
+- Tests, builds, and a builder's word are not proof. Run the real feature on the real system.
 - Cover the main path, key failures, and what must not change. Keep the evidence in the pull
   request or task.
 - If end to end cannot run, say what blocks it, and block or leave it unmerged.

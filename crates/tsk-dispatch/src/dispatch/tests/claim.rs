@@ -12,6 +12,7 @@ use uuid::Uuid;
 use super::kit::FakeHost;
 use super::record::{elsewhere, write, Board};
 use crate::dispatch::check::ReleasedTurn;
+use crate::dispatch::claim::LaunchStage;
 use crate::dispatch::{
     check_with_host, dispatch_and_save, launch_with_host, record_interrupted, save_recording,
     save_released, save_releasing_planned, save_releasing_with_host, take_launches,
@@ -979,6 +980,61 @@ fn a_pickup_that_is_lost_leaves_no_agent_that_never_started() {
         dispatch(&board, false, &mut next).expect("launched");
         assert_eq!((next.creates, next.runs.len()), (0, 1), "{why}");
     }
+}
+
+/// A tab that is slow to start may still run an interrupted launch's launcher: whoever reuses the
+/// worktree takes it away first, and starts nothing while it cannot. That holds for the next
+/// launch, and for the one after when that one noted that only the worktree is left and was
+/// killed before the launcher was gone.
+#[test]
+fn a_worktree_is_reused_only_once_its_old_launcher_is_gone() {
+    for (killed_again, launcher_stuck) in
+        [(false, false), (false, true), (true, false), (true, true)]
+    {
+        let board = Board::new(1);
+        killed_after_the_launch_line(&board);
+        an_hour_later(&board);
+        if killed_again {
+            let mut stopped = FakeHost {
+                listed: listed(false),
+                launcher_unused: true,
+                on_remove_launcher: Some(Box::new(|| panic!("killed"))),
+                ..host(&board)
+            };
+            killed(&board, false, &mut stopped);
+        }
+
+        let mut next = FakeHost {
+            listed: listed(false),
+            launcher_unused: true,
+            launcher_stuck,
+            ..host(&board)
+        };
+        let launched = dispatch(&board, false, &mut next);
+        assert_eq!(next.removed_launchers, ["w9"]);
+        assert_eq!(next.runs.len(), usize::from(!launcher_stuck));
+        if launcher_stuck {
+            let error = launched.expect_err("the old one may still run").to_string();
+            assert!(error.contains("could not remove the launcher"), "{error}");
+        }
+    }
+}
+
+/// Rex lists every session's tabs one by one, which may take longer than an interrupted launch is
+/// waited for. That wait counts from the request for the new tab, not from the listing.
+#[test]
+fn a_launch_is_timed_from_after_the_tabs_are_listed() {
+    let board = Board::new(1);
+    let mut stopped = FakeHost {
+        command_session: Some(Ok(("session:s/window:ours".into(), "p".into()))),
+        on_session: Some(Box::new(|| panic!("killed"))),
+        ..host(&board)
+    };
+    killed(&board, false, &mut stopped);
+    let (_claim, note) = LaunchClaim::take(&board.dir, board.ids[0]).expect("free");
+    let note = note.expect("a note");
+    assert_eq!(note.stage, LaunchStage::Launching);
+    assert!(note.record.at >= stopped.tabs_listed.expect("listed"));
 }
 
 /// Herdr refuses to run the launcher, and that cannot be noted either: the launcher stays, or

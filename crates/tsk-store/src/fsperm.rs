@@ -259,14 +259,27 @@ pub fn replace_file(from: &Path, to: &Path) -> io::Result<()> {
 /// truncating an existing one. Temp files and their renamed targets go through
 /// here so a document is never briefly world-readable.
 pub fn create_private_file(path: &Path) -> io::Result<File> {
+    private_file_options()
+        .create(true)
+        .truncate(true)
+        .open(path)
+}
+
+/// [`create_private_file`] under a name nothing has: refuses an existing one, a link included,
+/// so what is written never lands in another file.
+pub fn create_new_private_file(path: &Path) -> io::Result<File> {
+    private_file_options().create_new(true).open(path)
+}
+
+fn private_file_options() -> OpenOptions {
     let mut options = OpenOptions::new();
-    options.write(true).create(true).truncate(true);
+    options.write(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    options.open(path)
+    options
 }
 
 /// Open (or create) a lock file without truncating it, `0600` on Unix when

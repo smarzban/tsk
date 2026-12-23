@@ -15,11 +15,18 @@ first added in the same Unreleased section is not an entry: edit that entry inst
 ### Added
 
 - `tsk help add` shows the shape of a JSON plan.
+- `--fields` on `tsk list` and `tsk watch` picks one key inside an object, such as `block.why` or `review.done` ([short output](https://gettsk.sh/docs/cli/#short-output)).
+- A command in a terminal says once when an installed agent skill is older than your `tsk`, and how to update it ([agent skill](https://gettsk.sh/docs/install/#agent-skill)).
 
 ### Changed
 
 - JSON plans refuse an item with an unknown field as `invalid-item`, naming the field ([JSON plans](https://gettsk.sh/docs/cli/#json-plans)).
 - Backups leave every comment out of the pushed `config.toml`, where a commented-out key could hide ([what is pushed](https://gettsk.sh/docs/storage/#what-is-pushed)).
+- `--compact` also leaves out launch details, false `answered` and `edited`, and a closed record's dates; `--include dispatch` adds launch details ([compact](https://gettsk.sh/docs/cli/#what-compact-leaves-out)).
+- `tsk list T99` and `tsk watch --once T99` refuse a task that is not on the board with `unknown-task`, exit 1.
+- The default dispatch prompt and the reviewer prompt hold every command the agent needs, with no `tsk guide` call ([prompt](https://gettsk.sh/docs/storage/#prompt-and-placeholders)).
+- `tsk guide refine` and `tsk guide dispatch` hold the details of those jobs, and the agent skill keeps their rules ([guide](https://gettsk.sh/docs/cli/#guide)).
+- `tsk update` on a Homebrew copy also names the command that updates the agent skills.
 
 ### Fixed
 
@@ -38,6 +45,8 @@ first added in the same Unreleased section is not an entry: edit that entry inst
 - A task moved to trash stays there when another open board or command saves.
 - `--artifact` on a block or review leaves `ctrl+u` and your last delete alone ([block](https://gettsk.sh/docs/cli/#block)).
 - Other `tsk` commands keep running while a done asks Herdr or Rex about the tasks it starts.
+- The `tsk-coordinator` skill waits on the name builders hand back to, so a project's `review_on` wakes it.
+- An unknown status word lists the valid ones, and `tsk add` with neither a title nor a plan says a title is required.
 
 ## v0.15.0
 

@@ -29,7 +29,8 @@ present, and refresh it when you stop mid-work.
 `herdr-tsk`; the built binary (`tsk`) also runs standalone.
 
 For scriptable board work use `tsk add`, `tsk list`, `tsk status`, `tsk edit`,
-`tsk steps`; read `skills/tsk-cli/SKILL.md` first for retry and scope-check rules.
+`tsk steps`; run `tsk guide` first for retry and scope-check rules. It matches the installed
+`tsk`, which this checkout's `skills/tsk-cli/SKILL.md` can be ahead of.
 
 ### Product reference
 
@@ -47,7 +48,7 @@ Docs pages live in `site/src/content/docs/docs/`.
 | Assignee, dispatch, cleanup | `dispatch.md`, code in `crates/tsk-dispatch/src/dispatch/` |
 | Install, Homebrew, `tsk setup herdr` | `install.md` |
 | Packaging, release steps, installer contracts | `packaging/README.md` |
-| Agent skill | `skills/tsk-cli/SKILL.md` (`tsk guide`, `/docs/agents/`) |
+| Agent skill | `skills/tsk-cli/SKILL.md` and its `topics/` (`tsk guide`, `/docs/agents/`) |
 | Coordinator skill | `skills/tsk-coordinator/SKILL.md` (`/docs/coordinator/`) |
 | Exact rendered output | golden fixtures in `tests/fixtures/` (`tests/queue_board_render.rs`) |
 
@@ -231,8 +232,18 @@ old installers keep working; its state counts only installed skills, so a declin
 3. On every further edit while that number is unreleased, keep it.
 4. After every edit, refresh the FNV-1a content hash pin in `embedded_skill_declares_semver`
    or `embedded_coordinator_skill_shares_the_version_and_pins_its_hash`
-   (`src/setup_agent.rs`). On failure the assertion's `left` value is the new hash; paste
-   it in.
+   (`crates/tsk-cli/src/setup_agent/tests.rs`). On failure the assertion's `left` value is
+   the new hash; paste it in.
+
+`skills/tsk-cli/topics/*.md` are what `tsk guide refine` and `tsk guide dispatch` print. They
+are built into `tsk` and never installed, so an edit there needs no bump and no pin. The skill
+keeps a short section under the same heading with the hard gates; `/docs/agents/` prints the
+topic in its place.
+
+The default prompt (`DEFAULT_PROMPT` in `crates/tsk-store/src/agents.rs`) and the reviewer
+prompt (`review_prompt_template` in `crates/tsk-dispatch/src/dispatch/review.rs`) name every
+command their agent needs. Never send a reviewer to `tsk guide worker`: it says to start the
+task and set it to review.
 
 ## Writing docs
 
@@ -363,18 +374,17 @@ migration or design work they imply. What the behaviour *is* lives in the docs
 - Text wraps, never truncates. One wrap engine (`tsk_domain::wrap::wrap_text`, re-exported by
   `ui::edit`) feeds every surface; `escaped_draft_rows` remains only for single-line
   Title/Thread editors.
-- The standalone capture screen has no production caller and stays that way, but the
-  module's field types (`CaptureField`, `CaptureScopeChoice`, `TITLE_REQUIRED_MESSAGE`)
-  are live and the file stays. Creation detail lives on the task page and the expanded
-  quick-add draft owns the whole frame.
+- The standalone capture screen has no production caller and stays that way, but the module's
+  `CaptureField` and `TITLE_REQUIRED_MESSAGE` are live and the file stays. Creation detail
+  lives on the task page and the expanded quick-add draft owns the whole frame.
 - `Enter` on a stored step is `ToggleStep`, resolved at the keyboard boundary in
   `src/app/routing/` so the save baseline loads first.
 - `map_edit` and `map_board_form_key` share `map_form_edit_key`. Save-recovery
   `r`/`c`/Esc must reach Retry/Cancel even if a form is allocated (`src/app/routing/`
   allowlist).
 - Help is a presentation override, not the underlying input state. Checks such as
-  `has_unsaved_work` use `help_return_mode`; its scroll horizon is measured in wrapped
-  screen rows recorded by the renderer, never unwrapped catalog rows.
+  `has_unsaved_work` use `base_mode_without_help_or_search`; its scroll horizon is measured in
+  wrapped screen rows recorded by the renderer, never unwrapped catalog rows.
 - A centered overlay in wide split owns mouse input across the whole frame before the
   focused-column gate runs; otherwise its task-column half is visibly inert.
 - A form and its input mode must outlive the save call. Never clear the form or switch
@@ -434,9 +444,11 @@ migration or design work they imply. What the behaviour *is* lives in the docs
   have that branch checked out. A Rex tab is picked up only when Rex shows its agent running in
   that worktree: another board's task can have the same agent name. Unsure refuses.
 - A launcher deletes itself as its agent starts, so one still in `launchers/` proves no agent
-  did, and a missing one reads as an agent that started. Note what is left before deleting one,
-  and keep it when that note fails. A Rex launch has a launcher name of its own
-  (`own_launcher`): a tab that is slow to start must never run a later launch's.
+  did, and a missing one reads as an agent that started. An interrupted launch's worktree is
+  used again only once its launcher is gone (`retire_launcher`): a tab slow to start could
+  still run it. Note what is left before deleting one, and keep it when that note fails. A Rex
+  launch has a launcher name of its own (`own_launcher`): a tab that is slow to start must
+  never run a later launch's.
 - A launch checks the stored task again under its claim (`still_to_launch`): what a person did
   to the task meanwhile wins. A released task is held to how its done left it, since the ones
   before it may have launched for minutes.
@@ -466,7 +478,9 @@ migration or design work they imply. What the behaviour *is* lives in the docs
 - Every git call starts from `process::git_command`, in every crate, and every program that runs
   git itself (`gh`) goes through `process::forget_git_repository`. A git hook exports `GIT_DIR`,
   which beats `git -C`: without them tsk acts on the hook's repository.
-- Every git and herdr call goes through the `DispatchHost` seam so tests use a fake host.
+- Every herdr and git call that a dispatch, reply, or cleanup makes goes through the
+  `DispatchHost` seam so tests use a fake host. The CLI and the board call `git_base` directly
+  to list branches and check a task's base.
   Changes to the real host need a live herdr smoke against a throwaway repo under `/tmp`,
   never this one.
 
@@ -492,6 +506,9 @@ migration or design work they imply. What the behaviour *is* lives in the docs
   serves the newest platform installer to every `tsk update`, and each update path parses
   these stable probes. Keep their output shape stable, and keep the installers' fallback
   for a binary that lacks them (empty probe output means "old binary", never "no agents").
+- The outdated-skill notice prints from `src/main.rs` after a board verb, for a person at a
+  terminal only: never from `cli::run_with`, `setup`, `update`, `guide`, `--version`, or beside
+  `--json`. Installers and agents parse those.
 - `tsk setup herdr` never adds the default chord for a plugin command the user bound on
   another key; a binding on the default key still goes through conflict repair. `tsk update`
   refreshes a bound plugin noninteractively and relies on both.

@@ -223,7 +223,7 @@ this file names things.
 ## Docs
 
 - **guide**: the agent workflow doc, `skills/tsk-cli/SKILL.md`, printed by `tsk guide` and
-  published at `/docs/agents/`.
+  published at `/docs/agents/`. `tsk guide <topic>` prints one part of it.
 - **twin**: the Markdown version of a docs page, at `/docs/<slug>.md`.
 - **bootstrap prompt**: the short text a person pastes to an agent to start it on tsk
   (`Use tsk for my task board. Run tsk guide and follow it; …`).

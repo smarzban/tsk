@@ -24,12 +24,10 @@ pub fn strip_frontmatter(source: &str) -> &str {
     after.strip_prefix('\n').unwrap_or(after)
 }
 
-/// `tsk guide <topic>`: the skill sections each topic prints, in order.
-pub const TOPICS: [(&str, &[&str]); 3] = [
-    ("worker", &["Workflow", "Exit codes"]),
-    ("refine", &["Refine a task"]),
-    ("dispatch", &["Dispatch and cleanup", "Exit codes"]),
-];
+/// The topics with a file of their own. The skill keeps a short section under the same heading,
+/// which sends the agent to `tsk guide <topic>` when it needs the rest.
+const REFINE_MD: &str = include_str!("../../../../skills/tsk-cli/topics/refine.md");
+const DISPATCH_MD: &str = include_str!("../../../../skills/tsk-cli/topics/dispatch.md");
 
 /// One `## <heading>` section of the skill body, through the line before the next `## `.
 pub fn section(heading: &str) -> Option<&'static str> {
@@ -44,18 +42,17 @@ pub fn section(heading: &str) -> Option<&'static str> {
 
 /// The text `tsk guide <topic>` prints, or `None` for a topic it does not know.
 pub fn topic(name: &str) -> Option<String> {
-    let (_, headings) = TOPICS.iter().find(|(topic, _)| *topic == name)?;
-    let sections: Vec<&str> = headings
-        .iter()
-        .map(|heading| {
-            section(heading)
-                .expect("every topic heading is in the skill")
-                .trim_end()
-        })
-        .collect();
+    let of_skill = |heading| section(heading).expect("the skill has every heading a topic prints");
+    let parts = match name {
+        "worker" => vec![of_skill("Workflow"), of_skill("Exit codes")],
+        "refine" => vec![REFINE_MD],
+        "dispatch" => vec![DISPATCH_MD, of_skill("Exit codes")],
+        _ => return None,
+    };
+    let parts: Vec<&str> = parts.into_iter().map(str::trim_end).collect();
     Some(format!(
-        "{}\n\nThe whole guide: `tsk guide`.\n",
-        sections.join("\n\n")
+        "{}\n\nThe rest of the guide: `tsk guide`.\n",
+        parts.join("\n\n")
     ))
 }
 

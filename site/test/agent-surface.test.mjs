@@ -21,6 +21,7 @@ import {
   stripFrontmatter,
   techArticleJsonLd,
   twinUrlForSlug,
+  withTopics,
 } from "../src/lib/agent-docs.mjs";
 
 const siteRoot = dirname(fileURLToPath(new URL("../package.json", import.meta.url)));
@@ -31,11 +32,14 @@ const distDir = join(siteRoot, "dist");
 const read = (path) => readFile(path, "utf8");
 
 const GENERATORS = ["site/src/lib/agent-docs.mjs", "site/scripts/sync-agents-page.mjs"];
+const TOPICS = ["skills/tsk-cli/topics/dispatch.md", "skills/tsk-cli/topics/refine.md"];
 const SKILL_OF = { agents: "skills/tsk-cli/SKILL.md", coordinator: "skills/tsk-coordinator/SKILL.md" };
 
-// A generated page's date, straight from git: the newest commit touching its skill or a generator.
+// A generated page's date, straight from git: the newest commit touching its skill, a topic the
+// page prints whole, or a generator.
 function generatedPageIso(slug) {
-  const result = spawnSync("git", ["log", "-1", "--format=%ct", "--", SKILL_OF[slug], ...GENERATORS], {
+  const sources = [SKILL_OF[slug], ...(slug === "agents" ? TOPICS : []), ...GENERATORS];
+  const result = spawnSync("git", ["log", "-1", "--format=%ct", "--", ...sources], {
     cwd: repoRoot,
     encoding: "utf8",
   });
@@ -409,11 +413,22 @@ test("agents_page_notice_plus_skill_body_matches_source", async () => {
   syncAgentsPage();
   const generated = await read(join(docsDir, "agents.md"));
   const skill = await read(join(repoRoot, "skills/tsk-cli/SKILL.md"));
-  const skillBody = stripFrontmatter(skill)
+  // The page has the whole topic where the skill has a short section that points at it.
+  const topics = await Promise.all(TOPICS.map((path) => read(join(repoRoot, path))));
+  const sections = stripFrontmatter(skill)
     .replace(/^# [^\n]+\n+/, "")
-    .replace(/\s+$/, "")
+    .split(/^(?=## )/m)
+    .map((section) => {
+      const heading = section.slice(0, section.indexOf("\n") + 1);
+      return topics.find((topic) => topic.startsWith(heading)) ?? section;
+    });
+  for (const topic of topics) assert.ok(sections.includes(topic), topic.slice(0, 40));
+  const skillBody = sections
+    .map((section) => section.trimEnd())
+    .join("\n\n")
     .replaceAll("https://gettsk.sh/docs/", "https://www.gettsk.sh/docs/");
   const body = stripFrontmatter(generated).replace(/\s+$/, "");
+  assert.doesNotMatch(body, /run `tsk guide (dispatch|refine)` first/i);
   assert.match(generated, /^title:\s*tsk for agents/m);
   assert.doesNotMatch(body, /^# /m);
   // The questions follow the workflow, so an agent reading the page meets the workflow first.
@@ -421,6 +436,18 @@ test("agents_page_notice_plus_skill_body_matches_source", async () => {
   assert.match(tail, /^## How do I share a to-do list with Claude Code or Codex between sessions\?$/m);
   assert.match(tail, /^## How do I track coding agents' work across projects\?$/m);
   assert.equal(body, `${NOTICE}\n\n${skillBody}\n\n${tail}`);
+});
+
+test("a_topic_the_skill_has_no_section_for_stops_the_build", () => {
+  const body = "# tsk\n\n## One\n\nShort.\n\n## Two\n\nTail.\n";
+  assert.equal(
+    withTopics(body, ["## One\n\nLong.\n"]),
+    "# tsk\n\n## One\n\nLong.\n\n## Two\n\nTail.\n",
+  );
+  assert.equal(withTopics(body, ["## Two\n\nLong.\n"]), "# tsk\n\n## One\n\nShort.\n\n## Two\n\nLong.");
+  for (const topic of ["## Three\n\nLong.\n", "Long.\n", "## On\n"]) {
+    assert.throws(() => withTopics(body, [topic]), /the skill has no section/);
+  }
 });
 
 // Agents load skills with a real YAML parser: one invalid frontmatter line drops the skill.
@@ -719,12 +746,12 @@ test("generated_pages_take_the_newest_date_across_skill_and_generators_other_pag
   const root = mkdtempSync(join(tmpdir(), "tsk-gen-dates-"));
   const siteDir = join(root, "site");
   const moduleUrl = new URL("../src/lib/agent-docs.mjs", import.meta.url).href;
-  const sources = [SKILL_OF.agents, SKILL_OF.coordinator, ...GENERATORS];
+  const sources = [SKILL_OF.agents, ...TOPICS, SKILL_OF.coordinator, ...GENERATORS];
   const old = "2026-01-01T00:00:00.000Z";
   const newest = "2026-06-01T00:00:00.000Z";
   const cliDate = "2026-02-01T00:00:00.000Z";
   try {
-    for (const winner of [SKILL_OF.agents, ...GENERATORS]) {
+    for (const winner of [SKILL_OF.agents, ...TOPICS, ...GENERATORS]) {
       mkdirSync(join(siteDir, "src"), { recursive: true });
       const dates = { "site/src/content/docs/docs/cli.md": cliDate };
       for (const path of sources) dates[path] = path === winner ? newest : old;
@@ -746,7 +773,8 @@ test("generated_pages_take_the_newest_date_across_skill_and_generators_other_pag
       assert.equal(seen.agents.updatedIso, newest, `agents with ${winner} newest`);
       assert.equal(seen.agents.sourcePath, SKILL_OF.agents);
       // The coordinator skill is old here, so its page follows a newer generator, never the agents skill.
-      assert.equal(seen.coordinator, winner === SKILL_OF.agents ? old : newest, `coordinator with ${winner} newest`);
+      const coordinator = GENERATORS.includes(winner) ? newest : old;
+      assert.equal(seen.coordinator, coordinator, `coordinator with ${winner} newest`);
       assert.equal(seen.cli.updatedIso, cliDate, `cli with ${winner} newest`);
       assert.equal(seen.cli.sourcePath, "site/src/content/docs/docs/cli.md");
     }
@@ -785,7 +813,7 @@ test("docs_dates_script_records_git_dates_keeps_the_file_without_git_and_strict_
   assert.equal(dates["site/src/content/docs/docs/cli.md"], newestCommitIso(join(docsDir, "cli.md")));
   assert.equal(dates["skills/tsk-cli/SKILL.md"], newestCommitIso(join(repoRoot, "skills/tsk-cli/SKILL.md")));
   assert.equal(dates["skills/tsk-coordinator/SKILL.md"], newestCommitIso(join(repoRoot, "skills/tsk-coordinator/SKILL.md")));
-  for (const path of GENERATORS) {
+  for (const path of [...TOPICS, ...GENERATORS]) {
     assert.equal(dates[path], newestCommitIso(join(repoRoot, path)), path);
   }
   // The Vercel build has no .git: the prebuild keeps the file CI uploaded.

@@ -404,6 +404,8 @@ pub(super) fn leftover(
             worktree.path.display()
         ))),
         LaunchStage::Creating | LaunchStage::Created => {
+            // Whoever noted that may have stopped before the launcher went.
+            retire_launcher(host, &note.launcher)?;
             // Opening a worktree that is open already answers with its workspace.
             let opened = host
                 .open_worktree(&note.project, &worktree.path, label)
@@ -421,8 +423,7 @@ pub(super) fn leftover(
                 claim
                     .leave(LaunchStage::Created)
                     .map_err(DispatchError::Host)?;
-                // Whatever may still open finds nothing to run.
-                host.remove_launcher(&note.launcher);
+                retire_launcher(host, &note.launcher)?;
                 Ok(Leftover::Worktree(record))
             }
         },
@@ -437,6 +438,22 @@ pub(super) fn leftover(
             }
         }
     }
+}
+
+/// Take away a launcher that never ran, so whatever may still open finds nothing to run. Refuses
+/// while it cannot: a second launch would run beside that one.
+fn retire_launcher(host: &mut impl DispatchHost, launcher: &str) -> Result<(), DispatchError> {
+    if host.launcher_unused(launcher) {
+        host.remove_launcher(launcher);
+        if host.launcher_unused(launcher) {
+            return Err(DispatchError::Host(
+                "could not remove the launcher of an interrupted launch, which may still start \
+                 its agent; check the launchers folder in the state directory"
+                    .into(),
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Before a cleanup of `id`: put a launch that was interrupted on its task, so the cleanup finds

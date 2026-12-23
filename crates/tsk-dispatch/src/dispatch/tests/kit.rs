@@ -125,8 +125,13 @@ pub(super) struct FakeHost {
     pub(super) claimed: Option<LaunchClaim>,
     /// Runs as a launcher is written.
     pub(super) on_launcher: Option<Box<dyn FnMut()>>,
-    /// The launcher of the interrupted launch never ran.
+    /// The launcher of the interrupted launch never ran. Removing it works, unless it is `stuck`.
     pub(super) launcher_unused: bool,
+    pub(super) launcher_stuck: bool,
+    /// Runs before a launcher is removed.
+    pub(super) on_remove_launcher: Option<Box<dyn FnMut()>>,
+    /// When the last listing of the agent's tabs, a slow one, was over.
+    pub(super) tabs_listed: Option<SystemTime>,
     /// The tabs Rex says carry the agent's name.
     pub(super) named_tabs: Vec<String>,
     /// What Rex answers when asked for an interrupted launch's tab; the noted one when unset.
@@ -206,6 +211,12 @@ impl DispatchHost for FakeHost {
     }
 
     fn tabs_named(&mut self, _: &str) -> Result<Vec<String>, String> {
+        // Until the clock has moved, however coarse it is: a time taken before is an earlier one.
+        let started = SystemTime::now();
+        while SystemTime::now() == started {
+            std::thread::yield_now();
+        }
+        self.tabs_listed = Some(SystemTime::now());
         Ok(self.named_tabs.clone())
     }
 
@@ -459,7 +470,11 @@ impl DispatchHost for FakeHost {
     }
 
     fn remove_launcher(&mut self, workspace_id: &str) {
+        if let Some(on_remove) = &mut self.on_remove_launcher {
+            on_remove();
+        }
         self.removed_launchers.push(workspace_id.into());
+        self.launcher_unused &= self.launcher_stuck;
     }
 
     fn long_paths_enabled(&mut self, _: &Path) -> Result<bool, String> {

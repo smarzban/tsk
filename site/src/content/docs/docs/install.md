@@ -109,6 +109,8 @@ In a terminal, bare `tsk setup` finds your installed agents and asks about each 
 
 To install for one agent, name it: `pi`, `omp`, `claude`, `cursor`, `grok`, `codex`, or `opencode`. Naming an agent installs `tsk-cli`. Add `--coordinator` for the other skill, or `--all` for both.
 
+When an installed skill is older than your `tsk`, the next command you run in a terminal says so once, and names the command that updates it. Commands with `--json`, in a script, or run by a dispatched agent never print it.
+
 Skill directories and options: [`tsk setup`](/docs/cli/#setup).
 
 ## First task
@@ -126,10 +128,10 @@ Give your agent the task number to work on it. [Board guide](/docs/board/).
 | Installed with | Upgrade |
 | --- | --- |
 | Installer | `tsk update` |
-| Homebrew | `brew update && brew upgrade tsk` |
+| Homebrew | `brew update && brew upgrade tsk`, then `tsk setup agents --yes --installed` for the agent skills |
 | Source | Pull and rebuild |
 
-`tsk update` runs the same checksum-verifying installer for the latest stable release. It ignores a `TSK_VERSION` in your shell and never moves to an older release. On a Homebrew copy it prints the `brew` command instead.
+`tsk update` runs the same checksum-verifying installer for the latest stable release. It ignores a `TSK_VERSION` in your shell and never moves to an older release. On a Homebrew copy it prints the two commands above instead.
 
 After it replaces the binary, `tsk update` refreshes what you already set up:
 

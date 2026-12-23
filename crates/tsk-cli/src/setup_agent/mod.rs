@@ -1,5 +1,6 @@
 //! Install the embedded agent skills into a host skills directory.
 
+mod notice;
 mod omp;
 mod probe;
 mod specs;
@@ -11,6 +12,7 @@ mod tests;
 use std::fmt;
 use std::path::PathBuf;
 
+pub use self::notice::outdated_skill_notice;
 pub use self::probe::{detect, detected_ids, detection_json, skill_states_text};
 pub use self::specs::{
     list_text, AgentStatus, BatchResult, InstallOutcome, Selection, SkillFileStatus, SkillState,

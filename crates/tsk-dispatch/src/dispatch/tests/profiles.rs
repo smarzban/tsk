@@ -32,7 +32,7 @@ fn a_dispatch_sends_the_projects_review_on_and_both_prompt_appends() {
     );
     assert!(
         prompt.ends_with(&format!(
-            "the person who reviews it does.\n\nProject rule for T{}.\n\nProfile rule.",
+            "read the task before you retry.\n\nProject rule for T{}.\n\nProfile rule.",
             result.number
         )),
         "{prompt}"

@@ -224,9 +224,9 @@ These are usage errors (exit 2):
 - `--status`, `--needs-you`, `--in-motion`, or `--on` with a status filter they cannot meet, or `--needs-you` with `--in-motion`
 - a task address with a scope, filter, or arrange flag
 - `--count` with `--summary`, or either with a task, `--limit`, `--offset`, `--compact`, `--fields`, or `--format tsv`
-- a value flag given twice, or an unknown task address
+- a value flag given twice, or a word that is not a task address
 
-**Refusals:** `unknown-project` (exit 1) when `-p <name>` is ambiguous. Bad flags and an unknown task address are usage errors, exit 2 ([exit contract](#exit-contract)).
+**Refusals:** `unknown-task` when a task is not on the board, and `unknown-project` when `-p <name>` is ambiguous, both exit 1. Bad flags are usage errors, exit 2 ([exit contract](#exit-contract)).
 
 ```sh
 tsk list --all --thread release --json
@@ -238,9 +238,9 @@ These flags cut what a read costs an agent. Plain `--json` output stays as descr
 
 | Flag | Prints |
 | --- | --- |
-| `--compact` | With `--json`: leaves out ids, `assignee_kind` (except for a named person other than `you`), `null` values, empty lists, and zero step counts. A task in full also drops its paper trail and closed records, and adds `activity_count`, `past_blocks_count`, and `past_reviews_count` |
-| `--fields <keys>` | With `--json`: only these keys, comma-separated, such as `number,title,status` |
-| `--include <parts>` | With a task and `--json`: adds parts back. `last-closed`, `history` (or `history:<n>`, the newest `n`), `past`, `argv`, `ids` |
+| `--compact` | With `--json`: leaves out ids and [whatever says nothing](#what-compact-leaves-out) |
+| `--fields <keys>` | With `--json`: only these keys, comma-separated, such as `number,title,status`. `block.why` keeps one key inside `block`, `review`, `last_closed`, or `dispatch` |
+| `--include <parts>` | With a task and `--json`: adds parts back. `last-closed`, `history` (or `history:<n>`, the newest `n`), `past`, `dispatch`, `argv`, `ids` |
 | `--format tsv` | One tab-separated line per task: `T<n>`, status, project, thread, assignee, title. An empty value reads `-` |
 | `--count` | Only the number of matching tasks |
 | `--summary` | Only the counts per status and how many need you. With `--json`: `total`, `needs_you`, and `by_status` |
@@ -255,6 +255,24 @@ tsk list --all --summary
 ```text
 89 tasks · 3 need you · 76 open · 5 ready · 3 started · 2 blocked · 3 review
 ```
+
+A key inside an object prints inside it, and a row without that object leaves it out:
+
+```sh
+tsk list --all --needs-you --json --fields number,block.why,review.done
+```
+
+```json
+[{"block":{"why":"Which timeout?"},"number":12},{"number":205,"review":{"done":"Fixed the login timeout"}}]
+```
+
+#### What compact leaves out
+
+- `null` values, empty lists, zero step counts, and an `answered` or `edited` that is `false`.
+- `assignee_kind`, except for a named person other than `you`.
+- In a task in full, the paper trail and closed records. `activity_count`, `past_blocks_count`, and `past_reviews_count` say how many there are.
+- In `dispatch`, everything but `host`, `session`, `worktree`, `branch`, `base`, and `cleaned`. `--include dispatch` adds the rest except the launch command, which is `argv`.
+- In `last_closed`, who it waited on, when it was asked, and when and by whom it was closed. `by` still says who asked.
 
 ### Text output
 
@@ -407,11 +425,11 @@ These are usage errors (exit 2), printed before any wait:
 
 - no `--once`
 - `--count`, `--summary`, `--format`, `--limit`, `--offset`, `--group`, `--sort`, `--include`, `--deleted`, or `--since`
-- `--immediate` with a task address and no filter, or an unknown task address
+- `--immediate` with a task address and no filter
 - a `--timeout` or `--interval-ms` out of range, or an unknown `--fields` key
 - any flag combination `list` refuses
 
-**Refusals:** `unknown-project` (exit 1) when `-p <name>` is ambiguous, as for `list`. A store that cannot be read exits 3.
+**Refusals:** `unknown-task` and `unknown-project`, exit 1, as for `list`. A store that cannot be read exits 3.
 
 ## status
 
@@ -1019,7 +1037,7 @@ tsk setup claude --all
 
 ## update
 
-Installs the latest stable release over a copy the installer put there, then refreshes a registered Herdr plugin, bound Rex keys, and outdated agent skills. It refreshes only the skills already installed and never adds one. When Herdr or Rex is installed but not set up, it offers setup. A Homebrew copy prints `brew update && brew upgrade tsk` instead. Reopen a running board afterwards. [Upgrade](/docs/install/#upgrade).
+Installs the latest stable release over a copy the installer put there, then refreshes a registered Herdr plugin, bound Rex keys, and outdated agent skills. It refreshes only the skills already installed and never adds one. When Herdr or Rex is installed but not set up, it offers setup. A Homebrew copy prints the `brew` command instead, and the one that updates the agent skills. Reopen a running board afterwards. [Upgrade](/docs/install/#upgrade).
 
 ```text
 tsk update
@@ -1033,7 +1051,7 @@ tsk update
 
 ## guide
 
-Prints the [agent skill](/docs/agents/), the workflow `tsk setup` installs, without its frontmatter. A topic prints only its part.
+Prints the [agent skill](/docs/agents/), the workflow `tsk setup` installs, without its frontmatter. A topic prints one part. `refine` and `dispatch` say more than the skill, which keeps only their rules.
 
 ```text
 tsk guide [worker | refine | dispatch]
@@ -1089,7 +1107,7 @@ A refusal prints `tsk <command>: <code>: <message>` on stderr, such as `tsk stat
 | Command | Refusal codes |
 | --- | --- |
 | `add` | `empty-title`, `invalid-title`, `unknown-project`, `project-archived`, `unknown-base`, `invalid-due`, `invalid-after`, `empty-step-text`, `invalid-step-text`; in a plan also `invalid-item`, `invalid-ref`, `invalid-thread`, `invalid-assignee` |
-| `list`, `watch` | `unknown-project` |
+| `list`, `watch` | `unknown-task`, `unknown-project` |
 | `status` | `unknown-task`, `soft-deleted-task`, `text-too-long`, `invalid-blocker`; with `--artifact` also `invalid-artifact`, `artifact-too-long` |
 | `status … started` | `after-not-done`, `agent-gone`, `would-dispatch` (several tasks, or `--reply`); with `--reply` also `not-blocked`, `empty-reply`; and the `dispatch` codes `already-dispatched`, `other-host`, `needs-git-project`, `unknown-agent`, `agent-config`, `unknown-base`, `no-default-base`, `host-failed`, `unsafe-state-dir`; on Windows `unsupported-platform` |
 | `status … done --clean` | The `clean` codes except `not-dispatched` and `already-cleaned` |
