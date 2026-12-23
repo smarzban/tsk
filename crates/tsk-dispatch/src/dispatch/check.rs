@@ -52,28 +52,33 @@ impl EligibleDispatch {
     /// check, judged from its history rather than the value: blocking and unblocking again
     /// counts. History rewritten under the snapshot (an undo) counts too.
     pub fn status_touched_since(&self, current: &Task) -> bool {
-        use crate::domain::TaskEventKind as Kind;
-        let before = &self.task.history;
-        let Some(added) = current
-            .history
-            .get(before.len()..)
-            .filter(|_| current.history.starts_with(before))
-        else {
-            return true;
-        };
-        added.iter().any(|event| {
-            matches!(
-                event.kind,
-                Kind::StatusSet
-                    | Kind::Completed
-                    | Kind::Reopened
-                    | Kind::SoftDeleted
-                    | Kind::Restored
-                    | Kind::Archived
-                    | Kind::Unarchived
-            )
-        })
+        status_touched(&self.task, current)
     }
+}
+
+/// [`EligibleDispatch::status_touched_since`], from `before` to `current` of one task.
+pub(super) fn status_touched(before: &Task, current: &Task) -> bool {
+    use crate::domain::TaskEventKind as Kind;
+    let before = &before.history;
+    let Some(added) = current
+        .history
+        .get(before.len()..)
+        .filter(|_| current.history.starts_with(before))
+    else {
+        return true;
+    };
+    added.iter().any(|event| {
+        matches!(
+            event.kind,
+            Kind::StatusSet
+                | Kind::Completed
+                | Kind::Reopened
+                | Kind::SoftDeleted
+                | Kind::Restored
+                | Kind::Archived
+                | Kind::Unarchived
+        )
+    })
 }
 
 /// Every refusal a dispatch can give before any worktree or workspace exists. The only host

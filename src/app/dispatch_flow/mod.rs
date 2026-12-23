@@ -75,17 +75,13 @@ pub(in crate::app) fn save_releasing(
             .then_some(dispatch::NO_LAUNCH_DISPATCH_RUNNING),
         host,
     )?;
-    let (mut settled, launches, batch) =
+    let (mut outcomes, launches, batch) =
         dispatch::begin_released_launches(domain, store.path(), host_kind, host);
     let inline = batch.all_landed();
     if inline {
-        settled.extend(dispatch::land_released(
-            domain,
-            &launches,
-            batch.take_landed(),
-        ));
+        outcomes.extend(dispatch::pair_landed(&launches, batch.take_landed()));
     }
-    released.extend(dispatch::save_released(store, domain, settled));
+    released.extend(dispatch::save_released(store, domain, outcomes));
     if !inline {
         released.extend(launches.iter().map(|launch| dispatch::Released {
             number: launch.number,
@@ -110,12 +106,8 @@ pub(in crate::app) fn land_released_run(
 ) {
     let landed = run.batch.take_landed();
     if !landed.is_empty() {
-        // Best effort: a store that cannot be read fails the save below, which reports it.
-        if let Ok(disk) = store.load() {
-            domain.merge_tasks_from_disk(&disk);
-        }
-        let recorded = dispatch::land_released(domain, &run.released, landed);
-        let saved = dispatch::save_released(store, domain, recorded);
+        let outcomes = dispatch::pair_landed(&run.released, landed);
+        let saved = dispatch::save_released(store, domain, outcomes);
         model.sync_from_domain(domain);
         // On the board that owns input, as every landing: a focused preview shows it there.
         if let Some(note) = report_released(&saved, name_agent) {

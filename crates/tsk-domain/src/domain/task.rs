@@ -2400,6 +2400,23 @@ impl DomainState {
         Ok(())
     }
 
+    /// Record a dispatch on a task someone changed while its agent launched, status untouched.
+    /// The launch is not their action: undo entries that expected the revision before it follow
+    /// it, so undo still reverses what they did, and a delete stays out of trash.
+    pub fn record_dispatch_keeping_undo(
+        &mut self,
+        id: Uuid,
+        dispatch: Dispatch,
+    ) -> Result<(), DomainError> {
+        let before = self.task_mut(id)?.revision;
+        self.record_dispatch_with_status(id, dispatch, false)?;
+        let after = self.task_mut(id)?.revision;
+        for entry in &mut self.undo_stack {
+            entry.retarget(id, before, after);
+        }
+        Ok(())
+    }
+
     /// Make a start that dispatched undoable: call right after the launch is recorded. Undo
     /// restores `previous` only; the agent keeps running and the record stays.
     pub fn push_start_undo(&mut self, id: Uuid, previous: HumanStatus) -> Result<(), DomainError> {

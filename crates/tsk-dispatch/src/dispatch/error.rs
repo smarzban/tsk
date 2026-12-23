@@ -1,8 +1,8 @@
 //! Dispatch result, naming, error types, and user-facing refusal messages.
 
-use crate::domain::{AgentHost, Dispatch};
+use crate::domain::{AgentHost, Dispatch, HumanStatus};
 
-use super::{launch::LaunchUndo, route::other_host};
+use super::{launch::LaunchUndo, record::KeptState, route::other_host};
 
 pub const NO_ASSIGNEE: &str = "no agent assigned, use tsk edit T<n> --assignee <name>";
 /// The board's wording of the same refusal: there `@` assigns, and with no profile it opens nothing.
@@ -26,6 +26,10 @@ pub struct DispatchResult {
     pub naming: Option<AgentNaming>,
     /// What to take back when the record cannot be saved.
     pub undo: LaunchUndo,
+    /// The task's status once the launch was recorded.
+    pub status: HumanStatus,
+    /// What someone made of the task while its agent launched, which stayed.
+    pub kept: Option<KeptState>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

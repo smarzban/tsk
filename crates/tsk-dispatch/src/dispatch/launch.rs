@@ -676,26 +676,20 @@ pub fn launch_bulk_job(
     launch_with_host(job, None, host)
 }
 
-/// Record a launch on its task: the dispatch record and `started`, in one domain change.
+/// Record a launch on its task: the dispatch record and `started`, in one domain change. This is
+/// for a state nobody else writes; a saved board records through [`super::record_launch`].
 pub fn commit_launch(
     state: &mut DomainState,
     eligible: EligibleDispatch,
     launched: Launched,
 ) -> Result<DispatchResult, DispatchError> {
-    commit_launch_with_status(state, eligible, launched, true)
-}
-
-/// [`commit_launch`], starting the task only when `start` is set.
-pub fn commit_launch_with_status(
-    state: &mut DomainState,
-    eligible: EligibleDispatch,
-    launched: Launched,
-    start: bool,
-) -> Result<DispatchResult, DispatchError> {
+    let id = eligible.id;
     state
-        .record_dispatch_with_status(eligible.id, launched.record.clone(), start)
+        .record_dispatch(id, launched.record.clone())
         .map_err(|error| DispatchError::Store(error.to_string()))?;
-    Ok(launch_result(eligible, launched))
+    let mut result = launch_result(eligible, launched);
+    result.status = state.get(id).map_or(result.status, |task| task.status);
+    Ok(result)
 }
 
 /// What a launch produced, recorded on its task or not.
@@ -703,10 +697,12 @@ pub(super) fn launch_result(eligible: EligibleDispatch, launched: Launched) -> D
     DispatchResult {
         warning: launched.warning,
         number: eligible.number,
-        title: eligible.task.title,
         naming: launched.naming,
         assignee: eligible.assignee,
+        title: eligible.task.title,
         record: launched.record,
         undo: launched.undo,
+        status: eligible.task.status,
+        kept: None,
     }
 }

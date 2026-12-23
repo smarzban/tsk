@@ -332,6 +332,43 @@ fn settle_saved_launch(
     }
 }
 
+/// Record one landed launch on `domain`, by the rule every launch follows
+/// ([`dispatch::record_launch`]), and note on `run` how it went. Its save is still to come.
+fn record_landed(
+    domain: &mut DomainState,
+    run: &mut crate::ui::board::BulkDispatchRun,
+    job: dispatch::EligibleDispatch,
+    launch: dispatch::Launched,
+) {
+    let identifier = format!("T{}", job.number);
+    let task_id = job.id;
+    run.warnings.extend(launch.warning.clone());
+    let result = match dispatch::record_launch(domain, job, launch, true) {
+        Ok(result) => result,
+        Err((launch, reason)) => {
+            let worktree = launch.record.worktree;
+            run.failed
+                .push((identifier, format!("launched in {worktree}, but {reason}")));
+            return;
+        }
+    };
+    // The cursor task's start is undoable, in the same save as its record.
+    let moved_from = run.single.as_ref().and_then(|single| single.previous);
+    if let Some(previous) = moved_from.filter(|_| result.kept.is_none()) {
+        if let Err(error) = domain.push_start_undo(task_id, previous) {
+            run.warnings.push(error.to_string());
+        }
+    }
+    run.pending.push(crate::ui::board::PendingLaunch {
+        task_id,
+        identifier,
+        assignee: result.assignee,
+        record: result.record,
+        naming: result.naming,
+        kept_status: result.kept.map(|kept| kept.word().to_string()),
+    });
+}
+
 /// Record the bulk launches that landed, one save per poll, like a single dispatch: the record
 /// and `started`. Polled every board-loop iteration, wherever the batch was started: the outer
 /// board and its project preview share it, so navigation never drops it.
@@ -374,78 +411,37 @@ pub fn land_bulk_dispatch_with_host(
                 .push((pending.identifier, pending.record.session));
         }
     }
-    let landed = run.batch.take_landed();
-    if !landed.is_empty() {
-        // Best effort: a store that cannot be read fails the save below, into recovery.
-        if let Ok(disk) = store.load() {
-            domain.merge_tasks_from_disk(&disk);
+    let mut launched = Vec::new();
+    for (job, outcome) in run.batch.take_landed() {
+        match outcome {
+            Ok(launch) => launched.push((job, launch)),
+            Err(error) => run
+                .failed
+                .push((format!("T{}", job.number), error.to_string())),
         }
-        let baseline = domain.clone();
-        for (job, outcome) in landed {
-            let identifier = format!("T{}", job.number);
-            let launched = match outcome {
-                Ok(launched) => launched,
-                Err(error) => {
-                    run.failed.push((identifier, error.to_string()));
-                    continue;
-                }
-            };
-            let worktree = launched.record.worktree.clone();
-            run.warnings.extend(launched.warning.clone());
-            let kept_status = match domain.get(job.id) {
-                None => {
-                    run.failed.push((
-                        identifier,
-                        format!("launched in {worktree}, but the task is gone"),
-                    ));
-                    continue;
-                }
-                // A relaunch replaces the record it was checked against, and only that one.
-                Some(task) if task.dispatch.as_ref() != job.checked_dispatch() => {
-                    run.failed.push((
-                        identifier,
-                        format!(
-                            "launched in {worktree}, but it was dispatched elsewhere meanwhile"
-                        ),
-                    ));
-                    continue;
-                }
-                Some(task) if task.soft_deleted => Some("deleted"),
-                Some(task) if task.archived => Some("archived"),
-                Some(task) if job.status_touched_since(task) => {
-                    Some(crate::cli::presenter::status_name(task.status))
-                }
-                Some(_) => None,
-            };
-            let task_id = job.id;
-            let moved_from = run
-                .single
-                .as_ref()
-                .and_then(|single| single.previous)
-                .filter(|_| kept_status.is_none());
-            match dispatch::commit_launch_with_status(domain, job, launched, kept_status.is_none())
-            {
-                Ok(result) => {
-                    // The cursor task's start is undoable, in the same save as its record.
-                    if let Some(previous) = moved_from {
-                        if let Err(error) = domain.push_start_undo(task_id, previous) {
-                            run.warnings.push(error.to_string());
-                        }
-                    }
-                    run.pending.push(crate::ui::board::PendingLaunch {
-                        task_id,
-                        identifier,
-                        assignee: result.assignee,
-                        record: result.record,
-                        naming: result.naming,
-                        kept_status: kept_status.map(str::to_string),
-                    });
-                }
-                Err(error) => run.failed.push((identifier, error.to_string())),
+    }
+    if !launched.is_empty() {
+        let mut baseline = domain.clone();
+        let ((), saved) = dispatch::save_recording(store, domain, launched, |domain, launched| {
+            for (job, launch) in launched {
+                record_landed(domain, &mut run, job, launch);
             }
-        }
-        if !run.pending.is_empty() {
-            if let Err(error) = store.reload_merge_save(domain) {
+        });
+        match saved {
+            Ok(()) => {
+                model.sync_from_domain(domain);
+                for pending in std::mem::take(&mut run.pending) {
+                    settle_saved_launch(&mut run, pending, name_agent);
+                }
+                record_notice_dismissals_without_blocking_persist(store, domain);
+            }
+            // Nothing on this board waits for that save: the refresh catches up on its own.
+            Err(_) if run.pending.is_empty() => *domain = baseline,
+            Err(error) => {
+                // Best effort: Cancel goes back to the board as it is on disk, without these.
+                if let Ok(disk) = store.load() {
+                    baseline.merge_tasks_from_disk(&disk);
+                }
                 let working = std::mem::take(domain);
                 save_recovery.fail(baseline, working, error.to_string());
                 // No board's form or draft caused this save, so none owns its recovery: the
@@ -457,11 +453,6 @@ pub fn land_bulk_dispatch_with_host(
                 model.begin_bulk_dispatch(run);
                 return Ok(());
             }
-            model.sync_from_domain(domain);
-            for pending in std::mem::take(&mut run.pending) {
-                settle_saved_launch(&mut run, pending, name_agent);
-            }
-            record_notice_dismissals_without_blocking_persist(store, domain);
         }
     }
     let message = run.message();

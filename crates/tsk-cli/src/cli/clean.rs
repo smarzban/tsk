@@ -17,8 +17,8 @@ pub fn run(target: TaskAddress, state_dir: Option<PathBuf>) -> Result<CleanupRes
     )
 }
 
-/// Clean one dispatch, saving its marker only after host cleanup succeeds.
-///
+/// Clean one dispatch, saving its marker only after host cleanup succeeds. A removal takes up to
+/// minutes, so the marker goes on the task as it is by then ([`dispatch::save_cleaned`]).
 pub fn run_with_host(
     target: TaskAddress,
     state_dir: Option<PathBuf>,
@@ -31,9 +31,9 @@ pub fn run_with_host(
         .load()
         .map_err(|error| CleanupError::Store(error.to_string()))?;
     let id = common::find_task_id(&state, target).ok_or(CleanupError::UnknownTask)?;
-    let result = dispatch::clean_with_host(&mut state, id, host_kind, host)?;
-    store
-        .reload_merge_save(&mut state)
+    let plan = dispatch::cleanup_plan(&state, id, dispatch::CleanupRefs::Fetch)?;
+    let result = dispatch::clean_planned_with_host(&plan, host_kind, host)?;
+    dispatch::save_cleaned(&store, &mut state, id, &plan.record, result.outcome())
         .map_err(|error| CleanupError::Store(error.to_string()))?;
     Ok(result)
 }

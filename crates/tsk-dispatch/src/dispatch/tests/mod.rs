@@ -7,6 +7,7 @@ mod launch;
 mod names;
 mod pr;
 mod profiles;
+mod record;
 mod relaunch;
 mod replies;
 mod review;

@@ -110,6 +110,10 @@ pub(super) struct FakeHost {
     pub(super) branch_kept: Option<BranchRetentionReason>,
     /// A whole-store restore of this document lands in this store as a pane command runs.
     pub(super) restore_on_run: Option<(PathBuf, Vec<u8>)>,
+    /// What another process does as each pane command runs, given its number from 1.
+    pub(super) on_run: Option<Box<dyn FnMut(usize)>>,
+    /// Runs as the host is asked whether a pane has an agent.
+    pub(super) on_agent_check: Option<Box<dyn FnMut()>>,
     /// Launch as a session's command, as Rex does: what opening the session returns.
     pub(super) command_session: Option<Result<(String, String), String>>,
     /// What `reusable_pane` returns for a relaunch; falls back to `agent_pane` when `None`.
@@ -471,6 +475,9 @@ impl DispatchHost for FakeHost {
 
     fn run_in_pane(&mut self, pane: &str, command: &str) -> Result<(), String> {
         self.runs.push((pane.into(), command.into()));
+        if let Some(on_run) = &mut self.on_run {
+            on_run(self.runs.len());
+        }
         if let Some((dir, document)) = self.restore_on_run.take() {
             crate::store::TaskStore::new(dir)
                 .restore_document(&document, SystemTime::now())
@@ -485,6 +492,9 @@ impl DispatchHost for FakeHost {
 
     fn pane_has_agent(&mut self, _: &str) -> Result<bool, String> {
         self.agent_checks += 1;
+        if let Some(on_check) = &mut self.on_agent_check {
+            on_check();
+        }
         self.pane_agent.ok_or_else(|| "herdr unreachable".into())
     }
 }
