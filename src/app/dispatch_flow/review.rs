@@ -41,7 +41,7 @@ pub(in crate::app) fn launch_reviewer_from_board(
         model.input_target_mut().set_message("select a task first");
         return Ok(());
     };
-    let Some(baseline) = load_baseline(store, domain, model)? else {
+    let Some(baseline) = load_baseline(store, domain, model) else {
         return Ok(());
     };
     let Some(task) = baseline.get(target) else {

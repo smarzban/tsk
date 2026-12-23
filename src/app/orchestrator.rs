@@ -110,6 +110,11 @@ pub(in crate::app) fn handle_board_intent_in(
     )
 }
 
+/// The reply is saved, but the store stopped reading before its start: say which half happened.
+fn refuse_start_after_reply(model: &mut BoardModel) {
+    model.set_message("reply saved · not started: can't read the task store");
+}
+
 /// `o` on the selected artifact, or a click on one: open its target. Nothing is saved, and a
 /// refusal takes the status row.
 fn open_artifact(model: &mut BoardModel, intent: &BoardIntent, opener: &Opener) {
@@ -254,7 +259,7 @@ pub(in crate::app) fn handle_board_intent_with_host(
     let baseline = if save_recovery.is_pending() || !board_intent_may_persist(model, &intent) {
         DomainState::new()
     } else {
-        match load_baseline(store, domain, model)? {
+        match load_baseline(store, domain, model) {
             Some(baseline) => baseline,
             None => return Ok(false),
         }
@@ -702,7 +707,8 @@ pub(in crate::app) fn handle_board_intent_with_host(
                 // Only a resumed start lands here: its agent turned out to be running, or
                 // dispatch cannot work here. The start sends the closed record's replies.
                 dispatch::StartRoute::Plain | dispatch::StartRoute::NoLaunch { .. } => {
-                    let Some(baseline) = load_baseline(store, domain, model)? else {
+                    let Some(baseline) = load_baseline(store, domain, model) else {
+                        refuse_start_after_reply(model);
                         return Ok(false);
                     };
                     let started = start_plain_and_save(
@@ -724,7 +730,8 @@ pub(in crate::app) fn handle_board_intent_with_host(
                 }
                 dispatch::StartRoute::Dispatch => {
                     // The launch lands on a fresh read; an unreadable store refuses it here.
-                    if load_baseline(store, domain, model)?.is_none() {
+                    if load_baseline(store, domain, model).is_none() {
+                        refuse_start_after_reply(model);
                         return Ok(false);
                     }
                     run_board_dispatch(

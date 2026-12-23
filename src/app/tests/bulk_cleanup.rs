@@ -629,6 +629,37 @@ fn done_on_a_task_whose_worktree_is_gone_closes_its_workspace() {
     assert!(task.dispatch.as_ref().unwrap().cleaned);
 }
 
+/// Approving a review whose worktree was deleted by hand reads the store before it records that:
+/// one it cannot read leaves the task as it was, here as on disk.
+#[test]
+fn approving_with_an_unreadable_store_changes_nothing() {
+    let mut board = marked_board("gone-unreadable");
+    cursor_on_clean(&mut board);
+    let id = board.ids[0];
+    let before = board.domain.get(id).expect("task").clone();
+    let mut host = host();
+    host.missing = HashSet::from(["/tmp/tsk-bulk-clean".to_string()]);
+    std::fs::write(board.store.state_file(), "{").expect("break the store");
+    crate::app::dispatch_flow::start::finish_approval(
+        &board.store,
+        &mut board.domain,
+        &mut board.model,
+        &mut SaveRecovery::new(),
+        id,
+        false,
+        HostKind::Herdr,
+        &mut host,
+        &mut |_| {},
+    )
+    .expect("the board stays open");
+    assert_eq!(board.domain.get(id), Some(&before));
+    assert!(host.closed.is_empty(), "its workspace stays");
+    assert_eq!(
+        board.model.message(),
+        Some("can't read the task store: broken JSON at line 1 · nothing changed")
+    );
+}
+
 /// A workspace already closed is never closed again, and one Herdr refuses to close
 /// stays open with the reason on the status row: the task is done either way.
 #[test]

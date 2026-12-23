@@ -255,7 +255,7 @@ impl BoardSession {
             let mut pending = self.pending_event.take();
             take_pending_after_paint(&mut pending, || self.paint(terminal))?.expect("pending event")
         } else {
-            let watch_before = self.store_watch;
+            let merged_before = self.store_watch.merged();
             let autoscroll = self.drag_gesture.has_autoscroll();
             let capture_rows = self.wants_rows();
             let Self {
@@ -299,7 +299,7 @@ impl BoardSession {
             if painted {
                 self.keep_rows_for_the_drag();
             }
-            if self.store_watch != watch_before {
+            if self.store_watch.merged() != merged_before {
                 // A merge from disk landed after the paint.
                 self.mark_dirty();
             }
@@ -719,6 +719,7 @@ mod tests {
     use super::super::tests::NoCursorReplyBackend;
     use super::*;
     use crate::domain::{ProvenanceOrigin, TaskScope};
+    use crate::ui::board::BoardInputMode;
     use crate::ui::mouse::enable_terminal_input_on;
     use crate::worker_hub::WorkerEvent;
 
@@ -1499,6 +1500,299 @@ mod tests {
             h.drag(start, Position::new(start.x + 40, start.y + 4), 0),
             "alpha\n- check\nbeta\n- check\ngamma"
         );
+    }
+
+    impl Harness {
+        fn ctrl(&mut self, letter: char) {
+            self.send(Event::Key(KeyEvent::new(
+                KeyCode::Char(letter),
+                KeyModifiers::CONTROL,
+            )));
+        }
+
+        fn save_edit(&mut self) {
+            self.send(Event::Key(KeyEvent::new(
+                KeyCode::Enter,
+                KeyModifiers::SHIFT,
+            )));
+        }
+
+        fn type_text(&mut self, text: &str) {
+            for letter in text.chars() {
+                self.press(KeyCode::Char(letter));
+            }
+        }
+
+        fn screen(&self) -> String {
+            self.rows().join("\n")
+        }
+    }
+
+    /// Whatever has the keys, the board says the store cannot be read: no surface hides it.
+    #[test]
+    fn every_surface_shows_that_the_store_cannot_be_read() {
+        const TROUBLE: &str = "can't read the task store: broken JSON at line 1 · nothing changed";
+        type Keys = (&'static str, fn(&mut Harness));
+        let surfaces: Vec<Keys> = vec![
+            ("board", |_| {}),
+            ("marks", |h| h.press(KeyCode::Char(' '))),
+            ("quick add", |h| {
+                h.press(KeyCode::Char('+'));
+                h.type_text("draft");
+            }),
+            ("wrapped quick add", |h| {
+                h.press(KeyCode::Char('+'));
+                h.type_text(&"a title long enough to wrap onto more rows ".repeat(4));
+            }),
+            ("expanded quick add", |h| {
+                h.press(KeyCode::Char('+'));
+                h.type_text("draft");
+                h.press(KeyCode::Tab);
+            }),
+            ("search", |h| {
+                h.press(KeyCode::Char('/'));
+                h.type_text("copy");
+            }),
+            // The palette types on the status row itself: the line is back when it closes.
+            ("closed palette", |h| {
+                h.press(KeyCode::Char(':'));
+                h.press(KeyCode::Esc);
+            }),
+            ("help", |h| h.press(KeyCode::Char('?'))),
+            ("project picker", |h| h.press(KeyCode::Char('p'))),
+            ("project title", |h| {
+                h.press(KeyCode::Char('p'));
+                h.ctrl('e');
+            }),
+            ("filter picker", |h| h.press(KeyCode::Char('t'))),
+            ("block card", |h| h.ctrl('b')),
+            ("assignee picker", |h| h.press(KeyCode::Char('@'))),
+            ("page", |h| h.press(KeyCode::Enter)),
+            ("title edit", |h| {
+                h.press(KeyCode::Enter);
+                h.ctrl('e');
+            }),
+        ];
+        let mut hidden = Vec::new();
+        for (width, height) in [(80, 24), (62, 30), (140, 40)] {
+            for (name, open) in &surfaces {
+                let mut h = Harness::new("trouble", &TITLES);
+                h.resize(width, height);
+                open(&mut h);
+                h.session.model.set_store_trouble(Some(TROUBLE.into()));
+                h.step();
+                if !h
+                    .screen()
+                    .contains("can't read the task store: broken JSON")
+                {
+                    hidden.push(format!("{name} at {width}x{height}\n{}", h.screen()));
+                }
+                h.session.model.set_store_trouble(None);
+                h.step();
+                assert!(!h.screen().contains("can't read"), "{name}: it clears");
+            }
+            // Every stop of the page's edit walk, and what Enter opens there.
+            let mut modes = Vec::new();
+            let mut check = |h: &mut Harness| {
+                let mode = h.session.model.input_mode();
+                if modes.contains(&mode) {
+                    return;
+                }
+                modes.push(mode);
+                h.session.model.set_store_trouble(Some(TROUBLE.into()));
+                h.step();
+                if !h
+                    .screen()
+                    .contains("can't read the task store: broken JSON")
+                {
+                    hidden.push(format!("{mode:?} at {width}x{height}\n{}", h.screen()));
+                }
+                h.session.model.set_store_trouble(None);
+            };
+            for stops in 0..11 {
+                let mut h = Harness::page("trouble-edit", "notes", width, height);
+                h.ctrl('e');
+                for _ in 0..stops {
+                    h.press(KeyCode::Tab);
+                }
+                check(&mut h);
+                h.press(KeyCode::Enter);
+                check(&mut h);
+            }
+            for mode in [
+                BoardInputMode::EditTitle,
+                BoardInputMode::EditNotes,
+                BoardInputMode::EditThread,
+                BoardInputMode::EditDue,
+                BoardInputMode::EditScope,
+                BoardInputMode::EditAssignee,
+                BoardInputMode::EditStep,
+            ] {
+                assert!(modes.contains(&mode), "{mode:?} was not reached: {modes:?}");
+            }
+        }
+        assert!(hidden.is_empty(), "hidden on:\n{}", hidden.join("\n\n"));
+    }
+
+    /// What can happen to the store file under an open board, and the line that says so.
+    fn store_faults() -> Vec<(&'static str, fn(&std::path::Path), &'static str)> {
+        fn rewrite(file: &std::path::Path, change: impl Fn(&str) -> String) {
+            let text = std::fs::read_to_string(file).expect("read");
+            std::fs::write(file, change(&text)).expect("write");
+        }
+        #[allow(unused_mut)]
+        let mut faults: Vec<(&'static str, fn(&std::path::Path), &'static str)> = vec![
+            (
+                "torn",
+                |file| rewrite(file, |text| text[..text.len() / 2].to_string()),
+                "can't read the task store: broken JSON at line",
+            ),
+            (
+                "newer",
+                |file| {
+                    rewrite(file, |text| {
+                        let version = crate::domain::STORE_FORMAT_VERSION;
+                        let old = format!("\"format_version\": {version}");
+                        assert!(text.contains(&old), "{text}");
+                        text.replacen(&old, "\"format_version\": 9999", 1)
+                    })
+                },
+                "the task store was written by a newer tsk · quit and reopen the board",
+            ),
+        ];
+        // Taking the read permission away changes neither the file's size nor its time.
+        #[cfg(unix)]
+        faults.push((
+            "unreadable",
+            |file| {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o000))
+                    .expect("chmod");
+            },
+            "can't read the task store: Permission denied",
+        ));
+        faults
+    }
+
+    /// Put the store file back as it was.
+    fn mend(file: &std::path::Path, bytes: &[u8]) {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o600)).expect("chmod");
+            if std::fs::read(file).expect("read") == bytes {
+                return;
+            }
+        }
+        std::fs::write(file, bytes).expect("mend");
+    }
+
+    /// A key that saves while the store cannot be read refuses on the status row: the board and
+    /// the open draft stay. Once the store reads again the line goes, and the same key saves.
+    #[test]
+    fn a_store_that_cannot_be_read_never_closes_the_board_or_drops_a_draft() {
+        for (fault, break_store, line) in store_faults() {
+            // The quick-add line.
+            let mut h = Harness::new(&format!("draft-{fault}"), &["first"]);
+            let file = h.dir.join("tsk.json");
+            h.press(KeyCode::Char('+'));
+            h.type_text("kept draft");
+            let bytes = std::fs::read(&file).expect("store");
+            break_store(&file);
+            h.press(KeyCode::Enter);
+            assert!(h.screen().contains(line), "{fault}:\n{}", h.screen());
+            h.find("kept draft");
+            assert_eq!(h.session.model.input_mode(), BoardInputMode::QuickAdd);
+            assert_eq!(
+                h.session.domain.tasks().len(),
+                1,
+                "{fault}: nothing changed"
+            );
+            mend(&file, &bytes);
+            h.press(KeyCode::Enter);
+            assert!(!h.screen().contains(line), "{fault}:\n{}", h.screen());
+            let saved = h.session.store.load().expect("load");
+            assert!(
+                saved.tasks().iter().any(|task| task.title == "kept draft"),
+                "{fault}"
+            );
+
+            // A notes edit on the page, then a status key.
+            let mut h = Harness::page(&format!("edit-{fault}"), "old", 80, 24);
+            let file = h.dir.join("tsk.json");
+            h.ctrl('e');
+            h.press(KeyCode::Tab);
+            h.type_text("new ");
+            let bytes = std::fs::read(&file).expect("store");
+            break_store(&file);
+            h.save_edit();
+            assert!(h.screen().contains(line), "{fault}:\n{}", h.screen());
+            assert_eq!(h.session.model.input_mode(), BoardInputMode::EditNotes);
+            let notes = |h: &Harness| h.session.domain.tasks()[0].notes.clone();
+            assert_eq!(notes(&h).as_deref(), Some("old"), "{fault}");
+            mend(&file, &bytes);
+            h.save_edit();
+            assert!(!h.screen().contains(line), "{fault}:\n{}", h.screen());
+            let saved = h.session.store.load().expect("load");
+            assert!(
+                saved.tasks()[0]
+                    .notes
+                    .as_deref()
+                    .is_some_and(|notes| { notes.contains("new ") && notes.contains("old") }),
+                "{fault}: {:?}",
+                saved.tasks()[0].notes
+            );
+            break_store(&file);
+            h.ctrl('s');
+            assert!(h.screen().contains(line), "{fault}:\n{}", h.screen());
+            assert_eq!(
+                h.session.domain.tasks()[0].status,
+                saved.tasks()[0].status,
+                "{fault}"
+            );
+            mend(&file, &std::fs::read(&file).unwrap_or(bytes));
+        }
+    }
+
+    /// An idle board says the store stopped reading, though no key was pressed, and stops
+    /// saying it once the store reads again.
+    #[test]
+    fn an_idle_board_says_when_the_store_stops_and_starts_reading() {
+        for (fault, break_store, line) in store_faults() {
+            // An unchanged file gives an idle board no reason to read it.
+            if fault == "unreadable" {
+                continue;
+            }
+            let mut h = Harness::new(&format!("idle-{fault}"), &["first"]);
+            let file = h.dir.join("tsk.json");
+            let bytes = std::fs::read(&file).expect("store");
+            h.step();
+            break_store(&file);
+            h.step();
+            h.step();
+            assert!(!h.screen().contains(line), "one failure may be a writer's");
+            h.step();
+            assert!(h.screen().contains(line), "{fault}:\n{}", h.screen());
+            let redraws = h.session.redraws;
+            for _ in 0..20 {
+                h.step();
+            }
+            assert_eq!(
+                h.session.redraws, redraws,
+                "{fault}: waiting paints nothing"
+            );
+            // Another key's message comes and goes over it.
+            h.press(KeyCode::Char('/'));
+            h.press(KeyCode::Esc);
+            assert!(h.screen().contains(line), "{fault}:\n{}", h.screen());
+            // Mended as another document, so the next tick reads it.
+            let mut mended = bytes.clone();
+            mended.push(b'\n');
+            std::fs::write(&file, mended).expect("mend");
+            h.step();
+            h.step();
+            assert!(!h.screen().contains(line), "{fault}:\n{}", h.screen());
+        }
     }
 
     #[test]
