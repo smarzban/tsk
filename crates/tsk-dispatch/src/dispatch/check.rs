@@ -1,6 +1,7 @@
 //! Dispatch preconditions, eligibility snapshot, and prompt preview rendering.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use uuid::Uuid;
 
@@ -29,6 +30,17 @@ pub struct EligibleDispatch {
     pub(super) again: bool,
     /// The host the launch runs in, recorded on the dispatch.
     pub(super) host: AgentHost,
+    /// Set when a done started the task, not a person.
+    pub(super) released: Option<Box<ReleasedTurn>>,
+}
+
+/// A launch nobody asked for by hand: what it waits for, and what it was decided on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct ReleasedTurn {
+    /// How long the launch waits for another launch of its task to end, instead of refusing.
+    pub(super) wait: Duration,
+    /// The task as the save that started it left it, however long ago.
+    pub(super) started: Task,
 }
 
 impl EligibleDispatch {
@@ -48,32 +60,44 @@ impl EligibleDispatch {
         self.task.dispatch.as_ref()
     }
 
+    /// How long the launch waits for another launch of its task.
+    pub(super) fn waits_for_turn(&self) -> Duration {
+        self.released
+            .as_ref()
+            .map_or(Duration::ZERO, |turn| turn.wait)
+    }
+
     /// Whether a human changed `current`'s status (or archived, deleted, restored it) since this
     /// check, judged from its history rather than the value: blocking and unblocking again
     /// counts. History rewritten under the snapshot (an undo) counts too.
     pub fn status_touched_since(&self, current: &Task) -> bool {
-        use crate::domain::TaskEventKind as Kind;
-        let before = &self.task.history;
-        let Some(added) = current
-            .history
-            .get(before.len()..)
-            .filter(|_| current.history.starts_with(before))
-        else {
-            return true;
-        };
-        added.iter().any(|event| {
-            matches!(
-                event.kind,
-                Kind::StatusSet
-                    | Kind::Completed
-                    | Kind::Reopened
-                    | Kind::SoftDeleted
-                    | Kind::Restored
-                    | Kind::Archived
-                    | Kind::Unarchived
-            )
-        })
+        status_touched(&self.task, current)
     }
+}
+
+/// [`EligibleDispatch::status_touched_since`], from `before` to `current` of one task.
+pub(super) fn status_touched(before: &Task, current: &Task) -> bool {
+    use crate::domain::TaskEventKind as Kind;
+    let before = &before.history;
+    let Some(added) = current
+        .history
+        .get(before.len()..)
+        .filter(|_| current.history.starts_with(before))
+    else {
+        return true;
+    };
+    added.iter().any(|event| {
+        matches!(
+            event.kind,
+            Kind::StatusSet
+                | Kind::Completed
+                | Kind::Reopened
+                | Kind::SoftDeleted
+                | Kind::Restored
+                | Kind::Archived
+                | Kind::Unarchived
+        )
+    })
 }
 
 /// Every refusal a dispatch can give before any worktree or workspace exists. The only host
@@ -200,6 +224,7 @@ fn check_inner(
         settings,
         again,
         host,
+        released: None,
     })
 }
 

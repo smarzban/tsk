@@ -3662,11 +3662,20 @@ fn a_removal_that_ends_during_a_look_keeps_its_mark() {
         &repo,
         &format!(
             "exit 9 ;; *' status '*) \"$real\" \"$@\"; code=$?; rm -f \"$worktree/a.txt\"; \
-             kill {removing} 2>/dev/null; while kill -0 {removing} 2>/dev/null; do sleep 0.02; done; \
+             kill {removing} 2>/dev/null; n=0; \
+             while kill -0 {removing} 2>/dev/null && ! grep -q '^State:.Z' /proc/{removing}/status 2>/dev/null; \
+             do n=$((n+1)); [ $n -gt 500 ] && {{ echo 'the removal never ended' >&2; exit 9; }}; sleep 0.02; done; \
              exit $code"
         ),
     );
-    tsk_with_path(&state, &bin, &[], &["clean", "T1"]);
+    // The status was read before the deletion, so this look finds nothing wrong and goes on to
+    // git's own check, which refuses the missing file.
+    let first = tsk_with_path(&state, &bin, &[], &["clean", "T1"]);
+    assert_eq!(first.code, Some(1), "{first:?}");
+    assert!(
+        first.stderr.starts_with("tsk clean: dirty-worktree: "),
+        "{first:?}"
+    );
     assert!(!repo.worktree.join("a.txt").exists());
     let next = tsk_with_path(&state, &repo.root.join("no-shim"), &[], &["clean", "T1"]);
     assert!(
@@ -3890,4 +3899,397 @@ fn dispatch_and_merge_from_another_repositorys_hook_act_on_the_project() {
     assert_eq!(refused.code, Some(1), "{refused:?}");
     let seen = fs::read_to_string(&log).expect("gh ran");
     assert!(seen.lines().all(|dir| dir == "unset"), "{seen}");
+}
+
+/// Stub `git` and `rex` that keep what a launch made: `made_worktree` runs after git created
+/// one, `opened_tab` after Rex opened a tab. `tabs` holds one line per tab opened, and `cwd.<n>`
+/// where the agent of the n-th runs; without it, Rex shows one that runs elsewhere.
+#[cfg(unix)]
+fn launch_shims(repo: &CleanupRepo, made_worktree: &str, opened_tab: &str) -> (PathBuf, PathBuf) {
+    let real = std::env::split_paths(&std::env::var_os("PATH").expect("PATH"))
+        .map(|dir| dir.join("git"))
+        .find(|git| git.is_file())
+        .expect("git on PATH");
+    let (bin, tabs) = (repo.root.join("bin"), repo.root.join("tabs"));
+    fs::create_dir_all(&bin).expect("bin");
+    let start = format!(
+        "#!/bin/sh\nroot='{}'\ntabs=\"$root/tabs\"\n",
+        repo.root.display()
+    );
+    let git = format!(
+        "{start}case \" $* \" in *' worktree add '*) '{0}' \"$@\" || exit\n{made_worktree}\nexit ;; esac\n\
+         exec '{0}' \"$@\"\n",
+        real.display()
+    );
+    let rex = format!(
+        "{start}case \"$1 $2 $3\" in\n\
+         'api call session.new_window') echo tab >> \"$tabs\"\n\
+         n=$(($(wc -l < \"$tabs\")))\n\
+         printf '%s' \"$4\" | sed 's/.*\"cwd\":\"\\([^\"]*\\)\".*/\\1/' > \"$root/cwd.$n\"\n\
+         {opened_tab}\n\
+         printf '{{\"window_id\":\"window:%s\",\"block_ids\":[\"block:%s\"],\"revision\":1}}' $n $n ;;\n\
+         'session ls --json') printf '{{\"sessions\":[{{\"session_id\":\"session:mine\"}}]}}' ;;\n\
+         'block ls -s') n=0; sep=''; printf '{{\"blocks\":['\n\
+         [ ! -e \"$tabs\" ] || while read -r _; do n=$((n+1))\n\
+         printf '%s{{\"block_id\":\"block:%s\",\"window_id\":\"window:%s\",\"label\":\"t2-implementer\"}}' \
+         \"$sep\" $n $n; sep=','; done < \"$tabs\"\n\
+         printf ']}}' ;;\n\
+         'block call -s') cwd=\"$(cat \"$root/cwd.${{6#block:}}\" 2>/dev/null || echo /)\"\n\
+         printf '{{\"foreground\":{{\"pid\":7,\"name\":\"claude\",\"cwd\":\"%s\"}}}}' \"$cwd\" ;;\n\
+         *) printf '{{}}' ;;\nesac\n"
+    );
+    stub::write_stub(&bin.join("git"), git, 0o755);
+    stub::write_stub(&bin.join("rex"), rex, 0o755);
+    (bin, tabs)
+}
+
+/// What the tab does as it opens: the launcher deletes itself, then starts the agent.
+#[cfg(unix)]
+const LAUNCHER_RUNS: &str = "rm -f \"$root\"/state/launchers/*";
+
+/// Stops the tsk that ran the stub, the first time only.
+#[cfg(unix)]
+const KILL_ONCE: &str = "[ -e \"$root/killed\" ] || { : > \"$root/killed\"; kill -9 $PPID; }";
+
+/// Worktrees git made for T2.
+#[cfg(unix)]
+fn worktrees_of_t2(repo: &CleanupRepo) -> usize {
+    repo.git(&["worktree", "list", "--porcelain"])
+        .matches("branch refs/heads/tsk/t2-")
+        .count()
+}
+
+/// tsk is killed right after its worktree was made, or its agent's tab opened, before anything
+/// was saved. The next dispatch ends with one of each, on the board.
+#[cfg(unix)]
+#[test]
+fn a_dispatch_killed_midway_is_picked_up_by_the_next() {
+    let rex = [("REX_SESSION", "session:mine")];
+    let runs_then_killed = format!("{LAUNCHER_RUNS}\n{KILL_ONCE}");
+    for (made_worktree, opened_tab, said) in [
+        (KILL_ONCE, "", "continued in its worktree"),
+        ("", runs_then_killed.as_str(), "launched nothing new"),
+    ] {
+        let repo = CleanupRepo::new();
+        let state = saved_dispatch(&repo);
+        assigned_task(&repo, &state, &[]);
+        let (bin, tabs) = launch_shims(&repo, made_worktree, opened_tab);
+        // Another board's T2 has an agent of the same name in this Rex.
+        fs::write(&tabs, "tab\n").expect("their tab");
+        let dispatch = || tsk_with_path(&state, &bin, &rex, &["dispatch", "T2"]);
+        let saved = || {
+            let state = TaskStore::new(&state).load().expect("load");
+            state.task_by_number(2).expect("T2").clone()
+        };
+
+        assert_eq!(dispatch().code, None, "killed");
+        assert_eq!(saved().dispatch, None);
+        assert_eq!(worktrees_of_t2(&repo), 1);
+
+        let next = dispatch();
+        assert_eq!(next.code, Some(0), "{next:?}");
+        assert!(next.stderr.contains(said), "{next:?}");
+        assert_eq!(worktrees_of_t2(&repo), 1, "{said}");
+        let opened = fs::read_to_string(&tabs).expect("tabs");
+        assert_eq!(opened, "tab\ntab\n", "{said}: one tab of its own");
+        let task = saved();
+        assert_eq!(task.status, HumanStatus::Started);
+        let record = task.dispatch.expect("recorded");
+        assert_eq!(record.session, "session:mine/window:2");
+        assert!(Path::new(&record.worktree).is_dir());
+
+        // It is an ordinary dispatch from here on.
+        let again = dispatch();
+        assert_eq!(again.code, Some(1), "{again:?}");
+        assert!(again.stderr.contains("already-dispatched"), "{again:?}");
+    }
+}
+
+/// Git locks a worktree while it creates it, and goes on after tsk was killed. Half a checkout is
+/// no place for an agent.
+#[cfg(unix)]
+#[test]
+fn a_dispatch_waits_for_a_worktree_git_is_still_creating() {
+    let rex = [("REX_SESSION", "session:mine")];
+    let repo = CleanupRepo::new();
+    let state = saved_dispatch(&repo);
+    assigned_task(&repo, &state, &[]);
+    let (bin, tabs) = launch_shims(&repo, KILL_ONCE, "");
+    let dispatch = || tsk_with_path(&state, &bin, &rex, &["dispatch", "T2"]);
+    assert_eq!(dispatch().code, None, "killed");
+    let listed = repo.git(&["worktree", "list", "--porcelain"]);
+    let made = listed
+        .split("\n\n")
+        .find(|worktree| worktree.contains("branch refs/heads/tsk/t2-"))
+        .and_then(|worktree| worktree.lines().next()?.strip_prefix("worktree "))
+        .expect("the worktree it made");
+    repo.git(&["worktree", "lock", "--reason", "initializing", made]);
+
+    let waits = dispatch();
+    assert_eq!(waits.code, Some(1), "{waits:?}");
+    assert!(
+        waits.stderr.contains("host-failed: git is still creating "),
+        "{waits:?}"
+    );
+    assert!(!tabs.exists(), "no agent");
+    repo.git(&["worktree", "unlock", made]);
+    let done = dispatch();
+    assert_eq!(done.code, Some(0), "{done:?}");
+    assert_eq!(worktrees_of_t2(&repo), 1);
+}
+
+/// Two dispatches of one task overlap: the first is still opening its agent's tab.
+#[cfg(unix)]
+#[test]
+fn a_dispatch_refuses_while_another_process_launches_the_task() {
+    let rex = [("REX_SESSION", "session:mine")];
+    let repo = CleanupRepo::new();
+    let state = saved_dispatch(&repo);
+    assigned_task(&repo, &state, &[]);
+    let wait = "i=0; while [ ! -e \"$root/go\" ] && [ $i -lt 300 ]; do sleep 0.1; i=$((i+1)); done";
+    let (bin, tabs) = launch_shims(&repo, "", wait);
+    let first = tsk_command(&state, &bin, &rex, &["dispatch", "T2"])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("run tsk");
+    wait_until("the first opens its tab", || tabs.exists());
+
+    let second = tsk_with_path(&state, &bin, &rex, &["dispatch", "T2"]);
+    fs::write(repo.root.join("go"), "").expect("go");
+    let first = first.wait_with_output().expect("the first");
+    assert_eq!(second.code, Some(1), "{second:?}");
+    assert!(
+        second
+            .stderr
+            .contains("tsk dispatch: already-dispatched: already being dispatched"),
+        "{second:?}"
+    );
+    assert!(first.status.success(), "{first:?}");
+    assert_eq!(fs::read_to_string(&tabs).expect("tabs"), "tab\n");
+    assert_eq!(worktrees_of_t2(&repo), 1);
+}
+
+/// The interrupted launch's worktree is on no record, and `tsk clean` removes it all the same.
+#[cfg(unix)]
+#[test]
+fn clean_removes_what_a_killed_dispatch_left() {
+    let rex = [("REX_SESSION", "session:mine")];
+    let repo = CleanupRepo::new();
+    let state = saved_dispatch(&repo);
+    assigned_task(&repo, &state, &[]);
+    let (bin, _) = launch_shims(&repo, KILL_ONCE, "");
+    let dispatch = tsk_with_path(&state, &bin, &rex, &["dispatch", "T2"]);
+    assert_eq!(dispatch.code, None, "killed");
+    assert_eq!(worktrees_of_t2(&repo), 1);
+
+    let clean = tsk_with_path(&state, &bin, &rex, &["clean", "T2"]);
+    assert_eq!(clean.code, Some(0), "{clean:?}");
+    assert_eq!(worktrees_of_t2(&repo), 0);
+    let branches = repo.git(&["branch", "--list", "tsk/t2-*"]);
+    assert_eq!(branches, "", "its branch had nothing on it");
+}
+
+/// Git refuses a second checkout of a branch. The one the user has it in is theirs: however often
+/// the dispatch is tried again, no agent starts there.
+#[cfg(unix)]
+#[test]
+fn a_relaunch_never_moves_into_the_users_own_checkout() {
+    let rex = [("REX_SESSION", "session:mine")];
+    let repo = CleanupRepo::new();
+    repo.commit_files(&[("a.txt", "a")]);
+    let state = saved_dispatch(&repo);
+    assigned_task(&repo, &state, &[]);
+    let (bin, tabs) = launch_shims(&repo, "", "");
+    let no_shim = repo.root.join("no-shim");
+    for args in [
+        &["edit", "T1", "--assignee", "implementer"][..],
+        &["clean", "T1"][..],
+    ] {
+        let run = tsk_with_path(&state, &no_shim, &[], args);
+        assert_eq!(run.code, Some(0), "{run:?}");
+    }
+    repo.git(&["checkout", "-q", "tsk/t1-clean"]);
+    for _ in 0..3 {
+        let again = tsk_with_path(&state, &bin, &rex, &["dispatch", "T1", "--again"]);
+        assert_eq!(again.code, Some(1), "{again:?}");
+        assert!(
+            again.stderr.contains("host-failed: ") && again.stderr.contains("tsk/t1-clean"),
+            "git's own refusal: {again:?}"
+        );
+    }
+    assert!(!tabs.exists(), "no agent anywhere");
+    repo.git(&["checkout", "-q", "main"]);
+    let again = tsk_with_path(&state, &bin, &rex, &["dispatch", "T1", "--again"]);
+    assert_eq!(again.code, Some(0), "{again:?}");
+}
+
+/// An interrupted launch's worktree is the one at its path, on its branch while it is made. A
+/// folder deleted by hand is gone, though git still lists it.
+#[test]
+fn a_worktree_is_found_by_the_path_it_was_made_at() {
+    use tsk_tui::dispatch::{ListedWorktree, WorktreeBy};
+    let repo = CleanupRepo::new();
+    let path = fs::canonicalize(&repo.worktree).expect("worktree");
+    let find = |path: &Path, branch: Option<&str>| {
+        system_host()
+            .find_worktree(&repo.project, WorktreeBy { path, branch })
+            .expect("git")
+    };
+    let listed = |locked| {
+        Some(ListedWorktree {
+            path: path.clone(),
+            locked,
+        })
+    };
+    let branch = Some("tsk/t1-clean");
+    assert_eq!(find(&repo.worktree, branch), listed(false));
+    assert_eq!(find(&repo.worktree, None), listed(false));
+    assert_eq!(find(&repo.worktree, Some("tsk/t1")), None, "another branch");
+    let elsewhere = repo.root.join("elsewhere");
+    assert_eq!(find(&elsewhere, branch), None, "the branch alone");
+    assert_eq!(find(Path::new(""), branch), None, "no path is known");
+
+    let worktree = repo.worktree.to_str().expect("utf-8");
+    repo.git(&["worktree", "lock", worktree]);
+    assert_eq!(find(&repo.worktree, branch), listed(true));
+    repo.git(&["worktree", "unlock", worktree]);
+    fs::remove_dir_all(&repo.worktree).expect("deleted by hand");
+    assert!(repo.git(&["worktree", "list"]).contains("tsk/t1-clean"));
+    assert_eq!(find(&repo.worktree, branch), None);
+    assert_eq!(find(&repo.worktree, None), None);
+}
+
+/// A removal can take minutes, and the task is edited meanwhile: the edit stays, and the dispatch
+/// is marked cleaned all the same.
+#[cfg(unix)]
+#[test]
+fn clean_marks_a_task_that_was_edited_during_the_removal() {
+    let repo = CleanupRepo::new();
+    let state = saved_dispatch(&repo);
+    let tsk = env!("CARGO_BIN_EXE_tsk");
+    let edit = format!("'{tsk}' steps T1 add meanwhile --state-dir \"$root/state\" >/dev/null");
+    let bin = git_shim(
+        &repo,
+        &format!("root='{}'; {edit} || exit 9", repo.root.display()),
+    );
+    let clean = tsk_with_path(&state, &bin, &[], &["clean", "T1"]);
+    assert_eq!(clean.code, Some(0), "{clean:?}");
+    let task = task_on_disk(&state);
+    assert_eq!(task.steps.len(), 1, "the edit");
+    assert!(task.dispatch.expect("record").cleaned, "the mark");
+}
+
+/// The task is finished while its agent launches. The receipts say what it is, not what a
+/// dispatch usually makes of it.
+#[cfg(unix)]
+#[test]
+fn dispatch_receipts_name_the_status_the_task_kept() {
+    for args in [
+        &["dispatch", "T2", "--json"][..],
+        &["status", "T2", "started", "--json"][..],
+    ] {
+        let repo = CleanupRepo::new();
+        let state = saved_dispatch(&repo);
+        assigned_task(&repo, &state, &[]);
+        let done = format!(
+            "'{}' status T2 done --state-dir \"$root/state\" >/dev/null",
+            env!("CARGO_BIN_EXE_tsk")
+        );
+        let (bin, _) = launch_shims(&repo, "", &done);
+        let rex = [("REX_SESSION", "session:mine")];
+        let output = tsk_command(&state, &bin, &rex, args)
+            .output()
+            .expect("run tsk");
+        assert!(output.status.success(), "{args:?}: {output:?}");
+        let receipt: serde_json::Value =
+            serde_json::from_slice(&output.stdout).expect("one JSON object");
+        assert_eq!(receipt["status"], "done", "{args:?}: {receipt}");
+    }
+}
+
+/// tsk is killed as it asks Rex for the tab, and none opens. Another board's T2 opens one of the
+/// same name later: that is not the agent this task is waiting for.
+#[cfg(unix)]
+#[test]
+fn a_tab_another_board_opened_since_is_never_picked_up() {
+    let rex = [("REX_SESSION", "session:mine")];
+    let repo = CleanupRepo::new();
+    let state = saved_dispatch(&repo);
+    assigned_task(&repo, &state, &[]);
+    let never_opens =
+        "[ -e \"$root/killed\" ] || { : > \"$root/killed\"; rm \"$tabs\"; kill -9 $PPID; }";
+    let (bin, tabs) = launch_shims(&repo, "", never_opens);
+    let dispatch = || tsk_with_path(&state, &bin, &rex, &["dispatch", "T2"]);
+    assert_eq!(dispatch().code, None, "killed");
+    fs::write(&tabs, "tab\n").expect("their tab");
+    let launchers = || -> Vec<PathBuf> {
+        fs::read_dir(state.join("launchers"))
+            .expect("launchers")
+            .map(|entry| entry.expect("entry").path())
+            .collect()
+    };
+    let first = launchers();
+    assert_eq!(first.len(), 1, "never run");
+
+    let early = dispatch();
+    assert_eq!(early.code, Some(1), "{early:?}");
+    assert!(early.stderr.contains("may still be finishing"), "{early:?}");
+
+    // An hour later.
+    let note = fs::read_dir(state.join("launching"))
+        .expect("launching")
+        .map(|entry| entry.expect("entry").path())
+        .find(|path| {
+            path.extension()
+                .is_some_and(|extension| extension == "jsonl")
+        })
+        .expect("a note");
+    let aged: String = fs::read_to_string(&note)
+        .expect("note")
+        .lines()
+        .filter(|line| !line.is_empty())
+        .map(|line| {
+            let mut value: serde_json::Value = serde_json::from_str(line).expect("a note");
+            let at = value["record"]["at"][0].as_u64().expect("seconds");
+            value["record"]["at"][0] = (at - 3600).into();
+            format!("{value}\n")
+        })
+        .collect();
+    fs::write(&note, aged).expect("age it");
+    let next = dispatch();
+    assert_eq!(next.code, Some(0), "{next:?}");
+    let task = TaskStore::new(&state).load().expect("load");
+    let record = task.task_by_number(2).expect("T2").dispatch.clone();
+    assert_eq!(record.expect("record").session, "session:mine/window:2");
+    assert_eq!(fs::read_to_string(&tabs).expect("tabs"), "tab\ntab\n");
+    assert_eq!(worktrees_of_t2(&repo), 1);
+    // Should the first tab open after all, it must not run the second one's launcher.
+    let second = launchers();
+    assert_eq!(second.len(), 1);
+    assert_ne!(first, second);
+}
+
+/// The agent had started, and its tab was closed before anyone recorded it. Another board's T2 has
+/// one of the same name: tsk asks instead of taking it, and starts nothing beside it.
+#[cfg(unix)]
+#[test]
+fn a_tab_whose_agent_runs_elsewhere_is_never_recorded() {
+    let rex = [("REX_SESSION", "session:mine")];
+    let repo = CleanupRepo::new();
+    let state = saved_dispatch(&repo);
+    assigned_task(&repo, &state, &[]);
+    let closed = format!("{LAUNCHER_RUNS}\nrm \"$tabs\" \"$root\"/cwd.*\n{KILL_ONCE}");
+    let (bin, tabs) = launch_shims(&repo, "", &closed);
+    let dispatch = || tsk_with_path(&state, &bin, &rex, &["dispatch", "T2"]);
+    assert_eq!(dispatch().code, None, "killed");
+    fs::write(&tabs, "tab\n").expect("their tab");
+
+    let refused = dispatch();
+    assert_eq!(refused.code, Some(1), "{refused:?}");
+    let said = "opened the rex tab labelled t2-implementer (session:mine/window:1)";
+    assert!(refused.stderr.contains(said), "{refused:?}");
+    let task = TaskStore::new(&state).load().expect("load");
+    assert_eq!(task.task_by_number(2).expect("T2").dispatch, None);
+    assert_eq!(fs::read_to_string(&tabs).expect("tabs"), "tab\n");
 }

@@ -31,6 +31,13 @@ first added in the same Unreleased section is not an entry: edit that entry inst
 - Cleanup gives a worktree removal ten minutes on macOS and Linux, and says how to finish one that stopped halfway ([cleanup](https://gettsk.sh/docs/dispatch/#what-cleanup-removes)).
 - Cleanup in Herdr checks for uncommitted files again right before it removes the worktree.
 - `tsk status T12 done --clean` still warns about a started agent whose record did not save when the cleanup refuses.
+- Two dispatches of one task at the same time never start two agents: the second refuses while the first launches.
+- After a launch that stopped halfway, the next dispatch continues it instead of making a second worktree or agent ([interrupted launches](https://gettsk.sh/docs/dispatch/#interrupted-launches)).
+- `tsk clean` removes the worktree of a launch that stopped before it was recorded.
+- `tsk dispatch` and released tasks keep a status, archive, or delete made while the agent launches.
+- A task moved to trash stays there when another open board or command saves.
+- `--artifact` on a block or review leaves `ctrl+u` and your last delete alone ([block](https://gettsk.sh/docs/cli/#block)).
+- Other `tsk` commands keep running while a done asks Herdr or Rex about the tasks it starts.
 
 ## v0.15.0
 

@@ -317,8 +317,9 @@ impl SystemDispatchHost {
                             let Some(name) = name.to_str() else {
                                 continue;
                             };
-                            if name.starts_with(&prefix)
-                                && (name.ends_with(".sh") || name.ends_with(".ps1"))
+                            let review = name.starts_with(&prefix)
+                                && (name.ends_with(".sh") || name.ends_with(".ps1"));
+                            if review || super::super::launcher::is_own_launcher(name, workspace_id)
                             {
                                 let _ = std::fs::remove_file(entry.path());
                             }

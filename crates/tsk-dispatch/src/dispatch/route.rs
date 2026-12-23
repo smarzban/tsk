@@ -106,7 +106,51 @@ pub fn start_route_checked(
     host_kind: HostKind,
     host: &mut impl DispatchHost,
 ) -> (StartRoute, AgentCheck) {
-    let plain = (StartRoute::Plain, AgentCheck::NotChecked);
+    let (record, assignee) = match route_without_host(task, actor, host_kind) {
+        KnownRoute::Decided(route, check) => return (route, check),
+        KnownRoute::AsksHost { record, assignee } => (record, assignee),
+    };
+    let agent = task.number.map(|number| agent_name(number, assignee));
+    match host.find_agent(&record.session, agent.as_deref()) {
+        Ok(FoundAgent {
+            agent: PaneAgent::Absent,
+            ..
+        })
+        | Err(RootPaneError::WorkspaceGone(_)) => (
+            StartRoute::AgentGone {
+                assignee: assignee.to_string(),
+            },
+            AgentCheck::NotChecked,
+        ),
+        Ok(FoundAgent {
+            pane,
+            label,
+            agent: PaneAgent::Present { name },
+        }) => (StartRoute::Plain, AgentCheck::Running { pane, name, label }),
+        Err(RootPaneError::Failed(reason)) => {
+            (StartRoute::Plain, AgentCheck::Unreachable { reason })
+        }
+    }
+}
+
+/// How far the task alone decides its start.
+pub(super) enum KnownRoute<'a> {
+    Decided(StartRoute, AgentCheck),
+    /// Dispatched on the running host: only it can say whether the agent still runs. The start
+    /// is plain or [`StartRoute::AgentGone`], never a launch.
+    AsksHost {
+        record: &'a Dispatch,
+        assignee: &'a str,
+    },
+}
+
+/// The part of [`start_route_checked`] that asks no host, so it can run under the store lock.
+pub(super) fn route_without_host<'a>(
+    task: &'a Task,
+    actor: &str,
+    host_kind: HostKind,
+) -> KnownRoute<'a> {
+    let plain = KnownRoute::Decided(StartRoute::Plain, AgentCheck::NotChecked);
     // Unassigned, or assigned to a person (you, or a named one): nothing to launch or ask.
     let Some(assignee) = task.agent_assignee() else {
         return plain;
@@ -120,37 +164,19 @@ pub fn start_route_checked(
             Some(reason) => StartRoute::NoLaunch { reason },
             None => StartRoute::Dispatch,
         };
-        return (route, AgentCheck::NotChecked);
+        return KnownRoute::Decided(route, AgentCheck::NotChecked);
     };
-    let gone = (
-        StartRoute::AgentGone {
-            assignee: assignee.to_string(),
-        },
-        AgentCheck::NotChecked,
-    );
     if record.cleaned {
-        return gone;
+        let route = StartRoute::AgentGone {
+            assignee: assignee.to_string(),
+        };
+        return KnownRoute::Decided(route, AgentCheck::NotChecked);
     }
     if !host_kind.is_hosted() {
-        return (StartRoute::Plain, AgentCheck::NoHost);
+        return KnownRoute::Decided(StartRoute::Plain, AgentCheck::NoHost);
     }
     if owned_elsewhere(record, host_kind) {
-        return (StartRoute::Plain, AgentCheck::OtherHost(record.host));
+        return KnownRoute::Decided(StartRoute::Plain, AgentCheck::OtherHost(record.host));
     }
-    let agent = task.number.map(|number| agent_name(number, assignee));
-    match host.find_agent(&record.session, agent.as_deref()) {
-        Ok(FoundAgent {
-            agent: PaneAgent::Absent,
-            ..
-        })
-        | Err(RootPaneError::WorkspaceGone(_)) => gone,
-        Ok(FoundAgent {
-            pane,
-            label,
-            agent: PaneAgent::Present { name },
-        }) => (StartRoute::Plain, AgentCheck::Running { pane, name, label }),
-        Err(RootPaneError::Failed(reason)) => {
-            (StartRoute::Plain, AgentCheck::Unreachable { reason })
-        }
-    }
+    KnownRoute::AsksHost { record, assignee }
 }

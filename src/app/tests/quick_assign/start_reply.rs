@@ -1221,6 +1221,82 @@ fn ctrl_s_on_an_assigned_task_dispatches_it() {
         model.message().map(str::to_string),
         Some(format!("dispatched T{number} to @builder"))
     );
+    assert_no_launch_noted(&temp);
+}
+
+/// The agent runs, its record could not be saved, and Cancel gave the save up. The next start
+/// records that agent instead of launching a second one.
+#[test]
+fn a_start_after_a_cancelled_launch_save_records_the_running_agent() {
+    let temp = Temp::new("start-cancelled", &["builder"]);
+    let (mut domain, mut model, ids) = board(&temp, &["sent once"]);
+    domain
+        .assign(ids[0], Some("builder".into()))
+        .expect("assign");
+    temp.store.reload_merge_save(&mut domain).expect("save");
+    model.sync_from_domain(&domain);
+    select(&mut domain, &mut model, ids[0]);
+    let mut host = fake_host(&temp);
+    host.fail_save_at_launch = Some(temp.store.clone());
+    let mut recovery = SaveRecovery::new();
+    let mut step =
+        |domain: &mut DomainState, model: &mut BoardModel, host: &mut FakeHost, intent| {
+            handle_board_intent_with_host(
+                &temp.store,
+                domain,
+                model,
+                intent,
+                &mut recovery,
+                false,
+                HostKind::Herdr,
+                host,
+                &mut |_| {},
+            )
+            .expect("step");
+            // The board loop's next pass.
+            land_bulk_dispatch_with_host(&temp.store, domain, model, &mut recovery, &mut |_| {})
+                .expect("land");
+        };
+    let intent = ctrl_s(&model);
+    step(&mut domain, &mut model, &mut host, intent);
+    step(&mut domain, &mut model, &mut host, BoardIntent::CancelSave);
+    let saved = temp.store.load().expect("reload");
+    assert_eq!(saved.get(ids[0]).expect("task").dispatch, None);
+    assert_eq!(host.ran, 1);
+
+    let intent = ctrl_s(&model);
+    step(&mut domain, &mut model, &mut host, intent);
+    assert_eq!((host.launched, host.ran), (1, 1), "no second agent");
+    let saved = temp.store.load().expect("reload");
+    let task = saved.get(ids[0]).expect("task");
+    assert!(task.dispatch.is_some(), "{:?}", model.message());
+    assert_eq!(task.status, HumanStatus::Started);
+    assert_no_launch_noted(&temp);
+}
+
+/// `tsk dispatch` launches the task in another terminal, which this board cannot see yet.
+#[test]
+fn a_start_refuses_while_another_process_launches_the_task() {
+    let temp = Temp::new("start-claimed", &["builder"]);
+    let (mut domain, mut model, ids) = board(&temp, &["sent twice"]);
+    domain
+        .assign(ids[0], Some("builder".into()))
+        .expect("assign");
+    temp.store.reload_merge_save(&mut domain).expect("save");
+    model.sync_from_domain(&domain);
+    select(&mut domain, &mut model, ids[0]);
+    let mut host = fake_host(&temp);
+    let (claim, _) = dispatch::LaunchClaim::take(temp.store.path(), ids[0]).expect("claim");
+    let intent = ctrl_s(&model);
+    handle(&temp, &mut domain, &mut model, intent, &mut host);
+    assert_eq!((host.launched, host.ran), (0, 0));
+    assert_eq!(
+        model.message(),
+        Some("already being dispatched, wait for that launch to finish")
+    );
+    let saved = temp.store.load().expect("reload");
+    assert_eq!(status_of(&saved, ids[0]), HumanStatus::Open);
+    drop(claim);
 }
 
 #[test]
@@ -1246,6 +1322,7 @@ fn a_failed_dispatch_leaves_the_task_unstarted_with_the_reason() {
     let task = saved.get(ids[0]).expect("task");
     assert_eq!(task.status, HumanStatus::Ready);
     assert!(task.dispatch.is_none());
+    assert_no_launch_noted(&temp);
 }
 
 #[test]

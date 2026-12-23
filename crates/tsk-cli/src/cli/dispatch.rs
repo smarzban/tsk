@@ -83,19 +83,8 @@ pub fn run_with_host_base(
     let id = common::find_task_id(&state, target).ok_or(DispatchError::UnknownTask)?;
     let profiles = AgentProfiles::load(&state_dir)
         .map_err(|error| DispatchError::AgentConfig(error.to_string()))?;
-    let result = dispatch::run_with_host_base(
-        &mut state,
-        id,
-        &profiles,
-        again,
-        host_kind,
-        base_override,
-        host,
-    )?;
-    store
-        .reload_merge_save(&mut state)
-        .map_err(|error| dispatch::unrecorded_save(host, &result.record, &result.undo, &error))?;
-    Ok(result)
+    let job = dispatch::check_with_host(&state, id, &profiles, again, host_kind, host)?;
+    dispatch::dispatch_and_save(&store, &mut state, job, base_override, host)
 }
 
 #[cfg(test)]

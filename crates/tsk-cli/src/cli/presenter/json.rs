@@ -277,11 +277,11 @@ pub(crate) fn dispatch_receipt(result: &DispatchResult) -> serde_json::Value {
     })
 }
 
-/// `tsk dispatch --json`: the task, now started, and where its agent runs.
+/// `tsk dispatch --json`: the task, its status after the launch, and where its agent runs.
 pub fn dispatched_json(result: DispatchResult, compact: bool) -> CliOutput {
     let mut value = dispatch_receipt(&result);
     value["number"] = result.number.into();
-    value["status"] = "started".into();
+    value["status"] = status_name(result.status).into();
     CliOutput {
         stdout: receipt(value, compact),
         stderr: result

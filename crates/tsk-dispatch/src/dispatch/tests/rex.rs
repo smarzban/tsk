@@ -14,6 +14,8 @@ use crate::domain::{AgentHost, DomainState};
 #[cfg(unix)]
 use crate::domain::{ProvenanceOrigin, TaskScope};
 
+#[cfg(unix)]
+use super::super::launcher::is_own_launcher;
 use super::super::*;
 use super::kit::*;
 
@@ -117,8 +119,7 @@ fn an_unrecorded_rex_launch_closes_its_tab_and_takes_worktree_and_branch_back() 
     // The record save fails after the tab opened: the launch is taken back.
     let error = unrecorded(
         &mut host,
-        &result.record,
-        &result.undo,
+        &launch_of(&result),
         DispatchError::Store("disk full".into()),
     );
     assert!(!error.to_string().contains("left behind"), "{error}");
@@ -630,7 +631,17 @@ fn rex_relaunch_replaces_only_the_exited_agent_block_and_keeps_the_session() {
         "{split}"
     );
     // The new block runs exactly the launcher, as a new session's block does.
-    let launcher = host.launcher_path(STUB_TAB).expect("launcher");
+    let shared = host.launcher_path(STUB_TAB).expect("launcher");
+    let launchers = fs::read_dir(shared.parent().expect("launchers")).expect("launchers");
+    let launchers: Vec<_> = launchers
+        .map(|entry| entry.expect("entry").path())
+        .filter(|launcher| {
+            is_own_launcher(&launcher.file_name().unwrap().to_string_lossy(), STUB_TAB)
+        })
+        .collect();
+    let [launcher] = &launchers[..] else {
+        panic!("one launcher, its own: {launchers:?}");
+    };
     let command = serde_json::json!(["/bin/sh", launcher.to_string_lossy()]).to_string();
     assert!(
         split.contains(&format!("\"command\":{command}")),
@@ -2678,7 +2689,7 @@ fn windows_rex_launch_replace_add_and_type_use_powershell_launcher() {
     )
     .expect("windows rex replace");
     let replace_launcher = replace_host
-        .launcher_path("session:s1/window:w1")
+        .launcher_path(&replace_host.launchers[0].0)
         .expect("launcher");
     assert_eq!(replace_host.replaced.len(), 1);
     assert_eq!(
@@ -2712,7 +2723,7 @@ fn windows_rex_launch_replace_add_and_type_use_powershell_launcher() {
     )
     .expect("windows rex add");
     let add_launcher = add_host
-        .launcher_path("session:s1/window:w1")
+        .launcher_path(&add_host.launchers[0].0)
         .expect("launcher");
     assert_eq!(add_host.added.len(), 1);
     assert_eq!(
@@ -2763,4 +2774,142 @@ fn windows_rex_launch_replace_add_and_type_use_powershell_launcher() {
         type_host.runs[0].1
     );
     fs::remove_dir_all(path).expect("cleanup");
+}
+
+/// Rex has the request when tsk stops waiting: the tab may open a moment later, its agent in the
+/// worktree a plain failure would remove.
+#[cfg(unix)]
+#[test]
+fn a_tab_rex_does_not_answer_for_in_time_may_still_open() {
+    let (path, profiles) = profiles();
+    let (_, _, _, root, project) = rex_dispatched("slow-tab", &profiles);
+    let slow = root.join("slow-rex");
+    // Written by another process: a file this one held open for writing may still be busy.
+    let written = Command::new("sh")
+        .args([
+            "-c",
+            "printf '#!/bin/sh\\nexec sleep 30\\n' > \"$0\" && chmod +x \"$0\"",
+        ])
+        .arg(&slow)
+        .status()
+        .expect("sh");
+    assert!(written.success());
+    let command = ["true".to_string()];
+    let open = |program: &Path| {
+        let timeout = std::time::Duration::from_millis(100);
+        rex::open_tab_within(program, "session:s", "t1-x", &project, &command, timeout)
+    };
+    let error = open(&slow).expect_err("no answer");
+    assert!(
+        matches!(&error, OpenSessionError::Uncertain(reason)
+            if reason.starts_with("rex timed out; a t1-x tab may still open in session:s")),
+        "{error:?}"
+    );
+    let error = open(&root.join("no-rex")).expect_err("no rex");
+    assert!(matches!(error, OpenSessionError::Failed(_)), "{error:?}");
+    fs::remove_dir_all(root).expect("cleanup");
+    fs::remove_dir_all(path).expect("cleanup");
+}
+
+/// The tab an interrupted launch opened is the one with its label whose agent runs in its
+/// worktree. tsk never picks one it is not sure of.
+#[cfg(unix)]
+#[test]
+fn the_tab_an_interrupted_launch_opened_is_new_and_the_only_one() {
+    let root = std::env::temp_dir().join(format!("tsk-opened-tab-{}", Uuid::new_v4()));
+    let worktree = root.join("worktree");
+    fs::create_dir_all(&worktree).expect("root");
+    let stub = rex_stub(&root, "t1-implementer");
+    fs::write(
+        root.join("sessions.json"),
+        r#"{"sessions":[{"session_id":"session:stub"}]}"#,
+    )
+    .expect("sessions");
+    let blocks = |blocks: &[(&str, &str, &str)]| {
+        let blocks: Vec<_> = blocks
+            .iter()
+            .map(|(block, label, window)| {
+                serde_json::json!({"block_id": block, "label": label, "window_id": window})
+            })
+            .collect();
+        let listed = serde_json::json!({ "blocks": blocks }).to_string();
+        fs::write(root.join("blocks.json"), listed).expect("blocks");
+    };
+    let opened = |before: &[&str]| {
+        let before: Vec<_> = before.iter().map(|tab| tab.to_string()).collect();
+        rex::opened_tab(&stub, "t1-implementer", &worktree, &before)
+    };
+    // What runs in each block, and where.
+    let runs = |block: &str, process: serde_json::Value| {
+        let file = root.join(format!("process-{block}.json"));
+        fs::write(file, process.to_string()).expect("process");
+    };
+    let agent_in =
+        |cwd: &Path| serde_json::json!({"foreground": {"pid": 5, "name": "claude", "cwd": cwd}});
+    let inside = worktree.join("src");
+    fs::create_dir_all(&inside).expect("worktree");
+    for block in ["block:a", "block:b"] {
+        runs(block, agent_in(&inside));
+    }
+    runs("block:c", agent_in(&root));
+    let ours = "session:stub/window:1".to_string();
+
+    blocks(&[("block:x", "t2-implementer", "window:9")]);
+    assert_eq!(opened(&[]), Ok(None), "another task's tab");
+
+    // A split of the agent's tab is still one tab.
+    blocks(&[
+        ("block:a", "t1-implementer", "window:1"),
+        ("block:b", "t1-implementer", "window:1"),
+    ]);
+    assert_eq!(opened(&[]), Ok(Some(ours.clone())));
+    // It was there before, in the session it has moved from since.
+    assert_eq!(opened(&["session:old/window:1"]), Ok(None));
+
+    blocks(&[
+        ("block:a", "t1-implementer", "window:1"),
+        ("block:c", "t1-implementer", "window:2"),
+    ]);
+    assert_eq!(opened(&[]), Ok(Some(ours)), "the one in the worktree");
+    let theirs = "whether the interrupted launch opened the rex tab labelled t1-implementer \
+                  (session:stub/window:2)";
+    // Ours is closed, and another board's opened since; or Rex does not say where it runs.
+    blocks(&[("block:c", "t1-implementer", "window:2")]);
+    let nowhere = serde_json::json!({"foreground": {"pid": 5, "name": "login"}});
+    for process in [agent_in(&root), nowhere] {
+        runs("block:c", process);
+        let error = opened(&[]).expect_err("not known to be ours");
+        assert!(error.contains(theirs), "{error}");
+        assert_eq!(opened(&["session:stub/window:2"]), Ok(None));
+    }
+    // Its agent ended: there is none to find.
+    runs("block:c", serde_json::json!({"last_exit": {"code": 1}}));
+    assert_eq!(opened(&[]), Ok(None));
+    // Rex names a login wrapper first, and the agent it started after it.
+    let login = serde_json::json!({"pid": 3, "name": "login"});
+    let agent = serde_json::json!({"pid": 5, "name": "claude", "cwd": worktree});
+    runs(
+        "block:c",
+        serde_json::json!({"foreground": login, "child": agent}),
+    );
+    assert_eq!(opened(&[]), Ok(Some("session:stub/window:2".into())));
+
+    blocks(&[
+        ("block:a", "t1-implementer", "window:1"),
+        ("block:c", "t1-implementer", "window:2"),
+    ]);
+    let error = opened(&[]).expect_err("two in the worktree");
+    assert!(
+        error.contains("(session:stub/window:1, session:stub/window:2)"),
+        "{error}"
+    );
+
+    fs::write(
+        root.join("blocks.json"),
+        r#"{"blocks":[{"block_id":"block:a","label":"t1-implementer"}]}"#,
+    )
+    .expect("blocks");
+    let error = opened(&[]).expect_err("a tab without an id");
+    assert!(error.contains("no readable tab"), "{error}");
+    fs::remove_dir_all(root).expect("cleanup");
 }

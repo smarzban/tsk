@@ -1,6 +1,6 @@
 //! Headless human-status changes.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::agents::AgentProfiles;
@@ -187,7 +187,7 @@ pub fn run_done_with_host(
 ) -> Result<(StatusResult, Vec<dispatch::Released>), StatusError> {
     let state_dir = common::state_dir_or_default(state_dir);
     let store = TaskStore::new(&state_dir);
-    let (result, mut released, launches, token) = store
+    let (result, released, launches, token) = store
         .locked_transition_if_changed(|state: &mut DomainState| {
             let found = common::find_task(state, target).map(|task| Found {
                 id: task.id,
@@ -207,20 +207,20 @@ pub fn run_done_with_host(
                 actor,
             );
             let released = if changed {
-                dispatch::plan_released_with_host(state, actor, host_kind, None, host)
+                dispatch::plan_released(state, actor, host_kind, None)
             } else {
-                Vec::new()
+                dispatch::PlannedRelease::default()
             };
-            let launches = state.take_pending_launches();
+            let launches = dispatch::take_launches(state);
             let token = state.restore_token().map(str::to_owned);
             Ok(((result, released, launches, token), changed))
         })
         .map_err(StatusError::Store)?;
     let result = result?;
+    let mut released = released.ask_host(actor, host_kind, host);
     if !launches.is_empty() {
         released.extend(launch_released_after_done(
             &store,
-            &state_dir,
             host_kind,
             host,
             launches,
@@ -231,15 +231,14 @@ pub fn run_done_with_host(
     Ok((result, released))
 }
 
-/// Launch what a durable done released, outside the lock, then record the launches. `token` is
+/// Launch what a durable done released, outside the lock, recording each as it lands. `token` is
 /// the restore token the done's transition loaded with: a restore since then replaced the
 /// store, so what the done released may not be there and nothing launches.
 fn launch_released_after_done(
     store: &TaskStore,
-    state_dir: &Path,
     host_kind: HostKind,
     host: &mut impl DispatchHost,
-    launches: Vec<(Uuid, u64)>,
+    launches: Vec<dispatch::ReleasedLaunch>,
     token: Option<&str>,
 ) -> Result<Vec<dispatch::Released>, StatusError> {
     let mut state = store
@@ -251,20 +250,9 @@ fn launch_released_after_done(
             crate::store::StoreError::Restored
         )));
     }
-    for (id, after) in launches {
-        state.hold_launch(id, after);
-    }
-    let launched = dispatch::launch_released_with_host(&mut state, state_dir, host_kind, host);
-    let recorded = store.reload_merge_save(&mut state);
-    Ok(launched
-        .into_iter()
-        .map(|mut released| {
-            if let Err(error) = &recorded {
-                released.start = dispatch::unsaved(released.start, error);
-            }
-            released
-        })
-        .collect())
+    Ok(dispatch::launch_released_with_host(
+        store, &mut state, launches, host_kind, host,
+    ))
 }
 
 /// What `tsk status <task> started` did.
@@ -411,7 +399,7 @@ pub fn run_started_with_host(
     let status = StatusResult {
         number: result.number,
         title: result.title.clone(),
-        status: HumanStatus::Started,
+        status: result.status,
         previous,
     };
     Ok(StartOutcome::Dispatched(status, Box::new(result)))
@@ -613,7 +601,7 @@ pub fn run_many_with_host(
     }
     drop(tasks);
     drop(state);
-    let (results, mut released, launches, token, after) = store
+    let (results, released, launches, token, after) = store
         .locked_transition_if_changed(|state: &mut DomainState| {
             let found = match find_all(state, targets) {
                 Ok(found) => found,
@@ -650,11 +638,11 @@ pub fn run_many_with_host(
                 }
             };
             let released = if changed && status == HumanStatus::Done {
-                dispatch::plan_released_with_host(state, actor, host_kind, None, host)
+                dispatch::plan_released(state, actor, host_kind, None)
             } else {
-                Vec::new()
+                dispatch::PlannedRelease::default()
             };
-            let launches = state.take_pending_launches();
+            let launches = dispatch::take_launches(state);
             let token = state.restore_token().map(str::to_owned);
             let after: Vec<Arc<Task>> = ids
                 .iter()
@@ -663,17 +651,11 @@ pub fn run_many_with_host(
             Ok((Ok((results, released, launches, token, after)), changed))
         })
         .map_err(|error| (StatusError::Store(error), first))??;
+    let mut released = released.ask_host(actor, host_kind, host);
     if !launches.is_empty() {
         released.extend(
-            launch_released_after_done(
-                &store,
-                &state_dir,
-                host_kind,
-                host,
-                launches,
-                token.as_deref(),
-            )
-            .map_err(|error| (error, first))?,
+            launch_released_after_done(&store, host_kind, host, launches, token.as_deref())
+                .map_err(|error| (error, first))?,
         );
         released.sort_by_key(|released| released.number);
     }
@@ -1123,10 +1105,7 @@ mod start_tests {
         root: Option<crate::dispatch::RootPaneError>,
         /// Every pane command fails, as a launch Herdr refuses.
         refuse_launch: bool,
-        /// Another writer edits the task titled `second` in this store as its launch is refused,
-        /// so the save putting it back to ready meets a changed task.
-        edit_on_refusal: Option<PathBuf>,
-        /// A launch leaves this store unreadable, so saving its record fails.
+        /// A launch, refused or not, leaves this store unreadable, so the save after it fails.
         break_store_on_launch: Option<PathBuf>,
         /// A whole-store restore of this document lands in this store as a launch runs.
         restore_on_launch: Option<(PathBuf, Vec<u8>)>,
@@ -1138,6 +1117,9 @@ mod start_tests {
         renamed: Option<String>,
         /// Every prompt submitted.
         prompts: Vec<String>,
+        /// While the host is asked about an agent, someone blocks this task of this store and
+        /// starts it again.
+        restart_while_asked: Option<(PathBuf, Uuid)>,
     }
 
     impl DispatchHost for Host {
@@ -1172,25 +1154,12 @@ mod start_tests {
         }
 
         fn run_in_pane(&mut self, _: &str, _: &str) -> Result<(), String> {
-            if self.refuse_launch {
-                if let Some(dir) = self.edit_on_refusal.take() {
-                    let store = TaskStore::new(dir);
-                    let mut other = store.load().expect("load");
-                    let id = other
-                        .tasks()
-                        .iter()
-                        .find(|task| task.title == "second")
-                        .expect("second")
-                        .id;
-                    other
-                        .set_base(id, Some("other".into()))
-                        .expect("edit elsewhere");
-                    store.reload_merge_save(&mut other).expect("save elsewhere");
-                }
-                return Err("pane refused".into());
-            }
             if let Some(dir) = self.break_store_on_launch.take() {
+                std::fs::copy(dir.join("tsk.json"), dir.join("whole.json")).expect("keep a copy");
                 std::fs::write(dir.join("tsk.json"), "{").expect("break the store");
+            }
+            if self.refuse_launch {
+                return Err("pane refused".into());
             }
             if let Some((dir, document)) = self.restore_on_launch.take() {
                 TaskStore::new(dir)
@@ -1207,6 +1176,14 @@ mod start_tests {
         }
 
         fn pane_has_agent(&mut self, _: &str) -> Result<bool, String> {
+            if let Some((dir, id)) = self.restart_while_asked.take() {
+                for status in [HumanStatus::Blocked, HumanStatus::Started] {
+                    let store = TaskStore::new(&dir);
+                    let mut state = store.load().expect("load elsewhere");
+                    state.set_status(id, status).expect("status");
+                    store.reload_merge_save(&mut state).expect("save elsewhere");
+                }
+            }
             self.agent.ok_or_else(|| "herdr did not answer".to_string())
         }
 
@@ -1636,6 +1613,81 @@ mod start_tests {
         (first_number, second_number)
     }
 
+    /// A done releases two tasks. While Herdr is asked about the agent of one, someone sets the
+    /// other's status; its launch, which runs after, answers to that status and not to the start
+    /// the done gave it.
+    #[test]
+    fn a_status_set_while_the_host_is_asked_outlives_a_failed_launch() {
+        let temp = Temp::new("released-restarted");
+        let (first, second) = released_pair(&temp);
+        let mut state = temp.store().load().expect("load");
+        let scope = TaskScope::Project {
+            path: "/repos/app".into(),
+        };
+        let before = state
+            .create_assigned(
+                "dispatched before",
+                None,
+                scope,
+                ProvenanceOrigin::Manual,
+                None,
+                Some("builder".into()),
+            )
+            .expect("create");
+        state.set_after_on_create(before, &[first]).expect("after");
+        temp.store().reload_merge_save(&mut state).expect("save");
+        let record = crate::domain::Dispatch {
+            argv: vec!["builder".into()],
+            worktree: "/tmp/before".into(),
+            branch: "tsk/before".into(),
+            base: None,
+            base_ref: None,
+            base_commit: None,
+            base_remote: None,
+            host: crate::domain::AgentHost::Herdr,
+            session: "w0".into(),
+            at: std::time::SystemTime::UNIX_EPOCH,
+            cleaned: false,
+        };
+        state
+            .record_dispatch_with_status(before, record, false)
+            .expect("record");
+        temp.store().reload_merge_save(&mut state).expect("save");
+        state.set_status(before, HumanStatus::Ready).expect("ready");
+        temp.store().reload_merge_save(&mut state).expect("save");
+
+        let waiting = state.task_by_number(second).expect("second").id;
+        let mut host = Host {
+            agent: Some(true),
+            refuse_launch: true,
+            restart_while_asked: Some((temp.0.clone(), waiting)),
+            ..Host::default()
+        };
+        let (_, released) = run_done_with_host(
+            TaskAddress::Number(first),
+            Some(temp.0.clone()),
+            HostKind::Herdr,
+            "you",
+            &mut host,
+        )
+        .expect("done");
+        assert!(host.restart_while_asked.is_none(), "the host was asked");
+        let start = &released
+            .iter()
+            .find(|released| released.number == second)
+            .expect("released")
+            .start;
+        assert!(
+            matches!(start, dispatch::ReleasedStart::LaunchFailed(_)),
+            "{start:?}"
+        );
+        let saved = temp.store().load().expect("load");
+        assert_eq!(
+            saved.get(waiting).expect("task").status,
+            HumanStatus::Started
+        );
+    }
+
     #[test]
     fn a_done_dispatches_an_assigned_task_it_released() {
         let temp = Temp::new("released-dispatch");
@@ -1716,7 +1768,7 @@ mod start_tests {
         let (first, second) = released_pair(&temp);
         let mut host = Host {
             refuse_launch: true,
-            edit_on_refusal: Some(temp.0.clone()),
+            break_store_on_launch: Some(temp.0.clone()),
             ..Host::default()
         };
         let (_, released) = run_done_with_host(
@@ -1727,6 +1779,7 @@ mod start_tests {
             &mut host,
         )
         .expect("the done stands");
+        std::fs::copy(temp.0.join("whole.json"), temp.0.join("tsk.json")).expect("repair");
         assert_eq!(temp.status(first), HumanStatus::Done);
         assert_eq!(temp.status(second), HumanStatus::Started);
         let warnings = dispatch::released_warnings(&released);
@@ -1791,18 +1844,14 @@ mod start_tests {
         let mut state = store.load().expect("load");
         let token = state.restore_token().map(str::to_owned);
         let id = |number| {
-            state
-                .tasks()
-                .iter()
-                .find(|task| task.number == Some(number))
-                .expect("task")
-                .id
+            let task = state.task_by_number(number).expect("task");
+            task.id
         };
-        let launches = vec![(id(second), first)];
-        state
-            .set_status(id(first), HumanStatus::Done)
-            .expect("done");
+        let (first_id, second_id) = (id(first), id(second));
+        state.set_status(first_id, HumanStatus::Done).expect("done");
         store.reload_merge_save(&mut state).expect("the done");
+        state.hold_launch(second_id, first);
+        let launches = dispatch::take_launches(&mut state);
         store
             .restore_document(&backup, std::time::SystemTime::now())
             .expect("restore");
@@ -1811,7 +1860,6 @@ mod start_tests {
         let mut host = Host::default();
         let error = launch_released_after_done(
             &store,
-            &temp.0,
             HostKind::Herdr,
             &mut host,
             launches,

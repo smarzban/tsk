@@ -35,6 +35,21 @@ pub(super) fn launcher_file_name(workspace_id: &str, platform: HostPlatform) -> 
     format!("{}.{extension}", launcher_stem(workspace_id))
 }
 
+/// A launcher name no other launch in `workspace_id` has. A tab that is slow to start runs its
+/// launcher whenever it gets there: under a shared name that would be a later launch's.
+pub(super) fn own_launcher(workspace_id: &str) -> String {
+    let (own, ..) = uuid::Uuid::new_v4().as_fields();
+    format!("{workspace_id}--{own:08x}")
+}
+
+/// Whether `file` is the launcher of an [`own_launcher`] of `workspace_id`.
+pub(super) fn is_own_launcher(file: &str, workspace_id: &str) -> bool {
+    file.strip_prefix(&launcher_stem(workspace_id))
+        .and_then(|rest| rest.strip_prefix("--"))
+        .and_then(|rest| rest.strip_suffix(".sh").or(rest.strip_suffix(".ps1")))
+        .is_some_and(|own| own.len() == 8 && own.chars().all(|own| own.is_ascii_hexdigit()))
+}
+
 pub(super) fn launcher_stem(workspace_id: &str) -> String {
     let safe = workspace_id
         .chars()

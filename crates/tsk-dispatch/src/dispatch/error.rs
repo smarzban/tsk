@@ -1,8 +1,10 @@
 //! Dispatch result, naming, error types, and user-facing refusal messages.
 
-use crate::domain::{AgentHost, Dispatch};
+use serde::{Deserialize, Serialize};
 
-use super::{launch::LaunchUndo, route::other_host};
+use crate::domain::{AgentHost, Dispatch, HumanStatus};
+
+use super::{claim::LaunchClaim, launch::LaunchUndo, record::KeptState, route::other_host};
 
 pub const NO_ASSIGNEE: &str = "no agent assigned, use tsk edit T<n> --assignee <name>";
 /// The board's wording of the same refusal: there `@` assigns, and with no profile it opens nothing.
@@ -26,9 +28,15 @@ pub struct DispatchResult {
     pub naming: Option<AgentNaming>,
     /// What to take back when the record cannot be saved.
     pub undo: LaunchUndo,
+    /// The task's status once the launch was recorded.
+    pub status: HumanStatus,
+    /// What someone made of the task while its agent launched, which stayed.
+    pub kept: Option<KeptState>,
+    /// The launch's claim on the task, to clear once its record is saved.
+    pub claim: LaunchClaim,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentNaming {
     pub pane_id: String,
     pub name: String,
@@ -56,6 +64,8 @@ pub enum DispatchError {
     ArchivedTask,
     SoftDeletedTask,
     AlreadyDispatched(String),
+    /// Another launch of the task is under way, here or in another process.
+    AlreadyLaunching,
     /// A relaunch of a dispatch another host owns: only that host can relaunch it.
     OtherHost(AgentHost),
     UnknownAgent(String),
@@ -81,7 +91,7 @@ impl DispatchError {
             Self::DoneTask => "done-task",
             Self::ArchivedTask => "archived-task",
             Self::SoftDeletedTask => "soft-deleted-task",
-            Self::AlreadyDispatched(_) => "already-dispatched",
+            Self::AlreadyDispatched(_) | Self::AlreadyLaunching => "already-dispatched",
             Self::OtherHost(_) => "other-host",
             Self::UnknownAgent(_) => "unknown-agent",
             Self::UnknownBase(_) => "unknown-base",
@@ -135,6 +145,10 @@ impl std::fmt::Display for DispatchError {
             Self::AlreadyDispatched(path) => write!(
                 formatter,
                 "already dispatched in {path}, use --again to relaunch"
+            ),
+            Self::AlreadyLaunching => write!(
+                formatter,
+                "already being dispatched, wait for that launch to finish"
             ),
             Self::OtherHost(host) => write!(formatter, "{}", other_host(*host, "relaunch it")),
             Self::UnknownAgent(name) => write!(formatter, "unknown agent {name}"),

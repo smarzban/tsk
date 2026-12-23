@@ -508,13 +508,14 @@ impl DomainState {
     }
 
     /// A released task's agent launched and its dispatch was recorded (the task was already
-    /// started): name the prerequisite on that event, and point the done's undo at the task's
+    /// started): name the prerequisite on that event. With `started_revision`, the task's
+    /// revision right after the save that started it, also point the done's undo at the task's
     /// new revision, so undoing the done still puts it back to ready.
     pub fn note_released_dispatch(
         &mut self,
         id: Uuid,
         after: u64,
-        started_revision: Uuid,
+        started_revision: Option<Uuid>,
     ) -> Result<(), DomainError> {
         let task = self.task_mut(id)?;
         if let Some(event) = task
@@ -526,7 +527,9 @@ impl DomainState {
         }
         let revision = task.revision;
         for entry in &mut self.undo_stack {
-            entry.retarget(id, started_revision, revision);
+            if let Some(started) = started_revision {
+                entry.retarget(id, started, revision);
+            }
         }
         Ok(())
     }

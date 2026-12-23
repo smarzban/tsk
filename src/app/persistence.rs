@@ -305,10 +305,9 @@ pub fn board_intent_needs_fresh_state(intent: &BoardIntent) -> bool {
 /// Consulting leaves every local revision exactly where it was, so a concurrent edit still
 /// collides at save time the way it always did.
 ///
-/// Absence from the record is deliberately *not* refused here: nothing in the product hard-deletes
-/// a task, so an id missing from disk means a store this board has state for and disk does not,
-/// which the reducer's own unknown-id path already answers. Only the soft-deleted verdict,
-/// the one a second writer can actually produce, is read from the record.
+/// Absence from the record is deliberately *not* refused here: the task moved to trash elsewhere,
+/// and the confirmed edit is newer than that, so the save keeps the task with the edit on it.
+/// Only the soft-deleted verdict is read from the record.
 pub fn confirm_edit_refusal_against_the_record(
     record: &DomainState,
     model: &BoardModel,

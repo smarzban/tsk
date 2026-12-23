@@ -471,8 +471,8 @@ fn split_pane(pane: &str) -> Result<(&str, &str), String> {
 /// When Rex names the tab but no block, the tab is closed again (wherever it moved), or the
 /// agent runs in a worktree the failed launch is about to remove. A tab that will not close is
 /// [`OpenSessionError::Uncertain`], so the worktree stays for whatever runs in it. When Rex answers success but names no tab,
-/// nothing can be closed: the outcome is [`OpenSessionError::Uncertain`], and the worktree
-/// stays for the agent that may run there.
+/// or does not answer in time, nothing can be closed: the outcome is
+/// [`OpenSessionError::Uncertain`], and the worktree stays for the agent that may run there.
 pub fn open_tab(
     program: &Path,
     session: &str,
@@ -480,11 +480,32 @@ pub fn open_tab(
     cwd: &Path,
     command: &[String],
 ) -> Result<(String, String), OpenSessionError> {
+    open_tab_within(program, session, label, cwd, command, REX_CALL_TIMEOUT)
+}
+
+/// [`open_tab`], waiting `timeout` for Rex's answer.
+pub(super) fn open_tab_within(
+    program: &Path,
+    session: &str,
+    label: &str,
+    cwd: &Path,
+    command: &[String],
+    timeout: Duration,
+) -> Result<(String, String), OpenSessionError> {
     if !session.starts_with("session:") || session.contains('/') {
         return Err(format!("{session} is not a Rex session").into());
     }
     let request = window_request(session, label, cwd, command, &inherited_path()).to_string();
-    let output = rex(program, &["api", "call", "session.new_window", &request])?;
+    let args = ["api", "call", "session.new_window", &request];
+    let output = crate::process::output(Command::new(program).args(args), "rex", timeout);
+    // Rex has the request, and may open the tab after tsk stopped waiting for it.
+    let output = output.map_err(|error| match super::launch::timed_out(&error) {
+        true => OpenSessionError::Uncertain(format!(
+            "{error}; a {label} tab may still open in {session}, so check the session before \
+             dispatching again"
+        )),
+        false => OpenSessionError::Failed(error),
+    })?;
     if !output.status.success() {
         return Err(rex_failure(&output).into());
     }
@@ -715,11 +736,10 @@ fn resolve(program: &Path, kind: &str, id: &str) -> Result<Option<Value>, String
     }
 }
 
-/// [`resolve`] on a Rex without `target.resolve`: every session's windows (or blocks) are
-/// listed. A session that closes meanwhile is skipped.
-fn resolve_by_listing(program: &Path, kind: &str, id: &str) -> Result<Option<Value>, String> {
+/// Every open session's id.
+fn session_ids(program: &Path) -> Result<Vec<String>, String> {
     let unreadable = || "rex session ls gave no readable sessions".to_string();
-    let sessions = rex_json(rex(program, &["session", "ls", "--json"])?)?
+    rex_json(rex(program, &["session", "ls", "--json"])?)?
         .get("sessions")
         .and_then(Value::as_array)
         .ok_or_else(unreadable)?
@@ -731,9 +751,14 @@ fn resolve_by_listing(program: &Path, kind: &str, id: &str) -> Result<Option<Val
                 .map(str::to_string)
                 .ok_or_else(unreadable)
         })
-        .collect::<Result<Vec<_>, _>>()?;
+        .collect()
+}
+
+/// [`resolve`] on a Rex without `target.resolve`: every session's windows (or blocks) are
+/// listed. A session that closes meanwhile is skipped.
+fn resolve_by_listing(program: &Path, kind: &str, id: &str) -> Result<Option<Value>, String> {
     let mut found = Vec::new();
-    for session in sessions {
+    for session in session_ids(program)? {
         let held = if kind == "window" {
             session_windows(program, &session)?
                 .is_some_and(|windows| windows.iter().any(|window| window == id))
@@ -844,6 +869,98 @@ pub fn agent_block(
         return Ok(pane);
     }
     Err(no_agent_block(program, workspace_id, agent)?)
+}
+
+/// The tabs holding a block labelled `label`, in any session.
+pub fn labelled_tabs(program: &Path, label: &str) -> Result<Vec<String>, String> {
+    let mut tabs: Vec<String> = Vec::new();
+    for (tab, _) in labelled_blocks(program, label)? {
+        if !tabs.contains(&tab) {
+            tabs.push(tab);
+        }
+    }
+    Ok(tabs)
+}
+
+/// The blocks labelled `label`, in any session, each as its tab and its pane.
+fn labelled_blocks(program: &Path, label: &str) -> Result<Vec<(String, String)>, String> {
+    let mut found = Vec::new();
+    for session in session_ids(program)? {
+        // A session that closes meanwhile is skipped.
+        for block in session_blocks(program, &session)?.unwrap_or_default() {
+            if label_of(&block) != Some(label) {
+                continue;
+            }
+            let window = block.get("window_id").and_then(Value::as_str);
+            let window = window.ok_or_else(|| {
+                format!("rex block ls gave no readable tab for {label} in {session}")
+            })?;
+            let block = block
+                .get("block_id")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            found.push((tab_id(&session, window), pane_id(&session, block)));
+        }
+    }
+    Ok(found)
+}
+
+/// The tab a launch opened for `label` without learning its id: the one whose agent runs in the
+/// launch's `worktree`. `None` when no agent of that name runs in a tab that was not there
+/// `before`. Another board's task can have the same one, so when Rex shows no program of it in
+/// the worktree, or shows several, it is nobody's to choose.
+pub fn opened_tab(
+    program: &Path,
+    label: &str,
+    worktree: &Path,
+    before: &[String],
+) -> Result<Option<String>, String> {
+    // A tab keeps its window id when it moves to another session.
+    let window = |tab: &str| tab.rsplit('/').next().map(str::to_string);
+    let (mut ours, mut unknown): (Vec<String>, Vec<String>) = Default::default();
+    for (tab, pane) in labelled_blocks(program, label)? {
+        if before.iter().any(|old| window(old) == window(&tab)) {
+            continue;
+        }
+        let process = match pane_process(program, &pane) {
+            Ok(process) => process,
+            Err(RootPaneError::WorkspaceGone(_)) => continue,
+            Err(RootPaneError::Failed(reason)) => return Err(reason),
+        };
+        if foreground(&process)?.is_none() {
+            continue;
+        }
+        let tabs = match runs_in(&process, worktree) {
+            true => &mut ours,
+            false => &mut unknown,
+        };
+        if !tabs.contains(&tab) {
+            tabs.push(tab);
+        }
+    }
+    match (ours.len(), unknown.is_empty()) {
+        (1, _) => Ok(ours.pop()),
+        (0, true) => Ok(None),
+        _ => {
+            ours.append(&mut unknown);
+            Err(format!(
+                "tsk cannot tell whether the interrupted launch opened the rex tab labelled \
+                 {label} ({}); close it if it did, and try again once it is closed",
+                ours.join(", ")
+            ))
+        }
+    }
+}
+
+/// Whether a program of a `process` result runs in `worktree`, as far as Rex says where.
+fn runs_in(process: &Value, worktree: &Path) -> bool {
+    let ancestors = process.get("ancestors").and_then(Value::as_array);
+    ["foreground", "child"]
+        .iter()
+        .filter_map(|entry| process.get(entry))
+        .chain(ancestors.into_iter().flatten())
+        .filter_map(|entry| entry.get("cwd")?.as_str())
+        .any(|cwd| super::reply::path_within(Path::new(cwd), worktree))
 }
 
 /// [`agent_block`], then [`pane_agent`] on the block it found, reading the block's label and

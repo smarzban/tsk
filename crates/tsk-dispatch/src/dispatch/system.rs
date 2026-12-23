@@ -13,9 +13,12 @@ use crate::agents::{DispatchSettings, MergeMethod, WorktreeSource};
 use crate::domain::Dispatch;
 use crate::worker_hub::WorkerWaker;
 
+use uuid::Uuid;
+
 use super::{
     batch::{GitChecks, InspectionBatch, LaunchBatch, ReplyBatch, RepoProbeCache},
     check::EligibleDispatch,
+    claim::{ClaimError, LaunchClaim, LaunchNote, ListedWorktree, StoredTask, WorktreeBy},
     cleanup::{
         BranchDeletion, CleanupInspection, CleanupJob, CleanupPlanRow, MergeCheck, RemovalBlock,
         RemovalState,
@@ -214,6 +217,42 @@ impl SystemDispatchHost {
 impl DispatchHost for SystemDispatchHost {
     fn is_git_repo(&mut self, project: &Path) -> Result<bool, String> {
         self.is_git_repo_impl(project)
+    }
+
+    fn claim_launch(
+        &mut self,
+        task: Uuid,
+    ) -> Result<(LaunchClaim, Option<LaunchNote>), ClaimError> {
+        LaunchClaim::take(&self.state_dir, task)
+    }
+
+    fn stored_task(&mut self, task: Uuid) -> Result<StoredTask, String> {
+        use crate::store::{StoreError, TaskStore};
+        match TaskStore::new(&self.state_dir).load() {
+            Ok(state) if !state.was_saved() => Ok(StoredTask::NoStore),
+            Ok(state) => Ok(match state.get(task) {
+                Some(task) => StoredTask::Held(Box::new(task.clone())),
+                None => StoredTask::Gone,
+            }),
+            Err(StoreError::Missing { .. }) => Ok(StoredTask::NoStore),
+            Err(error) => Err(error.to_string()),
+        }
+    }
+
+    fn find_worktree(
+        &mut self,
+        project: &Path,
+        by: WorktreeBy<'_>,
+    ) -> Result<Option<ListedWorktree>, String> {
+        git::find_listed_worktree(project, by)
+    }
+
+    fn launched_session(&mut self, note: &LaunchNote) -> Result<Option<String>, String> {
+        self.launched_session_impl(note)
+    }
+
+    fn tabs_named(&mut self, agent: &str) -> Result<Vec<String>, String> {
+        self.tabs_named_impl(agent)
     }
 
     fn resolve_base_choice(
@@ -518,6 +557,11 @@ impl DispatchHost for SystemDispatchHost {
 
     fn write_launcher(&mut self, workspace_id: &str, script: &str) -> Result<PathBuf, String> {
         self.write_launcher_impl(workspace_id, script)
+    }
+
+    fn launcher_unused(&self, workspace_id: &str) -> bool {
+        self.launcher_path_impl(workspace_id)
+            .is_ok_and(|launcher| launcher.exists())
     }
 
     fn launcher_pending(&self, workspace_id: &str) -> bool {

@@ -128,6 +128,38 @@ impl SystemDispatchHost {
         Ok(opened)
     }
 
+    pub(super) fn launched_session_impl(
+        &mut self,
+        note: &super::super::LaunchNote,
+    ) -> Result<Option<String>, String> {
+        if self.rex() && note.record.session.starts_with(rex::PENDING_PREFIX) {
+            return rex::opened_tab(
+                &self.rex,
+                &note.agent,
+                Path::new(&note.record.worktree),
+                note.tabs_before.as_deref().unwrap_or_default(),
+            );
+        }
+        // The launch learned its workspace. It may have been closed since, its agent with it.
+        let session = &note.record.session;
+        let open = match self.rex() {
+            true => rex::agent_block(&self.rex, session, Some(&note.agent)).map(drop),
+            false => herdr_pane_list(&self.herdr, session).map(drop),
+        };
+        match open {
+            Ok(()) => Ok(Some(session.clone())),
+            Err(RootPaneError::WorkspaceGone(_)) => Ok(None),
+            Err(RootPaneError::Failed(reason)) => Err(reason),
+        }
+    }
+
+    pub(super) fn tabs_named_impl(&mut self, agent: &str) -> Result<Vec<String>, String> {
+        match self.rex() {
+            true => rex::labelled_tabs(&self.rex, agent),
+            false => Ok(Vec::new()),
+        }
+    }
+
     pub(super) fn remove_host_worktree_impl(&mut self, workspace_id: &str) -> Result<(), String> {
         if self.rex() {
             // Only a launch this host started and could not record is taken back here; cleanup

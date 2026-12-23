@@ -60,6 +60,9 @@ fn board_dispatch_uses_only_the_cursor_and_clears_a_marked_set() {
         None,
     )
     .expect("select first");
+    temp.store
+        .reload_merge_save(&mut state)
+        .expect("save the board");
 
     let mut host = fake_host(&temp);
     crate::app::dispatch_task_with_host(

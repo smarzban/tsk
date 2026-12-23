@@ -6,9 +6,12 @@ use std::time::Duration;
 use crate::agents::{DispatchSettings, MergeMethod, WorktreeSource};
 use crate::domain::Dispatch;
 
+use uuid::Uuid;
+
 use super::{
     batch::{check_git_projects, GitChecks, InspectionBatch, LaunchBatch, ReplyBatch},
     check::EligibleDispatch,
+    claim::{ClaimError, LaunchClaim, LaunchNote, ListedWorktree, StoredTask, WorktreeBy},
     cleanup::{
         inspect_planned, run_cleanup_job, BranchDeletion, CleanupInspection, CleanupJob,
         CleanupPlanRow, MergeCheck, RemovalBlock, RemovalState,
@@ -160,6 +163,38 @@ pub struct CreatedWorktree {
 /// Process seam for git and Herdr. Tests implement this without spawning either binary.
 pub trait DispatchHost {
     fn is_git_repo(&mut self, project: &Path) -> Result<bool, String>;
+    /// Claim `task` for one launch, with the note an interrupted one left. A host with no
+    /// store beside it (a test's) claims nothing.
+    fn claim_launch(
+        &mut self,
+        _task: Uuid,
+    ) -> Result<(LaunchClaim, Option<LaunchNote>), ClaimError> {
+        Ok((LaunchClaim::default(), None))
+    }
+    /// `task` as the store holds it now.
+    fn stored_task(&mut self, _task: Uuid) -> Result<StoredTask, String> {
+        Ok(StoredTask::NoStore)
+    }
+    /// The worktree of `project` that git lists for `by`, if its directory is there.
+    fn find_worktree(
+        &mut self,
+        _project: &Path,
+        _by: WorktreeBy<'_>,
+    ) -> Result<Option<ListedWorktree>, String> {
+        Ok(None)
+    }
+    /// The workspace an interrupted launch sent its agent to, `None` when it never opened one or
+    /// that one is closed.
+    /// Only a host that launches as a command learns the id after the launch: it looks for a tab
+    /// with the agent's name that was not there before ([`Self::tabs_named`]).
+    fn launched_session(&mut self, note: &LaunchNote) -> Result<Option<String>, String> {
+        Ok(Some(note.record.session.clone()))
+    }
+    /// The open tabs that carry `agent`'s name, on a host that launches as a command. Another
+    /// board's task can have the same number and profile.
+    fn tabs_named(&mut self, _agent: &str) -> Result<Vec<String>, String> {
+        Ok(Vec::new())
+    }
     fn resolve_base(&mut self, _project: &Path) -> Result<String, String> {
         Err("dispatch base resolution is not supported".into())
     }
@@ -512,6 +547,10 @@ pub trait DispatchHost {
     }
     /// Whether a fresh launcher file for `workspace_id` still sits on disk waiting to execute.
     fn launcher_pending(&self, _workspace_id: &str) -> bool {
+        false
+    }
+    /// Whether the launcher for `workspace_id` is there, however old: one that ran is gone.
+    fn launcher_unused(&self, _workspace_id: &str) -> bool {
         false
     }
     /// Delete a launcher the agent never ran (a launched one deletes itself). Best effort.

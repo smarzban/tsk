@@ -394,10 +394,21 @@ impl DomainState {
         by: &str,
     ) -> Result<bool, DomainError> {
         let draft = ArtifactDraft::from_input(target, label).map_err(DomainError::Artifact)?;
-        Ok(self.attach_as_one_change(id, &[draft], round, by)? > 0)
+        self.check_takes_artifacts(id)?;
+        let previous = self.task_mut(id)?.artifacts.clone();
+        if self.attach_as_one_change(id, &[draft], round, by)? == 0 {
+            return Ok(false);
+        }
+        let expected_revision = self.task_mut(id)?.revision;
+        self.undo_stack.push(UndoEntry::Artifacts {
+            id,
+            previous,
+            expected_revision,
+        });
+        Ok(true)
     }
 
-    /// Attach `drafts` in one revision with one undo entry. Returns how many changed.
+    /// Attach `drafts` in one revision, with no undo entry. Returns how many changed.
     pub(super) fn attach_as_one_change(
         &mut self,
         id: Uuid,
@@ -408,17 +419,10 @@ impl DomainState {
         self.check_takes_artifacts(id)?;
         let at = SystemTime::now();
         let task = self.task_mut(id)?;
-        let previous = task.artifacts.clone();
         let events = attach(task, drafts, round, by, at);
         let changed = events.len();
         if changed > 0 {
             record_all(task, at, events);
-            let expected_revision = task.revision;
-            self.undo_stack.push(UndoEntry::Artifacts {
-                id,
-                previous,
-                expected_revision,
-            });
         }
         Ok(changed)
     }
@@ -737,7 +741,7 @@ mod tests {
     }
 
     #[test]
-    fn a_review_with_artifacts_is_one_revision_and_one_undo() {
+    fn a_review_with_artifacts_is_one_revision_and_no_undo_step() {
         let mut state = DomainState::new();
         let id = sample(&mut state);
         state
@@ -755,18 +759,11 @@ mod tests {
         assert_eq!(task.status, HumanStatus::Review);
         assert_eq!(task.block.as_ref().expect("round").round, 1);
         assert_eq!(targets(&state, id), [(DEPLOY, 0), (PR, 1), (SHOT, 1)]);
-        assert_eq!(state.undo_len(), undo + 1);
-        assert!(state.top_undo_is_live());
-
-        state.undo().expect("one undo");
-        let task = state.get(id).expect("task");
-        assert_eq!(task.status, HumanStatus::Started);
-        assert_eq!(task.block, None);
-        assert_eq!(targets(&state, id), [(DEPLOY, 0)]);
+        assert_eq!(state.undo_len(), undo);
     }
 
     #[test]
-    fn a_block_attaches_outside_any_round_and_undoes_as_one() {
+    fn a_block_attaches_outside_any_round_and_is_no_undo_step() {
         let mut state = DomainState::new();
         let id = sample(&mut state);
         let block = BlockDraft {
@@ -775,12 +772,62 @@ mod tests {
         };
         state.block(id, block, "claude").expect("block");
         assert_eq!(targets(&state, id), [(PR, 0)]);
-        assert_eq!(state.undo_len(), 1);
-        state.undo().expect("one undo");
-        let task = state.get(id).expect("task");
-        assert_eq!(task.status, HumanStatus::Open);
-        assert_eq!(task.block, None);
-        assert!(task.artifacts.is_empty());
+        assert_eq!(state.undo_len(), 0);
+    }
+
+    /// The delete is the person's last action: an agent's hand-back afterwards must leave it on
+    /// top of the undo stack, or it moves to trash and `ctrl+u` reverses the hand-back instead.
+    #[test]
+    fn a_hand_back_with_artifacts_leaves_the_last_delete_undoable() {
+        type HandBack = fn(&mut DomainState, Uuid);
+        let hand_backs: [(&str, HandBack); 4] = [
+            ("review", |state, id| {
+                let review = ReviewDraft {
+                    artifacts: vec![draft(PR)],
+                    ..ReviewDraft::default()
+                };
+                state.review(id, review, "claude").expect("review");
+            }),
+            ("block", |state, id| {
+                let block = BlockDraft {
+                    artifacts: vec![draft(PR)],
+                    ..BlockDraft::default()
+                };
+                state.block(id, block, "claude").expect("block");
+            }),
+            ("review again", |state, id| {
+                let review = ReviewDraft::default();
+                state.review(id, review, "claude").expect("review");
+                let patch = ReviewPatch {
+                    done: Some(Some("B".into())),
+                    artifacts: vec![draft(PR)],
+                    ..ReviewPatch::default()
+                };
+                assert!(state.edit_review(id, patch).expect("edit"));
+            }),
+            ("block again", |state, id| {
+                let block = BlockDraft::default();
+                state.block(id, block, "claude").expect("block");
+                let patch = BlockPatch {
+                    why: Some(Some("B".into())),
+                    artifacts: vec![draft(PR)],
+                    ..BlockPatch::default()
+                };
+                assert!(state.edit_block(id, patch).expect("edit"));
+            }),
+        ];
+        for (label, hand_back) in hand_backs {
+            let mut state = DomainState::new();
+            let (deleted, id) = (sample(&mut state), sample(&mut state));
+            state.soft_delete(deleted).expect("delete");
+            hand_back(&mut state, id);
+            assert_eq!(state.get(id).expect("task").artifacts.len(), 1, "{label}");
+            let trashed = state.trash_eligible(SystemTime::now());
+            assert!(trashed.is_empty(), "{label}: the delete can be undone");
+            state.undo().expect(label);
+            assert!(!state.get(deleted).expect("task").soft_deleted, "{label}");
+            assert!(state.get(id).expect("task").block.is_some(), "{label}");
+        }
     }
 
     #[test]
@@ -845,9 +892,6 @@ mod tests {
             "the round's own text did not change"
         );
         assert!(!state.edit_review(id, patch).expect("repeat"));
-        state.undo().expect("undo");
-        assert!(state.get(id).expect("task").artifacts.is_empty());
-        assert_eq!(state.get(id).expect("task").status, HumanStatus::Review);
 
         state
             .block(id, BlockDraft::default(), "claude")
@@ -858,14 +902,45 @@ mod tests {
             ..BlockPatch::default()
         };
         assert!(state.edit_block(id, patch).expect("attach"));
-        assert_eq!(targets(&state, id), [(DEPLOY, 0)]);
+        assert_eq!(targets(&state, id), [(PR, 1), (DEPLOY, 0)]);
         let block = state.get(id).expect("task").block.clone().expect("block");
         assert_eq!(block.why.as_deref(), Some("which?"));
         assert!(block.edited_at.is_some());
     }
 
+    /// What tsk 0.15 stored for a review edited together with an artifact: the text from before
+    /// the edit and the artifacts from before it, as one entry.
+    fn stored_record_edit(state: &mut DomainState, id: Uuid) {
+        let before = state.get(id).expect("task").clone();
+        let patch = ReviewPatch {
+            done: Some(Some("B".into())),
+            artifacts: vec![draft(DEPLOY)],
+            ..ReviewPatch::default()
+        };
+        assert!(state.edit_review(id, patch).expect("edit"));
+        let expected_revision = state.get(id).expect("task").revision;
+        let previous = Box::new(crate::domain::Block {
+            replies: Vec::new(),
+            ..before.block.expect("round")
+        });
+        state.undo_stack.push(UndoEntry::Batch {
+            entries: vec![
+                UndoEntry::EditRecord {
+                    id,
+                    previous,
+                    expected_revision,
+                },
+                UndoEntry::Artifacts {
+                    id,
+                    previous: before.artifacts,
+                    expected_revision,
+                },
+            ],
+        });
+    }
+
     #[test]
-    fn one_undo_takes_back_an_edit_of_the_open_record_and_its_artifacts() {
+    fn a_stored_edit_of_the_open_record_and_its_artifacts_still_undoes_as_one() {
         let mut state = DomainState::new();
         let id = sample(&mut state);
         let review = ReviewDraft {
@@ -875,55 +950,25 @@ mod tests {
         state.review(id, review, "claude").expect("review");
         state.reply(id, "look again", "you").expect("reply");
         let before = state.get(id).expect("task").clone();
-        let patch = ReviewPatch {
-            done: Some(Some("B".into())),
-            artifacts: vec![draft(DEPLOY)],
-            ..ReviewPatch::default()
-        };
-        assert!(state.edit_review(id, patch).expect("edit"));
+        stored_record_edit(&mut state, id);
         assert_eq!(targets(&state, id), [(PR, 1), (DEPLOY, 1)]);
-        // The entry survives the store, and one undo is enough.
         let mut state: DomainState =
             serde_json::from_value(serde_json::to_value(&state).expect("encode")).expect("decode");
         state.undo().expect("undo");
         let after = state.get(id).expect("task");
         assert_eq!(after.block, before.block, "summary A, its reply kept");
         assert_eq!(after.artifacts, before.artifacts);
-
-        state
-            .block(
-                id,
-                BlockDraft::from_input(Some("A"), None, &[], BlockOn::You).expect("draft"),
-                "claude",
-            )
-            .expect("block");
-        let before = state.get(id).expect("task").clone();
-        let patch = BlockPatch {
-            why: Some(Some("B".into())),
-            artifacts: vec![draft(SHOT)],
-            ..BlockPatch::default()
-        };
-        assert!(state.edit_block(id, patch).expect("edit"));
-        state.undo().expect("undo");
-        let after = state.get(id).expect("task");
-        assert_eq!(after.block, before.block, "why A");
-        assert_eq!(after.artifacts, before.artifacts);
     }
 
     #[test]
-    fn undoing_a_record_edit_never_makes_a_sent_reply_unsent() {
+    fn undoing_a_stored_record_edit_never_makes_a_sent_reply_unsent() {
         let mut state = DomainState::new();
         let id = sample(&mut state);
         state
             .review(id, ReviewDraft::default(), "claude")
             .expect("review");
         state.reply(id, "look again", "you").expect("reply");
-        let patch = ReviewPatch {
-            done: Some(Some("B".into())),
-            artifacts: vec![draft(PR)],
-            ..ReviewPatch::default()
-        };
-        state.edit_review(id, patch).expect("edit");
+        stored_record_edit(&mut state, id);
         // A delivery marks the reply without a new revision, so the undo is still live.
         state
             .task_mut(id)

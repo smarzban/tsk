@@ -185,6 +185,26 @@ impl FakeHost {
 }
 
 impl DispatchHost for FakeHost {
+    fn claim_launch(
+        &mut self,
+        task: uuid::Uuid,
+    ) -> Result<(dispatch::LaunchClaim, Option<dispatch::LaunchNote>), dispatch::ClaimError> {
+        dispatch::LaunchClaim::take(self.store.path(), task)
+    }
+    fn stored_task(&mut self, task: uuid::Uuid) -> Result<dispatch::StoredTask, String> {
+        board_dispatch_host(&self.store).stored_task(task)
+    }
+    /// An interrupted launch's worktree is still there.
+    fn find_worktree(
+        &mut self,
+        _: &Path,
+        by: dispatch::WorktreeBy<'_>,
+    ) -> Result<Option<dispatch::ListedWorktree>, String> {
+        Ok((self.ran > 0).then(|| dispatch::ListedWorktree {
+            path: by.path.to_path_buf(),
+            locked: false,
+        }))
+    }
     fn begin_cleanup_inspections(
         &mut self,
         plans: Vec<dispatch::CleanupPlanRow>,
@@ -431,6 +451,16 @@ pub(super) fn handle(
 }
 
 /// A saved earlier launch on `id`, with the task left at `status`.
+/// Nothing of a recorded or undone launch is left for the next one to pick up.
+pub(super) fn assert_no_launch_noted(temp: &Temp) {
+    let notes: Vec<_> = std::fs::read_dir(temp.store.path().join("launching"))
+        .expect("launches were claimed")
+        .map(|entry| entry.expect("entry").file_name())
+        .filter(|name| name != "gate.lock")
+        .collect();
+    assert!(notes.is_empty(), "{notes:?}");
+}
+
 pub(super) fn dispatched_before(
     temp: &Temp,
     domain: &mut DomainState,

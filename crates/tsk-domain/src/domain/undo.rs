@@ -79,9 +79,9 @@ pub enum UndoEntry {
         previous: Vec<Artifact>,
         expected_revision: Uuid,
     },
-    /// New text on the open block or review round, in an entry with the artifacts attached by
-    /// the same command; reversing puts the `previous` text back on the same record. Its
-    /// replies are not part of the edit, so `previous` carries none.
+    /// New text on the open block or review round; reversing puts the `previous` text back on
+    /// the same record. Its replies are not part of the edit, so `previous` carries none.
+    /// Nothing records one any more: it is read from the stores tsk 0.15 wrote.
     EditRecord {
         id: Uuid,
         previous: Box<Block>,

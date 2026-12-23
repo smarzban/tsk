@@ -1493,17 +1493,15 @@ impl DomainState {
     /// Block a task with reasons. A task that is not blocked becomes blocked with a new
     /// block; a blocked task without an open block (an older store's) gains one. A task that
     /// already has an open block is refused: edit it with [`Self::edit_block`]. A draft with
-    /// artifacts attaches them in the same change, which one undo reverses whole.
+    /// artifacts attaches them in the same change.
+    ///
+    /// No undo entry: this is how an agent hands a task back, and an entry of its own would
+    /// take over the person's `ctrl+u` and let their last delete move to trash.
     pub fn block(&mut self, id: Uuid, draft: BlockDraft, by: &str) -> Result<(), DomainError> {
-        let attaches = !draft.artifacts.is_empty();
-        let entries = self.open_block(id, draft, by)?;
-        if attaches {
-            self.undo_stack.push(UndoEntry::Batch { entries });
-        }
-        Ok(())
+        self.open_block(id, draft, by).map(drop)
     }
 
-    /// [`Self::block`] without the undo entry: returns the leaves that reverse it.
+    /// [`Self::block`], returning the undo leaves that reverse it.
     fn open_block(
         &mut self,
         id: Uuid,
@@ -1588,18 +1586,13 @@ impl DomainState {
     /// Put a task up for review with what was done, what to check and what is next. A task
     /// not in review enters it with a new round; one in review without an open round (an older
     /// store's) gains one. An open round is refused: edit it with [`Self::edit_review`]. A
-    /// draft with artifacts attaches them under the new round in the same change, which one
-    /// undo reverses whole.
+    /// draft with artifacts attaches them under the new round in the same change. No undo
+    /// entry, for the reason [`Self::block`] gives.
     pub fn review(&mut self, id: Uuid, draft: ReviewDraft, by: &str) -> Result<(), DomainError> {
-        let attaches = !draft.artifacts.is_empty();
-        let entries = self.open_review(id, draft, by)?;
-        if attaches {
-            self.undo_stack.push(UndoEntry::Batch { entries });
-        }
-        Ok(())
+        self.open_review(id, draft, by).map(drop)
     }
 
-    /// [`Self::review`] without the undo entry: returns the leaves that reverse it.
+    /// [`Self::review`], returning the undo leaves that reverse it.
     fn open_review(
         &mut self,
         id: Uuid,
@@ -1661,7 +1654,7 @@ impl DomainState {
     /// Change the open review round's content and mark it edited: re-running review while the
     /// task is in review updates the same round. A replaced check list keeps the state of each
     /// check whose text is unchanged. An empty patch changes nothing. Artifacts attach under
-    /// the open round, with an undo entry of their own.
+    /// the open round, with no undo entry ([`Self::block`] says why).
     pub fn edit_review(&mut self, id: Uuid, patch: ReviewPatch) -> Result<bool, DomainError> {
         let artifacts = patch.artifacts.clone();
         self.edit_open_record(id, &artifacts, |state| state.edit_review_text(id, patch))
@@ -1679,7 +1672,6 @@ impl DomainState {
             return edit(self);
         }
         self.check_takes_artifacts(id)?;
-        let previous = self.get(id).and_then(|task| task.block.clone());
         self.as_one_change(id, |state| {
             let edited = edit(state)?;
             let round = state
@@ -1688,38 +1680,8 @@ impl DomainState {
                 .map_or(0, |block| block.round);
             let by = current_actor();
             let attached = state.attach_as_one_change(id, artifacts, round, &by)?;
-            if edited && attached > 0 {
-                state.undo_record_with_artifacts(id, previous)?;
-            }
             Ok(edited || attached > 0)
         })
-    }
-
-    /// Fold the artifact entry on top of the undo stack into one entry with the record's text
-    /// from before the same command, so one undo takes back both.
-    fn undo_record_with_artifacts(
-        &mut self,
-        id: Uuid,
-        previous: Option<Block>,
-    ) -> Result<(), DomainError> {
-        let expected_revision = self.get(id).ok_or(DomainError::UnknownId(id))?.revision;
-        if let (Some(previous), Some(artifacts)) = (previous, self.undo_stack.pop()) {
-            let previous = Box::new(Block {
-                replies: Vec::new(),
-                ..previous
-            });
-            self.undo_stack.push(UndoEntry::Batch {
-                entries: vec![
-                    UndoEntry::EditRecord {
-                        id,
-                        previous,
-                        expected_revision,
-                    },
-                    artifacts,
-                ],
-            });
-        }
-        Ok(())
     }
 
     /// Undo of a text edit on the open record: put `previous` back. The replies stay as they
@@ -1805,7 +1767,7 @@ impl DomainState {
     }
 
     /// Change the open block's content and mark it edited. An empty patch changes nothing.
-    /// Artifacts attach to the task, with an undo entry of their own.
+    /// Artifacts attach to the task, with no undo entry ([`Self::block`] says why).
     pub fn edit_block(&mut self, id: Uuid, patch: BlockPatch) -> Result<bool, DomainError> {
         let artifacts = patch.artifacts.clone();
         self.edit_open_record(id, &artifacts, |state| state.edit_block_text(id, patch))
@@ -2435,6 +2397,23 @@ impl DomainState {
         };
         task.dispatch = Some(dispatch);
         record_event(task, TaskEventKind::Dispatched, at, Some(&by), Some(detail));
+        Ok(())
+    }
+
+    /// Record a dispatch on a task someone changed while its agent launched, status untouched.
+    /// The launch is not their action: undo entries that expected the revision before it follow
+    /// it, so undo still reverses what they did, and a delete stays out of trash.
+    pub fn record_dispatch_keeping_undo(
+        &mut self,
+        id: Uuid,
+        dispatch: Dispatch,
+    ) -> Result<(), DomainError> {
+        let before = self.task_mut(id)?.revision;
+        self.record_dispatch_with_status(id, dispatch, false)?;
+        let after = self.task_mut(id)?.revision;
+        for entry in &mut self.undo_stack {
+            entry.retarget(id, before, after);
+        }
         Ok(())
     }
 
@@ -3158,23 +3137,21 @@ impl DomainState {
         }
     }
 
-    /// A local task absent from disk that is soft-deleted with no merge base was trashed
-    /// by another process (or by this one on an earlier save): drop it instead of
-    /// resurrecting it on the next write. A local task that is not soft-deleted, or that
-    /// carries a `merge_base_revision`, is a local creation or mutation and stays.
+    /// Drop each local task another process (or an earlier save of this one) moved to trash,
+    /// instead of bringing it back on the next write: it is absent from disk, unchanged here,
+    /// and either soft-deleted or once [on that disk](Self::has_numbered). A local creation the
+    /// disk never held stays, and so does a task with an unsaved change (a
+    /// `merge_base_revision`), one an undo restored included.
     fn drop_tasks_trashed_elsewhere(&mut self, disk: &DomainState) {
         let disk_ids: BTreeSet<Uuid> = disk.tasks.iter().map(|task| task.id).collect();
+        let trashed = |task: &Task| {
+            !disk_ids.contains(&task.id)
+                && task.merge_base_revision.is_none()
+                && (task.soft_deleted || disk.has_numbered(task))
+        };
         let before = self.tasks.len();
-        if self.tasks.iter().any(|task| {
-            !(disk_ids.contains(&task.id)
-                || !task.soft_deleted
-                || task.merge_base_revision.is_some())
-        }) {
-            self.tasks_mut().retain(|task| {
-                disk_ids.contains(&task.id)
-                    || !task.soft_deleted
-                    || task.merge_base_revision.is_some()
-            });
+        if self.tasks.iter().any(|task| trashed(task)) {
+            self.tasks_mut().retain(|task| !trashed(task));
         }
         if self.tasks.len() != before {
             self.undo_stack.retain(|entry| {
@@ -3184,6 +3161,15 @@ impl DomainState {
                     .all(|(id, _)| self.tasks.iter().any(|task| task.id == id))
             });
         }
+    }
+
+    /// Whether a save of this document gave `task` its number. Counters only grow, so one below
+    /// the counter was handed out, while an empty document standing in for a lost one vouches
+    /// for nothing.
+    fn has_numbered(&self, task: &Task) -> bool {
+        let notice = task.notice.as_ref().and_then(|notice| notice.number);
+        task.number.is_some_and(|n| n < self.next_task_number)
+            || notice.is_some_and(|n| n < self.next_notice_number)
     }
 
     /// Assign missing `T` and `N` numbers in deterministic creation order. The store

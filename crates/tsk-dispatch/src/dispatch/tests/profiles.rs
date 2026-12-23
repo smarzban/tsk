@@ -8,7 +8,7 @@ use std::time::SystemTime;
 use crate::agents::AgentProfiles;
 use crate::domain::{Dispatch, ProvenanceOrigin, TaskScope};
 
-use super::super::launcher::launcher_file_name;
+use super::super::launcher::{launcher_file_name, own_launcher};
 use super::super::*;
 use super::kit::*;
 
@@ -703,8 +703,18 @@ fn the_system_host_writes_absolute_launchers_in_its_state_dir_and_removes_them()
         host.write_launcher("w:1", "again").expect("rewritten");
         assert_eq!(mode(&written), 0o600);
     }
+    // Its launches' own go with it, never a neighbour's.
+    let own = [own_launcher("w:1"), own_launcher("w:1"), "w:1".into()];
+    let theirs = [own_launcher("w:10"), "w:1--notes".into()];
+    let written = |host: &mut SystemDispatchHost, name: &String| {
+        host.write_launcher(name, "script").expect("written")
+    };
+    let own = own.map(|name| written(&mut host, &name));
+    let theirs = theirs.map(|name| written(&mut host, &name));
+    assert_ne!(own[0], own[1], "each launch has its own");
     host.remove_launcher("w:1");
-    assert!(!expected.exists());
+    assert!(own.iter().all(|launcher| !launcher.exists()));
+    assert!(theirs.iter().all(|launcher| launcher.exists()));
     fs::remove_dir_all(relative).expect("cleanup");
 }
 

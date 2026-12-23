@@ -735,9 +735,12 @@ impl TaskStore {
             &guard,
             KnownDisk::Loaded(disk_version),
         )?;
-        // Under the lock: the signature names exactly the document `local` now holds.
+        // Under the lock: the signature names exactly the document `local` now holds, and the
+        // token the store that holds it. A state written before any load has none of its own, and
+        // without one its next save would not notice a restore.
         local.set_merge_saved_signature(signature);
         local.mark_saved();
+        local.set_restore_token(restore_token);
         // A task that moved to trash during the save must leave the caller's local
         // state too, along with any undo entry targeting it: otherwise a stale undo
         // would resurrect it (its number was cleared by the persisted sync) under a
@@ -4559,6 +4562,37 @@ mod tests {
             ),
             "every restore gives the store a new token"
         );
+    }
+
+    /// A state that never came from a load knows its store from its first save on, so it too
+    /// notices a restore.
+    #[test]
+    fn a_state_that_was_only_saved_cannot_save_over_a_restore() {
+        let dir = temp_dir("restore-saved-only");
+        let _guard = TempDirGuard(dir.clone());
+        let store = TaskStore::new(&dir);
+        let mut created = DomainState::new();
+        let id = created
+            .create(
+                "first",
+                None,
+                TaskScope::Global,
+                ProvenanceOrigin::Manual,
+                None,
+            )
+            .expect("create");
+        store.reload_merge_save(&mut created).expect("first save");
+        let backup = fs::read(dir.join(STATE_FILE)).expect("backup");
+        store
+            .restore_document(&backup, SystemTime::now())
+            .expect("restore");
+        let restored = fs::read(dir.join(STATE_FILE)).expect("restored");
+        created.complete(id).expect("a change of its own");
+        assert!(matches!(
+            store.reload_merge_save(&mut created),
+            Err(StoreError::Restored)
+        ));
+        assert_eq!(fs::read(dir.join(STATE_FILE)).expect("live"), restored);
     }
 
     /// Trash purge unlinks a leftover `after` link once, on the copy that goes to disk. The

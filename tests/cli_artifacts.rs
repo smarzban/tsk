@@ -295,7 +295,7 @@ fn a_review_attaches_its_artifacts_to_the_round_it_opens() {
         &format!("--artifact={SHOT}"),
     ]);
     assert_eq!(output.code, 0, "{output:?}");
-    let mut state = board.load();
+    let state = board.load();
     let task = &state.tasks()[0];
     assert_eq!(task.status, HumanStatus::Review);
     assert_eq!(task.block.as_ref().expect("record").round, 1);
@@ -305,10 +305,6 @@ fn a_review_attaches_its_artifacts_to_the_round_it_opens() {
         .map(|artifact| (artifact.target.as_str(), artifact.round))
         .collect();
     assert_eq!(rounds, [(URL, 1), (SHOT, 1)]);
-    // One undo takes back the review and its artifacts together.
-    state.undo().expect("undo");
-    assert_eq!(state.tasks()[0].status, HumanStatus::Open);
-    assert!(state.tasks()[0].artifacts.is_empty());
 
     // Another call on the open review adds to the same round and keeps the summary.
     let output = board.run(&["status", "T1", "review", "--artifact", "https://b.dev/run"]);
@@ -355,24 +351,44 @@ fn a_block_attaches_artifacts_outside_any_round() {
     assert_eq!(block.why.as_deref(), Some("broken"));
 }
 
+/// You delete a task, then an agent hands another one back with a link: `ctrl+u` still brings
+/// the deleted task back, and never takes the agent's work.
 #[test]
-fn one_undo_takes_back_a_status_edit_and_the_artifact_it_attached() {
+fn a_hand_back_with_an_artifact_leaves_your_last_delete_to_undo() {
     for (status, flag) in [("review", "--done"), ("blocked", "--why")] {
-        let board = Board::new("edit-undo");
+        let board = Board::new("hand-back");
+        let store = TaskStore::new(&board.0);
+        let mut state = board.load();
+        let deleted = state
+            .create(
+                "Deleted by you",
+                None,
+                TaskScope::Global,
+                ProvenanceOrigin::Manual,
+                None,
+            )
+            .expect("task");
+        store.reload_merge_save(&mut state).expect("save");
+        state.soft_delete(deleted).expect("delete");
+        store.reload_merge_save(&mut state).expect("save");
+        let trashed = store.load_trash().expect("trash").len();
+
+        // The first call opens the record, the second edits it.
         for (text, target) in [("A", URL), ("B", "https://example.com/runs/7")] {
             let output = board.run(&["status", "T1", status, flag, text, "--artifact", target]);
             assert_eq!(output.code, 0, "{output:?}");
         }
-        let text = |state: &DomainState| {
-            let block = state.tasks()[0].block.clone().expect("open record");
-            block.done.or(block.why)
-        };
+        assert_eq!(
+            store.load_trash().expect("trash").len(),
+            trashed,
+            "{status}: the delete can still be undone"
+        );
         let mut state = board.load();
-        assert_eq!(text(&state).as_deref(), Some("B"));
-        assert_eq!(state.tasks()[0].artifacts.len(), 2);
         state.undo().expect("undo");
-        assert_eq!(text(&state).as_deref(), Some("A"), "{status}");
-        assert_eq!(state.tasks()[0].artifacts.len(), 1, "{status}");
+        assert!(!state.get(deleted).expect("task").soft_deleted, "{status}");
+        let handed_back = &state.tasks()[0];
+        assert!(handed_back.block.is_some(), "{status}");
+        assert_eq!(handed_back.artifacts.len(), 2, "{status}");
     }
 }
 

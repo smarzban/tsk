@@ -3,6 +3,7 @@
 mod batch;
 mod caps;
 mod check;
+mod claim;
 mod cleanup;
 mod error;
 mod host;
@@ -10,6 +11,7 @@ mod launch;
 mod launcher;
 mod naming;
 pub mod pr;
+mod record;
 mod released;
 mod reply;
 mod review;
@@ -31,6 +33,10 @@ pub use batch::{GitChecks, InspectionBatch, LaunchBatch, ReplyBatch, RepoProbeCa
 pub use check::{
     check_task, check_task_again, check_with_host, preview_prompt, EligibleDispatch, PromptPreview,
 };
+pub use claim::{
+    record_interrupted, ClaimError, LaunchClaim, LaunchNote, LaunchStage, ListedWorktree,
+    StoredTask, WorktreeBy,
+};
 pub use cleanup::{
     clean_planned_with_host, clean_with_host, cleanup_plan, close_orphaned_workspace,
     inspect_cleanup_cached_with_host, inspect_planned, join_warnings, run_cleanup_job,
@@ -45,8 +51,8 @@ pub use error::{
 };
 pub use host::HostKind;
 pub use launch::{
-    commit_launch, commit_launch_with_status, launch_bulk_job, launch_with_host, run_with_host,
-    run_with_host_base, undo_launch, unrecorded, unrecorded_save, LaunchUndo, Launched, Leftover,
+    commit_launch, launch_bulk_job, launch_with_host, run_with_host, run_with_host_base,
+    undo_launch, unrecorded, unrecorded_save, LaunchUndo, Launched, LeftBehind,
 };
 #[doc(hidden)]
 pub use launcher::test_launcher_path;
@@ -56,11 +62,14 @@ pub use naming::{
     spawn_agent_naming_process, workspace_label, DispatchNames, NAME_AGENT_FLAG,
 };
 pub use pr::{MergeError, MergeOutcome, MergeRow, PrLookup, PrLookupError, PrProbe, PullRequest};
+pub use record::{
+    dispatch_and_save, record_launch, save_cleaned, save_recording, KeptState, Unrecordable,
+};
 pub use released::{
-    begin_released_launches, land_released, launch_released_with_host, plan_released_with_host,
+    begin_released_launches, launch_released_with_host, pair_landed, plan_released,
     released_message, released_warnings, save_released, save_releasing_planned,
-    save_releasing_with_host, unsaved, Released, ReleasedLaunch, ReleasedStart,
-    NO_LAUNCH_DISPATCH_RUNNING,
+    save_releasing_with_host, take_launches, PlannedRelease, Released, ReleasedLaunch,
+    ReleasedOutcome, ReleasedStart, NO_LAUNCH_DISPATCH_RUNNING,
 };
 pub use reply::{
     closing_message, deliver_reply, delivery_message, delivery_text, run_reply_jobs,
