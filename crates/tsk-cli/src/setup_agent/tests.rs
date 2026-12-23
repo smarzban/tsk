@@ -480,22 +480,23 @@ fn setup_listing_escapes_control_characters_in_home_derived_paths() {
 }
 
 fn agent_with(id: &str, skills: &[(&'static str, SkillState, Option<&str>)]) -> AgentStatus {
+    let skills: Vec<SkillFileStatus> = skills
+        .iter()
+        .map(|(name, state, version)| SkillFileStatus {
+            name,
+            path: PathBuf::new(),
+            installed_version: version.map(str::to_string),
+            state: *state,
+        })
+        .collect();
     AgentStatus {
         id: id.into(),
         skills_root: PathBuf::new(),
         skill_path: PathBuf::new(),
         present: true,
         installed_version: None,
-        state: SkillState::Current,
-        skills: skills
-            .iter()
-            .map(|(name, state, version)| SkillFileStatus {
-                name,
-                path: PathBuf::new(),
-                installed_version: version.map(str::to_string),
-                state: *state,
-            })
-            .collect(),
+        state: super::probe::agent_state(&skills),
+        skills,
     }
 }
 
@@ -530,18 +531,21 @@ fn the_skill_notice_names_agents_with_an_older_copy() {
              tsk setup agents --yes --installed\n"
         )
     );
+    let linked = ("tsk-coordinator", SkillState::Blocked, None);
+    let newer = ("tsk-coordinator", SkillState::Outdated, Some("1.11.0"));
     for quiet in [
-        current,
-        ("tsk-cli", SkillState::Missing, None),
-        ("tsk-cli", SkillState::Blocked, None),
-        // An older tsk on the same machine: its command would take the skill back.
-        ("tsk-cli", SkillState::Outdated, Some("1.11.0")),
+        vec![agent_with("claude", &[current])],
+        vec![agent_with(
+            "claude",
+            &[("tsk-cli", SkillState::Missing, None)],
+        )],
+        // Setup skips an agent with any skill behind a symlink.
+        vec![agent_with("claude", &[old, linked])],
+        // An older tsk on the same machine: its command would take the newer skill back.
+        vec![agent_with("claude", &[old, newer])],
+        vec![agent_with("claude", &[old]), agent_with("codex", &[newer])],
     ] {
-        assert_eq!(
-            notice(vec![agent_with("claude", &[quiet])]),
-            None,
-            "{quiet:?}"
-        );
+        assert_eq!(notice(quiet.clone()), None, "{quiet:?}");
     }
     fs::remove_dir_all(root).expect("cleanup");
 }
@@ -588,5 +592,41 @@ fn the_skill_notice_shows_once_per_skill_version() {
     assert!(!root.join("skill-notice").exists());
     fs::create_dir(root.join("skill-notice")).expect("a folder in its place");
     assert!(!notice("1.11.0"));
+    let left: Vec<_> = fs::read_dir(&root)
+        .expect("state dir")
+        .map(|entry| entry.expect("entry").file_name())
+        .collect();
+    assert_eq!(left, ["skill-notice"], "no temporary file is left");
+    fs::remove_dir_all(root).expect("cleanup");
+}
+
+/// The record is written in a folder that holds the board: a link under its name is replaced,
+/// never followed.
+#[cfg(unix)]
+#[test]
+fn the_skill_notice_never_writes_through_a_link() {
+    use super::notice::notice_with;
+
+    let root = test_root("skill-notice-link");
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).expect("state dir");
+    let board = root.join("tsk.json");
+    fs::write(&board, "{\"tasks\":[]}").expect("board");
+    let record = root.join("skill-notice");
+    std::os::unix::fs::symlink(&board, &record).expect("link");
+    let current = ("tsk-cli", SkillState::Current, Some("1.10.0"));
+    assert_eq!(
+        notice_with(&root, "1.10.0", || Ok(vec![agent_with(
+            "claude",
+            &[current]
+        )])),
+        None
+    );
+    assert_eq!(fs::read_to_string(&board).expect("board"), "{\"tasks\":[]}");
+    assert_eq!(fs::read_to_string(&record).expect("record"), "1.10.0");
+    assert!(!fs::symlink_metadata(&record)
+        .expect("record")
+        .file_type()
+        .is_symlink());
     fs::remove_dir_all(root).expect("cleanup");
 }

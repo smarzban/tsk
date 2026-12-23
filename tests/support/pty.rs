@@ -141,6 +141,19 @@ impl Session {
         rows: u16,
         cols: u16,
     ) -> Session {
+        Session::spawn_with_output(root, cwd, args, envs, (rows, cols), None, None)
+    }
+
+    /// [`Session::spawn`] with stdout or stderr sent to a file instead of the terminal.
+    pub fn spawn_with_output(
+        root: PathBuf,
+        cwd: &Path,
+        args: &[&str],
+        envs: &[(&str, &OsStr)],
+        (rows, cols): (u16, u16),
+        stdout: Option<File>,
+        stderr: Option<File>,
+    ) -> Session {
         let mut master = -1;
         let mut slave = -1;
         let mut size = libc::winsize {
@@ -180,8 +193,10 @@ impl Session {
             .env_remove("TSK_MODE")
             .env("TERM", "xterm-256color")
             .stdin(Stdio::from(input.try_clone().unwrap()))
-            .stdout(Stdio::from(input.try_clone().unwrap()))
-            .stderr(Stdio::from(input));
+            .stdout(Stdio::from(
+                stdout.unwrap_or_else(|| input.try_clone().unwrap()),
+            ))
+            .stderr(Stdio::from(stderr.unwrap_or(input)));
         for (key, value) in envs {
             command.env(key, value);
         }

@@ -982,22 +982,27 @@ fn a_pickup_that_is_lost_leaves_no_agent_that_never_started() {
     }
 }
 
-/// The next launch notes that only the worktree is left, and is killed before the unused launcher
-/// is gone. A tab that is slow to start may still run it: whoever reuses the worktree takes it
-/// away first, and starts nothing while it cannot.
+/// A tab that is slow to start may still run an interrupted launch's launcher: whoever reuses the
+/// worktree takes it away first, and starts nothing while it cannot. That holds for the next
+/// launch, and for the one after when that one noted that only the worktree is left and was
+/// killed before the launcher was gone.
 #[test]
 fn a_worktree_is_reused_only_once_its_old_launcher_is_gone() {
-    for launcher_stuck in [false, true] {
+    for (killed_again, launcher_stuck) in
+        [(false, false), (false, true), (true, false), (true, true)]
+    {
         let board = Board::new(1);
         killed_after_the_launch_line(&board);
         an_hour_later(&board);
-        let mut stopped = FakeHost {
-            listed: listed(false),
-            launcher_unused: true,
-            on_remove_launcher: Some(Box::new(|| panic!("killed"))),
-            ..host(&board)
-        };
-        killed(&board, false, &mut stopped);
+        if killed_again {
+            let mut stopped = FakeHost {
+                listed: listed(false),
+                launcher_unused: true,
+                on_remove_launcher: Some(Box::new(|| panic!("killed"))),
+                ..host(&board)
+            };
+            killed(&board, false, &mut stopped);
+        }
 
         let mut next = FakeHost {
             listed: listed(false),

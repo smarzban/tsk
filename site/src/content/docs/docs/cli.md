@@ -272,7 +272,7 @@ tsk list --all --needs-you --json --fields number,block.why,review.done
 - `assignee_kind`, except for a named person other than `you`.
 - In a task in full, the paper trail and closed records. `activity_count`, `past_blocks_count`, and `past_reviews_count` say how many there are.
 - In `dispatch`, everything but `host`, `session`, `worktree`, `branch`, `base`, and `cleaned`. `--include dispatch` adds the rest except the launch command, which is `argv`.
-- In `last_closed`, who it waited on, and when and by whom it was asked and closed.
+- In `last_closed`, who it waited on, when it was asked, and when and by whom it was closed. `by` still says who asked.
 
 ### Text output
 

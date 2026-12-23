@@ -1,7 +1,7 @@
 //! The notice that an installed skill is older than the one this tsk ships.
 
 use std::fs;
-use std::io::Write;
+use std::io::{self, Write};
 use std::path::Path;
 
 use super::specs::{AgentStatus, SkillState};
@@ -32,28 +32,38 @@ pub(super) fn notice_with(
         return None;
     }
     let notice = outdated_line(&look().ok()?, embedded);
-    let mut file = fsperm::create_private_file(&record).ok()?;
-    file.write_all(embedded.as_bytes()).ok()?;
+    remember(state_dir, &record, embedded).ok()?;
     notice
 }
 
-/// A copy newer than this tsk's, and one behind a symlink that tsk does not write, are not
-/// outdated here: the command in the notice would not bring them forward.
+/// Write the record beside itself and rename it into place: a link under its name is replaced,
+/// never written through.
+fn remember(state_dir: &Path, record: &Path, embedded: &str) -> io::Result<()> {
+    let tmp = state_dir.join(format!(".{SKILL_NOTICE_FILE}.tmp.{}", std::process::id()));
+    let written = fsperm::create_private_file(&tmp)
+        .and_then(|mut file| file.write_all(embedded.as_bytes()))
+        .and_then(|()| fsperm::replace_file(&tmp, record));
+    if written.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    written
+}
+
+/// Names the agents `tsk setup agents --yes --installed` brings forward. It skips an agent with a
+/// skill behind a symlink. It writes this tsk's version over every other one, so a newer skill
+/// anywhere ends the notice: the newer tsk that installed it gives its own.
 fn outdated_line(agents: &[AgentStatus], embedded: &str) -> Option<String> {
+    let newer_here = agents
+        .iter()
+        .flat_map(|agent| &agent.skills)
+        .filter_map(|skill| skill.installed_version.as_deref())
+        .any(|installed| is_newer(installed, embedded));
     let behind: Vec<&str> = agents
         .iter()
-        .filter(|agent| {
-            agent.skills.iter().any(|skill| {
-                skill.state == SkillState::Outdated
-                    && skill
-                        .installed_version
-                        .as_deref()
-                        .is_none_or(|installed| is_newer(embedded, installed))
-            })
-        })
+        .filter(|agent| agent.state == SkillState::Outdated)
         .map(|agent| agent.id.as_str())
         .collect();
-    if behind.is_empty() {
+    if newer_here || behind.is_empty() {
         return None;
     }
     Some(format!(

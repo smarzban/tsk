@@ -211,7 +211,11 @@ impl DispatchHost for FakeHost {
     }
 
     fn tabs_named(&mut self, _: &str) -> Result<Vec<String>, String> {
-        std::thread::sleep(std::time::Duration::from_millis(5));
+        // Until the clock has moved, however coarse it is: a time taken before is an earlier one.
+        let started = SystemTime::now();
+        while SystemTime::now() == started {
+            std::thread::yield_now();
+        }
         self.tabs_listed = Some(SystemTime::now());
         Ok(self.named_tabs.clone())
     }

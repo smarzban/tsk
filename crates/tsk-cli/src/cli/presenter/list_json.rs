@@ -284,8 +284,8 @@ pub(super) fn compact_row(value: &mut serde_json::Value) {
 /// `herdr_workspace_id` repeats `session`.
 const COMPACT_DISPATCH: [&str; 6] = ["base", "branch", "cleaned", "host", "session", "worktree"];
 
-/// What `--compact` leaves out of `last_closed`: when and by whom a record that is over was
-/// asked and closed.
+/// What `--compact` leaves out of `last_closed`: who a record that is over waited on, when it
+/// was asked, and when and by whom it was closed.
 const LAST_CLOSED_BOOKKEEPING: [&str; 6] =
     ["answered", "at", "closed_at", "closed_by", "edited", "on"];
 

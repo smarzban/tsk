@@ -904,6 +904,46 @@ fn an_outdated_skill_is_named_once_after_a_command_on_a_terminal() {
         let output = on_a_terminal(args, &[], "\n");
         assert!(!output.contains("out of date"), "{args:?}: {output}");
     }
+    // A person at a terminal, with only one of the two outputs on it.
+    for redirected in ["stdout", "stderr"] {
+        let path = shared.join(redirected);
+        let file = std::fs::File::create(&path).expect("redirected output");
+        let (stdout, stderr) = match redirected {
+            "stdout" => (Some(file), None),
+            _ => (None, Some(file)),
+        };
+        let root = crate::pty::scratch_root("skill-notice-run");
+        let envs = [
+            ("TSK_STATE_DIR", state.as_os_str()),
+            ("HOME", home.as_os_str()),
+        ];
+        let mut session = crate::pty::Session::spawn_with_output(
+            root,
+            &shared,
+            &list,
+            &envs,
+            (24, 200),
+            stdout,
+            stderr,
+        );
+        let mut output = session.rest();
+        output.push_str(&std::fs::read_to_string(&path).expect("redirected output"));
+        assert!(output.contains("Ship the notes"), "{redirected}: {output}");
+        assert!(!output.contains("out of date"), "{redirected}: {output}");
+    }
+    assert!(!state.join("skill-notice").exists());
+
+    // Another board has a record of its own.
+    let other = shared.join("other");
+    let other_dir = other.to_str().expect("UTF-8 path");
+    piped(&["add", "-t", "Elsewhere", "--state-dir", other_dir]);
+    let elsewhere = on_a_terminal(
+        &["list", "--all", "--state-dir", other_dir],
+        &[],
+        "Elsewhere",
+    );
+    assert!(elsewhere.contains(NOTICE), "{elsewhere}");
+    assert!(other.join("skill-notice").exists());
     assert!(!state.join("skill-notice").exists());
 
     let first = on_a_terminal(&list, &[], "Ship the notes");

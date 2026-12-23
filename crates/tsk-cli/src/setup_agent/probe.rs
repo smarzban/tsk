@@ -79,7 +79,7 @@ pub(super) fn detect_with_search(search: &CliSearchPath) -> Result<Vec<AgentStat
     Ok(out)
 }
 
-fn agent_state(skills: &[SkillFileStatus]) -> SkillState {
+pub(super) fn agent_state(skills: &[SkillFileStatus]) -> SkillState {
     let any = |state| skills.iter().any(|skill| skill.state == state);
     if any(SkillState::Blocked) {
         SkillState::Blocked
