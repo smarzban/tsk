@@ -59,16 +59,38 @@ for width in (40, 78, 109, 110):
         screen = pyte.Screen(width, 24)
         stream = pyte.ByteStream(screen)
 
+        # Crossterm writes ESC [ ? u ESC [ c once to probe kitty keyboard support.
+        # Answering DA1 alone makes it return Ok(false) immediately instead of stalling 2s.
+        keyboard_query = b'\x1b[?u\x1b[c'
+        da1_reply = b'\x1b[?62;c'
+        query_tail = b''
+
         def drain():
+            global query_tail
             data = bytearray()
             deadline = time.monotonic() + 2
             while time.monotonic() < deadline:
                 ready, _, _ = select.select([master], [], [], 0.15)
                 if ready:
                     try:
-                        data.extend(os.read(master, 65536))
+                        chunk = os.read(master, 65536)
                     except OSError:
                         break
+                    if not chunk:
+                        break
+                    window = query_tail + chunk
+                    start = 0
+                    while True:
+                        pos = window.find(keyboard_query, start)
+                        if pos == -1:
+                            break
+                        try:
+                            os.write(master, da1_reply)
+                        except OSError:
+                            break
+                        start = pos + len(keyboard_query)
+                    query_tail = window[start:][-(len(keyboard_query) - 1):]
+                    data.extend(chunk)
                 elif data:
                     break
             transcript.extend(data)

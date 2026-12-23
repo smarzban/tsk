@@ -203,3 +203,20 @@ fn capture_saves_into_the_state_dir_it_was_given() {
         "the default store is untouched"
     );
 }
+
+/// A terminal that ignores the keyboard-enhancement probe lets crossterm time out; the
+/// board must still paint and quit cleanly instead of failing on the probe error.
+#[test]
+fn board_starts_and_exits_when_terminal_ignores_keyboard_probe() {
+    let root = pty::scratch_root("silent-probe");
+    let cwd = root.join("outside");
+    fs::create_dir_all(&cwd).unwrap();
+    let mut session = pty::Session::spawn(root, &cwd, &[], &[], 24, 78).without_query_replies();
+    let painted = session.output_until("commands");
+    assert!(
+        painted.contains("\x1b[?u\x1b[c"),
+        "expected keyboard probe on stdout: {painted:?}"
+    );
+    session.send(b"\x11");
+    assert!(session.wait_exit(Duration::from_secs(30)).success());
+}

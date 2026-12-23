@@ -174,9 +174,15 @@ class WorkflowTests(unittest.TestCase):
         # Every OS runs the full test suite with `cargo test` and debug-only TSK_TEST_NO_FSYNC.
         self.assertNotIn("cargo-nextest", steps)
         self.assertNotIn("taiki-e/install-action", (ROOT / ".github/workflows/ci.yml").read_text())
+        ci = (ROOT / ".github/workflows/ci.yml").read_text()
+        self.assertIn(
+            "CARGO_PROFILE_DEV_DEBUG: ${{ startsWith(matrix.os, 'windows-') && '0' || 'line-tables-only' }}",
+            ci,
+        )
         verify = steps["Verify"]
         self.assertIn("if: steps.changes.outputs.rust == 'true'\n", verify)
         self.assertIn('TSK_TEST_NO_FSYNC: "1"', verify)
+        self.assertIn('RUST_TEST_THREADS: "8"', verify)
         self.assertIn("run: cargo test\n", verify)
         self.assertNotIn("TSK_TEST_NO_FSYNC", steps["Packaging contract tests"])
         self.assertNotIn("TSK_TEST_NO_FSYNC", steps["Windows packaging contract tests"])
@@ -187,13 +193,13 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("cargo test --release --test queue_board_bench -- --ignored --test-threads=1", bench)
         self.assertIn('CARGO_PROFILE_RELEASE_LTO: "off"', bench)
 
-    def test_windows_help_smoke_runs_windows_powershell_under_a_pwsh_wrapper(self):
+    def test_windows_help_smoke_runs_windows_powershell_under_a_cmd_wrapper(self):
         command = "run: powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File site/public/install.ps1 -Help"
         for name, step_name in [("ci", "Windows installer syntax and help smoke"), ("installer", "Windows PowerShell syntax and help smoke")]:
             with self.subTest(workflow=name):
                 source = (ROOT / f".github/workflows/{name}.yml").read_text()
                 step = source.split(f"name: {step_name}\n", 1)[1].split("\n      - ", 1)[0]
-                self.assertIn("shell: pwsh\n", step)
+                self.assertIn("shell: cmd\n", step)
                 self.assertIn(command, step)
 
     def test_release_keeps_fat_lto_and_smokes_only_the_built_binary(self):

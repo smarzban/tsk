@@ -17,6 +17,7 @@ import time
 import unittest
 
 DEFAULT_START_DIR = Path(__file__).resolve().parents[1] / "tests" / "packaging"
+MIN_DEFAULT_JOBS = 6
 MAX_DEFAULT_JOBS = 8
 
 
@@ -30,7 +31,7 @@ def default_jobs() -> int:
         if jobs < 1:
             raise SystemExit(f"invalid TSK_PACKAGING_JOBS={raw!r}: expected positive integer")
         return jobs
-    return max(1, min(MAX_DEFAULT_JOBS, os.cpu_count() or 1))
+    return min(MAX_DEFAULT_JOBS, max(MIN_DEFAULT_JOBS, os.cpu_count() or 1))
 
 
 def flatten_test_ids(suite: unittest.TestSuite) -> list[str]:

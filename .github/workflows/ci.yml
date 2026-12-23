@@ -33,9 +33,11 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest, windows-11-arm]
     env:
-      # Line tables keep file:line in panic backtraces. Full debuginfo only slows codegen,
-      # linking and the cache.
-      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      # Line tables keep file:line in panic backtraces on Unix. Windows skips PDB emission
+      # altogether (Location::caller still reports file:line on panics), shrinking build
+      # time and cache size. Use matrix.os (runner is unavailable in job env) above
+      # rust-cache so Unix and Windows keep separate cache keys.
+      CARGO_PROFILE_DEV_DEBUG: ${{ startsWith(matrix.os, 'windows-') && '0' || 'line-tables-only' }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
@@ -98,6 +100,7 @@ jobs:
         if: steps.changes.outputs.rust == 'true'
         env:
           TSK_TEST_NO_FSYNC: "1"
+          RUST_TEST_THREADS: "8"
         run: cargo test
 
       # A push to main builds the shipped (non-test) release binary on every OS and smokes
@@ -119,11 +122,10 @@ jobs:
           TSK_TEST_BINARY: ${{ github.workspace }}/target/${{ github.event_name == 'push' && 'release' || 'debug' }}/tsk.exe
         run: python scripts/run-packaging-tests.py
 
-      # pwsh only wraps the call: Windows PowerShell 5.1 still runs install.ps1. The
-      # powershell shell's own profile-loading wrapper took about 50s on windows-11-arm.
+      # cmd skips pwsh's startup wrapper; Windows PowerShell 5.1 still runs install.ps1.
       - name: Windows installer syntax and help smoke
         if: steps.changes.outputs.rust == 'true' && runner.os == 'Windows'
-        shell: pwsh
+        shell: cmd
         run: powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File site/public/install.ps1 -Help
 
       # Frame-time bench is ignored in the main `cargo test` run (debug builds are too

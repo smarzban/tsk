@@ -188,35 +188,59 @@ fn sweep(domain: &mut DomainState, model: &mut BoardModel, width: u16, height: u
     }
 }
 
+fn assert_viewport_matches_full_paint(width: u16, height: u16) {
+    let mut domain = oracle_domain(90);
+    let mut model = BoardModel::from_domain(&domain, Some(PathBuf::from(REPO)));
+    sweep(&mut domain, &mut model, width, height, "project board");
+
+    let mut model = BoardModel::from_domain(&domain, None);
+    sweep(&mut domain, &mut model, width, height, "desk");
+
+    let mut model = BoardModel::from_domain(&domain, Some(PathBuf::from(REPO)));
+    let _ = apply_intent(&mut domain, &mut model, BoardIntent::ToggleDoneDrawer, None);
+    let _ = apply_intent(&mut domain, &mut model, BoardIntent::ToggleMessages, None);
+    sweep(
+        &mut domain,
+        &mut model,
+        width,
+        height,
+        "drawer, messages hidden",
+    );
+}
+
 #[test]
-fn viewport_only_rows_paint_exactly_what_building_every_row_paints() {
-    for (width, height) in [
-        (40, 24),
-        (62, 30),
-        (78, 24),
-        (80, 24),
-        (109, 40),
-        (110, 30),
-        (160, 50),
-    ] {
-        let mut domain = oracle_domain(90);
-        let mut model = BoardModel::from_domain(&domain, Some(PathBuf::from(REPO)));
-        sweep(&mut domain, &mut model, width, height, "project board");
+fn viewport_only_rows_paint_matches_full_build_at_40x24() {
+    assert_viewport_matches_full_paint(40, 24);
+}
 
-        let mut model = BoardModel::from_domain(&domain, None);
-        sweep(&mut domain, &mut model, width, height, "desk");
+#[test]
+fn viewport_only_rows_paint_matches_full_build_at_62x30() {
+    assert_viewport_matches_full_paint(62, 30);
+}
 
-        let mut model = BoardModel::from_domain(&domain, Some(PathBuf::from(REPO)));
-        let _ = apply_intent(&mut domain, &mut model, BoardIntent::ToggleDoneDrawer, None);
-        let _ = apply_intent(&mut domain, &mut model, BoardIntent::ToggleMessages, None);
-        sweep(
-            &mut domain,
-            &mut model,
-            width,
-            height,
-            "drawer, messages hidden",
-        );
-    }
+#[test]
+fn viewport_only_rows_paint_matches_full_build_at_78x24() {
+    assert_viewport_matches_full_paint(78, 24);
+}
+
+#[test]
+fn viewport_only_rows_paint_matches_full_build_at_80x24() {
+    assert_viewport_matches_full_paint(80, 24);
+}
+
+#[test]
+fn viewport_only_rows_paint_matches_full_build_at_109x40() {
+    assert_viewport_matches_full_paint(109, 40);
+}
+
+#[test]
+fn viewport_only_rows_paint_matches_full_build_at_110x30() {
+    assert_viewport_matches_full_paint(110, 30);
+}
+
+#[test]
+fn viewport_only_rows_paint_matches_full_build_at_160x50() {
+    assert_viewport_matches_full_paint(160, 50);
 }
 
 #[test]

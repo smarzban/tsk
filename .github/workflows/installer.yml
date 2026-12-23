@@ -59,8 +59,7 @@ jobs:
           python-version: "3.12"
       - name: Windows installer contracts
         run: python tests/packaging/test_install_windows.py
-      # pwsh only wraps the call: Windows PowerShell 5.1 still runs install.ps1. The
-      # powershell shell's own profile-loading wrapper took about 50s on windows-11-arm.
+      # cmd skips pwsh's startup wrapper; Windows PowerShell 5.1 still runs install.ps1.
       - name: Windows PowerShell syntax and help smoke
-        shell: pwsh
+        shell: cmd
         run: powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File site/public/install.ps1 -Help

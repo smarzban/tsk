@@ -667,11 +667,14 @@ fn a_board_quit_never_stops_a_windows_removal_partway() {
             worktree.to_str().expect("utf-8"),
         ],
     );
-    // Ignored build output, enough that deleting it takes seconds.
-    for directory in 0..300 {
-        let directory = worktree.join("target").join(format!("d{directory}"));
+    const DIRS: usize = 80;
+    const FILES_PER_DIR: usize = 100;
+    let target = worktree.join("target");
+    // Ignored build output, enough that deleting it outlives killing the helper.
+    for directory in 0..DIRS {
+        let directory = target.join(format!("d{directory}"));
         fs::create_dir_all(&directory).expect("build dir");
-        for file in 0..150 {
+        for file in 0..FILES_PER_DIR {
             fs::write(directory.join(format!("f{file}.o")), "x").expect("build file");
         }
     }
@@ -698,11 +701,29 @@ fn a_board_quit_never_stops_a_windows_removal_partway() {
         );
         std::thread::sleep(Duration::from_millis(20));
     }
-    std::thread::sleep(Duration::from_millis(700));
+    // Kill the helper as soon as git removes at least one subdirectory under target,
+    // proving removal is already in flight without waiting on a fixed sleep.
+    let begun = std::time::Instant::now();
+    let removal_started = loop {
+        if !worktree.exists() {
+            break false;
+        }
+        let remaining = fs::read_dir(&target)
+            .map(|entries| entries.count())
+            .unwrap_or(0);
+        if remaining < DIRS {
+            break true;
+        }
+        if begun.elapsed() >= Duration::from_secs(10) {
+            break false;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
     assert!(
         worktree.exists(),
         "the fixture deleted too fast to test anything"
     );
+    assert!(removal_started, "git never started removing the fixture");
     // tsk exits mid-removal, as when a board quit outlives its bound.
     helper.kill().expect("kill");
     helper.wait().expect("reap");
