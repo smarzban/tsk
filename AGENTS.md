@@ -397,7 +397,9 @@ migration or design work they imply. What the behaviour *is* lives in the docs
 - A task page saves a `TaskEdit` of the drafts that differ from the form's `task_snapshot`,
   never a field the user left alone. The stored task is merged first, so the store's revision
   guard cannot see a conflict: that snapshot is the only record of what the user started from.
-  Change it through `BoardForm::follow_task`, never by assigning the current task.
+  A sync goes through `BoardForm::follow_task`. Replacing it with the stored task takes every
+  draft as meant for that task, so only a landed save, a cancel, or a refusal the user has seen
+  does that.
 - The project picker paints and acts on one list, `ProjectPickerState`, which
   `sync_from_domain` refreshes. Never rebuild the options while painting.
 - A drag copies by position, never by matching text. Painters declare what can be copied
