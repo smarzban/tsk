@@ -102,6 +102,8 @@ pub const CATALOG: [Guide; 4] = [
                 - In Herdr or Rex, `ctrl+s` on an assigned project task starts it and launches the agent in its own Git worktree.\n\
                 - When the agent blocks, press `r` on the task to answer, then `ctrl+s` to send the answer and unblock.\n\
                 - When it sends work to review, mark each check with `Enter`. `ctrl+d` approves; `r` then `ctrl+s` sends it back with feedback.\n\
+                - When a review waits on another agent profile, press `ctrl+w` on the task page to launch it as an independent reviewer. Sending the review back forwards its findings.\n\
+                - Agents (or `tsk artifacts`) can attach links and files to a task or review. Press `o` or click one on the task page to open it.\n\
                 \n\
                 **Back up your board**\n\
                 Your tasks live on this machine only. Run `tsk backup setup`: with the GitHub CLI (`gh`) logged in, it makes a private `tsk-backup` repository and pushes a copy after every save. For another git host, `tsk backup add <git-url>`. `tsk restore` brings a copy back.",

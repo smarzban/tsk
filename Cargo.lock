@@ -1099,7 +1099,7 @@ checksum = "7d56353a2a665ad0f41a421187180aab746c8c325620617ad883a99a1cbe66d2"
 
 [[package]]
 name = "tsk-cli"
-version = "0.14.1"
+version = "0.15.0"
 dependencies = [
  "base64 0.22.1",
  "flate2",
@@ -1116,7 +1116,7 @@ dependencies = [
 
 [[package]]
 name = "tsk-dispatch"
-version = "0.14.1"
+version = "0.15.0"
 dependencies = [
  "base64 0.22.1",
  "libc",
@@ -1130,7 +1130,7 @@ dependencies = [
 
 [[package]]
 name = "tsk-domain"
-version = "0.14.1"
+version = "0.15.0"
 dependencies = [
  "base64 0.22.1",
  "serde",
@@ -1142,7 +1142,7 @@ dependencies = [
 
 [[package]]
 name = "tsk-store"
-version = "0.14.1"
+version = "0.15.0"
 dependencies = [
  "base64 0.22.1",
  "libc",
@@ -1157,7 +1157,7 @@ dependencies = [
 
 [[package]]
 name = "tsk-tui"
-version = "0.14.1"
+version = "0.15.0"
 dependencies = [
  "base64 0.22.1",
  "crossterm",
@@ -1181,7 +1181,7 @@ dependencies = [
 
 [[package]]
 name = "tsk-tui-ui"
-version = "0.14.1"
+version = "0.15.0"
 dependencies = [
  "crossterm",
  "ratatui-core",
