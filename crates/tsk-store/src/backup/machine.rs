@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use crate::fsperm;
 
 use super::config::{load_targets, Target};
-use super::git::{git, git_failure, git_ok, sync_clone, Fetch};
+use super::git::{fetched_clone, git, git_ok, git_ok_up_to, read_blob, sync_clone, Fetch};
 use super::redact::{shown_location, target_error};
 use super::schedule::with_run_lock;
 use super::{fnv1a, GIT_VERSIONS_SHOWN};
@@ -16,7 +16,14 @@ use super::{fnv1a, GIT_VERSIONS_SHOWN};
 /// This machine's id, generated once.
 pub(super) const MACHINE_ID_FILE: &str = "machine-id";
 
-/// Every listed version, and each target that could not be read with why.
+/// Commits one `git log` call lists: a history grows with every save, so it is read in pages
+/// rather than in one answer that would pass any output limit in the end.
+const LOG_PAGE: usize = 10_000;
+/// Most bytes one page may print: over 6 KB a commit, where a backup's own take about 200.
+const LOG_PAGE_LIMIT: usize = 64 * 1024 * 1024;
+
+/// Every listed version, and each target that could not be reached or read with why. A target
+/// out of reach can be in both: its versions are then those fetched before.
 pub type Listing = (Vec<Version>, Vec<(Target, String)>);
 
 /// This machine as a backup names it: the directory key and the name people read.
@@ -69,12 +76,16 @@ pub fn list_versions(state_dir: &Path, all: bool) -> Result<Listing, String> {
         })
         .map_err(|error| error.to_string())
         .and_then(|listed| listed);
-        match listed {
-            Ok(found) => versions.extend(found),
-            Err(error) => {
-                let error = target_error(&target, error);
-                failures.push((target, error));
+        let failure = match listed {
+            Ok((found, unreachable)) => {
+                versions.extend(found);
+                unreachable
             }
+            Err(error) => Some(error),
+        };
+        if let Some(error) = failure {
+            let error = target_error(&target, error);
+            failures.push((target, error));
         }
     }
     versions.sort_by(|a, b| {
@@ -85,35 +96,34 @@ pub fn list_versions(state_dir: &Path, all: bool) -> Result<Listing, String> {
     Ok((versions, failures))
 }
 
-fn git_versions(state_dir: &Path, target: &Target, all: bool) -> Result<Vec<Version>, String> {
-    let clone = sync_clone(state_dir, target, Fetch::Always)?;
+/// One target's versions and, when they are only those fetched before, why the target could
+/// not be reached now.
+fn git_versions(
+    state_dir: &Path,
+    target: &Target,
+    all: bool,
+) -> Result<(Vec<Version>, Option<String>), String> {
+    let (clone, unreachable) = match sync_clone(state_dir, target, Fetch::Always) {
+        Ok(clone) => (clone, None),
+        // The clone holds every version fetched before, and no network is needed to restore one.
+        Err(error) => match fetched_clone(state_dir, target) {
+            Some(clone) => (
+                clone,
+                Some(format!("{error}; using the versions fetched before")),
+            ),
+            None => return Err(error),
+        },
+    };
     let remote = format!("refs/remotes/origin/{}", clone.branch);
-    if !git(&clone.dir, &["rev-parse", "--verify", "--quiet", &remote])?
-        .status
-        .success()
-    {
-        return Ok(Vec::new());
+    let tip = git(&clone.dir, &["rev-parse", "--verify", "--quiet", &remote])?;
+    if !tip.status.success() {
+        return Ok((Vec::new(), unreachable));
     }
-    // One `git log`: each commit's message carries its host name and task count.
-    let log = git_ok(
-        &clone.dir,
-        &[
-            "log",
-            "--format=%x01%H %ct%x02%B%x03",
-            "--name-only",
-            &remote,
-            "--",
-            "machines",
-        ],
-    )?;
+    let tip = String::from_utf8_lossy(&tip.stdout).trim().to_string();
     let mut per_machine: BTreeMap<String, usize> = BTreeMap::new();
     let mut versions = Vec::new();
-    // `git log` lists newest first: the first record gets the highest order.
-    for (position, record) in log
-        .split('\u{1}')
-        .filter(|record| !record.trim().is_empty())
-        .enumerate()
-    {
+    // Newest first: the first record gets the highest order.
+    for (position, record) in backup_log(&clone.dir, &tip, LOG_PAGE)?.iter().enumerate() {
         let order = u32::MAX - u32::try_from(position).unwrap_or(u32::MAX);
         let Some((head, rest)) = record.split_once('\u{2}') else {
             continue;
@@ -167,7 +177,40 @@ fn git_versions(state_dir: &Path, target: &Target, all: bool) -> Result<Vec<Vers
             });
         }
     }
-    Ok(versions)
+    Ok((versions, unreachable))
+}
+
+/// Every commit up to `tip` that touched `machines/`, newest first, `page` commits a call.
+/// Each record is `<hash> <time>`, then between control characters the message, which carries
+/// the host name and task count, then the files it changed.
+pub(super) fn backup_log(dir: &Path, tip: &str, page: usize) -> Result<Vec<String>, String> {
+    let mut records = Vec::new();
+    for skipped in (0..).step_by(page) {
+        let log = git_ok_up_to(
+            dir,
+            &[
+                "log",
+                "--format=%x01%H %ct%x02%B%x03",
+                "--name-only",
+                &format!("--max-count={page}"),
+                &format!("--skip={skipped}"),
+                tip,
+                "--",
+                "machines",
+            ],
+            LOG_PAGE_LIMIT,
+        )?;
+        let before = records.len();
+        records.extend(
+            log.split('\u{1}')
+                .filter(|record| !record.trim().is_empty())
+                .map(str::to_string),
+        );
+        if records.len() - before < page {
+            break;
+        }
+    }
+    Ok(records)
 }
 
 /// The git command that prints the `config.toml` backed up with `version`, for people.
@@ -233,15 +276,7 @@ pub fn read_version(version: &Version) -> Result<Vec<u8>, String> {
 }
 
 fn read_source(source: &Source) -> Result<Vec<u8>, String> {
-    let output = git(
-        &source.dir,
-        &["show", &format!("{}:{}", source.commit, source.path)],
-    )?;
-    if output.status.success() {
-        Ok(output.stdout)
-    } else {
-        Err(git_failure("show", &output))
-    }
+    read_blob(&source.dir, &format!("{}:{}", source.commit, source.path))
 }
 
 fn version_id(target: &Target, machine: &str, key: &str) -> String {

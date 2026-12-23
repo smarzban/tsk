@@ -12,6 +12,26 @@ first added in the same Unreleased section is not an entry: edit that entry inst
 
 ## Unreleased
 
+### Added
+
+- `tsk help add` shows the shape of a JSON plan.
+
+### Changed
+
+- JSON plans refuse an item with an unknown field as `invalid-item`, naming the field ([JSON plans](https://gettsk.sh/docs/cli/#json-plans)).
+- Backups leave every comment out of the pushed `config.toml`, where a commented-out key could hide ([what is pushed](https://gettsk.sh/docs/storage/#what-is-pushed)).
+
+### Fixed
+
+- Backups, dispatch, and cleanup act on their own repository when `tsk` runs from a git hook, never on the hook's.
+- When `tsk.json` is missing but `tsk.json.1` is there, tsk exits 3 instead of starting an empty board over it ([recover it](https://gettsk.sh/docs/storage/#a-missing-tskjson)).
+- `tsk restore` reads stores larger than 8 MB and backup histories of any length.
+- `tsk restore` offers the versions already fetched when a backup target is out of reach ([restore](https://gettsk.sh/docs/storage/#restore)).
+- Backups recover from a lock file that a stopped git left behind.
+- Cleanup gives a worktree removal ten minutes on macOS and Linux, and says how to finish one that stopped halfway ([cleanup](https://gettsk.sh/docs/dispatch/#what-cleanup-removes)).
+- Cleanup in Herdr checks for uncommitted files again right before it removes the worktree.
+- `tsk status T12 done --clean` still warns about a started agent whose record did not save when the cleanup refuses.
+
 ## v0.15.0
 
 ### Breaking

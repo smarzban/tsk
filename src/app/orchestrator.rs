@@ -254,7 +254,7 @@ pub(in crate::app) fn handle_board_intent_with_host(
     let baseline = if save_recovery.is_pending() || !board_intent_may_persist(model, &intent) {
         DomainState::new()
     } else {
-        match load_baseline(store, model)? {
+        match load_baseline(store, domain, model)? {
             Some(baseline) => baseline,
             None => return Ok(false),
         }
@@ -512,7 +512,7 @@ pub(in crate::app) fn handle_board_intent_with_host(
     }
 
     if intent == BoardIntent::LaunchReviewer && !save_recovery.is_pending() {
-        launch_reviewer_from_board(store, model, host_kind, host, name_agent)?;
+        launch_reviewer_from_board(store, domain, model, host_kind, host, name_agent)?;
         return Ok(false);
     }
 
@@ -702,7 +702,7 @@ pub(in crate::app) fn handle_board_intent_with_host(
                 // Only a resumed start lands here: its agent turned out to be running, or
                 // dispatch cannot work here. The start sends the closed record's replies.
                 dispatch::StartRoute::Plain | dispatch::StartRoute::NoLaunch { .. } => {
-                    let Some(baseline) = load_baseline(store, model)? else {
+                    let Some(baseline) = load_baseline(store, domain, model)? else {
                         return Ok(false);
                     };
                     let started = start_plain_and_save(
@@ -724,7 +724,7 @@ pub(in crate::app) fn handle_board_intent_with_host(
                 }
                 dispatch::StartRoute::Dispatch => {
                     // The launch lands on a fresh read; an unreadable store refuses it here.
-                    if load_baseline(store, model)?.is_none() {
+                    if load_baseline(store, domain, model)?.is_none() {
                         return Ok(false);
                     }
                     run_board_dispatch(

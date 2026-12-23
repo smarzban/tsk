@@ -472,7 +472,8 @@ impl TaskStore {
         }
     }
 
-    /// Load domain state. Missing file yields an empty state (first run).
+    /// Load domain state. Missing file yields an empty state (first run), unless `tsk.json.1`
+    /// is still there: that store was used, so it refuses with [`StoreError::Missing`].
     ///
     /// Read-only, so it takes the shared lock: concurrent readers do not wait on each other,
     /// and every writer still waits for them. Loose state files are tightened here too; temp
@@ -697,7 +698,19 @@ impl TaskStore {
     ) -> Result<T, StoreError> {
         check_format_version(local.format_version())?;
         let guard = self.lock_exclusive()?;
-        let (disk, disk_version) = self.load_unlocked()?;
+        let (disk, disk_version) = match self.load_unlocked() {
+            // Only a saved task has a number, so `local` was read from the document that is now
+            // gone (an open board, a launch under way). Writing it back recovers the store, and
+            // with no document to retain `tsk.json.1` stays as it is.
+            Err(StoreError::Missing { .. })
+                if local.tasks().iter().any(|task| task.number.is_some()) =>
+            {
+                let mut disk = DomainState::new();
+                disk.set_restore_token(self.restore_token()?);
+                (disk, None)
+            }
+            loaded => loaded?,
+        };
         check_format_version(disk.format_version())?;
         if local
             .restore_token()
@@ -796,6 +809,14 @@ impl TaskStore {
         let data = match fs::read(self.state_file()) {
             Ok(data) => data,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                // A save replaces the document in one rename, so it is only ever missing before
+                // the first one. With the previous copy beside it something else removed it, and
+                // an empty board would be saved over that copy by the second write.
+                if self.path.join(BACKUP_FILE).symlink_metadata().is_ok() {
+                    return Err(StoreError::Missing {
+                        directory: self.path.clone(),
+                    });
+                }
                 return Ok((DomainState::new(), None));
             }
             Err(error) => return Err(error.into()),
@@ -1619,6 +1640,10 @@ pub enum StoreError {
     },
     /// The store was restored from a backup after this state was loaded; nothing was saved.
     Restored,
+    /// `tsk.json` is gone from `directory` while `tsk.json.1` is still there.
+    Missing {
+        directory: PathBuf,
+    },
 }
 
 impl std::fmt::Display for StoreError {
@@ -1634,6 +1659,11 @@ impl std::fmt::Display for StoreError {
                 f,
                 "the store was restored from a backup while this command ran; its changes are not in the restored store"
             ),
+            StoreError::Missing { directory } => write!(
+                f,
+                "{STATE_FILE} is missing from {} but {BACKUP_FILE}, the copy before the last save, is there: copy {BACKUP_FILE} to {STATE_FILE} to recover it, or move {BACKUP_FILE} away to start an empty board",
+                directory.display()
+            ),
         }
     }
 }
@@ -1643,7 +1673,9 @@ impl std::error::Error for StoreError {
         match self {
             StoreError::Io(e) => Some(e),
             StoreError::Json(e) => Some(e),
-            StoreError::UnsupportedFormat { .. } | StoreError::Restored => None,
+            StoreError::UnsupportedFormat { .. }
+            | StoreError::Restored
+            | StoreError::Missing { .. } => None,
         }
     }
 }

@@ -366,7 +366,7 @@ pub(in crate::app) fn finish_approval(
             result,
             close_workspace,
         }) => {
-            let Some(baseline) = load_baseline(store, model)? else {
+            let Some(baseline) = load_baseline(store, domain, model)? else {
                 return Ok(());
             };
             let dispatches = model.bulk_dispatch_slot();

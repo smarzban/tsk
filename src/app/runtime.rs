@@ -1,7 +1,7 @@
 use crate::dispatch::{self, DispatchHost, HostKind};
 use crate::domain::DomainState;
 use crate::save_recovery::SaveRecovery;
-use crate::store::{StoreSignature, TaskStore};
+use crate::store::{StoreError, StoreSignature, TaskStore};
 use crate::ui::board::BoardModel;
 use crate::ui::mouse::{enable_terminal_input, keyboard_enhancement_supported};
 use crate::ui::scheduler;
@@ -254,13 +254,17 @@ pub fn revalidate_board_from_store(
 
 /// Load the save baseline for a mutating intent. While a bulk dispatch is landing, a store that
 /// cannot be read refuses the intent on the status row (`None`, nothing changed) instead of
-/// ending the board: exiting would kill launches whose records are still to be saved.
+/// ending the board: exiting would kill launches whose records are still to be saved. A store
+/// file removed under an open board is no reason to refuse: `domain` holds what it held, and the
+/// save writes it back ([`TaskStore::reload_merge_save`]).
 pub(in crate::app) fn load_baseline(
     store: &TaskStore,
+    domain: &DomainState,
     model: &mut BoardModel,
 ) -> io::Result<Option<DomainState>> {
     match store.load() {
         Ok(baseline) => Ok(Some(baseline)),
+        Err(StoreError::Missing { .. }) => Ok(Some(domain.clone())),
         Err(error) if model.bulk_dispatch_running() => {
             model.set_message(format!(
                 "can't read the task store: {error} · nothing changed · {}",

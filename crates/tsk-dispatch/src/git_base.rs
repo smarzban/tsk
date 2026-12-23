@@ -377,14 +377,8 @@ fn run_git_env(
 ) -> Result<std::process::Output, String> {
     #[cfg(test)]
     GIT_CALLS.with(|calls| calls.set(calls.get() + 1));
-    let mut command = std::process::Command::new("git");
-    command
-        .arg("-C")
-        .arg(project)
-        .args(args)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GCM_INTERACTIVE", "never")
-        .envs(envs.iter().copied());
+    let mut command = crate::process::git_command(project);
+    command.args(args).envs(envs.iter().copied());
     crate::process::run(&mut command, "git", timeout, capture, outlive_tsk)
 }
 

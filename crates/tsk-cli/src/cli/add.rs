@@ -801,6 +801,12 @@ fn valid_ref(name: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
 }
 
+/// Every key a plan item may hold.
+const PLAN_FIELDS: [&str; 11] = [
+    "title", "notes", "project", "thread", "assignee", "base", "due", "steps", "status", "after",
+    "ref",
+];
+
 fn parse_plan_fields(i: usize, value: &Value) -> Result<PlanItem, Failed> {
     let Some(object) = value.as_object() else {
         return Err(fail_item(i, None, "invalid-item", "item must be an object"));
@@ -825,6 +831,21 @@ fn parse_plan_fields(i: usize, value: &Value) -> Result<PlanItem, Failed> {
             Some(trimmed_title),
             "empty-title",
             "title is empty",
+        ));
+    }
+    // A key tsk does not know holds something its writer meant to save.
+    if let Some(unknown) = object
+        .keys()
+        .find(|key| !PLAN_FIELDS.contains(&key.as_str()))
+    {
+        return Err(fail_item(
+            i,
+            Some(trimmed_title),
+            "invalid-item",
+            format!(
+                "unknown field {unknown:?}; the fields are {}",
+                PLAN_FIELDS.join(", ")
+            ),
         ));
     }
 

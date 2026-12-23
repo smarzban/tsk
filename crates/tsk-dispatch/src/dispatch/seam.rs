@@ -533,7 +533,7 @@ pub trait DispatchHost {
     fn close_workspace(&mut self, _workspace_id: &str) -> Result<(), String> {
         Err("workspace close is not supported by this host".into())
     }
-    /// Record that a Windows removal of the worktree in `workspace_id` is under way (`true`)
+    /// Record that git's removal of the worktree in `workspace_id` is under way (`true`)
     /// or settled (`false`). The mark outlives tsk.
     fn mark_removal(&mut self, _workspace_id: &str, _started: bool) {}
     /// What a marked removal that never settled left behind, or `None` when none is marked or
@@ -560,7 +560,7 @@ pub trait DispatchHost {
         self.mark_removal(workspace_id, true);
         self.remove_git_worktree(project, worktree)
     }
-    /// What a failed Windows removal left behind.
+    /// What a failed removal left behind.
     fn removal_state(&mut self, _project: &Path, _worktree: &Path) -> Result<RemovalState, String> {
         Ok(RemovalState::Intact)
     }

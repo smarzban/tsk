@@ -261,6 +261,30 @@ pub fn add_help() -> CliOutput {
                 ],
             ),
             group(
+                "Plan: a JSON array of objects, one per task",
+                &[
+                    ("title", "required"),
+                    (
+                        "notes, thread, assignee, base, due",
+                        "strings, as for the flags",
+                    ),
+                    (
+                        "project",
+                        "a name or path; null is the desk",
+                    ),
+                    ("steps", "an array of strings, in order"),
+                    ("status", "open or ready"),
+                    (
+                        "ref",
+                        "a name for this item: letters, digits, - or _",
+                    ),
+                    (
+                        "after",
+                        "an array of task numbers, or \"@ref\" for another item",
+                    ),
+                ],
+            ),
+            group(
                 "Output",
                 &[
                     ("--json", "print the result as JSON (a plan always does)"),
@@ -275,6 +299,7 @@ pub fn add_help() -> CliOutput {
             "tsk add -t \"Ship it\" --step tests --after T12 --status ready".into(),
             "tsk add --file plan.json".into(),
             "cat plan.json | tsk add".into(),
+            "echo '[{\"title\":\"Fix\",\"ref\":\"a\"},{\"title\":\"Ship\",\"after\":[\"@a\"]}]' | tsk add".into(),
         ],
         refusals: vec![
             "empty-title, invalid-title, unknown-project, project-archived, unknown-base, invalid-due, invalid-after, empty-step-text, invalid-step-text".into(),

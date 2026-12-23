@@ -10,6 +10,7 @@
 //! The call returns once the child exits, never waiting for end-of-file: a descendant that
 //! inherited stdout (Git's background auto-gc, an ssh control master) cannot hold it open.
 
+use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::time::{Duration, Instant};
 
@@ -17,10 +18,64 @@ use std::time::{Duration, Instant};
 /// call fails, so a runaway process cannot exhaust memory.
 pub const OUTPUT_LIMIT: usize = 8 * 1024 * 1024;
 
+/// What ties Git to one repository, index or object store whatever `-C` says. Git sets these
+/// for hooks, `rebase --exec` and shell aliases (in a linked worktree, `GIT_DIR` as an absolute
+/// path), so a `tsk` run from one inherits them. This is `git rev-parse --local-env-vars` plus
+/// `GIT_NAMESPACE` and `GIT_QUARANTINE_PATH`, without its `GIT_CONFIG*`: configuration a user
+/// passes to Git through the environment still applies.
+pub const GIT_REPOSITORY_ENV: [&str; 14] = [
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_COMMON_DIR",
+    "GIT_DIR",
+    "GIT_GRAFT_FILE",
+    "GIT_IMPLICIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_NAMESPACE",
+    "GIT_NO_REPLACE_OBJECTS",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_PREFIX",
+    "GIT_QUARANTINE_PATH",
+    "GIT_REPLACE_REF_BASE",
+    "GIT_SHALLOW_FILE",
+    "GIT_WORK_TREE",
+];
+
+/// Drop [`GIT_REPOSITORY_ENV`] from what `command` inherits. For programs that run Git
+/// themselves, such as `gh`; tsk's own Git calls start from [`git_command`].
+pub fn forget_git_repository(command: &mut Command) -> &mut Command {
+    for name in GIT_REPOSITORY_ENV {
+        command.env_remove(name);
+    }
+    command
+}
+
+/// The start of every Git call tsk makes: `git -C <dir>`, never prompting, and acting on `dir`
+/// alone. Without the last part a `tsk` run from a Git hook would act on the hook's repository.
+pub fn git_command(dir: &Path) -> Command {
+    let mut command = Command::new("git");
+    forget_git_repository(&mut command)
+        .arg("-C")
+        .arg(dir)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GCM_INTERACTIVE", "never");
+    command
+}
+
 /// Run `command` to completion within `timeout`, capturing stdout and stderr. Errors name
 /// `program`: `could not run herdr: …`, `herdr timed out`.
 pub fn output(command: &mut Command, program: &str, timeout: Duration) -> Result<Output, String> {
     run(command, program, timeout, true, None)
+}
+
+/// [`output`] keeping up to `limit` bytes of each stream instead of [`OUTPUT_LIMIT`], for a
+/// call whose answer is known to be large.
+pub fn output_up_to(
+    command: &mut Command,
+    program: &str,
+    timeout: Duration,
+    limit: usize,
+) -> Result<Output, String> {
+    run_limited(command, program, timeout, true, None, limit)
 }
 
 /// [`output`] without capture: stdout and stderr go to the null device.
@@ -832,6 +887,37 @@ mod platform {
                     left -= read.min(left);
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod git_tests {
+    use super::*;
+
+    /// Git itself names what ties a call to one repository, so a variable a later Git adds
+    /// shows up here.
+    #[test]
+    fn every_variable_git_calls_repository_local_is_forgotten() {
+        let output = Command::new("git")
+            .args(["rev-parse", "--local-env-vars"])
+            .output()
+            .expect("git");
+        assert!(output.status.success());
+        let names = String::from_utf8(output.stdout).expect("utf-8");
+        assert!(names.lines().any(|name| name == "GIT_DIR"), "{names}");
+        // Settings a user passes to Git through the environment are kept on purpose.
+        for name in names.lines().filter(|name| !name.starts_with("GIT_CONFIG")) {
+            assert!(GIT_REPOSITORY_ENV.contains(&name), "{name}");
+        }
+        let command = git_command(Path::new("/srv/repo"));
+        for name in GIT_REPOSITORY_ENV {
+            assert!(
+                command
+                    .get_envs()
+                    .any(|(key, value)| key == name && value.is_none()),
+                "{name} is still inherited"
+            );
         }
     }
 }

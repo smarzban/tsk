@@ -247,7 +247,7 @@ fn gh_on(host: Option<&str>, args: &[&str]) -> Result<std::process::Output, Stri
     if let Some(host) = host {
         command.env("GH_HOST", host);
     }
-    command
+    crate::process::forget_git_repository(&mut command)
         .args(args)
         .env("GH_PROMPT_DISABLED", "1")
         .env("GH_NO_UPDATE_NOTIFIER", "1")

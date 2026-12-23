@@ -2263,3 +2263,106 @@ fn project_title_and_archive_from_two_writers_merge_field_by_field() {
     store.reload_merge_save(&mut c).expect("C merge-save");
     assert!(store.load().expect("reload").projects().is_empty());
 }
+
+/// Two saves in `dir`, the second adding a task, so `tsk.json.1` holds the first.
+fn store_with_last_good(dir: &std::path::Path) -> (TaskStore, DomainState) {
+    let store = TaskStore::new(dir);
+    let mut state = DomainState::new();
+    for title in ["first", "second"] {
+        state
+            .create(
+                title,
+                None,
+                TaskScope::Global,
+                ProvenanceOrigin::Manual,
+                None,
+            )
+            .expect("create");
+        store.reload_merge_save(&mut state).expect("save");
+    }
+    (store, state)
+}
+
+/// An empty board in place of a removed `tsk.json` would be saved over the only copy left.
+#[test]
+fn a_store_missing_beside_its_last_good_copy_refuses_and_touches_neither() {
+    let dir = temp_state_dir();
+    let _guard = TempDirGuard(dir.clone());
+    let (store, _) = store_with_last_good(&dir);
+    let live = fs::read(dir.join("tsk.json")).expect("live");
+    let last_good = fs::read(dir.join("tsk.json.1")).expect("last good");
+    fs::remove_file(dir.join("tsk.json")).expect("remove");
+
+    let missing = |error: &str| {
+        assert!(
+            error.contains("tsk.json is missing from")
+                && error.contains("copy tsk.json.1 to tsk.json to recover it"),
+            "{error}"
+        );
+    };
+    missing(&store.load().expect_err("load refuses").to_string());
+    let transition = store.locked_transition(|state| {
+        state
+            .create(
+                "new",
+                None,
+                TaskScope::Global,
+                ProvenanceOrigin::Manual,
+                None,
+            )
+            .map(drop)
+            .map_err(|error| error.to_string())
+    });
+    missing(&transition.expect_err("a write refuses"));
+    let mut fresh = DomainState::new();
+    fresh
+        .create(
+            "new",
+            None,
+            TaskScope::Global,
+            ProvenanceOrigin::Manual,
+            None,
+        )
+        .expect("create");
+    missing(
+        &store
+            .reload_merge_save(&mut fresh)
+            .expect_err("a state no store was read into refuses")
+            .to_string(),
+    );
+    assert!(!dir.join("tsk.json").exists());
+    assert_eq!(
+        fs::read(dir.join("tsk.json.1")).expect("last good"),
+        last_good
+    );
+
+    // Put back, it works again. With neither file the board is new, as ever.
+    fs::write(dir.join("tsk.json"), &live).expect("put back");
+    assert_eq!(store.load().expect("load").tasks().len(), 2);
+    fs::remove_file(dir.join("tsk.json")).expect("remove");
+    fs::remove_file(dir.join("tsk.json.1")).expect("remove");
+    assert!(store.load().expect("a new board").tasks().is_empty());
+}
+
+/// An open board holds every task it read, so its next save puts the store back.
+#[test]
+fn a_state_read_before_the_store_went_missing_writes_it_back() {
+    let dir = temp_state_dir();
+    let _guard = TempDirGuard(dir.clone());
+    let (store, mut open_board) = store_with_last_good(&dir);
+    let last_good = fs::read(dir.join("tsk.json.1")).expect("last good");
+    fs::remove_file(dir.join("tsk.json")).expect("remove");
+
+    let id = open_board.tasks()[0].id;
+    open_board
+        .set_status(id, HumanStatus::Started)
+        .expect("start");
+    store.reload_merge_save(&mut open_board).expect("saved");
+    let saved = store.load().expect("load");
+    assert_eq!(saved.tasks().len(), 2);
+    assert_eq!(saved.get(id).expect("task").status, HumanStatus::Started);
+    assert_eq!(
+        fs::read(dir.join("tsk.json.1")).expect("last good"),
+        last_good
+    );
+}

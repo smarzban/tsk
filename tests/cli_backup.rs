@@ -639,6 +639,7 @@ mod setup {
 D="$FAKE_GH_DIR"
 name=$(printf '%s' "$3" | tr / _)
 echo "${GH_HOST:-default} $*" >> "$D/calls"
+echo "${GIT_DIR-unset}" >> "$D/git-dirs"
 case "$1 $2" in
   "auth status") [ -f "$D/logged-in" ] && exit 0
     echo "You are not logged into any GitHub hosts." >&2; exit 1 ;;
@@ -709,8 +710,15 @@ echo "fake gh: unexpected $*" >&2; exit 2
                 .env("TSK_GH", &self.gh)
                 .env("FAKE_GH_DIR", self.dir())
                 .env("TSK_NO_UPDATE_CHECK", "1")
+                // As from a Git hook: neither gh nor git may act on this repository.
+                .env("GIT_DIR", self.dir().join("a-hooks-repository"))
                 .output()
                 .expect("run tsk")
+        }
+
+        /// What `GIT_DIR` every gh call saw.
+        fn git_dirs(&self) -> String {
+            fs::read_to_string(self.dir().join("git-dirs")).unwrap_or_default()
         }
     }
 
@@ -782,6 +790,11 @@ echo "fake gh: unexpected $*" >&2; exit 2
             stdout(&output)
         );
         assert_eq!(fake.created(), "repo create me/tsk-backup --private\n");
+        assert!(
+            fake.git_dirs().lines().all(|dir| dir == "unset") && !fake.git_dirs().is_empty(),
+            "{}",
+            fake.git_dirs()
+        );
         let repo = fake.dir().join("me_tsk-backup.git");
         assert_eq!(commits(repo.to_str().expect("utf-8")), 1);
 
@@ -954,4 +967,178 @@ echo "fake gh: unexpected $*" >&2; exit 2
         );
         assert!(state.0.join("config.toml").exists());
     }
+}
+
+/// What Git sets for a hook in a linked worktree, where dispatched agents commit.
+fn hook_env(command: &mut Command, project: &Path, worktree: &Path) {
+    let git_dir = PathBuf::from(git(worktree, &["rev-parse", "--absolute-git-dir"]).trim());
+    command
+        .current_dir(worktree)
+        .env("GIT_INDEX_FILE", git_dir.join("index"))
+        .env("GIT_DIR", git_dir)
+        .env("GIT_COMMON_DIR", project.join(".git"))
+        .env("GIT_WORK_TREE", worktree)
+        .env("GIT_PREFIX", "");
+}
+
+/// A project with its own `origin`, `main` pushed and one commit ahead, and a linked worktree.
+fn project_with_worktree(root: &Path) -> (PathBuf, PathBuf) {
+    let (origin, project, worktree) = (
+        root.join("origin.git"),
+        root.join("project"),
+        root.join("worktree"),
+    );
+    fs::create_dir_all(&project).expect("project");
+    git(root, &["init", "-q", "--bare", origin.to_str().unwrap()]);
+    git(&project, &["init", "-q", "-b", "trunk"]);
+    git(&project, &["config", "user.name", "t"]);
+    git(&project, &["config", "user.email", "t@t"]);
+    git(&project, &["commit", "-q", "--allow-empty", "-m", "pushed"]);
+    git(
+        &project,
+        &["remote", "add", "origin", origin.to_str().unwrap()],
+    );
+    git(&project, &["push", "-q", "origin", "trunk"]);
+    git(
+        &project,
+        &["commit", "-q", "--allow-empty", "-m", "not pushed"],
+    );
+    git(
+        &project,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "feature",
+            worktree.to_str().unwrap(),
+        ],
+    );
+    // Its default branch checked out nowhere: Git would then let a backup move it.
+    git(&project, &["checkout", "-q", "--detach"]);
+    (project, worktree)
+}
+
+/// Git's variables for a hook beat `git -C`: a backup that kept them would point the project's
+/// `origin` at the backup repository and move the project's branches.
+#[test]
+fn a_backup_from_a_git_hook_never_touches_the_project() {
+    let root = TempDir::new("hook");
+    let repo = bare_repo(&root.0);
+    let state = root.0.join("state");
+    add(&state, "first");
+    assert_eq!(
+        tsk(&state, &["backup", "add", &repo]).status.code(),
+        Some(0)
+    );
+    add(&state, "second");
+    wait_for("the background backup", || commits(&repo) == 2);
+    let (project, worktree) = project_with_worktree(&root.0);
+    let snapshot = || {
+        (
+            fs::read_to_string(project.join(".git").join("config")).expect("config"),
+            git(&project, &["for-each-ref"]),
+            git(&worktree, &["status", "--porcelain", "--branch"]),
+            git(&root.0.join("origin.git"), &["for-each-ref"]),
+        )
+    };
+    let before = snapshot();
+    // One save per run, so there is something to commit and push.
+    fs::write(state.join("config.toml"), {
+        let config = fs::read_to_string(state.join("config.toml")).expect("config");
+        format!("{config}\n[board]\nme = \"sam\"\n")
+    })
+    .expect("config");
+
+    let mut command = Command::new(env!("CARGO_BIN_EXE_tsk"));
+    command
+        .args(["backup", "--state-dir"])
+        .arg(&state)
+        .env("TSK_NO_UPDATE_CHECK", "1");
+    hook_env(&mut command, &project, &worktree);
+    let output = command.output().expect("run tsk");
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(snapshot(), before, "the project is as it was");
+    assert_eq!(commits(&repo), 3, "and the backup went where it belongs");
+}
+
+/// Restore is needed most when the network, or the host, is not there.
+#[test]
+fn a_restore_works_from_the_local_clone_when_the_target_is_out_of_reach() {
+    let root = TempDir::new("offline-restore");
+    let repo = bare_repo(&root.0);
+    let state = root.0.join("state");
+    add(&state, "kept");
+    assert_eq!(
+        tsk(&state, &["backup", "add", &repo]).status.code(),
+        Some(0)
+    );
+    let backed_up = fs::read(state.join("tsk.json")).expect("store");
+    fs::rename(&repo, root.0.join("unplugged.git")).expect("unplug");
+    fs::remove_file(state.join("tsk.json")).expect("lose the store");
+
+    let listed = tsk(&state, &["restore"]);
+    assert_eq!(listed.status.code(), Some(0), "{}", stderr(&listed));
+    assert!(
+        stderr(&listed).contains("using the versions fetched before"),
+        "{}",
+        stderr(&listed)
+    );
+    let table = stdout(&listed);
+    let id = table
+        .lines()
+        .nth(1)
+        .and_then(|row| row.split_whitespace().nth(1))
+        .expect("a version id");
+    let restored = tsk(&state, &["restore", id]);
+    assert_eq!(restored.status.code(), Some(0), "{}", stderr(&restored));
+    assert_eq!(fs::read(state.join("tsk.json")).expect("store"), backed_up);
+}
+
+/// Every verb refuses, exit 3, until the store is put back; a restore is one way to do that.
+#[test]
+fn a_missing_store_with_a_last_good_copy_refuses_until_it_is_back() {
+    let root = TempDir::new("missing-store");
+    let repo = bare_repo(&root.0);
+    let state = root.0.join("state");
+    add(&state, "first");
+    add(&state, "second");
+    assert_eq!(
+        tsk(&state, &["backup", "add", &repo]).status.code(),
+        Some(0)
+    );
+    let live = fs::read(state.join("tsk.json")).expect("live");
+    let last_good = fs::read(state.join("tsk.json.1")).expect("last good");
+    fs::remove_file(state.join("tsk.json")).expect("remove");
+
+    for args in [
+        &["add", "-t", "third", "--desk"][..],
+        &["add", "-t", "fourth", "--desk"],
+        &["list", "--all", "--json"],
+        &["status", "T1", "started"],
+        &["steps", "T1", "add", "x"],
+    ] {
+        let refused = tsk(&state, args);
+        assert_eq!(refused.status.code(), Some(3), "{args:?}");
+        assert!(
+            stderr(&refused).contains("copy tsk.json.1 to tsk.json to recover it"),
+            "{args:?}: {}",
+            stderr(&refused)
+        );
+    }
+    assert!(!state.join("tsk.json").exists());
+    assert_eq!(
+        fs::read(state.join("tsk.json.1")).expect("last good"),
+        last_good
+    );
+
+    let listed = stdout(&tsk(&state, &["restore"]));
+    let id = listed
+        .lines()
+        .nth(1)
+        .and_then(|row| row.split_whitespace().nth(1))
+        .expect("a version id");
+    let restored = tsk(&state, &["restore", id]);
+    assert_eq!(restored.status.code(), Some(0), "{}", stderr(&restored));
+    assert_eq!(fs::read(state.join("tsk.json")).expect("live"), live);
 }

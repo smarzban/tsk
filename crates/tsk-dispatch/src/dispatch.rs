@@ -84,4 +84,4 @@ pub use system::git::normalize_windows_path;
 pub use system::git::{cleanup_query_timeout_guard, CleanupQueryTimeoutGuard};
 pub use system::herdr::HERDR_CALL_TIMEOUT;
 pub(crate) use system::herdr::HERDR_WORKTREE_TIMEOUT;
-pub use system::{SystemDispatchHost, WINDOWS_REMOVAL_TIMEOUT};
+pub use system::{SystemDispatchHost, REMOVAL_TIMEOUT};

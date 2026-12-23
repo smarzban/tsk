@@ -942,6 +942,29 @@ mod tests {
         std::mem::take(&mut *opened.lock().expect("opened"))
     }
 
+    /// The board still holds every task: a key that saves writes the store back instead of
+    /// ending the board, and never puts an empty one beside `tsk.json.1`.
+    #[test]
+    fn a_store_file_removed_under_an_open_board_is_written_back_by_the_next_save() {
+        let mut h = Harness::new("store-removed", &["first", "second"]);
+        h.session.store.save(&h.session.domain).expect("save");
+        let live = h.dir.join("tsk.json");
+        assert!(h.dir.join("tsk.json.1").exists());
+        std::fs::remove_file(&live).expect("remove");
+        h.step();
+        assert!(!live.exists(), "looking writes nothing");
+
+        h.press(KeyCode::Char('+'));
+        for letter in "third".chars() {
+            h.press(KeyCode::Char(letter));
+        }
+        h.press(KeyCode::Enter);
+        let saved = h.session.store.load().expect("the store is back");
+        let mut titles: Vec<_> = saved.tasks().iter().map(|task| &*task.title).collect();
+        titles.sort_unstable();
+        assert_eq!(titles, ["first", "second", "third"]);
+    }
+
     #[test]
     fn o_and_a_click_open_the_artifact_on_a_narrow_page() {
         let (mut h, opened) = artifact_board("artifacts-narrow", 80);

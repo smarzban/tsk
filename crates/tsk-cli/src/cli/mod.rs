@@ -625,7 +625,9 @@ fn run_status(args: Vec<String>) -> CliOutput {
                     }
                     Err(error) => {
                         let refused = presenter::clean_rejected(error, task);
-                        output.stderr = refused.stderr.replacen("tsk clean:", "tsk status:", 1);
+                        let refused_stderr =
+                            refused.stderr.replacen("tsk clean:", "tsk status:", 1);
+                        output.stderr.push_str(&refused_stderr);
                         output.code = refused.code;
                     }
                 }

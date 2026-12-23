@@ -402,7 +402,9 @@ fn help_fits_80_columns_and_examples_never_wrap() {
             .take_while(|line| !line.is_empty());
         for line in examples {
             assert!(
-                line.starts_with("  tsk ") || line.starts_with("  cat "),
+                ["  tsk ", "  cat ", "  echo "]
+                    .iter()
+                    .any(|command| line.starts_with(command)),
                 "{args:?} example wraps mid-command: {line:?}"
             );
         }

@@ -103,8 +103,8 @@ pub fn create_worktree(
         ],
         REX_CALL_TIMEOUT,
     )?;
-    let mut command = Command::new("git");
-    command.arg("-C").arg(project).args(["worktree", "add"]);
+    let mut command = crate::process::git_command(project);
+    command.args(["worktree", "add"]);
     if existing.status.success() {
         command.arg(path).arg(branch);
     } else {

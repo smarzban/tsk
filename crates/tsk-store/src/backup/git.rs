@@ -17,6 +17,10 @@ use super::{human_time, unix_secs};
 /// Clones of git targets, one directory per target.
 pub(super) const REPOS_DIR: &str = "backup-repos";
 const GIT_TIMEOUT: Duration = Duration::from_secs(120);
+/// A lock file in a clone this old belongs to a git that is gone. Git holds one for the moment
+/// it writes a ref, the index or the config, never across the network, and tsk stops every
+/// call at [`GIT_TIMEOUT`]; only a stopped or crashed git leaves one behind.
+pub(super) const STALE_LOCK_AGE: Duration = Duration::from_secs(10 * 60);
 /// Pushes a backup tries before recording the rejection as the target's error. Each retry
 /// fetches and rebuilds the commit on the new remote head: a machine writes only its own
 /// directory, so the rebuild is the conflict-free rebase.
@@ -299,6 +303,7 @@ pub(super) fn sync_clone(
     let existed = dir.join(".git").is_dir();
     let mut fetched = !existed;
     if existed {
+        remove_stale_locks(&dir.join(".git"));
         // Also rewrites a clone made before credentials stayed out of `.git/config`.
         git_ok(&dir, &["remote", "set-url", "origin", "--", &remote.url])?;
         if fetch == Fetch::Always {
@@ -339,6 +344,54 @@ pub(super) fn sync_clone(
         tracked,
         fetched,
     })
+}
+
+/// The target's clone as it already is, for reading: no network and no write. `None` without
+/// a clone that holds a copy of the remote's branch.
+pub(super) fn fetched_clone(state_dir: &Path, target: &Target) -> Option<GitClone> {
+    let dir = repos_dir(state_dir).join(target.id());
+    if !dir.join(".git").is_dir() {
+        return None;
+    }
+    let (branch, tracked) = clone_branch(&dir)?;
+    tracked.then_some(GitClone {
+        dir,
+        branch,
+        remote: Remote::of(&target.location).ok()?,
+        tracked,
+        fetched: false,
+    })
+}
+
+/// Remove the lock files a stopped git left in a clone: with one there, every later backup
+/// fails. The caller holds the run lock, so no other tsk works in the clone, and
+/// [`STALE_LOCK_AGE`] leaves alone a git that outlived the tsk that started it. No branch can
+/// be named `*.lock`, so under `refs` the name is always a lock's.
+fn remove_stale_locks(git_dir: &Path) {
+    let mut pending = vec![(git_dir.to_path_buf(), false), (git_dir.join("refs"), true)];
+    while let Some((directory, nested)) = pending.pop() {
+        for entry in fs::read_dir(&directory).into_iter().flatten().flatten() {
+            let Ok(metadata) = entry.metadata() else {
+                continue;
+            };
+            let path = entry.path();
+            if metadata.is_dir() {
+                if nested {
+                    pending.push((path, true));
+                }
+            } else if path
+                .extension()
+                .is_some_and(|extension| extension == "lock")
+                && metadata
+                    .modified()
+                    .ok()
+                    .and_then(|modified| modified.elapsed().ok())
+                    .is_some_and(|age| age > STALE_LOCK_AGE)
+            {
+                let _ = fs::remove_file(&path);
+            }
+        }
+    }
 }
 
 fn fetch_clone(dir: &Path, remote: &Remote) -> Result<(), String> {
@@ -426,8 +479,7 @@ pub(super) fn git_command(dir: &Path) -> Command {
     };
     let hooks = repos.join(".no-hooks");
     let _ = fs::create_dir_all(&hooks);
-    let mut command = Command::new("git");
-    command.arg("-C").arg(dir);
+    let mut command = crate::process::git_command(dir);
     for setting in [
         "core.symlinks=false".to_string(),
         "user.name=tsk".to_string(),
@@ -455,10 +507,7 @@ pub(super) fn git_command(dir: &Path) -> Command {
     });
     // Git's messages are matched (a raced push's "non-fast-forward"), so they must not be
     // translated.
-    command
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("GCM_INTERACTIVE", "never")
-        .env("LC_ALL", "C");
+    command.env("LC_ALL", "C");
     if std::env::var_os("GIT_SSH_COMMAND").is_none() {
         command.env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes");
     }
@@ -554,9 +603,15 @@ thread_local! {
     pub(super) static TEST_GIT: std::cell::RefCell<Option<TestGit>> = const { std::cell::RefCell::new(None) };
 }
 
-pub(super) fn run_git(
+pub(super) fn run_git(command: Command, timeout: Duration) -> Result<std::process::Output, String> {
+    run_git_up_to(command, timeout, crate::process::OUTPUT_LIMIT)
+}
+
+/// [`run_git`] keeping up to `limit` bytes of output.
+fn run_git_up_to(
     mut command: Command,
     timeout: Duration,
+    limit: usize,
 ) -> Result<std::process::Output, String> {
     #[cfg(test)]
     TEST_GIT.with(|test| {
@@ -569,7 +624,7 @@ pub(super) fn run_git(
             );
         }
     });
-    crate::process::output(&mut command, "git", timeout)
+    crate::process::output_up_to(&mut command, "git", timeout, limit)
 }
 
 pub(super) fn git(dir: &Path, args: &[&str]) -> Result<std::process::Output, String> {
@@ -580,6 +635,32 @@ pub(super) fn git(dir: &Path, args: &[&str]) -> Result<std::process::Output, Str
 
 pub(super) fn git_ok(dir: &Path, args: &[&str]) -> Result<String, String> {
     checked(args, git(dir, args)?)
+}
+
+/// [`git_ok`] for an answer that may pass [`crate::process::OUTPUT_LIMIT`], up to `limit`.
+pub(super) fn git_ok_up_to(dir: &Path, args: &[&str], limit: usize) -> Result<String, String> {
+    let mut command = git_command(dir);
+    command.args(args);
+    checked(args, run_git_up_to(command, GIT_TIMEOUT, limit)?)
+}
+
+/// The bytes of the file `spec` (`<commit>:<path>`) names, whatever its size. Git says the
+/// size first, and that is all the call may print: a store grows for years, so no fixed limit
+/// may stand between a backup and its restore.
+pub(super) fn read_blob(dir: &Path, spec: &str) -> Result<Vec<u8>, String> {
+    let size = git_ok(dir, &["cat-file", "-s", spec])?;
+    let size: usize = size
+        .trim()
+        .parse()
+        .map_err(|_| format!("git gave no size for {spec}"))?;
+    let mut command = git_command(dir);
+    command.args(["cat-file", "blob", spec]);
+    let limit = size.max(crate::process::OUTPUT_LIMIT);
+    let output = run_git_up_to(command, GIT_TIMEOUT, limit)?;
+    if !output.status.success() {
+        return Err(git_failure("cat-file", &output));
+    }
+    Ok(output.stdout)
 }
 
 /// [`git`] on `clone` for a call that reaches its remote (see [`remote_command`]).

@@ -330,6 +330,11 @@ migration or design work they imply. What the behaviour *is* lives in the docs
   reverses the whole set, and a stale batch refuses without touching any task. The one
   exception is a start that dispatches: its launches land one by one and are not undoable
   (see Assignee and dispatch).
+- A missing `tsk.json` beside `tsk.json.1` is `StoreError::Missing`, never an empty board: two
+  saves from empty would replace both copies. Only a state that was read from the lost file
+  (an open board, a launch under way) writes it back.
+- The pushed `config.toml` is rebuilt from keys and values alone
+  (`backup::config::without_comments`): a comment can hold a secret nothing can recognise.
 - The state dir must be a real directory on a local disk (flock plus rename replace);
   permission hardening refuses a symlink rather than chmodding its target. Host-injected
   `HERDR_PLUGIN_*` dirs are ignored on purpose.
@@ -427,6 +432,12 @@ migration or design work they imply. What the behaviour *is* lives in the docs
   (registered with git, matching the herdr entry's path, never the project root). It runs
   off the event loop after the completion is saved; quit waits for it. A missing worktree
   converges to `cleaned`. CLI `status done` never prompts.
+- Every `git worktree remove` is marked in `cleanups/`, may take minutes, and outlives tsk, on
+  every platform. Herdr removes its worktree itself, so tsk checks for uncommitted work again
+  right before that call.
+- Every git call starts from `process::git_command`, in every crate, and every program that runs
+  git itself (`gh`) goes through `process::forget_git_repository`. A git hook exports `GIT_DIR`,
+  which beats `git -C`: without them tsk acts on the hook's repository.
 - Every git and herdr call goes through the `DispatchHost` seam so tests use a fake host.
   Changes to the real host need a live herdr smoke against a throwaway repo under `/tmp`,
   never this one.

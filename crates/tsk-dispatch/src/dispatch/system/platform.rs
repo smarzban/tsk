@@ -332,10 +332,6 @@ impl SystemDispatchHost {
         worktree: &Path,
         workspace_id: &str,
     ) -> Result<(), String> {
-        if !cfg!(windows) {
-            self.mark_removal_impl(workspace_id, true);
-            return self.remove_git_worktree_impl(project, worktree);
-        }
         // The mark is written once git runs, so it proves a removal started, not just that
         // one was about to.
         let mut host = self.clone();

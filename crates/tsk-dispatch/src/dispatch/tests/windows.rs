@@ -376,7 +376,10 @@ fn a_failed_windows_removal_reports_what_git_left_behind() {
     assert_eq!(error.code(), "removal-timed-out");
     assert_eq!(
         error.to_string(),
-        "kept: removal timed out after 15 minutes (retry when the disk is less busy)"
+        format!(
+            "kept: removal timed out after {} minutes (retry when the disk is less busy)",
+            if cfg!(windows) { 15 } else { 10 }
+        )
     );
 
     // The removal finished after all: the cleanup succeeds.

@@ -479,7 +479,8 @@ fn gh(
     timeout: Duration,
 ) -> Result<std::process::Output, String> {
     let mut command = Command::new(program);
-    command
+    // gh asks Git which repository `project` is, and would merge in a Git hook's instead.
+    crate::process::forget_git_repository(&mut command)
         .args(args)
         .current_dir(project)
         .env("GH_PROMPT_DISABLED", "1")

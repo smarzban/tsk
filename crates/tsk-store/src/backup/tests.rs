@@ -1,8 +1,9 @@
 use super::git::{
-    git_command, git_failure, remote_command, repos_dir, Login, Remote, REPOS_DIR, TEST_GIT,
+    git_command, git_failure, remote_command, repos_dir, Login, Remote, REPOS_DIR, STALE_LOCK_AGE,
+    TEST_GIT,
 };
 use super::machine::{
-    is_machine_id, machine_id_with, machine_label, new_machine_id, MACHINE_ID_FILE,
+    backup_log, is_machine_id, machine_id_with, machine_label, new_machine_id, MACHINE_ID_FILE,
 };
 use super::redact::target_error;
 use super::schedule::{
@@ -755,7 +756,7 @@ fn credentials_in_backup_urls_are_never_pushed() {
         "{pushed}"
     );
     assert!(
-        pushed.contains("url = \"https://github.com/me/b.git\" # mine"),
+        pushed.contains("url = \"https://github.com/me/b.git\"\n"),
         "{pushed}"
     );
     assert!(pushed.contains("ssh://git@host/x.git"), "{pushed}");
@@ -1190,6 +1191,259 @@ fn env_values_never_leave_the_machine() {
         None,
         "a broken file is not pushed"
     );
+}
+
+/// A secret is as readable in a comment as in a value: a key commented out to disable it, an
+/// old token noted beside the new one.
+#[test]
+fn comments_never_leave_the_machine() {
+    let config = r#"# s3cret-01 before everything
+[agent.claude] # s3cret-02 beside a header
+command = [ # s3cret-03 inside an array
+    "claude", # s3cret-04 after an item
+    # s3cret-05 before an item
+    "--verbose",
+    # s3cret-06 after the last item
+] # s3cret-07 after an array
+# prompt = "s3cret-08"
+prompt = "Fix #12 # not a comment" # s3cret-09 after a string
+
+[agent.claude.env]
+API_TOKEN = "s3cret-10" # was s3cret-11
+# OLD_TOKEN = "s3cret-12"
+
+# [agent.pi]
+# env = { KEY = "s3cret-13" }
+
+[project."~/code/#app"] # s3cret-14
+worktrees = "~/code/app-worktrees"
+
+[board]
+groups.default = "status" # s3cret-15 beside a dotted key
+
+[[backup]] # s3cret-16
+url = "https://me:s3cret-17@example.invalid/me/b.git" # s3cret-18
+every = "daily"
+# [[backup]]
+# url = "https://me:s3cret-19@example.invalid/me/b.git"
+
+[[backup]]
+url = "/srv/backup.git"
+# s3cret-20 after everything
+"#;
+    let pushed = sanitized_config(config).expect("sanitized");
+    assert!(!pushed.contains("s3cret"), "{pushed}");
+
+    // Everything else reads the same.
+    let before: toml_edit::DocumentMut = config.parse().expect("config");
+    let after: toml_edit::DocumentMut = pushed.parse().expect("pushed config parses");
+    let claude = &after["agent"]["claude"];
+    let command: Vec<_> = claude["command"]
+        .as_array()
+        .expect("command")
+        .iter()
+        .filter_map(|word| word.as_str())
+        .collect();
+    assert_eq!(command, ["claude", "--verbose"]);
+    assert_eq!(claude["prompt"].as_str(), Some("Fix #12 # not a comment"));
+    assert_eq!(claude["env"]["API_TOKEN"].as_str(), Some(ENV_PLACEHOLDER));
+    assert_eq!(
+        after["project"]["~/code/#app"]["worktrees"].as_str(),
+        Some("~/code/app-worktrees")
+    );
+    assert_eq!(
+        after["board"]["groups"]["default"].as_str(),
+        before["board"]["groups"]["default"].as_str()
+    );
+    let targets = parse_targets(&pushed).expect("targets");
+    assert_eq!(
+        targets
+            .iter()
+            .map(|target| (target.location.as_str(), target.every))
+            .collect::<Vec<_>>(),
+        [
+            ("https://example.invalid/me/b.git", Every::Daily),
+            ("/srv/backup.git", Every::Save)
+        ]
+    );
+}
+
+/// The one clone under `state`'s backup directory.
+fn only_clone(state: &Path) -> PathBuf {
+    fs::read_dir(state.join(REPOS_DIR))
+        .expect("repos")
+        .flatten()
+        .map(|entry| entry.path())
+        .find(|path| path.join(".git").is_dir())
+        .expect("a clone")
+}
+
+/// The capture limit bounds a runaway child, not the store: it grows with every task.
+#[test]
+fn a_store_past_the_capture_limit_restores() {
+    let root = TempDir::new("large");
+    let remote = bare_repo(&root.0);
+    let state = state_with_target(&root.0, &remote, "");
+    let notes = "n".repeat(1024);
+    let mut domain = crate::domain::DomainState::new();
+    for n in 0..9 * 1024 {
+        domain
+            .create(
+                format!("task {n}"),
+                Some(notes.clone()),
+                crate::domain::TaskScope::Global,
+                crate::domain::ProvenanceOrigin::Manual,
+                None,
+            )
+            .expect("task");
+    }
+    crate::store::TaskStore::new(&state)
+        .save(&domain)
+        .expect("save");
+    let live = fs::read(state.join("tsk.json")).expect("live");
+    assert!(live.len() > crate::process::OUTPUT_LIMIT);
+
+    run(&state, RunMode::Now, at(DAY)).expect("run");
+    let (versions, failures) = list_versions(&state, false).expect("versions");
+    assert!(failures.is_empty(), "{failures:?}");
+    assert!(
+        read_version(&versions[0]).expect("read") == live,
+        "byte for byte"
+    );
+}
+
+/// Commit `messages` to `remote`'s trunk, oldest first, each changing one machine's store.
+fn import_history(remote: &Path, machine: &str, messages: &[String]) {
+    let mut stream = String::new();
+    for (n, message) in messages.iter().enumerate() {
+        let store = format!("store {n}");
+        stream.push_str(&format!(
+            "commit refs/heads/trunk\ncommitter t <t@t> {} +0000\ndata {}\n{message}\nM 100644 inline machines/{machine}/tsk.json\ndata {}\n{store}\n",
+            1_700_000_000 + n,
+            message.len(),
+            store.len(),
+        ));
+    }
+    let mut import = Command::new("git")
+        .arg("-C")
+        .arg(remote)
+        .args(["fast-import", "--quiet"])
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .expect("fast-import");
+    import
+        .stdin
+        .take()
+        .expect("stdin")
+        .write_all(stream.as_bytes())
+        .expect("stream");
+    assert!(import.wait().expect("import").success());
+}
+
+#[test]
+fn a_history_past_the_capture_limit_still_lists() {
+    let root = TempDir::new("long-log");
+    let remote = bare_repo(&root.0);
+    let state = state_with_target(&root.0, &remote, "");
+    // The size of tens of thousands of backups, in a few long messages.
+    let padding = "p".repeat(200 * 1024);
+    let messages: Vec<String> = (0..45)
+        .map(|n| format!("backup {n}\n\nhostname: devbox\ntasks: {n}\n\n{padding}\n"))
+        .collect();
+    assert!(messages.iter().map(String::len).sum::<usize>() > crate::process::OUTPUT_LIMIT);
+    import_history(&remote, "devbox-664a1c4a", &messages);
+
+    let (versions, failures) = list_versions(&state, true).expect("versions");
+    assert!(failures.is_empty(), "{failures:?}");
+    let tasks: Vec<_> = versions
+        .iter()
+        .filter_map(|version| version.tasks)
+        .collect();
+    assert_eq!(tasks, (0..45).rev().collect::<Vec<_>>(), "newest first");
+}
+
+#[test]
+fn a_history_reads_the_same_in_pages_of_any_size() {
+    let root = TempDir::new("pages");
+    let remote = bare_repo(&root.0);
+    let messages: Vec<String> = (0..7).map(|n| format!("backup {n}\n")).collect();
+    import_history(&remote, "devbox-664a1c4a", &messages);
+    let whole = backup_log(&remote, "trunk", 100).expect("log");
+    assert_eq!(whole.len(), 7);
+    assert!(whole[0].contains("backup 6") && whole[6].contains("backup 0"));
+    // A last page that is full, short, or empty.
+    for page in [1, 2, 3, 6, 7, 8] {
+        let paged = backup_log(&remote, "trunk", page).expect("log");
+        assert_eq!(
+            paged.iter().map(|record| record.trim()).collect::<Vec<_>>(),
+            whole.iter().map(|record| record.trim()).collect::<Vec<_>>(),
+            "{page} a page"
+        );
+    }
+}
+
+/// The day a restore is needed can be a day without a network.
+#[test]
+fn a_target_out_of_reach_still_lists_and_reads_what_was_fetched() {
+    let root = TempDir::new("offline");
+    let remote = bare_repo(&root.0);
+    let state = state_with_target(&root.0, &remote, "");
+    let first = write_store(&state, "first");
+    run(&state, RunMode::Now, at(DAY)).expect("run");
+    fs::rename(&remote, root.0.join("gone.git")).expect("unplug");
+
+    let (versions, failures) = list_versions(&state, false).expect("versions");
+    assert_eq!(versions.len(), 1);
+    assert_eq!(read_version(&versions[0]).expect("read"), first);
+    assert_eq!(failures.len(), 1, "and it says the target was not reached");
+    assert!(
+        failures[0].1.contains("using the versions fetched before"),
+        "{failures:?}"
+    );
+
+    // With nothing fetched there is nothing to offer: the target only fails.
+    fs::remove_dir_all(state.join(REPOS_DIR)).expect("no clone");
+    let (versions, failures) = list_versions(&state, false).expect("versions");
+    assert!(versions.is_empty());
+    assert!(
+        failures[0].1.contains("clone failed") && !failures[0].1.contains("fetched before"),
+        "{failures:?}"
+    );
+}
+
+/// A git stopped at its deadline, or by a crash, leaves its lock file. Nothing else clears it.
+#[test]
+fn a_lock_a_stopped_git_left_never_stops_later_backups() {
+    let root = TempDir::new("stale-lock");
+    let remote = bare_repo(&root.0);
+    let state = state_with_target(&root.0, &remote, "");
+    write_store(&state, "first");
+    run(&state, RunMode::Now, at(DAY)).expect("run");
+    let git_dir = only_clone(&state).join(".git");
+    let locks =
+        ["config.lock", "index.lock", "refs/heads/trunk.lock"].map(|lock| git_dir.join(lock));
+    let leave = |age: Duration| {
+        for lock in &locks {
+            let file = fs::File::create(lock).expect("lock");
+            file.set_modified(SystemTime::now() - age).expect("age");
+        }
+    };
+
+    // One this young may belong to a git still at work: the backup fails, the lock stays.
+    leave(Duration::from_secs(5));
+    write_store(&state, "second");
+    let results = run(&state, RunMode::Now, at(2 * DAY)).expect("run");
+    assert!(results[0].1.is_err(), "{results:?}");
+    assert!(locks.iter().all(|lock| lock.exists()));
+
+    leave(STALE_LOCK_AGE + Duration::from_secs(60));
+    let results = run(&state, RunMode::Now, at(3 * DAY)).expect("run");
+    assert!(
+        matches!(results[0].1, Ok(RunOutcome::Written(_))),
+        "{results:?}"
+    );
+    assert!(!locks.iter().any(|lock| lock.exists()));
+    assert_eq!(commits(&remote), 2);
 }
 
 #[test]

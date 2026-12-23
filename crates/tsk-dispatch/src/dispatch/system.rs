@@ -62,10 +62,12 @@ pub(in crate::dispatch) fn agent_detection_timeout() -> Duration {
 }
 /// How long cleanup waits before its one retry of a removal refused by files in use.
 const REMOVAL_RETRY_DELAY: Duration = Duration::from_secs(2);
-/// How long a Windows `git worktree remove` may take. It deletes ignored build output too
-/// (`target`, `node_modules`), file by file, so the bound is minutes; stopping it partway is
-/// what this avoids, and [`RemovalState`] reports honestly when it happens anyway.
-pub const WINDOWS_REMOVAL_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+/// How long `git worktree remove` may take. It deletes ignored build output too (`target`,
+/// `node_modules`), file by file, so the bound is minutes, more on Windows where each delete
+/// costs more; stopping it partway is what this avoids, and [`RemovalState`] reports honestly
+/// when it happens anyway.
+pub const REMOVAL_TIMEOUT: Duration =
+    Duration::from_secs(if cfg!(windows) { 15 * 60 } else { 10 * 60 });
 
 /// The real host: git and Herdr processes. Launchers and removal marks go under
 /// `state_dir`. There is no default: every host names the store it writes beside, so a test
@@ -187,7 +189,7 @@ impl SystemDispatchHost {
         self
     }
 
-    /// The mark of a Windows removal under way, beside the store.
+    /// The mark of a git worktree removal under way, beside the store.
     fn removal_mark(&self, workspace_id: &str) -> Result<PathBuf, String> {
         let launcher = self.launcher_file(workspace_id)?;
         let directory = launcher

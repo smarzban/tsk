@@ -30,7 +30,7 @@ Where tsk keeps your tasks and settings, how to configure it, and how to back it
 | File | Contains |
 | --- | --- |
 | `tsk.json` | Your tasks, including archived tasks and projects |
-| `tsk.json.1` | The previous good copy of `tsk.json` |
+| `tsk.json.1` | The previous good copy of `tsk.json`, to [recover](#a-missing-tskjson) from |
 | `tsk.json.v<N>` | The store as it was before tsk upgraded its format ([store version](#store-version)) |
 | `tsk.json.pre-restore-<time>` | The store a [restore](#restore) replaced; the newest five are kept |
 | `config.toml` | Your [settings](#configuration) |
@@ -46,6 +46,16 @@ Where tsk keeps your tasks and settings, how to configure it, and how to back it
 | `worktrees/` | [Dispatch](/docs/dispatch/#names) worktrees, one folder per repository, unless [`[project."<path>"]`](#project-settings) or [`[dispatch]`](#worktree-location) moves them. Never backed up |
 
 `tsk.json` is plain JSON with each task on a line of its own, so a change to one task is a one-line diff in a [git backup](#git-backups).
+
+### A missing `tsk.json`
+
+When `tsk.json` is gone and `tsk.json.1` is still there, every command that reads tasks exits 3 and a new board does not open. Nothing is written, so an empty board never replaces your tasks. Do one of these:
+
+- Copy `tsk.json.1` to `tsk.json`. It holds your tasks as they were before the last save.
+- Run [`tsk restore`](#restore) to bring back a version from a backup.
+- Move `tsk.json.1` away to start with an empty board.
+
+A board that was already open still holds your tasks: its next save writes `tsk.json` again.
 
 ## Configuration
 
@@ -309,12 +319,13 @@ Each machine writes its own folder, `machines/<machine-id>/`, such as `machines/
 The folder holds:
 
 - `tsk.json`, byte for byte.
-- `config.toml`, with every value under `[agent.<name>.env]` replaced by `"<not backed up>"` and credentials removed from backup URLs. Fill the values in by hand after copying a profile over.
+- `config.toml`, with every value under `[agent.<name>.env]` replaced by `"<not backed up>"`, credentials removed from backup URLs, and every comment left out. Fill the values in by hand after copying a profile over.
 - `machine.toml`: the host name and tsk version.
 
 Each backup is one commit on the repository's default branch, so its history holds every version. Several machines can share one repository.
 
 - Backups are not encrypted and contain your task notes: keep the repository private.
+- The arguments of a profile's `command` are pushed as you wrote them. Keep keys and tokens out of them: put those under `[agent.<name>.env]`.
 - Trash is not backed up.
 - A store or `config.toml` that does not parse is not pushed. A store unchanged since the last backup is not pushed again.
 - tsk never deletes a machine folder that stopped receiving backups, or a clone under `backup-repos/`. Delete them by hand when you no longer need them.
@@ -357,6 +368,7 @@ tsk restore 3f9a1c2e    # restore one version without asking
 - The store it replaces is kept as `tsk.json.pre-restore-<time>`, in UTC. The newest five copies are kept.
 - A version from an older tsk migrates on the next open. One from a newer tsk is refused until you update.
 - Task numbers never go backwards: new tasks continue after the highest number the replaced store or trash held.
+- When a target is out of reach, tsk says so and offers the versions it fetched from it before. Restoring one needs no network.
 - Restore never changes `config.toml`. It prints the `git show` command for the `config.toml` saved with that version, so you can copy settings over by hand.
 - A task number such as `T12` is not a version. To bring back a deleted task, use `tsk trash restore T12`.
 

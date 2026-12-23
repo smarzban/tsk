@@ -4,7 +4,7 @@ use std::io;
 
 use crate::agents::AgentProfiles;
 use crate::dispatch::{self, DispatchHost, HostKind, ReviewLaunchRequest};
-use crate::domain::TaskScope;
+use crate::domain::{DomainState, TaskScope};
 use crate::store::TaskStore;
 use crate::ui::board::{BoardModel, ReviewLaunchRun};
 
@@ -20,6 +20,7 @@ pub(in crate::app) const REVIEW_ROUND_CHANGED: &str =
 /// immediately drain inline hosts so test hosts settle within the same intent call.
 pub(in crate::app) fn launch_reviewer_from_board(
     store: &TaskStore,
+    domain: &DomainState,
     model: &mut BoardModel,
     host_kind: HostKind,
     host: &mut impl DispatchHost,
@@ -40,7 +41,7 @@ pub(in crate::app) fn launch_reviewer_from_board(
         model.input_target_mut().set_message("select a task first");
         return Ok(());
     };
-    let Some(baseline) = load_baseline(store, model)? else {
+    let Some(baseline) = load_baseline(store, domain, model)? else {
         return Ok(());
     };
     let Some(task) = baseline.get(target) else {

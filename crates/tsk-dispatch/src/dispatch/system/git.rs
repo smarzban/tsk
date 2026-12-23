@@ -13,7 +13,7 @@ use super::super::{
     host::{self, herdr_worktree_directory, worktree_path},
     HostKind, SystemDispatchHost,
 };
-use super::{herdr::command_failure, platform::restore_checked_aside, WINDOWS_REMOVAL_TIMEOUT};
+use super::{herdr::command_failure, platform::restore_checked_aside, REMOVAL_TIMEOUT};
 
 /// Cleanup metadata queries (full untracked-file status, merge-base ancestry) read a real
 /// checkout rather than a quick plumbing ref, so git_base's 250ms metadata deadline false-times
@@ -418,11 +418,11 @@ pub(super) fn base_ref_exists(
     }
 }
 
-/// What a mark of a started Windows removal holds.
+/// What a mark of a started removal holds.
 pub(in crate::dispatch) const REMOVAL_STARTED: &[u8] = b"git worktree remove started\n";
 
-/// `git worktree remove`. On Windows its Git tree outlives tsk, because a removal stopped
-/// midway strands a half-deleted checkout, and `started` runs once Git is running.
+/// `git worktree remove`. Its Git tree outlives tsk, because a removal stopped midway strands a
+/// half-deleted checkout, and `started` runs once Git is running.
 pub(in crate::dispatch) fn system_remove_git_worktree(
     project: &Path,
     worktree: &Path,
@@ -432,17 +432,13 @@ pub(in crate::dispatch) fn system_remove_git_worktree(
         .to_str()
         .ok_or_else(|| "worktree path is not UTF-8".to_string())?;
     let args = ["worktree", "remove", worktree];
-    let output = if cfg!(windows) {
-        let mut nothing = || {};
-        crate::git_base::git_process_output_outliving_tsk(
-            project,
-            &args,
-            WINDOWS_REMOVAL_TIMEOUT,
-            started.unwrap_or(&mut nothing),
-        )
-    } else {
-        crate::git_base::git_process_output_timeout(project, &args, Duration::from_secs(5))
-    }?;
+    let mut nothing = || {};
+    let output = crate::git_base::git_process_output_outliving_tsk(
+        project,
+        &args,
+        REMOVAL_TIMEOUT,
+        started.unwrap_or(&mut nothing),
+    )?;
     if output.status.success() {
         Ok(())
     } else {
