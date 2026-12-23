@@ -8,7 +8,7 @@ use uuid::Uuid;
 
 use crate::context::InvocationSnapshot;
 use crate::domain::{Assignee, Task, TaskScope};
-use crate::scope::{archived_path_contains, PathIdentityCache};
+use crate::scope::{ArchivedProjects, PathIdentityCache};
 use crate::ui::capture::CaptureField;
 use crate::ui::edit::{seeded_draft, EditBuffer};
 
@@ -489,8 +489,9 @@ fn board_form_scope_options(
     };
     // AC-39: no dropdown offers an archived project. The form's own initial scope is
     // exempt: a task already sitting in an archived project keeps it as its value.
+    let archived = ArchivedProjects::new(archived);
     let filed = |scope: &TaskScope| match scope {
-        TaskScope::Project { path } => archived_path_contains(archived, path),
+        TaskScope::Project { path } => archived.contains(path),
         TaskScope::Global => false,
     };
     push(initial_scope.clone(), &mut options);

@@ -12,7 +12,9 @@ use crate::domain::{
     normalize_thread, thread_refusal_message, DomainState, HumanStatus, TaskScope,
 };
 use crate::queue::{arrange_rows, GroupBy, SortBy, ThreadFilter};
-use crate::scope::{resolve_permissive_project_path, PathIdentityCache};
+use crate::scope::{
+    resolve_permissive_project_path, ArchivedProjects, PathIdentityCache, ProjectNames,
+};
 use crate::store::TaskStore;
 
 /// Parsed `list` input.
@@ -953,13 +955,15 @@ pub fn run(input: ListInput) -> Result<Vec<ListResult>, ListError> {
     // Read-only from here: every row's `after` and `before` lookups share one index.
     domain.index();
     if !input.tasks.is_empty() {
+        let titles = domain.project_titles();
+        let names = ProjectNames::new(&titles);
         // Direct listings ignore cwd and filters, and include complete readable detail.
         return input
             .tasks
             .iter()
             .map(|address| {
                 common::find_task(&domain, *address)
-                    .map(|task| direct_result(task, &domain))
+                    .map(|task| direct_result(task, &domain, &names))
                     .ok_or(ListError::UnknownTask(*address))
             })
             .collect();
@@ -980,12 +984,14 @@ pub(crate) fn matching_rows<'a>(
     domain.index();
     if !input.tasks.is_empty() {
         let filters = RowFilters::of(input);
+        let titles = domain.project_titles();
+        let names = ProjectNames::new(&titles);
         return Ok(input
             .tasks
             .iter()
             .filter_map(|address| common::find_task(domain, *address))
             .filter(|task| filters.admits(task, domain.tasks()))
-            .map(|task| (task, row_for(task, domain)))
+            .map(|task| (task, row_for(task, domain, &names)))
             .collect());
     }
     Ok(listing(input, scope, store, domain)?
@@ -1012,7 +1018,11 @@ pub(crate) fn resolve_scope(
     })
 }
 
-fn direct_result(task: &crate::domain::Task, domain: &DomainState) -> ListResult {
+fn direct_result(
+    task: &crate::domain::Task,
+    domain: &DomainState,
+    names: &ProjectNames<'_>,
+) -> ListResult {
     let view = if task.soft_deleted {
         ListView::Deleted
     } else if task.status == HumanStatus::Done {
@@ -1021,7 +1031,7 @@ fn direct_result(task: &crate::domain::Task, domain: &DomainState) -> ListResult
         ListView::Open
     };
     ListResult {
-        rows: vec![row_for(task, domain)],
+        rows: vec![row_for(task, domain, names)],
         view,
         include_scope: false,
         group: GroupBy::None,
@@ -1075,6 +1085,8 @@ fn listing(
         return Ok(result);
     }
     let identities = PathIdentityCache::default();
+    let archived_paths = domain.archived_projects();
+    let archived = ArchivedProjects::new(&archived_paths);
     let filters = RowFilters::of(input);
     let mut tasks = domain
         .tasks()
@@ -1091,7 +1103,6 @@ fn listing(
         .filter(|task| match view {
             ListView::Open => {
                 !task.soft_deleted
-                    && !domain.is_hidden(task)
                     && if input.statuses.is_some() {
                         true
                     } else if input.open {
@@ -1101,19 +1112,13 @@ fn listing(
                     } else {
                         is_open(task.status)
                     }
+                    && !archived.hides(task)
             }
             ListView::Done => {
-                !task.soft_deleted && !domain.is_hidden(task) && task.status == HumanStatus::Done
+                !task.soft_deleted && task.status == HumanStatus::Done && !archived.hides(task)
             }
             ListView::Deleted => task.soft_deleted,
-            ListView::Archived => {
-                !task.soft_deleted
-                    && (task.archived
-                        || domain.is_project_archived(match &task.scope {
-                            TaskScope::Project { path } => path,
-                            TaskScope::Global => "",
-                        }))
-            }
+            ListView::Archived => !task.soft_deleted && archived.hides(task),
         })
         .filter(|task| filters.admits(task, domain.tasks()))
         .map(|task| &**task)
@@ -1130,7 +1135,7 @@ fn listing(
         input.sort.unwrap_or_default(),
     );
     let titles = domain.project_titles();
-    let names = crate::scope::ProjectNames::new(&titles);
+    let names = ProjectNames::new(&titles);
     let arrange = || {
         let mut arranged: Vec<(Option<String>, &crate::domain::Task)> = Vec::new();
         for status in tasks.chunk_by(|a, b| a.status == b.status) {
@@ -1153,7 +1158,7 @@ fn listing(
     let rows = arranged
         .into_iter()
         .map(|(group, task)| {
-            let mut row = row_for(task, domain);
+            let mut row = row_for(task, domain, &names);
             row.group = group;
             if view == ListView::Archived {
                 // "archived" wins over "project archived".
@@ -1204,6 +1209,8 @@ fn deleted_rows(
         .load_trash()
         .map_err(|error| ListError::Store(error.to_string()))?;
     let identities = PathIdentityCache::default();
+    let titles = domain.project_titles();
+    let names = ProjectNames::new(&titles);
     let in_view = |task: &crate::domain::Task| {
         !task.is_notice()
             && scope.is_none_or(|scope| in_scope(task, scope, &identities))
@@ -1218,7 +1225,7 @@ fn deleted_rows(
         .map(|task| {
             (
                 task.soft_deleted_at().unwrap_or(task.updated_at),
-                row_for(task, domain),
+                row_for(task, domain, &names),
             )
         })
         .collect();
@@ -1229,7 +1236,7 @@ fn deleted_rows(
         if live_ids.contains(&line.task.id) || !in_view(&line.task) {
             continue;
         }
-        dated.push((line.deleted_at, row_for(&line.task, domain)));
+        dated.push((line.deleted_at, row_for(&line.task, domain, &names)));
     }
     dated.sort_by(|(left, _), (right, _)| right.cmp(left));
     Ok(ListResult {
@@ -1242,7 +1249,13 @@ fn deleted_rows(
     })
 }
 
-pub(crate) fn row_for(task: &crate::domain::Task, domain: &DomainState) -> ListRow {
+/// One listed row. `names` holds [`DomainState::project_titles`] and is shared by every row of
+/// one listing, so a titled project's other spellings are looked up once.
+pub(crate) fn row_for(
+    task: &crate::domain::Task,
+    domain: &DomainState,
+    names: &ProjectNames<'_>,
+) -> ListRow {
     let waiting = domain.waiting_on(task);
     ListRow {
         id: task.id,
@@ -1257,7 +1270,7 @@ pub(crate) fn row_for(task: &crate::domain::Task, domain: &DomainState) -> ListR
         },
         project_title: match &task.scope {
             TaskScope::Global => None,
-            TaskScope::Project { path } => domain.project_title(path).map(str::to_string),
+            TaskScope::Project { path } => names.title(path).map(str::to_string),
         },
         thread: task.thread.clone(),
         assignee: task.assignee.clone(),
@@ -1306,7 +1319,7 @@ fn is_open(status: HumanStatus) -> bool {
 /// one label.
 fn distinguish_project_groups(
     arranged: &mut [(Option<String>, &crate::domain::Task)],
-    names: &crate::scope::ProjectNames<'_>,
+    names: &ProjectNames<'_>,
 ) {
     let identities = PathIdentityCache::default();
     // One representative spelling per project identity, the first one listed.
@@ -1399,5 +1412,67 @@ mod tests {
         ] {
             assert!(parse_since(refused, now).is_err(), "{refused}");
         }
+    }
+
+    /// A listing asks the disk about each project path once, however many tasks carry it: the
+    /// archived check, the titles, the scope filter and the groups each keep their answers.
+    #[test]
+    fn a_listing_looks_each_project_path_up_once() {
+        use super::*;
+        use crate::domain::ProvenanceOrigin;
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let root = std::env::temp_dir().join(format!(
+            "tsk-list-lookups-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        let projects: Vec<String> = ["live", "titled", "filed-a", "filed-b"]
+            .iter()
+            .map(|name| {
+                let path = root.join(name);
+                std::fs::create_dir_all(&path).expect("project directory");
+                path.to_string_lossy().into_owned()
+            })
+            .collect();
+        let mut domain = DomainState::new();
+        for index in 0..80 {
+            let path = projects[index % projects.len()].clone();
+            domain
+                .create(
+                    format!("task {index}"),
+                    None,
+                    TaskScope::Project { path },
+                    ProvenanceOrigin::Manual,
+                    None,
+                )
+                .expect("create");
+        }
+        domain
+            .set_project_title(&projects[1], "Titled")
+            .expect("title");
+        for filed in &projects[2..] {
+            domain.archive_project(filed).expect("archive");
+        }
+        let state = root.join("state");
+        TaskStore::new(state.clone())
+            .save(&mut domain)
+            .expect("save");
+
+        for (view, rows) in [(vec!["--all"], 40), (vec!["--all", "--archived"], 40)] {
+            let args: Vec<String> = ["tsk", "list"]
+                .iter()
+                .chain(&view)
+                .map(|arg| (*arg).to_string())
+                .collect();
+            let mut input = parse(&args).expect("parse");
+            input.state_dir = Some(state.clone());
+            let before = crate::scope::disk_lookups();
+            let listed = run(input).expect("list");
+            let lookups = crate::scope::disk_lookups() - before;
+            assert_eq!(listed[0].rows.len(), rows, "{view:?}");
+            // Four projects, each asked for at most once by the archived check and the titles.
+            assert!(lookups <= 8, "{view:?}: {lookups} lookups for 80 tasks");
+        }
+        let _ = std::fs::remove_dir_all(root);
     }
 }

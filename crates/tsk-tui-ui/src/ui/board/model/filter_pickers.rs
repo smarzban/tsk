@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
 use crate::domain::{Assignee, BlockKey, BlockKind, BlockOn, HumanStatus, Task, TaskScope};
-use crate::scope::paths_equivalent;
+use crate::scope::{paths_equivalent, PathIdentityCache};
 use crate::ui::queue::{AssigneeFilter, GroupBy, ProjectFilter, ProjectSort, SortBy, ThreadFilter};
 use crate::ui::terminal_text;
 
@@ -208,17 +208,18 @@ impl BoardModel {
             return;
         };
         let scope = path.to_string_lossy().into_owned();
-        let in_project = |task: &Task| matches!(&task.scope, TaskScope::Project { path } if paths_equivalent(path, &scope));
+        let identities = PathIdentityCache::default();
+        let in_project = |task: &Task| matches!(&task.scope, TaskScope::Project { path } if identities.equivalent(path, &scope));
         let mut threads: BTreeMap<String, usize> = BTreeMap::new();
         let mut assignees: BTreeMap<String, usize> = BTreeMap::new();
         let mut unthreaded = 0usize;
         let mut unassigned = 0usize;
         let mut open = 0usize;
+        let archived = self.archived_projects();
         for task in self.snapshot.tasks() {
             if task.soft_deleted
-                || task.archived
                 || task.status == HumanStatus::Done
-                || self.is_hidden(task)
+                || archived.hides(task)
                 || !in_project(task)
             {
                 continue;
@@ -337,12 +338,9 @@ impl BoardModel {
         }
         let mut threads: BTreeMap<String, usize> = BTreeMap::new();
         let mut assignees: BTreeMap<String, usize> = BTreeMap::new();
+        let archived = self.archived_projects();
         for task in self.snapshot.tasks() {
-            if task.soft_deleted
-                || task.archived
-                || task.status == HumanStatus::Done
-                || self.is_hidden(task)
-            {
+            if task.soft_deleted || task.status == HumanStatus::Done || archived.hides(task) {
                 continue;
             }
             if let Some(name) = task.thread.as_deref() {
@@ -436,16 +434,14 @@ impl BoardModel {
         let mut threads: BTreeMap<String, usize> = BTreeMap::new();
         let mut unthreaded = 0usize;
         let mut projects: BTreeMap<String, usize> = BTreeMap::new();
+        let identities = PathIdentityCache::default();
         let mut desk = 0usize;
         let mut assignees: BTreeMap<String, usize> = BTreeMap::new();
         let mut unassigned = 0usize;
         let mut open = 0usize;
+        let archived = self.archived_projects();
         for task in self.snapshot.tasks() {
-            if task.soft_deleted
-                || task.archived
-                || task.status == HumanStatus::Done
-                || self.is_hidden(task)
-            {
+            if task.soft_deleted || task.status == HumanStatus::Done || archived.hides(task) {
                 continue;
             }
             open += 1;
@@ -457,7 +453,7 @@ impl BoardModel {
                 TaskScope::Project { path } => {
                     let key = projects
                         .keys()
-                        .find(|known| paths_equivalent(known, path))
+                        .find(|known| identities.equivalent(known, path))
                         .cloned()
                         .unwrap_or_else(|| path.clone());
                     *projects.entry(key).or_default() += 1;

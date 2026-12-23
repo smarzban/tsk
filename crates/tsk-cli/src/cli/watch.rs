@@ -333,6 +333,8 @@ fn diff(
     after: &BTreeMap<Uuid, Seen>,
     domain: &DomainState,
 ) -> Vec<Change> {
+    let titles = domain.project_titles();
+    let names = crate::scope::ProjectNames::new(&titles);
     let mut changes: Vec<Change> = Vec::new();
     for (id, now) in after {
         let kind = match before.get(id) {
@@ -355,7 +357,14 @@ fn diff(
             .tasks()
             .iter()
             .find(|task| task.id == *id && task.number.is_some())
-            .map(|task| seen(task, &list::row_for(task, domain), ChangeKind::Removed).change);
+            .map(|task| {
+                seen(
+                    task,
+                    &list::row_for(task, domain, &names),
+                    ChangeKind::Removed,
+                )
+                .change
+            });
         changes.push(current.unwrap_or_else(|| Change {
             kind: ChangeKind::Removed,
             ..was.change.clone()

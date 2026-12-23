@@ -322,7 +322,6 @@ pub(super) fn apply_verbs(
                 }
                 // `sync_from_domain` resets a focus that now points at an archived project.
                 model.sync_from_domain(domain);
-                model.refresh_project_picker();
                 model.reanchor_selection(previous, &previous_visible);
                 return Ok(ArmResult::Handled(IntentOutcome::Persist));
             }
@@ -355,7 +354,6 @@ pub(super) fn apply_verbs(
                     return Ok(ArmResult::Handled(IntentOutcome::None));
                 }
                 model.sync_from_domain(domain);
-                model.refresh_project_picker();
                 return Ok(ArmResult::Handled(IntentOutcome::Persist));
             }
             // AC-43: in the read-only archived focus ctrl+u unarchives that project in

@@ -1906,3 +1906,78 @@ fn begin_save_recovery_preserves_proxy_flag() {
     );
     assert!(!model.owns_save_recovery());
 }
+
+/// Opening a task page, the project picker and each filter picker asks the disk about each
+/// project path a fixed number of times, never once per task.
+#[test]
+fn the_pickers_look_each_project_path_up_once() {
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let root = std::env::temp_dir().join(format!(
+        "tsk-picker-lookups-{}-{}",
+        std::process::id(),
+        SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    let projects: Vec<String> = ["live-a", "live-b", "filed-a", "filed-b"]
+        .iter()
+        .map(|name| {
+            let path = root.join(name);
+            std::fs::create_dir_all(&path).expect("project directory");
+            path.to_string_lossy().into_owned()
+        })
+        .collect();
+    let mut domain = DomainState::new();
+    for index in 0..120 {
+        let path = projects[index % projects.len()].clone();
+        domain
+            .create(
+                format!("task {index}"),
+                None,
+                TaskScope::Project { path },
+                ProvenanceOrigin::Manual,
+                None,
+            )
+            .expect("create");
+    }
+    for filed in &projects[2..] {
+        domain.archive_project(filed).expect("archive");
+    }
+    let lookups = |what: &str, open: &mut dyn FnMut()| {
+        let before = crate::scope::disk_lookups();
+        open();
+        let asked = crate::scope::disk_lookups() - before;
+        assert!(asked <= 24, "{what}: {asked} lookups for 120 tasks");
+    };
+
+    let mut model = BoardModel::from_domain(&domain, Some(PathBuf::from(&projects[0])));
+    lookups("project options", &mut || {
+        assert_eq!(
+            model.project_options().len(),
+            3,
+            "home and two live projects"
+        );
+    });
+    lookups("desk filter", &mut || {
+        model.open_desk_filter_picker(FilterTab::Projects)
+    });
+    model.board_location = BoardLocation::Projects;
+    lookups("projects view", &mut || model.open_projects_view_picker());
+    model.board_location = BoardLocation::Project(PathBuf::from(&projects[0]));
+    lookups("project filter", &mut || model.open_thread_filter_picker());
+    let task = domain.tasks()[0].clone();
+    lookups("task page", &mut || {
+        let form = BoardForm::task(
+            &task,
+            None,
+            domain.tasks(),
+            CaptureField::Title,
+            &domain.archived_projects(),
+            &[],
+        );
+        assert_eq!(
+            form.scope_options.len(),
+            3,
+            "two live projects and the desk"
+        );
+    });
+    let _ = std::fs::remove_dir_all(root);
+}

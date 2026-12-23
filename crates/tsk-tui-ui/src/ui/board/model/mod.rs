@@ -578,6 +578,7 @@ impl BoardModel {
             self.selected_project = None;
             self.set_message(format!("project {name} is archived"));
         }
+        self.refresh_project_picker();
         let pinned_edit = self.task_edit_save.as_ref().map(|pending| pending.id);
         let pinned_quick_add = self.quick_add_save.as_ref().map(|pending| pending.id);
         self.finish_quick_add_save();

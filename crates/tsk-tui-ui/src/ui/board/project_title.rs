@@ -140,6 +140,8 @@ impl BoardModel {
             if edit.close_picker {
                 self.close_popup();
             }
+            // A row the draft alone was holding leaves with it.
+            self.refresh_project_picker();
         }
         self.clear_message();
     }
@@ -173,7 +175,6 @@ impl BoardModel {
         {
             self.projects_selected = index;
         }
-        self.refresh_project_picker();
         if let Some(picker) = self.ui.project_picker_mut() {
             let target = PathBuf::from(path);
             if let Some(index) = picker.options.iter().position(

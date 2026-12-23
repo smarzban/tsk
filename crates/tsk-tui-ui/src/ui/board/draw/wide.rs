@@ -64,17 +64,18 @@ pub(super) fn draw_wide_board(
         ratatui_core::layout::Rect::new(rect.x, rect.y, rect.width, column_height.min(rect.height))
     };
 
+    let task_area = responsive.task_content();
     // The task column paints the retained page when it is bound to the selection (or owns
-    // focus), otherwise a fresh view of the selected task. Nothing here touches the model.
+    // focus), otherwise a fresh view of the selected task, built only while the column is open:
+    // a closed one paints none of it. Nothing here touches the model.
     let retained = model
         .form
         .as_ref()
         .filter(|form| form.is_task() && (task_focus || form.task_id() == selection_id));
-    let preview_form = (!task_focus && retained.is_none())
+    let preview_form = (!task_focus && retained.is_none() && task_area.width > 0)
         .then(|| selected_task.map(|task| model.preview_task_form(task)))
         .flatten();
     let task_form = retained.or(preview_form.as_ref());
-    let task_area = responsive.task_content();
     let task_geo = (task_area.width > 0).then(|| column_geo(task_area.width));
     let task_overlay = match (task_geo.as_ref(), task_form) {
         (Some(geo), Some(form)) => payloads.task_page(model, form, geo, true),

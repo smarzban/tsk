@@ -244,6 +244,168 @@ fn ctrl_e_in_the_picker_titles_the_highlighted_project_and_ctrl_u_undoes_it_ther
     assert_eq!(model.input_mode(), BoardInputMode::ProjectPicker);
 }
 
+const BRAVO: &str = "/w/bravo";
+const DELTA: &str = "/w/delta";
+
+/// The picker row the cursor marks on screen, read off the painted frame.
+fn marked_row(model: &BoardModel) -> String {
+    let frame = rendered(model, 100, 24);
+    let row = frame
+        .lines()
+        .find(|line| line.contains("\u{2502} \u{25b8} "));
+    row.unwrap_or_else(|| panic!("no marked row:\n{frame}"))
+        .trim_matches(|c: char| c == '\u{2502}' || c == '\u{25b8}' || c == ' ')
+        .to_string()
+}
+
+/// Move the picker's cursor down to `path`'s row.
+fn mark(domain: &mut DomainState, model: &mut BoardModel, path: &str) {
+    let target = ProjectScopeOption::Project(PathBuf::from(path));
+    let at = model.project_options().iter().position(|o| *o == target);
+    for _ in 0..at.expect("listed") {
+        apply(domain, model, BoardIntent::ProjectPickerNext);
+    }
+}
+
+fn add_project(domain: &mut DomainState, path: &str) {
+    domain
+        .create(
+            "from another agent",
+            None,
+            TaskScope::Project { path: path.into() },
+            ProvenanceOrigin::Manual,
+            None,
+        )
+        .expect("create");
+}
+
+/// Another process adds or files projects while the picker is open. The highlight stays on
+/// its project, and each key acts on the row the frame marks.
+#[test]
+fn a_project_added_under_the_open_picker_never_moves_what_a_key_acts_on() {
+    let open_on = |path: &str| {
+        let mut domain = DomainState::new();
+        add_project(&mut domain, BRAVO);
+        add_project(&mut domain, DELTA);
+        let mut model = BoardModel::from_domain(&domain, None);
+        apply(&mut domain, &mut model, BoardIntent::OpenProjectSelector);
+        mark(&mut domain, &mut model, path);
+        (domain, model)
+    };
+    let (alpha, zulu) = ("/w/alpha", "/w/zulu");
+
+    // Enter opens the marked project, though a newer one now sorts above it.
+    let (mut domain, mut model) = open_on(DELTA);
+    add_project(&mut domain, alpha);
+    add_project(&mut domain, zulu);
+    model.sync_from_domain(&domain);
+    let frame = rendered(&model, 100, 24);
+    assert!(frame.contains("alpha") && frame.contains("zulu"), "{frame}");
+    let marked = marked_row(&model);
+    assert!(marked.contains("delta"), "{marked}");
+    apply(&mut domain, &mut model, BoardIntent::ConfirmProjectChoice);
+    assert_eq!(model.active_project(), Some(std::path::Path::new(DELTA)));
+
+    // ctrl+f files the marked project.
+    let (mut domain, mut model) = open_on(DELTA);
+    add_project(&mut domain, alpha);
+    model.sync_from_domain(&domain);
+    key(&mut domain, &mut model, ctrl(KeyCode::Char('f')));
+    assert!(domain.is_project_archived(DELTA));
+    assert!(!domain.is_project_archived(alpha) && !domain.is_project_archived(BRAVO));
+
+    // A click opens the row it lands on.
+    let (mut domain, mut model) = open_on(DELTA);
+    add_project(&mut domain, alpha);
+    model.sync_from_domain(&domain);
+    let at = model
+        .project_options()
+        .iter()
+        .position(|option| *option == ProjectScopeOption::Project(PathBuf::from(alpha)))
+        .expect("listed");
+    apply(
+        &mut domain,
+        &mut model,
+        BoardIntent::SelectProjectOption(at),
+    );
+    assert_eq!(model.active_project(), Some(std::path::Path::new(alpha)));
+
+    // The marked project itself is filed elsewhere: the cursor stays in the list.
+    let (mut domain, mut model) = open_on(DELTA);
+    domain.archive_project(DELTA).expect("archive");
+    model.sync_from_domain(&domain);
+    let marked = marked_row(&model);
+    assert!(!marked.contains("delta"), "{marked}");
+    apply(&mut domain, &mut model, BoardIntent::ConfirmProjectChoice);
+    match model.active_project() {
+        Some(path) => assert!(marked.contains("bravo") && path == std::path::Path::new(BRAVO)),
+        None => assert!(marked.contains("desk"), "{marked}"),
+    }
+}
+
+/// A title draft in the picker survives whatever another process does to the list, on its own
+/// project's row.
+#[test]
+fn an_open_title_draft_keeps_its_row_when_the_list_changes() {
+    let editing = |draft: &str| {
+        let mut domain = DomainState::new();
+        add_project(&mut domain, BRAVO);
+        add_project(&mut domain, DELTA);
+        let mut model = BoardModel::from_domain(&domain, None);
+        apply(&mut domain, &mut model, BoardIntent::OpenProjectSelector);
+        mark(&mut domain, &mut model, DELTA);
+        key(&mut domain, &mut model, ctrl(KeyCode::Char('e')));
+        clear_draft(&mut domain, &mut model);
+        type_text(&mut domain, &mut model, draft);
+        (domain, model)
+    };
+    let saves = |mut domain: DomainState, mut model: BoardModel| {
+        assert_eq!(model.input_mode(), BoardInputMode::EditProjectTitle);
+        let marked = marked_row(&model);
+        assert!(marked.contains("Draft D"), "{marked}");
+        assert_eq!(
+            key(&mut domain, &mut model, press(KeyCode::Enter)),
+            IntentOutcome::Persist
+        );
+        model.sync_from_domain(&domain);
+        assert_eq!(domain.project_title(DELTA), Some("Draft D"));
+        assert_eq!(model.input_mode(), BoardInputMode::ProjectPicker);
+        let marked = marked_row(&model);
+        assert!(marked.contains("Draft D"), "{marked}");
+    };
+
+    // Another project appears above it.
+    let (mut domain, mut model) = editing("Draft D");
+    add_project(&mut domain, "/w/alpha");
+    model.sync_from_domain(&domain);
+    saves(domain, model);
+
+    // Its project is archived: the draft moves to the archived tab with it.
+    let (mut domain, mut model) = editing("Draft D");
+    domain.archive_project(DELTA).expect("archive");
+    model.sync_from_domain(&domain);
+    saves(domain, model);
+
+    // Its last task is deleted: the draft keeps its row, and esc lets the row go.
+    let (mut domain, mut model) = editing("Draft D");
+    let id = domain
+        .tasks()
+        .iter()
+        .find(|task| task.scope == TaskScope::Project { path: DELTA.into() })
+        .expect("task")
+        .id;
+    domain.soft_delete(id).expect("delete");
+    model.sync_from_domain(&domain);
+    assert!(marked_row(&model).contains("Draft D"));
+    key(&mut domain, &mut model, press(KeyCode::Esc));
+    assert_eq!(model.input_mode(), BoardInputMode::ProjectPicker);
+    let frame = rendered(&model, 100, 24);
+    assert!(
+        !frame.contains("Draft D") && !frame.contains("delta"),
+        "{frame}"
+    );
+}
+
 #[test]
 fn the_palette_on_a_project_tab_edits_its_title_in_the_picker_and_closes_it() {
     let (mut domain, mut model) = board();
