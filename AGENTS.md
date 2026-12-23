@@ -374,17 +374,17 @@ migration or design work they imply. What the behaviour *is* lives in the docs
 - Text wraps, never truncates. One wrap engine (`tsk_domain::wrap::wrap_text`, re-exported by
   `ui::edit`) feeds every surface; `escaped_draft_rows` remains only for single-line
   Title/Thread editors.
-- The standalone capture screen has no production caller and stays that way, but the
-  module's `CaptureField` and `TITLE_REQUIRED_MESSAGE` are live and the file stays. Creation detail lives on the task page and the expanded
-  quick-add draft owns the whole frame.
+- The standalone capture screen has no production caller and stays that way, but the module's
+  `CaptureField` and `TITLE_REQUIRED_MESSAGE` are live and the file stays. Creation detail
+  lives on the task page and the expanded quick-add draft owns the whole frame.
 - `Enter` on a stored step is `ToggleStep`, resolved at the keyboard boundary in
   `src/app/routing/` so the save baseline loads first.
 - `map_edit` and `map_board_form_key` share `map_form_edit_key`. Save-recovery
   `r`/`c`/Esc must reach Retry/Cancel even if a form is allocated (`src/app/routing/`
   allowlist).
 - Help is a presentation override, not the underlying input state. Checks such as
-  `has_unsaved_work` use `base_mode_without_help_or_search`; its scroll horizon is measured in wrapped
-  screen rows recorded by the renderer, never unwrapped catalog rows.
+  `has_unsaved_work` use `base_mode_without_help_or_search`; its scroll horizon is measured in
+  wrapped screen rows recorded by the renderer, never unwrapped catalog rows.
 - A centered overlay in wide split owns mouse input across the whole frame before the
   focused-column gate runs; otherwise its task-column half is visibly inert.
 - A form and its input mode must outlive the save call. Never clear the form or switch
@@ -446,9 +446,9 @@ migration or design work they imply. What the behaviour *is* lives in the docs
 - A launcher deletes itself as its agent starts, so one still in `launchers/` proves no agent
   did, and a missing one reads as an agent that started. An interrupted launch's worktree is
   used again only once its launcher is gone (`retire_launcher`): a tab slow to start could
-  still run it. Note what is left before deleting one,
-  and keep it when that note fails. A Rex launch has a launcher name of its own
-  (`own_launcher`): a tab that is slow to start must never run a later launch's.
+  still run it. Note what is left before deleting one, and keep it when that note fails. A Rex
+  launch has a launcher name of its own (`own_launcher`): a tab that is slow to start must
+  never run a later launch's.
 - A launch checks the stored task again under its claim (`still_to_launch`): what a person did
   to the task meanwhile wins. A released task is held to how its done left it, since the ones
   before it may have launched for minutes.
@@ -478,7 +478,7 @@ migration or design work they imply. What the behaviour *is* lives in the docs
 - Every git call starts from `process::git_command`, in every crate, and every program that runs
   git itself (`gh`) goes through `process::forget_git_repository`. A git hook exports `GIT_DIR`,
   which beats `git -C`: without them tsk acts on the hook's repository.
-- Every herdr call, and every git call a dispatch, reply, or cleanup makes, goes through the
+- Every herdr and git call that a dispatch, reply, or cleanup makes goes through the
   `DispatchHost` seam so tests use a fake host. The CLI and the board call `git_base` directly
   to list branches and check a task's base.
   Changes to the real host need a live herdr smoke against a throwaway repo under `/tmp`,
