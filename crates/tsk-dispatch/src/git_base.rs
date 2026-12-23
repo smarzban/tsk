@@ -263,6 +263,7 @@ mod test_deadlines {
     thread_local! {
         pub(super) static EXACT_LOCAL: Cell<bool> = const { Cell::new(false) };
         pub(super) static EXACT_FETCH: Cell<bool> = const { Cell::new(false) };
+        pub(super) static TEST_FETCH_DEADLINE: Cell<Option<Duration>> = const { Cell::new(None) };
     }
 
     pub(super) fn stretch() {
@@ -313,8 +314,41 @@ fn local_deadline() -> std::time::Duration {
     LOCAL_TIMEOUT
 }
 
+/// Restores the calling thread's fetch deadline override on drop.
+#[doc(hidden)]
+pub struct FetchDeadlineGuard {
+    #[cfg(debug_assertions)]
+    previous: Option<std::time::Duration>,
+}
+
+impl Drop for FetchDeadlineGuard {
+    fn drop(&mut self) {
+        #[cfg(debug_assertions)]
+        test_deadlines::TEST_FETCH_DEADLINE.with(|slot| slot.set(self.previous));
+    }
+}
+
+/// Test hook: override the fetch deadline on the calling thread only (debug builds).
+/// Release builds compile this to a no-op and always enforce the shipped 5s constant.
+#[doc(hidden)]
+pub fn fetch_deadline_guard(timeout: std::time::Duration) -> FetchDeadlineGuard {
+    #[cfg(debug_assertions)]
+    {
+        let previous = test_deadlines::TEST_FETCH_DEADLINE.with(|slot| slot.replace(Some(timeout)));
+        FetchDeadlineGuard { previous }
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        let _ = timeout;
+        FetchDeadlineGuard {}
+    }
+}
+
 #[cfg(debug_assertions)]
 fn fetch_deadline() -> std::time::Duration {
+    if let Some(timeout) = test_deadlines::TEST_FETCH_DEADLINE.with(std::cell::Cell::get) {
+        return timeout;
+    }
     test_deadlines::deadline(NETWORK_TIMEOUT, &test_deadlines::EXACT_FETCH)
 }
 
@@ -1933,5 +1967,30 @@ mod tests {
             Vec::<(&str, bool)>::new(),
             "(name, git's answer)"
         );
+    }
+
+    #[test]
+    fn shipped_git_deadline_constants_match_contract() {
+        assert_eq!(LOCAL_TIMEOUT, std::time::Duration::from_millis(250));
+        assert_eq!(NETWORK_TIMEOUT, std::time::Duration::from_secs(5));
+        let (local, fetch, overridden, restored) = std::thread::spawn(|| {
+            exact_local_deadline_on_this_thread();
+            exact_fetch_deadline_on_this_thread();
+            let local = local_deadline();
+            let fetch = fetch_deadline();
+            let guard = fetch_deadline_guard(std::time::Duration::from_millis(1500));
+            let overridden = fetch_deadline();
+            drop(guard);
+            (local, fetch, overridden, fetch_deadline())
+        })
+        .join()
+        .expect("deadline thread");
+        assert_eq!(local, std::time::Duration::from_millis(250));
+        assert_eq!(fetch, std::time::Duration::from_secs(5));
+        #[cfg(debug_assertions)]
+        assert_eq!(overridden, std::time::Duration::from_millis(1500));
+        #[cfg(not(debug_assertions))]
+        assert_eq!(overridden, std::time::Duration::from_secs(5));
+        assert_eq!(restored, std::time::Duration::from_secs(5));
     }
 }

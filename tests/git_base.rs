@@ -325,8 +325,21 @@ fn cleanup_retains_a_branch_advanced_after_inspection() {
 #[cfg(unix)]
 #[test]
 fn fetch_timeout_is_bounded_and_returns_cached_base() {
-    // Asserts the shipped 5s fetch deadline, not the stretched one parallel tests use.
-    exact_fetch_deadline_on_this_thread();
+    // Debug uses a shortened thread-local fetch deadline; git_base unit tests pin the 5s default.
+    let (min_wait, max_wait, _timeout) = if cfg!(debug_assertions) {
+        (
+            std::time::Duration::from_millis(1200),
+            std::time::Duration::from_millis(4500),
+            Some(fetch_deadline_guard(std::time::Duration::from_millis(1500))),
+        )
+    } else {
+        exact_fetch_deadline_on_this_thread();
+        (
+            std::time::Duration::from_secs(4),
+            std::time::Duration::from_secs(8),
+            None,
+        )
+    };
     let r = repo();
     let upload = r.root.join("slow-upload");
     stub::write_stub(&upload, "#!/bin/sh\nsleep 30\n", 0o700);
@@ -340,7 +353,11 @@ fn fetch_timeout_is_bounded_and_returns_cached_base() {
     );
     let started = std::time::Instant::now();
     let base = resolve(&r.local, None).unwrap();
-    assert!(started.elapsed() < std::time::Duration::from_secs(8));
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed >= min_wait && elapsed < max_wait,
+        "expected fetch timeout within {min_wait:?}..{max_wait:?}, got {elapsed:?}"
+    );
     assert_eq!(base.reference, "origin/main");
     assert!(base.warning.unwrap().contains("timed out"));
 }

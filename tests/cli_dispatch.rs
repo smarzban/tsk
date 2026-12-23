@@ -2200,10 +2200,30 @@ fn cleanup_advanced_merged_branch_has_truthful_reason() {
 #[cfg(unix)]
 #[test]
 fn cleanup_git_status_is_bounded_even_when_fsmonitor_stalls() {
+    let (timeout, hook_secs, min_wait, max_wait) = if cfg!(debug_assertions) {
+        (
+            std::time::Duration::from_millis(2500),
+            60,
+            std::time::Duration::from_millis(2000),
+            std::time::Duration::from_secs(9),
+        )
+    } else {
+        (
+            std::time::Duration::from_secs(10),
+            60,
+            std::time::Duration::from_secs(9),
+            std::time::Duration::from_secs(12),
+        )
+    };
+    let _timeout = tsk_tui::dispatch::cleanup_query_timeout_guard(timeout);
     let repo = CleanupRepo::new();
     let hook = repo.root.join("slow-fsmonitor");
-    // Longer than cleanup's ~10s deadline, so the deadline (not the hook) ends the wait.
-    stub::write_stub(&hook, "#!/bin/sh\nsleep 13\nprintf 'token\\0'\n", 0o700);
+    // Longer than the active deadline, so the deadline (not the hook) ends the wait.
+    stub::write_stub(
+        &hook,
+        format!("#!/bin/sh\nsleep {hook_secs}\nprintf 'token\\0'\n"),
+        0o700,
+    );
     repo.git(&["config", "core.fsmonitor", hook.to_str().unwrap()]);
     let (mut state, id) = repo.state("base", None);
     let start = std::time::Instant::now();
@@ -2220,9 +2240,8 @@ fn cleanup_git_status_is_bounded_even_when_fsmonitor_stalls() {
         .to_string()
         .contains("Git status timed out after 10s; cleanup refused before removal"));
     assert!(
-        elapsed >= std::time::Duration::from_secs(9)
-            && elapsed < std::time::Duration::from_secs(12),
-        "expected cleanup's dedicated ~10s deadline, got {elapsed:?}"
+        elapsed >= min_wait && elapsed < max_wait,
+        "expected cleanup deadline ~{timeout:?}, got {elapsed:?}"
     );
     // Refused before any removal: the worktree and its branch both survive.
     assert!(
@@ -2316,12 +2335,28 @@ fn cleanup_query_probe_child(name: &str, sleep_secs: u64, pattern: &str) -> bool
 #[cfg(unix)]
 #[test]
 fn delete_merged_branch_retains_branch_when_late_ancestry_check_times_out() {
+    let (timeout, sleep_secs, min_wait, max_wait) = if cfg!(debug_assertions) {
+        (
+            std::time::Duration::from_millis(2500),
+            60,
+            std::time::Duration::from_millis(2000),
+            std::time::Duration::from_secs(9),
+        )
+    } else {
+        (
+            std::time::Duration::from_secs(10),
+            60,
+            std::time::Duration::from_secs(9),
+            std::time::Duration::from_secs(13),
+        )
+    };
     if ancestry_probe_child(
         "cli_dispatch::delete_merged_branch_retains_branch_when_late_ancestry_check_times_out",
-        11,
+        sleep_secs,
     ) {
         return;
     }
+    let _timeout = tsk_tui::dispatch::cleanup_query_timeout_guard(timeout);
     let repo = CleanupRepo::new();
     system_host()
         .remove_git_worktree(&repo.project, &repo.worktree)
@@ -2331,9 +2366,8 @@ fn delete_merged_branch_retains_branch_when_late_ancestry_check_times_out() {
         { system_host().delete_merged_branch(&repo.project, "tsk/t1-clean", "refs/heads/base") };
     let elapsed = start.elapsed();
     assert!(
-        elapsed >= std::time::Duration::from_secs(9)
-            && elapsed < std::time::Duration::from_secs(13),
-        "expected cleanup's dedicated ~10s deadline, got {elapsed:?}"
+        elapsed >= min_wait && elapsed < max_wait,
+        "expected cleanup deadline ~{timeout:?}, got {elapsed:?}"
     );
     assert_eq!(
         result,
@@ -2438,20 +2472,42 @@ fn cleanup_tolerates_slow_worktree_listings_at_both_safety_checks() {
 #[cfg(unix)]
 #[test]
 fn timed_out_final_worktree_listing_keeps_the_branch_with_a_clear_reason() {
+    let (timeout, sleep_secs, min_wait, max_wait) = if cfg!(debug_assertions) {
+        (
+            std::time::Duration::from_millis(2500),
+            60,
+            std::time::Duration::from_millis(2000),
+            std::time::Duration::from_secs(9),
+        )
+    } else {
+        (
+            std::time::Duration::from_secs(10),
+            60,
+            std::time::Duration::from_secs(9),
+            std::time::Duration::from_secs(13),
+        )
+    };
     if cleanup_query_probe_child(
         "cli_dispatch::timed_out_final_worktree_listing_keeps_the_branch_with_a_clear_reason",
-        11,
+        sleep_secs,
         "worktree:list",
     ) {
         return;
     }
+    let _timeout = tsk_tui::dispatch::cleanup_query_timeout_guard(timeout);
     let repo = CleanupRepo::new();
     system_host()
         .remove_git_worktree(&repo.project, &repo.worktree)
         .unwrap();
+    let start = std::time::Instant::now();
     let result = system_host()
         .delete_merged_branch(&repo.project, "tsk/t1-clean", "refs/heads/base")
         .unwrap();
+    let elapsed = start.elapsed();
+    assert!(
+        elapsed >= min_wait && elapsed < max_wait,
+        "expected cleanup deadline ~{timeout:?}, got {elapsed:?}"
+    );
     let tsk_tui::dispatch::BranchDeletion::Kept(reason) = result else {
         panic!("timed-out listing must not delete the branch");
     };
@@ -2596,10 +2652,22 @@ fn the_naming_helper_exits_within_its_window_when_herdr_hangs() {
         std::env::var("PATH").unwrap_or_default()
     );
     command.env("PATH", path);
+    let (wait_limit, min_wait) = if cfg!(debug_assertions) {
+        command.env("TSK_TEST_AGENT_DETECTION_TIMEOUT_MS", "2000");
+        (
+            std::time::Duration::from_secs(25),
+            std::time::Duration::from_millis(1500),
+        )
+    } else {
+        (
+            std::time::Duration::from_secs(40),
+            std::time::Duration::from_secs(29),
+        )
+    };
     let started = std::time::Instant::now();
     let mut helper = command.spawn().expect("spawn helper");
 
-    let deadline = started + std::time::Duration::from_secs(45);
+    let deadline = started + wait_limit + std::time::Duration::from_secs(5);
     let status = loop {
         if let Some(status) = helper.try_wait().unwrap() {
             break Some(status);
@@ -2626,11 +2694,15 @@ fn the_naming_helper_exits_within_its_window_when_herdr_hangs() {
         alive
     });
     let _ = fs::remove_dir_all(&dir);
-    let status = status.expect("the helper outlived its 30 s window with herdr hung");
+    let status = status.expect("the helper outlived its detection window with herdr hung");
     assert!(status.success());
     assert!(herdr.is_some(), "the helper never ran herdr");
     assert!(!herdr_alive, "the hung herdr was left running");
-    assert!(started.elapsed() < std::time::Duration::from_secs(40));
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed >= min_wait && elapsed < wait_limit,
+        "expected helper to exit within {wait_limit:?} (after {min_wait:?}), got {elapsed:?}"
+    );
 }
 
 /// A stub `gh` for [`CleanupRepo`]: `pr view` answers `state` with `head` into `base`, and

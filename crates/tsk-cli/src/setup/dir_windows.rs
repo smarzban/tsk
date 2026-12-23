@@ -95,7 +95,7 @@ impl Dir {
             .open(&path)?;
         use std::io::Write;
         file.write_all(text.as_bytes())?;
-        file.sync_all()
+        crate::fsperm::sync_file(&file)
     }
 
     pub fn lock(&self) -> io::Result<File> {

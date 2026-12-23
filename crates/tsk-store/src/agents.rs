@@ -269,12 +269,12 @@ pub fn seed_on_open(state_dir: &Path) -> io::Result<bool> {
     let write_result = (|| -> io::Result<bool> {
         let mut temp_file = create_private_temp(&tmp)?;
         temp_file.write_all(STARTER_CONFIG.as_bytes())?;
-        temp_file.sync_all()?;
+        crate::fsperm::sync_file(&temp_file)?;
         drop(temp_file);
         match fs::hard_link(&tmp, &target) {
             Ok(()) => {
                 fs::remove_file(&tmp)?;
-                fs::File::open(state_dir)?.sync_all()?;
+                crate::fsperm::sync_file(&fs::File::open(state_dir)?)?;
                 Ok(true)
             }
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
@@ -330,11 +330,11 @@ pub(crate) fn write_config(state_dir: &Path, content: &str) -> io::Result<()> {
     let result = (|| -> io::Result<()> {
         let mut temp_file = create_private_temp(&tmp)?;
         temp_file.write_all(content.as_bytes())?;
-        temp_file.sync_all()?;
+        crate::fsperm::sync_file(&temp_file)?;
         drop(temp_file);
         crate::fsperm::replace_file(&tmp, &state_dir.join(CONFIG_FILE))?;
         #[cfg(not(windows))]
-        fs::File::open(state_dir)?.sync_all()?;
+        crate::fsperm::sync_file(&fs::File::open(state_dir)?)?;
         Ok(())
     })();
     if result.is_err() {

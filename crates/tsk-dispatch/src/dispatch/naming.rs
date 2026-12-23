@@ -10,7 +10,7 @@ use crate::domain::Task;
 use super::UNSUPPORTED_PLATFORM;
 use super::{
     caps,
-    system::{AGENT_DETECTION_POLL, AGENT_DETECTION_TIMEOUT},
+    system::{agent_detection_timeout, AGENT_DETECTION_POLL},
     AgentNaming, DispatchError, HostKind,
 };
 
@@ -81,14 +81,16 @@ pub fn name_agent(pane_id: &str, name: &str) {
 }
 
 fn name_agent_when_detected(host_kind: HostKind, naming: &AgentNaming) -> Result<(), String> {
+    let timeout = agent_detection_timeout();
     let started = Instant::now();
-    let named = rename_when_detected(
+    let named = rename_when_detected_within(
+        timeout,
         || {
             // Each call gets only what is left of the window: a stalled Herdr is killed at
             // the deadline instead of holding the naming (and a CLI helper) open forever.
-            let left = AGENT_DETECTION_TIMEOUT
+            let left = timeout
                 .saturating_sub(started.elapsed())
-                .max(AGENT_DETECTION_POLL);
+                .max(AGENT_DETECTION_POLL.min(timeout));
             host_kind.rename_agent(naming, left)
         },
         || started.elapsed(),
@@ -121,7 +123,22 @@ pub(super) enum Rename {
 /// Herdr detects the agent some time after the launch line runs; until then the pane has no
 /// agent and rename answers `agent_not_found`. Any other refusal, such as `agent_name_taken`
 /// by an agent elsewhere, is final: the agent stays unnamed.
+#[cfg(test)]
 pub(super) fn rename_when_detected(
+    rename: impl FnMut() -> Rename,
+    elapsed: impl FnMut() -> Duration,
+    sleep: impl FnMut(Duration),
+) -> Result<(), String> {
+    rename_when_detected_within(
+        super::system::AGENT_DETECTION_TIMEOUT,
+        rename,
+        elapsed,
+        sleep,
+    )
+}
+
+fn rename_when_detected_within(
+    timeout: Duration,
     mut rename: impl FnMut() -> Rename,
     mut elapsed: impl FnMut() -> Duration,
     mut sleep: impl FnMut(Duration),
@@ -129,7 +146,7 @@ pub(super) fn rename_when_detected(
     loop {
         match rename() {
             Rename::Final(result) => return result,
-            Rename::Undetected(error) if elapsed() >= AGENT_DETECTION_TIMEOUT => return Err(error),
+            Rename::Undetected(error) if elapsed() >= timeout => return Err(error),
             Rename::Undetected(_) => sleep(AGENT_DETECTION_POLL),
         }
     }

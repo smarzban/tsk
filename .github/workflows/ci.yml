@@ -87,8 +87,17 @@ jobs:
           cargo check --locked --workspace --lib --bins --target aarch64-apple-darwin
           cargo check --locked --workspace --lib --bins --target x86_64-pc-windows-msvc
 
+      - name: Point Windows temp dir at runner.temp
+        if: steps.changes.outputs.rust == 'true' && runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          "TMP=$env:RUNNER_TEMP" | Add-Content -Encoding utf8 $env:GITHUB_ENV
+          "TEMP=$env:RUNNER_TEMP" | Add-Content -Encoding utf8 $env:GITHUB_ENV
+
       - name: Verify
         if: steps.changes.outputs.rust == 'true'
+        env:
+          TSK_TEST_NO_FSYNC: "1"
         run: cargo test
 
       # A push to main builds the shipped (non-test) release binary on every OS and smokes
@@ -102,13 +111,13 @@ jobs:
         if: steps.changes.outputs.rust == 'true' && runner.os != 'Windows'
         env:
           TSK_TEST_BINARY: ${{ github.workspace }}/target/${{ github.event_name == 'push' && 'release' || 'debug' }}/tsk
-        run: python3 -m unittest discover -s tests/packaging
+        run: python3 scripts/run-packaging-tests.py
 
       - name: Windows packaging contract tests
         if: steps.changes.outputs.rust == 'true' && runner.os == 'Windows'
         env:
           TSK_TEST_BINARY: ${{ github.workspace }}/target/${{ github.event_name == 'push' && 'release' || 'debug' }}/tsk.exe
-        run: python -m unittest discover -s tests/packaging
+        run: python scripts/run-packaging-tests.py
 
       # pwsh only wraps the call: Windows PowerShell 5.1 still runs install.ps1. The
       # powershell shell's own profile-loading wrapper took about 50s on windows-11-arm.

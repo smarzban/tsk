@@ -272,7 +272,7 @@ pub(super) fn machine_id_with(state_dir: &Path, host: &str) -> io::Result<String
     match options.open(&path) {
         Ok(mut file) => {
             file.write_all(format!("{id}\n").as_bytes())?;
-            file.sync_all()?;
+            fsperm::sync_file(&file)?;
             Ok(id)
         }
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => read_machine_id(&path)

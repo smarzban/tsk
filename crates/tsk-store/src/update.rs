@@ -129,7 +129,7 @@ pub fn write_cache(dir: &Path, cache: &UpdateCache) -> io::Result<()> {
     let write_result = (|| -> io::Result<()> {
         let mut temp_file = fsperm::create_private_file(&tmp)?;
         temp_file.write_all(data.as_bytes())?;
-        temp_file.sync_all()?;
+        fsperm::sync_file(&temp_file)?;
         drop(temp_file);
         crate::fsperm::replace_file(&tmp, &document)?;
         Ok(())

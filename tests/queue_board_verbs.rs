@@ -133,6 +133,20 @@ fn await_base_picker(model: &mut BoardModel) {
     }
 }
 
+/// Wait for all background Git lookups spawned by `model` before removing its repo directory
+/// (Windows refuses to delete a directory still held as a child process working directory).
+fn await_base_workers(model: &mut BoardModel) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while model.base_picker_lookup_running() || model.default_branch_lookup_running() {
+        model.poll_base_picker_results();
+        assert!(
+            std::time::Instant::now() < deadline,
+            "base lookup worker never finished"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
 fn select_done_task(domain: &mut DomainState, model: &mut BoardModel, id: uuid::Uuid) {
     apply_intent(domain, model, BoardIntent::ToggleDoneDrawer, None).expect("drawer");
     let index = model
@@ -7815,6 +7829,7 @@ fn expanded_capture_base_picker_stages_and_clears_base_without_editing_the_board
             .unwrap();
         assert_eq!(captured.base.as_deref(), expected);
         assert_eq!(domain.get(existing).unwrap().base, None);
+        await_base_workers(&mut model);
     }
     std::fs::remove_dir_all(repo).unwrap();
 }

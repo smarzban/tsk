@@ -89,7 +89,7 @@ Do not add `crates/*/tests/` directories (`tests/cli_discovery.rs` keeps root ta
 | One integration suite | `cargo test --test integration <module>::` |
 | Targeted run | `cargo test --lib` or `cargo test --test <name>` |
 | Regenerate golden fixtures | `cargo test --test integration queue_board_render::regenerate_golden_fixtures -- --ignored` |
-| Packaging tests | `python3 -m unittest discover -s tests/packaging` (Python 3.11+) |
+| Packaging tests | `python3 scripts/run-packaging-tests.py` (or `python3 -m unittest discover -s tests/packaging`, Python 3.11+) |
 | Site | `npm ci && npm test && npm run build` in `site/` |
 
 ### Run the green bar
@@ -134,11 +134,15 @@ A regression test must fail without its fix:
 ### CI
 
 - CI runs on pushes to `main` and PRs targeting `main`.
-- `Verify` runs `cargo test` on ubuntu, macOS, Windows x64 and Windows ARM64. Only ubuntu
-  runs `cargo fmt --check` and clippy, once per target (`--target aarch64-apple-darwin`,
-  `--target x86_64-pc-windows-msvc`): the source has no `target_arch` or `target_env` cfg.
-- A PR smokes the packaging tests against `target/debug/tsk`, which `cargo test` already
-  built. A push to `main` runs `cargo build --release` on every OS and smokes that binary.
+- `Verify` runs `cargo test` with debug-only `TSK_TEST_NO_FSYNC=1` on ubuntu, macOS,
+  Windows x64 and Windows ARM64 (Windows points `TMP`/`TEMP` at `runner.temp`). Only
+  ubuntu runs `cargo fmt --check`, clippy, and
+  `cargo check --locked --workspace --lib --bins` across targets (`aarch64-apple-darwin`,
+  `x86_64-pc-windows-msvc`): the source has no `target_arch` or `target_env` cfg.
+- A PR smokes the packaging tests (`scripts/run-packaging-tests.py`) against
+  `target/debug/tsk`, which `cargo test` already built. A push to `main` runs
+  `cargo build --release` on every OS and smokes that binary. `release.yml` never sets
+  `TSK_TEST_NO_FSYNC`.
 - The ubuntu bench and the `Demo parity` workflow build the release profile with LTO off
   and 16 codegen units. Local builds keep `Cargo.toml`'s thin LTO; `release.yml` uses fat.
 - A site-only push skips the Rust matrix. A site-only PR still runs it (the `Verify` checks
