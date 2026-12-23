@@ -84,6 +84,10 @@ pub(in crate::dispatch) fn remove_marked_worktree(
         host.mark_removal(workspace, false);
         return Err(CleanupError::DirtyWorktree);
     }
+    // Git never ran, so whatever is missing from the worktree is not its doing.
+    if error.starts_with("could not run git") {
+        return Err(CleanupError::Host(error));
+    }
     // Something opened a file after the check, or the delete outlived its deadline. Git may
     // have deleted part of the checkout and unregistered it: report what is actually left.
     match host
@@ -107,9 +111,6 @@ pub(in crate::dispatch) fn remove_marked_worktree(
             Err(CleanupError::DirtyWorktree)
         }
         RemovalState::Partial { registered } => {
-            // Again: a cleanup card opened meanwhile finds the checkout still whole, takes the
-            // mark for an old one and clears it.
-            host.mark_removal(workspace, true);
             Err(match partly_removed(&preview.record, registered) {
                 // Elsewhere nothing but git's own words says why it stopped.
                 CleanupError::PartlyRemoved(advice) if !on_windows => {

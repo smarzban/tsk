@@ -737,6 +737,7 @@ impl TaskStore {
         )?;
         // Under the lock: the signature names exactly the document `local` now holds.
         local.set_merge_saved_signature(signature);
+        local.mark_saved();
         // A task that moved to trash during the save must leave the caller's local
         // state too, along with any undo entry targeting it: otherwise a stale undo
         // would resurrect it (its number was cleared by the persisted sync) under a
@@ -788,6 +789,9 @@ impl TaskStore {
         let token = self.restore_token()?;
         let (mut state, disk) = self.load_document(supported, migrations)?;
         state.set_restore_token(token);
+        if disk.is_some() {
+            state.mark_saved();
+        }
         Ok((state, disk))
     }
 

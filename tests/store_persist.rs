@@ -2415,28 +2415,64 @@ fn a_state_written_back_keeps_projects_hidden_names_and_undo() {
     assert!(!saved.get(deleted).expect("task").soft_deleted);
 }
 
-/// A board whose tasks were all deleted for good was saved too, so its next task still lands.
+/// An empty board was saved too, whatever its document held, so its first task still lands. The
+/// board may have read that document itself or merged it from another process's save.
 #[test]
-fn an_emptied_board_writes_its_next_task_back_when_the_store_goes_missing() {
+fn an_empty_saved_board_writes_its_next_task_back_when_the_store_goes_missing() {
+    for merged in [false, true] {
+        let dir = temp_state_dir();
+        let _guard = TempDirGuard(dir.clone());
+        let store = TaskStore::new(&dir);
+        let mut board = store.load().expect("nothing yet");
+        store.save(&DomainState::new()).expect("save");
+        store.save(&DomainState::new()).expect("save again");
+        let disk = store.load().expect("load");
+        if merged {
+            board.merge_tasks_from_disk(&disk);
+        } else {
+            board = disk;
+        }
+
+        fs::remove_file(dir.join("tsk.json")).expect("remove");
+        board
+            .create(
+                "first",
+                None,
+                TaskScope::Global,
+                ProvenanceOrigin::Manual,
+                None,
+            )
+            .expect("create");
+        store.reload_merge_save(&mut board).expect("saved");
+        assert_eq!(store.load().expect("load").tasks()[0].number, Some(1));
+    }
+}
+
+/// A restore replaces the whole store: a board loaded after it may write the restored store
+/// back, one loaded before it may not put the old store in its place.
+#[test]
+fn only_a_state_read_since_the_last_restore_writes_a_missing_store_back() {
     let dir = temp_state_dir();
     let _guard = TempDirGuard(dir.clone());
     let (store, _) = store_with_last_good(&dir);
-    let mut emptied = DomainState::new();
-    emptied.next_task_number = 3;
-    store.save(&emptied).expect("save");
-    let mut board = store.load().expect("load");
-    assert!(board.tasks().is_empty());
-
+    let mut before = store.load().expect("load");
+    let document = fs::read(dir.join("tsk.json")).expect("document");
+    store
+        .restore_document(&document, std::time::SystemTime::now())
+        .expect("restore");
+    let mut after = store.load().expect("load");
     fs::remove_file(dir.join("tsk.json")).expect("remove");
-    board
-        .create(
-            "third",
-            None,
-            TaskScope::Global,
-            ProvenanceOrigin::Manual,
-            None,
-        )
-        .expect("create");
-    store.reload_merge_save(&mut board).expect("saved");
-    assert_eq!(store.load().expect("load").tasks()[0].number, Some(3));
+    assert!(dir.join("tsk.json.1").exists());
+
+    for state in [&mut before, &mut after] {
+        let id = state.tasks()[0].id;
+        state.set_status(id, HumanStatus::Started).expect("start");
+    }
+    assert!(matches!(
+        store.reload_merge_save(&mut before),
+        Err(tsk_tui::store::StoreError::Restored)
+    ));
+    assert!(!dir.join("tsk.json").exists());
+    store.reload_merge_save(&mut after).expect("saved");
+    assert_eq!(store.load().expect("load").tasks().len(), 2);
 }

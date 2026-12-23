@@ -476,6 +476,35 @@ fn gits_own_dirty_refusal_is_uncommitted_work_even_when_only_deletions_show() {
     fs::remove_dir_all(path).expect("cleanup");
 }
 
+/// A git that never started deleted nothing: a file the agent deleted meanwhile is not blamed
+/// on it, with advice that would bring the file back.
+#[test]
+fn a_git_that_never_ran_is_not_blamed_for_a_deletion() {
+    let (path, profiles) = profiles();
+    let (mut state, id) = task();
+    run_with_host(
+        &mut state,
+        id,
+        &profiles,
+        false,
+        HostKind::Herdr,
+        &mut windows_host(),
+    )
+    .expect("dispatch");
+    let error = "could not run git: Resource temporarily unavailable";
+    let mut host = FakeHost {
+        cleanup: Some(clean_inspection()),
+        git_remove_errors: vec![error.into()],
+        left_behind: Some(RemovalState::Partial { registered: true }),
+        ..windows_host()
+    };
+    assert_eq!(
+        clean_with_host(&mut state, id, HostKind::Herdr, &mut host),
+        Err(CleanupError::Host(error.into()))
+    );
+    fs::remove_dir_all(path).expect("cleanup");
+}
+
 /// The agent writes until its workspace closes, after the inspection: the worktree is
 /// checked again once it has, and refused before anything is marked or deleted.
 #[test]
@@ -531,8 +560,7 @@ fn a_windows_removal_is_marked_until_it_settles_and_an_unsettled_one_reads_as_pa
         ..windows_host()
     };
     clean_with_host(&mut state, id, HostKind::Herdr, &mut host).expect_err("partly");
-    assert_eq!(host.marks.last(), Some(&("w9".to_string(), true)));
-    assert!(host.marks.iter().all(|(_, marked)| *marked));
+    assert_eq!(host.marks, vec![("w9".to_string(), true)]);
 
     // The next run (the card's preview and the cleanup) sees its deletions as a partial
     // removal, not as uncommitted changes.

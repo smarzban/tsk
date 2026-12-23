@@ -10,7 +10,7 @@ use super::super::{
     pr, HostPlatform, PrLookup, PullRequest,
 };
 use super::git::{leftover_state, system_remove_git_worktree, REMOVAL_STARTED};
-use super::{SystemDispatchHost, REMOVAL_RETRY_DELAY};
+use super::{SystemDispatchHost, REMOVAL_RETRY_DELAY, REMOVAL_TIMEOUT};
 
 /// Windows' MAX_PATH, in UTF-16 units, including the terminating null.
 pub(in crate::dispatch) const MAX_PATH: usize = 260;
@@ -88,7 +88,7 @@ pub(in crate::dispatch) fn restore_checked_aside(worktree: &Path) -> Result<(), 
     Ok(())
 }
 
-/// Whether a launcher file's `modified` time falls inside the pending-startup `window`
+/// Whether a launcher's or removal mark's `modified` time falls inside the pending `window`
 /// (treating future timestamps from clock skew as pending so a fresh launch is never doubled).
 pub(in crate::dispatch) fn is_pending_mtime(
     modified: std::time::SystemTime,
@@ -312,7 +312,19 @@ impl SystemDispatchHost {
             Err(_) => return Ok(None),
         }
         let state = leftover_state(project, worktree)?;
-        if matches!(state, RemovalState::Intact | RemovalState::Dirty) {
+        let settled = match state {
+            // Git removes no worktree with uncommitted work, and the mark must not vouch for it.
+            RemovalState::Dirty => true,
+            // Until its deadline a removal may be about to delete the first tracked file, so the
+            // mark stays for the next look. The tsk that waits for the removal clears it itself.
+            RemovalState::Intact => !std::fs::metadata(&mark)
+                .and_then(|mark| mark.modified())
+                .is_ok_and(|started| {
+                    is_pending_mtime(started, std::time::SystemTime::now(), REMOVAL_TIMEOUT)
+                }),
+            RemovalState::Gone | RemovalState::Partial { .. } => false,
+        };
+        if settled {
             let _ = std::fs::remove_file(&mark);
         }
         Ok(Some(state))

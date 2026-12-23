@@ -3453,6 +3453,15 @@ fn git_shim(repo: &CleanupRepo, on_remove: &str) -> PathBuf {
     bin
 }
 
+#[cfg(unix)]
+fn wait_until(what: &str, done: impl Fn() -> bool) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !done() {
+        assert!(std::time::Instant::now() < deadline, "{what}");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
 /// The dispatch `CleanupRepo` describes, saved where the binary reads it.
 #[cfg(unix)]
 fn saved_dispatch(repo: &CleanupRepo) -> PathBuf {
@@ -3518,8 +3527,9 @@ fn a_removal_git_stopped_halfway_says_how_to_finish_it() {
     assert!(!repo.worktree.exists() && !removal_mark(&repo).exists());
 }
 
-/// A cleanup card opened while git works finds every tracked file still there and clears the
-/// mark as an old one. When git then stops halfway, the mark is back for the next cleanup.
+/// A cleanup card opened while git works finds every tracked file still there. The mark stays
+/// anyway: when git then stops halfway, with no tsk left to say so, the next cleanup can still
+/// tell its deletions from uncommitted work.
 #[cfg(unix)]
 #[test]
 fn a_look_at_a_running_removal_never_costs_it_its_mark() {
@@ -3531,41 +3541,61 @@ fn a_look_at_a_running_removal_never_costs_it_its_mark() {
         &repo,
         &format!(
             "n=0; while [ ! -e '{}' ]; do n=$((n+1)); [ $n -gt 600 ] && exit 9; sleep 0.05; done; \
-             rm \"$worktree/a.txt\"; echo 'error: failed to delete' >&2; exit 255",
+             rm \"$worktree/a.txt\"; exit 255",
             go.display()
         ),
     );
-    let running = tsk_command(&state, &bin, &[], &["clean", "T1"])
-        .stderr(std::process::Stdio::piped())
+    let mut tsk = tsk_command(&state, &bin, &[], &["clean", "T1"])
         .spawn()
         .expect("run tsk");
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-    while !removal_mark(&repo).exists() {
-        assert!(std::time::Instant::now() < deadline, "never started");
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
+    wait_until("the removal never started", || removal_mark(&repo).exists());
     let tasks = TaskStore::new(&state).load().expect("load");
-    tsk_tui::dispatch::inspect_cleanup_cached_with_host(
-        &tasks,
-        tasks.tasks()[0].id,
-        HostKind::Standalone,
-        &mut tsk_tui::dispatch::SystemDispatchHost::in_state_dir(&state),
-    )
-    .expect("the card's look");
-    assert!(!removal_mark(&repo).exists(), "the look cleared it");
+    let look = || {
+        tsk_tui::dispatch::inspect_cleanup_cached_with_host(
+            &tasks,
+            tasks.tasks()[0].id,
+            HostKind::Standalone,
+            &mut tsk_tui::dispatch::SystemDispatchHost::in_state_dir(&state),
+        )
+    };
+    look().expect("nothing is missing yet");
+    assert!(removal_mark(&repo).exists());
 
+    tsk.kill().expect("kill tsk");
+    tsk.wait().expect("tsk ended");
     fs::write(&go, "").expect("let git go on");
-    let halfway = running.wait_with_output().expect("tsk ended");
-    let halfway = String::from_utf8_lossy(&halfway.stderr);
-    assert!(
-        halfway.starts_with("tsk clean: partly-removed: "),
-        "{halfway}"
+    wait_until("git deleted nothing", || {
+        !repo.worktree.join("a.txt").exists()
+    });
+    assert_eq!(
+        look().expect_err("halfway").code(),
+        "partly-removed",
+        "not uncommitted work"
     );
-    let next = tsk_with_path(&state, &repo.root.join("no-shim"), &[], &["clean", "T1"]);
-    assert!(
-        next.stderr.starts_with("tsk clean: partly-removed: "),
-        "{next:?}"
-    );
+}
+
+/// Past the time any removal may take, a mark on a whole worktree is only a leftover: the look
+/// that finds it clears it, so it never vouches for a deletion made afterwards.
+#[test]
+fn a_mark_older_than_any_removal_is_cleared_from_a_whole_worktree() {
+    let repo = CleanupRepo::new();
+    let (state, id) = repo.state("base", None);
+    let mut host = tsk_tui::dispatch::SystemDispatchHost::in_state_dir(repo.root.join("state"));
+    host.mark_removal("w1", true);
+    fs::File::options()
+        .write(true)
+        .open(removal_mark(&repo))
+        .expect("mark")
+        .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(20 * 60))
+        .expect("age");
+    tsk_tui::dispatch::inspect_cleanup_cached_with_host(
+        &state,
+        id,
+        HostKind::Standalone,
+        &mut host,
+    )
+    .expect("the look");
+    assert!(!removal_mark(&repo).exists());
 }
 
 /// tsk tells git's refusals apart by their text, so git answers in English in every locale. In
@@ -3606,25 +3636,16 @@ fn a_removal_outlives_the_tsk_that_started_it() {
             go.display()
         ),
     );
-    let wait_until = |what: &str, done: &dyn Fn() -> bool| {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-        while !done() {
-            assert!(std::time::Instant::now() < deadline, "{what}");
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
-    };
     let mut tsk = tsk_command(&state, &bin, &[], &["clean", "T1"])
         .spawn()
         .expect("run tsk");
-    wait_until("the removal never started", &|| {
-        removal_mark(&repo).exists()
-    });
+    wait_until("the removal never started", || removal_mark(&repo).exists());
     tsk.kill().expect("kill tsk");
     tsk.wait().expect("tsk ended");
     assert!(repo.worktree.exists());
 
     fs::write(&go, "").expect("let git go on");
-    wait_until("git stopped with tsk", &|| !repo.worktree.exists());
+    wait_until("git stopped with tsk", || !repo.worktree.exists());
     let next = tsk_with_path(&state, &repo.root.join("no-shim"), &[], &["clean", "T1"]);
     assert_eq!(next.code, Some(0), "{next:?}");
 }

@@ -433,7 +433,8 @@ migration or design work they imply. What the behaviour *is* lives in the docs
   off the event loop after the completion is saved; quit waits for it. A missing worktree
   converges to `cleaned`. CLI `status done` never prompts.
 - Every `git worktree remove` is marked in `cleanups/`, may take minutes, and outlives tsk, on
-  every platform. Herdr removes its worktree itself, so tsk checks for uncommitted work again
+  every platform. A look at a still-whole worktree keeps a mark younger than the removal's
+  deadline: git may be about to delete the first file. Herdr removes its worktree itself, so tsk checks for uncommitted work again
   right before that call.
 - Every git call starts from `process::git_command`, in every crate, and every program that runs
   git itself (`gh`) goes through `process::forget_git_repository`. A git hook exports `GIT_DIR`,
