@@ -1,6 +1,6 @@
 [package]
 name = "tsk-tui"
-version = "0.14.1"
+version = "0.15.0"
 edition = "2021"
 description = "tsk: a task board for your terminal"
 license = "MIT"
@@ -56,7 +56,7 @@ members = ["crates/*"]
 default-members = [".", "crates/*"]
 
 [workspace.package]
-version = "0.14.1"
+version = "0.15.0"
 edition = "2021"
 license = "MIT"
 publish = false

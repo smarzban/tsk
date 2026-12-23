@@ -12,12 +12,19 @@ first added in the same Unreleased section is not an entry: edit that entry inst
 
 ## Unreleased
 
+## v0.15.0
+
 ### Breaking
 
-- This release updates your task file on its first save, and tsk 0.14 or older cannot open it afterwards. To go back, restore the `tsk.json.v7` copy beside it.
+- tsk 0.15 updates your task file on its first save, and tsk 0.14 or older cannot open it afterwards. To go back, restore the `tsk.json.v7` copy beside it.
 
 ### Added
 
+- Artifacts: attach URLs and file paths with `tsk artifacts` or `tsk status … --artifact`, then open them from the task page with `o` or a click ([artifacts](https://gettsk.sh/docs/task-page/#artifacts)). Thanks @amasso99 (#310).
+- Dispatch and reviewer commands and prompts take an `{artifacts}` placeholder ([placeholders](https://gettsk.sh/docs/storage/#prompt-and-placeholders)).
+- Task page: press `ctrl+w` on a review waiting on an agent profile to launch it as an independent reviewer in Herdr or Rex ([task page](https://gettsk.sh/docs/task-page/#launch-a-reviewer)). Thanks @nicococo (#313).
+- Rex on Windows: `tsk setup rex`, dispatch, relaunch, replies, and cleanup work with Rex ([Add to Rex](https://gettsk.sh/docs/install/#add-to-rex)).
+- `[dispatch]` accepts `prompt` and `prompt_append`, and `[project."<path>"]` accepts `prompt` and `worktrees` to override worktree location and prompt defaults ([storage](https://gettsk.sh/docs/storage/#prompt-and-placeholders)). Thanks @datner for the request (#315).
 - `tsk list` filters and short output for agents: `--needs-you`, `--in-motion`, `--on`, `--status`, `-q`, `--since`, `--limit`, `--compact`, `--fields`, `--format tsv`, `--count`, `--summary`, and several tasks ([list](https://gettsk.sh/docs/cli/#list)).
 - `--json` on `status`, `edit`, `steps`, `checks`, `reply`, `archive`, `unarchive`, and `dispatch` prints a receipt of the change; `--compact` trims it ([receipts](https://gettsk.sh/docs/cli/#receipts)).
 - `tsk guide worker`, `refine`, and `dispatch` print one part of the agent workflow ([guide](https://gettsk.sh/docs/cli/#guide)).
@@ -28,11 +35,6 @@ first added in the same Unreleased section is not an entry: edit that entry inst
 - `tsk status`, `edit`, `archive`, and `unarchive` take several tasks, changed in one save and undone as one ([several tasks](https://gettsk.sh/docs/cli/#several-tasks)).
 - `tsk status T12 started --reply "…"` answers a block or review and starts the task in one call ([start](https://gettsk.sh/docs/cli/#start)).
 - `tsk watch --once` waits until a task matching `list`'s filters changes, then prints it; a 240-second default timeout prints `timeout` ([watch](https://gettsk.sh/docs/cli/#watch)).
-- Rex on Windows: `tsk setup rex`, dispatch, relaunch, replies, and cleanup work with Rex ([Add to Rex](https://gettsk.sh/docs/install/#add-to-rex)).
-- `[dispatch]` accepts `prompt` and `prompt_append`, and `[project."<path>"]` accepts `prompt` and `worktrees` to override worktree location and prompt defaults ([storage](https://gettsk.sh/docs/storage/#prompt-and-placeholders)).
-- Task page: press `ctrl+w` on a review waiting on an agent profile to launch it as an independent reviewer in Herdr or Rex ([task page](https://gettsk.sh/docs/task-page/#launch-a-reviewer)).
-- Artifacts: attach URLs and file paths with `tsk artifacts` or `tsk status … --artifact`, then open them from the task page with `o` or a click ([artifacts](https://gettsk.sh/docs/task-page/#artifacts)).
-- Dispatch and reviewer commands and prompts take an `{artifacts}` placeholder ([placeholders](https://gettsk.sh/docs/storage/#prompt-and-placeholders)).
 
 ### Changed
 
@@ -46,7 +48,7 @@ first added in the same Unreleased section is not an entry: edit that entry inst
 - The board stays usable while a task dispatches, a released task launches, a reply is sent, or the cleanup card checks a worktree. Quitting waits for launches and replies.
 - `prefix+t` and `prefix+a` in Herdr run `tsk` directly, without a shell or PowerShell script, so they open faster; rerun `tsk setup herdr` or `tsk update` to switch ([Herdr setup](https://gettsk.sh/docs/install/#herdr-setup-details)).
 - Batch dispatch and bulk cleanup run repositories side by side. `--merge` skips a fetch, and the branch-deletion wait where GitHub keeps branches. Replies use fewer Herdr and Rex calls.
-- `tsk dispatch` refuses person assignees with `assignee-not-agent` instead of `no-assignee`, and `--compact` keeps `assignee_kind` for named people other than `you` ([CLI](https://gettsk.sh/docs/cli/#list)).
+- `tsk dispatch` refuses person assignees with `assignee-not-agent` instead of `no-assignee` ([refusal codes](https://gettsk.sh/docs/cli/#exit-contract)). Thanks @datner for the report (#315).
 - `tsk dispatch --show-prompt` prints a `worktree:` line noting `[project]` or `[dispatch]` `worktrees`, `tsk help dispatch` names both, and inside-project refusals name the checkout path ([worktree location](https://gettsk.sh/docs/storage/#worktree-location)).
 - Default dispatch prompt step 4 lets appended prompt lines override opening a pull request ([storage](https://gettsk.sh/docs/storage/#prompt-and-placeholders)).
 - Sending a review back forwards unsent reviewer replies alongside your feedback and failed checks, leaving the builder's own replies out ([dispatch](https://gettsk.sh/docs/dispatch/#send-back)).
@@ -70,7 +72,7 @@ first added in the same Unreleased section is not an entry: edit that entry inst
 - `tsk setup rex` treats a `require "tsk"` inside a `--[[ ]]` block comment as commented out, and `--check` refuses a symlinked `tsk.lua` as setup does.
 - Rex: opening quick capture beside a zero-size window falls back to the default size.
 - Backups with `every = "save"` pack the backup clone every 500 backups, so its disk use stays bounded without a manual `tsk backup`.
-- `tsk dispatch --show-prompt` on a cleaned dispatch previews the worktree from the current `[dispatch] worktrees` setting instead of the removed path ([preview](https://gettsk.sh/docs/cli/#preview-the-prompt)).
+- `tsk dispatch --show-prompt` on a cleaned dispatch previews the worktree from the current `worktrees` setting instead of the removed path ([preview](https://gettsk.sh/docs/cli/#preview-the-prompt)).
 
 ## v0.14.1
 
