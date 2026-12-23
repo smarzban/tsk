@@ -100,7 +100,7 @@ Do not add `crates/*/tests/` directories (`tests/cli_discovery.rs` keeps root ta
    under a minute warm, about three after a lib change.
 3. Add `cargo build --release` only before a live smoke or packaging work.
 
-CI runs the same chain plus the release build and is the gate that matters.
+CI runs the same checks and is the gate that matters ([CI](#ci) has the split).
 
 ### Rules
 
@@ -113,8 +113,8 @@ CI runs the same chain plus the release build and is the gate that matters.
 - `autotests = false` prevents duplicate binaries: register a new suite in the shared
   harness, or as an explicit `[[test]]` when isolation is necessary. The layout regression
   test checks every root suite is registered.
-- Toolchain is pinned in `rust-toolchain.toml` and matched by CI (`rustfmt` + `clippy`,
-  ubuntu and macos). `clippy::if_same_then_else` fails the bar: merge the conditions.
+- Toolchain is pinned in `rust-toolchain.toml` and matched by CI (`rustfmt` + `clippy`
+  on ubuntu). `clippy::if_same_then_else` fails the bar: merge the conditions.
 - Temp state dirs need a per-binary atomic counter, not just `SystemTime::now()`.
 - Golden fixtures only regenerate (command above); never hand-edit the `.txt` files.
 - Packaging tests: set `TSK_TEST_BINARY` to a built binary to include the installer and
@@ -134,6 +134,13 @@ A regression test must fail without its fix:
 ### CI
 
 - CI runs on pushes to `main` and PRs targeting `main`.
+- `Verify` runs `cargo test` on ubuntu, macOS, Windows x64 and Windows ARM64. Only ubuntu
+  runs `cargo fmt --check` and clippy, once per target (`--target aarch64-apple-darwin`,
+  `--target x86_64-pc-windows-msvc`): the source has no `target_arch` or `target_env` cfg.
+- A PR smokes the packaging tests against `target/debug/tsk`, which `cargo test` already
+  built. A push to `main` runs `cargo build --release` on every OS and smokes that binary.
+- The ubuntu bench and the `Demo parity` workflow build the release profile with LTO off
+  and 16 codegen units. Local builds keep `Cargo.toml`'s thin LTO; `release.yml` uses fat.
 - A site-only push skips the Rust matrix. A site-only PR still runs it (the `Verify` checks
   are required), but a change probe skips every expensive step, so each job goes green in
   seconds.

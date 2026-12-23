@@ -51,6 +51,10 @@ jobs:
   parity:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    env:
+      # Parity checks rendering, not speed: skip LTO and codegen in parallel.
+      CARGO_PROFILE_RELEASE_LTO: "off"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
     defaults:
       run:
         working-directory: site
