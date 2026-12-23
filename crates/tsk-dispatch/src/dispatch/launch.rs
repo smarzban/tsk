@@ -598,6 +598,13 @@ pub fn launch_with_host(
         settings.as_ref(),
         Some(&dispatch_settings),
     );
+    // Before the launch's time is taken: listing every tab may be slow, and an interrupted launch
+    // is given its time from then on.
+    let tabs_before = match made {
+        Created::Nothing => None,
+        // Only an interrupted launch needs the answer: without one this launch goes on.
+        _ => host.tabs_named(&agent).ok(),
+    };
     let mut record = Dispatch {
         argv: rendered.argv.clone(),
         worktree,
@@ -632,11 +639,7 @@ pub fn launch_with_host(
             pane_id: pane_id.clone(),
             name: agent.clone(),
         }),
-        tabs_before: match undo.created {
-            Created::Nothing => None,
-            // Only an interrupted launch needs the answer: without one this launch goes on.
-            _ => host.tabs_named(&agent).ok(),
-        },
+        tabs_before,
     };
     let launch = run_launch(
         host,
