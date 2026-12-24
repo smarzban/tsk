@@ -15,6 +15,7 @@ import tempfile
 import termios
 import time
 import tomllib
+from concurrent.futures import ProcessPoolExecutor
 
 import pyte
 
@@ -24,7 +25,10 @@ output.mkdir(parents=True, exist_ok=True)
 binary = repo / 'target/release/tsk'
 fixture = repo / 'tests/fixtures/demo-parity/store.json'
 
-for width in (40, 78, 109, 110):
+WIDTHS = (40, 78, 109, 110)
+
+
+def smoke(width):
     with tempfile.TemporaryDirectory(prefix='tsk-parity-') as scratch:
         scratch = pathlib.Path(scratch)
         state = scratch / 'state'
@@ -66,7 +70,7 @@ for width in (40, 78, 109, 110):
         query_tail = b''
 
         def drain():
-            global query_tail
+            nonlocal query_tail
             data = bytearray()
             deadline = time.monotonic() + 2
             while time.monotonic() < deadline:
@@ -160,13 +164,20 @@ for width in (40, 78, 109, 110):
                 child.wait()
             os.close(master)
 
-(output / 'provenance.json').write_text(json.dumps({
-    'kind': 'real PTY ANSI transcript and decoded screen; not screenshot',
-    'head': subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=repo, text=True).strip(),
-    'binary': str(binary),
-    'binary_sha256': hashlib.sha256(binary.read_bytes()).hexdigest(),
-    'fixture_sha256': hashlib.sha256(fixture.read_bytes()).hexdigest(),
-    'sizes': [[w, 24] for w in (40, 78, 109, 110)],
-    'clock': 'real system clock; timestamps differ from fixed browser clock',
-    'scope': 'fixture project path relocated to temporary tsk-parity project; key 1 opens desk',
-}, indent=2) + '\n')
+
+if __name__ == '__main__':
+    # Each width has its own process, PTY and state dir. The time goes to waiting for the
+    # screen to settle, not to CPU, so they run side by side.
+    with ProcessPoolExecutor(max_workers=len(WIDTHS)) as pool:
+        list(pool.map(smoke, WIDTHS))
+
+    (output / 'provenance.json').write_text(json.dumps({
+        'kind': 'real PTY ANSI transcript and decoded screen; not screenshot',
+        'head': subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=repo, text=True).strip(),
+        'binary': str(binary),
+        'binary_sha256': hashlib.sha256(binary.read_bytes()).hexdigest(),
+        'fixture_sha256': hashlib.sha256(fixture.read_bytes()).hexdigest(),
+        'sizes': [[w, 24] for w in WIDTHS],
+        'clock': 'real system clock; timestamps differ from fixed browser clock',
+        'scope': 'fixture project path relocated to temporary tsk-parity project; key 1 opens desk',
+    }, indent=2) + '\n')
