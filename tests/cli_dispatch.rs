@@ -2727,11 +2727,13 @@ fn the_naming_helper_exits_within_its_window_when_herdr_hangs() {
 /// `pr merge` exits `merge_exit`. Every call's arguments are logged, one line each.
 #[cfg(unix)]
 fn stub_gh(repo: &CleanupRepo, state: &str, head: &str, merge_exit: u8) -> (PathBuf, PathBuf) {
-    stub_gh_with(repo, state, head, merge_exit, false, "")
+    stub_gh_with(repo, state, head, merge_exit, false, false, "")
 }
 
 /// A stateful stub `gh`: `pr view` reads the PR's state from a file, and a successful
-/// `pr merge` runs `on_merge`, then marks the PR MERGED unless `queue` (a merge queue).
+/// `pr merge` runs `on_merge`, then marks the PR MERGED unless `queue` (a merge queue). With
+/// `keeps_branches` it says the repository never deletes a merged branch, so nothing waits the
+/// two seconds GitHub may take to.
 #[cfg(unix)]
 fn stub_gh_with(
     repo: &CleanupRepo,
@@ -2739,6 +2741,7 @@ fn stub_gh_with(
     head: &str,
     merge_exit: u8,
     queue: bool,
+    keeps_branches: bool,
     on_merge: &str,
 ) -> (PathBuf, PathBuf) {
     let gh = repo.root.join("gh");
@@ -2750,12 +2753,18 @@ fn stub_gh_with(
     } else {
         format!("echo MERGED > '{}'", state_file.display())
     };
+    let repo_view = if keeps_branches {
+        "printf '{\"deleteBranchOnMerge\":false}'"
+    } else {
+        "exit 1"
+    };
     stub::write_stub(
         &gh,
         format!(
             "#!/bin/sh\necho \"$@\" >> '{log}'\ncase \"$1 $2\" in\n\
              'pr view') printf '{{\"number\":7,\"url\":\"https://github.com/o/r/pull/7\",\"state\":\"%s\",\"headRefOid\":\"{head}\",\"baseRefName\":\"base\"}}\\n' \"$(cat '{state}')\" ;;\n\
              'pr merge') if [ {merge_exit} != 0 ]; then printf 'X Pull request o/r#7 is not mergeable: the base branch policy prohibits the merge.\\n\\nTo have the pull request merged after all the requirements have been met, add the `--auto` flag.\\n' >&2; exit {merge_exit}; fi\n{on_merge}\n{merged} ;;\n\
+             'repo view') {repo_view} ;;\n\
              esac\n",
             log = log.display(),
             state = state_file.display(),
@@ -2951,7 +2960,7 @@ fn clean_merge_json_merges_then_saves_done_then_cleans_and_reports_the_merge() {
         state_dir.join("tsk.json").display(),
         snapshot.display()
     );
-    let (gh, log) = stub_gh_with(&repo, "OPEN", &tip, 0, false, &on_merge);
+    let (gh, log) = stub_gh_with(&repo, "OPEN", &tip, 0, false, true, &on_merge);
     let output = tsk_tui::cli::merge_done_clean_with_host(
         TaskAddress::Number(1),
         state_dir.clone(),
@@ -3029,7 +3038,7 @@ fn a_merge_whose_done_save_fails_exits_3_reports_the_merge_and_cleans_nothing() 
     let (state_dir, tip) = merge_repo(&repo);
     // The store goes read-only once GitHub merged: the done save after it fails.
     let on_merge = format!("chmod 555 '{}'", state_dir.display());
-    let (gh, _) = stub_gh_with(&repo, "OPEN", &tip, 0, false, &on_merge);
+    let (gh, _) = stub_gh_with(&repo, "OPEN", &tip, 0, false, true, &on_merge);
     let output = tsk_tui::cli::merge_done_clean_with_host(
         TaskAddress::Number(1),
         state_dir.clone(),
@@ -3060,7 +3069,7 @@ fn a_merge_whose_done_save_fails_exits_3_reports_the_merge_and_cleans_nothing() 
 fn a_merge_gh_only_queued_refuses_and_leaves_the_task() {
     let repo = CleanupRepo::new();
     let (state_dir, tip) = merge_repo(&repo);
-    let (gh, _) = stub_gh_with(&repo, "OPEN", &tip, 0, true, "");
+    let (gh, _) = stub_gh_with(&repo, "OPEN", &tip, 0, true, false, "");
     let output = tsk_tui::cli::merge_done_clean_with_host(
         TaskAddress::Number(1),
         state_dir.clone(),
@@ -3106,7 +3115,7 @@ fn a_merge_whose_cleanup_is_refused_still_reports_the_merge_and_the_done_in_json
     let (state_dir, tip) = merge_repo(&repo);
     // Work lands in the worktree while gh merges: the cleanup after it refuses.
     let on_merge = format!("echo late > '{}'", repo.worktree.join("late.txt").display());
-    let (gh, _) = stub_gh_with(&repo, "OPEN", &tip, 0, false, &on_merge);
+    let (gh, _) = stub_gh_with(&repo, "OPEN", &tip, 0, false, true, &on_merge);
     let output = tsk_tui::cli::merge_done_clean_with_host(
         TaskAddress::Number(1),
         state_dir.clone(),
