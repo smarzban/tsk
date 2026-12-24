@@ -7,8 +7,6 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 
-use crate::stub;
-
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -55,51 +53,17 @@ impl Launcher {
             SEQ.fetch_add(1, Ordering::Relaxed)
         ));
         fs::create_dir_all(root.join("state")).expect("temp root");
-        let stub = root.join("herdr");
-        stub::write_stub(
-            &stub,
-            r#"#!/bin/sh
-printf '%s\n' "$*" >> "$STUB_ROOT/calls.log"
-if [ "$1" = pane ] && [ "$2" = list ]; then
-  [ "${STUB_MODE:-}" != list-failure ] || exit 1
-  if [ "${STUB_MODE:-}" = missing-tab ]; then
-    printf '%s' '{"result":{"panes":[{"pane_id":"w0:p2","label":"tsk"}]}}'
-    exit 0
-  fi
-  if [ "$3" = --workspace ] && [ "$4" = w0 ]; then
-    if [ "${STUB_MODE:-}" = existing ] || [ "${STUB_MODE:-}" = focus-failure ] || [ "${STUB_MODE:-}" = tab-focus-failure ] || [ -f "$STUB_ROOT/opened" ]; then
-      printf '%s' '{"result":{"panes":[{"pane_id":"w0:p2","workspace_id":"w0","tab_id":"w0:t2","label":"tsk"}]}}'
-    else
-      printf '%s' '{"result":{"panes":[]}}'
-    fi
-  else
-    printf '%s' '{"result":{"panes":[{"pane_id":"w9:p1","workspace_id":"w9","tab_id":"w9:t1","label":"tsk"},{"pane_id":"w0:p2","workspace_id":"w0","tab_id":"w0:t2","label":"tsk"}]}}'
-  fi
-elif [ "$1" = tab ] && [ "$2" = focus ]; then
-  printf 'focused %s' "$3"
-  [ "${STUB_MODE:-}" != tab-focus-failure ] || exit 1
-  printf '%s' "$3" > "$STUB_ROOT/visible-tab"
-elif [ "$1" = plugin ] && [ "$2" = pane ] && [ "$3" = focus ]; then
-  [ "${STUB_MODE:-}" != focus-failure ] || exit 1
-elif [ "$1" = plugin ] && [ "$2" = pane ] && [ "$3" = open ]; then
-  touch "$STUB_ROOT/opened"
-  printf '%s' 'w0:t1' > "$STUB_ROOT/opened-tab"
-  printf '%s' "${HERDR_PLUGIN_CONTEXT_JSON:-}" > "$STUB_ROOT/open-context.json"
-  [ "${STUB_MODE:-}" != open-failure ] || { echo 'open refused' >&2; exit 42; }
-fi
-"#,
-            0o755,
-        );
+        let link = |stub: &str, name: &str| {
+            let stub = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/support")
+                .join(stub);
+            std::os::unix::fs::symlink(stub, root.join(name)).expect("stub");
+        };
+        link("herdr-stub.sh", "herdr");
         // Shims that log any shell, PowerShell or tsk the native launcher might spawn.
         fs::create_dir(root.join("shims")).expect("shim dir");
         for name in ["bash", "sh", "tsk", "pwsh", "powershell.exe"] {
-            stub::write_stub(
-                &root.join("shims").join(name),
-                format!(
-                    "#!/bin/sh\nprintf 'spawned {name}\\n' >> \"$STUB_ROOT/calls.log\"\nexit 9\n"
-                ),
-                0o755,
-            );
+            link("spawned-stub.sh", &format!("shims/{name}"));
         }
         Self { root, kind }
     }
