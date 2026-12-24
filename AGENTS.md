@@ -152,7 +152,8 @@ A regression test must fail without its fix:
   with an identical tree (`scripts/ci-tree-verified.sh`). It runs them when anything is in
   doubt, and when the Rust cache has no exact hit: that run saves the cache PRs restore.
 - The ubuntu bench and the `Demo parity` workflow build the release profile with LTO off
-  and 16 codegen units. Local builds keep `Cargo.toml`'s thin LTO; `release.yml` uses fat.
+  and 16 codegen units; parity also skips the optimizer. Local builds keep `Cargo.toml`'s
+  thin LTO; `release.yml` uses fat.
 - A site-only push skips the Rust matrix. A site-only PR still runs it (the `Verify` checks
   are required), but a change probe skips every expensive step, so each job goes green in
   seconds.
