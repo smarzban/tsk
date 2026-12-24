@@ -1,10 +1,12 @@
 //! Verb Surface reducers — primary verbs, done/reopen/block, drawer, Esc layers.
 
+use crate::git_base::git_fixture::Fixture;
 #[cfg(unix)]
 use crate::stub;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tsk_tui::dispatch::HostKind;
 
@@ -93,25 +95,31 @@ fn git_repo_with_branch(label: &str) -> PathBuf {
         std::process::id(),
         SEQ.fetch_add(1, Ordering::Relaxed)
     ));
-    std::fs::create_dir_all(&root).expect("create git repo");
-    let run = |args: &[&str]| {
-        let output = Command::new("git")
-            .arg("-C")
-            .arg(&root)
-            .args(args)
-            .output()
-            .expect("run git");
-        assert!(
-            output.status.success(),
-            "git {args:?}: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-    };
-    run(&["init", "-b", "main"]);
-    run(&["config", "user.email", "test@example.com"]);
-    run(&["config", "user.name", "test"]);
-    run(&["commit", "--allow-empty", "-m", "initial"]);
-    run(&["branch", "dispatch"]);
+    static BUILT: OnceLock<Fixture> = OnceLock::new();
+    BUILT
+        .get_or_init(|| {
+            Fixture::build(|root| {
+                let run = |args: &[&str]| {
+                    let output = Command::new("git")
+                        .arg("-C")
+                        .arg(root)
+                        .args(args)
+                        .output()
+                        .expect("run git");
+                    assert!(
+                        output.status.success(),
+                        "git {args:?}: {}",
+                        String::from_utf8_lossy(&output.stderr)
+                    );
+                };
+                run(&["init", "-b", "main"]);
+                run(&["config", "user.email", "test@example.com"]);
+                run(&["config", "user.name", "test"]);
+                run(&["commit", "--allow-empty", "-m", "initial"]);
+                run(&["branch", "dispatch"]);
+            })
+        })
+        .write_to(&root);
     root
 }
 

@@ -1580,8 +1580,7 @@ mod tests {
     }
 
     /// Whatever has the keys, the board says the store cannot be read: no surface hides it.
-    #[test]
-    fn every_surface_shows_that_the_store_cannot_be_read() {
+    fn every_surface_shows_that_the_store_cannot_be_read(width: u16, height: u16) {
         const TROUBLE: &str = "can't read the task store: broken JSON at line 1 · nothing changed";
         type Keys = (&'static str, fn(&mut Harness));
         let surfaces: Vec<Keys> = vec![
@@ -1633,77 +1632,90 @@ mod tests {
         ];
         let mut hidden = Vec::new();
         let mut late: Vec<String> = Vec::new();
-        for (width, height) in [(80, 24), (62, 30), (140, 40)] {
-            for (name, open) in &surfaces {
-                let mut h = Harness::new("trouble", &TITLES);
-                h.resize(width, height);
-                open(&mut h);
-                h.session.model.set_store_trouble(Some(TROUBLE.into()));
-                h.step();
-                if !h
-                    .screen()
-                    .contains("can't read the task store: broken JSON")
-                {
-                    hidden.push(format!("{name} at {width}x{height}\n{}", h.screen()));
-                }
-                h.session.model.set_store_trouble(None);
-                h.step();
-                assert!(!h.screen().contains("can't read"), "{name}: it clears");
-                // A surface opened while the store is in trouble says it too.
-                let mut h = Harness::new("trouble-first", &TITLES);
-                h.resize(width, height);
-                std::fs::write(h.dir.join("tsk.json"), "{").expect("tear the store");
-                for _ in 0..3 {
-                    h.step();
-                }
-                open(&mut h);
-                h.step();
-                if !h.screen().contains("can't read the task store: broken") {
-                    late.push(format!("{name} at {width}x{height}"));
-                }
+        for (name, open) in &surfaces {
+            let mut h = Harness::new("trouble", &TITLES);
+            h.resize(width, height);
+            open(&mut h);
+            h.session.model.set_store_trouble(Some(TROUBLE.into()));
+            h.step();
+            if !h
+                .screen()
+                .contains("can't read the task store: broken JSON")
+            {
+                hidden.push(format!("{name} at {width}x{height}\n{}", h.screen()));
             }
-            // Every stop of the page's edit walk, and what Enter opens there.
-            let mut modes = Vec::new();
-            let mut check = |h: &mut Harness| {
-                let mode = h.session.model.input_mode();
-                if modes.contains(&mode) {
-                    return;
-                }
-                modes.push(mode);
-                h.session.model.set_store_trouble(Some(TROUBLE.into()));
+            h.session.model.set_store_trouble(None);
+            h.step();
+            assert!(!h.screen().contains("can't read"), "{name}: it clears");
+            // A surface opened while the store is in trouble says it too.
+            let mut h = Harness::new("trouble-first", &TITLES);
+            h.resize(width, height);
+            std::fs::write(h.dir.join("tsk.json"), "{").expect("tear the store");
+            for _ in 0..3 {
                 h.step();
-                if !h
-                    .screen()
-                    .contains("can't read the task store: broken JSON")
-                {
-                    hidden.push(format!("{mode:?} at {width}x{height}\n{}", h.screen()));
-                }
-                h.session.model.set_store_trouble(None);
-            };
-            for stops in 0..11 {
-                let mut h = Harness::page("trouble-edit", "notes", width, height);
-                h.ctrl('e');
-                for _ in 0..stops {
-                    h.press(KeyCode::Tab);
-                }
-                check(&mut h);
-                h.press(KeyCode::Enter);
-                check(&mut h);
             }
-            for mode in [
-                BoardInputMode::EditTitle,
-                BoardInputMode::EditNotes,
-                BoardInputMode::EditThread,
-                BoardInputMode::EditDue,
-                BoardInputMode::EditScope,
-                BoardInputMode::EditAssignee,
-                BoardInputMode::EditStep,
-            ] {
-                assert!(modes.contains(&mode), "{mode:?} was not reached: {modes:?}");
+            open(&mut h);
+            h.step();
+            if !h.screen().contains("can't read the task store: broken") {
+                late.push(format!("{name} at {width}x{height}"));
             }
+        }
+        // Every stop of the page's edit walk, and what Enter opens there.
+        let mut modes = Vec::new();
+        let mut check = |h: &mut Harness| {
+            let mode = h.session.model.input_mode();
+            if modes.contains(&mode) {
+                return;
+            }
+            modes.push(mode);
+            h.session.model.set_store_trouble(Some(TROUBLE.into()));
+            h.step();
+            if !h
+                .screen()
+                .contains("can't read the task store: broken JSON")
+            {
+                hidden.push(format!("{mode:?} at {width}x{height}\n{}", h.screen()));
+            }
+            h.session.model.set_store_trouble(None);
+        };
+        for stops in 0..11 {
+            let mut h = Harness::page("trouble-edit", "notes", width, height);
+            h.ctrl('e');
+            for _ in 0..stops {
+                h.press(KeyCode::Tab);
+            }
+            check(&mut h);
+            h.press(KeyCode::Enter);
+            check(&mut h);
+        }
+        for mode in [
+            BoardInputMode::EditTitle,
+            BoardInputMode::EditNotes,
+            BoardInputMode::EditThread,
+            BoardInputMode::EditDue,
+            BoardInputMode::EditScope,
+            BoardInputMode::EditAssignee,
+            BoardInputMode::EditStep,
+        ] {
+            assert!(modes.contains(&mode), "{mode:?} was not reached: {modes:?}");
         }
         assert!(hidden.is_empty(), "hidden on:\n{}", hidden.join("\n\n"));
         assert!(late.is_empty(), "opened later, hidden on: {late:?}");
+    }
+
+    #[test]
+    fn every_surface_shows_that_the_store_cannot_be_read_at_80x24() {
+        every_surface_shows_that_the_store_cannot_be_read(80, 24);
+    }
+
+    #[test]
+    fn every_surface_shows_that_the_store_cannot_be_read_at_62x30() {
+        every_surface_shows_that_the_store_cannot_be_read(62, 30);
+    }
+
+    #[test]
+    fn every_surface_shows_that_the_store_cannot_be_read_at_140x40() {
+        every_surface_shows_that_the_store_cannot_be_read(140, 40);
     }
 
     impl Harness {

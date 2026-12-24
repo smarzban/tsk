@@ -2,10 +2,13 @@
 //! never fail the save, and a target restores into a fresh state dir (the new-laptop flow).
 //! Temp dirs only; never the real store or a real remote.
 
+use crate::git_base::git_fixture::Fixture;
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -79,13 +82,20 @@ fn git(dir: &Path, args: &[&str]) -> String {
 
 /// An empty bare repository under `root`, as its path argument.
 fn bare_repo(root: &Path) -> String {
+    static BUILT: OnceLock<Fixture> = OnceLock::new();
+    let built = BUILT.get_or_init(|| {
+        Fixture::build(|root| {
+            let repo = root.join("remote.git");
+            fs::create_dir_all(&repo).expect("repo dir");
+            // Not `main`: backups follow the remote's default branch (Git for Windows: `master`).
+            git(
+                &repo,
+                &["init", "--quiet", "--bare", "--initial-branch=trunk"],
+            );
+        })
+    });
+    built.write_to(root);
     let repo = root.join("remote.git");
-    fs::create_dir_all(&repo).expect("repo dir");
-    // Not `main`: backups follow the remote's default branch (Git for Windows: `master`).
-    git(
-        &repo,
-        &["init", "--quiet", "--bare", "--initial-branch=trunk"],
-    );
     repo.to_str().expect("utf-8").to_string()
 }
 
@@ -459,6 +469,43 @@ fn a_broken_backup_config_never_prints_a_token() {
     }
 }
 
+/// Add `count` backups after the newest in `repo`, a second apart, as `tsk backup` would have
+/// pushed them: its message, and a changed store in the same machine's folder.
+fn repeat_newest_version(repo: &Path, count: u64) {
+    let newest = git(repo, &["log", "-1", "--format=%ct%n%B", "trunk"]);
+    let (time, message) = newest.trim_end().split_once('\n').expect("a backup");
+    let time: u64 = time.parse().expect("commit time");
+    let machine = git(repo, &["ls-tree", "--name-only", "trunk", "machines/"]);
+    let machine = machine.trim();
+    let mut stream = String::new();
+    for n in 1..=count {
+        let store = format!("store {n}");
+        stream.push_str(&format!(
+            "commit refs/heads/trunk\ncommitter t <t@t> {} +0000\ndata {}\n{message}\n",
+            time + n,
+            message.len(),
+        ));
+        if n == 1 {
+            stream.push_str("from refs/heads/trunk^0\n");
+        }
+        stream.push_str(&format!(
+            "M 100644 inline {machine}/tsk.json\ndata {}\n{store}\n",
+            store.len(),
+        ));
+    }
+    let mut import = Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(["fast-import", "--quiet"])
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .expect("fast-import");
+    let mut stdin = import.stdin.take().expect("stdin");
+    stdin.write_all(stream.as_bytes()).expect("stream");
+    drop(stdin);
+    assert!(import.wait().expect("import").success());
+}
+
 #[test]
 fn an_id_restores_a_version_past_the_newest_twenty() {
     let root = TempDir::new("past-twenty");
@@ -467,11 +514,11 @@ fn an_id_restores_a_version_past_the_newest_twenty() {
     add(&state, "version 1");
     let added = tsk(&state, &["backup", "add", &repo, "--every", "daily"]);
     assert_eq!(added.status.code(), Some(0), "{}", stderr(&added));
-    for n in 2..=21 {
-        add(&state, &format!("version {n}"));
-        let now = tsk(&state, &["backup"]);
-        assert_eq!(now.status.code(), Some(0), "{}", stderr(&now));
-    }
+    add(&state, "version 2");
+    let now = tsk(&state, &["backup"]);
+    assert_eq!(now.status.code(), Some(0), "{}", stderr(&now));
+    repeat_newest_version(Path::new(&repo), 19);
+    assert_eq!(commits(&repo), 21);
     let rows = |args: &[&str]| -> Vec<String> {
         let listed = tsk(&state, args);
         assert_eq!(listed.status.code(), Some(0), "{}", stderr(&listed));

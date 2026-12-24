@@ -1,10 +1,13 @@
 //! Dispatch CLI: routing, parsing, stable refusal codes, and persistence.
 
+use crate::git_base::git_fixture::Fixture;
 #[cfg(unix)]
 use crate::stub;
 use std::fs;
 use std::io::Cursor;
+use std::mem::ManuallyDrop;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::OnceLock;
 use tsk_tui::dispatch::HostKind;
 
 use std::path::{Path, PathBuf};
@@ -20,11 +23,19 @@ static SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// A real host whose launchers and removal marks land in a fresh temp dir, never the real store.
 fn system_host() -> tsk_tui::dispatch::SystemDispatchHost {
-    tsk_tui::dispatch::SystemDispatchHost::in_state_dir(std::env::temp_dir().join(format!(
+    system_host_in(std::env::temp_dir().join(format!(
         "tsk-cli-dispatch-host-{}-{}",
         std::process::id(),
         SEQ.fetch_add(1, Ordering::Relaxed)
     )))
+}
+
+/// A real host beside the store in `state`, without a GitHub CLI: no repository here is on
+/// GitHub, and the first start of an installed `gh` takes seconds on Windows.
+fn system_host_in(state: impl Into<PathBuf>) -> tsk_tui::dispatch::SystemDispatchHost {
+    let state = state.into();
+    let gh = state.join("no-gh");
+    tsk_tui::dispatch::SystemDispatchHost::in_state_dir(state).with_gh(gh)
 }
 
 #[derive(Default)]
@@ -1082,6 +1093,14 @@ fn project_worktrees_and_prompt_layers_flow_through_cli_and_keep_assign_working(
     fs::remove_dir_all(repos).expect("cleanup repos");
 }
 
+/// Windows PowerShell's own modules. A cold start searches every module on the inherited path,
+/// which takes tens of seconds on a machine with many, and no launcher here uses one.
+#[cfg(windows)]
+fn powershell_modules() -> PathBuf {
+    let powershell = tsk_tui::net::windows_powershell_path().expect("Windows PowerShell");
+    powershell.with_file_name("Modules")
+}
+
 /// The Windows launcher hands a hostile prompt and the profile's env to a real program
 /// (`tsk.exe`, which stores the prompt as a task's notes) through Windows PowerShell 5.1
 /// exactly: quotes, `$`, `%`, cmd metacharacters, a newline, backslashes, non-ASCII.
@@ -1134,6 +1153,7 @@ fn windows_launcher_delivers_argv_and_env_verbatim_through_powershell() {
     fs::write(&launcher, rendered.powershell_script()).expect("launcher");
 
     let output = std::process::Command::new("powershell")
+        .env("PSModulePath", powershell_modules())
         .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
         .arg(&launcher)
         .output()
@@ -1184,6 +1204,7 @@ fn run_windows_launcher(
     ))
     .expect("PATH");
     let output = std::process::Command::new("powershell")
+        .env("PSModulePath", powershell_modules())
         .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
         .arg(&launcher)
         .env("PATH", path)
@@ -1372,12 +1393,12 @@ fn removal_mark(repo: &CleanupRepo) -> PathBuf {
 /// removal, never "uncommitted changes", and its non-destructive advice converges.
 #[test]
 fn an_unfinished_removal_reads_as_partly_removed_not_as_uncommitted_work() {
-    use tsk_tui::dispatch::{CleanupError, DispatchHost, SystemDispatchHost};
+    use tsk_tui::dispatch::{CleanupError, DispatchHost};
 
     let repo = CleanupRepo::new();
     repo.commit_files(&[("tracked.txt", "x")]);
     let (mut state, id) = repo.state("base", None);
-    let mut host = SystemDispatchHost::in_state_dir(repo.root.join("state"));
+    let mut host = system_host_in(repo.root.join("state"));
 
     // Without a started removal, a deleted tracked file is uncommitted work.
     fs::remove_file(repo.worktree.join("tracked.txt")).unwrap();
@@ -1413,7 +1434,7 @@ fn an_unfinished_removal_reads_as_partly_removed_not_as_uncommitted_work() {
 /// dispatch live, and the mark cleared so it never vouches for later changes.
 #[test]
 fn a_marked_removal_never_reads_real_work_as_partly_removed() {
-    use tsk_tui::dispatch::{CleanupError, DispatchHost, SystemDispatchHost};
+    use tsk_tui::dispatch::{CleanupError, DispatchHost};
 
     type Change = fn(&CleanupRepo);
     /// Each file afterwards: its content, or `None` when it is gone.
@@ -1447,7 +1468,7 @@ fn a_marked_removal_never_reads_real_work_as_partly_removed() {
         let repo = CleanupRepo::new();
         repo.commit_files(&[("a.txt", "a"), ("b.txt", "b")]);
         let (mut state, id) = repo.state("base", None);
-        let mut host = SystemDispatchHost::in_state_dir(repo.root.join("state"));
+        let mut host = system_host_in(repo.root.join("state"));
         host.mark_removal("w1", true);
         change(&repo);
 
@@ -1473,7 +1494,7 @@ fn a_marked_removal_never_reads_real_work_as_partly_removed() {
 /// nothing: a deletion made afterwards is the user's work.
 #[test]
 fn a_stale_removal_mark_never_vouches_for_a_later_deletion() {
-    use tsk_tui::dispatch::{CleanupError, SystemDispatchHost};
+    use tsk_tui::dispatch::CleanupError;
 
     let repo = CleanupRepo::new();
     repo.commit_files(&[("tracked.txt", "x")]);
@@ -1482,7 +1503,7 @@ fn a_stale_removal_mark_never_vouches_for_a_later_deletion() {
     fs::write(removal_mark(&repo), "").unwrap();
     fs::remove_file(repo.worktree.join("tracked.txt")).unwrap();
 
-    let mut host = SystemDispatchHost::in_state_dir(repo.root.join("state"));
+    let mut host = system_host_in(repo.root.join("state"));
     assert_eq!(
         tsk_tui::dispatch::clean_with_host(&mut state, id, HostKind::Standalone, &mut host),
         Err(CleanupError::DirtyWorktree)
@@ -1584,7 +1605,7 @@ fn work_written_after_the_inspection_is_refused_as_uncommitted_and_kept() {
     repo.commit_files(&[("tracked.txt", "x")]);
     let (mut state, id) = repo.state("base", None);
     let mut host = AgentWritesOnClose {
-        inner: tsk_tui::dispatch::SystemDispatchHost::in_state_dir(repo.root.join("state")),
+        inner: system_host_in(repo.root.join("state")),
         worktree: repo.worktree.clone(),
     };
     assert_eq!(
@@ -1618,16 +1639,26 @@ impl CleanupRepo {
             std::process::id(),
             SEQ.fetch_add(1, Ordering::Relaxed)
         ));
-        let project = root.join("repo");
-        let worktree = root.join("worktree");
-        fs::create_dir_all(&project).unwrap();
-        let repo = Self {
-            root,
-            project,
-            worktree,
-        };
-        repo.git(&["init", "-q", "-b", "main"]);
-        repo.git(&[
+        static BUILT: OnceLock<Fixture> = OnceLock::new();
+        BUILT
+            // The fixture is read after this returns, so this repository must not drop itself.
+            .get_or_init(|| Fixture::build(|root| ManuallyDrop::new(Self::at(root)).build()))
+            .write_to(&root);
+        Self::at(&root)
+    }
+
+    fn at(root: &Path) -> Self {
+        Self {
+            root: root.to_path_buf(),
+            project: root.join("repo"),
+            worktree: root.join("worktree"),
+        }
+    }
+
+    fn build(&self) {
+        fs::create_dir_all(&self.project).unwrap();
+        self.git(&["init", "-q", "-b", "main"]);
+        self.git(&[
             "-c",
             "user.email=t@t",
             "-c",
@@ -1638,17 +1669,16 @@ impl CleanupRepo {
             "-m",
             "init",
         ]);
-        repo.git(&["branch", "base"]);
-        repo.git(&[
+        self.git(&["branch", "base"]);
+        self.git(&[
             "worktree",
             "add",
             "-q",
             "-b",
             "tsk/t1-clean",
-            repo.worktree.to_str().unwrap(),
+            self.worktree.to_str().unwrap(),
             "base",
         ]);
-        repo
     }
 
     fn git(&self, args: &[&str]) -> String {
@@ -3363,7 +3393,7 @@ fn work_written_after_the_inspection_never_reaches_a_herdr_removal() {
         let repo = CleanupRepo::new();
         let (mut state, id) = repo.state("base", None);
         let mut host = WritesAfterInspection {
-            inner: tsk_tui::dispatch::SystemDispatchHost::in_state_dir(repo.root.join("state")),
+            inner: system_host_in(repo.root.join("state")),
             worktree: repo.worktree.clone(),
             last_look,
             herdr_removals: 0,
@@ -3555,7 +3585,7 @@ fn a_look_at_a_running_removal_never_costs_it_its_mark() {
             &tasks,
             tasks.tasks()[0].id,
             HostKind::Standalone,
-            &mut tsk_tui::dispatch::SystemDispatchHost::in_state_dir(&state),
+            &mut system_host_in(&state),
         )
     };
     look().expect("nothing is missing yet");
@@ -3613,7 +3643,7 @@ fn a_mark_on_a_whole_worktree_lasts_only_while_its_git_runs() {
                 &state,
                 id,
                 HostKind::Standalone,
-                &mut tsk_tui::dispatch::SystemDispatchHost::in_state_dir(repo.root.join("state")),
+                &mut system_host_in(repo.root.join("state")),
             )
         };
         assert!(!look().expect(label).inspection.dirty, "{label}");

@@ -463,6 +463,8 @@ mod tests {
             .stdin(std::process::Stdio::from(
                 fs::File::open(&input).expect("open prompt input"),
             ))
+            // Its own modules only: a cold start searches every module on the inherited path.
+            .env("PSModulePath", powershell.with_file_name("Modules"))
             .env("FAKE_SCRIPT", &output);
         let script = br#"if (Test-Path Env:TSK_INSTALLER_GZIP_BASE64) { throw 'payload leaked' }; [IO.File]::WriteAllText($env:FAKE_SCRIPT, [Console]::In.ReadLine())"#;
 

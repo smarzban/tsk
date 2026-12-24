@@ -11,12 +11,14 @@ use super::schedule::{
     PROBE_FILE_PREFIX, REPACK_EVERY, RUN_LOCK_FILE, STATUS_FILE,
 };
 use super::*;
+use crate::git_fixture::Fixture;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
+use std::sync::OnceLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 static SEQ: AtomicU64 = AtomicU64::new(0);
@@ -74,15 +76,21 @@ fn git_in(dir: &Path, args: &[&str]) -> String {
 
 /// An empty bare repository under `root`.
 fn bare_repo(root: &Path) -> PathBuf {
-    let remote = root.join("remote.git");
-    fs::create_dir_all(&remote).expect("remote");
-    // Not `main`: the first push must follow the remote's own default branch, as on Git
-    // for Windows, whose `init` still defaults to `master`.
-    git_in(
-        &remote,
-        &["init", "--quiet", "--bare", "--initial-branch=trunk"],
-    );
-    remote
+    static BUILT: OnceLock<Fixture> = OnceLock::new();
+    let built = BUILT.get_or_init(|| {
+        Fixture::build(|root| {
+            let remote = root.join("remote.git");
+            fs::create_dir_all(&remote).expect("remote");
+            // Not `main`: the first push must follow the remote's own default branch, as on
+            // Git for Windows, whose `init` still defaults to `master`.
+            git_in(
+                &remote,
+                &["init", "--quiet", "--bare", "--initial-branch=trunk"],
+            );
+        })
+    });
+    built.write_to(root);
+    root.join("remote.git")
 }
 
 /// A state dir under `root` whose one target is `remote`, plus `extra` entry keys.
@@ -1284,9 +1292,10 @@ fn a_store_past_the_capture_limit_restores() {
     let root = TempDir::new("large");
     let remote = bare_repo(&root.0);
     let state = state_with_target(&root.0, &remote, "");
-    let notes = "n".repeat(1024);
+    // A few long notes: the limit counts bytes, and thousands of tasks only cost time.
+    let notes = "n".repeat(64 * 1024);
     let mut domain = crate::domain::DomainState::new();
-    for n in 0..9 * 1024 {
+    for n in 0..9 * 16 {
         domain
             .create(
                 format!("task {n}"),
@@ -1499,16 +1508,19 @@ fn a_background_run_never_repacks_the_clone() {
         .map(|entry| entry.path())
         .find(|path| path.join(".git").is_dir())
         .expect("a clone");
-    // Enough loose objects that git's own fetch or commit would start `gc --auto`.
+    // Enough loose objects that git's own fetch or commit would start `gc --auto`: it counts
+    // `objects/17` alone and multiplies by 256, so these are the blobs whose hash starts `17`.
+    const COUNTED: [u32; 11] = [
+        134, 331, 1030, 1099, 1122, 1130, 1363, 1418, 1559, 1636, 1891,
+    ];
     let blobs = root.0.join("blobs");
     fs::create_dir_all(&blobs).expect("blobs");
     let mut paths = Vec::new();
-    for n in 0..2000 {
+    for n in COUNTED {
         let path = blobs.join(n.to_string());
         fs::write(&path, format!("loose {n}")).expect("blob");
         paths.push(path.display().to_string());
     }
-    // Through stdin: 2000 paths overflow a Windows command line.
     let mut hash = Command::new("git")
         .arg("-C")
         .arg(&clone)
@@ -1523,6 +1535,8 @@ fn a_background_run_never_repacks_the_clone() {
         .write_all(format!("{}\n", paths.join("\n")).as_bytes())
         .expect("paths");
     assert!(hash.wait().expect("hash-object").success());
+    let counted = fs::read_dir(clone.join(".git/objects/17")).expect("counted objects");
+    assert!(counted.count() >= COUNTED.len());
     git_in(&clone, &["config", "gc.auto", "10"]);
     git_in(&clone, &["config", "gc.autoDetach", "false"]);
     let packs = || {

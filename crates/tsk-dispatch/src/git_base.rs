@@ -1067,7 +1067,7 @@ pub fn short_name_for_remote(reference: &str, remote: Option<&str>) -> String {
 mod tests {
     use super::*;
 
-    /// The child half of [`a_git_meant_to_outlive_tsk_survives_tsk_exiting_and_others_do_not`]:
+    /// The child half of [`sleeper_exits_with_tsk`]:
     /// a test process that runs one long Git and is killed while it waits.
     #[cfg(windows)]
     #[test]
@@ -1109,77 +1109,89 @@ mod tests {
         )
     }
 
-    /// A board quit that outlives its bound ends tsk while a Windows worktree removal runs.
-    /// Ordinary Git dies with tsk; a removal's Git must finish, never stop mid-delete.
+    /// A board quit that outlives its bound ends tsk while a Windows worktree removal runs: the
+    /// removal's Git must finish, never stop mid-delete.
     #[cfg(windows)]
     #[test]
-    fn a_git_meant_to_outlive_tsk_survives_tsk_exiting_and_others_do_not() {
+    fn a_git_meant_to_outlive_tsk_survives_tsk_exiting() {
+        // Long enough: Windows ends a job's processes as tsk's handles close, which is before
+        // tsk itself reads as exited.
+        assert!(!sleeper_exits_with_tsk(true, 2_000));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_git_not_meant_to_outlive_tsk_dies_with_it() {
+        assert!(sleeper_exits_with_tsk(false, 5_000));
+    }
+
+    /// Whether the grandchild of a running Git exits within `wait_ms` of tsk being killed.
+    #[cfg(windows)]
+    fn sleeper_exits_with_tsk(outlive: bool, wait_ms: u32) -> bool {
         use windows_sys::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0, WAIT_TIMEOUT};
         use windows_sys::Win32::System::Threading::{
             OpenProcess, TerminateProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE,
             PROCESS_TERMINATE,
         };
-        for outlive in [false, true] {
-            let dir = std::env::temp_dir().join(format!(
-                "tsk-git-outlive-{}-{}",
-                std::process::id(),
-                uuid::Uuid::new_v4()
-            ));
-            std::fs::create_dir_all(&dir).expect("mkdir");
-            let pid_file = dir.join("pid.txt");
-            let alias = sleeper_alias(&pid_file);
-            let mut helper = std::process::Command::new(std::env::current_exe().expect("exe"))
-                .args([
-                    "--exact",
-                    "git_base::tests::outliving_git_helper",
-                    "--ignored",
-                    "--test-threads=1",
-                ])
-                .env("TSK_OUTLIVE_DIR", &dir)
-                .env("TSK_OUTLIVE_ALIAS", &alias)
-                .env("TSK_OUTLIVE", if outlive { "1" } else { "0" })
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .spawn()
-                .expect("helper");
-            let started = std::time::Instant::now();
-            let pid: u32 = loop {
-                if let Some(pid) = std::fs::read_to_string(&pid_file)
-                    .ok()
-                    .and_then(|text| text.trim().parse().ok())
-                {
-                    break pid;
-                }
-                assert!(
-                    started.elapsed() < std::time::Duration::from_secs(60),
-                    "no grandchild"
-                );
-                std::thread::sleep(std::time::Duration::from_millis(100));
-            };
-            // Opened while tsk still runs, so the pid must name the live sleeper: a wrong pid
-            // fails here instead of reading as "exited" below. The handle also pins the pid.
-            // SAFETY: plain Win32 calls; the handle is closed once below.
-            let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_TERMINATE, 0, pid) };
+        let dir = std::env::temp_dir().join(format!(
+            "tsk-git-outlive-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let pid_file = dir.join("pid.txt");
+        let alias = sleeper_alias(&pid_file);
+        let mut helper = std::process::Command::new(std::env::current_exe().expect("exe"))
+            .args([
+                "--exact",
+                "git_base::tests::outliving_git_helper",
+                "--ignored",
+                "--test-threads=1",
+            ])
+            .env("TSK_OUTLIVE_DIR", &dir)
+            .env("TSK_OUTLIVE_ALIAS", &alias)
+            .env("TSK_OUTLIVE", if outlive { "1" } else { "0" })
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("helper");
+        let started = std::time::Instant::now();
+        let pid: u32 = loop {
+            if let Some(pid) = std::fs::read_to_string(&pid_file)
+                .ok()
+                .and_then(|text| text.trim().parse().ok())
+            {
+                break pid;
+            }
             assert!(
-                !handle.is_null(),
-                "recorded pid {pid} is not a running process"
+                started.elapsed() < std::time::Duration::from_secs(60),
+                "no grandchild"
             );
-            // SAFETY: a zero-timeout wait on the handle opened above.
-            let alive = unsafe { WaitForSingleObject(handle, 0) } == WAIT_TIMEOUT;
-            // tsk exits mid-Git, as when a board quit outlives its bound.
-            helper.kill().expect("kill helper");
-            helper.wait().expect("reap helper");
-            // SAFETY: as above; the handle is closed exactly once here.
-            let exited = unsafe {
-                let exited = WaitForSingleObject(handle, 5_000) == WAIT_OBJECT_0;
-                TerminateProcess(handle, 1);
-                CloseHandle(handle);
-                exited
-            };
-            assert!(alive, "recorded pid {pid} exited before tsk did");
-            assert_eq!(exited, !outlive, "outlive {outlive}: grandchild {pid}");
-            let _ = std::fs::remove_dir_all(dir);
-        }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        };
+        // Opened while tsk still runs, so the pid must name the live sleeper: a wrong pid
+        // fails here instead of reading as "exited" below. The handle also pins the pid.
+        // SAFETY: plain Win32 calls; the handle is closed once below.
+        let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_TERMINATE, 0, pid) };
+        assert!(
+            !handle.is_null(),
+            "recorded pid {pid} is not a running process"
+        );
+        // SAFETY: a zero-timeout wait on the handle opened above.
+        let alive = unsafe { WaitForSingleObject(handle, 0) } == WAIT_TIMEOUT;
+        // tsk exits mid-Git, as when a board quit outlives its bound.
+        helper.kill().expect("kill helper");
+        helper.wait().expect("reap helper");
+        // SAFETY: as above; the handle is closed exactly once here.
+        let exited = unsafe {
+            let exited = WaitForSingleObject(handle, wait_ms) == WAIT_OBJECT_0;
+            TerminateProcess(handle, 1);
+            CloseHandle(handle);
+            exited
+        };
+        assert!(alive, "recorded pid {pid} exited before tsk did");
+        let _ = std::fs::remove_dir_all(dir);
+        exited
     }
 
     /// A timed-out Git takes its whole process tree down, as the Unix process group does:
@@ -1199,10 +1211,14 @@ mod tests {
         std::fs::create_dir_all(&dir).expect("mkdir");
         let pid_file = dir.join("pid.txt");
         let alias = sleeper_alias(&pid_file);
+        // The bound for a sleeper slow to start. Once it is known to run, the test makes the
+        // deadline fall.
         let deadline = std::time::Duration::from_secs(30);
+        let expired = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let git = {
-            let dir = dir.clone();
+            let (dir, expired) = (dir.clone(), Arc::clone(&expired));
             std::thread::spawn(move || {
+                crate::process::expire_deadlines_on_this_thread_when(expired);
                 git_process_output_timeout(&dir, &["-c", &alias, "hang"], deadline).map(|_| ())
             })
         };
@@ -1232,6 +1248,7 @@ mod tests {
             WAIT_TIMEOUT,
             "recorded pid {pid} exited before the deadline"
         );
+        expired.store(true, Ordering::SeqCst);
         assert_eq!(
             git.join().expect("git thread"),
             Err("git timed out".to_string())
@@ -1245,8 +1262,9 @@ mod tests {
         assert!(exited, "grandchild {pid} outlived the timed-out git");
         let _ = std::fs::remove_dir_all(dir);
     }
+    use crate::git_fixture::Fixture;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::Arc;
+    use std::sync::{Arc, OnceLock};
     use std::time::{Duration, SystemTime};
 
     fn key(name: &str) -> FetchKey {
@@ -1507,23 +1525,31 @@ mod tests {
             std::process::id(),
             SEQ.fetch_add(1, Ordering::Relaxed)
         ));
-        let (remote, local) = (root.join("remote"), root.join("local"));
-        std::fs::create_dir_all(&remote).unwrap();
-        git(&remote, &["init", "-q", "-b", "main"]);
-        git(&remote, &["config", "user.email", "test@example.com"]);
-        git(&remote, &["config", "user.name", "test"]);
-        git(&remote, &["commit", "-q", "--allow-empty", "-m", "initial"]);
-        git(
-            &root,
-            &[
-                "clone",
-                "-q",
-                remote.to_str().unwrap(),
-                local.to_str().unwrap(),
-            ],
-        );
-        git(&remote, &["branch", "trunk"]);
-        git(&remote, &["symbolic-ref", "HEAD", "refs/heads/trunk"]);
+        static BUILT: OnceLock<Fixture> = OnceLock::new();
+        BUILT
+            .get_or_init(|| {
+                Fixture::build(|root| {
+                    let (remote, local) = (root.join("remote"), root.join("local"));
+                    std::fs::create_dir_all(&remote).unwrap();
+                    git(&remote, &["init", "-q", "-b", "main"]);
+                    git(&remote, &["config", "user.email", "test@example.com"]);
+                    git(&remote, &["config", "user.name", "test"]);
+                    git(&remote, &["commit", "-q", "--allow-empty", "-m", "initial"]);
+                    git(
+                        root,
+                        &[
+                            "clone",
+                            "-q",
+                            remote.to_str().unwrap(),
+                            local.to_str().unwrap(),
+                        ],
+                    );
+                    git(&remote, &["branch", "trunk"]);
+                    git(&remote, &["symbolic-ref", "HEAD", "refs/heads/trunk"]);
+                })
+            })
+            .write_to(&root);
+        let local = root.join("local");
         Repos { root, local }
     }
 
@@ -1628,6 +1654,22 @@ mod tests {
             std::process::id(),
             SEQ.fetch_add(1, Ordering::Relaxed)
         ));
+        static BUILT: OnceLock<(Fixture, Vec<(String, &'static str)>)> = OnceLock::new();
+        let (fixture, commits) = BUILT.get_or_init(|| {
+            let mut commits = Vec::new();
+            let fixture = Fixture::build(|root| commits = build_characterized(root));
+            (fixture, commits)
+        });
+        fixture.write_to(&root);
+        let local = root.join("local");
+        Characterized {
+            repos: Repos { root, local },
+            commits: commits.clone(),
+        }
+    }
+
+    /// Git makes the repositories [`characterized`] copies; returns their commits.
+    fn build_characterized(root: &Path) -> Vec<(String, &'static str)> {
         let (remote, local) = (root.join("remote"), root.join("local"));
         std::fs::create_dir_all(&remote).unwrap();
         let commit = |dir: &Path, message: &str| {
@@ -1642,7 +1684,7 @@ mod tests {
         let c2 = commit(&remote, "c2");
         git(&remote, &["checkout", "-q", "main"]);
         git(
-            &root,
+            root,
             &[
                 "clone",
                 "-q",
@@ -1677,10 +1719,7 @@ mod tests {
             );
             git(&local, &["fetch", "-q", nested]);
         }
-        Characterized {
-            repos: Repos { root, local },
-            commits: vec![(c1, "c1"), (c2, "c2"), (c3, "c3")],
-        }
+        vec![(c1, "c1"), (c2, "c2"), (c3, "c3")]
     }
 
     fn shown(result: Result<ResolvedBase, String>, commits: &[(String, &str)]) -> String {
