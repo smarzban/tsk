@@ -274,7 +274,7 @@ The task picker is a search box titled `T12 runs after`, or `3 tasks run after` 
 
 1. Type a task number (`202` or `T202`) or words from its title, such as `login timeout`. Matches list below the pinned tasks, this project's first. Others show their project. Done and archived tasks are not offered.
 2. `Enter` or a click on a match pins it and clears the search. `Enter` or a click on a pinned task unpins it. `ctrl+x` unpins every task.
-3. `shift+Enter` saves exactly the pinned tasks. With none pinned, the task runs after nothing.
+3. `shift+Enter` saves the pinned tasks. With none pinned, the task runs after nothing. A task that someone else added to T12's list meanwhile stays on it.
 
 `Esc` closes with no change. A loop is refused and the picker stays open: `T202 already runs after T205`.
 
@@ -362,7 +362,7 @@ Launching the board inside an archived project asks whether to restore it. Keepi
 - assignee, base, after, and waiting-on changes,
 - project title changes, and removing a person name from the assignee picker.
 
-A marked set is one undo step. Undo keeps the last 50 actions and never stops an agent.
+Undo keeps the last 50 steps, and never stops an agent. A marked set is one step. Each task keeps only its latest step: a new change to T12 replaces the one before it.
 
 If a task changed since the action, undo refuses and changes nothing: `T12 changed since it was completed (archived); nothing undone`. On an archived cursor, `ctrl+u` restores that task, unless the last action was an archive.
 
@@ -402,3 +402,9 @@ A task list has focus unless the Projects view or a task page does:
 ## Save failures
 
 If a save fails, your change stays open and the status row says why. Press `r` or `Enter` to retry, or `c` or `Esc` to cancel the change. Resolve it before you make another change or quit. [Storage](/docs/storage/) covers the state directory and backups.
+
+### When the store cannot be read
+
+The board stays open and keeps your drafts, but saves nothing. The status row says why, such as `can't read the task store: Permission denied`, until the file reads again. Then the same key saves.
+
+`the task store was written by a newer tsk` means `tsk` was updated while this board was open. Copy any draft you need, then quit and open the board again.

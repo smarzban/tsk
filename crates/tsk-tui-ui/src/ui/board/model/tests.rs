@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -277,16 +277,11 @@ fn a_task_edit_save_lands_only_once_its_after_list_has() {
         .expect("number")];
     model.task_edit_save = Some(TaskEditSave {
         id,
-        title: task.title.clone(),
-        notes: task.notes.clone(),
-        scope: task.scope.clone(),
-        thread: task.thread.clone(),
-        assignee: task.assigned(),
-        base: task.base.clone(),
-        due: task.due.clone(),
-        after: after.clone(),
-        step_renames: BTreeMap::new(),
-        step_removals: BTreeSet::new(),
+        edit: crate::domain::TaskEdit {
+            title: Some(task.title.clone()),
+            after: Some(after.clone()),
+            ..Default::default()
+        },
         selected_step: None,
     });
     model.sync_from_domain(&domain);
@@ -1905,4 +1900,295 @@ fn begin_save_recovery_preserves_proxy_flag() {
         "re-entering begin_save_recovery must not turn a proxy recovery into an owner"
     );
     assert!(!model.owns_save_recovery());
+}
+
+/// Opening a task page, the project picker and each filter picker asks the disk about each
+/// project path a fixed number of times, never once per task.
+#[test]
+fn the_pickers_look_each_project_path_up_once() {
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let root = std::env::temp_dir().join(format!(
+        "tsk-picker-lookups-{}-{}",
+        std::process::id(),
+        SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    let projects: Vec<String> = ["live-a", "live-b", "filed-a", "filed-b"]
+        .iter()
+        .map(|name| {
+            let path = root.join(name);
+            std::fs::create_dir_all(&path).expect("project directory");
+            path.to_string_lossy().into_owned()
+        })
+        .collect();
+    let mut domain = DomainState::new();
+    for index in 0..120 {
+        let path = projects[index % projects.len()].clone();
+        domain
+            .create(
+                format!("task {index}"),
+                None,
+                TaskScope::Project { path },
+                ProvenanceOrigin::Manual,
+                None,
+            )
+            .expect("create");
+    }
+    for filed in &projects[2..] {
+        domain.archive_project(filed).expect("archive");
+    }
+    let lookups = |what: &str, open: &mut dyn FnMut()| {
+        let before = crate::scope::disk_lookups();
+        open();
+        let asked = crate::scope::disk_lookups() - before;
+        assert!(asked <= 24, "{what}: {asked} lookups for 120 tasks");
+    };
+
+    let mut model = BoardModel::from_domain(&domain, Some(PathBuf::from(&projects[0])));
+    lookups("project options", &mut || {
+        assert_eq!(
+            model.project_options().len(),
+            3,
+            "home and two live projects"
+        );
+    });
+    lookups("desk filter", &mut || {
+        model.open_desk_filter_picker(FilterTab::Projects)
+    });
+    model.board_location = BoardLocation::Projects;
+    lookups("projects view", &mut || model.open_projects_view_picker());
+    model.board_location = BoardLocation::Project(PathBuf::from(&projects[0]));
+    lookups("project filter", &mut || model.open_thread_filter_picker());
+    // The highlight on the last of many projects: each path once, not once per row above it.
+    let many: Vec<PathBuf> = (0..30).map(|n| root.join(format!("many-{n}"))).collect();
+    let mut crowded = DomainState::new();
+    for path in &many {
+        std::fs::create_dir_all(path).expect("project directory");
+        let scope = TaskScope::Project {
+            path: path.to_string_lossy().into_owned(),
+        };
+        crowded
+            .create("task", None, scope, ProvenanceOrigin::Manual, None)
+            .expect("create");
+    }
+    let mut picker = BoardModel::from_domain(&crowded, None);
+    crate::ui::board::apply_intent(
+        &mut crowded,
+        &mut picker,
+        BoardIntent::OpenProjectSelector,
+        None,
+    )
+    .expect("picker");
+    let last = picker.project_options().len() - 1;
+    picker.ui.project_picker_mut().expect("picker").selected = last;
+    let before = crate::scope::disk_lookups();
+    picker.refresh_project_picker();
+    let asked = crate::scope::disk_lookups() - before;
+    assert!(asked <= 3 * many.len(), "{asked} lookups for 30 projects");
+    assert_eq!(picker.ui.project_picker().expect("picker").selected, last);
+
+    let task = domain.tasks()[0].clone();
+    lookups("task page", &mut || {
+        let form = BoardForm::task(
+            &task,
+            None,
+            domain.tasks(),
+            CaptureField::Title,
+            &domain.archived_projects(),
+            &[],
+        );
+        assert_eq!(
+            form.scope_options.len(),
+            3,
+            "two live projects and the desk"
+        );
+    });
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// A task's page mid-edit, beside two other tasks, its board and its domain.
+fn page_mid_edit() -> (DomainState, BoardModel, Uuid) {
+    let mut domain = DomainState::new();
+    let ids: Vec<Uuid> = ["the page", "second", "third"]
+        .iter()
+        .map(|title| {
+            domain
+                .create(
+                    *title,
+                    None,
+                    TaskScope::Project {
+                        path: "/w/first".into(),
+                    },
+                    ProvenanceOrigin::Manual,
+                    None,
+                )
+                .expect("create")
+        })
+        .collect();
+    domain.assign_numbers_for_persistence();
+    let mut model = BoardModel::from_domain(&domain, Some(PathBuf::from("/w/first")));
+    model.agent_names = vec!["builder".into(), "reviewer".into()];
+    assert!(model.select_row(ids[0]), "the task is listed");
+    for intent in [BoardIntent::OpenTaskPage, BoardIntent::BeginEditTitle] {
+        crate::ui::board::apply_intent(&mut domain, &mut model, intent, None).expect("edit");
+    }
+    assert_eq!(
+        model.form.as_ref().and_then(BoardForm::task_id),
+        Some(ids[0])
+    );
+    (domain, model, ids[0])
+}
+
+/// Every field picked or typed in one line is guarded like title and notes: changed on both
+/// sides it is refused by name, with their value stored and yours in the draft.
+#[test]
+fn every_field_changed_on_both_sides_is_refused_by_name() {
+    use crate::domain::{Assignee, TaskEdit};
+    use crate::ui::edit::seeded_draft;
+    type Mine = fn(&mut BoardForm);
+    let project = |path: &str| TaskScope::Project { path: path.into() };
+    let fields: Vec<(&str, CaptureField, Mine, TaskEdit)> = vec![
+        (
+            "project",
+            CaptureField::Scope,
+            |form| form.scope = TaskScope::Global,
+            TaskEdit {
+                scope: Some(project("/w/theirs")),
+                ..TaskEdit::default()
+            },
+        ),
+        (
+            "thread",
+            CaptureField::Thread,
+            |form| form.thread = seeded_draft("mine"),
+            TaskEdit {
+                thread: Some(Some("theirs".into())),
+                ..TaskEdit::default()
+            },
+        ),
+        (
+            "assignee",
+            CaptureField::Assignee,
+            |form| form.assignee = Some(Assignee::person("me")),
+            TaskEdit {
+                assignee: Some(Some(Assignee::person("them"))),
+                ..TaskEdit::default()
+            },
+        ),
+        (
+            "base",
+            CaptureField::Base,
+            |form| form.base = Some("mine".into()),
+            TaskEdit {
+                base: Some(Some("theirs".into())),
+                ..TaskEdit::default()
+            },
+        ),
+        (
+            "due",
+            CaptureField::Due,
+            |form| form.due = seeded_draft("2026-12-01"),
+            TaskEdit {
+                due: Some(Some("2026-11-30".into())),
+                ..TaskEdit::default()
+            },
+        ),
+        (
+            "after",
+            CaptureField::After,
+            |form| form.after = vec![2],
+            TaskEdit {
+                after: Some(vec![3]),
+                ..TaskEdit::default()
+            },
+        ),
+    ];
+    for (name, field, mine, theirs) in fields {
+        for noticed in [false, true] {
+            let (mut domain, mut model, id) = page_mid_edit();
+            mine(model.form.as_mut().expect("form"));
+            domain.edit_task(id, &theirs).expect("their edit");
+            if noticed {
+                model.sync_from_domain(&domain);
+            }
+            let stored = domain.get(id).expect("task").clone();
+            let outcome = crate::ui::board::apply_intent(
+                &mut domain,
+                &mut model,
+                BoardIntent::ConfirmEdit,
+                None,
+            );
+            assert_eq!(outcome, Ok(crate::ui::board::IntentOutcome::None), "{name}");
+            let message = model.message().unwrap_or_default().to_string();
+            assert!(
+                message.starts_with(&format!("{name} changed elsewhere")),
+                "{name}, noticed: {noticed}: {message}"
+            );
+            assert_eq!(
+                domain.get(id).expect("task"),
+                &stored,
+                "{name}: theirs stays"
+            );
+            let form = model.form.as_ref().expect("form");
+            assert!(
+                form.field_differs(field, &stored),
+                "{name}: the draft stays"
+            );
+        }
+    }
+}
+
+/// An open list keeps its highlight when another writer changes the field under it, so Enter
+/// picks the row that was highlighted.
+#[test]
+fn an_open_dropdown_keeps_its_highlight_when_the_field_changes_elsewhere() {
+    use crate::domain::{Assignee, TaskEdit};
+    let theirs = [
+        (
+            CaptureField::Assignee,
+            TaskEdit {
+                assignee: Some(Some(Assignee::agent("reviewer"))),
+                ..TaskEdit::default()
+            },
+        ),
+        (
+            CaptureField::Scope,
+            TaskEdit {
+                scope: Some(TaskScope::Project {
+                    path: "/w/theirs".into(),
+                }),
+                ..TaskEdit::default()
+            },
+        ),
+    ];
+    for (field, theirs) in theirs {
+        let (mut domain, mut model, id) = page_mid_edit();
+        let apply = |domain: &mut DomainState, model: &mut BoardModel, intent| {
+            crate::ui::board::apply_intent(domain, model, intent, None).expect("intent");
+        };
+        apply(
+            &mut domain,
+            &mut model,
+            BoardIntent::OpenFormDropdown(field),
+        );
+        apply(&mut domain, &mut model, BoardIntent::FormDropdownNext);
+        let highlighted = |model: &BoardModel| {
+            let form = model.form.as_ref().expect("form");
+            (form.assignee_selected, form.scope_selected)
+        };
+        let before = highlighted(&model);
+        let form = model.form.as_ref().expect("form");
+        let (assignee, scope) = (
+            form.assignee_options[before.0].clone(),
+            form.scope_options[before.1].clone(),
+        );
+        domain.edit_task(id, &theirs).expect("their edit");
+        model.sync_from_domain(&domain);
+        assert_eq!(highlighted(&model), before, "{field:?}");
+        apply(&mut domain, &mut model, BoardIntent::ConfirmFormDropdown);
+        let form = model.form.as_ref().expect("form");
+        match field {
+            CaptureField::Assignee => assert_eq!(form.assignee, assignee),
+            _ => assert_eq!(form.scope, scope),
+        }
+    }
 }

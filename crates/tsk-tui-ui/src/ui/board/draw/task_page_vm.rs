@@ -175,7 +175,9 @@ pub(super) fn build_task_page_overlay<'a>(
             refusal: None,
             above_rows: Vec::new(),
             cursor_row_offset: 0,
-            message,
+            // The input sits where the status row was: with no refusal of its own, the row above
+            // it carries the board's message.
+            message: message.or_else(|| model.message()),
         }
     });
     // A notes edit always keeps one row: the layout reserves it (the section caps

@@ -6,7 +6,7 @@ use uuid::Uuid;
 
 use crate::context::InvocationSnapshot;
 use crate::domain::{
-    normalize_thread, thread_refusal_message, DomainError, DomainState, ThreadError,
+    normalize_thread, thread_refusal_message, DomainError, DomainState, Task, TaskEdit, ThreadError,
 };
 use crate::ui::capture::{CaptureField, TITLE_REQUIRED_MESSAGE};
 use crate::ui::edit::{flatten_line_breaks, EditBuffer};
@@ -870,132 +870,290 @@ pub(super) fn refuse_form_due(model: &mut BoardModel, message: String) {
     }
 }
 
+/// The task as a page save would leave it, and what stands in the way.
+struct PageSave {
+    edit: TaskEdit,
+    /// What the user and another writer both changed, by the name the page gives it.
+    conflicts: Vec<&'static str>,
+    /// Steps the user renamed and another writer removed.
+    removed_steps: Vec<Uuid>,
+}
+
+/// Work out what the page changes on `now`, the task as it is stored: the fields whose draft
+/// differs from the value the page showed when the user changed it (`seen`). `Err` when the
+/// thread or the due day is not one; its editor says why.
+fn page_save(form: &BoardForm, seen: &Task, now: &Task) -> Result<PageSave, PageSaveRefusal> {
+    let mut conflicts = Vec::new();
+    let title = form.field_differs(CaptureField::Title, seen).then(|| {
+        let title = form.title.value().trim().to_string();
+        changed(title, &seen.title, &now.title, "title", &mut conflicts)
+    });
+    let notes = form.field_differs(CaptureField::Notes, seen).then(|| {
+        let notes = form.notes.value();
+        let notes = (!notes.trim().is_empty()).then(|| notes.to_string());
+        changed(notes, &seen.notes, &now.notes, "notes", &mut conflicts)
+    });
+    let scope = form.scope.clone();
+    let scope = changed(scope, &seen.scope, &now.scope, "project", &mut conflicts);
+    let thread = if form.field_differs(CaptureField::Thread, seen) {
+        let thread = normalize_optional_thread(form.thread.value())
+            .map_err(|error| PageSaveRefusal::Thread(thread_refusal_message(error)))?;
+        changed(thread, &seen.thread, &now.thread, "thread", &mut conflicts)
+    } else {
+        None
+    };
+    let assignee = form.assignee.clone();
+    let assignee = changed(
+        assignee,
+        &seen.assigned(),
+        &now.assigned(),
+        "assignee",
+        &mut conflicts,
+    );
+    let base = changed(
+        form.base.clone(),
+        &seen.base,
+        &now.base,
+        "base",
+        &mut conflicts,
+    );
+    let due = if form.field_differs(CaptureField::Due, seen) {
+        let due = form_due(form.due.value()).map_err(PageSaveRefusal::Due)?;
+        changed(due, &seen.due, &now.due, "due", &mut conflicts)
+    } else {
+        None
+    };
+    // The list as the domain keeps it, so the landing check compares like with like.
+    let after = changed(
+        crate::domain::dedupe_after(&form.after),
+        &seen.after,
+        &now.after,
+        "after",
+        &mut conflicts,
+    );
+
+    let text_in = |task: &Task, id: Uuid| {
+        let step = task.steps.iter().find(|step| step.id == id);
+        step.map(|step| step.text.clone())
+    };
+    // One line on the status row, however many steps.
+    let mut step_conflicts = Vec::new();
+    let mut removed_steps = Vec::new();
+    let mut step_renames = Vec::new();
+    for (id, draft) in &form.steps.drafts {
+        if form.steps.removals.contains(id) {
+            continue;
+        }
+        let Some(current) = text_in(now, *id) else {
+            removed_steps.push(*id);
+            continue;
+        };
+        let text = draft.value().trim().to_string();
+        let before = text_in(seen, *id).unwrap_or_else(|| current.clone());
+        if let Some(text) = changed(text, &before, &current, "a step", &mut step_conflicts) {
+            step_renames.push((*id, text));
+        }
+    }
+    let mut step_removals = Vec::new();
+    for id in &form.steps.removals {
+        // One already gone needs no removing.
+        if let Some(current) = text_in(now, *id) {
+            if text_in(seen, *id).is_some_and(|before| before != current) {
+                step_conflicts.push("a step");
+            }
+            step_removals.push(*id);
+        }
+    }
+    conflicts.extend(step_conflicts.first());
+    Ok(PageSave {
+        edit: TaskEdit {
+            title: title.flatten(),
+            notes: notes.flatten(),
+            scope,
+            thread,
+            assignee,
+            base,
+            due,
+            after,
+            step_renames,
+            step_removals,
+            ..TaskEdit::default()
+        },
+        conflicts,
+        removed_steps,
+    })
+}
+
+/// `draft` when the user changed the field and the task does not already hold it, noting a
+/// conflict under `name` when another writer changed it too.
+fn changed<T: PartialEq>(
+    draft: T,
+    seen: &T,
+    now: &T,
+    name: &'static str,
+    conflicts: &mut Vec<&'static str>,
+) -> Option<T> {
+    if draft == *seen || draft == *now {
+        return None;
+    }
+    if seen != now {
+        conflicts.push(name);
+    }
+    Some(draft)
+}
+
+/// A field the page cannot save as typed, with the words its editor shows.
+enum PageSaveRefusal {
+    Thread(String),
+    Due(String),
+}
+
+/// A rename has no step left to go on: another writer removed it. Its row is gone already.
+const RENAMED_STEP_REMOVED: &str =
+    "a step you renamed was removed elsewhere · shift+Enter saves the rest";
+
+/// Let go of the renames of `removed` steps, and of the editor on one.
+fn drop_removed_steps(model: &mut BoardModel, removed: &[Uuid]) {
+    let Some(form) = model.form.as_mut() else {
+        return;
+    };
+    for id in removed {
+        form.steps.drafts.remove(id);
+    }
+    let editing_one = form
+        .steps
+        .editor
+        .as_ref()
+        .and_then(|editor| editor.rename)
+        .is_some_and(|id| removed.contains(&id));
+    if editing_one {
+        form.steps.editor = None;
+        model.set_page(PageFocus::View);
+    }
+}
+
+/// The status row's line for fields both sides changed, and for a renamed step that went with
+/// them: its row is gone, so this is the one time it is said.
+fn conflict_message(conflicts: &[&str], renamed_step_gone: bool) -> String {
+    let fields = match conflicts {
+        [rest @ .., last] if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+        fields => fields.concat(),
+    };
+    if renamed_step_gone {
+        return format!(
+            "{fields} changed, a renamed step removed elsewhere · shift+Enter saves yours"
+        );
+    }
+    format!("{fields} changed elsewhere · shift+Enter again saves yours · esc keeps theirs")
+}
+
 pub(super) fn confirm_edit(
     domain: &mut DomainState,
     model: &mut BoardModel,
     extra_step: Option<(&str, Option<Uuid>)>,
 ) -> Result<IntentOutcome, DomainError> {
     // The task bound at open, not `model.selected_id()`: refresh may move the visible pin, but
-    // it never changes the form's immutable id or any of its three drafts.
+    // it never changes the form's immutable id or any of its drafts.
     let Some(form) = model.form.as_ref().filter(|form| form.is_task()) else {
         return Ok(IntentOutcome::None);
     };
     let id = form.task_id().expect("task form has immutable id");
-    let title = form.title.value().trim().to_string();
-    let notes = (!form.notes.value().trim().is_empty()).then(|| form.notes.value().to_string());
-    let scope = form.scope.clone();
-    let assignee = form.assignee.clone();
-    let base = form.base.clone();
-    let after = form.after.clone();
-    let thread = match normalize_optional_thread(form.thread.value()) {
-        Ok(thread) => thread,
-        Err(error) => {
+    let task = domain.get(id).ok_or(DomainError::UnknownId(id))?.clone();
+    // `DomainState::edit_task` does not reject a soft-deleted task itself. Refuse before
+    // touching the form so its bound-task and draft-recovery guarantees remain intact.
+    if task.soft_deleted {
+        return Err(DomainError::SoftDeleted(id));
+    }
+    let seen = form.task_snapshot.as_deref().unwrap_or(&task);
+    let PageSave {
+        mut edit,
+        conflicts,
+        removed_steps,
+    } = match page_save(form, seen, &task) {
+        Ok(save) => save,
+        Err(PageSaveRefusal::Thread(message)) => {
             if let Some(form) = model.form.as_mut() {
-                form.thread_refusal = Some(thread_refusal_message(error));
+                form.thread_refusal = Some(message);
             }
             return Ok(IntentOutcome::None);
         }
-    };
-    let due = match form_due(form.due.value()) {
-        Ok(due) => due,
-        Err(message) => {
+        Err(PageSaveRefusal::Due(message)) => {
             refuse_form_due(model, message);
             return Ok(IntentOutcome::None);
         }
     };
-    let step_renames = form
-        .steps
-        .drafts
-        .iter()
-        .filter(|(step_id, _)| !form.steps.removals.contains(step_id))
-        .map(|(step_id, draft)| (*step_id, draft.value().trim().to_string()))
-        .collect::<std::collections::BTreeMap<_, _>>();
-    let step_removals = form.steps.removals.clone();
-    let task = domain.get(id).ok_or(DomainError::UnknownId(id))?.clone();
     // An existing step emptied in this session is refused the way a new empty step is: on
     // its own row, with its editor open, never by a status-row message beside a blank row.
     let emptied = task.steps.iter().enumerate().find(|(_, step)| {
-        step_renames
-            .get(&step.id)
-            .is_some_and(|text| text.is_empty())
+        edit.step_renames
+            .iter()
+            .any(|(step_id, text)| *step_id == step.id && text.is_empty())
     });
     if let Some((index, step)) = emptied {
         refuse_empty_step_rename(model, index, step.id);
         return Ok(IntentOutcome::None);
     }
-    let selected_step = form
-        .steps
-        .cursor
+    if !removed_steps.is_empty() {
+        drop_removed_steps(model, &removed_steps);
+        if conflicts.is_empty() {
+            model.set_message(RENAMED_STEP_REMOVED);
+            return Ok(IntentOutcome::None);
+        }
+    }
+    // Both sides changed one field: neither is dropped. The page stays as it is.
+    if !conflicts.is_empty() {
+        model.set_message(conflict_message(&conflicts, !removed_steps.is_empty()));
+        // The user has seen it said: saving again puts their version over the one stored now.
+        // A change after this one is a new conflict.
+        if let Some(form) = model.form.as_mut() {
+            form.start_from(&task);
+        }
+        return Ok(IntentOutcome::None);
+    }
+    let selected_step = model
+        .form
+        .as_ref()
+        .and_then(|form| form.steps.cursor)
         .and_then(|source_index| task.steps.get(source_index))
         .map(|step| step.id);
-    // `DomainState::edit` does not reject a soft-deleted task itself. Refuse before touching
-    // the form so's bound-task and draft-recovery guarantees remain intact.
-    if task.soft_deleted {
-        return Err(DomainError::SoftDeleted(id));
-    }
-    if let Some(branch) = base
-        .as_deref()
-        .filter(|_| base != task.base || scope != task.scope)
-    {
-        if let Err(message) = crate::git_base::validate_task_base(&scope, branch, false) {
-            model.set_message(message);
-            return Ok(IntentOutcome::None);
+    // Only a change to the base or the project makes the pair worth checking, as they will be
+    // saved together.
+    if edit.base.is_some() || edit.scope.is_some() {
+        let scope = edit.scope.as_ref().unwrap_or(&task.scope);
+        if let Some(branch) = edit.base.as_ref().unwrap_or(&task.base) {
+            if let Err(message) = crate::git_base::validate_task_base(scope, branch, false) {
+                model.set_message(message);
+                return Ok(IntentOutcome::None);
+            }
         }
     }
 
     // Refused before anything changes: the draft stays for another choice.
-    if after != task.after {
-        if let Err(error) = domain.check_after(id, &after) {
+    if let Some(after) = &edit.after {
+        if let Err(error) = domain.check_after(id, after) {
             model.set_message(error.to_string());
             return Ok(IntentOutcome::None);
         }
     }
 
+    if let Some((text, insert_after)) = extra_step {
+        edit.step_adds.push(text.trim().to_string());
+        edit.step_adds_after = insert_after;
+    }
     // The full page session changes under one revision, then the app persists exactly once.
     // A chained `edit` plus `rename_step` sequence would advance the merge base after each
     // draft and make the store correctly refuse the later revision as a conflicting writer.
-    let step_rename_list = step_renames
-        .iter()
-        .map(|(step_id, text)| (*step_id, text.clone()))
-        .collect::<Vec<_>>();
-    let extra_steps = extra_step
-        .map(|(text, _)| vec![text.trim().to_string()])
-        .unwrap_or_default();
-    let extra_after = extra_step.and_then(|(_, insert_after)| insert_after);
-    // Only the steps part of the save is undoable.
-    domain.with_steps_undo(id, |domain| {
-        domain.edit_with_step_changes_and_base(
-            id,
-            &title,
-            notes.clone(),
-            scope.clone(),
-            thread.clone(),
-            assignee.clone(),
-            base.clone(),
-            &step_rename_list,
-            &step_removals.iter().copied().collect::<Vec<_>>(),
-            &extra_steps,
-            extra_after,
-        )?;
-        domain.stage_after_in_edit(id, &after)?;
-        domain.stage_due_in_edit(id, due.clone())
-    })?;
+    // A session that changed nothing records nothing, and still closes once its save returns.
+    if !edit.is_empty() {
+        // Only the steps part of the save is undoable.
+        domain.with_steps_undo(id, |domain| domain.edit_task(id, &edit))?;
+    }
 
     // Retain the complete form and mode until the persistence boundary confirms this exact
     // task-session save. A failed save can then Retry or Cancel without orphaning drafts.
     model.task_edit_save = Some(TaskEditSave {
         id,
-        title,
-        notes,
-        scope,
-        thread,
-        assignee,
-        base,
-        due,
-        // The list as the domain keeps it, so the landing check compares like with like.
-        after: crate::domain::dedupe_after(&after),
-        step_renames,
-        step_removals,
+        edit,
         selected_step,
     });
     Ok(IntentOutcome::Persist)

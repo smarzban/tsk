@@ -23,8 +23,7 @@ use crate::ui::tier;
 
 use super::commands::CommandSurface;
 use super::model::{
-    project_option_label, project_scope_option_label, BoardForm, BoardInputMode, BoardModel,
-    PickerTab, ProjectScopeOption, ProjectsView,
+    project_option_label, BoardForm, BoardInputMode, BoardModel, PickerTab, ProjectsView,
 };
 
 use self::cards_vm::{block_card_overlay, home_dir, launch_overlay, row_reply_paint};
@@ -53,7 +52,7 @@ pub(super) fn board_surface(model: &BoardModel) -> BoardSurface {
 /// recovery banner via message) are layered lightly on top where session mode requires it.
 pub fn draw_board(frame: &mut Frame, model: &BoardModel) -> render::QueueHitMap {
     let hits = draw_board_impl(frame, model);
-    if let Some(selection) = model.text_selection() {
+    if let Some(selection) = model.selection_on(&hits) {
         crate::ui::text_select::paint_selection(frame, &selection, &hits.copyable);
     }
     hits
@@ -136,25 +135,7 @@ impl OverlayPayloads {
                 Vec::new()
             };
         let scope_options: Vec<String> = if model.popup() == BoardPopup::ProjectPicker {
-            let names = model.project_names();
-            let labels = match model.picker_tab() {
-                Some(PickerTab::Archived) => model
-                    .archived_project_options()
-                    .iter()
-                    .map(|path| {
-                        project_scope_option_label(
-                            &ProjectScopeOption::Project(path.clone()),
-                            &names,
-                        )
-                    })
-                    .collect(),
-                _ => model
-                    .project_options()
-                    .iter()
-                    .map(|option| project_scope_option_label(option, &names))
-                    .collect(),
-            };
-            labels
+            model.project_picker_labels()
         } else if model.input_mode() == BoardInputMode::FormDropdown {
             match model.form.as_ref().map(|form| form.focus) {
                 Some(CaptureField::Scope) => model
@@ -227,7 +208,10 @@ impl OverlayPayloads {
             .picker_tab()
             .map(|tab| render::PickerTabsPaint::Project {
                 archived_active: tab == PickerTab::Archived,
-                archived_count: model.archived_project_options().len(),
+                archived_count: model
+                    .ui
+                    .project_picker()
+                    .map_or(0, |picker| picker.archived.len()),
                 sort: model.project_sort().label(),
             });
         Self {

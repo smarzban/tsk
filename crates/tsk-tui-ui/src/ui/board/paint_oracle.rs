@@ -13,6 +13,7 @@ use crate::domain::{
 };
 use crate::ui::input::BoardIntent;
 use crate::ui::render::{with_full_list_build, QueueHitMap};
+use crate::ui::tier::WideStage;
 
 use super::{apply_intent, draw_board, BoardModel};
 
@@ -319,12 +320,33 @@ fn one_paint_settles_every_surface() {
     }
 }
 
+/// A wide board whose task column is closed paints no page, so it builds none, however the
+/// selection moves.
+#[test]
+fn a_closed_task_column_builds_no_page() {
+    let mut domain = oracle_domain(40);
+    let mut model = BoardModel::from_domain(&domain, Some(PathBuf::from(REPO)));
+    model.set_clock(Some(std::time::SystemTime::now()));
+    assert_eq!(model.wide_stage(), WideStage::FullBoard);
+    for _ in 0..5 {
+        paint(&model, 140, 40);
+        let _ = apply_intent(&mut domain, &mut model, BoardIntent::SelectNext, None);
+    }
+    assert!(model.selected_id().is_some());
+    assert_eq!(model.preview_form_builds(), 0);
+    // Opening the column paints the selection at once.
+    model.wide_stage = WideStage::Split;
+    paint(&model, 140, 40);
+    assert_eq!(model.preview_form_builds(), 1);
+}
+
 /// The wide split previews the selected task from a page built once per snapshot and task.
 #[test]
 fn the_wide_preview_builds_its_page_once_per_task() {
     let mut domain = oracle_domain(40);
     let mut model = BoardModel::from_domain(&domain, Some(PathBuf::from(REPO)));
     model.set_clock(Some(std::time::SystemTime::now()));
+    model.wide_stage = WideStage::Split;
     let (first, _) = paint(&model, 140, 40);
     let built = model.preview_form_builds();
     assert!(built >= 1, "the split previews the selection");

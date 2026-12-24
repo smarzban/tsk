@@ -440,15 +440,25 @@ pub(super) fn apply_list_pickers(
         BoardIntent::ConfirmListPicker
             if model.list_picker_kind() == Some(crate::ui::board::ListPickerKind::After) =>
         {
-            let Some(after) = model.after_picker_choice() else {
-                return Ok(ArmResult::Handled(IntentOutcome::None));
-            };
             let Some(target) = model
                 .ui
                 .picker_state()
                 .and_then(|picker| picker.after_target.clone())
             else {
                 return Ok(ArmResult::Handled(IntentOutcome::None));
+            };
+            let after = match target.ids.as_slice() {
+                [id] if !target.edit_draft => domain
+                    .get(*id)
+                    .map(|task| target.applied_to(&task.after))
+                    .unwrap_or_default(),
+                // Several tasks take one list, whatever each had.
+                [_, _, ..] => target.pinned.clone(),
+                _ => model
+                    .form
+                    .as_ref()
+                    .map(|form| target.applied_to(&form.after))
+                    .unwrap_or_else(|| target.pinned.clone()),
             };
             // A refusal (a loop, or a task done meanwhile) keeps the picker open.
             let checked = match target.ids.as_slice() {
@@ -478,7 +488,6 @@ pub(super) fn apply_list_pickers(
             if !changed {
                 return Ok(ArmResult::Handled(IntentOutcome::None));
             }
-            model.pending_form_after_sync = Some(target.ids.clone());
             let subject = match target.ids.as_slice() {
                 [id] => domain
                     .get(*id)
@@ -611,7 +620,6 @@ pub(super) fn apply_list_pickers(
             if !changed {
                 return Ok(ArmResult::Handled(IntentOutcome::None));
             }
-            model.pending_form_base_sync = Some(target.ids.clone());
             let subject = match target.ids.as_slice() {
                 [id] => domain
                     .get(*id)
@@ -654,7 +662,6 @@ pub(super) fn apply_list_pickers(
             if !changed {
                 return Ok(ArmResult::Handled(IntentOutcome::None));
             }
-            model.pending_form_assignee_sync = Some(target.ids.clone());
             // Every task already had the name: the assignment only put it back on the list.
             if let Some(UndoEntry::ShowAssignee { name }) = domain.last_undo() {
                 model.set_message(format!(

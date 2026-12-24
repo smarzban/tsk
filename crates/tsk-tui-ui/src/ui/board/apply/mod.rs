@@ -514,7 +514,6 @@ fn undo_project_title_in_picker(
         Err(error) => return Err(error),
     }
     model.sync_from_domain(domain);
-    model.refresh_project_picker();
     if let Some(note) = note {
         model.set_message(note.message(domain));
     }

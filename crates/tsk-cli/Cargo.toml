@@ -16,6 +16,7 @@ uuid.workspace = true
 
 [dev-dependencies]
 base64.workspace = true
+tsk-domain = { workspace = true, features = ["test-support"] }
 tsk-store = { workspace = true, features = ["test-support"] }
 
 [target.'cfg(unix)'.dependencies]

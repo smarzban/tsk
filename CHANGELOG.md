@@ -27,6 +27,8 @@ first added in the same Unreleased section is not an entry: edit that entry inst
 - The default dispatch prompt and the reviewer prompt hold every command the agent needs, with no `tsk guide` call ([prompt](https://gettsk.sh/docs/storage/#prompt-and-placeholders)).
 - `tsk guide refine` and `tsk guide dispatch` hold the details of those jobs, and the agent skill keeps their rules ([guide](https://gettsk.sh/docs/cli/#guide)).
 - `tsk update` on a Homebrew copy also names the command that updates the agent skills.
+- An open task page shows changes made elsewhere as they land, in every field you have not changed.
+- `tsk list` and the board's pickers are faster when projects are archived or titled.
 
 ### Fixed
 
@@ -46,6 +48,12 @@ first added in the same Unreleased section is not an entry: edit that entry inst
 - `--artifact` on a block or review leaves `ctrl+u` and your last delete alone ([block](https://gettsk.sh/docs/cli/#block)).
 - Other `tsk` commands keep running while a done asks Herdr or Rex about the tasks it starts.
 - The `tsk-coordinator` skill waits on the name builders hand back to, so a project's `review_on` wakes it.
+- Saving a task page keeps what others changed in fields you did not touch, and refuses a field you both changed ([how](https://gettsk.sh/docs/task-page/#when-someone-else-changes-the-task)).
+- The board stays open with your drafts when `tsk.json` cannot be read, and says why ([unreadable store](https://gettsk.sh/docs/board/#when-the-store-cannot-be-read)).
+- The task picker keeps prerequisites that others added to the task while it was open ([task picker](https://gettsk.sh/docs/board/#task-picker)).
+- The project picker's keys act on the highlighted project, also when a project is added or archived elsewhere meanwhile.
+- Dragging over text copies repeated lines, wide letters, and accents as shown, and only the column you drag in on a wide board.
+- Status messages also show while the Due or Thread editor is open.
 - An unknown status word lists the valid ones, and `tsk add` with neither a title nor a plan says a title is required.
 
 ## v0.15.0

@@ -1,10 +1,11 @@
 use crate::domain::DomainState;
 use crate::ui::board::{BoardInputMode, BoardModel};
-use crate::ui::text_select::{copy_to_clipboard, selection_text};
+use crate::ui::render::QueueHitMap;
+use crate::ui::text_select::{copy_to_clipboard, DragAutoScrollState, DragSelectGesture};
 use ratatui_core::layout::{Position, Rect};
 use std::time::Duration;
 
-/// Copy a finished drag selection from the last painted frame to the clipboard.
+/// Copy a finished drag selection from the painted frames to the clipboard.
 ///
 /// Only cells the painters declared copyable are taken, so scrollbars, borders,
 /// and other chrome never reach the clipboard. A selection with no text (a bare
@@ -12,26 +13,16 @@ use std::time::Duration;
 /// ephemeral status that clears itself; the highlight drops so it does not stick.
 pub(in crate::app) fn copy_drag_selection(
     model: &mut BoardModel,
-    frame_rows: &[String],
-    copyable: &[Rect],
-    captured_before: &[String],
-    captured_after: &[String],
-    origin: Option<&str>,
+    gesture: &DragSelectGesture,
+    hits: &QueueHitMap,
     clipboard: &mut dyn FnMut(&str) -> bool,
 ) {
-    let Some(selection) = model.text_selection() else {
+    let Some(ends) = model.selection_ends(hits) else {
         return;
     };
-    let live = selection_text(frame_rows, copyable, &selection);
-    let from_origin = selection.anchor.y <= selection.head.y;
-    let Some(text) = crate::ui::text_select::compose_selection_copy(
-        captured_before,
-        live,
-        captured_after,
-        origin,
-        from_origin,
-    ) else {
-        model.clear_text_selection();
+    let text = gesture.copied_text(ends, hits);
+    model.clear_text_selection();
+    let Some(text) = text else {
         return;
     };
     if clipboard(&text) {
@@ -39,7 +30,6 @@ pub(in crate::app) fn copy_drag_selection(
     } else {
         model.set_ephemeral_message("copy failed", Duration::from_secs(2));
     }
-    model.clear_text_selection();
 }
 
 pub(in crate::app) fn clamp_position_to_area(position: Position, area: Rect) -> Position {
@@ -87,14 +77,12 @@ pub fn drag_content_area(model: &BoardModel, area: Rect) -> Rect {
     }
 }
 
-/// One idle tick of edge auto-scroll while a text drag sits near the content edge.
+/// One idle tick of edge auto-scroll while a text drag sits near the content edge. The rows it
+/// scrolls away were kept when they were painted ([`DragSelectGesture::record_frame`]).
 pub fn tick_drag_autoscroll(
     model: &mut BoardModel,
-    gesture: &mut crate::ui::text_select::DragSelectGesture,
-    auto: crate::ui::text_select::DragAutoScrollState,
-    frame_rows: &[String],
-    copyable: &[Rect],
-    content: Rect,
+    gesture: &DragSelectGesture,
+    auto: DragAutoScrollState,
 ) {
     let delta = match model.input_focused_surface() {
         crate::ui::tier::FocusedSurface::Task
@@ -118,19 +106,9 @@ pub fn tick_drag_autoscroll(
     if delta == 0 {
         return;
     }
-    if let Some(selection) = model.text_selection() {
-        gesture.capture_leaving_rows(
-            frame_rows,
-            copyable,
-            selection,
-            content,
-            auto.direction,
-            delta,
-        );
-    }
     if let Some(y) = gesture.last_drag_row() {
         let x = model.text_selection().map(|s| s.head.x).unwrap_or(0);
-        model.recompute_text_selection_head(ratatui_core::layout::Position::new(x, y));
+        model.recompute_text_selection_head(Position::new(x, y));
     }
 }
 

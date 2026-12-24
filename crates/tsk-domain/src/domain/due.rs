@@ -58,7 +58,7 @@ pub fn parse_due(text: &str) -> Result<String, DueError> {
 }
 
 /// A due day as stored: `None` stays `None`, and a day is checked and padded.
-fn stored_due(due: Option<String>) -> Result<Option<String>, DomainError> {
+pub(super) fn stored_due(due: Option<String>) -> Result<Option<String>, DomainError> {
     due.as_deref()
         .map(parse_due)
         .transpose()
@@ -114,41 +114,17 @@ impl DomainState {
         );
         Ok(true)
     }
-
-    /// Stage a due day inside a task-page save that already recorded its `edited` event: the
-    /// day joins that event's fields, so one save stays one revision. A malformed day is
-    /// refused before anything changes.
-    pub fn stage_due_in_edit(&mut self, id: Uuid, due: Option<String>) -> Result<(), DomainError> {
-        let due = stored_due(due)?;
-        let task = self.task_mut(id)?;
-        if task.due == due {
-            return Ok(());
-        }
-        task.due = due;
-        if let Some(detail) = task
-            .history
-            .iter_mut()
-            .rev()
-            .find(|event| event.kind == TaskEventKind::Edited)
-            .and_then(|event| event.detail.as_mut())
-        {
-            if !detail.fields.contains(&EditedField::Due) {
-                detail.fields.push(EditedField::Due);
-            }
-        }
-        Ok(())
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::{ProvenanceOrigin, TaskScope};
+    use crate::domain::{ProvenanceOrigin, TaskEdit, TaskScope};
 
-    /// A staged day joins the save's `edited` event and pushes no undo entry; a day that does
-    /// not exist is refused before anything changes.
+    /// A page save's day joins its `edited` event and pushes no undo entry; a day that does not
+    /// exist is refused before anything changes.
     #[test]
-    fn a_staged_due_day_joins_the_edited_event_and_is_not_undoable() {
+    fn a_page_saves_due_day_joins_the_edited_event_and_is_not_undoable() {
         let mut state = DomainState::new();
         let id = state
             .create(
@@ -160,17 +136,18 @@ mod tests {
             )
             .expect("create");
         let depth = state.undo_len();
-        // The save's own edit names only the title; staging the day adds Due to it.
-        state
-            .edit(id, "Renamed", None, TaskScope::Global, None)
-            .expect("edit title");
         let events = state.get(id).expect("task").history.len();
+        let dated = |title: &str, day: &str| TaskEdit {
+            title: Some(title.into()),
+            due: Some(Some(day.into())),
+            ..TaskEdit::default()
+        };
         state
-            .stage_due_in_edit(id, Some("2026-11-30".into()))
-            .expect("stage");
+            .edit_task(id, &dated("Renamed", "2026-11-30"))
+            .expect("edit");
         let task = state.get(id).expect("task");
         assert_eq!(task.due.as_deref(), Some("2026-11-30"));
-        assert_eq!(task.history.len(), events, "no event of its own");
+        assert_eq!(task.history.len(), events + 1, "one event for the save");
         assert_eq!(
             task.history
                 .last()
@@ -180,8 +157,9 @@ mod tests {
         );
         assert_eq!(state.undo_len(), depth);
         assert!(matches!(
-            state.stage_due_in_edit(id, Some("2026-13-01".into())),
+            state.edit_task(id, &dated("Again", "2026-13-01")),
             Err(DomainError::InvalidDue(DueError::NoSuchDay))
         ));
+        assert_eq!(state.get(id).expect("task").title, "Renamed");
     }
 }

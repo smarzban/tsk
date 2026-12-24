@@ -73,13 +73,26 @@ In view mode, three fields save at once:
 
 ## Save and cancel
 
-- `shift+Enter` saves the whole edit: title, notes, scope, thread, assignee, base, due, after, and staged step renames and removals.
+- `shift+Enter` saves every field you changed, with staged step renames and removals, in one save.
 - A day that does not exist, such as `2026-02-30`, refuses the save. The Due editor opens with the reason, and the rest of the edit stays.
 - `Esc` cancels the field you are in. A second `Esc` cancels the rest of the edit and restores staged step removals.
 - New steps and step moves save at once, so cancelling does not undo them.
 - The base is checked only when you change it or the project, so a deleted branch never blocks other edits.
 - Save or cancel before you open another task.
-- If another writer deleted the task, saving refuses. If a save fails, [retry or cancel](/docs/board/#save-failures).
+- If a save fails, [retry or cancel](/docs/board/#save-failures).
+
+### When someone else changes the task
+
+An agent, another board, or a command can change a task while its page is open. Fields you have not changed show the new values at once. What you typed stays.
+
+| Meanwhile, they | `shift+Enter` |
+| --- | --- |
+| Changed other fields | Saves yours and keeps theirs |
+| Changed the same field, or the same step | Saves nothing. Your edit stays open, and the status row names the field |
+| Removed a step you renamed | Saves nothing and says so. Press it again to save the rest |
+| Deleted the task | Refuses |
+
+After a refusal such as `notes changed elsewhere`, `shift+Enter` again saves your version. `Esc` in that field shows theirs.
 
 ## Blocked
 

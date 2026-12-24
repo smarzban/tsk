@@ -433,8 +433,6 @@ fn board_with_an_open_edit_and_a_bystander(
 /// [`apply_board_intent_with_save_recovery`] over the same intent. The only glue not exercised
 /// here is the terminal-bound event loop that calls them, which no integration test can reach.
 ///
-/// Falsified: with `ConfirmEdit` removed from `board_intent_needs_fresh_state` and nothing else
-/// changed, this fails on the refusal assertion below rather than compiling out.
 #[test]
 fn a_persisted_cross_actor_soft_delete_refuses_the_confirm_and_keeps_the_draft() {
     let (_guard, store, mut domain, mut model, alpha, bravo, draft_before, cursor_before) =
@@ -469,10 +467,8 @@ fn a_persisted_cross_actor_soft_delete_refuses_the_confirm_and_keeps_the_draft()
         "a refused edit must not write the draft"
     );
     assert!(
-        !alpha_after_refusal.soft_deleted,
-        "the verdict must READ the record, not merge it: merging here would hand \
-         merge_for_save a base this board never earned and silently overwrite a concurrent \
-         same-task edit (see a_concurrent_edit_to_the_bound_task_still_reaches_the_save_conflict)"
+        alpha_after_refusal.soft_deleted,
+        "the confirm took in the other writer's delete before it was judged"
     );
     let on_disk = store.load().expect("reload after the refusal");
     assert_eq!(
@@ -536,13 +532,9 @@ fn a_restored_task_accepts_the_draft_the_deletion_refused() {
         "an explicitly restored task must stop being refused as deleted, immediately"
     );
 
-    // Then the board catches up the way it always does, through its own idle poll, and the
-    // confirm writes. The poll is what refreshes local revisions; decision 8 deliberately does
-    // not, because merging here would defeat same-task conflict detection (see
-    // `a_concurrent_edit_to_the_bound_task_still_reaches_the_save_conflict`). Without the poll
-    // this board's copy is older than the delete-and-restore round trip left on disk, and the
-    // confirm collides at `merge_for_save` exactly as it did before — pre-existing behavior
-    // this feature neither introduces nor removes.
+    // Then the board catches up through its idle poll, and the confirm writes. The confirm merges
+    // the record itself; the poll before it is the everyday order, and it must leave the open
+    // session alone.
     merge_disk_into_board(&store, &mut domain, &mut model);
     assert_eq!(
         model.edit_buffer(),
@@ -635,23 +627,11 @@ fn confirm_through_the_board_loop(
     )
 }
 
-/// The guard on the *other* half of decision 8: consulting the durable record must not become
-/// merging from it.
-///
-/// This is a regression test with a real history. The first implementation of added
-/// `ConfirmEdit` to the pre-mutation **merge** set, which reads as the natural way to "judge
-/// against fresh durable state". It also silently broke same-task conflict detection:
-/// `merge_tasks_from_disk` replaces the local task wholesale, so the `edit` that follows records
-/// a merge base taken from the disk revision, `merge_for_save` finds a base that matches, and the
-/// other actor's concurrent edit is overwritten with no conflict and no save recovery. Measured
-/// before and after: with the merge, this scenario ended `Ok(Persisted)` with the other actor's
-/// title gone; without it, the confirm does not persist and the durable title survives.
-///
-/// So the availability verdict reads the record and never merges it, and this test fails if that
-/// ever regresses — which no other test would catch, because every other assertion is
-/// equally satisfied by the broken version.
+/// The confirm takes in the stored task first, so the save's own guard sees a merge base that
+/// matches the disk and would let the draft through. The page is what notices that another
+/// writer changed the same field since it was opened: it refuses, and both versions survive.
 #[test]
-fn a_concurrent_edit_to_the_bound_task_still_reaches_the_save_conflict() {
+fn a_concurrent_edit_to_the_same_field_refuses_the_confirm_and_keeps_both() {
     let (_guard, store, mut domain, mut model, alpha, _bravo, draft_before, _cursor) =
         board_with_an_open_edit_and_a_bystander("concurrent-same-task-edit");
 
@@ -680,24 +660,72 @@ fn a_concurrent_edit_to_the_bound_task_still_reaches_the_save_conflict() {
         .expect("second actor persists its edit");
 
     let outcome = confirm_through_the_board_loop(&store, &mut domain, &mut model);
-
-    assert_ne!(
-        outcome,
-        Ok(IntentOutcome::Persisted),
-        "a concurrent same-task edit must not be silently overwritten by this confirm"
-    );
+    assert_eq!(outcome, Ok(IntentOutcome::None), "nothing is saved");
     let on_disk = store.load().expect("reload after the confirm");
     assert_eq!(
         on_disk.get(alpha).expect("Alpha on disk").title,
-        "Alpha from the other actor",
-        "the other actor's edit must survive: the collision belongs to merge_for_save, and \
-         consulting the record must not have handed it a merge base this board never earned"
+        "Alpha from the other actor"
     );
-    assert_ne!(
-        on_disk.get(alpha).expect("Alpha on disk").title,
+    assert_eq!(model.input_mode(), BoardInputMode::EditTitle);
+    assert_eq!(
+        model.edit_buffer(),
         draft_before,
-        "this board's draft must not have landed"
+        "the draft is still there"
     );
+    let message = model.message().expect("the refusal is on the status row");
+    assert!(message.starts_with("title changed elsewhere"), "{message}");
+}
+
+/// A writer that gets in between the confirm's read and its save is caught by the save itself.
+/// Retry never puts the draft over it, however often it is pressed.
+#[test]
+fn a_write_during_the_save_is_never_overwritten_by_retry() {
+    let (_guard, store, mut domain, mut model, alpha, _bravo, draft, _cursor) =
+        board_with_an_open_edit_and_a_bystander("write-during-save");
+    let mut restorer = store.load().expect("load to restore");
+    restorer.restore(alpha).expect("restore Alpha");
+    store.reload_merge_save(&mut restorer).expect("persist it");
+
+    let baseline = store.load().expect("the confirm's read");
+    refresh_before_mutation(
+        &BoardIntent::ConfirmEdit,
+        &baseline,
+        &mut domain,
+        &mut model,
+    );
+    let mut other_actor = store.load().expect("second actor loads");
+    let current = other_actor.get(alpha).cloned().expect("Alpha on disk");
+    other_actor
+        .edit(alpha, "theirs", current.notes, current.scope, None)
+        .expect("edit");
+    store.reload_merge_save(&mut other_actor).expect("persist");
+
+    let mut recovery = SaveRecovery::new();
+    let mut step = |intent: BoardIntent, domain: &mut DomainState, model: &mut BoardModel| {
+        let _ = apply_board_intent_with_save_recovery(
+            domain,
+            model,
+            &mut recovery,
+            BoardSaveContext {
+                baseline: baseline.clone(),
+                intent,
+                snapshot: None,
+            },
+            |state| {
+                store
+                    .reload_merge_save(state)
+                    .map_err(|error| error.to_string())
+            },
+        );
+        recovery.is_pending()
+    };
+    assert!(step(BoardIntent::ConfirmEdit, &mut domain, &mut model));
+    for _ in 0..2 {
+        assert!(step(BoardIntent::RetrySave, &mut domain, &mut model));
+        assert_eq!(model.task_form_title(), Some(draft.as_str()));
+        let on_disk = store.load().expect("reload");
+        assert_eq!(on_disk.get(alpha).expect("Alpha").title, "theirs");
+    }
 }
 
 /// N3 /: the same soft-delete-then-restore arc [`a_persisted_cross_actor_soft_delete_refuses_the_confirm_and_keeps_the_draft`]

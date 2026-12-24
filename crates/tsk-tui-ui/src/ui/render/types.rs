@@ -635,6 +635,24 @@ pub struct QueueHit {
     pub area: Rect,
 }
 
+/// The part of a painted frame that scrolls: its screen rows, and the content row the first of
+/// them shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScrolledRows {
+    pub area: Rect,
+    pub first: usize,
+}
+
+/// Where a painted row sits in its surface: a row above or below the scrolling part, by screen
+/// row, or a row of the scrolling content, by its place in it. A content row keeps its place
+/// while the view scrolls. Ordered top to bottom.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum RowPlace {
+    Above(u16),
+    Scrolled(usize),
+    Below(u16),
+}
+
 /// Fresh mouse hit-map for one frame (never reused across resize).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct QueueHitMap {
@@ -643,7 +661,11 @@ pub struct QueueHitMap {
     /// notes, steps, drawer body, options). Text selection copies only cells
     /// inside these, so chrome — scrollbars, borders, verb bars, dividers — is
     /// excluded by construction.
+    ///
+    /// On a wide board only the focused column's are here: a drag never leaves it.
     pub copyable: Vec<Rect>,
+    /// The scrolling rows of the surface a drag selects on.
+    pub scrolled: Option<ScrolledRows>,
     /// Furthest help-card scroll the painted frame could show, when the card was up.
     /// The reducer clamps with it so the offset never runs past the last page.
     pub help_max_scroll: Option<usize>,
@@ -670,6 +692,17 @@ impl QueueHitMap {
         }
     }
 
+    /// Where screen row `y` sits in the surface.
+    pub fn place_of(&self, y: u16) -> RowPlace {
+        match self.scrolled {
+            Some(rows) if y >= rows.area.bottom() => RowPlace::Below(y),
+            Some(rows) if y >= rows.area.y => {
+                RowPlace::Scrolled(rows.first + usize::from(y - rows.area.y))
+            }
+            _ => RowPlace::Above(y),
+        }
+    }
+
     pub(super) fn translate_and_clip(&mut self, area: Rect) {
         for hit in &mut self.regions {
             hit.area = local_rect(area, hit.area);
@@ -681,6 +714,9 @@ impl QueueHitMap {
         }
         self.copyable
             .retain(|copyable| copyable.width > 0 && copyable.height > 0);
+        if let Some(rows) = &mut self.scrolled {
+            rows.area = local_rect(area, rows.area);
+        }
         if let Some(footer) = self.footer {
             let footer = local_rect(area, footer);
             self.footer = (footer.width > 0 && footer.height > 0).then_some(footer);

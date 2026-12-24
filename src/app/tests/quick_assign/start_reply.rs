@@ -815,6 +815,60 @@ fn a_failed_reply_save_launches_nothing_and_retry_resumes_the_start() {
     }
 }
 
+/// The store stops reading between the saved reply and the start it asked for: the board says
+/// the reply is saved, never that nothing changed, and starts nothing.
+#[cfg(unix)]
+#[test]
+fn a_store_lost_after_the_reply_saved_says_which_half_happened() {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = Temp::new("reply-then-torn", &["builder"]);
+    let (mut domain, mut model, ids) = board(&temp, &["agent waits"]);
+    dispatched_before(&temp, &mut domain, &mut model, ids[0], HumanStatus::Started);
+    reply_on_blocked(&temp, &mut domain, &mut model, ids[0], "postgres");
+    let mut host = fake_host(&temp);
+    host.agent = Some(false);
+    let mut recovery = SaveRecovery::new();
+    let mut step = |host: &mut FakeHost, model: &mut BoardModel, intent: BoardIntent| {
+        handle_board_intent_with_host(
+            &temp.store,
+            &mut domain,
+            model,
+            intent,
+            &mut recovery,
+            false,
+            HostKind::Herdr,
+            host,
+            &mut |_| {},
+        )
+        .expect("intent");
+        recovery.is_pending()
+    };
+    // The first save fails, so the start waits for Retry and asks the host after its save.
+    let lock = |mode| {
+        std::fs::set_permissions(&temp.dir, std::fs::Permissions::from_mode(mode)).expect("chmod");
+    };
+    lock(0o555);
+    assert!(step(&mut host, &mut model, BoardIntent::ReplySaveUnblock));
+    lock(0o700);
+    host.agent = Some(true);
+    host.tear_store_at_query = true;
+    assert!(!step(&mut host, &mut model, BoardIntent::RetrySave));
+    assert!(
+        !host.tear_store_at_query,
+        "the host was asked after the save"
+    );
+    assert_eq!(
+        model.message(),
+        Some("reply saved · not started: can't read the task store")
+    );
+    assert_eq!(host.ran, 0);
+    assert!(host.prompts.is_empty());
+    let task = domain.get(ids[0]).expect("task");
+    assert_eq!(task.status, HumanStatus::Blocked, "not started");
+    let block = task.block.as_ref().expect("still blocked");
+    assert_eq!(block.replies.last().expect("reply").text, "postgres");
+}
+
 /// A failed reply save to a running agent sends nothing; Retry sends it exactly once,
 /// after the save, and Cancel never.
 #[cfg(unix)]

@@ -30,6 +30,7 @@ use super::task_page::{
 };
 use super::types::{
     clipped_area, local_rect, QueueFrameModel, QueueHitMap, QueueHitTarget, QueueOverlay,
+    ScrolledRows,
 };
 use super::{style_bold, style_dim, style_plain};
 
@@ -598,6 +599,10 @@ fn draw_queue_frame_impl(
             y = y.saturating_add(1);
         }
         let content_h = viewport_h.saturating_sub((y - top) as usize);
+        hits.scrolled = Some(ScrolledRows {
+            area: Rect::new(0, y, width, content_h as u16),
+            first: scroll,
+        });
         build_deferred_rows(
             model,
             &links,

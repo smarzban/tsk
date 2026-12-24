@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use crate::context::InvocationSnapshot;
-use crate::domain::{DomainState, TaskScope};
+use crate::domain::{DomainState, Task, TaskScope};
 
 /// Whether two project-path spellings name the same directory.
 ///
@@ -18,13 +18,30 @@ pub fn paths_equivalent(a: &str, b: &str) -> bool {
     if lexical_path_eq(trim(a), trim(b)) {
         return true;
     }
-    match (
-        std::fs::canonicalize(Path::new(a)),
-        std::fs::canonicalize(Path::new(b)),
-    ) {
-        (Ok(ca), Ok(cb)) => lexical_path_eq(&ca.to_string_lossy(), &cb.to_string_lossy()),
+    match (canonicalize(a), canonicalize(b)) {
+        (Some(ca), Some(cb)) => lexical_path_eq(&ca.to_string_lossy(), &cb.to_string_lossy()),
         _ => false,
     }
+}
+
+/// The directory `path` names on disk, or `None` when it is not there. Several system calls:
+/// a loop over tasks asks through [`PathIdentityCache`] or [`ArchivedProjects`] instead.
+fn canonicalize(path: &str) -> Option<PathBuf> {
+    #[cfg(any(test, feature = "test-support"))]
+    DISK_LOOKUPS.with(|count| count.set(count.get() + 1));
+    std::fs::canonicalize(Path::new(path)).ok()
+}
+
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    static DISK_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many times this thread asked the disk which directory a path names, for tests that
+/// bound a listing's or a picker's lookups.
+#[cfg(any(test, feature = "test-support"))]
+pub fn disk_lookups() -> usize {
+    DISK_LOOKUPS.with(std::cell::Cell::get)
 }
 
 /// Whether a stored project-path set contains an equivalent spelling.
@@ -56,13 +73,52 @@ impl PathIdentityCache {
         if let Some(value) = self.canonical.borrow().get(&key) {
             return value.clone();
         }
-        let value = std::fs::canonicalize(Path::new(&key)).ok();
+        let value = canonicalize(&key);
         self.canonical.borrow_mut().insert(key, value.clone());
         value
     }
 
     pub(crate) fn contains(&self, paths: &BTreeSet<String>, path: &str) -> bool {
         paths.iter().any(|stored| self.equivalent(stored, path))
+    }
+}
+
+/// The archived projects, for asking about many tasks: one answer per path spelling, and one
+/// disk lookup per path. Owned by one query or one picker, never kept between them, like the
+/// [`PathIdentityCache`] inside it.
+#[derive(Debug)]
+pub struct ArchivedProjects<'a> {
+    paths: &'a BTreeSet<String>,
+    identities: PathIdentityCache,
+    answers: RefCell<BTreeMap<String, bool>>,
+}
+
+impl<'a> ArchivedProjects<'a> {
+    pub fn new(paths: &'a BTreeSet<String>) -> Self {
+        Self {
+            paths,
+            identities: PathIdentityCache::default(),
+            answers: RefCell::default(),
+        }
+    }
+
+    /// Whether the project at `path` is archived, under any spelling of its directory.
+    pub fn contains(&self, path: &str) -> bool {
+        if self.paths.is_empty() {
+            return false;
+        }
+        if let Some(known) = self.answers.borrow().get(path) {
+            return *known;
+        }
+        let found = self.paths.contains(path) || self.identities.contains(self.paths, path);
+        self.answers.borrow_mut().insert(path.to_string(), found);
+        found
+    }
+
+    /// The one hidden predicate every working lens filters on: the task is archived, or its
+    /// project is. The same answer as [`DomainState::is_hidden`].
+    pub fn hides(&self, task: &Task) -> bool {
+        task.archived || matches!(&task.scope, TaskScope::Project { path } if self.contains(path))
     }
 }
 
@@ -215,6 +271,58 @@ mod tests {
                 .equivalent(&alias.to_string_lossy(), &second.to_string_lossy()),
             "a fresh query must observe the new alias target"
         );
+        let _ = fs::remove_dir_all(root);
+    }
+
+    /// Many tasks in a few projects ask the disk once per path, and get the answer
+    /// [`DomainState::is_hidden`] gives, aliases included.
+    #[test]
+    fn archived_projects_look_each_path_up_once_and_agree_with_the_domain() {
+        let root = std::env::temp_dir().join(format!(
+            "tsk-archived-projects-{}-{}",
+            std::process::id(),
+            TEMP_SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let path = |name: &str| root.join(name).to_string_lossy().into_owned();
+        for name in ["live", "filed-a", "filed-b"] {
+            fs::create_dir_all(root.join(name)).expect("project directory");
+        }
+        symlink(root.join("filed-a"), root.join("alias")).expect("alias");
+        let spellings = ["live", "filed-a", "filed-b", "alias", "missing"];
+        let mut domain = DomainState::new();
+        for index in 0..60 {
+            domain
+                .create(
+                    "fixture",
+                    None,
+                    TaskScope::Project {
+                        path: path(spellings[index % spellings.len()]),
+                    },
+                    crate::domain::ProvenanceOrigin::Manual,
+                    None,
+                )
+                .expect("create");
+        }
+        for name in ["filed-a", "filed-b"] {
+            assert_eq!(domain.archive_project(&path(name)), Ok(true));
+        }
+
+        let paths = domain.archived_projects();
+        let archived = ArchivedProjects::new(&paths);
+        let before = disk_lookups();
+        let hidden: Vec<bool> = domain
+            .tasks()
+            .iter()
+            .map(|task| archived.hides(task))
+            .collect();
+        assert!(
+            disk_lookups() - before <= spellings.len(),
+            "one lookup per path, not one per task: {}",
+            disk_lookups() - before
+        );
+        for (task, hidden) in domain.tasks().iter().zip(hidden) {
+            assert_eq!(hidden, domain.is_hidden(task), "{:?}", task.scope);
+        }
         let _ = fs::remove_dir_all(root);
     }
 

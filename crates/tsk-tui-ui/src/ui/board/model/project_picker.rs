@@ -70,13 +70,14 @@ impl BoardModel {
                 push(repo, &mut paths);
             }
         }
+        let archived = self.archived_projects();
         let mut from_tasks: Vec<PathBuf> = Vec::new();
         for task in self.snapshot.tasks() {
             if task.soft_deleted {
                 continue;
             }
             if let TaskScope::Project { path } = &task.scope {
-                if self.is_archived_project_path(Path::new(path)) {
+                if archived.contains(path) {
                     continue;
                 }
                 push(PathBuf::from(path), &mut from_tasks);
@@ -140,51 +141,104 @@ impl BoardModel {
     /// Projects view's cursor on the project they were on.
     pub(in crate::ui::board) fn set_project_sort(&mut self, sort: ProjectSort) {
         let row = self.selected_project_row().map(|row| row.path);
-        let picked = self.ui.project_picker().map(|picker| {
-            (
-                picker.options.get(picker.selected).cloned(),
-                picker.archived.get(picker.archived_selected).cloned(),
-            )
-        });
         self.project_sort = sort;
         if let Some(path) = row {
             if let Some(index) = self.project_rows().iter().position(|row| row.path == path) {
                 self.projects_selected = index;
             }
         }
-        if let Some((option, archived)) = picked {
-            self.refresh_project_picker();
-            if let Some(picker) = self.ui.project_picker_mut() {
-                if let Some(index) = option
-                    .and_then(|option| picker.options.iter().position(|known| *known == option))
-                {
-                    picker.selected = index;
-                }
-                if let Some(index) = archived
-                    .and_then(|path| picker.archived.iter().position(|known| *known == path))
-                {
-                    picker.archived_selected = index;
-                }
-            }
-        }
+        self.refresh_project_picker();
     }
 
-    /// Rebuild the open selector's lists from the current snapshot and clamp both
-    /// selections. No-op when the picker is closed.
+    /// Rebuild the open selector's lists from the current snapshot. The frame paints these
+    /// lists and every key acts on them, so the highlighted row is always the one a key means.
+    ///
+    /// Each highlight stays on the project it was on, and falls back to its position when that
+    /// project left the list. An open title draft keeps its project's row, on whichever tab now
+    /// lists it. No-op when the picker is closed.
     pub(in crate::ui::board) fn refresh_project_picker(&mut self) {
-        let Some(mut picker) = self.ui.take_project_picker() else {
+        let Some(picker) = self.ui.project_picker() else {
             return;
         };
-        picker.options = self.project_options();
-        picker.selected = picker.selected.min(picker.options.len().saturating_sub(1));
-        picker.archived = self.archived_project_options();
-        picker.archived_selected = picker
-            .archived_selected
-            .min(picker.archived.len().saturating_sub(1));
-        self.ui.modal = Some(ActiveModal::ProjectPicker {
-            state: picker,
-            title_edit: None,
-        });
+        let mut tab = picker.tab;
+        let (selected, archived_selected) = (picker.selected, picker.archived_selected);
+        // The desk row is always the first, so its position is enough to stay on it.
+        let picked = match picker.options.get(selected) {
+            Some(ProjectScopeOption::Project(path)) => Some(path.clone()),
+            _ => None,
+        };
+        let picked_archived = picker.archived.get(archived_selected).cloned();
+        let edited = self
+            .ui
+            .project_title_edit()
+            .map(|edit| PathBuf::from(&edit.path));
+
+        let mut options = self.project_options();
+        let mut archived = self.archived_project_options();
+        let identities = PathIdentityCache::default();
+        let same = |known: &Path, path: &Path| {
+            identities.equivalent(&known.to_string_lossy(), &path.to_string_lossy())
+        };
+        let option_at = |options: &[ProjectScopeOption], path: &Path| {
+            options.iter().position(
+                |option| matches!(option, ProjectScopeOption::Project(known) if same(known, path)),
+            )
+        };
+        let archived_at =
+            |archived: &[PathBuf], path: &Path| archived.iter().position(|known| same(known, path));
+        if let Some(path) = &edited {
+            let live = option_at(&options, path).is_some();
+            let filed = archived_at(&archived, path).is_some();
+            match tab {
+                PickerTab::Main if filed && !live => tab = PickerTab::Archived,
+                PickerTab::Archived if live && !filed => tab = PickerTab::Main,
+                PickerTab::Main if !live => options.insert(
+                    selected.min(options.len()),
+                    ProjectScopeOption::Project(path.clone()),
+                ),
+                PickerTab::Archived if !filed => {
+                    archived.insert(archived_selected.min(archived.len()), path.clone());
+                }
+                _ => {}
+            }
+        }
+        let on_option = [&edited, &picked]
+            .into_iter()
+            .flatten()
+            .find_map(|path| option_at(&options, path));
+        let on_archived = [&edited, &picked_archived]
+            .into_iter()
+            .flatten()
+            .find_map(|path| archived_at(&archived, path));
+        let Some(picker) = self.ui.project_picker_mut() else {
+            return;
+        };
+        picker.selected = on_option.unwrap_or(selected.min(options.len().saturating_sub(1)));
+        picker.archived_selected =
+            on_archived.unwrap_or(archived_selected.min(archived.len().saturating_sub(1)));
+        picker.options = options;
+        picker.archived = archived;
+        picker.tab = tab;
+    }
+
+    /// The rows the open selector's current tab paints.
+    pub(in crate::ui::board) fn project_picker_labels(&self) -> Vec<String> {
+        let Some(picker) = self.ui.project_picker() else {
+            return Vec::new();
+        };
+        let names = self.project_names();
+        match picker.tab {
+            PickerTab::Archived => picker
+                .archived
+                .iter()
+                .map(|path| project_option_label(path, &names))
+                .collect(),
+            PickerTab::Main => picker
+                .options
+                .iter()
+                .map(|option| project_scope_option_label(option, &names))
+                .collect(),
+        }
     }
 
     pub(in crate::ui::board) fn move_project_picker(&mut self, forward: bool) {

@@ -356,6 +356,10 @@ pub(in crate::app) fn finish_approval(
     host: &mut impl DispatchHost,
     name_agent: &mut dyn FnMut(dispatch::AgentNaming),
 ) -> io::Result<()> {
+    // Read first: the offer below may already record a worktree that is gone.
+    let Some(baseline) = load_baseline(store, domain, model) else {
+        return Ok(());
+    };
     let what = CleanupCheckFor::Approve(id);
     match offer_cleanup_prompt_for(domain, model, id, what, host_kind, host) {
         Ok(CleanupOffer::Prompted) => {
@@ -366,9 +370,6 @@ pub(in crate::app) fn finish_approval(
             result,
             close_workspace,
         }) => {
-            let Some(baseline) = load_baseline(store, domain, model)? else {
-                return Ok(());
-            };
             let dispatches = model.bulk_dispatch_slot();
             let released = match save_releasing(store, domain, &dispatches, host_kind, host) {
                 Ok(released) => released,

@@ -39,6 +39,9 @@ pub(in crate::ui::board) struct StatusChrome {
     pub(in crate::ui::board) update_notice: Option<String>,
     /// Status row while a hidden cleanup runs (`cleaning 2 of 5…`, `finishing cleanup…`).
     pub(in crate::ui::board) cleanup_status: Option<String>,
+    /// Why the task store cannot be read, until a read of it succeeds. No key clears it: it
+    /// shows whenever no other message has the status row.
+    pub(in crate::ui::board) store_trouble: Option<String>,
     /// Visible delete recovery notice, if armed.
     pub(in crate::ui::board) delete: Option<DeleteNotice>,
     /// When the delete recovery notice leaves the status row on its own.
@@ -92,7 +95,27 @@ impl BoardModel {
         self.chrome
             .message
             .as_deref()
+            .or(self.chrome.store_trouble.as_deref())
             .or(self.chrome.cleanup_status.as_deref())
+    }
+
+    /// Why the task store cannot be read, when the last read of it failed.
+    pub fn store_trouble(&self) -> Option<&str> {
+        self.chrome.store_trouble.as_deref()
+    }
+
+    /// Show or drop the store's trouble on the status row, asking for a frame when that
+    /// changes what it says.
+    pub fn set_store_trouble(&mut self, trouble: Option<String>) {
+        // The preview paints its own status row while it has the focus.
+        if let Some(right) = self.right_seat.as_deref_mut() {
+            right.set_store_trouble(trouble.clone());
+        }
+        if self.store_trouble() == trouble.as_deref() {
+            return;
+        }
+        self.chrome.store_trouble = trouble.map(|line| terminal_text(&line));
+        self.request_repaint();
     }
 
     pub fn update_notice(&self) -> Option<&str> {

@@ -1,7 +1,7 @@
 use std::fs;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use crate::app::runtime::{revalidate_board_from_store, StoreWatch};
+use crate::app::runtime::{revalidate_board_at, revalidate_board_from_store, StoreWatch};
 use crate::domain::{DomainState, ProvenanceOrigin, TaskScope};
 use crate::save_recovery::SaveRecovery;
 use crate::store::TaskStore;
@@ -318,6 +318,140 @@ fn idle_tick_retries_after_a_failed_load_instead_of_recording_the_burned_signatu
     assert!(domain.get(captured_id).is_some());
     assert!(model.visible_ids().contains(&captured_id));
 
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A document that cannot be read is not parsed on every tick: it is tried twice, then every
+/// five seconds. Another document, or a key that read the store, is caught up with at once.
+#[test]
+fn an_unreadable_document_is_tried_again_every_five_seconds() {
+    let dir = temp_store_dir("backoff");
+    let store = TaskStore::new(&dir);
+    store.save(&DomainState::new()).unwrap();
+    let mut domain = store.load().unwrap();
+    let mut model = BoardModel::from_domain(&domain, None);
+    let mut watch = StoreWatch::seeded(&store);
+    let recovery = SaveRecovery::<DomainState>::new();
+    let good = fs::read(store.state_file()).unwrap();
+    let start = Instant::now();
+    let mut tick = |model: &mut BoardModel, watch: &mut StoreWatch, ms: u64| {
+        let before = crate::store::document_reads();
+        let now = start + Duration::from_millis(ms);
+        let merged = revalidate_board_at(&store, &mut domain, model, watch, &recovery, now);
+        (merged, crate::store::document_reads() - before)
+    };
+
+    fs::write(store.state_file(), b"not valid json").unwrap();
+    assert_eq!(tick(&mut model, &mut watch, 0), (false, 1));
+    assert_eq!(model.message(), None, "one failure may be a writer's");
+    assert_eq!(tick(&mut model, &mut watch, 250), (false, 1));
+    let line = "can't read the task store: broken JSON at line 1 · nothing changed";
+    assert_eq!(model.message(), Some(line));
+    for ms in (500..5_250).step_by(250) {
+        assert_eq!(tick(&mut model, &mut watch, ms), (false, 0), "{ms} ms");
+    }
+    assert_eq!(tick(&mut model, &mut watch, 5_250), (false, 1));
+    assert_eq!(tick(&mut model, &mut watch, 5_500), (false, 0));
+
+    // Another broken document is another reason to look, and starts over.
+    fs::write(store.state_file(), b"not valid json either").unwrap();
+    assert_eq!(tick(&mut model, &mut watch, 5_750), (false, 1));
+    assert_eq!(tick(&mut model, &mut watch, 6_000), (false, 1));
+    assert_eq!(tick(&mut model, &mut watch, 6_250), (false, 0));
+    model.set_message("something else");
+    assert_eq!(model.message(), Some("something else"));
+    model.clear_message();
+    assert_eq!(
+        model.message(),
+        Some(line),
+        "it stays until a read succeeds"
+    );
+
+    // A key read the store since: nothing holds the next tick back.
+    let mut read_by_a_key = watch;
+    model.set_store_trouble(None);
+    assert_eq!(tick(&mut model, &mut read_by_a_key, 6_500), (false, 1));
+
+    fs::write(store.state_file(), &good).unwrap();
+    assert_eq!(tick(&mut model, &mut watch, 6_750), (true, 1));
+    assert_eq!(model.message(), None);
+    assert_eq!(tick(&mut model, &mut watch, 7_000), (false, 0));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Taking a file's read permission away changes neither its size nor its time, so the watch
+/// alone never notices it coming back. The line on the status row makes the tick look.
+#[cfg(unix)]
+#[test]
+fn a_file_made_readable_again_clears_the_line_though_it_did_not_change() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = temp_store_dir("chmod");
+    let store = TaskStore::new(&dir);
+    store.save(&DomainState::new()).unwrap();
+    let mut domain = store.load().unwrap();
+    let mut model = BoardModel::from_domain(&domain, None);
+    let mut watch = StoreWatch::seeded(&store);
+    let recovery = SaveRecovery::<DomainState>::new();
+    let chmod =
+        |mode| fs::set_permissions(store.state_file(), fs::Permissions::from_mode(mode)).unwrap();
+    let start = Instant::now();
+    let mut tick = |model: &mut BoardModel, ms: u64| {
+        let now = start + Duration::from_millis(ms);
+        revalidate_board_at(&store, &mut domain, model, &mut watch, &recovery, now);
+        model.message().is_some()
+    };
+
+    chmod(0o000);
+    let refused = crate::app::runtime::load_baseline(&store, &DomainState::new(), &mut model);
+    assert!(refused.is_none());
+    assert!(tick(&mut model, 0) && tick(&mut model, 250));
+    chmod(0o600);
+    assert!(tick(&mut model, 500), "not before the next try");
+    assert!(!tick(&mut model, 5_250));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Work that lands on the project preview, such as a cleanup check, reads the store for that
+/// board alone. The tick picks its warning up, and drops it on both boards once the store reads.
+#[test]
+fn the_tick_clears_a_warning_only_the_project_preview_holds() {
+    let dir = temp_store_dir("preview-warning");
+    let store = TaskStore::new(&dir);
+    let mut domain = DomainState::new();
+    domain
+        .create(
+            "Alpha",
+            None,
+            project_scope(),
+            ProvenanceOrigin::Manual,
+            None,
+        )
+        .expect("task");
+    store.save(&domain).expect("save");
+    let mut domain = store.load().expect("load");
+    let mut model = BoardModel::from_domain(&domain, None);
+    apply_intent(
+        &mut domain,
+        &mut model,
+        BoardIntent::SelectNavTab(crate::ui::queue::NavTab::Projects),
+        None,
+    )
+    .expect("projects");
+    assert!(model.open_project_preview());
+
+    let good = fs::read(store.state_file()).expect("read");
+    fs::write(store.state_file(), "{").expect("tear the store");
+    let seat = model.preview_seat_mut().expect("preview");
+    assert!(crate::app::runtime::load_baseline(&store, &domain, seat).is_none());
+    assert!(seat.store_trouble().is_some());
+    fs::write(store.state_file(), good).expect("mend");
+    let mut watch = StoreWatch::seeded(&store);
+
+    let recovery = SaveRecovery::<DomainState>::new();
+    revalidate_board_from_store(&store, &mut domain, &mut model, &mut watch, &recovery);
+    assert_eq!(model.store_trouble(), None);
+    let seat = model.preview_seat_mut().expect("preview");
+    assert_eq!(seat.store_trouble(), None);
     let _ = fs::remove_dir_all(&dir);
 }
 

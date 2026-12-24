@@ -7,7 +7,6 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 use crate::domain::{Assignee, BlockOn, HumanStatus, Task, TaskScope};
-use crate::ui::capture::CaptureField;
 use crate::ui::terminal_text;
 use crate::worker_hub::WorkerEvent;
 
@@ -387,6 +386,7 @@ impl BoardModel {
                     ids,
                     edit_draft,
                     title,
+                    opened_with: current.clone(),
                     pinned: current,
                     unlisted,
                 }),
@@ -534,13 +534,6 @@ impl BoardModel {
         self.reseat_after_cursor();
     }
 
-    /// What `shift+Enter` in the task picker saves: exactly the pinned tasks. Nothing pinned
-    /// runs after nothing.
-    pub fn after_picker_choice(&self) -> Option<Vec<u64>> {
-        let picker = self.ui.picker_state()?;
-        Some(picker.after_target.as_ref()?.pinned.clone())
-    }
-
     pub(in crate::ui::board) fn close_after_picker(&mut self) -> Option<AfterPickerTarget> {
         let picker = self.ui.close_picker()?;
         picker.after_target
@@ -644,81 +637,6 @@ impl BoardModel {
                 ))))
             }
             _ => None,
-        }
-    }
-
-    /// Resolve a quick-picker assignment at the persistence boundary. Once it is on disk
-    /// (`saved`), an open task form bound to one of its tasks adopts the new assignee, unless
-    /// its own assignee draft was already changed; otherwise a later save of that form would
-    /// write its stale draft over the assignment. A cancelled save leaves the form alone.
-    /// Call after `sync_from_domain`, so the bound task is current.
-    pub fn finish_form_assignee_sync(&mut self, saved: bool) {
-        let Some(ids) = self.pending_form_assignee_sync.take() else {
-            return;
-        };
-        if !saved {
-            return;
-        }
-        let Some(form) = self.form.as_mut() else {
-            return;
-        };
-        let tasks = self.snapshot.tasks();
-        let Some(id) = form.task_id().filter(|id| ids.contains(id)) else {
-            return;
-        };
-        let untouched = form
-            .task_snapshot
-            .as_ref()
-            .is_none_or(|snapshot| snapshot.assigned() == form.assignee);
-        if let (true, Some(task)) = (untouched, tasks.iter().find(|task| task.id == id)) {
-            form.reset_field_to_saved(CaptureField::Assignee, task);
-        }
-    }
-
-    /// Resolve a persisted quick Base choice into an open page form without overwriting a base
-    /// draft the user changed while the save was in flight.
-    pub fn finish_form_base_sync(&mut self, saved: bool) {
-        let Some(ids) = self.pending_form_base_sync.take() else {
-            return;
-        };
-        if !saved {
-            return;
-        }
-        let Some(form) = self.form.as_mut() else {
-            return;
-        };
-        let Some(id) = form.task_id().filter(|id| ids.contains(id)) else {
-            return;
-        };
-        let untouched = form
-            .task_snapshot
-            .as_ref()
-            .is_none_or(|snapshot| snapshot.base == form.base);
-        if let (true, Some(task)) = (untouched, self.snapshot.task(id)) {
-            form.reset_field_to_saved(CaptureField::Base, task);
-        }
-    }
-
-    /// [`Self::finish_form_base_sync`] for a quick task-picker change.
-    pub fn finish_form_after_sync(&mut self, saved: bool) {
-        let Some(ids) = self.pending_form_after_sync.take() else {
-            return;
-        };
-        if !saved {
-            return;
-        }
-        let Some(form) = self.form.as_mut() else {
-            return;
-        };
-        let Some(id) = form.task_id().filter(|id| ids.contains(id)) else {
-            return;
-        };
-        let untouched = form
-            .task_snapshot
-            .as_ref()
-            .is_none_or(|snapshot| snapshot.after == form.after);
-        if let (true, Some(task)) = (untouched, self.snapshot.task(id)) {
-            form.reset_field_to_saved(CaptureField::After, task);
         }
     }
 }

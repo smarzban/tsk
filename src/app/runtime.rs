@@ -8,7 +8,7 @@ use crate::ui::scheduler;
 use crossterm::event::Event;
 use std::error::Error;
 use std::io;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::app::cleanup::checks::land_cleanup_checks_with_host;
 use crate::app::cleanup::confirm::land_cleanup_merges_with_host;
@@ -157,35 +157,47 @@ pub(in crate::app) fn board_background_work_allowed(recovery: &SaveRecovery<Doma
     !recovery.is_pending()
 }
 
+/// How long the idle tick leaves a document alone once reading it failed twice running.
+const REFUSED_DOCUMENT_RETRY: Duration = Duration::from_secs(5);
+
 /// Cheap idle-tick change detector for the store's on-disk document.
 ///
-/// Holds only `tsk.json`'s last-seen [`StoreSignature`], so the frame loop's Idle
+/// Holds `tsk.json`'s last-seen [`StoreSignature`], so the frame loop's Idle
 /// branch -- which runs about 4 times a second --
 /// pays for a `stat`, not a parse, on every tick where nothing changed.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct StoreWatch {
     last_seen: Option<StoreSignature>,
+    refused: Option<RefusedDocument>,
+}
+
+/// A document the idle tick could not read, so it is not parsed again on every tick.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct RefusedDocument {
+    signature: Option<StoreSignature>,
+    failures: u32,
+    next_try: Instant,
 }
 
 impl StoreWatch {
     /// Unseeded: the first check always reports changed. Prefer [`Self::seeded`] right after a
     /// load so the first idle tick does not immediately re-merge what was just read.
     pub fn new() -> Self {
-        Self { last_seen: None }
+        Self::default()
     }
 
     /// Seed from the store's current on-disk signature (e.g. right after `load_board()`).
     pub fn seeded(store: &TaskStore) -> Self {
         Self {
             last_seen: store.state_signature(),
+            refused: None,
         }
     }
 
     /// `Some(signature)` when the store's on-disk signature differs from what was last
     /// recorded; `None` when unchanged. Does **not** update `last_seen` -- call
     /// [`Self::record`] with the returned signature only once the load it gates actually
-    /// succeeds, so a transient read failure leaves the watch exactly where it was
-    /// and the very next tick tries again instead of treating the failed read as caught up.
+    /// succeeds, so a failed read never counts as caught up.
     pub(in crate::app) fn poll(&self, store: &TaskStore) -> Option<Option<StoreSignature>> {
         let current = store.state_signature();
         if current == self.last_seen {
@@ -195,10 +207,43 @@ impl StoreWatch {
         }
     }
 
+    /// The signature last merged into the board.
+    pub(in crate::app) fn merged(&self) -> Option<StoreSignature> {
+        self.last_seen
+    }
+
     /// Record a signature already returned by [`Self::poll`], after the load it gated
     /// succeeded.
     fn record(&mut self, signature: Option<StoreSignature>) {
         self.last_seen = signature;
+        self.refused = None;
+    }
+
+    /// Whether the document `signature` names failed twice and its next try is not due yet.
+    fn waits(&self, signature: Option<StoreSignature>, now: Instant) -> bool {
+        self.refused
+            .is_some_and(|refused| refused.signature == signature && now < refused.next_try)
+    }
+
+    /// Note a failed read of the document `signature` names, and whether it failed before. The
+    /// first failure is tried again on the next tick: a writer may have been in the way. From
+    /// the second on, the same document waits [`REFUSED_DOCUMENT_RETRY`]; another one does not.
+    fn refuse(&mut self, signature: Option<StoreSignature>, now: Instant) -> bool {
+        let failures = match self.refused {
+            Some(refused) if refused.signature == signature => refused.failures.saturating_add(1),
+            _ => 1,
+        };
+        let again = failures > 1;
+        self.refused = Some(RefusedDocument {
+            signature,
+            failures,
+            next_try: if again {
+                now + REFUSED_DOCUMENT_RETRY
+            } else {
+                now
+            },
+        });
+        again
     }
 }
 
@@ -215,12 +260,11 @@ impl StoreWatch {
 /// working state the user is retrying. An open edit session is never redirected either --
 /// `sync_from_domain` reanchors selection by id and never touches the edit binding.
 ///
-/// A failed `store.load()` (e.g. a transient read error) does not advance the watch:
-/// the signature [`StoreWatch::poll`] observed is recorded only once this load has actually
-/// succeeded and merged, so a failed read leaves `last_seen` exactly where it was and the
-/// very next idle tick still sees the store as changed and tries again -- instead of, as
-/// before this fix, treating the failed read as caught up and staying stale until the next
-/// write produces a signature this watch had not already recorded for nothing.
+/// A failed `store.load()` does not advance the watch: the signature [`StoreWatch::poll`]
+/// observed is recorded only once a load of it succeeded and merged. The same document is tried
+/// again on the next tick, then every [`REFUSED_DOCUMENT_RETRY`]; a new one at once. From the
+/// second failure the status row says why, until a read succeeds
+/// ([`BoardModel::set_store_trouble`]).
 ///
 /// Returns whether a merge actually ran, so tests can assert the cheap path stayed cheap.
 pub fn revalidate_board_from_store(
@@ -230,50 +274,108 @@ pub fn revalidate_board_from_store(
     watch: &mut StoreWatch,
     save_recovery: &SaveRecovery<DomainState>,
 ) -> bool {
+    revalidate_board_at(store, domain, model, watch, save_recovery, Instant::now())
+}
+
+/// [`revalidate_board_from_store`] at `now`, so tests move the clock.
+pub(in crate::app) fn revalidate_board_at(
+    store: &TaskStore,
+    domain: &mut DomainState,
+    model: &mut BoardModel,
+    watch: &mut StoreWatch,
+    save_recovery: &SaveRecovery<DomainState>,
+    now: Instant,
+) -> bool {
     if !board_background_work_allowed(save_recovery) {
         return false;
     }
-    let Some(signature) = watch.poll(store) else {
-        return false;
+    // Work that landed on the preview seat read the store for its own board.
+    model.adopt_seat_messages();
+    let trouble = model.store_trouble().is_some();
+    let signature = match watch.poll(store) {
+        Some(signature) => signature,
+        // A file made readable again keeps its signature: what a refused read showed on the
+        // status row clears only by reading it.
+        None if trouble => watch.merged(),
+        None => return false,
     };
+    // A key that read the store since has cleared the trouble: catch up at once.
+    if trouble && watch.waits(signature, now) {
+        return false;
+    }
     // The document on disk is `domain`'s own merge-save: the merge under that save's lock
     // already put everything it holds into `domain`, so there is nothing to read.
-    if signature.is_some() && domain.merge_saved_signature() == signature {
+    if signature.is_some() && domain.merge_saved_signature() == signature && !trouble {
         model.sync_from_domain(domain);
         watch.record(signature);
         return false;
     }
-    let Ok(disk) = store.load() else {
-        return false;
+    let disk = match store.load() {
+        Ok(disk) => disk,
+        Err(error) => {
+            if watch.refuse(signature, now) {
+                model.set_store_trouble(store_trouble(&error));
+            }
+            return false;
+        }
     };
+    model.set_store_trouble(None);
     domain.merge_tasks_from_disk(&disk);
     model.sync_from_domain(domain);
     watch.record(signature);
     true
 }
 
-/// Load the save baseline for a mutating intent. While a bulk dispatch is landing, a store that
-/// cannot be read refuses the intent on the status row (`None`, nothing changed) instead of
-/// ending the board: exiting would kill launches whose records are still to be saved. A store
-/// file removed under an open board is no reason to refuse: `domain` holds what it held, and the
-/// save writes it back ([`TaskStore::reload_merge_save`]).
+/// What the status row says while the store cannot be read. `None` for a store file removed
+/// under an open board, which the next save writes back.
+fn store_trouble(error: &StoreError) -> Option<String> {
+    let reason = match error {
+        StoreError::Missing { .. } => return None,
+        StoreError::UnsupportedFormat { found, supported } if found > supported => {
+            return Some(
+                "the task store was written by a newer tsk · quit and reopen the board".into(),
+            );
+        }
+        StoreError::Json(error) => format!("broken JSON at line {}", error.line()),
+        StoreError::Io(error) => error.to_string(),
+        error => error.to_string(),
+    };
+    Some(format!(
+        "can't read the task store: {reason} · nothing changed"
+    ))
+}
+
+/// Load the save baseline for a mutating intent. A store that cannot be read refuses the intent
+/// on the status row (`None`, nothing changed) and never ends the board: exiting would drop
+/// open drafts, and kill launches whose records are still to be saved. A store file removed
+/// under an open board is no reason to refuse: `domain` holds what it held, and the save writes
+/// it back ([`TaskStore::reload_merge_save`]).
+///
+/// Call it before the intent changes anything: the refusal says nothing changed.
 pub(in crate::app) fn load_baseline(
     store: &TaskStore,
     domain: &DomainState,
     model: &mut BoardModel,
-) -> io::Result<Option<DomainState>> {
-    match store.load() {
-        Ok(baseline) => Ok(Some(baseline)),
-        Err(StoreError::Missing { .. }) => Ok(Some(domain.clone())),
-        Err(error) if model.bulk_dispatch_running() => {
-            model.set_message(format!(
-                "can't read the task store: {error} · nothing changed · {}",
-                dispatch_running(model)
-            ));
-            Ok(None)
+) -> Option<DomainState> {
+    let error = match store.load() {
+        Ok(baseline) => {
+            model.set_store_trouble(None);
+            return Some(baseline);
         }
-        Err(error) => Err(io::Error::other(error.to_string())),
+        Err(error) => error,
+    };
+    let Some(trouble) = store_trouble(&error) else {
+        model.set_store_trouble(None);
+        return Some(domain.clone());
+    };
+    // The refusal is the newest word on the status row, and stays once other messages go.
+    if model.bulk_dispatch_running() {
+        model.set_message(format!("{trouble} · {}", dispatch_running(model)));
+    } else {
+        model.clear_message();
     }
+    model.set_store_trouble(Some(trouble));
+    None
 }
 
 /// The board loop's background work before each paint, on the board thread: landed branch

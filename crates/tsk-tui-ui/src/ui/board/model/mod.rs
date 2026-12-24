@@ -57,8 +57,8 @@ pub(super) use self::form::{BoardForm, TaskEditSave};
 pub(super) use self::gesture::MouseGestureState;
 pub(super) use self::navigation::{BoardLocation, DIRTY_TASK_SWITCH_REFUSAL};
 pub use self::navigation::{FilterTab, ProjectsView};
+pub(super) use self::project_picker::ProjectPickerState;
 pub use self::project_picker::{project_option_label, PickerTab, ProjectScopeOption};
-pub(super) use self::project_picker::{project_scope_option_label, ProjectPickerState};
 pub(super) use self::quick_add::{QuickAddSave, QuickAddState};
 pub use self::recovery::SaveResolution;
 pub use self::runs::{
@@ -266,11 +266,6 @@ pub struct BoardModel {
     pub(super) quick_add_save: Option<QuickAddSave>,
     /// A task-form edit waiting for the app save boundary to confirm persistence.
     pub(super) task_edit_save: Option<TaskEditSave>,
-    /// Tasks a quick-picker assignment changed, waiting for its save to land before an open
-    /// task form bound to one of them adopts the new assignee. Cancel drops it unapplied.
-    pub(super) pending_form_assignee_sync: Option<Vec<Uuid>>,
-    /// Same stale-draft guard for an immediately-applied Base picker.
-    pub(super) pending_form_base_sync: Option<Vec<Uuid>>,
     /// The app save boundary holds task-form release across its inner reducer sync.
     pub(super) hold_task_edit_save: bool,
     /// The full board's release check; quick capture and the right seat carry none.
@@ -300,9 +295,6 @@ pub struct BoardModel {
     pub released_note: Option<String>,
     /// Marked tasks in the order they were marked, for **chain in order**.
     pub(super) mark_order: Vec<Uuid>,
-    /// Tasks a quick task-picker change saved: an open page form bound to one adopts the new
-    /// list once the save lands, unless its own After draft changed.
-    pub(super) pending_form_after_sync: Option<Vec<Uuid>>,
     /// A bulk dispatch whose launches are still landing. One slot shared by the outer board and
     /// its project preview, so dropping or rebinding the preview never loses a running batch.
     pub(super) bulk_dispatch: SharedBulkDispatch,
@@ -409,8 +401,6 @@ impl BoardModel {
             quick_add: None,
             quick_add_save: None,
             task_edit_save: None,
-            pending_form_assignee_sync: None,
-            pending_form_base_sync: None,
             hold_task_edit_save: false,
             update_check: None,
             worker_waker: WorkerWaker::none(),
@@ -422,7 +412,6 @@ impl BoardModel {
             start_anyway: false,
             released_note: None,
             mark_order: Vec::new(),
-            pending_form_after_sync: None,
             bulk_dispatch: SharedBulkDispatch::default(),
             replies: SharedReplies::default(),
             review_launch: SharedReviewLaunch::default(),
@@ -578,6 +567,8 @@ impl BoardModel {
             self.selected_project = None;
             self.set_message(format!("project {name} is archived"));
         }
+        self.refresh_project_picker();
+        self.follow_page_task();
         let pinned_edit = self.task_edit_save.as_ref().map(|pending| pending.id);
         let pinned_quick_add = self.quick_add_save.as_ref().map(|pending| pending.id);
         self.finish_quick_add_save();

@@ -38,7 +38,7 @@ use crate::ui::mouse::{
 };
 use crate::ui::render::QueueHitMap;
 use crate::ui::scheduler;
-use crate::ui::text_select::{copyable_line_at, frame_text_rows, selection_text};
+use crate::ui::text_select::{frame_rows, FrameRow};
 
 /// Where the board loop's events come from: the terminal, or a test's script.
 pub(crate) trait BoardEvents {
@@ -106,15 +106,14 @@ pub(crate) enum Step {
     Quit,
 }
 
-/// The last frame painted: its hit map, the size and render generation it was painted at,
-/// and its text while a left-button gesture needs it.
+/// The last frame painted: its hit map, and the size and render generation it was painted at.
 #[derive(Debug, Default)]
 struct PaintedFrame {
     hits: QueueHitMap,
     key: Option<(Rect, u64)>,
-    /// Painted rows, captured only while a press, drag, or selection is live: a drag slices
-    /// its copy from these, and nothing else reads them.
-    rows: Vec<String>,
+    /// Painted rows, captured only while a press, drag, or selection is live, and handed to
+    /// the gesture as soon as the paint is done.
+    rows: Vec<FrameRow>,
 }
 
 impl PaintedFrame {
@@ -151,8 +150,6 @@ pub(crate) struct BoardSession {
     render_gen: u64,
     /// When the soonest painted age label next reads differently.
     age_repaint_at: Option<Instant>,
-    /// A left press whose row text becomes the drag's copy origin once the next frame paints.
-    pending_copy_origin: Option<u16>,
     clipboard: Box<dyn FnMut(&str) -> bool>,
     /// Where background work says it landed.
     hub: WorkerHub,
@@ -195,7 +192,6 @@ impl BoardSession {
             dirty: true,
             render_gen: 0,
             age_repaint_at: None,
-            pending_copy_origin: None,
             clipboard: Box::new(crate::ui::text_select::copy_to_clipboard),
             hub,
             redraws: 0,
@@ -218,9 +214,7 @@ impl BoardSession {
     /// `last_drag_row` and only a release or a cancel clears it, so a frame painted while the
     /// button is held (with or without Drag events) keeps its rows for the copy on release.
     fn wants_rows(&self) -> bool {
-        self.pending_copy_origin.is_some()
-            || self.drag_gesture.last_drag_row().is_some()
-            || self.model.text_selection().is_some()
+        self.drag_gesture.last_drag_row().is_some() || self.model.text_selection().is_some()
     }
 
     /// One turn of the loop: background work, a paint when due, then one event or an idle
@@ -261,7 +255,7 @@ impl BoardSession {
             let mut pending = self.pending_event.take();
             take_pending_after_paint(&mut pending, || self.paint(terminal))?.expect("pending event")
         } else {
-            let watch_before = self.store_watch;
+            let merged_before = self.store_watch.merged();
             let autoscroll = self.drag_gesture.has_autoscroll();
             let capture_rows = self.wants_rows();
             let Self {
@@ -303,23 +297,15 @@ impl BoardSession {
                 autoscroll,
             )?;
             if painted {
-                self.settle_copy_origin();
+                self.keep_rows_for_the_drag();
             }
-            if self.store_watch != watch_before {
+            if self.store_watch.merged() != merged_before {
                 // A merge from disk landed after the paint.
                 self.mark_dirty();
             }
             if poll == FramePoll::Idle {
                 if let Some(auto) = self.drag_gesture.autoscroll() {
-                    let content = drag_content_area(&self.model, self.area);
-                    tick_drag_autoscroll(
-                        &mut self.model,
-                        &mut self.drag_gesture,
-                        auto,
-                        &self.frame.rows,
-                        &self.frame.hits.copyable,
-                        content,
-                    );
+                    tick_drag_autoscroll(&mut self.model, &self.drag_gesture, auto);
                     self.mark_dirty();
                 }
                 return Ok(Step::Continue);
@@ -363,18 +349,16 @@ impl BoardSession {
         self.age_repaint_at = crate::ui::render::take_age_change();
         self.dirty = false;
         self.redraws += 1;
-        self.settle_copy_origin();
+        self.keep_rows_for_the_drag();
         Ok(())
     }
 
-    /// A press waits for the next frame's text to name its copy origin: the row under it,
-    /// as painted.
-    fn settle_copy_origin(&mut self) {
-        let Some(y) = self.pending_copy_origin.take() else {
-            return;
-        };
-        if let Some(line) = copyable_line_at(&self.frame.rows, &self.frame.hits.copyable, y) {
-            self.drag_gesture.ensure_copy_origin(line);
+    /// Hand a frame painted while the button is held to the gesture: the rows under a drag are
+    /// copied from it, on release and after they scroll away.
+    fn keep_rows_for_the_drag(&mut self) {
+        let rows = std::mem::take(&mut self.frame.rows);
+        if !rows.is_empty() {
+            self.drag_gesture.record_frame(rows, &self.frame.hits);
         }
     }
 
@@ -408,7 +392,6 @@ impl BoardSession {
                 // A key while the mouse button is held abandons the deferred click so
                 // Up does not fire a stale peek/select after the keyboard moved on.
                 self.drag_gesture.clear();
-                self.pending_copy_origin = None;
                 self.scrollbar_drag = false;
                 let Some(RoutedBoardIntent {
                     intent,
@@ -509,7 +492,6 @@ impl BoardSession {
             scrollbar_drag,
             reflow_click,
             render_gen,
-            pending_copy_origin,
             clipboard,
             ..
         } = self;
@@ -543,7 +525,6 @@ impl BoardSession {
             ScrollbarMouse::Intent(intent) => {
                 reflow_click.clear();
                 drag_gesture.clear();
-                *pending_copy_origin = None;
                 let target = mouse_intent_target(model, area, mouse, frame_hits, &intent);
                 if dispatch_board_intent_in(
                     env,
@@ -562,7 +543,6 @@ impl BoardSession {
             ScrollbarMouse::Consumed => {
                 reflow_click.clear();
                 drag_gesture.clear();
-                *pending_copy_origin = None;
                 return Ok(Step::Continue);
             }
         }
@@ -576,15 +556,7 @@ impl BoardSession {
                 model.drag_text_selection(pos);
                 if model.text_selection().is_none() {
                     drag_gesture.clear();
-                    *pending_copy_origin = None;
                     return Ok(Step::Continue);
-                }
-                if let Some(sel) = model.text_selection() {
-                    if let Some(text) = selection_text(&frame.rows, &frame.hits.copyable, &sel) {
-                        if let Some(first) = text.lines().next() {
-                            drag_gesture.ensure_copy_origin(first.to_string());
-                        }
-                    }
                 }
                 let _ = drag_gesture.handle(DragSelectPhase::Move, pos, model.text_selection());
                 drag_gesture.update_autoscroll(
@@ -610,18 +582,9 @@ impl BoardSession {
                     model.drag_text_selection(pos);
                 }
                 model.end_mouse_press();
-                *pending_copy_origin = None;
                 match drag_gesture.handle(DragSelectPhase::Release, pos, model.text_selection()) {
                     DragSelectOutcome::Copy => {
-                        copy_drag_selection(
-                            model,
-                            &frame.rows,
-                            &frame.hits.copyable,
-                            drag_gesture.captured_before(),
-                            drag_gesture.captured_after(),
-                            drag_gesture.copy_origin(),
-                            clipboard,
-                        );
+                        copy_drag_selection(model, drag_gesture, &frame.hits, clipboard);
                         return Ok(Step::Continue);
                     }
                     DragSelectOutcome::Click(down) => {
@@ -661,19 +624,16 @@ impl BoardSession {
                 {
                     model.end_mouse_press();
                     drag_gesture.clear();
-                    *pending_copy_origin = None;
                     return Ok(Step::Continue);
                 }
                 if focused {
-                    model.begin_mouse_press(pos);
+                    model.begin_mouse_press(pos, frame_hits);
                 } else {
                     model.end_mouse_press();
                 }
                 let _ = drag_gesture.handle(DragSelectPhase::Press, pos, None);
-                // The press row's text names the copy origin. The frame painted before this
-                // press kept no text, so the origin is read from the next one: a press alone
-                // changes no row's text.
-                *pending_copy_origin = Some(pos.y);
+                // The frame painted before this press kept no rows. The next one does, before
+                // any drag is read: a press alone changes no row.
                 return Ok(Step::Continue);
             }
             _ => {}
@@ -736,7 +696,7 @@ fn paint_frame<B: Backend<Error = io::Error>>(
     terminal.draw(|f| {
         frame.hits = draw_board(f, model);
         if capture_rows {
-            frame.rows = frame_text_rows(f.buffer_mut());
+            frame.rows = frame_rows(f.buffer_mut());
         } else {
             frame.rows.clear();
         }
@@ -759,8 +719,8 @@ mod tests {
     use super::super::tests::NoCursorReplyBackend;
     use super::*;
     use crate::domain::{ProvenanceOrigin, TaskScope};
+    use crate::ui::board::BoardInputMode;
     use crate::ui::mouse::enable_terminal_input_on;
-    use crate::ui::text_select::TextSelection;
     use crate::worker_hub::WorkerEvent;
 
     const THIS_REPO: &str = "/repos/app";
@@ -874,7 +834,10 @@ mod tests {
         }
 
         fn rows(&self) -> Vec<String> {
-            frame_text_rows(self.terminal.backend().0.buffer())
+            frame_rows(self.terminal.backend().0.buffer())
+                .iter()
+                .map(|row| row.text().to_string())
+                .collect()
         }
 
         /// Screen cell where `text` starts.
@@ -1241,21 +1204,15 @@ mod tests {
         let from = h.find("copy bravo");
         let delta = h.find("copy delta");
         let to = Position::new(delta.x + "copy delta".len() as u16 - 1, delta.y);
-        let painted = h.rows();
-        let copyable = crate::ui::board::board_hit_map(h.session.area, &h.session.model).copyable;
-
         h.mouse(MouseEventKind::Down(MouseButton::Left), from.x, from.y);
         h.mouse(MouseEventKind::Drag(MouseButton::Left), to.x, to.y);
         h.mouse(MouseEventKind::Up(MouseButton::Left), to.x, to.y);
 
-        let expected = selection_text(&painted, &copyable, &TextSelection::new(from, to))
-            .expect("the selection covers text");
-        assert_eq!(*h.copied.borrow(), vec![expected.clone()]);
-        assert!(
-            expected.starts_with("copy bravo") && expected.ends_with("copy delta"),
-            "{expected:?}"
+        assert_eq!(
+            *h.copied.borrow(),
+            ["copy bravo\nT3 copy charlie\nT4 copy delta"],
+            "from the press to the pointer, the rows between them whole"
         );
-        assert!(expected.contains("copy charlie"), "{expected:?}");
     }
 
     #[test]
@@ -1265,9 +1222,6 @@ mod tests {
         let from = h.find("copy bravo");
         let delta = h.find("copy delta");
         let to = Position::new(delta.x + "copy delta".len() as u16 - 1, delta.y);
-        let painted = h.rows();
-        let copyable = crate::ui::board::board_hit_map(h.session.area, &h.session.model).copyable;
-
         // A host that sends no Drag: Down, a frame painted while the button is held, then Up.
         h.mouse(MouseEventKind::Down(MouseButton::Left), from.x, from.y);
         let redraws = h.session.redraws;
@@ -1276,9 +1230,1105 @@ mod tests {
         assert_eq!(h.session.redraws, redraws + 1, "the held press repaints");
         h.mouse(MouseEventKind::Up(MouseButton::Left), to.x, to.y);
 
-        let expected = selection_text(&painted, &copyable, &TextSelection::new(from, to))
-            .expect("the selection covers text");
-        assert_eq!(*h.copied.borrow(), vec![expected]);
+        assert_eq!(
+            *h.copied.borrow(),
+            ["copy bravo\nT3 copy charlie\nT4 copy delta"]
+        );
+    }
+
+    impl Harness {
+        /// The first task's page with `notes`, on a `width` by `height` board.
+        fn page(label: &str, notes: &str, width: u16, height: u16) -> Self {
+            let mut h = Self::new(label, &["the page"]);
+            let task = h.session.domain.tasks()[0].clone();
+            h.session
+                .domain
+                .edit(
+                    task.id,
+                    "the page",
+                    Some(notes.into()),
+                    task.scope.clone(),
+                    None,
+                )
+                .expect("notes");
+            h.session.store.save(&h.session.domain).expect("save");
+            h.session.model.sync_from_domain(&h.session.domain);
+            h.resize(width, height);
+            h.press(KeyCode::Enter);
+            h
+        }
+
+        fn resize(&mut self, width: u16, height: u16) {
+            self.terminal.backend_mut().0.resize(width, height);
+            self.events.0.push_back(Event::Resize(width, height));
+            self.step();
+            self.step();
+        }
+
+        /// Press at `from`, drag to `to`, let the edge scroll for `ticks`, and release there.
+        fn drag(&mut self, from: Position, to: Position, ticks: usize) -> String {
+            self.copied.borrow_mut().clear();
+            self.mouse(MouseEventKind::Down(MouseButton::Left), from.x, from.y);
+            self.mouse(MouseEventKind::Drag(MouseButton::Left), to.x, to.y);
+            for _ in 0..ticks {
+                self.step();
+            }
+            self.step();
+            let highlighted = self.highlighted();
+            self.mouse(MouseEventKind::Up(MouseButton::Left), to.x, to.y);
+            let copied = self.copied.borrow().join("\n===\n");
+            // The highlight is what gets copied. A drag that scrolled also copies what left the
+            // screen, and the row its last tick brought in.
+            if ticks == 0 {
+                assert_eq!(copied, highlighted);
+            } else {
+                assert!(
+                    copied.contains(&highlighted),
+                    "highlighted:\n{highlighted}\ncopied:\n{copied}"
+                );
+            }
+            copied
+        }
+
+        /// The text under the drag's highlight, row by row.
+        fn highlighted(&self) -> String {
+            let buffer = self.terminal.backend().0.buffer();
+            let mut lines = Vec::new();
+            for y in 0..buffer.area.height {
+                let mut line = String::new();
+                let mut covered = 0;
+                for x in 0..buffer.area.width {
+                    let cell = &buffer[(x, y)];
+                    if covered > 0 {
+                        covered -= 1;
+                        continue;
+                    }
+                    if cell
+                        .modifier
+                        .contains(ratatui_core::style::Modifier::REVERSED)
+                    {
+                        line.push_str(cell.symbol());
+                        covered = crate::ui::display_width(cell.symbol()).saturating_sub(1);
+                    }
+                }
+                if !line.trim().is_empty() {
+                    lines.push(line.trim().to_string());
+                }
+            }
+            lines.join("\n")
+        }
+    }
+
+    const REPEATS: &str = "alpha\n- check\nbeta\n- check\ngamma\n- check\ndelta";
+
+    #[test]
+    fn a_drag_over_repeated_lines_copies_every_one() {
+        let mut h = Harness::page("repeats", REPEATS, 80, 24);
+        let top = h.find("alpha");
+        let at = |column: u16, line: u16| Position::new(column, top.y + line);
+        let text =
+            |from: usize, to: usize| REPEATS.lines().collect::<Vec<_>>()[from..=to].join("\n");
+        assert_eq!(h.drag(at(2, 1), at(40, 5), 0), text(1, 5));
+        assert_eq!(h.drag(at(40, 5), at(2, 0), 0), text(0, 5), "upward");
+        assert_eq!(
+            h.drag(at(40, 3), at(2, 0), 0),
+            text(0, 3),
+            "to a line it repeats"
+        );
+        assert_eq!(
+            h.drag(at(4, 1), at(40, 5), 0),
+            format!("check\n{}", text(2, 5)),
+            "from the middle of a repeated line"
+        );
+
+        let neighbours = "first\nsame\nsame\nsame\nlast";
+        let mut h = Harness::page("neighbours", neighbours, 80, 24);
+        let top = h.find("first");
+        let end = Position::new(40, top.y + 4);
+        assert_eq!(h.drag(top, end, 0), neighbours, "one right after another");
+    }
+
+    #[test]
+    fn a_drag_copies_wide_letters_and_accents_as_painted() {
+        let notes = "ab\u{65e5}\u{672c}\u{8a9e}cd\ncafe\u{301} noe\u{308}l ok\n\u{2705} done";
+        let mut h = Harness::page("wide-letters", notes, 80, 24);
+        let top = h.find("ab");
+        let mut cells = |line: u16, from: u16, to: u16| {
+            h.drag(
+                Position::new(top.x + from, top.y + line),
+                Position::new(top.x + to, top.y + line),
+                0,
+            )
+        };
+        assert_eq!(cells(0, 0, 40), "ab\u{65e5}\u{672c}\u{8a9e}cd");
+        assert_eq!(cells(0, 2, 5), "\u{65e5}\u{672c}", "two cells each");
+        assert_eq!(
+            cells(0, 3, 6),
+            "\u{65e5}\u{672c}\u{8a9e}",
+            "half a letter takes the letter"
+        );
+        assert_eq!(cells(0, 8, 40), "cd", "columns after wide letters line up");
+        assert_eq!(
+            cells(1, 0, 40),
+            "cafe\u{301} noe\u{308}l ok",
+            "accents stay"
+        );
+        assert_eq!(cells(1, 5, 8), "noe\u{308}l", "and take no column");
+        assert_eq!(cells(2, 0, 40), "\u{2705} done");
+    }
+
+    /// The page scrolls under a held drag. What scrolled away is copied once, in order, though
+    /// every third line reads the same.
+    #[test]
+    fn a_drag_that_scrolls_the_page_copies_every_line_it_passed() {
+        let lines: Vec<String> = (0..60)
+            .map(|line| match line % 3 {
+                0 => "same".to_string(),
+                _ => format!("line {line:02}"),
+            })
+            .collect();
+        let mut h = Harness::page("scrolled", &lines.join("\n"), 80, 24);
+        let from = h.find("line 04");
+        let bottom = Position::new(40, 19);
+        let copied = h.drag(from, bottom, 12);
+        let expected = lines[4..4 + copied.lines().count()].join("\n");
+        assert_eq!(copied, expected);
+        assert!(copied.lines().count() > 20, "it scrolled: {copied}");
+
+        // And back up from the middle of the page.
+        let last = h
+            .rows()
+            .iter()
+            .rposition(|row| row.contains("line "))
+            .expect("a line") as u16;
+        let end = h.rows()[last as usize].trim().to_string();
+        let end = lines
+            .iter()
+            .position(|line| end.starts_with(line.as_str()))
+            .expect("its line");
+        let copied = h.drag(Position::new(40, last), Position::new(2, 3), 12);
+        let count = copied.lines().count();
+        assert_eq!(copied, lines[end + 1 - count..=end].join("\n"));
+        assert!(count > 18, "it scrolled: {copied}");
+    }
+
+    /// The list pins its section header once it scrolls, which shifts every row down. Tasks
+    /// that share a title are still copied once each.
+    #[test]
+    fn a_drag_that_scrolls_the_list_copies_each_same_named_task_once() {
+        let titles: Vec<String> = (0..40).map(|task| format!("twin {}", task % 2)).collect();
+        let titles: Vec<&str> = titles.iter().map(String::as_str).collect();
+        let mut h = Harness::new("scrolled-list", &titles);
+        h.step();
+        let from = h.find("twin");
+        let order: Vec<String> = {
+            let model = &h.session.model;
+            let ids = model.visible_ids();
+            ids.iter()
+                .filter_map(|id| h.session.domain.get(*id))
+                .map(|task| {
+                    format!(
+                        "{} {}",
+                        task.board_identifier().expect("numbered"),
+                        task.title
+                    )
+                })
+                .collect()
+        };
+        // From the third task down, past the sticky header, and to the end of the list.
+        let copied = h.drag(Position::new(from.x, from.y + 2), Position::new(70, 20), 60);
+        let copied: Vec<&str> = copied.lines().collect();
+        assert!(
+            order[2].ends_with(copied[0]),
+            "{} is not {}",
+            copied[0],
+            order[2]
+        );
+        assert_eq!(copied[1..], order[3..]);
+        // And from the last one back up, resting on the pinned header until the list is at its
+        // top. The header is chrome: the first task is copied whole.
+        let last = h
+            .rows()
+            .iter()
+            .rposition(|row| row.contains("twin"))
+            .expect("a task") as u16;
+        let copied = h.drag(Position::new(70, last), Position::new(from.x, 3), 60);
+        assert_eq!(copied.lines().collect::<Vec<_>>(), order);
+        // Scrolled up and back down while held: only what is under the highlight.
+        let last = Position::new(70, from.y + 9);
+        h.copied.borrow_mut().clear();
+        h.mouse(MouseEventKind::Down(MouseButton::Left), from.x, from.y + 1);
+        h.mouse(MouseEventKind::Drag(MouseButton::Left), last.x, 20);
+        for _ in 0..8 {
+            h.step();
+        }
+        h.mouse(MouseEventKind::Drag(MouseButton::Left), last.x, 3);
+        for _ in 0..12 {
+            h.step();
+        }
+        h.mouse(MouseEventKind::Drag(MouseButton::Left), last.x, last.y);
+        let highlighted = h.highlighted();
+        h.mouse(MouseEventKind::Up(MouseButton::Left), last.x, last.y);
+        assert_eq!(*h.copied.borrow(), [highlighted]);
+        assert_eq!(h.copied.borrow()[0].lines().count(), 9);
+    }
+
+    /// Side by side, a drag down one column takes that column's rows alone.
+    #[test]
+    fn a_drag_in_the_wide_split_copies_its_own_column() {
+        let mut h = Harness::page("columns", REPEATS, 80, 30);
+        h.press(KeyCode::Esc);
+        for title in ["second task", "third task", "fourth task"] {
+            let scope = h.session.domain.tasks()[0].scope.clone();
+            h.session
+                .domain
+                .create(title, None, scope, ProvenanceOrigin::Capture, None)
+                .expect("task");
+        }
+        h.session.store.save(&h.session.domain).expect("save");
+        h.session.model.sync_from_domain(&h.session.domain);
+        h.resize(140, 30);
+
+        // The board has the focus, its preview beside it.
+        h.press(KeyCode::Right);
+        let (task, notes) = (h.find("second task"), h.find("alpha"));
+        assert_eq!(
+            h.drag(task, Position::new(task.x + 10, task.y + 2), 0),
+            "second task\nthird task\nfourth task"
+        );
+        // The page has it, the board's rows beside it.
+        h.press(KeyCode::Right);
+        let task = h.find("second task");
+        assert!(task.x < h.find("alpha").x, "both columns are up");
+        let start = h.find("alpha");
+        assert_eq!(start.y, notes.y);
+        assert_eq!(
+            h.drag(start, Position::new(start.x + 40, start.y + 4), 0),
+            "alpha\n- check\nbeta\n- check\ngamma"
+        );
+    }
+
+    /// The Projects view beside a project's board: the drag copies the side with the focus.
+    #[test]
+    fn a_drag_in_the_projects_split_copies_its_own_column() {
+        let mut h = Harness::new("projects-split", &TITLES);
+        for project in ["/w/other-one", "/w/other-two"] {
+            let scope = TaskScope::Project {
+                path: project.into(),
+            };
+            h.session
+                .domain
+                .create("elsewhere", None, scope, ProvenanceOrigin::Capture, None)
+                .expect("task");
+        }
+        h.session.store.save(&h.session.domain).expect("save");
+        h.session.model.sync_from_domain(&h.session.domain);
+        h.resize(150, 30);
+        h.press(KeyCode::Char('3'));
+        h.press(KeyCode::Right);
+        assert!(!h.session.model.project_right_seat_focused());
+        let (list, preview) = (h.find("other-one"), h.find("copy bravo"));
+        assert!(list.x < preview.x, "both columns are up");
+        let end = |at: Position| Position::new(preview.x + 30, at.y + 1);
+        let copied = h.drag(list, end(list), 0);
+        assert!(copied.starts_with("other-one"), "{copied}");
+        assert!(
+            copied.contains("other-two") && !copied.contains("copy "),
+            "the list alone: {copied}"
+        );
+
+        h.press(KeyCode::Right);
+        assert!(h.session.model.project_right_seat_focused());
+        let task = h.find("copy bravo");
+        assert_eq!(
+            h.drag(task, Position::new(task.x + 30, task.y + 2), 0),
+            "copy bravo\nT3 copy charlie\nT4 copy delta"
+        );
+        // Up and into the list's column: still the preview's rows alone.
+        let copied = h.drag(
+            Position::new(task.x + 8, task.y + 1),
+            Position::new(2, task.y),
+            0,
+        );
+        assert_eq!(copied, "T2 copy bravo\nT3 copy char");
+    }
+
+    impl Harness {
+        fn ctrl(&mut self, letter: char) {
+            self.send(Event::Key(KeyEvent::new(
+                KeyCode::Char(letter),
+                KeyModifiers::CONTROL,
+            )));
+        }
+
+        fn save_edit(&mut self) {
+            self.send(Event::Key(KeyEvent::new(
+                KeyCode::Enter,
+                KeyModifiers::SHIFT,
+            )));
+        }
+
+        fn type_text(&mut self, text: &str) {
+            for letter in text.chars() {
+                self.press(KeyCode::Char(letter));
+            }
+        }
+
+        fn screen(&self) -> String {
+            self.rows().join("\n")
+        }
+    }
+
+    /// Whatever has the keys, the board says the store cannot be read: no surface hides it.
+    #[test]
+    fn every_surface_shows_that_the_store_cannot_be_read() {
+        const TROUBLE: &str = "can't read the task store: broken JSON at line 1 · nothing changed";
+        type Keys = (&'static str, fn(&mut Harness));
+        let surfaces: Vec<Keys> = vec![
+            ("board", |_| {}),
+            ("marks", |h| h.press(KeyCode::Char(' '))),
+            ("quick add", |h| {
+                h.press(KeyCode::Char('+'));
+                h.type_text("draft");
+            }),
+            ("wrapped quick add", |h| {
+                h.press(KeyCode::Char('+'));
+                h.type_text(&"a title long enough to wrap onto more rows ".repeat(4));
+            }),
+            ("expanded quick add", |h| {
+                h.press(KeyCode::Char('+'));
+                h.type_text("draft");
+                h.press(KeyCode::Tab);
+            }),
+            ("search", |h| {
+                h.press(KeyCode::Char('/'));
+                h.type_text("copy");
+            }),
+            // The palette types on the status row itself: the line is back when it closes.
+            ("closed palette", |h| {
+                h.press(KeyCode::Char(':'));
+                h.press(KeyCode::Esc);
+            }),
+            ("help", |h| h.press(KeyCode::Char('?'))),
+            ("project picker", |h| h.press(KeyCode::Char('p'))),
+            ("project title", |h| {
+                h.press(KeyCode::Char('p'));
+                h.ctrl('e');
+            }),
+            ("filter picker", |h| h.press(KeyCode::Char('t'))),
+            ("block card", |h| h.ctrl('b')),
+            ("assignee picker", |h| h.press(KeyCode::Char('@'))),
+            ("page", |h| h.press(KeyCode::Enter)),
+            ("project preview", |h| {
+                h.press(KeyCode::Char('3'));
+                h.press(KeyCode::Right);
+                h.press(KeyCode::Right);
+                let wide = h.session.area.width >= 110;
+                assert_eq!(h.session.model.project_right_seat_focused(), wide);
+            }),
+            ("title edit", |h| {
+                h.press(KeyCode::Enter);
+                h.ctrl('e');
+            }),
+        ];
+        let mut hidden = Vec::new();
+        let mut late: Vec<String> = Vec::new();
+        for (width, height) in [(80, 24), (62, 30), (140, 40)] {
+            for (name, open) in &surfaces {
+                let mut h = Harness::new("trouble", &TITLES);
+                h.resize(width, height);
+                open(&mut h);
+                h.session.model.set_store_trouble(Some(TROUBLE.into()));
+                h.step();
+                if !h
+                    .screen()
+                    .contains("can't read the task store: broken JSON")
+                {
+                    hidden.push(format!("{name} at {width}x{height}\n{}", h.screen()));
+                }
+                h.session.model.set_store_trouble(None);
+                h.step();
+                assert!(!h.screen().contains("can't read"), "{name}: it clears");
+                // A surface opened while the store is in trouble says it too.
+                let mut h = Harness::new("trouble-first", &TITLES);
+                h.resize(width, height);
+                std::fs::write(h.dir.join("tsk.json"), "{").expect("tear the store");
+                for _ in 0..3 {
+                    h.step();
+                }
+                open(&mut h);
+                h.step();
+                if !h.screen().contains("can't read the task store: broken") {
+                    late.push(format!("{name} at {width}x{height}"));
+                }
+            }
+            // Every stop of the page's edit walk, and what Enter opens there.
+            let mut modes = Vec::new();
+            let mut check = |h: &mut Harness| {
+                let mode = h.session.model.input_mode();
+                if modes.contains(&mode) {
+                    return;
+                }
+                modes.push(mode);
+                h.session.model.set_store_trouble(Some(TROUBLE.into()));
+                h.step();
+                if !h
+                    .screen()
+                    .contains("can't read the task store: broken JSON")
+                {
+                    hidden.push(format!("{mode:?} at {width}x{height}\n{}", h.screen()));
+                }
+                h.session.model.set_store_trouble(None);
+            };
+            for stops in 0..11 {
+                let mut h = Harness::page("trouble-edit", "notes", width, height);
+                h.ctrl('e');
+                for _ in 0..stops {
+                    h.press(KeyCode::Tab);
+                }
+                check(&mut h);
+                h.press(KeyCode::Enter);
+                check(&mut h);
+            }
+            for mode in [
+                BoardInputMode::EditTitle,
+                BoardInputMode::EditNotes,
+                BoardInputMode::EditThread,
+                BoardInputMode::EditDue,
+                BoardInputMode::EditScope,
+                BoardInputMode::EditAssignee,
+                BoardInputMode::EditStep,
+            ] {
+                assert!(modes.contains(&mode), "{mode:?} was not reached: {modes:?}");
+            }
+        }
+        assert!(hidden.is_empty(), "hidden on:\n{}", hidden.join("\n\n"));
+        assert!(late.is_empty(), "opened later, hidden on: {late:?}");
+    }
+
+    impl Harness {
+        /// Another process changes the page's task on disk. The board has not looked yet.
+        fn elsewhere(&self, change: impl FnOnce(&mut DomainState, uuid::Uuid)) {
+            let id = self.session.domain.tasks()[0].id;
+            let store = TaskStore::new(&self.dir);
+            let mut other = store.load().expect("load");
+            change(&mut other, id);
+            store.reload_merge_save(&mut other).expect("save elsewhere");
+        }
+
+        /// The page's task as it is on disk.
+        fn stored(&self) -> crate::domain::Task {
+            let id = self.session.domain.tasks()[0].id;
+            let disk = self.session.store.load().expect("load");
+            disk.get(id).expect("task").clone()
+        }
+    }
+
+    use crate::domain::{HumanStatus, TaskEdit};
+
+    fn edit_elsewhere(edit: TaskEdit) -> impl FnOnce(&mut DomainState, uuid::Uuid) {
+        move |domain, id| domain.edit_task(id, &edit).expect("edit")
+    }
+
+    /// The page saves only what the user changed. Everything another writer changed while it
+    /// was open stays, whether or not the board had noticed yet.
+    #[test]
+    fn a_page_save_keeps_what_another_writer_changed_meanwhile() {
+        for noticed in [false, true] {
+            let mut h = Harness::page(&format!("disjoint-{noticed}"), "their notes", 80, 30);
+            h.ctrl('e');
+            h.type_text(" renamed");
+            h.elsewhere(edit_elsewhere(TaskEdit {
+                notes: Some(Some("their new notes".into())),
+                thread: Some(Some("their-thread".into())),
+                due: Some(Some("2026-11-30".into())),
+                assignee: Some(Some(crate::domain::Assignee::person("sam"))),
+                step_adds: vec!["their step".into()],
+                ..TaskEdit::default()
+            }));
+            h.elsewhere(|domain, id| {
+                domain.set_status(id, HumanStatus::Started).expect("start");
+            });
+            if noticed {
+                h.step();
+                h.step();
+                h.find("their new notes");
+                h.find("their step");
+            }
+            h.save_edit();
+            let saved = h.stored();
+            assert_eq!(saved.title, "the page renamed", "noticed: {noticed}");
+            assert_eq!(saved.notes.as_deref(), Some("their new notes"));
+            assert_eq!(saved.thread.as_deref(), Some("their-thread"));
+            assert_eq!(saved.due.as_deref(), Some("2026-11-30"));
+            assert_eq!(saved.assignee.as_deref(), Some("sam"));
+            assert_eq!(saved.steps.len(), 1);
+            assert_eq!(saved.status, HumanStatus::Started);
+            assert_eq!(h.session.model.input_mode(), BoardInputMode::TaskPage);
+            assert!(!h.session.model.task_session_dirty());
+            h.find("their new notes");
+        }
+    }
+
+    /// A page nobody is editing shows the task as it is now, and a later edit of one field
+    /// starts from there.
+    #[test]
+    fn an_open_page_follows_the_task_it_shows() {
+        let mut h = Harness::page("follows", "old notes", 80, 30);
+        h.elsewhere(edit_elsewhere(TaskEdit {
+            title: Some("their title".into()),
+            notes: Some(Some("their notes".into())),
+            ..TaskEdit::default()
+        }));
+        h.step();
+        h.step();
+        h.find("their title");
+        h.find("their notes");
+        h.ctrl('e');
+        h.type_text("!");
+        h.save_edit();
+        assert_eq!(h.stored().title, "their title!");
+        assert_eq!(h.stored().notes.as_deref(), Some("their notes"));
+    }
+
+    /// Both sides changed one field: the save is refused, the editor and its text stay, and
+    /// nothing is lost on disk. Esc shows the other writer's version.
+    #[test]
+    fn a_field_changed_on_both_sides_is_refused_with_the_draft_kept() {
+        for noticed in [false, true] {
+            let mut h = Harness::page(&format!("same-field-{noticed}"), "old", 80, 30);
+            h.ctrl('e');
+            h.press(KeyCode::Tab);
+            h.type_text(" mine");
+            h.elsewhere(edit_elsewhere(TaskEdit {
+                notes: Some(Some("theirs".into())),
+                due: Some(Some("2026-11-30".into())),
+                ..TaskEdit::default()
+            }));
+            if noticed {
+                h.step();
+                h.step();
+            }
+            h.save_edit();
+            h.find("notes changed elsewhere");
+            h.find("old mine");
+            assert_eq!(h.session.model.input_mode(), BoardInputMode::EditNotes);
+            assert_eq!(h.stored().notes.as_deref(), Some("theirs"));
+            h.press(KeyCode::Esc);
+            h.find("theirs");
+            assert!(!h.session.model.task_session_dirty());
+            assert!(!h.screen().contains("changed elsewhere"), "{}", h.screen());
+        }
+    }
+
+    /// Saving again after the refusal puts the user's version over the one they were told about,
+    /// and only that field. A change they have not been told about refuses again.
+    #[test]
+    fn saving_again_after_a_refusal_keeps_the_users_version() {
+        let theirs = |notes: &str| {
+            edit_elsewhere(TaskEdit {
+                notes: Some(Some(notes.into())),
+                due: Some(Some("2026-11-30".into())),
+                ..TaskEdit::default()
+            })
+        };
+        let mut h = Harness::page("save-again", "old", 80, 30);
+        h.ctrl('e');
+        h.press(KeyCode::Tab);
+        h.type_text(" mine");
+        h.elsewhere(theirs("theirs"));
+        h.save_edit();
+        h.find("notes changed elsewhere · shift+Enter again saves yours · esc keeps theirs");
+        h.elsewhere(theirs("theirs, later"));
+        h.save_edit();
+        h.find("notes changed elsewhere");
+        assert_eq!(h.stored().notes.as_deref(), Some("theirs, later"));
+
+        h.save_edit();
+        let saved = h.stored();
+        assert_eq!(saved.notes.as_deref(), Some("old mine"));
+        assert_eq!(
+            saved.due.as_deref(),
+            Some("2026-11-30"),
+            "their other field"
+        );
+        assert_eq!(h.session.model.input_mode(), BoardInputMode::TaskPage);
+        assert!(!h.screen().contains("changed elsewhere"), "{}", h.screen());
+    }
+
+    /// The same change made on both sides is no conflict.
+    #[test]
+    fn a_field_changed_to_the_same_value_on_both_sides_saves() {
+        let mut h = Harness::page("same-value", "old", 80, 30);
+        h.ctrl('e');
+        h.type_text("!");
+        h.elsewhere(edit_elsewhere(TaskEdit {
+            title: Some("the page!".into()),
+            ..TaskEdit::default()
+        }));
+        h.save_edit();
+        assert_eq!(h.stored().title, "the page!");
+        assert_eq!(h.session.model.input_mode(), BoardInputMode::TaskPage);
+    }
+
+    /// A step added from the page saves at once. That save brings in the other writer's notes,
+    /// and must not make them look like the ones the user started from.
+    #[test]
+    fn a_step_added_mid_edit_does_not_hide_a_conflict() {
+        let mut h = Harness::page("mid-edit-step", "old", 80, 30);
+        h.ctrl('e');
+        h.press(KeyCode::Tab);
+        h.type_text(" mine");
+        h.elsewhere(edit_elsewhere(TaskEdit {
+            notes: Some(Some("theirs".into())),
+            ..TaskEdit::default()
+        }));
+        // Tab leaves the notes for the `+ step` row.
+        h.press(KeyCode::Tab);
+        h.press(KeyCode::Enter);
+        h.type_text("a step");
+        h.press(KeyCode::Enter);
+        assert_eq!(h.stored().steps.len(), 1, "the step saved");
+        // Saving the whole edit from the next step's row, its text typed.
+        h.type_text("another");
+        h.save_edit();
+        h.find("notes changed elsewhere");
+        h.find("another");
+        assert_eq!(h.stored().steps.len(), 1);
+        assert_eq!(h.stored().notes.as_deref(), Some("theirs"));
+    }
+
+    /// Steps are judged one by one: renames of different steps both land, the same step renamed
+    /// twice is refused, and a rename of a step that is gone says so once.
+    #[test]
+    fn step_renames_merge_step_by_step() {
+        let with_steps = |label: &str| {
+            let h = Harness::page(label, "notes", 80, 30);
+            h.elsewhere(edit_elsewhere(TaskEdit {
+                step_adds: vec!["one".into(), "two".into()],
+                ..TaskEdit::default()
+            }));
+            let mut h = h;
+            h.step();
+            h.step();
+            // The first step, renamed on its row.
+            h.press(KeyCode::Down);
+            h.ctrl('e');
+            assert_eq!(h.session.model.input_mode(), BoardInputMode::EditStep);
+            h.type_text(" mine");
+            let steps = h
+                .stored()
+                .steps
+                .iter()
+                .map(|step| step.id)
+                .collect::<Vec<_>>();
+            (h, steps)
+        };
+        let texts = |h: &Harness| {
+            let steps = h.stored().steps;
+            steps.into_iter().map(|step| step.text).collect::<Vec<_>>()
+        };
+
+        let (mut h, steps) = with_steps("steps-apart");
+        h.elsewhere(edit_elsewhere(TaskEdit {
+            step_renames: vec![(steps[1], "two theirs".into())],
+            ..TaskEdit::default()
+        }));
+        h.save_edit();
+        assert_eq!(texts(&h), ["one mine", "two theirs"]);
+
+        let (mut h, steps) = with_steps("steps-same");
+        h.elsewhere(edit_elsewhere(TaskEdit {
+            step_renames: vec![(steps[0], "one theirs".into())],
+            ..TaskEdit::default()
+        }));
+        h.save_edit();
+        h.find("a step changed elsewhere");
+        h.find("one mine");
+        assert_eq!(texts(&h), ["one theirs", "two"]);
+        // Esc keeps theirs, also through the next save.
+        h.press(KeyCode::Esc);
+        h.find("one theirs");
+        h.save_edit();
+        assert_eq!(texts(&h), ["one theirs", "two"]);
+
+        // Renamed there while the editor here was open, then let go: a new rename starts from
+        // their text and is no conflict.
+        let (mut h, steps) = with_steps("steps-again");
+        h.elsewhere(edit_elsewhere(TaskEdit {
+            step_renames: vec![(steps[0], "one theirs".into())],
+            ..TaskEdit::default()
+        }));
+        h.step();
+        h.step();
+        h.press(KeyCode::Esc);
+        h.ctrl('e');
+        h.type_text(" too");
+        h.save_edit();
+        assert_eq!(texts(&h), ["one theirs too", "two"]);
+
+        // Removed here, renamed there: refused once, and a second save removes it.
+        for noticed in [false, true] {
+            let (mut h, steps) = with_steps("steps-removed-here");
+            h.ctrl('x');
+            h.elsewhere(edit_elsewhere(TaskEdit {
+                step_renames: vec![(steps[0], "one theirs".into())],
+                ..TaskEdit::default()
+            }));
+            if noticed {
+                h.step();
+                h.step();
+            }
+            h.save_edit();
+            h.find("a step changed elsewhere");
+            assert_eq!(texts(&h), ["one theirs", "two"], "noticed: {noticed}");
+            h.save_edit();
+            assert_eq!(texts(&h), ["two"], "noticed: {noticed}");
+        }
+
+        // A field both sides changed, and a renamed step that is gone: one line says both.
+        let (mut h, steps) = with_steps("steps-gone-and-field");
+        h.press(KeyCode::BackTab);
+        assert_eq!(h.session.model.input_mode(), BoardInputMode::EditNotes);
+        h.type_text(" mine");
+        h.elsewhere(edit_elsewhere(TaskEdit {
+            notes: Some(Some("theirs".into())),
+            step_removals: vec![steps[0]],
+            ..TaskEdit::default()
+        }));
+        h.save_edit();
+        h.find("notes changed, a renamed step removed elsewhere · shift+Enter saves yours");
+        assert_eq!(h.stored().notes.as_deref(), Some("theirs"));
+        h.save_edit();
+        assert_eq!(h.stored().notes.as_deref(), Some("notes mine"));
+        assert_eq!(texts(&h), ["two"]);
+
+        let (mut h, steps) = with_steps("steps-gone");
+        h.elsewhere(edit_elsewhere(TaskEdit {
+            step_removals: vec![steps[0]],
+            ..TaskEdit::default()
+        }));
+        h.save_edit();
+        h.find("a step you renamed was removed elsewhere");
+        assert_eq!(texts(&h), ["two"]);
+        h.save_edit();
+        assert!(!h.screen().contains("removed elsewhere"), "{}", h.screen());
+        assert_eq!(texts(&h), ["two"]);
+        assert_eq!(h.session.model.input_mode(), BoardInputMode::TaskPage);
+    }
+
+    /// The After picker lists the tasks it opened with. What is pinned there is added to the
+    /// list as it is when the choice is made, so a task added elsewhere meanwhile stays, and one
+    /// removed elsewhere stays gone.
+    #[test]
+    fn picked_prerequisites_join_the_ones_another_writer_changed() {
+        const TASKS: [&str; 5] = ["the page", "kept", "dropped", "theirs", "mine"];
+        let board = |label: &str| {
+            let mut h = Harness::new(label, &TASKS);
+            let id = h.session.domain.tasks()[0].id;
+            h.session.domain.set_after(id, &[2, 3]).expect("after");
+            h.session.store.save(&h.session.domain).expect("save");
+            h.session.model.sync_from_domain(&h.session.domain);
+            h.resize(80, 30);
+            while h.session.model.selected_id() != Some(id) {
+                h.press(KeyCode::Down);
+            }
+            h
+        };
+        let pin_mine_beside_theirs = |h: &mut Harness| {
+            h.find("T1 runs after");
+            h.type_text("mine");
+            h.press(KeyCode::Enter);
+            h.elsewhere(|domain, id| domain.set_after(id, &[2, 4]).map(|_| ()).expect("after"));
+            h.step();
+            h.step();
+            h.save_edit();
+        };
+
+        // On the page, as part of its edit.
+        let mut h = board("after-page");
+        h.press(KeyCode::Enter);
+        h.ctrl('e');
+        let mut stops = 0;
+        while h.session.model.input_mode() != BoardInputMode::SelectAfter {
+            h.press(KeyCode::Tab);
+            stops += 1;
+            assert!(stops < 12, "no After field:\n{}", h.screen());
+        }
+        h.press(KeyCode::Enter);
+        pin_mine_beside_theirs(&mut h);
+        assert_eq!(h.stored().after, [2, 4], "nothing saved yet");
+        h.save_edit();
+        assert_eq!(h.stored().after, [2, 4, 5]);
+
+        // From the board, saved by the picker itself.
+        let mut h = board("after-board");
+        h.press(KeyCode::Char(':'));
+        h.type_text("set after");
+        h.press(KeyCode::Enter);
+        pin_mine_beside_theirs(&mut h);
+        assert_eq!(h.stored().after, [2, 4, 5]);
+
+        // Unpinned here, still listed there: it goes, and what they added stays.
+        let mut h = board("after-unpinned");
+        h.press(KeyCode::Char(':'));
+        h.type_text("set after");
+        h.press(KeyCode::Enter);
+        h.find("\u{2713} T2 kept");
+        h.press(KeyCode::Enter);
+        assert!(!h.screen().contains("\u{2713} T2 kept"), "{}", h.screen());
+        h.elsewhere(|domain, id| domain.set_after(id, &[2, 3, 4]).map(|_| ()).expect("after"));
+        h.step();
+        h.step();
+        h.save_edit();
+        assert_eq!(h.stored().after, [3, 4]);
+    }
+
+    /// Opening the edit and saving it untouched changes nothing and records nothing, also for
+    /// values the page would write differently: spaces around notes, a thread from before names
+    /// were normalised, a profile that is gone.
+    #[test]
+    fn an_untouched_page_save_records_nothing() {
+        let mut h = Harness::page("untouched", "  spaced  \n\n", 80, 30);
+        h.elsewhere(edit_elsewhere(TaskEdit {
+            thread: Some(Some("Old Thread Name".into())),
+            assignee: Some(Some(crate::domain::Assignee::agent("removed-profile"))),
+            ..TaskEdit::default()
+        }));
+        h.step();
+        h.step();
+        let before = h.stored();
+        h.ctrl('e');
+        h.save_edit();
+        assert_eq!(h.stored(), before);
+        assert_eq!(h.session.model.input_mode(), BoardInputMode::TaskPage);
+    }
+
+    /// Whatever is half typed stays as typed when another writer changes the task: only drafts
+    /// that still read as they did when the page showed them follow it.
+    #[test]
+    fn a_half_typed_field_is_never_replaced() {
+        let mut h = Harness::page("half-typed", "old", 80, 30);
+        h.ctrl('e');
+        h.type_text(" ");
+        h.elsewhere(edit_elsewhere(TaskEdit {
+            title: Some("their title".into()),
+            notes: Some(Some("their notes".into())),
+            ..TaskEdit::default()
+        }));
+        h.step();
+        h.step();
+        assert_eq!(h.session.model.edit_buffer(), "the page ");
+        h.find("their notes");
+        h.type_text("two");
+        h.save_edit();
+        h.find("title changed elsewhere");
+        assert_eq!(h.session.model.edit_buffer(), "the page two");
+    }
+
+    /// Its name, what breaks the store file, and how the status row's line about it starts.
+    type StoreFault = (&'static str, fn(&std::path::Path), &'static str);
+
+    /// What can happen to the store file under an open board, and the line that says so.
+    fn store_faults() -> Vec<StoreFault> {
+        fn rewrite(file: &std::path::Path, change: impl Fn(&str) -> String) {
+            let text = std::fs::read_to_string(file).expect("read");
+            std::fs::write(file, change(&text)).expect("write");
+        }
+        #[allow(unused_mut)]
+        let mut faults: Vec<StoreFault> = vec![
+            (
+                "torn",
+                |file| rewrite(file, |text| text[..text.len() / 2].to_string()),
+                "can't read the task store: broken JSON at line",
+            ),
+            (
+                "newer",
+                |file| {
+                    rewrite(file, |text| {
+                        let version = crate::domain::STORE_FORMAT_VERSION;
+                        let old = format!("\"format_version\": {version}");
+                        assert!(text.contains(&old), "{text}");
+                        text.replacen(&old, "\"format_version\": 9999", 1)
+                    })
+                },
+                "the task store was written by a newer tsk · quit and reopen the board",
+            ),
+        ];
+        // Taking the read permission away changes neither the file's size nor its time.
+        #[cfg(unix)]
+        faults.push((
+            "unreadable",
+            |file| {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o000))
+                    .expect("chmod");
+            },
+            "can't read the task store: Permission denied",
+        ));
+        faults
+    }
+
+    /// Put the store file back as it was.
+    fn mend(file: &std::path::Path, bytes: &[u8]) {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o600)).expect("chmod");
+            if std::fs::read(file).expect("read") == bytes {
+                return;
+            }
+        }
+        std::fs::write(file, bytes).expect("mend");
+    }
+
+    /// A key that saves while the store cannot be read refuses on the status row: the board and
+    /// the open draft stay. Once the store reads again the line goes, and the same key saves.
+    #[test]
+    fn a_store_that_cannot_be_read_never_closes_the_board_or_drops_a_draft() {
+        for (fault, break_store, line) in store_faults() {
+            // The quick-add line.
+            let mut h = Harness::new(&format!("draft-{fault}"), &["first"]);
+            let file = h.dir.join("tsk.json");
+            h.press(KeyCode::Char('+'));
+            h.type_text("kept draft");
+            let bytes = std::fs::read(&file).expect("store");
+            break_store(&file);
+            h.press(KeyCode::Enter);
+            assert!(h.screen().contains(line), "{fault}:\n{}", h.screen());
+            h.find("kept draft");
+            assert_eq!(h.session.model.input_mode(), BoardInputMode::QuickAdd);
+            assert_eq!(
+                h.session.domain.tasks().len(),
+                1,
+                "{fault}: nothing changed"
+            );
+            mend(&file, &bytes);
+            h.press(KeyCode::Enter);
+            assert!(!h.screen().contains(line), "{fault}:\n{}", h.screen());
+            let saved = h.session.store.load().expect("load");
+            assert!(
+                saved.tasks().iter().any(|task| task.title == "kept draft"),
+                "{fault}"
+            );
+
+            // A notes edit on the page, then a status key.
+            let mut h = Harness::page(&format!("edit-{fault}"), "old", 80, 24);
+            let file = h.dir.join("tsk.json");
+            h.ctrl('e');
+            h.press(KeyCode::Tab);
+            h.type_text("new ");
+            let bytes = std::fs::read(&file).expect("store");
+            break_store(&file);
+            h.save_edit();
+            assert!(h.screen().contains(line), "{fault}:\n{}", h.screen());
+            assert_eq!(h.session.model.input_mode(), BoardInputMode::EditNotes);
+            let notes = |h: &Harness| h.session.domain.tasks()[0].notes.clone();
+            assert_eq!(notes(&h).as_deref(), Some("old"), "{fault}");
+            mend(&file, &bytes);
+            h.save_edit();
+            assert!(!h.screen().contains(line), "{fault}:\n{}", h.screen());
+            let saved = h.session.store.load().expect("load");
+            assert!(
+                saved.tasks()[0]
+                    .notes
+                    .as_deref()
+                    .is_some_and(|notes| { notes.contains("new ") && notes.contains("old") }),
+                "{fault}: {:?}",
+                saved.tasks()[0].notes
+            );
+            break_store(&file);
+            h.ctrl('s');
+            assert!(h.screen().contains(line), "{fault}:\n{}", h.screen());
+            assert_eq!(
+                h.session.domain.tasks()[0].status,
+                saved.tasks()[0].status,
+                "{fault}"
+            );
+            mend(&file, &std::fs::read(&file).unwrap_or(bytes));
+        }
+    }
+
+    /// A key pressed in the project preview finds the store unreadable: both sides say so, and
+    /// both stop once the store reads again, also when the file itself did not change.
+    #[test]
+    fn a_store_warning_from_the_project_preview_goes_once_the_store_reads() {
+        for (fault, break_store, line) in store_faults() {
+            for leave in [false, true] {
+                let mut h = Harness::new(&format!("preview-{fault}"), &TITLES);
+                let file = h.dir.join("tsk.json");
+                h.resize(140, 40);
+                h.press(KeyCode::Char('3'));
+                h.press(KeyCode::Right);
+                h.press(KeyCode::Right);
+                assert!(h.session.model.project_right_seat_focused());
+                let bytes = std::fs::read(&file).expect("store");
+                break_store(&file);
+                h.ctrl('s');
+                assert!(h.screen().contains(line), "{fault}:\n{}", h.screen());
+                if leave {
+                    h.press(KeyCode::Left);
+                    assert!(!h.session.model.project_right_seat_focused());
+                    assert!(h.screen().contains(line), "{fault}:\n{}", h.screen());
+                }
+                mend(&file, &bytes);
+                let now = std::time::Instant::now() + Duration::from_secs(6);
+                let session = &mut h.session;
+                crate::app::runtime::revalidate_board_at(
+                    &session.store,
+                    &mut session.domain,
+                    &mut session.model,
+                    &mut session.store_watch,
+                    &session.save_recovery,
+                    now,
+                );
+                h.step();
+                assert!(!h.screen().contains(line), "{fault}:\n{}", h.screen());
+                h.press(if leave { KeyCode::Right } else { KeyCode::Left });
+                assert!(!h.screen().contains(line), "{fault}:\n{}", h.screen());
+            }
+        }
+    }
+
+    /// An idle board says the store stopped reading, though no key was pressed, and stops
+    /// saying it once the store reads again.
+    #[test]
+    fn an_idle_board_says_when_the_store_stops_and_starts_reading() {
+        for (fault, break_store, line) in store_faults() {
+            // An unchanged file gives an idle board no reason to read it.
+            if fault == "unreadable" {
+                continue;
+            }
+            let mut h = Harness::new(&format!("idle-{fault}"), &["first"]);
+            let file = h.dir.join("tsk.json");
+            let bytes = std::fs::read(&file).expect("store");
+            h.step();
+            break_store(&file);
+            h.step();
+            h.step();
+            assert!(!h.screen().contains(line), "one failure may be a writer's");
+            h.step();
+            assert!(h.screen().contains(line), "{fault}:\n{}", h.screen());
+            let redraws = h.session.redraws;
+            for _ in 0..20 {
+                h.step();
+            }
+            assert_eq!(
+                h.session.redraws, redraws,
+                "{fault}: waiting paints nothing"
+            );
+            // Another key's message comes and goes over it.
+            h.press(KeyCode::Char('/'));
+            h.press(KeyCode::Esc);
+            assert!(h.screen().contains(line), "{fault}:\n{}", h.screen());
+            // Mended as another document, so the next tick reads it.
+            let mut mended = bytes.clone();
+            mended.push(b'\n');
+            std::fs::write(&file, mended).expect("mend");
+            h.step();
+            h.step();
+            assert!(!h.screen().contains(line), "{fault}:\n{}", h.screen());
+        }
     }
 
     #[test]

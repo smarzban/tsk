@@ -15,7 +15,7 @@ use super::list::full_list_build;
 use super::primitives::{clear_area, paint_bounded_line, put_line, put_line_at};
 use super::types::{
     local_rect, BlockPageRow, BlockRowKind, FormDropdown, InlineStepEditor, QueueHitMap,
-    QueueHitTarget, StepView,
+    QueueHitTarget, ScrolledRows, StepView,
 };
 use super::{style_bold, style_dim, style_plain};
 
@@ -432,6 +432,10 @@ pub(super) fn paint_task_page(
     // Whether a fenced code block is open before the next notes row, carried row to row so
     // only the first visible notes row counts the fences above it.
     let mut fence_carry: Option<(usize, bool)> = None;
+    hits.scrolled = Some(ScrolledRows {
+        area: Rect::new(0, lay.notes_y, width, lay.notes_rows),
+        first: scroll,
+    });
     for visible in 0..lay.notes_rows as usize {
         let absolute = scroll + visible;
         if absolute >= content.total_rows {

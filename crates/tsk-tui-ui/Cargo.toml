@@ -21,4 +21,5 @@ unicode-width.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+tsk-domain = { workspace = true, features = ["test-support"] }
 ratatui-crossterm.workspace = true

@@ -140,6 +140,8 @@ impl BoardModel {
             if edit.close_picker {
                 self.close_popup();
             }
+            // A row the draft alone was holding leaves with it.
+            self.refresh_project_picker();
         }
         self.clear_message();
     }
@@ -173,7 +175,6 @@ impl BoardModel {
         {
             self.projects_selected = index;
         }
-        self.refresh_project_picker();
         if let Some(picker) = self.ui.project_picker_mut() {
             let target = PathBuf::from(path);
             if let Some(index) = picker.options.iter().position(
@@ -203,6 +204,7 @@ pub(super) fn confirm_project_title(
         && draft.as_deref() == Some(crate::scope::project_basename(&path));
     if untitled_folder {
         let _ = model.ui.take_project_title_edit();
+        model.refresh_project_picker();
         model.follow_project(&path);
         return Ok(IntentOutcome::None);
     }
@@ -220,6 +222,7 @@ pub(super) fn confirm_project_title(
             if edit.close_picker {
                 model.close_popup();
             }
+            model.refresh_project_picker();
             Ok(IntentOutcome::None)
         }
         Err(

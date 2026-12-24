@@ -5,8 +5,8 @@ use std::rc::Rc;
 
 use uuid::Uuid;
 
-use crate::domain::{Task, TaskScope};
-use crate::scope::archived_path_contains;
+use crate::domain::Task;
+use crate::scope::ArchivedProjects;
 use crate::ui::capture::CaptureField;
 use crate::ui::queue::{
     self, visible_row_ids, AssigneeFilter, BoardFilter, BoardLens, DeskFilter, GroupBy, NavTab,
@@ -749,17 +749,9 @@ impl BoardModel {
         self.follow_list.set(false);
     }
 
-    /// The one hidden predicate every working-lens surface filters on.
-    pub(super) fn is_hidden(&self, task: &Task) -> bool {
-        if task.archived {
-            return true;
-        }
-        match &task.scope {
-            TaskScope::Global => false,
-            TaskScope::Project { path } => {
-                archived_path_contains(self.snapshot.archived_projects(), path)
-            }
-        }
+    /// This board's archived projects, for one pass over its tasks.
+    pub(super) fn archived_projects(&self) -> ArchivedProjects<'_> {
+        ArchivedProjects::new(self.snapshot.archived_projects())
     }
 
     /// Start the desk and project boards from `config.toml`'s `[board]` group, sort, and
