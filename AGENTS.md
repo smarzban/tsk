@@ -149,8 +149,6 @@ A regression test must fail without its fix:
   `TSK_TEST_NO_FSYNC`.
 - The ubuntu bench and the `Demo parity` workflow build the release profile with LTO off
   and 16 codegen units. Local builds keep `Cargo.toml`'s thin LTO; `release.yml` uses fat.
-- Only `main` saves the Rust cache in `Verify`; PRs restore it. A PR that changes the
-  toolchain or a `CARGO_*` variable builds cold on every push until it merges.
 - A site-only push skips the Rust matrix. A site-only PR still runs it (the `Verify` checks
   are required), but a change probe skips every expensive step, so each job goes green in
   seconds.
@@ -158,6 +156,8 @@ A regression test must fail without its fix:
   native x86-64 and ARM64 Windows PowerShell smokes) on the PR and again on the push:
   gettsk.sh serves both installers straight from `main`. On PRs and pushes, only this
   workflow runs the ARM64 `install.ps1 -Help` smoke; `Verify` repeats it on x64 only.
+- Only `main` saves the Rust cache in `Verify`; PRs restore it. A PR that changes the
+  toolchain or a `CARGO_*` variable builds cold on every push until it merges.
 - Vercel production deploys only on pushes to `main`.
 
 ### Troubleshooting
