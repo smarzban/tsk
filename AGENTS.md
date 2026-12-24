@@ -135,8 +135,9 @@ A regression test must fail without its fix:
 ### CI
 
 - CI runs on pushes to `main` and PRs targeting `main`.
-- `Verify` runs `cargo test` with debug-only `TSK_TEST_NO_FSYNC=1` on ubuntu, macOS,
-  Windows x64 and Windows ARM64, all without debug info. Windows points `TMP`, `TEMP`,
+- `Verify` runs `cargo test` with debug-only `TSK_TEST_NO_FSYNC=1` on ubuntu, macOS and
+  Windows x64, and on pushes to `main` also on Windows ARM64, all without debug info. After
+  a merge, check that the ARM64 leg passed: no PR runs it. Windows points `TMP`, `TEMP`,
   `CARGO_HOME` and `RUSTUP_HOME` at `runner.temp`, on the faster drive.
 - Only ubuntu runs `cargo fmt --check`, clippy, and
   `cargo check --locked --workspace --lib --bins`. One clippy call and one check call each
