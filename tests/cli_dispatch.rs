@@ -1092,8 +1092,8 @@ fn project_worktrees_and_prompt_layers_flow_through_cli_and_keep_assign_working(
     fs::remove_dir_all(repos).expect("cleanup repos");
 }
 
-/// Windows PowerShell's own modules. A cold start searches every module on the inherited path,
-/// which takes tens of seconds on a machine with many, and no launcher here uses one.
+/// Windows PowerShell's own modules, so a cold start need not search every module on the
+/// inherited path: no launcher here uses one.
 #[cfg(windows)]
 fn powershell_modules() -> PathBuf {
     let powershell = tsk_tui::net::windows_powershell_path().expect("Windows PowerShell");
