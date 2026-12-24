@@ -86,7 +86,7 @@ jobs:
         id: cache
         if: steps.changes.outputs.rust == 'true'
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: true
 
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         if: steps.changes.outputs.rust == 'true'
