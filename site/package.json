@@ -12,8 +12,8 @@
     "astro": "astro",
     "generate-apple-touch": "node scripts/generate-apple-touch.mjs",
     "test": "npm run build && node --test test/*.test.mjs",
-    "test:parity": "npm run build && npm run parity:reference && playwright test",
-    "parity:reference": "TSK_PARITY_OUTPUT=\"$PWD/parity-reference\" cargo test --release --manifest-path ../Cargo.toml --test demo_parity -- --ignored",
+    "test:parity": "npm run build & npm run parity:reference; reference=$?; wait $! && [ $reference -eq 0 ] && playwright test",
+    "parity:reference": "TSK_PARITY_OUTPUT=\"$PWD/parity-reference\" cargo test --release --locked --manifest-path ../Cargo.toml --test demo_parity -- --ignored",
     "format": "prettier --write src/scripts/board-demo.js src/scripts/task-steps.js src/scripts/board-wrap.js src/scripts/landing.js \"parity/*.mjs\" playwright.config.mjs"
   },
   "dependencies": {

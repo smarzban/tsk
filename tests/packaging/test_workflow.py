@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -43,6 +44,11 @@ class WorkflowTests(unittest.TestCase):
         source = (ROOT / ".github/workflows/ci.yml").read_text()
         self.assertIn("name: Verify (${{ matrix.os }})", source)
         self.assertRegex(source, r"os: \[ubuntu-latest, macos-latest,")
+        # Only the ARM64 leg, which nothing requires, may stay away from a PR.
+        self.assertIn(
+            "        exclude:\n          - os: ${{ github.event_name == 'pull_request' && 'windows-11-arm' || 'none' }}\n",
+            source,
+        )
         job = source.split("\n  verify:\n", 1)[1]
         self.assertNotRegex(job.split("\n    steps:\n", 1)[0], r"(?m)^    if:")
         self.assertIn("fetch-depth: 2", job)
@@ -158,29 +164,35 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("aarch64-apple-darwin", lint_toolchain)
         self.assertIn("x86_64-pc-windows-msvc", lint_toolchain)
         self.assertIn("if: steps.changes.outputs.rust == 'true' && matrix.os != 'ubuntu-latest'\n", steps["Install Rust toolchain"])
+        unproven = "if: steps.changes.outputs.rust == 'true' && steps.merged.outputs.verified != 'true'"
         lint = steps["Lint (fmt, clippy for Linux, macOS and Windows)"]
-        self.assertIn(ubuntu, lint)
+        self.assertIn(f"{unproven} && matrix.os == 'ubuntu-latest'\n", lint)
         for command in [
             "cargo fmt --check",
-            "cargo clippy --locked --all-targets -- -D warnings",
-            "cargo clippy --locked --all-targets --target aarch64-apple-darwin -- -D warnings",
-            "cargo clippy --locked --all-targets --target x86_64-pc-windows-msvc -- -D warnings",
+            "cargo clippy --locked --all-targets $targets -- -D warnings\n",
             # The shipped code without dev-dependencies, so without test-support.
-            "cargo check --locked --workspace --lib --bins\n",
-            "cargo check --locked --workspace --lib --bins --target aarch64-apple-darwin\n",
-            "cargo check --locked --workspace --lib --bins --target x86_64-pc-windows-msvc\n",
+            "cargo check --locked --workspace --lib --bins $targets\n",
         ]:
             self.assertIn(command, lint)
+        self.assertEqual(
+            re.findall(r"--target (\S+?)[\s\"]", lint),
+            ["x86_64-unknown-linux-gnu", "aarch64-apple-darwin", "x86_64-pc-windows-msvc"],
+        )
         # Every OS runs the full test suite with `cargo test` and debug-only TSK_TEST_NO_FSYNC.
         self.assertNotIn("cargo-nextest", steps)
         self.assertNotIn("taiki-e/install-action", (ROOT / ".github/workflows/ci.yml").read_text())
         ci = (ROOT / ".github/workflows/ci.yml").read_text()
-        self.assertIn(
-            "CARGO_PROFILE_DEV_DEBUG: ${{ startsWith(matrix.os, 'windows-') && '0' || 'line-tables-only' }}",
-            ci,
-        )
+        self.assertIn('CARGO_PROFILE_DEV_DEBUG: "0"', ci)
+        cache = next(step for name, step in steps.items() if name.startswith("Swatinem/rust-cache@"))
+        self.assertIn("save-if: ${{ github.ref == 'refs/heads/main' }}\n", cache)
+        # The toolchain and cache steps read CARGO_HOME and RUSTUP_HOME, so they come after it.
+        drive = "Put Windows temp, cargo and rustup on the work drive"
+        self.assertIn("if: steps.changes.outputs.rust == 'true' && runner.os == 'Windows'\n", steps[drive])
+        for name in ["TMP", "TEMP", "CARGO_HOME", "RUSTUP_HOME"]:
+            self.assertIn(f'"{name}=$env:RUNNER_TEMP', steps[drive])
+        self.assertLess(ci.index(drive), ci.index("uses: dtolnay/rust-toolchain"))
         verify = steps["Verify"]
-        self.assertIn("if: steps.changes.outputs.rust == 'true'\n", verify)
+        self.assertIn(f"{unproven}\n", verify)
         self.assertIn('TSK_TEST_NO_FSYNC: "1"', verify)
         self.assertIn('RUST_TEST_THREADS: "8"', verify)
         self.assertIn("run: cargo test\n", verify)
@@ -189,9 +201,84 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn("if: steps.changes.outputs.rust == 'true' && github.event_name == 'push'\n", steps["Release build"])
         self.assertIn("run: cargo build --release\n", steps["Release build"])
         bench = steps["Performance bench"]
-        self.assertIn(ubuntu, bench)
+        self.assertIn(f"{unproven} && matrix.os == 'ubuntu-latest'\n", bench)
         self.assertIn("cargo test --release --test queue_board_bench -- --ignored --test-threads=1", bench)
         self.assertIn('CARGO_PROFILE_RELEASE_LTO: "off"', bench)
+
+    def test_only_a_push_with_a_saved_cache_may_skip_what_its_pr_proved(self):
+        steps = self._ci_steps()
+        look = steps["Look for this leg's pass on the merged PR"]
+        self.assertIn("id: merged\n", look)
+        self.assertIn(
+            "if: steps.changes.outputs.rust == 'true' && github.event_name == 'push' && steps.cache.outputs.cache-hit == 'true'\n",
+            look,
+        )
+        self.assertIn('run: bash scripts/ci-tree-verified.sh "Verify (${{ matrix.os }})"\n', look)
+        cache = next(step for name, step in steps.items() if name.startswith("Swatinem/rust-cache@"))
+        self.assertIn("id: cache\n", cache)
+        # What a PR never runs has no such way out.
+        skippable = {name for name, step in steps.items() if "steps.merged.outputs.verified" in step}
+        self.assertEqual(
+            skippable,
+            {"Lint (fmt, clippy for Linux, macOS and Windows)", "Verify", "Performance bench"},
+        )
+
+    @unittest.skipIf(os.name == "nt", "the probe runs under bash; covered on Unix CI")
+    @unittest.skipUnless(shutil.which("jq") or os.environ.get("CI"), "needs jq, which every Unix runner has")
+    def test_merged_tree_probe_says_verified_only_when_everything_matches(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "repo"
+            repo.mkdir()
+            git = lambda *args: subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", *args], check=True, capture_output=True, text=True).stdout.strip()
+            git("init", "-q")
+            git("commit", "-qm", "merge", "--allow-empty")
+            sha, tree = git("rev-parse", "HEAD"), git("rev-parse", "HEAD^{tree}")
+            bin_dir = Path(tmp) / "bin"
+            bin_dir.mkdir()
+            # Stands in for the API: applies the probe's own --jq to canned replies.
+            gh = bin_dir / "gh"
+            gh.write_text('#!/bin/sh\ncase $2 in */pulls) f=pulls ;; */git/commits/*) f=commit ;; *) f=checks ;; esac\n'
+                          '[ -e "$REPLIES/$f" ] || exit 1\nexec jq -r "$4" "$REPLIES/$f"\n')
+            gh.chmod(0o755)
+            check = {"name": "Verify (ubuntu-latest)", "conclusion": "success", "app": {"slug": "github-actions"}}
+            good = {
+                "pulls": [{"merged_at": "2026-01-01T00:00:00Z", "merge_commit_sha": sha, "head": {"sha": "abc"}}],
+                "commit": {"tree": {"sha": tree}},
+                "checks": {"check_runs": [check, {**check, "name": "Verify (macos-latest)", "conclusion": "failure"}]},
+            }
+
+            def probe(event="push", **changes):
+                replies = Path(tempfile.mkdtemp(dir=tmp))
+                for name, reply in {**good, **changes}.items():
+                    if reply is not None:
+                        (replies / name).write_text(json.dumps(reply))
+                output = replies / "out"
+                env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "REPLIES": str(replies),
+                       "GITHUB_EVENT_NAME": event, "GITHUB_REPOSITORY": "o/r", "GITHUB_SHA": sha, "GITHUB_OUTPUT": str(output)}
+                subprocess.run(["bash", str(ROOT / "scripts/ci-tree-verified.sh"), "Verify (ubuntu-latest)"], cwd=repo, env=env, check=True, capture_output=True)
+                return output.read_text().strip()
+
+            self.assertEqual(probe(), "verified=true")
+            pull = good["pulls"][0]
+            doubts = {
+                "a PR event": {"event": "pull_request"},
+                "no PR": {"pulls": []},
+                "an unmerged PR": {"pulls": [{**pull, "merged_at": None}]},
+                "a PR that only contains the commit": {"pulls": [{**pull, "merge_commit_sha": "other"}]},
+                "another tree": {"commit": {"tree": {"sha": "other"}}},
+                "a failed check": {"checks": {"check_runs": [{**check, "conclusion": "failure"}]}},
+                "a check still running": {"checks": {"check_runs": [{**check, "conclusion": None}]}},
+                "a pass and a failure": {"checks": {"check_runs": [check, {**check, "conclusion": "failure"}]}},
+                "another leg's check": {"checks": {"check_runs": [{**check, "name": "Verify (macos-latest)"}]}},
+                "another app's check": {"checks": {"check_runs": [{**check, "app": {"slug": "other"}}]}},
+                "no checks": {"checks": {"check_runs": []}},
+                "no pulls reply": {"pulls": None},
+                "no commit reply": {"commit": None},
+                "no checks reply": {"checks": None},
+            }
+            for name, changes in doubts.items():
+                with self.subTest(doubt=name):
+                    self.assertEqual(probe(**changes), "verified=false")
 
     def test_windows_help_smoke_runs_windows_powershell_under_a_cmd_wrapper(self):
         command = "run: powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File site/public/install.ps1 -Help"
@@ -201,6 +288,9 @@ class WorkflowTests(unittest.TestCase):
                 step = source.split(f"name: {step_name}\n", 1)[1].split("\n      - ", 1)[0]
                 self.assertIn("shell: cmd\n", step)
                 self.assertIn(command, step)
+                if name == "ci":
+                    # ARM64 runs it in installer.yml, whose paths cover install.ps1.
+                    self.assertIn("matrix.os == 'windows-latest'\n", step)
 
     def test_release_keeps_fat_lto_and_smokes_only_the_built_binary(self):
         source = WORKFLOW.read_text()
