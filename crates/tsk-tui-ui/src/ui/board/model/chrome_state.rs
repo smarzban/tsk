@@ -107,12 +107,12 @@ impl BoardModel {
     /// Show or drop the store's trouble on the status row, asking for a frame when that
     /// changes what it says.
     pub fn set_store_trouble(&mut self, trouble: Option<String>) {
-        if self.store_trouble() == trouble.as_deref() {
-            return;
-        }
         // The preview paints its own status row while it has the focus.
         if let Some(right) = self.right_seat.as_deref_mut() {
             right.set_store_trouble(trouble.clone());
+        }
+        if self.store_trouble() == trouble.as_deref() {
+            return;
         }
         self.chrome.store_trouble = trouble.map(|line| terminal_text(&line));
         self.request_repaint();

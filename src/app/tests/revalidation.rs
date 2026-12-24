@@ -411,6 +411,50 @@ fn a_file_made_readable_again_clears_the_line_though_it_did_not_change() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// Work that lands on the project preview, such as a cleanup check, reads the store for that
+/// board alone. The tick picks its warning up, and drops it on both boards once the store reads.
+#[test]
+fn the_tick_clears_a_warning_only_the_project_preview_holds() {
+    let dir = temp_store_dir("preview-warning");
+    let store = TaskStore::new(&dir);
+    let mut domain = DomainState::new();
+    domain
+        .create(
+            "Alpha",
+            None,
+            project_scope(),
+            ProvenanceOrigin::Manual,
+            None,
+        )
+        .expect("task");
+    store.save(&domain).expect("save");
+    let mut domain = store.load().expect("load");
+    let mut model = BoardModel::from_domain(&domain, None);
+    apply_intent(
+        &mut domain,
+        &mut model,
+        BoardIntent::SelectNavTab(crate::ui::queue::NavTab::Projects),
+        None,
+    )
+    .expect("projects");
+    assert!(model.open_project_preview());
+
+    let good = fs::read(store.state_file()).expect("read");
+    fs::write(store.state_file(), "{").expect("tear the store");
+    let seat = model.preview_seat_mut().expect("preview");
+    assert!(crate::app::runtime::load_baseline(&store, &domain, seat).is_none());
+    assert!(seat.store_trouble().is_some());
+    fs::write(store.state_file(), good).expect("mend");
+    let mut watch = StoreWatch::seeded(&store);
+
+    let recovery = SaveRecovery::<DomainState>::new();
+    revalidate_board_from_store(&store, &mut domain, &mut model, &mut watch, &recovery);
+    assert_eq!(model.store_trouble(), None);
+    let seat = model.preview_seat_mut().expect("preview");
+    assert_eq!(seat.store_trouble(), None);
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// M-3(i) /: an open **title** edit must not be redirected by the idle merge this
 /// call site drives -- the doc above claims it (`sync_from_domain` reanchors selection by
 /// id and never touches the edit binding), and `tests/edit_target_binding.rs` already

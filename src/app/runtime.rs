@@ -289,6 +289,8 @@ pub(in crate::app) fn revalidate_board_at(
     if !board_background_work_allowed(save_recovery) {
         return false;
     }
+    // Work that landed on the preview seat read the store for its own board.
+    model.adopt_seat_messages();
     let trouble = model.store_trouble().is_some();
     let signature = match watch.poll(store) {
         Some(signature) => signature,

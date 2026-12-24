@@ -2249,6 +2249,47 @@ mod tests {
         }
     }
 
+    /// A key pressed in the project preview finds the store unreadable: both sides say so, and
+    /// both stop once the store reads again, also when the file itself did not change.
+    #[test]
+    fn a_store_warning_from_the_project_preview_goes_once_the_store_reads() {
+        for (fault, break_store, line) in store_faults() {
+            for leave in [false, true] {
+                let mut h = Harness::new(&format!("preview-{fault}"), &TITLES);
+                let file = h.dir.join("tsk.json");
+                h.resize(140, 40);
+                h.press(KeyCode::Char('3'));
+                h.press(KeyCode::Right);
+                h.press(KeyCode::Right);
+                assert!(h.session.model.project_right_seat_focused());
+                let bytes = std::fs::read(&file).expect("store");
+                break_store(&file);
+                h.ctrl('s');
+                assert!(h.screen().contains(line), "{fault}:\n{}", h.screen());
+                if leave {
+                    h.press(KeyCode::Left);
+                    assert!(!h.session.model.project_right_seat_focused());
+                    assert!(h.screen().contains(line), "{fault}:\n{}", h.screen());
+                }
+                mend(&file, &bytes);
+                let now = std::time::Instant::now() + Duration::from_secs(6);
+                let session = &mut h.session;
+                crate::app::runtime::revalidate_board_at(
+                    &session.store,
+                    &mut session.domain,
+                    &mut session.model,
+                    &mut session.store_watch,
+                    &session.save_recovery,
+                    now,
+                );
+                h.step();
+                assert!(!h.screen().contains(line), "{fault}:\n{}", h.screen());
+                h.press(if leave { KeyCode::Right } else { KeyCode::Left });
+                assert!(!h.screen().contains(line), "{fault}:\n{}", h.screen());
+            }
+        }
+    }
+
     /// An idle board says the store stopped reading, though no key was pressed, and stops
     /// saying it once the store reads again.
     #[test]
