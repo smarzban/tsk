@@ -1092,14 +1092,6 @@ fn project_worktrees_and_prompt_layers_flow_through_cli_and_keep_assign_working(
     fs::remove_dir_all(repos).expect("cleanup repos");
 }
 
-/// Windows PowerShell's own modules, so a cold start need not search every module on the
-/// inherited path: no launcher here uses one.
-#[cfg(windows)]
-fn powershell_modules() -> PathBuf {
-    let powershell = tsk_tui::net::windows_powershell_path().expect("Windows PowerShell");
-    powershell.with_file_name("Modules")
-}
-
 /// The Windows launcher hands a hostile prompt and the profile's env to a real program
 /// (`tsk.exe`, which stores the prompt as a task's notes) through Windows PowerShell 5.1
 /// exactly: quotes, `$`, `%`, cmd metacharacters, a newline, backslashes, non-ASCII.
@@ -1152,7 +1144,6 @@ fn windows_launcher_delivers_argv_and_env_verbatim_through_powershell() {
     fs::write(&launcher, rendered.powershell_script()).expect("launcher");
 
     let output = std::process::Command::new("powershell")
-        .env("PSModulePath", powershell_modules())
         .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
         .arg(&launcher)
         .output()
@@ -1203,7 +1194,6 @@ fn run_windows_launcher(
     ))
     .expect("PATH");
     let output = std::process::Command::new("powershell")
-        .env("PSModulePath", powershell_modules())
         .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
         .arg(&launcher)
         .env("PATH", path)
