@@ -75,8 +75,13 @@ jobs:
         if: steps.changes.outputs.rust == 'true' && matrix.os != 'ubuntu-latest'
         uses: dtolnay/rust-toolchain@ebb3d1676050bfd0971c36c1e215b5751473994d # 1.96.0
 
+      # Only main saves: each PR that changes a dependency would add its own copy of every
+      # leg's cache and push main's out of the 10 GB limit. PRs restore main's, and one that
+      # changes Cargo.lock rebuilds just those crates.
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         if: steps.changes.outputs.rust == 'true'
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         if: steps.changes.outputs.rust == 'true'

@@ -149,6 +149,8 @@ A regression test must fail without its fix:
   `TSK_TEST_NO_FSYNC`.
 - The ubuntu bench and the `Demo parity` workflow build the release profile with LTO off
   and 16 codegen units. Local builds keep `Cargo.toml`'s thin LTO; `release.yml` uses fat.
+- Only `main` saves the Rust cache in `Verify`; PRs restore it. A PR that changes the
+  toolchain or a `CARGO_*` variable builds cold on every push until it merges.
 - A site-only push skips the Rust matrix. A site-only PR still runs it (the `Verify` checks
   are required), but a change probe skips every expensive step, so each job goes green in
   seconds.

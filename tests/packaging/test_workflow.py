@@ -176,6 +176,8 @@ class WorkflowTests(unittest.TestCase):
         self.assertNotIn("taiki-e/install-action", (ROOT / ".github/workflows/ci.yml").read_text())
         ci = (ROOT / ".github/workflows/ci.yml").read_text()
         self.assertIn('CARGO_PROFILE_DEV_DEBUG: "0"', ci)
+        cache = next(step for name, step in steps.items() if name.startswith("Swatinem/rust-cache@"))
+        self.assertIn("save-if: ${{ github.ref == 'refs/heads/main' }}\n", cache)
         # The toolchain and cache steps read CARGO_HOME and RUSTUP_HOME, so they come after it.
         drive = "Put Windows temp, cargo and rustup on the work drive"
         self.assertIn("if: steps.changes.outputs.rust == 'true' && runner.os == 'Windows'\n", steps[drive])
