@@ -44,6 +44,11 @@ class WorkflowTests(unittest.TestCase):
         source = (ROOT / ".github/workflows/ci.yml").read_text()
         self.assertIn("name: Verify (${{ matrix.os }})", source)
         self.assertRegex(source, r"os: \[ubuntu-latest, macos-latest,")
+        # Only the ARM64 leg, which nothing requires, may stay away from a PR.
+        self.assertIn(
+            "        exclude:\n          - os: ${{ github.event_name == 'pull_request' && 'windows-11-arm' || 'none' }}\n",
+            source,
+        )
         job = source.split("\n  verify:\n", 1)[1]
         self.assertNotRegex(job.split("\n    steps:\n", 1)[0], r"(?m)^    if:")
         self.assertIn("fetch-depth: 2", job)

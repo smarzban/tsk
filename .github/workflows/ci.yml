@@ -32,6 +32,10 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest, windows-11-arm]
+        # ARM64 runs on main only: it is the slowest leg, no check requires it, and the source
+        # has no target_arch cfg, so windows-latest covers the same code on a PR.
+        exclude:
+          - os: ${{ github.event_name == 'pull_request' && 'windows-11-arm' || 'none' }}
     env:
       # No debug info: it only feeds backtraces, which CI never turns on, and panics still
       # report file:line through Location::caller. Builds are faster and caches half the size.
