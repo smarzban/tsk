@@ -1,0 +1,2 @@
+#!/bin/sh
+case "$1" in -s) echo "$MOCK_OS";; -m) echo "$MOCK_ARCH";; esac

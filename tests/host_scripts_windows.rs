@@ -154,6 +154,13 @@ if ($args[0] -eq '--find-board-tab') {
                 "-File",
             ])
             .arg(script)
+            // Its own modules only: a cold start searches every module on the inherited path.
+            .env(
+                "PSModulePath",
+                tsk_tui::net::windows_powershell_path()
+                    .expect("Windows PowerShell")
+                    .with_file_name("Modules"),
+            )
             .env("HERDR_BIN_PATH", &self.stub)
             .env("TSK_BIN", &self.tsk_stub)
             .env("TSK_STATE_DIR", self.root.join("state"))

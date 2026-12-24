@@ -27,30 +27,8 @@ fn rex_repo(name: &str) -> (PathBuf, PathBuf) {
         std::process::id(),
         SEQ.fetch_add(1, Ordering::Relaxed)
     ));
+    one_commit_repo().write_to(&root);
     let project = root.join("repo");
-    fs::create_dir_all(&project).expect("mkdir");
-    for args in [
-        &["init", "-q", "-b", "main"][..],
-        &[
-            "-c",
-            "user.email=t@t",
-            "-c",
-            "user.name=t",
-            "commit",
-            "-q",
-            "--allow-empty",
-            "-m",
-            "init",
-        ][..],
-    ] {
-        let output = Command::new("git")
-            .arg("-C")
-            .arg(&project)
-            .args(args)
-            .output()
-            .expect("git");
-        assert!(output.status.success(), "{args:?}: {output:?}");
-    }
     (root, project)
 }
 
@@ -154,7 +132,7 @@ const STUB_TAB: &str = "session:stub/window:w";
 const STUB_TAB_CLOSE: &str =
     "session.close_window {\"session_id\":\"session:stub\",\"window_id\":\"window:w\"}";
 
-/// A stub `rex` in `root` answering from files beside it: `blocks.json` (`block ls`),
+/// A stub `rex` in `root` (`tests/support/rex-stub.sh`) answering from files beside it: `blocks.json` (`block ls`),
 /// `status.json` (`program_status`), `process.json` (`process`, or `process-<block>.json`
 /// for that block alone), `windows.json` (`window ls`); `session.new_window` opens tab
 /// `window:w` with `block:b` (no block with `window-no-block`, no readable tab with
@@ -174,59 +152,9 @@ const STUB_TAB_CLOSE: &str =
 /// Every call is logged to `rex.log`, one per line.
 #[cfg(unix)]
 pub(in crate::dispatch) fn rex_stub(root: &Path, label: &str) -> PathBuf {
-    use std::os::unix::fs::PermissionsExt;
     let stub = root.join("rex");
-    fs::write(
-        &stub,
-        "#!/bin/sh\ndir=\"$(dirname \"$0\")\"\nprintf '%s\\n' \"$*\" >> \"$dir/rex.log\"\n\
-         serve() { cat \"$dir/$1.json\"; if [ -e \"$dir/$1.next\" ]; then \
-         mv \"$dir/$1.next\" \"$dir/$1.json\"; fi; }\n\
-         if [ -e \"$dir/away\" ]; then away=\"$(cat \"$dir/away\")\"; \
-         case \"$*\" in *\"$away\"*) case \"$1 $2\" in \
-         'window ls') printf '{\"session_id\":\"%s\",\"windows\":[]}' \"$away\"; exit 0 ;; \
-         'block ls') printf '{\"blocks\":[]}'; exit 0 ;; \
-         *) echo 'Error: target not found (status=404 code=not_found)' >&2; exit 3 ;; \
-         esac ;; esac; fi\n\
-         if [ -e \"$dir/gone\" ] && { [ \"$1\" = block ] || [ \"$1\" = window ]; }; then\n\
-         echo 'Error: session target session:stub not found' >&2; exit 3\nfi\n\
-         if [ -e \"$dir/kill-fails\" ] && [ \"$1 $2\" = 'session kill' ]; then\n\
-         echo 'Error: server busy' >&2; exit 1\nfi\n\
-         case \"$1 $2\" in\n\
-         'api call') case \"$3\" in session.new_window) \
-         if [ -e \"$dir/window-unreadable\" ]; then printf '{}'; exit 0; fi; \
-         if [ -e \"$dir/window-no-block\" ]; then \
-         printf '{\"window_id\":\"window:w\",\"block_ids\":[],\"revision\":1}'; exit 0; fi; \
-         printf '{\"window_id\":\"window:w\",\"block_ids\":[\"block:b\"],\"revision\":1}' ;;\n\
-         session.close_window) if [ -e \"$dir/kill-fails\" ]; then \
-         echo 'Error: server busy' >&2; exit 1; fi; if [ -e \"$dir/close-moves\" ]; then \
-         rm \"$dir/close-moves\"; echo 'Error: window not found (code=not_found)' >&2; exit 3; \
-         fi; printf '{\"revision\":4}' ;;\n\
-         target.resolve) if [ -e \"$dir/resolve-missing\" ]; then echo \
-         'Error: no handler for method (status=404 code=method_not_found)' >&2; exit 3; fi; \
-         if [ -e \"$dir/resolve.json\" ]; then serve resolve; else \
-         q=\"$(printf '%s' \"$4\" | sed 's/.*\"queries\":\\[\"\\([^\"]*\\)\".*/\\1/')\"; \
-         printf '{\"results\":[{\"query\":\"%s\",\"status\":\"not_found\"}]}' \"$q\"; fi ;;\n\
-         session.new_split) if [ -e \"$dir/split-fails\" ]; then \
-         echo 'Error: server busy' >&2; exit 1; fi; \
-         if [ -e \"$dir/split-unreadable\" ]; then printf 'not json'; exit 0; fi; printf '%s' \
-         '{\"anchor_id\":\"block:b\",\"block_ids\":[\"block:c\"],\"split_ids\":[\"split:s\"],\
-         \"revision\":2}' ;;\n\
-         block.close) if [ -e \"$dir/close-fails\" ]; then \
-         echo 'Error: server busy' >&2; exit 1; fi; printf '{\"block_id\":\"block:b\",\"revision\":3}' ;;\n\
-         *) printf '{}' ;; esac ;;\n\
-         'block ls') serve blocks ;;\n\
-         'window ls') serve windows ;;\n\
-         'session ls') serve sessions ;;\n\
-         'block call') case \"$7\" in program_status) serve status ;;\n\
-         process) if [ -e \"$dir/process-moves\" ]; then rm \"$dir/process-moves\"; \
-         printf 'session:stub' > \"$dir/away\"; \
-         echo 'Error: block target not found' >&2; exit 3; fi; \
-         if [ -e \"$dir/process-$6.json\" ]; then cat \"$dir/process-$6.json\"; \
-         else serve process; fi ;; *) printf '{}' ;; esac ;;\n\
-         esac\n",
-    )
-    .expect("stub");
-    fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).expect("chmod");
+    let shared = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/support/rex-stub.sh");
+    std::os::unix::fs::symlink(&shared, &stub).expect("stub");
     fs::write(
         root.join("blocks.json"),
         serde_json::json!({"blocks": [
@@ -1270,6 +1198,13 @@ fn a_rex_tab_that_moves_while_it_closes_is_looked_up_again_before_cleanup_goes_o
 #[test]
 fn an_unreadable_rex_lookup_never_reads_a_moved_tab_as_gone() {
     let (path, profiles) = profiles();
+    // No case may change the dispatch, so every one runs against the same.
+    let (mut state, id, mut host, root, _) = rex_dispatched("unreadable", &profiles);
+    let worktree = PathBuf::from(&state.get(id).unwrap().dispatch.clone().unwrap().worktree);
+    let dispatched = state.get(id).unwrap().dispatch.clone();
+    rex_move_tab(&root);
+    // The agent exited, so a tab read as gone would relaunch it.
+    rex_reports(&root, &[], "", None);
     for (case, answer) in [
         ("empty", "{}".to_string()),
         (
@@ -1300,13 +1235,8 @@ fn an_unreadable_rex_lookup_never_reads_a_moved_tab_as_gone() {
                 .to_string(),
         ),
     ] {
-        let (mut state, id, mut host, root, _) = rex_dispatched(case, &profiles);
-        let worktree =
-            PathBuf::from(&state.get(id).unwrap().dispatch.clone().unwrap().worktree);
-        rex_move_tab(&root);
+        fs::write(root.join("rex.log"), "").expect("log");
         fs::write(root.join("resolve.json"), answer).expect("resolve");
-        // The agent exited, so a tab read as gone would relaunch it.
-        rex_reports(&root, &[], "", None);
         let task = state.get(id).expect("task").clone();
         let (route, check) = start_route_checked(&task, "you", HostKind::Rex, &mut host);
         assert_eq!(route, StartRoute::Plain, "{case}");
@@ -1322,8 +1252,9 @@ fn an_unreadable_rex_lookup_never_reads_a_moved_tab_as_gone() {
         assert!(matches!(error, CleanupError::Host(_)), "{case}: {error:?}");
         assert!(worktree.exists(), "{case}: the worktree stays");
         assert!(!rex_log(&root).contains("close_window"), "{case}");
-        fs::remove_dir_all(root).expect("cleanup");
+        assert_eq!(state.get(id).unwrap().dispatch, dispatched, "{case}");
     }
+    fs::remove_dir_all(root).expect("cleanup");
     fs::remove_dir_all(path).expect("cleanup");
 }
 

@@ -7,6 +7,9 @@ pub mod agents;
 pub mod backup;
 pub mod delivery;
 pub mod fsperm;
+#[cfg(test)]
+#[path = "../../../tests/support/git_fixture.rs"]
+pub(crate) mod git_fixture;
 pub mod net;
 pub mod process;
 pub mod store;

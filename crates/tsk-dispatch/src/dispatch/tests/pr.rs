@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 #[cfg(unix)]
 use std::sync::atomic::Ordering;
 #[cfg(unix)]
+use std::sync::OnceLock;
+#[cfg(unix)]
 use std::time::SystemTime;
 
 use uuid::Uuid;
@@ -13,6 +15,8 @@ use crate::agents::MergeMethod;
 #[cfg(unix)]
 use crate::domain::{AgentHost, ProvenanceOrigin, TaskScope};
 use crate::domain::{Dispatch, DomainState};
+#[cfg(unix)]
+use crate::git_fixture::Fixture;
 
 #[cfg(unix)]
 use super::super::host::herdr_worktree_directory;
@@ -327,17 +331,25 @@ fn merged_by_gh(name: &str) -> (PathBuf, PathBuf, DomainState, Uuid, SystemDispa
         std::process::id(),
         SEQ.fetch_add(1, Ordering::Relaxed)
     ));
-    let (origin, project) = (root.join("origin.git"), root.join("repo"));
-    fs::create_dir_all(&origin).expect("origin");
-    fs::create_dir_all(&project).expect("project");
-    git_ok(&origin, &["init", "-q", "--bare", "-b", "main"]);
-    git_ok(&project, &["init", "-q", "-b", "main"]);
-    git_ok(&project, &["commit", "-q", "--allow-empty", "-m", "init"]);
-    git_ok(
-        &project,
-        &["remote", "add", "origin", &origin.to_string_lossy()],
-    );
-    git_ok(&project, &["push", "-q", "-u", "origin", "main"]);
+    static BUILT: OnceLock<Fixture> = OnceLock::new();
+    BUILT
+        .get_or_init(|| {
+            Fixture::build(|root, git| {
+                let (origin, project) = (root.join("origin.git"), root.join("repo"));
+                fs::create_dir_all(&origin).expect("origin");
+                fs::create_dir_all(&project).expect("project");
+                git.run(&origin, &["init", "-q", "--bare", "-b", "main"]);
+                git.run(&project, &["init", "-q", "-b", "main"]);
+                git.run(&project, &["commit", "-q", "--allow-empty", "-m", "init"]);
+                git.run(
+                    &project,
+                    &["remote", "add", "origin", &origin.to_string_lossy()],
+                );
+                git.run(&project, &["push", "-q", "-u", "origin", "main"]);
+            })
+        })
+        .write_to(&root);
+    let project = root.join("repo");
     let mut state = DomainState::new();
     let id = state
         .create_assigned(

@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 #[cfg(unix)]
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
+#[cfg(unix)]
+use std::sync::OnceLock;
 use std::time::{Duration, SystemTime};
 
 use uuid::Uuid;
@@ -13,6 +15,8 @@ use crate::agents::{AgentProfiles, MergeMethod};
 #[cfg(unix)]
 use crate::domain::AgentHost;
 use crate::domain::{Dispatch, DomainState, ProvenanceOrigin, TaskScope};
+#[cfg(unix)]
+use crate::git_fixture::Fixture;
 
 #[cfg(unix)]
 use super::super::host::herdr_worktree_directory;
@@ -728,6 +732,20 @@ pub(super) fn git_ok(dir: &Path, args: &[&str]) -> String {
         .expect("git");
     assert!(output.status.success(), "{args:?}: {output:?}");
     String::from_utf8_lossy(&output.stdout).trim().to_string()
+}
+
+/// `repo`, a repository on `main` with one empty commit, to write into a test's own root.
+#[cfg(unix)]
+pub(super) fn one_commit_repo() -> &'static Fixture {
+    static BUILT: OnceLock<Fixture> = OnceLock::new();
+    BUILT.get_or_init(|| {
+        Fixture::build(|root, git| {
+            let project = root.join("repo");
+            fs::create_dir_all(&project).expect("project");
+            git.run(&project, &["init", "-q", "-b", "main"]);
+            git.run(&project, &["commit", "-q", "--allow-empty", "-m", "init"]);
+        })
+    })
 }
 
 /// A repository with `count` dispatch worktrees made by hand, each on a branch at `main`,
