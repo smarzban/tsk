@@ -1262,7 +1262,7 @@ mod tests {
         assert!(exited, "grandchild {pid} outlived the timed-out git");
         let _ = std::fs::remove_dir_all(dir);
     }
-    use crate::git_fixture::Fixture;
+    use crate::git_fixture::{Fixture, FixtureGit};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, OnceLock};
     use std::time::{Duration, SystemTime};
@@ -1528,14 +1528,14 @@ mod tests {
         static BUILT: OnceLock<Fixture> = OnceLock::new();
         BUILT
             .get_or_init(|| {
-                Fixture::build(|root| {
+                Fixture::build(|root, git| {
                     let (remote, local) = (root.join("remote"), root.join("local"));
                     std::fs::create_dir_all(&remote).unwrap();
-                    git(&remote, &["init", "-q", "-b", "main"]);
-                    git(&remote, &["config", "user.email", "test@example.com"]);
-                    git(&remote, &["config", "user.name", "test"]);
-                    git(&remote, &["commit", "-q", "--allow-empty", "-m", "initial"]);
-                    git(
+                    git.run(&remote, &["init", "-q", "-b", "main"]);
+                    git.run(&remote, &["config", "user.email", "test@example.com"]);
+                    git.run(&remote, &["config", "user.name", "test"]);
+                    git.run(&remote, &["commit", "-q", "--allow-empty", "-m", "initial"]);
+                    git.run(
                         root,
                         &[
                             "clone",
@@ -1544,8 +1544,8 @@ mod tests {
                             local.to_str().unwrap(),
                         ],
                     );
-                    git(&remote, &["branch", "trunk"]);
-                    git(&remote, &["symbolic-ref", "HEAD", "refs/heads/trunk"]);
+                    git.run(&remote, &["branch", "trunk"]);
+                    git.run(&remote, &["symbolic-ref", "HEAD", "refs/heads/trunk"]);
                 })
             })
             .write_to(&root);
@@ -1657,7 +1657,7 @@ mod tests {
         static BUILT: OnceLock<(Fixture, Vec<(String, &'static str)>)> = OnceLock::new();
         let (fixture, commits) = BUILT.get_or_init(|| {
             let mut commits = Vec::new();
-            let fixture = Fixture::build(|root| commits = build_characterized(root));
+            let fixture = Fixture::build(|root, git| commits = build_characterized(root, git));
             (fixture, commits)
         });
         fixture.write_to(&root);
@@ -1669,21 +1669,21 @@ mod tests {
     }
 
     /// Git makes the repositories [`characterized`] copies; returns their commits.
-    fn build_characterized(root: &Path) -> Vec<(String, &'static str)> {
+    fn build_characterized(root: &Path, git: &FixtureGit) -> Vec<(String, &'static str)> {
         let (remote, local) = (root.join("remote"), root.join("local"));
         std::fs::create_dir_all(&remote).unwrap();
         let commit = |dir: &Path, message: &str| {
-            git(dir, &["commit", "-q", "--allow-empty", "-m", message]);
-            git(dir, &["rev-parse", "HEAD"])
+            git.run(dir, &["commit", "-q", "--allow-empty", "-m", message]);
+            git.run(dir, &["rev-parse", "HEAD"])
         };
-        git(&remote, &["init", "-q", "-b", "main"]);
-        git(&remote, &["config", "user.email", "test@example.com"]);
-        git(&remote, &["config", "user.name", "test"]);
+        git.run(&remote, &["init", "-q", "-b", "main"]);
+        git.run(&remote, &["config", "user.email", "test@example.com"]);
+        git.run(&remote, &["config", "user.name", "test"]);
         let c1 = commit(&remote, "c1");
-        git(&remote, &["checkout", "-q", "-b", "feature"]);
+        git.run(&remote, &["checkout", "-q", "-b", "feature"]);
         let c2 = commit(&remote, "c2");
-        git(&remote, &["checkout", "-q", "main"]);
-        git(
+        git.run(&remote, &["checkout", "-q", "main"]);
+        git.run(
             root,
             &[
                 "clone",
@@ -1692,16 +1692,16 @@ mod tests {
                 local.to_str().unwrap(),
             ],
         );
-        git(&local, &["config", "user.email", "test@example.com"]);
-        git(&local, &["config", "user.name", "test"]);
-        git(&local, &["checkout", "-q", "-b", "solo"]);
+        git.run(&local, &["config", "user.email", "test@example.com"]);
+        git.run(&local, &["config", "user.name", "test"]);
+        git.run(&local, &["checkout", "-q", "-b", "solo"]);
         let c3 = commit(&local, "c3");
-        git(&local, &["checkout", "-q", "main"]);
-        git(&local, &["branch", "--track", "dotted", "main"]);
-        git(&local, &["branch", "origin/feature", "main"]);
+        git.run(&local, &["checkout", "-q", "main"]);
+        git.run(&local, &["branch", "--track", "dotted", "main"]);
+        git.run(&local, &["branch", "origin/feature", "main"]);
         // `git remote add` refuses nested names; configuration takes them.
         for nested in ["a", "a/b"] {
-            git(
+            git.run(
                 &local,
                 &[
                     "config",
@@ -1709,7 +1709,7 @@ mod tests {
                     remote.to_str().unwrap(),
                 ],
             );
-            git(
+            git.run(
                 &local,
                 &[
                     "config",
@@ -1717,7 +1717,7 @@ mod tests {
                     &format!("+refs/heads/*:refs/remotes/{nested}/*"),
                 ],
             );
-            git(&local, &["fetch", "-q", nested]);
+            git.run(&local, &["fetch", "-q", nested]);
         }
         vec![(c1, "c1"), (c2, "c2"), (c3, "c3")]
     }

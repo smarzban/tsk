@@ -98,25 +98,12 @@ fn git_repo_with_branch(label: &str) -> PathBuf {
     static BUILT: OnceLock<Fixture> = OnceLock::new();
     BUILT
         .get_or_init(|| {
-            Fixture::build(|root| {
-                let run = |args: &[&str]| {
-                    let output = Command::new("git")
-                        .arg("-C")
-                        .arg(root)
-                        .args(args)
-                        .output()
-                        .expect("run git");
-                    assert!(
-                        output.status.success(),
-                        "git {args:?}: {}",
-                        String::from_utf8_lossy(&output.stderr)
-                    );
-                };
-                run(&["init", "-b", "main"]);
-                run(&["config", "user.email", "test@example.com"]);
-                run(&["config", "user.name", "test"]);
-                run(&["commit", "--allow-empty", "-m", "initial"]);
-                run(&["branch", "dispatch"]);
+            Fixture::build(|root, git| {
+                git.run(root, &["init", "-b", "main"]);
+                git.run(root, &["config", "user.email", "test@example.com"]);
+                git.run(root, &["config", "user.name", "test"]);
+                git.run(root, &["commit", "--allow-empty", "-m", "initial"]);
+                git.run(root, &["branch", "dispatch"]);
             })
         })
         .write_to(&root);

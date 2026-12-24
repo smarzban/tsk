@@ -334,18 +334,18 @@ fn merged_by_gh(name: &str) -> (PathBuf, PathBuf, DomainState, Uuid, SystemDispa
     static BUILT: OnceLock<Fixture> = OnceLock::new();
     BUILT
         .get_or_init(|| {
-            Fixture::build(|root| {
+            Fixture::build(|root, git| {
                 let (origin, project) = (root.join("origin.git"), root.join("repo"));
                 fs::create_dir_all(&origin).expect("origin");
                 fs::create_dir_all(&project).expect("project");
-                git_ok(&origin, &["init", "-q", "--bare", "-b", "main"]);
-                git_ok(&project, &["init", "-q", "-b", "main"]);
-                git_ok(&project, &["commit", "-q", "--allow-empty", "-m", "init"]);
-                git_ok(
+                git.run(&origin, &["init", "-q", "--bare", "-b", "main"]);
+                git.run(&project, &["init", "-q", "-b", "main"]);
+                git.run(&project, &["commit", "-q", "--allow-empty", "-m", "init"]);
+                git.run(
                     &project,
                     &["remote", "add", "origin", &origin.to_string_lossy()],
                 );
-                git_ok(&project, &["push", "-q", "-u", "origin", "main"]);
+                git.run(&project, &["push", "-q", "-u", "origin", "main"]);
             })
         })
         .write_to(&root);

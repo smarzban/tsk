@@ -78,12 +78,12 @@ fn git_in(dir: &Path, args: &[&str]) -> String {
 fn bare_repo(root: &Path) -> PathBuf {
     static BUILT: OnceLock<Fixture> = OnceLock::new();
     let built = BUILT.get_or_init(|| {
-        Fixture::build(|root| {
+        Fixture::build(|root, git| {
             let remote = root.join("remote.git");
             fs::create_dir_all(&remote).expect("remote");
             // Not `main`: the first push must follow the remote's own default branch, as on
             // Git for Windows, whose `init` still defaults to `master`.
-            git_in(
+            git.run(
                 &remote,
                 &["init", "--quiet", "--bare", "--initial-branch=trunk"],
             );

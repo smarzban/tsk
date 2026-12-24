@@ -1,11 +1,10 @@
 //! Dispatch CLI: routing, parsing, stable refusal codes, and persistence.
 
-use crate::git_base::git_fixture::Fixture;
+use crate::git_base::git_fixture::{Fixture, FixtureGit};
 #[cfg(unix)]
 use crate::stub;
 use std::fs;
 use std::io::Cursor;
-use std::mem::ManuallyDrop;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
 use tsk_tui::dispatch::HostKind;
@@ -1641,44 +1640,33 @@ impl CleanupRepo {
         ));
         static BUILT: OnceLock<Fixture> = OnceLock::new();
         BUILT
-            // The fixture is read after this returns, so this repository must not drop itself.
-            .get_or_init(|| Fixture::build(|root| ManuallyDrop::new(Self::at(root)).build()))
+            .get_or_init(|| Fixture::build(Self::build))
             .write_to(&root);
-        Self::at(&root)
-    }
-
-    fn at(root: &Path) -> Self {
         Self {
-            root: root.to_path_buf(),
             project: root.join("repo"),
             worktree: root.join("worktree"),
+            root,
         }
     }
 
-    fn build(&self) {
-        fs::create_dir_all(&self.project).unwrap();
-        self.git(&["init", "-q", "-b", "main"]);
-        self.git(&[
-            "-c",
-            "user.email=t@t",
-            "-c",
-            "user.name=t",
-            "commit",
-            "-q",
-            "--allow-empty",
-            "-m",
-            "init",
-        ]);
-        self.git(&["branch", "base"]);
-        self.git(&[
-            "worktree",
-            "add",
-            "-q",
-            "-b",
-            "tsk/t1-clean",
-            self.worktree.to_str().unwrap(),
-            "base",
-        ]);
+    fn build(root: &Path, git: &FixtureGit) {
+        let (project, worktree) = (root.join("repo"), root.join("worktree"));
+        fs::create_dir_all(&project).unwrap();
+        git.run(&project, &["init", "-q", "-b", "main"]);
+        git.run(&project, &["commit", "-q", "--allow-empty", "-m", "init"]);
+        git.run(&project, &["branch", "base"]);
+        git.run(
+            &project,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "tsk/t1-clean",
+                worktree.to_str().unwrap(),
+                "base",
+            ],
+        );
     }
 
     fn git(&self, args: &[&str]) -> String {

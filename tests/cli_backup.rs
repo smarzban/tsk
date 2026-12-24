@@ -84,11 +84,11 @@ fn git(dir: &Path, args: &[&str]) -> String {
 fn bare_repo(root: &Path) -> String {
     static BUILT: OnceLock<Fixture> = OnceLock::new();
     let built = BUILT.get_or_init(|| {
-        Fixture::build(|root| {
+        Fixture::build(|root, git| {
             let repo = root.join("remote.git");
             fs::create_dir_all(&repo).expect("repo dir");
             // Not `main`: backups follow the remote's default branch (Git for Windows: `master`).
-            git(
+            git.run(
                 &repo,
                 &["init", "--quiet", "--bare", "--initial-branch=trunk"],
             );

@@ -56,20 +56,20 @@ fn repo() -> Repo {
     static BUILT: OnceLock<Fixture> = OnceLock::new();
     BUILT
         .get_or_init(|| {
-            Fixture::build(|root| {
+            Fixture::build(|root, git| {
                 let remote = root.join("remote");
                 let local = root.join("local");
                 std::fs::create_dir(&remote).unwrap();
-                git(&remote, &["init", "-b", "main"]);
-                git(&remote, &["config", "user.email", "test@example.com"]);
-                git(&remote, &["config", "user.name", "test"]);
-                git(&remote, &["commit", "--allow-empty", "-m", "initial"]);
-                git(
+                git.run(&remote, &["init", "-b", "main"]);
+                git.run(&remote, &["config", "user.email", "test@example.com"]);
+                git.run(&remote, &["config", "user.name", "test"]);
+                git.run(&remote, &["commit", "--allow-empty", "-m", "initial"]);
+                git.run(
                     root,
                     &["clone", remote.to_str().unwrap(), local.to_str().unwrap()],
                 );
-                git(&local, &["config", "user.email", "test@example.com"]);
-                git(&local, &["config", "user.name", "test"]);
+                git.run(&local, &["config", "user.email", "test@example.com"]);
+                git.run(&local, &["config", "user.name", "test"]);
             })
         })
         .write_to(&root);

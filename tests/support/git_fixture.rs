@@ -6,6 +6,7 @@
 //! `write_to` gives each test its own copy to change.
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 pub struct Fixture {
@@ -18,7 +19,7 @@ pub struct Fixture {
 
 impl Fixture {
     /// Run `build` in an empty directory under the temp dir and keep what it leaves there.
-    pub fn build(build: impl FnOnce(&Path)) -> Self {
+    pub fn build(build: impl FnOnce(&Path, &FixtureGit)) -> Self {
         static SEQ: AtomicUsize = AtomicUsize::new(0);
         let built_as = format!(
             "tsk-git-fixture-{}-{:p}-{}",
@@ -28,7 +29,11 @@ impl Fixture {
         );
         let root = std::env::temp_dir().join(&built_as);
         fs::create_dir_all(&root).expect("fixture dir");
-        build(&root);
+        let git = FixtureGit {
+            config: root.with_extension("gitconfig"),
+        };
+        fs::write(&git.config, FixtureGit::CONFIG).expect("fixture git config");
+        build(&root, &git);
         let mut fixture = Self {
             built_as,
             dirs: Vec::new(),
@@ -36,6 +41,7 @@ impl Fixture {
         };
         fixture.read(&root, Path::new(""));
         fs::remove_dir_all(&root).expect("remove the built fixture");
+        fs::remove_file(&git.config).expect("remove the fixture git config");
         fixture
     }
 
@@ -52,6 +58,10 @@ impl Fixture {
                 }
             } else {
                 assert!(kind.is_file(), "{}: only plain files", path.display());
+                let locked = path
+                    .extension()
+                    .is_some_and(|extension| extension == "lock");
+                assert!(!locked, "{}: git still runs", path.display());
                 let bytes = fs::read(root.join(&path)).expect("fixture file");
                 self.files.push((path, bytes));
             }
@@ -76,6 +86,34 @@ impl Fixture {
             let bytes = replace(bytes, self.built_as.as_bytes(), name.as_bytes());
             fs::write(root.join(path), bytes).expect("fixture copy file");
         }
+    }
+}
+
+/// The Git that builds a fixture. It must be done when the fixture is read, and `commit`,
+/// `fetch`, and a push's receiving end all leave a detached `git maintenance` behind. A global
+/// config turns that off for every one of them; `-c` does not reach a push's other end.
+pub struct FixtureGit {
+    config: PathBuf,
+}
+
+impl FixtureGit {
+    const CONFIG: &'static str = "[user]\n\tname = test\n\temail = test@example.com\n\
+        [maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n[receive]\n\tautogc = false\n";
+
+    /// Run `git -C dir args`, which must succeed; its trimmed output.
+    pub fn run(&self, dir: &Path, args: &[&str]) -> String {
+        let output = Command::new("git")
+            .env("GIT_CONFIG_GLOBAL", &self.config)
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .output()
+            .expect("run git");
+        assert!(output.status.success(), "git {args:?}: {output:?}");
+        String::from_utf8(output.stdout)
+            .expect("git output")
+            .trim()
+            .to_string()
     }
 }
 

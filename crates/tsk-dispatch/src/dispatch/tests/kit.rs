@@ -739,11 +739,11 @@ pub(super) fn git_ok(dir: &Path, args: &[&str]) -> String {
 pub(super) fn one_commit_repo() -> &'static Fixture {
     static BUILT: OnceLock<Fixture> = OnceLock::new();
     BUILT.get_or_init(|| {
-        Fixture::build(|root| {
+        Fixture::build(|root, git| {
             let project = root.join("repo");
             fs::create_dir_all(&project).expect("project");
-            git_ok(&project, &["init", "-q", "-b", "main"]);
-            git_ok(&project, &["commit", "-q", "--allow-empty", "-m", "init"]);
+            git.run(&project, &["init", "-q", "-b", "main"]);
+            git.run(&project, &["commit", "-q", "--allow-empty", "-m", "init"]);
         })
     })
 }
