@@ -33,11 +33,9 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest, windows-11-arm]
     env:
-      # Line tables keep file:line in panic backtraces on Unix. Windows skips PDB emission
-      # altogether (Location::caller still reports file:line on panics), shrinking build
-      # time and cache size. Use matrix.os (runner is unavailable in job env) above
-      # rust-cache so Unix and Windows keep separate cache keys.
-      CARGO_PROFILE_DEV_DEBUG: ${{ startsWith(matrix.os, 'windows-') && '0' || 'line-tables-only' }}
+      # No debug info: it only feeds backtraces, which CI never turns on, and panics still
+      # report file:line through Location::caller. Builds are faster and caches half the size.
+      CARGO_PROFILE_DEV_DEBUG: "0"
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
@@ -51,6 +49,17 @@ jobs:
         id: changes
         shell: bash
         run: bash scripts/ci-rust-changes.sh
+
+      # The work drive unpacks a toolchain and the crate sources several seconds faster than C:.
+      # Before the toolchain and cache steps, which read these variables.
+      - name: Put Windows temp, cargo and rustup on the work drive
+        if: steps.changes.outputs.rust == 'true' && runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          "TMP=$env:RUNNER_TEMP" | Add-Content -Encoding utf8 $env:GITHUB_ENV
+          "TEMP=$env:RUNNER_TEMP" | Add-Content -Encoding utf8 $env:GITHUB_ENV
+          "CARGO_HOME=$env:RUNNER_TEMP\cargo" | Add-Content -Encoding utf8 $env:GITHUB_ENV
+          "RUSTUP_HOME=$env:RUNNER_TEMP\rustup" | Add-Content -Encoding utf8 $env:GITHUB_ENV
 
       # Install the channel from rust-toolchain.toml. Using @stable alone leaves 1.96.0
       # (from rust-toolchain.toml) without rustfmt. Only the ubuntu leg lints, so only it
@@ -66,8 +75,13 @@ jobs:
         if: steps.changes.outputs.rust == 'true' && matrix.os != 'ubuntu-latest'
         uses: dtolnay/rust-toolchain@ebb3d1676050bfd0971c36c1e215b5751473994d # 1.96.0
 
+      # Only main saves: each PR that changes a dependency would add its own copy of every
+      # leg's cache and push main's out of the 10 GB limit. PRs restore main's, and one that
+      # changes Cargo.lock rebuilds just those crates.
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         if: steps.changes.outputs.rust == 'true'
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         if: steps.changes.outputs.rust == 'true'
@@ -75,26 +89,17 @@ jobs:
           python-version: "3.12"
 
       # The source has no target_arch or target_env cfg, so one leg lints every OS's cfg
-      # paths: clippy only type-checks, it never links. The other legs only test.
+      # paths: clippy only type-checks, it never links. The other legs only test. One cargo
+      # call takes all three targets, so they fill the cores the serial crate chain leaves idle.
       # `cargo check --lib --bins` type-checks the shipped code without dev-dependencies
       # (no test-support), which a PR otherwise never builds.
       - name: Lint (fmt, clippy for Linux, macOS and Windows)
         if: steps.changes.outputs.rust == 'true' && matrix.os == 'ubuntu-latest'
         run: |
           cargo fmt --check
-          cargo clippy --locked --all-targets -- -D warnings
-          cargo clippy --locked --all-targets --target aarch64-apple-darwin -- -D warnings
-          cargo clippy --locked --all-targets --target x86_64-pc-windows-msvc -- -D warnings
-          cargo check --locked --workspace --lib --bins
-          cargo check --locked --workspace --lib --bins --target aarch64-apple-darwin
-          cargo check --locked --workspace --lib --bins --target x86_64-pc-windows-msvc
-
-      - name: Point Windows temp dir at runner.temp
-        if: steps.changes.outputs.rust == 'true' && runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          "TMP=$env:RUNNER_TEMP" | Add-Content -Encoding utf8 $env:GITHUB_ENV
-          "TEMP=$env:RUNNER_TEMP" | Add-Content -Encoding utf8 $env:GITHUB_ENV
+          targets="--target x86_64-unknown-linux-gnu --target aarch64-apple-darwin --target x86_64-pc-windows-msvc"
+          cargo clippy --locked --all-targets $targets -- -D warnings
+          cargo check --locked --workspace --lib --bins $targets
 
       - name: Verify
         if: steps.changes.outputs.rust == 'true'
@@ -123,8 +128,10 @@ jobs:
         run: python scripts/run-packaging-tests.py
 
       # cmd skips pwsh's startup wrapper; Windows PowerShell 5.1 still runs install.ps1.
+      # x64 only: it takes under a second there and about 27 on ARM64, where installer.yml
+      # runs the same smoke on every PR and push that changes install.ps1.
       - name: Windows installer syntax and help smoke
-        if: steps.changes.outputs.rust == 'true' && runner.os == 'Windows'
+        if: steps.changes.outputs.rust == 'true' && matrix.os == 'windows-latest'
         shell: cmd
         run: powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File site/public/install.ps1 -Help
 

@@ -136,10 +136,13 @@ A regression test must fail without its fix:
 
 - CI runs on pushes to `main` and PRs targeting `main`.
 - `Verify` runs `cargo test` with debug-only `TSK_TEST_NO_FSYNC=1` on ubuntu, macOS,
-  Windows x64 and Windows ARM64 (Windows points `TMP`/`TEMP` at `runner.temp`). Only
-  ubuntu runs `cargo fmt --check`, clippy, and
-  `cargo check --locked --workspace --lib --bins` across targets (`aarch64-apple-darwin`,
-  `x86_64-pc-windows-msvc`): the source has no `target_arch` or `target_env` cfg.
+  Windows x64 and Windows ARM64, all without debug info. Windows points `TMP`, `TEMP`,
+  `CARGO_HOME` and `RUSTUP_HOME` at `runner.temp`, on the faster drive.
+- Only ubuntu runs `cargo fmt --check`, clippy, and
+  `cargo check --locked --workspace --lib --bins`. One clippy call and one check call each
+  take all three targets (Linux, macOS, Windows): the source has no `target_arch` or
+  `target_env` cfg. Keep the two apart: `check` builds the shipped code without
+  `test-support`.
 - A PR smokes the packaging tests (`scripts/run-packaging-tests.py`) against
   `target/debug/tsk`, which `cargo test` already built. A push to `main` runs
   `cargo build --release` on every OS and smokes that binary. `release.yml` never sets
@@ -151,7 +154,10 @@ A regression test must fail without its fix:
   seconds.
 - Installer-only changes run the `Installer` workflow (packaging tests, ShellCheck, and
   native x86-64 and ARM64 Windows PowerShell smokes) on the PR and again on the push:
-  gettsk.sh serves both installers straight from `main`.
+  gettsk.sh serves both installers straight from `main`. On PRs and pushes, only this
+  workflow runs the ARM64 `install.ps1 -Help` smoke; `Verify` repeats it on x64 only.
+- Only `main` saves the Rust cache in `Verify`; PRs restore it. A PR that changes the
+  toolchain or a `CARGO_*` variable builds cold on every push until it merges.
 - Vercel production deploys only on pushes to `main`.
 
 ### Troubleshooting
