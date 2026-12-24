@@ -5,6 +5,9 @@ edition.workspace = true
 license.workspace = true
 publish = false
 
+[lib]
+doctest = false
+
 [features]
 # Additive test probes only (counters and injected save failures); never changes default behavior.
 test-support = []

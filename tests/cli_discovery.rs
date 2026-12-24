@@ -112,3 +112,63 @@ fn integration_suites_are_registered_once_with_bounded_binary_count() {
         "register every suite in integration.rs or Cargo.toml"
     );
 }
+
+/// `test = false` and `doctest = false` skip targets that hold no tests. A test added to one
+/// of them would never run, so it fails here instead.
+#[test]
+fn targets_that_skip_testing_hold_no_tests() {
+    use std::fs;
+    use std::path::{Path, PathBuf};
+
+    fn rust_files(dir: &Path, files: &mut Vec<PathBuf>) {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                rust_files(&path, files);
+            } else if path.extension().is_some_and(|ext| ext == "rs") {
+                files.push(path);
+            }
+        }
+    }
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let main = fs::read_to_string(root.join("src/main.rs")).unwrap();
+    assert!(
+        !main.contains("#[test]") && !main.contains("cfg(test)"),
+        "src/main.rs is built with `test = false`: put the test in the library"
+    );
+
+    let mut files = Vec::new();
+    rust_files(&root.join("src"), &mut files);
+    for entry in fs::read_dir(root.join("crates")).unwrap() {
+        let src = entry.unwrap().path().join("src");
+        if src.is_dir() {
+            rust_files(&src, &mut files);
+        }
+    }
+    for path in files {
+        let source = fs::read_to_string(&path).unwrap();
+        // rustdoc runs a fenced block, and a block indented four columns after a blank line.
+        let mut after_blank = true;
+        for (index, line) in source.lines().enumerate() {
+            let line = line.trim_start();
+            let Some(doc) = line
+                .strip_prefix("///")
+                .or_else(|| line.strip_prefix("//!"))
+            else {
+                after_blank = true;
+                continue;
+            };
+            let text = doc.trim_start();
+            let fenced = text.starts_with("```") || text.starts_with("~~~");
+            let indented = after_blank && !text.is_empty() && doc.starts_with("     ");
+            assert!(
+                !fenced && !indented,
+                "{}:{}: doc examples never run (`doctest = false`): write a unit test",
+                path.display(),
+                index + 1
+            );
+            after_blank = text.is_empty();
+        }
+    }
+}

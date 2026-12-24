@@ -5,6 +5,9 @@ edition.workspace = true
 license.workspace = true
 publish = false
 
+[lib]
+doctest = false
+
 [features]
 # Additive test probes only (hit-map counter, mouse capture buffer, click aging, scroll override);
 # never changes default behavior.

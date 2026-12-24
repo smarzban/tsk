@@ -114,6 +114,11 @@ CI runs the same checks and is the gate that matters ([CI](#ci) has the split).
 - `autotests = false` prevents duplicate binaries: register a new suite in the shared
   harness, or as an explicit `[[test]]` when isolation is necessary. The layout regression
   test checks every root suite is registered.
+- `src/main.rs` has `test = false` and every library has `doctest = false`, because they hold
+  no tests. Put tests in a library module or a root suite; `tests/cli_discovery.rs` refuses a
+  test in `main.rs` and a code block in a doc comment.
+- The dev profile builds dependencies at `opt-level = 1` and workspace crates unoptimized:
+  dependencies are cached, workspace crates recompile on every change.
 - Toolchain is pinned in `rust-toolchain.toml` and matched by CI (`rustfmt` + `clippy`
   on ubuntu). `clippy::if_same_then_else` fails the bar: merge the conditions.
 - Temp state dirs need a per-binary atomic counter, not just `SystemTime::now()`.

@@ -8,9 +8,14 @@ publish = false
 # Root test files are modules unless explicitly registered below.
 autotests = false
 
+# `tests/cli_discovery.rs` fails if a test or doc example is added where these flags hide it.
+[lib]
+doctest = false
+
 [[bin]]
 name = "tsk"
 path = "src/main.rs"
+test = false
 
 # Shared suites link once; process-global environment/cwd tests stay isolated.
 [[test]]
@@ -118,6 +123,11 @@ codegen-units = 1
 # Keep unwind: load-bearing for std::panic::catch_unwind in dispatch::spawn_launches,
 # terminal restore in ratatui::run, and background update-check Landing Drop guard.
 panic = "unwind"
+
+# Dependencies build once and stay cached; optimized, they cut the CPU-bound suites by a third.
+# Workspace crates stay unoptimized: they rebuild on every change and cost more than they save.
+[profile.dev.package."*"]
+opt-level = 1
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
