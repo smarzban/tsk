@@ -1,0 +1,20 @@
+#!/bin/sh
+# The offline `curl` of test_install.py: serves $ASSETS, and logs each call's arguments
+# (ended by \037 each, one call a line) and URL. Shared by link, because macOS scans every
+# new executable the first time it runs.
+{ for arg; do printf '%s\037' "$arg"; done; echo; } >> "$CURL_ARGS"
+out= previous=
+for arg; do
+    [ "$previous" = -o ] && out=$arg
+    previous=$arg
+done
+url=$arg
+printf '%s\n' "$url" >> "$REQUESTS"
+[ -z "${FAIL_DOWNLOAD:-}" ] || exit 22
+case "$url" in
+*/releases/latest) printf 'https://github.com/smarzban/tsk/releases/tag/v1.2.3' ;;
+*/releases/download/v1.2.3/*)
+    [ -e "$ASSETS/${url##*/}" ] || exit 22
+    cat "$ASSETS/${url##*/}" > "$out" ;;
+*) echo "unexpected URL: $url" >&2; exit 1 ;;
+esac

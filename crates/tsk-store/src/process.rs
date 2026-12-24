@@ -108,6 +108,19 @@ pub fn run(
     )
 }
 
+/// Test hook: deadlines on this thread also pass once `expired` is set, so a test decides when
+/// one falls instead of waiting it out. Debug builds on Windows only; elsewhere, and in release
+/// builds, a no-op that leaves the deadline as it is.
+#[doc(hidden)]
+pub fn expire_deadlines_on_this_thread_when(
+    expired: std::sync::Arc<std::sync::atomic::AtomicBool>,
+) {
+    #[cfg(all(windows, debug_assertions))]
+    platform::EXPIRED.with(|slot| *slot.borrow_mut() = Some(expired));
+    #[cfg(not(all(windows, debug_assertions)))]
+    drop(expired);
+}
+
 /// How a wait ended.
 enum Waited {
     Exited(Output),
@@ -634,6 +647,26 @@ mod platform {
     /// a cancel sent just before the reader enters its next read finds nothing to cancel.
     const STOP_RETRY: Duration = Duration::from_millis(5);
 
+    #[cfg(debug_assertions)]
+    thread_local! {
+        pub(super) static EXPIRED: std::cell::RefCell<Option<Arc<AtomicBool>>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    fn left_until(deadline: Instant) -> Duration {
+        let left = deadline.saturating_duration_since(Instant::now());
+        #[cfg(debug_assertions)]
+        if let Some(expired) = EXPIRED.with(|expired| expired.borrow().clone()) {
+            return if expired.load(Ordering::SeqCst) {
+                Duration::ZERO
+            } else {
+                // Woken often enough to see the flag.
+                left.min(Duration::from_millis(20))
+            };
+        }
+        left
+    }
+
     pub(super) fn wait(child: &mut Child, deadline: Instant, limit: usize) -> Waited {
         let overflowed = match Overflowed::new() {
             Some(event) => Arc::new(event),
@@ -656,8 +689,9 @@ mod platform {
         drop(done);
         let handles = [child.as_raw_handle() as HANDLE, overflowed.0];
         loop {
-            let left = deadline.saturating_duration_since(Instant::now());
-            let millis = left.as_millis().min(u128::from(u32::MAX - 1)) as u32;
+            let millis = left_until(deadline)
+                .as_millis()
+                .min(u128::from(u32::MAX - 1)) as u32;
             // SAFETY: `child` keeps its process handle open, and `overflowed` its event, for
             // the whole call; the array outlives it.
             match unsafe {
@@ -672,7 +706,7 @@ mod platform {
                     }
                     return Waited::Overflow;
                 }
-                WAIT_TIMEOUT if Instant::now() >= deadline => {
+                WAIT_TIMEOUT if left_until(deadline).is_zero() => {
                     for reader in &readers {
                         reader.request_stop();
                     }

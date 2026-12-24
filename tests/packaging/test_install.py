@@ -1,7 +1,6 @@
 """Offline installer contract tests, no network or real HOME writes."""
 import hashlib
 import io
-import json
 import os
 import platform
 import shutil
@@ -13,6 +12,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 INSTALLER = ROOT / "site/public/install.sh"
+STUBS = Path(__file__).resolve().parent / "stubs"
 
 
 @unittest.skipIf(os.name == "nt", "Unix installer tests run on Unix CI")
@@ -36,22 +36,12 @@ class InstallerTests(unittest.TestCase):
         # Packaging CI sets CI=true; clear it so Herdr-prompt branches stay deterministic.
         self.env.pop("CI", None)
         self.setup_log = self.root / "setup-herdr.log"
-        self.command("uname", '#!/bin/sh\ncase "$1" in -s) echo "$MOCK_OS";; -m) echo "$MOCK_ARCH";; esac\n')
-        self.command("curl", '''#!/usr/bin/env python3
-import json, os, pathlib, sys
-args = sys.argv[1:]
-url = args[-1]
-with open(os.environ["CURL_ARGS"], "a") as out: out.write(json.dumps(args) + "\\n")
-with open(os.environ["REQUESTS"], "a") as out: out.write(url + "\\n")
-if os.environ.get("FAIL_DOWNLOAD"): sys.exit(22)
-if url.endswith("/releases/latest"):
-    print("https://github.com/smarzban/tsk/releases/tag/v1.2.3", end="")
-else:
-    assert "/releases/download/v1.2.3/" in url, url
-    path = pathlib.Path(os.environ["ASSETS"]) / url.rsplit("/", 1)[-1]
-    if not path.exists(): sys.exit(22)
-    pathlib.Path(args[args.index("-o") + 1]).write_bytes(path.read_bytes())
-''')
+        self.stub("uname")
+        self.stub("curl")
+
+    def stub(self, name, stub=None):
+        """Put the checked-in, never changed `stubs/<stub>` on PATH as `name`."""
+        (self.bin / name).symlink_to(STUBS / (stub or name))
 
     def command(self, name, source):
         path = self.bin / name
@@ -222,7 +212,8 @@ echo installed-fixture
         target = cpu + ("-apple-darwin" if system == "Darwin" else "-unknown-linux-musl")
         archive = self.assets / f"tsk-v1.2.3-{target}.tar.gz"
         # v1.2.3 is the offline HTTP fixture tag, not a public release claim.
-        with tarfile.open(archive, "w:gz") as bundle:
+        # Level 1: the default 9 spends seconds squeezing a debug binary nobody downloads.
+        with tarfile.open(archive, "w:gz", compresslevel=1) as bundle:
             bundle.add(os.environ["TSK_TEST_BINARY"], arcname="tsk")
         digest = hashlib.sha256(archive.read_bytes()).hexdigest()
         (self.assets / "SHA256SUMS").write_text(f"{digest}  {archive.name}\n")
@@ -471,7 +462,7 @@ echo installed-fixture
         self.archive()
         result = self.run_install()
         self.assertEqual(result.returncode, 0, result.stderr)
-        calls = [json.loads(line) for line in (self.root / "curl-args").read_text().splitlines()]
+        calls = [line.split("\x1f")[:-1] for line in (self.root / "curl-args").read_text().split("\n")[:-1]]
         self.assertEqual(len(calls), 3)
         self.assertTrue(calls[0][-1].endswith("/releases/latest"))
         self.assertTrue(calls[1][-1].endswith(".tar.gz"))
@@ -518,7 +509,7 @@ echo installed-fixture
 
     def test_custom_install_directory_never_executes_the_published_binary(self):
         self.archive(record_setup=True)
-        self.command("herdr", "#!/bin/sh\nexit 0\n")
+        self.stub("herdr", "succeed")
         dest = self.root / "shared-bin"
         result = self.run_install(
             TSK_INSTALL_DIR=str(dest),
@@ -561,7 +552,7 @@ echo installed-fixture
 
     def test_update_refreshes_a_bound_herdr_plugin_without_asking(self):
         self.archive(record_setup=True)
-        self.command("herdr", "#!/bin/sh\nexit 0\n")
+        self.stub("herdr", "succeed")
         result = self.run_update(TSK_HERDR_BOUND="1")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("Herdr plugin refreshed.", result.stdout)
@@ -574,7 +565,7 @@ echo installed-fixture
 
     def test_update_with_unbound_herdr_falls_back_to_the_install_nudge(self):
         self.archive(record_setup=True)
-        self.command("herdr", "#!/bin/sh\nexit 0\n")
+        self.stub("herdr", "succeed")
         result = self.run_update()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotIn("Herdr plugin refreshed", result.stdout)
@@ -584,7 +575,7 @@ echo installed-fixture
     @unittest.skipUnless(os.name == "posix", "PTY prompt requires POSIX")
     def test_update_with_unbound_herdr_asks_on_a_tty(self):
         self.archive(record_setup=True)
-        self.command("herdr", "#!/bin/sh\nexit 0\n")
+        self.stub("herdr", "succeed")
         result = self.run_install_with_answer(
             b"y\n",
             TSK_INSTALL_DIR=str(self.root / "managed-bin"),
@@ -597,7 +588,7 @@ echo installed-fixture
 
     def test_update_refreshes_bound_rex_keys_without_asking(self):
         self.archive(record_setup=True)
-        self.command("rex", "#!/bin/sh\nexit 0\n")
+        self.stub("rex", "succeed")
         result = self.run_update(TSK_REX_BOUND="1")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("Rex keys refreshed.", result.stdout)
@@ -609,7 +600,7 @@ echo installed-fixture
 
     def test_update_reports_a_failed_rex_refresh_and_still_succeeds(self):
         self.archive(record_setup=True)
-        self.command("rex", "#!/bin/sh\nexit 0\n")
+        self.stub("rex", "succeed")
         result = self.run_update(TSK_REX_BOUND="1", TSK_SETUP_FAIL="rex")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("tsk setup rex failed; install succeeded.", result.stderr)
@@ -617,7 +608,7 @@ echo installed-fixture
 
     def test_update_with_unbound_rex_falls_back_to_the_install_nudge(self):
         self.archive(record_setup=True)
-        self.command("rex", "#!/bin/sh\nexit 0\n")
+        self.stub("rex", "succeed")
         result = self.run_update()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotIn("Rex keys refreshed", result.stdout)
@@ -633,7 +624,7 @@ echo installed-fixture
     @unittest.skipUnless(os.name == "posix", "PTY prompt requires POSIX")
     def test_first_install_asks_before_adding_rex_keys(self):
         self.archive(record_setup=True)
-        self.command("rex", "#!/bin/sh\nexit 0\n")
+        self.stub("rex", "succeed")
         result = self.run_install_with_answer(
             b"y\n",
             TSK_SETUP_LOG=str(self.setup_log),
@@ -647,7 +638,7 @@ echo installed-fixture
     @unittest.skipUnless(os.name == "posix", "PTY prompt requires POSIX")
     def test_first_install_names_the_board_key_setup_actually_bound(self):
         self.archive(record_setup=True)
-        self.command("rex", "#!/bin/sh\nexit 0\n")
+        self.stub("rex", "succeed")
         for shortcuts, closing in [
             ("ctrl+b>t board, alt+a quick capture", "or press ctrl+b>t in Rex."),
             ("alt+a quick capture", "Done. Run tsk in a project directory to open the board.\r\n"),
@@ -668,7 +659,7 @@ echo installed-fixture
     def test_an_old_binary_leaves_rex_alone(self):
         # A release from before `tsk setup rex`: its probe prints nothing.
         self.archive(legacy=True)
-        self.command("rex", "#!/bin/sh\nexit 0\n")
+        self.stub("rex", "succeed")
         for env in ({}, {"TSK_REX_BOUND": "1"}):
             with self.subTest(env=env):
                 result = self.run_update(TSK_SETUP_LOG=str(self.setup_log), **env)
@@ -745,7 +736,7 @@ echo installed-fixture
         # The site serves the newest installer to every `tsk update`, including ones that
         # land on a release predating the probes. Nothing may go silent there.
         self.archive(legacy=True)
-        self.command("herdr", "#!/bin/sh\nexit 0\n")
+        self.stub("herdr", "succeed")
         result = self.run_update(TSK_DETECT_AGENTS="cursor claude")
         self.assertEqual(result.returncode, 0, result.stderr)
         combined = result.stdout + result.stderr
@@ -787,7 +778,7 @@ echo installed-fixture
 
     def test_update_failed_herdr_refresh_keeps_the_binary_and_the_nudge(self):
         self.archive(record_setup=True)
-        self.command("herdr", "#!/bin/sh\nexit 0\n")
+        self.stub("herdr", "succeed")
         result = self.run_update(TSK_HERDR_BOUND="1", TSK_SETUP_FAIL="herdr")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("tsk setup herdr failed; install succeeded.\n    tsk setup: config.toml is not writable", result.stderr)
@@ -835,7 +826,7 @@ echo installed-fixture
 
     def test_herdr_present_without_tty_skips_with_guidance(self):
         self.archive(record_setup=True)
-        self.command("herdr", "#!/bin/sh\nexit 0\n")
+        self.stub("herdr", "succeed")
         result = self.run_install(TSK_SETUP_LOG=str(self.setup_log))
         self.assertEqual(result.returncode, 0, result.stderr)
         combined = result.stdout + result.stderr
@@ -848,7 +839,7 @@ echo installed-fixture
 
     def test_herdr_present_in_ci_skips_without_asking(self):
         self.archive(record_setup=True)
-        self.command("herdr", "#!/bin/sh\nexit 0\n")
+        self.stub("herdr", "succeed")
         result = self.run_install(TSK_SETUP_LOG=str(self.setup_log), CI="1")
         self.assertEqual(result.returncode, 0, result.stderr)
         combined = result.stdout + result.stderr
@@ -861,7 +852,7 @@ echo installed-fixture
     @unittest.skipUnless(os.name == "posix", "PTY prompt requires POSIX")
     def test_herdr_prompt_yes_runs_installed_tsk_setup(self):
         self.archive(record_setup=True)
-        self.command("herdr", "#!/bin/sh\nexit 0\n")
+        self.stub("herdr", "succeed")
         result = self.run_install_with_answer(b"y\n", TSK_SETUP_LOG=str(self.setup_log))
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertIn("[y/N]", result.stdout)
@@ -879,7 +870,7 @@ echo installed-fixture
     @unittest.skipUnless(os.name == "posix", "PTY prompt requires POSIX")
     def test_herdr_prompt_no_skips_setup_with_guidance(self):
         self.archive(record_setup=True)
-        self.command("herdr", "#!/bin/sh\nexit 0\n")
+        self.stub("herdr", "succeed")
         result = self.run_install_with_answer(b"n\n", TSK_SETUP_LOG=str(self.setup_log))
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertIn("[y/N]", result.stdout)
@@ -905,7 +896,7 @@ echo installed-fixture
             out.addfile(info, io.BytesIO(data))
         digest = hashlib.sha256(archive.read_bytes()).hexdigest()
         (self.assets / "SHA256SUMS").write_text(f"{digest}  {archive.name}\n")
-        self.command("herdr", "#!/bin/sh\nexit 0\n")
+        self.stub("herdr", "succeed")
         result = self.run_install_with_answer(b"y\n")
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertIn("tsk setup herdr failed", result.stdout)
@@ -974,7 +965,7 @@ echo installed-fixture
     @unittest.skipUnless(os.name == "posix", "PTY prompt requires POSIX")
     def test_herdr_and_skills_yes_answers_both_prompts(self):
         self.archive(record_setup=True)
-        self.command("herdr", "#!/bin/sh\nexit 0\n")
+        self.stub("herdr", "succeed")
         result = self.run_install_with_answer(
             b"y\ny\n",
             TSK_SETUP_LOG=str(self.setup_log),

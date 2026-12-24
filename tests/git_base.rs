@@ -1,10 +1,16 @@
 //! Real Git integration, outside unit suites that temporarily mutate PATH.
 
+/// Loaded here for every suite in this binary: a file may be only one module.
+#[path = "support/git_fixture.rs"]
+pub(crate) mod git_fixture;
+
 #[cfg(unix)]
 use crate::stub;
+use git_fixture::Fixture;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::OnceLock;
 use tsk_tui::dispatch::HostKind;
 use tsk_tui::git_base::*;
 static SEQ: AtomicU64 = AtomicU64::new(0);
@@ -16,6 +22,14 @@ struct Repo {
 impl Drop for Repo {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+impl Repo {
+    /// A real host without a GitHub CLI: no repository here is on GitHub, and the first start
+    /// of an installed `gh` takes seconds on Windows.
+    fn host(&self) -> tsk_tui::dispatch::SystemDispatchHost {
+        tsk_tui::dispatch::SystemDispatchHost::in_state_dir(self.root.join("state"))
+            .with_gh(self.root.join("no-gh"))
     }
 }
 fn git(path: &Path, args: &[&str]) -> String {
@@ -39,20 +53,28 @@ fn repo() -> Repo {
         std::process::id(),
         SEQ.fetch_add(1, Ordering::Relaxed)
     ));
-    std::fs::create_dir_all(&root).unwrap();
+    static BUILT: OnceLock<Fixture> = OnceLock::new();
+    BUILT
+        .get_or_init(|| {
+            Fixture::build(|root, git| {
+                let remote = root.join("remote");
+                let local = root.join("local");
+                std::fs::create_dir(&remote).unwrap();
+                git.run(&remote, &["init", "-b", "main"]);
+                git.run(&remote, &["config", "user.email", "test@example.com"]);
+                git.run(&remote, &["config", "user.name", "test"]);
+                git.run(&remote, &["commit", "--allow-empty", "-m", "initial"]);
+                git.run(
+                    root,
+                    &["clone", remote.to_str().unwrap(), local.to_str().unwrap()],
+                );
+                git.run(&local, &["config", "user.email", "test@example.com"]);
+                git.run(&local, &["config", "user.name", "test"]);
+            })
+        })
+        .write_to(&root);
     let remote = root.join("remote");
     let local = root.join("local");
-    std::fs::create_dir(&remote).unwrap();
-    git(&remote, &["init", "-b", "main"]);
-    git(&remote, &["config", "user.email", "test@example.com"]);
-    git(&remote, &["config", "user.name", "test"]);
-    git(&remote, &["commit", "--allow-empty", "-m", "initial"]);
-    git(
-        &root,
-        &["clone", remote.to_str().unwrap(), local.to_str().unwrap()],
-    );
-    git(&local, &["config", "user.email", "test@example.com"]);
-    git(&local, &["config", "user.name", "test"]);
     Repo {
         root,
         remote,
@@ -215,7 +237,7 @@ fn offline_keeps_cached_remote_ref_and_reports_fallback() {
 }
 #[test]
 fn cleanup_fetches_recorded_upstream_without_a_local_pull_and_keeps_squash_branches() {
-    use tsk_tui::dispatch::{BranchDeletion, DispatchHost, SystemDispatchHost};
+    use tsk_tui::dispatch::{BranchDeletion, DispatchHost};
     use tsk_tui::domain::Dispatch;
     let r = repo();
     let worktree = r.root.join("task-worktree");
@@ -247,7 +269,7 @@ fn cleanup_fetches_recorded_upstream_without_a_local_pull_and_keeps_squash_branc
         at: std::time::SystemTime::now(),
         cleaned: false,
     };
-    let mut host = SystemDispatchHost::in_state_dir(r.root.join("state"));
+    let mut host = r.host();
     let inspection = host
         .inspect_cleanup(&r.local, &record, HostKind::Standalone)
         .unwrap();
@@ -295,9 +317,7 @@ fn cleanup_fetches_recorded_upstream_without_a_local_pull_and_keeps_squash_branc
 
 #[test]
 fn cleanup_retains_a_branch_advanced_after_inspection() {
-    use tsk_tui::dispatch::{
-        BranchDeletion, BranchRetentionReason, DispatchHost, SystemDispatchHost,
-    };
+    use tsk_tui::dispatch::{BranchDeletion, BranchRetentionReason, DispatchHost};
     let r = repo();
     git(&r.local, &["branch", "tsk/race", "origin/main"]);
     // The old tip is merged. A concurrent worker then advances the branch before
@@ -310,11 +330,8 @@ fn cleanup_retains_a_branch_advanced_after_inspection() {
     let new_tip = git(&r.local, &["rev-parse", "HEAD"]);
     git(&r.local, &["checkout", "main"]);
     assert_eq!(
-        SystemDispatchHost::in_state_dir(r.root.join("state")).delete_merged_branch(
-            &r.local,
-            "tsk/race",
-            "refs/remotes/origin/main"
-        ),
+        r.host()
+            .delete_merged_branch(&r.local, "tsk/race", "refs/remotes/origin/main"),
         Ok(BranchDeletion::Kept(
             BranchRetentionReason::LatestTipNotMerged
         ))
@@ -671,7 +688,7 @@ fn fetch_window_reuses_a_fetch_from_the_last_minute() {
 #[cfg(unix)]
 #[test]
 fn cleanup_confirmed_during_a_background_check_waits_for_that_one_fetch() {
-    use tsk_tui::dispatch::{DispatchHost, SystemDispatchHost};
+    use tsk_tui::dispatch::DispatchHost;
     use tsk_tui::domain::Dispatch;
     let r = repo();
     let worktree = r.root.join("checking-worktree");
@@ -717,7 +734,7 @@ fn cleanup_confirmed_during_a_background_check_waits_for_that_one_fetch() {
         at: std::time::SystemTime::now(),
         cleaned: false,
     };
-    let mut host = SystemDispatchHost::in_state_dir(r.root.join("state"));
+    let mut host = r.host();
     let cached = host
         .inspect_cleanup_cached(&r.local, &record, HostKind::Standalone)
         .unwrap();
@@ -784,7 +801,7 @@ fn a_branch_pushed_inside_the_window_still_resolves_by_name() {
 
 #[test]
 fn a_background_merge_check_sees_a_remote_merge_the_cached_refs_miss() {
-    use tsk_tui::dispatch::{DispatchHost, SystemDispatchHost};
+    use tsk_tui::dispatch::DispatchHost;
     use tsk_tui::domain::Dispatch;
     let r = repo();
     let worktree = r.root.join("merged-remotely");
@@ -818,7 +835,7 @@ fn a_background_merge_check_sees_a_remote_merge_the_cached_refs_miss() {
         at: std::time::SystemTime::now(),
         cleaned: false,
     };
-    let mut host = SystemDispatchHost::in_state_dir(r.root.join("state"));
+    let mut host = r.host();
     assert!(
         !host
             .inspect_cleanup_cached(&r.local, &record, HostKind::Standalone)

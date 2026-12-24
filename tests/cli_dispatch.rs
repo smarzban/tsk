@@ -1,10 +1,12 @@
 //! Dispatch CLI: routing, parsing, stable refusal codes, and persistence.
 
+use crate::git_base::git_fixture::{Fixture, FixtureGit};
 #[cfg(unix)]
 use crate::stub;
 use std::fs;
 use std::io::Cursor;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::OnceLock;
 use tsk_tui::dispatch::HostKind;
 
 use std::path::{Path, PathBuf};
@@ -20,11 +22,19 @@ static SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// A real host whose launchers and removal marks land in a fresh temp dir, never the real store.
 fn system_host() -> tsk_tui::dispatch::SystemDispatchHost {
-    tsk_tui::dispatch::SystemDispatchHost::in_state_dir(std::env::temp_dir().join(format!(
+    system_host_in(std::env::temp_dir().join(format!(
         "tsk-cli-dispatch-host-{}-{}",
         std::process::id(),
         SEQ.fetch_add(1, Ordering::Relaxed)
     )))
+}
+
+/// A real host beside the store in `state`, without a GitHub CLI: no repository here is on
+/// GitHub, and the first start of an installed `gh` takes seconds on Windows.
+fn system_host_in(state: impl Into<PathBuf>) -> tsk_tui::dispatch::SystemDispatchHost {
+    let state = state.into();
+    let gh = state.join("no-gh");
+    tsk_tui::dispatch::SystemDispatchHost::in_state_dir(state).with_gh(gh)
 }
 
 #[derive(Default)]
@@ -1372,12 +1382,12 @@ fn removal_mark(repo: &CleanupRepo) -> PathBuf {
 /// removal, never "uncommitted changes", and its non-destructive advice converges.
 #[test]
 fn an_unfinished_removal_reads_as_partly_removed_not_as_uncommitted_work() {
-    use tsk_tui::dispatch::{CleanupError, DispatchHost, SystemDispatchHost};
+    use tsk_tui::dispatch::{CleanupError, DispatchHost};
 
     let repo = CleanupRepo::new();
     repo.commit_files(&[("tracked.txt", "x")]);
     let (mut state, id) = repo.state("base", None);
-    let mut host = SystemDispatchHost::in_state_dir(repo.root.join("state"));
+    let mut host = system_host_in(repo.root.join("state"));
 
     // Without a started removal, a deleted tracked file is uncommitted work.
     fs::remove_file(repo.worktree.join("tracked.txt")).unwrap();
@@ -1413,7 +1423,7 @@ fn an_unfinished_removal_reads_as_partly_removed_not_as_uncommitted_work() {
 /// dispatch live, and the mark cleared so it never vouches for later changes.
 #[test]
 fn a_marked_removal_never_reads_real_work_as_partly_removed() {
-    use tsk_tui::dispatch::{CleanupError, DispatchHost, SystemDispatchHost};
+    use tsk_tui::dispatch::{CleanupError, DispatchHost};
 
     type Change = fn(&CleanupRepo);
     /// Each file afterwards: its content, or `None` when it is gone.
@@ -1447,7 +1457,7 @@ fn a_marked_removal_never_reads_real_work_as_partly_removed() {
         let repo = CleanupRepo::new();
         repo.commit_files(&[("a.txt", "a"), ("b.txt", "b")]);
         let (mut state, id) = repo.state("base", None);
-        let mut host = SystemDispatchHost::in_state_dir(repo.root.join("state"));
+        let mut host = system_host_in(repo.root.join("state"));
         host.mark_removal("w1", true);
         change(&repo);
 
@@ -1473,7 +1483,7 @@ fn a_marked_removal_never_reads_real_work_as_partly_removed() {
 /// nothing: a deletion made afterwards is the user's work.
 #[test]
 fn a_stale_removal_mark_never_vouches_for_a_later_deletion() {
-    use tsk_tui::dispatch::{CleanupError, SystemDispatchHost};
+    use tsk_tui::dispatch::CleanupError;
 
     let repo = CleanupRepo::new();
     repo.commit_files(&[("tracked.txt", "x")]);
@@ -1482,7 +1492,7 @@ fn a_stale_removal_mark_never_vouches_for_a_later_deletion() {
     fs::write(removal_mark(&repo), "").unwrap();
     fs::remove_file(repo.worktree.join("tracked.txt")).unwrap();
 
-    let mut host = SystemDispatchHost::in_state_dir(repo.root.join("state"));
+    let mut host = system_host_in(repo.root.join("state"));
     assert_eq!(
         tsk_tui::dispatch::clean_with_host(&mut state, id, HostKind::Standalone, &mut host),
         Err(CleanupError::DirtyWorktree)
@@ -1584,7 +1594,7 @@ fn work_written_after_the_inspection_is_refused_as_uncommitted_and_kept() {
     repo.commit_files(&[("tracked.txt", "x")]);
     let (mut state, id) = repo.state("base", None);
     let mut host = AgentWritesOnClose {
-        inner: tsk_tui::dispatch::SystemDispatchHost::in_state_dir(repo.root.join("state")),
+        inner: system_host_in(repo.root.join("state")),
         worktree: repo.worktree.clone(),
     };
     assert_eq!(
@@ -1618,37 +1628,35 @@ impl CleanupRepo {
             std::process::id(),
             SEQ.fetch_add(1, Ordering::Relaxed)
         ));
-        let project = root.join("repo");
-        let worktree = root.join("worktree");
-        fs::create_dir_all(&project).unwrap();
-        let repo = Self {
+        static BUILT: OnceLock<Fixture> = OnceLock::new();
+        BUILT
+            .get_or_init(|| Fixture::build(Self::build))
+            .write_to(&root);
+        Self {
+            project: root.join("repo"),
+            worktree: root.join("worktree"),
             root,
-            project,
-            worktree,
-        };
-        repo.git(&["init", "-q", "-b", "main"]);
-        repo.git(&[
-            "-c",
-            "user.email=t@t",
-            "-c",
-            "user.name=t",
-            "commit",
-            "-q",
-            "--allow-empty",
-            "-m",
-            "init",
-        ]);
-        repo.git(&["branch", "base"]);
-        repo.git(&[
-            "worktree",
-            "add",
-            "-q",
-            "-b",
-            "tsk/t1-clean",
-            repo.worktree.to_str().unwrap(),
-            "base",
-        ]);
-        repo
+        }
+    }
+
+    fn build(root: &Path, git: &FixtureGit) {
+        let (project, worktree) = (root.join("repo"), root.join("worktree"));
+        fs::create_dir_all(&project).unwrap();
+        git.run(&project, &["init", "-q", "-b", "main"]);
+        git.run(&project, &["commit", "-q", "--allow-empty", "-m", "init"]);
+        git.run(&project, &["branch", "base"]);
+        git.run(
+            &project,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                "tsk/t1-clean",
+                worktree.to_str().unwrap(),
+                "base",
+            ],
+        );
     }
 
     fn git(&self, args: &[&str]) -> String {
@@ -2709,11 +2717,13 @@ fn the_naming_helper_exits_within_its_window_when_herdr_hangs() {
 /// `pr merge` exits `merge_exit`. Every call's arguments are logged, one line each.
 #[cfg(unix)]
 fn stub_gh(repo: &CleanupRepo, state: &str, head: &str, merge_exit: u8) -> (PathBuf, PathBuf) {
-    stub_gh_with(repo, state, head, merge_exit, false, "")
+    stub_gh_with(repo, state, head, merge_exit, false, false, "")
 }
 
 /// A stateful stub `gh`: `pr view` reads the PR's state from a file, and a successful
-/// `pr merge` runs `on_merge`, then marks the PR MERGED unless `queue` (a merge queue).
+/// `pr merge` runs `on_merge`, then marks the PR MERGED unless `queue` (a merge queue). With
+/// `keeps_branches` it says the repository never deletes a merged branch, so nothing waits the
+/// two seconds GitHub may take to.
 #[cfg(unix)]
 fn stub_gh_with(
     repo: &CleanupRepo,
@@ -2721,6 +2731,7 @@ fn stub_gh_with(
     head: &str,
     merge_exit: u8,
     queue: bool,
+    keeps_branches: bool,
     on_merge: &str,
 ) -> (PathBuf, PathBuf) {
     let gh = repo.root.join("gh");
@@ -2732,12 +2743,18 @@ fn stub_gh_with(
     } else {
         format!("echo MERGED > '{}'", state_file.display())
     };
+    let repo_view = if keeps_branches {
+        "printf '{\"deleteBranchOnMerge\":false}'"
+    } else {
+        "exit 1"
+    };
     stub::write_stub(
         &gh,
         format!(
             "#!/bin/sh\necho \"$@\" >> '{log}'\ncase \"$1 $2\" in\n\
              'pr view') printf '{{\"number\":7,\"url\":\"https://github.com/o/r/pull/7\",\"state\":\"%s\",\"headRefOid\":\"{head}\",\"baseRefName\":\"base\"}}\\n' \"$(cat '{state}')\" ;;\n\
              'pr merge') if [ {merge_exit} != 0 ]; then printf 'X Pull request o/r#7 is not mergeable: the base branch policy prohibits the merge.\\n\\nTo have the pull request merged after all the requirements have been met, add the `--auto` flag.\\n' >&2; exit {merge_exit}; fi\n{on_merge}\n{merged} ;;\n\
+             'repo view') {repo_view} ;;\n\
              esac\n",
             log = log.display(),
             state = state_file.display(),
@@ -2933,7 +2950,7 @@ fn clean_merge_json_merges_then_saves_done_then_cleans_and_reports_the_merge() {
         state_dir.join("tsk.json").display(),
         snapshot.display()
     );
-    let (gh, log) = stub_gh_with(&repo, "OPEN", &tip, 0, false, &on_merge);
+    let (gh, log) = stub_gh_with(&repo, "OPEN", &tip, 0, false, true, &on_merge);
     let output = tsk_tui::cli::merge_done_clean_with_host(
         TaskAddress::Number(1),
         state_dir.clone(),
@@ -3011,7 +3028,7 @@ fn a_merge_whose_done_save_fails_exits_3_reports_the_merge_and_cleans_nothing() 
     let (state_dir, tip) = merge_repo(&repo);
     // The store goes read-only once GitHub merged: the done save after it fails.
     let on_merge = format!("chmod 555 '{}'", state_dir.display());
-    let (gh, _) = stub_gh_with(&repo, "OPEN", &tip, 0, false, &on_merge);
+    let (gh, _) = stub_gh_with(&repo, "OPEN", &tip, 0, false, true, &on_merge);
     let output = tsk_tui::cli::merge_done_clean_with_host(
         TaskAddress::Number(1),
         state_dir.clone(),
@@ -3042,7 +3059,7 @@ fn a_merge_whose_done_save_fails_exits_3_reports_the_merge_and_cleans_nothing() 
 fn a_merge_gh_only_queued_refuses_and_leaves_the_task() {
     let repo = CleanupRepo::new();
     let (state_dir, tip) = merge_repo(&repo);
-    let (gh, _) = stub_gh_with(&repo, "OPEN", &tip, 0, true, "");
+    let (gh, _) = stub_gh_with(&repo, "OPEN", &tip, 0, true, false, "");
     let output = tsk_tui::cli::merge_done_clean_with_host(
         TaskAddress::Number(1),
         state_dir.clone(),
@@ -3088,7 +3105,7 @@ fn a_merge_whose_cleanup_is_refused_still_reports_the_merge_and_the_done_in_json
     let (state_dir, tip) = merge_repo(&repo);
     // Work lands in the worktree while gh merges: the cleanup after it refuses.
     let on_merge = format!("echo late > '{}'", repo.worktree.join("late.txt").display());
-    let (gh, _) = stub_gh_with(&repo, "OPEN", &tip, 0, false, &on_merge);
+    let (gh, _) = stub_gh_with(&repo, "OPEN", &tip, 0, false, true, &on_merge);
     let output = tsk_tui::cli::merge_done_clean_with_host(
         TaskAddress::Number(1),
         state_dir.clone(),
@@ -3363,7 +3380,7 @@ fn work_written_after_the_inspection_never_reaches_a_herdr_removal() {
         let repo = CleanupRepo::new();
         let (mut state, id) = repo.state("base", None);
         let mut host = WritesAfterInspection {
-            inner: tsk_tui::dispatch::SystemDispatchHost::in_state_dir(repo.root.join("state")),
+            inner: system_host_in(repo.root.join("state")),
             worktree: repo.worktree.clone(),
             last_look,
             herdr_removals: 0,
@@ -3555,7 +3572,7 @@ fn a_look_at_a_running_removal_never_costs_it_its_mark() {
             &tasks,
             tasks.tasks()[0].id,
             HostKind::Standalone,
-            &mut tsk_tui::dispatch::SystemDispatchHost::in_state_dir(&state),
+            &mut system_host_in(&state),
         )
     };
     look().expect("nothing is missing yet");
@@ -3613,7 +3630,7 @@ fn a_mark_on_a_whole_worktree_lasts_only_while_its_git_runs() {
                 &state,
                 id,
                 HostKind::Standalone,
-                &mut tsk_tui::dispatch::SystemDispatchHost::in_state_dir(repo.root.join("state")),
+                &mut system_host_in(repo.root.join("state")),
             )
         };
         assert!(!look().expect(label).inspection.dirty, "{label}");
