@@ -162,23 +162,26 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn(ubuntu, lint)
         for command in [
             "cargo fmt --check",
-            "cargo clippy --locked --all-targets -- -D warnings",
-            "cargo clippy --locked --all-targets --target aarch64-apple-darwin -- -D warnings",
-            "cargo clippy --locked --all-targets --target x86_64-pc-windows-msvc -- -D warnings",
+            "cargo clippy --locked --all-targets $targets -- -D warnings\n",
             # The shipped code without dev-dependencies, so without test-support.
-            "cargo check --locked --workspace --lib --bins\n",
-            "cargo check --locked --workspace --lib --bins --target aarch64-apple-darwin\n",
-            "cargo check --locked --workspace --lib --bins --target x86_64-pc-windows-msvc\n",
+            "cargo check --locked --workspace --lib --bins $targets\n",
         ]:
             self.assertIn(command, lint)
+        self.assertEqual(
+            re.findall(r"--target (\S+?)[\s\"]", lint),
+            ["x86_64-unknown-linux-gnu", "aarch64-apple-darwin", "x86_64-pc-windows-msvc"],
+        )
         # Every OS runs the full test suite with `cargo test` and debug-only TSK_TEST_NO_FSYNC.
         self.assertNotIn("cargo-nextest", steps)
         self.assertNotIn("taiki-e/install-action", (ROOT / ".github/workflows/ci.yml").read_text())
         ci = (ROOT / ".github/workflows/ci.yml").read_text()
-        self.assertIn(
-            "CARGO_PROFILE_DEV_DEBUG: ${{ startsWith(matrix.os, 'windows-') && '0' || 'line-tables-only' }}",
-            ci,
-        )
+        self.assertIn('CARGO_PROFILE_DEV_DEBUG: "0"', ci)
+        # The toolchain and cache steps read CARGO_HOME and RUSTUP_HOME, so they come after it.
+        drive = "Put Windows temp, cargo and rustup on the work drive"
+        self.assertIn("if: steps.changes.outputs.rust == 'true' && runner.os == 'Windows'\n", steps[drive])
+        for name in ["TMP", "TEMP", "CARGO_HOME", "RUSTUP_HOME"]:
+            self.assertIn(f'"{name}=$env:RUNNER_TEMP', steps[drive])
+        self.assertLess(ci.index(drive), ci.index("uses: dtolnay/rust-toolchain"))
         verify = steps["Verify"]
         self.assertIn("if: steps.changes.outputs.rust == 'true'\n", verify)
         self.assertIn('TSK_TEST_NO_FSYNC: "1"', verify)
@@ -201,6 +204,9 @@ class WorkflowTests(unittest.TestCase):
                 step = source.split(f"name: {step_name}\n", 1)[1].split("\n      - ", 1)[0]
                 self.assertIn("shell: cmd\n", step)
                 self.assertIn(command, step)
+                if name == "ci":
+                    # ARM64 runs it in installer.yml, whose paths cover install.ps1.
+                    self.assertIn("matrix.os == 'windows-latest'\n", step)
 
     def test_release_keeps_fat_lto_and_smokes_only_the_built_binary(self):
         source = WORKFLOW.read_text()
