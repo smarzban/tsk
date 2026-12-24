@@ -79,6 +79,7 @@ jobs:
       # leg's cache and push main's out of the 10 GB limit. PRs restore main's, and one that
       # changes Cargo.lock rebuilds just those crates.
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        id: cache
         if: steps.changes.outputs.rust == 'true'
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -88,13 +89,25 @@ jobs:
         with:
           python-version: "3.12"
 
+      # main takes only up-to-date PRs, so a merge lands the tree its PR just tested. When this
+      # leg passed there, skip lint, tests and bench; the release build and its smoke, which a
+      # PR never runs, still run. Without an exact cache hit everything runs, because that run
+      # is the one that saves the cache every PR restores. Any doubt runs everything too.
+      - name: Look for this leg's pass on the merged PR
+        id: merged
+        if: steps.changes.outputs.rust == 'true' && github.event_name == 'push' && steps.cache.outputs.cache-hit == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/ci-tree-verified.sh "Verify (${{ matrix.os }})"
+
       # The source has no target_arch or target_env cfg, so one leg lints every OS's cfg
       # paths: clippy only type-checks, it never links. The other legs only test. One cargo
       # call takes all three targets, so they fill the cores the serial crate chain leaves idle.
       # `cargo check --lib --bins` type-checks the shipped code without dev-dependencies
       # (no test-support), which a PR otherwise never builds.
       - name: Lint (fmt, clippy for Linux, macOS and Windows)
-        if: steps.changes.outputs.rust == 'true' && matrix.os == 'ubuntu-latest'
+        if: steps.changes.outputs.rust == 'true' && steps.merged.outputs.verified != 'true' && matrix.os == 'ubuntu-latest'
         run: |
           cargo fmt --check
           targets="--target x86_64-unknown-linux-gnu --target aarch64-apple-darwin --target x86_64-pc-windows-msvc"
@@ -102,7 +115,7 @@ jobs:
           cargo check --locked --workspace --lib --bins $targets
 
       - name: Verify
-        if: steps.changes.outputs.rust == 'true'
+        if: steps.changes.outputs.rust == 'true' && steps.merged.outputs.verified != 'true'
         env:
           TSK_TEST_NO_FSYNC: "1"
           RUST_TEST_THREADS: "8"
@@ -141,7 +154,7 @@ jobs:
       # codegen halves the build; it measured about 1.2x slower frames, two orders of
       # magnitude inside the bounds.
       - name: Performance bench
-        if: steps.changes.outputs.rust == 'true' && matrix.os == 'ubuntu-latest'
+        if: steps.changes.outputs.rust == 'true' && steps.merged.outputs.verified != 'true' && matrix.os == 'ubuntu-latest'
         env:
           CARGO_PROFILE_RELEASE_LTO: "off"
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
