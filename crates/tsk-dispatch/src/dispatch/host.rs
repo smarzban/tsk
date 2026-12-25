@@ -128,6 +128,30 @@ impl HostKind {
         }
     }
 
+    /// Refuse a relaunch into the workspace `workspace_id` while it is open on another checkout
+    /// than `worktree`. One that is closed gets a new workspace.
+    ///
+    /// Rex tabs name no checkout. A relaunch there opens its block in `worktree`, or types into a
+    /// shell it finds in it.
+    pub(super) fn confirm_workspace(
+        self,
+        herdr: &Path,
+        workspace_id: &str,
+        worktree: &Path,
+    ) -> Result<(), String> {
+        if self != Self::Herdr {
+            return Ok(());
+        }
+        match herdr_workspace_checkout(herdr, workspace_id)? {
+            Some(Some(open)) if same_path(&open, worktree) => Ok(()),
+            None => Ok(()),
+            Some(_) => Err(format!(
+                "workspace {workspace_id} is not open on {}; close it to relaunch",
+                worktree.display()
+            )),
+        }
+    }
+
     /// Whether a workspace `workspace_id` is open on one of `project`'s worktrees, and if so
     /// whether that checkout is `worktree`: `(exists, matches)`. No host: `(false, true)`.
     ///
@@ -203,22 +227,37 @@ fn follows_path_rule_on(project: &Path, branch: &str, worktree: &Path, windows: 
 /// that now names another checkout, or none, is never closed. A Herdr that cannot answer
 /// leaves it open, for the close to fail and say why.
 fn herdr_workspace_open_on(workspace_id: &str, worktree: &Path) -> bool {
-    let Ok(output) = crate::process::output(
-        Command::new("herdr").args(["workspace", "get", workspace_id]),
+    match herdr_workspace_checkout(Path::new("herdr"), workspace_id) {
+        Ok(Some(open)) => open.is_some_and(|open| same_path(&open, worktree)),
+        Ok(None) => false,
+        Err(_) => true,
+    }
+}
+
+/// The checkout the workspace `workspace_id` names, if it names one. `None` when Herdr has no such
+/// workspace.
+fn herdr_workspace_checkout(
+    herdr: &Path,
+    workspace_id: &str,
+) -> Result<Option<Option<PathBuf>>, String> {
+    let output = crate::process::output(
+        Command::new(herdr).args(["workspace", "get", workspace_id]),
         "herdr",
         super::HERDR_CALL_TIMEOUT,
-    ) else {
-        return true;
-    };
+    )?;
     if !output.status.success() {
-        return herdr_error_code(&output.stderr).as_deref() != Some("workspace_not_found");
+        return match herdr_error_code(&output.stderr).as_deref() {
+            Some("workspace_not_found") => Ok(None),
+            _ => Err(herdr_json(output).expect_err("a failed call")),
+        };
     }
     let value = serde_json::from_slice::<Value>(&output.stdout).unwrap_or(Value::Null);
-    value
-        .pointer("/result/workspace/worktree")
-        .and_then(herdr_checkout_path)
-        .and_then(|path| canonical_cleanup_path(Path::new(path)).ok())
-        .is_some_and(|path| same_path(&path, worktree))
+    Ok(Some(
+        value
+            .pointer("/result/workspace/worktree")
+            .and_then(herdr_checkout_path)
+            .and_then(|path| canonical_cleanup_path(Path::new(path)).ok()),
+    ))
 }
 
 fn herdr_worktree_workspace(

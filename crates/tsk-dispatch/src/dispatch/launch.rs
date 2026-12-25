@@ -14,7 +14,7 @@ use super::batch::thread_probe;
 use super::{
     caps,
     check::{check_with_host, EligibleDispatch, LaunchOn},
-    claim::{claim_job, leftover, LaunchClaim, LaunchNote, LaunchStage, Leftover},
+    claim::{check_stored, claim_job, leftover, LaunchClaim, LaunchNote, LaunchStage, Leftover},
     cleanup::{
         join_warnings, remove_windows_worktree, BranchDeletion, CleanupError, CleanupInspection,
         CleanupPreview,
@@ -341,18 +341,23 @@ pub fn launch_with_host(
         Reconciled::Launched(launched) => return Ok(*launched),
         Reconciled::Launch(interrupted) => interrupted.map(|note| *note),
     };
-    let kind = match &eligible.on {
-        LaunchOn::Here(host) => HostKind::of(*host),
-        LaunchOn::There(_) => HostKind::Standalone,
+    let router = host.router();
+    let (kind, terminal) = match &eligible.on {
+        LaunchOn::Here(host) => (HostKind::of(*host), None),
+        LaunchOn::There { env, here } => {
+            let terminal = router.remote(env).ready(&eligible.project, None)?;
+            // Reaching that machine may have taken half a minute.
+            check_stored(eligible, host)?;
+            (*here, Some(terminal))
+        }
     };
-    host.router()
-        .on(eligible.env(), host, kind)
-        .launch(ClaimedLaunch {
-            eligible,
-            base: base_override,
-            claim,
-            interrupted,
-        })
+    router.on(eligible.env(), host, kind).launch(ClaimedLaunch {
+        eligible,
+        base: base_override,
+        claim,
+        interrupted,
+        terminal,
+    })
 }
 
 /// [`launch_with_host`] on this machine, for a task claimed already.
@@ -365,6 +370,7 @@ pub(super) fn launch_here(
         base: base_override,
         claim,
         interrupted,
+        ..
     } = launch;
     let LaunchOn::Here(agent_host) = eligible.on else {
         return Err(DispatchError::Host(

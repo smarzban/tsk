@@ -1,23 +1,24 @@
 //! The router and its links: a machine that answers, one that is away, and one that is slow.
 
 use std::io::pipe;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use super::record::elsewhere;
 use crate::dispatch::exec::{Connector, EnvironmentExecutor, ExecServer, LinkError, Linked};
-use crate::dispatch::exec::{ExecutionRouter, ServedMachine, METHODS};
+use crate::dispatch::exec::{ExecutionRouter, FoundLaunch, LaunchQuery, ServedMachine, METHODS};
 use crate::dispatch::{
     ask_after_agent, AgentCheck, ClosingMessage, Delivery, DispatchHost, HostKind, ReplyJob,
     RootPaneError, StartRoute, SystemDispatchHost,
 };
-use crate::domain::{Dispatch, DomainState, EnvId, ProvenanceOrigin, Task, TaskScope};
-use crate::transport::{connect, Handler, Hello, Peer, RefuseAll, RpcError, Streams};
+use crate::domain::{AgentHost, Dispatch, DomainState, EnvId, ProvenanceOrigin, Task, TaskScope};
+use crate::environments::{set_primary, Primary};
+use crate::transport::{connect, CallError, Handler, Hello, Peer, RefuseAll, RpcError, Streams};
 use crate::worker_hub::{WorkerEvent, WorkerHub};
 
 const WAIT: Duration = Duration::from_secs(20);
@@ -35,8 +36,13 @@ fn eventually(what: &str, mut done: impl FnMut() -> bool) {
 }
 
 /// The machine `box-22222222`, in this process, with `state` as its state directory.
+#[derive(Clone)]
 struct Machine {
     state: PathBuf,
+    /// The Herdr there, when it has one.
+    herdr: Option<PathBuf>,
+    /// How many hosts it made. Whatever it does to git, gh or a terminal goes through one.
+    hosts_made: Arc<AtomicUsize>,
     /// What it says it can do.
     methods: Vec<&'static str>,
     connected: Arc<AtomicUsize>,
@@ -46,6 +52,8 @@ impl Machine {
     fn new(state: PathBuf) -> Self {
         Self {
             state,
+            herdr: None,
+            hosts_made: Arc::default(),
             methods: METHODS.to_vec(),
             connected: Arc::default(),
         }
@@ -55,8 +63,8 @@ impl Machine {
 struct Served(ExecServer<SystemDispatchHost>);
 
 impl Handler for Served {
-    fn request(&self, _: &Peer, method: &str, params: Value) -> Result<Value, RpcError> {
-        let answer = self.0.request(method, params);
+    fn request(&self, board: &Peer, method: &str, params: Value) -> Result<Value, RpcError> {
+        let answer = self.0.request(board.machine_id(), method, params);
         answer.unwrap_or_else(|| Err(RpcError::unknown_method(method)))
     }
 }
@@ -67,14 +75,22 @@ impl Connector for Machine {
         let (board_reads, there_writes) = pipe().expect("pipe");
         let (there_reads, board_writes) = pipe().expect("pipe");
         let state = self.state.clone();
+        let (herdr, made) = (self.herdr.clone(), Arc::clone(&self.hosts_made));
         let served = Served(ExecServer::new(
             ServedMachine {
                 endpoint: state.join("relay.sock"),
                 env: env.clone(),
-                hosts: Vec::new(),
+                hosts: herdr.iter().map(|_| AgentHost::Herdr).collect(),
                 state_dir: state.clone(),
             },
-            move |kind| SystemDispatchHost::in_state_dir(&state).on(kind).serving(),
+            move |kind| {
+                made.fetch_add(1, Ordering::SeqCst);
+                SystemDispatchHost::in_state_dir(&state)
+                    .on(kind)
+                    .with_herdr(herdr.clone().unwrap_or("/nonexistent/herdr".into()))
+                    .with_gh("/nonexistent/gh")
+                    .serving()
+            },
             |_| {},
         ));
         let hello = Hello::new(env.clone(), &self.methods);
@@ -91,7 +107,6 @@ impl Connector for Machine {
         Ok(Linked {
             name: "box".into(),
             host: None,
-            board,
             connection,
         })
     }
@@ -120,6 +135,15 @@ impl Connector for Away {
         let _ = self.asked.send(());
         let _ = self.answer.lock().expect("one at a time").recv();
         Err(LinkError::Unreachable("box: no route to host".into()))
+    }
+}
+
+/// Make the machine whose state is in `state` the one of `board`, or of none.
+fn link_to(state: &Path, board: Option<&str>) {
+    let _ = std::fs::remove_file(state.join("primary.json"));
+    if let Some(board) = board {
+        let primary = Primary::new(id(board), "mac".into(), "box".into());
+        assert_eq!(set_primary(state, &primary).expect("marker"), Ok(None));
     }
 }
 
@@ -174,6 +198,7 @@ fn the_event_loop_never_waits_for_a_link_to_open() {
     drop(answer);
 
     let dir = scratch("at-once");
+    link_to(&dir, Some("board-11111111"));
     let machine = Machine::new(dir.clone());
     let connected = Arc::clone(&machine.connected);
     let router = ExecutionRouter::through(machine).at_once();
@@ -268,6 +293,7 @@ fn a_machine_whose_tsk_cannot_dispatch_says_to_update_it() {
 #[test]
 fn a_record_of_another_machine_is_refused_there() {
     let dir = scratch("other");
+    link_to(&dir, Some("board-11111111"));
     let router = ExecutionRouter::through(Machine::new(dir.clone()));
     let mut there = router.remote(&id("box-22222222"));
     for env in [None, Some(id("third-33333333"))] {
@@ -293,6 +319,7 @@ fn branches_and_bases_are_those_of_the_repository_there() {
     git_ok(&repo, &["branch", "release"]);
     let config = format!("[serve]\nallowed_roots = [\"{}\"]\n", root.display());
     std::fs::write(root.join("config.toml"), config).expect("config");
+    link_to(&root, Some("board-11111111"));
     let router = ExecutionRouter::through(Machine::new(root.clone()));
     let mut there = router.remote(&id("box-22222222"));
     let branches = there.branches(&repo).expect("branches");
@@ -315,8 +342,6 @@ fn branches_and_bases_are_those_of_the_repository_there() {
 #[test]
 fn a_launch_request_the_board_gave_up_is_refused_when_it_arrives() {
     use super::kit::one_commit_repo;
-    use crate::dispatch::exec::LaunchQuery;
-    use crate::transport::CallError;
     let root = scratch("late");
     one_commit_repo().write_to(&root);
     let config = format!(
@@ -324,10 +349,7 @@ fn a_launch_request_the_board_gave_up_is_refused_when_it_arrives() {
         root.display()
     );
     std::fs::write(root.join("config.toml"), config).expect("config");
-    let board = id("board-11111111");
-    let primary = crate::environments::Primary::new(board.clone(), "mac".into(), "box".into());
-    let marked = crate::environments::set_primary(&root, &primary).expect("marker");
-    assert_eq!(marked, Ok(None));
+    link_to(&root, Some("board-11111111"));
 
     let env = id("box-22222222");
     let machine = Machine::new(root.clone());
@@ -344,10 +366,9 @@ fn a_launch_request_the_board_gave_up_is_refused_when_it_arrives() {
     };
     let router = ExecutionRouter::through(machine);
     let found = router.remote(&env).lookup_launch(&query);
-    assert!(matches!(found, Ok(None)), "{found:?}");
+    assert_eq!(found, Ok(FoundLaunch::Nothing));
     let request = serde_json::json!({
         "query": query,
-        "board": board,
         "task": task,
         "assignee": "implementer",
         "project": root.join("repo"),
@@ -361,4 +382,567 @@ fn a_launch_request_the_board_gave_up_is_refused_when_it_arrives() {
         "{refused:?}"
     );
     std::fs::remove_dir_all(root).expect("cleanup");
+}
+
+/// Two linked machines: `slow` says nothing before it is let go, `quick` answers at once.
+struct Two {
+    let_go: Arc<(Mutex<bool>, Condvar)>,
+    /// What each was told to hand its agents, in the order it was told.
+    told: Arc<Mutex<Vec<(EnvId, String)>>>,
+}
+
+struct OneOfTwo {
+    env: EnvId,
+    two: Two,
+}
+
+impl Handler for OneOfTwo {
+    fn request(&self, _: &Peer, method: &str, params: Value) -> Result<Value, RpcError> {
+        if self.env.as_str().starts_with("slow") {
+            let (gone, changed) = &*self.two.let_go;
+            let gone = gone.lock().expect("gate");
+            drop(changed.wait_while(gone, |gone| !*gone).expect("gate"));
+        }
+        match method {
+            "find-agent" => Ok(json!({"Ok": {
+                "pane": "w1:p1",
+                "label": params["agent"],
+                "agent": {"Present": {"name": params["agent"]}},
+            }})),
+            "deliver" => {
+                let text = params["text"].as_str().expect("text").to_string();
+                let mut told = self.two.told.lock().expect("told");
+                told.push((self.env.clone(), text));
+                Ok(json!("Sent"))
+            }
+            other => panic!("{other}"),
+        }
+    }
+}
+
+impl Connector for Two {
+    fn connect(&self, env: &EnvId) -> Result<Linked, LinkError> {
+        let (board_reads, there_writes) = pipe().expect("pipe");
+        let (there_reads, board_writes) = pipe().expect("pipe");
+        let there = OneOfTwo {
+            env: env.clone(),
+            two: Two {
+                let_go: Arc::clone(&self.let_go),
+                told: Arc::clone(&self.told),
+            },
+        };
+        let hello = Hello::new(env.clone(), &METHODS);
+        std::thread::spawn(move || {
+            let streams = Streams::new(there_reads, there_writes, || {});
+            if let Ok(connection) = connect(streams, &hello, None, there, WAIT) {
+                connection.wait();
+            }
+        });
+        let streams = Streams::new(board_reads, board_writes, || {});
+        let hello = Hello::new(id("board-11111111"), &[]);
+        let connection = connect(streams, &hello, Some(env), RefuseAll, WAIT).expect("connect");
+        Ok(Linked {
+            name: env.to_string(),
+            host: None,
+            connection,
+        })
+    }
+}
+
+/// Each linked machine has a lane of its own: one that is slow holds up its own replies, which
+/// then arrive in order, and none of another's.
+#[test]
+fn replies_to_two_machines_wait_only_for_their_own() {
+    let (slow, quick) = (id("slow-22222222"), id("quick-33333333"));
+    let two = Two {
+        let_go: Arc::default(),
+        told: Arc::default(),
+    };
+    let (let_go, told) = (Arc::clone(&two.let_go), Arc::clone(&two.told));
+    let mut host = SystemDispatchHost::in_state_dir("/nonexistent")
+        .routing(ExecutionRouter::through(two).at_once());
+    let job = |number, env: &EnvId| ReplyJob {
+        task: dispatched(number, Some(env.clone())),
+        check: None,
+        message: ClosingMessage {
+            label: "unblocked",
+            noun: "reply".into(),
+            text: None,
+            entries: 1,
+        },
+        status: "started",
+        host_kind: HostKind::Standalone,
+    };
+    let batch = host.begin_replies(vec![
+        job(1, &slow),
+        job(2, &quick),
+        job(3, &slow),
+        job(4, &quick),
+    ]);
+    let mut landed = Vec::new();
+    eventually("both replies to the quick one land", || {
+        let (outcomes, finished) = batch.take_landed();
+        landed.extend(outcomes);
+        assert!(!finished, "the slow one has not answered");
+        landed.len() == 2
+    });
+    let to = |env: &EnvId, number: u64| (env.clone(), format!("[tsk T{number} unblocked]"));
+    let quick_ones = [to(&quick, 2), to(&quick, 4)];
+    assert_eq!(*told.lock().expect("told"), quick_ones);
+
+    *let_go.0.lock().expect("gate") = true;
+    let_go.1.notify_all();
+    eventually("both replies to the slow one land", || {
+        let (outcomes, finished) = batch.take_landed();
+        landed.extend(outcomes);
+        finished
+    });
+    assert_eq!(landed.len(), 4);
+    let sent = |one: &crate::dispatch::ReplyOutcome| one.delivery == Delivery::Sent;
+    assert!(landed.iter().all(sent), "{landed:?}");
+    assert_eq!(
+        told.lock().expect("told")[2..],
+        [to(&slow, 1), to(&slow, 3)]
+    );
+}
+
+/// What the server does and refuses, with real git and launchers and the stand-in Herdr of the
+/// end-to-end tests. Its requests are the board's own, sent as they are.
+#[cfg(unix)]
+mod served {
+    use uuid::Uuid;
+
+    use super::super::kit::{git_ok, one_commit_repo};
+    use super::*;
+    use crate::dispatch::claim::{LaunchClaim, LaunchNote, LaunchStage};
+
+    struct Rig {
+        root: PathBuf,
+        repo: PathBuf,
+        env: EnvId,
+        machine: Machine,
+        task: Task,
+    }
+
+    impl Drop for Rig {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    impl Rig {
+        fn new(name: &str) -> Self {
+            let root = scratch(name);
+            one_commit_repo().write_to(&root);
+            // Git and Herdr name a worktree without the links on the way to it.
+            let root = root.canonicalize().expect("root");
+            std::fs::create_dir_all(root.join("home")).expect("home");
+            let herdr = include_str!("../../../../../tests/support/herdr-machine.sh");
+            let at_home = format!(
+                "#!/bin/sh\nexport HOME='{}' SHELL=/bin/sh\n{herdr}",
+                root.join("home").display()
+            );
+            crate::test_stub::write_stub(&root.join("herdr"), at_home, 0o755);
+            std::fs::write(root.join("agent"), "echo >>\"$HOME/starts\"\n").expect("agent");
+            let rig = Self {
+                repo: root.join("repo"),
+                env: id("box-22222222"),
+                machine: Machine {
+                    herdr: Some(root.join("herdr")),
+                    ..Machine::new(root.clone())
+                },
+                task: Task {
+                    dispatch: None,
+                    ..dispatched(1, None)
+                },
+                root,
+            };
+            rig.allow(&rig.root);
+            link_to(&rig.root, Some("board-11111111"));
+            rig
+        }
+
+        fn allow(&self, root: &Path) {
+            let config = format!(
+                "[serve]\nallowed_roots = [\"{}\"]\n[agent.implementer]\ncommand = [\"/bin/sh\", \"{}\"]\n",
+                root.display(),
+                self.root.join("agent").display()
+            );
+            std::fs::write(self.root.join("config.toml"), config).expect("config");
+        }
+
+        fn connect(&self) -> Linked {
+            self.machine.connect(&self.env).expect("connect")
+        }
+
+        /// Ask over a connection of its own.
+        fn ask(&self, method: &str, params: Value) -> Result<Value, CallError> {
+            self.connect().connection.call(method, params, WAIT)
+        }
+
+        /// [`Self::ask`], once the server of an earlier connection let go of the task.
+        fn ask_next(&self, method: &str, params: Value) -> Value {
+            let mut answer = Err(CallError::Busy);
+            eventually("the earlier server lets go", || {
+                answer = self.ask(method, params.clone());
+                !matches!(&answer, Err(CallError::Refused(error)) if error.code == "already-launching")
+            });
+            answer.unwrap_or_else(|error| panic!("{method}: {error}"))
+        }
+
+        fn query(&self, operation: Uuid) -> Value {
+            json!(LaunchQuery {
+                operation_id: operation,
+                task: self.task.id,
+                number: 1,
+                title: self.task.title.clone(),
+            })
+        }
+
+        fn launch(&self, operation: Uuid, replaces: Option<Dispatch>) -> Value {
+            json!({
+                "query": self.query(operation),
+                "again": replaces.is_some(),
+                "task": Task { dispatch: replaces, ..self.task.clone() },
+                "assignee": "implementer",
+                "project": self.repo,
+                "base": "main",
+                "host": null,
+            })
+        }
+
+        /// Dispatch the task and say that it is on record: the record as the board has it.
+        fn dispatched(&self) -> Dispatch {
+            let (linked, operation) = (self.connect(), Uuid::new_v4());
+            let call = |method: &str, params| {
+                let answer = linked.connection.call(method, params, WAIT);
+                answer.unwrap_or_else(|error| panic!("{method}: {error}"))
+            };
+            let launched = call("launch", self.launch(operation, None));
+            call("ack-launch", self.query(operation));
+            assert_eq!((self.starts(), self.noted()), (1, None));
+            serde_json::from_value(launched["record"].clone()).expect("record")
+        }
+
+        fn starts(&self) -> usize {
+            let starts = std::fs::read_to_string(self.root.join("home/starts"));
+            starts.unwrap_or_default().lines().count()
+        }
+
+        /// The request that the machine's own note of the task is of.
+        fn noted(&self) -> Option<Uuid> {
+            let note = self.root.join(format!("launching/{}.jsonl", self.task.id));
+            let note = std::fs::read_to_string(note).unwrap_or_default();
+            let last = note.lines().rev().find(|line| !line.is_empty())?;
+            let last: LaunchNote = serde_json::from_str(last).expect("a note");
+            last.record.operation_id
+        }
+
+        /// A valid request of every kind, about the dispatch `record`.
+        fn requests(&self, record: &Dispatch) -> Vec<(&'static str, Value)> {
+            let query = self.query(Uuid::new_v4());
+            let base = json!({"project": self.repo, "base": "main"});
+            let cleanup = json!({
+                "task": self.task.id, "number": 1, "title": self.task.title,
+                "project": self.repo, "record": record, "fetch": false,
+            });
+            let requests = vec![
+                ("launch-ready", json!({"project": self.repo, "host": null})),
+                ("branches", base.clone()),
+                ("resolve-base", base.clone()),
+                ("validate-base", base),
+                (
+                    "find-agent",
+                    json!({"record": record, "agent": "t1-implementer"}),
+                ),
+                (
+                    "deliver",
+                    json!({
+                        "record": record, "agent": "t1-implementer", "pane": "w1:p1",
+                        "label": null, "text": "hello",
+                    }),
+                ),
+                ("launch", self.launch(Uuid::new_v4(), Some(record.clone()))),
+                ("lookup-launch", query.clone()),
+                ("ack-launch", query.clone()),
+                ("undo-launch", query),
+                ("inspect-cleanup", cleanup.clone()),
+                ("clean", cleanup),
+                ("close-workspace", json!({"record": record, "number": 1})),
+                ("probe-pr", json!({"project": self.repo, "record": record})),
+                (
+                    "merge-pr",
+                    json!({
+                        "task": self.task.id, "number": 1, "project": self.repo,
+                        "record": record, "method": "Merge",
+                    }),
+                ),
+            ];
+            let asked: Vec<_> = requests.iter().map(|(method, _)| *method).collect();
+            assert_eq!(asked, METHODS, "one of each");
+            requests
+        }
+    }
+
+    fn code(answer: &Result<Value, CallError>) -> Option<&str> {
+        match answer {
+            Err(CallError::Refused(error)) => Some(&error.code),
+            _ => None,
+        }
+    }
+
+    /// Over a connection that is open already too: who is linked is read for each request.
+    #[test]
+    fn a_board_the_machine_is_not_linked_to_gets_nothing_done() {
+        let rig = Rig::new("unlinked");
+        let record = rig.dispatched();
+        let linked = rig.connect();
+        let ask = |method: &str, params| linked.connection.call(method, params, WAIT);
+        let ready = json!({"project": rig.repo, "host": null});
+        assert_eq!(ask("launch-ready", ready.clone()), Ok(json!("herdr")));
+
+        let worktree = PathBuf::from(&record.worktree);
+        for board in [None, Some("other-33333333")] {
+            link_to(&rig.root, board);
+            let made = rig.machine.hosts_made.load(Ordering::SeqCst);
+            for (method, mut params) in rig.requests(&record) {
+                // Saying that it is the right one helps nobody.
+                params["board"] = json!(board);
+                let answer = ask(method, params);
+                assert_eq!(code(&answer), Some("not-linked"), "{method}: {answer:?}");
+            }
+            let made_since = rig.machine.hosts_made.load(Ordering::SeqCst) - made;
+            assert_eq!(
+                made_since, 0,
+                "{board:?}: git and Herdr were asked for nothing"
+            );
+        }
+        assert_eq!(rig.starts(), 1);
+        assert!(worktree.exists() && rig.root.join("home/herdr/w1").exists());
+        link_to(&rig.root, Some("board-11111111"));
+        assert_eq!(ask("launch-ready", ready), Ok(json!("herdr")));
+    }
+
+    #[test]
+    fn a_repository_that_is_not_allowed_any_more_is_not_touched() {
+        let rig = Rig::new("revoked");
+        let record = rig.dispatched();
+        let linked = rig.connect();
+        // It is a file, and no repository is in it.
+        rig.allow(&rig.root.join("agent"));
+        let made = rig.machine.hosts_made.load(Ordering::SeqCst);
+        // These name no repository, only an agent or a launch of the machine's own.
+        let elsewhere = [
+            "find-agent",
+            "deliver",
+            "lookup-launch",
+            "ack-launch",
+            "undo-launch",
+            "close-workspace",
+        ];
+        let mut refused = Vec::new();
+        for (method, params) in rig.requests(&record) {
+            if !elsewhere.contains(&method) {
+                let answer = linked.connection.call(method, params, WAIT);
+                assert_eq!(code(&answer), Some("not-allowed"), "{method}: {answer:?}");
+                refused.push(method);
+            }
+        }
+        for method in ["launch", "inspect-cleanup", "clean", "probe-pr", "merge-pr"] {
+            assert!(refused.contains(&method), "{method}");
+        }
+        assert_eq!(rig.machine.hosts_made.load(Ordering::SeqCst), made);
+        assert!(Path::new(&record.worktree).exists());
+
+        // Allowed again, each of them is understood and gets as far as a host.
+        rig.allow(&rig.root);
+        for (method, params) in rig.requests(&record) {
+            let answer = linked.connection.call(method, params, WAIT);
+            let code = code(&answer);
+            assert!(
+                !matches!(code, Some("not-allowed" | "invalid-params")),
+                "{method}: {answer:?}"
+            );
+        }
+        assert!(rig.machine.hosts_made.load(Ordering::SeqCst) > made);
+    }
+
+    /// Only the project of a relaunch is checked against the allowed roots, so its worktree and
+    /// its workspace have to be that project's.
+    #[test]
+    fn a_relaunch_goes_nowhere_but_into_its_own_worktree() {
+        let rig = Rig::new("foreign");
+        let record = rig.dispatched();
+        // Another repository's worktree, open in a workspace.
+        let (other, foreign) = (rig.root.join("other"), rig.root.join("foreign"));
+        git_ok(&rig.root, &["clone", "-q", "repo", "other"]);
+        let at = foreign.to_str().expect("utf-8");
+        git_ok(&other, &["worktree", "add", "-q", "-b", "theirs", at]);
+        std::fs::create_dir_all(rig.root.join("home/herdr/w7")).expect("workspace");
+        std::fs::write(rig.root.join("home/herdr/w7/path"), at).expect("workspace");
+
+        let changed = |change: &dyn Fn(&mut Dispatch)| {
+            let mut record = record.clone();
+            change(&mut record);
+            record
+        };
+        let refused = [
+            (
+                "another repository's worktree",
+                changed(&|record| {
+                    record.worktree = at.into();
+                    record.session = "w7".into();
+                }),
+                "is not a worktree of",
+            ),
+            (
+                "the repository itself",
+                changed(&|record| {
+                    record.worktree = rig.repo.to_str().expect("utf-8").into();
+                    record.session = "w99".into();
+                }),
+                "is not a worktree of",
+            ),
+            (
+                "a workspace on another checkout",
+                changed(&|record| record.session = "w7".into()),
+                "workspace w7 is not open on",
+            ),
+            (
+                "a dispatch of the board's own machine",
+                changed(&|record| record.env = None),
+                "ran on another machine",
+            ),
+            (
+                "a dispatch of a third machine",
+                changed(&|record| record.env = Some(id("third-33333333"))),
+                "ran on another machine",
+            ),
+        ];
+        for (what, record, reason) in refused {
+            let answer = rig.ask("launch", rig.launch(Uuid::new_v4(), Some(record)));
+            assert!(
+                matches!(&answer, Err(CallError::Refused(error)) if error.message.contains(reason)),
+                "{what}: {answer:?}"
+            );
+            assert_eq!((rig.starts(), rig.noted()), (1, None), "{what}");
+        }
+        let again = rig.ask("launch", rig.launch(Uuid::new_v4(), Some(record.clone())));
+        let again = again.expect("its own worktree");
+        assert_eq!(again["record"]["worktree"], json!(record.worktree));
+        assert_eq!(rig.starts(), 2);
+    }
+
+    /// It was typed into a pane that was there before, so nothing the machine could close would
+    /// end it. The request stays open until someone answers for the agent.
+    #[test]
+    fn a_relaunch_that_cannot_be_taken_back_is_said_to_run() {
+        let rig = Rig::new("reused");
+        let record = rig.dispatched();
+        let operation = Uuid::new_v4();
+        let linked = rig.connect();
+        let launched = linked
+            .connection
+            .call("launch", rig.launch(operation, Some(record)), WAIT);
+        launched.expect("relaunched");
+        let held = linked
+            .connection
+            .call("undo-launch", rig.query(operation), WAIT);
+        let held = held.expect("an answer");
+        drop(linked);
+        let later = rig.ask_next("undo-launch", rig.query(operation));
+        for left in [held, later] {
+            assert_eq!(left["workspace_open"], true, "{left}");
+            assert_eq!(left["what"], "the agent relaunched in workspace w1");
+        }
+        let found = rig.ask_next("lookup-launch", rig.query(operation));
+        assert_eq!(found["launched"]["record"]["session"], "w1", "{found}");
+        assert_eq!((rig.starts(), rig.noted()), (2, Some(operation)));
+        rig.ask_next("ack-launch", rig.query(operation));
+        assert_eq!(rig.noted(), None);
+    }
+
+    /// The answer to the first look may be lost as well, so each look says the same until the
+    /// board has the worktree on record.
+    #[test]
+    fn a_worktree_without_an_agent_is_found_until_it_is_on_record() {
+        let rig = Rig::new("orphan");
+        let operation = Uuid::new_v4();
+        let worktree = rig.root.join("worktrees/repo/tsk-t1-task-1");
+        let at = worktree.to_str().expect("utf-8");
+        git_ok(
+            &rig.repo,
+            &["worktree", "add", "-q", "-b", "tsk/t1-task-1", at],
+        );
+        let (claim, _) = LaunchClaim::take(&rig.root, rig.task.id).expect("claim");
+        claim
+            .note(&LaunchNote {
+                stage: LaunchStage::Creating,
+                project: rig.repo.clone(),
+                replaces: None,
+                record: Dispatch {
+                    worktree: at.into(),
+                    branch: "tsk/t1-task-1".into(),
+                    session: String::new(),
+                    env: Some(rig.env.clone()),
+                    operation_id: Some(operation),
+                    ..elsewhere()
+                },
+                agent: "t1-implementer".into(),
+                launcher: String::new(),
+                naming: None,
+                tabs_before: None,
+                undo: None,
+            })
+            .expect("note");
+        drop(claim);
+        for _ in 0..2 {
+            let found = rig.ask_next("lookup-launch", rig.query(operation));
+            let record = &found["worktree"]["record"];
+            assert_eq!(record["worktree"], at, "{found}");
+            assert_eq!(record["session"], "w1", "{found}");
+        }
+        // The request itself is over, however late it arrives.
+        let late = rig.ask("launch", rig.launch(operation, None));
+        assert!(
+            matches!(&late, Err(CallError::Refused(error)) if error.message.contains("is over")),
+            "{late:?}"
+        );
+        assert_eq!(rig.noted(), Some(operation));
+        rig.ask_next("ack-launch", rig.query(operation));
+        assert_eq!((rig.noted(), rig.starts()), (None, 0));
+        assert!(worktree.exists(), "the board's to clean up now");
+    }
+
+    /// A word about a request the board gave up arrives while the answer to a later one is lost.
+    #[test]
+    fn an_old_request_says_nothing_about_a_newer_launch() {
+        let rig = Rig::new("stale");
+        let (old, new) = (Uuid::new_v4(), Uuid::new_v4());
+        let stale = |ask: &dyn Fn(&str, Value) -> Value| {
+            assert_eq!(ask("lookup-launch", rig.query(old)), json!("nothing"));
+            assert_eq!(ask("ack-launch", rig.query(old)), Value::Null);
+            assert_eq!(ask("undo-launch", rig.query(old)), Value::Null);
+            assert_eq!(rig.noted(), Some(new), "the newer one's note stays");
+        };
+        let linked = rig.connect();
+        let launched = linked
+            .connection
+            .call("launch", rig.launch(new, None), WAIT);
+        launched.expect("launched");
+        // Over the connection that still holds the newer launch, and then over others.
+        stale(&|method, params| {
+            let answer = linked.connection.call(method, params, WAIT);
+            answer.unwrap_or_else(|error| panic!("{method}: {error}"))
+        });
+        drop(linked);
+        stale(&|method, params| rig.ask_next(method, params));
+
+        let found = rig.ask_next("lookup-launch", rig.query(new));
+        let worktree = found["launched"]["record"]["worktree"].as_str();
+        assert!(Path::new(worktree.expect("found")).exists(), "{found}");
+        assert_eq!(rig.starts(), 1);
+        rig.ask_next("ack-launch", rig.query(new));
+        assert_eq!(rig.noted(), None);
+    }
 }

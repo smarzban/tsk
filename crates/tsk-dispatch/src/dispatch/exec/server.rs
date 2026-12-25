@@ -27,8 +27,8 @@ use super::super::{
 };
 use super::link::json;
 use super::there::{local, AskedLaunch};
-use super::wire::{self, refuse, LaunchAnswer, LaunchRequest};
-use super::{AgentMessage, EnvironmentExecutor, LaunchQuery, LocalExecutor};
+use super::wire::{self, refuse, LaunchAnswer, LaunchRequest, LookupAnswer};
+use super::{AgentMessage, EnvironmentExecutor, FoundLaunch, LaunchQuery, LocalExecutor};
 
 /// Names the socket of the `tsk env serve` to use, for a process whose state directory is not
 /// the linked one.
@@ -79,9 +79,18 @@ impl<H: DispatchHost + Send + 'static> ExecServer<H> {
         }
     }
 
-    /// Answer `method`, `None` when it is not one of [`super::METHODS`].
-    pub fn request(&self, method: &str, params: Value) -> Option<Answer> {
-        Some(match method {
+    /// Answer `method` for the machine `board`, as the connection's hello named it and never as
+    /// `params` does. `None` when it is not one of [`super::METHODS`].
+    pub fn request(&self, board: &EnvId, method: &str, params: Value) -> Option<Answer> {
+        super::METHODS.contains(&method).then(|| {
+            // Each time: this machine may have been linked to another board since it connected.
+            self.linked_to(board).map_err(refuse)?;
+            self.answer(method, params)
+        })
+    }
+
+    fn answer(&self, method: &str, params: Value) -> Answer {
+        match method {
             wire::READY => read(method, params).and_then(|request| self.ready(request)),
             wire::BRANCHES | wire::RESOLVE_BASE | wire::VALIDATE_BASE => {
                 read(method, params).and_then(|request| self.base(method, request))
@@ -107,8 +116,8 @@ impl<H: DispatchHost + Send + 'static> ExecServer<H> {
             wire::CLOSE_WORKSPACE => read(method, params).and_then(|request| self.close(request)),
             wire::PROBE_PR => read(method, params).and_then(|request| self.probe(request)),
             wire::MERGE_PR => read(method, params).and_then(|request| self.merge(request)),
-            _ => return None,
-        })
+            _ => Err(RpcError::unknown_method(method)),
+        }
     }
 
     fn held(&self) -> MutexGuard<'_, HashMap<Uuid, Held<H>>> {
@@ -143,7 +152,7 @@ impl<H: DispatchHost + Send + 'static> ExecServer<H> {
         })
     }
 
-    /// Whether this machine is `board`'s to launch agents on.
+    /// Whether this machine is `board`'s to work on.
     fn linked_to(&self, board: &EnvId) -> Result<(), DispatchError> {
         let primary = read_primary(&self.machine.state_dir)
             .map_err(|error| DispatchError::Store(error.to_string()))?;
@@ -185,7 +194,6 @@ impl<H: DispatchHost + Send + 'static> ExecServer<H> {
 
     fn ready(&self, request: wire::ReadyRequest) -> Answer {
         let ready = || {
-            self.linked_to(&request.board)?;
             self.allowed(&request.project)?;
             ensure_platform_supported()?;
             let kind = self.terminal(request.host)?;
@@ -225,7 +233,9 @@ impl<H: DispatchHost + Send + 'static> ExecServer<H> {
     }
 
     fn launch(&self, request: LaunchRequest) -> Result<LaunchAnswer, DispatchError> {
-        let LaunchRequest { query, task, .. } = request;
+        let LaunchRequest {
+            query, mut task, ..
+        } = request;
         // Asked twice over one connection.
         if let Some(held) = self.held().get(&query.task) {
             if held.query.operation_id == query.operation_id {
@@ -234,9 +244,11 @@ impl<H: DispatchHost + Send + 'static> ExecServer<H> {
         }
         // One the board never answered for. It moved on; the note there says what is left.
         self.held().remove(&query.task);
-        self.linked_to(&request.board)?;
         self.allowed(&request.project)?;
         ensure_platform_supported()?;
+        if let Some(record) = &task.dispatch {
+            task.dispatch = Some(self.recorded(record)?.1);
+        }
         let kind = match &task.dispatch {
             Some(record) if !record.cleaned => HostKind::of(record.host),
             _ => self.terminal(request.host)?,
@@ -271,6 +283,11 @@ impl<H: DispatchHost + Send + 'static> ExecServer<H> {
         let mut host = (self.host)(kind);
         if host.is_git_repo(&request.project) != Ok(true) {
             return Err(DispatchError::NeedsGitProject);
+        }
+        // Its worktree and workspace are used as they are, and only the project was checked.
+        if let Some(record) = task.dispatch.as_ref().filter(|record| !record.cleaned) {
+            host.confirm_dispatch(&request.project, record)
+                .map_err(DispatchError::Host)?;
         }
         let eligible = EligibleDispatch {
             id: query.task,
@@ -309,16 +326,22 @@ impl<H: DispatchHost + Send + 'static> ExecServer<H> {
         answer
     }
 
-    fn lookup(&self, query: &LaunchQuery) -> Result<Option<LaunchAnswer>, DispatchError> {
+    fn lookup(&self, query: &LaunchQuery) -> Result<LookupAnswer, DispatchError> {
         if let Some(held) = self.held().get(&query.task) {
             if held.query.operation_id == query.operation_id {
-                return Ok(Some(answer_of(&held.launched)));
+                return Ok(LookupAnswer::Launched(answer_of(&held.launched)));
             }
         }
         self.held().remove(&query.task);
         let (mut host, kind) = self.noted(query)?;
         let found = LocalExecutor::new(&mut host, kind).lookup_launch(query)?;
-        Ok(found.map(|launched| self.hold(query.clone(), launched, host)))
+        Ok(match found {
+            FoundLaunch::Launched(launched) => {
+                LookupAnswer::Launched(self.hold(query.clone(), *launched, host))
+            }
+            FoundLaunch::Worktree(launched) => LookupAnswer::Worktree(answer_of(&launched)),
+            FoundLaunch::Nothing => LookupAnswer::Nothing,
+        })
     }
 
     fn ack(&self, query: &LaunchQuery) -> Result<(), DispatchError> {
@@ -337,7 +360,7 @@ impl<H: DispatchHost + Send + 'static> ExecServer<H> {
     fn undo(&self, query: &LaunchQuery) -> Result<Option<super::super::LeftBehind>, DispatchError> {
         if let Some(mut held) = self.take_held(query) {
             let kind = HostKind::of(held.launched.record.host);
-            return LocalExecutor::new(&mut held.host, kind).take_back(query, &held.launched);
+            return LocalExecutor::new(&mut held.host, kind).take_back(query, &held.launched, true);
         }
         let (mut host, kind) = self.noted(query)?;
         LocalExecutor::new(&mut host, kind).undo_launch(query)

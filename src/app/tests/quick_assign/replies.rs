@@ -629,6 +629,64 @@ fn a_marked_start_through_the_card_delivers_each_closed_record() {
     );
 }
 
+/// The reply to one of two marked tasks is on its way still, as to a machine that is slow. The
+/// line says how the first went, quit waits, and the last line counts both.
+#[test]
+fn a_marked_unblock_counts_a_reply_that_landed_before_the_others() {
+    let temp = Temp::new("closing-one-by-one", &["builder"]);
+    let (mut domain, mut model, ids) = board(&temp, &["one asks", "two asks"]);
+    let mut host = fake_host(&temp);
+    for (id, workspace) in ids.iter().zip(["w1", "w2"]) {
+        let started = HumanStatus::Started;
+        dispatched_in(&temp, &mut domain, &mut model, *id, started, workspace);
+        blocked_row(&temp, &mut domain, &mut model, *id);
+        domain
+            .reply(*id, "use postgres", crate::domain::OWNER)
+            .expect("reply");
+        temp.store.reload_merge_save(&mut domain).expect("save");
+        agent_running_in(&domain, &mut host, *id, workspace);
+    }
+    model.sync_from_domain(&domain);
+    host.held_replies = Some(Vec::new());
+    apply_intent(&mut domain, &mut model, BoardIntent::ToggleMarkMode, None).expect("mark");
+    for id in &ids {
+        select(&mut domain, &mut model, *id);
+        apply_intent(&mut domain, &mut model, BoardIntent::MarkToggle, None).expect("mark");
+    }
+    let start = BoardIntent::SetStatus(HumanStatus::Ready);
+    handle(&temp, &mut domain, &mut model, start, &mut host);
+    let message = model.message().expect("status row").to_string();
+    assert!(
+        message.ends_with("ready · reply sent to @builder"),
+        "{message}"
+    );
+    assert!(model.replies_running());
+    handle(&temp, &mut domain, &mut model, BoardIntent::Quit, &mut host);
+    assert_eq!(
+        model.message(),
+        Some("a reply is still being sent · quit when it finishes")
+    );
+
+    let held = host.held_replies.take().expect("held");
+    let [(batch, job)] = held.as_slice() else {
+        panic!("one waits: {held:?}");
+    };
+    batch.land(crate::dispatch::run_reply_job(job, &mut host));
+    super::board_background_step(
+        &temp.store,
+        &mut domain,
+        &mut model,
+        &mut SaveRecovery::new(),
+        HostKind::Herdr,
+        &mut host,
+        &mut |_| {},
+    )
+    .expect("background step");
+    assert_eq!(model.message(), Some("ready · 2 replies sent to 2 agents"));
+    assert!(!model.replies_running());
+    assert_eq!(host.prompts.len(), 2);
+}
+
 /// A marked start where nothing launches but a row says why (a desk task): the plain batch
 /// sends the review's closed round to its running agent, after the no-launch note.
 #[test]

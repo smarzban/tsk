@@ -21,9 +21,9 @@ use crate::fsperm;
 use crate::store::{StoreError, TaskStore};
 
 use super::{
-    check::{status_touched, EligibleDispatch},
+    check::{checkout_there, status_touched, EligibleDispatch},
     cleanup::CleanupError,
-    exec::{look_up, LaunchAck},
+    exec::{look_up, FoundLaunch, LaunchAck},
     launch::LaunchUndo,
     naming::workspace_label,
     record, AgentNaming, DispatchError, DispatchHost, HostKind,
@@ -234,6 +234,21 @@ impl LaunchClaim {
         held.file = Some(File::open(&held.path).expect("read only"));
     }
 
+    /// What the note says is dealt with: drop it, and keep the claim for the launch that goes on.
+    pub(super) fn settled(&self) {
+        let Some(mut held) = self.held() else {
+            return;
+        };
+        if held
+            .file
+            .as_ref()
+            .is_some_and(|file| file.set_len(0).is_ok())
+        {
+            held.noted = false;
+            held.last = None;
+        }
+    }
+
     /// The launch's record is saved: free the task, here and on the machine that launched. Only
     /// after the store's lock is released.
     pub fn recorded(&self) {
@@ -405,13 +420,21 @@ pub(super) fn claim_job(
             return Err(DispatchError::Host("that launch request is over".into()));
         }
     }
-    match host.stored_task(job.id).map_err(DispatchError::Store)? {
-        StoredTask::NoStore => {}
-        StoredTask::Gone => return Err(DispatchError::UnknownTask),
-        StoredTask::Held(stored) => still_to_launch(job, &stored)?,
-    }
+    check_stored(job, host)?;
     let note = note.filter(|note| note.replaces.as_ref() == job.checked_dispatch());
     Ok((claim, note))
+}
+
+/// Whether the task as the store holds it now is still one to launch `job` for.
+pub(super) fn check_stored(
+    job: &EligibleDispatch,
+    host: &mut impl DispatchHost,
+) -> Result<(), DispatchError> {
+    match host.stored_task(job.id).map_err(DispatchError::Store)? {
+        StoredTask::NoStore => Ok(()),
+        StoredTask::Gone => Err(DispatchError::UnknownTask),
+        StoredTask::Held(stored) => still_to_launch(job, &stored),
+    }
 }
 
 /// Whether the `stored` task is still one to launch `job` for: not dispatched, finished, or put
@@ -601,9 +624,9 @@ pub fn record_interrupted(
         claim.clear();
         return Ok(());
     }
-    if note.record.env.is_some() {
+    if let Some(env) = &note.record.env {
         // Asked of another machine, which knows what became of it.
-        let launched = look_up(
+        let found = look_up(
             &note,
             id,
             task.number.unwrap_or_default(),
@@ -611,10 +634,21 @@ pub fn record_interrupted(
             host,
         )
         .map_err(|error| CleanupError::Host(error.to_string()))?;
-        let Some(launched) = launched else {
-            claim.clear();
-            return Ok(());
+        let launched = match found {
+            FoundLaunch::Launched(launched) | FoundLaunch::Worktree(launched) => launched,
+            FoundLaunch::Nothing => {
+                claim.clear();
+                return Ok(());
+            }
         };
+        if !checkout_there(local, &task.scope, env).is_ok_and(|now| now == note.project) {
+            return Err(CleanupError::Host(format!(
+                "an interrupted launch left {} in {}, the task's project then; stop any agent \
+                 there and remove it with git worktree remove on that machine",
+                launched.record.worktree,
+                note.project.display()
+            )));
+        }
         save_interrupted(store, local, id, &note, launched.record)?;
         claim.clear();
         launched.claim.recorded();

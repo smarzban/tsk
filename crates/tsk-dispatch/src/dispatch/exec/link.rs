@@ -63,8 +63,6 @@ pub struct Linked {
     pub name: String,
     /// The terminal host `[env.<name>]` picks there.
     pub host: Option<AgentHost>,
-    /// The board's own id.
-    pub board: EnvId,
     pub connection: Connection,
 }
 
@@ -163,7 +161,6 @@ impl Connector for Configured {
         Ok(Linked {
             name: name.clone(),
             host: settings.host,
-            board,
             connection,
         })
     }
@@ -373,4 +370,41 @@ fn call_watched(
 
 pub(super) fn json(value: impl Serialize) -> Value {
     serde_json::to_value(value).expect("params are serializable")
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::*;
+
+    struct Counts(Arc<AtomicUsize>);
+
+    impl Connector for Counts {
+        fn connect(&self, _: &EnvId) -> Result<Linked, LinkError> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Err(LinkError::Unreachable("no route to host".into()))
+        }
+    }
+
+    #[test]
+    fn a_machine_that_did_not_answer_is_away_for_a_while_only() {
+        let tried = Arc::new(AtomicUsize::new(0));
+        let links = Links::new(Counts(Arc::clone(&tried)));
+        let env = EnvId::parse("box-22222222").expect("id");
+        // As if the last try had failed that long ago.
+        let failed_before = |ago: Duration| {
+            let slot = links.slot(&env);
+            let mut slot = lock(&slot);
+            let (at, _) = slot.failed.as_mut().expect("it failed");
+            *at = Instant::now().checked_sub(ago).expect("a time");
+        };
+        assert!(links.open(&env).is_err());
+        failed_before(AWAY / 2);
+        assert!(links.open(&env).is_err());
+        assert_eq!(tried.load(Ordering::SeqCst), 1, "not tried again yet");
+        failed_before(AWAY);
+        assert!(links.open(&env).is_err());
+        assert_eq!(tried.load(Ordering::SeqCst), 2);
+    }
 }

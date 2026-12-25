@@ -1,6 +1,7 @@
 //! Dispatches on a linked machine, end to end: the real binary on both sides, real git, and the
 //! real launcher starting the agent. Only `ssh`, Herdr, gh and the agent are stand-ins.
 
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::{Duration, Instant};
@@ -8,7 +9,7 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 use tsk_tui::domain::{Dispatch, DomainState, EnvId, HumanStatus, Task};
 
-use crate::cli_env::over_ssh::{appears, dispatch};
+use crate::cli_env::over_ssh::{appears, dispatch, git};
 use crate::cli_env::{text, World, WAIT};
 use crate::pty;
 
@@ -24,11 +25,14 @@ printf '%s\n' "$@" >"$HOME/agent-args"
 if [ -e "$HOME/agent-does" ]; then . "$HOME/agent-does"; fi
 "#;
 
-/// `git` there: `$HOME/on-git`, when a test left one, runs before each call.
+/// `git` there: `$HOME/on-git`, when a test left one, runs before each call. `$GIT` is the one
+/// these tests run with.
 const GIT: &str = r#"#!/bin/sh
 if [ -e "$HOME/on-git" ]; then . "$HOME/on-git"; fi
-exec /usr/bin/git "$@"
+exec '$GIT' "$@"
 "#;
+
+const HERDR: &str = include_str!("support/herdr-machine.sh");
 
 /// gh there: one pull request of the branch asked for, which `gh pr merge` merges.
 const GH: &str = r#"#!/bin/sh
@@ -54,8 +58,8 @@ impl World {
     /// own config names the agent too, with a command and a secret nobody may see there.
     fn with_atlas_there() -> (Self, EnvId) {
         let world = Self::with_ssh();
-        let herdr = include_str!("support/herdr-machine.sh");
-        for (name, script) in [("herdr", herdr), ("git", GIT), ("gh", GH), ("pi", AGENT)] {
+        let git = GIT.replace("$GIT", git().to_str().expect("utf-8"));
+        for (name, script) in [("herdr", HERDR), ("git", &git), ("gh", GH), ("pi", AGENT)] {
             world.remote_program(name, script);
         }
         world.configure(
@@ -101,6 +105,75 @@ impl World {
         self.git_there(&["clone", "--quiet", from, to]);
     }
 
+    /// [`Self::with_atlas_there`], with the task T1 of a project that is on both machines and a
+    /// Herdr and an agent here too.
+    fn with_mapper_on_both() -> Self {
+        let (world, _) = Self::with_atlas_there();
+        world.clone_there("mapper");
+        let (there, here) = (world.there("code/mapper"), world.here("code/mapper"));
+        std::fs::create_dir_all(here.parent().expect("parent")).expect("directory");
+        let [there, here] = [&there, &here].map(|path| path.to_str().expect("utf-8"));
+        world.git_there(&["clone", "--quiet", there, here]);
+        for (name, script) in [("herdr", HERDR), ("pi", AGENT)] {
+            crate::stub::write_stub(&world.0.join("bin").join(name), script, 0o755);
+        }
+        world.configure("board", &world.config().replace("the-boards-pi", "pi"));
+        world.ok(&["add", "-t", "Ship it", "-p", here, "--assignee", "pi"]);
+        world.ok(&["project", "link", here, "--env", "box", "--path", there]);
+        world
+    }
+
+    /// [`Self::with_mapper_on_both`], where `event` of T1's first launch, here, was the last
+    /// thing tsk saw. T1 is sent to `box` since.
+    fn cut_off_here_then_sent_there(event: &str) -> Self {
+        let world = Self::with_mapper_on_both();
+        let kill = KILL.replace("$KILLED", event);
+        std::fs::create_dir_all(world.here("home")).expect("home");
+        std::fs::write(world.here(&format!("home/on-{event}")), kill).expect("hook");
+        let cut = world.in_herdr(&["dispatch", "T1"]);
+        assert_eq!(cut.status.code(), None, "killed: {}", stderr(&cut));
+        assert_eq!(world.notes("board"), 1);
+        world.ok(&["edit", "T1", "--env", "box"]);
+        world
+    }
+
+    /// Run on the board, inside its own Herdr.
+    fn in_herdr(&self, args: &[&str]) -> Output {
+        let mut command = self.ready("board", args);
+        command
+            .env("HERDR_ENV", "1")
+            .env("HERDR_WORKSPACE_ID", "w9");
+        command.output().expect("run tsk")
+    }
+
+    fn here(&self, path: &str) -> PathBuf {
+        self.0.join("board").join(path)
+    }
+
+    /// Wait until the agent there has its name, and its pane the label that goes with it: a
+    /// process of its own does that, after the launch.
+    fn named(&self) {
+        eventually("the agent is named", || {
+            self.there("home/herdr/w1/label").exists()
+        });
+    }
+
+    /// Every program of the machine there that can change something from now on leaves a mark,
+    /// which `quiet` looks for.
+    fn watch_there(&self) {
+        self.on_event("git", "echo \"git $*\" >>\"$HOME/touched\"\n");
+        for log in ["gh-calls", "herdr/calls"] {
+            let _ = std::fs::remove_file(self.there("home").join(log));
+        }
+    }
+
+    fn quiet(&self, after: &str) {
+        for log in ["touched", "gh-calls", "herdr/calls"] {
+            let calls = std::fs::read_to_string(self.there("home").join(log));
+            assert!(calls.is_err(), "{after}: {log}: {calls:?}");
+        }
+    }
+
     fn there(&self, path: &str) -> PathBuf {
         self.0.join("box").join(path)
     }
@@ -141,9 +214,14 @@ impl World {
         std::fs::write(self.there("home").join(format!("on-{event}")), script).expect("hook");
     }
 
-    /// Each time the agent started, the environment it said it had.
+    /// Each time the agent started there, the environment it said it had.
     fn starts(&self) -> Vec<String> {
-        let log = std::fs::read_to_string(self.there("home/agent-starts")).unwrap_or_default();
+        self.starts_on("box")
+    }
+
+    fn starts_on(&self, machine: &str) -> Vec<String> {
+        let log = self.0.join(machine).join("home/agent-starts");
+        let log = std::fs::read_to_string(log).unwrap_or_default();
         log.split_inclusive("cwd=")
             .filter(|start| start.contains("agent="))
             .map(str::to_string)
@@ -166,16 +244,26 @@ impl World {
         self.board_task(number).dispatch.expect("dispatched")
     }
 
-    /// The launches under way or cut off, on either machine.
+    /// The launches under way or cut off, on either machine. A machine may let go of one while
+    /// this looks.
     fn notes(&self, machine: &str) -> usize {
-        std::fs::read_dir(self.state(machine).join("launching"))
-            .into_iter()
-            .flatten()
-            .filter(|note| {
-                let path = note.as_ref().expect("note").path();
-                path.extension()
-                    .is_some_and(|extension| extension == "jsonl")
-                    && std::fs::metadata(path).expect("note").len() > 0
+        let directory = self.state(machine).join("launching");
+        let there = |found: std::io::Result<_>| match found {
+            Err(error) if error.kind() == ErrorKind::NotFound => None,
+            found => Some(found.expect("read the notes")),
+        };
+        let Some(entries) = there(std::fs::read_dir(directory).map(Some)).flatten() else {
+            return 0;
+        };
+        entries
+            .map(|entry| entry.expect("read the notes").path())
+            .filter(|path| path.extension().is_some_and(|kind| kind == "jsonl"))
+            .filter(|path| {
+                let size = std::fs::metadata(path).map(|note| note.len());
+                match size {
+                    Err(error) if error.kind() == ErrorKind::NotFound => false,
+                    size => size.expect("read a note") > 0,
+                }
             })
             .count()
     }
@@ -183,9 +271,41 @@ impl World {
     /// The board on a terminal, outside every host.
     fn open_board(&self) -> pty::Session {
         let path = format!("{}:/usr/bin:/bin", self.0.join("bin").display());
-        let root = self.0.join("board");
-        let home = root.join("home");
-        pty::Session::spawn(root, &home, &[], &[("PATH", path.as_ref())], 30, 100)
+        let (home, state) = (self.0.join("board/home"), self.state("board"));
+        let envs = [
+            ("PATH", path.as_ref()),
+            ("HOME", home.as_os_str()),
+            ("TSK_STATE_DIR", state.as_os_str()),
+            (tsk_tui::git_base::STRETCH_DEADLINES_ENV, "1".as_ref()),
+        ];
+        // The session removes its root when it ends, and a test may open the board again.
+        let root = self.0.join("terminal");
+        std::fs::create_dir_all(&root).expect("terminal");
+        pty::Session::spawn(root, &home, &[], &envs, 30, 100)
+    }
+
+    /// The board, on the task `Quartz` in the project Atlas.
+    fn board_on_quartz(&self) -> pty::Session {
+        let mut board = self.open_board();
+        board.output_until("projects");
+        board.send(b"3");
+        board.output_until("PROJECT");
+        board.send(b"j\r");
+        board.output_until("Quartz");
+        board
+    }
+
+    /// How many servers started over a link a test may cut still run there.
+    fn serving(&self) -> usize {
+        let names: Vec<_> = std::fs::read_dir(self.0.join("box"))
+            .expect("box")
+            .map(|entry| entry.expect("entry").file_name())
+            .collect();
+        let lines = |end: &str| {
+            let ends = |name: &&std::ffi::OsString| name.to_string_lossy().ends_with(end);
+            names.iter().filter(ends).count()
+        };
+        lines("-in") - lines("-over")
     }
 
     /// Nobody reaches the machine there, though what runs on it goes on.
@@ -259,9 +379,7 @@ fn a_task_there_is_dispatched_answered_merged_and_cleaned_up_there() {
             .expect("grep");
         assert_eq!(text(&secret.stdout), "", "the board's profile stays there");
     }
-    eventually("the agent is named", || {
-        world.there("home/herdr/w1/name").exists()
-    });
+    world.named();
     eventually("both machines let go of the launch", || {
         (world.notes("board"), world.notes("box")) == (0, 0)
     });
@@ -507,18 +625,19 @@ fn a_launch_cut_off_at_any_stage_starts_one_agent() {
     }
 }
 
-/// The network goes, and both sides go on. The machine there finishes what it was asked, or never
-/// heard of it.
+/// The network goes, and both sides go on. The machine there finishes what it was asked.
 #[test]
 fn a_link_that_breaks_during_a_launch_starts_one_agent() {
-    let cut = "rm \"$HOME/on-$EVENT\"; kill -9 $(cat \"$HOME/../pipes\"); sleep 0.2\n";
+    let cut = "rm \"$HOME/on-$EVENT\"; kill -9 $(cat \"$HOME/../pipes\");";
+    // The server stands still there until the test lets it go on.
+    let held = format!("{cut} while [ ! -e \"$HOME/go\" ]; do sleep 0.02; done\n");
     let before_launch = "n=$(cat \"$HOME/n\" 2>/dev/null || echo 0)\n\
                          echo $((n + 1)) >\"$HOME/n\"\n\
                          if [ $n -eq 1 ]; then $CUT fi\n";
     for (event, script) in [
         ("git", before_launch.replace("$CUT", cut)),
-        ("worktree", cut.to_string()),
-        ("agent", cut.to_string()),
+        ("worktree", held.clone()),
+        ("agent", held.clone()),
     ] {
         let (world, _) = World::with_atlas_there();
         world.add_there("Ship it");
@@ -526,12 +645,19 @@ fn a_link_that_breaks_during_a_launch_starts_one_agent() {
         world.on_event(event, &script.replace("$EVENT", event));
         world.refused(&["dispatch", "T1"], "unreachable");
         assert_eq!(world.board_task(1).dispatch, None, "{event}");
-        // Refused for as long as the first is under way there.
-        eventually(event, || {
-            let again = world.tsk(&["dispatch", "T1"]);
-            assert!(world.starts().len() <= 1, "{event}: {}", stderr(&again));
-            again.status.success()
-        });
+        if event != "git" {
+            // Refused for as long as the first is under way there.
+            let started = world.starts().len();
+            for _ in 0..2 {
+                world.refused(&["dispatch", "T1"], "already-dispatched");
+            }
+            assert_eq!(world.starts().len(), started, "{event}");
+            assert_eq!(world.notes("board"), 1, "{event}: the request is kept");
+            std::fs::write(world.there("home/go"), "").expect("go");
+        }
+        eventually("the first one ends", || world.serving() == 0);
+        assert_eq!(world.starts().len(), 1, "{event}: with nobody to tell");
+        world.ok(&["dispatch", "T1"]);
         assert_eq!(world.starts().len(), 1, "{event}");
         assert_eq!(world.herdr_calls("worktree create"), 1, "{event}");
         assert_eq!(world.board_task(1).status, HumanStatus::Started, "{event}");
@@ -630,6 +756,216 @@ fn a_launch_the_board_cannot_record_is_taken_back_there() {
     assert_eq!(world.record(1).env, None, "the other one stays");
 }
 
+/// The same for a relaunch, whose agent runs in a pane that was there before: there is nothing to
+/// close it with, so nobody says that it is gone.
+#[test]
+fn a_relaunch_the_board_cannot_record_is_not_called_undone() {
+    let (world, _) = World::with_atlas_there();
+    world.add_there("Ship it");
+    world.ok(&["dispatch", "T1"]);
+    eventually("the machine there lets go of the launch", || {
+        world.notes("box") == 0
+    });
+    std::fs::remove_file(world.there("home/herdr/w1/agent")).expect("the agent ends");
+    world.on_event(
+        "agent",
+        "echo >\"$HOME/reached\"\nwhile [ ! -e \"$HOME/go\" ]; do sleep 0.02; done\n",
+    );
+    let running = world.start(&["dispatch", "T1", "--again"]);
+    appears(&world.there("home/reached"));
+    world.change("board", |state| {
+        let id = state.tasks()[0].id;
+        state.record_dispatch(id, dispatch(None)).expect("record");
+    });
+    std::fs::write(world.there("home/go"), "").expect("go");
+    let output = running.wait_with_output().expect("end");
+    let said = stderr(&output);
+    assert_eq!(output.status.code(), Some(3), "{said}");
+    assert!(!said.contains("undone"), "{said}");
+    assert!(said.contains("the agent may still run"), "{said}");
+    assert_eq!(world.starts().len(), 2);
+    assert!(world.there("home/herdr/w1/agent").exists());
+    assert_eq!(world.notes("box"), 1, "it is still found by its request");
+}
+
+/// The server there dies with the worktree made and no agent in it. Cleaning the task up is
+/// enough to be rid of it.
+#[test]
+fn a_worktree_a_launch_left_there_is_cleaned_up_without_another_launch() {
+    let (world, env) = World::with_atlas_there();
+    world.add_there("Ship it");
+    world.on_event("worktree", &KILL.replace("$KILLED", "worktree"));
+    world.refused(&["dispatch", "T1"], "unreachable");
+    let worktree = world.there("state/worktrees/atlas/tsk-t1-ship-it");
+    assert!(worktree.exists());
+
+    // What someone put there meanwhile is never thrown away, and the task then says where it is.
+    std::fs::write(worktree.join("work"), "half done").expect("work");
+    world.refused(&["clean", "T1"], "dirty-worktree");
+    assert_eq!(world.record(1).env, Some(env));
+    assert_eq!(Path::new(&world.record(1).worktree), worktree);
+    std::fs::remove_file(worktree.join("work")).expect("work");
+    world.ok(&["clean", "T1"]);
+    assert!(world.record(1).cleaned);
+    assert!(!worktree.exists());
+    assert!(!world.there("home/herdr/w1").exists());
+    assert!(world.branches_there().is_empty());
+    assert!(world.starts().is_empty());
+    eventually("both machines let go of the launch", || {
+        (world.notes("board"), world.notes("box")) == (0, 0)
+    });
+}
+
+/// The first launch was here, and its agent runs. Sent to the other machine since, the task gets
+/// no second one.
+#[test]
+fn an_agent_a_cut_off_launch_left_here_is_recorded_before_one_starts_there() {
+    let world = World::cut_off_here_then_sent_there("agent");
+    assert_eq!(world.starts_on("board").len(), 1);
+    // Only its own Herdr can say whether it runs.
+    world.refused(&["dispatch", "T1"], "other-host");
+    assert_eq!(world.notes("board"), 1);
+
+    let again = world.in_herdr(&["dispatch", "T1"]);
+    let said = text(&again.stdout) + &stderr(&again);
+    assert_eq!(again.status.code(), Some(0), "{said}");
+    assert!(said.contains("launched nothing new"), "{said}");
+    let record = world.record(1);
+    assert_eq!(record.env, None);
+    assert_eq!(Path::new(&record.worktree), {
+        world.here("state/worktrees/mapper/tsk-t1-ship-it")
+    });
+    assert_eq!(
+        (world.starts_on("board").len(), world.starts().len()),
+        (1, 0)
+    );
+    assert_eq!((world.notes("board"), world.notes("box")), (0, 0));
+}
+
+/// It got as far as a worktree here, where no agent ran. That goes first, unless it holds work.
+#[test]
+fn a_worktree_a_cut_off_launch_left_here_goes_before_an_agent_starts_there() {
+    let world = World::cut_off_here_then_sent_there("worktree");
+    let worktree = world.here("state/worktrees/mapper/tsk-t1-ship-it");
+    std::fs::write(worktree.join("work"), "half done").expect("work");
+    let kept = world.in_herdr(&["dispatch", "T1"]);
+    assert_eq!(kept.status.code(), Some(1));
+    assert!(
+        stderr(&kept).contains("tsk clean T1 takes that away first"),
+        "{}",
+        stderr(&kept)
+    );
+    assert!(worktree.join("work").exists());
+    assert_eq!((world.notes("board"), world.starts().len()), (1, 0));
+
+    std::fs::remove_file(worktree.join("work")).expect("work");
+    let there = world.in_herdr(&["dispatch", "T1"]);
+    assert_eq!(there.status.code(), Some(0), "{}", stderr(&there));
+    assert!(!worktree.exists());
+    let here = world.here("code/mapper");
+    let branches = [
+        "-C",
+        here.to_str().expect("utf-8"),
+        "branch",
+        "--list",
+        "tsk/*",
+    ];
+    assert_eq!(world.git_there(&branches), "", "nothing was on its branch");
+    assert!(world.record(1).env.is_some());
+    assert_eq!(
+        (world.starts_on("board").len(), world.starts().len()),
+        (0, 1)
+    );
+    eventually("both machines let go of the launch", || {
+        (world.notes("board"), world.notes("box")) == (0, 0)
+    });
+}
+
+/// The other way round: the launch was cut off there, and the task is this machine's since.
+#[test]
+fn what_a_cut_off_launch_left_there_is_settled_before_an_agent_starts_here() {
+    for event in ["worktree", "agent"] {
+        let world = World::with_mapper_on_both();
+        world.ok(&["edit", "T1", "--env", "box"]);
+        world.on_event(event, &KILL.replace("$KILLED", event));
+        world.refused(&["dispatch", "T1"], "unreachable");
+        world.ok(&["edit", "T1", "--clear-env"]);
+        let worktree = world.there("state/worktrees/mapper/tsk-t1-ship-it");
+        assert!(worktree.exists(), "{event}");
+        if event == "worktree" {
+            std::fs::write(worktree.join("work"), "half done").expect("work");
+            let kept = stderr(&world.in_herdr(&["dispatch", "T1"]));
+            assert!(kept.contains("tsk clean T1 takes that away"), "{kept}");
+            assert!(world.starts_on("board").is_empty());
+            std::fs::remove_file(worktree.join("work")).expect("work");
+        }
+        let again = world.in_herdr(&["dispatch", "T1"]);
+        assert_eq!(again.status.code(), Some(0), "{event}: {}", stderr(&again));
+        let ran_there = event == "agent";
+        assert_eq!(worktree.exists(), ran_there, "{event}");
+        assert_eq!(world.record(1).env.is_some(), ran_there, "{event}");
+        let starts = (world.starts_on("board").len(), world.starts().len());
+        assert_eq!(starts, if ran_there { (0, 1) } else { (1, 0) }, "{event}");
+        eventually("both machines let go of the launch", || {
+            (world.notes("board"), world.notes("box")) == (0, 0)
+        });
+    }
+}
+
+/// The machine there belongs to another board since. Nothing this one asks is done.
+#[test]
+fn a_machine_linked_to_another_board_does_nothing_for_this_one() {
+    let (world, _) = World::with_atlas_there();
+    world.add_there("Ship it");
+    world.add_there("Next");
+    world.ok(&["dispatch", "T1"]);
+    world.named();
+    let why = ["status", "T1", "blocked", "--why", "Which?", "--on", "you"];
+    world.ok(&why);
+    let mut marker = world.primary("box").expect("marker");
+    marker["id"] = "other-33333333".into();
+    std::fs::write(world.there("state/primary.json"), marker.to_string()).expect("marker");
+    world.watch_there();
+    let reply = world.json(&["reply", "T1", "The first", "--send"]);
+    assert_eq!(reply["sent"], false, "{reply}");
+    world.refused(&["dispatch", "T2"], "not-linked");
+    for args in [&["clean", "T1"][..], &["status", "T1", "done", "--merge"]] {
+        let refused = world.tsk(args);
+        assert_eq!(refused.status.code(), Some(1), "{args:?}");
+        let said = stderr(&refused);
+        assert!(
+            said.contains("not linked to that board"),
+            "{args:?}: {said}"
+        );
+        world.quiet(args[0]);
+    }
+    assert!(!world.record(1).cleaned);
+    assert_eq!(world.board_task(2).dispatch, None);
+}
+
+/// The person there took the repository back out of `allowed_roots`.
+#[test]
+fn a_repository_that_is_not_allowed_any_more_is_left_alone() {
+    let (world, _) = World::with_atlas_there();
+    world.add_there("Ship it");
+    world.ok(&["dispatch", "T1"]);
+    world.named();
+    let config = "[serve]\nallowed_roots = []\n\n[agent.pi]\ncommand = [\"pi\"]\n";
+    world.configure("box", config);
+    world.watch_there();
+    for args in [&["clean", "T1"][..], &["status", "T1", "done", "--merge"]] {
+        let refused = world.tsk(args);
+        assert_eq!(refused.status.code(), Some(1), "{args:?}");
+        let said = stderr(&refused);
+        assert!(said.contains("allowed_roots"), "{args:?}: {said}");
+        world.quiet(args[0]);
+    }
+    world.refused(&["dispatch", "T1", "--again"], "not-allowed");
+    world.quiet("dispatch");
+    assert!(Path::new(&world.record(1).worktree).exists());
+    assert_eq!(world.starts().len(), 1);
+}
+
 /// What a done releases is decided and saved, as one undo step, before anything is asked of
 /// another machine.
 #[test]
@@ -669,6 +1005,39 @@ fn a_done_here_releases_a_task_there() {
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     assert_eq!(world.record(2).env, Some(env));
     assert_eq!(world.starts().len(), 1);
+}
+
+/// The done is taken back while the machine there is still logging tsk in. What it released is
+/// ready again, and no agent starts for it.
+#[test]
+fn a_release_taken_back_while_connecting_launches_nothing() {
+    let (world, _) = World::with_atlas_there();
+    world.ok(&["add", "-t", "First", "--desk"]);
+    world.add_there("Second");
+    world.ok(&["edit", "T2", "--after", "T1"]);
+    world.ok(&["status", "T2", "ready"]);
+    world.ok(&["add", "-t", "Third", "--desk"]);
+    world.on_login(
+        "box",
+        "echo >\"$HOME/reached\"\nwhile [ ! -e \"$HOME/go\" ]; do sleep 0.02; done\n",
+    );
+    let running = world.start(&["status", "T1", "T3", "done"]);
+    appears(&world.there("home/reached"));
+    world.change("board", |state| state.undo().map(drop).expect("undo"));
+    assert_eq!(world.board_task(2).status, HumanStatus::Ready);
+    std::fs::write(world.there("home/go"), "").expect("go");
+    let output = running.wait_with_output().expect("end");
+    let said = text(&output.stdout) + &stderr(&output);
+    assert!(said.contains("was given a status"), "{said}");
+    assert!(world.starts().is_empty());
+    assert_eq!(world.herdr_calls("worktree create"), 0);
+    let status = |number| world.board_task(number).status;
+    assert_eq!(
+        (status(1), status(2)),
+        (HumanStatus::Open, HumanStatus::Ready)
+    );
+    assert_eq!(world.board_task(2).dispatch, None);
+    assert_eq!((world.notes("board"), world.notes("box")), (0, 0));
 }
 
 #[test]
@@ -739,12 +1108,7 @@ fn the_board_sets_a_base_starts_and_cleans_up_a_task_there() {
     let atlas = atlas.to_str().expect("utf-8");
     world.git_there(&["-C", atlas, "branch", "release"]);
     world.add_there("Quartz");
-    let mut board = world.open_board();
-    board.output_until("projects");
-    board.send(b"3");
-    board.output_until("PROJECT");
-    board.send(b"j\r");
-    board.output_until("Quartz");
+    let mut board = world.board_on_quartz();
     board.send(b":");
     board.output_until("command");
     board.send(b"set base\r");
@@ -774,6 +1138,39 @@ fn the_board_sets_a_base_starts_and_cleans_up_a_task_there() {
     assert!(world.branches_there() == ["release"], "merged, so it went");
 }
 
+/// The board has no link open when the reply is written. The start is saved at once, and the reply
+/// goes out once the machine there let it in.
+#[test]
+fn the_first_reply_from_the_board_opens_the_link_it_needs() {
+    let (world, _) = World::with_atlas_there();
+    world.add_there("Quartz");
+    world.ok(&["dispatch", "T1"]);
+    world.named();
+    let why = ["status", "T1", "blocked", "--why", "Which?", "--on", "you"];
+    world.ok(&why);
+    world.on_login(
+        "box",
+        "echo >\"$HOME/reached\"\nwhile [ ! -e \"$HOME/go\" ]; do sleep 0.02; done\n",
+    );
+    let prompts = || std::fs::read_to_string(world.there("home/herdr/prompts"));
+    let mut board = world.board_on_quartz();
+    board.send(b"r");
+    board.output_until("reply");
+    board.send(b"The first\x13");
+    shown(&mut board, "it is started", || {
+        world.board_task(1).status == HumanStatus::Started
+    });
+    shown(&mut board, "the link is being opened", || {
+        world.there("home/reached").exists()
+    });
+    assert!(prompts().is_err(), "nothing was sent yet");
+    std::fs::write(world.there("home/go"), "").expect("go");
+    board.output_until("reply sent to @pi");
+    let sent = prompts().expect("prompts");
+    assert_eq!(sent, "[tsk T1 unblocked] The first\n");
+    assert_eq!(world.starts().len(), 1);
+}
+
 /// With the machine off, `ctrl+d` only completes the task: its worktree and its record stay for
 /// later. Undone, it is cleaned up once the machine is back. No link was open before either.
 #[test]
@@ -783,12 +1180,7 @@ fn the_board_cleans_up_there_over_a_link_of_its_own() {
     world.ok(&["dispatch", "T1"]);
     let record = world.record(1);
     world.off();
-    let mut board = world.open_board();
-    board.output_until("projects");
-    board.send(b"3");
-    board.output_until("PROJECT");
-    board.send(b"j\r");
-    board.output_until("Quartz");
+    let mut board = world.board_on_quartz();
     board.send(b"\x04");
     shown(&mut board, "it is done", || {
         world.board_task(1).status == HumanStatus::Done
@@ -798,9 +1190,9 @@ fn the_board_cleans_up_there_over_a_link_of_its_own() {
     shown(&mut board, "it is undone", || {
         world.board_task(1).status == HumanStatus::Started
     });
+    drop(board);
     world.back();
-    // For a few seconds the machine is taken to be away still.
-    std::thread::sleep(Duration::from_secs(6));
+    let mut board = world.board_on_quartz();
     board.send(b"\x04");
     board.output_until("Merged into main");
     board.send(b"y");

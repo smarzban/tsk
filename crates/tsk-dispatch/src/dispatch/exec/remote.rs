@@ -18,9 +18,10 @@ use super::super::{
 };
 use super::link::{json, CallFailure, LinkError, Linked};
 use super::there::LaunchAck;
-use super::wire::{self, refused_there, LaunchAnswer};
+use super::wire::{self, refused_there, LaunchAnswer, LookupAnswer};
 use super::{
-    AgentMessage, Branches, ClaimedLaunch, EnvironmentExecutor, ExecutionRouter, LaunchQuery,
+    AgentMessage, Branches, ClaimedLaunch, EnvironmentExecutor, ExecutionRouter, FoundLaunch,
+    LaunchQuery,
 };
 
 /// For one git or terminal host query there.
@@ -121,7 +122,6 @@ impl EnvironmentExecutor for RemoteExecutor {
         let project = project.to_path_buf();
         let request = |linked: &Linked| {
             json(wire::ReadyRequest {
-                board: linked.board.clone(),
                 project,
                 host: wanted.or(linked.host),
             })
@@ -177,11 +177,16 @@ impl EnvironmentExecutor for RemoteExecutor {
         super::there::launch_remotely(self, launch, LAUNCH)
     }
 
-    fn lookup_launch(&mut self, query: &LaunchQuery) -> Result<Option<Launched>, DispatchError> {
+    fn lookup_launch(&mut self, query: &LaunchQuery) -> Result<FoundLaunch, DispatchError> {
         let (answer, linked) = self
-            .call::<Option<LaunchAnswer>>(wire::LOOKUP_LAUNCH, |_| json(query), NETWORK)
+            .call::<LookupAnswer>(wire::LOOKUP_LAUNCH, |_| json(query), NETWORK)
             .map_err(Self::dispatch_error)?;
-        Ok(answer.map(|answer| self.launched(query, answer, &linked)))
+        let launched = |answer| Box::new(self.launched(query, answer, &linked));
+        Ok(match answer {
+            LookupAnswer::Launched(answer) => FoundLaunch::Launched(launched(answer)),
+            LookupAnswer::Worktree(answer) => FoundLaunch::Worktree(launched(answer)),
+            LookupAnswer::Nothing => FoundLaunch::Nothing,
+        })
     }
 
     fn ack_launch(&mut self, query: &LaunchQuery) -> Result<(), DispatchError> {

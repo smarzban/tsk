@@ -136,7 +136,7 @@ struct Server {
 }
 
 impl Handler for Server {
-    fn request(&self, _: &Peer, method: &str, params: Value) -> Result<Value, RpcError> {
+    fn request(&self, board: &Peer, method: &str, params: Value) -> Result<Value, RpcError> {
         self.heard.again();
         match method {
             PING => Ok(Value::Null),
@@ -185,15 +185,15 @@ impl Handler for Server {
             }
             _ => self
                 .dispatches
-                .request(method, params)
+                .request(board.machine_id(), method, params)
                 .unwrap_or_else(|| Err(RpcError::unknown_method(method))),
         }
     }
 
-    fn notification(&self, _: &Peer, method: &str, params: Value) {
+    fn notification(&self, board: &Peer, method: &str, params: Value) {
         self.heard.again();
         // Nobody waits to hear that it failed. The board asks again when it matters.
-        let _ = self.dispatches.request(method, params);
+        let _ = self.dispatches.request(board.machine_id(), method, params);
     }
 }
 

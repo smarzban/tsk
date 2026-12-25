@@ -576,15 +576,24 @@ The mechanism is in the doc comments of `crates/tsk-dispatch/src/dispatch/exec/`
   `LinkedBranches` (board).
 - The other machine launches with its own `[agent.<name>]`, worktree root and host. Never send it
   a command, a prompt or an `env` value, and never take one from it.
-- It acts only under its `[serve] allowed_roots`, on records that name it, and launches only for
-  the board in its `primary.json`.
+- It acts only for the board in its `primary.json`, read again for every request. That board is
+  the machine the connection's hello named (`Peer::machine_id`), never one a request names.
+- It acts only under its `[serve] allowed_roots`, on records that name it. A relaunch uses the
+  record's worktree and workspace only after `confirm_dispatch` found both to be the project's.
 - Silence is not an answer. A machine out of reach reads as `AgentCheck::Unreachable`: never
   gone, never relaunched, never cleaned.
 - A launch request is noted with its `operation_id` before it is sent, and the note goes only when
   the answer is known. The next dispatch or cleanup asks `lookup_launch` first. Skipping that
   starts a second agent.
 - `lookup_launch` that finds nothing ends the request there (`launching/over/`), so one that
-  arrives late launches nothing. Never answer "nothing" without ending it.
+  arrives late launches nothing. Never answer "nothing" without ending it, nor for a worktree
+  without an agent: `tsk clean` needs `FoundLaunch::Worktree` to be rid of it.
+- What an interrupted launch left on one machine is settled before the task launches on another
+  (`reconcile`): an agent is recorded, a worktree without one is removed, or the launch refuses.
+- A launch asks the store for the task again once the other machine is ready: connecting may take
+  half a minute.
+- A relaunch in a pane that was there before cannot be taken back. Say that its agent may run, and
+  keep its request open.
 - The other machine holds its claim until `ack_launch` or `undo_launch`. A lost ack is harmless:
   its note names a dispatch the task has moved on from.
 - Never open a link on the event loop or under the store lock. The board's host has an

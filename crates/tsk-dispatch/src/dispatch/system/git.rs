@@ -566,6 +566,31 @@ pub(in crate::dispatch) fn system_branch_taken(
 }
 
 impl SystemDispatchHost {
+    pub(super) fn confirm_dispatch_impl(
+        &mut self,
+        project: &Path,
+        record: &Dispatch,
+    ) -> Result<(), String> {
+        let by = WorktreeBy {
+            path: Path::new(&record.worktree),
+            branch: None,
+        };
+        let own = canonical_cleanup_path(project)?;
+        let listed = find_listed_worktree(project, by)?.filter(|listed| {
+            // Git lists the repository's own checkout too, whose `.git` is a directory.
+            listed.path.join(".git").is_file() && !same_path(&listed.path, &own)
+        });
+        let Some(listed) = listed else {
+            return Err(format!(
+                "{} is not a worktree of {}; clean up the dispatch, then dispatch again",
+                record.worktree,
+                project.display()
+            ));
+        };
+        self.kind
+            .confirm_workspace(&self.herdr, &record.session, &listed.path)
+    }
+
     pub(super) fn is_git_repo_impl(&mut self, project: &Path) -> Result<bool, String> {
         let probe = || {
             crate::git_base::git_process_output(project, &["rev-parse", "--show-toplevel"])

@@ -17,7 +17,7 @@ use super::super::{
     DispatchHost, FoundAgent, HostKind, Launched, LeftBehind, MergeError, MergeOutcome, MergeRow,
     RootPaneError,
 };
-use super::{AgentMessage, Branches, ClaimedLaunch, EnvironmentExecutor, LaunchQuery};
+use super::{AgentMessage, Branches, ClaimedLaunch, EnvironmentExecutor, FoundLaunch, LaunchQuery};
 
 pub struct LocalExecutor<'h, H> {
     host: &'h mut H,
@@ -29,24 +29,21 @@ impl<'h, H: DispatchHost> LocalExecutor<'h, H> {
         Self { host, kind }
     }
 
-    /// Claim the task of `query`, with the note its launch left. `Err(None)` when the request is
-    /// over: nothing of it is left, or anyone's to take back.
+    /// Claim the task of `query`, with the note its launch left. A request that is over launches
+    /// nothing any more, yet its note says what it left until that is recorded or taken back.
     fn journal(&mut self, query: &LaunchQuery) -> Result<Journal, DispatchError> {
         let (claim, note) = self.host.claim_launch(query.task)?;
-        if let Some(over) = self
+        let over = self
             .host
             .operation_over(query.operation_id)
-            .map_err(DispatchError::Host)?
-        {
-            return Ok(Journal::Over(over));
-        }
+            .map_err(DispatchError::Host)?;
         let asked = Some(query.operation_id);
-        Ok(match note {
-            Some(note) if note.record.operation_id == asked => {
-                Journal::Interrupted(claim, Box::new(note))
-            }
-            // Never begun here, or given up for a later one.
-            _ => Journal::Nothing(claim),
+        let note = note.filter(|note| note.record.operation_id == asked);
+        Ok(match (over, note) {
+            (Some(Some(record)), _) => Journal::Recorded(record),
+            (_, Some(note)) => Journal::Interrupted(claim, Box::new(note)),
+            // Never begun here, given up for a later one, or taken back.
+            (_, None) => Journal::Nothing(claim),
         })
     }
 
@@ -61,27 +58,46 @@ impl<'h, H: DispatchHost> LocalExecutor<'h, H> {
             .map_err(DispatchError::Host)
     }
 
-    /// [`EnvironmentExecutor::undo_launch`] for a launch this process still holds.
+    /// [`EnvironmentExecutor::undo_launch`] for a launch whose claim this process holds. Its
+    /// agent `may_run`, unless the launch is known to have stopped before that.
     pub(super) fn take_back(
         &mut self,
         query: &LaunchQuery,
         launched: &Launched,
+        may_run: bool,
     ) -> Result<Option<LeftBehind>, DispatchError> {
-        let left = undo_here(self.host, &launched.record, &launched.undo);
+        let Launched {
+            record,
+            undo,
+            claim,
+            ..
+        } = launched;
+        let left = match undo.created {
+            // Typed into a pane that was there before: there is nothing to close it with.
+            Created::Nothing if may_run => Some(LeftBehind {
+                what: format!(
+                    "the agent relaunched in {} {}",
+                    AgentHost::noun_of(&record.session),
+                    record.session
+                ),
+                worktree: false,
+                workspace_open: true,
+            }),
+            _ => undo_here(self.host, record, undo),
+        };
         // An agent that may still run stays findable by its request.
-        if !left.as_ref().is_some_and(|left| left.workspace_open) {
+        if !(may_run && left.as_ref().is_some_and(|left| left.workspace_open)) {
             self.close_operation(query, None)?;
         }
-        leave_for_next(&launched.claim, &launched.undo, left.as_ref(), true)
-            .map_err(DispatchError::Host)?;
+        leave_for_next(claim, undo, left.as_ref(), may_run).map_err(DispatchError::Host)?;
         Ok(left)
     }
 }
 
 /// What this machine knows of a launch request.
 enum Journal {
-    /// It was dealt with: its record, unless it launched nothing.
-    Over(Option<Dispatch>),
+    /// The board has it on record.
+    Recorded(Dispatch),
     Nothing(LaunchClaim),
     Interrupted(LaunchClaim, Box<LaunchNote>),
 }
@@ -99,6 +115,25 @@ fn undo_of(note: &LaunchNote) -> LaunchUndo {
         },
         resumed: false,
     })
+}
+
+/// How to take back what `note`'s launch made when no agent ran in it. A worktree that no dispatch
+/// has on record goes, also when an even earlier launch made it.
+pub(super) fn undo_without_agent(note: &LaunchNote) -> LaunchUndo {
+    match &note.replaces {
+        Some(replaced) if !replaced.cleaned => undo_of(note),
+        replaced => LaunchUndo {
+            project: note.project.clone(),
+            created: Created::Worktree {
+                // A branch from an earlier dispatch stays.
+                branch_from: match replaced {
+                    None => note.record.base_commit.clone(),
+                    Some(_) => None,
+                },
+            },
+            resumed: false,
+        },
+    }
 }
 
 impl<H: DispatchHost> EnvironmentExecutor for LocalExecutor<'_, H> {
@@ -154,38 +189,47 @@ impl<H: DispatchHost> EnvironmentExecutor for LocalExecutor<'_, H> {
         super::super::launch::launch_here(launch, self.host)
     }
 
-    fn lookup_launch(&mut self, query: &LaunchQuery) -> Result<Option<Launched>, DispatchError> {
+    fn lookup_launch(&mut self, query: &LaunchQuery) -> Result<FoundLaunch, DispatchError> {
         let (claim, note) = match self.journal(query)? {
-            Journal::Over(record) => {
-                return Ok(record.map(|record| Launched {
+            Journal::Recorded(record) => {
+                return Ok(FoundLaunch::Launched(Box::new(Launched {
                     undo: LaunchUndo::nothing(Path::new(&record.worktree)),
                     record,
                     naming: None,
                     warning: None,
                     claim: LaunchClaim::default(),
-                }))
+                })))
             }
             Journal::Nothing(_claim) => {
                 self.close_operation(query, None)?;
-                return Ok(None);
+                return Ok(FoundLaunch::Nothing);
             }
             Journal::Interrupted(claim, note) => (claim, note),
         };
         let label = workspace_label(query.number, &query.title);
-        match leftover(&claim, &note, &label, self.host)? {
-            Leftover::Agent(record) => Ok(Some(Launched {
+        let left = leftover(&claim, &note, &label, self.host)?;
+        let undo = undo_of(&note);
+        let launched = |record, naming| {
+            Box::new(Launched {
                 record,
-                undo: undo_of(&note),
-                naming: note.naming,
+                undo,
+                naming,
                 warning: None,
                 claim,
-            })),
-            // The note stays: the next launch goes on in that worktree.
-            Leftover::Worktree(_) | Leftover::Nothing => {
+            })
+        };
+        // Its note stays in any case: a launch after this one goes on from what is there.
+        Ok(match left {
+            Leftover::Agent(record) => FoundLaunch::Launched(launched(record, note.naming)),
+            Leftover::Worktree(record) => {
                 self.close_operation(query, None)?;
-                Ok(None)
+                FoundLaunch::Worktree(launched(record, None))
             }
-        }
+            Leftover::Nothing => {
+                self.close_operation(query, None)?;
+                FoundLaunch::Nothing
+            }
+        })
     }
 
     fn ack_launch(&mut self, query: &LaunchQuery) -> Result<(), DispatchError> {
@@ -198,8 +242,7 @@ impl<H: DispatchHost> EnvironmentExecutor for LocalExecutor<'_, H> {
 
     fn undo_launch(&mut self, query: &LaunchQuery) -> Result<Option<LeftBehind>, DispatchError> {
         let (claim, note) = match self.journal(query)? {
-            Journal::Over(None) => return Ok(None),
-            Journal::Over(Some(record)) => {
+            Journal::Recorded(record) => {
                 return Err(DispatchError::Host(format!(
                     "the launch in {} is recorded already",
                     record.worktree
@@ -212,8 +255,9 @@ impl<H: DispatchHost> EnvironmentExecutor for LocalExecutor<'_, H> {
             Journal::Interrupted(claim, note) => (claim, note),
         };
         let label = workspace_label(query.number, &query.title);
-        let record = match leftover(&claim, &note, &label, self.host)? {
-            Leftover::Agent(record) | Leftover::Worktree(record) => record,
+        let (record, may_run) = match leftover(&claim, &note, &label, self.host)? {
+            Leftover::Agent(record) => (record, true),
+            Leftover::Worktree(record) => (record, false),
             Leftover::Nothing => {
                 self.close_operation(query, None)?;
                 claim.clear();
@@ -224,12 +268,15 @@ impl<H: DispatchHost> EnvironmentExecutor for LocalExecutor<'_, H> {
             .adopt_launch(&record.session, &note.project, Path::new(&record.worktree));
         let launched = Launched {
             record,
-            undo: undo_of(&note),
+            undo: match may_run {
+                true => undo_of(&note),
+                false => undo_without_agent(&note),
+            },
             naming: None,
             warning: None,
             claim,
         };
-        self.take_back(query, &launched)
+        self.take_back(query, &launched, may_run)
     }
 
     fn inspect_cleanup(&mut self, plan: &CleanupPlanRow) -> Result<CleanupPreview, CleanupError> {

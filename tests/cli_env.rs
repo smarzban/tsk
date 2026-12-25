@@ -59,6 +59,8 @@ impl World {
             .current_dir(&home)
             .env("HOME", &home)
             .env("USERPROFILE", &home)
+            // The other machine's tsk inherits it: a loaded runner is slow with git there too.
+            .env(tsk_tui::git_base::STRETCH_DEADLINES_ENV, "1")
             .env("TSK_STATE_DIR", self.state(machine));
         command
     }
@@ -239,6 +241,15 @@ read -r hello
         }
     }
 
+    /// The `git` on this process's `PATH`, wherever a package manager put it.
+    pub(crate) fn git() -> PathBuf {
+        let path = std::env::var_os("PATH").expect("PATH");
+        std::env::split_paths(&path)
+            .map(|directory| directory.join("git"))
+            .find(|git| git.is_file())
+            .expect("git is on PATH")
+    }
+
     impl World {
         /// A world whose `ssh <machine>` reaches a directory of that name, when it exists. `tsk`
         /// there is on the login `PATH`.
@@ -248,6 +259,10 @@ read -r hello
             std::fs::create_dir_all(&bin).expect("bin");
             std::fs::create_dir_all(&remote_bin).expect("remote bin");
             std::os::unix::fs::symlink(TSK, remote_bin.join("tsk")).expect("tsk there");
+            let git = format!("#!/bin/sh\nexec '{}' \"$@\"\n", git().display());
+            for bin in [&bin, &remote_bin] {
+                crate::stub::write_stub(&bin.join("git"), &git, 0o755);
+            }
             let script = format!(
                 r#"#!/bin/sh
 root='{root}'
@@ -269,7 +284,7 @@ if [ ! -e "$root/$machine/pipes" ]; then exec /bin/sh -c "exec $*"; fi
 line="$root/$machine/line-$$"
 mkfifo "$line-in" "$line-out"
 exec 3<&0
-/bin/sh -c "exec $*" <"$line-in" >"$line-out" 2>/dev/null 3<&- &
+{{ /bin/sh -c "exec $*"; echo >"$line-over"; }} <"$line-in" >"$line-out" 2>/dev/null 3<&- &
 cat <&3 >"$line-in" 2>/dev/null &
 echo $! $$ >"$root/$machine/pipes"
 exec cat <"$line-out" 3<&-
@@ -1014,6 +1029,31 @@ done | tsk "$@"
             task.status == HumanStatus::Open && task.dispatch.is_none()
         };
         assert!(board.tasks().iter().all(|task| open(task)));
+
+        // The same task without its machine is this one's: its base is a branch here, and the
+        // Herdr here is asked for its worktree.
+        let git = |args: &[&str]| {
+            let who = ["-c", "user.name=t", "-c", "user.email=t@example.com"];
+            let mut git = world.command("board", "git");
+            let git = git.args(["-C", &atlas]).args(who).args(args);
+            let output = git.output().expect("git");
+            assert!(output.status.success(), "{}", text(&output.stderr));
+            text(&output.stdout).trim().to_string()
+        };
+        git(&["checkout", "--quiet", "-b", "main"]);
+        git(&["commit", "--quiet", "--allow-empty", "-m", "first"]);
+        world.ok(&["edit", "T1", "--clear-env", "--base", "main"]);
+        let mut start = world.ready("board", &["status", "T1", "started"]);
+        start.env("HERDR_ENV", "1").env("HERDR_WORKSPACE_ID", "w1");
+        start.output().expect("run tsk");
+        let calls = std::fs::read_to_string(&calls).expect("the Herdr here was asked");
+        let create = calls
+            .lines()
+            .find(|call| call.starts_with("worktree create"));
+        let create = create.unwrap_or_else(|| panic!("no worktree: {calls}"));
+        assert!(create.contains(&format!("--cwd {atlas} ")), "{create}");
+        let base = format!("--base {} ", git(&["rev-parse", "main"]));
+        assert!(create.contains(&base), "{create}");
     }
 
     #[test]

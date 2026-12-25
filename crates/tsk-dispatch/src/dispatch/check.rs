@@ -44,8 +44,8 @@ pub struct EligibleDispatch {
 pub(super) enum LaunchOn {
     /// On this machine, in this terminal host, which the dispatch records.
     Here(AgentHost),
-    /// On a linked machine, in the terminal host it picks.
-    There(EnvId),
+    /// On a linked machine, in the terminal host it picks. `here` is the one this process is in.
+    There { env: EnvId, here: HostKind },
 }
 
 /// A launch nobody asked for by hand: what it waits for, and what it was decided on.
@@ -72,7 +72,7 @@ impl EligibleDispatch {
     pub fn env(&self) -> Option<&EnvId> {
         match &self.on {
             LaunchOn::Here(_) => None,
-            LaunchOn::There(env) => Some(env),
+            LaunchOn::There { env, .. } => Some(env),
         }
     }
 
@@ -271,7 +271,10 @@ fn check_inner(
             project,
             settings: None,
             again,
-            on: LaunchOn::There(env),
+            on: LaunchOn::There {
+                env,
+                here: host_kind,
+            },
             asked: None,
             released: None,
         });

@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::agents::MergeMethod;
-use crate::domain::{AgentHost, Dispatch, EnvId, Task};
+use crate::domain::{AgentHost, Dispatch, Task};
 use crate::transport::RpcError;
 
 use super::super::{CleanupPlanRow, DispatchError, MergeRow};
@@ -49,7 +49,6 @@ pub const METHODS: [&str; 15] = [
 
 #[derive(Serialize, Deserialize)]
 pub(super) struct ReadyRequest {
-    pub(super) board: EnvId,
     pub(super) project: PathBuf,
     pub(super) host: Option<AgentHost>,
 }
@@ -71,10 +70,7 @@ pub(super) struct AgentRequest {
 #[derive(Serialize, Deserialize)]
 pub(super) struct LaunchRequest {
     pub(super) query: LaunchQuery,
-    /// The board that asks. A machine launches only for the one it is linked to, where the
-    /// agent's own `tsk` commands go.
-    pub(super) board: EnvId,
-    /// The task, without what happened to it so far.
+    /// The task, without what happened to it so far but the dispatch this relaunches.
     pub(super) task: Task,
     pub(super) assignee: String,
     pub(super) project: PathBuf,
@@ -88,6 +84,15 @@ pub(super) struct LaunchRequest {
 pub(super) struct LaunchAnswer {
     pub(super) record: Dispatch,
     pub(super) warning: Option<String>,
+}
+
+/// What became of a launch, as [`super::FoundLaunch`] says it on the board.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub(super) enum LookupAnswer {
+    Launched(LaunchAnswer),
+    Worktree(LaunchAnswer),
+    Nothing,
 }
 
 #[derive(Serialize, Deserialize)]

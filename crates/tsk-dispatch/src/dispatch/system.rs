@@ -302,6 +302,10 @@ impl DispatchHost for SystemDispatchHost {
         git::find_listed_worktree(project, by)
     }
 
+    fn confirm_dispatch(&mut self, project: &Path, record: &Dispatch) -> Result<(), String> {
+        self.confirm_dispatch_impl(project, record)
+    }
+
     fn launched_session(&mut self, note: &LaunchNote) -> Result<Option<String>, String> {
         self.launched_session_impl(note)
     }

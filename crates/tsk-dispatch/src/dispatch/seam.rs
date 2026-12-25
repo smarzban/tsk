@@ -206,6 +206,11 @@ pub trait DispatchHost {
     ) -> Result<Option<ListedWorktree>, String> {
         Ok(None)
     }
+    /// Refuse the dispatch `record` when its worktree is not one that git lists for `project`, or
+    /// its workspace is open on another checkout.
+    fn confirm_dispatch(&mut self, _project: &Path, _record: &Dispatch) -> Result<(), String> {
+        Err("checking a recorded dispatch is not supported".into())
+    }
     /// The workspace an interrupted launch sent its agent to, `None` when it never opened one or
     /// that one is closed.
     /// Only a host that launches as a command learns the id after the launch: it looks for a tab

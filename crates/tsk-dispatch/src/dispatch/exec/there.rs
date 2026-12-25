@@ -6,23 +6,25 @@
 //! the next launch of the task first asks what became of it ([`reconcile`]): what started is
 //! recorded, never started again.
 
+use std::path::Path;
 use std::time::{Duration, SystemTime};
 
 use uuid::Uuid;
 
-use crate::domain::{AgentHost, Dispatch, EnvId, Task};
+use crate::domain::{AgentHost, Dispatch, EnvId, Task, TaskScope};
 use crate::transport::Peer;
 
 use super::super::{
-    check::EligibleDispatch,
-    claim::{LaunchClaim, LaunchNote, LaunchStage},
-    launch::ADOPTED,
-    naming::agent_name,
-    DispatchError, DispatchHost, Launched,
+    check::{EligibleDispatch, LaunchOn},
+    claim::{leftover, LaunchClaim, LaunchNote, LaunchStage, Leftover},
+    launch::{leave_for_next, undo_launch, LaunchUndo, ADOPTED},
+    naming::{agent_name, workspace_label},
+    DispatchError, DispatchHost, HostKind, Launched, LeftBehind,
 };
 use super::link::{json, CallFailure};
+use super::local::undo_without_agent;
 use super::wire::{LaunchAnswer, LaunchRequest, ACK_LAUNCH, LAUNCH};
-use super::{ClaimedLaunch, EnvironmentExecutor, LaunchQuery, RemoteExecutor};
+use super::{ClaimedLaunch, EnvironmentExecutor, FoundLaunch, LaunchQuery, RemoteExecutor};
 
 /// Set on a launch another machine's board asked for: the number of its request, and this
 /// machine's id there. Both go on the record.
@@ -80,24 +82,107 @@ pub(in crate::dispatch) fn reconcile(
     if eligible.asked.is_some() {
         return Ok(Reconciled::Launch(interrupted.map(Box::new)));
     }
-    let launched = match &interrupted {
-        Some(note) if note.record.env.is_some() => look_up(
-            note,
-            eligible.id,
-            eligible.number,
-            &eligible.task.title,
-            host,
-        )?,
-        _ => return Ok(Reconciled::Launch(interrupted.map(Box::new))),
+    let Some(note) = interrupted else {
+        return Ok(Reconciled::Launch(None));
     };
-    Ok(match launched {
-        Some(launched) => Reconciled::Launched(Box::new(Launched {
+    let Some(env) = &note.record.env else {
+        return match &eligible.on {
+            LaunchOn::Here(_) => Ok(Reconciled::Launch(Some(Box::new(note)))),
+            LaunchOn::There { here, .. } => settle_here(eligible, *here, claim, note, host),
+        };
+    };
+    let title = &eligible.task.title;
+    match look_up(&note, eligible.id, eligible.number, title, host)? {
+        FoundLaunch::Launched(launched) => Ok(Reconciled::Launched(Box::new(Launched {
             claim: claim.clone().answering_as(&launched.claim),
             warning: Some(ADOPTED.into()),
-            ..launched
-        })),
-        None => Reconciled::Launch(None),
-    })
+            ..*launched
+        }))),
+        // The next launch there goes on in its worktree. One anywhere else would leave it behind.
+        FoundLaunch::Worktree(launched) if eligible.env() != Some(env) => {
+            match undo_launch(host, &launched.record, &launched.undo) {
+                Some(left) if left.worktree || left.workspace_open => {
+                    Err(left_by_interrupted(eligible.number, &left))
+                }
+                _ => {
+                    claim.settled();
+                    Ok(Reconciled::Launch(None))
+                }
+            }
+        }
+        FoundLaunch::Worktree(_) | FoundLaunch::Nothing => Ok(Reconciled::Launch(None)),
+    }
+}
+
+/// Settle `note`, an interrupted launch on this machine, before its task launches on another one:
+/// an agent it may have started is recorded instead, and a worktree no agent ran in is removed.
+/// Refuses while either cannot be done. `here` is the terminal host this process is in.
+fn settle_here(
+    eligible: &EligibleDispatch,
+    here: HostKind,
+    claim: &LaunchClaim,
+    note: LaunchNote,
+    host: &mut impl DispatchHost,
+) -> Result<Reconciled, DispatchError> {
+    // The repository went, and its worktrees with it. Git could never say so.
+    if !note.project.exists() {
+        claim.settled();
+        return Ok(Reconciled::Launch(None));
+    }
+    let left = note.left_elsewhere(host);
+    let same_project = matches!(
+        &eligible.task.scope,
+        TaskScope::Project { path } if Path::new(path) == note.project
+    );
+    // No record of this task could name what is in another project, so nothing would clean it up.
+    if let Some(left) = left.as_ref().filter(|_| !same_project) {
+        return Err(DispatchError::Host(left.clone()));
+    }
+    if left.is_some() && here.agent_host() != Some(note.record.host) {
+        return Err(DispatchError::OtherHost(note.record.host));
+    }
+    let label = workspace_label(eligible.number, &eligible.task.title);
+    match leftover(claim, &note, &label, host)? {
+        Leftover::Agent(record) => {
+            return Ok(Reconciled::Launched(Box::new(Launched {
+                record,
+                undo: LaunchUndo::nothing(&note.project),
+                naming: note.naming.clone(),
+                warning: Some(format!("on this machine, {ADOPTED}")),
+                claim: claim.clone(),
+            })))
+        }
+        Leftover::Worktree(record) => {
+            host.adopt_launch(&record.session, &note.project, Path::new(&record.worktree));
+            let undo = undo_without_agent(&note);
+            let left = undo_launch(host, &record, &undo);
+            if let Some(left) = left.filter(|left| left.worktree || left.workspace_open) {
+                leave_for_next(claim, &undo, Some(&left), false).map_err(DispatchError::Host)?;
+                return Err(left_by_interrupted(eligible.number, &left));
+            }
+        }
+        Leftover::Nothing => {
+            // A branch it got as far as making holds nothing.
+            if let (LaunchStage::Creating, None, Some(tip), true) = (
+                note.stage,
+                &note.replaces,
+                &note.record.base_commit,
+                same_project,
+            ) {
+                let _ = host.delete_branch_at_tip(&note.project, &note.record.branch, tip);
+            }
+        }
+    }
+    claim.settled();
+    Ok(Reconciled::Launch(None))
+}
+
+fn left_by_interrupted(number: u64, left: &LeftBehind) -> DispatchError {
+    DispatchError::Host(format!(
+        "an interrupted launch left {}, and T{number} runs on another machine now; \
+         tsk clean T{number} takes that away first",
+        left.what
+    ))
 }
 
 /// Ask the machine `note`'s request went to what it launched for it.
@@ -107,9 +192,9 @@ pub(in crate::dispatch) fn look_up(
     number: u64,
     title: &str,
     host: &mut impl DispatchHost,
-) -> Result<Option<Launched>, DispatchError> {
+) -> Result<FoundLaunch, DispatchError> {
     let (Some(env), Some(operation_id)) = (&note.record.env, note.record.operation_id) else {
-        return Ok(None);
+        return Ok(FoundLaunch::Nothing);
     };
     let query = LaunchQuery {
         operation_id,
@@ -134,9 +219,10 @@ pub(super) fn launch_remotely(
         eligible,
         base,
         claim,
+        terminal,
         ..
     } = launch;
-    let host = executor.ready(&eligible.project, None)?;
+    let host = terminal.ok_or(DispatchError::NoHost)?;
     let query = LaunchQuery {
         operation_id: Uuid::new_v4(),
         task: eligible.id,
@@ -151,7 +237,6 @@ pub(super) fn launch_remotely(
         |linked| {
             json(LaunchRequest {
                 query: query.clone(),
-                board: linked.board.clone(),
                 task: brief(eligible),
                 assignee: eligible.assignee.clone(),
                 project: eligible.project.clone(),
@@ -218,7 +303,7 @@ fn request_note(
 /// The task as a launch needs it: what to do, and the dispatch it relaunches.
 fn brief(eligible: &EligibleDispatch) -> Task {
     Task {
-        dispatch: eligible.relaunches().map(local),
+        dispatch: eligible.relaunches().cloned(),
         block: None,
         past_blocks: Vec::new(),
         history: Vec::new(),

@@ -60,7 +60,23 @@ pub struct ClaimedLaunch<'a> {
     pub eligible: &'a EligibleDispatch,
     pub base: Option<&'a str>,
     pub claim: LaunchClaim,
+    /// Of a launch on the machine this one runs on.
     pub interrupted: Option<LaunchNote>,
+    /// The terminal host [`EnvironmentExecutor::ready`] named, for a launch on another machine.
+    pub terminal: Option<AgentHost>,
+}
+
+/// What became of a launch whose answer was lost.
+#[derive(Debug, PartialEq, Eq)]
+pub enum FoundLaunch {
+    /// It launched the agent.
+    Launched(Box<Launched>),
+    /// It stopped before its agent started, and its worktree is there. The request is over. The
+    /// machine keeps its note of the worktree for the next launch, until the board says that it
+    /// has the worktree on record ([`EnvironmentExecutor::ack_launch`]) or takes it back.
+    Worktree(Box<Launched>),
+    /// It launched nothing and never will.
+    Nothing,
 }
 
 /// A message for the agent a start route found running.
@@ -118,9 +134,8 @@ pub trait EnvironmentExecutor {
     /// Launch the agent. It stays claimed where it runs until [`Self::ack_launch`] or
     /// [`Self::undo_launch`].
     fn launch(&mut self, launch: ClaimedLaunch<'_>) -> Result<Launched, DispatchError>;
-    /// What became of a launch whose answer was lost: what it launched, or `None` once it is
-    /// certain that it launched nothing and never will.
-    fn lookup_launch(&mut self, query: &LaunchQuery) -> Result<Option<Launched>, DispatchError>;
+    /// What became of a launch whose answer was lost. Fails while that is not certain.
+    fn lookup_launch(&mut self, query: &LaunchQuery) -> Result<FoundLaunch, DispatchError>;
     /// The launch's record is saved.
     fn ack_launch(&mut self, query: &LaunchQuery) -> Result<(), DispatchError>;
     /// Take the launch back, and say what had to stay.
