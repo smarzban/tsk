@@ -325,7 +325,7 @@ fn settle_saved_launch(
     pending: crate::ui::board::PendingLaunch,
     name_agent: &mut dyn FnMut(dispatch::AgentNaming),
 ) {
-    pending.claim.clear();
+    pending.claim.recorded();
     if let Some(kept) = pending.kept_status {
         run.kept_status.push((pending.identifier.clone(), kept));
     }

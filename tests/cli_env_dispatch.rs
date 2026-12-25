@@ -695,6 +695,9 @@ fn the_board_releases_a_task_there_and_undoes_it_in_one_step() {
         world.board_task(2).dispatch.is_some()
     });
     assert_eq!(world.record(2).env, Some(env));
+    shown(&mut board, "both machines let go of the launch", || {
+        (world.notes("board"), world.notes("box")) == (0, 0)
+    });
     board.send(b"\x15");
     shown(&mut board, "undone", || status(1) != HumanStatus::Done);
     assert_eq!(status(2), HumanStatus::Ready);
@@ -732,6 +735,9 @@ fn the_board_sets_a_base_starts_and_cleans_up_a_task_there() {
     let record = world.record(1);
     assert_eq!(record.base.as_deref(), Some("release"));
     assert_eq!(world.starts().len(), 1);
+    shown(&mut board, "both machines let go of the launch", || {
+        (world.notes("board"), world.notes("box")) == (0, 0)
+    });
 
     board.send(b"\x04");
     board.output_until("Merged into release");

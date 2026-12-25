@@ -92,6 +92,8 @@ this file names things.
 - **mirror**: a linked machine's copy of the tasks that run on it and what they wait on, read
   while the board is out of reach. Each has a **revision**, the order the board made them in.
 - **outbox**: the changes made on a linked machine that the board has not confirmed, in order.
+- **launch request**: one dispatch the board asks of a linked machine, under an operation id that
+  both sides keep until the board has the record. It launches once, even when its answer is lost.
 - **feedback**: a reply in a review round. A send-back sends the unsent feedback and the
   failed checks to the running agent.
 - **paper trail**: a task's history, newest first: who did what and when, including its

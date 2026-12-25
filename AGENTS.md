@@ -59,8 +59,9 @@ same PR, never leave them apart.
 
 Non-virtual 7-crate Cargo workspace (`default-members = [".", "crates/*"]`):
 `tsk-domain <- tsk-store <- tsk-dispatch <- {tsk-cli, tsk-tui-ui} <- tsk-tui` (root), and
-`tsk-domain <- tsk-transport <- tsk-cli`. `tsk-cli` and `tsk-transport` have zero `ratatui*` or
-`crossterm` dependency (normal or dev), and no crate has an async runtime. Root `src/lib.rs`
+`tsk-domain <- tsk-transport <- {tsk-dispatch, tsk-cli}`. `tsk-cli`, `tsk-dispatch` and
+`tsk-transport` have zero `ratatui*` or `crossterm` dependency (normal or dev), and no crate has
+an async runtime. Root `src/lib.rs`
 re-exports every member module so root `tests/` integration suites keep their import paths.
 Do not add `crates/*/tests/` directories (`tests/cli_discovery.rs` keeps root targets bounded).
 
@@ -74,9 +75,9 @@ Do not add `crates/*/tests/` directories (`tests/cli_discovery.rs` keeps root ta
 | `crates/tsk-domain/src/` | pure core: `domain/` (`after`, `artifact`, `block`, `due`, `env`, `events`, `import`, `index`, `task`, `thread`, `time_serde`, `undo`), `scope`, `context`, `text` (escaping, width, base64), `wrap` (the one wrap engine), `age`, `activity`, `queue` |
 | `crates/tsk-store/src/` | `store` (`tsk.json` format, migrations, trash), `fsperm`, `process`, `delivery`, `backup/`, `agents` (`config.toml` profiles), `environments` (`[env.<name>]` edits, `primary.json`), `spool` (a linked machine's `mirror.json` and `outbox.jsonl`), `update` (release check), `net` (shared HTTPS/PowerShell helpers), `worker_hub` |
 | `crates/tsk-transport/src/` | the link to tsk on another machine: `frame` (JSON lines), `message` (hello, requests), `connection` (both ways at once), `child`, `ssh` (the one command line) |
-| `crates/tsk-dispatch/src/` | `dispatch.rs` + `dispatch/` (host seam, `claim`, launch, `record`, launcher, naming, cleanup, `pr`, `review`, `rex`, `batch`, `released`, `reply`, `route`, `system/`), `git_base` |
+| `crates/tsk-dispatch/src/` | `dispatch.rs` + `dispatch/` (host seam, `claim`, launch, `record`, launcher, naming, cleanup, `pr`, `review`, `rex`, `batch`, `released`, `reply`, `route`, `system/`, `exec/` for the machine an operation runs on), `git_base` |
 | `crates/tsk-cli/src/` | `cli/` (headless verbs, `context` for who runs one and where, `env/` for other machines with `env/relay/` for commands given on them, `parser`, `router`, `presenter/`), `setup.rs` + `setup/` (`tsk setup herdr`, `tsk setup rex`, `rex.lua`), `setup_agent/` (skill install for `tsk-cli` and `tsk-coordinator`) |
-| `crates/tsk-tui-ui/src/` | `ui/` (`input/`, `mouse`, `render/`, `edit` re-exporting `tsk_domain::wrap`, `markdown`, `tier`, `board/` with `model/`, `apply/`, `draw/`, cards, commands, selector), `capture`, `save_recovery` |
+| `crates/tsk-tui-ui/src/` | `ui/` (`input/`, `mouse`, `render/`, `edit` re-exporting `tsk_domain::wrap`, `markdown`, `tier`, `board/` with `model/`, `apply/`, `draw/`, cards, commands, selector), `capture`, `linked_branches` (branches of linked machines), `save_recovery` |
 | `scripts/open-board.sh`, `scripts/open-capture.sh`, `scripts/*.ps1` | Herdr launchers for a source checkout's `herdr plugin link .`; `tsk setup herdr` registers the native flags instead |
 | `scripts/release.py`, `.github/workflows/release.yml`, `packaging/` | native packaging |
 | `site/` | landing page + Starlight docs (Astro), shell and PowerShell installers, `llms.txt`, `board-demo.js` |
@@ -506,9 +507,6 @@ migration or design work they imply. What the behaviour *is* lives in the docs
   - uncertainty (the host cannot answer, outside Herdr or Rex) never launches;
   - a gone agent asks (board) or refuses `agent-gone` (CLI).
 
-  A task whose `env_of` is another machine refuses `other-environment` in `check_inner`, which
-  every launch passes: everything after it makes the worktree and the agent on this machine.
-
   Outside Herdr or Rex (neither `HERDR_ENV=1` nor a non-empty `REX_BLOCK` or `REX_SESSION`) `tsk dispatch`
   refuses; a start there, or on a desk task, is plain and says why (`dispatch::launch_unavailable`).
 - A Rex record keeps the session its tab opened in, never rewritten on a read (launcher and
@@ -562,9 +560,36 @@ migration or design work they imply. What the behaviour *is* lives in the docs
   which beats `git -C`: without them tsk acts on the hook's repository.
 - Every herdr and git call that a dispatch, reply, or cleanup makes goes through the
   `DispatchHost` seam so tests use a fake host. The CLI and the board call `git_base` directly
-  to list branches and check a task's base.
+  to list branches and check a task's base, for a repository on this machine only.
   Changes to the real host need a live herdr smoke against a throwaway repo under `/tmp`,
   never this one.
+
+### Dispatch on a linked machine
+
+The mechanism is in the doc comments of `crates/tsk-dispatch/src/dispatch/exec/`.
+
+- `DispatchHost::router` picks the machine: whole operations (launch, reply, clean, merge) go
+  there, never single git or herdr calls. A launch goes where `env_of` says. Everything about an
+  existing dispatch goes where its record's `env` says, wherever the task was sent since.
+- A path of another machine never reaches this machine's disk or git. Group work by
+  `batch::Repository`, not by path alone, and check a base with `BaseChecks` (CLI) or
+  `LinkedBranches` (board).
+- The other machine launches with its own `[agent.<name>]`, worktree root and host. Never send it
+  a command, a prompt or an `env` value, and never take one from it.
+- It acts only under its `[serve] allowed_roots`, on records that name it, and launches only for
+  the board in its `primary.json`.
+- Silence is not an answer. A machine out of reach reads as `AgentCheck::Unreachable`: never
+  gone, never relaunched, never cleaned.
+- A launch request is noted with its `operation_id` before it is sent, and the note goes only when
+  the answer is known. The next dispatch or cleanup asks `lookup_launch` first. Skipping that
+  starts a second agent.
+- `lookup_launch` that finds nothing ends the request there (`launching/over/`), so one that
+  arrives late launches nothing. Never answer "nothing" without ending it.
+- The other machine holds its claim until `ack_launch` or `undo_launch`. A lost ack is harmless:
+  its note names a dispatch the task has moved on from.
+- Never open a link on the event loop or under the store lock. The board's host has an
+  `at_once` router there, and a `waiting` one in its workers.
+- Replies land one by one, in a lane for each machine, so a slow one holds up no other.
 
 ### Host integration
 
