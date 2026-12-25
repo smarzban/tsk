@@ -652,6 +652,16 @@ fn what_a_person_did_meanwhile_wins_and_the_hand_back_is_kept() {
         (&synced["applied"], &synced["refused"]),
         (&json!(0), &json!([]))
     );
+
+    // One that says nothing but its status is kept as well.
+    world.ok(&["status", "T1", "started"]);
+    world.sync();
+    world.receipt(&["status", "T1", "blocked"]);
+    world.ok(&["status", "T1", "done"]);
+    assert_eq!(world.sync()["applied"], 1);
+    let task = world.task("board", 1);
+    assert_eq!((task.status, task.block), (HumanStatus::Done, None));
+    assert_eq!(task.past_blocks.len(), 2, "{:?}", task.past_blocks);
 }
 
 /// Every command is told what became of its own change, whichever process sent it. A sync that

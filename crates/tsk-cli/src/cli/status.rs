@@ -951,8 +951,16 @@ fn apply(
         } else {
             state.review(found.id, draft, actor).map(|()| true)
         }
-    } else if found.current == status || overtaken {
+    } else if found.current == status {
         Ok(false)
+    } else if overtaken {
+        let handed_back = match status {
+            HumanStatus::Review => HandBack::Review(ReviewDraft::default()),
+            _ => HandBack::Blocked(BlockDraft::default()),
+        };
+        state
+            .record_overtaken(found.id, handed_back, actor)
+            .map(|()| true)
     } else {
         state.set_status_by(found.id, status, actor).map(|()| true)
     };
