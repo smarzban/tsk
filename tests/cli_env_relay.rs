@@ -83,7 +83,11 @@ impl World {
     }
 
     pub(crate) fn hub_with(&self, args: &[&str]) -> Hub {
-        let mut child = self.start(args);
+        self.hub_on("board", args)
+    }
+
+    pub(crate) fn hub_on(&self, machine: &str, args: &[&str]) -> Hub {
+        let mut child = self.start_on(machine, args);
         let (send, lines) = std::sync::mpsc::channel();
         let stdout = BufReader::new(child.stdout.take().expect("stdout"));
         std::thread::spawn(move || {
@@ -98,7 +102,7 @@ impl World {
     }
 
     /// Run as the agent `claude` on `machine`.
-    fn agent(&self, machine: &str, args: &[&str]) -> Output {
+    pub(crate) fn agent(&self, machine: &str, args: &[&str]) -> Output {
         let mut command = self.ready(machine, args);
         command.env("TSK_AGENT", "claude").output().expect("run")
     }

@@ -72,6 +72,8 @@ impl BoardServer {
             }));
         }
         let state = store.load().map_err(store_error)?;
+        #[cfg(test)]
+        tests::right_after_a_read();
         self.may_ask(&state, link)?;
         let board = Some(settings.beside(&state)?);
         Ok(json!(Loaded { version, board }))
@@ -88,6 +90,8 @@ impl BoardServer {
         // Before the document is read, as in a load.
         let mut signature = store.state_signature();
         let mut state = store.load().map_err(store_error)?;
+        #[cfg(test)]
+        tests::right_after_a_read();
         self.may_ask(&state, link)?;
         let owner = crate::cli::owner_name(&self.state_dir);
         let sender = match &self.env {
@@ -224,3 +228,6 @@ fn read<T: DeserializeOwned>(method: &str, params: Value) -> Result<T, RpcError>
 fn store_error(error: impl std::fmt::Display) -> RpcError {
     RpcError::new("store-error", error.to_string())
 }
+
+#[cfg(test)]
+mod tests;

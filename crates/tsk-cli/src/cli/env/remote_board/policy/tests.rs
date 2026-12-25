@@ -224,6 +224,42 @@ fn a_change_from_before_the_boards_own_is_refused_and_a_repeated_one_is_dropped(
     assert!(refused.contains("T1 changed on the board"), "{refused}");
 }
 
+/// None of these has a revision. One the board has is dropped, so sending it again is safe. Any
+/// other may be older than what the owner did since.
+#[test]
+fn what_has_no_revision_is_only_taken_on_the_board_it_was_made_on() {
+    let (mut board, id) = board();
+    let assigned = board.assign(id, Some(Assignee::person("dana")));
+    assert!(assigned.expect("assign"));
+    let board = saved(board);
+    type Change = fn(&mut DomainState);
+    let changes: [Change; 3] = [
+        |state| assert!(state.set_project_title(PROJECT, "Atlas").expect("title")),
+        |state| assert!(state.archive_project(PROJECT).expect("archive")),
+        |state| assert!(state.hide_assignee("dana")),
+    ];
+    for change in changes {
+        let mut there = board.clone();
+        change(&mut there);
+        let sent = there.changes();
+        assert!(!sent.projects.is_empty() || !sent.hidden.is_empty());
+        let env = env();
+        let linked = Sender::Linked {
+            env: &env,
+            name: "box",
+            owner: None,
+        };
+        for sender in [Sender::Owner, linked] {
+            admit(&board, &mut sent.clone(), &sender, false).expect("the same board");
+            let refused = admit(&board, &mut sent.clone(), &sender, true);
+            assert!(refused.expect_err("another").contains("changed meanwhile"));
+            let mut again = sent.clone();
+            admit(&there, &mut again, &sender, true).expect("its answer was lost");
+            assert!(again.projects.is_empty() && again.hidden.is_empty());
+        }
+    }
+}
+
 #[test]
 fn projects_and_names_that_the_board_does_not_know_are_refused() {
     let (board, _) = board();
@@ -336,12 +372,16 @@ fn an_undo_that_opens_a_record_again_passes() {
 fn a_completion_counts_once_and_only_where_there_is_one() {
     let (mut board, first) = board();
     let second = add(&mut board, "two");
+    let unchanged = add(&mut board, "three");
+    let already = add(&mut board, "four");
+    board.complete(already).expect("done");
     let board = saved(board);
     let mut there = board.clone();
     there.complete(first).expect("done");
     there.set_status(second, HumanStatus::Ready).expect("ready");
     let mut sent = there.changes();
-    sent.completed = vec![second, first, Uuid::new_v4()];
+    sent.tasks.push(board.get(already).expect("T4").clone());
+    sent.completed = vec![second, unchanged, already, first, Uuid::new_v4()];
     let mut changes = sent.clone();
     admitted(&board, &mut changes).expect("admitted");
     assert_eq!(changes.completed, [first]);

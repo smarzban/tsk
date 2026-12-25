@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 use tsk_tui::domain::{EnvId, HumanStatus, TaskScope};
 use tsk_tui::transport::{CallError, Connection};
 
-use crate::cli_env::{add, World, WAIT};
+use crate::cli_env::{add, text, World, WAIT};
 use crate::cli_env_relay::eventually;
 use crate::pty::{scratch_root, Session};
 
@@ -33,6 +33,10 @@ impl World {
     fn title(&self, number: u64) -> Option<String> {
         let state = self.load("board");
         state.task_by_number(number).map(|task| task.title.clone())
+    }
+
+    fn document(&self, machine: &str) -> Vec<u8> {
+        std::fs::read(self.state(machine).join("tsk.json")).expect("store")
     }
 
     fn scope(&self, number: u64) -> TaskScope {
@@ -127,14 +131,19 @@ fn a_linked_machine_shows_and_changes_the_board_through_its_link() {
     // The laptop goes away and comes back.
     hub.stop();
     board.output_until(OFFLINE);
+    let before = world.document("board");
+    // Keys are taken in order: once the line shows, the start before it was refused.
     board.send(CTRL_S);
-    std::thread::sleep(Duration::from_millis(500));
-    assert_eq!(world.task("board", 3).status, HumanStatus::Open);
+    board.send(b"+pangolin");
+    board.output_until("pangolin");
+    assert_eq!(world.document("board"), before);
     world.has_no_store("box");
     let _hub = world.hub();
     world.ok(&["edit", "T3", "-t", "ibex"]);
     board.output_until("ibex");
-    board.send(b"+pangolin\r");
+    assert_eq!(world.task("board", 3).status, HumanStatus::Open);
+    assert_eq!(world.title(4), None);
+    board.send(ENTER);
     meanwhile(&mut board, "it takes changes again", || {
         world.title(4).is_some()
     });
@@ -149,21 +158,84 @@ fn a_board_opened_with_nobody_to_ask_is_only_to_look_at() {
     let home = world.0.join("box/home");
     let mut board = world.opens("box", &[], &home);
     board.output_until(OFFLINE);
+    let before = world.document("board");
     board.send(CTRL_S);
-    board.send(b"+quokka\r");
-    std::thread::sleep(Duration::from_millis(500));
+    // The letter after `Enter` shows that the line was refused and kept.
+    board.send(b"+quok\rka");
+    board.output_until("quokka");
     world.has_no_store("box");
-    assert_eq!(world.title(3), None);
+    assert_eq!(world.document("board"), before);
 
     let _hub = world.hub();
-    // The line was kept, and is saved once there is a board to save it on.
-    eventually("the board takes it", || {
-        board.send(ENTER);
-        board.drain();
-        std::thread::sleep(Duration::from_millis(200));
+    world.ok(&["edit", "T1", "-t", "ibex"]);
+    board.output_until("ibex");
+    assert_eq!(world.title(3), None, "nothing is sent by itself");
+    board.send(ENTER);
+    meanwhile(&mut board, "the board takes the line", || {
         world.title(3).is_some()
     });
     assert_eq!(world.title(3).as_deref(), Some("quokka"));
+    world.has_no_store("box");
+}
+
+/// What an agent there did meanwhile waits in the outbox, and shows on the board there.
+#[test]
+fn a_board_to_look_at_shows_the_changes_that_wait_here() {
+    let (world, _) = World::at_work();
+    world.hub().stop();
+    eventually("the relay closes", || {
+        !world.state("box").join("relay.sock").exists()
+    });
+    let args = ["status", "T1", "blocked", "--why", "quokka or ibex?"];
+    let queued = text(&world.agent("box", &args).stdout);
+    assert!(queued.contains("queued"), "{queued}");
+    assert_eq!(world.task("board", 1).status, HumanStatus::Started);
+
+    let mut board = world.opens("box", &[], &world.0.join("box/home"));
+    let screen = board.output_until(OFFLINE);
+    assert!(screen.contains("quokka or ibex?"), "{screen}");
+    assert_eq!(world.task("board", 1).status, HumanStatus::Started);
+
+    let _hub = world.hub();
+    world.ok(&["edit", "T1", "-t", "mocking"]);
+    board.output_until("mocking");
+    let task = world.task("board", 1);
+    assert_eq!(task.status, HumanStatus::Blocked);
+    let why = task.block.expect("a question").why;
+    assert_eq!(why.as_deref(), Some("quokka or ibex?"));
+    assert!(task.past_blocks.is_empty(), "applied once");
+    ends_well(board);
+    world.has_no_store("box");
+}
+
+/// The line was written for the board of the first machine. The second one's is another board.
+#[test]
+fn a_board_never_goes_on_as_another_one() {
+    let (world, _) = World::at_work();
+    let hub = world.hub();
+    let mut board = world.opens("box", &[], &world.0.join("box/home"));
+    board.output_until("remote work");
+    board.send(b"+quokka");
+    board.output_until("quokka");
+
+    world.ok(&["env", "unlink", "box"]);
+    hub.stop();
+    world.change("other", |state| add(state, "zebra", TaskScope::Global));
+    let linked = world.on("other", &["env", "link", "box", "--ssh", "box"]);
+    assert!(linked.status.success(), "{}", text(&linked.stderr));
+    let _hub = world.hub_on("other", &["env", "hub"]);
+    let machines = ["board", "other"];
+    let before = machines.map(|machine| world.document(machine));
+    let screen = board.output_until("this machine works for another board now; open tsk again");
+    assert!(!screen.contains("zebra"), "{screen}");
+    board.send(b"\r!");
+    // Refused, and the line is still there to copy.
+    board.output_until("quokka!");
+    assert_eq!(machines.map(|machine| world.document(machine)), before);
+
+    let mut board = world.opens("box", &[], &world.0.join("box/home"));
+    board.output_until("zebra");
+    ends_well(board);
     world.has_no_store("box");
 }
 
@@ -238,9 +310,9 @@ fn nothing_on_a_linked_machine_can_have_the_board_run_anything() {
             .expect("json");
     let task = board["tasks"][0].clone();
     assert_eq!(task["number"], 1);
-    let before = std::fs::read(world.state("board").join("tsk.json")).expect("store");
+    let before = world.document("board");
 
-    let save = |change: &dyn Fn(&mut Value)| {
+    let save_over = |link: &Value, change: &dyn Fn(&mut Value)| {
         let mut task = task.clone();
         task["merge_base_revision"] = task["revision"].clone();
         task["revision"] = json!(uuid::Uuid::new_v4());
@@ -253,6 +325,8 @@ fn nothing_on_a_linked_machine_can_have_the_board_run_anything() {
             json!({ "link": link, "changes": changes }),
         )
     };
+    let save = |change: &dyn Fn(&mut Value)| save_over(&link, change);
+    let titled = |task: &mut Value| task["title"] = json!("a new title");
     let dispatch = json!({
         "argv": ["sh", "-c", "touch pwned"], "worktree": "/", "branch": "b",
         "host": "herdr", "session": "w1", "at": 0,
@@ -291,16 +365,15 @@ fn nothing_on_a_linked_machine_can_have_the_board_run_anything() {
     for method in links.iter().chain(&tsk_tui::dispatch::exec::METHODS) {
         assert_eq!(ask(&relay, method, json!({})), Err("unknown-method".into()));
     }
-    let after = std::fs::read(world.state("board").join("tsk.json")).expect("store");
-    assert_eq!(before, after, "nothing changed");
-
-    let titled = save(&|task| task["title"] = json!("a new title")).expect("a title changes");
-    assert!(titled["note"].is_null());
-    assert_eq!(world.title(1).as_deref(), Some("a new title"));
-
-    // A link that is over, or none, asks for nothing.
+    // A link that is over, or none, asks for nothing and changes nothing.
     for link in [json!(uuid::Uuid::new_v4()), Value::Null] {
         let refused = ask(&relay, "board-load", json!({ "link": link }));
         assert_eq!(refused, Err("stale-link".into()));
+        assert_eq!(save_over(&link, &titled), Err("stale-link".into()));
     }
+    assert_eq!(before, world.document("board"), "nothing changed");
+
+    let titled = save(&titled).expect("a title changes");
+    assert!(titled["note"].is_null());
+    assert_eq!(world.title(1).as_deref(), Some("a new title"));
 }

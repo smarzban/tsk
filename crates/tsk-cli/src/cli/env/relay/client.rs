@@ -757,6 +757,33 @@ mod tests {
         assert_ne!(*heard.0.lock().expect("lock"), last);
     }
 
+    /// The one who asked still has its connection, and only the server there knows that the
+    /// board's ended while it saved.
+    #[test]
+    fn a_save_that_the_board_never_answered_says_that_it_may_be_done() {
+        struct Goes;
+        impl Handler for Goes {
+            fn request(&self, board: &Peer, method: &str, _: Value) -> Result<Value, RpcError> {
+                assert_eq!(method, BOARD_SAVE);
+                board.close();
+                Ok(Value::Null)
+            }
+        }
+        let (to_board, _board) = pair(RefuseAll, Goes);
+        let side = LocalSide {
+            board: to_board.peer().clone(),
+            heard: Heard::now(),
+            watchers: Watchers::default(),
+        };
+        let (line, _server) = pair(RefuseAll, side);
+        let refused = |method: &str| match line.call(method, Value::Null, OPEN_TIMEOUT) {
+            Err(CallError::Refused(error)) => error.code,
+            other => panic!("{method}: {other:?}"),
+        };
+        assert_eq!(refused(BOARD_SAVE), UNANSWERED);
+        assert_eq!(line.call(PING, Value::Null, OPEN_TIMEOUT), Ok(Value::Null));
+    }
+
     /// A caller of a loopback port may be anyone, and each one costs a thread.
     #[test]
     fn only_so_many_may_connect_without_saying_who_they_are() {

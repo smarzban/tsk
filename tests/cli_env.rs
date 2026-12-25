@@ -162,6 +162,39 @@ fn serve_answers_over_stdio_and_only_as_the_machine_it_is() {
     );
 }
 
+/// Whoever logs in to a linked machine finds no board there: it is on yet another one.
+#[test]
+fn a_machine_that_works_for_a_board_serves_none_of_its_own() {
+    let world = World::new();
+    let state = world.state("box");
+    std::fs::create_dir_all(&state).expect("state");
+    let mut command = world.command("box", TSK);
+    command.args(["env", "serve", "--stdio"]);
+    let id = |id: &str| EnvId::parse(id).expect("id");
+    let hello = Hello::new(id("laptop-11111111"), &[]);
+    let connection = connect_command(&mut command, &hello, None, RefuseAll, WAIT).expect("connect");
+    // Linked while the connection is open.
+    let primary = Primary::new(id("mac-22222222"), "mac".into(), "box".into());
+    let marked = tsk_tui::environments::set_primary(&state, &primary);
+    assert!(marked.expect("mark").is_ok());
+    let mut made = DomainState::new();
+    add(&mut made, "a second board", TaskScope::Global);
+    let changes = json!(made.changes());
+    for (method, params) in [
+        ("board-load", json!({})),
+        ("board-save", json!({ "changes": changes })),
+    ] {
+        match connection.call(method, params, WAIT) {
+            Err(CallError::Refused(refusal)) => {
+                assert_eq!(refusal.code, "other-primary", "{method}");
+                assert!(refusal.message.contains("mac"), "{}", refusal.message);
+            }
+            other => panic!("{method}: {other:?}"),
+        }
+        assert!(!state.join("tsk.json").exists(), "{method}");
+    }
+}
+
 #[test]
 fn usage_errors_change_nothing_and_exit_2() {
     let world = World::new();
@@ -350,7 +383,11 @@ exec cat <"$line-out" 3<&-
 
         /// Start on the board, without waiting for the end.
         pub(crate) fn start(&self, args: &[&str]) -> Child {
-            self.ready("board", args)
+            self.start_on("board", args)
+        }
+
+        pub(crate) fn start_on(&self, machine: &str, args: &[&str]) -> Child {
+            self.ready(machine, args)
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
                 .spawn()
