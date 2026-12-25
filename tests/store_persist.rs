@@ -466,6 +466,56 @@ fn literal_v9_environments_round_trip_field_for_field() {
     assert_eq!(task.dispatch.as_ref().expect("dispatch").env, Some(env));
 }
 
+/// The undo entry keeps which environment a task had, through a save and a reload.
+#[test]
+fn undo_after_a_reload_returns_a_task_to_its_earlier_environment() {
+    let id = |id: &str| EnvId::parse(id).expect("id");
+    let (before, after) = (id("env-a"), id("env-b"));
+    for changed in [Some(after.clone()), None] {
+        let dir = temp_state_dir();
+        let _guard = TempDirGuard(dir.clone());
+        let store = TaskStore::new(&dir);
+        let mut state = DomainState::new();
+        for env in [&before, &after] {
+            state.register_environment(env, env.as_str()).expect("env");
+        }
+        let task = state
+            .create(
+                "Move me",
+                None,
+                TaskScope::Global,
+                ProvenanceOrigin::Manual,
+                None,
+            )
+            .expect("create");
+        state
+            .set_task_env(task, Some(before.clone()))
+            .expect("start on env-a");
+        store.save(&state).expect("save");
+
+        let mut state = store.load().expect("load");
+        assert_eq!(state.set_task_env(task, changed.clone()), Ok(true));
+        store
+            .reload_merge_save(&mut state)
+            .expect("save the change");
+
+        let mut state = store.load().expect("reload");
+        assert_eq!(state.get(task).expect("task").env, changed);
+        state.undo().expect("undo");
+        store.reload_merge_save(&mut state).expect("save the undo");
+        for state in [&state, &store.load().expect("reload")] {
+            let task = state.get(task).expect("task");
+            assert_eq!(task.env.as_ref(), Some(&before));
+            let event = task.history.last().expect("event");
+            assert_eq!(event.kind, TaskEventKind::EnvSet);
+            assert_eq!(
+                event.detail.as_ref().expect("detail").env.as_ref(),
+                Some(&before)
+            );
+        }
+    }
+}
+
 /// Two processes that loaded the same document each register a machine and a checkout: the
 /// second save keeps the first one's, and how far the board applied an environment's changes.
 #[test]

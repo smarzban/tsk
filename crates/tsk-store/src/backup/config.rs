@@ -6,6 +6,7 @@ use std::path::Path;
 use toml_edit::{DocumentMut, Item, Table, TableLike, Value};
 
 use crate::agents::{ENVIRONMENT_KEYS, MASTER_KEYS, SERVE_KEYS};
+use crate::domain::{AgentHost, EnvId};
 
 use super::fnv1a;
 use super::redact::{redacted, shown_location, without_credentials};
@@ -490,37 +491,46 @@ fn clean_table(item: &mut Item, keys: &[&str]) {
     }
 }
 
-/// The value of `key`, a string or a list of strings, without credentials; `None` for any
-/// other shape.
+/// The value of `key` without credentials, or `None` when it has another shape than the loader
+/// reads there: `allowed_roots` is a list of strings and every other key one string. A list
+/// anywhere else may be a command line, with a password as one of its words.
 fn clean_value(key: &str, value: &Value) -> Option<Value> {
-    match value {
-        Value::String(text) => Some(clean_text(key, text.value()).into()),
-        Value::Array(values) => values
+    if key == "allowed_roots" {
+        return value
+            .as_array()?
             .iter()
-            .map(|value| value.as_str().map(|text| clean_text(key, text)))
+            .map(Value::as_str)
             .collect::<Option<toml_edit::Array>>()
-            .map(Value::from),
-        _ => None,
+            .map(Value::from);
+    }
+    let text = value.as_str()?;
+    match key {
+        "url" | "ssh" => clean_address(key, text).map(Value::from),
+        "host" => AgentHost::parse(text.trim()).map(|_| text.into()),
+        "id" => EnvId::parse(text.trim()).ok().map(|_| text.into()),
+        _ => Some(text.into()),
     }
 }
 
-/// `text` without the credentials the setting `key` can carry. Only an address has any: `url`
-/// loses its whole user part, which may be a bare token, and `ssh` and `host` only a password,
-/// since a user name there is where to log in. All lose a query and a fragment. An address whose
-/// credentials cannot be told apart is replaced whole; every other setting is kept as it is.
-fn clean_text(key: &str, text: &str) -> String {
-    if !matches!(key, "url" | "ssh" | "host") {
-        return text.to_string();
+/// An address without its credentials: `url` loses its whole user part, which may be a bare
+/// token, and `ssh` only a password, since its user name is where to log in. Both lose a query
+/// and a fragment. `None` when the credentials cannot be told apart from the rest.
+fn clean_address(key: &str, text: &str) -> Option<String> {
+    let text = text.trim();
+    // Neither address holds a space, and an option is not one: `sshpass -p secret ssh box`.
+    if text.starts_with('-') || text.contains(char::is_whitespace) {
+        return None;
     }
-    let (scheme, rest) = match text.split_once("://") {
-        Some((scheme, rest)) => (format!("{scheme}://"), rest),
-        None => (String::new(), text),
+    let (scheme, rest) = match leading_scheme(text) {
+        Some(scheme) => text.split_at(scheme.len() + "://".len()),
+        None => ("", text),
     };
-    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    let (authority, after) = rest.split_at(authority_end);
-    // An `@` past the authority may end a password that itself holds a `/`, `?` or `#`.
-    if after.contains('@') {
-        return ENV_PLACEHOLDER.to_string();
+    let (address, dropped) = rest.split_at(rest.find(['?', '#']).unwrap_or(rest.len()));
+    let (authority, path) = address.split_at(address.find('/').unwrap_or(address.len()));
+    // An `@` past the authority may end a password that itself holds a `/`, `?` or `#`, and a
+    // `://` there starts another address.
+    if path.contains('@') || dropped.contains('@') || address.contains("://") {
+        return None;
     }
     let authority = match authority.rsplit_once('@') {
         Some((_, host)) if key == "url" => host.to_string(),
@@ -530,8 +540,18 @@ fn clean_text(key: &str, text: &str) -> String {
         }
         None => authority.to_string(),
     };
-    let path = after.split(['?', '#']).next().unwrap_or_default();
-    format!("{scheme}{authority}{path}")
+    Some(format!("{scheme}{authority}{path}"))
+}
+
+/// The scheme `text` starts with, by RFC 3986 and followed by `://`. A `://` further on belongs
+/// to something else, such as an address inside a query.
+fn leading_scheme(text: &str) -> Option<&str> {
+    let (scheme, _) = text.split_once("://")?;
+    let valid = scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+        && scheme
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'));
+    valid.then_some(scheme)
 }
 
 /// `table` built again from its keys and values alone. TOML allows a comment beside any of

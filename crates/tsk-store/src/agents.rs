@@ -12,8 +12,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use toml_edit::TableLike;
 
 use crate::domain::{
-    normalize_thread, resolve_assignee, resolve_on, thread_refusal_message, Assignee, BlockKind,
-    BlockOn, EnvId,
+    normalize_thread, resolve_assignee, resolve_on, thread_refusal_message, AgentHost, Assignee,
+    BlockKind, BlockOn, EnvId,
 };
 use crate::queue::{GroupBy, SortBy};
 
@@ -1332,8 +1332,8 @@ pub struct EnvironmentSettings {
     pub ssh: Option<String>,
     /// The `tsk` program there, when it is not on the login `PATH`.
     pub tsk: Option<String>,
-    /// The terminal host its agents run in.
-    pub host: Option<String>,
+    /// The terminal host its agents run in: `herdr` or `rex`.
+    pub host: Option<AgentHost>,
     /// The environment's stable id, pinned so another machine at the same address is noticed.
     pub id: Option<EnvId>,
 }
@@ -1384,7 +1384,12 @@ impl EnvironmentSettings {
         Ok(Self {
             ssh: ssh_destination(&label, table)?,
             tsk: text_value(&label, table, "tsk")?,
-            host: text_value(&label, table, "host")?,
+            host: text_value(&label, table, "host")?
+                .map(|host| {
+                    AgentHost::parse(&host)
+                        .ok_or_else(|| refused_table(&label, "host must be herdr or rex"))
+                })
+                .transpose()?,
             id: text_value(&label, table, "id")?
                 .map(|id| EnvId::parse(&id))
                 .transpose()
@@ -3310,6 +3315,9 @@ id = "linux-664a1c4a"
 
 [env.bare]
 
+[env.rexed]
+host = "rex"
+
 [master]
 ssh = "sam@mac"
 tsk = "tsk"
@@ -3323,13 +3331,17 @@ url = "http://127.0.0.1:7788"
             &EnvironmentSettings {
                 ssh: Some("sam@linux".into()),
                 tsk: Some("/home/sam/.local/bin/tsk".into()),
-                host: Some("herdr".into()),
+                host: Some(AgentHost::Herdr),
                 id: Some(EnvId::parse("linux-664a1c4a").expect("id")),
             }
         );
         assert_eq!(
             environments["bare"].as_ref().expect("bare"),
             &EnvironmentSettings::default()
+        );
+        assert_eq!(
+            environments["rexed"].as_ref().expect("rexed").host,
+            Some(AgentHost::Rex)
         );
         let master = document.master_settings().expect("master").expect("set");
         assert_eq!(master.url.as_deref(), Some("http://127.0.0.1:7788"));
@@ -3413,6 +3425,9 @@ url = "http://127.0.0.1:7788"
             "[env.bad]\nssh = \" \"\n",
             "[env.bad]\nid = \"S3cret s3cret\"\n",
             "[env.bad]\npassword = \"s3cret\"\n",
+            "[env.bad]\nhost = \"s3cret.example\"\n",
+            "[env.bad]\nhost = \"Herdr\"\n",
+            "[env.bad]\nhost = [\"rex\"]\n",
             "[env]\nbad = \"s3cret\"\n",
             "[env.\"Not A Name\"]\nssh = \"a\"\n",
         ] {

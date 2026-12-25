@@ -333,11 +333,13 @@ impl ArtifactDraft {
     }
 }
 
-/// Detail of an artifact event: the target, and the label it had or gained.
+/// Detail of an artifact event: the target, the environment that holds it, and the label it had
+/// or gained.
 fn artifact_detail(artifact: &Artifact) -> Option<EventDetail> {
     Some(EventDetail {
         artifact: Some(artifact.target.clone()),
         label: artifact.label.clone(),
+        env: artifact.env.clone(),
         ..EventDetail::default()
     })
 }
@@ -1190,6 +1192,54 @@ mod tests {
             kinds(&state, id).last(),
             Some(&TaskEventKind::ArtifactRemoved)
         );
+    }
+
+    /// Every change to a remote file's artifact names its environment, beside a local copy with
+    /// the same path and label, and undoing its removal is a change of its own.
+    #[test]
+    fn a_remote_copy_is_journaled_with_its_environment_and_comes_back_by_undo() {
+        let linux = EnvId::parse("linux").expect("id");
+        let mut state = DomainState::new();
+        let id = sample(&mut state);
+        state
+            .add_artifact(id, SHOT, Some("shot"), 0, "you")
+            .expect("local");
+        let last = |state: &DomainState| {
+            let event = state.get(id).expect("task").history.last().cloned();
+            let event = event.expect("event");
+            (event.kind, event.detail.expect("detail").env)
+        };
+        assert_eq!(last(&state), (TaskEventKind::ArtifactAdded, None));
+        let mut remote = state.get(id).expect("task").artifacts[0].clone();
+        remote.env = Some(linux.clone());
+        state
+            .task_mut(id)
+            .expect("task")
+            .artifacts
+            .push(remote.clone());
+        let both = state.get(id).expect("task").artifacts.clone();
+
+        assert_eq!(state.remove_artifact(id, 2, "you"), Ok(remote));
+        assert_eq!(
+            last(&state),
+            (TaskEventKind::ArtifactRemoved, Some(linux.clone()))
+        );
+        let removed_at = state.get(id).expect("task").revision;
+
+        state.undo().expect("undo the removal");
+        let task = state.get(id).expect("task");
+        assert_eq!(task.artifacts, both);
+        assert_ne!(task.revision, removed_at);
+        assert_eq!(
+            last(&state),
+            (TaskEventKind::ArtifactAdded, Some(linux.clone()))
+        );
+
+        // A label that comes back is journaled for the copy it is on.
+        let mut relabeled = both.clone();
+        relabeled[1].label = Some("other".into());
+        state.restore_artifacts(id, relabeled).expect("relabel");
+        assert_eq!(last(&state), (TaskEventKind::ArtifactLabeled, Some(linux)));
     }
 
     #[test]

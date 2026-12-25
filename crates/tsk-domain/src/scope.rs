@@ -295,14 +295,20 @@ fn has_path_separator(path: &str) -> bool {
 }
 
 fn trim(path: &str) -> &str {
-    let trimmed = path.trim_end_matches(is_path_separator);
-    if trimmed.is_empty() && path.chars().next().is_some_and(is_path_separator) {
+    trim_on(path, cfg!(windows))
+}
+
+/// [`trim`] by the separator rules of Windows or of every other system.
+fn trim_on(path: &str, windows: bool) -> &str {
+    let is_separator = |character: char| character == '/' || (windows && character == '\\');
+    let trimmed = path.trim_end_matches(is_separator);
+    if trimmed.is_empty() && path.starts_with(is_separator) {
         return &path[..1];
     }
     // Keep a Windows drive root absolute. Trimming `C:\\` to `C:` changes it into a
     // drive-relative path with different semantics.
-    #[cfg(windows)]
-    if trimmed.len() == 2
+    if windows
+        && trimmed.len() == 2
         && trimmed.as_bytes()[1] == b':'
         && path
             .as_bytes()
@@ -312,6 +318,13 @@ fn trim(path: &str) -> &str {
         return path;
     }
     trimmed
+}
+
+/// Whether two project keys are one spelling but for separators at the end, by the rules of
+/// this system for local paths. A remote key never goes through those: a `\` that ends a name
+/// on a Unix machine is part of the name.
+fn same_spelling_on(a: &str, b: &str, windows: bool) -> bool {
+    remote_keys_equal(a, b).unwrap_or_else(|| trim_on(a, windows) == trim_on(b, windows))
 }
 
 #[cfg(all(test, unix))]
@@ -862,9 +875,12 @@ impl ProjectCandidates {
         // Existing persisted identity wins over transient invocation spellings. Within each
         // source, honor an exact spelling before considering canonical aliases.
         for candidates in [&self.stored, &self.invocation] {
+            if is_remote_project_key(path) && candidates.contains(path) {
+                return Some(path.to_string());
+            }
             if let Some(exact) = candidates
                 .iter()
-                .find(|candidate| trim(candidate) == trim(path))
+                .find(|candidate| same_spelling_on(candidate, path, cfg!(windows)))
             {
                 return Some(exact.clone());
             }
@@ -1311,16 +1327,39 @@ mod remote_key_tests {
         }
     }
 
-    /// A directory that exists here, and the key of the same path on another machine.
-    fn shared_path() -> (String, String) {
-        let here = std::env::temp_dir().to_string_lossy().into_owned();
-        let there = key("box", &here);
-        (here, there)
+    /// A directory of this test's own, removed with it, and named so that no other project in
+    /// the test shares its folder name.
+    struct SharedDirectory(PathBuf);
+
+    impl SharedDirectory {
+        fn new() -> Self {
+            static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let root = std::env::temp_dir().join(format!(
+                "tsk-remote-keys-{}-{}",
+                std::process::id(),
+                SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            ));
+            std::fs::create_dir_all(root.join("shared")).expect("shared directory");
+            Self(root)
+        }
+
+        fn path(&self) -> String {
+            self.0.join("shared").to_string_lossy().into_owned()
+        }
+    }
+
+    impl Drop for SharedDirectory {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
     }
 
     #[test]
     fn remote_keys_never_reach_the_local_disk() {
-        let (here, there) = shared_path();
+        // It exists here, and the same path is a project on another machine.
+        let directory = SharedDirectory::new();
+        let here = directory.path();
+        let there = key("box", &here);
         let windows = key("win", r"C:\work\Api");
         let mut domain = DomainState::new();
         for path in [&there, &windows] {
@@ -1385,6 +1424,42 @@ mod remote_key_tests {
         // The counter does see a local path, so the zero above means something.
         assert_eq!(resolve_project_path(&here, &domain, None), Ok(here.clone()));
         assert!(disk_lookups() > before);
+    }
+
+    /// `/srv/api` and a directory whose name ends in a backslash, on one Unix machine.
+    #[test]
+    fn a_trailing_backslash_tells_two_unix_projects_apart_on_every_host() {
+        let plain = key("box", "/srv/api");
+        let slashed = key("box", r"/srv/api\");
+        assert_eq!(slashed, r"tsk-env://box/srv/api\");
+        for windows in [false, true] {
+            assert!(!same_spelling_on(&plain, &slashed, windows), "{windows}");
+            assert!(!same_spelling_on(&slashed, &plain, windows), "{windows}");
+            assert!(same_spelling_on(&slashed, &format!("{slashed}/"), windows));
+        }
+        // The rule a remote key is kept from.
+        assert!(same_spelling_on(r"D:\srv\api", r"D:\srv\api\", true));
+        assert!(!same_spelling_on("/srv/api", r"/srv/api\", false));
+
+        let candidates = |stored: &[&String]| ProjectCandidates {
+            stored: stored.iter().map(|key| key.to_string()).collect(),
+            invocation: BTreeSet::new(),
+        };
+        let before = disk_lookups();
+        for (asked, other) in [(&plain, &slashed), (&slashed, &plain)] {
+            assert_eq!(candidates(&[other]).preferred_equivalent(asked), None);
+            assert_eq!(
+                candidates(&[&plain, &slashed]).preferred_equivalent(asked),
+                Some(asked.clone())
+            );
+        }
+        // An exact spelling wins over an equivalent one that sorts first.
+        let ending = format!("{plain}/");
+        assert_eq!(
+            candidates(&[&plain, &ending]).preferred_equivalent(&ending),
+            Some(ending.clone())
+        );
+        assert_eq!(disk_lookups(), before);
     }
 
     #[test]

@@ -825,6 +825,7 @@ command = ["pi"]
         &linux["env"],
         &after["env"]["uri"]["tsk"],
         &after["env"]["odd"]["ssh"],
+        &after["env"]["odd"]["host"],
         &after["master"]["token"],
         &after["serve"]["secret"],
     ] {
@@ -849,6 +850,25 @@ command = ["pi"]
         ("s3cret@mac:7788", "mac:7788"),
         ("http://127.0.0.1:7788", "http://127.0.0.1:7788"),
         ("ws://sam:s3cret/x@mac", ENV_PLACEHOLDER),
+        // A `://` inside a query is not the address's own scheme.
+        (
+            "board:7788?token=s3cret&next=https://example.org",
+            "board:7788",
+        ),
+        (
+            "mac:7788/board?token=s3cret&next=https://example.org",
+            "mac:7788/board",
+        ),
+        ("mac#s3cret://x", "mac"),
+        (
+            "http://mac/board?next=https://s3cret.example",
+            "http://mac/board",
+        ),
+        // Not clearly one address: left out whole.
+        ("sam:s3cret://mac", ENV_PLACEHOLDER),
+        ("mac/s3cret=https://example.org", ENV_PLACEHOLDER),
+        ("7s3cret://mac", ENV_PLACEHOLDER),
+        ("mac token=s3cret", ENV_PLACEHOLDER),
     ] {
         let pushed = sanitized_config(&format!("[master]\nurl = \"{url}\"\n")).expect(url);
         let after: toml_edit::DocumentMut = pushed.parse().expect("parses");
@@ -881,6 +901,47 @@ command = ["pi"]
         let pushed = sanitized_config(config).expect(config);
         assert!(!pushed.contains("s3cret"), "{pushed}");
         assert!(pushed.parse::<toml_edit::DocumentMut>().is_ok(), "{pushed}");
+    }
+}
+
+/// A list where one string belongs may be a command line: no word of it is pushed, and neither
+/// is a string that is no value of that setting.
+#[test]
+fn a_wrong_shaped_environment_value_is_left_out_whole() {
+    let command = r#"["sshpass", "-p", "s3cret", "ssh", "sam@box"]"#;
+    for (table, key) in [
+        ("env.box", "ssh"),
+        ("env.box", "tsk"),
+        ("env.box", "host"),
+        ("env.box", "id"),
+        ("master", "ssh"),
+        ("master", "tsk"),
+        ("master", "url"),
+    ] {
+        let mut wrong = vec![command, "[]", "7", "{ a = \"s3cret\" }"];
+        match key {
+            "ssh" => wrong.extend([
+                "\"sshpass -p s3cret ssh sam@box\"",
+                "\"-oProxyCommand=s3cret\"",
+            ]),
+            "host" => wrong.extend(["\"s3cret\"", "\"sam@s3cret\"", "\"Herdr\""]),
+            "id" => wrong.extend(["\"S3cret-s3cret\""]),
+            _ => {}
+        }
+        for value in wrong {
+            let pushed = sanitized_config(&format!("[{table}]\n{key} = {value}\n")).expect(value);
+            assert!(!pushed.contains("s3cret"), "{pushed}");
+            assert!(
+                pushed.contains(&format!("{key} = \"{ENV_PLACEHOLDER}\"")),
+                "{pushed}"
+            );
+        }
+    }
+    let pushed = sanitized_config("[serve]\nallowed_roots = \"s3cret\"\n").expect("parses");
+    assert!(!pushed.contains("s3cret"), "{pushed}");
+    for host in ["herdr", "rex"] {
+        let kept = format!("[env.box]\nhost = \"{host}\"\n");
+        assert!(sanitized_config(&kept).expect("parses").contains(&kept));
     }
 }
 

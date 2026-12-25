@@ -76,6 +76,15 @@ pub enum AgentHost {
 }
 
 impl AgentHost {
+    /// The host a setting names: `herdr` or `rex`, as the store spells them.
+    pub fn parse(name: &str) -> Option<Self> {
+        match name {
+            "herdr" => Some(Self::Herdr),
+            "rex" => Some(Self::Rex),
+            _ => None,
+        }
+    }
+
     /// The host of a record from before the host field (store v6, and the dev formats v7..=v15), from its
     /// `herdr_workspace_id`: Rex dev builds stored a Rex session (`session:…`) or a session
     /// still opening (`rex-pending:…`) there; anything else is a Herdr workspace.
