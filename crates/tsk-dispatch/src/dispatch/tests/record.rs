@@ -397,6 +397,27 @@ fn a_failed_released_launch_never_takes_a_task_someone_moved_back_to_ready() {
     }
 }
 
+/// The done stands, and the task it released waits for a person: nothing launches there yet.
+#[test]
+fn a_released_task_of_another_machine_goes_back_to_ready() {
+    let board = Board::releasing(2);
+    write(&board.dir, |state| {
+        let env = crate::domain::EnvId::parse("devbox-664a1c4a").expect("id");
+        state.register_environment(&env, "devbox").expect("env");
+        state.set_task_env(board.ids[1], Some(env)).expect("send");
+    });
+    let mut host = git_host();
+    let released = board.done(&mut host, |_, _| {});
+    let refused = DispatchError::OtherEnvironment("devbox".into());
+    assert_eq!(
+        released[0].start,
+        ReleasedStart::BackToReady(refused.to_string())
+    );
+    assert_eq!(board.saved(0).status, HumanStatus::Done);
+    assert_eq!(board.saved(1).status, HumanStatus::Ready);
+    assert_eq!((host.creates, host.runs.len()), (0, 0));
+}
+
 /// A slow host is asked after the done saved, so it holds up no other tsk process. Whether the
 /// agent still runs only changes what is reported.
 #[test]

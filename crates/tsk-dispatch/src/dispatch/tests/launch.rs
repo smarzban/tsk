@@ -20,6 +20,7 @@ use super::super::naming::{rename_when_detected, Rename};
 use super::super::system::{AGENT_DETECTION_POLL, AGENT_DETECTION_TIMEOUT};
 use super::super::*;
 use super::kit::*;
+use super::record::elsewhere;
 
 #[test]
 fn every_precondition_refuses_before_host_launch_and_without_mutation() {
@@ -665,6 +666,10 @@ fn refusal_codes_are_stable() {
             "unsafe-state-dir",
         ),
         (DispatchError::NeedsGitProject, "needs-git-project"),
+        (
+            DispatchError::OtherEnvironment("devbox".into()),
+            "other-environment",
+        ),
         (DispatchError::DoneTask, "done-task"),
         (DispatchError::ArchivedTask, "archived-task"),
         (
@@ -689,6 +694,53 @@ fn refusal_codes_are_stable() {
     for (error, code) in cases {
         assert_eq!(error.code(), code);
     }
+}
+
+/// By its own setting or its project's, in a repository that is here too, and also when it ran
+/// here before.
+#[test]
+fn a_task_on_another_machine_never_launches_here() {
+    let (path, profiles) = profiles();
+    let env = crate::domain::EnvId::parse("devbox-664a1c4a").expect("id");
+    let there = TaskScope::Project {
+        path: "tsk-env://devbox-664a1c4a/srv/app".into(),
+    };
+    type Change = fn(&mut DomainState, Uuid, &TaskScope);
+    let sent: Change = |state, id, _| {
+        let env = state.environment_named("devbox").cloned();
+        state.set_task_env(id, env).map(drop).expect("send");
+    };
+    let moved: Change = |state, id, there| {
+        let title = state.get(id).expect("task").title.clone();
+        state
+            .edit(id, &title, None, there.clone(), None)
+            .expect("move");
+    };
+    let ran_here: Change = |state, id, _| {
+        state.record_dispatch(id, elsewhere()).expect("dispatch");
+        let env = state.environment_named("devbox").cloned();
+        state.set_task_env(id, env).map(drop).expect("send");
+    };
+    for (label, change, again) in [
+        ("sent", sent, false),
+        ("moved", moved, false),
+        ("ran here", ran_here, true),
+    ] {
+        let (mut state, id) = task();
+        state.register_environment(&env, "devbox").expect("env");
+        change(&mut state, id, &there);
+        let mut host = FakeHost {
+            git: true,
+            ..FakeHost::default()
+        };
+        let refused = Err(DispatchError::OtherEnvironment("devbox".into()));
+        let ran = run_with_host(&mut state, id, &profiles, again, HostKind::Herdr, &mut host);
+        assert_eq!(ran, refused, "{label}");
+        let checked = check_task_again(&state, id, &profiles, again, HostKind::Rex);
+        assert_eq!(checked.map(drop), refused.map(drop), "{label}");
+        assert_eq!((host.creates, host.runs.len()), (0, 0), "{label}");
+    }
+    fs::remove_dir_all(path).expect("cleanup");
 }
 
 #[test]

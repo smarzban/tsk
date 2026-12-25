@@ -68,6 +68,8 @@ pub enum DispatchError {
     AlreadyLaunching,
     /// A relaunch of a dispatch another host owns: only that host can relaunch it.
     OtherHost(AgentHost),
+    /// The task runs on the environment of this name, where nothing is launched yet.
+    OtherEnvironment(String),
     UnknownAgent(String),
     UnknownBase(String),
     /// No base was given and the repository's default branch (`origin/HEAD`) is unresolved.
@@ -93,6 +95,7 @@ impl DispatchError {
             Self::SoftDeletedTask => "soft-deleted-task",
             Self::AlreadyDispatched(_) | Self::AlreadyLaunching => "already-dispatched",
             Self::OtherHost(_) => "other-host",
+            Self::OtherEnvironment(_) => "other-environment",
             Self::UnknownAgent(_) => "unknown-agent",
             Self::UnknownBase(_) => "unknown-base",
             Self::NoDefaultBase(_) => "no-default-base",
@@ -151,6 +154,10 @@ impl std::fmt::Display for DispatchError {
                 "already being dispatched, wait for that launch to finish"
             ),
             Self::OtherHost(host) => write!(formatter, "{}", other_host(*host, "relaunch it")),
+            Self::OtherEnvironment(name) => write!(
+                formatter,
+                "the task runs on {name}, and tsk cannot launch agents there yet"
+            ),
             Self::UnknownAgent(name) => write!(formatter, "unknown agent {name}"),
             Self::UnknownBase(reason)
             | Self::NoDefaultBase(reason)

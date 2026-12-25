@@ -736,10 +736,15 @@ fn a_task_that_changed_while_its_launch_waited_is_not_launched() {
             .map(drop)
             .expect("assign")
     };
+    let sent: Change = |state, id| {
+        let env = crate::domain::EnvId::parse("devbox-664a1c4a").expect("id");
+        state.register_environment(&env, "devbox").expect("env");
+        state.set_task_env(id, Some(env)).map(drop).expect("send");
+    };
     let blocked: Change = |state, id| state.set_status(id, HumanStatus::Blocked).expect("block");
     let edited: Change = |state, id| state.add_step(id, "a step").map(drop).expect("step");
     // Whether a launch a person asked for, and one a done released, still run.
-    let cases: [(&str, Change, bool, bool); 7] = [
+    let cases: [(&str, Change, bool, bool); 8] = [
         (
             "done",
             |state, id| state.complete(id).expect("done"),
@@ -759,6 +764,7 @@ fn a_task_that_changed_while_its_launch_waited_is_not_launched() {
             false,
         ),
         ("move", moved, false, false),
+        ("send to another machine", sent, false, false),
         ("reassign", reassigned, false, false),
         ("block", blocked, true, false),
         ("edit", edited, true, true),

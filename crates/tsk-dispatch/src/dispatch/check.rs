@@ -188,6 +188,11 @@ fn check_inner(
     if task.status == HumanStatus::Done {
         return Err(DispatchError::DoneTask);
     }
+    // Everything after this creates its worktree and agent on this machine.
+    if let Some(env) = state.env_of(&task) {
+        let name = state.environment_name(&env).to_string();
+        return Err(DispatchError::OtherEnvironment(name));
+    }
     let project = match &task.scope {
         TaskScope::Project { path } => PathBuf::from(path),
         TaskScope::Global => return Err(DispatchError::NeedsGitProject),
