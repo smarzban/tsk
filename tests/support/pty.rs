@@ -317,6 +317,12 @@ impl Session {
         self.tty().write_all(bytes).unwrap();
     }
 
+    /// Read what is there, so a board that repaints meanwhile never waits for its terminal.
+    #[allow(dead_code)]
+    pub fn drain(&mut self) {
+        while self.read_tty(&mut [0; 8192]) > 0 {}
+    }
+
     /// What the child still prints until it exits.
     #[allow(dead_code)]
     pub fn rest(&mut self) -> String {

@@ -179,6 +179,14 @@ impl World {
             .count()
     }
 
+    /// The board on a terminal, outside every host.
+    fn open_board(&self) -> pty::Session {
+        let path = format!("{}:/usr/bin:/bin", self.0.join("bin").display());
+        let root = self.0.join("board");
+        let home = root.join("home");
+        pty::Session::spawn(root, &home, &[], &[("PATH", path.as_ref())], 30, 100)
+    }
+
     fn off(&self) {
         std::fs::rename(self.0.join("box"), self.0.join("off")).expect("off");
     }
@@ -194,6 +202,14 @@ fn eventually(what: &str, mut done: impl FnMut() -> bool) {
         assert!(asked.elapsed() < WAIT, "never: {what}");
         std::thread::sleep(Duration::from_millis(10));
     }
+}
+
+/// [`eventually`], while `board` goes on painting.
+fn shown(board: &mut pty::Session, what: &str, mut done: impl FnMut() -> bool) {
+    eventually(what, || {
+        board.drain();
+        done()
+    });
 }
 
 fn stderr(output: &Output) -> String {
@@ -659,16 +675,7 @@ fn the_board_releases_a_task_there_and_undoes_it_in_one_step() {
         "box",
         "echo >\"$HOME/reached\"\nwhile [ ! -e \"$HOME/go\" ]; do sleep 0.02; done\n",
     );
-    let path = format!("{}:/usr/bin:/bin", world.0.join("bin").display());
-    let home = world.0.join("board/home");
-    let mut board = pty::Session::spawn(
-        world.0.join("board"),
-        &home,
-        &[],
-        &[("PATH", path.as_ref())],
-        30,
-        100,
-    );
+    let mut board = world.open_board();
     board.output_until("Quartz");
     board.send(b"/Quartz\r");
     board.output_until(" · /Quartz");
@@ -684,13 +691,53 @@ fn the_board_releases_a_task_there_and_undoes_it_in_one_step() {
     );
     assert_eq!(state.undo_len(), 1);
     std::fs::write(world.there("home/go"), "").expect("go");
-    eventually("the launch lands", || {
+    shown(&mut board, "the launch lands", || {
         world.board_task(2).dispatch.is_some()
     });
     assert_eq!(world.record(2).env, Some(env));
     board.send(b"\x15");
-    eventually("undone", || status(1) != HumanStatus::Done);
+    shown(&mut board, "undone", || status(1) != HumanStatus::Done);
     assert_eq!(status(2), HumanStatus::Ready);
     assert!(world.board_task(2).dispatch.is_some(), "the agent goes on");
     assert_eq!(world.starts().len(), 1);
+}
+
+/// The same task from the board: its base from the branches there, its agent, and its cleanup.
+#[test]
+fn the_board_sets_a_base_starts_and_cleans_up_a_task_there() {
+    let (world, _) = World::with_atlas_there();
+    let atlas = world.there("code/atlas");
+    let atlas = atlas.to_str().expect("utf-8");
+    world.git_there(&["-C", atlas, "branch", "release"]);
+    world.add_there("Quartz");
+    let mut board = world.open_board();
+    board.output_until("projects");
+    board.send(b"3");
+    board.output_until("PROJECT");
+    board.send(b"j\r");
+    board.output_until("Quartz");
+    board.send(b":");
+    board.output_until("command");
+    board.send(b"set base\r");
+    board.output_until("release");
+    board.send(b"rel\r");
+    shown(&mut board, "the base is saved", || {
+        world.board_task(1).base.as_deref() == Some("release")
+    });
+
+    board.send(b"\x13");
+    shown(&mut board, "the agent starts", || {
+        world.board_task(1).dispatch.is_some()
+    });
+    let record = world.record(1);
+    assert_eq!(record.base.as_deref(), Some("release"));
+    assert_eq!(world.starts().len(), 1);
+
+    board.send(b"\x04");
+    board.output_until("Merged into release");
+    board.send(b"y");
+    shown(&mut board, "it is cleaned up", || world.record(1).cleaned);
+    assert_eq!(world.board_task(1).status, HumanStatus::Done);
+    assert!(!Path::new(&record.worktree).exists());
+    assert!(world.branches_there() == ["release"], "merged, so it went");
 }
