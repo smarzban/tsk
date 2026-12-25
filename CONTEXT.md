@@ -92,6 +92,11 @@ this file names things.
 - **mirror**: a linked machine's copy of the tasks that run on it and what they wait on, read
   while the board is out of reach. Each has a **revision**, the order the board made them in.
 - **outbox**: the changes made on a linked machine that the board has not confirmed, in order.
+- **master**: the machine that has the board, as seen from one that only shows it. A linked
+  machine reaches it over the link its hub holds, any other over ssh with `[master]`.
+- **hub**, **bridge**: `tsk env hub` and `tsk env bridge`, one program under two names. It runs on
+  the master and holds a link to every environment. Bridge is the name for a master that comes and
+  goes, like a laptop.
 - **launch request**: one dispatch the board asks of a linked machine, under an operation id that
   both sides keep until the board has the record. It launches once, even when its answer is lost.
 - **feedback**: a reply in a review round. A send-back sends the unsent feedback and the

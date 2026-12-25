@@ -20,7 +20,7 @@ use super::remote::{
     NOT_DRAINED, PING, PRIMARY,
 };
 use super::remote_board::serve::{tell_changed, LOOK_EVERY};
-use super::{own_id, Board, EnvError, Linked};
+use super::{own_id, Board, EnvError, Linked, Target};
 use crate::domain::EnvId;
 use crate::environments::{with_hub_lock, Primary};
 use crate::spool::Drained;
@@ -166,7 +166,7 @@ pub fn hub(
 
 /// One machine a hub holds a link to.
 struct Held<'scope> {
-    target: (String, Result<Linked, EnvError>),
+    target: Target,
     line: Arc<Line>,
     /// `None` when the board does not know how to reach it: nothing to try before that changes.
     thread: Option<ScopedJoinHandle<'scope, ()>>,

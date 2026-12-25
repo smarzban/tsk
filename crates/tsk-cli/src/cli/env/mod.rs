@@ -215,6 +215,9 @@ pub(crate) struct Linked {
     pub(crate) settings: EnvironmentSettings,
 }
 
+/// The name of a linked environment, and how it is reached or why it cannot be.
+type Target = (String, Result<Linked, EnvError>);
+
 /// The board's side: its store and what its `config.toml` says about other machines.
 pub(crate) struct Board {
     pub(crate) state_dir: PathBuf,
@@ -301,7 +304,7 @@ impl Board {
     }
 
     /// [`Self::all_linked`], by the machine's id.
-    fn links(&self) -> Vec<(EnvId, (String, Result<Linked, EnvError>))> {
+    fn links(&self) -> Vec<(EnvId, Target)> {
         let records = self.domain.environments().iter();
         records
             .map(|(id, record)| {
@@ -311,7 +314,7 @@ impl Board {
             .collect()
     }
 
-    fn all_linked(&self) -> Vec<(String, Result<Linked, EnvError>)> {
+    fn all_linked(&self) -> Vec<Target> {
         let mut all: Vec<_> = self
             .domain
             .environments()
