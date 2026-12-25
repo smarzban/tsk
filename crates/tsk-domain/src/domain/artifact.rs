@@ -1191,6 +1191,17 @@ mod tests {
         let artifacts = &state.get(id).expect("task").artifacts;
         let envs: Vec<_> = artifacts.iter().map(|one| one.env.clone()).collect();
         assert_eq!(envs, [Some(there.clone()), Some(there.clone()), None]);
+        // On this machine only this one's rules count, whichever way it is added.
+        let (ours, theirs) = if cfg!(windows) {
+            (r"C:\work\shot.png", "/srv/shot.png")
+        } else {
+            ("/srv/shot.png", r"C:\work\shot.png")
+        };
+        assert_eq!(state.add_artifact(id, ours, None, 0, "you"), Ok(true));
+        assert_eq!(
+            state.add_artifact(id, theirs, None, 0, "you"),
+            Err(DomainError::Artifact(ArtifactError::Invalid))
+        );
         for target in [
             "shot.png",
             "~/shot.png",
