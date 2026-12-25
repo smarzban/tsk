@@ -912,6 +912,28 @@ fn what_a_cut_off_launch_left_there_is_settled_before_an_agent_starts_here() {
     }
 }
 
+/// The task is in another project since. What its launch left is not that project's, so it is
+/// named and nothing about it is recorded or removed.
+#[test]
+fn what_a_cut_off_launch_left_in_another_project_there_is_only_named() {
+    let world = World::with_mapper_on_both();
+    world.ok(&["edit", "T1", "--env", "box"]);
+    world.on_event("worktree", &KILL.replace("$KILLED", "worktree"));
+    world.refused(&["dispatch", "T1"], "unreachable");
+    world.add_there("In Atlas");
+    let atlas = world.board_task(2).scope;
+    let id = world.board_task(1).id;
+    world.change("board", |state| {
+        state.edit(id, "Ship it", None, atlas, None).expect("move")
+    });
+    let refused = world.refused(&["clean", "T1"], "host-failed");
+    assert!(refused.contains("the task's project then"), "{refused}");
+    let worktree = world.there("state/worktrees/mapper/tsk-t1-ship-it");
+    assert!(refused.contains(worktree.to_str().expect("utf-8")));
+    assert!(worktree.exists());
+    assert_eq!(world.board_task(1).dispatch, None);
+}
+
 /// The machine there belongs to another board since. Nothing this one asks is done.
 #[test]
 fn a_machine_linked_to_another_board_does_nothing_for_this_one() {

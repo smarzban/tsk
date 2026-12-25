@@ -519,6 +519,7 @@ mod served {
     use super::super::kit::{git_ok, one_commit_repo};
     use super::*;
     use crate::dispatch::claim::{LaunchClaim, LaunchNote, LaunchStage};
+    use crate::dispatch::launch::{Created, LaunchUndo};
 
     struct Rig {
         root: PathBuf,
@@ -626,6 +627,40 @@ mod served {
             call("ack-launch", self.query(operation));
             assert_eq!((self.starts(), self.noted()), (1, None));
             serde_json::from_value(launched["record"].clone()).expect("record")
+        }
+
+        /// A launch for `operation` that was cut off at `stage`, with its worktree made.
+        fn cut_off(
+            &self,
+            operation: Uuid,
+            stage: LaunchStage,
+            undo: Option<LaunchUndo>,
+        ) -> PathBuf {
+            let (worktree, branch) = (self.root.join("worktrees/repo/tsk-t1"), "tsk/t1");
+            let at = worktree.to_str().expect("utf-8");
+            git_ok(&self.repo, &["worktree", "add", "-q", "-b", branch, at]);
+            let (claim, _) = LaunchClaim::take(&self.root, self.task.id).expect("claim");
+            let note = LaunchNote {
+                stage,
+                project: self.repo.clone(),
+                replaces: None,
+                record: Dispatch {
+                    worktree: at.into(),
+                    branch: branch.into(),
+                    base_commit: Some(git_ok(&self.repo, &["rev-parse", "main"])),
+                    session: String::new(),
+                    env: Some(self.env.clone()),
+                    operation_id: Some(operation),
+                    ..elsewhere()
+                },
+                agent: "t1-implementer".into(),
+                launcher: String::new(),
+                naming: None,
+                tabs_before: None,
+                undo,
+            };
+            claim.note(&note).expect("note");
+            worktree
         }
 
         fn starts(&self) -> usize {
@@ -872,34 +907,8 @@ mod served {
     fn a_worktree_without_an_agent_is_found_until_it_is_on_record() {
         let rig = Rig::new("orphan");
         let operation = Uuid::new_v4();
-        let worktree = rig.root.join("worktrees/repo/tsk-t1-task-1");
+        let worktree = rig.cut_off(operation, LaunchStage::Creating, None);
         let at = worktree.to_str().expect("utf-8");
-        git_ok(
-            &rig.repo,
-            &["worktree", "add", "-q", "-b", "tsk/t1-task-1", at],
-        );
-        let (claim, _) = LaunchClaim::take(&rig.root, rig.task.id).expect("claim");
-        claim
-            .note(&LaunchNote {
-                stage: LaunchStage::Creating,
-                project: rig.repo.clone(),
-                replaces: None,
-                record: Dispatch {
-                    worktree: at.into(),
-                    branch: "tsk/t1-task-1".into(),
-                    session: String::new(),
-                    env: Some(rig.env.clone()),
-                    operation_id: Some(operation),
-                    ..elsewhere()
-                },
-                agent: "t1-implementer".into(),
-                launcher: String::new(),
-                naming: None,
-                tabs_before: None,
-                undo: None,
-            })
-            .expect("note");
-        drop(claim);
         for _ in 0..2 {
             let found = rig.ask_next("lookup-launch", rig.query(operation));
             let record = &found["worktree"]["record"];
@@ -916,6 +925,27 @@ mod served {
         rig.ask_next("ack-launch", rig.query(operation));
         assert_eq!((rig.noted(), rig.starts()), (None, 0));
         assert!(worktree.exists(), "the board's to clean up now");
+    }
+
+    /// The launch went on in the worktree of one that was cut off before it, and was cut off too.
+    /// It made only the workspace, yet nothing has the worktree on record.
+    #[test]
+    fn a_worktree_two_cut_off_launches_shared_is_taken_back_whole() {
+        let rig = Rig::new("shared");
+        let operation = Uuid::new_v4();
+        let undo = LaunchUndo {
+            project: rig.repo.clone(),
+            created: Created::Workspace,
+            resumed: true,
+        };
+        let worktree = rig.cut_off(operation, LaunchStage::Created, Some(undo));
+        assert_eq!(
+            rig.ask_next("undo-launch", rig.query(operation)),
+            Value::Null
+        );
+        assert!(!worktree.exists());
+        assert_eq!(git_ok(&rig.repo, &["branch", "--list", "tsk/*"]), "");
+        assert_eq!((rig.noted(), rig.starts()), (None, 0));
     }
 
     /// A word about a request the board gave up arrives while the answer to a later one is lost.

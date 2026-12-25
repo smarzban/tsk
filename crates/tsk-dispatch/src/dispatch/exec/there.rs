@@ -124,8 +124,23 @@ fn settle_here(
     note: LaunchNote,
     host: &mut impl DispatchHost,
 ) -> Result<Reconciled, DispatchError> {
-    // The repository went, and its worktrees with it. Git could never say so.
+    // Without its repository git can say nothing of the worktree, which is outside it and may be
+    // there still. Only the terminal host knows whether an agent could be.
     if !note.project.exists() {
+        if note.stage == LaunchStage::Launching {
+            if here.agent_host() != Some(note.record.host) {
+                return Err(DispatchError::OtherHost(note.record.host));
+            }
+            let open = host.launched_session(&note).map_err(DispatchError::Host)?;
+            if let Some(session) = open {
+                return Err(DispatchError::Host(format!(
+                    "an interrupted launch may have started its agent in {}, whose repository is \
+                     gone; close {} {session} first",
+                    note.record.worktree,
+                    AgentHost::noun_of(&session)
+                )));
+            }
+        }
         claim.settled();
         return Ok(Reconciled::Launch(None));
     }
