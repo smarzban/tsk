@@ -187,12 +187,13 @@ impl World {
         pty::Session::spawn(root, &home, &[], &[("PATH", path.as_ref())], 30, 100)
     }
 
+    /// Nobody reaches the machine there, though what runs on it goes on.
     fn off(&self) {
-        std::fs::rename(self.0.join("box"), self.0.join("off")).expect("off");
+        std::fs::write(self.0.join("box-is-off"), "").expect("off");
     }
 
     fn back(&self) {
-        std::fs::rename(self.0.join("off"), self.0.join("box")).expect("back");
+        std::fs::remove_file(self.0.join("box-is-off")).expect("back");
     }
 }
 

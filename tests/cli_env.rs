@@ -255,7 +255,7 @@ for word in "$@"; do printf '%s\n' "$word"; done >"$root/ssh-words"
 while [ "$1" != -- ]; do shift; done
 machine=$2
 shift 2
-if [ ! -d "$root/$machine" ]; then
+if [ ! -d "$root/$machine" ] || [ -e "$root/$machine-is-off" ]; then
   echo "ssh: Could not resolve hostname $machine" >&2
   exit 255
 fi
