@@ -481,49 +481,57 @@ fn clean_table(item: &mut Item, keys: &[&str]) {
     for (key, item) in table.iter_mut() {
         let cleaned = keys
             .contains(&key.get())
-            .then(|| item.as_value().and_then(clean_value))
+            .then(|| {
+                item.as_value()
+                    .and_then(|value| clean_value(key.get(), value))
+            })
             .flatten();
         *item = toml_edit::value(cleaned.unwrap_or_else(|| ENV_PLACEHOLDER.into()));
     }
 }
 
-/// A string, or a list of strings, without credentials; `None` for any other shape.
-fn clean_value(value: &Value) -> Option<Value> {
+/// The value of `key`, a string or a list of strings, without credentials; `None` for any
+/// other shape.
+fn clean_value(key: &str, value: &Value) -> Option<Value> {
     match value {
-        Value::String(text) => Some(clean_text(text.value()).into()),
+        Value::String(text) => Some(clean_text(key, text.value()).into()),
         Value::Array(values) => values
             .iter()
-            .map(|value| value.as_str().map(clean_text))
+            .map(|value| value.as_str().map(|text| clean_text(key, text)))
             .collect::<Option<toml_edit::Array>>()
             .map(Value::from),
         _ => None,
     }
 }
 
-/// `text` without the credentials a URL or an ssh destination can carry: the user part as
-/// [`without_credentials`] removes it, a URL's query and fragment, and a password in
-/// `user:password@host`. Text whose credentials cannot be told apart is replaced whole.
-fn clean_text(text: &str) -> String {
-    let stripped = without_credentials(text);
-    let text = stripped.as_deref().unwrap_or(text);
-    let Some((_, rest)) = text.split_once("://") else {
-        return match text.rsplit_once('@') {
-            Some((user, host)) => match user.split_once(':') {
-                Some((user, _)) => format!("{user}@{host}"),
-                None => text.to_string(),
-            },
-            None => text.to_string(),
-        };
+/// `text` without the credentials the setting `key` can carry. Only an address has any: `url`
+/// loses its whole user part, which may be a bare token, and `ssh` only a password, since its
+/// user name is where to log in. Both lose a query and a fragment. An address whose
+/// credentials cannot be told apart is replaced whole; every other setting is kept as it is.
+fn clean_text(key: &str, text: &str) -> String {
+    if !matches!(key, "url" | "ssh") {
+        return text.to_string();
+    }
+    let (scheme, rest) = match text.split_once("://") {
+        Some((scheme, rest)) => (format!("{scheme}://"), rest),
+        None => (String::new(), text),
     };
+    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let (authority, after) = rest.split_at(authority_end);
     // An `@` past the authority may end a password that itself holds a `/`, `?` or `#`.
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    if rest[authority.len()..].contains('@') {
+    if after.contains('@') {
         return ENV_PLACEHOLDER.to_string();
     }
-    text.split(['?', '#'])
-        .next()
-        .unwrap_or_default()
-        .to_string()
+    let authority = match authority.rsplit_once('@') {
+        Some((_, host)) if key == "url" => host.to_string(),
+        Some((user, host)) => {
+            let user = user.split(':').next().unwrap_or_default();
+            format!("{user}@{host}")
+        }
+        None => authority.to_string(),
+    };
+    let path = after.split(['?', '#']).next().unwrap_or_default();
+    format!("{scheme}{authority}{path}")
 }
 
 /// `table` built again from its keys and values alone. TOML allows a comment beside any of

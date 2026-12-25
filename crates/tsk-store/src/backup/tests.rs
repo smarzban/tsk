@@ -842,6 +842,32 @@ command = ["pi"]
     assert_eq!(roots.len(), 2);
     assert!(crate::agents::AgentProfiles::parse_for_tests(&pushed));
 
+    // A bare user name is a token in a URL of any scheme, and an `@` in a path is only an `@`.
+    for (url, left) in [
+        ("wss://s3cret@mac/board", "wss://mac/board"),
+        ("s3cret@mac:7788", "mac:7788"),
+        ("http://127.0.0.1:7788", "http://127.0.0.1:7788"),
+        ("ws://sam:s3cret/x@mac", ENV_PLACEHOLDER),
+    ] {
+        let pushed = sanitized_config(&format!("[master]\nurl = \"{url}\"\n")).expect(url);
+        let after: toml_edit::DocumentMut = pushed.parse().expect("parses");
+        assert_eq!(after["master"]["url"].as_str(), Some(left), "{url}");
+    }
+    let paths =
+        "[env.win]\ntsk = 'C:\\tools\\tsk@0.16\\tsk.exe'\n[serve]\nallowed_roots = ['D:\\a@b#c']\n";
+    let after: toml_edit::DocumentMut = sanitized_config(paths)
+        .expect("parses")
+        .parse()
+        .expect("pushed config parses");
+    assert_eq!(
+        after["env"]["win"]["tsk"].as_str(),
+        Some(r"C:\tools\tsk@0.16\tsk.exe")
+    );
+    assert_eq!(
+        after["serve"]["allowed_roots"][0].as_str(),
+        Some(r"D:\a@b#c")
+    );
+
     // Every other shape TOML allows for the same tables.
     for config in [
         "env = \"s3cret\"\nmaster = \"s3cret\"\nserve = [\"s3cret\"]\n",
