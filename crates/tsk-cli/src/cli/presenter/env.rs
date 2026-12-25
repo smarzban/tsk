@@ -416,9 +416,9 @@ pub fn env_help() -> CliOutput {
                     ),
                     (
                         "sync",
-                        "bring in what waits on one machine, or on every one",
+                        "bring in the changes waiting on one machine, or on every one",
                     ),
-                    ("hub", "hold a link open to every machine until stopped"),
+                    ("hub", "hold a link open to every machine until stopped, so tsk there works on this board"),
                     ("serve", "answer a board; it runs this over ssh itself"),
                 ],
             ),

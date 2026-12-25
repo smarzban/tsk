@@ -548,3 +548,89 @@ impl Overlay {
         write.hands_back.then_some(task.status)
     }
 }
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::os::unix::net::UnixStream;
+
+    use super::*;
+    use crate::transport::Streams;
+
+    struct Echo;
+
+    impl Handler for Echo {
+        fn request(&self, _: &Peer, _: &str, params: Value) -> Result<Value, RpcError> {
+            Ok(params)
+        }
+    }
+
+    /// Two connected sides, each answering with its own handler.
+    fn pair(one: impl Handler, other: impl Handler) -> (Connection, Connection) {
+        let (a, b) = UnixStream::pair().expect("pair");
+        let hello = Hello::new(EnvId::parse("box-11111111").expect("id"), &[]);
+        let open = |socket, handler: Box<dyn FnOnce(Streams) -> Connection + Send>| {
+            handler(Streams::unix(socket).expect("streams"))
+        };
+        let (first, second) = (hello.clone(), hello);
+        std::thread::scope(|scope| {
+            let other = scope.spawn(move || {
+                let side = move |streams| connect(streams, &second, None, other, OPEN_TIMEOUT);
+                open(b, Box::new(|streams| side(streams).expect("connect")))
+            });
+            let side = move |streams| connect(streams, &first, None, one, OPEN_TIMEOUT);
+            let one = open(a, Box::new(|streams| side(streams).expect("connect")));
+            (one, other.join().expect("other side"))
+        })
+    }
+
+    /// A laptop that went to sleep leaves its connection standing, and every command here would
+    /// wait for it.
+    #[test]
+    fn a_board_that_went_quiet_is_out_of_reach_at_once() {
+        let (to_board, _board) = pair(RefuseAll, Echo);
+        let heard = Heard::now();
+        let side = LocalSide {
+            board: to_board.peer().clone(),
+            heard: heard.clone(),
+        };
+        let (line, _server) = pair(RefuseAll, side);
+        let ask = |method: &str| line.call(method, json!("x"), OPEN_TIMEOUT);
+        assert_eq!(ask(RELAY), Ok(json!("x")));
+        assert_eq!(ask(PING), Ok(Value::Null));
+
+        let long_ago = Instant::now().checked_sub(QUIET + Duration::from_secs(1));
+        *heard.0.lock().expect("lock") = long_ago.expect("a machine up for a minute");
+        for method in [RELAY, PING] {
+            assert!(
+                matches!(ask(method), Err(CallError::Refused(error)) if error.code == "primary-unreachable"),
+                "{method}"
+            );
+        }
+        heard.again();
+        assert_eq!(ask(RELAY), Ok(json!("x")));
+    }
+
+    #[test]
+    fn a_receipt_says_that_it_is_queued_in_the_shape_it_has() {
+        let receipt = |stdout: &str, json| {
+            let output = CliOutput {
+                stdout: stdout.into(),
+                ..crate::cli::presenter::quiet()
+            };
+            mark_queued(output, json).stdout
+        };
+        assert_eq!(
+            receipt("{\"number\":1}\n", true),
+            "{\"number\":1,\"queued\":true}\n"
+        );
+        assert_eq!(receipt("{}\n", true), "{\"queued\":true}\n");
+        assert_eq!(
+            receipt("[{},{}]\n", true),
+            "[{\"queued\":true},{\"queued\":true}]\n"
+        );
+        assert_eq!(
+            receipt("replied T1\n", false),
+            "replied T1\nqueued until the board is back in reach\n"
+        );
+    }
+}

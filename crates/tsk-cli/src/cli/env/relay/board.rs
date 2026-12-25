@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 
+use super::gate::{self, Verdict};
 use super::{relayed_actor, RelayAnswer, RelayCall, RELAY};
 use crate::cli::context::{InvocationContext, Outcome};
 use crate::cli::env::remote::{ask, Outbox, OutboxAfter, CALL_TIMEOUT, MIRROR, OUTBOX, PRIMARY};
@@ -50,6 +51,10 @@ impl BoardSide {
             .get(&self.env)
             .filter(|record| record.link == Some(call.link))
             .ok_or_else(stale)?;
+        // Without its number a change that is sent again would apply again.
+        if call.seq.is_none() && matches!(gate::check(&call.command.args), Verdict::Write(_)) {
+            return Err(RpcError::new("invalid-params", "a change needs its number"));
+        }
         let owner = owner_name(&self.state_dir);
         let actor = relayed_actor(
             &call.command.actor,
@@ -167,7 +172,16 @@ pub(in crate::cli::env) fn apply_waiting(
             })?;
         if !answer.counted {
             // The ones after it must wait for it.
-            return Err(EnvError::Store(answer.stderr.trim_end().to_string()));
+            let reason = answer.stderr.trim_end().to_string();
+            return Err(if answer.code == 3 {
+                EnvError::Store(reason)
+            } else {
+                // Made by a tsk that allows more than this one.
+                EnvError::refused(
+                    "unsupported-outbox",
+                    format!("{name}: {reason}; update tsk here"),
+                )
+            });
         }
         if answer.repeated {
             continue;

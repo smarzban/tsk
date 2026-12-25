@@ -183,6 +183,10 @@ pub fn with_send_lock<T>(state_dir: &Path, body: impl FnOnce() -> T) -> io::Resu
 
 /// What `state_dir` holds, `None` when it belongs to no board.
 pub fn read_spool(state_dir: &Path) -> io::Result<Option<Spool>> {
+    // Without a marker it may be any directory, and taking the lock would make it a private one.
+    if read_primary(state_dir)?.is_none() {
+        return Ok(None);
+    }
     with_spool_lock(state_dir, || Spool::read(state_dir))
 }
 
@@ -388,6 +392,8 @@ mod tests {
     fn a_change_waits_until_it_is_answered_and_shows_until_the_mirror_has_it() {
         let dir = Dir::new();
         assert_eq!(read_spool(&dir.0).expect("read"), None);
+        assert_eq!(read_spool(&dir.0.join("nowhere")).expect("read"), None);
+        assert_eq!(fs::read_dir(&dir.0).expect("dir").count(), 0);
         let link = dir.link().link;
         assert!(dir.mirror(link, 0));
         for (seq, text) in [(1, "a\nb"), (2, "two"), (3, "three")] {

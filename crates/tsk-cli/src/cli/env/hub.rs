@@ -159,8 +159,12 @@ fn hold(
         // Taken before the store is read: a save between the two shows as a change next time.
         let now = board.store.state_signature();
         if now != copied {
-            mirror.send(board, linked, &connection)?;
-            copied = now;
+            match mirror.send(board, linked, &connection) {
+                Ok(()) => copied = now,
+                // One that cannot be read right now is tried again. The link is no worse for it.
+                Err(EnvError::Store(_)) => {}
+                Err(error) => return Err(error),
+            }
         }
         if asked.elapsed() >= PING_EVERY {
             ask::<Value>(&connection, &linked.name, PING, (), CALL_TIMEOUT)?;

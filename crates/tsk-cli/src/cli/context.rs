@@ -266,3 +266,77 @@ impl InvocationContext {
         ArtifactDraft::on(self.env_id.as_ref(), target, label)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::*;
+
+    #[test]
+    fn a_relayed_change_and_its_count_are_one_save() {
+        static SEQ: AtomicUsize = AtomicUsize::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "tsk-cli-context-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = TaskStore::new(&dir);
+        let env = EnvId::parse("devbox-664a1c4a").expect("id");
+        let link = uuid::Uuid::new_v4();
+        store
+            .locked_transition(|state| {
+                state.register_environment(&env, "devbox").expect("name");
+                state.begin_link(&env, link);
+                Ok(())
+            })
+            .expect("save");
+        let relayed = |link, seq| {
+            let actor = "claude".to_string();
+            let mut context =
+                InvocationContext::relayed(env.clone(), actor, Vec::new(), dir.clone());
+            let env = env.clone();
+            context.op_id = Some(OperationId { env, link, seq });
+            context
+        };
+        let hide = |context: &InvocationContext, name: &str| {
+            context.transition(&store, |state| Ok(((), state.hide_assignee(name))))
+        };
+        let on_disk = || {
+            let state = store.load().expect("load");
+            (
+                state.hidden_assignees().len(),
+                state.environments()[&env].applied_seq,
+            )
+        };
+
+        let saves = store.durable_saves();
+        let context = relayed(link, 1);
+        store.fail_next_save();
+        hide(&context, "dana").expect_err("the save fails");
+        assert_eq!(context.outcome(), Outcome::Unsaved);
+        assert_eq!(on_disk(), (0, 0), "neither without the other");
+        hide(&context, "dana").expect("again");
+        assert_eq!(context.outcome(), Outcome::Saved);
+        assert_eq!((on_disk(), store.durable_saves() - saves), ((1, 1), 1));
+
+        let context = relayed(link, 1);
+        hide(&context, "sam").expect_err("applied before");
+        assert_eq!(context.outcome(), Outcome::Repeated);
+        let context = relayed(uuid::Uuid::new_v4(), 2);
+        hide(&context, "sam").expect_err("another link");
+        assert_eq!(context.outcome(), Outcome::OtherLink);
+        assert_eq!(on_disk(), (1, 1));
+
+        // One that is refused is dealt with, and leaves nothing of itself behind.
+        let context = relayed(link, 2);
+        let refused = context.transition(&store, |state| {
+            state.hide_assignee("half done");
+            Ok(("refused", false))
+        });
+        assert_eq!(refused, Ok("refused"));
+        assert_eq!((context.outcome(), on_disk()), (Outcome::Saved, (1, 2)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

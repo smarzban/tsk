@@ -72,10 +72,10 @@ Do not add `crates/*/tests/` directories (`tests/cli_discovery.rs` keeps root ta
 | `src/open.rs` | the shell-free system opener for artifacts, behind the `Opener` seam in `SessionEnv` so tests never launch a browser |
 | `src/guides.rs`, `src/announcements.rs`, `src/announcements/catalog.toml` | seeded notice tasks (kept in root so only full board open seeds them, and `parity-pty-smoke.py` reads them directly) |
 | `crates/tsk-domain/src/` | pure core: `domain/` (`after`, `artifact`, `block`, `due`, `env`, `events`, `import`, `index`, `task`, `thread`, `time_serde`, `undo`), `scope`, `context`, `text` (escaping, width, base64), `wrap` (the one wrap engine), `age`, `activity`, `queue` |
-| `crates/tsk-store/src/` | `store` (`tsk.json` format, migrations, trash), `fsperm`, `process`, `delivery`, `backup/`, `agents` (`config.toml` profiles), `environments` (`[env.<name>]` edits, `primary.json`), `update` (release check), `net` (shared HTTPS/PowerShell helpers), `worker_hub` |
+| `crates/tsk-store/src/` | `store` (`tsk.json` format, migrations, trash), `fsperm`, `process`, `delivery`, `backup/`, `agents` (`config.toml` profiles), `environments` (`[env.<name>]` edits, `primary.json`), `spool` (a linked machine's `mirror.json` and `outbox.jsonl`), `update` (release check), `net` (shared HTTPS/PowerShell helpers), `worker_hub` |
 | `crates/tsk-transport/src/` | the link to tsk on another machine: `frame` (JSON lines), `message` (hello, requests), `connection` (both ways at once), `child`, `ssh` (the one command line) |
 | `crates/tsk-dispatch/src/` | `dispatch.rs` + `dispatch/` (host seam, `claim`, launch, `record`, launcher, naming, cleanup, `pr`, `review`, `rex`, `batch`, `released`, `reply`, `route`, `system/`), `git_base` |
-| `crates/tsk-cli/src/` | `cli/` (headless verbs, `env/` for other machines, `parser`, `router`, `presenter/`), `setup.rs` + `setup/` (`tsk setup herdr`, `tsk setup rex`, `rex.lua`), `setup_agent/` (skill install for `tsk-cli` and `tsk-coordinator`) |
+| `crates/tsk-cli/src/` | `cli/` (headless verbs, `context` for who runs one and where, `env/` for other machines with `env/relay/` for commands given on them, `parser`, `router`, `presenter/`), `setup.rs` + `setup/` (`tsk setup herdr`, `tsk setup rex`, `rex.lua`), `setup_agent/` (skill install for `tsk-cli` and `tsk-coordinator`) |
 | `crates/tsk-tui-ui/src/` | `ui/` (`input/`, `mouse`, `render/`, `edit` re-exporting `tsk_domain::wrap`, `markdown`, `tier`, `board/` with `model/`, `apply/`, `draw/`, cards, commands, selector), `capture`, `save_recovery` |
 | `scripts/open-board.sh`, `scripts/open-capture.sh`, `scripts/*.ps1` | Herdr launchers for a source checkout's `herdr plugin link .`; `tsk setup herdr` registers the native flags instead |
 | `scripts/release.py`, `.github/workflows/release.yml`, `packaging/` | native packaging |
@@ -359,6 +359,22 @@ migration or design work they imply. What the behaviour *is* lives in the docs
   a copy from before the connection may be minutes old. Connect before taking that lock.
 - `primary.json` names its link by a UUID, and only the end of that very link removes it. A late
   unlink must not free a machine that was linked again.
+- A verb reads who runs it, from where and on which board from its `InvocationContext`, never
+  from the process. A command from a linked machine runs with one of its own.
+- `env/relay/gate.rs` lists what a linked machine may ask of the board and refuses the rest. It
+  is asked inside `run_in` for every context with an `env_id`, on what the verb's own parser
+  read. A verb or flag added to the CLI stays refused until it is listed: whoever controls that
+  machine must not get to run anything, or prompt an agent, on the board's.
+- A relayed change is never recorded as the owner's (`relayed_actor`): their replies are delivered
+  to agents as theirs.
+- A linked machine writes a change to `outbox.jsonl` before it sends it, and sends its oldest
+  first (`with_send_lock`). The board counts it (`EnvRecord.link` and `applied_seq`) in the save
+  that applies it, refusals too. That pair is what makes a change apply once when its answer is
+  lost: never send past an unanswered change, never count in a save of its own.
+- Outbox numbers only grow, also when a link is replaced: the board starts a new link's count at
+  zero, and a link that could not be made is taken back to the one before.
+- With `primary.json` or `TSK_ENDPOINT` present, no command opens a store on this machine
+  (`relay::client::endpoint`). The copy of the board is worked on in memory only.
 - Archive is a flag, never a move: archived tasks and projects stay in `tsk.json`.
 - A save drops a local task the disk no longer has only when it is unchanged here and was
   numbered there (`drop_tasks_trashed_elsewhere`): another process moved it to trash. Unsaved

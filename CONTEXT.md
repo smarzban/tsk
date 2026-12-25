@@ -86,6 +86,12 @@ this file names things.
 - **environment**: a machine with its own tsk, known to the board by a stable id. A task,
   dispatch, or file artifact that names none belongs to the board's own machine.
 - **checkout**: where a project is on one other environment: an absolute path there.
+- **linked machine**: an environment as seen from itself: its `primary.json` names the board its
+  tasks are on, and `tsk` there works on that board.
+- **relay**: running a command given on a linked machine on the board, over the link a hub holds.
+- **mirror**: a linked machine's copy of the tasks that run on it and what they wait on, read
+  while the board is out of reach.
+- **outbox**: the changes made on a linked machine that the board has not confirmed, in order.
 - **feedback**: a reply in a review round. A send-back sends the unsent feedback and the
   failed checks to the running agent.
 - **paper trail**: a task's history, newest first: who did what and when, including its
