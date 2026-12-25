@@ -52,6 +52,17 @@ fn meanwhile(board: &mut Session, what: &str, done: impl Fn() -> bool) {
     });
 }
 
+/// What `board` paints while nobody touches it.
+fn quiet_for(board: &mut Session, time: Duration) -> String {
+    let asked = std::time::Instant::now();
+    let mut painted = String::new();
+    while asked.elapsed() < time {
+        painted += &board.painted();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    painted
+}
+
 fn ends_well(mut board: Session) {
     board.send(CTRL_C);
     let ended = board.wait_exit(Duration::from_secs(20));
@@ -108,6 +119,10 @@ fn a_linked_machine_shows_and_changes_the_board_through_its_link() {
     };
     assert_eq!(world.scope(3), app, "of the project checked out there");
     world.has_no_store("box");
+
+    // Longer than the wait between two looks at whether the link is still up.
+    let quiet = quiet_for(&mut board, Duration::from_secs(7));
+    assert!(!quiet.contains(OFFLINE), "{quiet}");
 
     // The laptop goes away and comes back.
     hub.stop();
@@ -182,6 +197,13 @@ fn a_machine_with_a_master_opens_its_board_over_ssh() {
         Some("you"),
         "whoever logs in there is the owner"
     );
+    // What changes there shows here at once, and the link outlives the look it takes every few
+    // seconds at whether the server is still there.
+    let edit = world.on("server", &["edit", "T1", "-t", "mocking"]);
+    assert!(edit.status.success());
+    board.output_until("mocking");
+    let quiet = quiet_for(&mut board, Duration::from_secs(7));
+    assert!(!quiet.contains(OFFLINE), "{quiet}");
     ends_well(board);
     world.has_no_store("laptop");
 
@@ -189,7 +211,7 @@ fn a_machine_with_a_master_opens_its_board_over_ssh() {
     std::fs::write(world.0.join("sam@server-is-off"), "").expect("off");
     let mut board = world.opens("laptop", &[], &home);
     let screen = board.output_until("read-only · master server offline");
-    assert!(screen.contains("zebra"), "{screen}");
+    assert!(screen.contains("mocking"), "{screen}");
     ends_well(board);
     world.has_no_store("laptop");
 }

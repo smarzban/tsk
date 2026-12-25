@@ -4,7 +4,7 @@
 //!
 //! Tasks may change. What makes this machine act later may not: a dispatch record names the
 //! worktree a cleanup removes, an artifact is opened with a key, a reply of the owner's is given
-//! to agents as theirs.
+//! to agents as theirs, and a task that waits on others may launch an agent when they are done.
 
 use std::collections::HashSet;
 
@@ -67,6 +67,8 @@ pub(super) fn admit(
             _ => {}
         }
         check(board, stored, &task, sender).map_err(|reason| format!("{label}: {reason}"))?;
+        check_launch(board, stored, &task, sender)
+            .map_err(|reason| format!("{label}: {reason}"))?;
         sign(stored, &mut task, sender).map_err(|reason| format!("{label}: {reason}"))?;
         let was_done = stored.is_some_and(|stored| stored.status == HumanStatus::Done);
         if task.status == HumanStatus::Done && !was_done {
@@ -330,38 +332,82 @@ fn sign(stored: Option<&Task>, task: &mut Task, sender: &Sender) -> Result<(), S
     Ok(())
 }
 
-/// Whether undoing `entry` brings back what the board has, for the entries that carry it: one
-/// that does not would put words or files on the board that this check never saw.
+/// Whether undoing `entry` brings back what the board has: whoever presses the key there signs
+/// what it puts back. One board save is one change, so nothing honest is lost.
 fn tells_the_truth(board: &DomainState, entry: &UndoEntry) -> bool {
     let known = |leaf: &UndoEntry| {
         let mut entries = board.undo_entries().iter();
         entries.any(|entry| entry.leaf_entries().contains(&leaf))
     };
+    let was = |id: &Uuid, same: &dyn Fn(&Task) -> bool| board.get(*id).is_some_and(same);
     entry.leaf_entries().into_iter().all(|leaf| match leaf {
         _ if known(leaf) => true,
         // No board makes these.
         UndoEntry::EditRecord { .. } | UndoEntry::Artifacts { .. } => false,
-        UndoEntry::SetEnv { id, previous, .. } => {
-            board.get(*id).is_some_and(|task| task.env == *previous)
+        UndoEntry::SetEnv { id, previous, .. } => was(id, &|task| task.env == *previous),
+        UndoEntry::SetBase { id, previous, .. } => was(id, &|task| task.base == *previous),
+        UndoEntry::Assign {
+            id,
+            previous,
+            previous_kind,
+            ..
+        } => was(id, &|task| {
+            task.assignee == *previous
+                && (previous.is_none() || task.assignee_kind == *previous_kind)
+        }),
+        UndoEntry::Complete { id, previous, .. }
+        | UndoEntry::Block { id, previous, .. }
+        | UndoEntry::Start { id, previous, .. }
+        | UndoEntry::Status { id, previous, .. } => was(id, &|task| task.status == *previous),
+        UndoEntry::Steps { id, previous, .. } => was(id, &|task| task.steps == *previous),
+        UndoEntry::Archive { id, previous, .. } => was(id, &|task| task.archived == *previous),
+        UndoEntry::SetAfter { id, previous, .. } => was(id, &|task| task.after == *previous),
+        UndoEntry::SetOn { id, previous, .. } => was(id, &|task| {
+            let record = task.block.as_ref();
+            record.is_some_and(|record| record.on == *previous)
+        }),
+        UndoEntry::ProjectTitle { path, previous, .. } => {
+            board.project_title(path) == previous.as_deref()
         }
-        UndoEntry::SetBase { id, previous, .. } => {
-            board.get(*id).is_some_and(|task| task.base == *previous)
-        }
-        UndoEntry::Batch { .. }
-        | UndoEntry::SoftDelete { .. }
-        | UndoEntry::Complete { .. }
-        | UndoEntry::Assign { .. }
-        | UndoEntry::Block { .. }
-        | UndoEntry::Start { .. }
-        | UndoEntry::Status { .. }
-        | UndoEntry::Steps { .. }
-        | UndoEntry::Archive { .. }
-        | UndoEntry::SetAfter { .. }
-        | UndoEntry::SetOn { .. }
+        // Nothing to put back but what they say themselves.
+        UndoEntry::SoftDelete { .. }
         | UndoEntry::HideAssignee { .. }
         | UndoEntry::ShowAssignee { .. }
-        | UndoEntry::ProjectTitle { .. } => true,
+        | UndoEntry::Batch { .. } => true,
     })
+}
+
+/// A ready task of an agent that waits on others launches by itself once they are done, whoever
+/// finishes them. On any machine but the sender's own, that agent would be given words that
+/// nobody there read, so a linked machine neither makes such a task nor changes what one says.
+fn check_launch(
+    board: &DomainState,
+    stored: Option<&Task>,
+    task: &Task,
+    sender: &Sender,
+) -> Result<(), String> {
+    let Sender::Linked { env, .. } = sender else {
+        return Ok(());
+    };
+    let launches = task.status == HumanStatus::Ready
+        && !task.after.is_empty()
+        && task.agent_assignee().is_some()
+        && task.dispatch.is_none()
+        && board.env_of(task).as_ref() != Some(*env);
+    let same = |stored: &Task| {
+        (stored.status, &stored.after, &stored.assignee, &stored.base)
+            == (task.status, &task.after, &task.assignee, &task.base)
+            && (&stored.title, &stored.notes, &stored.steps, &stored.scope)
+                == (&task.title, &task.notes, &task.steps, &task.scope)
+            && (stored.assignee_kind, &stored.artifacts) == (task.assignee_kind, &task.artifacts)
+    };
+    if launches && !stored.is_some_and(same) {
+        return Err(
+            "a ready task whose agent starts by itself is set up only on the board's own machine"
+                .into(),
+        );
+    }
+    Ok(())
 }
 
 #[cfg(test)]

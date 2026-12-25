@@ -323,6 +323,18 @@ impl Session {
         while self.read_tty(&mut [0; 8192]) > 0 {}
     }
 
+    /// What it painted since the last look.
+    #[allow(dead_code)]
+    pub fn painted(&mut self) -> String {
+        let (mut painted, mut bytes) = (Vec::new(), [0; 8192]);
+        loop {
+            match self.read_tty(&mut bytes) {
+                0 => return String::from_utf8_lossy(&painted).into_owned(),
+                n => painted.extend_from_slice(&bytes[..n]),
+            }
+        }
+    }
+
     /// What the child still prints until it exits.
     #[allow(dead_code)]
     pub fn rest(&mut self) -> String {

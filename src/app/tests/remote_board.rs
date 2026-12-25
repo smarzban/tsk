@@ -46,10 +46,20 @@ fn streams(socket: TcpStream) -> Streams {
     })
 }
 
+struct Tidy(PathBuf);
+
+impl Drop for Tidy {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 /// The machine with the store, and the way to it.
 #[derive(Clone)]
 struct MasterMachine {
     dir: PathBuf,
+    /// Removes `dir` with the last clone.
+    _tidy: Arc<Tidy>,
     on: Arc<AtomicBool>,
     /// End the link in place of the next answer to a save.
     swallow_answer: Arc<AtomicBool>,
@@ -67,6 +77,7 @@ impl MasterMachine {
         }
         TaskStore::new(&dir).save(&state).expect("save");
         Self {
+            _tidy: Arc::new(Tidy(dir.clone())),
             dir,
             on: Arc::new(AtomicBool::new(true)),
             swallow_answer: Arc::default(),
@@ -277,6 +288,12 @@ fn at_master(master: &MasterMachine) -> Seat<TaskStore> {
 
 struct Laptop {
     dir: PathBuf,
+}
+
+impl Drop for Laptop {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
 }
 
 impl Laptop {

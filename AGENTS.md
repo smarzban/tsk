@@ -401,7 +401,8 @@ migration or design work they imply. What the behaviour *is* lives in the docs
   without `primary.json`.
 - `env/remote_board/policy.rs` judges every change a linked machine sends against the store. It
   names every field of `Task`, so a new one has to be decided on there: nothing from there may
-  change a dispatch record, an environment, an artifact or the owner's words.
+  change a dispatch record, an environment, an artifact or the owner's words, nor write a task
+  whose agent launches by itself once the ones before it are done.
 - A board on another machine takes no change while its master is away, and never writes a
   `tsk.json`. What it shows then is a copy (`mirror.json`, `board-copy.json`).
 - Paths of a board on another machine are text (`scope::with_projects_elsewhere`): the same path
