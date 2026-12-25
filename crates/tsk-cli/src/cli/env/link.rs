@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 use uuid::Uuid;
 
-use super::relay::board::{settle, Brought};
+use super::relay::board::{settle, Brought, MirrorSender};
 use super::remote::{
     ask, ask_marker, connect, connect_linked, Capabilities, Marker, RemoteProject, CALL_TIMEOUT,
     CAPABILITIES, CLEAR_PRIMARY, DISCOVER_PROJECTS, LONG_CALL_TIMEOUT, MARK_PRIMARY,
@@ -145,7 +145,11 @@ fn write_link(
             seq: 0,
         });
         let _ = match &replaced {
-            Some(before) => marked(before, none).map(drop),
+            Some(before) => marked(before, none).map(|marked| {
+                if marked.is_some() {
+                    copy_again(board, name, id, connection);
+                }
+            }),
             None => clear_marker(connection, name, primary, none).map(drop),
         };
     });
@@ -423,7 +427,9 @@ fn end_link(
         .map_err(EnvError::Store)
         .and_then(|unlinked| unlinked);
     if let (Err(_), Ok(there), Ok((_, Some(marker)))) = (&unregistered, &connection, &closed) {
-        let _ = ask_marker::<Value>(there, name, MARK_PRIMARY, marker);
+        if let Ok(Some(_)) = ask_marker::<Value>(there, name, MARK_PRIMARY, marker) {
+            copy_again(board, name, id, there);
+        }
     }
     let (name, left) = match (unregistered, &closed) {
         (Ok(unlinked), _) => unlinked,
@@ -470,6 +476,12 @@ fn left_behind(domain: &DomainState, id: &EnvId, force: bool) -> Result<Vec<u64>
             domain.environment_name(id)
         ),
     ))
+}
+
+/// Give the machine `id` its copy of the board back, which went with the marker of a link that
+/// is there again. Without it, nothing works there until the next sync.
+fn copy_again(board: &Board, name: &str, id: &EnvId, connection: &Connection) {
+    let _ = MirrorSender::default().send(board, name, id, connection);
 }
 
 /// Remove the marker of the link `primary` stands for: a later link's stays. `None` when changes

@@ -1121,12 +1121,52 @@ fn an_unlink_the_board_refuses_at_the_last_moment_leaves_the_link_as_it_was() {
     assert!(stderr.contains("empty-reply"), "{stderr}");
     assert_eq!(world.primary("box"), marker);
     assert_eq!(world.load("board").environments()[&env].applied_seq, 1);
+    let listed = world.receipt(&["list", "T1"]);
+    assert_eq!(listed[0]["status"], "started", "the board as it is now");
     // Its numbers go on: one given out twice would read as a change the board has.
     world.receipt_setup_block();
     assert_eq!(world.queue(&["reply", "T1", "two"]), 3);
     let synced = world.sync();
     assert_eq!(synced["applied"], 1, "{synced}");
     assert_eq!(world.replies(), ["two", "one"], "on a block of its own");
+}
+
+#[test]
+fn a_relink_the_board_cannot_save_leaves_the_machine_its_copy() {
+    let (world, _) = World::at_work();
+    world.sync();
+    let marker = world.primary("box");
+    let config = world.state("board").join("config.toml");
+    let break_it = format!("rm '{0}'; mkdir '{0}'", config.display());
+    world.just_before("mark-primary", &break_it);
+    let output = world.tsk(&["env", "link", "box", "--ssh", "box", "--tsk", "late"]);
+    assert_ne!(output.status.code(), Some(0));
+    assert_eq!(world.primary("box"), marker);
+    assert_eq!(world.receipt(&["list", "T1"])[0]["status"], "started");
+}
+
+/// More came while the link was ending, and then the machine was gone.
+#[test]
+fn a_relink_cut_short_on_its_second_look_says_what_was_not_taken() {
+    let (world, _) = World::at_work();
+    world.receipt_setup_block();
+    world.sync();
+    world.queue(&["reply", "T1", ""]);
+    let script = r#"#!/bin/sh
+{ while IFS= read -r line; do
+  case "$line" in
+    *'"method":"mark-primary"'*)
+      : >"$HOME/looked"; TSK_AGENT=claude tsk reply T1 more </dev/null >/dev/null ;;
+    *'"method":"primary"'*) if [ -e "$HOME/looked" ]; then kill $$; exit 0; fi ;;
+  esac
+  printf '%s\n' "$line"
+done; } | tsk "$@"
+"#;
+    world.remote_program("gone", script);
+    let link = ["env", "link", "box", "--ssh", "box", "--tsk", "gone"];
+    let stderr = world.refused(&link, "unreachable");
+    assert!(stderr.contains("empty-reply"), "{stderr}");
+    assert_eq!(world.outbox().0.last(), Some(&2), "and the later one waits");
 }
 
 /// A link T645's tsk made: neither the board's store nor its outbox knows about link identities.

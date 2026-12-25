@@ -242,7 +242,8 @@ impl MirrorSender {
     pub(in crate::cli::env) fn send(
         &mut self,
         board: &Board,
-        linked: &Linked,
+        name: &str,
+        env: &EnvId,
         connection: &Connection,
     ) -> Result<(), EnvError> {
         // An older tsk there keeps no copy.
@@ -250,7 +251,6 @@ impl MirrorSender {
         if !methods.iter().any(|method| method == MIRROR) {
             return Ok(());
         }
-        let env = &linked.id;
         let numbered = number_copy(&board.state_dir, env, |last| {
             let state = board
                 .store
@@ -261,7 +261,7 @@ impl MirrorSender {
                 .get(env)
                 .and_then(|record| Some((record, record.link?)))
             else {
-                return Err(hub::unlinked_meanwhile(&linked.name));
+                return Err(hub::unlinked_meanwhile(name));
             };
             let shown = (record.applied_seq, document(&state, env)?);
             // The last one there, unless another process sent one after it.
@@ -279,7 +279,7 @@ impl MirrorSender {
             at: None,
             document: shown.1.clone(),
         };
-        if ask::<bool>(connection, &linked.name, MIRROR, &mirror, CALL_TIMEOUT)? {
+        if ask::<bool>(connection, name, MIRROR, &mirror, CALL_TIMEOUT)? {
             self.sent = Some((revision, shown));
         }
         Ok(())
@@ -314,7 +314,11 @@ pub(in crate::cli::env) fn settle<T>(
     let record = board.domain.environments().get(env);
     let mut after = record.map_or(0, |record| record.applied_seq);
     for _ in 0..SETTLE_TRIES {
-        let marker: Option<Primary> = ask(connection, name, PRIMARY, (), CALL_TIMEOUT)?;
+        let marker = ask::<Option<Primary>>(connection, name, PRIMARY, (), CALL_TIMEOUT);
+        let marker = match marker {
+            Ok(marker) => marker,
+            Err(error) => return Err(brought.and_then_failed(error)),
+        };
         // What another board waits for is not this one's to take or to miss.
         let ours = marker.as_ref().filter(|marker| marker.id == own);
         let link = ours.map(|marker| marker.link);

@@ -53,7 +53,7 @@ pub fn sync(name: Option<&str>, state_dir: Option<PathBuf>) -> Result<Vec<Synced
 fn sync_one(board: &Board, linked: &Linked) -> Result<Brought, EnvError> {
     let connection = connect_linked(board, linked)?;
     let brought = bring_in(board, linked, &connection)?;
-    match MirrorSender::default().send(board, linked, &connection) {
+    match MirrorSender::default().send(board, &linked.name, &linked.id, &connection) {
         Ok(()) => Ok(brought),
         Err(error) => Err(brought.and_then_failed(error)),
     }
@@ -165,7 +165,7 @@ fn hold(
     let brought = bring_in(board, linked, &connection)?;
     let mut mirror = MirrorSender::default();
     let mut copied = board.store.state_signature();
-    if let Err(error) = mirror.send(board, linked, &connection) {
+    if let Err(error) = mirror.send(board, &linked.name, &linked.id, &connection) {
         return Err(brought.and_then_failed(error));
     }
     let _ = say.send(format!("connected {}", linked.name));
@@ -183,7 +183,7 @@ fn hold(
         // Taken before the store is read: a save between the two shows as a change next time.
         let now = board.store.state_signature();
         if now != copied {
-            match mirror.send(board, linked, &connection) {
+            match mirror.send(board, &linked.name, &linked.id, &connection) {
                 Ok(()) => copied = now,
                 // One that cannot be read right now is tried again. The link is no worse for it.
                 Err(EnvError::Store(_)) => {}
