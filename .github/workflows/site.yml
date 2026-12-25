@@ -2,7 +2,7 @@ name: Site
 
 on:
   push:
-    branches: [main, feat/multi-env]
+    branches: [main]
     paths:
       - "site/**"
       - "skills/**"
