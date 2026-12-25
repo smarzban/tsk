@@ -505,11 +505,11 @@ fn clean_value(key: &str, value: &Value) -> Option<Value> {
 }
 
 /// `text` without the credentials the setting `key` can carry. Only an address has any: `url`
-/// loses its whole user part, which may be a bare token, and `ssh` only a password, since its
-/// user name is where to log in. Both lose a query and a fragment. An address whose
+/// loses its whole user part, which may be a bare token, and `ssh` and `host` only a password,
+/// since a user name there is where to log in. All lose a query and a fragment. An address whose
 /// credentials cannot be told apart is replaced whole; every other setting is kept as it is.
 fn clean_text(key: &str, text: &str) -> String {
-    if !matches!(key, "url" | "ssh") {
+    if !matches!(key, "url" | "ssh" | "host") {
         return text.to_string();
     }
     let (scheme, rest) = match text.split_once("://") {

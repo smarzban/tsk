@@ -797,6 +797,7 @@ tsk = ["s3cret-07", { a = "s3cret-08" }]
 
 [env.odd]
 ssh = "ssh://sam:s3cret/09@linux"
+host = "sam:s3cret-15@linux"
 
 [master]
 ssh = "sam@mac"
