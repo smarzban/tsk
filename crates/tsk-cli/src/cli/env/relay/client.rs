@@ -172,10 +172,18 @@ fn configured(args: &[String]) -> Option<Endpoint> {
         let state_dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
         return Some(Endpoint { path, state_dir });
     }
-    let state_dir = args::scan_state_dir(args);
     // One that cannot be read still says that the tasks are elsewhere.
-    let marked = std::fs::symlink_metadata(state_dir.join(PRIMARY_FILE)).is_ok();
-    marked.then(|| Endpoint {
+    let marked =
+        |state_dir: &PathBuf| std::fs::symlink_metadata(state_dir.join(PRIMARY_FILE)).is_ok();
+    // This machine's own directory comes first: `--state-dir` is no way around its marker, and
+    // the gate refuses it.
+    let state_dir = [
+        crate::store::default_state_dir(),
+        args::scan_state_dir(args),
+    ]
+    .into_iter()
+    .find(marked)?;
+    Some(Endpoint {
         path: state_dir.join(local::ENDPOINT_FILE),
         state_dir,
     })

@@ -367,14 +367,7 @@ fn the_board_refuses_whatever_a_linked_machine_may_not_do() {
         &["status", "T1", "review", "--state-dir", &state_dir],
         &["list", &format!("--state-dir={state_dir}")],
     ] {
-        // `--state-dir` also says where this machine looks for its marker.
-        let output = if args.iter().any(|arg| arg.starts_with("--state-dir")) {
-            let endpoint = world.state("box").join("relay.sock");
-            let mut command = world.ready("box", args);
-            command.env("TSK_ENDPOINT", endpoint).output().expect("run")
-        } else {
-            world.agent("box", args)
-        };
+        let output = world.agent("box", args);
         let stderr = text(&output.stderr);
         assert_eq!(output.status.code(), Some(1), "{args:?}: {stderr}");
         let start = format!("tsk {}: relay-refused: ", args[0]);
@@ -512,14 +505,23 @@ fn changes_wait_while_the_board_is_away_and_apply_once_when_it_is_back() {
     ] {
         world.turned_down(args, "primary-unreachable");
     }
+    let second = world.state("second").to_str().expect("utf-8").to_string();
     for args in [
         &["dispatch", "T1"][..],
         &["clean", "T1"],
         &["restore", "x"],
         &["env", "list"],
+        &["list", "--state-dir", &second],
+        &["status", "T1", "review", "--state-dir", &second],
     ] {
         world.turned_down(args, "relay-refused");
     }
+    // The verb is refused before its flags are read, and no second store appears.
+    world.turned_down(
+        &["add", "-t", "x", "--state-dir", &second],
+        "primary-unreachable",
+    );
+    world.has_no_store("second");
     assert_eq!(world.outbox(), ((1..=7).collect(), 0));
     assert_eq!(world.task("board", 1).status, HumanStatus::Started);
 
