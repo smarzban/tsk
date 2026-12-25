@@ -1,0 +1,98 @@
+//! Where a board session reads and saves its tasks: the store of this machine, or the board of
+//! another one. The session, its drafts and its save recovery are the same over both.
+
+mod remote;
+
+use std::path::Path;
+
+use crate::app::bootstrap::load_snapshot;
+use crate::context::InvocationSnapshot;
+use crate::domain::{DomainState, EnvId};
+use crate::store::{StoreError, StoreSignature};
+use crate::ui::board::BoardModel;
+use crate::worker_hub::WorkerWaker;
+
+/// The board of this machine is its store.
+pub use crate::store::TaskStore as LocalBoardBackend;
+pub use remote::RemoteBoardBackend;
+pub(in crate::app) use remote::{open_elsewhere, BoardElsewhere};
+
+/// Names one state of a board, cheap to read: while it stays the same there is nothing to load.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BoardStamp {
+    /// The document on this machine's disk.
+    Store(Option<StoreSignature>),
+    /// The copies that came over a link, and whether it is open.
+    Link(u64),
+}
+
+/// The board a session works on.
+pub trait BoardBackend {
+    /// The store, when it is on this machine. Whatever runs something for a task (a dispatch, a
+    /// cleanup, a reply to an agent) takes this one, so no board shown elsewhere can start it.
+    fn local_store(&self) -> Option<&LocalBoardBackend>;
+
+    /// This machine's state directory.
+    fn state_dir(&self) -> &Path;
+
+    /// This machine's id, when it has one.
+    fn env_id(&self) -> Option<EnvId>;
+
+    /// Moves whenever [`Self::latest`] may answer differently.
+    fn stamp(&self) -> BoardStamp;
+
+    /// The board as far as it can be read without waiting for anyone.
+    fn latest(&self) -> Result<DomainState, StoreError>;
+
+    /// The board as it is now, before a key changes it.
+    fn fresh(&self) -> Result<DomainState, StoreError>;
+
+    /// Save the changes made on `state`, which holds the saved board afterwards. A change that
+    /// was overtaken refuses and leaves `state` as it is, so it can be tried again. The answer
+    /// is what the save started, when the board's own machine decided on that.
+    fn merge_save(&self, state: &mut DomainState) -> Result<Option<String>, StoreError>;
+
+    /// What this process was started from, with its project as the board knows it.
+    fn snapshot(&self, state: &DomainState) -> InvocationSnapshot;
+
+    /// Wake the session through `waker` when [`Self::stamp`] moved.
+    fn wake_through(&self, _waker: WorkerWaker) {}
+
+    /// Give `model` what the board's own machine has set in its `config.toml`. A local board
+    /// reads it once, as it opens.
+    fn adopt_settings(&self, _model: &mut BoardModel) {}
+}
+
+impl BoardBackend for LocalBoardBackend {
+    fn local_store(&self) -> Option<&LocalBoardBackend> {
+        Some(self)
+    }
+
+    fn state_dir(&self) -> &Path {
+        self.path()
+    }
+
+    fn env_id(&self) -> Option<EnvId> {
+        crate::backup::known_env_id(self.path())
+    }
+
+    fn stamp(&self) -> BoardStamp {
+        BoardStamp::Store(self.state_signature())
+    }
+
+    fn latest(&self) -> Result<DomainState, StoreError> {
+        self.load()
+    }
+
+    fn fresh(&self) -> Result<DomainState, StoreError> {
+        self.load()
+    }
+
+    fn merge_save(&self, state: &mut DomainState) -> Result<Option<String>, StoreError> {
+        self.reload_merge_save(state).map(|()| None)
+    }
+
+    fn snapshot(&self, state: &DomainState) -> InvocationSnapshot {
+        load_snapshot(state)
+    }
+}

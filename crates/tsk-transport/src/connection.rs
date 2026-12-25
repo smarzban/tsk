@@ -223,6 +223,11 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Peer {
+    /// Whether both send on the same connection.
+    pub fn is(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.shared, &other.shared)
+    }
+
     /// The machine at the other end, by the hello this connection was accepted with. What a
     /// request says of its sender proves nothing.
     pub fn machine_id(&self) -> &EnvId {
@@ -635,31 +640,57 @@ pub fn connect(
     handler: impl Handler,
     timeout: Duration,
 ) -> Result<Connection, ConnectError> {
-    connect_stalling(streams, hello, expected, handler, timeout, WRITE_STALL)
+    connect_unless(streams, hello, expected, handler, timeout, &|| false)
 }
 
-/// [`connect`], giving the other side `stall` to read a chunk.
-fn connect_stalling(
+/// [`connect`], ending early once `given_up` says that nobody waits for it any more.
+pub fn connect_unless(
     streams: Streams,
     hello: &Hello,
     expected: Option<&EnvId>,
     handler: impl Handler,
     timeout: Duration,
+    given_up: &dyn Fn() -> bool,
+) -> Result<Connection, ConnectError> {
+    let patience = Patience {
+        hello: timeout,
+        given_up,
+        stall: WRITE_STALL,
+    };
+    connect_with(streams, hello, expected, handler, patience)
+}
+
+/// How long the other side is waited for.
+struct Patience<'a> {
+    hello: Duration,
+    given_up: &'a dyn Fn() -> bool,
+    /// For it to read a chunk.
     stall: Duration,
+}
+
+/// How often a wait for a hello looks whether it was given up.
+const GIVE_UP_CHECK: Duration = Duration::from_millis(100);
+
+fn connect_with(
+    streams: Streams,
+    hello: &Hello,
+    expected: Option<&EnvId>,
+    handler: impl Handler,
+    patience: Patience<'_>,
 ) -> Result<Connection, ConnectError> {
     let peer = Peer {
         shared: Arc::new(Shared {
             state: Mutex::default(),
             changed: Condvar::new(),
             close: Mutex::new(Some(streams.close)),
-            stall,
+            stall: patience.stall,
             machine: OnceLock::new(),
         }),
     };
     let greeted = peer
         .start_writing(streams.writer)
         .map_err(no_thread)
-        .and_then(|()| greet(&peer, streams.reader, hello, expected, handler, timeout));
+        .and_then(|()| greet(&peer, streams.reader, hello, expected, handler, &patience));
     match greeted {
         Ok((hello, protocol)) => Ok(Connection {
             peer,
@@ -683,7 +714,7 @@ fn greet(
     hello: &Hello,
     expected: Option<&EnvId>,
     handler: impl Handler,
-    timeout: Duration,
+    patience: &Patience<'_>,
 ) -> Result<(Hello, u32), ConnectError> {
     let (heard, hearing) = sync_channel(1);
     let (accept, accepted) = sync_channel::<()>(1);
@@ -706,9 +737,17 @@ fn greet(
     .expect("a hello is serializable");
     // A failed write means the other side is gone. What it said first tells more.
     let _ = peer.enqueue(frame, None, None);
-    let theirs = match hearing.recv_timeout(timeout) {
-        Ok(theirs) => theirs?,
-        Err(_) => return Err(ConnectError::TimedOut(timeout)),
+    let asked = Instant::now();
+    let theirs = loop {
+        let left = patience.hello.saturating_sub(asked.elapsed());
+        match hearing.recv_timeout(left.min(GIVE_UP_CHECK)) {
+            Ok(theirs) => break theirs?,
+            Err(_) if (patience.given_up)() => {
+                return Err(ConnectError::Closed("nobody waits for it any more".into()))
+            }
+            Err(RecvTimeoutError::Timeout) if left > GIVE_UP_CHECK => {}
+            Err(_) => return Err(ConnectError::TimedOut(patience.hello)),
+        }
     };
     let ours = hello.protocol;
     let protocol = ours

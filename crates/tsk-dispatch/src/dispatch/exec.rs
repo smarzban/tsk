@@ -37,7 +37,9 @@ use super::{
 };
 
 pub use bases::{BaseAt, BaseChecks};
-pub use link::{connect_environment, Connector, LinkError, Linked, Unconnected};
+pub use link::{
+    connect_environment, connect_environment_unless, Connector, LinkError, Linked, Unconnected,
+};
 pub use local::LocalExecutor;
 pub use remote::RemoteExecutor;
 pub use router::ExecutionRouter;

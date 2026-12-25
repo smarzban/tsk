@@ -134,6 +134,10 @@ impl BoardModel {
         repository: Repository,
         edit_draft: bool,
     ) {
+        if crate::scope::projects_elsewhere() {
+            self.set_message(crate::linked_branches::BASES_ELSEWHERE);
+            return;
+        }
         let project = match repository {
             Repository::Here(project) => project,
             Repository::There(at) => {

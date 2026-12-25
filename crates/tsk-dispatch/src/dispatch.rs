@@ -5,6 +5,7 @@ mod caps;
 mod check;
 mod claim;
 mod cleanup;
+mod elsewhere;
 mod error;
 pub mod exec;
 mod host;
@@ -46,6 +47,7 @@ pub use cleanup::{
     CleanupResult, CleanupSlot, MergeCheck, MergeVerdict, RemovalBlock, RemovalState,
     WorkspaceCleanup, WorktreeCleanup, MERGE_CHECK_TIMEOUT,
 };
+pub use elsewhere::{save_releasing_elsewhere, NoDispatchHost, LAUNCHES_ELSEWHERE};
 pub use error::{
     AgentNaming, DispatchError, DispatchResult, BOARD_NO_ASSIGNEE, LONG_PATHS_OFF,
     NEEDS_GIT_PROJECT, NO_ASSIGNEE, NO_HOST, UNSUPPORTED_PLATFORM,

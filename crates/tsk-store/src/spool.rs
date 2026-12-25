@@ -32,6 +32,8 @@ pub(crate) const SEND_LOCK_FILE: &str = "relay-send.lock";
 pub(crate) const ENDPOINT_LOCK_FILE: &str = "relay.lock";
 /// On the board: the number of the last copy made for each linked machine.
 pub(crate) const REVISIONS_FILE: &str = "mirror-revisions.json";
+/// The board another machine holds, as a board opened here over ssh last saw it.
+pub(crate) const BOARD_COPY_FILE: &str = "board-copy.json";
 /// Held while the board is read for a copy and the copy gets its number.
 pub(crate) const REVISIONS_LOCK_FILE: &str = "mirror-revisions.lock";
 
@@ -44,6 +46,7 @@ pub(crate) fn is_private_state_name(name: &str) -> bool {
         ENDPOINT_LOCK_FILE,
         REVISIONS_FILE,
         REVISIONS_LOCK_FILE,
+        BOARD_COPY_FILE,
     ]
     .contains(&name)
 }
@@ -223,6 +226,36 @@ impl Mirror {
         let mirror: Self = serde_json::from_slice(&content)
             .map_err(|error| io::Error::other(format!("{MIRROR_FILE} is malformed: {error}")))?;
         Ok(Some(mirror).filter(|mirror| mirror.link == link))
+    }
+}
+
+/// The whole board of the machine `[master]` names, to look at while that one is out of reach.
+/// Nothing is ever changed on it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BoardCopy {
+    /// Where `[master]` said the board is. One from another place is of no use.
+    pub ssh: String,
+    pub at: SystemTime,
+    /// A store document, in the format the tsk there writes.
+    pub document: String,
+}
+
+impl BoardCopy {
+    /// The copy kept of the board at `ssh`.
+    pub fn read(state_dir: &Path, ssh: &str) -> io::Result<Option<Self>> {
+        let content = match fs::read(state_dir.join(BOARD_COPY_FILE)) {
+            Ok(content) => content,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let copy: Self = serde_json::from_slice(&content).map_err(|error| {
+            io::Error::other(format!("{BOARD_COPY_FILE} is malformed: {error}"))
+        })?;
+        Ok(Some(copy).filter(|copy| copy.ssh == ssh))
+    }
+
+    pub fn write(&self, state_dir: &Path) -> io::Result<()> {
+        write_state_file(state_dir, BOARD_COPY_FILE, &serde_json::to_string(self)?)
     }
 }
 
@@ -566,6 +599,22 @@ mod tests {
             roots: Vec::new(),
             seen: None,
         }
+    }
+
+    #[test]
+    fn a_board_copy_is_only_of_the_board_it_was_taken_from() {
+        let dir = Dir::new();
+        assert_eq!(BoardCopy::read(&dir.0, "sam@box").expect("none"), None);
+        let copy = BoardCopy {
+            ssh: "sam@box".into(),
+            at: SystemTime::now(),
+            document: "{}".into(),
+        };
+        copy.write(&dir.0).expect("write");
+        let kept = BoardCopy::read(&dir.0, "sam@box").expect("read");
+        assert_eq!(kept.as_ref(), Some(&copy));
+        assert_eq!(BoardCopy::read(&dir.0, "sam@other").expect("read"), None);
+        assert!(is_private_state_name(BOARD_COPY_FILE));
     }
 
     #[test]

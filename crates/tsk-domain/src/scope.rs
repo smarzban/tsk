@@ -84,9 +84,35 @@ pub fn paths_equivalent(a: &str, b: &str) -> bool {
     }
 }
 
+thread_local! {
+    static PROJECTS_ELSEWHERE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Run `work` with every project path of this thread's board one of another machine
+/// (`elsewhere`), or of this one. A path of another machine is only text here: the same path on
+/// this disk is another directory, and a link here says nothing about it.
+pub fn with_projects_elsewhere<T>(elsewhere: bool, work: impl FnOnce() -> T) -> T {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            PROJECTS_ELSEWHERE.with(|slot| slot.set(self.0));
+        }
+    }
+    let _restore = Restore(PROJECTS_ELSEWHERE.with(|slot| slot.replace(elsewhere)));
+    work()
+}
+
+/// Whether this thread's board has its projects on another machine.
+pub fn projects_elsewhere() -> bool {
+    PROJECTS_ELSEWHERE.with(std::cell::Cell::get)
+}
+
 /// The directory `path` names on disk, or `None` when it is not there. Several system calls:
 /// a loop over tasks asks through [`PathIdentityCache`] or [`ArchivedProjects`] instead.
 fn canonicalize(path: &str) -> Option<PathBuf> {
+    if projects_elsewhere() {
+        return None;
+    }
     count_disk_lookup();
     std::fs::canonicalize(Path::new(path)).ok()
 }
@@ -335,6 +361,37 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
 
     static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+    #[test]
+    fn a_path_of_another_machine_is_never_looked_up_here() {
+        let root = std::env::temp_dir().join(format!(
+            "tsk-paths-elsewhere-{}-{}",
+            std::process::id(),
+            TEMP_SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let (real, alias) = (root.join("real"), root.join("alias"));
+        fs::create_dir_all(&real).expect("directory");
+        symlink(&real, &alias).expect("alias");
+        let text = |path: &Path| path.to_string_lossy().into_owned();
+        let (real, alias) = (text(&real), text(&alias));
+        assert!(paths_equivalent(&real, &alias), "one directory here");
+
+        let domain = DomainState::new();
+        with_projects_elsewhere(true, || {
+            let before = disk_lookups();
+            assert!(!paths_equivalent(&real, &alias));
+            assert!(!PathIdentityCache::default().equivalent(&real, &alias));
+            assert!(paths_equivalent(&real, &format!("{real}/")));
+            assert_eq!(
+                resolve_project_path(&real, &domain, None),
+                Err(ProjectResolveError::Unknown),
+                "a directory of this machine is no project there"
+            );
+            assert_eq!(disk_lookups(), before);
+        });
+        assert!(paths_equivalent(&real, &alias), "back to this machine");
+        let _ = fs::remove_dir_all(root);
+    }
 
     #[test]
     fn path_identity_cache_preserves_root_and_refreshes_per_query() {
@@ -721,7 +778,8 @@ pub fn resolve_flag_scope(
 /// Bare tokens must otherwise have one ASCII-case-insensitive basename match. Path tokens must be
 /// absolute existing directories; `~/…` expands through `HOME`. An equivalent stored path
 /// wins over a new spelling so capture never rewrites an existing project identity. A remote key
-/// resolves only to itself, and only when the board already has that project.
+/// resolves only to itself, and only when the board already has that project. So does a path of
+/// a board whose projects are on another machine.
 pub fn resolve_project_path(
     token: &str,
     domain: &DomainState,
@@ -737,6 +795,11 @@ pub fn resolve_project_path(
             .ok_or(ProjectResolveError::Unknown);
     }
     if has_path_separator(token) || token == "~" {
+        if projects_elsewhere() {
+            return candidates
+                .preferred_equivalent(token)
+                .ok_or(ProjectResolveError::Unknown);
+        }
         let expanded = expand_home(token);
         let path = Path::new(&expanded);
         if !path.is_absolute() || !is_local_directory(path) {

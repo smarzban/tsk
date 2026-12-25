@@ -8,9 +8,9 @@ use serde_json::Value;
 
 use super::relay::board::BoardSide;
 use super::relay::RELAY;
-use super::{own_id, Board, EnvError, Linked};
+use super::{own_id, remote_board, Board, EnvError, Linked};
 use crate::agents::EnvironmentSettings;
-use crate::dispatch::exec::connect_environment;
+use crate::dispatch::exec::connect_environment_unless;
 use crate::domain::EnvId;
 use crate::environments::Primary;
 use crate::spool::Drained;
@@ -102,7 +102,7 @@ pub(super) fn connect(
     settings: &EnvironmentSettings,
     expected: Option<&EnvId>,
 ) -> Result<Connection, EnvError> {
-    connect_serving(own, name, settings, expected, &[], RefuseAll)
+    connect_serving(own, name, settings, expected, &[], RefuseAll, &|| false)
 }
 
 /// [`connect`], answering `methods` with `handler`.
@@ -113,8 +113,9 @@ fn connect_serving(
     expected: Option<&EnvId>,
     methods: &[&str],
     handler: impl Handler,
+    given_up: &dyn Fn() -> bool,
 ) -> Result<Connection, EnvError> {
-    connect_environment(own, name, settings, expected, methods, handler).map_err(
+    connect_environment_unless(own, name, settings, expected, methods, handler, given_up).map_err(
         |error| match error.code {
             "agent-config" => EnvError::Config(error.message),
             code => EnvError::refused(code, error.message),
@@ -128,8 +129,13 @@ pub(super) fn connect_linked(board: &Board, linked: &Linked) -> Result<Connectio
     connect(&own, &linked.name, &linked.settings, Some(&linked.id))
 }
 
-/// [`connect_linked`], and run the commands given there for as long as it is open.
-pub(super) fn connect_relaying(board: &Board, linked: &Linked) -> Result<Connection, EnvError> {
+/// [`connect_linked`], and run the commands given there, and serve the boards opened there, for as
+/// long as it is open.
+pub(super) fn connect_relaying(
+    board: &Board,
+    linked: &Linked,
+    given_up: &dyn Fn() -> bool,
+) -> Result<Connection, EnvError> {
     let own = own_id(&board.state_dir)?;
     let side = BoardSide {
         state_dir: board.state_dir.clone(),
@@ -140,8 +146,9 @@ pub(super) fn connect_relaying(board: &Board, linked: &Linked) -> Result<Connect
         &linked.name,
         &linked.settings,
         Some(&linked.id),
-        &[RELAY],
+        &[&[RELAY][..], &remote_board::METHODS].concat(),
         side,
+        given_up,
     )
 }
 

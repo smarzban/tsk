@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use tsk_domain::domain::EnvId;
 
-use crate::connection::{connect, ConnectError, Connection, Handler, Streams};
+use crate::connection::{connect_unless, ConnectError, Connection, Handler, Streams};
 use crate::message::Hello;
 
 /// How long a child has to end by itself once its stdin closed.
@@ -47,6 +47,19 @@ pub fn connect_command(
     handler: impl Handler,
     timeout: Duration,
 ) -> Result<Connection, ConnectFailure> {
+    connect_command_unless(command, hello, expected, handler, timeout, &|| false)
+}
+
+/// [`connect_command`], stopping the child early once `given_up` says that nobody waits for it
+/// any more.
+pub fn connect_command_unless(
+    command: &mut Command,
+    hello: &Hello,
+    expected: Option<&EnvId>,
+    handler: impl Handler,
+    timeout: Duration,
+    given_up: &dyn Fn() -> bool,
+) -> Result<Connection, ConnectFailure> {
     let program = command.get_program().to_string_lossy().into_owned();
     let mut child = command
         .stdin(Stdio::piped())
@@ -64,7 +77,8 @@ pub fn connect_command(
         stdin.expect("stdin is piped"),
         move || end(child),
     );
-    connect(streams, hello, expected, handler, timeout).map_err(|error| ConnectFailure {
+    let open = connect_unless(streams, hello, expected, handler, timeout, given_up);
+    open.map_err(|error| ConnectFailure {
         error,
         // The child ended with the failed connection. One it left behind may hold stderr open.
         stderr: said.recv_timeout(EXIT_GRACE).unwrap_or_default(),

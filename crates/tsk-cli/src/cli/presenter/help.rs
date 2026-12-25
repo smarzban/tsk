@@ -151,6 +151,7 @@ pub(super) const ENV_USAGE: &[&str] = &[
     "tsk env import <name> [--json] [--compact] [--state-dir <dir>]",
     "tsk env sync [<name>] [--json] [--compact] [--state-dir <dir>]",
     "tsk env hub [--state-dir <dir>]",
+    "tsk env bridge [--state-dir <dir>]",
     "tsk env serve --stdio [--state-dir <dir>]",
 ];
 pub(super) const TRASH_USAGE: &[&str] = &["tsk trash restore <task> [--state-dir <dir>]"];

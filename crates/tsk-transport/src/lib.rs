@@ -12,9 +12,10 @@ mod frame;
 mod message;
 mod ssh;
 
-pub use child::{connect_command, ConnectFailure};
+pub use child::{connect_command, connect_command_unless, ConnectFailure};
 pub use connection::{
-    connect, CallError, ConnectError, Connection, Handler, Peer, RefuseAll, Streams, MAX_IN_FLIGHT,
+    connect, connect_unless, CallError, ConnectError, Connection, Handler, Peer, RefuseAll,
+    Streams, MAX_IN_FLIGHT,
 };
 pub use frame::{MAX_FRAME, MAX_HELLO};
 pub use message::{Hello, ProtocolRange, RpcError, PROTOCOL};

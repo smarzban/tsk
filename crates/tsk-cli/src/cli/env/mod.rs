@@ -16,8 +16,10 @@ pub mod import;
 pub mod link;
 pub mod relay;
 mod remote;
+pub mod remote_board;
 mod repos;
 pub mod serve;
+pub mod stop;
 
 pub use self::remote::RemoteProject;
 
@@ -26,12 +28,23 @@ pub use self::remote::RemoteProject;
 pub enum EnvAction {
     Link(LinkInput),
     List,
-    Inspect { name: String },
-    Unlink { name: String, force: bool },
-    Import { name: String },
-    Sync { name: Option<String> },
+    Inspect {
+        name: String,
+    },
+    Unlink {
+        name: String,
+        force: bool,
+    },
+    Import {
+        name: String,
+    },
+    Sync {
+        name: Option<String>,
+    },
     Serve,
     Hub,
+    /// The same as `Hub`, by the name that fits a machine which comes and goes.
+    Bridge,
 }
 
 /// `tsk env link <name> --ssh <target>`, checked as far as argv alone can be.
@@ -98,13 +111,13 @@ pub fn parse(args: &[String]) -> Result<FlagEnv, String> {
         "inspect" | "import" => (&[], Some(true)),
         "sync" => (&[], Some(false)),
         "serve" => (&["--stdio"], None),
-        "list" | "hub" => (&[], None),
+        "list" | "hub" | "bridge" => (&[], None),
         other => return Err(format!("unknown env action {other}")),
     };
     if let Some((flag, _)) = given.iter().find(|(flag, _)| !takes.contains(flag)) {
         return Err(format!("{flag} does not go with env {action}"));
     }
-    if parsed.json && matches!(action, "serve" | "hub") {
+    if parsed.json && matches!(action, "serve" | "hub" | "bridge") {
         return Err(format!("--json does not go with env {action}"));
     }
     let name = match (name_needed, operands) {
@@ -150,6 +163,7 @@ pub fn parse(args: &[String]) -> Result<FlagEnv, String> {
             EnvAction::Serve
         }
         "hub" => EnvAction::Hub,
+        "bridge" => EnvAction::Bridge,
         _ => EnvAction::List,
     });
     Ok(parsed)
@@ -194,7 +208,7 @@ impl EnvError {
 }
 
 /// A linked environment, as the store and `config.toml` together describe it.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Linked {
     pub(crate) name: String,
     pub(crate) id: EnvId,
@@ -284,6 +298,17 @@ impl Board {
             id: id.clone(),
             settings,
         })
+    }
+
+    /// [`Self::all_linked`], by the machine's id.
+    fn links(&self) -> Vec<(EnvId, (String, Result<Linked, EnvError>))> {
+        let records = self.domain.environments().iter();
+        records
+            .map(|(id, record)| {
+                let linked = self.linked(&record.name);
+                (id.clone(), (record.name.clone(), linked))
+            })
+            .collect()
     }
 
     fn all_linked(&self) -> Vec<(String, Result<Linked, EnvError>)> {
@@ -437,6 +462,7 @@ mod tests {
             (&["sync", "devbox"], EnvAction::Sync { name: Some(name()) }),
             (&["serve", "--stdio"], EnvAction::Serve),
             (&["hub"], EnvAction::Hub),
+            (&["bridge"], EnvAction::Bridge),
         ] {
             assert_eq!(parsed(words), Ok(Some(action)), "{words:?}");
         }
@@ -474,6 +500,7 @@ mod tests {
             ),
             (&["serve"], "needs --stdio"),
             (&["hub", "--json"], "--json does not go with env hub"),
+            (&["bridge", "devbox"], "unexpected env argument devbox"),
             (&["copy"], "unknown env action copy"),
             (&["list", "--all"], "unknown env argument --all"),
         ] {

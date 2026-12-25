@@ -1,0 +1,107 @@
+//! A board opened on another machine than its store: nothing it does may reach a terminal host,
+//! git or a linked machine, neither where it is shown nor where the store is.
+
+use std::path::Path;
+
+use crate::domain::DomainState;
+use crate::store::{StoreError, TaskStore};
+
+use super::released::plan_released;
+use super::seam::{CreatedWorktree, DispatchHost, RootPaneError};
+use super::{HostKind, Released};
+
+/// Why a board on another machine launches nothing.
+pub const LAUNCHES_ELSEWHERE: &str = "an agent launches only from the board's own machine";
+
+/// The host of such a board. It has none, and knows no way to any other machine.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct NoDispatchHost;
+
+fn refused() -> String {
+    LAUNCHES_ELSEWHERE.to_string()
+}
+
+impl DispatchHost for NoDispatchHost {
+    fn is_git_repo(&mut self, _: &Path) -> Result<bool, String> {
+        Err(refused())
+    }
+
+    fn create_worktree(
+        &mut self,
+        _: &Path,
+        _: &str,
+        _: Option<&str>,
+        _: &str,
+    ) -> Result<CreatedWorktree, String> {
+        Err(refused())
+    }
+
+    fn root_pane(&mut self, _: &str) -> Result<String, RootPaneError> {
+        Err(RootPaneError::Failed(refused()))
+    }
+
+    fn run_in_pane(&mut self, _: &str, _: &str) -> Result<(), String> {
+        Err(refused())
+    }
+}
+
+/// Save `local`, whose changes such a board made, and start what its completions released, all
+/// in the one save. Nothing launches, now or later: a task that would need an agent stays ready
+/// for the board's own machine to start, and no host is asked after the agents that run.
+pub fn save_releasing_elsewhere(
+    store: &TaskStore,
+    local: &mut DomainState,
+    actor: &str,
+) -> Result<Vec<Released>, StoreError> {
+    let planned = store.reload_merge_save_then(local, |merged| {
+        // As if a host were here, which tells a start that would launch from a plain one.
+        plan_released(merged, actor, HostKind::Herdr, Some(LAUNCHES_ELSEWHERE))
+    })?;
+    Ok(planned.without_asking())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::{Assignee, HumanStatus, ProvenanceOrigin, TaskScope};
+
+    #[test]
+    fn a_release_starts_plain_tasks_and_leaves_agent_tasks_ready() {
+        let dir = std::env::temp_dir().join(format!("tsk-elsewhere-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = TaskStore::new(&dir);
+        let mut state = DomainState::new();
+        let scope = TaskScope::Project {
+            path: "/w/app".into(),
+        };
+        let mut add = |title: &str| {
+            let origin = ProvenanceOrigin::Manual;
+            state.create(title, None, scope.clone(), origin, None)
+        };
+        let [first, plain, agents] = ["first", "plain", "agents"].map(|title| {
+            let id = add(title);
+            id.expect("create")
+        });
+        state.assign_numbers_for_persistence();
+        for id in [plain, agents] {
+            state.set_status(id, HumanStatus::Ready).expect("ready");
+            state.set_after_on_create(id, &[1]).expect("after");
+        }
+        state
+            .assign(agents, Some(Assignee::agent("claude")))
+            .expect("assign");
+        store.save(&state).expect("save");
+
+        let mut local = store.load().expect("load");
+        local.complete(first).expect("done");
+        let released = save_releasing_elsewhere(&store, &mut local, "box").expect("save");
+        assert_eq!(released.len(), 2);
+        let saved = store.load().expect("load");
+        let status = |id| saved.get(id).expect("task").status;
+        assert_eq!(status(first), HumanStatus::Done);
+        assert_eq!(status(plain), HumanStatus::Started);
+        assert_eq!(status(agents), HumanStatus::Ready);
+        assert!(super::super::take_launches(&mut local).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

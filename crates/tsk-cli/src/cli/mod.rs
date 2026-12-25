@@ -980,10 +980,15 @@ fn run_env(args: Vec<String>) -> CliOutput {
             .map(|imported| presenter::env_imported(&imported, shape)),
         env::EnvAction::Sync { name } => env::hub::sync(name.as_deref(), state_dir)
             .map(|synced| presenter::env_synced(&synced, shape)),
-        // These two talk on this process's own streams while they run.
+        // These talk on this process's own streams while they run.
         env::EnvAction::Serve => env::serve::run(state_dir).map(|()| presenter::quiet()),
-        env::EnvAction::Hub => {
-            env::hub::hub(state_dir, &mut std::io::stdout()).map(|()| presenter::quiet())
+        env::EnvAction::Hub | env::EnvAction::Bridge => {
+            if let Err(error) = env::stop::listen() {
+                // It works without: a signal then ends it as it ends any program.
+                eprintln!("tsk env: could not listen for signals: {error}");
+            }
+            env::hub::hub(state_dir, &mut std::io::stdout(), &env::stop::asked)
+                .map(|()| presenter::quiet())
         }
     };
     output.unwrap_or_else(|error| presenter::env_rejected(&error))

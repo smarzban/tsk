@@ -8,12 +8,14 @@ use std::time::Duration;
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 
-use super::relay::client::{listen, Heard, Relaying};
+use super::relay::client::{listen, Heard, Relaying, Watchers};
 use super::relay::{local::ENDPOINT_FILE, RELAY};
 use super::remote::{
     Capabilities, Dump, Marker, Outbox, OutboxAfter, RemoteProject, CAPABILITIES, CLEAR_PRIMARY,
     DISCOVER_PROJECTS, IMPORT_DUMP, MARK_PRIMARY, MIRROR, NOT_DRAINED, OUTBOX, PING, PRIMARY,
 };
+use super::remote_board::serve::{on_changes, BoardServer};
+use super::remote_board::{self, BOARD_CHANGED, BOARD_LOAD, BOARD_SAVE};
 use super::{own_id, repos, EnvError};
 use crate::agents::ConfigDocument;
 use crate::cli::common;
@@ -51,8 +53,12 @@ const HELLO_TIMEOUT: Duration = Duration::from_secs(30);
 pub fn run(state_dir: Option<PathBuf>) -> Result<(), EnvError> {
     let state_dir = common::state_dir_or_default(state_dir);
     let own = own_id(&state_dir)?;
-    let hello = Hello::new(own.clone(), &[&METHODS[..], &exec::METHODS].concat());
+    let hello = Hello::new(
+        own.clone(),
+        &[&METHODS[..], &remote_board::METHODS, &exec::METHODS].concat(),
+    );
     let heard = Heard::now();
+    let watchers = Watchers::default();
     match connect(
         Streams::stdio(),
         &hello,
@@ -60,12 +66,14 @@ pub fn run(state_dir: Option<PathBuf>) -> Result<(), EnvError> {
         Server {
             state_dir: state_dir.clone(),
             heard: heard.clone(),
+            watchers: watchers.clone(),
             dispatches: dispatches(&state_dir, own),
         },
         HELLO_TIMEOUT,
     ) {
         Ok(connection) => {
-            let _relay = relay(&state_dir, &hello, &connection, heard);
+            let _relay = relay(&state_dir, &hello, &connection, heard, &watchers);
+            on_changes(&state_dir, &connection, || watchers.tell());
             connection.wait();
             Ok(())
         }
@@ -85,6 +93,7 @@ fn relay(
     hello: &Hello,
     connection: &Connection,
     heard: Heard,
+    watchers: &Watchers,
 ) -> Option<Relaying> {
     let board = connection.hello();
     let ours = match read_primary(state_dir) {
@@ -95,7 +104,8 @@ fn relay(
         return None;
     }
     // Without it, commands here queue until the board asks for them.
-    listen(state_dir, hello, connection.peer().clone(), heard)
+    let board = connection.peer().clone();
+    listen(state_dir, hello, board, heard, watchers.clone())
         .inspect_err(|error| eprintln!("tsk env serve: could not open the relay: {error}"))
         .ok()
 }
@@ -132,6 +142,8 @@ fn installed_hosts() -> Vec<AgentHost> {
 struct Server {
     state_dir: PathBuf,
     heard: Heard,
+    /// Who shows a board that is reached through here, and hears when it changed.
+    watchers: Watchers,
     dispatches: ExecServer<SystemDispatchHost>,
 }
 
@@ -183,6 +195,21 @@ impl Handler for Server {
                     .map(Value::Bool)
                     .map_err(store_error)
             }
+            BOARD_LOAD | BOARD_SAVE => {
+                // Whoever logs in here may do what the user here does. The board of a linked
+                // machine is on yet another one, whose user that is not.
+                if let Some(primary) = read_primary(&self.state_dir).map_err(store_error)? {
+                    return Err(RpcError::new(
+                        "other-primary",
+                        format!("its board is on {}; reach that one", primary.host),
+                    ));
+                }
+                // Before it is read: a change right after the answer must be told.
+                self.watchers.add(board);
+                BoardServer::for_owner(&self.state_dir)
+                    .answer(method, params)
+                    .unwrap_or_else(|| Err(RpcError::unknown_method(method)))
+            }
             _ => self
                 .dispatches
                 .request(board.machine_id(), method, params)
@@ -192,6 +219,10 @@ impl Handler for Server {
 
     fn notification(&self, board: &Peer, method: &str, params: Value) {
         self.heard.again();
+        if method == BOARD_CHANGED {
+            self.watchers.tell();
+            return;
+        }
         // Nobody waits to hear that it failed. The board asks again when it matters.
         let _ = self.dispatches.request(board.machine_id(), method, params);
     }

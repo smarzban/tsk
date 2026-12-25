@@ -2,7 +2,7 @@
 //! while the board is out of reach. Nothing here ever opens a store of this machine's own.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::{json, Value};
@@ -12,11 +12,12 @@ use super::gate::{self, refuse, Refusal, Verdict, Write};
 use super::{local, not_taken, relayed_actor, RelayAnswer, RelayCall, RELAY};
 use crate::cli::context::InvocationContext;
 use crate::cli::env::remote::PING;
+use crate::cli::env::remote_board::{BOARD_CHANGED, BOARD_LOAD, BOARD_SAVE, UNANSWERED};
 use crate::cli::env::{self, own_id, EnvAction};
 use crate::cli::{args, common, run_in, verb_help_requested, CliOutput};
 use crate::dispatch::exec::ENDPOINT_ENV;
 use crate::domain::{actor_from_env, DomainState, EnvId, TaskScope};
-use crate::environments::{read_primary, PRIMARY_FILE};
+use crate::environments::PRIMARY_FILE;
 use crate::spool::{self, QueuedChange, RelayedCommand, Seen, SeenReview, Spool};
 use crate::store::parse_document;
 use crate::text::terminal_text;
@@ -27,6 +28,8 @@ const OPEN_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long the board has to answer. The server gives up a little before its caller does.
 const RELAY_TIMEOUT: Duration = Duration::from_secs(20);
 const CALL_TIMEOUT: Duration = Duration::from_secs(25);
+/// For a whole board. Whoever shows it gives up when it suits them.
+const BOARD_TIMEOUT: Duration = Duration::from_secs(60);
 /// A board that has said nothing for this long is asleep, whatever its connection looks like: it
 /// checks the link more often than that.
 const QUIET: Duration = Duration::from_secs(45);
@@ -54,15 +57,39 @@ impl Heard {
     }
 }
 
+/// The boards open on this machine, which hear when the board they show changed.
+#[derive(Clone, Default)]
+pub(in crate::cli::env) struct Watchers(Arc<Mutex<Vec<Peer>>>);
+
+impl Watchers {
+    pub(in crate::cli::env) fn add(&self, peer: &Peer) {
+        let mut peers = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if !peers.iter().any(|known| known.is(peer)) {
+            peers.push(peer.clone());
+        }
+    }
+
+    /// Pass the news on, and forget those who are gone.
+    pub(in crate::cli::env) fn tell(&self) {
+        let mut peers = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        peers.retain(|peer| peer.notify(BOARD_CHANGED, Value::Null).is_ok());
+    }
+}
+
 /// Passes what processes on this machine ask on to the board. It decides nothing: the board does.
 #[derive(Clone)]
 struct LocalSide {
     board: Peer,
     heard: Heard,
+    watchers: Watchers,
 }
 
 impl Handler for LocalSide {
-    fn request(&self, _: &Peer, method: &str, params: Value) -> Result<Value, RpcError> {
+    fn request(&self, asking: &Peer, method: &str, params: Value) -> Result<Value, RpcError> {
+        if method == BOARD_LOAD {
+            // Before it is asked for: a change right after the answer must reach it.
+            self.watchers.add(asking);
+        }
         self.answer(Instant::now(), method, params)
     }
 }
@@ -84,6 +111,17 @@ impl LocalSide {
                 Err(CallError::Refused(error)) => Err(error),
                 Err(error) => Err(away(error.to_string())),
             },
+            BOARD_LOAD | BOARD_SAVE => match self.board.call(method, params, BOARD_TIMEOUT) {
+                Ok(answer) => {
+                    self.heard.again();
+                    Ok(answer)
+                }
+                Err(CallError::Refused(error)) => Err(error),
+                Err(error @ (CallError::TimedOut | CallError::Closed(_))) => {
+                    Err(RpcError::new(UNANSWERED, error.to_string()))
+                }
+                Err(error) => Err(away(error.to_string())),
+            },
             _ => Err(RpcError::unknown_method(method)),
         }
     }
@@ -95,9 +133,14 @@ pub(in crate::cli::env) fn listen(
     hello: &Hello,
     board: Peer,
     heard: Heard,
+    watchers: Watchers,
 ) -> std::io::Result<Relaying> {
     let listener = Arc::new(local::Listener::bind(state_dir)?);
-    let side = LocalSide { board, heard };
+    let side = LocalSide {
+        board,
+        heard,
+        watchers,
+    };
     let (accepting, hello) = (Arc::downgrade(&listener), hello.clone());
     std::thread::Builder::new()
         .name("tsk-relay".into())
@@ -140,10 +183,16 @@ impl Drop for Relaying {
 }
 
 /// The board this machine's commands go to.
-pub(crate) struct Endpoint {
+pub struct Endpoint {
     path: PathBuf,
     /// Holds the marker, the copy and the outbox.
     state_dir: PathBuf,
+}
+
+impl Endpoint {
+    pub(crate) fn state_dir(&self) -> &Path {
+        &self.state_dir
+    }
 }
 
 /// Where `args` must go instead of a store on this machine: every command about tasks, once
@@ -183,7 +232,7 @@ pub(crate) fn endpoint(args: &[String]) -> Option<Endpoint> {
     configured(args)
 }
 
-fn configured(args: &[String]) -> Option<Endpoint> {
+pub(in crate::cli::env) fn configured(args: &[String]) -> Option<Endpoint> {
     if let Some(path) = std::env::var_os(ENDPOINT_ENV).filter(|path| !path.is_empty()) {
         let path = PathBuf::from(path);
         let state_dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
@@ -206,19 +255,28 @@ fn configured(args: &[String]) -> Option<Endpoint> {
     })
 }
 
-/// Why the board must not open here: its tasks are on another machine and there is no store, so
-/// opening it would start a second, empty one.
-pub fn board_elsewhere(args: &[String]) -> Option<String> {
-    let endpoint = configured(args)?;
-    let store = crate::store::TaskStore::new(args::scan_state_dir(args));
-    if store.state_file().exists() {
-        return None;
-    }
-    let board = match read_primary(&endpoint.state_dir) {
-        Ok(Some(primary)) => format!("the board on {}", terminal_text(&primary.host)),
-        _ => "another machine's board".into(),
+/// Connect to the server `endpoint` leads to, as a program of this machine. `handler` answers
+/// what comes back over it.
+pub(in crate::cli::env) fn dial_endpoint(
+    endpoint: &Endpoint,
+    handler: impl Handler,
+) -> Result<Connection, String> {
+    let own = own_id(&endpoint.state_dir).map_err(|error| error.message().to_string())?;
+    let streams = local::connect(&endpoint.path).map_err(|_| "no link to it is open")?;
+    let hello = Hello::new(own.clone(), &[]);
+    connect(streams, &hello, Some(&own), handler, OPEN_TIMEOUT).map_err(|error| error.to_string())
+}
+
+/// This machine's copy of the board, with the changes that wait here. `None` without one.
+pub(in crate::cli::env) fn copy_with_waiting(
+    endpoint: &Endpoint,
+) -> Result<Option<DomainState>, String> {
+    let spool = spool::read_spool(&endpoint.state_dir).map_err(|error| error.to_string())?;
+    let Some(spool) = spool else {
+        return Ok(None);
     };
-    Some(format!("this machine works for {board}; open tsk there"))
+    let overlay = Overlay::of(endpoint, &spool, None)?;
+    Ok(overlay.map(|overlay| overlay.state))
 }
 
 /// The board did not take or answer the command, and why.
@@ -229,13 +287,7 @@ struct Line(Connection);
 
 impl Line {
     fn open(endpoint: &Endpoint) -> Result<Self, Away> {
-        let own = own_id(&endpoint.state_dir).map_err(|error| Away(error.message().into()))?;
-        let streams =
-            local::connect(&endpoint.path).map_err(|_| Away("no link to it is open".into()))?;
-        let hello = Hello::new(own.clone(), &[]);
-        let connection = connect(streams, &hello, Some(&own), RefuseAll, OPEN_TIMEOUT)
-            .map_err(|error| Away(error.to_string()))?;
-        let line = Self(connection);
+        let line = Self(dial_endpoint(endpoint, RefuseAll).map_err(Away)?);
         // The server may outlive its link to the board.
         line.ask(PING, Value::Null, OPEN_TIMEOUT)?;
         Ok(line)
@@ -683,6 +735,7 @@ mod tests {
         let side = LocalSide {
             board: to_board.peer().clone(),
             heard: heard.clone(),
+            watchers: Watchers::default(),
         };
         let (line, _server) = pair(RefuseAll, side.clone());
         let ask = |method: &str| line.call(method, json!("x"), OPEN_TIMEOUT);
@@ -711,7 +764,8 @@ mod tests {
         let (to_board, _board) = pair(RefuseAll, Echo);
         let hello = Hello::new(own_id(&dir).expect("id"), &[]);
         let board = to_board.peer().clone();
-        let _relaying = listen(&dir, &hello, board, Heard::now()).expect("listen");
+        let watchers = Watchers::default();
+        let _relaying = listen(&dir, &hello, board, Heard::now(), watchers).expect("listen");
         let endpoint = Endpoint {
             path: dir.join(local::ENDPOINT_FILE),
             state_dir: dir.clone(),

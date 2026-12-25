@@ -2,6 +2,8 @@
 //! socket to `tsk env serve` there ([`local`]), over its link to the board, and runs on the board
 //! ([`board`]) as far as the [`gate`] lets it. With the board out of reach, [`client`] works on
 //! the copy and the outbox `tsk_store::spool` keeps.
+//!
+//! A board opened there goes the same way, as [`super::remote_board`].
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -14,8 +16,6 @@ pub(super) mod board;
 pub(crate) mod client;
 pub(crate) mod gate;
 pub(super) mod local;
-
-pub use self::client::board_elsewhere;
 
 /// Runs the [`RelayCall`] in its params. Asked of `tsk env serve` over its socket, and by it of
 /// the board.
@@ -73,7 +73,12 @@ fn not_taken(args: &[String], answer: &RelayAnswer) -> String {
 
 /// Who a change from another machine is recorded as made by. Never the board's owner, whose
 /// replies are delivered to agents as theirs: without an agent's name it is the machine's.
-fn relayed_actor(claimed: &str, env: &EnvId, env_name: &str, owner: Option<&str>) -> String {
+pub(super) fn relayed_actor(
+    claimed: &str,
+    env: &EnvId,
+    env_name: &str,
+    owner: Option<&str>,
+) -> String {
     let theirs =
         |name: &str| name == OWNER || owner.is_some_and(|owner| owner.eq_ignore_ascii_case(name));
     normalize_thread(claimed)

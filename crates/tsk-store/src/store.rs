@@ -1313,6 +1313,7 @@ fn is_private_state_name(name: &str) -> bool {
         || name == crate::delivery::DELIVERY_FILE
         || name == crate::environments::PRIMARY_FILE
         || name == crate::environments::LINK_LOCK_FILE
+        || name == crate::environments::HUB_LOCK_FILE
         || crate::spool::is_private_state_name(name)
         || name.starts_with(&format!("{STATE_FILE}.v"))
         || name.starts_with(&format!(".{STATE_FILE}.tmp."))
@@ -1681,6 +1682,10 @@ pub enum StoreError {
     Missing {
         directory: PathBuf,
     },
+    /// The store is on another machine, which is out of reach. Says so in one line.
+    Away(String),
+    /// The store is on another machine, which did not take the changes, and why.
+    NotTaken(String),
 }
 
 impl std::fmt::Display for StoreError {
@@ -1701,6 +1706,7 @@ impl std::fmt::Display for StoreError {
                 "{STATE_FILE} is missing from {} but {BACKUP_FILE}, the copy before the last save, is there: copy {BACKUP_FILE} to {STATE_FILE} to recover it, or move {BACKUP_FILE} away to start an empty board",
                 directory.display()
             ),
+            StoreError::Away(reason) | StoreError::NotTaken(reason) => f.write_str(reason),
         }
     }
 }
@@ -1712,7 +1718,9 @@ impl std::error::Error for StoreError {
             StoreError::Json(e) => Some(e),
             StoreError::UnsupportedFormat { .. }
             | StoreError::Restored
-            | StoreError::Missing { .. } => None,
+            | StoreError::Missing { .. }
+            | StoreError::Away(_)
+            | StoreError::NotTaken(_) => None,
         }
     }
 }
