@@ -1333,13 +1333,14 @@ mod remote_key_tests {
 
     impl SharedDirectory {
         fn new() -> Self {
-            static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
             let root = std::env::temp_dir().join(format!(
                 "tsk-remote-keys-{}-{}",
                 std::process::id(),
-                SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                uuid::Uuid::new_v4()
             ));
-            std::fs::create_dir_all(root.join("shared")).expect("shared directory");
+            // Not `create_dir_all`: a directory that was already there is not ours to remove.
+            std::fs::create_dir(&root).expect("own root");
+            std::fs::create_dir(root.join("shared")).expect("shared directory");
             Self(root)
         }
 
