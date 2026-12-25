@@ -4,16 +4,19 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
+use uuid::Uuid;
 
+use super::relay::board::{settle, Brought, MirrorSender};
 use super::remote::{
-    ask, connect, connect_linked, Capabilities, RemoteProject, CALL_TIMEOUT, CAPABILITIES,
-    CLEAR_PRIMARY, DISCOVER_PROJECTS, LONG_CALL_TIMEOUT, MARK_PRIMARY, PRIMARY,
+    ask, ask_marker, connect, connect_linked, Capabilities, Marker, RemoteProject, CALL_TIMEOUT,
+    CAPABILITIES, CLEAR_PRIMARY, DISCOVER_PROJECTS, LONG_CALL_TIMEOUT, MARK_PRIMARY,
 };
 use super::{own_id, repos, Board, EnvError, LinkInput};
 use crate::agents::EnvironmentSettings;
 use crate::domain::{AgentHost, DomainState, EnvId, TaskScope};
 use crate::environments::{remove_environment, set_environment, Primary};
 use crate::scope::{is_remote_project_key, parse_remote_project_key};
+use crate::spool::Drained;
 use crate::transport::Connection;
 
 /// Another machine as it answered just now, with how its projects fit the board's.
@@ -96,7 +99,9 @@ pub fn link(input: LinkInput, state_dir: Option<PathBuf>) -> Result<Machine, Env
     settings.id = Some(id.clone());
 
     let primary = Primary::new(own, crate::backup::hostname(), name.clone());
-    board.while_links_hold(|board| write_link(board, &connection, &settings, &primary))?;
+    let brought =
+        board.while_links_hold(|board| write_link(board, &connection, &settings, &primary))?;
+    warnings.extend(brought.refused);
 
     let domain = board
         .store
@@ -119,21 +124,39 @@ fn write_link(
     connection: &Connection,
     settings: &EnvironmentSettings,
     primary: &Primary,
-) -> Result<(), EnvError> {
+) -> Result<Brought, EnvError> {
     let (name, id) = (&primary.env, &connection.hello().machine_id);
     check_name(&board.domain, name, id)?;
     if board.known_machine(name)?.is_some_and(|known| known != id) {
         return Err(another_machine(name));
     }
-    let replaced: Option<Primary> = ask(connection, name, MARK_PRIMARY, primary, CALL_TIMEOUT)?;
-    record(board, name, id, settings).inspect_err(|_| {
+    let marked = |primary: &Primary, drained| {
+        let primary = primary.clone();
+        let marker = Marker { primary, drained };
+        ask_marker::<Option<Primary>>(connection, name, MARK_PRIMARY, &marker)
+    };
+    let (brought, replaced) = settle(board, name, id, connection, |_, drained| {
+        marked(primary, drained)
+    })?;
+    let recorded = record(board, name, id, settings, primary.link).inspect_err(|_| {
+        // Not when something was given under the new link already: the next sync takes that up.
+        let none = Some(Drained {
+            link: primary.link,
+            seq: 0,
+        });
         let _ = match &replaced {
-            Some(before) => {
-                ask::<Value>(connection, name, MARK_PRIMARY, before, CALL_TIMEOUT).map(drop)
-            }
-            None => clear_marker(connection, name, primary),
+            Some(before) => marked(before, none).map(|marked| {
+                if marked.is_some() {
+                    copy_again(board, name, id, connection);
+                }
+            }),
+            None => clear_marker(connection, name, primary, none).map(drop),
         };
-    })
+    });
+    match recorded {
+        Ok(()) => Ok(brought),
+        Err(error) => Err(brought.and_then_failed(error)),
+    }
 }
 
 /// Write the board's half of a link: `[env.<name>]`, then the store.
@@ -142,6 +165,7 @@ fn record(
     name: &str,
     id: &EnvId,
     settings: &EnvironmentSettings,
+    link: Uuid,
 ) -> Result<(), EnvError> {
     set_environment(&board.state_dir, name, settings).map_err(EnvError::Config)?;
     let registered = board
@@ -150,10 +174,11 @@ fn record(
             if let Err(error) = check_name(domain, name, id) {
                 return Ok((Err(error), false));
             }
-            let changed = domain
+            let named = domain
                 .register_environment(id, name)
                 .map_err(|error| error.to_string())?;
-            Ok((Ok(()), changed))
+            let linked = domain.begin_link(id, link);
+            Ok((Ok(()), named || linked))
         })
         .map_err(EnvError::Store)
         .and_then(|registered| registered);
@@ -362,7 +387,26 @@ fn end_link(
     force: bool,
     connection: Result<Connection, EnvError>,
 ) -> Result<Unlinked, EnvError> {
-    let (name, left) = board
+    left_behind(&board.domain, id, force)?;
+    let mut warnings = Vec::new();
+    // First there, then here: a change the board can still count is never left behind. What it
+    // cannot take stays in the outbox there, with the marker.
+    let closed = connection.as_ref().map_err(Clone::clone).and_then(|there| {
+        let own = own_id(&board.state_dir)?;
+        settle(board, name, id, there, |marker, drained| {
+            let Some(ours) = marker.filter(|marker| marker.id == own) else {
+                return Ok(Some(None));
+            };
+            let cleared = clear_marker(there, name, &ours, drained)?;
+            Ok(cleared.map(|()| {
+                Some(Marker {
+                    primary: ours,
+                    drained,
+                })
+            }))
+        })
+    });
+    let unregistered = board
         .store
         .locked_transition_if_changed(|domain| {
             let unlinked = match domain.environment_named(name) {
@@ -380,25 +424,35 @@ fn end_link(
             }
             Ok((unlinked, changed))
         })
-        .map_err(EnvError::Store)??;
+        .map_err(EnvError::Store)
+        .and_then(|unlinked| unlinked);
+    if let (Err(_), Ok(there), Ok((_, Some(marker)))) = (&unregistered, &connection, &closed) {
+        if let Ok(Some(_)) = ask_marker::<Value>(there, name, MARK_PRIMARY, marker) {
+            copy_again(board, name, id, there);
+        }
+    }
+    let (name, left) = match (unregistered, &closed) {
+        (Ok(unlinked), _) => unlinked,
+        (Err(error), Ok((brought, _))) => return Err(brought.clone().and_then_failed(error)),
+        (Err(error), Err(_)) => return Err(error),
+    };
     // Unlinked from here on: whatever stays behind is a warning.
-    let mut warnings = Vec::new();
     if let Err(error) = remove_environment(&board.state_dir, &name) {
         warnings.push(format!("[env.{name}] stays in config.toml: {error}"));
     }
-    let cleared = connection.and_then(|connection| {
-        let own = own_id(&board.state_dir)?;
-        let marker: Option<Primary> = ask(&connection, &name, PRIMARY, (), CALL_TIMEOUT)?;
-        match marker.filter(|marker| marker.id == own) {
-            Some(ours) => clear_marker(&connection, &name, &ours),
-            None => Ok(()),
+    match closed {
+        Ok((brought, _)) => warnings.extend(brought.refused),
+        Err(error) => {
+            if connection.is_ok() {
+                warnings.push(format!(
+                    "changes made on {name} may not have been taken; they stay in outbox.jsonl there"
+                ));
+            }
+            warnings.push(format!(
+                "delete primary.json in the tsk directory there to use it alone: {}",
+                error.message()
+            ));
         }
-    });
-    if let Err(error) = cleared {
-        warnings.push(format!(
-            "delete primary.json in the tsk directory there to use it alone: {}",
-            error.message()
-        ));
     }
     Ok(Unlinked {
         name,
@@ -424,7 +478,22 @@ fn left_behind(domain: &DomainState, id: &EnvId, force: bool) -> Result<Vec<u64>
     ))
 }
 
-/// Remove the marker of the link `primary` stands for: a later link's stays.
-fn clear_marker(connection: &Connection, name: &str, primary: &Primary) -> Result<(), EnvError> {
-    ask::<Value>(connection, name, CLEAR_PRIMARY, primary, CALL_TIMEOUT).map(drop)
+/// Give the machine `id` its copy of the board back, which went with the marker of a link that
+/// is there again. Without it, nothing works there until the next sync.
+fn copy_again(board: &Board, name: &str, id: &EnvId, connection: &Connection) {
+    let _ = MirrorSender::default().send(board, name, id, connection);
+}
+
+/// Remove the marker of the link `primary` stands for: a later link's stays. `None` when changes
+/// wait there past `drained`.
+fn clear_marker(
+    connection: &Connection,
+    name: &str,
+    primary: &Primary,
+    drained: Option<Drained>,
+) -> Result<Option<()>, EnvError> {
+    let primary = primary.clone();
+    let marker = Marker { primary, drained };
+    let cleared = ask_marker::<Value>(connection, name, CLEAR_PRIMARY, &marker)?;
+    Ok(cleared.map(drop))
 }

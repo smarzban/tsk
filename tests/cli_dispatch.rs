@@ -2962,6 +2962,7 @@ fn clean_merge_json_merges_then_saves_done_then_cleans_and_reports_the_merge() {
         state_dir.clone(),
         "clean",
         true,
+        "you",
         HostKind::Standalone,
         &mut system_host().with_gh(&gh),
     );
@@ -3013,6 +3014,7 @@ fn status_done_merge_prints_the_merge_the_status_and_the_cleanup() {
         state_dir.clone(),
         "status",
         false,
+        "you",
         HostKind::Standalone,
         &mut system_host().with_gh(&gh),
     );
@@ -3040,6 +3042,7 @@ fn a_merge_whose_done_save_fails_exits_3_reports_the_merge_and_cleans_nothing() 
         state_dir.clone(),
         "clean",
         true,
+        "you",
         HostKind::Standalone,
         &mut system_host().with_gh(&gh),
     );
@@ -3071,6 +3074,7 @@ fn a_merge_gh_only_queued_refuses_and_leaves_the_task() {
         state_dir.clone(),
         "status",
         false,
+        "you",
         HostKind::Standalone,
         &mut system_host().with_gh(&gh),
     );
@@ -3117,6 +3121,7 @@ fn a_merge_whose_cleanup_is_refused_still_reports_the_merge_and_the_done_in_json
         state_dir.clone(),
         "clean",
         true,
+        "you",
         HostKind::Standalone,
         &mut system_host().with_gh(&gh),
     );

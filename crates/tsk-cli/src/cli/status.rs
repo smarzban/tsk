@@ -5,11 +5,12 @@ use std::sync::Arc;
 
 use crate::agents::AgentProfiles;
 use crate::cli::common::{self, MultiTaskLookupError};
+use crate::cli::context::InvocationContext;
 use crate::cli::parser::{BlockFlags, TaskAddress};
 use crate::dispatch::{self, DispatchError, DispatchHost, DispatchResult, HostKind, StartRoute};
 use crate::domain::{
-    actor_from_env, ArtifactDraft, ArtifactError, BlockDraft, BlockField, BlockKind, BlockOn,
-    BlockPatch, DomainError, DomainState, HumanStatus, ReviewDraft, ReviewPatch, Task, OWNER,
+    ArtifactError, BlockDraft, BlockField, BlockKind, BlockOn, BlockPatch, DomainError,
+    DomainState, HandBack, HumanStatus, ReviewDraft, ReviewPatch, Task, OWNER,
 };
 use crate::store::TaskStore;
 use uuid::Uuid;
@@ -81,8 +82,9 @@ pub fn run(
     status: HumanStatus,
     block: BlockFlags,
     state_dir: Option<PathBuf>,
+    context: &InvocationContext,
 ) -> Result<StatusResult, StatusError> {
-    run_as(target, status, block, state_dir, &actor_from_env())
+    run_as_seen(target, status, block, state_dir, context).map(|(result, _)| result)
 }
 
 /// [`run`] by `actor`.
@@ -93,7 +95,8 @@ fn run_as(
     state_dir: Option<PathBuf>,
     actor: &str,
 ) -> Result<StatusResult, StatusError> {
-    run_as_seen(target, status, block, state_dir, actor).map(|(result, _)| result)
+    let context = InvocationContext::of(actor);
+    run_as_seen(target, status, block, state_dir, &context).map(|(result, _)| result)
 }
 
 /// The task as one status transition found it and as it left it, read under that
@@ -109,9 +112,9 @@ fn run_as_seen(
     status: HumanStatus,
     block: BlockFlags,
     state_dir: Option<PathBuf>,
-    actor: &str,
+    context: &InvocationContext,
 ) -> Result<(StatusResult, Option<Seen>), StatusError> {
-    let state_dir = common::state_dir_or_default(state_dir);
+    let state_dir = context.state_dir(state_dir);
     // `--on` by the name rule: a block or review handed to an agent names its profile. A
     // malformed config never blocks the status change: the name is then kept as plain text.
     let on = BlockKind::for_status(status).and_then(|kind| {
@@ -120,8 +123,8 @@ fn run_as_seen(
         Some(profiles.resolve_on(value, kind))
     });
     let store = TaskStore::new(state_dir);
-    store
-        .locked_transition_if_changed(|state: &mut DomainState| {
+    context
+        .transition(&store, |state: &mut DomainState| {
             let before = common::find_task_arc(state, target);
             let found = before.as_deref().map(|task| Found {
                 id: task.id,
@@ -131,7 +134,7 @@ fn run_as_seen(
                 soft_deleted: task.soft_deleted,
                 open: task.block.as_ref().map(|block| block.kind),
             });
-            let (result, changed) = apply(state, found, status, &block, on.clone(), actor);
+            let (result, changed) = apply(state, found, status, &block, on.clone(), context);
             let seen = before.and_then(|before| {
                 let after = common::task_arc(state, before.id)?;
                 Some(Seen { after, before })
@@ -146,13 +149,15 @@ fn run_as_seen(
 pub fn run_done(
     target: TaskAddress,
     state_dir: Option<PathBuf>,
+    context: &InvocationContext,
 ) -> Result<(StatusResult, Vec<dispatch::Released>), StatusError> {
-    let (state_dir, mut host) = crate::cli::dispatch::system_host(state_dir);
+    let state_dir = context.state_dir(state_dir);
+    let (state_dir, mut host) = crate::cli::dispatch::system_host(Some(state_dir));
     let outcome = run_done_with_host(
         target,
         Some(state_dir),
-        dispatch::HostKind::detect(),
-        &actor_from_env(),
+        context.host_kind(),
+        &context.actor,
         &mut host,
     )?;
     name_released(&outcome.1);
@@ -204,7 +209,7 @@ pub fn run_done_with_host(
                 HumanStatus::Done,
                 &BlockFlags::default(),
                 None,
-                actor,
+                &InvocationContext::of(actor),
             );
             let released = if changed {
                 dispatch::plan_released(state, actor, host_kind, None)
@@ -285,14 +290,16 @@ pub fn run_started(
     target: TaskAddress,
     flags: StartFlags,
     state_dir: Option<PathBuf>,
+    context: &InvocationContext,
 ) -> Result<StartOutcome, StatusError> {
-    let (state_dir, mut host) = crate::cli::dispatch::system_host(state_dir);
+    let state_dir = context.state_dir(state_dir);
+    let (state_dir, mut host) = crate::cli::dispatch::system_host(Some(state_dir));
     let outcome = run_started_with_host(
         target,
         flags,
         Some(state_dir),
-        dispatch::HostKind::detect(),
-        &actor_from_env(),
+        context.host_kind(),
+        &context.actor,
         &mut host,
     )?;
     if let StartOutcome::Dispatched(_, result) = &outcome {
@@ -371,7 +378,7 @@ pub fn run_started_with_host(
                 HumanStatus::Started,
                 BlockFlags::default(),
                 state_dir,
-                actor,
+                &InvocationContext::of(actor),
             )?;
             let line = closing
                 .zip(seen)
@@ -411,13 +418,15 @@ pub fn run_started_with_host(
 pub fn run_ready(
     target: TaskAddress,
     state_dir: Option<PathBuf>,
+    context: &InvocationContext,
 ) -> Result<(StatusResult, Option<String>), StatusError> {
-    let (state_dir, mut host) = crate::cli::dispatch::system_host(state_dir);
+    let state_dir = context.state_dir(state_dir);
+    let (state_dir, mut host) = crate::cli::dispatch::system_host(Some(state_dir));
     run_ready_with_host(
         target,
         Some(state_dir),
-        dispatch::HostKind::detect(),
-        &actor_from_env(),
+        context.host_kind(),
+        &context.actor,
         &mut host,
     )
 }
@@ -434,7 +443,7 @@ pub fn run_ready_with_host(
         HumanStatus::Ready,
         BlockFlags::default(),
         state_dir,
-        actor,
+        &InvocationContext::of(actor),
     )?;
     let line = seen.and_then(|seen| {
         Closing::before(&seen.before, actor)?.deliver(&seen.after, host_kind, host)
@@ -515,15 +524,17 @@ pub fn run_many(
     status: HumanStatus,
     flags: StartFlags,
     state_dir: Option<PathBuf>,
+    context: &InvocationContext,
 ) -> Result<ManyStatus, (StatusError, TaskAddress)> {
-    let (state_dir, mut host) = crate::cli::dispatch::system_host(state_dir);
+    let state_dir = context.state_dir(state_dir);
+    let (state_dir, mut host) = crate::cli::dispatch::system_host(Some(state_dir));
     let outcome = run_many_with_host(
         targets,
         status,
         flags,
         Some(state_dir),
-        dispatch::HostKind::detect(),
-        &actor_from_env(),
+        context.host_kind(),
+        &context.actor,
         &mut host,
     )?;
     name_released(&outcome.released);
@@ -724,16 +735,18 @@ pub fn run_started_reply(
     text: &str,
     send: bool,
     state_dir: Option<PathBuf>,
+    context: &InvocationContext,
 ) -> Result<(StatusResult, StartReply), StatusError> {
-    let (state_dir, mut host) = crate::cli::dispatch::system_host(state_dir);
+    let state_dir = context.state_dir(state_dir);
+    let (state_dir, mut host) = crate::cli::dispatch::system_host(Some(state_dir));
     run_started_reply_with_host(
         target,
         flags,
         text,
         send,
         Some(state_dir),
-        dispatch::HostKind::detect(),
-        &actor_from_env(),
+        context.host_kind(),
+        &context.actor,
         &mut host,
     )
 }
@@ -874,8 +887,9 @@ fn apply(
     status: HumanStatus,
     flags: &BlockFlags,
     on: Option<BlockOn>,
-    actor: &str,
+    context: &InvocationContext,
 ) -> (Result<StatusResult, StatusError>, bool) {
+    let actor = context.actor.as_str();
     let Some(found) = found else {
         return (Err(StatusError::UnknownTask), false);
     };
@@ -889,16 +903,20 @@ fn apply(
     let artifacts = match flags
         .artifacts
         .iter()
-        .map(|target| ArtifactDraft::from_input(target, None))
+        .map(|target| context.artifact(target, None))
         .collect::<Result<Vec<_>, _>>()
     {
         Ok(artifacts) => artifacts,
         Err(error) => return (Err(StatusError::Artifact(error)), false),
     };
+    // A change that waited on another machine never takes back what a person did meanwhile:
+    // what it says is kept, and the task stays where it is now.
+    let seen = context.seen.as_ref().and_then(|seen| seen.status);
+    let overtaken = seen.is_some_and(|seen| seen != found.current);
     let result = StatusResult {
         number,
         title: found.title,
-        status,
+        status: if overtaken { found.current } else { status },
         previous: found.current,
     };
     let outcome = if status == HumanStatus::Blocked && !flags.is_empty() {
@@ -906,7 +924,11 @@ fn apply(
             Ok(draft) => BlockDraft { artifacts, ..draft },
             Err(error) => return (Err(error), false),
         };
-        if found.open == Some(BlockKind::Blocked) {
+        if overtaken {
+            state
+                .record_overtaken(found.id, HandBack::Blocked(draft), actor)
+                .map(|()| true)
+        } else if found.open == Some(BlockKind::Blocked) {
             state.edit_block(found.id, patch_from(flags, draft))
         } else {
             state.block(found.id, draft, actor).map(|()| true)
@@ -921,13 +943,25 @@ fn apply(
             Ok(draft) => ReviewDraft { artifacts, ..draft },
             Err(field) => return (Err(StatusError::TextTooLong(field)), false),
         };
-        if found.open == Some(BlockKind::Review) {
+        if overtaken {
+            state
+                .record_overtaken(found.id, HandBack::Review(draft), actor)
+                .map(|()| true)
+        } else if found.open == Some(BlockKind::Review) {
             state.edit_review(found.id, review_patch_from(flags, draft))
         } else {
             state.review(found.id, draft, actor).map(|()| true)
         }
     } else if found.current == status {
         Ok(false)
+    } else if overtaken {
+        let handed_back = match status {
+            HumanStatus::Review => HandBack::Review(ReviewDraft::default()),
+            _ => HandBack::Blocked(BlockDraft::default()),
+        };
+        state
+            .record_overtaken(found.id, handed_back, actor)
+            .map(|()| true)
     } else {
         state.set_status_by(found.id, status, actor).map(|()| true)
     };

@@ -1313,6 +1313,7 @@ fn is_private_state_name(name: &str) -> bool {
         || name == crate::delivery::DELIVERY_FILE
         || name == crate::environments::PRIMARY_FILE
         || name == crate::environments::LINK_LOCK_FILE
+        || crate::spool::is_private_state_name(name)
         || name.starts_with(&format!("{STATE_FILE}.v"))
         || name.starts_with(&format!(".{STATE_FILE}.tmp."))
         || name.starts_with(&format!(".{TRASH_FILE}.tmp."))

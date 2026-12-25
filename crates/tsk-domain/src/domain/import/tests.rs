@@ -230,9 +230,13 @@ fn records_of_files_and_runs_name_the_machine_they_are_on() {
     let mut there = DomainState::new();
     let id = add(&mut there, "ran", project("/srv/api"));
     there.record_dispatch(id, dispatch(true)).expect("dispatch");
-    there
-        .add_artifact(id, "/srv/shot.png", None, 0, "you")
-        .expect("file");
+    // A file of the machine it is added on, so a path by that one's rules.
+    let shot = if cfg!(windows) {
+        r"C:\srv\shot.png"
+    } else {
+        "/srv/shot.png"
+    };
+    there.add_artifact(id, shot, None, 0, "you").expect("file");
     there
         .add_artifact(id, "https://example.com/pr/1", None, 0, "you")
         .expect("url");

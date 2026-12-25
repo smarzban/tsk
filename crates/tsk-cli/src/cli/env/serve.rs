@@ -8,20 +8,27 @@ use std::time::Duration;
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 
+use super::relay::client::{listen, Heard, Relaying};
+use super::relay::RELAY;
 use super::remote::{
-    Capabilities, Dump, OutboxAfter, RemoteProject, CAPABILITIES, CLEAR_PRIMARY, DISCOVER_PROJECTS,
-    IMPORT_DUMP, MARK_PRIMARY, OUTBOX, PING, PRIMARY,
+    Capabilities, Dump, Marker, Outbox, OutboxAfter, RemoteProject, CAPABILITIES, CLEAR_PRIMARY,
+    DISCOVER_PROJECTS, IMPORT_DUMP, MARK_PRIMARY, MIRROR, NOT_DRAINED, OUTBOX, PING, PRIMARY,
 };
 use super::{own_id, repos, EnvError};
 use crate::agents::ConfigDocument;
 use crate::cli::common;
 use crate::domain::{AgentHost, DomainState, TaskScope};
-use crate::environments::{clear_primary, read_primary, set_primary, Primary};
+use crate::environments::read_primary;
 use crate::scope::is_remote_project_key;
+use crate::spool::{
+    mark_primary, read_spool, set_mirror, unmark_primary, Marked, Mirror, Unmarked,
+};
 use crate::store::{document_bytes, TaskStore};
-use crate::transport::{connect, ConnectError, Handler, Hello, Peer, RpcError, Streams};
+use crate::transport::{
+    connect, ConnectError, Connection, Handler, Hello, Peer, RpcError, Streams,
+};
 
-const METHODS: [&str; 8] = [
+const METHODS: [&str; 9] = [
     CAPABILITIES,
     DISCOVER_PROJECTS,
     IMPORT_DUMP,
@@ -29,6 +36,7 @@ const METHODS: [&str; 8] = [
     MARK_PRIMARY,
     CLEAR_PRIMARY,
     OUTBOX,
+    MIRROR,
     PING,
 ];
 
@@ -40,14 +48,19 @@ const HELLO_TIMEOUT: Duration = Duration::from_secs(30);
 pub fn run(state_dir: Option<PathBuf>) -> Result<(), EnvError> {
     let state_dir = common::state_dir_or_default(state_dir);
     let hello = Hello::new(own_id(&state_dir)?, &METHODS);
+    let heard = Heard::now();
     match connect(
         Streams::stdio(),
         &hello,
         None,
-        Server { state_dir },
+        Server {
+            state_dir: state_dir.clone(),
+            heard: heard.clone(),
+        },
         HELLO_TIMEOUT,
     ) {
         Ok(connection) => {
+            let _relay = relay(&state_dir, &hello, &connection, heard);
             connection.wait();
             Ok(())
         }
@@ -60,12 +73,36 @@ pub fn run(state_dir: Option<PathBuf>) -> Result<(), EnvError> {
     }
 }
 
+/// Let `tsk` on this machine reach the board, when this connection is one that runs commands: a
+/// board that only looks around or links does not.
+fn relay(
+    state_dir: &Path,
+    hello: &Hello,
+    connection: &Connection,
+    heard: Heard,
+) -> Option<Relaying> {
+    let board = connection.hello();
+    let ours = match read_primary(state_dir) {
+        Ok(marker) => marker.is_none_or(|marker| marker.id == board.machine_id),
+        Err(_) => false,
+    };
+    if !ours || !board.methods.iter().any(|method| method == RELAY) {
+        return None;
+    }
+    // Without it, commands here queue until the board asks for them.
+    listen(state_dir, hello, connection.peer().clone(), heard)
+        .inspect_err(|error| eprintln!("tsk env serve: could not open the relay: {error}"))
+        .ok()
+}
+
 struct Server {
     state_dir: PathBuf,
+    heard: Heard,
 }
 
 impl Handler for Server {
     fn request(&self, _: &Peer, method: &str, params: Value) -> Result<Value, RpcError> {
+        self.heard.again();
         match method {
             PING => Ok(Value::Null),
             CAPABILITIES => self.capabilities().map(|answer| json!(answer)),
@@ -75,10 +112,11 @@ impl Handler for Server {
                 .map(|marker| json!(marker))
                 .map_err(store_error),
             MARK_PRIMARY => {
-                let primary: Primary = read_params(method, params)?;
-                match set_primary(&self.state_dir, &primary).map_err(store_error)? {
-                    Ok(replaced) => Ok(json!(replaced)),
-                    Err(other) => Err(RpcError::new(
+                let Marker { primary, drained } = read_params(method, params)?;
+                match mark_primary(&self.state_dir, &primary, drained).map_err(store_error)? {
+                    Marked::Replacing(before) => Ok(json!(before)),
+                    Marked::Waiting => Err(not_drained()),
+                    Marked::OtherBoard(other) => Err(RpcError::new(
                         "other-primary",
                         format!(
                             "this machine is {} on the board of {}; unlink it there first",
@@ -88,15 +126,27 @@ impl Handler for Server {
                 }
             }
             CLEAR_PRIMARY => {
-                let primary: Primary = read_params(method, params)?;
-                clear_primary(&self.state_dir, &primary)
+                let Marker { primary, drained } = read_params(method, params)?;
+                match unmark_primary(&self.state_dir, &primary, drained).map_err(store_error)? {
+                    Unmarked::Waiting => Err(not_drained()),
+                    done => Ok(Value::Bool(done == Unmarked::Cleared)),
+                }
+            }
+            OUTBOX => {
+                let OutboxAfter { after } = read_params(method, params)?;
+                let spool = read_spool(&self.state_dir).map_err(store_error)?;
+                let entries = spool
+                    .iter()
+                    .flat_map(|spool| spool.outbox.after(after))
+                    .map(|change| json!(change))
+                    .collect();
+                Ok(json!(Outbox { entries }))
+            }
+            MIRROR => {
+                let mirror: Mirror = read_params(method, params)?;
+                set_mirror(&self.state_dir, &mirror)
                     .map(Value::Bool)
                     .map_err(store_error)
-            }
-            // Nothing is queued here yet: every change is made on the board.
-            OUTBOX => {
-                let OutboxAfter { .. } = read_params(method, params)?;
-                Ok(json!({ "entries": [] }))
             }
             _ => Err(RpcError::unknown_method(method)),
         }
@@ -183,6 +233,13 @@ fn is_under(path: &Path, roots: &[PathBuf]) -> bool {
 fn read_params<T: DeserializeOwned>(method: &str, params: Value) -> Result<T, RpcError> {
     serde_json::from_value(params)
         .map_err(|error| RpcError::new("invalid-params", format!("{method}: {error}")))
+}
+
+fn not_drained() -> RpcError {
+    RpcError::new(
+        NOT_DRAINED,
+        "changes wait here that the board has not taken",
+    )
 }
 
 fn store_error(error: impl std::fmt::Display) -> RpcError {

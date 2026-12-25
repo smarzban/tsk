@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use crate::agents::AgentProfiles;
 use crate::cli::add::has_c0_control;
 use crate::cli::common::{self, MultiTaskLookupError};
+use crate::cli::context::InvocationContext;
 use crate::cli::parser::TaskAddress;
 use crate::domain::{
     block_text, Assignee, BlockField, BlockKind, BlockOn, DomainError, DomainState, EnvId,
@@ -133,6 +134,7 @@ pub fn run(
     target: TaskAddress,
     mut fields: EditFields,
     state_dir: Option<PathBuf>,
+    context: &InvocationContext,
 ) -> Result<EditResult, EditError> {
     if let Some(title) = fields.title.as_deref() {
         if has_c0_control(title) {
@@ -146,7 +148,7 @@ pub fn run(
         *text = crate::domain::parse_due(text)
             .map_err(|error| EditError::InvalidDue(format!("{text:?}: {error}")))?;
     }
-    let state_dir = common::state_dir_or_default(state_dir);
+    let state_dir = context.state_dir(state_dir);
     // The name rule: you, an agent profile, or any other name for a person. Broken profiles
     // refuse rather than guess, so a profile's name never becomes a person by accident.
     let assignee = match fields.assignee.as_ref() {
@@ -452,9 +454,10 @@ pub fn run_many(
     targets: &[TaskAddress],
     fields: EditFields,
     state_dir: Option<PathBuf>,
+    context: &InvocationContext,
 ) -> Result<Vec<EditResult>, (EditError, TaskAddress)> {
     let first = targets[0];
-    let state_dir = common::state_dir_or_default(state_dir);
+    let state_dir = context.state_dir(state_dir);
     let assignee = match fields.assignee.as_ref() {
         Some(Some(name)) => Some(Some(
             common::resolve_assignee(&state_dir, name)

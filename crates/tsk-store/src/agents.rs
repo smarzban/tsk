@@ -334,7 +334,7 @@ pub(crate) fn write_config(state_dir: &Path, content: &str) -> io::Result<()> {
 
 /// Replace `<state_dir>/<name>` with `content`: a private, synced temp file renamed over the
 /// target, so a reader sees the old file or the new one, never a torn one.
-pub(crate) fn write_state_file(state_dir: &Path, name: &str, content: &str) -> io::Result<()> {
+pub fn write_state_file(state_dir: &Path, name: &str, content: &str) -> io::Result<()> {
     crate::fsperm::ensure_private_dir(state_dir)?;
     let tmp = unique_tmp_path(state_dir);
     let result = (|| -> io::Result<()> {

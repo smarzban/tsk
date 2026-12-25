@@ -13,11 +13,11 @@ use tsk_tui::environments::Primary;
 use tsk_tui::store::TaskStore;
 use tsk_tui::transport::{connect_command, CallError, ConnectError, Hello, RefuseAll};
 
-const TSK: &str = env!("CARGO_BIN_EXE_tsk");
-const WAIT: Duration = Duration::from_secs(30);
+pub(crate) const TSK: &str = env!("CARGO_BIN_EXE_tsk");
+pub(crate) const WAIT: Duration = Duration::from_secs(30);
 
 /// A temp directory holding every machine of one test.
-struct World(PathBuf);
+pub(crate) struct World(pub(crate) PathBuf);
 
 impl World {
     fn new() -> Self {
@@ -39,12 +39,12 @@ impl World {
     }
 
     /// The state directory of `machine`.
-    fn state(&self, machine: &str) -> PathBuf {
+    pub(crate) fn state(&self, machine: &str) -> PathBuf {
         self.0.join(machine).join("state")
     }
 
     /// A bare environment for `machine`: nothing of the person running the tests reaches it.
-    fn command(&self, machine: &str, program: &str) -> Command {
+    pub(crate) fn command(&self, machine: &str, program: &str) -> Command {
         let home = self.0.join(machine).join("home");
         std::fs::create_dir_all(&home).expect("home");
         let mut command = Command::new(program);
@@ -63,7 +63,7 @@ impl World {
         command
     }
 
-    fn change<T>(&self, machine: &str, change: impl FnOnce(&mut DomainState) -> T) -> T {
+    pub(crate) fn change<T>(&self, machine: &str, change: impl FnOnce(&mut DomainState) -> T) -> T {
         TaskStore::new(self.state(machine))
             .locked_transition(|state| Ok(change(state)))
             .expect("save")
@@ -76,11 +76,11 @@ impl Drop for World {
     }
 }
 
-fn text(bytes: &[u8]) -> String {
+pub(crate) fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
 
-fn add(state: &mut DomainState, title: &str, scope: TaskScope) -> uuid::Uuid {
+pub(crate) fn add(state: &mut DomainState, title: &str, scope: TaskScope) -> uuid::Uuid {
     let id = state
         .create(title, None, scope, ProvenanceOrigin::Manual, None)
         .expect("create");
@@ -188,7 +188,7 @@ fn usage_errors_change_nothing_and_exit_2() {
 }
 
 #[cfg(unix)]
-mod over_ssh {
+pub(crate) mod over_ssh {
     use std::io::{BufRead, BufReader, Read};
     use std::path::Path;
     use std::process::{Child, Output, Stdio};
@@ -206,7 +206,7 @@ mod over_ssh {
         TaskScope::Project { path: path.into() }
     }
 
-    fn dispatch(env: Option<EnvId>) -> Dispatch {
+    pub(crate) fn dispatch(env: Option<EnvId>) -> Dispatch {
         Dispatch {
             argv: vec!["claude".into()],
             worktree: "/srv/w/t1".into(),
@@ -231,7 +231,7 @@ read -r hello
 "#;
 
     /// Wait for `path`, which another process writes.
-    fn appears(path: &Path) {
+    pub(crate) fn appears(path: &Path) {
         let asked = Instant::now();
         while !path.exists() {
             assert!(asked.elapsed() < WAIT, "{} never came", path.display());
@@ -242,7 +242,7 @@ read -r hello
     impl World {
         /// A world whose `ssh <machine>` reaches a directory of that name, when it exists. `tsk`
         /// there is on the login `PATH`.
-        fn with_ssh() -> Self {
+        pub(crate) fn with_ssh() -> Self {
             let world = Self::new();
             let (bin, remote_bin) = (world.0.join("bin"), world.0.join("remote-bin"));
             std::fs::create_dir_all(&bin).expect("bin");
@@ -272,7 +272,7 @@ exec /bin/sh -c "exec $*"
             world
         }
 
-        fn load(&self, machine: &str) -> DomainState {
+        pub(crate) fn load(&self, machine: &str) -> DomainState {
             TaskStore::new(self.state(machine)).load().expect("load")
         }
 
@@ -280,15 +280,15 @@ exec /bin/sh -c "exec $*"
             std::fs::create_dir_all(self.state(name)).expect("machine");
         }
 
-        fn tsk(&self, args: &[&str]) -> Output {
+        pub(crate) fn tsk(&self, args: &[&str]) -> Output {
             self.on("board", args)
         }
 
-        fn on(&self, machine: &str, args: &[&str]) -> Output {
+        pub(crate) fn on(&self, machine: &str, args: &[&str]) -> Output {
             self.ready(machine, args).output().expect("run tsk")
         }
 
-        fn ready(&self, machine: &str, args: &[&str]) -> Command {
+        pub(crate) fn ready(&self, machine: &str, args: &[&str]) -> Command {
             let path = format!("{}:/usr/bin:/bin", self.0.join("bin").display());
             let mut command = self.command(machine, TSK);
             command.args(args).env("PATH", path);
@@ -296,7 +296,7 @@ exec /bin/sh -c "exec $*"
         }
 
         /// Run on the board, which must succeed, and give back stdout.
-        fn ok(&self, args: &[&str]) -> String {
+        pub(crate) fn ok(&self, args: &[&str]) -> String {
             let output = self.tsk(args);
             assert_eq!(
                 output.status.code(),
@@ -307,13 +307,13 @@ exec /bin/sh -c "exec $*"
             text(&output.stdout)
         }
 
-        fn json(&self, args: &[&str]) -> Value {
+        pub(crate) fn json(&self, args: &[&str]) -> Value {
             let args = [args, &["--json"]].concat();
             serde_json::from_str(&self.ok(&args)).expect("one JSON value")
         }
 
         /// Run on the board, which must refuse with `code`, and give back stderr.
-        fn refused(&self, args: &[&str], code: &str) -> String {
+        pub(crate) fn refused(&self, args: &[&str], code: &str) -> String {
             let output = self.tsk(args);
             let stderr = text(&output.stderr);
             assert_eq!(output.status.code(), Some(1), "{args:?}: {stderr}");
@@ -326,7 +326,7 @@ exec /bin/sh -c "exec $*"
         }
 
         /// Start on the board, without waiting for the end.
-        fn start(&self, args: &[&str]) -> Child {
+        pub(crate) fn start(&self, args: &[&str]) -> Child {
             self.ready("board", args)
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
@@ -335,18 +335,18 @@ exec /bin/sh -c "exec $*"
         }
 
         /// What a login on `machine` runs before anything else.
-        fn on_login(&self, machine: &str, script: &str) {
+        pub(crate) fn on_login(&self, machine: &str, script: &str) {
             let home = self.0.join(machine).join("home");
             std::fs::create_dir_all(&home).expect("home");
             std::fs::write(home.join(".profile"), script).expect("profile");
         }
 
         /// The program `name` on every other machine's `PATH`.
-        fn remote_program(&self, name: &str, script: &str) {
+        pub(crate) fn remote_program(&self, name: &str, script: &str) {
             crate::stub::write_stub(&self.0.join("remote-bin").join(name), script, 0o755);
         }
 
-        fn configure(&self, machine: &str, config: &str) {
+        pub(crate) fn configure(&self, machine: &str, config: &str) {
             std::fs::create_dir_all(self.state(machine)).expect("state");
             std::fs::write(self.state(machine).join("config.toml"), config).expect("config");
         }
@@ -366,17 +366,17 @@ exec /bin/sh -c "exec $*"
             running.expect("lock").wait_with_output().expect("end")
         }
 
-        fn link(&self, name: &str) -> EnvId {
+        pub(crate) fn link(&self, name: &str) -> EnvId {
             self.machine(name);
             let linked = self.json(&["env", "link", name, "--ssh", name]);
             EnvId::parse(linked["id"].as_str().expect("id")).expect("id")
         }
 
-        fn config(&self) -> String {
+        pub(crate) fn config(&self) -> String {
             std::fs::read_to_string(self.state("board").join("config.toml")).unwrap_or_default()
         }
 
-        fn primary(&self, machine: &str) -> Option<Value> {
+        pub(crate) fn primary(&self, machine: &str) -> Option<Value> {
             let marker = std::fs::read(self.state(machine).join("primary.json")).ok()?;
             Some(serde_json::from_slice(&marker).expect("marker"))
         }

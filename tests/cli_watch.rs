@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+use tsk_tui::cli::context::InvocationContext;
 use tsk_tui::cli::watch::{self, ChangeKind, WatchEvent, Watcher};
 use tsk_tui::cli::{run_with, CliOutput};
 
@@ -52,7 +53,11 @@ fn watcher(dir: &Path, args: &[&str]) -> Watcher {
     argv.extend(args.iter().map(|arg| arg.to_string()));
     argv.push("--state-dir".into());
     argv.push(dir.to_string_lossy().into_owned());
-    Watcher::start(watch::parse(&argv).expect("parse watch")).expect("start watch")
+    Watcher::start(
+        watch::parse(&argv).expect("parse watch"),
+        &InvocationContext::from_process(),
+    )
+    .expect("start watch")
 }
 
 /// `(kind, number, status)` for each task in a changed event.

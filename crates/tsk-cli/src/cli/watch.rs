@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use uuid::Uuid;
 
+use crate::cli::context::InvocationContext;
 use crate::cli::list::{self, ListError, ListInput};
 use crate::cli::{args, common};
 use crate::domain::{DomainState, HumanStatus, Task, TaskScope};
@@ -209,8 +210,8 @@ pub struct Watcher {
 
 impl Watcher {
     /// Read the store and record the matching tasks as they are now.
-    pub fn start(input: WatchInput) -> Result<Self, ListError> {
-        let store = common::open_store(input.list.state_dir.clone());
+    pub fn start(input: WatchInput, context: &InvocationContext) -> Result<Self, ListError> {
+        let store = context.store(input.list.state_dir.clone());
         // Stat before the load: a save between the two shows as a new signature next check.
         let signature = store.state_signature();
         let domain = store
@@ -224,7 +225,7 @@ impl Watcher {
         {
             return Err(ListError::UnknownTask(*missing));
         }
-        let scope = list::resolve_scope(&input.list, &domain)?;
+        let scope = list::resolve_scope(&input.list, &domain, context)?;
         let baseline = snapshot(&input.list, scope.as_ref(), &store, &domain)?;
         Ok(Self {
             input: input.list,

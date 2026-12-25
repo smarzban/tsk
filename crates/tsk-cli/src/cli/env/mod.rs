@@ -14,6 +14,7 @@ use crate::transport::{check_destination, check_remote_tsk};
 pub mod hub;
 pub mod import;
 pub mod link;
+pub mod relay;
 mod remote;
 mod repos;
 pub mod serve;

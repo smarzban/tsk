@@ -12,6 +12,7 @@ use std::time::{Duration, SystemTime};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use super::env::{Admission, OperationId};
 use super::{
     block_text, current_actor, Artifact, ArtifactError, Block, BlockDraft, BlockField, BlockKey,
     BlockKind, BlockOn, BlockPatch, CheckState, CleanupOutcome, EditedField, EnvId, EnvRecord,
@@ -601,6 +602,13 @@ fn close_record(task: &mut Task, at: SystemTime, by: &str) {
         }
         task.past_blocks.push(block);
     }
+}
+
+/// What an agent said as it handed a task back.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HandBack {
+    Blocked(BlockDraft),
+    Review(ReviewDraft),
 }
 
 /// The number of the next review round: one past the last closed round.
@@ -1491,8 +1499,94 @@ impl DomainState {
             .or_insert_with(|| EnvRecord {
                 name: String::new(),
                 applied_seq: 0,
+                link: None,
             })
             .name = name.to_string();
+    }
+
+    /// Count the changes of `id` from the start of the link `link`. False when that link is
+    /// counted already, or the environment is not registered. Call it on the state a locked
+    /// save loaded: a merge takes the disk's count.
+    pub fn begin_link(&mut self, id: &EnvId, link: Uuid) -> bool {
+        match self.environments.get_mut(id) {
+            Some(record) if record.link != Some(link) => {
+                record.link = Some(link);
+                record.applied_seq = 0;
+                self.note_change();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether to apply the change `operation`, counting it as applied when so. Like
+    /// [`Self::begin_link`], for the state a locked save loaded: the count and the change must
+    /// land in one save. A machine sends its oldest change first, so everything up to the count
+    /// is done with.
+    pub fn admit(&mut self, operation: &OperationId) -> Admission {
+        match self.environments.get_mut(&operation.env) {
+            Some(record) if record.link == Some(operation.link) => {
+                if operation.seq <= record.applied_seq {
+                    return Admission::Applied;
+                }
+                record.applied_seq = operation.seq;
+                self.note_change();
+                Admission::New
+            }
+            _ => Admission::OtherLink,
+        }
+    }
+
+    /// What `env` needs to work while this board is out of reach: the live tasks that run there
+    /// or have a worktree there, every task those wait on, and their projects. Nothing else of
+    /// the board is in it, and it has nothing to undo.
+    pub fn mirror_for(&self, env: &EnvId) -> DomainState {
+        let live = |task: &Task| !task.soft_deleted && !task.is_notice();
+        let there = |task: &Task| {
+            let dispatch = task.dispatch.as_ref().filter(|run| !run.cleaned);
+            self.env_of(task).as_ref() == Some(env)
+                || dispatch.is_some_and(|run| run.env.as_ref() == Some(env))
+        };
+        let mut wanted: Vec<&Task> = self
+            .tasks
+            .iter()
+            .map(|task| &**task)
+            .filter(|task| live(task) && there(task))
+            .collect();
+        let mut kept: BTreeSet<Uuid> = wanted.iter().map(|task| task.id).collect();
+        while let Some(task) = wanted.pop() {
+            for number in &task.after {
+                let waited_on = self.task_by_number(*number).filter(|task| live(task));
+                wanted.extend(waited_on.filter(|task| kept.insert(task.id)));
+            }
+        }
+        let mut mirror = self.clone();
+        mirror.tasks_mut().retain(|task| kept.contains(&task.id));
+        let scopes: BTreeSet<String> = mirror
+            .tasks
+            .iter()
+            .filter_map(|task| match &task.scope {
+                TaskScope::Project { path } => Some(path.clone()),
+                TaskScope::Global => None,
+            })
+            .collect();
+        mirror.projects.retain(|key, record| {
+            record.checkouts.retain(|on, _| on == env);
+            record.checkouts.contains_key(env)
+                || record.default_env.as_ref() == Some(env)
+                || scopes.iter().any(|path| paths_equivalent(key, path))
+        });
+        mirror.environments.retain(|id, _| id == env);
+        mirror.hidden_assignees.clear();
+        // It gives out no numbers, and what it holds must not move with every task added.
+        let numbers = mirror.tasks.iter().filter_map(|task| task.number);
+        mirror.next_task_number = numbers.max().unwrap_or(0) + 1;
+        mirror.next_notice_number = 1;
+        mirror.undo_stack.clear();
+        mirror.completed.clear();
+        mirror.pending_launches.clear();
+        mirror.clear_merge_bases();
+        mirror
     }
 
     fn check_environment(&self, env: &EnvId) -> Result<(), DomainError> {
@@ -1987,6 +2081,42 @@ impl DomainState {
         task.block = Some(Block::open_review(draft, by, at, next_round(task)));
         record_event(task, kind, at, Some(by), detail);
         Ok(opened_record_undo(task, from, &artifacts, by, at))
+    }
+
+    /// Keep what an agent handed back for a task a person moved on meanwhile: the record goes
+    /// to the paper trail closed, and the status and any open record stay the person's. No undo
+    /// entry, like the hand-back it stands for.
+    pub fn record_overtaken(
+        &mut self,
+        id: Uuid,
+        handed_back: HandBack,
+        by: &str,
+    ) -> Result<(), DomainError> {
+        let artifacts = match &handed_back {
+            HandBack::Blocked(draft) => draft.artifacts.clone(),
+            HandBack::Review(draft) => draft.artifacts.clone(),
+        };
+        if !artifacts.is_empty() {
+            self.check_takes_artifacts(id)?;
+        }
+        let at = SystemTime::now();
+        let task = self.task_mut(id)?;
+        let open_round = u32::from(task.block.as_ref().is_some_and(Block::is_review));
+        let (mut record, kind) = match handed_back {
+            HandBack::Blocked(draft) => (Block::open(draft, by, at), TaskEventKind::BlockEdited),
+            HandBack::Review(draft) => (
+                Block::open_review(draft, by, at, next_round(task) + open_round),
+                TaskEventKind::ReviewEdited,
+            ),
+        };
+        record.closed_at = Some(at);
+        record.closed_by = Some(by.to_string());
+        let round = record.round;
+        task.past_blocks.push(record);
+        record_event(task, kind, at, Some(by), None);
+        let events = attach(task, &artifacts, round, by, at);
+        task.history.extend(events);
+        Ok(())
     }
 
     /// Put an ordered set up for review with one draft as one atomic, undoable action. Tasks
@@ -4458,6 +4588,131 @@ mod tests {
         let task = local.get(id).expect("task");
         assert_eq!(task.env, Some(linux.clone()));
         assert_eq!(local.environment_name(&linux), "linux");
+    }
+
+    #[test]
+    fn a_change_from_elsewhere_applies_once_and_only_under_the_current_link() {
+        let mut state = DomainState::new();
+        let linux = env("linux");
+        let (first, second) = (Uuid::new_v4(), Uuid::new_v4());
+        let change = |link, seq| OperationId {
+            env: env("linux"),
+            link,
+            seq,
+        };
+        assert_eq!(state.admit(&change(first, 1)), Admission::OtherLink);
+        assert!(!state.begin_link(&linux, first), "nothing is registered");
+        state.register_environment(&linux, "devbox").expect("env");
+        assert_eq!(state.admit(&change(first, 1)), Admission::OtherLink);
+        assert!(state.begin_link(&linux, first));
+        assert_eq!(state.admit(&change(first, 1)), Admission::New);
+        // A number the other machine gave to a change it never sent.
+        assert_eq!(state.admit(&change(first, 3)), Admission::New);
+        for seq in [1, 2, 3] {
+            assert_eq!(state.admit(&change(first, seq)), Admission::Applied);
+        }
+
+        assert!(!state.begin_link(&linux, first), "the same link counts on");
+        assert_eq!(state.environments()[&linux].applied_seq, 3);
+        assert!(state.begin_link(&linux, second));
+        assert_eq!(state.admit(&change(first, 4)), Admission::OtherLink);
+        assert_eq!(state.admit(&change(second, 1)), Admission::New);
+
+        // A board that was open all along saves without taking the count back.
+        let mut open = state.clone();
+        let disk = {
+            let mut disk = state.clone();
+            disk.admit(&change(second, 2));
+            disk
+        };
+        open.merge_for_save(&disk).expect("merge");
+        assert_eq!(open.admit(&change(second, 2)), Admission::Applied);
+    }
+
+    #[test]
+    fn a_mirror_holds_the_environments_tasks_what_they_wait_on_and_nothing_else() {
+        let mut state = DomainState::new();
+        let (linux, win) = (env("linux"), env("win"));
+        state.register_environment(&linux, "devbox").expect("env");
+        state.register_environment(&win, "pc").expect("env");
+        let mut add = |title: &str, scope: TaskScope| {
+            let id = state
+                .create(title, None, scope, ProvenanceOrigin::Manual, None)
+                .expect("create");
+            state.assign_numbers_for_persistence();
+            (id, state.get(id).expect("task").number.expect("number"))
+        };
+        let project = |path: &str| TaskScope::Project { path: path.into() };
+        let (deep, deep_number) = add("deep", project("/mac/secret"));
+        let (near, near_number) = add("near", TaskScope::Global);
+        let (work, _) = add("work", project("/mac/app"));
+        let (gone, _) = add("gone", TaskScope::Global);
+        add("private", project("/mac/private"));
+        state.set_after(near, &[deep_number]).expect("after");
+        state.set_after(work, &[near_number]).expect("after");
+        for id in [work, gone] {
+            state.set_task_env(id, Some(linux.clone())).expect("env");
+        }
+        state.soft_delete(gone).expect("delete");
+        for (on, path) in [(&linux, "/srv/app"), (&win, "/pc/app")] {
+            state
+                .register_checkout("/mac/app", on, path)
+                .expect("checkout");
+        }
+        state
+            .set_project_title("/mac/private", "Private")
+            .expect("title");
+        state.hide_assignee("dana");
+
+        let mirror = state.mirror_for(&linux);
+        let mut ids: Vec<Uuid> = mirror.tasks().iter().map(|task| task.id).collect();
+        let mut expected = vec![deep, near, work];
+        ids.sort();
+        expected.sort();
+        assert_eq!(ids, expected);
+        assert_eq!(mirror.environments().keys().collect::<Vec<_>>(), [&linux]);
+        assert_eq!(
+            mirror.projects().keys().collect::<Vec<_>>(),
+            ["/mac/app"],
+            "no other project, by name or by checkout"
+        );
+        assert_eq!(
+            mirror.projects()["/mac/app"].checkouts,
+            BTreeMap::from([(linux, "/srv/app".to_string())])
+        );
+        assert!(mirror.hidden_assignees().is_empty());
+        assert_eq!(mirror.undo_len(), 0);
+    }
+
+    #[test]
+    fn a_hand_back_a_person_overtook_is_kept_closed_and_changes_nothing_else() {
+        let mut state = DomainState::new();
+        let id = create_sample(&mut state);
+        state.set_status(id, HumanStatus::Done).expect("done");
+        let undo = state.undo_len();
+        let done = ReviewDraft::from_input(Some("built it"), &[], None, BlockOn::default());
+        let done = done.expect("draft");
+        state
+            .record_overtaken(id, HandBack::Review(done), "claude")
+            .expect("keep");
+        let why = BlockDraft::from_input(Some("which db?"), None, &[], BlockOn::default());
+        let why = why.expect("draft");
+        state
+            .record_overtaken(id, HandBack::Blocked(why), "claude")
+            .expect("keep");
+        let task = state.get(id).expect("task");
+        assert_eq!(task.status, HumanStatus::Done);
+        assert_eq!(task.block, None);
+        assert_eq!(state.undo_len(), undo);
+        let [review, block] = task.past_blocks.as_slice() else {
+            panic!("two records: {:?}", task.past_blocks);
+        };
+        assert_eq!(review.done.as_deref(), Some("built it"));
+        assert_eq!((review.round, review.resolution), (1, None));
+        assert_eq!(block.why.as_deref(), Some("which db?"));
+        assert!(task.past_blocks.iter().all(|record| {
+            record.closed_at.is_some() && record.closed_by.as_deref() == Some("claude")
+        }));
     }
 
     #[test]
