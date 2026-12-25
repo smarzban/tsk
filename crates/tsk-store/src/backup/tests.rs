@@ -778,6 +778,95 @@ fn credentials_in_backup_urls_are_never_pushed() {
 }
 
 #[test]
+fn environment_master_and_serve_secrets_are_never_pushed() {
+    let config = r#"
+[env]
+TOKEN = "s3cret-01"
+
+[env.linux] # s3cret-02
+ssh = "sam:s3cret-03@linux"
+tsk = "/home/sam/bin/tsk"
+host = "herdr"
+id = "linux-664a1c4a"
+password = "s3cret-04"
+env = { KEY = "s3cret-05" }
+
+[env.uri]
+ssh = "ssh://sam:s3cret-06@linux:22"
+tsk = ["s3cret-07", { a = "s3cret-08" }]
+
+[env.odd]
+ssh = "ssh://sam:s3cret/09@linux"
+
+[master]
+ssh = "sam@mac"
+url = "https://sam:s3cret-10@mac.example/board?token=s3cret-11#s3cret-12"
+token = "s3cret-13"
+
+[serve]
+allowed_roots = ["/home/sam/code", "~/work"]
+secret = ["s3cret-14"]
+
+[agent.pi]
+command = ["pi"]
+"#;
+    let pushed = sanitized_config(config).expect("parses");
+    assert!(!pushed.contains("s3cret"), "{pushed}");
+    let after: toml_edit::DocumentMut = pushed.parse().expect("pushed config parses");
+    let linux = &after["env"]["linux"];
+    assert_eq!(linux["ssh"].as_str(), Some("sam@linux"));
+    assert_eq!(linux["tsk"].as_str(), Some("/home/sam/bin/tsk"));
+    assert_eq!(linux["host"].as_str(), Some("herdr"));
+    assert_eq!(linux["id"].as_str(), Some("linux-664a1c4a"));
+    for left_out in [
+        &after["env"]["TOKEN"],
+        &linux["password"],
+        &linux["env"],
+        &after["env"]["uri"]["tsk"],
+        &after["env"]["odd"]["ssh"],
+        &after["master"]["token"],
+        &after["serve"]["secret"],
+    ] {
+        assert_eq!(left_out.as_str(), Some(ENV_PLACEHOLDER), "{pushed}");
+    }
+    assert_eq!(
+        after["env"]["uri"]["ssh"].as_str(),
+        Some("ssh://sam@linux:22")
+    );
+    assert_eq!(after["master"]["ssh"].as_str(), Some("sam@mac"));
+    assert_eq!(
+        after["master"]["url"].as_str(),
+        Some("https://mac.example/board")
+    );
+    let roots = after["serve"]["allowed_roots"].as_array().expect("roots");
+    assert_eq!(roots.len(), 2);
+    assert!(crate::agents::AgentProfiles::parse_for_tests(&pushed));
+
+    // Every other shape TOML allows for the same tables.
+    for config in [
+        "env = \"s3cret\"\nmaster = \"s3cret\"\nserve = [\"s3cret\"]\n",
+        "[[env]]\na = \"s3cret\"\n[[master]]\nurl = \"s3cret\"\n[[serve]]\nx = \"s3cret\"\n",
+        "[[env.linux]]\nssh = \"s3cret\"\n",
+        "env = { linux = { ssh = \"sam:s3cret@linux\", key = \"s3cret\" } }\nmaster = { url = \"http://s3cret@mac\", k = \"s3cret\" }\n",
+        "env.linux.key = \"s3cret\"\nmaster.key.deep = \"s3cret\"\n",
+        "[env.linux.ssh]\nkey = \"s3cret\"\n[master.url]\nkey = \"s3cret\"\n",
+    ] {
+        let pushed = sanitized_config(config).expect(config);
+        assert!(!pushed.contains("s3cret"), "{pushed}");
+        assert!(pushed.parse::<toml_edit::DocumentMut>().is_ok(), "{pushed}");
+    }
+}
+
+#[test]
+fn asking_for_the_environment_id_never_creates_one() {
+    let dir = TempDir::new("known-env");
+    assert_eq!(known_env_id(&dir.0), None);
+    assert!(!dir.0.join(MACHINE_ID_FILE).exists());
+    let id = machine_id_with(&dir.0, "devbox").expect("id");
+    assert_eq!(known_env_id(&dir.0).expect("known").as_str(), id);
+}
+
+#[test]
 fn a_prefixed_bare_https_token_is_not_pushed() {
     let cases = [
         (

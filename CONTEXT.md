@@ -82,7 +82,10 @@ this file names things.
   Checks never become steps.
 - **artifact**: a reference attached to a task: an http(s) URL or an absolute file path, with an
   optional label, who attached it, and the review round it came with (0 for none). tsk stores
-  the reference only. A target appears at most once per task.
+  the reference only. A URL appears at most once per task, a path once per environment.
+- **environment**: a machine with its own tsk, known to the board by a stable id. A task,
+  dispatch, or file artifact that names none belongs to the board's own machine.
+- **checkout**: where a project is on one other environment: an absolute path there.
 - **feedback**: a reply in a review round. A send-back sends the unsent feedback and the
   failed checks to the running agent.
 - **paper trail**: a task's history, newest first: who did what and when, including its

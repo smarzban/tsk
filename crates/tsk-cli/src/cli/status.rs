@@ -1052,6 +1052,8 @@ mod start_tests {
                             session: "w0".into(),
                             at: std::time::SystemTime::now(),
                             cleaned: false,
+                            env: None,
+                            operation_id: None,
                         },
                     )
                     .expect("record");
@@ -1648,6 +1650,8 @@ mod start_tests {
             session: "w0".into(),
             at: std::time::SystemTime::UNIX_EPOCH,
             cleaned: false,
+            env: None,
+            operation_id: None,
         };
         state
             .record_dispatch_with_status(before, record, false)

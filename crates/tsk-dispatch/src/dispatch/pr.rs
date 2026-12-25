@@ -836,6 +836,8 @@ mod tests {
             session: "w1".into(),
             at: std::time::SystemTime::UNIX_EPOCH,
             cleaned: false,
+            env: None,
+            operation_id: None,
         }
     }
 

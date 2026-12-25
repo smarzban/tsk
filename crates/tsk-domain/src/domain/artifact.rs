@@ -12,7 +12,7 @@ use uuid::Uuid;
 
 use super::task::record_event;
 use super::{
-    DomainError, DomainState, EventDetail, Task, TaskEvent, TaskEventKind, UndoEntry,
+    DomainError, DomainState, EnvId, EventDetail, Task, TaskEvent, TaskEventKind, UndoEntry,
     BLOCK_TEXT_MAX,
 };
 
@@ -32,6 +32,10 @@ pub struct Artifact {
     pub round: u32,
     #[serde(with = "super::time_serde")]
     pub at: SystemTime,
+    /// The environment whose disk holds the file; `None` is the board's own machine. It means
+    /// nothing on a URL.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub env: Option<EnvId>,
 }
 
 /// An artifact as a store holds it, before its text is checked.
@@ -46,6 +50,8 @@ struct ArtifactWire {
     round: u32,
     #[serde(with = "super::time_serde")]
     at: SystemTime,
+    #[serde(default)]
+    env: Option<EnvId>,
 }
 
 impl TryFrom<ArtifactWire> for Artifact {
@@ -69,6 +75,7 @@ impl TryFrom<ArtifactWire> for Artifact {
             by: wire.by,
             round: wire.round,
             at: wire.at,
+            env: wire.env,
         })
     }
 }
@@ -99,6 +106,17 @@ impl Artifact {
     /// The label, when it says something the target does not.
     pub fn distinct_label(&self) -> Option<&str> {
         self.label.as_deref().filter(|label| *label != self.target)
+    }
+
+    /// Whether this is the reference to `target` on `env`: the same URL, or the same path on
+    /// the same machine. A task holds each one once.
+    pub fn refers_to(&self, target: &str, env: Option<&EnvId>) -> bool {
+        self.target == target && (is_http_url(target) || self.env.as_ref() == env)
+    }
+
+    /// Whether `other` is the same reference, whatever its label.
+    pub fn same_reference(&self, other: &Artifact) -> bool {
+        self.refers_to(&other.target, other.env.as_ref())
     }
 }
 
@@ -339,7 +357,7 @@ pub(super) fn attach(
         let existing = task
             .artifacts
             .iter_mut()
-            .find(|artifact| artifact.target == draft.target);
+            .find(|artifact| artifact.refers_to(&draft.target, None));
         let (kind, detail) = match existing {
             Some(existing) => {
                 if draft.label.is_none() || existing.label == draft.label {
@@ -355,6 +373,7 @@ pub(super) fn attach(
                     by: by.to_string(),
                     round,
                     at,
+                    env: None,
                 };
                 let detail = artifact_detail(&artifact);
                 task.artifacts.push(artifact);
@@ -493,7 +512,7 @@ impl DomainState {
                 let current = task
                     .artifacts
                     .iter()
-                    .find(|current| current.target == artifact.target);
+                    .find(|current| current.same_reference(artifact));
                 match current {
                     None => Some(event(TaskEventKind::ArtifactAdded, artifact)),
                     Some(current) if current.label != artifact.label => {
@@ -506,7 +525,7 @@ impl DomainState {
         events.extend(
             task.artifacts
                 .iter()
-                .filter(|current| !previous.iter().any(|old| old.target == current.target))
+                .filter(|current| !previous.iter().any(|old| old.same_reference(current)))
                 .map(|current| event(TaskEventKind::ArtifactRemoved, current)),
         );
         task.artifacts = previous;
@@ -1147,6 +1166,33 @@ mod tests {
     }
 
     #[test]
+    fn the_same_path_on_another_environment_is_another_artifact_and_a_url_is_not() {
+        let mut state = DomainState::new();
+        let id = sample(&mut state);
+        state.add_artifact(id, SHOT, None, 0, "you").expect("file");
+        state.add_artifact(id, PR, None, 0, "you").expect("url");
+        for artifact in &mut state.task_mut(id).expect("task").artifacts {
+            artifact.env = Some(EnvId::parse("linux").expect("id"));
+        }
+        assert_eq!(state.add_artifact(id, PR, None, 0, "you"), Ok(false));
+        assert_eq!(
+            state.add_artifact(id, SHOT, Some("mine"), 0, "you"),
+            Ok(true)
+        );
+        let labels = |state: &DomainState| -> Vec<Option<String>> {
+            let artifacts = &state.get(id).expect("task").artifacts;
+            artifacts.iter().map(|a| a.label.clone()).collect()
+        };
+        assert_eq!(labels(&state), [None, None, Some("mine".into())]);
+        state.undo().expect("undo the last add");
+        assert_eq!(labels(&state), [None, None]);
+        assert_eq!(
+            kinds(&state, id).last(),
+            Some(&TaskEventKind::ArtifactRemoved)
+        );
+    }
+
+    #[test]
     fn the_wire_omits_defaults_and_refuses_unknown_fields() {
         let artifact = Artifact {
             target: PR.into(),
@@ -1154,6 +1200,7 @@ mod tests {
             by: "you".into(),
             round: 0,
             at: SystemTime::UNIX_EPOCH,
+            env: None,
         };
         let wire = serde_json::json!({ "target": PR, "by": "you", "at": [0, 0] });
         assert_eq!(serde_json::to_value(&artifact).expect("encode"), wire);

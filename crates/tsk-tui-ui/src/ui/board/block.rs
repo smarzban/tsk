@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use uuid::Uuid;
 
 use crate::domain::{
-    Block, BlockDraft, BlockField, BlockKey, BlockKind, BlockOn, BlockPatch, CheckState,
+    Artifact, Block, BlockDraft, BlockField, BlockKey, BlockKind, BlockOn, BlockPatch, CheckState,
     DomainError, DomainState, HumanStatus, ReviewDraft, ReviewPatch, Task, BLOCK_TEXT_MAX, OWNER,
 };
 use crate::ui::edit::{seeded_draft, EditBuffer};
@@ -39,9 +39,9 @@ pub enum BlockTarget {
 pub(crate) struct BlockPageState {
     /// The selected ring stop. A selected step outranks it, so a stale target is inert.
     pub(crate) target: Option<BlockTarget>,
-    /// What the selected artifact points at. Positions shift when another writer removes one,
-    /// so a refresh finds the selection again by this.
-    pub(crate) artifact: Option<String>,
+    /// The selected artifact as it was when selected. Positions shift when another writer removes one,
+    /// so a refresh finds the same reference again by this.
+    pub(crate) artifact: Option<Artifact>,
     /// The open reply box.
     pub(crate) reply: Option<ReplyEditor>,
     /// The passed checks are unfolded under their `N passed ▾` line.
@@ -908,7 +908,12 @@ pub(super) fn follow_selected_artifact(model: &mut BoardModel) {
         .map_or(&[][..], |task| task.artifacts.as_slice());
     form.block.target = artifacts
         .iter()
-        .position(|artifact| Some(&artifact.target) == form.block.artifact.as_ref())
+        .position(|artifact| {
+            form.block
+                .artifact
+                .as_ref()
+                .is_some_and(|selected| selected.same_reference(artifact))
+        })
         .map(BlockTarget::Artifact);
 }
 
@@ -916,7 +921,7 @@ fn select_block_target(model: &mut BoardModel, target: Option<BlockTarget>) {
     let artifact = match target {
         Some(BlockTarget::Artifact(index)) => page_ring_task(model)
             .and_then(|task| task.artifacts.get(index))
-            .map(|artifact| artifact.target.clone()),
+            .cloned(),
         _ => None,
     };
     let Some(form) = model.form.as_mut() else {

@@ -5,7 +5,63 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use crate::context::InvocationSnapshot;
-use crate::domain::{DomainState, Task, TaskScope};
+use crate::domain::{
+    is_absolute_somewhere, is_windows_absolute, DomainState, EnvId, Task, TaskScope,
+};
+
+/// What a remote project key starts with.
+const REMOTE_KEY_SCHEME: &str = "tsk-env://";
+
+/// Whether a project key names a directory on another machine
+/// (`tsk-env://<env-id>/<remote path>`). Such a key is compared as text only: this machine's
+/// disk has nothing to say about it, and may hold a different directory at the same path.
+pub fn is_remote_project_key(key: &str) -> bool {
+    key.starts_with(REMOTE_KEY_SCHEME)
+}
+
+/// The key of a project that exists only on `env`, at the absolute path `path` there. The
+/// path follows the id as in a URL: `tsk-env://box/home/a/repo`, `tsk-env://box/C:/repo`.
+/// Trailing separators are dropped, so one directory has one key. `None` for a path that is
+/// not absolute on any system, holds a control character, or would not read back as itself.
+pub fn remote_project_key(env: &EnvId, path: &str) -> Option<String> {
+    if !is_absolute_somewhere(path) || path.chars().any(char::is_control) {
+        return None;
+    }
+    let trimmed = if is_windows_absolute(path) {
+        path.trim_end_matches(['/', '\\'])
+    } else {
+        path.trim_end_matches('/')
+    };
+    // A root is all separator: trimming one leaves no absolute path.
+    let path = if is_absolute_somewhere(trimmed) {
+        trimmed
+    } else {
+        path
+    };
+    let slash = if path.starts_with('/') { "" } else { "/" };
+    let key = format!("{REMOTE_KEY_SCHEME}{env}{slash}{path}");
+    (parse_remote_project_key(&key) == Some((env.clone(), path))).then_some(key)
+}
+
+/// The environment and the path on it that a remote project key names, or `None` for a local
+/// path or a malformed key.
+pub fn parse_remote_project_key(key: &str) -> Option<(EnvId, &str)> {
+    let rest = key.strip_prefix(REMOTE_KEY_SCHEME)?;
+    let (env, after_slash) = rest.split_once('/')?;
+    let path = if is_windows_absolute(after_slash) {
+        after_slash
+    } else {
+        &rest[env.len()..]
+    };
+    Some((EnvId::parse(env).ok()?, path))
+}
+
+/// Whether two project keys are the same text, for a pair with a remote key in it: `None` when
+/// both are local paths. Case counts on every host, since only the remote machine knows better.
+fn remote_keys_equal(a: &str, b: &str) -> Option<bool> {
+    (is_remote_project_key(a) || is_remote_project_key(b))
+        .then(|| a.trim_end_matches('/') == b.trim_end_matches('/'))
+}
 
 /// Whether two project-path spellings name the same directory.
 ///
@@ -13,8 +69,12 @@ use crate::domain::{DomainState, Task, TaskScope};
 /// sides exist on disk they are compared canonically, so the same repository reached
 /// as `/tmp/repo` and `/private/tmp/repo` (macOS) still matches. A missing or
 /// nonexistent side falls back to platform lexical equality (case-insensitive on Windows),
-/// so a stored path whose directory has not been created yet stays addressable.
+/// so a stored path whose directory has not been created yet stays addressable. A remote key
+/// ([`is_remote_project_key`]) equals only itself, with no disk lookup.
 pub fn paths_equivalent(a: &str, b: &str) -> bool {
+    if let Some(equal) = remote_keys_equal(a, b) {
+        return equal;
+    }
     if lexical_path_eq(trim(a), trim(b)) {
         return true;
     }
@@ -27,9 +87,19 @@ pub fn paths_equivalent(a: &str, b: &str) -> bool {
 /// The directory `path` names on disk, or `None` when it is not there. Several system calls:
 /// a loop over tasks asks through [`PathIdentityCache`] or [`ArchivedProjects`] instead.
 fn canonicalize(path: &str) -> Option<PathBuf> {
+    count_disk_lookup();
+    std::fs::canonicalize(Path::new(path)).ok()
+}
+
+/// Whether `path` is a directory on this machine's disk.
+fn is_local_directory(path: &Path) -> bool {
+    count_disk_lookup();
+    path.is_dir()
+}
+
+fn count_disk_lookup() {
     #[cfg(any(test, feature = "test-support"))]
     DISK_LOOKUPS.with(|count| count.set(count.get() + 1));
-    std::fs::canonicalize(Path::new(path)).ok()
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -37,8 +107,8 @@ thread_local! {
     static DISK_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// How many times this thread asked the disk which directory a path names, for tests that
-/// bound a listing's or a picker's lookups.
+/// How many times this thread asked the disk about a project path, for tests that bound a
+/// listing's or a picker's lookups.
 #[cfg(any(test, feature = "test-support"))]
 pub fn disk_lookups() -> usize {
     DISK_LOOKUPS.with(std::cell::Cell::get)
@@ -59,6 +129,9 @@ pub struct PathIdentityCache {
 
 impl PathIdentityCache {
     pub fn equivalent(&self, a: &str, b: &str) -> bool {
+        if let Some(equal) = remote_keys_equal(a, b) {
+            return equal;
+        }
         if lexical_path_eq(trim(a), trim(b)) {
             return true;
         }
@@ -124,10 +197,24 @@ impl<'a> ArchivedProjects<'a> {
 
 /// The folder name of a project path: its last non-empty component.
 pub fn project_basename(path: &str) -> &str {
-    path.trim_end_matches(is_path_separator)
-        .rsplit(is_path_separator)
+    last_component(path).unwrap_or(path)
+}
+
+fn last_component(path: &str) -> Option<&str> {
+    path.rsplit(separator_of(path))
         .find(|component| !component.is_empty())
-        .unwrap_or(path)
+}
+
+/// What separates the components of `path`: this system's separators, or for a remote key those
+/// of the path on its own machine.
+fn separator_of(path: &str) -> fn(char) -> bool {
+    match parse_remote_project_key(path) {
+        Some((_, remote)) if is_windows_absolute(remote) => {
+            |character| matches!(character, '/' | '\\')
+        }
+        Some(_) => |character| character == '/',
+        None => is_path_separator,
+    }
 }
 
 /// The names projects show under: a titled project its title, every other project its
@@ -620,7 +707,8 @@ pub fn resolve_flag_scope(
 /// A project title matches first, ignoring case: titles are deliberate and unique.
 /// Bare tokens must otherwise have one ASCII-case-insensitive basename match. Path tokens must be
 /// absolute existing directories; `~/…` expands through `HOME`. An equivalent stored path
-/// wins over a new spelling so capture never rewrites an existing project identity.
+/// wins over a new spelling so capture never rewrites an existing project identity. A remote key
+/// resolves only to itself, and only when the board already has that project.
 pub fn resolve_project_path(
     token: &str,
     domain: &DomainState,
@@ -630,10 +718,15 @@ pub fn resolve_project_path(
         return resolved;
     }
     let candidates = project_candidates(domain, snapshot);
+    if is_remote_project_key(token) {
+        return candidates
+            .preferred_equivalent(token)
+            .ok_or(ProjectResolveError::Unknown);
+    }
     if has_path_separator(token) || token == "~" {
         let expanded = expand_home(token);
         let path = Path::new(&expanded);
-        if !path.is_absolute() || !path.is_dir() {
+        if !path.is_absolute() || !is_local_directory(path) {
             return Err(ProjectResolveError::NoDirectory(expanded));
         }
         return Ok(candidates
@@ -831,10 +924,7 @@ fn stored_project_paths(domain: &DomainState) -> BTreeSet<String> {
 }
 
 fn basename_matches(path: &str, token: &str) -> bool {
-    path.trim_end_matches(is_path_separator)
-        .rsplit(is_path_separator)
-        .find(|component| !component.is_empty())
-        .is_some_and(|basename| basename.eq_ignore_ascii_case(token))
+    last_component(path).is_some_and(|basename| basename.eq_ignore_ascii_case(token))
 }
 
 pub fn expand_home(token: &str) -> String {
@@ -1008,7 +1098,7 @@ impl ScopeLabel {
 }
 
 fn path_segments(path: &str) -> Vec<String> {
-    path.split(is_path_separator)
+    path.split(separator_of(path))
         .filter(|segment| !segment.is_empty())
         .map(str::to_owned)
         .collect()
@@ -1172,5 +1262,140 @@ mod portable_path_tests {
     #[test]
     fn path_labels_keep_a_literal_unix_backslash() {
         assert_eq!(path_segments(r"/work/tsk\name"), ["work", r"tsk\name"]);
+    }
+}
+
+#[cfg(test)]
+mod remote_key_tests {
+    use super::*;
+    use crate::domain::ProvenanceOrigin;
+
+    fn env(id: &str) -> EnvId {
+        EnvId::parse(id).expect("env id")
+    }
+
+    fn key(id: &str, path: &str) -> String {
+        remote_project_key(&env(id), path).expect("remote key")
+    }
+
+    #[test]
+    fn a_key_reads_back_as_the_environment_and_path_it_was_made_from() {
+        for (path, written, read) in [
+            ("/home/a/repo", "tsk-env://box/home/a/repo", "/home/a/repo"),
+            (
+                "/home/a/repo//",
+                "tsk-env://box/home/a/repo",
+                "/home/a/repo",
+            ),
+            ("/", "tsk-env://box/", "/"),
+            (
+                r"C:\work\repo\",
+                r"tsk-env://box/C:\work\repo",
+                r"C:\work\repo",
+            ),
+            ("C:/work", "tsk-env://box/C:/work", "C:/work"),
+            (r"C:\", r"tsk-env://box/C:\", r"C:\"),
+            (r"\\srv\share", r"tsk-env://box/\\srv\share", r"\\srv\share"),
+        ] {
+            let key = key("box", path);
+            assert_eq!(key, written);
+            assert!(is_remote_project_key(&key));
+            assert_eq!(parse_remote_project_key(&key), Some((env("box"), read)));
+        }
+        // The last is a POSIX path that would read back as a Windows one.
+        for path in ["", "repo", "~/repo", "/a\nb", "/C:/work"] {
+            assert_eq!(remote_project_key(&env("box"), path), None, "{path:?}");
+        }
+        for key in ["/home/a", "tsk-env://", "tsk-env://box", "tsk-env://Box/a"] {
+            assert_eq!(parse_remote_project_key(key), None, "{key}");
+        }
+    }
+
+    /// A directory that exists here, and the key of the same path on another machine.
+    fn shared_path() -> (String, String) {
+        let here = std::env::temp_dir().to_string_lossy().into_owned();
+        let there = key("box", &here);
+        (here, there)
+    }
+
+    #[test]
+    fn remote_keys_never_reach_the_local_disk() {
+        let (here, there) = shared_path();
+        let windows = key("win", r"C:\work\Api");
+        let mut domain = DomainState::new();
+        for path in [&there, &windows] {
+            domain
+                .create(
+                    "remote",
+                    None,
+                    TaskScope::Project { path: path.clone() },
+                    ProvenanceOrigin::Manual,
+                    None,
+                )
+                .expect("create");
+        }
+
+        let before = disk_lookups();
+        // Either side remote is enough, in either order.
+        assert!(paths_equivalent(&there, &format!("{there}/")));
+        for (a, b) in [
+            (&there, &here),
+            (&here, &there),
+            (&there, &windows),
+            (&windows, &windows.to_lowercase()),
+        ] {
+            assert!(!paths_equivalent(a, b), "{a} {b}");
+            assert!(!PathIdentityCache::default().equivalent(a, b), "{a} {b}");
+        }
+        assert!(PathIdentityCache::default().equivalent(&there, &there));
+
+        for key in [&there, &windows] {
+            assert_eq!(resolve_project_path(key, &domain, None), Ok(key.clone()));
+            assert_eq!(
+                resolve_permissive_project_path(key, &domain, None),
+                Ok(key.clone())
+            );
+            assert_eq!(stored_spelling(&domain, key), Some(key.clone()));
+        }
+        assert_eq!(
+            resolve_project_path(&key("box", "/no/such"), &domain, None),
+            Err(ProjectResolveError::Unknown)
+        );
+        assert_eq!(
+            resolve_project_path("api", &domain, None),
+            Ok(windows.clone()),
+            "the folder name is split by the remote machine's separator"
+        );
+
+        assert_eq!(domain.archive_project(&there), Ok(true));
+        assert!(domain.is_project_archived(&there));
+        assert!(!domain.is_project_archived(&here));
+        let archived = domain.archived_projects();
+        let archived = ArchivedProjects::new(&archived);
+        assert!(archived.contains(&there) && !archived.contains(&here));
+        domain
+            .set_project_title(&windows, "Api box")
+            .expect("title");
+        let titles = domain.project_titles();
+        let names = ProjectNames::new(&titles);
+        assert_eq!(names.name(&windows), "Api box");
+        assert_eq!(names.title(&there), None);
+        assert_eq!(disk_lookups(), before, "no key was looked up on this disk");
+
+        // The counter does see a local path, so the zero above means something.
+        assert_eq!(resolve_project_path(&here, &domain, None), Ok(here.clone()));
+        assert!(disk_lookups() > before);
+    }
+
+    #[test]
+    fn a_remote_key_shows_its_folder_name_and_widens_like_a_path() {
+        let windows = key("win", r"C:\work\repo");
+        assert_eq!(project_basename(&windows), "repo");
+        assert_eq!(project_basename(&key("box", r"/srv/a\b")), r"a\b");
+        let labels = distinct_scope_labels(
+            [Some(windows.clone()), Some(key("box", "/srv/repo"))],
+            |_| None,
+        );
+        assert_eq!(labels[&Some(windows)], "work/repo");
     }
 }

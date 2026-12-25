@@ -81,6 +81,8 @@ fn nested_fields_are_the_keys_each_object_prints() {
         session: "w1".into(),
         at: now,
         cleaned: true,
+        env: None,
+        operation_id: None,
     };
     let keys = |values: Vec<serde_json::Value>| -> BTreeSet<String> {
         values

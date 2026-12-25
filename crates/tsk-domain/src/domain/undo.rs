@@ -1,11 +1,13 @@
 //! Undo stack for soft-delete, complete, status changes, steps, artifacts, archive, assignment, base,
-//! block, who a block or review waits on, `after`, a start that dispatched, and a name removed
+//! environment, block, who a block or review waits on, `after`, a start that dispatched, and a name removed
 //! from the assignee picker.
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use super::{Artifact, AssigneeKind, Block, BlockOn, DomainError, DomainState, HumanStatus, Step};
+use super::{
+    Artifact, AssigneeKind, Block, BlockOn, DomainError, DomainState, EnvId, HumanStatus, Step,
+};
 
 /// Maximum undo entries retained in a saved document.
 pub const UNDO_CAP: usize = 50;
@@ -43,6 +45,12 @@ pub enum UndoEntry {
     SetBase {
         id: Uuid,
         previous: Option<String>,
+        expected_revision: Uuid,
+    },
+    /// A change to the environment a task runs on; reversing puts `previous` back.
+    SetEnv {
+        id: Uuid,
+        previous: Option<EnvId>,
         expected_revision: Uuid,
     },
     /// A block opened by the board; reversing drops it and restores `previous`.
@@ -143,6 +151,7 @@ impl UndoEntry {
                 | UndoEntry::Complete { .. }
                 | UndoEntry::Assign { .. }
                 | UndoEntry::SetBase { .. }
+                | UndoEntry::SetEnv { .. }
                 | UndoEntry::Block { .. }
                 | UndoEntry::Start { .. }
                 | UndoEntry::Status { .. }
@@ -182,6 +191,11 @@ impl UndoEntry {
                     ..
                 }
                 | UndoEntry::SetBase {
+                    id,
+                    expected_revision,
+                    ..
+                }
+                | UndoEntry::SetEnv {
                     id,
                     expected_revision,
                     ..
@@ -266,6 +280,11 @@ impl UndoEntry {
                 expected_revision,
                 ..
             }
+            | UndoEntry::SetEnv {
+                id: target,
+                expected_revision,
+                ..
+            }
             | UndoEntry::Block {
                 id: target,
                 expected_revision,
@@ -332,6 +351,7 @@ impl UndoEntry {
                 ..
             } => state.restore_assignee(id, previous, previous_kind),
             UndoEntry::SetBase { id, previous, .. } => state.restore_base(id, previous),
+            UndoEntry::SetEnv { id, previous, .. } => state.restore_env(id, previous),
             UndoEntry::Block { id, previous, .. } => state.restore_unblocked(id, previous),
             UndoEntry::Start { id, previous, .. } | UndoEntry::Status { id, previous, .. } => {
                 state.restore_status(id, previous)
@@ -389,6 +409,11 @@ impl UndoEntry {
                 ..
             }
             | UndoEntry::SetBase {
+                id,
+                expected_revision,
+                ..
+            }
+            | UndoEntry::SetEnv {
                 id,
                 expected_revision,
                 ..

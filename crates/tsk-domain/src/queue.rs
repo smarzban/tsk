@@ -1696,6 +1696,7 @@ mod tests {
             assignee: None,
             assignee_kind: Default::default(),
             base: None,
+            env: None,
             due: None,
             dispatch: None,
             after: Vec::new(),

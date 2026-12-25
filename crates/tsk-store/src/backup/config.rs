@@ -5,11 +5,14 @@ use std::path::Path;
 
 use toml_edit::{DocumentMut, Item, Table, TableLike, Value};
 
+use crate::agents::{ENVIRONMENT_KEYS, MASTER_KEYS, SERVE_KEYS};
+
 use super::fnv1a;
 use super::redact::{redacted, shown_location, without_credentials};
 use super::schedule::{load_status, save_status, with_run_lock};
 
-/// Value every `[agent.<name>.env]` entry takes in a backed-up `config.toml`.
+/// Value every `[agent.<name>.env]` entry takes in a backed-up `config.toml`, and every value
+/// of `[env.<name>]`, `[master]` and `[serve]` that may hold a secret.
 pub const ENV_PLACEHOLDER: &str = "<not backed up>";
 
 /// Where a target writes. Git is the only kind; `kind` stays in the entry's grammar so
@@ -445,10 +448,82 @@ pub fn sanitized_config(content: &str) -> Option<String> {
             }
         }
     }
+    // The loader refuses a table with an unknown key, but the file is pushed all the same, so
+    // these are cleaned by shape and not by whether they load.
+    if let Some(item) = document.get_mut("env") {
+        match item.as_table_like_mut() {
+            Some(environments) => {
+                for (_, environment) in environments.iter_mut() {
+                    clean_table(environment, ENVIRONMENT_KEYS);
+                }
+            }
+            None => *item = toml_edit::value(ENV_PLACEHOLDER),
+        }
+    }
+    for (name, keys) in [("master", MASTER_KEYS), ("serve", SERVE_KEYS)] {
+        if let Some(item) = document.get_mut(name) {
+            clean_table(item, keys);
+        }
+    }
     let document = DocumentMut::from(without_comments(document.as_table()));
     Some(format!(
-        "# Backed up by tsk. Values under [agent.<name>.env], credentials in backup URLs and\n# comments are never pushed: env values read \"{ENV_PLACEHOLDER}\" here. Fill them in\n# by hand after copying a profile over.\n{document}"
+        "# Backed up by tsk. Values under [agent.<name>.env], credentials in URLs and ssh\n# destinations, and comments are never pushed: a value left out reads\n# \"{ENV_PLACEHOLDER}\" here. Fill them in by hand after copying a table over.\n{document}"
     ))
+}
+
+/// Clean one settings table for a push: a value under a key tsk does not know, or of a shape
+/// tsk does not read there, is replaced whole, and a known one loses its credentials.
+fn clean_table(item: &mut Item, keys: &[&str]) {
+    let Some(table) = item.as_table_like_mut() else {
+        *item = toml_edit::value(ENV_PLACEHOLDER);
+        return;
+    };
+    for (key, item) in table.iter_mut() {
+        let cleaned = keys
+            .contains(&key.get())
+            .then(|| item.as_value().and_then(clean_value))
+            .flatten();
+        *item = toml_edit::value(cleaned.unwrap_or_else(|| ENV_PLACEHOLDER.into()));
+    }
+}
+
+/// A string, or a list of strings, without credentials; `None` for any other shape.
+fn clean_value(value: &Value) -> Option<Value> {
+    match value {
+        Value::String(text) => Some(clean_text(text.value()).into()),
+        Value::Array(values) => values
+            .iter()
+            .map(|value| value.as_str().map(clean_text))
+            .collect::<Option<toml_edit::Array>>()
+            .map(Value::from),
+        _ => None,
+    }
+}
+
+/// `text` without the credentials a URL or an ssh destination can carry: the user part as
+/// [`without_credentials`] removes it, a URL's query and fragment, and a password in
+/// `user:password@host`. Text whose credentials cannot be told apart is replaced whole.
+fn clean_text(text: &str) -> String {
+    let stripped = without_credentials(text);
+    let text = stripped.as_deref().unwrap_or(text);
+    let Some((_, rest)) = text.split_once("://") else {
+        return match text.rsplit_once('@') {
+            Some((user, host)) => match user.split_once(':') {
+                Some((user, _)) => format!("{user}@{host}"),
+                None => text.to_string(),
+            },
+            None => text.to_string(),
+        };
+    };
+    // An `@` past the authority may end a password that itself holds a `/`, `?` or `#`.
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    if rest[authority.len()..].contains('@') {
+        return ENV_PLACEHOLDER.to_string();
+    }
+    text.split(['?', '#'])
+        .next()
+        .unwrap_or_default()
+        .to_string()
 }
 
 /// `table` built again from its keys and values alone. TOML allows a comment beside any of

@@ -37,6 +37,8 @@ pub enum TaskEventKind {
     ArtifactRemoved,
     Assigned,
     BaseSet,
+    /// The environment the task runs on was set or cleared.
+    EnvSet,
     Dispatched,
     Cleaned,
     BlockEdited,
@@ -117,6 +119,10 @@ pub struct EventDetail {
     /// started from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base: Option<String>,
+    /// The environment an `env_set` event set (absent: cleared), or the one a dispatch ran on
+    /// (absent: the board's own machine).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub env: Option<super::EnvId>,
     /// The dispatch branch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,

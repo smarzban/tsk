@@ -91,7 +91,7 @@ pub(in crate::app) fn handle_board_intent_in(
             // The reducer first: like any other intent, this disarms a delete waiting for its
             // second `ctrl+x`.
             let _ = apply_intent(domain, model, intent.clone(), None);
-            open_artifact(model, &intent, &env.opener);
+            open_artifact(model, &intent, &env.opener, store);
         }
         return Ok(false);
     }
@@ -112,23 +112,21 @@ pub(in crate::app) fn handle_board_intent_in(
 
 /// `o` on the selected artifact, or a click on one: open its target. Nothing is saved, and a
 /// refusal takes the status row.
-fn open_artifact(model: &mut BoardModel, intent: &BoardIntent, opener: &Opener) {
+fn open_artifact(model: &mut BoardModel, intent: &BoardIntent, opener: &Opener, store: &TaskStore) {
     if let BoardIntent::OpenArtifactAt(index) = intent {
         // A row the page no longer shows opens nothing, never whatever is selected instead.
         if !model.select_artifact(*index) {
             return;
         }
     }
-    let Some(target) = model
-        .selected_artifact()
-        .map(|artifact| artifact.target.clone())
-    else {
+    let Some(artifact) = model.selected_artifact().cloned() else {
         if model.page_shows_artifacts() {
             model.set_message("tab to an artifact, then o opens it");
         }
         return;
     };
-    match opener.open(&target) {
+    let here = crate::backup::known_env_id(store.path());
+    match opener.open(&artifact, here.as_ref()) {
         Ok(()) => model.clear_message(),
         Err(refusal) => model.set_message(crate::ui::terminal_text(&refusal)),
     }

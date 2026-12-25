@@ -404,6 +404,8 @@ pub fn launch_with_host(
             session: String::new(),
             at: SystemTime::now(),
             cleaned: false,
+            env: None,
+            operation_id: None,
         },
         agent: agent.clone(),
         launcher: String::new(),
@@ -617,6 +619,8 @@ pub fn launch_with_host(
         session: workspace_id,
         at: SystemTime::now(),
         cleaned: false,
+        env: None,
+        operation_id: None,
     };
     let undo = LaunchUndo {
         project: project.to_path_buf(),

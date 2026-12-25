@@ -1039,6 +1039,8 @@ mod state_tests {
                     session: "w1".into(),
                     at: SystemTime::now(),
                     cleaned: false,
+                    env: None,
+                    operation_id: None,
                 },
             )
             .expect("dispatch");

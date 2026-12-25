@@ -4,6 +4,7 @@ mod after;
 mod artifact;
 mod block;
 mod due;
+mod env;
 mod events;
 mod index;
 mod task;
@@ -18,6 +19,8 @@ pub use artifact::{
 };
 pub use block::*;
 pub use due::*;
+pub(crate) use env::{is_absolute_somewhere, is_windows_absolute};
+pub use env::{EnvId, EnvRecord, InvalidEnvId};
 pub use events::*;
 pub use index::DomainIndex;
 pub use task::*;
