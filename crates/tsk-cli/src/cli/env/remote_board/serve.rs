@@ -9,8 +9,8 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 use super::policy::{admit, Sender};
-use super::{Document, Load, Loaded, Save, Saved, BOARD_CHANGED, BOARD_LOAD, BOARD_SAVE};
-use crate::agents::ConfigDocument;
+use super::{Document, Load, Loaded, Save, Saved, Version, BOARD_CHANGED, BOARD_LOAD, BOARD_SAVE};
+use crate::agents::{ConfigDocument, ConfigStamp};
 use crate::cli::env::remote::PING;
 use crate::delivery::record_dismissed_notices;
 use crate::dispatch::{released_message, save_releasing_elsewhere};
@@ -63,7 +63,8 @@ impl BoardServer {
         let Load { link, known } = read(BOARD_LOAD, params)?;
         let store = TaskStore::new(&self.state_dir);
         // Before the document is read: a save between the two then counts as another change.
-        let version = version(store.state_signature(), link);
+        let settings = Settings::read(&self.state_dir);
+        let version = settings.version(store.state_signature(), link);
         if known.as_ref() == Some(&version) {
             return Ok(json!(Loaded {
                 version,
@@ -72,13 +73,20 @@ impl BoardServer {
         }
         let state = store.load().map_err(store_error)?;
         self.may_ask(&state, link)?;
-        let board = Some(self.document(&state)?);
+        let board = Some(settings.beside(&state)?);
         Ok(json!(Loaded { version, board }))
     }
 
     fn save(&self, params: Value) -> Result<Value, RpcError> {
-        let Save { link, mut changes } = read(BOARD_SAVE, params)?;
+        let Save {
+            link,
+            on,
+            mut changes,
+        } = read(BOARD_SAVE, params)?;
         let store = TaskStore::new(&self.state_dir);
+        let settings = Settings::read(&self.state_dir);
+        // Before the document is read, as in a load.
+        let mut signature = store.state_signature();
         let mut state = store.load().map_err(store_error)?;
         self.may_ask(&state, link)?;
         let owner = crate::cli::owner_name(&self.state_dir);
@@ -92,7 +100,8 @@ impl BoardServer {
         };
         // Judged on this read of the store. The save merges under the lock and refuses a task
         // that changed since, so nothing gets in unjudged.
-        admit(&state, &mut changes, &sender)
+        let moved_on = on != Some(settings.version(signature, link).store);
+        admit(&state, &mut changes, &sender, moved_on)
             .map_err(|reason| RpcError::new("change-refused", reason))?;
         let actor = sender.signs(OWNER);
         let nothing =
@@ -106,14 +115,12 @@ impl BoardServer {
             note = released_message(&released.map_err(store_error)?);
             // As after any board's save. The tasks are saved, whatever becomes of this.
             let _ = record_dismissed_notices(&store, state.tasks());
+            // The save's own. Without one, the version of before has the board asked for again.
+            signature = state.merge_saved_signature().or(signature);
         }
-        let signature = match state.merge_saved_signature() {
-            Some(signature) => Some(signature),
-            None => store.state_signature(),
-        };
         Ok(json!(Saved {
-            version: version(signature, link),
-            board: self.document(&state)?,
+            version: settings.version(signature, link),
+            board: settings.beside(&state)?,
             note,
         }))
     }
@@ -132,16 +139,40 @@ impl BoardServer {
             "that link is over; tsk env sync on the board renews it",
         ))
     }
+}
 
-    fn document(&self, state: &DomainState) -> Result<Document, RpcError> {
-        let bytes = document_bytes(state).map_err(store_error)?;
-        let config = ConfigDocument::read(&self.state_dir);
+/// What `config.toml` beside a store says that a board shown elsewhere goes by.
+struct Settings {
+    /// The agent profiles, by name.
+    agents: Vec<String>,
+    owner: Option<String>,
+}
+
+impl Settings {
+    fn read(state_dir: &Path) -> Self {
+        let config = ConfigDocument::read(state_dir);
         let profiles = config.agent_profiles().unwrap_or_default();
+        Self {
+            agents: profiles.names().map(str::to_string).collect(),
+            owner: config.owner_name(&profiles).name,
+        }
+    }
+
+    /// Names the document with `signature` beside these settings.
+    fn version(&self, signature: Option<StoreSignature>, link: Option<Uuid>) -> Version {
+        Version {
+            store: format!("{signature:?}"),
+            around: json!([link, self.agents, self.owner]).to_string(),
+        }
+    }
+
+    fn beside(self, state: &DomainState) -> Result<Document, RpcError> {
+        let bytes = document_bytes(state).map_err(store_error)?;
         Ok(Document {
             document: String::from_utf8(bytes).map_err(store_error)?,
             restore_token: state.restore_token().unwrap_or_default().to_string(),
-            agents: profiles.names().map(str::to_string).collect(),
-            owner: config.owner_name(&profiles).name,
+            agents: self.agents,
+            owner: self.owner,
         })
     }
 }
@@ -161,12 +192,12 @@ pub fn tell_changes(state_dir: &Path, connection: &Connection) {
     on_changes(state_dir, connection, || tell_changed(connection.peer()));
 }
 
-/// Call `tell` each time the board in `state_dir` changes, until `connection` ends.
+/// Call `tell` each time the board in `state_dir` or its settings change, until `connection` ends.
 pub(in crate::cli::env) fn on_changes(state_dir: &Path, connection: &Connection, tell: impl Fn()) {
     let store = TaskStore::new(state_dir);
-    let mut told = store.state_signature();
+    let mut told = look(&store);
     while connection.ended_within(LOOK_EVERY).is_none() {
-        let now = store.state_signature();
+        let now = look(&store);
         if now != told {
             told = now;
             tell();
@@ -180,8 +211,9 @@ pub(in crate::cli::env) fn tell_changed(peer: &Peer) {
     let _ = peer.notify(BOARD_CHANGED, Value::Null);
 }
 
-fn version(signature: Option<StoreSignature>, link: Option<Uuid>) -> String {
-    format!("{signature:?} {link:?}")
+/// What moves when the board in `store` or the settings beside it change. Two `stat`s.
+pub(in crate::cli::env) fn look(store: &TaskStore) -> (Option<StoreSignature>, ConfigStamp) {
+    (store.state_signature(), ConfigDocument::stamp(store.path()))
 }
 
 fn read<T: DeserializeOwned>(method: &str, params: Value) -> Result<T, RpcError> {

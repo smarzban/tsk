@@ -388,7 +388,7 @@ enum ConfigState {
 }
 
 /// The document's identity on disk, so a cached read is reused only while the file is unchanged.
-type ConfigStamp = Option<(u64, Option<SystemTime>, u64)>;
+pub type ConfigStamp = Option<(u64, Option<SystemTime>, u64)>;
 
 thread_local! {
     /// Reads cached by [`with_config_cache`] while its work runs; `None` outside it.
@@ -431,6 +431,11 @@ fn config_stamp(path: &Path) -> ConfigStamp {
 }
 
 impl ConfigDocument {
+    /// Moves when the file of [`Self::read`] is written again. One `stat`.
+    pub fn stamp(state_dir: impl AsRef<Path>) -> ConfigStamp {
+        config_stamp(&state_dir.as_ref().join(CONFIG_FILE))
+    }
+
     /// Read `<state_dir>/config.toml`, or reuse this verb's read of it (see
     /// [`with_config_cache`]).
     pub fn read(state_dir: impl AsRef<Path>) -> Self {

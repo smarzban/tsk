@@ -19,7 +19,7 @@ use super::remote::{
     ask, ask_marker, connect_linked, connect_relaying, Marker, CALL_TIMEOUT, MARK_PRIMARY,
     NOT_DRAINED, PING, PRIMARY,
 };
-use super::remote_board::serve::{tell_changed, LOOK_EVERY};
+use super::remote_board::serve::{look, tell_changed, LOOK_EVERY};
 use super::{own_id, Board, EnvError, Linked, Target};
 use crate::domain::EnvId;
 use crate::environments::{with_hub_lock, Primary};
@@ -326,16 +326,21 @@ fn hold(
     for refused in brought.refused {
         let _ = say.send(refused);
     }
+    let mut told = look(&board.store);
     let mut asked = Instant::now();
     while !line.over() {
         if let Some(reason) = connection.ended_within(LOOK_EVERY) {
             return Err(EnvError::refused("unreachable", reason));
         }
+        // First, for whoever looks at the board there. The copy is for when this link is gone.
+        let seen = look(&board.store);
+        if seen != told {
+            told = seen;
+            tell_changed(connection.peer());
+        }
         // Taken before the store is read: a save between the two shows as a change next time.
         let now = board.store.state_signature();
         if now != copied {
-            // First, for whoever looks at the board there. The copy is for when this link is gone.
-            tell_changed(connection.peer());
             match mirror.send(board, &linked.name, &linked.id, &connection) {
                 Ok(()) => copied = now,
                 // One that cannot be read right now is tried again. The link is no worse for it.

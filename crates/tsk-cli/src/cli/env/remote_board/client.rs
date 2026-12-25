@@ -6,7 +6,7 @@
 //! ever written to a store.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -15,7 +15,7 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 use super::{
-    Document, Load, Loaded, Save, Saved, BOARD_CHANGED, BOARD_LOAD, BOARD_SAVE, UNANSWERED,
+    Document, Load, Loaded, Save, Saved, Version, BOARD_CHANGED, BOARD_LOAD, BOARD_SAVE, UNANSWERED,
 };
 use crate::agents::{AgentLoadError, ConfigDocument, MasterSettings};
 use crate::cli::args;
@@ -54,7 +54,12 @@ pub enum Master {
         tsk: Option<String>,
     },
     /// This machine is linked to it: through the server its board keeps running here.
-    Linked(Endpoint),
+    Linked {
+        endpoint: Endpoint,
+        /// Whose board was opened. This machine may be linked to another one while it is open,
+        /// and what was written for the first is none of the second's.
+        board: OnceLock<EnvId>,
+    },
 }
 
 /// The machine whose board `args` opens, `None` for this one. A `[master]` that cannot be used
@@ -79,15 +84,24 @@ pub fn master(args: &[String]) -> Result<Option<Master>, String> {
         // Another fault in the file keeps no board from opening.
         Ok(None) | Err(_) => {}
     }
-    Ok(configured(args).map(Master::Linked))
+    Ok(configured(args).map(Master::linked))
 }
 
 impl Master {
+    fn linked(endpoint: Endpoint) -> Self {
+        let board = OnceLock::new();
+        // Before anything of that board is shown. One that cannot be read is said on opening.
+        if let Ok(Some(primary)) = read_primary(endpoint.state_dir()) {
+            let _ = board.set(primary.id);
+        }
+        Self::Linked { endpoint, board }
+    }
+
     /// This machine's state directory.
     pub fn state_dir(&self) -> &Path {
         match self {
             Self::Ssh { state_dir, .. } => state_dir,
-            Self::Linked(endpoint) => endpoint.state_dir(),
+            Self::Linked { endpoint, .. } => endpoint.state_dir(),
         }
     }
 
@@ -99,7 +113,7 @@ impl Master {
                 let host = host.rsplit('@').next().unwrap_or(host);
                 host.split([':', '/']).next().unwrap_or(host).to_string()
             }
-            Self::Linked(endpoint) => match read_primary(endpoint.state_dir()) {
+            Self::Linked { endpoint, .. } => match read_primary(endpoint.state_dir()) {
                 Ok(Some(primary)) => primary.host,
                 _ => "another machine".into(),
             },
@@ -115,7 +129,7 @@ impl Master {
                 .map(|copy| parse_document(copy.document.as_bytes()))
                 .transpose()
                 .map_err(|error| format!("this machine's copy cannot be read: {error}")),
-            Self::Linked(endpoint) => copy_with_waiting(endpoint),
+            Self::Linked { endpoint, .. } => copy_with_waiting(endpoint),
         }
     }
 
@@ -136,7 +150,21 @@ impl Master {
 /// Opens a connection to the machine with the board. Tests bring their own.
 pub trait Dial: Send + Sync + 'static {
     /// `news` is to answer what the other side sends. `given_up` says that nobody waits any more.
-    fn dial(&self, news: News, given_up: &dyn Fn() -> bool) -> Result<Dialed, String>;
+    fn dial(&self, news: News, given_up: &dyn Fn() -> bool) -> Result<Dialed, NotDialed>;
+}
+
+/// Why no connection was made, for people.
+#[derive(Debug)]
+pub enum NotDialed {
+    Away(String),
+    /// What is there is not the board that was opened. Trying again does not help.
+    OtherBoard(String),
+}
+
+impl<T: Into<String>> From<T> for NotDialed {
+    fn from(reason: T) -> Self {
+        Self::Away(reason.into())
+    }
 }
 
 pub struct Dialed {
@@ -146,7 +174,7 @@ pub struct Dialed {
 }
 
 impl Dial for Master {
-    fn dial(&self, news: News, given_up: &dyn Fn() -> bool) -> Result<Dialed, String> {
+    fn dial(&self, news: News, given_up: &dyn Fn() -> bool) -> Result<Dialed, NotDialed> {
         match self {
             Self::Ssh {
                 state_dir,
@@ -162,13 +190,18 @@ impl Dial for Master {
                         connection,
                         link: None,
                     })
-                    .map_err(|failure| failure.to_string())
+                    .map_err(|failure| failure.to_string().into())
             }
-            Self::Linked(endpoint) => {
+            Self::Linked { endpoint, board } => {
                 // Read again each time: the machine may have been linked anew.
                 let marker = read_primary(endpoint.state_dir())
                     .map_err(|error| error.to_string())?
                     .ok_or("this machine is not linked to a board")?;
+                if *board.get_or_init(|| marker.id.clone()) != marker.id {
+                    return Err(NotDialed::OtherBoard(
+                        "this machine works for another board now; open tsk again".into(),
+                    ));
+                }
                 Ok(Dialed {
                     connection: dial_endpoint(endpoint, news)?,
                     link: Some(marker.link),
@@ -181,7 +214,7 @@ impl Dial for Master {
 /// The board as it came from the machine with the store.
 #[derive(Debug)]
 pub struct Copy {
-    version: String,
+    version: Version,
     pub state: DomainState,
     /// The agent profiles there.
     pub agents: Vec<String>,
@@ -220,6 +253,9 @@ struct Shared {
 struct State {
     open: Option<Open>,
     copy: Option<Arc<Copy>>,
+    /// The version the last key was decided on. What it changed is sent as made on that one,
+    /// however often, and whatever came meanwhile.
+    base: Option<Version>,
     /// Moves with every new copy, and whenever the link opens or ends.
     moves: u64,
     /// Someone waits for a document. Two at a time could leave the older one behind.
@@ -228,7 +264,7 @@ struct State {
     tried: bool,
     /// Why the last try to open the link failed.
     failed: Option<String>,
-    /// The other machine is there and does not serve its board to this one, and why.
+    /// The other machine is there and does not serve its board, and why. The link may be open.
     refused: Option<String>,
     /// `copy` is newer than the one kept for later.
     unkept: bool,
@@ -242,6 +278,14 @@ impl State {
     fn away(&self) -> Failure {
         let refused = self.refused.clone();
         refused.map_or(Failure::Away, Failure::Refused)
+    }
+
+    fn refuse(&mut self, refused: Option<String>) {
+        if self.refused != refused {
+            self.refused = refused;
+            self.moves += 1;
+            self.waker.wake(WorkerEvent::EnvLink);
+        }
     }
 }
 
@@ -265,7 +309,7 @@ impl Handler for News {
             return;
         }
         if let Some(shared) = self.0.upgrade() {
-            // One that fails is noticed by whoever watches the link.
+            // Whoever watches the link asks again soon.
             let _ = shared.fetch(FETCH_TIMEOUT);
         }
     }
@@ -349,7 +393,7 @@ impl MasterLink {
     pub fn latest(&self) -> Result<Arc<Copy>, Failure> {
         let state = self.shared.lock();
         match (&state.open, &state.copy) {
-            (Some(_), Some(copy)) => Ok(Arc::clone(copy)),
+            (Some(_), Some(copy)) if state.refused.is_none() => Ok(Arc::clone(copy)),
             _ => Err(state.away()),
         }
     }
@@ -361,7 +405,9 @@ impl MasterLink {
 
     /// The board as it is there now. For the event loop: it gives up soon.
     pub fn fresh(&self) -> Result<Arc<Copy>, Failure> {
-        self.shared.fetch(AT_ONCE)
+        let copy = self.shared.fetch(AT_ONCE)?;
+        self.shared.lock().base = Some(copy.version.clone());
+        Ok(copy)
     }
 
     /// Save `changes` there. The board they are on now, and what they started. For the event
@@ -390,7 +436,7 @@ impl Drop for MasterLink {
 struct Shares(Arc<Master>);
 
 impl Dial for Shares {
-    fn dial(&self, news: News, given_up: &dyn Fn() -> bool) -> Result<Dialed, String> {
+    fn dial(&self, news: News, given_up: &dyn Fn() -> bool) -> Result<Dialed, NotDialed> {
         self.0.dial(news, given_up)
     }
 }
@@ -424,8 +470,12 @@ impl Shared {
         let dialed = self.dial.dial(News(Arc::downgrade(self)), &given_up);
         let Dialed { connection, link } = match dialed {
             Ok(dialed) => dialed,
-            Err(reason) => {
+            Err(NotDialed::Away(reason)) => {
                 self.failed(reason, None);
+                return false;
+            }
+            Err(NotDialed::OtherBoard(reason)) => {
+                self.failed(reason.clone(), Some(reason));
                 return false;
             }
         };
@@ -457,10 +507,16 @@ impl Shared {
             state.waker.wake(WorkerEvent::EnvLink);
         }
         self.changed.notify_all();
-        // What changed between the copy and here was told to nobody.
-        let _ = self.fetch(FETCH_TIMEOUT);
-        while open.connection.ended_within(PING_EVERY).is_none() {
+        loop {
+            // What changed between the copy and here was told to nobody. Later, this makes good
+            // for news whose board could not be had, or that never came.
+            if let Err(Failure::Away | Failure::Unanswered) = self.fetch(FETCH_TIMEOUT) {
+                break;
+            }
             self.keep_copy();
+            if open.connection.ended_within(PING_EVERY).is_some() {
+                break;
+            }
             let alive = open.connection.call(PING, Value::Null, PING_TIMEOUT);
             if alive.is_err() {
                 break;
@@ -474,11 +530,7 @@ impl Shared {
     fn failed(&self, reason: String, refused: Option<String>) {
         let mut state = self.lock();
         state.failed = Some(reason);
-        if state.refused != refused {
-            state.refused = refused;
-            state.moves += 1;
-            state.waker.wake(WorkerEvent::EnvLink);
-        }
+        state.refuse(refused);
     }
 
     /// The link `open` is of no more use. Never waits for the other side.
@@ -512,7 +564,15 @@ impl Shared {
                 // Asking changed nothing there.
                 Err(Failure::Away)
             }
-            fetched => fetched,
+            fetched => {
+                // The copy here may be an old one until the next board comes.
+                let refused = match &fetched {
+                    Err(Failure::Refused(reason)) => Some(reason.clone()),
+                    _ => None,
+                };
+                self.lock().refuse(refused);
+                fetched
+            }
         }
     }
 
@@ -541,13 +601,18 @@ impl Shared {
         let asked = Instant::now();
         let open = self.open()?;
         let _turn = self.turn(timeout).ok_or(Failure::Away)?;
+        let base = self.lock().base.clone();
         let params = json!(Save {
             link: open.link,
+            on: base.map(|base| base.store),
             changes,
         });
         let left = timeout.saturating_sub(asked.elapsed());
         match self.ask::<Saved>(&open, BOARD_SAVE, params, left) {
-            Ok(saved) => Ok((self.take(saved.version, saved.board)?, saved.note)),
+            Ok(saved) => {
+                self.lock().base = Some(saved.version.clone());
+                Ok((self.take(saved.version, saved.board)?, saved.note))
+            }
             Err(failure) => {
                 if !matches!(failure, Failure::Refused(_)) {
                     self.let_go(&open);
@@ -591,7 +656,7 @@ impl Shared {
     }
 
     /// Make what came the newest copy.
-    fn take(&self, version: String, board: Document) -> Result<Arc<Copy>, Failure> {
+    fn take(&self, version: Version, board: Document) -> Result<Arc<Copy>, Failure> {
         // A change made on another format would lose what this tsk does not know.
         if format_version(board.document.as_bytes()) != Some(STORE_FORMAT_VERSION) {
             return Err(self.other_version());

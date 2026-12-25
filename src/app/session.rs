@@ -223,6 +223,23 @@ impl<S: BoardBackend> BoardSession<S> {
         self
     }
 
+    /// Have `intent` done as if a key or a click had asked for it.
+    #[cfg(test)]
+    pub(crate) fn dispatch(&mut self, route: BoardDispatchRoute, intent: BoardIntent) {
+        let quit = dispatch_board_intent_in(
+            &self.env,
+            &self.store,
+            &mut self.domain,
+            &mut self.model,
+            route,
+            intent,
+            &mut self.save_recovery,
+            self.quick_capture,
+        );
+        assert!(!quit.expect("dispatched"));
+        self.mark_dirty();
+    }
+
     fn mark_dirty(&mut self) {
         self.dirty = true;
         self.render_gen = self.render_gen.wrapping_add(1);

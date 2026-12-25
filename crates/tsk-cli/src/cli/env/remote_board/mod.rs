@@ -27,6 +27,15 @@ pub(super) const UNANSWERED: &str = "unanswered";
 /// What a machine that has the board serves of it.
 pub(super) const METHODS: [&str; 2] = [BOARD_LOAD, BOARD_SAVE];
 
+/// Names one state of what is served. It says nothing about which of two is newer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct Version {
+    /// The document of the store.
+    store: String,
+    /// What goes with it: the link it is served over, and the settings beside the store.
+    around: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(super) struct Load {
     /// The link of the machine it is shown on. Over ssh there is none.
@@ -34,13 +43,12 @@ pub(super) struct Load {
     link: Option<Uuid>,
     /// The version there already.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    known: Option<String>,
+    known: Option<Version>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(super) struct Loaded {
-    /// Names this very document. It says nothing about which of two is newer.
-    version: String,
+    version: Version,
     /// `None` when it is the version there already.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     board: Option<Document>,
@@ -65,12 +73,16 @@ pub(super) struct Document {
 pub(super) struct Save {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     link: Option<Uuid>,
+    /// The [`Version::store`] the changes were made on. It stays the same when they are sent
+    /// again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    on: Option<String>,
     changes: ChangeSet,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(super) struct Saved {
-    version: String,
+    version: Version,
     board: Document,
     /// What the change started, for the status row.
     #[serde(default, skip_serializing_if = "Option::is_none")]

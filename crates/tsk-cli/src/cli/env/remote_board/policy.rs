@@ -13,7 +13,7 @@ use uuid::Uuid;
 use crate::cli::env::relay::relayed_actor;
 use crate::domain::{
     normalize_project_title, normalize_thread, parse_due, Block, BlockKind, ChangeSet, DomainState,
-    EnvId, HumanStatus, Reply, Task, TaskScope, UndoEntry, BLOCK_TEXT_MAX, OWNER,
+    EnvId, HumanStatus, ProjectChange, Reply, Task, TaskScope, UndoEntry, BLOCK_TEXT_MAX, OWNER,
     STORE_FORMAT_VERSION, UNDO_CAP,
 };
 use crate::git_base::is_valid_branch_ref;
@@ -44,10 +44,15 @@ impl Sender<'_> {
 
 /// Leave in `changes` what `sender` may change on `board`, signed as theirs, or say why not. A
 /// change that is on the board already is taken out: its answer was lost, and it comes again.
+///
+/// `moved_on`: the board was saved since the state the changes were made on. A task tells by its
+/// revision whether that was about it. A project or a name has none, so a change of one is then
+/// refused unless the board has it: it may have been saved before, and changed again since.
 pub(super) fn admit(
     board: &DomainState,
     changes: &mut ChangeSet,
     sender: &Sender,
+    moved_on: bool,
 ) -> Result<(), String> {
     if changes.format != STORE_FORMAT_VERSION {
         return Err("the two machines run different versions of tsk; update the older one".into());
@@ -77,6 +82,10 @@ pub(super) fn admit(
         changes.tasks.push(task);
     }
     changes.completed.retain(|id| finished.contains(id));
+    leave_out_what_is_there(board, changes);
+    if moved_on && !(changes.projects.is_empty() && changes.hidden.is_empty()) {
+        return Err("the board changed meanwhile; cancel, look again, and repeat it".into());
+    }
     for (key, change) in &changes.projects {
         if !is_project(board, key) {
             return Err(format!("no project {key} on the board"));
@@ -94,11 +103,30 @@ pub(super) fn admit(
         return Err(format!("{name:?} is no assignee name"));
     }
     if let Sender::Linked { .. } = sender {
-        changes.undo.retain(|entry| tells_the_truth(board, entry));
+        let (tasks, known) = (&changes.tasks, board.undo_entries());
+        changes.undo.retain(|entry| {
+            known.contains(entry)
+                || (tells_the_truth(board, entry) && arms_nothing(board, tasks, entry, sender))
+        });
     }
     let excess = changes.undo.len().saturating_sub(UNDO_CAP);
     changes.undo.drain(..excess);
     Ok(())
+}
+
+/// Take out of `changes` what `board` has of projects and hidden names.
+fn leave_out_what_is_there(board: &DomainState, changes: &mut ChangeSet) {
+    changes.projects.retain(|key, change| {
+        let titled = board.project_title(key).unwrap_or_default();
+        change.title.take_if(|title| title.as_str() == titled);
+        let archived = board.is_project_archived(key);
+        change.archived.take_if(|wanted| *wanted == archived);
+        *change != ProjectChange::default()
+    });
+    let hidden = board.hidden_assignees();
+    changes
+        .hidden
+        .retain(|name, wanted| hidden.contains(name) != *wanted);
 }
 
 fn label(task: &Task) -> String {
@@ -289,12 +317,13 @@ fn texts(record: &Block) -> impl Iterator<Item = &String> {
         .chain(record.replies.iter().map(|reply| &reply.text))
 }
 
+/// Every record of a task in the order they were opened. The open one is the last.
 fn records(task: &Task) -> impl Iterator<Item = &Block> {
-    task.block.iter().chain(&task.past_blocks)
+    task.past_blocks.iter().chain(&task.block)
 }
 
-/// Have everything new in `task` made by who sent it, and nobody else's words changed for the
-/// owner's. For the owner nothing needs it.
+/// Have everything new in `task` made by who sent it, and nobody else's words changed or put
+/// under another question. For the owner nothing needs it.
 fn sign(stored: Option<&Task>, task: &mut Task, sender: &Sender) -> Result<(), String> {
     if let Sender::Owner = sender {
         return Ok(());
@@ -303,33 +332,80 @@ fn sign(stored: Option<&Task>, task: &mut Task, sender: &Sender) -> Result<(), S
     for event in &mut task.history[known_events..] {
         event.by = Some(sender.signs(event.by.as_deref().unwrap_or(OWNER)));
     }
-    let known_records: Vec<&Block> = stored.into_iter().flat_map(records).collect();
-    let mut known_replies: Vec<&Reply> = known_records
-        .iter()
-        .flat_map(|record| &record.replies)
-        .collect();
-    for record in task.block.iter_mut().chain(&mut task.past_blocks) {
-        let before = known_records.iter().find(|before| {
-            (before.kind, before.at, &before.by) == (record.kind, record.at, &record.by)
-        });
-        if before.is_none() {
+    // Each record stays in its place, so one is the same as before by where it stands, and what
+    // it is called there only confirms it.
+    let mut before: Vec<&Block> = stored.into_iter().flat_map(records).collect();
+    let is = |a: &Block, b: &Block| (a.kind, a.round, a.key()) == (b.kind, b.round, b.key());
+    if let Some(open) = before.last().filter(|record| record.closed_at.is_none()) {
+        // An undo of the block takes it away again.
+        let kept = records(task).nth(before.len() - 1);
+        if !kept.is_some_and(|kept| is(kept, open)) {
+            if open.replies.iter().any(Reply::is_owner) {
+                return Err(OWNERS_WORDS.into());
+            }
+            before.pop();
+        }
+    }
+    if records(task).count() < before.len() {
+        return Err(CLOSED_RECORD.into());
+    }
+    let last = before.len().saturating_sub(1);
+    // Where a record stands says whether it is open, and no new one may say otherwise.
+    let mut closed = task.past_blocks.iter().skip(last);
+    if closed.any(|record| record.closed_at.is_none())
+        || task
+            .block
+            .as_ref()
+            .is_some_and(|open| open.closed_at.is_some())
+    {
+        return Err("an open record is the task's own block, and a closed one is not".into());
+    }
+    let after = task.past_blocks.iter_mut().chain(&mut task.block);
+    for (place, record) in after.enumerate() {
+        let known = before.get(place).copied();
+        if let Some(known) = known {
+            let both_closed = known.closed_at.is_some() && record.closed_at.is_some();
+            // Only the last one changes, by closing, by an undo that opens it again, or while
+            // it is open.
+            if !is(known, record) || ((place < last || both_closed) && known != record) {
+                return Err(CLOSED_RECORD.into());
+            }
+            if !record.replies.starts_with(&known.replies) {
+                return Err(OWNERS_WORDS.into());
+            }
+            let owners = known.by == OWNER || known.replies.iter().any(Reply::is_owner);
+            if owners && !says_the_same(known, record) {
+                return Err(OWNERS_WORDS.into());
+            }
+        } else {
             record.by = sender.signs(&record.by);
         }
-        let closed_before = before.is_some_and(|before| before.closed_by == record.closed_by);
-        if let Some(closer) = record.closed_by.as_mut().filter(|_| !closed_before) {
-            *closer = sender.signs(closer);
-        }
-        for reply in &mut record.replies {
-            match known_replies.iter().position(|known| *known == reply) {
-                Some(known) => drop(known_replies.swap_remove(known)),
-                None => reply.by = sender.signs(&reply.by),
+        if let Some(closer) = &mut record.closed_by {
+            if known.is_none_or(|known| known.closed_by.is_none()) {
+                *closer = sender.signs(closer);
             }
         }
-    }
-    if known_replies.iter().any(|reply| reply.is_owner()) {
-        return Err("the owner's replies change only on the board's own machine".into());
+        let answered = known.map_or(0, |known| known.replies.len());
+        for reply in &mut record.replies[answered..] {
+            reply.by = sender.signs(&reply.by);
+        }
     }
     Ok(())
+}
+
+const OWNERS_WORDS: &str =
+    "the owner's replies, and what they answer, change only on the board's own machine";
+const CLOSED_RECORD: &str = "a closed record changes only on the board's own machine";
+
+/// Whether two states of one record ask the same. How a check went is no part of that.
+fn says_the_same(a: &Block, b: &Block) -> bool {
+    let checks = |record: &Block| -> Vec<String> {
+        let checks = record.checks.iter();
+        checks.map(|check| check.text.clone()).collect()
+    };
+    (&a.why, &a.needs, &a.options, &a.done, &a.next, a.edited_at)
+        == (&b.why, &b.needs, &b.options, &b.done, &b.next, b.edited_at)
+        && checks(a) == checks(b)
 }
 
 /// Whether undoing `entry` brings back what the board has: whoever presses the key there signs
@@ -375,6 +451,59 @@ fn tells_the_truth(board: &DomainState, entry: &UndoEntry) -> bool {
         | UndoEntry::ShowAssignee { .. }
         | UndoEntry::Batch { .. } => true,
     })
+}
+
+/// Whether no undo of `entry` brings back a task that launches by itself with other words than
+/// the board has. It is a change like any other, only made later and by the owner's own key.
+fn arms_nothing(board: &DomainState, changed: &[Task], entry: &UndoEntry, sender: &Sender) -> bool {
+    let mut restored: Vec<Task> = Vec::new();
+    for leaf in entry.leaf_entries() {
+        for (id, _) in leaf.targets() {
+            if !restored.iter().any(|task| task.id == id) {
+                let changed = changed.iter().find(|task| task.id == id);
+                let Some(task) = changed.or_else(|| board.get(id)) else {
+                    return false;
+                };
+                restored.push(task.clone());
+            }
+            let task = restored.iter_mut().find(|task| task.id == id);
+            put_back(task.expect("just added"), leaf);
+        }
+    }
+    restored
+        .iter()
+        .all(|task| check_launch(board, board.get(task.id), task, sender).is_ok())
+}
+
+/// What undoing `leaf` does to `task`, as far as a launch goes by it.
+fn put_back(task: &mut Task, leaf: &UndoEntry) {
+    match leaf {
+        UndoEntry::Complete { previous, .. }
+        | UndoEntry::Block { previous, .. }
+        | UndoEntry::Start { previous, .. }
+        | UndoEntry::Status { previous, .. } => task.status = *previous,
+        UndoEntry::Assign {
+            previous,
+            previous_kind,
+            ..
+        } => {
+            task.assignee.clone_from(previous);
+            task.assignee_kind = *previous_kind;
+        }
+        UndoEntry::SetAfter { previous, .. } => task.after.clone_from(previous),
+        UndoEntry::SetBase { previous, .. } => task.base.clone_from(previous),
+        UndoEntry::SetEnv { previous, .. } => task.env.clone_from(previous),
+        UndoEntry::Steps { previous, .. } => task.steps.clone_from(previous),
+        UndoEntry::Artifacts { previous, .. } => task.artifacts.clone_from(previous),
+        UndoEntry::EditRecord { .. }
+        | UndoEntry::SoftDelete { .. }
+        | UndoEntry::Archive { .. }
+        | UndoEntry::SetOn { .. }
+        | UndoEntry::HideAssignee { .. }
+        | UndoEntry::ShowAssignee { .. }
+        | UndoEntry::ProjectTitle { .. }
+        | UndoEntry::Batch { .. } => {}
+    }
 }
 
 /// A ready task of an agent that waits on others launches by itself once they are done, whoever

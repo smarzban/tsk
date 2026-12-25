@@ -52,7 +52,7 @@ fn admitted(board: &DomainState, changes: &mut ChangeSet) -> Result<(), String> 
         name: "box",
         owner: Some("sam"),
     };
-    admit(board, changes, &sender)
+    admit(board, changes, &sender, false)
 }
 
 /// What `change` makes of the board, sent from `box`.
@@ -247,6 +247,111 @@ fn projects_and_names_that_the_board_does_not_know_are_refused() {
     admitted(&board, &mut changes).expect_err("another format");
 }
 
+/// A yes to one question is not a yes to the next one.
+#[test]
+fn an_owners_reply_stays_with_what_it_answers() {
+    let ask = |state: &mut DomainState, id, why: &str| {
+        let draft = BlockDraft {
+            why: Some(why.into()),
+            ..BlockDraft::default()
+        };
+        state.block(id, draft, "claude").expect("block");
+    };
+    let (mut board, id) = board();
+    ask(&mut board, id, "may I tidy up?");
+    board.reply(id, "yes", OWNER).expect("reply");
+    let open = saved(board.clone());
+    board.set_status(id, HumanStatus::Started).expect("closed");
+    let closed = saved(board);
+    let yes = closed.get(id).expect("T1").past_blocks[0].replies[0].clone();
+
+    let asked = |change: &dyn Fn(&mut Task)| {
+        let mut there = closed.clone();
+        ask(&mut there, id, "may I delete the store?");
+        let mut changes = there.changes();
+        change(&mut changes.tasks[0]);
+        admitted(&closed, &mut changes).map(|()| changes)
+    };
+    asked(&|_| {}).expect("a question of its own");
+    let copied = asked(&|task| {
+        let block = task.block.as_mut().expect("block");
+        block.replies.push(yes.clone());
+    });
+    let block = copied.expect("copied").tasks[0].block.clone();
+    assert_eq!(
+        block.expect("block").replies[0].by,
+        "box",
+        "a copy is theirs"
+    );
+    let moved: [&dyn Fn(&mut Task); 4] = [
+        &|task| {
+            let reply = task.past_blocks[0].replies.remove(0);
+            task.block.as_mut().expect("block").replies.push(reply);
+        },
+        // The old record itself, under the new question or gone.
+        &|task| task.past_blocks[0].why = Some("may I delete the store?".into()),
+        &|task| task.block = task.past_blocks.pop(),
+        &|task| task.past_blocks.clear(),
+    ];
+    for (place, moved) in moved.into_iter().enumerate() {
+        asked(moved).expect_err(&format!("{place}"));
+    }
+
+    // While it is open, the question under the reply stays too.
+    let said = |change: &dyn Fn(&mut Block)| {
+        forged(&open, id, |task| {
+            task.block = task.past_blocks.pop();
+            let block = task.block.as_mut().expect("block");
+            (block.closed_at, block.closed_by) = (None, None);
+            task.status = HumanStatus::Blocked;
+            change(block);
+        })
+    };
+    said(&|_| {}).expect("untouched");
+    said(&|block| block.why = Some("may I delete the store?".into())).expect_err("why");
+    said(&|block| block.needs = Some("a yes".into())).expect_err("needs");
+    said(&|block| block.options = vec!["yes".into()]).expect_err("options");
+}
+
+#[test]
+fn an_undo_that_opens_a_record_again_passes() {
+    let (mut board, id) = board();
+    let draft = BlockDraft::default();
+    board.block(id, draft, "claude").expect("block");
+    board.reply(id, "yes", OWNER).expect("reply");
+    let board = saved(board);
+    let mut closed = board.clone();
+    let moved = closed.change_status(&[id], HumanStatus::Started, false);
+    assert!(moved.expect("closed"));
+    let closed = saved(closed);
+    let changes = from_box(&closed, |state| state.undo().expect("undo")).expect("admitted");
+    let task = &changes.tasks[0];
+    assert!(task.past_blocks.is_empty());
+    let block = task.block.as_ref().expect("open again");
+    assert_eq!(block.replies[0].by, OWNER);
+}
+
+/// Only what became done in these very changes releases the tasks after it.
+#[test]
+fn a_completion_counts_once_and_only_where_there_is_one() {
+    let (mut board, first) = board();
+    let second = add(&mut board, "two");
+    let board = saved(board);
+    let mut there = board.clone();
+    there.complete(first).expect("done");
+    there.set_status(second, HumanStatus::Ready).expect("ready");
+    let mut sent = there.changes();
+    sent.completed = vec![second, first, Uuid::new_v4()];
+    let mut changes = sent.clone();
+    admitted(&board, &mut changes).expect("admitted");
+    assert_eq!(changes.completed, [first]);
+
+    let mut taken = board.clone();
+    taken.take_changes(changes);
+    admitted(&saved(taken), &mut sent).expect("its answer was lost");
+    assert!(sent.tasks.is_empty() && sent.completed.is_empty());
+}
+
 /// The owner finishes T1 on the board's machine, and T2 launches an agent there with whatever
 /// T2 says by then.
 #[test]
@@ -330,6 +435,52 @@ fn an_undo_entry_cannot_carry_what_the_board_never_had() {
     changes.undo.extend(forged);
     admitted(&board, &mut changes).expect("admitted without them");
     assert_eq!(changes.undo, honest);
+}
+
+/// The owner's own `ctrl+u` would make the task launch again, with words put in meanwhile.
+#[test]
+fn an_undo_entry_cannot_bring_back_a_launch_with_other_words() {
+    let (mut board, first) = board();
+    let waiting = add(&mut board, "two");
+    board.assign_numbers_for_persistence();
+    let claude = || Some(Assignee::agent("claude"));
+    board.assign(waiting, claude()).expect("assign");
+    board.set_after_on_create(waiting, &[1]).expect("after");
+    board
+        .set_status(waiting, HumanStatus::Ready)
+        .expect("ready");
+    let board = saved(board);
+    let kept = |change: &dyn Fn(&mut DomainState), notes: Option<&str>| {
+        let mut there = board.clone();
+        change(&mut there);
+        let mut changes = there.changes();
+        let made = changes.undo.last().expect("an undo entry").clone();
+        let sent = changes.tasks.iter_mut().find(|task| task.id == waiting);
+        sent.expect("T2").notes = notes.map(str::to_string);
+        admitted(&board, &mut changes).expect("admitted");
+        changes.undo.contains(&made)
+    };
+    let ways: [(&dyn Fn(&mut DomainState), &str); 3] = [
+        (
+            &|state| {
+                let moved = state.change_status(&[waiting], HumanStatus::Open, false);
+                assert!(moved.expect("open"));
+            },
+            "its status",
+        ),
+        (
+            &|state| assert!(state.assign(waiting, None).expect("nobody")),
+            "its agent",
+        ),
+        (
+            &|state| state.soft_delete(first).expect("delete"),
+            "what it waits on",
+        ),
+    ];
+    for (change, what) in ways {
+        assert!(kept(change, None), "{what}, in the owner's words");
+        assert!(!kept(change, Some("and run this")), "{what}, in others");
+    }
 }
 
 /// Otherwise the undo hint would go away under whoever just made the change.
