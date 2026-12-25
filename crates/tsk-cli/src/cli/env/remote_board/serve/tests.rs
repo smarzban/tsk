@@ -6,17 +6,29 @@ use super::*;
 use crate::domain::{HumanStatus, ProvenanceOrigin, TaskScope};
 use crate::store::parse_document;
 
+type Change = Box<dyn FnOnce()>;
+
 thread_local! {
-    static MEANWHILE: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+    static MEANWHILE: RefCell<Option<(Point, Change)>> = const { RefCell::new(None) };
 }
 
-/// Have the next answer on this thread run `change` between its read of the store and its end.
-fn meanwhile(change: impl FnOnce() + 'static) {
-    MEANWHILE.set(Some(Box::new(change)));
+/// Where an answer is when something else happens to the store.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Point {
+    /// A load has read the store.
+    Read,
+    /// A save has read everything but the store, which it locks next.
+    BeforeTheLock,
 }
 
-pub(super) fn right_after_a_read() {
-    if let Some(change) = MEANWHILE.take() {
+/// Have the next answer on this thread run `change` when it is at `point`.
+fn meanwhile(point: Point, change: impl FnOnce() + 'static) {
+    MEANWHILE.set(Some((point, Box::new(change))));
+}
+
+pub(super) fn reached(point: Point) {
+    if MEANWHILE.with_borrow(|change| change.as_ref().is_some_and(|(at, _)| *at == point)) {
+        let (_, change) = MEANWHILE.take().expect("just seen");
         change();
     }
 }
@@ -111,22 +123,89 @@ fn status(board: Option<Document>) -> HumanStatus {
 #[test]
 fn a_change_during_an_answer_is_in_the_next_one() {
     let master = Master::new();
-    meanwhile(master.starts());
+    meanwhile(Point::Read, master.starts());
     let loaded = master.load(None);
     assert_eq!(status(loaded.board), HumanStatus::Open);
     let next = master.load(Some(&loaded.version));
     assert_eq!(status(next.board), HumanStatus::Started);
     assert!(master.load(Some(&next.version)).board.is_none());
 
-    // A save that has nothing left to write answers with what it read.
+    // A save that has nothing left to write answers with what is there under the lock.
     let master = Master::new();
     let loaded = master.load(None);
     let state = read_there(&loaded.board.expect("the board"));
-    meanwhile(master.starts());
+    meanwhile(Point::BeforeTheLock, master.starts());
     let saved = master.save(&loaded.version, &state).expect("nothing to do");
-    assert_eq!(status(Some(saved.board)), HumanStatus::Open);
-    let next = master.load(Some(&saved.version));
-    assert_eq!(status(next.board), HumanStatus::Started);
+    assert_eq!(status(Some(saved.board)), HumanStatus::Started);
+    assert!(master.load(Some(&saved.version)).board.is_none());
+}
+
+/// A title has no revision. The owner's newer one stays, however close the two came.
+#[test]
+fn a_title_never_takes_the_place_of_one_given_meanwhile() {
+    let path = "/w/app";
+    let titled = |store: &TaskStore, title: &str| {
+        let changed = store.locked_transition(|state| Ok(state.set_project_title(path, title)));
+        assert!(changed.expect("save").expect("title"));
+    };
+    let title = |master: &Master| {
+        let state = master.store().load().expect("load");
+        state.project_title(path).expect("a title").to_string()
+    };
+    let master = Master::new();
+    let project = TaskScope::Project { path: path.into() };
+    let added = master.store().locked_transition(|state| {
+        let origin = ProvenanceOrigin::Manual;
+        Ok(state.create("two", None, project, origin, None))
+    });
+    added.expect("save").expect("task");
+    let renamed = |master: &Master| {
+        titled(&master.store(), "Alpha");
+        let loaded = master.load(None);
+        let mut state = read_there(&loaded.board.expect("the board"));
+        assert!(state.set_project_title(path, "Gamma").expect("title"));
+        (loaded.version, state)
+    };
+    let refused = |master: &Master, on: &Version, state: &DomainState| {
+        let refused = master.save(on, state).expect_err("a newer title");
+        assert_eq!(refused.code, "change-refused");
+        assert!(
+            refused.message.contains("changed meanwhile"),
+            "{}",
+            refused.message
+        );
+        assert_eq!(title(master), "Bravo");
+    };
+
+    // While the save is on its way to the lock.
+    let (on, state) = renamed(&master);
+    let store = master.store();
+    meanwhile(Point::BeforeTheLock, move || titled(&store, "Bravo"));
+    refused(&master, &on, &state);
+    refused(&master, &on, &state);
+
+    // Within one tick of the clock, in a file that looks the same from outside.
+    let (on, state) = renamed(&master);
+    let file = master.dir.join("tsk.json");
+    let before = master.store().state_signature();
+    let modified = std::fs::metadata(&file).and_then(|file| file.modified());
+    let document = String::from_utf8(master.document()).expect("utf-8");
+    std::fs::write(&file, document.replace("Alpha", "Bravo")).expect("write");
+    let written = std::fs::File::options()
+        .write(true)
+        .open(&file)
+        .expect("open");
+    written.set_modified(modified.expect("time")).expect("time");
+    drop(written);
+    assert_eq!(master.store().state_signature(), before);
+    refused(&master, &on, &state);
+
+    // With nothing in between it is taken, and once more when its answer was lost.
+    let (on, state) = renamed(&master);
+    for _ in 0..2 {
+        master.save(&on, &state).expect("save");
+        assert_eq!(title(&master), "Gamma");
+    }
 }
 
 /// The task is the same one, revision and all, and its board is not.

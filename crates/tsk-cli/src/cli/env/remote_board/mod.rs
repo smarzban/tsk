@@ -31,9 +31,19 @@ pub(super) const METHODS: [&str; 2] = [BOARD_LOAD, BOARD_SAVE];
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Version {
     /// The document of the store.
-    store: String,
+    store: StoreVersion,
     /// What goes with it: the link it is served over, and the settings beside the store.
     around: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct StoreVersion {
+    /// The file it was read from. It changes with every save, also with one that takes the last
+    /// one back.
+    file: String,
+    /// A digest of what has no revision of its own: the projects and the hidden names. Two saves
+    /// within one tick of the file system's clock may leave files that look the same.
+    unversioned: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -76,7 +86,7 @@ pub(super) struct Save {
     /// The [`Version::store`] the changes were made on. It stays the same when they are sent
     /// again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    on: Option<String>,
+    on: Option<StoreVersion>,
     changes: ChangeSet,
 }
 

@@ -6,7 +6,7 @@
 //! worktree a cleanup removes, an artifact is opened with a key, a reply of the owner's is given
 //! to agents as theirs, and a task that waits on others may launch an agent when they are done.
 
-use std::collections::HashSet;
+use std::collections::{hash_map::Entry, HashMap, HashSet};
 
 use uuid::Uuid;
 
@@ -103,11 +103,10 @@ pub(super) fn admit(
         return Err(format!("{name:?} is no assignee name"));
     }
     if let Sender::Linked { .. } = sender {
-        let (tasks, known) = (&changes.tasks, board.undo_entries());
-        changes.undo.retain(|entry| {
-            known.contains(entry)
-                || (tells_the_truth(board, entry) && arms_nothing(board, tasks, entry, sender))
-        });
+        let known = board.undo_entries();
+        let mut undo = std::mem::take(&mut changes.undo);
+        undo.retain(|entry| known.contains(entry) || tells_the_truth(board, entry));
+        changes.undo = without_what_arms(board, &changes.tasks, undo, sender);
     }
     let excess = changes.undo.len().saturating_sub(UNDO_CAP);
     changes.undo.drain(..excess);
@@ -356,7 +355,7 @@ fn sign(stored: Option<&Task>, task: &mut Task, sender: &Sender) -> Result<(), S
         || task
             .block
             .as_ref()
-            .is_some_and(|open| open.closed_at.is_some())
+            .is_some_and(|open| open.closed_at.is_some() || open.closed_by.is_some())
     {
         return Err("an open record is the task's own block, and a closed one is not".into());
     }
@@ -381,7 +380,7 @@ fn sign(stored: Option<&Task>, task: &mut Task, sender: &Sender) -> Result<(), S
             record.by = sender.signs(&record.by);
         }
         if let Some(closer) = &mut record.closed_by {
-            if known.is_none_or(|known| known.closed_by.is_none()) {
+            if known.and_then(|known| known.closed_by.as_ref()) != Some(closer) {
                 *closer = sender.signs(closer);
             }
         }
@@ -453,26 +452,53 @@ fn tells_the_truth(board: &DomainState, entry: &UndoEntry) -> bool {
     })
 }
 
-/// Whether no undo of `entry` brings back a task that launches by itself with other words than
-/// the board has. It is a change like any other, only made later and by the owner's own key.
-fn arms_nothing(board: &DomainState, changed: &[Task], entry: &UndoEntry, sender: &Sender) -> bool {
-    let mut restored: Vec<Task> = Vec::new();
-    for leaf in entry.leaf_entries() {
-        for (id, _) in leaf.targets() {
-            if !restored.iter().any(|task| task.id == id) {
-                let changed = changed.iter().find(|task| task.id == id);
-                let Some(task) = changed.or_else(|| board.get(id)) else {
-                    return false;
-                };
-                restored.push(task.clone());
+/// `undo` without the entries that would bring back a task that launches by itself with other
+/// words than the board has. That is a change like any other, only made later and by the owner's
+/// own key.
+///
+/// The entries are undone one after the other, the last one first, as that key does: two that
+/// are harmless alone may bring such a task back between them. The board refuses the second one
+/// today, since the first gives the task a new revision. What is let in does not count on it.
+fn without_what_arms(
+    board: &DomainState,
+    changed: &[Task],
+    undo: Vec<UndoEntry>,
+    sender: &Sender,
+) -> Vec<UndoEntry> {
+    let known = board.undo_entries();
+    let mut undone: HashMap<Uuid, Task> = HashMap::new();
+    let task_now = |undone: &HashMap<Uuid, Task>, id| {
+        let task = undone.get(&id);
+        let task = task.or_else(|| changed.iter().find(|task| task.id == id));
+        task.or_else(|| board.get(id)).cloned()
+    };
+    let mut kept = Vec::with_capacity(undo.len());
+    'entries: for entry in undo.into_iter().rev() {
+        let mut back: HashMap<Uuid, Task> = HashMap::new();
+        for leaf in entry.leaf_entries().into_iter().rev() {
+            for (id, _) in leaf.targets() {
+                if let Entry::Vacant(place) = back.entry(id) {
+                    let Some(task) = task_now(&undone, id) else {
+                        continue 'entries;
+                    };
+                    place.insert(task);
+                }
+                put_back(back.get_mut(&id).expect("just added"), leaf);
             }
-            let task = restored.iter_mut().find(|task| task.id == id);
-            put_back(task.expect("just added"), leaf);
+        }
+        // The owner's own entry, for tasks that say what they said.
+        let as_it_was =
+            known.contains(&entry) && !changed.iter().any(|task| back.contains_key(&task.id));
+        let mut tasks = back.values();
+        if as_it_was
+            || tasks.all(|task| check_launch(board, board.get(task.id), task, sender).is_ok())
+        {
+            undone.extend(back);
+            kept.push(entry);
         }
     }
-    restored
-        .iter()
-        .all(|task| check_launch(board, board.get(task.id), task, sender).is_ok())
+    kept.reverse();
+    kept
 }
 
 /// What undoing `leaf` does to `task`, as far as a launch goes by it.

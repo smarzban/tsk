@@ -45,6 +45,7 @@ impl World {
 }
 
 const ENTER: &[u8] = b"\r";
+const SHIFT_ENTER: &[u8] = b"\x1b[13;2u";
 const CTRL_S: &[u8] = b"\x13";
 const CTRL_C: &[u8] = b"\x03";
 
@@ -174,6 +175,35 @@ fn a_board_opened_with_nobody_to_ask_is_only_to_look_at() {
     meanwhile(&mut board, "the board takes the line", || {
         world.title(3).is_some()
     });
+    assert_eq!(world.title(3).as_deref(), Some("quokka"));
+    world.has_no_store("box");
+}
+
+/// The popup has nothing else to keep the line in: it stays open, and says why.
+#[test]
+fn a_capture_with_nobody_to_ask_keeps_its_line_until_the_board_is_back() {
+    let (world, _) = World::at_work();
+    drop(world.hub());
+    assert!(world.state("box").join("mirror.json").exists());
+    let home = world.0.join("box/home");
+    let mut capture = world.opens("box", &["capture"], &home);
+    capture.output_until(OFFLINE);
+    let before = world.document("board");
+    // The letters after the save show that the line was refused and kept.
+    capture.send(b"quok");
+    capture.send(SHIFT_ENTER);
+    capture.send(b"ka");
+    capture.output_until("quokka");
+    world.has_no_store("box");
+    assert_eq!(world.document("board"), before);
+
+    let _hub = world.hub();
+    // In the place of why it was read-only.
+    capture.output_until("editing…");
+    assert_eq!(world.title(3), None, "nothing is sent by itself");
+    capture.send(SHIFT_ENTER);
+    let ended = capture.wait_exit(Duration::from_secs(20));
+    assert!(ended.success(), "{ended}");
     assert_eq!(world.title(3).as_deref(), Some("quokka"));
     world.has_no_store("box");
 }

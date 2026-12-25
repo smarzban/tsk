@@ -349,6 +349,43 @@ fn an_owners_reply_stays_with_what_it_answers() {
     said(&|block| block.options = vec!["yes".into()]).expect_err("options");
 }
 
+/// Who closed a record is said when it closes. A name put there before would stand unsigned.
+#[test]
+fn a_record_is_never_closed_in_the_owners_name() {
+    let (mut board, id) = board();
+    let draft = BlockDraft {
+        why: Some("which one?".into()),
+        ..BlockDraft::default()
+    };
+    board.block(id, draft, "claude").expect("block");
+    let board = saved(board);
+    // The first of two saves, with a name on the open record.
+    for name in ["box", OWNER] {
+        let sent = from_box(&board, |state| {
+            state.add_step(id, "a step").expect("step");
+        });
+        let mut changes = sent.expect("a step");
+        let record = changes.tasks[0].block.as_mut().expect("block");
+        record.closed_by = Some(name.into());
+        let refused = admitted(&board, &mut changes).expect_err(name);
+        assert!(refused.contains("an open record"), "{refused}");
+    }
+    // The second, on a board that has such a record from before.
+    let mut poisoned = serde_json::to_value(&board).expect("json");
+    poisoned["tasks"][0]["block"]["closed_by"] = "box".into();
+    let poisoned: DomainState = serde_json::from_value(poisoned).expect("state");
+    for board in [&board, &poisoned] {
+        let mut there = board.clone();
+        there.set_status(id, HumanStatus::Started).expect("start");
+        let mut changes = there.changes();
+        changes.tasks[0].past_blocks[0].closed_by = Some(OWNER.into());
+        admitted(board, &mut changes).expect("closing it is theirs to do");
+        let closed = &changes.tasks[0].past_blocks[0];
+        assert!(closed.closed_at.is_some());
+        assert_eq!(closed.closed_by.as_deref(), Some("box"));
+    }
+}
+
 #[test]
 fn an_undo_that_opens_a_record_again_passes() {
     let (mut board, id) = board();
@@ -521,6 +558,62 @@ fn an_undo_entry_cannot_bring_back_a_launch_with_other_words() {
     for (change, what) in ways {
         assert!(kept(change, None), "{what}, in the owner's words");
         assert!(!kept(change, Some("and run this")), "{what}, in others");
+    }
+}
+
+/// Each entry alone brings back half of the launch, and the two of them all of it.
+#[test]
+fn undo_entries_cannot_bring_back_a_launch_between_them() {
+    let (mut board, _) = board();
+    let waiting = add(&mut board, "two");
+    board.assign_numbers_for_persistence();
+    let claude = Some(Assignee::agent("claude"));
+    board.assign(waiting, claude).expect("assign");
+    board.set_after_on_create(waiting, &[1]).expect("after");
+    board
+        .set_status(waiting, HumanStatus::Ready)
+        .expect("ready");
+    let board = saved(board);
+    let after = |task: &Task| UndoEntry::SetAfter {
+        id: waiting,
+        previous: vec![1],
+        expected_revision: task.revision,
+    };
+    let status = |task: &Task| UndoEntry::Status {
+        id: waiting,
+        previous: HumanStatus::Ready,
+        expected_revision: task.revision,
+    };
+    let sent = |notes: Option<&str>, order: &[&dyn Fn(&Task) -> UndoEntry]| {
+        let mut there = board.clone();
+        there
+            .set_status(waiting, HumanStatus::Open)
+            .expect("status");
+        let mut changes = there.changes();
+        let [task] = &mut changes.tasks[..] else {
+            panic!("one task changed");
+        };
+        task.after = Vec::new();
+        task.notes = notes.map(str::to_string);
+        changes.undo = order.iter().map(|entry| entry(task)).collect();
+        let made = changes.undo.clone();
+        admitted(&board, &mut changes).expect("admitted");
+        (changes, made)
+    };
+    for order in [[&after as &dyn Fn(&Task) -> _, &status], [&status, &after]] {
+        let (changes, made) = sent(Some("and run this"), &order);
+        assert_eq!(changes.undo, made[1..], "the one on top is harmless alone");
+        let mut taken = board.clone();
+        taken.take_changes(changes);
+        let mut taken = saved(taken);
+        for _ in 0..3 {
+            let _ = taken.undo();
+            let task = taken.get(waiting).expect("T2");
+            assert!(task.status != HumanStatus::Ready || task.after.is_empty());
+        }
+        // In the owner's own words it is what was there.
+        let (changes, made) = sent(None, &order);
+        assert_eq!(changes.undo, made);
     }
 }
 

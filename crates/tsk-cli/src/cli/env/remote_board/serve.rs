@@ -1,6 +1,7 @@
 //! The machine with the store: hands out its board and saves what a board elsewhere changed.
 //! Nothing here starts a process, and nothing it is asked can make it.
 
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -9,13 +10,16 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 use super::policy::{admit, Sender};
-use super::{Document, Load, Loaded, Save, Saved, Version, BOARD_CHANGED, BOARD_LOAD, BOARD_SAVE};
+use super::{
+    Document, Load, Loaded, Save, Saved, StoreVersion, Version, BOARD_CHANGED, BOARD_LOAD,
+    BOARD_SAVE,
+};
 use crate::agents::{ConfigDocument, ConfigStamp};
 use crate::cli::env::remote::PING;
 use crate::delivery::record_dismissed_notices;
 use crate::dispatch::{released_message, save_releasing_elsewhere};
-use crate::domain::{acting_as, DomainState, EnvId, StoreSignature, OWNER};
-use crate::store::{document_bytes, TaskStore};
+use crate::domain::{DomainState, EnvId, StoreSignature, OWNER};
+use crate::store::{document_bytes, StoreError, TaskStore};
 use crate::transport::{Connection, Handler, Peer, RpcError};
 
 /// How often the store is looked at for a change to tell. An open board does it as often.
@@ -64,17 +68,23 @@ impl BoardServer {
         let store = TaskStore::new(&self.state_dir);
         // Before the document is read: a save between the two then counts as another change.
         let settings = Settings::read(&self.state_dir);
-        let version = settings.version(store.state_signature(), link);
-        if known.as_ref() == Some(&version) {
-            return Ok(json!(Loaded {
-                version,
-                board: None
-            }));
+        let (file, around) = (file_version(store.state_signature()), settings.around(link));
+        if let Some(version) = known {
+            if (&version.store.file, &version.around) == (&file, &around) {
+                return Ok(json!(Loaded {
+                    version,
+                    board: None
+                }));
+            }
         }
         let state = store.load().map_err(store_error)?;
         #[cfg(test)]
-        tests::right_after_a_read();
+        tests::reached(tests::Point::Read);
         self.may_ask(&state, link)?;
+        let version = Version {
+            store: store_version(file, &state)?,
+            around,
+        };
         let board = Some(settings.beside(&state)?);
         Ok(json!(Loaded { version, board }))
     }
@@ -87,44 +97,47 @@ impl BoardServer {
         } = read(BOARD_SAVE, params)?;
         let store = TaskStore::new(&self.state_dir);
         let settings = Settings::read(&self.state_dir);
-        // Before the document is read, as in a load.
-        let mut signature = store.state_signature();
-        let mut state = store.load().map_err(store_error)?;
-        #[cfg(test)]
-        tests::right_after_a_read();
-        self.may_ask(&state, link)?;
         let owner = crate::cli::owner_name(&self.state_dir);
-        let sender = match &self.env {
-            None => Sender::Owner,
-            Some(env) => Sender::Linked {
-                env,
-                name: state.environment_name(env),
-                owner: owner.as_deref(),
-            },
+        #[cfg(test)]
+        tests::reached(tests::Point::BeforeTheLock);
+        // Judged by the state it is saved on, under the store lock: nothing gets in between.
+        let make = |board: &DomainState| -> Result<_, Refusal> {
+            self.may_ask(board, link)?;
+            let sender = match &self.env {
+                None => Sender::Owner,
+                Some(env) => Sender::Linked {
+                    env,
+                    name: board.environment_name(env),
+                    owner: owner.as_deref(),
+                },
+            };
+            let now = store_version(file_version(store.state_signature()), board)?;
+            admit(board, &mut changes, &sender, on.as_ref() != Some(&now))
+                .map_err(|reason| RpcError::new("change-refused", reason))?;
+            let nothing = changes.tasks.is_empty()
+                && changes.projects.is_empty()
+                && changes.hidden.is_empty();
+            if nothing {
+                return Ok(None);
+            }
+            let mut changed = board.clone();
+            changed.take_changes(changes);
+            Ok(Some((changed, sender.signs(OWNER))))
         };
-        // Judged on this read of the store. The save merges under the lock and refuses a task
-        // that changed since, so nothing gets in unjudged.
-        let moved_on = on != Some(settings.version(signature, link).store);
-        admit(&state, &mut changes, &sender, moved_on)
-            .map_err(|reason| RpcError::new("change-refused", reason))?;
-        let actor = sender.signs(OWNER);
-        let nothing =
-            changes.tasks.is_empty() && changes.projects.is_empty() && changes.hidden.is_empty();
+        let saved = save_releasing_elsewhere(&store, make).map_err(|Refusal(error)| error)?;
         let mut note = None;
-        if !nothing {
-            state.take_changes(changes);
-            let released = acting_as(&actor, || {
-                save_releasing_elsewhere(&store, &mut state, &actor)
-            });
-            note = released_message(&released.map_err(store_error)?);
+        if let Some(released) = saved.released {
+            note = released_message(&released);
             // As after any board's save. The tasks are saved, whatever becomes of this.
-            let _ = record_dismissed_notices(&store, state.tasks());
-            // The save's own. Without one, the version of before has the board asked for again.
-            signature = state.merge_saved_signature().or(signature);
+            let _ = record_dismissed_notices(&store, saved.state.tasks());
         }
+        let version = Version {
+            store: store_version(file_version(saved.signature), &saved.state)?,
+            around: settings.around(link),
+        };
         Ok(json!(Saved {
-            version: settings.version(signature, link),
-            board: settings.beside(&state)?,
+            version,
+            board: settings.beside(&saved.state)?,
             note,
         }))
     }
@@ -145,6 +158,35 @@ impl BoardServer {
     }
 }
 
+/// Why a save was refused, the store's own reasons among them.
+struct Refusal(RpcError);
+
+impl From<RpcError> for Refusal {
+    fn from(error: RpcError) -> Self {
+        Self(error)
+    }
+}
+
+impl From<StoreError> for Refusal {
+    fn from(error: StoreError) -> Self {
+        Self(store_error(error))
+    }
+}
+
+fn file_version(signature: Option<StoreSignature>) -> String {
+    format!("{signature:?}")
+}
+
+fn store_version(file: String, state: &DomainState) -> Result<StoreVersion, RpcError> {
+    let unversioned = serde_json::to_vec(&(state.projects(), state.hidden_assignees()));
+    let mut digest = DefaultHasher::new();
+    unversioned.map_err(store_error)?.hash(&mut digest);
+    Ok(StoreVersion {
+        file,
+        unversioned: format!("{:016x}", digest.finish()),
+    })
+}
+
 /// What `config.toml` beside a store says that a board shown elsewhere goes by.
 struct Settings {
     /// The agent profiles, by name.
@@ -162,12 +204,9 @@ impl Settings {
         }
     }
 
-    /// Names the document with `signature` beside these settings.
-    fn version(&self, signature: Option<StoreSignature>, link: Option<Uuid>) -> Version {
-        Version {
-            store: format!("{signature:?}"),
-            around: json!([link, self.agents, self.owner]).to_string(),
-        }
+    /// Names these settings, served over `link`.
+    fn around(&self, link: Option<Uuid>) -> String {
+        json!([link, self.agents, self.owner]).to_string()
     }
 
     fn beside(self, state: &DomainState) -> Result<Document, RpcError> {

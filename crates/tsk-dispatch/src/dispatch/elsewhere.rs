@@ -1,9 +1,10 @@
 //! A board opened on another machine than its store: nothing it does may reach a terminal host,
 //! git or a linked machine, neither where it is shown nor where the store is.
 
+use std::cell::RefCell;
 use std::path::Path;
 
-use crate::domain::DomainState;
+use crate::domain::{acting_as, DomainState, StoreSignature};
 use crate::store::{StoreError, TaskStore};
 
 use super::released::plan_released;
@@ -45,19 +46,45 @@ impl DispatchHost for NoDispatchHost {
     }
 }
 
-/// Save `local`, whose changes such a board made, and start what its completions released, all
-/// in the one save. Nothing launches, now or later: a task that would need an agent stays ready
-/// for the board's own machine to start, and no host is asked after the agents that run.
-pub fn save_releasing_elsewhere(
+/// What is on the board after such a save.
+pub struct SavedElsewhere {
+    pub state: DomainState,
+    pub signature: Option<StoreSignature>,
+    /// What the save started. `None` when there was nothing to save.
+    pub released: Option<Vec<Released>>,
+}
+
+/// Save what such a board changed, as `make` puts it on the state of the store
+/// ([`TaskStore::make_and_save`]) with who made it, and start what its completions released in
+/// their name, all in the one save.
+/// Nothing launches, now or later: a task that would need an agent stays ready for the board's
+/// own machine to start, and no host is asked after the agents that run.
+pub fn save_releasing_elsewhere<E: From<StoreError>>(
     store: &TaskStore,
-    local: &mut DomainState,
-    actor: &str,
-) -> Result<Vec<Released>, StoreError> {
-    let planned = store.reload_merge_save_then(local, |merged| {
+    make: impl FnOnce(&DomainState) -> Result<Option<(DomainState, String)>, E>,
+) -> Result<SavedElsewhere, E> {
+    let by = RefCell::new(String::new());
+    let make = |board: &DomainState| {
+        let made = make(board);
+        made.map(|made| {
+            made.map(|(state, actor)| {
+                by.replace(actor);
+                state
+            })
+        })
+    };
+    let (state, signature, planned) = store.make_and_save(make, |merged| {
+        let actor = by.take();
         // As if a host were here, which tells a start that would launch from a plain one.
-        plan_released(merged, actor, HostKind::Herdr, Some(LAUNCHES_ELSEWHERE))
+        let plan =
+            |merged| plan_released(merged, &actor, HostKind::Herdr, Some(LAUNCHES_ELSEWHERE));
+        acting_as(&actor, || plan(merged))
     })?;
-    Ok(planned.without_asking())
+    Ok(SavedElsewhere {
+        state,
+        signature,
+        released: planned.map(|planned| planned.without_asking()),
+    })
 }
 
 #[cfg(test)]
@@ -92,16 +119,21 @@ mod tests {
             .expect("assign");
         store.save(&state).expect("save");
 
-        let mut local = store.load().expect("load");
-        local.complete(first).expect("done");
-        let released = save_releasing_elsewhere(&store, &mut local, "box").expect("save");
-        assert_eq!(released.len(), 2);
+        let done = save_releasing_elsewhere(&store, |board| {
+            let mut local = board.clone();
+            local.complete(first).expect("done");
+            Ok::<_, StoreError>(Some((local, "box".into())))
+        });
+        let mut done = done.expect("save");
+        assert_eq!(done.released.map(|released| released.len()), Some(2));
+        assert_eq!(done.signature, store.state_signature());
         let saved = store.load().expect("load");
+        assert_eq!(done.state.tasks(), saved.tasks());
         let status = |id| saved.get(id).expect("task").status;
         assert_eq!(status(first), HumanStatus::Done);
         assert_eq!(status(plain), HumanStatus::Started);
         assert_eq!(status(agents), HumanStatus::Ready);
-        assert!(super::super::take_launches(&mut local).is_empty());
+        assert!(super::super::take_launches(&mut done.state).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
