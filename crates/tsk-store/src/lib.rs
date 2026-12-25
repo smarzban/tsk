@@ -14,6 +14,7 @@ pub mod fsperm;
 pub(crate) mod git_fixture;
 pub mod net;
 pub mod process;
+pub mod spool;
 pub mod store;
 #[cfg(all(test, unix))]
 #[path = "../../../tests/support/stub.rs"]
