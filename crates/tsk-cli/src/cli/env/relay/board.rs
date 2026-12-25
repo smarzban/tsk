@@ -9,7 +9,7 @@ use super::gate::{self, Verdict};
 use super::{not_taken, relayed_actor, RelayAnswer, RelayCall, RELAY};
 use crate::cli::context::{InvocationContext, Outcome};
 use crate::cli::env::remote::{ask, Outbox, OutboxAfter, CALL_TIMEOUT, MIRROR, OUTBOX, PRIMARY};
-use crate::cli::env::{hub, Board, EnvError, Linked};
+use crate::cli::env::{hub, own_id, Board, EnvError, Linked};
 use crate::cli::{owner_name, run_in, CliOutput};
 use crate::domain::{DomainState, EnvId, OperationId};
 use crate::environments::Primary;
@@ -310,11 +310,14 @@ pub(in crate::cli::env) fn settle<T>(
     close: impl Fn(Option<Primary>, Option<Drained>) -> Result<Option<T>, EnvError>,
 ) -> Result<(Brought, T), EnvError> {
     let mut brought = Brought::default();
+    let own = own_id(&board.state_dir)?;
     let record = board.domain.environments().get(env);
     let mut after = record.map_or(0, |record| record.applied_seq);
     for _ in 0..SETTLE_TRIES {
         let marker: Option<Primary> = ask(connection, name, PRIMARY, (), CALL_TIMEOUT)?;
-        let link = marker.as_ref().map(|marker| marker.link);
+        // What another board waits for is not this one's to take or to miss.
+        let ours = marker.as_ref().filter(|marker| marker.id == own);
+        let link = ours.map(|marker| marker.link);
         let mut drained = None;
         match link {
             Some(link) if record.is_some_and(|record| record.link == Some(link)) => {

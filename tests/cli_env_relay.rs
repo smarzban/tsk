@@ -760,6 +760,15 @@ fn a_check_set_while_away_is_only_set_on_the_review_it_was_read_in() {
     set();
     review("no secrets in the log");
     refused("another check");
+    // Made without a copy to look at, so nobody can tell which check it was. The copy says so
+    // before the board does.
+    world.queue(&["checks", "T1", "set", "1", "passed"]);
+    let listed = world.receipt(&["list", "T1"]);
+    assert_eq!(
+        listed[0]["review"]["checks"][0]["state"], "open",
+        "{listed}"
+    );
+    refused("a check nobody looked at");
 }
 
 /// Whoever made it was told that it is queued. The next command here is the last to hear of it.
@@ -1089,7 +1098,8 @@ fn an_unlink_the_board_refuses_at_the_last_moment_leaves_the_link_as_it_was() {
     world.sync();
     assert_eq!(world.receipt(&["reply", "T1", "one"])["queued"], true);
     world.sync();
-    // A dispatch there is recorded between the two halves.
+    // A dispatch there is recorded between the two halves, and a change was refused before that.
+    world.queue(&["reply", "T1", ""]);
     let store = world.state("board").join("tsk.json");
     let dispatched = world.0.join("dispatched.json");
     let before = std::fs::read(&store).expect("store");
@@ -1107,12 +1117,13 @@ fn an_unlink_the_board_refuses_at_the_last_moment_leaves_the_link_as_it_was() {
     world.just_before("clear-primary", &record);
     world.set_remote_tsk(Some("late"));
     let marker = world.primary("box");
-    world.refused(&["env", "unlink", "box"], "live-dispatch");
+    let stderr = world.refused(&["env", "unlink", "box"], "live-dispatch");
+    assert!(stderr.contains("empty-reply"), "{stderr}");
     assert_eq!(world.primary("box"), marker);
     assert_eq!(world.load("board").environments()[&env].applied_seq, 1);
     // Its numbers go on: one given out twice would read as a change the board has.
     world.receipt_setup_block();
-    assert_eq!(world.queue(&["reply", "T1", "two"]), 2);
+    assert_eq!(world.queue(&["reply", "T1", "two"]), 3);
     let synced = world.sync();
     assert_eq!(synced["applied"], 1, "{synced}");
     assert_eq!(world.replies(), ["two", "one"], "on a block of its own");

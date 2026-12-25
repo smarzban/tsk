@@ -425,7 +425,11 @@ fn end_link(
     if let (Err(_), Ok(there), Ok((_, Some(marker)))) = (&unregistered, &connection, &closed) {
         let _ = ask_marker::<Value>(there, name, MARK_PRIMARY, marker);
     }
-    let (name, left) = unregistered?;
+    let (name, left) = match (unregistered, &closed) {
+        (Ok(unlinked), _) => unlinked,
+        (Err(error), Ok((brought, _))) => return Err(brought.clone().and_then_failed(error)),
+        (Err(error), Err(_)) => return Err(error),
+    };
     // Unlinked from here on: whatever stays behind is a warning.
     if let Err(error) = remove_environment(&board.state_dir, &name) {
         warnings.push(format!("[env.{name}] stays in config.toml: {error}"));

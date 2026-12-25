@@ -137,9 +137,14 @@ impl Outbox {
         }
     }
 
+    /// The last change the board answered.
+    pub fn answered(&self) -> u64 {
+        self.header.delivered
+    }
+
     /// The changes the board has not answered, oldest first.
     pub fn undelivered(&self) -> impl Iterator<Item = &QueuedChange> {
-        self.after(self.header.delivered)
+        self.after(self.answered())
     }
 
     /// The changes past `seq`, oldest first.

@@ -513,7 +513,7 @@ impl Changing<'_> {
         let overlay = spool
             .filter(|spool| spool.primary.link == self.link)
             .and_then(|spool| Overlay::of(self.endpoint, &spool, Some(change.seq)).ok()?)
-            .map(|mut overlay| overlay.replay(&change.command, self.width))
+            .map(|mut overlay| overlay.replay(&change.command, self.width, true))
             .filter(|output| output.code == 0);
         let bare = || CliOutput {
             stdout: if self.write.json { "{}\n" } else { "" }.into(),
@@ -583,7 +583,8 @@ impl Overlay {
             .map_err(|error| format!("this machine's copy of the board cannot be read: {error}"))?;
         for change in spool.outbox.after(mirror.applied_seq) {
             if before.is_none_or(|before| change.seq < before) {
-                overlay.replay(&change.command, None);
+                let waits = change.seq > spool.outbox.answered();
+                overlay.replay(&change.command, None, waits);
             }
         }
         Ok(Some(overlay))
@@ -595,9 +596,11 @@ impl Overlay {
     }
 
     /// [`Self::run`], for a change that waits: a newer copy may show that someone changed its
-    /// task since, and the board will not take it over that.
-    fn replay(&mut self, command: &RelayedCommand, width: Option<usize>) -> CliOutput {
-        self.run_as_seen(command, width, command.seen.clone())
+    /// task since, and the board will not take it over that. When it still `waits`, the board
+    /// will compare it even if nobody knows what it found.
+    fn replay(&mut self, command: &RelayedCommand, width: Option<usize>, waits: bool) -> CliOutput {
+        let seen = command.seen.clone();
+        self.run_as_seen(command, width, seen.or_else(|| waits.then(Seen::default)))
     }
 
     fn run_as_seen(
