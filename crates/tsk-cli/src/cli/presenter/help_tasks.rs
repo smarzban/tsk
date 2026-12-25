@@ -476,13 +476,13 @@ pub fn reply_help() -> CliOutput {
 pub fn edit_help() -> CliOutput {
     help(HelpDoc {
         usage: lines(EDIT_USAGE),
-        purpose: "Change a task's title, notes, assignee, thread, dispatch base, due date, the tasks it runs after, or who its open block or review waits on. Scope stays as it is.".into(),
+        purpose: "Change a task's title, notes, assignee, thread, dispatch base, environment, due date, the tasks it runs after, or who its open block or review waits on. Scope stays as it is.".into(),
         groups: vec![
             group(
                 "Arguments",
                 &[(
                     "<task>...",
-                    "a task number or UUID; several take --assignee, --unassign, --base, --clear-base, --after, --clear-after, and --on, as one set",
+                    "a task number or UUID; several take --assignee, --unassign, --base, --clear-base, --env, --clear-env, --after, --clear-after, and --on, as one set",
                 )],
             ),
             group(
@@ -512,6 +512,8 @@ pub fn edit_help() -> CliOutput {
                         "--clear-base",
                         "dispatch from the project's default branch",
                     ),
+                    ("--env <name>", "run on this linked machine, see tsk env"),
+                    ("--clear-env", "run where the project does"),
                     (
                         "--due <date>",
                         "set the day it is due, as YYYY-MM-DD; no time of day",
@@ -550,7 +552,7 @@ pub fn edit_help() -> CliOutput {
             "tsk edit T12 --on coordinator".into(),
         ],
         refusals: vec![
-            "unknown-task, soft-deleted-task, empty-title, invalid-title, unknown-base, invalid-due".into(),
+            "unknown-task, soft-deleted-task, empty-title, invalid-title, unknown-base, unknown-environment, invalid-due".into(),
             "--on: not-blocked (nothing open to change), invalid-blocker, text-too-long".into(),
             "invalid-after: the task itself, one not on the board, or one already done".into(),
             "after-loop: the link would close a loop".into(),

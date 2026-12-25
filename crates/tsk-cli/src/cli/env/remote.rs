@@ -1,0 +1,149 @@
+//! What the two sides of `tsk env` say to each other, and the board's side of asking.
+
+use std::time::Duration;
+
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use super::{own_id, Board, EnvError, Linked};
+use crate::agents::EnvironmentSettings;
+use crate::domain::EnvId;
+use crate::environments::Primary;
+use crate::transport::{
+    connect_command, ssh_command, CallError, ConnectError, Connection, Hello, RefuseAll,
+};
+
+/// Asks for [`Capabilities`].
+pub(super) const CAPABILITIES: &str = "capabilities";
+/// Asks for the machine's [`RemoteProject`]s.
+pub(super) const DISCOVER_PROJECTS: &str = "discover-projects";
+/// Asks for the machine's own store as a [`Dump`].
+pub(super) const IMPORT_DUMP: &str = "import-dump";
+/// Sets the [`Primary`] in its params.
+pub(super) const MARK_PRIMARY: &str = "mark-primary";
+/// Removes the primary marker of the board in its [`ClearPrimary`] params.
+pub(super) const CLEAR_PRIMARY: &str = "clear-primary";
+/// Asks for the changes made there since [`OutboxAfter`].
+pub(super) const OUTBOX: &str = "outbox";
+/// Answers at once: the link is alive.
+pub(super) const PING: &str = "ping";
+
+/// How long the other machine has to answer first, a slow ssh login included.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+pub(super) const CALL_TIMEOUT: Duration = Duration::from_secs(30);
+/// For an answer that reads many repositories, or sends a whole store.
+pub(super) const LONG_CALL_TIMEOUT: Duration = Duration::from_secs(120);
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Capabilities {
+    /// The machine's host name.
+    pub hostname: String,
+    pub os: String,
+    pub arch: String,
+    /// The terminal hosts found there, `herdr` or `rex`.
+    pub hosts: Vec<String>,
+    /// Live tasks in the machine's own store.
+    pub tasks: usize,
+    /// The board it belongs to already.
+    pub primary: Option<Primary>,
+}
+
+/// A project on the other machine: a repository under its `[serve] allowed_roots`, or one its
+/// own store has tasks for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteProject {
+    pub path: String,
+    /// Its git remotes as `host/owner/name`, never with credentials.
+    pub remotes: Vec<String>,
+    /// Live tasks in the machine's own store.
+    pub tasks: usize,
+    /// Whether it is under `allowed_roots`.
+    pub allowed: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+pub(super) struct Dump {
+    /// The store document, in the format the other machine's tsk writes.
+    pub(super) document: String,
+}
+
+#[derive(Serialize, Deserialize)]
+pub(super) struct ClearPrimary {
+    pub(super) id: EnvId,
+}
+
+#[derive(Serialize, Deserialize)]
+pub(super) struct OutboxAfter {
+    pub(super) after: u64,
+}
+
+#[derive(Serialize, Deserialize)]
+pub(super) struct Outbox {
+    pub(super) entries: Vec<Value>,
+}
+
+/// Connect to `settings` over ssh. `expected` is the machine that must answer. The other side
+/// may ask this one nothing.
+pub(super) fn connect(
+    own: &EnvId,
+    name: &str,
+    settings: &EnvironmentSettings,
+    expected: Option<&EnvId>,
+) -> Result<Connection, EnvError> {
+    let ssh = settings.ssh.as_deref().ok_or_else(|| {
+        EnvError::refused(
+            "not-configured",
+            format!("[env.{name}] in config.toml has no ssh; link it again"),
+        )
+    })?;
+    let mut command = ssh_command(ssh, settings.tsk.as_deref())
+        .map_err(|reason| EnvError::Config(format!("config.toml: [env.{name}] {reason}")))?;
+    let hello = Hello::new(own.clone(), &[]);
+    connect_command(&mut command, &hello, expected, RefuseAll, CONNECT_TIMEOUT).map_err(|failure| {
+        match &failure.error {
+            ConnectError::Protocol { .. } => {
+                EnvError::refused("protocol-mismatch", failure.error.to_string())
+            }
+            ConnectError::WrongMachine { expected, found } => EnvError::refused(
+                "machine-mismatch",
+                format!(
+                    "{name} is machine {expected}, but {found} answered at {ssh}; to link that one, unlink {name} first or pick another name"
+                ),
+            ),
+            _ => EnvError::refused("unreachable", format!("{name}: {failure}")),
+        }
+    })
+}
+
+/// Connect to an environment the board already knows, and only to that very machine.
+pub(super) fn connect_linked(board: &Board, linked: &Linked) -> Result<Connection, EnvError> {
+    let own = own_id(&board.state_dir)?;
+    connect(&own, &linked.name, &linked.settings, Some(&linked.id))
+}
+
+/// Ask `connection` for `method` and read its answer.
+pub(super) fn ask<T: DeserializeOwned>(
+    connection: &Connection,
+    name: &str,
+    method: &str,
+    params: impl Serialize,
+    timeout: Duration,
+) -> Result<T, EnvError> {
+    let params = serde_json::to_value(params).expect("params are serializable");
+    let answer = connection
+        .call(method, params, timeout)
+        .map_err(|error| match error {
+            CallError::Refused(refusal) => EnvError::refused(
+                "remote-refused",
+                format!("{name}: {}: {}", refusal.code, refusal.message),
+            ),
+            other => EnvError::refused("unreachable", format!("{name}: {other}")),
+        })?;
+    serde_json::from_value(answer).map_err(|error| {
+        EnvError::refused(
+            "remote-refused",
+            format!("{name} answered {method} with something else: {error}"),
+        )
+    })
+}

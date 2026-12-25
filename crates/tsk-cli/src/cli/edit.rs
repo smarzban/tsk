@@ -1,4 +1,4 @@
-//! Headless edits: title, notes, assignee, thread, base, due date, after, and who an open
+//! Headless edits: title, notes, assignee, thread, base, environment, due date, after, and who an open
 //! block or review waits on.
 
 use std::path::PathBuf;
@@ -8,7 +8,8 @@ use crate::cli::add::has_c0_control;
 use crate::cli::common::{self, MultiTaskLookupError};
 use crate::cli::parser::TaskAddress;
 use crate::domain::{
-    block_text, Assignee, BlockField, BlockKind, BlockOn, DomainError, DomainState, TaskScope,
+    block_text, Assignee, BlockField, BlockKind, BlockOn, DomainError, DomainState, EnvId,
+    TaskScope,
 };
 use crate::store::TaskStore;
 use uuid::Uuid;
@@ -26,6 +27,8 @@ pub struct EditFields {
     pub thread: Option<Option<String>>,
     /// `None` leaves it unchanged, `Some(None)` clears it.
     pub base: Option<Option<String>>,
+    /// `None` leaves it unchanged, `Some(None)` leaves it to the project. As typed.
+    pub env: Option<Option<String>>,
     /// `None` leaves it unchanged, `Some(None)` clears it. A day is `YYYY-MM-DD`.
     pub due: Option<Option<String>>,
     /// `None` leaves it unchanged; `Some` replaces the list (empty clears it).
@@ -52,6 +55,8 @@ pub struct EditedTask {
     pub assignee: Option<String>,
     pub thread: Option<String>,
     pub base: Option<String>,
+    /// The environment it runs on, by name; `None` is this machine.
+    pub env: Option<String>,
     pub due: Option<String>,
     pub after: Vec<u64>,
     /// Who an open block or review waits on, in its wire spelling.
@@ -66,6 +71,7 @@ fn edited_task(state: &DomainState, id: Uuid) -> EditedTask {
             assignee: task.assignee.clone(),
             thread: task.thread.clone(),
             base: task.base.clone(),
+            env: common::env_name(state, task),
             due: task.due.clone(),
             after: task.after.clone(),
             on: task.block.as_ref().map(|block| block.on.wire()),
@@ -80,6 +86,8 @@ pub enum EditError {
     EmptyTitle,
     InvalidTitle,
     UnknownBase(String),
+    /// `--env` names no linked environment.
+    UnknownEnvironment(String),
     /// `--due` is not a real `YYYY-MM-DD` day.
     InvalidDue(String),
     AgentConfig(String),
@@ -104,6 +112,7 @@ impl EditError {
             Self::EmptyTitle => "empty-title",
             Self::InvalidTitle => "invalid-title",
             Self::UnknownBase(_) => "unknown-base",
+            Self::UnknownEnvironment(_) => "unknown-environment",
             Self::InvalidDue(_) => "invalid-due",
             Self::AgentConfig(_) => "agent-config",
             Self::InvalidAfter(_) => "invalid-after",
@@ -159,6 +168,7 @@ pub fn run(
         assignee,
         thread: fields.thread,
         base: fields.base,
+        env: fields.env,
         due: fields.due,
         after: fields.after,
         on: fields.on.zip(profiles),
@@ -200,6 +210,7 @@ struct Edit {
     assignee: Option<Option<Assignee>>,
     thread: Option<Option<String>>,
     base: Option<Option<String>>,
+    env: Option<Option<String>>,
     due: Option<Option<String>>,
     after: Option<Vec<u64>>,
     /// The typed `--on` value and the profiles it is read against.
@@ -276,6 +287,13 @@ fn apply(
             return (Err(after_error(error)), false);
         }
     }
+    let env = match resolve_env(state, fields.env.as_ref()) {
+        Ok(env) => env,
+        Err(error) => return (Err(error), false),
+    };
+    let changed_env = env
+        .as_ref()
+        .is_some_and(|env| state.get(found.id).is_some_and(|task| task.env != *env));
     let on = match fields.on.as_ref() {
         Some((value, profiles)) => match waiting_on(state, found.id, number, value, profiles) {
             Ok(on) => Some(on),
@@ -295,6 +313,7 @@ fn apply(
         && next_thread == found.thread
         && next_assignee == found.assignee
         && next_base == found.base
+        && !changed_env
         && !changed_after
         && !changed_due
         && !changed_on
@@ -334,6 +353,10 @@ fn apply(
             Ok(())
         }
     });
+    let edited = edited.and_then(|()| match env {
+        Some(env) if changed_env => state.set_task_env(found.id, env).map(|_| ()),
+        _ => Ok(()),
+    });
     let edited = edited.and_then(|()| match on {
         Some(on) if changed_on => state.set_on(found.id, on).map(|_| ()),
         _ => Ok(()),
@@ -364,6 +387,20 @@ fn apply(
             | DomainError::AfterLoop { .. }),
         ) => (Err(after_error(error)), false),
         Err(other) => (Err(EditError::Store(other.to_string())), false),
+    }
+}
+
+/// The environment an `--env` or `--clear-env` sets, `None` when neither was given.
+fn resolve_env(
+    state: &DomainState,
+    env: Option<&Option<String>>,
+) -> Result<Option<Option<EnvId>>, EditError> {
+    match env {
+        None => Ok(None),
+        Some(None) => Ok(Some(None)),
+        Some(Some(word)) => common::find_environment(state, word)
+            .map(|env| Some(Some(env)))
+            .ok_or_else(|| EditError::UnknownEnvironment(common::unknown_environment(word))),
     }
 }
 
@@ -408,7 +445,7 @@ fn after_error(error: DomainError) -> EditError {
     }
 }
 
-/// Edit several tasks as one set: `assignee`, `base`, `after` and `on` only, since those are
+/// Edit several tasks as one set: `assignee`, `base`, `env`, `after` and `on` only, since those are
 /// the fields one undo can put back. Every address and value is checked first; the changes
 /// land in one save with one undo entry. A refusal names the task it came from.
 pub fn run_many(
@@ -488,6 +525,10 @@ fn apply_many(
             )
         })
         .collect();
+    let env = match resolve_env(state, fields.env.as_ref()) {
+        Ok(env) => env,
+        Err(error) => return (Err((error, targets[0])), false),
+    };
     let mut on_changes = Vec::new();
     for (id, number, _, scope, target) in &found {
         if let Some(base) = fields.base.as_ref().and_then(|value| value.as_deref()) {
@@ -510,6 +551,11 @@ fn apply_many(
         }
         if let Some(base) = fields.base.as_ref() {
             changed |= state.set_base_batch(&ids, base.clone())?;
+        }
+        if let Some(env) = &env {
+            for id in &ids {
+                changed |= state.set_task_env(*id, env.clone())?;
+            }
         }
         if let Some(after) = fields.after.as_ref() {
             changed |= state.set_after_batch(&ids, after)?;

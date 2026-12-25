@@ -25,7 +25,7 @@ fn added_steps(shape: &crate::cli::add::AddedShape) -> Vec<serde_json::Value> {
 }
 
 /// One add outcome as a JSON line, with `project_title` only when the project has one, and
-/// `status`, `after`, and `steps` only when the task is not a plain open task, so a plain add
+/// `status`, `env`, `after`, and `steps` only when the task has them, so a plain add
 /// keeps its receipt byte for byte.
 pub(super) fn added_json(
     mut value: serde_json::Value,
@@ -41,6 +41,9 @@ pub(super) fn added_json(
                 "status".into(),
                 serde_json::json!(status_name(shape.status)),
             );
+        }
+        if let Some(env) = &shape.env {
+            object.insert("env".into(), serde_json::json!(env));
         }
         if !shape.after.is_empty() {
             object.insert("after".into(), serde_json::json!(shape.after));
@@ -431,6 +434,7 @@ fn edited_value(result: &EditResult, updated: &[&str]) -> serde_json::Value {
             "assignee" => serde_json::json!(after.assignee),
             "thread" => serde_json::json!(after.thread),
             "base" => serde_json::json!(after.base),
+            "env" => serde_json::json!(after.env),
             "due" => serde_json::json!(after.due),
             "after" => serde_json::json!(after.after),
             "on" => serde_json::json!(after.on),

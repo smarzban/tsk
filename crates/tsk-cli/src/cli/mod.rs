@@ -17,6 +17,7 @@ pub mod clean;
 mod common;
 pub mod dispatch;
 pub mod edit;
+pub mod env;
 pub mod guide;
 pub mod list;
 pub mod parser;
@@ -132,6 +133,7 @@ pub fn verb_help_requested(args: &[String]) -> bool {
             parser::parse_flag_archive(args, verb).is_ok_and(|input| input.help)
         }
         Some("project") => parser::parse_flag_project(args).is_ok_and(|input| input.help),
+        Some("env") => env::parse(args).is_ok_and(|input| input.help),
         _ => false,
     }
 }
@@ -175,6 +177,7 @@ fn run_verb<R: Read>(
         Some("backup") => backup::run_backup(args),
         Some("restore") => backup::run_restore(args, &mut stdin, stdin_is_tty),
         Some("project") => run_project(args),
+        Some("env") => run_env(args),
         verb @ (Some("archive") | Some("unarchive")) => {
             let (verb, archive) = if verb == Some("archive") {
                 ("archive", true)
@@ -184,7 +187,7 @@ fn run_verb<R: Read>(
             run_archive(args, verb, archive)
         }
         _ => presenter::usage(
-            "expected add, steps, checks, artifacts, list, watch, status, reply, dispatch, clean, edit, trash, backup, restore, archive, unarchive, or project command",
+            "expected add, steps, checks, artifacts, list, watch, status, reply, dispatch, clean, edit, trash, backup, restore, archive, unarchive, project, or env command",
         ),
     }
 }
@@ -226,6 +229,7 @@ fn run_help(args: Vec<String>) -> CliOutput {
             "archive" => presenter::archive_help("archive"),
             "unarchive" => presenter::archive_help("unarchive"),
             "project" => presenter::project_help(),
+            "env" => presenter::env_help(),
             "setup" => presenter::setup_help(),
             "update" => presenter::update_help(),
             "guide" => presenter::guide_help(),
@@ -716,6 +720,7 @@ fn run_edit(args: Vec<String>) -> CliOutput {
         ("assignee", input.assignee.is_some() || input.unassign),
         ("thread", input.thread.is_some() || input.clear_thread),
         ("base", input.base.is_some() || input.clear_base),
+        ("env", input.env.is_some() || input.clear_env),
         ("due", input.due.is_some() || input.clear_due),
         ("after", !input.after.is_empty() || input.clear_after),
         ("on", input.on.is_some()),
@@ -733,6 +738,8 @@ fn run_edit(args: Vec<String>) -> CliOutput {
         && !input.clear_thread
         && input.base.is_none()
         && !input.clear_base
+        && input.env.is_none()
+        && !input.clear_env
         && input.due.is_none()
         && !input.clear_due
         && input.after.is_empty()
@@ -740,7 +747,7 @@ fn run_edit(args: Vec<String>) -> CliOutput {
         && input.on.is_none()
     {
         return presenter::edit_usage(
-            "title, notes, append-notes, assignee, thread, base, due, after, on, --unassign, --clear-thread, --clear-base, --clear-due, or --clear-after is required",
+            "title, notes, append-notes, assignee, thread, base, env, due, after, on, --unassign, --clear-thread, --clear-base, --clear-env, --clear-due, or --clear-after is required",
         );
     }
     let assignee = if input.unassign {
@@ -757,6 +764,11 @@ fn run_edit(args: Vec<String>) -> CliOutput {
         Some(None)
     } else {
         input.base.map(Some)
+    };
+    let env = if input.clear_env {
+        Some(None)
+    } else {
+        input.env.map(Some)
     };
     let due = if input.clear_due {
         Some(None)
@@ -775,6 +787,7 @@ fn run_edit(args: Vec<String>) -> CliOutput {
             assignee,
             thread: None,
             base,
+            env,
             due: None,
             after: if input.clear_after {
                 Some(Vec::new())
@@ -798,6 +811,7 @@ fn run_edit(args: Vec<String>) -> CliOutput {
             assignee,
             thread,
             base,
+            env,
             due,
             after: if input.clear_after {
                 Some(Vec::new())
@@ -863,11 +877,66 @@ fn run_project(args: Vec<String>) -> CliOutput {
                 Err(error) => presenter::project_title_rejected(error),
             };
         }
+        parser::ProjectAction::Link { name, env, path } => {
+            return match archive::link_project(&name, &env, &path, input.state_dir) {
+                Ok(result) => presenter::project_linked(&result),
+                Err(error) => presenter::project_checkout_rejected(&error),
+            };
+        }
+        parser::ProjectAction::Add { title, env, path } => {
+            return match archive::add_remote_project(&title, &env, &path, input.state_dir) {
+                Ok(result) => presenter::project_added(&result),
+                Err(error) => presenter::project_checkout_rejected(&error),
+            };
+        }
     };
     match archive::run_project(name, archive, input.state_dir) {
         Ok(result) => presenter::project_archived(result, verb),
         Err(error) => presenter::archive_rejected(error, verb),
     }
+}
+
+fn run_env(args: Vec<String>) -> CliOutput {
+    let input = match env::parse(&args) {
+        Ok(input) => input,
+        Err(reason) => return presenter::env_usage(&reason),
+    };
+    if input.help {
+        return presenter::env_help();
+    }
+    if input.compact && !input.json {
+        return presenter::env_usage("--compact needs --json");
+    }
+    let Some(action) = input.action else {
+        return presenter::env_usage("env action is required");
+    };
+    let shape = presenter::EnvShape {
+        json: input.json,
+        compact: input.compact,
+    };
+    let state_dir = input.state_dir;
+    let output = match action {
+        env::EnvAction::Link(link) => {
+            env::link::link(link, state_dir).map(|machine| presenter::env_linked(&machine, shape))
+        }
+        env::EnvAction::List => {
+            env::list(state_dir).map(|rows| presenter::env_listed(&rows, shape))
+        }
+        env::EnvAction::Inspect { name } => env::link::inspect(&name, state_dir)
+            .map(|machine| presenter::env_inspected(&machine, shape)),
+        env::EnvAction::Unlink { name, force } => env::link::unlink(&name, force, state_dir)
+            .map(|unlinked| presenter::env_unlinked(&unlinked, shape)),
+        env::EnvAction::Import { name } => env::import::import(&name, state_dir)
+            .map(|imported| presenter::env_imported(&imported, shape)),
+        env::EnvAction::Sync { name } => env::hub::sync(name.as_deref(), state_dir)
+            .map(|synced| presenter::env_synced(&synced, shape)),
+        // These two talk on this process's own streams while they run.
+        env::EnvAction::Serve => env::serve::run(state_dir).map(|()| presenter::quiet()),
+        env::EnvAction::Hub => {
+            env::hub::hub(state_dir, &mut std::io::stdout()).map(|()| presenter::quiet())
+        }
+    };
+    output.unwrap_or_else(|error| presenter::env_rejected(&error))
 }
 
 fn run_list(args: Vec<String>, terminal_width: Option<usize>) -> CliOutput {

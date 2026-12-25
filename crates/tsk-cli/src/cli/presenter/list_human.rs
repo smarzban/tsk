@@ -325,6 +325,10 @@ fn append_row(
             content.push_str(" ⎇ ");
             content.push_str(&terminal_text(base));
         }
+        if let Some(env) = row.env.as_deref() {
+            content.push_str(" env ");
+            content.push_str(&terminal_text(env));
+        }
     }
     if include_thread || include_assignee {
         if let Some(due) = row.due.as_deref() {
@@ -440,6 +444,14 @@ fn append_direct_details(
         }
         let base = terminal_text(&format!("⎇ {base}"));
         append_wrapped(output, &detail_prefix, &detail_prefix, &base, output_width);
+        has_prior = true;
+    }
+    if let Some(env) = row.env.as_deref() {
+        if has_prior {
+            output.push('\n');
+        }
+        let env = format!("env {}", terminal_text(env));
+        append_wrapped(output, &detail_prefix, &detail_prefix, &env, output_width);
         has_prior = true;
     }
     if let Some(due) = row.due.as_deref() {

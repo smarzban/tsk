@@ -189,7 +189,7 @@ pub fn archive_help(verb: &str) -> CliOutput {
 pub fn project_help() -> CliOutput {
     help(HelpDoc {
         usage: lines(PROJECT_USAGE),
-        purpose: "Archive, unarchive, or title a whole project. Its tasks keep their statuses."
+        purpose: "Archive, unarchive, or title a whole project, or say where it is on another machine. Its tasks keep their statuses."
             .into(),
         groups: vec![
             group(
@@ -197,6 +197,7 @@ pub fn project_help() -> CliOutput {
                 &[
                     ("<name>", "a project title, basename, or path"),
                     ("<title>", "the name the project shows under, unique"),
+                    ("<env>", "a linked machine, see tsk env"),
                 ],
             ),
             group(
@@ -211,12 +212,19 @@ pub fn project_help() -> CliOutput {
                         "title",
                         "show the project under <title>, or its folder name with --clear",
                     ),
+                    ("link", "record where a project of this board is on <env>"),
+                    ("add", "add a project that is only on <env>"),
                 ],
             ),
             group(
                 "Options",
                 &[
                     ("--clear", "with title: remove the title"),
+                    ("--env <env>", "with link and add: the machine"),
+                    (
+                        "--path <path>",
+                        "with link and add: the absolute path there, taken as it is",
+                    ),
                     ("--state-dir <dir>", "use another board store"),
                 ],
             ),
@@ -225,15 +233,18 @@ pub fn project_help() -> CliOutput {
             "tsk project archive atlas".into(),
             "tsk project unarchive atlas".into(),
             "tsk project title ~/sites/a/wp-content \"Site A\"".into(),
+            "tsk project link atlas --env devbox --path /srv/atlas".into(),
         ],
         refusals: vec![
             "no project named <name> has tasks".into(),
             "project <name> is ambiguous: <paths>".into(),
             "title: unknown-project, title-taken, invalid-title".into(),
+            "link: unknown-project, unknown-environment, invalid-path, checkout-taken".into(),
+            "add: unknown-environment, invalid-path, checkout-taken, title-taken, invalid-title".into(),
         ],
         exit: exit_line(
-            "project archived, unarchived, or titled, or already was",
-            Some("no project of that name has tasks, the name is ambiguous, or the title refuses"),
+            "project archived, unarchived, titled, linked, or added, or already was",
+            Some("no project of that name has tasks, the name is ambiguous, or a value refuses"),
             true,
         ),
     })

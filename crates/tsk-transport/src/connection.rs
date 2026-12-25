@@ -426,6 +426,16 @@ impl Connection {
         self.peer.call(method, params, timeout)
     }
 
+    /// Why the connection ended, waiting up to `timeout` for it to. `None` while it is open.
+    pub fn ended_within(&self, timeout: Duration) -> Option<String> {
+        let shared = &self.peer.shared;
+        let (state, _) = shared
+            .changed
+            .wait_timeout_while(lock(&shared.state), timeout, |state| state.closed.is_none())
+            .unwrap_or_else(PoisonError::into_inner);
+        state.closed.clone()
+    }
+
     /// Wait until the connection ended and every request it brought has been carried out, and
     /// say why it ended.
     pub fn wait(&self) -> String {

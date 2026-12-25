@@ -315,14 +315,7 @@ fn a_caller_past_the_limit_is_told_and_a_peer_past_it_is_cut_off() {
         };
         let _ = board.peer().send(request);
     }
-    let reason = {
-        let shared = &served.peer.shared;
-        let state = shared
-            .changed
-            .wait_timeout_while(lock(&shared.state), WAIT, |state| state.closed.is_none())
-            .expect("closed");
-        state.0.closed.clone()
-    };
+    let reason = served.ended_within(WAIT);
     assert!(reason.expect("cut off").contains("too many requests"));
     *lock(&release.0) = false;
     release.1.notify_all();

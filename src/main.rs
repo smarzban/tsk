@@ -48,6 +48,7 @@ fn main() -> ExitCode {
         | Surface::Archive
         | Surface::Unarchive
         | Surface::Project
+        | Surface::Env
             if tsk_tui::cli::verb_help_requested(&args) =>
         {
             headless_main(args)
@@ -69,7 +70,8 @@ fn main() -> ExitCode {
         | Surface::Restore
         | Surface::Archive
         | Surface::Unarchive
-        | Surface::Project => match tsk_tui::store::require_home_or_override(&args) {
+        | Surface::Project
+        | Surface::Env => match tsk_tui::store::require_home_or_override(&args) {
             Ok(()) => {
                 let code = headless_main(args.clone());
                 if code == ExitCode::SUCCESS
