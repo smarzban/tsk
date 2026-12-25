@@ -26,7 +26,7 @@ pub(crate) struct Hub {
 }
 
 impl Hub {
-    fn line(&self) -> String {
+    pub(crate) fn line(&self) -> String {
         self.lines.recv_timeout(WAIT).expect("a line")
     }
 
@@ -39,7 +39,7 @@ impl Hub {
         assert!(sent.expect("kill").success());
     }
 
-    fn stop(mut self) {
+    pub(crate) fn stop(mut self) {
         self.child.kill().expect("kill");
         self.child.wait().expect("end");
     }
@@ -52,7 +52,7 @@ impl Drop for Hub {
     }
 }
 
-fn eventually(what: &str, mut done: impl FnMut() -> bool) {
+pub(crate) fn eventually(what: &str, mut done: impl FnMut() -> bool) {
     let asked = Instant::now();
     while !done() {
         assert!(asked.elapsed() < WAIT, "never: {what}");
@@ -63,7 +63,7 @@ fn eventually(what: &str, mut done: impl FnMut() -> bool) {
 impl World {
     /// A board with T1 on the linked machine `box`, started and with two steps, that T2, a task
     /// of the board's own machine, is unrelated to.
-    fn at_work() -> (Self, EnvId) {
+    pub(crate) fn at_work() -> (Self, EnvId) {
         let world = Self::with_ssh();
         let env = world.link("box");
         world.change("board", |state| {
@@ -82,7 +82,7 @@ impl World {
         self.hub_with(&["env", "hub"])
     }
 
-    fn hub_with(&self, args: &[&str]) -> Hub {
+    pub(crate) fn hub_with(&self, args: &[&str]) -> Hub {
         let mut child = self.start(args);
         let (send, lines) = std::sync::mpsc::channel();
         let stdout = BufReader::new(child.stdout.take().expect("stdout"));
@@ -122,7 +122,7 @@ impl World {
         stderr
     }
 
-    fn task(&self, machine: &str, number: u64) -> Task {
+    pub(crate) fn task(&self, machine: &str, number: u64) -> Task {
         let state = self.load(machine);
         state.task_by_number(number).expect("task").clone()
     }
@@ -153,7 +153,7 @@ impl World {
     }
 
     /// No command here ever makes this machine a board of its own.
-    fn has_no_store(&self, machine: &str) {
+    pub(crate) fn has_no_store(&self, machine: &str) {
         let store = self.state(machine).join("tsk.json");
         assert!(!store.exists(), "{}", store.display());
     }
@@ -186,6 +186,16 @@ done; }} | tsk "$@"
 "#
         );
         self.remote_program("late", &script);
+    }
+
+    /// Whether a login on `machine` gets anywhere. A hub opens each link again that ends.
+    pub(crate) fn answers(&self, machine: &str, answers: bool) {
+        let off = self.0.join(format!("{machine}-is-off"));
+        if answers {
+            std::fs::remove_file(off).expect("on");
+        } else {
+            std::fs::write(off, "").expect("off");
+        }
     }
 
     /// Run `body` with no way from `box` to the hub, which stays connected.
@@ -618,6 +628,7 @@ fn a_change_whose_answer_is_lost_applies_exactly_once() {
         let before = world.replies().len();
         world.cut_at("board", r#"*'"counted":true'*"#);
         let hub = world.hub();
+        world.answers("box", false);
         let receipt = world.receipt(&["reply", "T1", next]);
         assert_eq!(receipt["queued"], true, "{receipt}");
         assert_eq!(receipt["by"], "claude", "{receipt}");
@@ -626,6 +637,7 @@ fn a_change_whose_answer_is_lost_applies_exactly_once() {
         assert!(hub.line().starts_with("lost box: "));
         drop(hub);
 
+        world.answers("box", true);
         world.set_remote_tsk(None);
         if next == "sync" {
             assert_eq!(world.sync()["applied"], 0);
@@ -651,8 +663,10 @@ fn a_change_that_never_arrived_applies_with_the_next_sync() {
     world.receipt_setup_block();
     world.cut_at("box", r#"*'"method":"relay"'*"#);
     let hub = world.hub();
+    world.answers("box", false);
     assert_eq!(world.receipt(&["reply", "T1", "lost"])["queued"], true);
     drop(hub);
+    world.answers("box", true);
     assert_eq!(world.replies(), [""; 0]);
     world.set_remote_tsk(None);
     assert_eq!(world.sync()["applied"], 1);
@@ -1208,12 +1222,6 @@ fn a_marker_that_got_lost_comes_back_with_its_changes() {
 #[test]
 fn a_linked_machine_never_opens_an_empty_board_of_its_own() {
     let (world, _) = World::at_work();
-    for args in [&[][..], &["capture"]] {
-        let output = world.agent("box", args);
-        assert_eq!(output.status.code(), Some(1), "{args:?}");
-        let stderr = text(&output.stderr);
-        assert!(stderr.contains("open tsk there"), "{args:?}: {stderr}");
-    }
     // Marked by a board that never came, and with a marker nobody can read.
     let own = EnvId::parse("mac-11111111").expect("id");
     std::fs::create_dir_all(world.state("fresh")).expect("state");
@@ -1225,6 +1233,16 @@ fn a_linked_machine_never_opens_an_empty_board_of_its_own() {
     let broken: PathBuf = world.state("broken");
     std::fs::create_dir_all(&broken).expect("state");
     std::fs::write(broken.join("primary.json"), "{").expect("marker");
+    // Without a copy of the board there is nothing to open. `box` has one, which opens to look at
+    // (`cli_env_board`).
+    for (machine, reason) in [("fresh", "has no copy of it"), ("broken", "primary.json")] {
+        for args in [&[][..], &["capture"]] {
+            let output = world.agent(machine, args);
+            assert_eq!(output.status.code(), Some(1), "{machine}: {args:?}");
+            let stderr = text(&output.stderr);
+            assert!(stderr.contains(reason), "{machine}: {args:?}: {stderr}");
+        }
+    }
     for (machine, code) in [("box", 1), ("fresh", 1), ("broken", 3)] {
         for args in [
             &["add", "-t", "x"][..],
@@ -1263,7 +1281,7 @@ fn relayed(
 
 impl World {
     /// A connection to the relay on `box` that skips the tsk there.
-    fn speak_to_the_relay(&self, env: &EnvId) -> Connection {
+    pub(crate) fn speak_to_the_relay(&self, env: &EnvId) -> Connection {
         let endpoint = self.state("box").join("relay.sock");
         let target = std::fs::read_link(&endpoint).unwrap_or(endpoint);
         let socket = UnixStream::connect(target).expect("connect");

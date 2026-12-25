@@ -48,23 +48,6 @@ impl RemoteBoardBackend {
             }
         })
     }
-
-    /// The project of `root`, a directory of this machine, on the board: the one checked out
-    /// here, else the one that is only here. Never one of the board's own machine, whatever its
-    /// path. `None` when the board does not know this machine or, outside Git, the directory.
-    fn project_here(&self, state: &DomainState, root: &Path, git: bool) -> Option<String> {
-        let spelled = root.to_string_lossy().into_owned();
-        let real = std::fs::canonicalize(root)
-            .map(|real| real.to_string_lossy().into_owned())
-            .unwrap_or_else(|_| spelled.clone());
-        let known = [&spelled, &real]
-            .into_iter()
-            .find_map(|path| state.project_at(&self.here, path));
-        known.or_else(|| {
-            let linked = git && state.environments().contains_key(&self.here);
-            linked.then(|| remote_project_key(&self.here, &real))?
-        })
-    }
 }
 
 impl BoardBackend for RemoteBoardBackend {
@@ -120,7 +103,7 @@ impl BoardBackend for RemoteBoardBackend {
         let project = snapshot
             .this_repo
             .as_deref()
-            .and_then(|root| self.project_here(state, root, git));
+            .and_then(|root| project_on(&self.here, state, root, git));
         snapshot.default_scope = match &project {
             Some(path) if git => TaskScope::Project { path: path.clone() },
             _ => TaskScope::Global,
@@ -140,6 +123,23 @@ impl BoardBackend for RemoteBoardBackend {
             crate::domain::set_owner_name(owner.clone());
         }
     }
+}
+
+/// The project of `root`, a directory of this machine `here`, on the board: the one checked out
+/// here, else the one that is only here. Never one of the board's own machine, whatever its path.
+/// `None` when the board does not know this machine or, outside Git, the directory.
+fn project_on(here: &EnvId, state: &DomainState, root: &Path, git: bool) -> Option<String> {
+    let spelled = root.to_string_lossy().into_owned();
+    let real = std::fs::canonicalize(root)
+        .map(|real| real.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| spelled.clone());
+    let known = [&spelled, &real]
+        .into_iter()
+        .find_map(|path| state.project_at(here, path));
+    known.or_else(|| {
+        let linked = git && state.environments().contains_key(here);
+        linked.then(|| remote_project_key(here, &real))?
+    })
 }
 
 /// A board of another machine, opened.
@@ -188,5 +188,44 @@ pub(in crate::app) fn open_elsewhere(master: Master) -> Result<BoardElsewhere, B
             )
             .into())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::ProvenanceOrigin;
+
+    /// The same path is another directory on every machine.
+    #[test]
+    fn a_directory_here_is_only_ever_a_project_of_this_machine() {
+        let here = EnvId::parse("mac-11111111").expect("id");
+        let mut state = DomainState::new();
+        for path in ["/w/app", "/w/api"] {
+            let scope = TaskScope::Project { path: path.into() };
+            let origin = ProvenanceOrigin::Manual;
+            state.create("a", None, scope, origin, None).expect("task");
+        }
+        let on =
+            |state: &DomainState, root: &str, git| project_on(&here, state, Path::new(root), git);
+        assert_eq!(on(&state, "/w/app", true), None, "a machine nobody linked");
+
+        state.register_environment(&here, "mac").expect("env");
+        let checkout = state.register_checkout("/w/app", &here, "/Users/sam/app");
+        checkout.expect("checkout");
+        assert_eq!(
+            on(&state, "/Users/sam/app", true).as_deref(),
+            Some("/w/app")
+        );
+        assert_eq!(
+            on(&state, "/Users/sam/app", false).as_deref(),
+            Some("/w/app")
+        );
+        assert_eq!(
+            on(&state, "/w/api", true),
+            remote_project_key(&here, "/w/api"),
+            "not the one at that path on the board's machine"
+        );
+        assert_eq!(on(&state, "/w/api", false), None, "outside Git");
     }
 }
