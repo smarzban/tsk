@@ -1110,6 +1110,7 @@ dependencies = [
  "tsk-dispatch",
  "tsk-domain",
  "tsk-store",
+ "tsk-transport",
  "uuid",
  "windows-sys 0.61.2",
 ]
@@ -1156,6 +1157,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "tsk-transport"
+version = "0.15.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tsk-domain",
+]
+
+[[package]]
 name = "tsk-tui"
 version = "0.15.0"
 dependencies = [
@@ -1172,6 +1182,7 @@ dependencies = [
  "tsk-dispatch",
  "tsk-domain",
  "tsk-store",
+ "tsk-transport",
  "tsk-tui-ui",
  "unicode-width",
  "ureq",
