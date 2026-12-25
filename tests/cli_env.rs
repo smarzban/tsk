@@ -49,10 +49,8 @@ impl World {
         let mut command = Command::new(program);
         for (name, _) in std::env::vars_os() {
             let text = name.to_string_lossy();
-            if ["TSK_", "HERDR_", "REX_", "GIT_"]
-                .iter()
-                .any(|prefix| text.starts_with(prefix))
-            {
+            let foreign = ["TSK_", "HERDR_", "REX_", "GIT_"];
+            if text != "TSK_TEST_NO_FSYNC" && foreign.iter().any(|name| text.starts_with(name)) {
                 command.env_remove(&name);
             }
         }
@@ -225,7 +223,7 @@ export PATH="$root/remote-bin:/usr/bin:/bin"
 mkdir -p "$HOME"
 cd "$HOME"
 if [ -f .profile ]; then . ./.profile; fi
-exec /bin/sh -c "$*"
+exec /bin/sh -c "exec $*"
 "#,
                 root = world.0.display()
             );
@@ -610,6 +608,11 @@ exec /bin/sh -c "$*"
         let edited = world.json(&["edit", "T2", "--clear-env"]);
         assert_eq!(edited["updated"], json!(["env"]));
         assert_eq!(edited["env"], Value::Null);
+        assert_eq!(
+            world.load("board").undo_len(),
+            0,
+            "an edit of one task is no undo step"
+        );
         assert_eq!(numbers(&["--env", "box"]), [3]);
         world.ok(&["edit", "T1", "T2", "--env", "box"]);
         assert_eq!(numbers(&["--env", "box"]), [1, 2, 3]);
@@ -747,13 +750,20 @@ read end
             .stderr(Stdio::piped())
             .spawn()
             .expect("hub");
-        let mut lines = BufReader::new(hub.stdout.take().expect("stdout")).lines();
-        assert_eq!(lines.next().expect("line").expect("text"), "connected box");
+        // Read on a thread, so a hub that says nothing fails the test instead of holding it.
+        let (send, lines) = std::sync::mpsc::channel();
+        let stdout = BufReader::new(hub.stdout.take().expect("stdout"));
+        std::thread::spawn(move || {
+            for line in stdout.lines().map_while(Result::ok) {
+                let _ = send.send(line);
+            }
+        });
+        assert_eq!(lines.recv_timeout(WAIT).expect("a line"), "connected box");
         assert_eq!(hub.try_wait().expect("running"), None);
         let pid = std::fs::read_to_string(world.0.join("box/home/pid")).expect("pid");
         let killed = Command::new("kill").arg(pid.trim()).status().expect("kill");
         assert!(killed.success());
-        let lost = lines.next().expect("line").expect("text");
+        let lost = lines.recv_timeout(WAIT).expect("a line");
         assert!(lost.starts_with("lost box: "), "{lost}");
         assert_eq!(hub.wait().expect("end").code(), Some(1));
         let mut stderr = String::new();

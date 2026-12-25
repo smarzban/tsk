@@ -354,7 +354,7 @@ fn apply(
         }
     });
     let edited = edited.and_then(|()| match env {
-        Some(env) if changed_env => state.set_task_env(found.id, env).map(|_| ()),
+        Some(env) if changed_env => state.edit_env(found.id, env).map(|_| ()),
         _ => Ok(()),
     });
     let edited = edited.and_then(|()| match on {

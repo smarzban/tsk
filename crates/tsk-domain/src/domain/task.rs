@@ -2745,6 +2745,18 @@ impl DomainState {
         Ok(true)
     }
 
+    /// Set or clear the environment a task runs on as an edit, with no undo entry (the CLI's
+    /// `edit --env`). `Ok(false)` when it already holds.
+    pub fn edit_env(&mut self, id: Uuid, env: Option<EnvId>) -> Result<bool, DomainError> {
+        if let Some(env) = &env {
+            self.check_environment(env)?;
+        }
+        if self.get(id).ok_or(DomainError::UnknownId(id))?.env == env {
+            return Ok(false);
+        }
+        self.restore_env(id, env).map(|()| true)
+    }
+
     /// Give a task created in this same mutation the environment it runs on. Part of the
     /// creation, so no event of its own.
     pub fn set_env_on_create(&mut self, id: Uuid, env: Option<EnvId>) -> Result<(), DomainError> {
