@@ -325,9 +325,9 @@ pub(in crate::app) fn handle_board_intent_with_host(
                     format!("{} already gone", plural(missing, "worktree")),
                 ];
                 if closed > 0 {
-                    let noun = workspaces
-                        .first()
-                        .map_or("workspace", |(id, _)| crate::domain::AgentHost::noun_of(id));
+                    let noun = workspaces.first().map_or("workspace", |(record, _)| {
+                        crate::domain::AgentHost::noun_of(&record.session)
+                    });
                     parts.push(format!("{} closed", plural(closed, noun)));
                 }
                 parts.extend(warnings);
@@ -654,15 +654,19 @@ pub(in crate::app) fn handle_board_intent_with_host(
                     .get(target)
                     .filter(|task| task.agent_assignee().is_some() && !task.archived)
                     .map(|task| {
-                        let route =
-                            dispatch::start_route(task, crate::domain::OWNER, host_kind, host);
+                        let route = dispatch::start_route(
+                            domain,
+                            task,
+                            crate::domain::OWNER,
+                            host_kind,
+                            host,
+                        );
                         (target, route)
                     });
             }
             if let Some(target) = model.pending_reply_delivery.take() {
                 deliver_to = domain.get(target).map(|task| {
-                    let (_, check) =
-                        dispatch::start_route_checked(task, crate::domain::OWNER, host_kind, host);
+                    let (_, check) = dispatch::ask_after_agent(task, host_kind, host);
                     (target, check)
                 });
             }

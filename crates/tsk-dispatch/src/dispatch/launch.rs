@@ -1,23 +1,25 @@
 //! Launch execution, commit, rollback (`undo_launch` / `take_back`), and bulk launch job.
 
+use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use uuid::Uuid;
 
 use crate::agents::{AgentProfiles, RenderContext};
-use crate::domain::{AgentHost, Dispatch, DomainState};
+use crate::domain::{AgentHost, Dispatch, DomainState, EnvId};
 
 #[cfg(any(test, feature = "test-support"))]
 use super::batch::thread_probe;
 use super::{
     caps,
-    check::{check_with_host, EligibleDispatch},
+    check::{check_with_host, EligibleDispatch, LaunchOn},
     claim::{claim_job, leftover, LaunchClaim, LaunchNote, LaunchStage, Leftover},
     cleanup::{
         join_warnings, remove_windows_worktree, BranchDeletion, CleanupError, CleanupInspection,
         CleanupPreview,
     },
+    exec::{reconcile, ClaimedLaunch, EnvironmentExecutor, LaunchQuery, Reconciled},
     host::worktree_path,
     launcher::{own_launcher, powershell_launch_line, sh_launch_line},
     naming::{
@@ -127,7 +129,7 @@ fn kept_worktree(worktree: &str) -> String {
 /// what stayed. The next launch or cleanup of the task picks up what no record names: an agent
 /// that `may_run` in a workspace that is still open, or else a worktree. With neither, the task
 /// is free. Fails when the note cannot be written.
-fn leave_for_next(
+pub(super) fn leave_for_next(
     claim: &LaunchClaim,
     undo: &LaunchUndo,
     left: Option<&LeftBehind>,
@@ -157,17 +159,37 @@ pub struct Launched {
 
 /// What a launch created that was not there before it, so a failure after it can take that
 /// back ([`undo_launch`]).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LaunchUndo {
-    project: PathBuf,
-    created: Created,
+    pub(super) project: PathBuf,
+    pub(super) created: Created,
     /// The launch went into an interrupted launch's worktree, which no record names: undoing it
     /// leaves that worktree.
-    resumed: bool,
+    pub(super) resumed: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Created {
+impl LaunchUndo {
+    /// The launch made nothing that could be taken back.
+    pub(super) fn nothing(project: &Path) -> Self {
+        Self {
+            project: project.to_path_buf(),
+            created: Created::Nothing,
+            resumed: false,
+        }
+    }
+
+    /// The machine `env` launched, and takes back what it made for `query`.
+    pub(super) fn there(env: EnvId, query: LaunchQuery) -> Self {
+        Self {
+            project: PathBuf::new(),
+            created: Created::There { env, query },
+            resumed: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) enum Created {
     /// A relaunch typed into the recorded workspace's pane.
     Nothing,
     /// A relaunch opened a workspace on the recorded worktree.
@@ -175,10 +197,12 @@ enum Created {
     /// A worktree and its workspace. `branch_from` is the commit a branch made for this
     /// launch started at; a branch an earlier dispatch recorded stays.
     Worktree { branch_from: Option<String> },
+    /// Whatever the machine `env` made for a request.
+    There { env: EnvId, query: LaunchQuery },
 }
 
 /// What an undone launch had to leave.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LeftBehind {
     /// What stayed and why, for the error to name.
     pub what: String,
@@ -198,11 +222,31 @@ pub fn undo_launch(
     record: &Dispatch,
     undo: &LaunchUndo,
 ) -> Option<LeftBehind> {
+    let Created::There { env, query } = &undo.created else {
+        return undo_here(host, record, undo);
+    };
+    let undone = host.router().remote(env).undo_launch(query);
+    undone.unwrap_or_else(|error| {
+        Some(LeftBehind {
+            what: format!("the launch in {} ({error})", record.worktree),
+            worktree: true,
+            workspace_open: true,
+        })
+    })
+}
+
+/// [`undo_launch`] for what this machine made.
+pub(super) fn undo_here(
+    host: &mut impl DispatchHost,
+    record: &Dispatch,
+    undo: &LaunchUndo,
+) -> Option<LeftBehind> {
     let workspace = &record.session;
     let noun = AgentHost::noun_of(workspace);
     let worktree = Path::new(&record.worktree);
     let branch_from = match &undo.created {
-        Created::Nothing => return None,
+        // What another machine made is not this one's to touch.
+        Created::Nothing | Created::There { .. } => return None,
         Created::Workspace => {
             return host
                 .close_workspace(workspace)
@@ -277,7 +321,8 @@ pub fn undo_launch(
 }
 
 /// Said when an interrupted launch may have started the agent: nothing launches beside it.
-const ADOPTED: &str = "an interrupted launch had started the agent: recorded it, launched \
+pub(super) const ADOPTED: &str =
+    "an interrupted launch had started the agent: recorded it, launched \
                        nothing new; relaunch it if it is gone";
 
 /// Create or reuse the worktree and launch the agent in its pane. Touches no task state, so
@@ -291,6 +336,47 @@ pub fn launch_with_host(
     base_override: Option<&str>,
     host: &mut impl DispatchHost,
 ) -> Result<Launched, DispatchError> {
+    let (claim, interrupted) = claim_job(eligible, host)?;
+    let interrupted = match reconcile(eligible, &claim, interrupted, host)? {
+        Reconciled::Launched(launched) => return Ok(*launched),
+        Reconciled::Launch(interrupted) => interrupted.map(|note| *note),
+    };
+    let kind = match &eligible.on {
+        LaunchOn::Here(host) => HostKind::of(*host),
+        LaunchOn::There(_) => HostKind::Standalone,
+    };
+    host.router()
+        .on(eligible.env(), host, kind)
+        .launch(ClaimedLaunch {
+            eligible,
+            base: base_override,
+            claim,
+            interrupted,
+        })
+}
+
+/// [`launch_with_host`] on this machine, for a task claimed already.
+pub(super) fn launch_here(
+    launch: ClaimedLaunch<'_>,
+    host: &mut impl DispatchHost,
+) -> Result<Launched, DispatchError> {
+    let ClaimedLaunch {
+        eligible,
+        base: base_override,
+        claim,
+        interrupted,
+    } = launch;
+    let LaunchOn::Here(agent_host) = eligible.on else {
+        return Err(DispatchError::Host(
+            "the task runs on another machine".into(),
+        ));
+    };
+    // On the record, so the machine that asked finds this launch by its request.
+    let (env, operation_id) = match &eligible.asked {
+        Some(asked) => (Some(asked.env.clone()), Some(asked.operation_id)),
+        None => (None, None),
+    };
+    let relaunched = eligible.relaunches();
     let EligibleDispatch {
         number,
         assignee,
@@ -336,7 +422,6 @@ pub fn launch_with_host(
         None
     };
     let agent = agent_name(number, assignee);
-    let (claim, interrupted) = claim_job(eligible, host)?;
     let mut warning = None;
     let mut resumed = None;
     // The task moved to another project since: what is left there is not this one's to use.
@@ -348,13 +433,19 @@ pub fn launch_with_host(
         warning = note.left_elsewhere(host);
     }
     if let Some(note) = interrupted {
-        if note.record.host != eligible.host {
+        // Sent again, not asked again: whatever it started is its own.
+        let same_request = operation_id.is_some() && note.record.operation_id == operation_id;
+        if note.record.host != agent_host {
             return Err(DispatchError::OtherHost(note.record.host));
         }
         match leftover(&claim, &note, &workspace_label(number, &task.title), host)? {
-            Leftover::Agent(record) if !eligible.again => {
+            Leftover::Agent(record) if !eligible.again || same_request => {
                 return Ok(Launched {
-                    record,
+                    record: Dispatch {
+                        env,
+                        operation_id,
+                        ..record
+                    },
                     naming: note.naming,
                     warning: Some(ADOPTED.into()),
                     undo: LaunchUndo {
@@ -400,24 +491,22 @@ pub fn launch_with_host(
             base_ref: base.1,
             base_commit: base.2,
             base_remote: base.3,
-            host: eligible.host,
+            host: agent_host,
             session: String::new(),
             at: SystemTime::now(),
             cleaned: false,
-            env: None,
-            operation_id: None,
+            env: env.clone(),
+            operation_id,
         },
         agent: agent.clone(),
         launcher: String::new(),
         naming: None,
         tabs_before: None,
+        undo: None,
     };
     let mut pane_use = PaneUse::Type;
     let (worktree, branch, base, base_ref, base_commit, base_remote, workspace_id, pane_id, made) =
-        if let Some(existing) = resumed
-            .as_ref()
-            .or(task.dispatch.as_ref().filter(|_| eligible.again))
-        {
+        if let Some(existing) = resumed.as_ref().or(relaunched) {
             if existing.cleaned {
                 let label = workspace_label(number, &task.title);
                 // The recreated checkout goes under today's root; the record takes its path.
@@ -579,7 +668,7 @@ pub fn launch_with_host(
     // the previous launch under another assignee. An unanswered check counts as occupied.
     // A host that launches as a session's command labels the agent there instead.
     let name_launch = !host.launches_as_command()
-        && (task.dispatch.is_none() || host.pane_has_agent(&pane_id) == Ok(false));
+        && (relaunched.is_none() || host.pane_has_agent(&pane_id) == Ok(false));
     let steps = rendered_steps(task);
     let artifacts = rendered_artifacts(task);
     let short_base = base
@@ -615,12 +704,12 @@ pub fn launch_with_host(
         base_ref,
         base_commit,
         base_remote,
-        host: eligible.host,
+        host: agent_host,
         session: workspace_id,
         at: SystemTime::now(),
         cleaned: false,
-        env: None,
-        operation_id: None,
+        env,
+        operation_id,
     };
     let undo = LaunchUndo {
         project: project.to_path_buf(),
@@ -644,6 +733,7 @@ pub fn launch_with_host(
             name: agent.clone(),
         }),
         tabs_before,
+        undo: Some(undo.clone()),
     };
     let launch = run_launch(
         host,
@@ -662,10 +752,7 @@ pub fn launch_with_host(
         &rendered,
         (&agent, Path::new(&record.worktree)),
         // A relaunch's new tab goes back to the recorded tab's session while it is open.
-        task.dispatch
-            .as_ref()
-            .filter(|_| eligible.again)
-            .map(|record| record.session.as_str()),
+        relaunched.map(|record| record.session.as_str()),
         &|| claim.note(&note),
     );
     match launch {
@@ -928,7 +1015,8 @@ pub fn launch_bulk_job(
 ) -> Result<Launched, DispatchError> {
     #[cfg(any(test, feature = "test-support"))]
     thread_probe::record(&job.project);
-    if host.is_git_repo(&job.project) != Ok(true) {
+    // Another machine checks its own repository.
+    if job.env().is_none() && host.is_git_repo(&job.project) != Ok(true) {
         return Err(DispatchError::NeedsGitProject);
     }
     launch_with_host(job, None, host)
@@ -947,7 +1035,7 @@ pub fn commit_launch(
         .map_err(|error| DispatchError::Store(error.to_string()))?;
     let mut result = launch_result(eligible, launched);
     result.status = state.get(id).map_or(result.status, |task| task.status);
-    result.claim.clear();
+    result.claim.recorded();
     Ok(result)
 }
 

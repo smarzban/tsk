@@ -1469,10 +1469,15 @@ impl DomainState {
     /// The environment `task` runs on: its own, else its project's. `None` is the board's own
     /// machine.
     pub fn env_of(&self, task: &Task) -> Option<EnvId> {
-        if task.env.is_some() {
-            return task.env.clone();
+        self.env_for(&task.scope, task.env.as_ref())
+    }
+
+    /// The environment a task in `scope` runs on when its own is `env`.
+    pub fn env_for(&self, scope: &TaskScope, env: Option<&EnvId>) -> Option<EnvId> {
+        if env.is_some() {
+            return env.cloned();
         }
-        let TaskScope::Project { path } = &task.scope else {
+        let TaskScope::Project { path } = scope else {
             return None;
         };
         // Only records that say something: comparing local paths asks the disk.

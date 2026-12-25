@@ -156,6 +156,7 @@ pub(super) fn apply_quick_add(
                 quick_add.snapshot.as_ref().as_ref(),
                 &quick_add.default,
                 &model.agent_names,
+                &model.linked_branches,
             ) {
                 Ok(lifted) => lifted,
                 Err(message) => {
@@ -224,6 +225,7 @@ pub(super) fn refresh_quick_add_scope(model: &mut BoardModel, domain: &DomainSta
         quick_add.snapshot.as_ref().as_ref(),
         &quick_add.default,
         &model.agent_names,
+        &model.linked_branches,
     );
     let Ok(lifted) = lifted else {
         return;
@@ -252,6 +254,7 @@ pub(super) fn quick_add_save(
         quick_add.snapshot.as_ref().as_ref(),
         &quick_add.default,
         &model.agent_names,
+        &model.linked_branches,
     ) {
         Ok(lifted) => lifted,
         Err(message) => {
@@ -271,6 +274,7 @@ pub(super) fn quick_add_save(
         lifted.assignee,
         lifted.base,
         lifted.due,
+        &model.linked_branches,
     ) {
         Ok(id) => {
             domain.set_after_on_create(id, &lifted.after)?;

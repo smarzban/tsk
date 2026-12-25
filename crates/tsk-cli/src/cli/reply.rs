@@ -158,7 +158,7 @@ fn send(
     if task.dispatch.is_none() {
         return skip("never dispatched; a start dispatches it");
     }
-    let check = match dispatch::start_route_checked(task, OWNER, host_kind, host) {
+    let check = match dispatch::ask_after_agent(task, host_kind, host) {
         (StartRoute::AgentGone { .. }, _) => {
             return SendOutcome::Skipped(format!("@{assignee} is gone"))
         }

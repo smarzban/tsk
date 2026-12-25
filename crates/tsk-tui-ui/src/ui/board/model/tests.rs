@@ -33,8 +33,9 @@ fn a_quit_waiting_on_cleanup_also_waits_for_a_launch_past_its_bound() {
     model.take_bulk_dispatch();
     assert!(model.quit_after_cleanup_due());
     model.begin_replies(super::ReplyRun {
-        batch: crate::dispatch::ReplyBatch::default(),
+        batch: crate::dispatch::ReplyBatch::new(1),
         closing: false,
+        landed: Vec::new(),
     });
     assert!(!model.quit_after_cleanup_due(), "nor a reply on its way");
 }
@@ -429,7 +430,7 @@ fn loading_picker(request: Uuid, ids: Vec<Uuid>) -> ListPickerState {
             ids,
             edit_draft: false,
             request,
-            project: PathBuf::from("/repos/picker"),
+            project: Repository::Here("/repos/picker".into()),
             current: None,
             selection_pending: true,
         }),
@@ -454,7 +455,7 @@ fn delayed_base_picker_result_cannot_replace_reopened_generation_or_target() {
             wait.recv().unwrap();
             mailbox.lock().unwrap().push(BasePickerResult {
                 request: old_request,
-                project: PathBuf::from("/repos/picker"),
+                project: Repository::Here("/repos/picker".into()),
                 branches: Ok((vec!["stale".into()], None)),
                 default: "stale-default".into(),
             });
@@ -472,7 +473,7 @@ fn delayed_base_picker_result_cannot_replace_reopened_generation_or_target() {
             .unwrap()
             .push(BasePickerResult {
                 request: new_request,
-                project: PathBuf::from("/repos/picker"),
+                project: Repository::Here("/repos/picker".into()),
                 branches: Ok((vec!["main".into(), "release".into()], None)),
                 default: "main".into(),
             });
@@ -518,7 +519,7 @@ fn base_picker_refreshes_when_its_fetch_lands_during_the_cached_snapshot() {
     model.open_base_picker_from(
         vec![Uuid::new_v4()],
         None,
-        project.clone(),
+        Repository::Here(project),
         false,
         "main".into(),
         |_| fetched.get(),
@@ -554,7 +555,7 @@ fn base_picker_rejects_another_projects_result_even_with_current_request() {
         .unwrap()
         .push(BasePickerResult {
             request,
-            project: PathBuf::from("/repos/different"),
+            project: Repository::Here("/repos/different".into()),
             branches: Ok((vec!["wrong-project".into()], None)),
             default: "wrong-default".into(),
         });
@@ -578,7 +579,7 @@ fn base_picker_results_preserve_selection_and_show_disabled_warnings() {
         .unwrap()
         .push(BasePickerResult {
             request,
-            project: PathBuf::from("/repos/picker"),
+            project: Repository::Here("/repos/picker".into()),
             branches: Ok((
                 vec!["main".into(), "release".into()],
                 Some("offline: using cached refs".into()),
@@ -604,7 +605,7 @@ fn base_picker_results_preserve_selection_and_show_disabled_warnings() {
         .unwrap()
         .push(BasePickerResult {
             request,
-            project: PathBuf::from("/repos/picker"),
+            project: Repository::Here("/repos/picker".into()),
             branches: Err("failed".into()),
             default: "default".into(),
         });

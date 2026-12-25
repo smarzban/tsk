@@ -1,5 +1,6 @@
 //! Platform enum, seam value/error types, and the [`DispatchHost`] trait.
 
+use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -16,10 +17,11 @@ use super::{
         inspect_planned, run_cleanup_job, BranchDeletion, CleanupInspection, CleanupJob,
         CleanupPlanRow, MergeCheck, RemovalBlock, RemovalState,
     },
+    exec::ExecutionRouter,
     launch::launch_bulk_job,
     launcher::unwritten_launcher,
     pr,
-    reply::{run_reply_jobs, ReplyJob},
+    reply::{run_reply_job, ReplyJob},
     review::{launch_reviewer_with_host, ReviewLaunchJob, ReviewLaunchRequest, ReviewPane},
     HostKind, MergeRow, PrLookup, PrLookupError, PrProbe, PullRequest,
 };
@@ -44,7 +46,7 @@ impl HostPlatform {
 }
 
 /// Why a workspace's root pane could not be found.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RootPaneError {
     /// Herdr answered that the workspace does not exist (`workspace_not_found`).
     WorkspaceGone(String),
@@ -103,7 +105,7 @@ pub enum Reuse {
 }
 
 /// What Herdr reports in a pane.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PaneAgent {
     Absent,
     /// An agent, under its live Herdr name (`None` when unnamed).
@@ -114,7 +116,7 @@ pub enum PaneAgent {
 
 /// A dispatched agent's pane, found by [`DispatchHost::find_agent`], with what the host
 /// reports in it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FoundAgent {
     pub pane: String,
     /// The pane's label, when the lookup that found the pane read one; `None` when it read
@@ -162,6 +164,11 @@ pub struct CreatedWorktree {
 
 /// Process seam for git and Herdr. Tests implement this without spawning either binary.
 pub trait DispatchHost {
+    /// The way to the machines this board is linked to. The operations on a task or a dispatch
+    /// that is on one of them go there instead of to this host. The default knows none.
+    fn router(&self) -> ExecutionRouter {
+        ExecutionRouter::default()
+    }
     fn is_git_repo(&mut self, project: &Path) -> Result<bool, String>;
     /// Claim `task` for one launch, with the note an interrupted one left. A host with no
     /// store beside it (a test's) claims nothing.
@@ -171,6 +178,22 @@ pub trait DispatchHost {
     ) -> Result<(LaunchClaim, Option<LaunchNote>), ClaimError> {
         Ok((LaunchClaim::default(), None))
     }
+    /// Whether the launch request `_operation` of a linked board is over, with the record of what
+    /// it launched.
+    fn operation_over(&mut self, _operation: Uuid) -> Result<Option<Option<Dispatch>>, String> {
+        Ok(None)
+    }
+    /// Remember that it is over, so it never launches again however late it is repeated.
+    fn end_operation(
+        &mut self,
+        _operation: Uuid,
+        _launched: Option<&Dispatch>,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+    /// Take `worktree` of `project`, open in `workspace_id`, for one this host launched in, so it
+    /// may take it back: the process that did is gone.
+    fn adopt_launch(&mut self, _workspace_id: &str, _project: &Path, _worktree: &Path) {}
     /// `task` as the store holds it now.
     fn stored_task(&mut self, _task: Uuid) -> Result<StoredTask, String> {
         Ok(StoredTask::NoStore)
@@ -359,12 +382,12 @@ pub trait DispatchHost {
         false
     }
     /// Start a cleanup card's PR lookup off the event loop. This default runs inline.
-    fn begin_pr_probe(&mut self, project: &Path, branch: &str) -> PrProbe
+    fn begin_pr_probe(&mut self, project: &Path, record: &Dispatch) -> PrProbe
     where
         Self: Sized,
     {
         let probe = PrProbe::default();
-        probe.complete(pr::probe(self, project, branch));
+        probe.complete(pr::probe(self, project, record));
         probe
     }
     /// Run a board `m`'s merges off the event loop, filling `job`. This default runs inline.
@@ -692,13 +715,16 @@ pub trait DispatchHost {
         batch
     }
     /// Send each reply or closing message to its running agent, off the event loop where the
-    /// host can. The default sends every one before returning (test hosts).
+    /// host can. Each lands by itself, so an agent on a machine that is slow to answer holds up
+    /// no other. The default sends every one before returning (test hosts).
     fn begin_replies(&mut self, jobs: Vec<ReplyJob>) -> ReplyBatch
     where
         Self: Sized,
     {
-        let batch = ReplyBatch::default();
-        batch.finish(run_reply_jobs(&jobs, self));
+        let batch = ReplyBatch::new(jobs.len());
+        for job in &jobs {
+            batch.land(run_reply_job(job, self));
+        }
         batch
     }
     /// Launch a reviewer off the event loop where the host can. The default runs inline before

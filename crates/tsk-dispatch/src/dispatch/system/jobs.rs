@@ -8,7 +8,8 @@ use crate::worker_hub::WorkerEvent;
 
 use super::super::{
     batch::{
-        check_git_projects, per_repository, GitChecks, InspectionBatch, LaunchBatch, ReplyBatch,
+        check_git_projects, per_machine, per_repository, GitChecks, InspectionBatch, LaunchBatch,
+        ReplyBatch, Repository,
     },
     check::EligibleDispatch,
     cleanup::{
@@ -17,7 +18,7 @@ use super::super::{
     },
     launch::launch_bulk_job,
     pr,
-    reply::{run_reply_jobs, ReplyJob},
+    reply::{run_reply_job, ReplyJob},
     review::{launch_reviewer_with_host, ReviewLaunchError, ReviewLaunchJob, ReviewLaunchRequest},
     DispatchError, HostKind, MergeRow, PrLookupError, PrProbe,
 };
@@ -30,6 +31,10 @@ impl SystemDispatchHost {
         project: &Path,
         dispatch: &Dispatch,
     ) -> Option<MergeCheck> {
+        // The inspection of a dispatch on another machine fetches there itself.
+        if dispatch.env.is_some() {
+            return None;
+        }
         let remote = dispatch.base_remote.clone()?;
         if crate::git_base::fetch_is_fresh(project, &remote) {
             return None;
@@ -56,9 +61,9 @@ impl SystemDispatchHost {
         Some(check)
     }
 
-    pub(super) fn begin_pr_probe_impl(&mut self, project: &Path, branch: &str) -> PrProbe {
+    pub(super) fn begin_pr_probe_impl(&mut self, project: &Path, record: &Dispatch) -> PrProbe {
         let probe = PrProbe::default();
-        if !pr::gh_available(&self.gh) {
+        if record.env.is_none() && !pr::gh_available(&self.gh) {
             // Landed before the card paints: without gh it shows no pull-request line at all.
             probe.complete(pr::PrProbeResult {
                 lookup: Err(PrLookupError::Missing),
@@ -66,10 +71,10 @@ impl SystemDispatchHost {
             });
             return probe;
         }
-        let (job, mut host) = (probe.clone(), self.clone());
-        let (project, branch) = (project.to_path_buf(), branch.to_string());
+        let (job, mut host) = (probe.clone(), self.for_worker());
+        let (project, record) = (project.to_path_buf(), record.clone());
         std::thread::spawn(move || {
-            job.complete(pr::probe(&mut host, &project, &branch));
+            job.complete(pr::probe(&mut host, &project, &record));
             host.waker.wake(WorkerEvent::PullRequest);
         });
         probe
@@ -81,7 +86,7 @@ impl SystemDispatchHost {
         rows: Vec<MergeRow>,
         method: MergeMethod,
     ) {
-        let mut host = self.clone();
+        let mut host = self.for_worker();
         job.wake_with(self.waker.clone());
         std::thread::spawn(move || pr::run_merge_job(&job, &rows, method, &mut host));
     }
@@ -99,7 +104,7 @@ impl SystemDispatchHost {
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 per_repository(
                     rows,
-                    |index| plan[*index].project.clone(),
+                    |index| Repository::of_record(&plan[*index].project, &plan[*index].record),
                     &host,
                     |index, host| {
                         let row = &plan[index];
@@ -127,7 +132,10 @@ impl SystemDispatchHost {
         std::thread::spawn(move || {
             per_repository(
                 jobs,
-                |job| job.project.clone(),
+                |job| Repository {
+                    env: job.env().cloned(),
+                    path: job.project.clone(),
+                },
                 &host,
                 |job, host| {
                     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -167,7 +175,7 @@ impl SystemDispatchHost {
         std::thread::spawn(move || {
             per_repository(
                 plans.into_iter().enumerate().collect(),
-                |(_, plan)| plan.project.clone(),
+                |(_, plan)| Repository::of_record(&plan.project, &plan.record),
                 &host,
                 |(index, plan), host| {
                     // A panicking inspection still lands, or the card would wait on it forever.
@@ -185,18 +193,21 @@ impl SystemDispatchHost {
     }
 
     pub(super) fn begin_replies_impl(&mut self, jobs: Vec<ReplyJob>) -> ReplyBatch {
-        let batch = ReplyBatch::default();
-        let finishing = batch.clone();
-        let mut host = self.clone();
-        std::thread::spawn(move || {
-            // A panicking send still lands, with nothing sent, or quit would wait on it.
-            let outcomes = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                run_reply_jobs(&jobs, &mut host)
-            }))
-            .unwrap_or_default();
-            finishing.finish(outcomes);
-            host.waker.wake(WorkerEvent::Reply);
-        });
+        let batch = ReplyBatch::new(jobs.len());
+        for jobs in per_machine(jobs, |job| job.env().cloned()) {
+            let landing = batch.clone();
+            let mut host = self.for_worker();
+            std::thread::spawn(move || {
+                for job in jobs {
+                    // A panicking send still lands, with nothing sent, or quit would wait on it.
+                    let sent = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        run_reply_job(&job, &mut host)
+                    }));
+                    landing.land(sent.unwrap_or_default());
+                    host.waker.wake(WorkerEvent::Reply);
+                }
+            });
+        }
         batch
     }
 

@@ -17,7 +17,7 @@ pub(in crate::app) fn reply_unblock_route(
     if task.agent_assignee().is_none() || task.archived {
         return None;
     }
-    let (route, check) = dispatch::start_route_checked(task, crate::domain::OWNER, host_kind, host);
+    let (route, check) = dispatch::start_route_checked(domain, task, crate::domain::OWNER, host_kind, host);
     Some((id, route, check))
 }
 
@@ -70,13 +70,16 @@ fn begin_deliveries(
         return None;
     }
     let batch = host.begin_replies(jobs);
-    match batch.take() {
-        Some(outcomes) => delivery_line(&outcomes, closing),
-        None => {
-            model.begin_replies(crate::ui::board::ReplyRun { batch, closing });
-            None
-        }
+    let (landed, finished) = batch.take_landed();
+    let line = delivery_line(&landed, closing);
+    if !finished {
+        model.begin_replies(crate::ui::board::ReplyRun {
+            batch,
+            closing,
+            landed,
+        });
     }
+    line
 }
 
 /// The status-row line for deliveries that ran: a reply's own line, or for closing messages
@@ -104,7 +107,8 @@ fn delivery_line(outcomes: &[dispatch::ReplyOutcome], closing: bool) -> Option<S
     }
 }
 
-/// Post the line of each delivery that landed off the event loop.
+/// Post the line of each delivery that landed off the event loop. One of several says how all
+/// that landed so far went.
 pub(in crate::app) fn land_replies(model: &mut BoardModel) {
     for (outcomes, closing) in model.take_landed_replies() {
         if let Some(line) = delivery_line(&outcomes, closing) {

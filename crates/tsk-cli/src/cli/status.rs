@@ -222,7 +222,7 @@ pub fn run_done_with_host(
         })
         .map_err(StatusError::Store)?;
     let result = result?;
-    let mut released = released.ask_host(actor, host_kind, host);
+    let mut released = released.ask_host(host_kind, host);
     if !launches.is_empty() {
         released.extend(launch_released_after_done(
             &store,
@@ -371,7 +371,7 @@ pub fn run_started_with_host(
     }
     let previous = task.status;
     let closing = Closing::before(task, actor);
-    let again = match dispatch::start_route(task, actor, host_kind, host) {
+    let again = match dispatch::start_route(&state, task, actor, host_kind, host) {
         StartRoute::Plain => {
             let (result, seen) = run_as_seen(
                 target,
@@ -493,7 +493,7 @@ impl Closing {
             return None;
         }
         let assignee = task.agent_assignee()?;
-        let (_, check) = dispatch::start_route_checked(task, OWNER, host_kind, host);
+        let (_, check) = dispatch::ask_after_agent(task, host_kind, host);
         let delivery =
             dispatch::deliver_reply(task, &check, message.label, message.text.as_deref(), host)?;
         let status = if task.status == HumanStatus::Ready {
@@ -584,7 +584,7 @@ pub fn run_many_with_host(
                 {
                     continue;
                 }
-                match dispatch::start_route(task, actor, host_kind, host) {
+                match dispatch::start_route(&state, task, actor, host_kind, host) {
                     StartRoute::Plain => {
                         if let Some(closing) = Closing::before(task, actor) {
                             closings.push((task.id, closing));
@@ -662,7 +662,7 @@ pub fn run_many_with_host(
             Ok((Ok((results, released, launches, token, after)), changed))
         })
         .map_err(|error| (StatusError::Store(error), first))??;
-    let mut released = released.ask_host(actor, host_kind, host);
+    let mut released = released.ask_host(host_kind, host);
     if !launches.is_empty() {
         released.extend(
             launch_released_after_done(&store, host_kind, host, launches, token.as_deref())
@@ -792,7 +792,7 @@ pub fn run_started_reply_with_host(
     } else if task.archived {
         skipped = Some("the task is archived");
     } else {
-        match dispatch::start_route(task, actor, host_kind, host) {
+        match dispatch::start_route(&state, task, actor, host_kind, host) {
             StartRoute::Plain => closing = Closing::before(task, actor),
             StartRoute::NoLaunch { reason } => no_launch = Some(reason),
             StartRoute::Dispatch => {

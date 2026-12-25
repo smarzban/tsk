@@ -6,25 +6,21 @@ use crate::ui::board::{BoardModel, CleanupCheck, CleanupCheckFor, Inspection, La
 use crate::ui::input::BoardIntent;
 use std::io;
 
-use crate::app::cleanup::{cleanup_targets, plural};
+use crate::app::cleanup::{cleanup_targets, plural, task_project};
 use crate::app::dispatch_flow::start::finish_approval;
 use crate::app::orchestrator::handle_board_intent_with_host;
 
 /// Start a dispatched task's background merged check, when it has a recorded base to check.
 fn begin_cleanup_merge_check(
-    task: &crate::domain::Task,
-    record: &crate::domain::Dispatch,
+    domain: &DomainState,
+    id: uuid::Uuid,
     host: &mut impl DispatchHost,
 ) -> Option<dispatch::MergeCheck> {
-    match (
-        &task.scope,
-        record.base.is_some() || record.base_ref.is_some(),
-    ) {
-        (crate::domain::TaskScope::Project { path }, true) => {
-            host.begin_merge_check(std::path::Path::new(path), record)
-        }
-        _ => None,
+    let record = domain.get(id)?.dispatch.as_ref()?;
+    if record.base.is_none() && record.base_ref.is_none() {
+        return None;
     }
+    host.begin_merge_check(&task_project(domain, id)?, record)
 }
 
 /// A `ctrl+d` whose worktree check went out of date before its card could open.
@@ -63,13 +59,10 @@ pub(in crate::app) fn card_inspections(
     let mut merge_checks = Vec::new();
     let mut refused = Vec::new();
     for &id in live {
-        let Some(task) = domain.get(id) else {
+        if domain.get(id).is_none() {
             continue;
-        };
-        let merge_check = task
-            .dispatch
-            .as_ref()
-            .and_then(|record| begin_cleanup_merge_check(task, record, host));
+        }
+        let merge_check = begin_cleanup_merge_check(domain, id, host);
         match dispatch::cleanup_plan(domain, id, dispatch::CleanupRefs::Cached) {
             Ok(plan) => {
                 plans.push(plan);
@@ -241,13 +234,4 @@ fn land_cleanup_check_on(
     // A request that did not reach its card (a refusal first) leaves nothing to reuse.
     board.set_landed_inspections(None);
     Ok(())
-}
-
-/// Start the card's pull-request lookup through `gh`, off the event loop.
-pub(in crate::app) fn begin_cleanup_pr_probe(
-    project: Option<std::path::PathBuf>,
-    record: &crate::domain::Dispatch,
-    host: &mut impl DispatchHost,
-) -> Option<dispatch::PrProbe> {
-    project.map(|project| host.begin_pr_probe(&project, &record.branch))
 }

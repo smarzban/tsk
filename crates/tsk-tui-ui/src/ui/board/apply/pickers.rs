@@ -306,21 +306,21 @@ pub(super) fn apply_list_pickers(
                 model.set_message(NO_SELECTION);
                 return Ok(ArmResult::Handled(IntentOutcome::None));
             }
-            let project = if edit_draft {
-                match model.form.as_ref().map(|form| &form.scope) {
-                    Some(TaskScope::Project { path }) => PathBuf::from(path),
-                    _ => {
-                        model.set_message("base requires a project task");
-                        return Ok(ArmResult::Handled(IntentOutcome::None));
-                    }
-                }
+            let repository = if edit_draft {
+                let env = ids
+                    .first()
+                    .and_then(|id| domain.get(*id))
+                    .and_then(|task| task.env.as_ref());
+                let scope = model.form.as_ref().map(|form| &form.scope);
+                repository_of(domain, scope.unwrap_or(&TaskScope::Global), env)
             } else {
-                match base_target_project(domain, &ids) {
-                    Ok(project) => project,
-                    Err(message) => {
-                        model.set_message(message);
-                        return Ok(ArmResult::Handled(IntentOutcome::None));
-                    }
+                base_target_project(domain, &ids)
+            };
+            let repository = match repository {
+                Ok(repository) => repository,
+                Err(message) => {
+                    model.set_message(message);
+                    return Ok(ArmResult::Handled(IntentOutcome::None));
                 }
             };
             let current = if edit_draft {
@@ -331,7 +331,7 @@ pub(super) fn apply_list_pickers(
                     .and_then(|task| task.base.clone())
             };
             model.clear_message();
-            model.open_base_picker(ids, current, &project, edit_draft);
+            model.open_base_picker(ids, current, repository, edit_draft);
             Ok(ArmResult::Handled(IntentOutcome::None))
         }
         BoardIntent::OpenOnPicker => {
@@ -607,9 +607,11 @@ pub(super) fn apply_list_pickers(
                         model.set_message("base requires a project task");
                         return Ok(ArmResult::Handled(IntentOutcome::None));
                     };
-                    if let Err(message) =
-                        crate::git_base::validate_task_base(&task.scope, branch, false)
-                    {
+                    let checked =
+                        model
+                            .linked_branches
+                            .check(domain, &task.scope, task.env.as_ref(), branch);
+                    if let Err(message) = checked {
                         model.set_message(message);
                         return Ok(ArmResult::Handled(IntentOutcome::None));
                     }

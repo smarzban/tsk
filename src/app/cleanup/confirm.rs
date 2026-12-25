@@ -20,9 +20,8 @@ pub struct CleanupConfirmed {
     /// `n`: the status-row outcome.
     pub message: Option<String>,
     /// `y`: a marked set's tasks whose worktree was already gone and whose workspace is still
-    /// open, identifier, workspace id, and task number. They close once the completion is
-    /// saved.
-    pub workspaces: Vec<(String, String, u64)>,
+    /// open, identifier, dispatch, and task number. They close once the completion is saved.
+    pub workspaces: Vec<(String, crate::domain::Dispatch, u64)>,
 }
 
 /// Apply a cleanup card's choice to the domain: complete the card's task, or the whole marked
@@ -136,8 +135,11 @@ pub fn confirm_cleanup_with_host(
                 domain.record_dispatch_cleaned(*id, crate::domain::CleanupOutcome::Missing)?;
                 missing += 1;
                 // `n` keeps what the dispatch left, its workspace included.
-                if clean && host_kind.is_hosted() && preview.inspection.workspace_exists {
-                    workspaces.push((identifier.clone(), preview.record.session, preview.number));
+                if clean
+                    && host_kind.for_record(&preview.record).is_hosted()
+                    && preview.inspection.workspace_exists
+                {
+                    workspaces.push((identifier.clone(), preview.record, preview.number));
                 }
             }
         }
@@ -268,8 +270,8 @@ pub(in crate::app) fn confirm_cleanup_and_save(
             workspaces,
             ..
         }) => {
-            for (identifier, workspace_id, number) in workspaces {
-                let closed = match dispatch::close_orphaned_workspace(host, &workspace_id, number) {
+            for (identifier, record, number) in workspaces {
+                let closed = match dispatch::close_orphaned_workspace(host, &record, number) {
                     (_, Some(warning)) => Err(warning),
                     _ => Ok(()),
                 };

@@ -25,8 +25,9 @@ use super::{
     sync_frame_presentation, take_pending_after_paint, tick_drag_autoscroll, BoardDispatchRoute,
     BoardIntentTarget, FramePoll, ReflowRowClick, RoutedBoardIntent, StoreWatch,
 };
-use crate::dispatch::{self, HostKind, SystemDispatchHost};
+use crate::dispatch::{self, ExecutionRouter, HostKind, SystemDispatchHost};
 use crate::domain::DomainState;
+use crate::linked_branches::LinkedBranches;
 use crate::open::Opener;
 use crate::save_recovery::SaveRecovery;
 use crate::store::TaskStore;
@@ -72,6 +73,8 @@ pub(crate) struct SessionEnv {
     pub(crate) waker: WorkerWaker,
     /// Opens an artifact in the system's own app.
     pub(crate) opener: Opener,
+    /// The way to the machines the board is linked to, kept for the session with its open links.
+    pub(crate) router: ExecutionRouter,
 }
 
 impl SessionEnv {
@@ -87,6 +90,7 @@ impl SessionEnv {
             } else {
                 Opener::system()
             },
+            router: ExecutionRouter::default(),
         }
     }
 
@@ -96,6 +100,8 @@ impl SessionEnv {
             .on(self.host_kind)
             .in_rex(self.rex_here.clone())
             .waking(self.waker.clone())
+            // Its workers wait; the event loop never does.
+            .routing(self.router.clone().at_once())
     }
 }
 
@@ -172,6 +178,8 @@ impl BoardSession {
         let hub = WorkerHub::new();
         env.waker = hub.waker();
         model.attach_worker_waker(hub.waker());
+        env.router = ExecutionRouter::linked(store.path());
+        model.attach_linked_branches(LinkedBranches::new(env.router.clone(), hub.waker()));
         // `load_board` just read the store, so seed the watch from that snapshot: the first
         // idle tick must not immediately re-merge what is already loaded.
         let store_watch = StoreWatch::seeded(&store);

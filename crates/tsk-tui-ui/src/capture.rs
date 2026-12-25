@@ -10,6 +10,7 @@ use crate::domain::{
     normalize_thread, resolve_assignee, thread_refusal_message, Assignee, DomainError, DomainState,
     TaskScope,
 };
+use crate::linked_branches::LinkedBranches;
 use crate::store::{StoreError, TaskStore};
 
 /// Task id returned by a successful capture (domain `Uuid`).
@@ -93,6 +94,7 @@ pub fn capture_save_configured(
     assignee: Option<Assignee>,
     base: Option<String>,
     due: Option<String>,
+    branches: &LinkedBranches,
 ) -> Result<TaskId, CaptureError> {
     let scope = scope_override.unwrap_or_else(|| snapshot.default_scope.clone());
     // A bad day refuses before the create, so a refusal never leaves a half-made task behind.
@@ -102,7 +104,8 @@ pub fn capture_save_configured(
     // An expanded draft may change project after its !b token was lifted. Validate
     // again at save against the final destination, before any domain mutation.
     if let Some(branch) = base.as_deref() {
-        crate::git_base::validate_task_base(&scope, branch, false)
+        branches
+            .check(state, &scope, None, branch)
             .map_err(CaptureError::UnknownBase)?;
     }
 
@@ -145,6 +148,7 @@ pub fn lift_quick_add_tokens(
     snapshot: Option<&InvocationSnapshot>,
     default_scope: &TaskScope,
     agent_names: &[String],
+    branches: &LinkedBranches,
 ) -> Result<QuickAddTokens, String> {
     let words: Vec<&str> = value.split_whitespace().collect();
     let mut title = Vec::new();
@@ -237,11 +241,8 @@ pub fn lift_quick_add_tokens(
     }
 
     if let Some(branch) = base.as_deref() {
-        crate::git_base::validate_task_base(
-            scope.as_ref().unwrap_or(default_scope),
-            branch,
-            false,
-        )?;
+        let scope = scope.as_ref().unwrap_or(default_scope);
+        branches.check(domain, scope, None, branch)?;
     }
 
     Ok(QuickAddTokens {
@@ -336,7 +337,16 @@ mod tests {
             .collect();
         state.assign_numbers_for_persistence();
         state.set_status(ids[2], HumanStatus::Done).expect("done");
-        let lift = |line: &str| lift_quick_add_tokens(line, &state, None, &TaskScope::Global, &[]);
+        let lift = |line: &str| {
+            lift_quick_add_tokens(
+                line,
+                &state,
+                None,
+                &TaskScope::Global,
+                &[],
+                &LinkedBranches::default(),
+            )
+        };
 
         let tokens = lift("Waits !w T1 !w 2 !w T1").expect("lift");
         assert_eq!(tokens.title, "Waits");
@@ -360,7 +370,16 @@ mod tests {
     #[test]
     fn d_token_lifts_a_due_day_and_refuses_bad_or_missing_days() {
         let state = DomainState::new();
-        let lift = |line: &str| lift_quick_add_tokens(line, &state, None, &TaskScope::Global, &[]);
+        let lift = |line: &str| {
+            lift_quick_add_tokens(
+                line,
+                &state,
+                None,
+                &TaskScope::Global,
+                &[],
+                &LinkedBranches::default(),
+            )
+        };
 
         let tokens = lift("Ship it !d 2026-11-30 soon").expect("lift");
         assert_eq!(tokens.title, "Ship it soon");
@@ -401,6 +420,7 @@ mod tests {
             None,
             None,
             Some("2026-11-30".into()),
+            &LinkedBranches::default(),
         )
         .expect("create");
         assert_eq!(
@@ -420,6 +440,7 @@ mod tests {
             None,
             None,
             Some("2026-02-30".into()),
+            &LinkedBranches::default(),
         );
         assert!(matches!(
             result,
@@ -444,6 +465,7 @@ mod tests {
             None,
             Some("main".into()),
             None,
+            &LinkedBranches::default(),
         );
         assert!(matches!(result, Err(CaptureError::UnknownBase(_))));
         assert_eq!(

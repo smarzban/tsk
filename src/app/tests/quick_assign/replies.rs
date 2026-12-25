@@ -137,11 +137,13 @@ fn an_unblock_sends_its_reply_off_the_board_thread_and_quit_waits_for_it() {
             jobs: Vec<crate::dispatch::ReplyJob>,
         ) -> crate::dispatch::ReplyBatch {
             let mut host = self.worker.take().expect("one delivery");
-            let batch = crate::dispatch::ReplyBatch::default();
-            let finishing = batch.clone();
+            let batch = crate::dispatch::ReplyBatch::new(jobs.len());
+            let landing = batch.clone();
             std::thread::spawn(move || {
                 host.release.recv().expect("released");
-                finishing.finish(crate::dispatch::run_reply_jobs(&jobs, &mut host));
+                for job in &jobs {
+                    landing.land(crate::dispatch::run_reply_job(job, &mut host));
+                }
             });
             batch
         }

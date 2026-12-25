@@ -352,6 +352,11 @@ pub fn check_review_launch(
     if owned_elsewhere(record, host_kind) {
         return Err(ReviewLaunchError::OtherHost(record.host));
     }
+    if record.env.is_some() {
+        return Err(ReviewLaunchError::Host(
+            "the task's worktree is on another machine; launch the reviewer there by hand".into(),
+        ));
+    }
     let number = task
         .number
         .ok_or_else(|| ReviewLaunchError::Host("task has no number".into()))?;

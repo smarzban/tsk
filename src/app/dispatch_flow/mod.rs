@@ -287,7 +287,7 @@ pub(in crate::app) fn start_plain_and_save(
         {
             continue;
         }
-        if start_launches(task, host_kind) {
+        if start_launches(domain, task, host_kind) {
             refused.push(
                 task.board_identifier()
                     .unwrap_or_else(|| "task".to_string()),

@@ -10,5 +10,6 @@ pub(crate) use tsk_store::{
 };
 
 pub mod capture;
+pub mod linked_branches;
 pub mod save_recovery;
 pub mod ui;

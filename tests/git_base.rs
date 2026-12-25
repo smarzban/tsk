@@ -391,6 +391,7 @@ fn no_origin_default_ref_refuses_instead_of_using_head() {
 #[test]
 fn quick_add_tokens_lift_base_and_validate_it_in_the_effective_task_repo() {
     use tsk_tui::capture::lift_quick_add_tokens;
+    let here = tsk_tui::linked_branches::LinkedBranches::default();
     use tsk_tui::domain::{DomainState, TaskScope};
     let r = repo();
     git(&r.local, &["branch", "release"]);
@@ -398,13 +399,20 @@ fn quick_add_tokens_lift_base_and_validate_it_in_the_effective_task_repo() {
         path: r.local.to_string_lossy().into_owned(),
     };
     let state = DomainState::new();
-    let lifted =
-        lift_quick_add_tokens("Ship it !b release !t Launch", &state, None, &scope, &[]).unwrap();
+    let lifted = lift_quick_add_tokens(
+        "Ship it !b release !t Launch",
+        &state,
+        None,
+        &scope,
+        &[],
+        &here,
+    )
+    .unwrap();
     assert_eq!(lifted.title, "Ship it");
     assert_eq!(lifted.thread.as_deref(), Some("launch"));
     assert_eq!(lifted.base.as_deref(), Some("release"));
-    let error =
-        lift_quick_add_tokens("Do not save !b missing", &state, None, &scope, &[]).unwrap_err();
+    let error = lift_quick_add_tokens("Do not save !b missing", &state, None, &scope, &[], &here)
+        .unwrap_err();
     assert!(error.contains("missing"));
 }
 

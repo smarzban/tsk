@@ -1,7 +1,7 @@
 //! Board model submodule: `filter_pickers`.
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use uuid::Uuid;
 
@@ -138,7 +138,7 @@ pub(in crate::ui::board) struct BasePickerTarget {
     pub ids: Vec<Uuid>,
     pub edit_draft: bool,
     pub(super) request: Uuid,
-    pub(super) project: PathBuf,
+    pub(super) project: Repository,
     pub(super) current: Option<String>,
     pub(super) selection_pending: bool,
 }

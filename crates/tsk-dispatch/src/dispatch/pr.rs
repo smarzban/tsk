@@ -5,13 +5,14 @@
 //! tsk stores nothing about pull requests: `gh` finds the PR from the dispatch's branch name
 //! every time. Every call goes through the [`DispatchHost`] seam, so tests use a fake `gh`.
 
+use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
 use serde_json::Value;
 
-use super::{BranchDeletion, BranchRetentionReason, DispatchHost};
+use super::{BranchDeletion, BranchRetentionReason, DispatchHost, HostKind};
 use crate::agents::MergeMethod;
 use crate::domain::Dispatch;
 use crate::worker_hub::{WorkerEvent, WorkerWaker};
@@ -32,7 +33,7 @@ pub const MERGE_ROW_BOUND: Duration = Duration::from_secs(
         + 2,
 );
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PrState {
     Open,
     Merged,
@@ -50,7 +51,7 @@ impl PrState {
 }
 
 /// The pull request whose head is a dispatch's branch, as `gh pr view <branch>` reports it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PullRequest {
     pub number: u64,
     pub url: String,
@@ -62,7 +63,7 @@ pub struct PullRequest {
 }
 
 /// Why `gh` could not say anything about a branch's pull request.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PrLookupError {
     /// No `gh` on PATH (`gh.exe` on Windows).
     Missing,
@@ -87,7 +88,7 @@ impl PrLookupError {
 pub type PrLookup = Result<Option<PullRequest>, PrLookupError>;
 
 /// Why a task's pull request cannot be merged from tsk. Each has a stable CLI code.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MergeRefusal {
     GhUnavailable(PrLookupError),
     NoPr,
@@ -203,7 +204,7 @@ pub struct MergeRow {
 }
 
 /// A merged PR: which one, how, and whether the method's merge left its branch on the remote.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MergeOutcome {
     pub pr: PullRequest,
     pub method: MergeMethod,
@@ -225,7 +226,7 @@ impl MergeOutcome {
 }
 
 /// Why a merge did not happen. Nothing was changed on GitHub, the task or the worktree.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MergeError {
     Refused(MergeRefusal),
     /// The local branch is gone.
@@ -269,6 +270,17 @@ impl MergeError {
 /// `--admin`, `--auto` or `--delete-branch`: GitHub's protections apply, and the local branch
 /// is cleanup's to delete under its own tip check.
 pub fn merge_row(
+    host: &mut impl DispatchHost,
+    row: &MergeRow,
+    method: MergeMethod,
+) -> Result<MergeOutcome, MergeError> {
+    host.router()
+        .on(row.record.env.as_ref(), host, HostKind::of(row.record.host))
+        .merge_pr(row, method)
+}
+
+/// [`merge_row`] for a dispatch on this machine.
+pub(super) fn merge_here(
     host: &mut impl DispatchHost,
     row: &MergeRow,
     method: MergeMethod,
@@ -341,7 +353,7 @@ fn remote_branch_after_merge(
 }
 
 /// A cleanup card's PR lookup, with the branch tip it was compared against.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PrProbeResult {
     pub lookup: PrLookup,
     pub tip: Option<String>,
@@ -384,8 +396,19 @@ impl PrProbe {
     }
 }
 
-/// Look up the PR and the branch tip, for a cleanup card.
-pub fn probe(host: &mut impl DispatchHost, project: &Path, branch: &str) -> PrProbeResult {
+/// Look up the PR and the branch tip of the dispatch `record`, for a cleanup card.
+pub fn probe(host: &mut impl DispatchHost, project: &Path, record: &Dispatch) -> PrProbeResult {
+    host.router()
+        .on(record.env.as_ref(), host, HostKind::of(record.host))
+        .probe_pr(project, record)
+}
+
+/// [`probe`] for a branch on this machine.
+pub(super) fn probe_here(
+    host: &mut impl DispatchHost,
+    project: &Path,
+    branch: &str,
+) -> PrProbeResult {
     PrProbeResult {
         lookup: host.pull_request(project, branch),
         tip: host.branch_tip(project, branch).ok().flatten(),

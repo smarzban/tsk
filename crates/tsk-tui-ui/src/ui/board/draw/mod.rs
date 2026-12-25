@@ -331,8 +331,8 @@ impl OverlayPayloads {
             return Some(block_card_overlay(model, card));
         }
         if let Some(prompt) = model.dispatch_prompt() {
-            return Some(dispatch_overlay(prompt, |project| {
-                model.default_branch_name(project)
+            return Some(dispatch_overlay(prompt, |launch| {
+                model.default_branch_of(launch)
             }));
         }
         if let Some(prompt) = model.launch_card() {

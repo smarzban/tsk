@@ -6,7 +6,9 @@ use uuid::Uuid;
 
 use crate::domain::{AgentHost, Dispatch, DomainState, TaskScope};
 
-use super::super::{pr, rex, route::owned_elsewhere, DispatchHost, HostKind, HostPlatform};
+use super::super::{
+    check::checkout_there, pr, rex, route::owned_elsewhere, DispatchHost, HostKind, HostPlatform,
+};
 use super::{
     removal::{
         partly_removed, refuse_new_work, remove_marked_worktree, remove_windows_worktree,
@@ -51,9 +53,16 @@ pub fn cleanup_plan(
     if record.cleaned {
         return Err(CleanupError::AlreadyCleaned);
     }
-    let project = match &task.scope {
-        TaskScope::Project { path } => PathBuf::from(path),
-        TaskScope::Global => return Err(CleanupError::NotDispatched),
+    if task.scope == TaskScope::Global {
+        return Err(CleanupError::NotDispatched);
+    }
+    // Where the dispatch ran, wherever the task was sent since.
+    let project = match (&record.env, &task.scope) {
+        (Some(env), scope) => checkout_there(state, scope, env).map_err(CleanupError::Host)?,
+        (None, scope) => state
+            .checkout_for(scope, None)
+            .map(PathBuf::from)
+            .ok_or(CleanupError::WorktreeMismatch)?,
     };
     Ok(CleanupPlanRow {
         task_id: id,
@@ -68,6 +77,17 @@ pub fn cleanup_plan(
 /// Inspect one planned dispatch for its cleanup card: what [`inspect_cleanup_cached_with_host`]
 /// does after planning, from owned data, so it can run off the event loop.
 pub fn inspect_planned(
+    plan: &CleanupPlanRow,
+    host_kind: HostKind,
+    host: &mut impl DispatchHost,
+) -> Result<CleanupPreview, CleanupError> {
+    host.router()
+        .on(plan.record.env.as_ref(), host, host_kind)
+        .inspect_cleanup(plan)
+}
+
+/// [`inspect_planned`] for a dispatch on this machine.
+pub(in crate::dispatch) fn inspect_here(
     plan: &CleanupPlanRow,
     host_kind: HostKind,
     host: &mut impl DispatchHost,
@@ -128,13 +148,26 @@ pub fn clean_with_host(
 
 /// The host half of a cleanup: inspect, then remove the worktree and, when confirmed merged,
 /// the branch. Touches no domain state; the caller records the dispatch cleaned on success.
+///
+/// A machine that is out of reach fails it, so a dispatch there stays as it is.
 pub fn clean_planned_with_host(
     plan: &CleanupPlanRow,
     host_kind: HostKind,
     host: &mut impl DispatchHost,
 ) -> Result<CleanupResult, CleanupError> {
+    host.router()
+        .on(plan.record.env.as_ref(), host, host_kind)
+        .clean(plan)
+}
+
+/// [`clean_planned_with_host`] for a dispatch on this machine.
+pub(in crate::dispatch) fn clean_here(
+    plan: &CleanupPlanRow,
+    host_kind: HostKind,
+    host: &mut impl DispatchHost,
+) -> Result<CleanupResult, CleanupError> {
     let refs = plan.refs;
-    let preview = inspect_planned(plan, host_kind, host)?;
+    let preview = inspect_here(plan, host_kind, host)?;
     if preview.inspection.dirty {
         return Err(CleanupError::DirtyWorktree);
     }
@@ -189,7 +222,7 @@ pub fn clean_planned_with_host(
     } else {
         let workspace = if host_kind.is_hosted() && preview.inspection.workspace_exists {
             let (workspace, warning) =
-                close_orphaned_workspace(host, &preview.record.session, preview.number);
+                close_orphaned_workspace(host, &preview.record, preview.number);
             close_warning = warning;
             workspace
         } else {
@@ -256,10 +289,15 @@ pub fn untouched_workspace(
 /// it. A refused close keeps the workspace and says why; the cleanup converges anyway.
 pub fn close_orphaned_workspace(
     host: &mut impl DispatchHost,
-    workspace_id: &str,
+    record: &Dispatch,
     number: u64,
 ) -> (WorkspaceCleanup, Option<String>) {
-    match host.close_task_workspace(workspace_id, number) {
+    let workspace_id = &record.session;
+    let closed = host
+        .router()
+        .on(record.env.as_ref(), host, HostKind::of(record.host))
+        .close_workspace(record, number);
+    match closed {
         Ok(()) => (WorkspaceCleanup::Removed, None),
         Err(error) => (
             WorkspaceCleanup::Kept,

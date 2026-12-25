@@ -8,6 +8,7 @@ use crate::cli::add::has_c0_control;
 use crate::cli::common::{self, MultiTaskLookupError};
 use crate::cli::context::InvocationContext;
 use crate::cli::parser::TaskAddress;
+use crate::dispatch::exec::{BaseChecks, ExecutionRouter};
 use crate::domain::{
     block_text, Assignee, BlockField, BlockKind, BlockOn, DomainError, DomainState, EnvId,
     TaskScope,
@@ -175,12 +176,16 @@ pub fn run(
         after: fields.after,
         on: fields.on.zip(profiles),
     };
+    let mut bases = BaseChecks::through(ExecutionRouter::linked(&state_dir));
     let store = TaskStore::new(state_dir);
-    // Fetch before the lock; the transaction below refuses in its own order, from disk.
+    // Before the lock; the transaction below refuses in its own order, from what this finds.
     if let Some(Some(base)) = edit.base.as_ref() {
         if let Ok(state) = store.load() {
             if let Some(task) = common::find_task(&state, target) {
-                crate::git_base::refresh_task_base(&task.scope, base);
+                if let Ok(env) = resolve_env(&state, edit.env.as_ref()) {
+                    let env = env.as_ref().unwrap_or(&task.env);
+                    bases.prepare(&state, &task.scope, env.as_ref(), base);
+                }
             }
         }
     }
@@ -195,11 +200,12 @@ pub fn run(
                 thread: task.thread.clone(),
                 assignee: task.assigned(),
                 base: task.base.clone(),
+                env: task.env.clone(),
                 due: task.due.clone(),
                 after: task.after.clone(),
                 soft_deleted: task.soft_deleted,
             });
-            Ok(apply(state, found, &edit))
+            Ok(apply(state, found, &edit, &bases))
         })
         .map_err(EditError::Store)?
 }
@@ -228,6 +234,7 @@ struct Found {
     thread: Option<String>,
     assignee: Option<Assignee>,
     base: Option<String>,
+    env: Option<EnvId>,
     due: Option<String>,
     after: Vec<u64>,
     soft_deleted: bool,
@@ -237,6 +244,7 @@ fn apply(
     state: &mut DomainState,
     found: Option<Found>,
     fields: &Edit,
+    bases: &BaseChecks,
 ) -> (Result<EditResult, EditError>, bool) {
     let Some(found) = found else {
         return (Err(EditError::UnknownTask), false);
@@ -275,8 +283,13 @@ fn apply(
         .clone()
         .unwrap_or_else(|| found.thread.clone());
     let next_base = fields.base.clone().unwrap_or_else(|| found.base.clone());
+    let env = match resolve_env(state, fields.env.as_ref()) {
+        Ok(env) => env,
+        Err(error) => return (Err(error), false),
+    };
     if let Some(base) = fields.base.as_ref().and_then(|value| value.as_deref()) {
-        if let Err(error) = crate::git_base::validate_task_base(&found.scope, base, false) {
+        let env = env.as_ref().unwrap_or(&found.env);
+        if let Err(error) = bases.check(state, &found.scope, env.as_ref(), base) {
             return (Err(EditError::UnknownBase(error)), false);
         }
     }
@@ -289,10 +302,6 @@ fn apply(
             return (Err(after_error(error)), false);
         }
     }
-    let env = match resolve_env(state, fields.env.as_ref()) {
-        Ok(env) => env,
-        Err(error) => return (Err(error), false),
-    };
     let changed_env = env
         .as_ref()
         .is_some_and(|env| state.get(found.id).is_some_and(|task| task.env != *env));
@@ -470,16 +479,16 @@ pub fn run_many(
         .on
         .as_ref()
         .map(|_| AgentProfiles::load(&state_dir).unwrap_or_default());
+    let mut bases = BaseChecks::through(ExecutionRouter::linked(&state_dir));
     let store = TaskStore::new(state_dir);
-    // Fetch before the lock; the transaction below refuses in its own order, from disk.
+    // Before the lock; the transaction below refuses in its own order, from what this finds.
     if let Some(Some(base)) = fields.base.as_ref() {
         if let Ok(state) = store.load() {
-            let mut refreshed: Vec<TaskScope> = Vec::new();
-            for target in targets {
-                if let Some(task) = common::find_task(&state, *target) {
-                    if !refreshed.contains(&task.scope) {
-                        crate::git_base::refresh_task_base(&task.scope, base);
-                        refreshed.push(task.scope.clone());
+            if let Ok(env) = resolve_env(&state, fields.env.as_ref()) {
+                for target in targets {
+                    if let Some(task) = common::find_task(&state, *target) {
+                        let env = env.as_ref().unwrap_or(&task.env);
+                        bases.prepare(&state, &task.scope, env.as_ref(), base);
                     }
                 }
             }
@@ -493,6 +502,7 @@ pub fn run_many(
                 &assignee,
                 &fields,
                 profiles.as_ref(),
+                &bases,
             ))
         })
         .map_err(|error| (EditError::Store(error), first))?
@@ -506,6 +516,7 @@ fn apply_many(
     assignee: &Option<Option<Assignee>>,
     fields: &EditFields,
     profiles: Option<&AgentProfiles>,
+    bases: &BaseChecks,
 ) -> ManyOutcome {
     let tasks = match common::find_tasks_unique(state, targets) {
         Ok(tasks) => tasks,
@@ -535,7 +546,9 @@ fn apply_many(
     let mut on_changes = Vec::new();
     for (id, number, _, scope, target) in &found {
         if let Some(base) = fields.base.as_ref().and_then(|value| value.as_deref()) {
-            if let Err(error) = crate::git_base::validate_task_base(scope, base, false) {
+            let own = state.get(*id).and_then(|task| task.env.clone());
+            let env = env.as_ref().unwrap_or(&own);
+            if let Err(error) = bases.check(state, scope, env.as_ref(), base) {
                 return (Err((EditError::UnknownBase(error), *target)), false);
             }
         }

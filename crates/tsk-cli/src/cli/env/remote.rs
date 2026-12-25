@@ -10,12 +10,11 @@ use super::relay::board::BoardSide;
 use super::relay::RELAY;
 use super::{own_id, Board, EnvError, Linked};
 use crate::agents::EnvironmentSettings;
+use crate::dispatch::exec::connect_environment;
 use crate::domain::EnvId;
 use crate::environments::Primary;
 use crate::spool::Drained;
-use crate::transport::{
-    connect_command, ssh_command, CallError, ConnectError, Connection, Handler, Hello, RefuseAll,
-};
+use crate::transport::{CallError, Connection, Handler, RefuseAll};
 
 /// Asks for [`Capabilities`].
 pub(super) const CAPABILITIES: &str = "capabilities";
@@ -39,8 +38,6 @@ pub(super) const MIRROR: &str = "mirror";
 /// Answers at once: the link is alive.
 pub(super) const PING: &str = "ping";
 
-/// How long the other machine has to answer first, a slow ssh login included.
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 pub(super) const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 /// For an answer that reads many repositories, or sends a whole store.
 pub(super) const LONG_CALL_TIMEOUT: Duration = Duration::from_secs(120);
@@ -117,29 +114,12 @@ fn connect_serving(
     methods: &[&str],
     handler: impl Handler,
 ) -> Result<Connection, EnvError> {
-    let ssh = settings.ssh.as_deref().ok_or_else(|| {
-        EnvError::refused(
-            "not-configured",
-            format!("[env.{name}] in config.toml has no ssh; link it again"),
-        )
-    })?;
-    let mut command = ssh_command(ssh, settings.tsk.as_deref())
-        .map_err(|reason| EnvError::Config(format!("config.toml: [env.{name}] {reason}")))?;
-    let hello = Hello::new(own.clone(), methods);
-    connect_command(&mut command, &hello, expected, handler, CONNECT_TIMEOUT).map_err(|failure| {
-        match &failure.error {
-            ConnectError::Protocol { .. } => {
-                EnvError::refused("protocol-mismatch", failure.error.to_string())
-            }
-            ConnectError::WrongMachine { expected, found } => EnvError::refused(
-                "machine-mismatch",
-                format!(
-                    "{name} is machine {expected}, but {found} answered at {ssh}; to link that one, unlink {name} first or pick another name"
-                ),
-            ),
-            _ => EnvError::refused("unreachable", format!("{name}: {failure}")),
-        }
-    })
+    connect_environment(own, name, settings, expected, methods, handler).map_err(
+        |error| match error.code {
+            "agent-config" => EnvError::Config(error.message),
+            code => EnvError::refused(code, error.message),
+        },
+    )
 }
 
 /// Connect to an environment the board already knows, and only to that very machine.

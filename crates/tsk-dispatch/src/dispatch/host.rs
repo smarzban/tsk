@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
-use crate::domain::AgentHost;
+use crate::domain::{AgentHost, Dispatch};
 
 use serde_json::Value;
 
@@ -91,6 +91,23 @@ impl HostKind {
             Self::Herdr => Some(AgentHost::Herdr),
             Self::Rex => Some(AgentHost::Rex),
             Self::Standalone => None,
+        }
+    }
+
+    /// Inside `host`.
+    pub fn of(host: AgentHost) -> Self {
+        match host {
+            AgentHost::Herdr => Self::Herdr,
+            AgentHost::Rex => Self::Rex,
+        }
+    }
+
+    /// The host that answers for the dispatch `record`: this one, or on another machine always
+    /// the one the dispatch runs in, whatever this process runs inside.
+    pub fn for_record(self, record: &Dispatch) -> Self {
+        match &record.env {
+            Some(_) => Self::of(record.host),
+            None => self,
         }
     }
 

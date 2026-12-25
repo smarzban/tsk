@@ -1,7 +1,8 @@
 //! Branch-only dispatch bases, resolved in the task repository, never the caller's checkout.
+use serde::{Deserialize, Serialize};
 use std::path::Path;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResolvedBase {
     pub reference: String,
     /// Exact branch namespace, independent of later remote configuration changes.

@@ -340,7 +340,13 @@ fn measure_herdr_reply_delivery() {
         let mut host = SystemDispatchHost::in_state_dir(bench.root.join("state"));
         bench.reset();
         let started = Instant::now();
-        let (route, check) = start_route_checked(&task, "you", HostKind::Herdr, &mut host);
+        let (route, check) = start_route_checked(
+            &DomainState::default(),
+            &task,
+            "you",
+            HostKind::Herdr,
+            &mut host,
+        );
         assert_eq!(route, StartRoute::Plain);
         let delivery = deliver_reply(&task, &check, "unblocked", Some("yes"), &mut host);
         assert_eq!(delivery, Some(Delivery::Sent));
@@ -369,7 +375,13 @@ fn measure_rex_reply_delivery() {
     let task = state.get(ids[0]).expect("task").clone();
     bench.reset();
     let started = Instant::now();
-    let (route, check) = start_route_checked(&task, "you", HostKind::Rex, &mut host);
+    let (route, check) = start_route_checked(
+        &DomainState::default(),
+        &task,
+        "you",
+        HostKind::Rex,
+        &mut host,
+    );
     assert_eq!(route, StartRoute::Plain);
     let delivery = deliver_reply(&task, &check, "unblocked", Some("yes"), &mut host);
     assert_eq!(delivery, Some(Delivery::Sent));
