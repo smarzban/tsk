@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use uuid::Uuid;
 
 use crate::cli::common;
+use crate::cli::context::InvocationContext;
 use crate::cli::parser::TaskAddress;
 use crate::domain::{CheckState, DomainError, DomainState};
 
@@ -58,10 +59,11 @@ pub fn run(
     task_address: TaskAddress,
     action: ChecksAction,
     state_dir: Option<PathBuf>,
+    context: &InvocationContext,
 ) -> Result<ChecksResult, ChecksError> {
-    let store = common::open_store(state_dir);
-    store
-        .locked_transition_if_changed(|domain| {
+    let store = context.store(state_dir);
+    context
+        .transition(&store, |domain| {
             let task_id = common::find_task_id(domain, task_address);
             let outcome = task_id.map_or(Err(ChecksError::UnknownTask), |task_id| {
                 apply(domain, task_id, action.clone())

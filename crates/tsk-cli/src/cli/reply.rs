@@ -6,9 +6,10 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 use crate::cli::common;
+use crate::cli::context::InvocationContext;
 use crate::cli::parser::TaskAddress;
 use crate::dispatch::{self, Delivery, DispatchHost, HostKind, StartRoute};
-use crate::domain::{actor_from_env, BlockKey, DomainError, DomainState, Task, OWNER};
+use crate::domain::{BlockKey, DomainError, DomainState, Task, OWNER};
 use crate::store::TaskStore;
 
 /// A stored reply.
@@ -98,14 +99,16 @@ pub fn run_send(
     target: TaskAddress,
     text: &str,
     state_dir: Option<PathBuf>,
+    context: &InvocationContext,
 ) -> Result<(ReplyResult, SendOutcome), ReplyError> {
-    let (state_dir, mut host) = crate::cli::dispatch::system_host(state_dir);
+    let state_dir = context.state_dir(state_dir);
+    let (state_dir, mut host) = crate::cli::dispatch::system_host(Some(state_dir));
     run_send_with_host(
         target,
         text,
         Some(state_dir),
-        &actor_from_env(),
-        dispatch::HostKind::detect(),
+        &context.actor,
+        context.host_kind(),
         &mut host,
     )
 }
@@ -119,7 +122,7 @@ pub fn run_send_with_host(
     host: &mut impl DispatchHost,
 ) -> Result<(ReplyResult, SendOutcome), ReplyError> {
     let store = common::open_store(state_dir);
-    let (result, task) = store_reply(&store, target, text, by)?;
+    let (result, task) = store_reply(&store, target, text, &InvocationContext::of(by))?;
     let outcome = send(&task, text, &result.by, host_kind, host);
     if matches!(outcome, SendOutcome::Sent { .. }) {
         // Best effort on purpose: if this fails, the record's close sends the reply once
@@ -168,24 +171,16 @@ fn send(
     }
 }
 
-/// Add a reply to the task's open block. The author is the dispatched agent named by
-/// `TSK_AGENT`, or `you`. Not idempotent: each run adds a reply.
+/// Add a reply to the task's open block, by whoever the context says. Not idempotent: each run
+/// adds a reply.
 pub fn run(
     target: TaskAddress,
     text: &str,
     state_dir: Option<PathBuf>,
+    context: &InvocationContext,
 ) -> Result<ReplyResult, ReplyError> {
-    run_as(target, text, state_dir, &actor_from_env())
-}
-
-fn run_as(
-    target: TaskAddress,
-    text: &str,
-    state_dir: Option<PathBuf>,
-    by: &str,
-) -> Result<ReplyResult, ReplyError> {
-    let store = common::open_store(state_dir);
-    store_reply(&store, target, text, by).map(|(result, _)| result)
+    let store = context.store(state_dir);
+    store_reply(&store, target, text, context).map(|(result, _)| result)
 }
 
 /// Store one reply and return the task as that transition saved it, so `--send` reads the
@@ -194,14 +189,14 @@ fn store_reply(
     store: &TaskStore,
     target: TaskAddress,
     text: &str,
-    by: &str,
+    context: &InvocationContext,
 ) -> Result<(ReplyResult, Arc<Task>), ReplyError> {
-    store
-        .locked_transition_if_changed(|state: &mut DomainState| {
+    context
+        .transition(store, |state: &mut DomainState| {
             let found = common::find_task(state, target)
                 .map(|task| (task.id, task.number, task.title.clone(), task.soft_deleted));
             let id = found.as_ref().map(|found| found.0);
-            let (result, changed) = apply(state, found, text, by);
+            let (result, changed) = apply(state, found, text, &context.actor);
             let result = result.and_then(|result| {
                 let task = id
                     .and_then(|id| common::task_arc(state, id))

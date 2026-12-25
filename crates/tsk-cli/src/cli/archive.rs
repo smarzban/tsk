@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 
 use crate::cli::common::{self, MultiTaskLookupError};
+use crate::cli::context::InvocationContext;
 use crate::cli::parser::TaskAddress;
 use crate::domain::{DomainError, DomainState};
 
@@ -51,8 +52,9 @@ pub fn run_project(
     name: String,
     archive: bool,
     state_dir: Option<PathBuf>,
+    context: &InvocationContext,
 ) -> Result<ProjectResult, ArchiveCliError> {
-    let store = common::open_store(state_dir);
+    let store = context.store(state_dir);
     store
         .locked_transition_if_changed(|domain: &mut DomainState| {
             // Project verbs keep the old permissive path contract so outside-Git invocation
@@ -61,7 +63,7 @@ pub fn run_project(
             let resolved = match crate::scope::resolve_permissive_project_path(
                 &name,
                 domain,
-                Some(&crate::context::snapshot_from_env()),
+                Some(&context.snapshot()),
             ) {
                 Ok(resolved) => resolved,
                 Err(error) => {
@@ -136,14 +138,15 @@ pub fn run_project_title(
     name: String,
     title: Option<String>,
     state_dir: Option<PathBuf>,
+    context: &InvocationContext,
 ) -> Result<ProjectTitleResult, ProjectTitleError> {
-    let store = common::open_store(state_dir);
+    let store = context.store(state_dir);
     store
         .locked_transition_if_changed(|domain: &mut DomainState| {
             let resolved = match crate::scope::resolve_permissive_project_path(
                 &name,
                 domain,
-                Some(&crate::context::snapshot_from_env()),
+                Some(&context.snapshot()),
             ) {
                 Ok(resolved) => resolved,
                 Err(error) => {
@@ -225,9 +228,10 @@ pub fn link_project(
     env: &str,
     path: &str,
     state_dir: Option<PathBuf>,
+    context: &InvocationContext,
 ) -> Result<ProjectCheckout, ProjectCheckoutError> {
-    checkout_transition(env, path, state_dir, |domain, env| {
-        let snapshot = crate::context::snapshot_from_env();
+    checkout_transition(env, path, state_dir, context, |domain, env| {
+        let snapshot = context.snapshot();
         let project =
             crate::scope::resolve_project_path(name, domain, Some(&snapshot)).map_err(|error| {
                 ProjectCheckoutError::refused("unknown-project", error.message(name))
@@ -256,6 +260,7 @@ pub fn add_remote_project(
     env: &str,
     path: &str,
     state_dir: Option<PathBuf>,
+    context: &InvocationContext,
 ) -> Result<ProjectCheckout, ProjectCheckoutError> {
     if crate::domain::normalize_project_title(title).is_none() {
         return Err(ProjectCheckoutError::refused(
@@ -263,7 +268,7 @@ pub fn add_remote_project(
             "the project title is empty",
         ));
     }
-    checkout_transition(env, path, state_dir, |domain, env| {
+    checkout_transition(env, path, state_dir, context, |domain, env| {
         domain
             .register_remote_project(env, path, title)
             .map_err(ProjectCheckoutError::of)
@@ -276,12 +281,14 @@ fn checkout_transition(
     env: &str,
     path: &str,
     state_dir: Option<PathBuf>,
+    context: &InvocationContext,
     change: impl FnOnce(
         &mut DomainState,
         &crate::domain::EnvId,
     ) -> Result<(String, bool), ProjectCheckoutError>,
 ) -> Result<ProjectCheckout, ProjectCheckoutError> {
-    common::open_store(state_dir)
+    context
+        .store(state_dir)
         .locked_transition_if_changed(|domain| {
             let Some(id) = common::find_environment(domain, env) else {
                 let reason = common::unknown_environment(env);
@@ -312,8 +319,9 @@ pub fn run_task(
     target: TaskAddress,
     archive: bool,
     state_dir: Option<PathBuf>,
+    context: &InvocationContext,
 ) -> Result<ArchiveResult, ArchiveCliError> {
-    let store = common::open_store(state_dir);
+    let store = context.store(state_dir);
     let display = target.display();
     store
         .locked_transition_if_changed(|state: &mut DomainState| {
@@ -385,8 +393,9 @@ pub fn run_tasks(
     targets: &[TaskAddress],
     archive: bool,
     state_dir: Option<PathBuf>,
+    context: &InvocationContext,
 ) -> Result<Vec<ArchiveResult>, ArchiveCliError> {
-    let store = common::open_store(state_dir);
+    let store = context.store(state_dir);
     store
         .locked_transition_if_changed(|state: &mut DomainState| {
             let tasks = match common::find_tasks_unique(state, targets) {

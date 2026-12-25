@@ -6,8 +6,8 @@ use uuid::Uuid;
 
 use crate::agents::AgentProfiles;
 use crate::cli::common;
+use crate::cli::context::InvocationContext;
 use crate::cli::parser::FlagAdd;
-use crate::context::snapshot_from_env;
 use crate::domain::{
     normalize_thread, thread_refusal_message, Assignee, DomainState, HumanStatus, ProvenanceOrigin,
     TaskScope,
@@ -199,7 +199,7 @@ pub enum FlagAddResult {
 }
 
 /// Create one headless task, or report a non-soft-deleted match without changing it.
-pub fn run(input: FlagAdd) -> Result<FlagAddResult, AddError> {
+pub fn run(input: FlagAdd, context: &InvocationContext) -> Result<FlagAddResult, AddError> {
     let title = input.title.ok_or(AddError::EmptyTitle)?;
     // AC-21 rejects any C0 control, including one that end trimming would remove.
     if has_c0_control(&title) {
@@ -229,7 +229,7 @@ pub fn run(input: FlagAdd) -> Result<FlagAddResult, AddError> {
     let after = input.after;
     let status = input.status.unwrap_or(HumanStatus::Open);
 
-    let state_dir = common::state_dir_or_default(input.state_dir);
+    let state_dir = context.state_dir(input.state_dir);
     // The name rule: you, an agent profile, or any other name for a person. Broken profiles
     // refuse rather than guess, so a profile's name never becomes a person by accident.
     let assignee = match input.assignee.as_deref() {
@@ -239,7 +239,7 @@ pub fn run(input: FlagAdd) -> Result<FlagAddResult, AddError> {
         None => None,
     };
     let store = TaskStore::new(state_dir);
-    let snapshot = snapshot_from_env();
+    let snapshot = context.snapshot();
     let project = input.project;
     let global = input.global;
     let notes = input.notes.filter(|notes| !notes.trim().is_empty());
@@ -370,6 +370,7 @@ pub fn run(input: FlagAdd) -> Result<FlagAddResult, AddError> {
 pub fn run_plan(
     values: Vec<Value>,
     state_dir: Option<std::path::PathBuf>,
+    context: &InvocationContext,
 ) -> Result<PlanResult, AddError> {
     let mut valid = Vec::new();
     let mut failed = Vec::new();
@@ -423,14 +424,14 @@ pub fn run_plan(
         });
     }
 
-    let state_dir = common::state_dir_or_default(state_dir);
+    let state_dir = context.state_dir(state_dir);
     let profiles = if valid.iter().any(|item| item.assignee.is_some()) {
         AgentProfiles::load(&state_dir).map_err(|error| AddError::AgentConfig(error.to_string()))?
     } else {
         AgentProfiles::default()
     };
     let store = TaskStore::new(state_dir);
-    let snapshot = snapshot_from_env();
+    let snapshot = context.snapshot();
     // Fetch each distinct base before the lock; the transaction below refuses in its own
     // order, from disk.
     if valid.iter().any(|item| item.base.is_some()) {
@@ -1138,6 +1139,11 @@ mod tests {
             help: false,
             compact: false,
         };
-        assert_eq!(run(input).unwrap_err().code(), "invalid-title");
+        assert_eq!(
+            run(input, &crate::cli::context::InvocationContext::of("you"))
+                .unwrap_err()
+                .code(),
+            "invalid-title"
+        );
     }
 }

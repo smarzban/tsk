@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use crate::agents::AgentProfiles;
 use crate::cli::common;
+use crate::cli::context::InvocationContext;
 use crate::cli::parser::TaskAddress;
 use crate::dispatch::{
     self, DispatchError, DispatchHost, DispatchResult, HostKind, PromptPreview, SystemDispatchHost,
@@ -15,14 +16,15 @@ pub fn run(
     again: bool,
     base_override: Option<String>,
     state_dir: Option<PathBuf>,
+    context: &InvocationContext,
 ) -> Result<DispatchResult, DispatchError> {
     dispatch::ensure_platform_supported()?;
-    let (state_dir, mut host) = system_host(state_dir);
+    let (state_dir, mut host) = system_host(Some(context.state_dir(state_dir)));
     let result = run_with_host_base(
         target,
         again,
         Some(state_dir),
-        dispatch::HostKind::detect(),
+        context.host_kind(),
         base_override.as_deref(),
         &mut host,
     )?;
@@ -38,8 +40,9 @@ pub fn show_prompt(
     target: TaskAddress,
     base_override: Option<&str>,
     state_dir: Option<PathBuf>,
+    context: &InvocationContext,
 ) -> Result<PromptPreview, DispatchError> {
-    let state_dir = common::state_dir_or_default(state_dir);
+    let state_dir = context.state_dir(state_dir);
     let state = TaskStore::new(&state_dir)
         .load()
         .map_err(|error| DispatchError::Store(error.to_string()))?;

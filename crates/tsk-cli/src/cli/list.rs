@@ -5,17 +5,15 @@ use std::path::PathBuf;
 use serde::Serialize;
 use uuid::Uuid;
 
+use crate::cli::context::InvocationContext;
 use crate::cli::parser::{parse_task_address, TaskAddress};
 use crate::cli::{args, common};
-use crate::context::snapshot_from_env;
 use crate::domain::{
     normalize_thread, thread_refusal_message, DomainState, EnvId, HumanStatus, TaskScope,
 };
 use crate::queue::{arrange_rows, GroupBy, SortBy, ThreadFilter};
-use crate::scope::{
-    resolve_permissive_project_path, ArchivedProjects, PathIdentityCache, ProjectNames,
-};
-use crate::store::TaskStore;
+use crate::scope::{ArchivedProjects, PathIdentityCache, ProjectNames};
+use crate::store::{TaskStore, TrashLine};
 
 /// Parsed `list` input.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -961,11 +959,9 @@ fn parse_sort(value: &str) -> Result<SortBy, String> {
 
 /// Load tasks in the requested scope and view, ordered by their displayed status groups: one
 /// result for a listing, or one per addressed task, in the order given.
-pub fn run(input: ListInput) -> Result<Vec<ListResult>, ListError> {
-    let store = common::open_store(input.state_dir.clone());
-    let domain = store
-        .load()
-        .map_err(|error| ListError::Store(error.to_string()))?;
+pub fn run(input: ListInput, context: &InvocationContext) -> Result<Vec<ListResult>, ListError> {
+    let store = context.store(input.state_dir.clone());
+    let domain = context.load(&store).map_err(ListError::Store)?;
     // Read-only from here: every row's `after` and `before` lookups share one index.
     domain.index();
     if !input.tasks.is_empty() {
@@ -982,8 +978,9 @@ pub fn run(input: ListInput) -> Result<Vec<ListResult>, ListError> {
             })
             .collect();
     }
-    let scope = resolve_scope(&input, &domain)?;
-    listing(&input, scope.as_ref(), &store, &domain).map(|result| vec![result])
+    let scope = resolve_scope(&input, &domain, context)?;
+    let trash = || context.load_trash(&store);
+    listing(&input, scope.as_ref(), &trash, &domain).map(|result| vec![result])
 }
 
 /// The tasks a parsed list input matches in `domain`, in listed order, each with its row:
@@ -1008,7 +1005,8 @@ pub(crate) fn matching_rows<'a>(
             .map(|task| (task, row_for(task, domain, &names)))
             .collect());
     }
-    Ok(listing(input, scope, store, domain)?
+    let trash = || store.load_trash().map_err(|error| error.to_string());
+    Ok(listing(input, scope, &trash, domain)?
         .rows
         .into_iter()
         .filter_map(|row| domain.get(row.id).map(|task| (task, row)))
@@ -1020,15 +1018,17 @@ pub(crate) fn matching_rows<'a>(
 pub(crate) fn resolve_scope(
     input: &ListInput,
     domain: &DomainState,
+    context: &InvocationContext,
 ) -> Result<Option<TaskScope>, ListError> {
     Ok(match (input.all, input.project.as_deref()) {
         (true, _) => None,
         (false, Some(project)) => Some(TaskScope::Project {
-            path: resolve_permissive_project_path(project, domain, Some(&snapshot_from_env()))
+            path: context
+                .project(project, domain)
                 .map_err(|error| ListError::UnknownProject(error.message(project)))?,
         }),
         (false, None) if input.global => Some(TaskScope::Global),
-        (false, None) => Some(snapshot_from_env().default_scope),
+        (false, None) => Some(context.default_scope(domain)),
     })
 }
 
@@ -1066,7 +1066,7 @@ fn direct_result(
 fn listing(
     input: &ListInput,
     scope: Option<&TaskScope>,
-    store: &TaskStore,
+    trash: &dyn Fn() -> Result<Vec<TrashLine>, String>,
     domain: &DomainState,
 ) -> Result<ListResult, ListError> {
     let view = if input.deleted {
@@ -1091,7 +1091,7 @@ fn listing(
     };
     if view == ListView::Deleted {
         let mut result = deleted_rows(
-            store,
+            trash().map_err(ListError::Store)?,
             domain,
             scope,
             &thread_filter,
@@ -1236,7 +1236,7 @@ fn paginate(rows: &mut Vec<ListRow>, offset: Option<usize>, limit: Option<usize>
 /// in both places.
 #[allow(clippy::too_many_arguments)]
 fn deleted_rows(
-    store: &TaskStore,
+    trash: Vec<TrashLine>,
     domain: &crate::domain::DomainState,
     scope: Option<&TaskScope>,
     thread_filter: &ThreadFilter,
@@ -1245,9 +1245,6 @@ fn deleted_rows(
     include_scope: bool,
     filters: &RowFilters<'_>,
 ) -> Result<ListResult, ListError> {
-    let trash = store
-        .load_trash()
-        .map_err(|error| ListError::Store(error.to_string()))?;
     let identities = PathIdentityCache::default();
     let titles = domain.project_titles();
     let names = ProjectNames::new(&titles);
@@ -1507,7 +1504,7 @@ mod tests {
             let mut input = parse(&args).expect("parse");
             input.state_dir = Some(state.clone());
             let before = crate::scope::disk_lookups();
-            let listed = run(input).expect("list");
+            let listed = run(input, &InvocationContext::of("you")).expect("list");
             let lookups = crate::scope::disk_lookups() - before;
             assert_eq!(listed[0].rows.len(), rows, "{view:?}");
             // Four projects, each asked for at most once by the archived check and the titles.

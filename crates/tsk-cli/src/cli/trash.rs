@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use crate::cli::common;
+use crate::cli::context::InvocationContext;
 use crate::cli::parser::TaskAddress;
 use crate::store::{TrashError, TrashTarget};
 
@@ -31,8 +31,9 @@ pub enum TrashCliError {
 pub fn run_restore(
     target: TaskAddress,
     state_dir: Option<PathBuf>,
+    context: &InvocationContext,
 ) -> Result<TrashRestoreResult, TrashCliError> {
-    let store = common::open_store(state_dir);
+    let store = context.store(state_dir);
     let (target, display) = match target {
         TaskAddress::Number(number) => (TrashTarget::Number(number), format!("T{number}")),
         TaskAddress::Id(id) => (TrashTarget::Id(id), id.to_string()),

@@ -5,8 +5,9 @@ use std::path::PathBuf;
 use uuid::Uuid;
 
 use crate::cli::common;
+use crate::cli::context::InvocationContext;
 use crate::cli::parser::TaskAddress;
-use crate::domain::{current_actor, Artifact, ArtifactDraft, ArtifactError, DomainError};
+use crate::domain::{Artifact, ArtifactError, DomainError};
 use crate::domain::{DomainState, Task};
 
 /// The `artifacts` action parsed from argv.
@@ -81,19 +82,18 @@ pub fn run(
     address: TaskAddress,
     action: ArtifactsAction,
     state_dir: Option<PathBuf>,
+    context: &InvocationContext,
 ) -> Result<ArtifactsDone, ArtifactsError> {
-    let store = common::open_store(state_dir);
+    let store = context.store(state_dir);
     if action == ArtifactsAction::List {
-        let state = store
-            .load()
-            .map_err(|error| ArtifactsError::Store(error.to_string()))?;
+        let state = context.load(&store).map_err(ArtifactsError::Store)?;
         let task = live_task(&state, address)?;
         let artifacts = task.artifacts.clone();
         return Ok(done(task, ArtifactsResult::Listed(artifacts)));
     }
-    store
-        .locked_transition_if_changed(|domain| {
-            let outcome = apply(domain, address, &action);
+    context
+        .transition(&store, |domain| {
+            let outcome = apply(domain, address, &action, context);
             let changed = outcome.as_ref().is_ok_and(|done| {
                 !matches!(
                     done.result,
@@ -129,24 +129,26 @@ fn apply(
     domain: &mut DomainState,
     address: TaskAddress,
     action: &ArtifactsAction,
+    context: &InvocationContext,
 ) -> Result<ArtifactsDone, ArtifactsError> {
     let id: Uuid = live_task(domain, address)?.id;
-    let by = current_actor();
+    let by = &context.actor;
     let result = match action {
         ArtifactsAction::List => {
             ArtifactsResult::Listed(live_task(domain, address)?.artifacts.clone())
         }
         ArtifactsAction::Add { target, label } => {
-            let draft = ArtifactDraft::from_input(target, label.as_deref())
+            let draft = context
+                .artifact(target, label.as_deref())
                 .map_err(ArtifactsError::Artifact)?;
             let before = live_task(domain, address)?.artifacts.len();
             let changed = domain
-                .add_artifact(id, target, label.as_deref(), 0, &by)
+                .add_artifact_draft(id, draft.clone(), 0, by)
                 .map_err(map_domain_error)?;
             let artifacts = &live_task(domain, address)?.artifacts;
             let index = artifacts
                 .iter()
-                .position(|artifact| artifact.refers_to(draft.target(), None))
+                .position(|artifact| artifact.refers_to(draft.target(), draft.env()))
                 .expect("the target is attached");
             ArtifactsResult::Added {
                 position: index + 1,
@@ -161,7 +163,7 @@ fn apply(
         ArtifactsAction::Remove { position } => ArtifactsResult::Removed {
             position: *position,
             artifact: domain
-                .remove_artifact(id, *position, &by)
+                .remove_artifact(id, *position, by)
                 .map_err(map_domain_error)?,
         },
     };
