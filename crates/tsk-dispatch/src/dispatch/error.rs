@@ -68,8 +68,16 @@ pub enum DispatchError {
     AlreadyLaunching,
     /// A relaunch of a dispatch another host owns: only that host can relaunch it.
     OtherHost(AgentHost),
-    /// The task runs on the environment of this name, where nothing is launched yet.
+    /// The task runs on another machine, which this board has no way to: it is not linked, not
+    /// in `config.toml`, or has no checkout of the project. The text names it and says which.
     OtherEnvironment(String),
+    /// The machine the task runs on is out of reach. What it did before is unknown.
+    Unreachable(String),
+    /// The machine the task runs on refused, by its own code and in its own words.
+    Elsewhere {
+        code: &'static str,
+        message: String,
+    },
     UnknownAgent(String),
     UnknownBase(String),
     /// No base was given and the repository's default branch (`origin/HEAD`) is unresolved.
@@ -96,6 +104,8 @@ impl DispatchError {
             Self::AlreadyDispatched(_) | Self::AlreadyLaunching => "already-dispatched",
             Self::OtherHost(_) => "other-host",
             Self::OtherEnvironment(_) => "other-environment",
+            Self::Unreachable(_) => "unreachable",
+            Self::Elsewhere { code, .. } => code,
             Self::UnknownAgent(_) => "unknown-agent",
             Self::UnknownBase(_) => "unknown-base",
             Self::NoDefaultBase(_) => "no-default-base",
@@ -114,6 +124,12 @@ impl DispatchError {
             Self::AgentConfig(reason) => Self::AgentConfig(note(reason)),
             Self::Host(reason) => Self::Host(note(reason)),
             Self::Store(reason) => Self::Store(note(reason)),
+            Self::OtherEnvironment(reason) => Self::OtherEnvironment(note(reason)),
+            Self::Unreachable(reason) => Self::Unreachable(note(reason)),
+            Self::Elsewhere { code, message } => Self::Elsewhere {
+                code,
+                message: note(message),
+            },
             other => Self::Host(note(other.to_string())),
         }
     }
@@ -154,10 +170,6 @@ impl std::fmt::Display for DispatchError {
                 "already being dispatched, wait for that launch to finish"
             ),
             Self::OtherHost(host) => write!(formatter, "{}", other_host(*host, "relaunch it")),
-            Self::OtherEnvironment(name) => write!(
-                formatter,
-                "the task runs on {name}, and tsk cannot launch agents there yet"
-            ),
             Self::UnknownAgent(name) => write!(formatter, "unknown agent {name}"),
             Self::UnknownBase(reason)
             | Self::NoDefaultBase(reason)
@@ -165,6 +177,11 @@ impl std::fmt::Display for DispatchError {
             | Self::UnsafeStateDir(reason)
             | Self::AgentConfig(reason)
             | Self::Host(reason)
+            | Self::OtherEnvironment(reason)
+            | Self::Unreachable(reason)
+            | Self::Elsewhere {
+                message: reason, ..
+            }
             | Self::Store(reason) => {
                 write!(formatter, "{reason}")
             }

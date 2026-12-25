@@ -59,6 +59,8 @@ impl World {
             .current_dir(&home)
             .env("HOME", &home)
             .env("USERPROFILE", &home)
+            // The other machine's tsk inherits it: a loaded runner is slow with git there too.
+            .env(tsk_tui::git_base::STRETCH_DEADLINES_ENV, "1")
             .env("TSK_STATE_DIR", self.state(machine));
         command
     }
@@ -239,6 +241,15 @@ read -r hello
         }
     }
 
+    /// The `git` on this process's `PATH`, wherever a package manager put it.
+    pub(crate) fn git() -> PathBuf {
+        let path = std::env::var_os("PATH").expect("PATH");
+        std::env::split_paths(&path)
+            .map(|directory| directory.join("git"))
+            .find(|git| git.is_file())
+            .expect("git is on PATH")
+    }
+
     impl World {
         /// A world whose `ssh <machine>` reaches a directory of that name, when it exists. `tsk`
         /// there is on the login `PATH`.
@@ -248,6 +259,10 @@ read -r hello
             std::fs::create_dir_all(&bin).expect("bin");
             std::fs::create_dir_all(&remote_bin).expect("remote bin");
             std::os::unix::fs::symlink(TSK, remote_bin.join("tsk")).expect("tsk there");
+            let git = format!("#!/bin/sh\nexec '{}' \"$@\"\n", git().display());
+            for bin in [&bin, &remote_bin] {
+                crate::stub::write_stub(&bin.join("git"), &git, 0o755);
+            }
             let script = format!(
                 r#"#!/bin/sh
 root='{root}'
@@ -255,7 +270,7 @@ for word in "$@"; do printf '%s\n' "$word"; done >"$root/ssh-words"
 while [ "$1" != -- ]; do shift; done
 machine=$2
 shift 2
-if [ ! -d "$root/$machine" ]; then
+if [ ! -d "$root/$machine" ] || [ -e "$root/$machine-is-off" ]; then
   echo "ssh: Could not resolve hostname $machine" >&2
   exit 255
 fi
@@ -264,7 +279,15 @@ export PATH="$root/remote-bin:/usr/bin:/bin"
 mkdir -p "$HOME"
 cd "$HOME"
 if [ -f .profile ]; then . ./.profile; fi
-exec /bin/sh -c "exec $*"
+if [ ! -e "$root/$machine/pipes" ]; then exec /bin/sh -c "exec $*"; fi
+# A test may cut the link with both ends alive: it ends the two processes named in `pipes`.
+line="$root/$machine/line-$$"
+mkfifo "$line-in" "$line-out"
+exec 3<&0
+{{ /bin/sh -c "exec $*"; echo >"$line-over"; }} <"$line-in" >"$line-out" 2>/dev/null 3<&- &
+cat <&3 >"$line-in" 2>/dev/null &
+echo $! $$ >"$root/$machine/pipes"
+exec cat <"$line-out" 3<&-
 "#,
                 root = world.0.display()
             );
@@ -382,7 +405,7 @@ exec /bin/sh -c "exec $*"
         }
 
         /// A git repository on `machine` with this origin.
-        fn repository(&self, machine: &str, name: &str, origin: &str) -> String {
+        pub(crate) fn repository(&self, machine: &str, name: &str, origin: &str) -> String {
             let path = self.0.join(machine).join("code").join(name);
             std::fs::create_dir_all(&path).expect("repository");
             for args in [
@@ -832,7 +855,7 @@ done | tsk "$@"
         let base = ["add", "-t", "x", "-p", "Tools", "--base", "main"];
         assert!(world
             .refused(&base, "unknown-base")
-            .contains("another machine"));
+            .contains("unknown base branch main"));
 
         let numbers = |args: &[&str]| -> Vec<u64> {
             let rows = world.json(&[&["list", "--all"], args].concat());
@@ -951,9 +974,9 @@ done | tsk "$@"
         assert_eq!(rows[0]["title"], "there");
     }
 
-    /// Nothing launches on another machine yet, and here would be the wrong one.
+    /// A machine that cannot launch says why, and this one never does it instead.
     #[test]
-    fn a_start_of_an_agents_task_on_another_machine_launches_nothing_here() {
+    fn an_agents_task_on_a_machine_that_cannot_launch_starts_nowhere() {
         let world = World::with_ssh();
         world.configure("board", "[agent.pi]\ncommand = [\"pi\"]\n");
         world.link("box");
@@ -961,76 +984,76 @@ done | tsk "$@"
         let herdr = format!("#!/bin/sh\necho \"$@\" >>'{}'\nexit 1\n", calls.display());
         crate::stub::write_stub(&world.0.join("bin/herdr"), herdr, 0o755);
         let atlas = world.repository("board", "atlas", "https://example.com/sam/atlas");
-        world.ok(&[
-            "project",
-            "add",
-            "Tools",
-            "--env",
-            "box",
-            "--path",
-            "/srv/tools",
-        ]);
-        world.ok(&[
-            "add",
-            "-t",
-            "sent",
-            "-p",
-            &atlas,
-            "--env",
-            "box",
-            "--assignee",
-            "pi",
-        ]);
-        world.ok(&["add", "-t", "follows", "-p", "Tools", "--assignee", "pi"]);
-        let in_herdr = |args: &[&str]| {
-            let mut command = world.ready("board", args);
-            command
-                .env("HERDR_ENV", "1")
-                .env("HERDR_WORKSPACE_ID", "w1");
-            command.output().expect("run tsk")
+        let tools = world.repository("box", "tools", "https://example.com/sam/tools");
+        let add = |project: &[&str], title: &str| {
+            world.ok(&[&["add", "-t", title, "--assignee", "pi", "-p"], project].concat());
         };
-        for args in [
-            &["status", "T1", "started"][..],
-            &["status", "T2", "started"],
-            &["dispatch", "T1"],
-            &["dispatch", "T2"],
-        ] {
-            let output = in_herdr(args);
-            let stderr = text(&output.stderr);
-            assert_eq!(output.status.code(), Some(1), "{args:?}: {stderr}");
-            assert!(
-                stderr.contains(": other-environment: the task runs on box, "),
-                "{args:?}: {stderr}"
-            );
-        }
-        assert!(!calls.exists(), "Herdr was asked for nothing");
+        world.ok(&["project", "add", "Tools", "--env", "box", "--path", &tools]);
+        add(&[&atlas, "--env", "box"], "sent");
+        add(&["Tools"], "follows");
+        let refused = |code: &str, reason: &str| {
+            let task = if code == "other-environment" {
+                "T1"
+            } else {
+                "T2"
+            };
+            for args in [&["status", task, "started"][..], &["dispatch", task]] {
+                let mut command = world.ready("board", args);
+                let output = command
+                    .env("HERDR_ENV", "1")
+                    .env("HERDR_WORKSPACE_ID", "w1")
+                    .output()
+                    .expect("run tsk");
+                let stderr = text(&output.stderr);
+                assert_eq!(output.status.code(), Some(1), "{args:?}: {stderr}");
+                assert!(
+                    stderr.contains(&format!(": {code}: ")),
+                    "{args:?}: {stderr}"
+                );
+                assert!(stderr.contains(reason), "{args:?}: {stderr}");
+            }
+        };
+        refused("other-environment", "its project has no checkout");
+        refused("not-allowed", "allowed_roots");
+        let roots = world.0.join("box/code");
+        let serve = format!("[serve]\nallowed_roots = [\"{}\"]\n", roots.display());
+        world.configure("box", &serve);
+        refused("no-host", "neither Herdr nor Rex");
+        world.remote_program("herdr", "#!/bin/sh\nexit 1\n");
+        refused("unknown-agent", "config.toml there has no [agent.pi]");
+        std::fs::rename(world.0.join("box"), world.0.join("off")).expect("off");
+        refused("unreachable", "Could not resolve hostname box");
+        assert!(!calls.exists(), "the Herdr here was asked for nothing");
         let board = world.load("board");
         let open = |task: &tsk_tui::domain::Task| {
             task.status == HumanStatus::Open && task.dispatch.is_none()
         };
         assert!(board.tasks().iter().all(|task| open(task)));
 
-        // The same task without its environment does get as far as Herdr.
-        for args in [
-            &["checkout", "--quiet", "-b", "main"][..],
-            &[
-                "-c",
-                "user.name=t",
-                "-c",
-                "user.email=t@example.com",
-                "commit",
-            ],
-        ] {
+        // The same task without its machine is this one's: its base is a branch here, and the
+        // Herdr here is asked for its worktree.
+        let git = |args: &[&str]| {
+            let who = ["-c", "user.name=t", "-c", "user.email=t@example.com"];
             let mut git = world.command("board", "git");
-            git.args(["-C", &atlas]).args(args);
-            if args.contains(&"commit") {
-                git.args(["--quiet", "--allow-empty", "-m", "first"]);
-            }
-            assert!(git.status().expect("git").success());
-        }
+            let git = git.args(["-C", &atlas]).args(who).args(args);
+            let output = git.output().expect("git");
+            assert!(output.status.success(), "{}", text(&output.stderr));
+            text(&output.stdout).trim().to_string()
+        };
+        git(&["checkout", "--quiet", "-b", "main"]);
+        git(&["commit", "--quiet", "--allow-empty", "-m", "first"]);
         world.ok(&["edit", "T1", "--clear-env", "--base", "main"]);
-        in_herdr(&["status", "T1", "started"]);
-        assert!(calls.exists());
+        let mut start = world.ready("board", &["status", "T1", "started"]);
+        start.env("HERDR_ENV", "1").env("HERDR_WORKSPACE_ID", "w1");
+        start.output().expect("run tsk");
+        let calls = std::fs::read_to_string(&calls).expect("the Herdr here was asked");
+        let create = calls
+            .lines()
+            .find(|call| call.starts_with("worktree create"));
+        let create = create.unwrap_or_else(|| panic!("no worktree: {calls}"));
+        assert!(create.contains(&format!("--cwd {atlas} ")), "{create}");
+        let base = format!("--base {} ", git(&["rev-parse", "main"]));
+        assert!(create.contains(&base), "{create}");
     }
 
     #[test]

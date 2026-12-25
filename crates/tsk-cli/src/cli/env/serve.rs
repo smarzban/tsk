@@ -9,7 +9,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 
 use super::relay::client::{listen, Heard, Relaying};
-use super::relay::RELAY;
+use super::relay::{local::ENDPOINT_FILE, RELAY};
 use super::remote::{
     Capabilities, Dump, Marker, Outbox, OutboxAfter, RemoteProject, CAPABILITIES, CLEAR_PRIMARY,
     DISCOVER_PROJECTS, IMPORT_DUMP, MARK_PRIMARY, MIRROR, NOT_DRAINED, OUTBOX, PING, PRIMARY,
@@ -17,7 +17,9 @@ use super::remote::{
 use super::{own_id, repos, EnvError};
 use crate::agents::ConfigDocument;
 use crate::cli::common;
-use crate::domain::{AgentHost, DomainState, TaskScope};
+use crate::dispatch::exec::{self, is_under, ExecServer, ServedMachine};
+use crate::dispatch::{spawn_agent_naming_process, SystemDispatchHost};
+use crate::domain::{AgentHost, DomainState, EnvId, TaskScope};
 use crate::environments::read_primary;
 use crate::scope::is_remote_project_key;
 use crate::spool::{
@@ -28,6 +30,7 @@ use crate::transport::{
     connect, ConnectError, Connection, Handler, Hello, Peer, RpcError, Streams,
 };
 
+/// Beside what it does for the board's dispatches ([`exec::METHODS`]).
 const METHODS: [&str; 9] = [
     CAPABILITIES,
     DISCOVER_PROJECTS,
@@ -47,7 +50,8 @@ const HELLO_TIMEOUT: Duration = Duration::from_secs(30);
 /// write to stdout meanwhile.
 pub fn run(state_dir: Option<PathBuf>) -> Result<(), EnvError> {
     let state_dir = common::state_dir_or_default(state_dir);
-    let hello = Hello::new(own_id(&state_dir)?, &METHODS);
+    let own = own_id(&state_dir)?;
+    let hello = Hello::new(own.clone(), &[&METHODS[..], &exec::METHODS].concat());
     let heard = Heard::now();
     match connect(
         Streams::stdio(),
@@ -56,6 +60,7 @@ pub fn run(state_dir: Option<PathBuf>) -> Result<(), EnvError> {
         Server {
             state_dir: state_dir.clone(),
             heard: heard.clone(),
+            dispatches: dispatches(&state_dir, own),
         },
         HELLO_TIMEOUT,
     ) {
@@ -95,13 +100,43 @@ fn relay(
         .ok()
 }
 
+/// What this machine does for the board's dispatches.
+fn dispatches(state_dir: &Path, env: EnvId) -> ExecServer<SystemDispatchHost> {
+    // Agents start elsewhere, and find both from there.
+    let state_dir = std::path::absolute(state_dir).unwrap_or_else(|_| state_dir.to_path_buf());
+    let machine = ServedMachine {
+        env,
+        endpoint: state_dir.join(ENDPOINT_FILE),
+        hosts: installed_hosts(),
+        state_dir: state_dir.clone(),
+    };
+    let host = move |kind| {
+        SystemDispatchHost::in_state_dir(&state_dir)
+            .on(kind)
+            .serving()
+    };
+    ExecServer::new(machine, host, |naming| {
+        // Best effort, like naming itself: the agent runs.
+        let _ = spawn_agent_naming_process(naming);
+    })
+}
+
+/// The terminal hosts whose program is here.
+fn installed_hosts() -> Vec<AgentHost> {
+    [AgentHost::Herdr, AgentHost::Rex]
+        .into_iter()
+        .filter(|host| crate::setup_agent::program_on_path(host.key()))
+        .collect()
+}
+
 struct Server {
     state_dir: PathBuf,
     heard: Heard,
+    dispatches: ExecServer<SystemDispatchHost>,
 }
 
 impl Handler for Server {
-    fn request(&self, _: &Peer, method: &str, params: Value) -> Result<Value, RpcError> {
+    fn request(&self, board: &Peer, method: &str, params: Value) -> Result<Value, RpcError> {
         self.heard.again();
         match method {
             PING => Ok(Value::Null),
@@ -148,8 +183,17 @@ impl Handler for Server {
                     .map(Value::Bool)
                     .map_err(store_error)
             }
-            _ => Err(RpcError::unknown_method(method)),
+            _ => self
+                .dispatches
+                .request(board.machine_id(), method, params)
+                .unwrap_or_else(|| Err(RpcError::unknown_method(method))),
         }
+    }
+
+    fn notification(&self, board: &Peer, method: &str, params: Value) {
+        self.heard.again();
+        // Nobody waits to hear that it failed. The board asks again when it matters.
+        let _ = self.dispatches.request(board.machine_id(), method, params);
     }
 }
 
@@ -163,11 +207,9 @@ impl Server {
             hostname: crate::backup::hostname(),
             os: std::env::consts::OS.into(),
             arch: std::env::consts::ARCH.into(),
-            hosts: [AgentHost::Herdr, AgentHost::Rex]
+            hosts: installed_hosts()
                 .into_iter()
-                .map(AgentHost::key)
-                .filter(|host| crate::setup_agent::program_on_path(host))
-                .map(str::to_string)
+                .map(|host| host.key().to_string())
                 .collect(),
             tasks: live_tasks(&self.state()?).count(),
             primary: read_primary(&self.state_dir).map_err(store_error)?,
@@ -218,16 +260,6 @@ fn live_tasks(state: &DomainState) -> impl Iterator<Item = &crate::domain::Task>
         .iter()
         .map(|task| &**task)
         .filter(|task| !task.soft_deleted && !task.is_notice())
-}
-
-/// Whether `path` is one of `roots` or inside one, links resolved on both sides.
-fn is_under(path: &Path, roots: &[PathBuf]) -> bool {
-    path.canonicalize().is_ok_and(|path| {
-        roots
-            .iter()
-            .filter_map(|root| root.canonicalize().ok())
-            .any(|root| path.starts_with(root))
-    })
 }
 
 fn read_params<T: DeserializeOwned>(method: &str, params: Value) -> Result<T, RpcError> {

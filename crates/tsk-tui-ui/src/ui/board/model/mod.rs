@@ -29,6 +29,7 @@ use uuid::Uuid;
 
 use crate::context::InvocationSnapshot;
 use crate::domain::{DomainState, Task, TaskScope};
+use crate::linked_branches::LinkedBranches;
 use crate::scope::paths_equivalent;
 use crate::ui::input::BoardIntent;
 use crate::ui::mouse::BoardPopup;
@@ -40,6 +41,7 @@ use crate::worker_hub::WorkerWaker;
 pub use super::snapshot::BoardSnapshot;
 use super::view_cache::DerivedViewCache;
 
+pub(in crate::ui::board) use self::branch_cache::Repository;
 pub use self::branch_cache::REFRESHING_BRANCHES;
 use self::branch_cache::{BasePickerResult, BasePickerWorker, DefaultBranchCache};
 pub use self::cards::{
@@ -195,6 +197,7 @@ pub struct BoardModel {
     pub(super) agent_names: Vec<String>,
     pub(super) this_repo: Option<PathBuf>,
     default_branches: DefaultBranchCache,
+    pub(in crate::ui::board) linked_branches: LinkedBranches,
     /// Session board location (active surface). Not durable.
     pub(super) board_location: BoardLocation,
     /// Slot 2 identity, independent from the active surface (for example after switching to
@@ -230,7 +233,7 @@ pub struct BoardModel {
     /// The order of the project picker and the Projects view. Session-only.
     pub(super) project_sort: ProjectSort,
     base_picker_results: Arc<Mutex<Vec<BasePickerResult>>>,
-    base_picker_workers: Arc<Mutex<HashMap<PathBuf, BasePickerWorker>>>,
+    base_picker_workers: Arc<Mutex<HashMap<Repository, BasePickerWorker>>>,
     /// Whether the done drawer lists completed tasks. Session-only.
     pub(super) drawer_open: bool,
     /// The done drawer's archived group starts collapsed on every launch. Session-only.
@@ -366,6 +369,7 @@ impl BoardModel {
             agent_names: Vec::new(),
             this_repo: this_repo.clone(),
             default_branches: DefaultBranchCache::default(),
+            linked_branches: LinkedBranches::default(),
             board_location: BoardLocation::Desk,
             selected_project: this_repo,
             wide_stage: WideStage::FullBoard,

@@ -1,5 +1,6 @@
 //! Read-only agent profile configuration and launch command rendering.
 
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::error::Error;
 use std::fmt;
@@ -715,7 +716,7 @@ impl OwnerName {
 }
 
 /// One named launch profile from `config.toml`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AgentProfile {
     pub command: Vec<String>,
     pub prompt: Option<String>,
@@ -1009,7 +1010,7 @@ fn base64_text(value: &str) -> String {
 
 /// How `m` on the cleanup card and `--merge` merge a task's pull request: `[merge] method`
 /// in `config.toml`. Without the setting, a merge commit, as GitHub's own default.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MergeMethod {
     #[default]
     Merge,
@@ -1181,7 +1182,7 @@ impl BoardDefaults {
 }
 
 /// Which `config.toml` setting (or the default) chose a task's worktree root.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum WorktreeSource {
     #[default]
     Default,

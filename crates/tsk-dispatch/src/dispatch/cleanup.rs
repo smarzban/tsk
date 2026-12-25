@@ -1,5 +1,6 @@
 //! Cleanup types, inspection verdicts, preview/result models, and error taxonomy.
 
+use serde::{Deserialize, Serialize};
 mod engine;
 mod job;
 mod removal;
@@ -14,6 +15,7 @@ use super::{
     system::{git::CLEANUP_QUERY_TIMEOUT, REMOVAL_TIMEOUT},
 };
 
+pub(super) use engine::{clean_here, inspect_here};
 pub use engine::{
     clean_planned_with_host, clean_with_host, cleanup_plan, close_orphaned_workspace,
     inspect_cleanup_cached_with_host, inspect_planned, join_warnings, untouched_workspace,
@@ -25,7 +27,7 @@ pub(super) use removal::removal_failure;
 pub(super) use removal::remove_windows_worktree;
 pub use removal::{RemovalBlock, RemovalState};
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CleanupInspection {
     /// The bounded fetch failed: why, for the caller to show.
     pub warning: Option<String>,
@@ -54,7 +56,7 @@ pub const MERGE_CHECK_TIMEOUT: Duration = Duration::from_secs(
 );
 
 /// Which refs a cleanup trusts for the branch's merged status.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CleanupRefs {
     /// Fetch the recorded base's remote first (the CLI).
     Fetch,
@@ -107,14 +109,14 @@ impl MergeCheck {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum WorktreeCleanup {
     Removed,
     Missing,
 }
 
 /// What cleanup did with the dispatch's Herdr workspace.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum WorkspaceCleanup {
     /// Closed by this cleanup.
     Removed,
@@ -125,14 +127,14 @@ pub enum WorkspaceCleanup {
     Missing,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum BranchCleanup {
     Removed,
     Kept,
 }
 
 /// Why a branch was retained, independently of the worktree cleanup outcome.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum BranchRetentionReason {
     NotMerged,
     BaseUnavailable,
@@ -227,7 +229,7 @@ pub struct CleanupPreview {
     pub inspection: CleanupInspection,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CleanupResult {
     /// The bounded fetch failed: why.
     pub warning: Option<String>,
@@ -260,7 +262,7 @@ impl CleanupResult {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CleanupError {
     UnknownTask,
     NotDispatched,

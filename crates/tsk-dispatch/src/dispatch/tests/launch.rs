@@ -697,7 +697,7 @@ fn refusal_codes_are_stable() {
 }
 
 /// By its own setting or its project's, in a repository that is here too, and also when it ran
-/// here before.
+/// here before. This host knows no other machine.
 #[test]
 fn a_task_on_another_machine_never_launches_here() {
     let (path, profiles) = profiles();
@@ -718,13 +718,18 @@ fn a_task_on_another_machine_never_launches_here() {
     };
     let ran_here: Change = |state, id, _| {
         state.record_dispatch(id, elsewhere()).expect("dispatch");
+        state
+            .record_dispatch_cleaned(id, crate::domain::CleanupOutcome::Removed)
+            .expect("clean");
         let env = state.environment_named("devbox").cloned();
         state.set_task_env(id, env).map(drop).expect("send");
     };
-    for (label, change, again) in [
-        ("sent", sent, false),
-        ("moved", moved, false),
-        ("ran here", ran_here, true),
+    let no_checkout = "the task runs on devbox, where its project has no checkout; tsk project \
+                       link <project> --env devbox --path <path> adds one";
+    for (label, change, again, reason) in [
+        ("sent", sent, false, no_checkout),
+        ("moved", moved, false, "devbox-664a1c4a is not linked here"),
+        ("ran here", ran_here, true, no_checkout),
     ] {
         let (mut state, id) = task();
         state.register_environment(&env, "devbox").expect("env");
@@ -733,11 +738,12 @@ fn a_task_on_another_machine_never_launches_here() {
             git: true,
             ..FakeHost::default()
         };
-        let refused = Err(DispatchError::OtherEnvironment("devbox".into()));
-        let ran = run_with_host(&mut state, id, &profiles, again, HostKind::Herdr, &mut host);
-        assert_eq!(ran, refused, "{label}");
-        let checked = check_task_again(&state, id, &profiles, again, HostKind::Rex);
-        assert_eq!(checked.map(drop), refused.map(drop), "{label}");
+        let refused = Err(DispatchError::OtherEnvironment(reason.into()));
+        // Whatever this machine's own terminal is.
+        for kind in [HostKind::Herdr, HostKind::Rex, HostKind::Standalone] {
+            let ran = run_with_host(&mut state, id, &profiles, again, kind, &mut host);
+            assert_eq!(ran, refused, "{label}");
+        }
         assert_eq!((host.creates, host.runs.len()), (0, 0), "{label}");
     }
     fs::remove_dir_all(path).expect("cleanup");
@@ -798,6 +804,7 @@ fn person_assignee_refuses_with_assignee_not_agent_and_never_promotes() {
         );
         assert_eq!(
             start_route(
+                &state,
                 state.get(id).expect("task"),
                 OWNER,
                 HostKind::Herdr,
@@ -1059,6 +1066,10 @@ fn a_batch_runs_repositories_side_by_side_and_each_repository_in_order() {
         .iter()
         .flat_map(|project| (0..3).map(move |step| (project.clone(), step)))
         .collect::<Vec<_>>();
+    let here = |path: &PathBuf| crate::dispatch::batch::Repository {
+        env: None,
+        path: path.clone(),
+    };
     let (active, most) = (AtomicUsize::new(0), AtomicUsize::new(0));
     // Each task waits, up to one shared deadline, for a second one to run beside it: a
     // slow machine still shows the overlap, and a serial run fails within seconds.
@@ -1066,7 +1077,7 @@ fn a_batch_runs_repositories_side_by_side_and_each_repository_in_order() {
     let ran: Mutex<Vec<(PathBuf, usize, std::thread::ThreadId, bool)>> = Mutex::new(Vec::new());
     per_repository(
         items,
-        |(project, _)| project.clone(),
+        |(project, _)| here(project),
         &(),
         |(project, step), _| {
             let now = active.fetch_add(1, Ordering::SeqCst) + 1;
@@ -1118,7 +1129,7 @@ fn a_batch_runs_repositories_side_by_side_and_each_repository_in_order() {
     let seen = Mutex::new(Vec::new());
     per_repository(
         vec![1, 2, 3],
-        |_| repo.clone(),
+        |_| here(&repo),
         &(),
         |item, _| {
             seen.lock()

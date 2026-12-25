@@ -32,8 +32,12 @@ pub(in crate::app) fn start_moves(task: &crate::domain::Task, any_status: bool) 
 /// Whether a start of `task` would launch its agent: assigned, never dispatched, not done, not
 /// archived, and dispatch can work here. A done task set back to started is a status
 /// correction and never launches.
-pub(in crate::app) fn start_launches(task: &crate::domain::Task, host_kind: HostKind) -> bool {
-    start_assigns_a_launch(task) && dispatch::launch_unavailable(task, host_kind).is_none()
+pub(in crate::app) fn start_launches(
+    domain: &DomainState,
+    task: &crate::domain::Task,
+    host_kind: HostKind,
+) -> bool {
+    start_assigns_a_launch(task) && dispatch::launch_unavailable(domain, task, host_kind).is_none()
 }
 
 /// Assigned, never dispatched, not done, not archived: a start that would launch if it could.
@@ -47,11 +51,12 @@ fn start_assigns_a_launch(task: &crate::domain::Task) -> bool {
 /// Why a start of `task` launches nothing although it is assigned and never dispatched:
 /// outside Herdr, or a desk task. Such a start is plain and says why.
 pub(in crate::app) fn start_no_launch(
+    domain: &DomainState,
     task: &crate::domain::Task,
     host_kind: HostKind,
 ) -> Option<&'static str> {
     start_assigns_a_launch(task)
-        .then(|| dispatch::launch_unavailable(task, host_kind))
+        .then(|| dispatch::launch_unavailable(domain, task, host_kind))
         .flatten()
 }
 
@@ -113,7 +118,7 @@ pub(in crate::app) fn route_board_start(
         return true;
     }
     let launches = |task: &crate::domain::Task| {
-        start_moves(task, any_status) && start_launches(task, host_kind)
+        start_moves(task, any_status) && start_launches(domain, task, host_kind)
     };
     if model.bulk_verb_active() {
         // A set where nothing would launch is the plain batch, with no card and no
@@ -128,7 +133,7 @@ pub(in crate::app) fn route_board_start(
                 .filter_map(|id| domain.get(*id))
                 .filter(|task| start_moves(task, any_status))
                 .filter_map(|task| {
-                    start_no_launch(task, host_kind).map(|reason| {
+                    start_no_launch(domain, task, host_kind).map(|reason| {
                         (
                             task.board_identifier()
                                 .unwrap_or_else(|| "task".to_string()),
@@ -180,7 +185,7 @@ pub(in crate::app) fn route_board_start(
     {
         return false;
     }
-    match dispatch::start_route(task, crate::domain::OWNER, host_kind, host) {
+    match dispatch::start_route(domain, task, crate::domain::OWNER, host_kind, host) {
         dispatch::StartRoute::Plain => false,
         dispatch::StartRoute::NoLaunch { reason } => {
             let target = task.id;

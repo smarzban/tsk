@@ -523,3 +523,13 @@ fn a_unix_socket_carries_a_connection_and_closing_one_end_ends_the_other() {
     drop(board);
     assert_eq!(env.wait(), "the other side closed the connection");
 }
+
+/// From the first request on, and whatever the request says.
+#[test]
+fn a_handler_knows_the_machine_a_request_came_from() {
+    let who = |peer: &Peer, _: &str, _| Ok(json!(peer.machine_id()));
+    let (board, env) = linked(Serve(who), Serve(who));
+    assert_eq!(board.call("who", json!("devbox"), WAIT), Ok(json!("board")));
+    assert_eq!(env.call("who", Value::Null, WAIT), Ok(json!("devbox")));
+    assert_eq!(board.peer().machine_id(), &board.hello().machine_id);
+}

@@ -6,6 +6,7 @@ mod check;
 mod claim;
 mod cleanup;
 mod error;
+pub mod exec;
 mod host;
 mod launch;
 mod launcher;
@@ -49,6 +50,7 @@ pub use error::{
     AgentNaming, DispatchError, DispatchResult, BOARD_NO_ASSIGNEE, LONG_PATHS_OFF,
     NEEDS_GIT_PROJECT, NO_ASSIGNEE, NO_HOST, UNSUPPORTED_PLATFORM,
 };
+pub use exec::{EnvironmentExecutor, ExecServer, ExecutionRouter, LocalExecutor, RemoteExecutor};
 pub use host::HostKind;
 pub use launch::{
     commit_launch, launch_bulk_job, launch_with_host, run_with_host, run_with_host_base,
@@ -72,8 +74,8 @@ pub use released::{
     ReleasedOutcome, ReleasedStart, NO_LAUNCH_DISPATCH_RUNNING,
 };
 pub use reply::{
-    closing_message, deliver_reply, delivery_message, delivery_text, run_reply_jobs,
-    send_back_text, ClosingMessage, Delivery, ReplyJob, ReplyOutcome,
+    closing_message, deliver_reply, delivery_message, delivery_text, run_reply_job, send_back_text,
+    ClosingMessage, Delivery, ReplyJob, ReplyOutcome,
 };
 pub use review::{
     check_review_launch, is_review_label, launch_reviewer_with_host, review_label, EligibleReview,
@@ -81,8 +83,8 @@ pub use review::{
     ReviewPaneState,
 };
 pub use route::{
-    launch_unavailable, no_launch_message, other_host, owned_elsewhere, start_route,
-    start_route_checked, AgentCheck, StartRoute, NO_LAUNCH_DESK, NO_LAUNCH_NO_HOST,
+    ask_after_agent, launch_unavailable, no_launch_message, other_host, owned_elsewhere,
+    start_route, start_route_checked, AgentCheck, StartRoute, NO_LAUNCH_DESK, NO_LAUNCH_NO_HOST,
 };
 pub use seam::{
     CreatedWorktree, DispatchHost, FoundAgent, HostPlatform, OpenSessionError, PaneAgent,

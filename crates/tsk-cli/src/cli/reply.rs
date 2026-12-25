@@ -102,7 +102,7 @@ pub fn run_send(
     context: &InvocationContext,
 ) -> Result<(ReplyResult, SendOutcome), ReplyError> {
     let state_dir = context.state_dir(state_dir);
-    let (state_dir, mut host) = crate::cli::dispatch::system_host(Some(state_dir));
+    let (state_dir, mut host) = crate::cli::dispatch::system_host(Some(state_dir), context);
     run_send_with_host(
         target,
         text,
@@ -158,7 +158,7 @@ fn send(
     if task.dispatch.is_none() {
         return skip("never dispatched; a start dispatches it");
     }
-    let check = match dispatch::start_route_checked(task, OWNER, host_kind, host) {
+    let check = match dispatch::ask_after_agent(task, host_kind, host) {
         (StartRoute::AgentGone { .. }, _) => {
             return SendOutcome::Skipped(format!("@{assignee} is gone"))
         }

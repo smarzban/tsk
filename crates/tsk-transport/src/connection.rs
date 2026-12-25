@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{BufReader, Read, Write};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::mpsc::{sync_channel, RecvTimeoutError, SyncSender, TrySendError};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -174,6 +174,8 @@ struct Shared {
     close: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     /// [`WRITE_STALL`], but for tests.
     stall: Duration,
+    /// The machine the accepted hello named. Set before anything from it is served.
+    machine: OnceLock<EnvId>,
 }
 
 /// One frame for the writer.
@@ -221,6 +223,13 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Peer {
+    /// The machine at the other end, by the hello this connection was accepted with. What a
+    /// request says of its sender proves nothing.
+    pub fn machine_id(&self) -> &EnvId {
+        let machine = self.shared.machine.get();
+        machine.expect("a peer is handed out once its hello passed")
+    }
+
     /// Send a request and wait for its answer, up to `timeout` for both together.
     pub fn call(&self, method: &str, params: Value, timeout: Duration) -> Result<Value, CallError> {
         let asked = Instant::now();
@@ -644,6 +653,7 @@ fn connect_stalling(
             changed: Condvar::new(),
             close: Mutex::new(Some(streams.close)),
             stall,
+            machine: OnceLock::new(),
         }),
     };
     let greeted = peer
@@ -714,6 +724,7 @@ fn greet(
             found: theirs.machine_id,
         });
     }
+    let _ = peer.shared.machine.set(theirs.machine_id.clone());
     let _ = accept.send(());
     Ok((theirs, protocol))
 }

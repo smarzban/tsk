@@ -147,6 +147,14 @@ impl BoardModel {
         self.worker_waker = waker;
     }
 
+    /// Where this board, and its project preview, list the branches of linked machines.
+    pub fn attach_linked_branches(&mut self, branches: crate::linked_branches::LinkedBranches) {
+        if let Some(right) = self.right_seat.as_deref_mut() {
+            right.attach_linked_branches(branches.clone());
+        }
+        self.linked_branches = branches;
+    }
+
     /// What wakes the loop for work this board starts off it.
     pub fn worker_waker(&self) -> WorkerWaker {
         self.worker_waker.clone()

@@ -38,7 +38,10 @@ use std::path::PathBuf;
 use uuid::Uuid;
 
 use crate::context::InvocationSnapshot;
-use crate::domain::{status_word, DomainError, DomainState, HumanStatus, TaskScope, UndoEntry};
+use crate::dispatch::exec::BaseAt;
+use crate::domain::{
+    status_word, DomainError, DomainState, EnvId, HumanStatus, TaskScope, UndoEntry,
+};
 use crate::ui::edit::{delete_last_word, flatten_line_breaks};
 use crate::ui::input::BoardIntent;
 use crate::ui::mouse::BoardPopup;
@@ -46,7 +49,7 @@ use crate::ui::tier::FocusedSurface;
 
 use super::commands::{resolve_board_command, CommandSurface};
 use super::model::{
-    BoardForm, BoardInputMode, BoardLocation, BoardModel, IntentOutcome, ProjectsView,
+    BoardForm, BoardInputMode, BoardLocation, BoardModel, IntentOutcome, ProjectsView, Repository,
 };
 
 /// What the row says when an action that aims at the selection is asked for on a board that
@@ -56,16 +59,31 @@ const NO_SELECTION: &str = "select a task first";
 /// Enter on an empty `type a name…` row.
 pub(crate) const TYPE_A_NAME_FIRST: &str = "type a name first";
 
-fn base_target_project(domain: &DomainState, ids: &[Uuid]) -> Result<PathBuf, String> {
+fn base_target_project(domain: &DomainState, ids: &[Uuid]) -> Result<Repository, String> {
     for id in ids {
         let task = domain
             .get(*id)
             .ok_or_else(|| format!("unknown task {id}"))?;
-        if let TaskScope::Project { path } = &task.scope {
-            return Ok(PathBuf::from(path));
+        if let TaskScope::Project { .. } = &task.scope {
+            return repository_of(domain, &task.scope, task.env.as_ref());
         }
     }
     Err("base requires a project task".to_string())
+}
+
+/// The repository a task in `scope`, sent to `env` itself, runs in.
+fn repository_of(
+    domain: &DomainState,
+    scope: &TaskScope,
+    env: Option<&EnvId>,
+) -> Result<Repository, String> {
+    let TaskScope::Project { path } = scope else {
+        return Err("base requires a project task".to_string());
+    };
+    Ok(match BaseAt::of(domain, scope, env)? {
+        Some(at) => Repository::There(at),
+        None => Repository::Here(PathBuf::from(path)),
+    })
 }
 
 /// What the row says when Shift+Enter reaches a form as Ctrl+J (#125).

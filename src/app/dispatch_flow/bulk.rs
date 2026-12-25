@@ -110,10 +110,10 @@ pub(in crate::app) fn open_bulk_start_card(
         .collect::<Vec<_>>();
     let (launching, start_only): (Vec<_>, Vec<_>) = starting
         .into_iter()
-        .partition(|task| start_launches(task, host_kind));
+        .partition(|task| start_launches(domain, task, host_kind));
     let no_launch = start_only
         .iter()
-        .filter_map(|task| start_no_launch(task, host_kind).map(|reason| (task.id, reason)))
+        .filter_map(|task| start_no_launch(domain, task, host_kind).map(|reason| (task.id, reason)))
         .collect::<Vec<_>>();
     let start_only = start_only
         .into_iter()
@@ -171,8 +171,10 @@ pub fn open_bulk_dispatch_card(
         model.set_message(crate::ui::board::nothing_to_dispatch(&skipped));
         return;
     }
+    // One on another machine is that machine's to check.
     let mut projects = launch
         .iter()
+        .filter(|eligible| eligible.env().is_none())
         .map(|eligible| eligible.project().to_path_buf())
         .collect::<Vec<_>>();
     projects.sort();
@@ -323,7 +325,7 @@ fn settle_saved_launch(
     pending: crate::ui::board::PendingLaunch,
     name_agent: &mut dyn FnMut(dispatch::AgentNaming),
 ) {
-    pending.claim.clear();
+    pending.claim.recorded();
     if let Some(kept) = pending.kept_status {
         run.kept_status.push((pending.identifier.clone(), kept));
     }

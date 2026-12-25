@@ -1,7 +1,6 @@
 //! Card and row-reply overlay view models.
 
-use std::path::Path;
-
+use crate::dispatch::EligibleDispatch;
 use crate::ui::render::{self, CleanupCardLine, CleanupTitle, QueueOverlay};
 use crate::ui::terminal_text;
 
@@ -322,11 +321,11 @@ pub(super) fn block_card_overlay<'a>(
 }
 
 /// The bulk start card: one row per task `y` launches (assignee and base), then the start-only
-/// and skipped tasks, then its one option and the way out. `default_branch` names a
-/// repository's remote default.
+/// and skipped tasks, then its one option and the way out. `default_branch` names the
+/// remote default of a launch's repository.
 pub(crate) fn dispatch_overlay<'a>(
     prompt: &DispatchPrompt,
-    default_branch: impl Fn(&Path) -> String,
+    default_branch: impl Fn(&EligibleDispatch) -> String,
 ) -> QueueOverlay<'a> {
     if let Some(relaunch) = &prompt.relaunch {
         return relaunch_overlay(prompt, relaunch);
@@ -357,7 +356,7 @@ pub(crate) fn dispatch_overlay<'a>(
     for eligible in &prompt.launch {
         let base = match eligible.base() {
             Some(base) => format!("from {base}"),
-            None => match default_branch(eligible.project()) {
+            None => match default_branch(eligible) {
                 default if default == "default" => "from default".to_string(),
                 default => format!("from default ({default})"),
             },

@@ -141,7 +141,7 @@ pub fn dispatch_and_save(
         let error = DispatchError::Store(format!("T{} launched, but {reason}", result.number));
         unrecorded(host, &launch, error)
     })?;
-    result.claim.clear();
+    result.claim.recorded();
     let started = KeptState::Status(HumanStatus::Started);
     if let Some(kept) = result.kept.filter(|kept| *kept != started) {
         let note = format!(

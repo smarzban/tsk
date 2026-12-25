@@ -14,16 +14,13 @@ use crate::cli::context::InvocationContext;
 use crate::cli::env::remote::PING;
 use crate::cli::env::{self, own_id, EnvAction};
 use crate::cli::{args, common, run_in, verb_help_requested, CliOutput};
+use crate::dispatch::exec::ENDPOINT_ENV;
 use crate::domain::{actor_from_env, DomainState, EnvId, TaskScope};
 use crate::environments::{read_primary, PRIMARY_FILE};
 use crate::spool::{self, QueuedChange, RelayedCommand, Seen, SeenReview, Spool};
 use crate::store::parse_document;
 use crate::text::terminal_text;
 use crate::transport::{connect, CallError, Connection, Handler, Hello, Peer, RefuseAll, RpcError};
-
-/// Names the socket of the `tsk env serve` to use, for a process whose state directory is not
-/// the linked one.
-const ENDPOINT_ENV: &str = "TSK_ENDPOINT";
 
 /// How long the server on this machine has to answer first.
 const OPEN_TIMEOUT: Duration = Duration::from_secs(5);

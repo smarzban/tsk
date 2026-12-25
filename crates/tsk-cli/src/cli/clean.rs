@@ -14,7 +14,7 @@ pub fn run(
     context: &InvocationContext,
 ) -> Result<CleanupResult, CleanupError> {
     let state_dir = context.state_dir(state_dir);
-    let (state_dir, mut host) = crate::cli::dispatch::system_host(Some(state_dir));
+    let (state_dir, mut host) = crate::cli::dispatch::system_host(Some(state_dir), context);
     run_with_host(target, Some(state_dir), context.host_kind(), &mut host)
 }
 

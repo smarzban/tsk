@@ -588,8 +588,9 @@ pub fn here_session(program: &Path, here: &RexHere) -> Result<String, String> {
             )
         });
     }
-    set(&here.session)
-        .ok_or_else(|| "no Rex session to open the tab in: run tsk in a Rex pane".to_string())
+    set(&here.session).ok_or_else(|| {
+        "no Rex session to open the tab in: open one, or run tsk in a Rex pane".to_string()
+    })
 }
 
 /// The recorded id of the tab `window` in `session`: `<session>/<window>`.
@@ -734,6 +735,12 @@ fn resolve(program: &Path, kind: &str, id: &str) -> Result<Option<Value>, String
         // `ambiguous`, or a status this tsk does not know: never read as none.
         _ => Err(unreadable()),
     }
+}
+
+/// The session a tab opens in for a tsk that runs in none: the first Rex lists, `None` when none
+/// is open.
+pub fn any_session(program: &Path) -> Result<Option<String>, String> {
+    session_ids(program).map(|sessions| sessions.into_iter().next())
 }
 
 /// Every open session's id.

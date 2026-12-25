@@ -732,6 +732,7 @@ pub(super) fn apply_form_edit(
                     assignee,
                     base,
                     due,
+                    &model.linked_branches,
                 ) {
                     Ok(id) => {
                         domain.set_after_on_create(id, &after)?;
@@ -1121,7 +1122,10 @@ pub(super) fn confirm_edit(
     if edit.base.is_some() || edit.scope.is_some() {
         let scope = edit.scope.as_ref().unwrap_or(&task.scope);
         if let Some(branch) = edit.base.as_ref().unwrap_or(&task.base) {
-            if let Err(message) = crate::git_base::validate_task_base(scope, branch, false) {
+            let checked = model
+                .linked_branches
+                .check(domain, scope, task.env.as_ref(), branch);
+            if let Err(message) = checked {
                 model.set_message(message);
                 return Ok(IntentOutcome::None);
             }

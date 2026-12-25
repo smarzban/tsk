@@ -8,6 +8,7 @@ use crate::agents::AgentProfiles;
 use crate::cli::common;
 use crate::cli::context::InvocationContext;
 use crate::cli::parser::FlagAdd;
+use crate::dispatch::exec::{BaseChecks, ExecutionRouter};
 use crate::domain::{
     normalize_thread, thread_refusal_message, Assignee, DomainState, HumanStatus, ProvenanceOrigin,
     TaskScope,
@@ -238,6 +239,7 @@ pub fn run(input: FlagAdd, context: &InvocationContext) -> Result<FlagAddResult,
         }
         None => None,
     };
+    let mut bases = BaseChecks::through(ExecutionRouter::linked(&state_dir));
     let store = TaskStore::new(state_dir);
     let snapshot = context.snapshot();
     let project = input.project;
@@ -246,13 +248,16 @@ pub fn run(input: FlagAdd, context: &InvocationContext) -> Result<FlagAddResult,
     let thread = input.thread;
     let base = input.base;
     let env = input.env;
-    // Fetch before the lock; the transaction below refuses in its own order, from disk.
+    // Before the lock; the transaction below refuses in its own order, from what this finds.
     if let Some(base) = base.as_deref() {
         if let Ok(domain) = store.load() {
             let mut snapshot = snapshot.clone();
             adopt_stored_identity(&mut snapshot, &domain);
+            let env = env
+                .as_deref()
+                .and_then(|word| common::find_environment(&domain, word));
             if let Ok(scope) = resolve_flag_scope(project.as_deref(), global, &domain, &snapshot) {
-                crate::git_base::refresh_task_base(&scope, base);
+                bases.prepare(&domain, &scope, env.as_ref(), base);
             }
         }
     }
@@ -277,11 +282,6 @@ pub fn run(input: FlagAdd, context: &InvocationContext) -> Result<FlagAddResult,
                     return Ok((Err(AddError::ProjectArchived(name)), false));
                 }
             }
-            if let Some(base) = base.as_deref() {
-                if let Err(error) = crate::git_base::validate_task_base(&scope, base, false) {
-                    return Ok((Err(AddError::UnknownBase(error)), false));
-                }
-            }
             let env = match env.as_deref() {
                 Some(word) => match common::find_environment(domain, word) {
                     Some(env) => Some(env),
@@ -292,6 +292,11 @@ pub fn run(input: FlagAdd, context: &InvocationContext) -> Result<FlagAddResult,
                 },
                 None => None,
             };
+            if let Some(base) = base.as_deref() {
+                if let Err(error) = bases.check(domain, &scope, env.as_ref(), base) {
+                    return Ok((Err(AddError::UnknownBase(error)), false));
+                }
+            }
             let outcome = if let Some(task) = existing_task(
                 domain,
                 &title,
@@ -430,21 +435,18 @@ pub fn run_plan(
     } else {
         AgentProfiles::default()
     };
+    let mut bases = BaseChecks::through(ExecutionRouter::linked(&state_dir));
     let store = TaskStore::new(state_dir);
     let snapshot = context.snapshot();
-    // Fetch each distinct base before the lock; the transaction below refuses in its own
-    // order, from disk.
+    // Before the lock; the transaction below refuses in its own order, from what this finds.
     if valid.iter().any(|item| item.base.is_some()) {
         if let Ok(domain) = store.load() {
             let mut snapshot = snapshot.clone();
             adopt_stored_identity(&mut snapshot, &domain);
             let (resolved, _) = resolve_plan_items(valid.clone(), &domain, &snapshot, &profiles);
-            let mut refreshed: Vec<(TaskScope, String)> = Vec::new();
             for item in resolved {
-                let Some(base) = item.base else { continue };
-                if !refreshed.contains(&(item.scope.clone(), base.clone())) {
-                    crate::git_base::refresh_task_base(&item.scope, &base);
-                    refreshed.push((item.scope, base));
+                if let Some(base) = &item.base {
+                    bases.prepare(&domain, &item.scope, None, base);
                 }
             }
         }
@@ -515,7 +517,7 @@ pub fn run_plan(
                                 .expect("every ref resolved above"),
                         })
                         .collect();
-                    match create_plan_item(domain, item, &after) {
+                    match create_plan_item(domain, item, &after, &bases) {
                         Ok(PlanOutcome::Created(entry)) => {
                             if let Some(plan_ref) = &entry.plan_ref {
                                 numbers.push((plan_ref.clone(), entry.number));
@@ -575,6 +577,7 @@ fn create_plan_item(
     domain: &mut DomainState,
     item: ResolvedPlanItem,
     after: &[u64],
+    bases: &BaseChecks,
 ) -> Result<PlanOutcome, Failed> {
     if let TaskScope::Project { path } = &item.scope {
         if domain.is_project_archived(path) {
@@ -586,7 +589,7 @@ fn create_plan_item(
         }
     }
     if let Some(base) = item.base.as_deref() {
-        if let Err(error) = crate::git_base::validate_task_base(&item.scope, base, false) {
+        if let Err(error) = bases.check(domain, &item.scope, None, base) {
             return Err(fail_ref_item(&item, "unknown-base", error));
         }
     }

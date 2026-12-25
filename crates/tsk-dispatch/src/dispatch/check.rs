@@ -1,14 +1,16 @@
 //! Dispatch preconditions, eligibility snapshot, and prompt preview rendering.
 
+use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use uuid::Uuid;
 
 use crate::agents::{AgentProfiles, RenderContext, WorktreeSource};
-use crate::domain::{AgentHost, Dispatch, DomainState, HumanStatus, Task, TaskScope};
+use crate::domain::{AgentHost, Dispatch, DomainState, EnvId, HumanStatus, Task, TaskScope};
 
 use super::{
+    exec::AskedLaunch,
     host::worktree_path,
     naming::{free_branch, rendered_artifacts, rendered_steps, DispatchNames},
     route::owned_elsewhere,
@@ -23,15 +25,27 @@ pub struct EligibleDispatch {
     pub number: u64,
     pub assignee: String,
     pub(super) task: Task,
+    /// How to run the agent here. Another machine goes by its own.
     pub(super) profile: crate::agents::AgentProfile,
+    /// The repository, on the machine the launch runs on.
     pub(super) project: PathBuf,
     /// The `[project."<path>"]` settings for `project`, if `config.toml` has them.
     pub(super) settings: Option<crate::agents::ProjectSettings>,
     pub(super) again: bool,
-    /// The host the launch runs in, recorded on the dispatch.
-    pub(super) host: AgentHost,
+    pub(super) on: LaunchOn,
+    /// Set when a linked machine's board asked for the launch.
+    pub(super) asked: Option<AskedLaunch>,
     /// Set when a done started the task, not a person.
     pub(super) released: Option<Box<ReleasedTurn>>,
+}
+
+/// Where a launch runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum LaunchOn {
+    /// On this machine, in this terminal host, which the dispatch records.
+    Here(AgentHost),
+    /// On a linked machine, in the terminal host it picks. `here` is the one this process is in.
+    There { env: EnvId, here: HostKind },
 }
 
 /// A launch nobody asked for by hand: what it waits for, and what it was decided on.
@@ -49,9 +63,26 @@ impl EligibleDispatch {
         self.task.base.as_deref()
     }
 
-    /// The task's repository.
+    /// The task's repository, on the machine it launches on.
     pub fn project(&self) -> &Path {
         &self.project
+    }
+
+    /// The linked machine it launches on, `None` for this one.
+    pub fn env(&self) -> Option<&EnvId> {
+        match &self.on {
+            LaunchOn::Here(_) => None,
+            LaunchOn::There { env, .. } => Some(env),
+        }
+    }
+
+    /// The dispatch a relaunch takes its branch and worktree from. One that ran on another
+    /// machine left neither where this launch runs, so that starts afresh.
+    pub(super) fn relaunches(&self) -> Option<&Dispatch> {
+        self.task
+            .dispatch
+            .as_ref()
+            .filter(|record| self.again && record.env.as_ref() == self.env())
     }
 
     /// The dispatch record the task held when it was checked: `None` for a first dispatch, the
@@ -160,6 +191,38 @@ fn agent_assignee_for_dispatch(
     }
 }
 
+/// The machine a launch of `task` runs on, `None` for this one: where its dispatch is while that
+/// is not cleaned up, else where the task is sent.
+pub(super) fn launch_env(state: &DomainState, task: &Task) -> Option<EnvId> {
+    match &task.dispatch {
+        Some(record) if !record.cleaned => record.env.clone(),
+        _ => state.env_of(task),
+    }
+}
+
+/// Where the repository of `scope` is on the linked machine `env`.
+pub(super) fn checkout_there(
+    state: &DomainState,
+    scope: &TaskScope,
+    env: &EnvId,
+) -> Result<PathBuf, String> {
+    let name = state.environment_name(env);
+    if !state.environments().contains_key(env) {
+        return Err(format!(
+            "the task runs on {name}, which is not linked; tsk env link adds it"
+        ));
+    }
+    state
+        .checkout_for(scope, Some(env))
+        .map(PathBuf::from)
+        .ok_or_else(|| {
+            format!(
+                "the task runs on {name}, where its project has no checkout; tsk project link \
+                 <project> --env {name} --path <path> adds one"
+            )
+        })
+}
+
 fn check_inner(
     state: &DomainState,
     id: Uuid,
@@ -171,7 +234,8 @@ fn check_inner(
     let task = state.get(id).cloned().ok_or(DispatchError::UnknownTask)?;
     let number = task.number.ok_or(DispatchError::UnknownTask)?;
     let assignee = agent_assignee_for_dispatch(&task, number, profiles)?;
-    if !host_kind.is_hosted() {
+    let env = launch_env(state, &task);
+    if env.is_none() && !host_kind.is_hosted() {
         return Err(DispatchError::NoHost);
     }
     if task.soft_deleted {
@@ -188,18 +252,39 @@ fn check_inner(
     if task.status == HumanStatus::Done {
         return Err(DispatchError::DoneTask);
     }
-    // Everything after this creates its worktree and agent on this machine.
-    if let Some(env) = state.env_of(&task) {
-        let name = state.environment_name(&env).to_string();
-        return Err(DispatchError::OtherEnvironment(name));
-    }
-    let project = match &task.scope {
-        TaskScope::Project { path } => PathBuf::from(path),
-        TaskScope::Global => return Err(DispatchError::NeedsGitProject),
-    };
-    if !is_git_repo(&project) {
+    if task.scope == TaskScope::Global {
         return Err(DispatchError::NeedsGitProject);
     }
+    // The other machine has the repository, the profiles and the host to check.
+    if let Some(env) = env {
+        if let (Some(existing), false) = (&task.dispatch, again) {
+            return Err(DispatchError::AlreadyDispatched(existing.worktree.clone()));
+        }
+        let project =
+            checkout_there(state, &task.scope, &env).map_err(DispatchError::OtherEnvironment)?;
+        return Ok(EligibleDispatch {
+            id,
+            number,
+            assignee,
+            task,
+            profile: crate::agents::AgentProfile::default(),
+            project,
+            settings: None,
+            again,
+            on: LaunchOn::There {
+                env,
+                here: host_kind,
+            },
+            asked: None,
+            released: None,
+        });
+    }
+    // None for a project that is only on another machine: that path is another directory here.
+    let project = state
+        .checkout_for(&task.scope, None)
+        .map(PathBuf::from)
+        .filter(|project| is_git_repo(project))
+        .ok_or(DispatchError::NeedsGitProject)?;
     let mut profile = profiles
         .get(&assignee)
         .ok_or_else(|| DispatchError::UnknownAgent(assignee.clone()))?
@@ -228,13 +313,14 @@ fn check_inner(
         project,
         settings,
         again,
-        host,
+        on: LaunchOn::Here(host),
+        asked: None,
         released: None,
     })
 }
 
 /// What `tsk dispatch --show-prompt` prints: the launch a dispatch would run now.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PromptPreview {
     pub number: u64,
     pub assignee: String,
@@ -273,6 +359,12 @@ pub fn preview_prompt(
     let task = state.get(id).ok_or(DispatchError::UnknownTask)?;
     let number = task.number.ok_or(DispatchError::UnknownTask)?;
     let assignee = agent_assignee_for_dispatch(task, number, profiles)?;
+    if let Some(env) = launch_env(state, task) {
+        return Err(DispatchError::OtherEnvironment(format!(
+            "the task runs on {}, which builds the prompt from its own config.toml",
+            state.environment_name(&env)
+        )));
+    }
     let profile = profiles
         .get(&assignee)
         .ok_or_else(|| DispatchError::UnknownAgent(assignee.clone()))?;

@@ -151,7 +151,8 @@ fn without_gh_the_cards_lookup_lands_at_once_without_spawning() {
     let mut host =
         SystemDispatchHost::in_state_dir(std::env::temp_dir()).with_gh("/nonexistent/tsk-test/gh");
     assert!(!pr::gh_available(Path::new("/nonexistent/tsk-test/gh")));
-    let probe = host.begin_pr_probe(Path::new("/nonexistent/project"), "tsk/t1-x");
+    let record = super::record::elsewhere();
+    let probe = host.begin_pr_probe(Path::new("/nonexistent/project"), &record);
     assert_eq!(
         probe.take(),
         Some(pr::PrProbeResult {

@@ -8,6 +8,9 @@ use std::time::{Duration, Instant};
 
 use uuid::Uuid;
 
+use crate::dispatch::exec::BaseAt;
+use crate::dispatch::EligibleDispatch;
+use crate::scope::is_remote_project_key;
 use crate::worker_hub::{WorkerEvent, WorkerWaker};
 
 use super::*;
@@ -99,6 +102,15 @@ impl DefaultBranchCache {
     }
 }
 
+/// The repository a base is picked from.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(in crate::ui::board) enum Repository {
+    /// On this machine's disk.
+    Here(PathBuf),
+    /// On a linked machine, which lists its branches.
+    There(BaseAt),
+}
+
 /// The base picker's disabled row while its background fetch runs.
 pub const REFRESHING_BRANCHES: &str = "refreshing…";
 
@@ -112,7 +124,7 @@ pub(super) struct BasePickerWorker {
 #[derive(Debug)]
 pub(super) struct BasePickerResult {
     pub(super) request: Uuid,
-    pub(super) project: PathBuf,
+    pub(super) project: Repository,
     pub(super) branches: Result<(Vec<String>, Option<String>), String>,
     pub(super) default: String,
 }
@@ -120,8 +132,29 @@ pub(super) struct BasePickerResult {
 impl BoardModel {
     /// Cached remote-default label for the task footer. Cache misses schedule metadata lookup and
     /// return `default` for this frame.
+    ///
+    /// A project that is only on another machine has none here to look up.
     pub fn default_branch_name(&self, project: &Path) -> String {
+        if project.to_str().is_some_and(is_remote_project_key) {
+            return "default".to_string();
+        }
         self.default_branches.get_or_request(project)
+    }
+
+    /// The default branch a launch takes its base from, on the machine it runs on.
+    pub fn default_branch_of(&self, launch: &EligibleDispatch) -> String {
+        let project = launch.project();
+        let Some(env) = launch.env() else {
+            return self.default_branch_name(project);
+        };
+        let at = BaseAt {
+            env: env.clone(),
+            project: project.to_path_buf(),
+        };
+        self.linked_branches
+            .known(&at)
+            .and_then(|branches| branches.default)
+            .unwrap_or_else(|| "default".to_string())
     }
 
     /// Whether a base picker's branch lookup is still running, cancelled or not. Public only

@@ -1521,7 +1521,7 @@ pub fn require_home_or_override(args: &[String]) -> Result<(), String> {
     let explicit = args
         .iter()
         .any(|arg| arg == "--state-dir" || arg.starts_with("--state-dir="));
-    if set("TSK_STATE_DIR") || explicit {
+    if set(STATE_DIR_ENV) || explicit {
         return Ok(());
     }
     #[cfg(unix)]
@@ -1542,6 +1542,9 @@ pub fn require_home_or_override(args: &[String]) -> Result<(), String> {
     Err("set TSK_STATE_DIR to say where the board lives".to_string())
 }
 
+/// Names the state directory to every `tsk`.
+pub const STATE_DIR_ENV: &str = "TSK_STATE_DIR";
+
 /// State dir from `TSK_STATE_DIR`, else `~/.tsk`.
 ///
 /// One store everywhere: the herdr plugin pane and a bare terminal run resolve to the same
@@ -1551,7 +1554,7 @@ pub fn require_home_or_override(args: &[String]) -> Result<(), String> {
 /// the injected location. Empty values fall through. Never falls back to a shared world path
 /// under `std::env::temp_dir()`.
 pub fn default_state_dir() -> PathBuf {
-    if let Some(dir) = env::var_os("TSK_STATE_DIR") {
+    if let Some(dir) = env::var_os(STATE_DIR_ENV) {
         if !dir.is_empty() {
             return PathBuf::from(dir);
         }

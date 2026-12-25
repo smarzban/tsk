@@ -243,7 +243,7 @@ fn headless_crates_lock_no_terminal_ui_or_async_runtime() {
         .parse::<toml_edit::DocumentMut>()
         .expect("valid Cargo.lock");
     let packages = lock["package"].as_array_of_tables().expect("lock packages");
-    for member in ["tsk-cli", "tsk-transport"] {
+    for member in ["tsk-cli", "tsk-dispatch", "tsk-transport"] {
         let mut seen = std::collections::BTreeSet::new();
         let mut left = vec![member.to_string()];
         while let Some(name) = left.pop() {
