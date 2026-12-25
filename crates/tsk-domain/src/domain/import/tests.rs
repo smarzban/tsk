@@ -189,6 +189,26 @@ fn projects_map_to_their_checkout_here_or_stay_on_that_machine() {
     assert_eq!(here.tasks().len(), before);
 }
 
+/// The imported store may know a third machine, and so may this board.
+#[test]
+fn a_project_on_a_third_machine_joins_the_one_checked_out_there() {
+    let third = env("server");
+    let mut there = DomainState::new();
+    let shared = add(&mut there, "shared", project("tsk-env://server/srv/api"));
+    let only = add(&mut there, "only", project("tsk-env://server/srv/tools"));
+
+    let mut here = board(0);
+    here.register_environment(&third, "server").expect("env");
+    here.register_checkout("/work/api", &third, "/srv/api")
+        .expect("checkout");
+    import(&mut here, &there);
+    let task = |id: Uuid| here.get(id).expect("imported");
+    assert_eq!(task(shared).scope, project("/work/api"));
+    assert_eq!(task(shared).env, Some(third.clone()), "it still runs there");
+    assert_eq!(task(only).scope, project("tsk-env://server/srv/tools"));
+    assert_eq!(here.env_of(task(only)), Some(third));
+}
+
 #[test]
 fn a_taken_title_stays_behind() {
     let mut there = DomainState::new();

@@ -127,11 +127,11 @@ impl DomainState {
     fn imported_project(&self, view: &View<'_>, path: &str) -> Result<String, DomainError> {
         if let Some((owner, local)) = parse_remote_project_key(path) {
             // It knew this board's machine as another one, or a third machine as we do.
-            return Ok(if Some(&owner) == view.here {
-                local.to_string()
-            } else {
-                path.to_string()
-            });
+            if Some(&owner) == view.here {
+                return Ok(local.to_string());
+            }
+            let known = self.project_at(&owner, local);
+            return Ok(known.unwrap_or_else(|| path.to_string()));
         }
         self.project_at(view.env, path)
             .or_else(|| remote_project_key(view.env, path))
