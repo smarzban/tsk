@@ -347,32 +347,30 @@ fn what_a_board_does_can_still_be_undone_there() {
             "delete",
         ),
         (
-            |state, id, _| drop(state.file_tasks(&[id], false).expect("archive")),
+            |state, id, _| assert!(state.file_tasks(&[id], false).expect("archive")),
             "archive",
         ),
         (
             |state, id, _| {
-                drop(
-                    state
-                        .assign(id, Some(Assignee::agent("pi")))
-                        .expect("assign"),
-                )
+                assert!(state
+                    .assign(id, Some(Assignee::agent("pi")))
+                    .expect("assign"))
             },
             "assign",
         ),
         (
-            |state, id, _| drop(state.set_base(id, Some("main".into())).expect("base")),
+            |state, id, _| assert!(state.set_base(id, Some("main".into())).expect("base")),
             "base",
         ),
         (
             |state, id, _| {
                 let added = state.with_steps_undo(id, |state| state.add_step(id, "a step"));
-                drop(added.expect("step"));
+                added.expect("step");
             },
             "step",
         ),
         (
-            |state, id, _| drop(state.set_project_title(PROJECT, "Atlas").map(|_| id)),
+            |state, _, _| assert!(state.set_project_title(PROJECT, "Atlas").expect("title")),
             "title",
         ),
         (
@@ -382,7 +380,7 @@ fn what_a_board_does_can_still_be_undone_there() {
         (
             |state, id, _| {
                 let moved = state.change_status(&[id], HumanStatus::Ready, false);
-                drop(moved.expect("ready"));
+                assert!(moved.expect("ready"));
             },
             "ready",
         ),
