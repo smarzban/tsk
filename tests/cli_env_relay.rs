@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 use tsk_tui::domain::{EnvId, HumanStatus, Task, TaskScope};
 use tsk_tui::environments::{set_primary, Primary};
-use tsk_tui::transport::{connect, CallError, Hello, RefuseAll, Streams};
+use tsk_tui::transport::{connect, CallError, Connection, Hello, RefuseAll, Streams};
 
 use crate::cli_env::over_ssh::appears;
 use crate::cli_env::{add, text, World, WAIT};
@@ -391,22 +391,9 @@ fn the_board_refuses_whatever_a_linked_machine_may_not_do() {
 fn a_linked_machine_that_skips_its_own_tsk_gets_no_further() {
     let (world, env) = World::at_work();
     let _hub = world.hub();
-    let endpoint = world.state("box").join("relay.sock");
-    let target = std::fs::read_link(&endpoint).unwrap_or(endpoint);
-    let socket = UnixStream::connect(target).expect("connect");
-    let streams = Streams::unix(socket).expect("streams");
-    let hello = Hello::new(env.clone(), &[]);
-    let relay = connect(streams, &hello, Some(&env), RefuseAll, WAIT).expect("hello");
+    let relay = world.speak_to_the_relay(&env);
     let link = world.primary("box").expect("marker")["link"].clone();
-    let call = |link: &Value, seq: Value, args: &[&str]| {
-        let args = [&["tsk"], args].concat();
-        let command = json!({"args": args, "actor": "you"});
-        relay.call(
-            "relay",
-            json!({"link": link, "seq": seq, "command": command}),
-            WAIT,
-        )
-    };
+    let call = |link: &Value, seq: Value, args: &[&str]| relayed(&relay, link, seq, args);
     for args in [
         &["dispatch", "T1"][..],
         &["status", "T1", "done"],
@@ -448,6 +435,28 @@ fn a_linked_machine_that_skips_its_own_tsk_gets_no_further() {
         (block.by.as_str(), block.replies[0].by.as_str()),
         ("box", "box")
     );
+}
+
+/// What a machine does when the answer never came: it sends the change again. So may another
+/// process there, over a connection of its own.
+#[test]
+fn the_same_change_sent_again_changes_nothing() {
+    let (world, env) = World::at_work();
+    world.receipt_setup_block();
+    let _hub = world.hub();
+    let link = world.primary("box").expect("marker")["link"].clone();
+    let relays = [(); 2].map(|()| world.speak_to_the_relay(&env));
+    for (seq, repeated) in [(1, false), (1, true), (2, false), (1, true), (2, true)] {
+        for (relay, repeated) in relays.iter().zip([repeated, true]) {
+            let text = format!("change {seq}");
+            let answer = relayed(relay, &link, json!(seq), &["reply", "T1", &text]);
+            let answer = answer.expect("an answer");
+            let dealt_with = (&answer["counted"], &answer["repeated"]);
+            assert_eq!(dealt_with, (&json!(true), &json!(repeated)), "{answer}");
+        }
+    }
+    assert_eq!(world.replies(), ["change 1", "change 2"]);
+    assert_eq!(world.load("board").environments()[&env].applied_seq, 2);
 }
 
 #[test]
@@ -820,7 +829,30 @@ fn a_linked_machine_never_opens_an_empty_board_of_its_own() {
     world.has_no_store("sandbox");
 }
 
+/// Send a command as a program of its own would, with the number `seq`.
+fn relayed(
+    relay: &Connection,
+    link: &Value,
+    seq: Value,
+    args: &[&str],
+) -> Result<Value, CallError> {
+    let args = [&["tsk"], args].concat();
+    let command = json!({"args": args, "actor": "you"});
+    let call = json!({"link": link, "seq": seq, "command": command});
+    relay.call("relay", call, WAIT)
+}
+
 impl World {
+    /// A connection to the relay on `box` that skips the tsk there.
+    fn speak_to_the_relay(&self, env: &EnvId) -> Connection {
+        let endpoint = self.state("box").join("relay.sock");
+        let target = std::fs::read_link(&endpoint).unwrap_or(endpoint);
+        let socket = UnixStream::connect(target).expect("connect");
+        let streams = Streams::unix(socket).expect("streams");
+        let hello = Hello::new(env.clone(), &[]);
+        connect(streams, &hello, Some(env), RefuseAll, WAIT).expect("hello")
+    }
+
     /// Block T1 on the board, so replies have a record to go to.
     fn receipt_setup_block(&self) {
         self.ok(&["status", "T1", "blocked", "--why", "?"]);
