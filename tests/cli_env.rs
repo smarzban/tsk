@@ -382,7 +382,7 @@ exec /bin/sh -c "exec $*"
         }
 
         /// A git repository on `machine` with this origin.
-        fn repository(&self, machine: &str, name: &str, origin: &str) -> String {
+        pub(crate) fn repository(&self, machine: &str, name: &str, origin: &str) -> String {
             let path = self.0.join(machine).join("code").join(name);
             std::fs::create_dir_all(&path).expect("repository");
             for args in [
@@ -832,7 +832,7 @@ done | tsk "$@"
         let base = ["add", "-t", "x", "-p", "Tools", "--base", "main"];
         assert!(world
             .refused(&base, "unknown-base")
-            .contains("another machine"));
+            .contains("unknown base branch main"));
 
         let numbers = |args: &[&str]| -> Vec<u64> {
             let rows = world.json(&[&["list", "--all"], args].concat());
@@ -951,9 +951,9 @@ done | tsk "$@"
         assert_eq!(rows[0]["title"], "there");
     }
 
-    /// Nothing launches on another machine yet, and here would be the wrong one.
+    /// A machine that cannot launch says why, and this one never does it instead.
     #[test]
-    fn a_start_of_an_agents_task_on_another_machine_launches_nothing_here() {
+    fn an_agents_task_on_a_machine_that_cannot_launch_starts_nowhere() {
         let world = World::with_ssh();
         world.configure("board", "[agent.pi]\ncommand = [\"pi\"]\n");
         world.link("box");
@@ -961,76 +961,51 @@ done | tsk "$@"
         let herdr = format!("#!/bin/sh\necho \"$@\" >>'{}'\nexit 1\n", calls.display());
         crate::stub::write_stub(&world.0.join("bin/herdr"), herdr, 0o755);
         let atlas = world.repository("board", "atlas", "https://example.com/sam/atlas");
-        world.ok(&[
-            "project",
-            "add",
-            "Tools",
-            "--env",
-            "box",
-            "--path",
-            "/srv/tools",
-        ]);
-        world.ok(&[
-            "add",
-            "-t",
-            "sent",
-            "-p",
-            &atlas,
-            "--env",
-            "box",
-            "--assignee",
-            "pi",
-        ]);
-        world.ok(&["add", "-t", "follows", "-p", "Tools", "--assignee", "pi"]);
-        let in_herdr = |args: &[&str]| {
-            let mut command = world.ready("board", args);
-            command
-                .env("HERDR_ENV", "1")
-                .env("HERDR_WORKSPACE_ID", "w1");
-            command.output().expect("run tsk")
+        let tools = world.repository("box", "tools", "https://example.com/sam/tools");
+        let add = |project: &[&str], title: &str| {
+            world.ok(&[&["add", "-t", title, "--assignee", "pi", "-p"], project].concat());
         };
-        for args in [
-            &["status", "T1", "started"][..],
-            &["status", "T2", "started"],
-            &["dispatch", "T1"],
-            &["dispatch", "T2"],
-        ] {
-            let output = in_herdr(args);
-            let stderr = text(&output.stderr);
-            assert_eq!(output.status.code(), Some(1), "{args:?}: {stderr}");
-            assert!(
-                stderr.contains(": other-environment: the task runs on box, "),
-                "{args:?}: {stderr}"
-            );
-        }
-        assert!(!calls.exists(), "Herdr was asked for nothing");
+        world.ok(&["project", "add", "Tools", "--env", "box", "--path", &tools]);
+        add(&[&atlas, "--env", "box"], "sent");
+        add(&["Tools"], "follows");
+        let refused = |code: &str, reason: &str| {
+            let task = if code == "other-environment" {
+                "T1"
+            } else {
+                "T2"
+            };
+            for args in [&["status", task, "started"][..], &["dispatch", task]] {
+                let mut command = world.ready("board", args);
+                let output = command
+                    .env("HERDR_ENV", "1")
+                    .env("HERDR_WORKSPACE_ID", "w1")
+                    .output()
+                    .expect("run tsk");
+                let stderr = text(&output.stderr);
+                assert_eq!(output.status.code(), Some(1), "{args:?}: {stderr}");
+                assert!(
+                    stderr.contains(&format!(": {code}: ")),
+                    "{args:?}: {stderr}"
+                );
+                assert!(stderr.contains(reason), "{args:?}: {stderr}");
+            }
+        };
+        refused("other-environment", "its project has no checkout");
+        refused("not-allowed", "allowed_roots");
+        let roots = world.0.join("box/code");
+        let serve = format!("[serve]\nallowed_roots = [\"{}\"]\n", roots.display());
+        world.configure("box", &serve);
+        refused("no-host", "neither Herdr nor Rex");
+        world.remote_program("herdr", "#!/bin/sh\nexit 1\n");
+        refused("unknown-agent", "config.toml there has no [agent.pi]");
+        std::fs::rename(world.0.join("box"), world.0.join("off")).expect("off");
+        refused("unreachable", "Could not resolve hostname box");
+        assert!(!calls.exists(), "the Herdr here was asked for nothing");
         let board = world.load("board");
         let open = |task: &tsk_tui::domain::Task| {
             task.status == HumanStatus::Open && task.dispatch.is_none()
         };
         assert!(board.tasks().iter().all(|task| open(task)));
-
-        // The same task without its environment does get as far as Herdr.
-        for args in [
-            &["checkout", "--quiet", "-b", "main"][..],
-            &[
-                "-c",
-                "user.name=t",
-                "-c",
-                "user.email=t@example.com",
-                "commit",
-            ],
-        ] {
-            let mut git = world.command("board", "git");
-            git.args(["-C", &atlas]).args(args);
-            if args.contains(&"commit") {
-                git.args(["--quiet", "--allow-empty", "-m", "first"]);
-            }
-            assert!(git.status().expect("git").success());
-        }
-        world.ok(&["edit", "T1", "--clear-env", "--base", "main"]);
-        in_herdr(&["status", "T1", "started"]);
-        assert!(calls.exists());
     }
 
     #[test]

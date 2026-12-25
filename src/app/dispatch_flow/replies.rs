@@ -17,7 +17,8 @@ pub(in crate::app) fn reply_unblock_route(
     if task.agent_assignee().is_none() || task.archived {
         return None;
     }
-    let (route, check) = dispatch::start_route_checked(domain, task, crate::domain::OWNER, host_kind, host);
+    let (route, check) =
+        dispatch::start_route_checked(domain, task, crate::domain::OWNER, host_kind, host);
     Some((id, route, check))
 }
 
