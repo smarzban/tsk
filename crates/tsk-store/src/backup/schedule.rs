@@ -427,9 +427,20 @@ pub(crate) fn with_run_lock<T>(
     wait: bool,
     body: impl FnOnce() -> io::Result<T>,
 ) -> io::Result<T> {
+    with_lock_file(state_dir, RUN_LOCK_FILE, wait, body)
+}
+
+/// Run `body` holding the lock file `name` in `state_dir`, or fail when it is taken and `wait`
+/// is false.
+pub(crate) fn with_lock_file<T>(
+    state_dir: &Path,
+    name: &str,
+    wait: bool,
+    body: impl FnOnce() -> io::Result<T>,
+) -> io::Result<T> {
     // A new machine's first `tsk backup setup` may come before any store exists.
     fsperm::ensure_private_dir(state_dir)?;
-    let file = open_lock(state_dir, RUN_LOCK_FILE)?;
+    let file = open_lock(state_dir, name)?;
     if wait {
         file.lock()?;
     } else {

@@ -351,6 +351,14 @@ migration or design work they imply. What the behaviour *is* lives in the docs
 - A connection sends and serves nothing before the other side's hello passed the version and
   machine-id check. An unlinked machine's id stays on its tasks and checkouts: clearing it
   would run them here.
+- Only a connection's writer thread touches its stream, and a request keeps its place until the
+  writer takes the answer: a peer that stops reading then costs a bounded queue and loses the
+  connection, and never blocks a caller past its timeout.
+- A link is in three places: the store, `[env.<name>]`, and the other machine's `primary.json`.
+  Whatever writes one of them does it in `Board::while_links_hold`, on a board read again there:
+  a copy from before the connection may be minutes old. Connect before taking that lock.
+- `primary.json` names its link by a UUID, and only the end of that very link removes it. A late
+  unlink must not free a machine that was linked again.
 - Archive is a flag, never a move: archived tasks and projects stay in `tsk.json`.
 - A save drops a local task the disk no longer has only when it is unchanged here and was
   numbered there (`drop_tasks_trashed_elsewhere`): another process moved it to trash. Unsaved
@@ -464,6 +472,9 @@ migration or design work they imply. What the behaviour *is* lives in the docs
     status change;
   - uncertainty (the host cannot answer, outside Herdr or Rex) never launches;
   - a gone agent asks (board) or refuses `agent-gone` (CLI).
+
+  A task whose `env_of` is another machine refuses `other-environment` in `check_inner`, which
+  every launch passes: everything after it makes the worktree and the agent on this machine.
 
   Outside Herdr or Rex (neither `HERDR_ENV=1` nor a non-empty `REX_BLOCK` or `REX_SESSION`) `tsk dispatch`
   refuses; a start there, or on a desk task, is plain and says why (`dispatch::launch_unavailable`).

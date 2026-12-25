@@ -7,6 +7,7 @@ use crate::agents::{ConfigDocument, EnvironmentSettings, EnvironmentTables};
 use crate::cli::args::ArgCursor;
 use crate::cli::common;
 use crate::domain::{normalize_thread, thread_refusal_message, AgentHost, DomainState, EnvId};
+use crate::environments::with_link_lock;
 use crate::store::TaskStore;
 use crate::transport::{check_destination, check_remote_tsk};
 
@@ -196,7 +197,6 @@ impl EnvError {
 pub(crate) struct Linked {
     pub(crate) name: String,
     pub(crate) id: EnvId,
-    pub(crate) applied_seq: u64,
     pub(crate) settings: EnvironmentSettings,
 }
 
@@ -224,6 +224,29 @@ impl Board {
             domain,
             tables,
         })
+    }
+
+    /// Run `body` on this board read again, while no other process links or unlinks. Everything
+    /// that writes a part of a link goes through here. A connection is made before: a machine
+    /// out of reach takes long to say so.
+    fn while_links_hold<T>(
+        &self,
+        body: impl FnOnce(&Self) -> Result<T, EnvError>,
+    ) -> Result<T, EnvError> {
+        let state_dir = self.state_dir.clone();
+        with_link_lock(&self.state_dir, || body(&Self::open(Some(state_dir))?))
+            .map_err(|error| EnvError::Store(format!("could not lock the links: {error}")))?
+    }
+
+    /// The machine `name` stands for here, linked or only pinned in `config.toml`. A table that
+    /// cannot be used refuses: linking would keep what is wrong with it.
+    fn known_machine(&self, name: &str) -> Result<Option<&EnvId>, EnvError> {
+        let pinned = match self.tables.get(name) {
+            Some(Ok(settings)) => settings.id.as_ref(),
+            Some(Err(error)) => return Err(EnvError::Config(error.to_string())),
+            None => None,
+        };
+        Ok(self.domain.environment_named(name).or(pinned))
     }
 
     /// The linked environment `name`, with what it takes to reach it.
@@ -258,7 +281,6 @@ impl Board {
         Ok(Linked {
             name: record.name.clone(),
             id: id.clone(),
-            applied_seq: record.applied_seq,
             settings,
         })
     }

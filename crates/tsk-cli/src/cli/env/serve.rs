@@ -9,8 +9,8 @@ use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 
 use super::remote::{
-    Capabilities, ClearPrimary, Dump, OutboxAfter, RemoteProject, CAPABILITIES, CLEAR_PRIMARY,
-    DISCOVER_PROJECTS, IMPORT_DUMP, MARK_PRIMARY, OUTBOX, PING,
+    Capabilities, Dump, OutboxAfter, RemoteProject, CAPABILITIES, CLEAR_PRIMARY, DISCOVER_PROJECTS,
+    IMPORT_DUMP, MARK_PRIMARY, OUTBOX, PING, PRIMARY,
 };
 use super::{own_id, repos, EnvError};
 use crate::agents::ConfigDocument;
@@ -21,10 +21,11 @@ use crate::scope::is_remote_project_key;
 use crate::store::{document_bytes, TaskStore};
 use crate::transport::{connect, ConnectError, Handler, Hello, Peer, RpcError, Streams};
 
-const METHODS: [&str; 7] = [
+const METHODS: [&str; 8] = [
     CAPABILITIES,
     DISCOVER_PROJECTS,
     IMPORT_DUMP,
+    PRIMARY,
     MARK_PRIMARY,
     CLEAR_PRIMARY,
     OUTBOX,
@@ -70,10 +71,13 @@ impl Handler for Server {
             CAPABILITIES => self.capabilities().map(|answer| json!(answer)),
             DISCOVER_PROJECTS => self.projects().map(|answer| json!(answer)),
             IMPORT_DUMP => self.dump().map(|answer| json!(answer)),
+            PRIMARY => read_primary(&self.state_dir)
+                .map(|marker| json!(marker))
+                .map_err(store_error),
             MARK_PRIMARY => {
                 let primary: Primary = read_params(method, params)?;
                 match set_primary(&self.state_dir, &primary).map_err(store_error)? {
-                    Ok(()) => Ok(Value::Null),
+                    Ok(replaced) => Ok(json!(replaced)),
                     Err(other) => Err(RpcError::new(
                         "other-primary",
                         format!(
@@ -84,8 +88,8 @@ impl Handler for Server {
                 }
             }
             CLEAR_PRIMARY => {
-                let ClearPrimary { id } = read_params(method, params)?;
-                clear_primary(&self.state_dir, &id)
+                let primary: Primary = read_params(method, params)?;
+                clear_primary(&self.state_dir, &primary)
                     .map(Value::Bool)
                     .map_err(store_error)
             }

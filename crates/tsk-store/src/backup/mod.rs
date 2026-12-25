@@ -38,7 +38,7 @@ pub use self::schedule::{
     run_probe, statuses, take_backup_nudge, Probe, TargetStatus, NUDGE_AFTER_TASKS,
 };
 pub(crate) use self::schedule::{
-    after_save, is_private_state_name, with_run_lock, STATUS_TEMP_PREFIX,
+    after_save, is_private_state_name, with_lock_file, with_run_lock, STATUS_TEMP_PREFIX,
 };
 
 /// A git target is listed with this many versions per machine unless `--all` asks for more.

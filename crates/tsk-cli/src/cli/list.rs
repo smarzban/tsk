@@ -1204,14 +1204,14 @@ fn listing(
 }
 
 /// The environment `--env` filters by. One that was unlinked is still found by its id while a
-/// task names it.
+/// task runs on it, by its own setting or its project's.
 fn listed_environment(domain: &DomainState, word: &str) -> Result<EnvId, ListError> {
     common::find_environment(domain, word)
         .or_else(|| {
             let id = EnvId::parse(word).ok()?;
             let mut tasks = domain.tasks().iter();
             tasks
-                .any(|task| task.env.as_ref() == Some(&id))
+                .any(|task| runs_on(domain, task, Some(&id)))
                 .then_some(id)
         })
         .ok_or_else(|| ListError::UnknownEnvironment(common::unknown_environment(word)))

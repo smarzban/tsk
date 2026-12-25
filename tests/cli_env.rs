@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 use tsk_tui::domain::{DomainState, EnvId, ProvenanceOrigin, TaskScope};
+use tsk_tui::environments::Primary;
 use tsk_tui::store::TaskStore;
 use tsk_tui::transport::{connect_command, CallError, ConnectError, Hello, RefuseAll};
 
@@ -125,6 +126,26 @@ fn serve_answers_over_stdio_and_only_as_the_machine_it_is() {
             "{method}"
         );
     }
+
+    // A late end of one link leaves the marker of the next, under the same name or another.
+    let link = |name: &str| {
+        json!(Primary::new(
+            board.machine_id.clone(),
+            "mac".into(),
+            name.into()
+        ))
+    };
+    let mut current = link("box");
+    assert_eq!(ask("mark-primary", current.clone()), Ok(Value::Null));
+    for name in ["box", "server"] {
+        let next = link(name);
+        assert_eq!(ask("mark-primary", next.clone()), Ok(current.clone()));
+        assert_eq!(ask("clear-primary", current), Ok(json!(false)), "{name}");
+        assert_eq!(ask("primary", Value::Null), Ok(next.clone()));
+        current = next;
+    }
+    assert_eq!(ask("clear-primary", current), Ok(json!(true)));
+    assert_eq!(ask("primary", Value::Null), Ok(Value::Null));
     drop(connection);
 
     let other = EnvId::parse("other-22222222").expect("id");
@@ -169,10 +190,15 @@ fn usage_errors_change_nothing_and_exit_2() {
 #[cfg(unix)]
 mod over_ssh {
     use std::io::{BufRead, BufReader, Read};
-    use std::process::{Output, Stdio};
-    use std::time::SystemTime;
+    use std::path::Path;
+    use std::process::{Child, Output, Stdio};
+    use std::time::{Instant, SystemTime};
 
-    use tsk_tui::domain::{AgentHost, CleanupOutcome, Dispatch};
+    use tsk_tui::agents::EnvironmentSettings;
+    use tsk_tui::domain::{AgentHost, CleanupOutcome, Dispatch, HumanStatus};
+    use tsk_tui::environments::{
+        read_primary, remove_environment, set_environment, set_primary, with_link_lock,
+    };
 
     use super::*;
 
@@ -195,6 +221,21 @@ mod over_ssh {
             cleaned: false,
             env,
             operation_id: None,
+        }
+    }
+
+    /// The hello of a scripted tsk that says it is the machine it runs on.
+    const SCRIPTED_HELLO: &str = r#"#!/bin/sh
+printf '{"tsk_hello":{"protocol":{"min":1,"max":3},"tsk":"9.0.0","machine_id":"%s","methods":[]}}\n' "$(cat "$TSK_STATE_DIR/machine-id")"
+read -r hello
+"#;
+
+    /// Wait for `path`, which another process writes.
+    fn appears(path: &Path) {
+        let asked = Instant::now();
+        while !path.exists() {
+            assert!(asked.elapsed() < WAIT, "{} never came", path.display());
+            std::thread::sleep(Duration::from_millis(5));
         }
     }
 
@@ -282,6 +323,47 @@ exec /bin/sh -c "exec $*"
             );
             assert!(output.stdout.is_empty(), "{args:?}");
             stderr
+        }
+
+        /// Start on the board, without waiting for the end.
+        fn start(&self, args: &[&str]) -> Child {
+            self.ready("board", args)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .expect("start tsk")
+        }
+
+        /// What a login on `machine` runs before anything else.
+        fn on_login(&self, machine: &str, script: &str) {
+            let home = self.0.join(machine).join("home");
+            std::fs::create_dir_all(&home).expect("home");
+            std::fs::write(home.join(".profile"), script).expect("profile");
+        }
+
+        /// The program `name` on every other machine's `PATH`.
+        fn remote_program(&self, name: &str, script: &str) {
+            crate::stub::write_stub(&self.0.join("remote-bin").join(name), script, 0o755);
+        }
+
+        fn configure(&self, machine: &str, config: &str) {
+            std::fs::create_dir_all(self.state(machine)).expect("state");
+            std::fs::write(self.state(machine).join("config.toml"), config).expect("config");
+        }
+
+        /// Run `args`, which connects to `machine`, while another process changes the links with
+        /// `change`: only once that one is done may the command go on from its connection.
+        fn overtaken(&self, args: &[&str], machine: &str, change: impl FnOnce()) -> Output {
+            self.on_login(machine, "echo >\"$HOME/reached\"\n");
+            let running = with_link_lock(&self.state("board"), || {
+                let mut running = self.start(args);
+                appears(&self.0.join(machine).join("home/reached"));
+                std::thread::sleep(Duration::from_millis(300));
+                assert_eq!(running.try_wait().expect("running"), None, "{args:?} waits");
+                change();
+                running
+            });
+            running.expect("lock").wait_with_output().expect("end")
         }
 
         fn link(&self, name: &str) -> EnvId {
@@ -395,9 +477,176 @@ exec /bin/sh -c "exec $*"
         std::fs::create_dir_all(&bin).expect("bin");
         std::os::unix::fs::symlink(TSK, bin.join("tsk")).expect("tsk");
         let tsk = format!("~/{odd}/tsk");
+        // The one on the PATH there would answer the same, so there is none.
+        std::fs::remove_file(world.0.join("remote-bin/tsk")).expect("only the odd one");
         world.ok(&["env", "link", "box", "--ssh", "box", "--tsk", &tsk]);
         world.ok(&["env", "inspect", "box"]);
         assert!(!world.0.join("box/home/pwned").exists());
+    }
+
+    #[test]
+    fn the_only_host_there_is_chosen_and_a_missing_one_is_only_warned_about() {
+        let world = World::with_ssh();
+        world.machine("box");
+        world.remote_program("rex", "#!/bin/sh\n");
+        let link = ["env", "link", "box", "--ssh", "box", "--json"];
+        let output = world.tsk(&link);
+        let linked: Value = serde_json::from_slice(&output.stdout).expect("receipt");
+        assert_eq!(
+            (&linked["host"], text(&output.stderr)),
+            (&json!("rex"), String::new())
+        );
+        assert!(world.config().contains("host = \"rex\"\n"));
+
+        let output = world.tsk(&[&link[..], &["--host", "herdr"]].concat());
+        assert_eq!(output.status.code(), Some(0));
+        assert_eq!(
+            text(&output.stderr),
+            "tsk env: warning: herdr was not found on the PATH ssh gets there\n"
+        );
+        assert!(world.config().contains("host = \"herdr\"\n"));
+        assert_eq!(world.json(&["env", "list"])[0]["host"], "herdr");
+    }
+
+    /// `[env.<name>]` was written by hand, and says something the link must not overrule.
+    #[test]
+    fn a_table_in_the_config_that_does_not_fit_refuses_before_anything_is_written() {
+        let world = World::with_ssh();
+        world.machine("box");
+        let link = ["env", "link", "box", "--ssh", "box"];
+
+        let broken = "[env.box]\nssh = \"box\"\nport = 2222\n";
+        world.configure("board", broken);
+        let output = world.tsk(&link);
+        assert_eq!(output.status.code(), Some(2));
+        assert!(
+            text(&output.stderr).contains("port"),
+            "{}",
+            text(&output.stderr)
+        );
+        assert!(
+            !world.0.join("ssh-words").exists(),
+            "nothing was asked there"
+        );
+        assert_eq!(world.config(), broken);
+
+        let pinned = "[env.box]\nid = \"other-22222222\"\n";
+        world.configure("board", pinned);
+        let stderr = world.refused(&link, "machine-mismatch");
+        assert!(stderr.contains("other-22222222"), "{stderr}");
+        assert_eq!(world.config(), pinned);
+        assert_eq!(world.primary("box"), None);
+        assert!(world.load("board").environments().is_empty());
+    }
+
+    /// The board's store breaks right after the other machine was asked for its marker.
+    #[test]
+    fn a_link_that_cannot_be_saved_leaves_both_machines_as_they_were() {
+        let world = World::with_ssh();
+        world.machine("box");
+        world.ok(&["add", "-t", "own", "--desk"]);
+        let store = world.state("board").join("tsk.json");
+        world.remote_program(
+            "breaking",
+            &format!(
+                r#"#!/bin/sh
+while IFS= read -r line; do
+  case "$line" in *'"mark-primary"'*) echo broken >'{}' ;; esac
+  printf '%s\n' "$line"
+done | tsk "$@"
+"#,
+                store.display()
+            ),
+        );
+        let breaks = |args: &[&str]| {
+            let (config, marker) = (world.config(), world.primary("box"));
+            let whole = std::fs::read(&store).expect("store");
+            let args = [&["env", "link", "box", "--tsk", "breaking"], args].concat();
+            let output = world.tsk(&args);
+            assert_eq!(output.status.code(), Some(3), "{}", text(&output.stderr));
+            assert_eq!(std::fs::read(&store).expect("store"), b"broken\n");
+            std::fs::write(&store, whole).expect("repair");
+            assert_eq!(world.config(), config);
+            assert_eq!(world.primary("box"), marker);
+        };
+        breaks(&["--ssh", "box"]);
+        assert!(world.load("board").environments().is_empty());
+        assert_eq!(world.primary("box"), None);
+
+        let id = world.link("box");
+        std::os::unix::fs::symlink(world.0.join("box"), world.0.join("box.lan")).expect("alias");
+        breaks(&["--ssh", "box.lan", "--host", "rex"]);
+        assert!(world.load("board").environments().contains_key(&id));
+        assert!(world.primary("box").is_some());
+        world.ok(&["env", "inspect", "box"]);
+    }
+
+    /// Two links under one name at once: the later one sees what the first one wrote.
+    #[test]
+    fn a_link_that_was_overtaken_leaves_the_winners_link_alone() {
+        let world = World::with_ssh();
+        world.machine("late");
+        let winner = EnvId::parse("winner-22222222").expect("id");
+        let settings = EnvironmentSettings {
+            ssh: Some("winner".into()),
+            id: Some(winner.clone()),
+            ..EnvironmentSettings::default()
+        };
+        let link = ["env", "link", "box", "--ssh", "late"];
+        let output = world.overtaken(&link, "late", || {
+            set_environment(&world.state("board"), "box", &settings).expect("settings");
+            world.change("board", |state| {
+                state.register_environment(&winner, "box").expect("linked")
+            });
+        });
+        assert_eq!(output.status.code(), Some(1));
+        let stderr = text(&output.stderr);
+        assert!(stderr.contains("machine-mismatch: "), "{stderr}");
+        let config = world.config();
+        assert!(config.contains("ssh = \"winner\""), "{config}");
+        assert!(config.contains("id = \"winner-22222222\""), "{config}");
+        assert_eq!(world.primary("late"), None);
+        assert_eq!(world.load("board").environments().len(), 1);
+    }
+
+    /// The machine was unlinked and linked again, under another name, while a first unlink was
+    /// still on its way.
+    #[test]
+    fn an_unlink_that_was_overtaken_leaves_the_later_link_alone() {
+        let world = World::with_ssh();
+        let id = world.link("box");
+        let own = EnvId::parse(
+            world.primary("box").expect("marker")["id"]
+                .as_str()
+                .expect("id"),
+        );
+        let later = Primary::new(own.expect("id"), "mac".into(), "server".into());
+        let settings = EnvironmentSettings {
+            ssh: Some("box".into()),
+            id: Some(id.clone()),
+            ..EnvironmentSettings::default()
+        };
+        let output = world.overtaken(&["env", "unlink", "box"], "box", || {
+            let board = world.state("board");
+            assert_eq!(world.load("board").environments()[&id].name, "box");
+            world.change("board", |state| {
+                state.unregister_environment(&id);
+                state.register_environment(&id, "server").expect("linked");
+            });
+            remove_environment(&board, "box").expect("unlinked");
+            set_environment(&board, "server", &settings).expect("settings");
+            set_primary(&world.state("box"), &later)
+                .expect("write")
+                .expect("ours");
+        });
+        assert_eq!(output.status.code(), Some(1));
+        let stderr = text(&output.stderr);
+        assert!(stderr.contains("unknown-environment: "), "{stderr}");
+        assert_eq!(
+            read_primary(&world.state("box")).expect("marker"),
+            Some(later)
+        );
+        world.ok(&["env", "inspect", "server"]);
     }
 
     #[test]
@@ -484,7 +733,8 @@ exec /bin/sh -c "exec $*"
             let there = add(state, "there", TaskScope::Global);
             let record = dispatch(Some(id.clone()));
             state.record_dispatch(there, record).expect("dispatch");
-            state.set_task_env(there, Some(id.clone())).expect("env");
+            // Where a worktree is says its record, not where the task would run next.
+            state.set_task_env(here, Some(id.clone())).expect("env");
         });
         let stderr = world.refused(&["env", "unlink", "box"], "live-dispatch");
         assert!(stderr.contains("T2 ") && !stderr.contains("T1"), "{stderr}");
@@ -500,7 +750,7 @@ exec /bin/sh -c "exec $*"
         assert!(!world.config().contains("env.box"));
 
         // Its task still means that machine, and linking it again names it as before.
-        let task = || world.json(&["list", "T2"])[0]["env"].clone();
+        let task = || world.json(&["list", "T1"])[0]["env"].clone();
         assert_eq!(task(), id.as_str());
         std::fs::rename(world.0.join("off"), world.0.join("box")).expect("on");
         assert_eq!(world.link("box"), id);
@@ -623,6 +873,166 @@ exec /bin/sh -c "exec $*"
         assert_eq!(world.json(&["env", "list"])[0]["tasks"], 3);
     }
 
+    /// A link inside an allowed root is no way out of it.
+    #[test]
+    fn a_directory_behind_a_link_out_of_the_allowed_roots_is_not_allowed() {
+        let world = World::with_ssh();
+        world.machine("box");
+        let origin = "https://example.com/sam/x";
+        let secret = world.repository("box", "../elsewhere/secret", origin);
+        world.repository("box", "../elsewhere/unknown", origin);
+        let code = world.0.join("box/code");
+        let link = |to: &Path, name: &str| {
+            std::os::unix::fs::symlink(to, code.join(name)).expect("link");
+        };
+        link(Path::new(&secret), "alias");
+        link(&world.0.join("box/elsewhere"), "way");
+        world.configure(
+            "box",
+            &format!("[serve]\nallowed_roots = [\"{}\"]\n", code.display()),
+        );
+        let alias = code.join("alias").to_str().expect("utf-8").to_string();
+        world.change("box", |state| add(state, "there", project(&alias)));
+        world.link("box");
+        let inspected = world.json(&["env", "inspect", "box"]);
+        assert_eq!(
+            inspected["projects"],
+            json!([{
+                "path": alias,
+                "remotes": ["example.com/sam/x"],
+                "tasks": 1,
+                "allowed": false,
+                "project": null,
+            }])
+        );
+    }
+
+    /// Where a task runs is part of what it is: a repeated add finds the one it added.
+    #[test]
+    fn one_title_here_and_there_is_two_tasks() {
+        let world = World::with_ssh();
+        world.link("box");
+        let atlas = world.repository("board", "atlas", "https://example.com/sam/atlas");
+        let here = ["add", "-t", "Fix it", "-p", &atlas];
+        let there = [&here[..], &["--env", "box"]].concat();
+        for outcome in ["created", "existing"] {
+            for (args, number, env) in [(&here[..], 1, Value::Null), (&there, 2, json!("box"))] {
+                let added = world.json(args);
+                assert_eq!(added["outcome"], outcome, "{args:?}");
+                assert_eq!((&added["number"], &added["env"]), (&json!(number), &env));
+            }
+        }
+    }
+
+    #[test]
+    fn tasks_that_follow_their_project_are_listed_by_the_id_of_an_unlinked_machine() {
+        let world = World::with_ssh();
+        let id = world.link("box");
+        let project = [
+            "project",
+            "add",
+            "Tools",
+            "--env",
+            "box",
+            "--path",
+            "/srv/tools",
+        ];
+        world.ok(&project);
+        world.ok(&["add", "-t", "there", "-p", "Tools"]);
+        world.ok(&["add", "-t", "here", "--desk"]);
+        world.ok(&["env", "unlink", "box"]);
+        assert!(world
+            .load("board")
+            .tasks()
+            .iter()
+            .all(|task| task.env.is_none()));
+        let rows = world.json(&["list", "--all", "--env", id.as_str()]);
+        assert_eq!(rows.as_array().expect("rows").len(), 1, "{rows}");
+        assert_eq!(rows[0]["title"], "there");
+    }
+
+    /// Nothing launches on another machine yet, and here would be the wrong one.
+    #[test]
+    fn a_start_of_an_agents_task_on_another_machine_launches_nothing_here() {
+        let world = World::with_ssh();
+        world.configure("board", "[agent.pi]\ncommand = [\"pi\"]\n");
+        world.link("box");
+        let calls = world.0.join("herdr-calls");
+        let herdr = format!("#!/bin/sh\necho \"$@\" >>'{}'\nexit 1\n", calls.display());
+        crate::stub::write_stub(&world.0.join("bin/herdr"), herdr, 0o755);
+        let atlas = world.repository("board", "atlas", "https://example.com/sam/atlas");
+        world.ok(&[
+            "project",
+            "add",
+            "Tools",
+            "--env",
+            "box",
+            "--path",
+            "/srv/tools",
+        ]);
+        world.ok(&[
+            "add",
+            "-t",
+            "sent",
+            "-p",
+            &atlas,
+            "--env",
+            "box",
+            "--assignee",
+            "pi",
+        ]);
+        world.ok(&["add", "-t", "follows", "-p", "Tools", "--assignee", "pi"]);
+        let in_herdr = |args: &[&str]| {
+            let mut command = world.ready("board", args);
+            command
+                .env("HERDR_ENV", "1")
+                .env("HERDR_WORKSPACE_ID", "w1");
+            command.output().expect("run tsk")
+        };
+        for args in [
+            &["status", "T1", "started"][..],
+            &["status", "T2", "started"],
+            &["dispatch", "T1"],
+            &["dispatch", "T2"],
+        ] {
+            let output = in_herdr(args);
+            let stderr = text(&output.stderr);
+            assert_eq!(output.status.code(), Some(1), "{args:?}: {stderr}");
+            assert!(
+                stderr.contains(": other-environment: the task runs on box, "),
+                "{args:?}: {stderr}"
+            );
+        }
+        assert!(!calls.exists(), "Herdr was asked for nothing");
+        let board = world.load("board");
+        let open = |task: &tsk_tui::domain::Task| {
+            task.status == HumanStatus::Open && task.dispatch.is_none()
+        };
+        assert!(board.tasks().iter().all(|task| open(task)));
+
+        // The same task without its environment does get as far as Herdr.
+        for args in [
+            &["checkout", "--quiet", "-b", "main"][..],
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.com",
+                "commit",
+            ],
+        ] {
+            let mut git = world.command("board", "git");
+            git.args(["-C", &atlas]).args(args);
+            if args.contains(&"commit") {
+                git.args(["--quiet", "--allow-empty", "-m", "first"]);
+            }
+            assert!(git.status().expect("git").success());
+        }
+        world.ok(&["edit", "T1", "--clear-env", "--base", "main"]);
+        in_herdr(&["status", "T1", "started"]);
+        assert!(calls.exists());
+    }
+
     #[test]
     fn an_import_renumbers_relinks_and_repeats_without_copies() {
         let world = World::with_ssh();
@@ -695,6 +1105,51 @@ exec /bin/sh -c "exec $*"
         assert_eq!(again["imported"][0]["from"], 5);
         assert_eq!(again["imported"][0]["number"], 8);
         assert_eq!(task(8)["after"], json!([{"task": 6, "done": false}]));
+
+        // Deleted here for good, and a new one there still waits on it.
+        world.change("board", |state| state.soft_delete(ids[3]).expect("delete"));
+        std::thread::sleep(Duration::from_millis(20));
+        world.change("board", |state| {
+            let other = state.tasks()[0].id;
+            state.complete(other).expect("a later action");
+        });
+        let trash = TaskStore::new(world.state("board"))
+            .load_trash()
+            .expect("trash");
+        assert_eq!(
+            trash.iter().map(|line| line.task.id).collect::<Vec<_>>(),
+            [ids[3]]
+        );
+        assert!(world.load("board").get(ids[3]).is_none());
+        world.change("box", |state| {
+            let new = add(state, "there 6", TaskScope::Global);
+            state.set_after(new, &[1, 4]).expect("after");
+        });
+        let again = world.json(&["env", "import", "box"]);
+        assert_eq!(again["skipped"], 4);
+        assert_eq!(again["imported"].as_array().expect("tasks").len(), 1);
+        assert_eq!(again["imported"][0]["from"], 6);
+        assert_eq!(task(9)["after"], json!([{"task": 4, "done": false}]));
+        assert!(
+            world.load("board").get(ids[3]).is_none(),
+            "it stays in trash"
+        );
+    }
+
+    /// That machine may know this board as another machine of its own.
+    #[test]
+    fn a_project_an_import_calls_ours_is_a_local_one() {
+        let world = World::with_ssh();
+        world.link("box");
+        let marker = world.primary("box").expect("marker");
+        let ours = format!("tsk-env://{}/work/site", marker["id"].as_str().expect("id"));
+        let id = world.change("box", |state| add(state, "back home", project(&ours)));
+        world.ok(&["env", "import", "box"]);
+        let board = world.load("board");
+        let task = board.get(id).expect("imported");
+        assert_eq!(task.scope, project("/work/site"));
+        assert_eq!(board.env_of(task), None);
+        assert!(world.json(&["list", "T1"])[0].get("env").is_none());
     }
 
     #[test]
@@ -702,14 +1157,11 @@ exec /bin/sh -c "exec $*"
         let world = World::with_ssh();
         world.link("box");
         // A tsk there that answers like ours but writes a later store format.
-        let serve = r#"#!/bin/sh
-printf '{"tsk_hello":{"protocol":{"min":1,"max":3},"tsk":"9.0.0","machine_id":"%s","methods":[]}}\n' "$(cat "$TSK_STATE_DIR/machine-id")"
-read hello
-read request
+        let serve = r#"read -r request
 printf '%s\n' '{"id":1,"result":{"document":"{\"format_version\":999}"}}'
-read end
+read -r end
 "#;
-        crate::stub::write_stub(&world.0.join("remote-bin/later"), serve, 0o755);
+        world.remote_program("later", &format!("{SCRIPTED_HELLO}{serve}"));
         let config = world
             .config()
             .replace("[env.box]\n", "[env.box]\ntsk = \"later\"\n");
@@ -733,23 +1185,88 @@ read end
         assert!(world.primary("one").is_some());
     }
 
+    /// Changes that wait there are asked for from where this board stopped, and never passed
+    /// over in silence.
+    #[test]
+    fn a_sync_refuses_changes_it_cannot_apply() {
+        let world = World::with_ssh();
+        world.link("box");
+        world.link("plain");
+        let serve = r#"n=0
+while read -r line; do
+  n=$((n + 1))
+  printf '%s\n' "$line" >>"$HOME/asked"
+  case "$line" in
+    *'"outbox"'*) result='{"entries":[{"seq":8},{"seq":9}]}' ;;
+    *) result=null ;;
+  esac
+  printf '{"id":%s,"result":%s}\n' "$n" "$result"
+done
+"#;
+        world.remote_program("later", &format!("{SCRIPTED_HELLO}{serve}"));
+        let config = world
+            .config()
+            .replace("[env.box]\n", "[env.box]\ntsk = \"later\"\n");
+        world.configure("board", &config);
+        let store = world.state("board").join("tsk.json");
+        let mut document: Value =
+            serde_json::from_slice(&std::fs::read(&store).expect("store")).expect("json");
+        let environments = document["environments"].as_object_mut().expect("map");
+        let record = environments
+            .values_mut()
+            .find(|record| record["name"] == "box");
+        record.expect("box")["applied_seq"] = json!(7);
+        std::fs::write(&store, document.to_string()).expect("store");
+
+        let output = world.tsk(&["env", "sync"]);
+        assert_eq!(output.status.code(), Some(1));
+        assert_eq!(text(&output.stdout), "plain: nothing to sync\n");
+        let stderr = text(&output.stderr);
+        assert!(
+            stderr.starts_with("tsk env: unsupported-outbox: box has 2 changes"),
+            "{stderr}"
+        );
+        let asked = std::fs::read_to_string(world.0.join("box/home/asked")).expect("asked");
+        let outbox: Value =
+            serde_json::from_str(asked.lines().last().expect("a request")).expect("json");
+        assert_eq!(outbox["method"], "outbox");
+        assert_eq!(outbox["params"], json!({"after": 7}));
+    }
+
+    #[test]
+    fn a_sync_never_takes_back_a_machine_unlinked_meanwhile() {
+        let world = World::with_ssh();
+        world.link("one");
+        world.link("two");
+        world.on_login(
+            "one",
+            "echo >\"$HOME/reached\"\nwhile [ ! -f \"$HOME/go\" ]; do sleep 0.02; done\n",
+        );
+        let sync = world.start(&["env", "sync"]);
+        appears(&world.0.join("one/home/reached"));
+        world.ok(&["env", "unlink", "two"]);
+        assert_eq!(world.primary("two"), None);
+        std::fs::write(world.0.join("one/home/go"), "").expect("go on");
+        let output = sync.wait_with_output().expect("sync");
+        assert_eq!(output.status.code(), Some(1));
+        assert_eq!(text(&output.stdout), "one: nothing to sync\n");
+        assert_eq!(
+            text(&output.stderr),
+            "tsk env: unknown-environment: two was unlinked meanwhile\n"
+        );
+        assert_eq!(world.primary("two"), None);
+    }
+
     #[test]
     fn a_hub_holds_every_link_and_says_when_one_ends() {
         let world = World::with_ssh();
         world.refused(&["env", "hub"], "unknown-environment");
-        world.link("box");
-        // The server there says its process id, so the test can end it.
-        std::fs::write(
-            world.0.join("box/home/.profile"),
-            "echo $$ >\"$HOME/pid\"\n",
-        )
-        .expect("profile");
-        let mut hub = world
-            .ready("board", &["env", "hub"])
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("hub");
+        for name in ["one", "two"] {
+            world.link(name);
+            // The server there says its process id, so the test can end it.
+            world.on_login(name, "echo $$ >\"$HOME/pid\"\n");
+        }
+        let mut hub = world.start(&["env", "hub"]);
         // Read on a thread, so a hub that says nothing fails the test instead of holding it.
         let (send, lines) = std::sync::mpsc::channel();
         let stdout = BufReader::new(hub.stdout.take().expect("stdout"));
@@ -758,13 +1275,25 @@ read end
                 let _ = send.send(line);
             }
         });
-        assert_eq!(lines.recv_timeout(WAIT).expect("a line"), "connected box");
-        assert_eq!(hub.try_wait().expect("running"), None);
-        let pid = std::fs::read_to_string(world.0.join("box/home/pid")).expect("pid");
-        let killed = Command::new("kill").arg(pid.trim()).status().expect("kill");
-        assert!(killed.success());
+        let mut connected = [(); 2].map(|()| lines.recv_timeout(WAIT).expect("a line"));
+        connected.sort();
+        assert_eq!(connected, ["connected one", "connected two"]);
+        let signal = |name: &str, signal: &str| {
+            let pid = world.0.join(name).join("home/pid");
+            let pid = std::fs::read_to_string(pid).expect("pid");
+            let status = Command::new("kill").args([signal, pid.trim()]).status();
+            assert!(status.expect("kill").success(), "{name}");
+        };
+        signal("one", "-TERM");
         let lost = lines.recv_timeout(WAIT).expect("a line");
-        assert!(lost.starts_with("lost box: "), "{lost}");
+        assert!(lost.starts_with("lost one: "), "{lost}");
+        let more = lines.recv_timeout(Duration::from_millis(300));
+        assert_eq!(more, Err(std::sync::mpsc::RecvTimeoutError::Timeout));
+        assert_eq!(hub.try_wait().expect("running"), None);
+        signal("two", "-0");
+        signal("two", "-TERM");
+        let lost = lines.recv_timeout(WAIT).expect("a line");
+        assert!(lost.starts_with("lost two: "), "{lost}");
         assert_eq!(hub.wait().expect("end").code(), Some(1));
         let mut stderr = String::new();
         let mut pipe = hub.stderr.take().expect("stderr");

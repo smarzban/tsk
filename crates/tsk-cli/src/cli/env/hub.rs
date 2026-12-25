@@ -9,11 +9,12 @@ use std::time::Duration;
 use serde_json::Value;
 
 use super::remote::{
-    ask, connect_linked, Outbox, OutboxAfter, CALL_TIMEOUT, MARK_PRIMARY, OUTBOX, PING,
+    ask, connect_linked, Outbox, OutboxAfter, CALL_TIMEOUT, MARK_PRIMARY, OUTBOX, PING, PRIMARY,
 };
 use super::{own_id, Board, EnvError, Linked};
 use crate::environments::Primary;
 use crate::text::terminal_text;
+use crate::transport::Connection;
 
 /// How often a held link is checked.
 const PING_EVERY: Duration = Duration::from_secs(15);
@@ -44,21 +45,8 @@ pub fn sync(name: Option<&str>, state_dir: Option<PathBuf>) -> Result<Vec<Synced
 
 fn sync_one(board: &Board, linked: &Linked) -> Result<(), EnvError> {
     let connection = connect_linked(board, linked)?;
-    // A marker that got lost would leave that machine writing to a store of its own.
-    let primary = Primary::new(
-        own_id(&board.state_dir)?,
-        crate::backup::hostname(),
-        linked.name.clone(),
-    );
-    ask::<Value>(
-        &connection,
-        &linked.name,
-        MARK_PRIMARY,
-        &primary,
-        CALL_TIMEOUT,
-    )?;
     let after = OutboxAfter {
-        after: linked.applied_seq,
+        after: board.while_links_hold(|board| restore_marker(board, linked, &connection))?,
     };
     let outbox: Outbox = ask(&connection, &linked.name, OUTBOX, after, CALL_TIMEOUT)?;
     if outbox.entries.is_empty() {
@@ -72,6 +60,35 @@ fn sync_one(board: &Board, linked: &Linked) -> Result<(), EnvError> {
             outbox.entries.len()
         ),
     ))
+}
+
+/// Mark the machine again when its marker got lost, which would leave it writing to a store of
+/// its own. Refuses when it was unlinked while other machines were asked, and otherwise says how
+/// far its changes were applied.
+fn restore_marker(
+    board: &Board,
+    linked: &Linked,
+    connection: &Connection,
+) -> Result<u64, EnvError> {
+    let name = &linked.name;
+    let Some(record) = board
+        .domain
+        .environments()
+        .get(&linked.id)
+        .filter(|record| record.name == *name)
+    else {
+        return Err(EnvError::refused(
+            "unknown-environment",
+            format!("{name} was unlinked meanwhile"),
+        ));
+    };
+    let own = own_id(&board.state_dir)?;
+    let marked: Option<Primary> = ask(connection, name, PRIMARY, (), CALL_TIMEOUT)?;
+    if !marked.is_some_and(|marked| marked.id == own && marked.env == *name) {
+        let primary = Primary::new(own, crate::backup::hostname(), name.clone());
+        ask::<Value>(connection, name, MARK_PRIMARY, &primary, CALL_TIMEOUT)?;
+    }
+    Ok(record.applied_seq)
 }
 
 /// Hold a link to every environment, saying on `out` when each opens and ends. Returns once the

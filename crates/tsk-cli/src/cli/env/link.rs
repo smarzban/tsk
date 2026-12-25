@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use super::remote::{
-    ask, connect, connect_linked, Capabilities, ClearPrimary, RemoteProject, CALL_TIMEOUT,
-    CAPABILITIES, CLEAR_PRIMARY, DISCOVER_PROJECTS, LONG_CALL_TIMEOUT, MARK_PRIMARY,
+    ask, connect, connect_linked, Capabilities, RemoteProject, CALL_TIMEOUT, CAPABILITIES,
+    CLEAR_PRIMARY, DISCOVER_PROJECTS, LONG_CALL_TIMEOUT, MARK_PRIMARY, PRIMARY,
 };
 use super::{own_id, repos, Board, EnvError, LinkInput};
 use crate::agents::EnvironmentSettings;
@@ -57,20 +57,15 @@ pub struct Suggestion {
 /// Linking the same machine under the same name again replaces its settings.
 pub fn link(input: LinkInput, state_dir: Option<PathBuf>) -> Result<Machine, EnvError> {
     let board = Board::open(state_dir)?;
-    let own = own_id(&board.state_dir)?;
     let name = input.name;
+    let known = board.known_machine(&name)?;
+    let own = own_id(&board.state_dir)?;
     let mut settings = EnvironmentSettings {
         ssh: Some(input.ssh),
         tsk: input.tsk,
         host: input.host,
         id: None,
     };
-    let pinned = board
-        .tables
-        .get(&name)
-        .and_then(|table| table.as_ref().ok());
-    let linked = board.domain.environment_named(&name);
-    let known = linked.or(pinned.and_then(|settings| settings.id.as_ref()));
     let connection = connect(&own, &name, &settings, known)?;
     let id = connection.hello().machine_id.clone();
     if id == own {
@@ -100,15 +95,8 @@ pub fn link(input: LinkInput, state_dir: Option<PathBuf>) -> Result<Machine, Env
     }
     settings.id = Some(id.clone());
 
-    let primary = Primary::new(own.clone(), crate::backup::hostname(), name.clone());
-    ask::<Value>(&connection, &name, MARK_PRIMARY, &primary, CALL_TIMEOUT)?;
-    if let Err(error) = record(&board, &name, &id, &settings) {
-        // Linked before, it still is: only a new marker goes.
-        if linked.is_none() && capabilities.primary.is_none() {
-            let _ = clear_marker(&connection, &name, &own);
-        }
-        return Err(error);
-    }
+    let primary = Primary::new(own, crate::backup::hostname(), name.clone());
+    board.while_links_hold(|board| write_link(board, &connection, &settings, &primary))?;
 
     let domain = board
         .store
@@ -122,6 +110,30 @@ pub fn link(input: LinkInput, state_dir: Option<PathBuf>) -> Result<Machine, Env
         capabilities,
         warnings,
     ))
+}
+
+/// Write both halves of a link, on a board read since the connection was made: the marker
+/// there, then this side's. When this side fails, what was there before comes back.
+fn write_link(
+    board: &Board,
+    connection: &Connection,
+    settings: &EnvironmentSettings,
+    primary: &Primary,
+) -> Result<(), EnvError> {
+    let (name, id) = (&primary.env, &connection.hello().machine_id);
+    check_name(&board.domain, name, id)?;
+    if board.known_machine(name)?.is_some_and(|known| known != id) {
+        return Err(another_machine(name));
+    }
+    let replaced: Option<Primary> = ask(connection, name, MARK_PRIMARY, primary, CALL_TIMEOUT)?;
+    record(board, name, id, settings).inspect_err(|_| {
+        let _ = match &replaced {
+            Some(before) => {
+                ask::<Value>(connection, name, MARK_PRIMARY, before, CALL_TIMEOUT).map(drop)
+            }
+            None => clear_marker(connection, name, primary),
+        };
+    })
 }
 
 /// Write the board's half of a link: `[env.<name>]`, then the store.
@@ -167,12 +179,16 @@ fn check_name(domain: &DomainState, name: &str, id: &EnvId) -> Result<(), EnvErr
             ));
         }
     } else if domain.environment_named(name).is_some() {
-        return Err(EnvError::refused(
-            "machine-mismatch",
-            format!("{name} is another machine already"),
-        ));
+        return Err(another_machine(name));
     }
     Ok(())
+}
+
+fn another_machine(name: &str) -> EnvError {
+    EnvError::refused(
+        "machine-mismatch",
+        format!("{name} is another machine already"),
+    )
 }
 
 /// `tsk env inspect`: ask a linked machine what it is and has right now.
@@ -324,28 +340,45 @@ pub struct Unlinked {
 /// it again brings them back. A machine out of reach is still unlinked here.
 pub fn unlink(name: &str, force: bool, state_dir: Option<PathBuf>) -> Result<Unlinked, EnvError> {
     let board = Board::open(state_dir)?;
+    let id = board
+        .domain
+        .environment_named(name)
+        .ok_or_else(|| EnvError::unknown(name))?;
+    // Before anything is asked there. Checked again as it is unlinked.
+    left_behind(&board.domain, id, force)?;
     // Broken settings must not keep a machine linked.
-    let linked = board.linked(name);
-    let (id, name, left) = board
+    let connection = board
+        .linked(name)
+        .and_then(|linked| connect_linked(&board, &linked));
+    board.while_links_hold(|board| end_link(board, name, id, force, connection))
+}
+
+/// Take back both halves of the link to the machine `id`, on a board read since `connection` was
+/// tried.
+fn end_link(
+    board: &Board,
+    name: &str,
+    id: &EnvId,
+    force: bool,
+    connection: Result<Connection, EnvError>,
+) -> Result<Unlinked, EnvError> {
+    let (name, left) = board
         .store
         .locked_transition_if_changed(|domain| {
-            let Some(id) = domain.environment_named(name).cloned() else {
-                return Ok((Err(EnvError::unknown(name)), false));
+            let unlinked = match domain.environment_named(name) {
+                None => Err(EnvError::unknown(name)),
+                Some(now) if now != id => Err(EnvError::refused(
+                    "machine-mismatch",
+                    format!("{name} was linked to another machine meanwhile"),
+                )),
+                Some(_) => left_behind(domain, id, force)
+                    .map(|left| (domain.environment_name(id).to_string(), left)),
             };
-            let name = domain.environment_name(&id).to_string();
-            let left = uncleaned_on(domain, &id);
-            if !left.is_empty() && !force {
-                let refusal = EnvError::refused(
-                    "live-dispatch",
-                    format!(
-                        "{} still has a worktree on {name}; clean it up first, or --force leaves it there",
-                        task_list(&left)
-                    ),
-                );
-                return Ok((Err(refusal), false));
+            let changed = unlinked.is_ok();
+            if changed {
+                domain.unregister_environment(id);
             }
-            domain.unregister_environment(&id);
-            Ok((Ok((id, name, left)), true))
+            Ok((unlinked, changed))
         })
         .map_err(EnvError::Store)??;
     // Unlinked from here on: whatever stays behind is a warning.
@@ -353,9 +386,13 @@ pub fn unlink(name: &str, force: bool, state_dir: Option<PathBuf>) -> Result<Unl
     if let Err(error) = remove_environment(&board.state_dir, &name) {
         warnings.push(format!("[env.{name}] stays in config.toml: {error}"));
     }
-    let cleared = linked.and_then(|linked| {
-        let connection = connect_linked(&board, &linked)?;
-        clear_marker(&connection, &name, &own_id(&board.state_dir)?)
+    let cleared = connection.and_then(|connection| {
+        let own = own_id(&board.state_dir)?;
+        let marker: Option<Primary> = ask(&connection, &name, PRIMARY, (), CALL_TIMEOUT)?;
+        match marker.filter(|marker| marker.id == own) {
+            Some(ours) => clear_marker(&connection, &name, &ours),
+            None => Ok(()),
+        }
     });
     if let Err(error) = cleared {
         warnings.push(format!(
@@ -365,13 +402,29 @@ pub fn unlink(name: &str, force: bool, state_dir: Option<PathBuf>) -> Result<Unl
     }
     Ok(Unlinked {
         name,
-        id,
+        id: id.clone(),
         left,
         warnings,
     })
 }
 
-fn clear_marker(connection: &Connection, name: &str, own: &EnvId) -> Result<(), EnvError> {
-    let params = ClearPrimary { id: own.clone() };
-    ask::<Value>(connection, name, CLEAR_PRIMARY, params, CALL_TIMEOUT).map(drop)
+/// The tasks whose worktrees on `id` an unlink leaves there, which needs `force`.
+fn left_behind(domain: &DomainState, id: &EnvId, force: bool) -> Result<Vec<u64>, EnvError> {
+    let left = uncleaned_on(domain, id);
+    if left.is_empty() || force {
+        return Ok(left);
+    }
+    Err(EnvError::refused(
+        "live-dispatch",
+        format!(
+            "{} still has a worktree on {}; clean it up first, or --force leaves it there",
+            task_list(&left),
+            domain.environment_name(id)
+        ),
+    ))
+}
+
+/// Remove the marker of the link `primary` stands for: a later link's stays.
+fn clear_marker(connection: &Connection, name: &str, primary: &Primary) -> Result<(), EnvError> {
+    ask::<Value>(connection, name, CLEAR_PRIMARY, primary, CALL_TIMEOUT).map(drop)
 }

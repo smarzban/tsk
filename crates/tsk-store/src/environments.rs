@@ -7,13 +7,24 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 use toml_edit::{DocumentMut, Item, Table};
+use uuid::Uuid;
 
 use crate::agents::{read_config, write_config, write_state_file, EnvironmentSettings};
-use crate::backup::with_run_lock;
+use crate::backup::{with_lock_file, with_run_lock};
 use crate::domain::EnvId;
 
 /// Marks a state directory whose tasks live on another machine's board.
 pub const PRIMARY_FILE: &str = "primary.json";
+
+/// Held while a link is made, checked or ended.
+pub(crate) const LINK_LOCK_FILE: &str = "env-link.lock";
+
+/// Run `body` while no other process changes which machines this board is linked to. A link is
+/// spread over the store, `config.toml` and the other machine's marker, so whoever changes it
+/// reads all of them again in here. Not reentrant.
+pub fn with_link_lock<T>(state_dir: &Path, body: impl FnOnce() -> T) -> io::Result<T> {
+    with_lock_file(state_dir, LINK_LOCK_FILE, true, || Ok(body()))
+}
 
 /// Write `[env.<name>]` as `settings` has it, keeping every other line of `config.toml` and
 /// creating the file if needed.
@@ -101,6 +112,9 @@ fn edit_config(
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Primary {
     pub version: u32,
+    /// This very link. Linking again makes another, so ending one never takes a later one's
+    /// marker.
+    pub link: Uuid,
     /// The environment id of the board's machine.
     pub id: EnvId,
     /// That machine's host name, for people.
@@ -110,9 +124,11 @@ pub struct Primary {
 }
 
 impl Primary {
+    /// The marker of a new link.
     pub fn new(id: EnvId, host: String, env: String) -> Self {
         Self {
             version: 1,
+            link: Uuid::new_v4(),
             id,
             host,
             env,
@@ -131,25 +147,32 @@ pub fn read_primary(state_dir: &Path) -> io::Result<Option<Primary>> {
     }
 }
 
-/// Mark `state_dir` as belonging to `primary`. A marker of another board is left alone and
-/// returned as the refusal.
-pub fn set_primary(state_dir: &Path, primary: &Primary) -> io::Result<Result<(), Primary>> {
+/// Mark `state_dir` as belonging to `primary`, and return the marker this replaced. A marker of
+/// another board is left alone and returned as the refusal.
+pub fn set_primary(
+    state_dir: &Path,
+    primary: &Primary,
+) -> io::Result<Result<Option<Primary>, Primary>> {
     with_run_lock(state_dir, true, || {
-        match read_primary(state_dir)? {
-            Some(current) if current.id != primary.id => return Ok(Err(current)),
-            Some(current) if current == *primary => return Ok(Ok(())),
-            _ => {}
+        let current = read_primary(state_dir)?;
+        if let Some(other) = current.as_ref().filter(|other| other.id != primary.id) {
+            return Ok(Err(other.clone()));
         }
         let mut content = serde_json::to_string_pretty(primary)?;
         content.push('\n');
-        write_state_file(state_dir, PRIMARY_FILE, &content).map(Ok)
+        write_state_file(state_dir, PRIMARY_FILE, &content)?;
+        Ok(Ok(current))
     })
 }
 
-/// Remove the marker of the board `id`. False when `state_dir` holds none of its.
-pub fn clear_primary(state_dir: &Path, id: &EnvId) -> io::Result<bool> {
+/// Remove the marker of the link `primary` stands for. False when `state_dir` holds another
+/// link's, or none.
+pub fn clear_primary(state_dir: &Path, primary: &Primary) -> io::Result<bool> {
     with_run_lock(state_dir, true, || {
-        if read_primary(state_dir)?.is_none_or(|current| current.id != *id) {
+        let current = read_primary(state_dir)?;
+        if current
+            .is_none_or(|current| (current.link, current.id) != (primary.link, primary.id.clone()))
+        {
             return Ok(false);
         }
         fs::remove_file(state_dir.join(PRIMARY_FILE)).map(|()| true)
@@ -252,20 +275,21 @@ mod tests {
         let ours = Primary::new(id("mac-11111111"), "mac".into(), "devbox".into());
         let theirs = Primary::new(id("pc-22222222"), "pc".into(), "server".into());
         assert_eq!(read_primary(&dir.0).expect("none"), None);
-        assert_eq!(set_primary(&dir.0, &ours).expect("write"), Ok(()));
+        assert_eq!(set_primary(&dir.0, &ours).expect("write"), Ok(None));
         assert_eq!(
             set_primary(&dir.0, &theirs).expect("read"),
             Err(ours.clone())
         );
-        let renamed = Primary {
-            env: "linux".into(),
-            ..ours.clone()
-        };
-        assert_eq!(set_primary(&dir.0, &renamed).expect("write"), Ok(()));
-        assert_eq!(read_primary(&dir.0).expect("read"), Some(renamed));
-        assert!(!clear_primary(&dir.0, &theirs.id).expect("other board"));
-        assert!(clear_primary(&dir.0, &ours.id).expect("ours"));
-        assert!(!clear_primary(&dir.0, &ours.id).expect("gone"));
-        assert_eq!(set_primary(&dir.0, &theirs).expect("write"), Ok(()));
+        assert!(!clear_primary(&dir.0, &theirs).expect("other board"));
+
+        // Linked again under the same name: whoever still ends the first link leaves this one.
+        let again = Primary::new(ours.id.clone(), ours.host.clone(), ours.env.clone());
+        let replaced = set_primary(&dir.0, &again).expect("write");
+        assert_eq!(replaced, Ok(Some(ours.clone())));
+        assert!(!clear_primary(&dir.0, &ours).expect("an earlier link"));
+        assert_eq!(read_primary(&dir.0).expect("read"), Some(again.clone()));
+        assert!(clear_primary(&dir.0, &again).expect("ours"));
+        assert!(!clear_primary(&dir.0, &again).expect("gone"));
+        assert_eq!(set_primary(&dir.0, &theirs).expect("write"), Ok(None));
     }
 }

@@ -20,9 +20,11 @@ pub(super) const CAPABILITIES: &str = "capabilities";
 pub(super) const DISCOVER_PROJECTS: &str = "discover-projects";
 /// Asks for the machine's own store as a [`Dump`].
 pub(super) const IMPORT_DUMP: &str = "import-dump";
-/// Sets the [`Primary`] in its params.
+/// Asks for the machine's [`Primary`] marker, if it has one.
+pub(super) const PRIMARY: &str = "primary";
+/// Sets the [`Primary`] in its params, and answers with the one it replaced.
 pub(super) const MARK_PRIMARY: &str = "mark-primary";
-/// Removes the primary marker of the board in its [`ClearPrimary`] params.
+/// Removes the marker of the link whose [`Primary`] is in its params, and no other.
 pub(super) const CLEAR_PRIMARY: &str = "clear-primary";
 /// Asks for the changes made there since [`OutboxAfter`].
 pub(super) const OUTBOX: &str = "outbox";
@@ -66,11 +68,6 @@ pub struct RemoteProject {
 pub(super) struct Dump {
     /// The store document, in the format the other machine's tsk writes.
     pub(super) document: String,
-}
-
-#[derive(Serialize, Deserialize)]
-pub(super) struct ClearPrimary {
-    pub(super) id: EnvId,
 }
 
 #[derive(Serialize, Deserialize)]
