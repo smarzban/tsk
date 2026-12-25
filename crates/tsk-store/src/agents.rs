@@ -327,9 +327,14 @@ pub(crate) fn read_config(state_dir: &Path) -> io::Result<Option<String>> {
     }
 }
 
-/// Replace `<state_dir>/config.toml` with `content`: a private, synced temp file renamed over
-/// the target, so a reader sees the old file or the new one, never a torn one.
+/// Replace `<state_dir>/config.toml` with `content`.
 pub(crate) fn write_config(state_dir: &Path, content: &str) -> io::Result<()> {
+    write_state_file(state_dir, CONFIG_FILE, content)
+}
+
+/// Replace `<state_dir>/<name>` with `content`: a private, synced temp file renamed over the
+/// target, so a reader sees the old file or the new one, never a torn one.
+pub(crate) fn write_state_file(state_dir: &Path, name: &str, content: &str) -> io::Result<()> {
     crate::fsperm::ensure_private_dir(state_dir)?;
     let tmp = unique_tmp_path(state_dir);
     let result = (|| -> io::Result<()> {
@@ -337,7 +342,7 @@ pub(crate) fn write_config(state_dir: &Path, content: &str) -> io::Result<()> {
         temp_file.write_all(content.as_bytes())?;
         crate::fsperm::sync_file(&temp_file)?;
         drop(temp_file);
-        crate::fsperm::replace_file(&tmp, &state_dir.join(CONFIG_FILE))?;
+        crate::fsperm::replace_file(&tmp, &state_dir.join(name))?;
         #[cfg(not(windows))]
         crate::fsperm::sync_file(&fs::File::open(state_dir)?)?;
         Ok(())

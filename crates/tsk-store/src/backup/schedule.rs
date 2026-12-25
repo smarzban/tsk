@@ -422,7 +422,7 @@ impl Drop for LockGuard {
 }
 
 /// Run `body` under the run lock: waiting for it when `wait`, else failing when it is held.
-pub(super) fn with_run_lock<T>(
+pub(crate) fn with_run_lock<T>(
     state_dir: &Path,
     wait: bool,
     body: impl FnOnce() -> io::Result<T>,

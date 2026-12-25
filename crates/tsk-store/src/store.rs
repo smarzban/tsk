@@ -1311,6 +1311,7 @@ fn is_private_state_name(name: &str) -> bool {
         || crate::backup::is_private_state_name(name)
         || name == "update.json"
         || name == crate::delivery::DELIVERY_FILE
+        || name == crate::environments::PRIMARY_FILE
         || name.starts_with(&format!("{STATE_FILE}.v"))
         || name.starts_with(&format!(".{STATE_FILE}.tmp."))
         || name.starts_with(&format!(".{TRASH_FILE}.tmp."))
@@ -1325,6 +1326,12 @@ fn is_private_state_name(name: &str) -> bool {
 /// Restore runs it before a swap and backups before a copy, so neither passes on a damaged
 /// store. Refusals are [`RestoreError::Invalid`] or [`RestoreError::Unsupported`].
 pub fn check_document(document: &[u8]) -> Result<(), RestoreError> {
+    parse_document(document).map(drop)
+}
+
+/// The state `document` holds, migrated when an older tsk wrote it. Refuses what
+/// [`check_document`] refuses.
+pub fn parse_document(document: &[u8]) -> Result<DomainState, RestoreError> {
     let text = std::str::from_utf8(document)
         .map_err(|_| RestoreError::Invalid("not UTF-8 text".into()))?;
     let found = peek_format_version(text)
@@ -1343,9 +1350,7 @@ pub fn check_document(document: &[u8]) -> Result<(), RestoreError> {
     } else {
         serde_json::from_str(text).map_err(StoreError::from)
     };
-    parsed
-        .map(drop)
-        .map_err(|error| RestoreError::Invalid(format!("not a readable store: {error}")))
+    parsed.map_err(|error| RestoreError::Invalid(format!("not a readable store: {error}")))
 }
 
 /// The lowest `next_task_number` a restore may leave: one past every number the replaced

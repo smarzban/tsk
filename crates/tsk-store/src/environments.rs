@@ -1,0 +1,271 @@
+//! The two files a link between a board and another machine leaves: `[env.<name>]` in the
+//! board's `config.toml`, and `primary.json` in the other machine's state directory.
+
+use std::fs;
+use std::io;
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+use toml_edit::{DocumentMut, Item, Table};
+
+use crate::agents::{read_config, write_config, write_state_file, EnvironmentSettings};
+use crate::backup::with_run_lock;
+use crate::domain::EnvId;
+
+/// Marks a state directory whose tasks live on another machine's board.
+pub const PRIMARY_FILE: &str = "primary.json";
+
+/// Write `[env.<name>]` as `settings` has it, keeping every other line of `config.toml` and
+/// creating the file if needed.
+pub fn set_environment(
+    state_dir: &Path,
+    name: &str,
+    settings: &EnvironmentSettings,
+) -> Result<(), String> {
+    edit_config(state_dir, |document| {
+        let environments = document.entry("env").or_insert_with(|| {
+            // Only `[env.<name>]` shows, never an empty `[env]`.
+            let mut table = Table::new();
+            table.set_implicit(true);
+            Item::Table(table)
+        });
+        let environments = environments
+            .as_table_like_mut()
+            .ok_or("config.toml: expected [env.<name>] tables")?;
+        if environments
+            .get(name)
+            .and_then(Item::as_table_like)
+            .is_none()
+        {
+            environments.insert(name, Item::Table(Table::new()));
+        }
+        let table = environments
+            .get_mut(name)
+            .and_then(Item::as_table_like_mut)
+            .ok_or("config.toml: write the environment by hand in the inline env table")?;
+        for (key, value) in [
+            ("ssh", settings.ssh.as_deref()),
+            ("tsk", settings.tsk.as_deref()),
+            ("host", settings.host.map(|host| host.key())),
+            ("id", settings.id.as_ref().map(EnvId::as_str)),
+        ] {
+            match value {
+                Some(value) if table.get(key).and_then(Item::as_str) == Some(value) => {}
+                Some(value) => drop(table.insert(key, toml_edit::value(value))),
+                None => drop(table.remove(key)),
+            }
+        }
+        Ok(true)
+    })
+}
+
+/// Take `[env.<name>]` out of `config.toml`. Nothing to take out is fine.
+pub fn remove_environment(state_dir: &Path, name: &str) -> Result<(), String> {
+    edit_config(state_dir, |document| {
+        let Some(environments) = document.get_mut("env").and_then(Item::as_table_like_mut) else {
+            return Ok(false);
+        };
+        let removed = environments.remove(name).is_some();
+        if environments.is_empty() {
+            document.remove("env");
+        }
+        Ok(removed)
+    })
+}
+
+/// Change `config.toml` under the lock every edit of it takes, so none drops another's. `edit`
+/// says whether it changed anything.
+fn edit_config(
+    state_dir: &Path,
+    edit: impl FnOnce(&mut DocumentMut) -> Result<bool, &'static str>,
+) -> Result<(), String> {
+    with_run_lock(state_dir, true, || {
+        Ok((|| {
+            let content = read_config(state_dir)
+                .map_err(|error| format!("could not read config.toml: {error}"))?
+                .unwrap_or_default();
+            let mut document: DocumentMut = content
+                .parse()
+                .map_err(|_| "config.toml is malformed".to_string())?;
+            if edit(&mut document)? {
+                write_config(state_dir, &document.to_string())
+                    .map_err(|error| format!("could not write config.toml: {error}"))?;
+            }
+            Ok(())
+        })())
+    })
+    .map_err(|error| error.to_string())?
+}
+
+/// `primary.json`: which board this machine's tasks live on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Primary {
+    pub version: u32,
+    /// The environment id of the board's machine.
+    pub id: EnvId,
+    /// That machine's host name, for people.
+    pub host: String,
+    /// What the board calls this machine.
+    pub env: String,
+}
+
+impl Primary {
+    pub fn new(id: EnvId, host: String, env: String) -> Self {
+        Self {
+            version: 1,
+            id,
+            host,
+            env,
+        }
+    }
+}
+
+/// The marker in `state_dir`, if there is one.
+pub fn read_primary(state_dir: &Path) -> io::Result<Option<Primary>> {
+    match fs::read(state_dir.join(PRIMARY_FILE)) {
+        Ok(content) => serde_json::from_slice(&content)
+            .map(Some)
+            .map_err(|error| io::Error::other(format!("{PRIMARY_FILE} is malformed: {error}"))),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// Mark `state_dir` as belonging to `primary`. A marker of another board is left alone and
+/// returned as the refusal.
+pub fn set_primary(state_dir: &Path, primary: &Primary) -> io::Result<Result<(), Primary>> {
+    with_run_lock(state_dir, true, || {
+        match read_primary(state_dir)? {
+            Some(current) if current.id != primary.id => return Ok(Err(current)),
+            Some(current) if current == *primary => return Ok(Ok(())),
+            _ => {}
+        }
+        let mut content = serde_json::to_string_pretty(primary)?;
+        content.push('\n');
+        write_state_file(state_dir, PRIMARY_FILE, &content).map(Ok)
+    })
+}
+
+/// Remove the marker of the board `id`. False when `state_dir` holds none of its.
+pub fn clear_primary(state_dir: &Path, id: &EnvId) -> io::Result<bool> {
+    with_run_lock(state_dir, true, || {
+        if read_primary(state_dir)?.is_none_or(|current| current.id != *id) {
+            return Ok(false);
+        }
+        fs::remove_file(state_dir.join(PRIMARY_FILE)).map(|()| true)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::*;
+    use crate::agents::ConfigDocument;
+    use crate::domain::AgentHost;
+
+    struct Dir(PathBuf);
+
+    impl Dir {
+        fn new() -> Self {
+            static SEQ: AtomicUsize = AtomicUsize::new(0);
+            let dir = std::env::temp_dir().join(format!(
+                "tsk-environments-{}-{}",
+                std::process::id(),
+                SEQ.fetch_add(1, Ordering::Relaxed)
+            ));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).expect("dir");
+            Self(dir)
+        }
+
+        fn config(&self) -> String {
+            fs::read_to_string(self.0.join("config.toml")).expect("config")
+        }
+    }
+
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn id(id: &str) -> EnvId {
+        EnvId::parse(id).expect("id")
+    }
+
+    fn settings() -> EnvironmentSettings {
+        EnvironmentSettings {
+            ssh: Some("sam@box".into()),
+            tsk: Some("~/bin/tsk".into()),
+            host: Some(AgentHost::Rex),
+            id: Some(id("devbox-664a1c4a")),
+        }
+    }
+
+    #[test]
+    fn an_environment_is_written_beside_everything_else_and_read_back() {
+        let dir = Dir::new();
+        let before = "# mine\n[agent.pi]\ncommand = [\"pi\"] # keep\n";
+        fs::write(dir.0.join("config.toml"), before).expect("seed");
+        set_environment(&dir.0, "devbox", &settings()).expect("write");
+        set_environment(&dir.0, "win.2", &EnvironmentSettings::default()).expect("write");
+        let written = dir.config();
+        assert!(written.starts_with(before), "{written}");
+        assert!(!written.contains("[env]"), "{written}");
+        let read = |name: &str| {
+            let mut tables = ConfigDocument::read(&dir.0).environments().expect("tables");
+            tables.remove(name).expect(name).expect("table")
+        };
+        assert_eq!(read("devbox"), settings());
+        assert_eq!(read("win.2"), EnvironmentSettings::default());
+
+        let bare = EnvironmentSettings {
+            tsk: None,
+            host: None,
+            ..settings()
+        };
+        set_environment(&dir.0, "devbox", &bare).expect("rewrite");
+        assert_eq!(read("devbox"), bare);
+
+        remove_environment(&dir.0, "devbox").expect("remove");
+        remove_environment(&dir.0, "devbox").expect("again");
+        remove_environment(&dir.0, "win.2").expect("remove");
+        assert_eq!(dir.config().trim_end(), before.trim_end());
+    }
+
+    #[test]
+    fn a_malformed_config_is_left_alone() {
+        let dir = Dir::new();
+        for content in ["[env\n", "env = \"s3cret\"\n"] {
+            fs::write(dir.0.join("config.toml"), content).expect("seed");
+            let refused = set_environment(&dir.0, "devbox", &settings()).expect_err("malformed");
+            assert!(!refused.contains("s3cret"), "{refused}");
+            assert_eq!(dir.config(), content);
+        }
+    }
+
+    #[test]
+    fn the_marker_belongs_to_one_board_at_a_time() {
+        let dir = Dir::new();
+        let ours = Primary::new(id("mac-11111111"), "mac".into(), "devbox".into());
+        let theirs = Primary::new(id("pc-22222222"), "pc".into(), "server".into());
+        assert_eq!(read_primary(&dir.0).expect("none"), None);
+        assert_eq!(set_primary(&dir.0, &ours).expect("write"), Ok(()));
+        assert_eq!(
+            set_primary(&dir.0, &theirs).expect("read"),
+            Err(ours.clone())
+        );
+        let renamed = Primary {
+            env: "linux".into(),
+            ..ours.clone()
+        };
+        assert_eq!(set_primary(&dir.0, &renamed).expect("write"), Ok(()));
+        assert_eq!(read_primary(&dir.0).expect("read"), Some(renamed));
+        assert!(!clear_primary(&dir.0, &theirs.id).expect("other board"));
+        assert!(clear_primary(&dir.0, &ours.id).expect("ours"));
+        assert!(!clear_primary(&dir.0, &ours.id).expect("gone"));
+        assert_eq!(set_primary(&dir.0, &theirs).expect("write"), Ok(()));
+    }
+}
