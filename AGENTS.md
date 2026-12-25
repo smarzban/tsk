@@ -402,7 +402,14 @@ migration or design work they imply. What the behaviour *is* lives in the docs
 - `env/remote_board/policy.rs` judges every change a linked machine sends against the store. It
   names every field of `Task`, so a new one has to be decided on there: nothing from there may
   change a dispatch record, an environment, an artifact or the owner's words, nor write a task
-  whose agent launches by itself once the ones before it are done.
+  whose agent launches by itself once the ones before it are done. An owner's reply stays with the
+  record it answers, and an undo entry is judged by the task it would bring back.
+- A project title, an archived project and a hidden name have no revision. They are taken only on
+  the store version they were made on (`Save.on`), which a retry keeps.
+- The version of a served board names its store and its settings (`config.toml`), and is read before
+  the document. Read after it, a save in between would never show there.
+- An open board stays with the machine it was opened on (`Master::Linked`), also when this one is
+  linked to another board: what was written for the first is none of the second's.
 - A board on another machine takes no change while its master is away, and never writes a
   `tsk.json`. What it shows then is a copy (`mirror.json`, `board-copy.json`).
 - Paths of a board on another machine are text (`scope::with_projects_elsewhere`): the same path

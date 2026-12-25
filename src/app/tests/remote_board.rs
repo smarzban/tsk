@@ -71,6 +71,8 @@ struct MasterMachine {
 enum Cut {
     BeforeTheSave,
     BeforeTheAnswer,
+    /// The board's own link to the relay, which stays and says so.
+    BehindTheRelay,
 }
 
 /// What a test sees and does between the two machines.
@@ -196,6 +198,9 @@ impl Handler for Served {
         let answer = self.board.request(peer, method, params);
         if cut == Some(Cut::BeforeTheAnswer) {
             peer.close();
+        }
+        if cut == Some(Cut::BehindTheRelay) {
+            return Err(RpcError::new("unanswered", "the connection ended"));
         }
         answer
     }
@@ -509,7 +514,11 @@ fn a_board_opened_while_its_master_is_away_shows_the_copy_and_catches_up() {
 /// Whether the board took the save before the link ended or not, nobody here can tell.
 #[test]
 fn a_save_whose_answer_is_lost_is_tried_again_and_applies_once() {
-    for cut in [Cut::BeforeTheAnswer, Cut::BeforeTheSave] {
+    for cut in [
+        Cut::BeforeTheAnswer,
+        Cut::BeforeTheSave,
+        Cut::BehindTheRelay,
+    ] {
         let master = MasterMachine::new(&["the first"]);
         let laptop = Laptop::new();
         let mut here = laptop.open(&master);
@@ -517,8 +526,8 @@ fn a_save_whose_answer_is_lost_is_tried_again_and_applies_once() {
         here.write("only once");
         master.cut(cut);
         here.press(KeyCode::Enter);
-        here.shows("no answer from box");
-        let taken = 1 + usize::from(cut == Cut::BeforeTheAnswer);
+        here.shows("no answer from box; retry is safe");
+        let taken = 1 + usize::from(cut != Cut::BeforeTheSave);
         assert_eq!(master.titles().len(), taken);
 
         let asked = Instant::now();
