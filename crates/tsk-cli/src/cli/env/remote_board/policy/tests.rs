@@ -500,7 +500,8 @@ fn an_undo_entry_cannot_bring_back_a_launch_with_other_words() {
         admitted(&board, &mut changes).expect("admitted");
         changes.undo.contains(&made)
     };
-    let ways: [(&dyn Fn(&mut DomainState), &str); 3] = [
+    type Way<'a> = (&'a dyn Fn(&mut DomainState), &'a str);
+    let ways: [Way; 3] = [
         (
             &|state| {
                 let moved = state.change_status(&[waiting], HumanStatus::Open, false);
