@@ -50,7 +50,8 @@ type MigrationStep = fn(serde_json::Value) -> Result<serde_json::Value, StoreErr
 /// v1 documents gain the empty per-project record map, v2 documents the notice
 /// counter, v3 documents rewrite ready to open, v4 documents gain batch undo, v5
 /// documents gain everything [`migrate_v5_to_v6`] lists, v6 documents everything
-/// [`migrate_v6_to_v7`] lists, and v7 documents what [`migrate_v7_to_v8`] lists.
+/// [`migrate_v6_to_v7`] lists, v7 documents what [`migrate_v7_to_v8`] lists, and v8
+/// documents what [`migrate_v8_to_v9`] lists.
 const MIGRATIONS: &[MigrationStep] = &[
     migrate_v1_to_v2,
     migrate_v2_to_v3,
@@ -59,6 +60,7 @@ const MIGRATIONS: &[MigrationStep] = &[
     migrate_v5_to_v6,
     migrate_v6_to_v7,
     migrate_v7_to_v8,
+    migrate_v8_to_v9,
 ];
 
 const _: () = assert!(
@@ -196,6 +198,20 @@ fn migrate_v6_to_v7(mut document: serde_json::Value) -> Result<serde_json::Value
 /// `label` detail, and the undo stack an `artifacts` entry. All of it is absent when unused,
 /// so no existing wire value changes and a v7 document reads as v8 as it is.
 fn migrate_v7_to_v8(document: serde_json::Value) -> Result<serde_json::Value, StoreError> {
+    Ok(document)
+}
+
+/// v8 -> v9: environments. All of it is absent when unused, so no existing wire value changes
+/// and a v8 document, or a v8 line of `trash.jsonl`, which no migration touches, reads as v9 as
+/// it is. v9 adds:
+///
+/// - The document's `environments`: the other machines a board knows, by id.
+/// - A project record's `checkouts` and `default_env`. A project that is only on another
+///   machine has a `tsk-env://` key; every existing key stays the path it is.
+/// - `env` on a task, a dispatch, an artifact and an event's detail, and a dispatch's
+///   `operation_id`. None reads as the board's own machine.
+/// - The `env_set` event and the `set_env` undo entry.
+fn migrate_v8_to_v9(document: serde_json::Value) -> Result<serde_json::Value, StoreError> {
     Ok(document)
 }
 
@@ -4700,6 +4716,8 @@ mod tests {
                     session: session.into(),
                     at: UNIX_EPOCH + Duration::from_secs(1_793_817_827),
                     cleaned: false,
+                    env: None,
+                    operation_id: None,
                 },
             )
             .expect("record");

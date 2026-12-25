@@ -28,8 +28,8 @@ pub use self::config::{
     sanitized_config, AddOutcome, Every, Kind, Target, Trigger, ENV_PLACEHOLDER,
 };
 pub use self::machine::{
-    hostname, list_versions, machine_id, read_version, repo_contents, version_config, Listing,
-    RepoContents, Version,
+    hostname, known_env_id, list_versions, machine_id, read_version, repo_contents, version_config,
+    Listing, RepoContents, Version,
 };
 pub use self::redact::{redacted, shown_location, without_credentials};
 pub use self::run::{run, RunMode, RunOutcome, TargetRun};

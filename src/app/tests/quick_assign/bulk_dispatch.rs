@@ -42,6 +42,8 @@ fn earlier_dispatch() -> Dispatch {
         session: "w0".into(),
         at: std::time::SystemTime::now(),
         cleaned: false,
+        env: None,
+        operation_id: None,
     }
 }
 

@@ -146,7 +146,7 @@ fn apply(
             let artifacts = &live_task(domain, address)?.artifacts;
             let index = artifacts
                 .iter()
-                .position(|artifact| artifact.target == draft.target())
+                .position(|artifact| artifact.refers_to(draft.target(), None))
                 .expect("the target is attached");
             ArtifactsResult::Added {
                 position: index + 1,

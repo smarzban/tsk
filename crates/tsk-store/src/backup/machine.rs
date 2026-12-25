@@ -5,6 +5,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
+use crate::domain::EnvId;
 use crate::fsperm;
 
 use super::config::{load_targets, Target};
@@ -325,6 +326,12 @@ pub(super) fn machine_id_with(state_dir: &Path, host: &str) -> io::Result<String
     }
 }
 
+/// The environment this state directory is, once it has a machine id. Only looks: a board that
+/// never needed an id does not get one from being asked.
+pub fn known_env_id(state_dir: &Path) -> Option<EnvId> {
+    EnvId::parse(&read_machine_id(&state_dir.join(MACHINE_ID_FILE))?).ok()
+}
+
 fn read_machine_id(path: &Path) -> Option<String> {
     let id = fs::read_to_string(path).ok()?.trim().to_string();
     is_machine_id(&id).then_some(id)
@@ -353,15 +360,9 @@ pub(super) fn new_machine_id(host: &str) -> String {
 
 /// The shape of a machine id, and so of every `machines/<id>/` directory tsk lists: anything
 /// else in a shared repository is skipped, since its name ends up in a printed command.
-/// Lowercase letters and digits with single interior hyphens, which both id forms satisfy.
+/// An environment id of at least 8 characters, which both id forms satisfy.
 pub(super) fn is_machine_id(id: &str) -> bool {
-    (8..=64).contains(&id.len())
-        && id
-            .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
-        && !id.starts_with('-')
-        && !id.ends_with('-')
-        && !id.contains("--")
+    id.len() >= 8 && EnvId::parse(id).is_ok()
 }
 
 /// How a version names its machine when the commit carries no host name: the readable id

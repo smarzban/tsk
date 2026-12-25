@@ -70,7 +70,7 @@ Do not add `crates/*/tests/` directories (`tests/cli_discovery.rs` keeps root ta
 | `src/board_pane.rs` | board pane lookup, and the installed plugin's launchers (`tsk --open-board`, `tsk --open-capture`) |
 | `src/open.rs` | the shell-free system opener for artifacts, behind the `Opener` seam in `SessionEnv` so tests never launch a browser |
 | `src/guides.rs`, `src/announcements.rs`, `src/announcements/catalog.toml` | seeded notice tasks (kept in root so only full board open seeds them, and `parity-pty-smoke.py` reads them directly) |
-| `crates/tsk-domain/src/` | pure core: `domain/` (`after`, `artifact`, `block`, `due`, `events`, `index`, `task`, `thread`, `time_serde`, `undo`), `scope`, `context`, `text` (escaping, width, base64), `wrap` (the one wrap engine), `age`, `activity`, `queue` |
+| `crates/tsk-domain/src/` | pure core: `domain/` (`after`, `artifact`, `block`, `due`, `env`, `events`, `index`, `task`, `thread`, `time_serde`, `undo`), `scope`, `context`, `text` (escaping, width, base64), `wrap` (the one wrap engine), `age`, `activity`, `queue` |
 | `crates/tsk-store/src/` | `store` (`tsk.json` format, migrations, trash), `fsperm`, `process`, `delivery`, `backup/`, `agents` (`config.toml` profiles), `update` (release check), `net` (shared HTTPS/PowerShell helpers), `worker_hub` |
 | `crates/tsk-dispatch/src/` | `dispatch.rs` + `dispatch/` (host seam, `claim`, launch, `record`, launcher, naming, cleanup, `pr`, `review`, `rex`, `batch`, `released`, `reply`, `route`, `system/`), `git_base` |
 | `crates/tsk-cli/src/` | `cli/` (headless verbs, `parser`, `router`, `presenter/`), `setup.rs` + `setup/` (`tsk setup herdr`, `tsk setup rex`, `rex.lua`), `setup_agent/` (skill install for `tsk-cli` and `tsk-coordinator`) |
@@ -339,6 +339,10 @@ migration or design work they imply. What the behaviour *is* lives in the docs
 - The projectless scope displays as `desk` but serializes as `global` and is
   `TaskScope::Global` internally. Do not rename either without a store migration.
 - Existing task scopes never move when scope resolution rules change.
+- A project that is only on another machine has a `tsk-env://<env-id>/<path>` key. `scope.rs`
+  compares it as text and never asks the local disk: the same path here is another directory.
+- `env` is absent for the board's own machine, so a one-machine store carries no environment
+  key. Reading the environment id (`backup::known_env_id`) never creates one.
 - Archive is a flag, never a move: archived tasks and projects stay in `tsk.json`.
 - A save drops a local task the disk no longer has only when it is unchanged here and was
   numbered there (`drop_tasks_trashed_elsewhere`): another process moved it to trash. Unsaved

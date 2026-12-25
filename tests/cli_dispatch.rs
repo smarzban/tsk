@@ -825,6 +825,8 @@ fn show_prompt_prints_the_layered_launch_for_any_status_and_writes_nothing() {
                 session: "w1".into(),
                 at: std::time::SystemTime::now(),
                 cleaned: false,
+                env: None,
+                operation_id: None,
             },
         )
         .expect("record dispatch");
@@ -1005,6 +1007,8 @@ fn project_worktrees_and_prompt_layers_flow_through_cli_and_keep_assign_working(
                 session: "w1".into(),
                 at: std::time::SystemTime::now(),
                 cleaned: false,
+                env: None,
+                operation_id: None,
             },
         )
         .expect("record");
@@ -1705,6 +1709,8 @@ impl CleanupRepo {
                     session: "w1".into(),
                     at: std::time::SystemTime::now(),
                     cleaned: false,
+                    env: None,
+                    operation_id: None,
                 },
             )
             .unwrap();

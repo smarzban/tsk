@@ -1592,6 +1592,8 @@ fn approving_a_dispatched_review_goes_through_the_cleanup_card() {
                 session: "w0".into(),
                 at: std::time::SystemTime::now(),
                 cleaned: false,
+                env: None,
+                operation_id: None,
             },
         )
         .expect("record the launch");
@@ -1686,6 +1688,8 @@ fn approving_then_marking_a_task_before_the_worktree_check_lands_completes_nothi
                 session: "w0".into(),
                 at: std::time::SystemTime::now(),
                 cleaned: false,
+                env: None,
+                operation_id: None,
             },
         )
         .expect("record the launch");
@@ -1777,6 +1781,8 @@ fn approving_a_dispatched_review_opens_its_card_when_the_worktree_check_lands() 
                 session: "w0".into(),
                 at: std::time::SystemTime::now(),
                 cleaned: false,
+                env: None,
+                operation_id: None,
             },
         )
         .expect("record the launch");
@@ -1933,6 +1939,8 @@ fn dispatched_review_page(
                 session: "w9".into(),
                 at: std::time::SystemTime::UNIX_EPOCH,
                 cleaned: false,
+                env: None,
+                operation_id: None,
             },
         )
         .expect("dispatch");
@@ -2494,6 +2502,8 @@ fn review_launch_slot_is_shared_with_focused_project_preview() {
                 session: "w9".into(),
                 at: std::time::SystemTime::UNIX_EPOCH,
                 cleaned: false,
+                env: None,
+                operation_id: None,
             },
         )
         .expect("dispatch");

@@ -400,6 +400,8 @@ fn merged_by_gh(name: &str) -> (PathBuf, PathBuf, DomainState, Uuid, SystemDispa
                 session: "w1".into(),
                 at: SystemTime::now(),
                 cleaned: false,
+                env: None,
+                operation_id: None,
             },
         )
         .expect("record");

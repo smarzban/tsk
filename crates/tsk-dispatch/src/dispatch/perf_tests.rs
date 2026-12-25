@@ -334,6 +334,8 @@ fn measure_herdr_reply_delivery() {
             session: "w1".into(),
             at: SystemTime::now(),
             cleaned: false,
+            env: None,
+            operation_id: None,
         });
         let mut host = SystemDispatchHost::in_state_dir(bench.root.join("state"));
         bench.reset();
@@ -463,6 +465,8 @@ fn measure_merge_then_clean_with_delete_branch_on_merge_off() {
         session: "session:stub/window:w".into(),
         at: SystemTime::now(),
         cleaned: false,
+        env: None,
+        operation_id: None,
     };
     state.record_dispatch(id, record.clone()).expect("record");
     // The agent's work: one commit, pushed, so only GitHub's word says it merged (a squash).

@@ -213,6 +213,10 @@ pub fn event_text(event: &TaskEvent) -> Option<Cow<'static, str>> {
                 None => Cow::Borrowed("base cleared"),
             },
         },
+        TaskEventKind::EnvSet => match detail.and_then(|detail| detail.env.as_ref()) {
+            Some(env) => Cow::Owned(format!("environment {env}")),
+            None => Cow::Borrowed("environment cleared"),
+        },
         TaskEventKind::Dispatched => match detail {
             None => Cow::Borrowed("dispatched"),
             Some(detail) => {

@@ -857,6 +857,8 @@ fn dispatch_records_and_reuses_the_creation_base_while_legacy_cleanup_keeps_the_
                     session: "w9".into(),
                     at: SystemTime::now(),
                     cleaned: false,
+                    env: None,
+                    operation_id: None,
                 },
             )
             .expect("legacy dispatch");

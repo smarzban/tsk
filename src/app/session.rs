@@ -975,6 +975,40 @@ mod tests {
         h.find("ARTIFACTS · 2");
     }
 
+    /// `o` and a click on a file that is on another machine say so and open nothing, a URL from
+    /// there opens, and once this board is that machine the file does too.
+    #[test]
+    fn a_file_on_another_environment_is_refused_on_the_board() {
+        let (mut h, opened) = artifact_board("artifacts-foreign", 80);
+        let live = h.dir.join("tsk.json");
+        let text = std::fs::read_to_string(&live).expect("store");
+        let mut document: serde_json::Value = serde_json::from_str(&text).expect("json");
+        for artifact in document["tasks"][0]["artifacts"]
+            .as_array_mut()
+            .expect("two")
+        {
+            artifact["env"] = "devbox-664a1c4a".into();
+        }
+        std::fs::write(&live, document.to_string()).expect("write");
+        h.session.domain = h.session.store.load().expect("load");
+        h.session.model.sync_from_domain(&h.session.domain);
+
+        h.press(KeyCode::Enter);
+        h.press(KeyCode::Tab);
+        h.press(KeyCode::Char('o'));
+        assert_eq!(taken(&opened), [PR]);
+        h.press(KeyCode::Tab);
+        h.press(KeyCode::Char('o'));
+        h.find("the file is on environment");
+        h.click_text(SHOT);
+        assert_eq!(taken(&opened), [""; 0]);
+        assert!(!h.dir.join("machine-id").exists(), "asking creates no id");
+
+        std::fs::write(h.dir.join("machine-id"), "devbox-664a1c4a\n").expect("id");
+        h.press(KeyCode::Char('o'));
+        assert_eq!(taken(&opened), [SHOT]);
+    }
+
     #[test]
     fn every_wrapped_row_of_a_long_artifact_opens_it_whole() {
         let (mut h, opened) = artifact_board("artifacts-wrapped", 80);

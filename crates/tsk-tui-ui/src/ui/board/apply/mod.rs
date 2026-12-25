@@ -159,6 +159,7 @@ fn undo_action_word(domain: &DomainState, leaf: &UndoEntry) -> &'static str {
         }
         UndoEntry::Assign { .. } => "assignee",
         UndoEntry::SetBase { .. } => "base",
+        UndoEntry::SetEnv { .. } => "environment",
         UndoEntry::SetAfter { .. } => "after",
         UndoEntry::SetOn { .. } => "waiting on",
         UndoEntry::Steps { .. } => "steps",
@@ -369,6 +370,7 @@ fn stale_undo_message(domain: &DomainState, id: Uuid) -> String {
         Some(UndoEntry::Block { .. }) => "since its block or review",
         Some(UndoEntry::Assign { .. }) => "since it was assigned",
         Some(UndoEntry::SetBase { .. }) => "since its base change",
+        Some(UndoEntry::SetEnv { .. }) => "since its environment change",
         Some(UndoEntry::SetAfter { .. }) => "since its after change",
         Some(UndoEntry::SetOn { .. }) => "since its waiting-on change",
         Some(UndoEntry::Steps { .. }) => "since its step change",

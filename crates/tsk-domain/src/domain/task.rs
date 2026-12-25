@@ -14,11 +14,11 @@ use uuid::Uuid;
 
 use super::{
     block_text, current_actor, Artifact, ArtifactError, Block, BlockDraft, BlockField, BlockKey,
-    BlockKind, BlockOn, BlockPatch, CheckState, CleanupOutcome, EditedField, EventDetail,
-    ProvenanceOrigin, Reply, Resolution, ReviewDraft, ReviewPatch, TaskEvent, TaskEventKind,
-    UndoEntry, UNDO_CAP,
+    BlockKind, BlockOn, BlockPatch, CheckState, CleanupOutcome, EditedField, EnvId, EnvRecord,
+    EventDetail, ProvenanceOrigin, Reply, Resolution, ReviewDraft, ReviewPatch, TaskEvent,
+    TaskEventKind, UndoEntry, UNDO_CAP,
 };
-use crate::scope::paths_equivalent;
+use crate::scope::{parse_remote_project_key, paths_equivalent};
 
 /// Human-facing task progress. Source of truth for board state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -32,7 +32,9 @@ pub enum HumanStatus {
     Done,
 }
 
-/// Where a task belongs: global or a project identified by stable path scope key.
+/// Where a task belongs: global or a project identified by stable path scope key. The key is a
+/// local path, or for a project that is only on another machine a
+/// [remote key](crate::scope::remote_project_key).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TaskScope {
@@ -74,6 +76,15 @@ pub enum AgentHost {
 }
 
 impl AgentHost {
+    /// The host a setting names: `herdr` or `rex`, as the store spells them.
+    pub fn parse(name: &str) -> Option<Self> {
+        match name {
+            "herdr" => Some(Self::Herdr),
+            "rex" => Some(Self::Rex),
+            _ => None,
+        }
+    }
+
     /// The host of a record from before the host field (store v6, and the dev formats v7..=v15), from its
     /// `herdr_workspace_id`: Rex dev builds stored a Rex session (`session:…`) or a session
     /// still opening (`rex-pending:…`) there; anything else is a Herdr workspace.
@@ -142,6 +153,13 @@ pub struct Dispatch {
     /// available for inspection and a deliberate relaunch.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub cleaned: bool,
+    /// The environment the agent was launched on; `None` is the board's own machine. Fixed at
+    /// launch, whatever the task's own `env` becomes later.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub env: Option<EnvId>,
+    /// The launch request this record answers, so a request sent twice launches once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation_id: Option<Uuid>,
 }
 
 /// What a [`Dispatch`] reads from. A record from before the host field (store v6, and the
@@ -171,6 +189,10 @@ struct DispatchWire {
     at: SystemTime,
     #[serde(default)]
     cleaned: bool,
+    #[serde(default)]
+    env: Option<EnvId>,
+    #[serde(default)]
+    operation_id: Option<Uuid>,
 }
 
 impl From<DispatchWire> for Dispatch {
@@ -189,6 +211,8 @@ impl From<DispatchWire> for Dispatch {
             session: wire.session,
             at: wire.at,
             cleaned: wire.cleaned,
+            env: wire.env,
+            operation_id: wire.operation_id,
         }
     }
 }
@@ -225,6 +249,9 @@ pub struct Task {
     /// Optional explicit branch from which this task should be dispatched.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base: Option<String>,
+    /// The environment this task is meant to run on. `None` leaves the choice to its project.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub env: Option<EnvId>,
     /// Optional due date: a calendar day written `YYYY-MM-DD`, checked by [`parse_due`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub due: Option<String>,
@@ -442,6 +469,12 @@ pub enum DomainError {
     Artifact(ArtifactError),
     /// Command refused because the row is a notice, not a task.
     NoticeTask(Uuid),
+    /// No environment is registered under this id.
+    UnknownEnvironment(EnvId),
+    /// An environment name that breaks the thread-name rules.
+    InvalidEnvironmentName(super::ThreadError),
+    /// A checkout path that is not absolute or holds a control character.
+    InvalidCheckout,
 }
 
 impl std::fmt::Display for DomainError {
@@ -485,6 +518,16 @@ impl std::fmt::Display for DomainError {
             DomainError::InvalidDue(error) => write!(f, "{error}"),
             DomainError::Artifact(error) => write!(f, "{error}"),
             DomainError::NoticeTask(id) => write!(f, "{id} is a notice, not a task"),
+            DomainError::UnknownEnvironment(env) => write!(f, "unknown environment {env}"),
+            DomainError::InvalidEnvironmentName(error) => f.write_str(
+                &super::thread_refusal_message(error.clone()).replacen("thread", "environment", 1),
+            ),
+            DomainError::InvalidCheckout => {
+                write!(
+                    f,
+                    "a checkout is an absolute path with no control characters"
+                )
+            }
         }
     }
 }
@@ -722,17 +765,25 @@ fn base_detail(base: &Option<String>) -> Option<EventDetail> {
     })
 }
 
+/// Detail of an `env_set` event.
+fn env_detail(env: &Option<EnvId>) -> Option<EventDetail> {
+    Some(EventDetail {
+        env: env.clone(),
+        ..EventDetail::default()
+    })
+}
+
 /// Document version written by this binary.
-pub const STORE_FORMAT_VERSION: u32 = 8;
+pub const STORE_FORMAT_VERSION: u32 = 9;
 
 fn default_next_notice_number() -> u64 {
     1
 }
 
 /// One per-project record, keyed by the project's scope path. Lazy: a project
-/// appears in the map only while it is archived or titled; the set of projects the
-/// board shows is still derived from tasks.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// appears in the map only while it is archived or titled, or has a checkout or a default
+/// environment; the set of projects the board shows is still derived from tasks.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProjectRecord {
     pub archived: bool,
@@ -740,12 +791,22 @@ pub struct ProjectRecord {
     /// and left out of the document while unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    /// Where the project is checked out on each other environment: an absolute path there.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub checkouts: BTreeMap<EnvId, String>,
+    /// The environment its tasks run on when they name none; `None` is the board's own machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_env: Option<EnvId>,
 }
 
 impl ProjectRecord {
-    /// A record carrying nothing is dropped from the map.
+    /// A record carrying nothing is dropped from the map. One with a checkout or a default
+    /// environment stays with no task left: nothing else remembers them.
     fn is_empty(&self) -> bool {
-        !self.archived && self.title.is_none()
+        !self.archived
+            && self.title.is_none()
+            && self.checkouts.is_empty()
+            && self.default_env.is_none()
     }
 }
 
@@ -755,6 +816,8 @@ impl ProjectRecord {
 struct ProjectIntent {
     archived: Option<bool>,
     title: Option<Option<String>>,
+    /// Per environment, so two writers registering different machines both keep theirs.
+    checkouts: BTreeMap<EnvId, String>,
 }
 
 /// The longest project title, in characters.
@@ -899,6 +962,14 @@ pub struct DomainState {
     /// every disk merge the way `project_intents` are.
     #[serde(skip)]
     hidden_intents: BTreeMap<String, bool>,
+    /// The other machines this board knows, by id. Absent before v9, and left out of the
+    /// document while empty.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    environments: BTreeMap<EnvId, EnvRecord>,
+    /// The names this process gave environments and has not saved yet, re-applied after every
+    /// disk merge the way `project_intents` are.
+    #[serde(skip)]
+    env_intents: BTreeMap<EnvId, String>,
     /// LIFO undo records for soft-delete and complete.
     pub(super) undo_stack: Vec<UndoEntry>,
     /// Tasks this process moved to `done` since the caller last took them, oldest first.
@@ -948,6 +1019,8 @@ impl DomainState {
             project_intents: BTreeMap::new(),
             hidden_assignees: BTreeSet::new(),
             hidden_intents: BTreeMap::new(),
+            environments: BTreeMap::new(),
+            env_intents: BTreeMap::new(),
             undo_stack: Vec::new(),
             completed: Vec::new(),
             pending_launches: Vec::new(),
@@ -1097,7 +1170,7 @@ impl DomainState {
         }
     }
 
-    /// Per-project records keyed by scope path. Empty when no project is archived.
+    /// Per-project records keyed by scope path.
     pub fn projects(&self) -> &BTreeMap<String, ProjectRecord> {
         &self.projects
     }
@@ -1128,8 +1201,8 @@ impl DomainState {
     }
 
     /// Archive a project: set the archived flag on its lazy record. Tasks are untouched;
-    /// their own archived flags are independent of this. A record exists only while the
-    /// project is archived or titled, so unarchiving an untitled project removes it.
+    /// their own archived flags are independent of this. A record exists only while it carries
+    /// something ([`ProjectRecord`]), so unarchiving a project with nothing else removes it.
     ///
     /// Returns `Ok(false)` when the requested state already holds: no record change,
     /// no intent. Unknown when no task (any status, soft-deleted included) carries the
@@ -1151,9 +1224,9 @@ impl DomainState {
         Ok(true)
     }
 
-    /// Unarchive a project: clear the archived flag, dropping a record that carries no
-    /// title. `Ok(false)` when the project is known but not archived (a task carries the
-    /// scope, or a titled record exists); unknown when neither.
+    /// Unarchive a project: clear the archived flag, dropping a record that carries nothing
+    /// else. `Ok(false)` when the project is known but not archived (a task carries the
+    /// scope, or a record exists); unknown when neither.
     pub fn unarchive_project(&mut self, path: &str) -> Result<bool, DomainError> {
         if let Some(stored_path) = self.stored_project_key(path) {
             if !self.projects[&stored_path].archived {
@@ -1187,10 +1260,7 @@ impl DomainState {
     /// it ends up carrying nothing.
     fn update_project_record(&mut self, key: &str, change: impl FnOnce(&mut ProjectRecord)) {
         self.invalidate_index();
-        let mut record = self.projects.remove(key).unwrap_or(ProjectRecord {
-            archived: false,
-            title: None,
-        });
+        let mut record = self.projects.remove(key).unwrap_or_default();
         change(&mut record);
         if !record.is_empty() {
             self.projects.insert(key.to_string(), record);
@@ -1305,6 +1375,108 @@ impl DomainState {
             .title = Some(title);
     }
 
+    /// The other machines this board knows, by id.
+    pub fn environments(&self) -> &BTreeMap<EnvId, EnvRecord> {
+        &self.environments
+    }
+
+    /// Add an environment, or give a known one a new name, keeping what the board has applied
+    /// from it. `Ok(false)` when it already has that name.
+    pub fn register_environment(&mut self, id: &EnvId, name: &str) -> Result<bool, DomainError> {
+        let name =
+            super::normalize_thread(name.trim()).map_err(DomainError::InvalidEnvironmentName)?;
+        if self
+            .environments
+            .get(id)
+            .is_some_and(|record| record.name == name)
+        {
+            return Ok(false);
+        }
+        self.name_environment(id, &name);
+        self.env_intents.insert(id.clone(), name);
+        self.note_change();
+        Ok(true)
+    }
+
+    fn name_environment(&mut self, id: &EnvId, name: &str) {
+        self.environments
+            .entry(id.clone())
+            .or_insert_with(|| EnvRecord {
+                name: String::new(),
+                applied_seq: 0,
+            })
+            .name = name.to_string();
+    }
+
+    fn check_environment(&self, env: &EnvId) -> Result<(), DomainError> {
+        if self.environments.contains_key(env) {
+            Ok(())
+        } else {
+            Err(DomainError::UnknownEnvironment(env.clone()))
+        }
+    }
+
+    /// Record where the project at `project` is checked out on `env`: an absolute path there,
+    /// never looked up here. The project needs no task yet. `Ok(false)` when that checkout is
+    /// already recorded.
+    pub fn register_checkout(
+        &mut self,
+        project: &str,
+        env: &EnvId,
+        path: &str,
+    ) -> Result<bool, DomainError> {
+        self.check_environment(env)?;
+        if !super::is_absolute_somewhere(path) || path.chars().any(char::is_control) {
+            return Err(DomainError::InvalidCheckout);
+        }
+        let key = self
+            .stored_project_key(project)
+            .or_else(|| self.task_project_key(project))
+            .unwrap_or_else(|| project.to_string());
+        if self
+            .projects
+            .get(&key)
+            .and_then(|record| record.checkouts.get(env))
+            .is_some_and(|known| known == path)
+        {
+            return Ok(false);
+        }
+        self.update_project_record(&key, |record| {
+            record.checkouts.insert(env.clone(), path.to_string());
+        });
+        self.project_intents
+            .entry(key)
+            .or_default()
+            .checkouts
+            .insert(env.clone(), path.to_string());
+        Ok(true)
+    }
+
+    /// Where the project of `scope` is on `env`, `None` being the board's own machine. No
+    /// answer for the desk, for a project with no checkout there, and on the board's own
+    /// machine for a project that is only on another one.
+    pub fn checkout_for<'a>(
+        &'a self,
+        scope: &'a TaskScope,
+        env: Option<&EnvId>,
+    ) -> Option<&'a str> {
+        let TaskScope::Project { path } = scope else {
+            return None;
+        };
+        let Some(env) = env else {
+            return (!crate::scope::is_remote_project_key(path)).then_some(path.as_str());
+        };
+        self.stored_project_key(path)
+            .and_then(|key| self.projects.get(&key))
+            .and_then(|record| record.checkouts.get(env))
+            .map(String::as_str)
+            .or_else(|| {
+                parse_remote_project_key(path)
+                    .filter(|(owner, _)| owner == env)
+                    .map(|(_, path)| path)
+            })
+    }
+
     /// Person names the assignee picker leaves out.
     pub fn hidden_assignees(&self) -> &BTreeSet<String> {
         &self.hidden_assignees
@@ -1385,8 +1557,16 @@ impl DomainState {
     }
 
     fn has_project_task(&self, path: &str) -> bool {
-        self.tasks.iter().any(|task| {
-            matches!(&task.scope, TaskScope::Project { path: task_path } if paths_equivalent(task_path, path))
+        self.task_project_key(path).is_some()
+    }
+
+    /// The spelling of `path` that the first task in that project carries.
+    fn task_project_key(&self, path: &str) -> Option<String> {
+        self.tasks.iter().find_map(|task| match &task.scope {
+            TaskScope::Project { path: stored } if paths_equivalent(stored, path) => {
+                Some(stored.clone())
+            }
+            _ => None,
         })
     }
 
@@ -1426,6 +1606,7 @@ impl DomainState {
             assignee: None,
             assignee_kind: AssigneeKind::Agent,
             base: None,
+            env: None,
             due: None,
             dispatch: None,
             after: Vec::new(),
@@ -2396,6 +2577,35 @@ impl DomainState {
         Ok(())
     }
 
+    /// Set the environment a task runs on, or clear it, and make the change undoable.
+    /// `Ok(false)` when it already holds.
+    pub fn set_task_env(&mut self, id: Uuid, env: Option<EnvId>) -> Result<bool, DomainError> {
+        if let Some(env) = &env {
+            self.check_environment(env)?;
+        }
+        let previous = self.get(id).ok_or(DomainError::UnknownId(id))?.env.clone();
+        if previous == env {
+            return Ok(false);
+        }
+        self.restore_env(id, env)?;
+        let expected_revision = self.task_mut(id)?.revision;
+        self.undo_stack.push(UndoEntry::SetEnv {
+            id,
+            previous,
+            expected_revision,
+        });
+        Ok(true)
+    }
+
+    /// Put `env` on a task without recording undo.
+    pub(crate) fn restore_env(&mut self, id: Uuid, env: Option<EnvId>) -> Result<(), DomainError> {
+        let task = self.task_mut(id)?;
+        let detail = env_detail(&env);
+        task.env = env;
+        record_event(task, TaskEventKind::EnvSet, SystemTime::now(), None, detail);
+        Ok(())
+    }
+
     /// Record one successful launch and set human status to started as one mutation.
     /// Dispatch is external and deliberately creates no undo entry.
     pub fn record_dispatch(&mut self, id: Uuid, dispatch: Dispatch) -> Result<(), DomainError> {
@@ -2429,6 +2639,7 @@ impl DomainState {
                 .as_deref()
                 .map(|commit| commit.chars().take(7).collect()),
             relaunch: task.dispatch.is_some(),
+            env: dispatch.env.clone(),
             ..EventDetail::default()
         };
         task.dispatch = Some(dispatch);
@@ -3067,6 +3278,7 @@ impl DomainState {
         }
         self.merge_project_records(&other.projects);
         self.merge_hidden_assignees(&other.hidden_assignees);
+        self.merge_environments(&other.environments);
         self.drop_tasks_trashed_elsewhere(other);
         self.merge_undo_entries(other);
     }
@@ -3098,6 +3310,7 @@ impl DomainState {
         self.next_notice_number = self.next_notice_number.max(disk.next_notice_number);
         self.merge_project_records(&disk.projects);
         self.merge_hidden_assignees(&disk.hidden_assignees);
+        self.merge_environments(&disk.environments);
         self.drop_tasks_trashed_elsewhere(disk);
         self.merge_undo_entries(disk);
         Ok(())
@@ -3119,6 +3332,7 @@ impl DomainState {
                 if let Some(title) = &intent.title {
                     record.title = title.clone();
                 }
+                record.checkouts.extend(intent.checkouts.clone());
             });
         }
         self.project_intents = intents;
@@ -3134,6 +3348,16 @@ impl DomainState {
             } else {
                 self.hidden_assignees.remove(name);
             }
+        }
+    }
+
+    /// Take the disk's environments, then re-apply the names this process gave: another
+    /// writer's registration and how far it applied each one's changes both stay.
+    fn merge_environments(&mut self, disk: &BTreeMap<EnvId, EnvRecord>) {
+        self.environments = disk.clone();
+        for (id, name) in std::mem::take(&mut self.env_intents) {
+            self.name_environment(&id, &name);
+            self.env_intents.insert(id, name);
         }
     }
 
@@ -3270,6 +3494,7 @@ impl DomainState {
         );
         self.project_intents.clear();
         self.hidden_intents.clear();
+        self.env_intents.clear();
     }
 
     fn merge_undo_entries(&mut self, other: &DomainState) {
@@ -3336,6 +3561,7 @@ impl DomainState {
                             }
                             UndoEntry::Assign { .. } => task.last_event_at(TaskEventKind::Assigned),
                             UndoEntry::SetBase { .. } => task.last_event_at(TaskEventKind::BaseSet),
+                            UndoEntry::SetEnv { .. } => task.last_event_at(TaskEventKind::EnvSet),
                             UndoEntry::Block { .. } => task.block.as_ref().map(|block| block.at),
                             // A start that launched records `Dispatched`; a plain or
                             // released start records `StatusSet`. The newer one is the start.
@@ -3909,6 +4135,131 @@ mod tests {
             Err(DomainError::UnknownProject("/nowhere".into()))
         );
         assert!(state.projects().is_empty(), "refusals write no record");
+    }
+
+    fn env(id: &str) -> EnvId {
+        EnvId::parse(id).expect("env id")
+    }
+
+    #[test]
+    fn a_task_environment_is_journaled_and_undone_and_must_be_known() {
+        let mut state = DomainState::new();
+        let id = create_sample(&mut state);
+        let linux = env("linux");
+        assert_eq!(
+            state.set_task_env(id, Some(linux.clone())),
+            Err(DomainError::UnknownEnvironment(linux.clone()))
+        );
+        assert_eq!(state.register_environment(&linux, " Linux "), Ok(true));
+        assert_eq!(state.register_environment(&linux, "linux"), Ok(false));
+        assert!(matches!(
+            state.register_environment(&linux, "my box"),
+            Err(DomainError::InvalidEnvironmentName(_))
+        ));
+
+        assert_eq!(state.set_task_env(id, None), Ok(false));
+        assert_eq!(state.undo_len(), 0, "no change leaves nothing to undo");
+        assert_eq!(state.set_task_env(id, Some(linux.clone())), Ok(true));
+        assert_eq!(state.set_task_env(id, Some(linux.clone())), Ok(false));
+        let last = |state: &DomainState| {
+            let event = state.get(id).unwrap().history.last().unwrap().clone();
+            (event.kind, event.detail.unwrap().env)
+        };
+        assert_eq!(last(&state), (TaskEventKind::EnvSet, Some(linux)));
+        state.undo().expect("undo");
+        assert_eq!(state.get(id).unwrap().env, None);
+        assert_eq!(last(&state), (TaskEventKind::EnvSet, None));
+        assert_eq!(state.undo_len(), 0);
+
+        // Where a launch ran is the record's own, on the trail and whatever the task says.
+        let record = Dispatch {
+            argv: vec!["claude".into()],
+            worktree: "/srv/w/t1".into(),
+            branch: "tsk/t1".into(),
+            base: None,
+            base_ref: None,
+            base_commit: None,
+            base_remote: None,
+            host: AgentHost::Herdr,
+            session: "w1".into(),
+            at: SystemTime::now(),
+            cleaned: false,
+            env: Some(env("linux")),
+            operation_id: Some(Uuid::new_v4()),
+        };
+        state.record_dispatch(id, record.clone()).expect("dispatch");
+        assert_eq!(
+            last(&state),
+            (TaskEventKind::Dispatched, record.env.clone())
+        );
+        let task = state.get(id).unwrap();
+        assert_eq!((&task.env, &task.dispatch), (&None, &Some(record)));
+    }
+
+    #[test]
+    fn a_later_environment_change_lets_an_earlier_delete_go_to_trash() {
+        let mut state = DomainState::new();
+        let (deleted, kept) = (create_sample(&mut state), create_sample(&mut state));
+        state.register_environment(&env("linux"), "linux").unwrap();
+        state.soft_delete(deleted).expect("delete");
+        assert!(state.trash_eligible(SystemTime::now()).is_empty());
+        age_history(&mut state, deleted, Duration::from_secs(1));
+        state.set_task_env(kept, Some(env("linux"))).expect("env");
+        let eligible = state.trash_eligible(SystemTime::now());
+        assert_eq!(eligible.len(), 1);
+        assert_eq!(eligible[0].1.id, deleted);
+    }
+
+    #[test]
+    fn a_checkout_is_found_by_environment_for_shared_and_remote_only_projects() {
+        let mut state = two_projects();
+        let (linux, win) = (env("linux"), env("win"));
+        let shared = state.tasks()[0].scope.clone();
+        let TaskScope::Project { path: shared_path } = shared.clone() else {
+            panic!("a project task");
+        };
+        assert_eq!(
+            state.register_checkout(&shared_path, &linux, "/srv/a"),
+            Err(DomainError::UnknownEnvironment(linux.clone()))
+        );
+        for id in [&linux, &win] {
+            state.register_environment(id, id.as_str()).expect("env");
+        }
+        for path in ["", "srv/a", "~/a", "/srv/a\nb"] {
+            assert_eq!(
+                state.register_checkout(&shared_path, &linux, path),
+                Err(DomainError::InvalidCheckout),
+                "{path:?}"
+            );
+        }
+        assert_eq!(
+            state.register_checkout(&shared_path, &linux, "/srv/a"),
+            Ok(true)
+        );
+        assert_eq!(
+            state.register_checkout(&shared_path, &linux, "/srv/a"),
+            Ok(false)
+        );
+        assert_eq!(state.checkout_for(&shared, None), Some(&*shared_path));
+        assert_eq!(state.checkout_for(&shared, Some(&linux)), Some("/srv/a"));
+        assert_eq!(state.checkout_for(&shared, Some(&win)), None);
+
+        // On one other machine only: its key says where, with or without a record.
+        let remote = TaskScope::Project {
+            path: crate::scope::remote_project_key(&win, r"C:\work\b").expect("key"),
+        };
+        assert_eq!(state.checkout_for(&remote, None), None);
+        assert_eq!(state.checkout_for(&remote, Some(&win)), Some(r"C:\work\b"));
+        assert_eq!(state.checkout_for(&remote, Some(&linux)), None);
+        assert_eq!(state.checkout_for(&TaskScope::Global, None), None);
+        assert_eq!(state.checkout_for(&TaskScope::Global, Some(&win)), None);
+
+        // The record outlives an archive and the last task.
+        state.archive_project(&shared_path).expect("archive");
+        state.unarchive_project(&shared_path).expect("unarchive");
+        let ids = state.tasks().iter().map(|task| task.id).collect();
+        state.remove_tasks(&ids);
+        assert_eq!(state.checkout_for(&shared, Some(&linux)), Some("/srv/a"));
     }
 
     fn two_projects() -> DomainState {

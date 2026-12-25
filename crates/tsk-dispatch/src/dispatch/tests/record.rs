@@ -149,6 +149,8 @@ pub(super) fn elsewhere() -> Dispatch {
         session: "w1".into(),
         at: std::time::SystemTime::UNIX_EPOCH,
         cleaned: false,
+        env: None,
+        operation_id: None,
     }
 }
 

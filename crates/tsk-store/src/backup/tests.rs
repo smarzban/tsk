@@ -778,6 +778,183 @@ fn credentials_in_backup_urls_are_never_pushed() {
 }
 
 #[test]
+fn environment_master_and_serve_secrets_are_never_pushed() {
+    let config = r#"
+[env]
+TOKEN = "s3cret-01"
+
+[env.linux] # s3cret-02
+ssh = "sam:s3cret-03@linux"
+tsk = "/home/sam/bin/tsk"
+host = "herdr"
+id = "linux-664a1c4a"
+password = "s3cret-04"
+env = { KEY = "s3cret-05" }
+
+[env.uri]
+ssh = "ssh://sam:s3cret-06@linux:22"
+tsk = ["s3cret-07", { a = "s3cret-08" }]
+
+[env.odd]
+ssh = "ssh://sam:s3cret/09@linux"
+host = "sam:s3cret-15@linux"
+
+[master]
+ssh = "sam@mac"
+url = "https://sam:s3cret-10@mac.example/board?token=s3cret-11#s3cret-12"
+token = "s3cret-13"
+
+[serve]
+allowed_roots = ["/home/sam/code", "~/work"]
+secret = ["s3cret-14"]
+
+[agent.pi]
+command = ["pi"]
+"#;
+    let pushed = sanitized_config(config).expect("parses");
+    assert!(!pushed.contains("s3cret"), "{pushed}");
+    let after: toml_edit::DocumentMut = pushed.parse().expect("pushed config parses");
+    let linux = &after["env"]["linux"];
+    assert_eq!(linux["ssh"].as_str(), Some("sam@linux"));
+    assert_eq!(linux["tsk"].as_str(), Some("/home/sam/bin/tsk"));
+    assert_eq!(linux["host"].as_str(), Some("herdr"));
+    assert_eq!(linux["id"].as_str(), Some("linux-664a1c4a"));
+    for left_out in [
+        &after["env"]["TOKEN"],
+        &linux["password"],
+        &linux["env"],
+        &after["env"]["uri"]["tsk"],
+        &after["env"]["odd"]["ssh"],
+        &after["env"]["odd"]["host"],
+        &after["master"]["token"],
+        &after["serve"]["secret"],
+    ] {
+        assert_eq!(left_out.as_str(), Some(ENV_PLACEHOLDER), "{pushed}");
+    }
+    assert_eq!(
+        after["env"]["uri"]["ssh"].as_str(),
+        Some("ssh://sam@linux:22")
+    );
+    assert_eq!(after["master"]["ssh"].as_str(), Some("sam@mac"));
+    assert_eq!(
+        after["master"]["url"].as_str(),
+        Some("https://mac.example/board")
+    );
+    let roots = after["serve"]["allowed_roots"].as_array().expect("roots");
+    assert_eq!(roots.len(), 2);
+    assert!(crate::agents::AgentProfiles::parse_for_tests(&pushed));
+
+    // A bare user name is a token in a URL of any scheme, and an `@` in a path is only an `@`.
+    for (url, left) in [
+        ("wss://s3cret@mac/board", "wss://mac/board"),
+        ("s3cret@mac:7788", "mac:7788"),
+        ("http://127.0.0.1:7788", "http://127.0.0.1:7788"),
+        ("ws://sam:s3cret/x@mac", ENV_PLACEHOLDER),
+        // A `://` inside a query is not the address's own scheme.
+        (
+            "board:7788?token=s3cret&next=https://example.org",
+            "board:7788",
+        ),
+        (
+            "mac:7788/board?token=s3cret&next=https://example.org",
+            "mac:7788/board",
+        ),
+        ("mac#s3cret://x", "mac"),
+        (
+            "http://mac/board?next=https://s3cret.example",
+            "http://mac/board",
+        ),
+        // Not clearly one address: left out whole.
+        ("sam:s3cret://mac", ENV_PLACEHOLDER),
+        ("mac/s3cret=https://example.org", ENV_PLACEHOLDER),
+        ("7s3cret://mac", ENV_PLACEHOLDER),
+        ("mac token=s3cret", ENV_PLACEHOLDER),
+    ] {
+        let pushed = sanitized_config(&format!("[master]\nurl = \"{url}\"\n")).expect(url);
+        let after: toml_edit::DocumentMut = pushed.parse().expect("parses");
+        assert_eq!(after["master"]["url"].as_str(), Some(left), "{url}");
+    }
+    let paths =
+        "[env.win]\ntsk = 'C:\\tools\\tsk@0.16\\tsk.exe'\n[serve]\nallowed_roots = ['D:\\a@b#c']\n";
+    let after: toml_edit::DocumentMut = sanitized_config(paths)
+        .expect("parses")
+        .parse()
+        .expect("pushed config parses");
+    assert_eq!(
+        after["env"]["win"]["tsk"].as_str(),
+        Some(r"C:\tools\tsk@0.16\tsk.exe")
+    );
+    assert_eq!(
+        after["serve"]["allowed_roots"][0].as_str(),
+        Some(r"D:\a@b#c")
+    );
+
+    // Every other shape TOML allows for the same tables.
+    for config in [
+        "env = \"s3cret\"\nmaster = \"s3cret\"\nserve = [\"s3cret\"]\n",
+        "[[env]]\na = \"s3cret\"\n[[master]]\nurl = \"s3cret\"\n[[serve]]\nx = \"s3cret\"\n",
+        "[[env.linux]]\nssh = \"s3cret\"\n",
+        "env = { linux = { ssh = \"sam:s3cret@linux\", key = \"s3cret\" } }\nmaster = { url = \"http://s3cret@mac\", k = \"s3cret\" }\n",
+        "env.linux.key = \"s3cret\"\nmaster.key.deep = \"s3cret\"\n",
+        "[env.linux.ssh]\nkey = \"s3cret\"\n[master.url]\nkey = \"s3cret\"\n",
+    ] {
+        let pushed = sanitized_config(config).expect(config);
+        assert!(!pushed.contains("s3cret"), "{pushed}");
+        assert!(pushed.parse::<toml_edit::DocumentMut>().is_ok(), "{pushed}");
+    }
+}
+
+/// A list where one string belongs may be a command line: no word of it is pushed, and neither
+/// is a string that is no value of that setting.
+#[test]
+fn a_wrong_shaped_environment_value_is_left_out_whole() {
+    let command = r#"["sshpass", "-p", "s3cret", "ssh", "sam@box"]"#;
+    for (table, key) in [
+        ("env.box", "ssh"),
+        ("env.box", "tsk"),
+        ("env.box", "host"),
+        ("env.box", "id"),
+        ("master", "ssh"),
+        ("master", "tsk"),
+        ("master", "url"),
+    ] {
+        let mut wrong = vec![command, "[]", "7", "{ a = \"s3cret\" }"];
+        match key {
+            "ssh" => wrong.extend([
+                "\"sshpass -p s3cret ssh sam@box\"",
+                "\"-oProxyCommand=s3cret\"",
+            ]),
+            "host" => wrong.extend(["\"s3cret\"", "\"sam@s3cret\"", "\"Herdr\""]),
+            "id" => wrong.extend(["\"S3cret-s3cret\""]),
+            _ => {}
+        }
+        for value in wrong {
+            let pushed = sanitized_config(&format!("[{table}]\n{key} = {value}\n")).expect(value);
+            assert!(!pushed.contains("s3cret"), "{pushed}");
+            assert!(
+                pushed.contains(&format!("{key} = \"{ENV_PLACEHOLDER}\"")),
+                "{pushed}"
+            );
+        }
+    }
+    let pushed = sanitized_config("[serve]\nallowed_roots = \"s3cret\"\n").expect("parses");
+    assert!(!pushed.contains("s3cret"), "{pushed}");
+    for host in ["herdr", "rex"] {
+        let kept = format!("[env.box]\nhost = \"{host}\"\n");
+        assert!(sanitized_config(&kept).expect("parses").contains(&kept));
+    }
+}
+
+#[test]
+fn asking_for_the_environment_id_never_creates_one() {
+    let dir = TempDir::new("known-env");
+    assert_eq!(known_env_id(&dir.0), None);
+    assert!(!dir.0.join(MACHINE_ID_FILE).exists());
+    let id = machine_id_with(&dir.0, "devbox").expect("id");
+    assert_eq!(known_env_id(&dir.0).expect("known").as_str(), id);
+}
+
+#[test]
 fn a_prefixed_bare_https_token_is_not_pushed() {
     let cases = [
         (
