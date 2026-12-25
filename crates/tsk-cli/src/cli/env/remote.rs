@@ -6,12 +6,14 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::relay::board::BoardSide;
+use super::relay::RELAY;
 use super::{own_id, Board, EnvError, Linked};
 use crate::agents::EnvironmentSettings;
 use crate::domain::EnvId;
 use crate::environments::Primary;
 use crate::transport::{
-    connect_command, ssh_command, CallError, ConnectError, Connection, Hello, RefuseAll,
+    connect_command, ssh_command, CallError, ConnectError, Connection, Handler, Hello, RefuseAll,
 };
 
 /// Asks for [`Capabilities`].
@@ -28,6 +30,9 @@ pub(super) const MARK_PRIMARY: &str = "mark-primary";
 pub(super) const CLEAR_PRIMARY: &str = "clear-primary";
 /// Asks for the changes made there since [`OutboxAfter`].
 pub(super) const OUTBOX: &str = "outbox";
+/// Replaces the machine's copy of the board with the [`Mirror`](crate::spool::Mirror) in its
+/// params. False when that is from another link than its marker's.
+pub(super) const MIRROR: &str = "mirror";
 /// Answers at once: the link is alive.
 pub(super) const PING: &str = "ping";
 
@@ -88,6 +93,18 @@ pub(super) fn connect(
     settings: &EnvironmentSettings,
     expected: Option<&EnvId>,
 ) -> Result<Connection, EnvError> {
+    connect_serving(own, name, settings, expected, &[], RefuseAll)
+}
+
+/// [`connect`], answering `methods` with `handler`.
+fn connect_serving(
+    own: &EnvId,
+    name: &str,
+    settings: &EnvironmentSettings,
+    expected: Option<&EnvId>,
+    methods: &[&str],
+    handler: impl Handler,
+) -> Result<Connection, EnvError> {
     let ssh = settings.ssh.as_deref().ok_or_else(|| {
         EnvError::refused(
             "not-configured",
@@ -96,8 +113,8 @@ pub(super) fn connect(
     })?;
     let mut command = ssh_command(ssh, settings.tsk.as_deref())
         .map_err(|reason| EnvError::Config(format!("config.toml: [env.{name}] {reason}")))?;
-    let hello = Hello::new(own.clone(), &[]);
-    connect_command(&mut command, &hello, expected, RefuseAll, CONNECT_TIMEOUT).map_err(|failure| {
+    let hello = Hello::new(own.clone(), methods);
+    connect_command(&mut command, &hello, expected, handler, CONNECT_TIMEOUT).map_err(|failure| {
         match &failure.error {
             ConnectError::Protocol { .. } => {
                 EnvError::refused("protocol-mismatch", failure.error.to_string())
@@ -117,6 +134,23 @@ pub(super) fn connect(
 pub(super) fn connect_linked(board: &Board, linked: &Linked) -> Result<Connection, EnvError> {
     let own = own_id(&board.state_dir)?;
     connect(&own, &linked.name, &linked.settings, Some(&linked.id))
+}
+
+/// [`connect_linked`], and run the commands given there for as long as it is open.
+pub(super) fn connect_relaying(board: &Board, linked: &Linked) -> Result<Connection, EnvError> {
+    let own = own_id(&board.state_dir)?;
+    let side = BoardSide {
+        state_dir: board.state_dir.clone(),
+        env: linked.id.clone(),
+    };
+    connect_serving(
+        &own,
+        &linked.name,
+        &linked.settings,
+        Some(&linked.id),
+        &[RELAY],
+        side,
+    )
 }
 
 /// Ask `connection` for `method` and read its answer.

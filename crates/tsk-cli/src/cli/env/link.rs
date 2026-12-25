@@ -4,7 +4,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
+use uuid::Uuid;
 
+use super::relay::board::{settle, Brought};
 use super::remote::{
     ask, connect, connect_linked, Capabilities, RemoteProject, CALL_TIMEOUT, CAPABILITIES,
     CLEAR_PRIMARY, DISCOVER_PROJECTS, LONG_CALL_TIMEOUT, MARK_PRIMARY, PRIMARY,
@@ -96,7 +98,9 @@ pub fn link(input: LinkInput, state_dir: Option<PathBuf>) -> Result<Machine, Env
     settings.id = Some(id.clone());
 
     let primary = Primary::new(own, crate::backup::hostname(), name.clone());
-    board.while_links_hold(|board| write_link(board, &connection, &settings, &primary))?;
+    let brought =
+        board.while_links_hold(|board| write_link(board, &connection, &settings, &primary))?;
+    warnings.extend(brought.refused);
 
     let domain = board
         .store
@@ -119,21 +123,23 @@ fn write_link(
     connection: &Connection,
     settings: &EnvironmentSettings,
     primary: &Primary,
-) -> Result<(), EnvError> {
+) -> Result<Brought, EnvError> {
     let (name, id) = (&primary.env, &connection.hello().machine_id);
     check_name(&board.domain, name, id)?;
     if board.known_machine(name)?.is_some_and(|known| known != id) {
         return Err(another_machine(name));
     }
+    let brought = settle(board, name, id, connection)?;
     let replaced: Option<Primary> = ask(connection, name, MARK_PRIMARY, primary, CALL_TIMEOUT)?;
-    record(board, name, id, settings).inspect_err(|_| {
+    record(board, name, id, settings, primary.link).inspect_err(|_| {
         let _ = match &replaced {
             Some(before) => {
                 ask::<Value>(connection, name, MARK_PRIMARY, before, CALL_TIMEOUT).map(drop)
             }
             None => clear_marker(connection, name, primary),
         };
-    })
+    })?;
+    Ok(brought)
 }
 
 /// Write the board's half of a link: `[env.<name>]`, then the store.
@@ -142,6 +148,7 @@ fn record(
     name: &str,
     id: &EnvId,
     settings: &EnvironmentSettings,
+    link: Uuid,
 ) -> Result<(), EnvError> {
     set_environment(&board.state_dir, name, settings).map_err(EnvError::Config)?;
     let registered = board
@@ -150,10 +157,11 @@ fn record(
             if let Err(error) = check_name(domain, name, id) {
                 return Ok((Err(error), false));
             }
-            let changed = domain
+            let named = domain
                 .register_environment(id, name)
                 .map_err(|error| error.to_string())?;
-            Ok((Ok(()), changed))
+            let linked = domain.begin_link(id, link);
+            Ok((Ok(()), named || linked))
         })
         .map_err(EnvError::Store)
         .and_then(|registered| registered);
@@ -362,6 +370,17 @@ fn end_link(
     force: bool,
     connection: Result<Connection, EnvError>,
 ) -> Result<Unlinked, EnvError> {
+    left_behind(&board.domain, id, force)?;
+    let mut warnings = Vec::new();
+    if let Ok(connection) = &connection {
+        match settle(board, name, id, connection) {
+            Ok(brought) => warnings.extend(brought.refused),
+            Err(error) => warnings.push(format!(
+                "changes made on {name} may be lost: {}",
+                error.message()
+            )),
+        }
+    }
     let (name, left) = board
         .store
         .locked_transition_if_changed(|domain| {
@@ -382,7 +401,6 @@ fn end_link(
         })
         .map_err(EnvError::Store)??;
     // Unlinked from here on: whatever stays behind is a warning.
-    let mut warnings = Vec::new();
     if let Err(error) = remove_environment(&board.state_dir, &name) {
         warnings.push(format!("[env.{name}] stays in config.toml: {error}"));
     }

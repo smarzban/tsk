@@ -305,9 +305,18 @@ pub fn env_imported(imported: &Imported, shape: EnvShape) -> CliOutput {
 pub fn env_synced(synced: &[Synced], shape: EnvShape) -> CliOutput {
     let mut human = String::new();
     let mut failed = String::new();
+    let mut warnings = Vec::new();
     for one in synced {
         match &one.result {
-            Ok(()) => human.push_str(&format!("{}: nothing to sync\n", terminal_text(&one.name))),
+            Ok(brought) => {
+                let name = terminal_text(&one.name);
+                human.push_str(&match brought.applied {
+                    0 if brought.refused.is_empty() => format!("{name}: nothing to sync\n"),
+                    1 => format!("{name}: 1 change applied\n"),
+                    count => format!("{name}: {count} changes applied\n"),
+                });
+                warnings.extend(brought.refused.iter().cloned());
+            }
             Err(error) => failed.push_str(&env_rejected(error).stderr),
         }
     }
@@ -321,15 +330,16 @@ pub fn env_synced(synced: &[Synced], shape: EnvShape) -> CliOutput {
                 let error = one.result.as_ref().err();
                 json!({
                     "name": one.name,
-                    "applied": 0,
+                    "applied": one.result.as_ref().map_or(0, |brought| brought.applied),
+                    "refused": one.result.as_ref().map_or(&[][..], |brought| &brought.refused),
                     "error": error.map(EnvError::message),
                 })
             })
             .collect()
     };
-    let mut output = shape.print(value, human);
+    let mut output = warned(shape.print(value, human), &warnings);
     if !failed.is_empty() {
-        output.stderr = failed;
+        output.stderr.push_str(&failed);
         output.code = 1;
     }
     output

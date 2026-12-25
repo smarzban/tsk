@@ -1578,6 +1578,10 @@ impl DomainState {
         });
         mirror.environments.retain(|id, _| id == env);
         mirror.hidden_assignees.clear();
+        // It gives out no numbers, and what it holds must not move with every task added.
+        let numbers = mirror.tasks.iter().filter_map(|task| task.number);
+        mirror.next_task_number = numbers.max().unwrap_or(0) + 1;
+        mirror.next_notice_number = 1;
         mirror.undo_stack.clear();
         mirror.completed.clear();
         mirror.pending_launches.clear();

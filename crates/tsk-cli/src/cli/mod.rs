@@ -68,6 +68,9 @@ where
             .map(|argument| argument.as_ref().to_owned())
             .collect::<Vec<_>>(),
     );
+    if let Some(endpoint) = env::relay::client::endpoint(&args) {
+        return env::relay::client::run(args, &endpoint, terminal_width);
+    }
     let context = InvocationContext::from_process();
     run_in(args, &mut stdin, stdin_is_tty, terminal_width, &context)
 }
@@ -80,6 +83,11 @@ pub(crate) fn run_in<R: Read>(
     terminal_width: Option<usize>,
     context: &InvocationContext,
 ) -> CliOutput {
+    if context.env_id.is_some() {
+        if let env::relay::gate::Verdict::Refused(refusal) = env::relay::gate::check(&args) {
+            return refusal.output();
+        }
+    }
     // Every change a verb makes is recorded as made by the context's actor.
     // Your handle reads as the store's `[board] me`, which typed names also accept. It is read
     // the first time a verb needs it, and every setting a verb reads shares one read of

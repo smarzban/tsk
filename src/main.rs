@@ -106,6 +106,10 @@ fn main() -> ExitCode {
 }
 
 fn board_main(args: Vec<String>) -> ExitCode {
+    if let Some(reason) = tsk_tui::cli::env::relay::board_elsewhere(&args) {
+        eprintln!("tsk: {reason}");
+        return ExitCode::from(1);
+    }
     match tsk_tui::store::require_home_or_override(&args)
         .map_err(|message| message.into())
         .and_then(|()| tsk_tui::run(args))

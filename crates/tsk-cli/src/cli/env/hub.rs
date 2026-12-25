@@ -1,15 +1,17 @@
-//! `tsk env sync` and `tsk env hub`: the links a board keeps to its environments. Nothing is
-//! queued on another machine yet, so today they prove the links and hold them open.
+//! `tsk env sync` and `tsk env hub`: the links a board keeps to its environments. A sync brings
+//! in what waits there and leaves a fresh copy of the board. A hub does that and then stays, so
+//! the commands given there run on the board as they come.
 
 use std::io::Write;
 use std::path::PathBuf;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
+use super::relay::board::{bring_in, Brought, MirrorSender};
 use super::remote::{
-    ask, connect_linked, Outbox, OutboxAfter, CALL_TIMEOUT, MARK_PRIMARY, OUTBOX, PING, PRIMARY,
+    ask, connect_linked, connect_relaying, CALL_TIMEOUT, MARK_PRIMARY, PING, PRIMARY,
 };
 use super::{own_id, Board, EnvError, Linked};
 use crate::environments::Primary;
@@ -19,11 +21,14 @@ use crate::transport::Connection;
 /// How often a held link is checked.
 const PING_EVERY: Duration = Duration::from_secs(15);
 
-/// One environment after a sync: `Ok` when it had nothing left to bring.
+/// How often a held link looks for a change on the board to copy.
+const LOOK_EVERY: Duration = Duration::from_millis(500);
+
+/// One environment after a sync.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Synced {
     pub name: String,
-    pub result: Result<(), EnvError>,
+    pub result: Result<Brought, EnvError>,
 }
 
 /// Bring in the changes waiting on `name`, or on every environment. Each is on its own: one out
@@ -43,29 +48,24 @@ pub fn sync(name: Option<&str>, state_dir: Option<PathBuf>) -> Result<Vec<Synced
         .collect())
 }
 
-fn sync_one(board: &Board, linked: &Linked) -> Result<(), EnvError> {
+fn sync_one(board: &Board, linked: &Linked) -> Result<Brought, EnvError> {
     let connection = connect_linked(board, linked)?;
-    let after = OutboxAfter {
-        after: board.while_links_hold(|board| restore_marker(board, linked, &connection))?,
-    };
-    let outbox: Outbox = ask(&connection, &linked.name, OUTBOX, after, CALL_TIMEOUT)?;
-    if outbox.entries.is_empty() {
-        return Ok(());
-    }
-    Err(EnvError::refused(
-        "unsupported-outbox",
-        format!(
-            "{} has {} changes waiting that this tsk cannot apply; update tsk here",
-            linked.name,
-            outbox.entries.len()
-        ),
-    ))
+    let brought = bring_in(board, linked, &connection)?;
+    MirrorSender::default().send(board, linked, &connection)?;
+    Ok(brought)
+}
+
+pub(super) fn unlinked_meanwhile(name: &str) -> EnvError {
+    EnvError::refused(
+        "unknown-environment",
+        format!("{name} was unlinked meanwhile"),
+    )
 }
 
 /// Mark the machine again when its marker got lost, which would leave it writing to a store of
 /// its own. Refuses when it was unlinked while other machines were asked, and otherwise says how
-/// far its changes were applied.
-fn restore_marker(
+/// far its changes were applied. Marker and board name the same link after this.
+pub(super) fn restore_marker(
     board: &Board,
     linked: &Linked,
     connection: &Connection,
@@ -77,18 +77,30 @@ fn restore_marker(
         .get(&linked.id)
         .filter(|record| record.name == *name)
     else {
-        return Err(EnvError::refused(
-            "unknown-environment",
-            format!("{name} was unlinked meanwhile"),
-        ));
+        return Err(unlinked_meanwhile(name));
     };
     let own = own_id(&board.state_dir)?;
     let marked: Option<Primary> = ask(connection, name, PRIMARY, (), CALL_TIMEOUT)?;
-    if !marked.is_some_and(|marked| marked.id == own && marked.env == *name) {
-        let primary = Primary::new(own, crate::backup::hostname(), name.clone());
-        ask::<Value>(connection, name, MARK_PRIMARY, &primary, CALL_TIMEOUT)?;
+    let link = match marked.filter(|marked| marked.id == own && marked.env == *name) {
+        Some(marked) => marked.link,
+        None => {
+            let mut primary = Primary::new(own, crate::backup::hostname(), name.clone());
+            // The same link again, so what waits there under it still counts.
+            primary.link = record.link.unwrap_or(primary.link);
+            ask::<Value>(connection, name, MARK_PRIMARY, &primary, CALL_TIMEOUT)?;
+            primary.link
+        }
+    };
+    if record.link == Some(link) {
+        return Ok(record.applied_seq);
     }
-    Ok(record.applied_seq)
+    // Linked by a tsk that did not keep it, or a link that was cut short between its two halves.
+    // Everything waiting there was made under the marker's link, so it counts from the start.
+    board
+        .store
+        .locked_transition_if_changed(|domain| Ok(((), domain.begin_link(&linked.id, link))))
+        .map_err(EnvError::Store)?;
+    Ok(0)
 }
 
 /// Hold a link to every environment, saying on `out` when each opens and ends. Returns once the
@@ -127,13 +139,32 @@ fn hold(
     linked: &Linked,
     say: &std::sync::mpsc::Sender<String>,
 ) -> Result<(), EnvError> {
-    let connection = connect_linked(board, linked)?;
-    ask::<Value>(&connection, &linked.name, PING, (), CALL_TIMEOUT)?;
+    let connection = connect_relaying(board, linked)?;
+    let brought = bring_in(board, linked, &connection)?;
+    let mut mirror = MirrorSender::default();
+    let mut copied = board.store.state_signature();
+    mirror.send(board, linked, &connection)?;
     let _ = say.send(format!("connected {}", linked.name));
+    if brought.applied > 0 {
+        let _ = say.send(format!("applied {} from {}", brought.applied, linked.name));
+    }
+    for refused in brought.refused {
+        let _ = say.send(refused);
+    }
+    let mut asked = Instant::now();
     loop {
-        if let Some(reason) = connection.ended_within(PING_EVERY) {
+        if let Some(reason) = connection.ended_within(LOOK_EVERY) {
             return Err(EnvError::refused("unreachable", reason));
         }
-        ask::<Value>(&connection, &linked.name, PING, (), CALL_TIMEOUT)?;
+        // Taken before the store is read: a save between the two shows as a change next time.
+        let now = board.store.state_signature();
+        if now != copied {
+            mirror.send(board, linked, &connection)?;
+            copied = now;
+        }
+        if asked.elapsed() >= PING_EVERY {
+            ask::<Value>(&connection, &linked.name, PING, (), CALL_TIMEOUT)?;
+            asked = Instant::now();
+        }
     }
 }
