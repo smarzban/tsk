@@ -465,6 +465,67 @@ fn a_launch_cut_off_at_any_stage_starts_one_agent() {
     }
 }
 
+/// The network goes, and both sides go on. The machine there finishes what it was asked, or never
+/// heard of it.
+#[test]
+fn a_link_that_breaks_during_a_launch_starts_one_agent() {
+    let cut = "rm \"$HOME/on-$EVENT\"; kill -9 $(cat \"$HOME/../pipes\"); sleep 0.2\n";
+    let before_launch = "n=$(cat \"$HOME/n\" 2>/dev/null || echo 0)\n\
+                         echo $((n + 1)) >\"$HOME/n\"\n\
+                         if [ $n -eq 1 ]; then $CUT fi\n";
+    for (event, script) in [
+        ("git", before_launch.replace("$CUT", cut)),
+        ("worktree", cut.to_string()),
+        ("agent", cut.to_string()),
+    ] {
+        let (world, _) = World::with_atlas_there();
+        world.add_there("Ship it");
+        std::fs::write(world.there("pipes"), "").expect("pipes");
+        world.on_event(event, &script.replace("$EVENT", event));
+        world.refused(&["dispatch", "T1"], "unreachable");
+        assert_eq!(world.board_task(1).dispatch, None, "{event}");
+        // Refused for as long as the first is under way there.
+        eventually(event, || {
+            let again = world.tsk(&["dispatch", "T1"]);
+            assert!(world.starts().len() <= 1, "{event}: {}", stderr(&again));
+            again.status.success()
+        });
+        assert_eq!(world.starts().len(), 1, "{event}");
+        assert_eq!(world.herdr_calls("worktree create"), 1, "{event}");
+        assert_eq!(world.board_task(1).status, HumanStatus::Started, "{event}");
+        eventually(event, || {
+            (world.notes("board"), world.notes("box")) == (0, 0)
+        });
+    }
+}
+
+/// The word that a launch is recorded is lost, so the machine there keeps its note of it.
+#[test]
+fn a_launch_whose_receipt_was_lost_is_not_taken_up_again() {
+    let (world, _) = World::with_atlas_there();
+    world.add_there("Ship it");
+    world.on_event(
+        "agent",
+        "cp -R \"$TSK_STATE_DIR/launching\" \"$HOME/kept\"\n",
+    );
+    world.ok(&["dispatch", "T1"]);
+    eventually("both machines let go of the launch", || {
+        (world.notes("board"), world.notes("box")) == (0, 0)
+    });
+    let launching = world.there("state/launching");
+    std::fs::remove_dir_all(&launching).expect("forget it");
+    std::fs::rename(world.there("home/kept"), &launching).expect("the note stays");
+    std::fs::remove_file(world.there("home/on-agent")).expect("hook");
+    assert_eq!(world.notes("box"), 1);
+
+    std::fs::remove_file(world.there("home/herdr/w1/agent")).expect("the agent ends");
+    world.ok(&["dispatch", "T1", "--again"]);
+    assert_eq!(world.starts().len(), 2, "a relaunch, not the old launch");
+    assert_eq!(world.herdr_calls("worktree create"), 1);
+    world.ok(&["clean", "T1"]);
+    assert!(world.record(1).cleaned);
+}
+
 /// Only the board dies, and the machine goes on to the end with nobody to tell.
 #[test]
 fn a_launch_that_outlived_its_board_is_recorded_not_repeated() {

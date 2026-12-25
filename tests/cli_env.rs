@@ -264,7 +264,15 @@ export PATH="$root/remote-bin:/usr/bin:/bin"
 mkdir -p "$HOME"
 cd "$HOME"
 if [ -f .profile ]; then . ./.profile; fi
-exec /bin/sh -c "exec $*"
+if [ ! -e "$root/$machine/pipes" ]; then exec /bin/sh -c "exec $*"; fi
+# A test may cut the link with both ends alive: it ends the two processes named in `pipes`.
+line="$root/$machine/line-$$"
+mkfifo "$line-in" "$line-out"
+exec 3<&0
+/bin/sh -c "exec $*" <"$line-in" >"$line-out" 2>/dev/null 3<&- &
+cat <&3 >"$line-in" 2>/dev/null &
+echo $! $$ >"$root/$machine/pipes"
+exec cat <"$line-out" 3<&-
 "#,
                 root = world.0.display()
             );
