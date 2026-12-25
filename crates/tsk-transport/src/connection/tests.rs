@@ -59,16 +59,24 @@ where
 
 /// Answers one hello by hand and gives back the raw ends, for a peer that breaks the rules.
 fn raw_peer() -> (Connection, impl BufRead, impl Write) {
+    raw_peer_of(|_: &Peer, _: &str, _| Ok(Value::Null), WRITE_STALL)
+}
+
+fn raw_peer_of<F>(serve: F, stall: Duration) -> (Connection, impl BufRead, impl Write)
+where
+    F: Fn(&Peer, &str, Value) -> Result<Value, RpcError> + Send + Sync + 'static,
+{
     let (left_reads, mut raw_writes) = pipe().expect("pipe");
     let (raw_reads, left_writes) = pipe().expect("pipe");
     let frame = serde_json::to_string(&json!({"tsk_hello": hello("devbox")})).expect("hello");
     writeln!(raw_writes, "{frame}").expect("send hello");
-    let connection = connect(
+    let connection = connect_stalling(
         Streams::new(left_reads, left_writes, || {}),
         &hello("board"),
         None,
-        Serve(|_: &Peer, _: &str, _| Ok(Value::Null)),
+        Serve(serve),
         WAIT,
+        stall,
     )
     .expect("connects");
     let mut raw_reads = BufReader::new(raw_reads);
@@ -190,33 +198,53 @@ fn another_protocol_version_refuses_on_both_sides() {
     ));
 }
 
-/// The board hangs up before it asks for anything, and serves nothing the impostor asks.
+/// The board hangs up before it asks for anything, and hands its handler nothing the impostor
+/// sent, not even what came along with the hello.
 #[test]
 fn another_machine_at_the_address_refuses_before_any_request() {
-    let (left, right) = pipes();
-    let other = thread::spawn(move || {
-        let answers = Serve(|_: &Peer, _: &str, _| -> Result<Value, RpcError> {
-            panic!("nothing is asked of the wrong machine")
-        });
-        let env = connect(right, &hello("impostor"), None, answers, WAIT).expect("hello came");
-        env.call("secrets", Value::Null, WAIT)
-    });
-    let board = Serve(|_: &Peer, _: &str, _| -> Result<Value, RpcError> {
-        panic!("the wrong machine is not served")
-    });
-    let refused =
-        connect(left, &hello("board"), Some(&id("devbox")), board, WAIT).expect_err("wrong one");
+    struct Records(Mutex<Sender<String>>);
+    impl Handler for Records {
+        fn request(&self, _: &Peer, method: &str, _: Value) -> Result<Value, RpcError> {
+            lock(&self.0).send(method.into()).expect("test listens");
+            Ok(Value::Null)
+        }
+        fn notification(&self, _: &Peer, method: &str, _: Value) {
+            lock(&self.0).send(method.into()).expect("test listens");
+        }
+    }
+    let (left_reads, mut impostor_writes) = pipe().expect("pipe");
+    let (impostor_reads, left_writes) = pipe().expect("pipe");
+    let greeting = serde_json::to_string(&json!({"tsk_hello": hello("impostor")})).expect("hello");
+    // The end of the connection may stop a request on its own. It never stops a notification.
+    let sent = [
+        &greeting,
+        r#"{"method":"changed"}"#,
+        r#"{"id":1,"method":"secrets"}"#,
+        "",
+    ];
+    write!(impostor_writes, "{}", sent.join("\n")).expect("send all");
+    let (served, serving) = channel();
+    let board = Records(Mutex::new(served));
+    let streams = Streams::new(left_reads, left_writes, || {});
+    let refused = connect(streams, &hello("board"), Some(&id("devbox")), board, WAIT);
     assert_eq!(
-        refused,
+        refused.expect_err("wrong one"),
         ConnectError::WrongMachine {
             expected: id("devbox"),
             found: id("impostor")
         }
     );
-    assert!(matches!(
-        other.join().expect("other side"),
-        Err(CallError::Closed(_))
-    ));
+    // The sender goes with the handler, so this is all it will ever get.
+    assert_eq!(
+        serving.recv_timeout(WAIT),
+        Err(RecvTimeoutError::Disconnected)
+    );
+    let mut heard = BufReader::new(impostor_reads);
+    let ours = read_frame(&mut heard, MAX_HELLO)
+        .expect("read")
+        .expect("hello");
+    assert!(String::from_utf8_lossy(&ours).contains("tsk_hello"));
+    assert_eq!(read_frame(&mut heard, MAX_FRAME).expect("end"), None);
 }
 
 #[test]
@@ -313,7 +341,7 @@ fn a_caller_past_the_limit_is_told_and_a_peer_past_it_is_cut_off() {
             method: "hold".into(),
             params: Value::Null,
         };
-        let _ = board.peer().send(request);
+        let _ = board.peer().send(request, None);
     }
     let reason = served.ended_within(WAIT);
     assert!(reason.expect("cut off").contains("too many requests"));
@@ -349,6 +377,99 @@ fn a_panic_in_a_handler_refuses_that_request_only() {
     assert_eq!(board.call("good", Value::Null, WAIT), Ok(json!("fine")));
 }
 
+/// More than any pipe holds, so writing it needs a reader.
+fn long() -> Value {
+    json!("x".repeat(1024 * 1024))
+}
+
+/// Answers nobody reads keep their place, so they can never pile up without end.
+#[test]
+fn a_peer_that_reads_no_answer_is_cut_off() {
+    let (serve, serving) = channel();
+    let answer = move |_: &Peer, _: &str, _| {
+        serve.send(()).expect("test listens");
+        Ok(long())
+    };
+    let (connection, _unread, mut writes) = raw_peer_of(answer, WRITE_STALL);
+    // Each request comes once the one before was carried out, so only answers take places.
+    let mut served = 0;
+    while served < 2 * MAX_IN_FLIGHT {
+        writeln!(writes, r#"{{"id":{served},"method":"read"}}"#).expect("send");
+        let next = Duration::from_millis(5);
+        while serving.recv_timeout(next).is_err() && connection.ended_within(next).is_none() {}
+        if connection.ended_within(Duration::ZERO).is_some() {
+            break;
+        }
+        served += 1;
+    }
+    // One answer is on its way out. The rest took every place there is.
+    assert!(served <= MAX_IN_FLIGHT + 1, "{served} requests were served");
+    let reason = connection.ended_within(WAIT).expect("cut off");
+    assert!(reason.contains("too many requests"), "{reason}");
+}
+
+/// The timeout of a call holds for sending it too, also behind a frame that is stuck.
+#[test]
+fn a_call_to_a_peer_that_stopped_reading_times_out() {
+    let (connection, _unread, _writes) = raw_peer();
+    let short = Duration::from_millis(50);
+    let (done, finished) = channel();
+    let peer = connection.peer().clone();
+    thread::spawn(move || {
+        // The first is stuck in the pipe, the rest behind it: past the bytes that may wait, a
+        // call gives up before it is even queued.
+        let calls = [long(), json!("small"), json!("x".repeat(MAX_FRAME - 64))];
+        let answers = calls.map(|params| peer.call("sink", params, short));
+        let _ = done.send(answers);
+    });
+    let answers = finished.recv_timeout(WAIT).expect("no call hangs");
+    assert_eq!(answers, [(); 3].map(|()| Err(CallError::TimedOut)));
+    assert_eq!(connection.ended_within(Duration::ZERO), None);
+}
+
+#[test]
+fn a_peer_that_stopped_reading_ends_the_connection() {
+    let stall = Duration::from_millis(50);
+    let (connection, _unread, _writes) = raw_peer_of(|_, _, _| Ok(Value::Null), stall);
+    connection.peer().notify("sink", long()).expect("queued");
+    let waiting = connection.call("next", Value::Null, WAIT);
+    let reason = "the other side stopped reading".to_string();
+    assert_eq!(waiting, Err(CallError::Closed(reason.clone())));
+    assert_eq!(connection.ended_within(WAIT), Some(reason));
+}
+
+/// A long message takes as long as it needs while the other side keeps reading.
+#[test]
+fn a_slow_reader_is_not_a_stalled_one() {
+    let stall = Duration::from_millis(800);
+    let (connection, mut reads, _writes) = raw_peer_of(|_, _, _| Ok(Value::Null), stall);
+    connection.peer().notify("sink", long()).expect("queued");
+    let started = Instant::now();
+    let mut chunk = vec![0; WRITE_CHUNK];
+    let mut read = 0;
+    while read < 1024 * 1024 {
+        thread::sleep(Duration::from_millis(60));
+        read += reads.read(&mut chunk).expect("read");
+    }
+    assert!(started.elapsed() > stall);
+    assert_eq!(connection.ended_within(Duration::ZERO), None);
+}
+
+/// What was sent just before the end still arrives.
+#[test]
+fn closing_sends_what_was_queued_first() {
+    let (connection, mut reads, _writes) = raw_peer();
+    for n in 0..50 {
+        connection.peer().notify("last", json!(n)).expect("queued");
+    }
+    drop(connection);
+    let mut heard = 0;
+    while read_frame(&mut reads, MAX_FRAME).expect("read").is_some() {
+        heard += 1;
+    }
+    assert_eq!(heard, 50);
+}
+
 /// `wait` returns only after a request the closed connection brought has been carried out.
 #[test]
 fn waiting_for_the_end_waits_for_the_work() {
@@ -370,13 +491,22 @@ fn waiting_for_the_end_waits_for_the_work() {
         method: "work".into(),
         params: Value::Null,
     };
-    board.peer().send(request).expect("sent");
+    board.peer().send(request, None).expect("sent");
     starting.recv_timeout(WAIT).expect("started");
     drop(board);
-    let waiting = thread::spawn(move || env.wait());
+    assert!(env.ended_within(WAIT).is_some(), "the board hung up");
+    let (returned, returning) = channel();
+    thread::spawn(move || {
+        env.wait();
+        returned.send(*lock(&finished)).expect("test listens");
+    });
+    assert_eq!(
+        returning.recv_timeout(Duration::from_millis(100)),
+        Err(RecvTimeoutError::Timeout),
+        "the request is still being carried out"
+    );
     finish.send(()).expect("still working");
-    waiting.join().expect("wait");
-    assert!(*lock(&finished));
+    assert_eq!(returning.recv_timeout(WAIT), Ok(true));
 }
 
 #[cfg(unix)]

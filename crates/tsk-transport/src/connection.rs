@@ -1,12 +1,12 @@
 //! A live connection: hellos, then requests, responses and notifications both ways at once.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{BufReader, Read, Write};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::mpsc::{sync_channel, RecvTimeoutError, SyncSender, TrySendError};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 use tsk_domain::domain::EnvId;
@@ -20,6 +20,19 @@ pub const MAX_IN_FLIGHT: usize = 64;
 
 /// The most notifications waiting for the handler before the peer sending them is cut off.
 const MAX_NOTIFICATIONS: usize = 1024;
+
+/// The most frames waiting to be written, and [`MAX_FRAME`] the most bytes. A sender past
+/// either waits for room.
+const MAX_OUTGOING: usize = 1024;
+
+/// How long the other side may take to read one [`WRITE_CHUNK`] before it counts as gone.
+const WRITE_STALL: Duration = Duration::from_secs(30);
+
+/// How much is written at a time, so a long frame on a slow link shows that it moves.
+const WRITE_CHUNK: usize = 64 * 1024;
+
+/// How long a closing connection waits for what was already sent to go out.
+const FLUSH_GRACE: Duration = Duration::from_millis(500);
 
 /// The two directions of a connection, and what ends it: `close` must make a blocked read
 /// return, unless only the process's exit can (its own stdin).
@@ -154,11 +167,20 @@ pub struct Peer {
 }
 
 struct Shared {
-    writer: Mutex<Option<Box<dyn Write + Send>>>,
     state: Mutex<State>,
-    /// Told when `closed` or `working` changes.
+    /// Told when anything in `state` changes that someone may wait for.
     changed: Condvar,
+    /// Held while the streams end, so every closer returns only once they have.
     close: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// [`WRITE_STALL`], but for tests.
+    stall: Duration,
+}
+
+/// One frame for the writer.
+struct Outgoing {
+    frame: Vec<u8>,
+    /// The request it answers.
+    answers: Option<u64>,
 }
 
 type Answer = Result<Value, RpcError>;
@@ -169,12 +191,28 @@ struct State {
     /// Requests sent and not answered. `None` once the caller stopped waiting: the other side
     /// still counts it, so it keeps its place until the answer comes.
     waiting: HashMap<u64, Option<SyncSender<Answer>>>,
-    /// Requests received and not answered.
+    /// Requests received whose answer the writer has not taken yet.
     serving: HashSet<u64>,
-    /// Threads still running a handler or writing its answer.
+    /// Threads still running a handler or handing over its answer.
     working: usize,
+    /// Frames for the writer, in the order they go out.
+    outgoing: VecDeque<Outgoing>,
+    /// The bytes in `outgoing`.
+    outgoing_bytes: usize,
+    /// When the frame being written last moved. `None` while nothing is.
+    writing_since: Option<Instant>,
+    /// The writer is done, and this side's stream with it.
+    writer_ended: bool,
     /// Why the connection ended, once it has.
     closed: Option<String>,
+}
+
+impl State {
+    fn has_room_for(&self, frame: &[u8]) -> bool {
+        self.outgoing.is_empty()
+            || (self.outgoing.len() < MAX_OUTGOING
+                && self.outgoing_bytes + frame.len() <= MAX_FRAME)
+    }
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -183,8 +221,9 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Peer {
-    /// Send a request and wait up to `timeout` for its answer.
+    /// Send a request and wait for its answer, up to `timeout` for both together.
     pub fn call(&self, method: &str, params: Value, timeout: Duration) -> Result<Value, CallError> {
+        let asked = Instant::now();
         let (answer, answered) = sync_channel(1);
         let id = {
             let mut state = lock(&self.shared.state);
@@ -204,11 +243,11 @@ impl Peer {
             method: method.to_string(),
             params,
         };
-        if let Err(error) = self.send(request) {
+        if let Err(error) = self.send(request, asked.checked_add(timeout)) {
             lock(&self.shared.state).waiting.remove(&id);
             return Err(error);
         }
-        match answered.recv_timeout(timeout) {
+        match answered.recv_timeout(timeout.saturating_sub(asked.elapsed())) {
             Ok(answer) => answer.map_err(CallError::Refused),
             Err(RecvTimeoutError::Disconnected) => Err(CallError::Closed(self.closed_reason())),
             Err(RecvTimeoutError::Timeout) => {
@@ -225,12 +264,15 @@ impl Peer {
         }
     }
 
-    /// Send a notification: no answer, and no word on whether it was handled.
+    /// Send a notification: no answer, and no word on whether it was handled. Waits while too
+    /// much is waiting to go out, which a peer that stopped reading ends by losing the
+    /// connection.
     pub fn notify(&self, method: &str, params: Value) -> Result<(), CallError> {
-        self.send(Message::Notification {
+        let notification = Message::Notification {
             method: method.to_string(),
             params,
-        })
+        };
+        self.send(notification, None)
     }
 
     /// End the connection. Calls waiting on it fail.
@@ -245,44 +287,164 @@ impl Peer {
             .unwrap_or_else(|| "the connection was closed".into())
     }
 
-    fn send(&self, message: Message) -> Result<(), CallError> {
+    fn send(&self, message: Message, deadline: Option<Instant>) -> Result<(), CallError> {
         let frame = message.encode();
         if frame.len() > MAX_FRAME {
             return Err(CallError::TooLong);
         }
-        self.write(frame)
+        self.enqueue(frame, None, deadline)
     }
 
-    fn write(&self, mut frame: Vec<u8>) -> Result<(), CallError> {
+    /// Hand `frame` to the writer, waiting for room until `deadline`. No sender ever touches the
+    /// stream itself, so a peer that stops reading holds up none of them.
+    fn enqueue(
+        &self,
+        mut frame: Vec<u8>,
+        answers: Option<u64>,
+        deadline: Option<Instant>,
+    ) -> Result<(), CallError> {
+        let shared = &self.shared;
+        let mut state = lock(&shared.state);
+        loop {
+            if let Some(reason) = &state.closed {
+                return Err(CallError::Closed(reason.clone()));
+            }
+            if state.has_room_for(&frame) {
+                break;
+            }
+            let left = deadline.map(|at| at.saturating_duration_since(Instant::now()));
+            state = match left {
+                Some(Duration::ZERO) => return Err(CallError::TimedOut),
+                Some(left) => {
+                    let woken = shared.changed.wait_timeout(state, left);
+                    woken.unwrap_or_else(PoisonError::into_inner).0
+                }
+                None => {
+                    let woken = shared.changed.wait(state);
+                    woken.unwrap_or_else(PoisonError::into_inner)
+                }
+            };
+        }
         frame.push(b'\n');
-        let written = match lock(&self.shared.writer).as_mut() {
-            None => return Err(CallError::Closed(self.closed_reason())),
-            Some(writer) => writer.write_all(&frame).and_then(|()| writer.flush()),
-        };
-        written.map_err(|error| {
+        state.outgoing_bytes += frame.len();
+        state.outgoing.push_back(Outgoing { frame, answers });
+        drop(state);
+        shared.changed.notify_all();
+        Ok(())
+    }
+
+    /// Start the threads that write, and that notice when writing stops moving.
+    fn start_writing(&self, writer: Box<dyn Write + Send>) -> std::io::Result<()> {
+        let peer = self.clone();
+        thread::Builder::new()
+            .name("tsk-link-writer".into())
+            .spawn(move || peer.write_outgoing(writer))?;
+        let peer = self.clone();
+        thread::Builder::new()
+            .name("tsk-link-watch".into())
+            .spawn(move || peer.watch_writing())?;
+        Ok(())
+    }
+
+    fn write_outgoing(&self, mut writer: Box<dyn Write + Send>) {
+        let mut failed = None;
+        while let Some(frame) = self.next_outgoing() {
+            let mut chunks = frame.chunks(WRITE_CHUNK);
+            let written = chunks.try_for_each(|chunk| {
+                writer.write_all(chunk)?;
+                lock(&self.shared.state).writing_since = Some(Instant::now());
+                Ok(())
+            });
+            if let Err(error) = written.and_then(|()| writer.flush()) {
+                failed = Some(error);
+                break;
+            }
+        }
+        // The end of this stream is how a healthy peer learns to stop, so it comes before
+        // anything waits for that peer.
+        drop(writer);
+        {
+            let mut state = lock(&self.shared.state);
+            state.writing_since = None;
+            state.writer_ended = true;
+        }
+        self.shared.changed.notify_all();
+        if let Some(error) = failed {
             self.close_because(&format!("could not write to the other side: {error}"));
-            CallError::Closed(self.closed_reason())
-        })
+        }
+    }
+
+    /// The next frame to write, `None` once the connection ended and nothing is left.
+    fn next_outgoing(&self) -> Option<Vec<u8>> {
+        let shared = &self.shared;
+        let mut state = lock(&shared.state);
+        state.writing_since = None;
+        loop {
+            if let Some(Outgoing { frame, answers }) = state.outgoing.pop_front() {
+                state.outgoing_bytes -= frame.len();
+                state.writing_since = Some(Instant::now());
+                // Not later: once the answer is read, the other side may reuse the place. Not
+                // earlier: until here nothing says the other side reads its answers.
+                if let Some(id) = answers {
+                    state.serving.remove(&id);
+                }
+                shared.changed.notify_all();
+                return Some(frame);
+            }
+            if state.closed.is_some() {
+                return None;
+            }
+            let woken = shared.changed.wait(state);
+            state = woken.unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+
+    /// End the connection once a write has not moved for [`Shared::stall`]: the other side is
+    /// there and no longer reads, which no error ever says.
+    fn watch_writing(&self) {
+        let shared = &self.shared;
+        let mut state = lock(&shared.state);
+        while !state.writer_ended {
+            state = match state.writing_since.map(|since| since.elapsed()) {
+                None => {
+                    let woken = shared.changed.wait(state);
+                    woken.unwrap_or_else(PoisonError::into_inner)
+                }
+                Some(still) if still < shared.stall => {
+                    let woken = shared.changed.wait_timeout(state, shared.stall - still);
+                    woken.unwrap_or_else(PoisonError::into_inner).0
+                }
+                Some(_) => {
+                    drop(state);
+                    self.close_because("the other side stopped reading");
+                    return;
+                }
+            };
+        }
     }
 
     fn close_because(&self, reason: &str) {
+        let shared = &self.shared;
         {
-            let mut state = lock(&self.shared.state);
-            if state.closed.is_some() {
-                return;
+            let mut state = lock(&shared.state);
+            if state.closed.is_none() {
+                state.closed = Some(reason.to_string());
+                // Dropping the senders wakes every caller.
+                state.waiting.clear();
             }
-            state.closed = Some(reason.to_string());
-            // Dropping the senders wakes every caller.
-            state.waiting.clear();
         }
-        self.shared.changed.notify_all();
-        // The end of this stream is how a healthy peer learns to stop. A writer another thread
-        // is blocked in stays until `close` ends the stream under it.
-        if let Ok(mut writer) = self.shared.writer.try_lock() {
-            writer.take();
-        }
-        let close = lock(&self.shared.close).take();
-        if let Some(close) = close {
+        shared.changed.notify_all();
+        let mut close = lock(&shared.close);
+        if let Some(close) = close.take() {
+            // What was sent before still goes out, and then the end of the stream. A writer the
+            // other side holds up stays until `close` ends the stream under it.
+            let flushed =
+                shared
+                    .changed
+                    .wait_timeout_while(lock(&shared.state), FLUSH_GRACE, |state| {
+                        !state.writer_ended
+                    });
+            drop(flushed);
             close();
         }
     }
@@ -374,9 +536,7 @@ impl Peer {
             }
             .encode();
         }
-        // Before the answer goes out: once it is read, the other side may reuse the place.
-        lock(&self.shared.state).serving.remove(&id);
-        let _ = self.write(frame);
+        let _ = self.enqueue(frame, Some(id), None);
     }
 }
 
@@ -466,15 +626,31 @@ pub fn connect(
     handler: impl Handler,
     timeout: Duration,
 ) -> Result<Connection, ConnectError> {
+    connect_stalling(streams, hello, expected, handler, timeout, WRITE_STALL)
+}
+
+/// [`connect`], giving the other side `stall` to read a chunk.
+fn connect_stalling(
+    streams: Streams,
+    hello: &Hello,
+    expected: Option<&EnvId>,
+    handler: impl Handler,
+    timeout: Duration,
+    stall: Duration,
+) -> Result<Connection, ConnectError> {
     let peer = Peer {
         shared: Arc::new(Shared {
-            writer: Mutex::new(Some(streams.writer)),
             state: Mutex::default(),
             changed: Condvar::new(),
             close: Mutex::new(Some(streams.close)),
+            stall,
         }),
     };
-    match greet(&peer, streams.reader, hello, expected, handler, timeout) {
+    let greeted = peer
+        .start_writing(streams.writer)
+        .map_err(no_thread)
+        .and_then(|()| greet(&peer, streams.reader, hello, expected, handler, timeout));
+    match greeted {
         Ok((hello, protocol)) => Ok(Connection {
             peer,
             hello,
@@ -485,6 +661,10 @@ pub fn connect(
             Err(error)
         }
     }
+}
+
+fn no_thread(error: std::io::Error) -> ConnectError {
+    ConnectError::Closed(format!("could not start a thread: {error}"))
 }
 
 fn greet(
@@ -509,13 +689,13 @@ fn greet(
                 reading.read_all(&mut reader, &handler);
             }
         })
-        .map_err(|error| ConnectError::Closed(format!("could not start a thread: {error}")))?;
+        .map_err(no_thread)?;
     let frame = serde_json::to_vec(&HelloFrame {
         tsk_hello: hello.clone(),
     })
     .expect("a hello is serializable");
     // A failed write means the other side is gone. What it said first tells more.
-    let _ = peer.write(frame);
+    let _ = peer.enqueue(frame, None, None);
     let theirs = match hearing.recv_timeout(timeout) {
         Ok(theirs) => theirs?,
         Err(_) => return Err(ConnectError::TimedOut(timeout)),

@@ -101,3 +101,50 @@ fn end(mut child: Child) {
     let _ = child.kill();
     let _ = child.wait();
 }
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use crate::connection::RefuseAll;
+
+    /// Ends the child when the test fails before `connect_command` did.
+    struct Leftover(String);
+
+    impl Leftover {
+        fn signal(&self, signal: &str) -> bool {
+            let mut kill = Command::new("kill");
+            kill.args([signal, &self.0]).stderr(Stdio::null());
+            kill.status().expect("kill").success()
+        }
+    }
+
+    impl Drop for Leftover {
+        fn drop(&mut self) {
+            if thread::panicking() {
+                self.signal("-KILL");
+            }
+        }
+    }
+
+    /// The child ignores the end of its stdin, so only killing it ends it, and a zombie would
+    /// still take a signal.
+    #[test]
+    fn a_refused_child_that_stays_is_gone_when_connecting_returns() {
+        let mut command = Command::new("sh");
+        command.args(["-c", "echo $$ >&2; echo $$; exec sleep 600"]);
+        let hello = Hello::new(EnvId::parse("board-11111111").expect("id"), &[]);
+        let wait = Duration::from_secs(20);
+        let refused =
+            connect_command(&mut command, &hello, None, RefuseAll, wait).expect_err("no hello");
+        let ConnectError::NotTsk(said) = &refused.error else {
+            panic!("{refused:?}");
+        };
+        let child = Leftover(said.clone());
+        assert_eq!(refused.stderr.trim(), child.0);
+        assert!(child.0.parse::<u32>().is_ok(), "{said}");
+        assert!(
+            !child.signal("-0"),
+            "the child still runs, or was not reaped"
+        );
+    }
+}
