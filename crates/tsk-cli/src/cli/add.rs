@@ -25,6 +25,8 @@ pub enum AddError {
     /// The resolved scope is an archived project (cwd default or explicit `-p`).
     ProjectArchived(String),
     UnknownBase(String),
+    /// `--env` names no linked environment.
+    UnknownEnvironment(String),
     /// `--due` is not a real `YYYY-MM-DD` day.
     InvalidDue(String),
     /// A `--step` holds a control character.
@@ -45,6 +47,7 @@ impl AddError {
             Self::UnknownProject(_) => "unknown-project",
             Self::ProjectArchived(_) => "project-archived",
             Self::UnknownBase(_) => "unknown-base",
+            Self::UnknownEnvironment(_) => "unknown-environment",
             Self::InvalidDue(_) => "invalid-due",
             Self::InvalidStepText => "invalid-step-text",
             Self::EmptyStepText => "empty-step-text",
@@ -152,15 +155,18 @@ struct ResolvedPlanItem {
 pub struct AddedShape {
     pub status: HumanStatus,
     pub after: Vec<u64>,
+    /// The environment it runs on, by name; `None` is this machine.
+    pub env: Option<String>,
     /// Each step as `(short_id, text, done)`.
     pub steps: Vec<(String, String, bool)>,
 }
 
 impl AddedShape {
-    fn of(task: &crate::domain::Task) -> Self {
+    fn of(domain: &DomainState, task: &crate::domain::Task) -> Self {
         Self {
             status: task.status,
             after: task.after.clone(),
+            env: common::env_name(domain, task),
             steps: crate::cli::steps::step_lines(&task.steps)
                 .into_iter()
                 .map(|line| (line.short_id, line.text, line.done))
@@ -239,6 +245,7 @@ pub fn run(input: FlagAdd) -> Result<FlagAddResult, AddError> {
     let notes = input.notes.filter(|notes| !notes.trim().is_empty());
     let thread = input.thread;
     let base = input.base;
+    let env = input.env;
     // Fetch before the lock; the transaction below refuses in its own order, from disk.
     if let Some(base) = base.as_deref() {
         if let Ok(domain) = store.load() {
@@ -275,6 +282,16 @@ pub fn run(input: FlagAdd) -> Result<FlagAddResult, AddError> {
                     return Ok((Err(AddError::UnknownBase(error)), false));
                 }
             }
+            let env = match env.as_deref() {
+                Some(word) => match common::find_environment(domain, word) {
+                    Some(env) => Some(env),
+                    None => {
+                        let reason = common::unknown_environment(word);
+                        return Ok((Err(AddError::UnknownEnvironment(reason)), false));
+                    }
+                },
+                None => None,
+            };
             let outcome = if let Some(task) = existing_task(
                 domain,
                 &title,
@@ -282,6 +299,7 @@ pub fn run(input: FlagAdd) -> Result<FlagAddResult, AddError> {
                 thread.as_deref(),
                 assignee.as_ref(),
                 base.as_deref(),
+                env.as_ref(),
                 due.as_deref(),
             ) {
                 Ok(FlagAddResult::Existing {
@@ -293,7 +311,7 @@ pub fn run(input: FlagAdd) -> Result<FlagAddResult, AddError> {
                     project: scope_project(&task.scope),
                     project_title: scope_title(domain, &task.scope),
                     assignee: task.assigned(),
-                    shape: AddedShape::of(task),
+                    shape: AddedShape::of(domain, task),
                 })
             } else {
                 if let Err(error) = domain.check_new_after(&after) {
@@ -315,6 +333,9 @@ pub fn run(input: FlagAdd) -> Result<FlagAddResult, AddError> {
                         return Ok((Err(AddError::Store(error.to_string())), false));
                     }
                 };
+                if let Err(error) = domain.set_env_on_create(id, env) {
+                    return Ok((Err(AddError::Store(error.to_string())), false));
+                }
                 if let Err(error) = domain.set_due_on_create(id, due) {
                     return Ok((Err(AddError::Store(error.to_string())), false));
                 }
@@ -333,7 +354,7 @@ pub fn run(input: FlagAdd) -> Result<FlagAddResult, AddError> {
                     project,
                     project_title,
                     assignee: task.assigned(),
-                    shape: AddedShape::of(task),
+                    shape: AddedShape::of(domain, task),
                 })
             };
             let changed = matches!(outcome, Ok(FlagAddResult::Created { .. }));
@@ -575,6 +596,7 @@ fn create_plan_item(
         item.thread.as_deref(),
         item.assignee.as_ref(),
         item.base.as_deref(),
+        None,
         item.due.as_deref(),
     ) {
         return Ok(PlanOutcome::Existing(Existing {
@@ -734,6 +756,7 @@ fn scope_title(domain: &DomainState, scope: &TaskScope) -> Option<String> {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn existing_task<'a>(
     domain: &'a DomainState,
     title: &str,
@@ -741,6 +764,7 @@ fn existing_task<'a>(
     thread: Option<&str>,
     assignee: Option<&Assignee>,
     base: Option<&str>,
+    env: Option<&crate::domain::EnvId>,
     due: Option<&str>,
 ) -> Option<&'a crate::domain::Task> {
     // Notice rows are board-only (no CLI address reaches them, not even their UUID) and
@@ -757,6 +781,7 @@ fn existing_task<'a>(
                 && task.thread.as_deref() == thread
                 && task.assigned().as_ref() == assignee
                 && task.base.as_deref() == base
+                && task.env.as_ref() == env
                 && task.due.as_deref() == due
         })
         .map(|task| &**task)
@@ -1099,6 +1124,8 @@ mod tests {
             unassign: false,
             base: None,
             clear_base: false,
+            env: None,
+            clear_env: false,
             due: None,
             steps: Vec::new(),
             after: Vec::new(),

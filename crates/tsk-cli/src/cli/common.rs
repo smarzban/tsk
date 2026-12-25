@@ -7,7 +7,7 @@ use uuid::Uuid;
 
 use crate::agents::AgentProfiles;
 use crate::cli::parser::TaskAddress;
-use crate::domain::{Assignee, DomainState, Task};
+use crate::domain::{Assignee, DomainState, EnvId, Task};
 use crate::store::{default_state_dir, TaskStore};
 
 /// Resolve an optional `--state-dir` override to the concrete state directory.
@@ -80,6 +80,24 @@ pub(crate) fn find_tasks_unique<'a>(
         }
     }
     Ok(found)
+}
+
+/// The linked environment `word` names, by its name or its id.
+pub(crate) fn find_environment(state: &DomainState, word: &str) -> Option<EnvId> {
+    state.environment_named(word).cloned().or_else(|| {
+        let id = EnvId::parse(word).ok()?;
+        state.environments().contains_key(&id).then_some(id)
+    })
+}
+
+/// What people call the environment `task` runs on; `None` is this machine.
+pub(crate) fn env_name(state: &DomainState, task: &Task) -> Option<String> {
+    let env = state.env_of(task)?;
+    Some(state.environment_name(&env).to_string())
+}
+
+pub(crate) fn unknown_environment(word: &str) -> String {
+    format!("no environment {word} is linked; tsk env list shows them")
 }
 
 /// Load `config.toml` profiles and resolve an assignee name (refusing broken configs).

@@ -86,6 +86,7 @@ ureq = { version = "3.2", default-features = false, features = ["native-tls", "g
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_JobObjects", "Win32_System_Pipes", "Win32_System_SystemInformation", "Win32_System_Threading"] }
 tsk-domain = { path = "crates/tsk-domain" }
 tsk-store = { path = "crates/tsk-store" }
+tsk-transport = { path = "crates/tsk-transport" }
 tsk-dispatch = { path = "crates/tsk-dispatch" }
 tsk-cli = { path = "crates/tsk-cli" }
 tsk-tui-ui = { path = "crates/tsk-tui-ui" }
@@ -93,6 +94,7 @@ tsk-tui-ui = { path = "crates/tsk-tui-ui" }
 [dependencies]
 tsk-domain.workspace = true
 tsk-store.workspace = true
+tsk-transport.workspace = true
 tsk-dispatch.workspace = true
 tsk-cli.workspace = true
 tsk-tui-ui.workspace = true

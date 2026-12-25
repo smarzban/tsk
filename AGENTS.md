@@ -57,9 +57,10 @@ same PR, never leave them apart.
 
 ### Where things live
 
-Non-virtual 6-crate Cargo workspace (`default-members = [".", "crates/*"]`):
-`tsk-domain <- tsk-store <- tsk-dispatch <- {tsk-cli, tsk-tui-ui} <- tsk-tui` (root).
-`tsk-cli` has zero `ratatui*` or `crossterm` dependency (normal or dev). Root `src/lib.rs`
+Non-virtual 7-crate Cargo workspace (`default-members = [".", "crates/*"]`):
+`tsk-domain <- tsk-store <- tsk-dispatch <- {tsk-cli, tsk-tui-ui} <- tsk-tui` (root), and
+`tsk-domain <- tsk-transport <- tsk-cli`. `tsk-cli` and `tsk-transport` have zero `ratatui*` or
+`crossterm` dependency (normal or dev), and no crate has an async runtime. Root `src/lib.rs`
 re-exports every member module so root `tests/` integration suites keep their import paths.
 Do not add `crates/*/tests/` directories (`tests/cli_discovery.rs` keeps root targets bounded).
 
@@ -70,10 +71,11 @@ Do not add `crates/*/tests/` directories (`tests/cli_discovery.rs` keeps root ta
 | `src/board_pane.rs` | board pane lookup, and the installed plugin's launchers (`tsk --open-board`, `tsk --open-capture`) |
 | `src/open.rs` | the shell-free system opener for artifacts, behind the `Opener` seam in `SessionEnv` so tests never launch a browser |
 | `src/guides.rs`, `src/announcements.rs`, `src/announcements/catalog.toml` | seeded notice tasks (kept in root so only full board open seeds them, and `parity-pty-smoke.py` reads them directly) |
-| `crates/tsk-domain/src/` | pure core: `domain/` (`after`, `artifact`, `block`, `due`, `env`, `events`, `index`, `task`, `thread`, `time_serde`, `undo`), `scope`, `context`, `text` (escaping, width, base64), `wrap` (the one wrap engine), `age`, `activity`, `queue` |
-| `crates/tsk-store/src/` | `store` (`tsk.json` format, migrations, trash), `fsperm`, `process`, `delivery`, `backup/`, `agents` (`config.toml` profiles), `update` (release check), `net` (shared HTTPS/PowerShell helpers), `worker_hub` |
+| `crates/tsk-domain/src/` | pure core: `domain/` (`after`, `artifact`, `block`, `due`, `env`, `events`, `import`, `index`, `task`, `thread`, `time_serde`, `undo`), `scope`, `context`, `text` (escaping, width, base64), `wrap` (the one wrap engine), `age`, `activity`, `queue` |
+| `crates/tsk-store/src/` | `store` (`tsk.json` format, migrations, trash), `fsperm`, `process`, `delivery`, `backup/`, `agents` (`config.toml` profiles), `environments` (`[env.<name>]` edits, `primary.json`), `update` (release check), `net` (shared HTTPS/PowerShell helpers), `worker_hub` |
+| `crates/tsk-transport/src/` | the link to tsk on another machine: `frame` (JSON lines), `message` (hello, requests), `connection` (both ways at once), `child`, `ssh` (the one command line) |
 | `crates/tsk-dispatch/src/` | `dispatch.rs` + `dispatch/` (host seam, `claim`, launch, `record`, launcher, naming, cleanup, `pr`, `review`, `rex`, `batch`, `released`, `reply`, `route`, `system/`), `git_base` |
-| `crates/tsk-cli/src/` | `cli/` (headless verbs, `parser`, `router`, `presenter/`), `setup.rs` + `setup/` (`tsk setup herdr`, `tsk setup rex`, `rex.lua`), `setup_agent/` (skill install for `tsk-cli` and `tsk-coordinator`) |
+| `crates/tsk-cli/src/` | `cli/` (headless verbs, `env/` for other machines, `parser`, `router`, `presenter/`), `setup.rs` + `setup/` (`tsk setup herdr`, `tsk setup rex`, `rex.lua`), `setup_agent/` (skill install for `tsk-cli` and `tsk-coordinator`) |
 | `crates/tsk-tui-ui/src/` | `ui/` (`input/`, `mouse`, `render/`, `edit` re-exporting `tsk_domain::wrap`, `markdown`, `tier`, `board/` with `model/`, `apply/`, `draw/`, cards, commands, selector), `capture`, `save_recovery` |
 | `scripts/open-board.sh`, `scripts/open-capture.sh`, `scripts/*.ps1` | Herdr launchers for a source checkout's `herdr plugin link .`; `tsk setup herdr` registers the native flags instead |
 | `scripts/release.py`, `.github/workflows/release.yml`, `packaging/` | native packaging |
@@ -342,7 +344,21 @@ migration or design work they imply. What the behaviour *is* lives in the docs
 - A project that is only on another machine has a `tsk-env://<env-id>/<path>` key. `scope.rs`
   compares it as text and never asks the local disk: the same path here is another directory.
 - `env` is absent for the board's own machine, so a one-machine store carries no environment
-  key. Reading the environment id (`backup::known_env_id`) never creates one.
+  key. Reading the environment id (`backup::known_env_id`) never creates one; only a backup and
+  the `tsk env` verbs that connect or serve do.
+- `ssh` gets one fixed command line (`tsk_transport::ssh_command`): the destination after `--`,
+  and a checked, quoted path of `tsk`. Task text and every other value travel in messages.
+- A connection sends and serves nothing before the other side's hello passed the version and
+  machine-id check. An unlinked machine's id stays on its tasks and checkouts: clearing it
+  would run them here.
+- Only a connection's writer thread touches its stream, and a request keeps its place until the
+  writer takes the answer: a peer that stops reading then costs a bounded queue and loses the
+  connection, and never blocks a caller past its timeout.
+- A link is in three places: the store, `[env.<name>]`, and the other machine's `primary.json`.
+  Whatever writes one of them does it in `Board::while_links_hold`, on a board read again there:
+  a copy from before the connection may be minutes old. Connect before taking that lock.
+- `primary.json` names its link by a UUID, and only the end of that very link removes it. A late
+  unlink must not free a machine that was linked again.
 - Archive is a flag, never a move: archived tasks and projects stay in `tsk.json`.
 - A save drops a local task the disk no longer has only when it is unchanged here and was
   numbered there (`drop_tasks_trashed_elsewhere`): another process moved it to trash. Unsaved
@@ -456,6 +472,9 @@ migration or design work they imply. What the behaviour *is* lives in the docs
     status change;
   - uncertainty (the host cannot answer, outside Herdr or Rex) never launches;
   - a gone agent asks (board) or refuses `agent-gone` (CLI).
+
+  A task whose `env_of` is another machine refuses `other-environment` in `check_inner`, which
+  every launch passes: everything after it makes the worktree and the agent on this machine.
 
   Outside Herdr or Rex (neither `HERDR_ENV=1` nor a non-empty `REX_BLOCK` or `REX_SESSION`) `tsk dispatch`
   refuses; a start there, or on a desk task, is plain and says why (`dispatch::launch_unavailable`).

@@ -188,9 +188,21 @@ pub enum ProjectAction {
         name: String,
         title: Option<String>,
     },
+    /// Say where a project is on another machine.
+    Link {
+        name: String,
+        env: String,
+        path: String,
+    },
+    /// Add a project that is only on another machine.
+    Add {
+        title: String,
+        env: String,
+        path: String,
+    },
 }
 
-/// Parsed `tsk project archive|unarchive <name>` input.
+/// Parsed `tsk project <action>` input.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FlagProject {
     pub action: Option<ProjectAction>,
@@ -209,10 +221,19 @@ pub fn parse_flag_project(args: &[String]) -> Result<FlagProject, String> {
         help: false,
     };
     let mut clear = false;
+    let (mut env, mut path) = (None, None);
     let mut positionals: Vec<&str> = Vec::new();
     while let Some(flag) = cursor.peek() {
         if let Some(dir) = cursor.take_state_dir()? {
             parsed.state_dir = Some(dir);
+            continue;
+        }
+        if let Some(value) = cursor.take_value_flag("--env")? {
+            env = Some(value);
+            continue;
+        }
+        if let Some(value) = cursor.take_value_flag("--path")? {
+            path = Some(value);
             continue;
         }
         match flag {
@@ -236,6 +257,32 @@ pub fn parse_flag_project(args: &[String]) -> Result<FlagProject, String> {
     }
     if clear && positionals.first() != Some(&"title") {
         return Err("--clear goes with project title".into());
+    }
+    if let Some(action @ ("link" | "add")) = positionals.first().copied() {
+        let name = match positionals.as_slice() {
+            [_, name] => name.to_string(),
+            [_, _, extra, ..] => return Err(format!("unexpected project argument {extra}")),
+            _ if action == "link" => return Err("project name is required".into()),
+            _ => return Err("project title is required".into()),
+        };
+        let (Some(env), Some(path)) = (env, path) else {
+            return Err(format!(
+                "project {action} needs --env <name> and --path <path>"
+            ));
+        };
+        parsed.action = Some(if action == "link" {
+            ProjectAction::Link { name, env, path }
+        } else {
+            ProjectAction::Add {
+                title: name,
+                env,
+                path,
+            }
+        });
+        return Ok(parsed);
+    }
+    if env.is_some() || path.is_some() {
+        return Err("--env and --path go with project link and project add".into());
     }
     match positionals.as_slice() {
         [] => {}
@@ -720,6 +767,9 @@ pub struct FlagEdit {
     pub clear_thread: bool,
     pub base: Option<String>,
     pub clear_base: bool,
+    /// `--env`: a linked environment as typed, looked up when the edit runs.
+    pub env: Option<String>,
+    pub clear_env: bool,
     /// `--due`: a day as typed. Checked when the edit runs, so a bad date refuses with
     /// `invalid-due` rather than as a usage error.
     pub due: Option<String>,
@@ -772,6 +822,8 @@ pub fn parse_flag_edit(args: &[String]) -> Result<FlagEdit, String> {
         clear_thread: false,
         base: None,
         clear_base: false,
+        env: None,
+        clear_env: false,
         due: None,
         clear_due: false,
         after: Vec::new(),
@@ -807,6 +859,10 @@ pub fn parse_flag_edit(args: &[String]) -> Result<FlagEdit, String> {
             parsed.base = Some(base);
             continue;
         }
+        if let Some(env) = cursor.take_value_flag("--env")? {
+            parsed.env = Some(env);
+            continue;
+        }
         if let Some(due) = cursor.take_value_flag("--due")? {
             parsed.due = Some(due);
             continue;
@@ -827,6 +883,7 @@ pub fn parse_flag_edit(args: &[String]) -> Result<FlagEdit, String> {
             "--unassign" => parsed.unassign = true,
             "--clear-thread" => parsed.clear_thread = true,
             "--clear-base" => parsed.clear_base = true,
+            "--clear-env" => parsed.clear_env = true,
             "--clear-due" => parsed.clear_due = true,
             "--clear-after" => parsed.clear_after = true,
             "--json" => parsed.json = true,
@@ -852,6 +909,9 @@ pub fn parse_flag_edit(args: &[String]) -> Result<FlagEdit, String> {
     }
     if parsed.clear_base && parsed.base.is_some() {
         return Err("--clear-base cannot be used with --base".into());
+    }
+    if parsed.clear_env && parsed.env.is_some() {
+        return Err("--clear-env cannot be used with --env".into());
     }
     if parsed.clear_due && parsed.due.is_some() {
         return Err("--clear-due cannot be used with --due".into());
@@ -884,7 +944,7 @@ pub fn parse_flag_edit(args: &[String]) -> Result<FlagEdit, String> {
         .collect();
         if let Some(flag) = single.first() {
             return Err(format!(
-                "{flag} takes one task; several tasks take --assignee, --unassign, --base, --clear-base, --after, --clear-after, and --on"
+                "{flag} takes one task; several tasks take --assignee, --unassign, --base, --clear-base, --env, --clear-env, --after, --clear-after, and --on"
             ));
         }
     }
@@ -1185,6 +1245,8 @@ mod tests {
                 clear_thread: false,
                 base: None,
                 clear_base: false,
+                env: None,
+                clear_env: false,
                 due: None,
                 clear_due: false,
                 after: Vec::new(),
@@ -1688,6 +1750,10 @@ pub struct FlagAdd {
     pub base: Option<String>,
     /// Explicitly keep the new task on default base resolution.
     pub clear_base: bool,
+    /// The linked environment the task runs on, as typed.
+    pub env: Option<String>,
+    /// Explicitly leave the environment to the project.
+    pub clear_env: bool,
     /// Due day as typed, checked when the task is created.
     pub due: Option<String>,
     /// `--step`, repeatable: steps the new task starts with, in order.
@@ -1731,6 +1797,8 @@ pub fn parse_flag_add(args: &[String]) -> Result<FlagAdd, String> {
         unassign: false,
         base: None,
         clear_base: false,
+        env: None,
+        clear_env: false,
         due: None,
         steps: Vec::new(),
         after: Vec::new(),
@@ -1774,6 +1842,11 @@ pub fn parse_flag_add(args: &[String]) -> Result<FlagAdd, String> {
             parsed.has_item_flags = true;
             continue;
         }
+        if let Some(env) = cursor.take_value_flag("--env")? {
+            parsed.env = Some(env);
+            parsed.has_item_flags = true;
+            continue;
+        }
         if let Some(due) = cursor.take_value_flag("--due")? {
             parsed.due = Some(due);
             parsed.has_item_flags = true;
@@ -1807,6 +1880,10 @@ pub fn parse_flag_add(args: &[String]) -> Result<FlagAdd, String> {
                 parsed.clear_base = true;
                 parsed.has_item_flags = true;
             }
+            "--clear-env" => {
+                parsed.clear_env = true;
+                parsed.has_item_flags = true;
+            }
             "--desk" => {
                 parsed.global = true;
                 parsed.has_item_flags = true;
@@ -1834,6 +1911,9 @@ pub fn parse_flag_add(args: &[String]) -> Result<FlagAdd, String> {
     }
     if parsed.clear_base && parsed.base.is_some() {
         return Err("--clear-base cannot be used with --base".into());
+    }
+    if parsed.clear_env && parsed.env.is_some() {
+        return Err("--clear-env cannot be used with --env".into());
     }
     if parsed.has_item_flags && parsed.file.is_some() {
         return Err("item flags cannot be used with --file".into());

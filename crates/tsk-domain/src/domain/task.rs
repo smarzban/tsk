@@ -18,7 +18,7 @@ use super::{
     EventDetail, ProvenanceOrigin, Reply, Resolution, ReviewDraft, ReviewPatch, TaskEvent,
     TaskEventKind, UndoEntry, UNDO_CAP,
 };
-use crate::scope::{parse_remote_project_key, paths_equivalent};
+use crate::scope::{parse_remote_project_key, paths_equivalent, remote_project_key};
 
 /// Human-facing task progress. Source of truth for board state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -82,6 +82,14 @@ impl AgentHost {
             "herdr" => Some(Self::Herdr),
             "rex" => Some(Self::Rex),
             _ => None,
+        }
+    }
+
+    /// The word [`Self::parse`] reads.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Herdr => "herdr",
+            Self::Rex => "rex",
         }
     }
 
@@ -475,6 +483,14 @@ pub enum DomainError {
     InvalidEnvironmentName(super::ThreadError),
     /// A checkout path that is not absolute or holds a control character.
     InvalidCheckout,
+    /// A project of an imported store whose path is not absolute, so nothing here can name it.
+    UnmappedProject(String),
+    /// Another project is already at that path on the environment.
+    CheckoutTaken {
+        path: String,
+        /// The key of the project there.
+        project: String,
+    },
 }
 
 impl std::fmt::Display for DomainError {
@@ -527,6 +543,12 @@ impl std::fmt::Display for DomainError {
                     f,
                     "a checkout is an absolute path with no control characters"
                 )
+            }
+            DomainError::UnmappedProject(path) => {
+                write!(f, "project {path} there has no absolute path")
+            }
+            DomainError::CheckoutTaken { path, project } => {
+                write!(f, "{path} there is already the project {project}")
             }
         }
     }
@@ -818,6 +840,7 @@ struct ProjectIntent {
     title: Option<Option<String>>,
     /// Per environment, so two writers registering different machines both keep theirs.
     checkouts: BTreeMap<EnvId, String>,
+    default_env: Option<EnvId>,
 }
 
 /// The longest project title, in characters.
@@ -966,10 +989,10 @@ pub struct DomainState {
     /// document while empty.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     environments: BTreeMap<EnvId, EnvRecord>,
-    /// The names this process gave environments and has not saved yet, re-applied after every
-    /// disk merge the way `project_intents` are.
+    /// The names this process gave environments and has not saved yet (`None`: it removed
+    /// one), re-applied after every disk merge the way `project_intents` are.
     #[serde(skip)]
-    env_intents: BTreeMap<EnvId, String>,
+    env_intents: BTreeMap<EnvId, Option<String>>,
     /// LIFO undo records for soft-delete and complete.
     pub(super) undo_stack: Vec<UndoEntry>,
     /// Tasks this process moved to `done` since the caller last took them, oldest first.
@@ -1332,15 +1355,7 @@ impl DomainState {
         }
         let title = normalize_project_title(title);
         if let Some(title) = &title {
-            if let Some(reason) = project_title_refusal(title) {
-                return Err(DomainError::ProjectTitleInvalid(reason));
-            }
-            if let Some(other) = self.project_with_title(title, Some(path)) {
-                return Err(DomainError::ProjectTitleTaken {
-                    title: title.clone(),
-                    path: other.to_string(),
-                });
-            }
+            self.check_project_title(title, Some(path))?;
         }
         let key = key.unwrap_or_else(|| path.to_string());
         let previous = self
@@ -1357,6 +1372,24 @@ impl DomainState {
             title,
         });
         Ok(true)
+    }
+
+    /// Whether the normalised `title` may name the project at `path` (`None`: a new one).
+    pub(super) fn check_project_title(
+        &self,
+        title: &str,
+        path: Option<&str>,
+    ) -> Result<(), DomainError> {
+        if let Some(reason) = project_title_refusal(title) {
+            return Err(DomainError::ProjectTitleInvalid(reason));
+        }
+        match self.project_with_title(title, path) {
+            Some(other) => Err(DomainError::ProjectTitleTaken {
+                title: title.to_string(),
+                path: other.to_string(),
+            }),
+            None => Ok(()),
+        }
     }
 
     /// Put a project title back without recording undo (the undo of a title change).
@@ -1393,9 +1426,63 @@ impl DomainState {
             return Ok(false);
         }
         self.name_environment(id, &name);
-        self.env_intents.insert(id.clone(), name);
+        self.env_intents.insert(id.clone(), Some(name));
         self.note_change();
         Ok(true)
+    }
+
+    /// Forget an environment. Tasks, checkouts, dispatch records and artifacts that name it
+    /// keep its id: they mean that machine and no other, and registering it again brings them
+    /// back. False when it is not registered.
+    pub fn unregister_environment(&mut self, id: &EnvId) -> bool {
+        if self.environments.remove(id).is_none() {
+            return false;
+        }
+        self.env_intents.insert(id.clone(), None);
+        self.note_change();
+        true
+    }
+
+    /// The registered environment people call `name`.
+    pub fn environment_named(&self, name: &str) -> Option<&EnvId> {
+        self.environments
+            .iter()
+            .find(|(_, record)| record.name.eq_ignore_ascii_case(name))
+            .map(|(id, _)| id)
+    }
+
+    /// What people call an environment: its name, or its id once it is no longer registered.
+    pub fn environment_name<'a>(&'a self, id: &'a EnvId) -> &'a str {
+        self.environments
+            .get(id)
+            .map_or(id.as_str(), |record| &record.name)
+    }
+
+    /// The environment `task` runs on: its own, else its project's. `None` is the board's own
+    /// machine.
+    pub fn env_of(&self, task: &Task) -> Option<EnvId> {
+        if task.env.is_some() {
+            return task.env.clone();
+        }
+        let TaskScope::Project { path } = &task.scope else {
+            return None;
+        };
+        // Only records that say something: comparing local paths asks the disk.
+        self.projects
+            .iter()
+            .filter_map(|(key, record)| Some((key, record.default_env.as_ref()?)))
+            .find(|(key, _)| paths_equivalent(key, path))
+            .map(|(_, env)| env.clone())
+            .or_else(|| parse_remote_project_key(path).map(|(env, _)| env))
+    }
+
+    /// Tasks whose dispatch was not cleaned up yet, deleted ones too: each has a worktree, and
+    /// maybe a running agent, on the machine its record names.
+    pub fn uncleaned_dispatches(&self) -> impl Iterator<Item = &Task> {
+        self.tasks
+            .iter()
+            .map(|task| &**task)
+            .filter(|task| task.dispatch.as_ref().is_some_and(|run| !run.cleaned))
     }
 
     fn name_environment(&mut self, id: &EnvId, name: &str) {
@@ -1441,6 +1528,12 @@ impl DomainState {
         {
             return Ok(false);
         }
+        if let Some(other) = self.project_at(env, path).filter(|other| *other != key) {
+            return Err(DomainError::CheckoutTaken {
+                path: path.to_string(),
+                project: other,
+            });
+        }
         self.update_project_record(&key, |record| {
             record.checkouts.insert(env.clone(), path.to_string());
         });
@@ -1450,6 +1543,61 @@ impl DomainState {
             .checkouts
             .insert(env.clone(), path.to_string());
         Ok(true)
+    }
+
+    /// The known project at `path` on `env`: the one checked out there, else the one that is
+    /// only there.
+    pub fn project_at(&self, env: &EnvId, path: &str) -> Option<String> {
+        let wanted = remote_project_key(env, path)?;
+        let checked_out = self.projects.iter().find(|(_, record)| {
+            let checkout = record.checkouts.get(env);
+            checkout.and_then(|checkout| remote_project_key(env, checkout)) == Some(wanted.clone())
+        });
+        checked_out.map(|(key, _)| key.clone()).or_else(|| {
+            self.stored_project_key(&wanted)
+                .or_else(|| self.task_project_key(&wanted))
+        })
+    }
+
+    /// Add the project at `path` on `env` that is on no other machine this board knows, so its
+    /// tasks run there, under `title`. Returns its key, and false when it was already added
+    /// under that title.
+    pub fn register_remote_project(
+        &mut self,
+        env: &EnvId,
+        path: &str,
+        title: &str,
+    ) -> Result<(String, bool), DomainError> {
+        self.check_environment(env)?;
+        let key = remote_project_key(env, path).ok_or(DomainError::InvalidCheckout)?;
+        let title = normalize_project_title(title);
+        if let Some(there) = self.project_at(env, path) {
+            return if there == key && self.project_title(&key) == title.as_deref() {
+                Ok((key, false))
+            } else {
+                Err(DomainError::CheckoutTaken {
+                    path: path.to_string(),
+                    project: self.project_name(&there),
+                })
+            };
+        }
+        if let Some(title) = &title {
+            self.check_project_title(title, None)?;
+        }
+        self.settle_remote_project(&key, env, title);
+        Ok((key, true))
+    }
+
+    /// Make the project under the remote `key` run on `env`, titled `title` when it has one.
+    pub(super) fn settle_remote_project(&mut self, key: &str, env: &EnvId, title: Option<String>) {
+        self.update_project_record(key, |record| record.default_env = Some(env.clone()));
+        self.project_intents
+            .entry(key.to_string())
+            .or_default()
+            .default_env = Some(env.clone());
+        if title.is_some() {
+            self.write_project_title(key, title);
+        }
     }
 
     /// Where the project of `scope` is on `env`, `None` being the board's own machine. No
@@ -2597,6 +2745,28 @@ impl DomainState {
         Ok(true)
     }
 
+    /// Set or clear the environment a task runs on as an edit, with no undo entry (the CLI's
+    /// `edit --env`). `Ok(false)` when it already holds.
+    pub fn edit_env(&mut self, id: Uuid, env: Option<EnvId>) -> Result<bool, DomainError> {
+        if let Some(env) = &env {
+            self.check_environment(env)?;
+        }
+        if self.get(id).ok_or(DomainError::UnknownId(id))?.env == env {
+            return Ok(false);
+        }
+        self.restore_env(id, env).map(|()| true)
+    }
+
+    /// Give a task created in this same mutation the environment it runs on. Part of the
+    /// creation, so no event of its own.
+    pub fn set_env_on_create(&mut self, id: Uuid, env: Option<EnvId>) -> Result<(), DomainError> {
+        if let Some(env) = &env {
+            self.check_environment(env)?;
+        }
+        self.task_mut(id)?.env = env;
+        Ok(())
+    }
+
     /// Put `env` on a task without recording undo.
     pub(crate) fn restore_env(&mut self, id: Uuid, env: Option<EnvId>) -> Result<(), DomainError> {
         let task = self.task_mut(id)?;
@@ -3333,6 +3503,9 @@ impl DomainState {
                     record.title = title.clone();
                 }
                 record.checkouts.extend(intent.checkouts.clone());
+                if intent.default_env.is_some() {
+                    record.default_env.clone_from(&intent.default_env);
+                }
             });
         }
         self.project_intents = intents;
@@ -3351,12 +3524,15 @@ impl DomainState {
         }
     }
 
-    /// Take the disk's environments, then re-apply the names this process gave: another
-    /// writer's registration and how far it applied each one's changes both stay.
+    /// Take the disk's environments, then re-apply the names this process gave and the ones it
+    /// removed: another writer's registration and how far it applied each one's changes both stay.
     fn merge_environments(&mut self, disk: &BTreeMap<EnvId, EnvRecord>) {
         self.environments = disk.clone();
         for (id, name) in std::mem::take(&mut self.env_intents) {
-            self.name_environment(&id, &name);
+            match &name {
+                Some(name) => self.name_environment(&id, name),
+                None => drop(self.environments.remove(&id)),
+            }
             self.env_intents.insert(id, name);
         }
     }
@@ -4260,6 +4436,93 @@ mod tests {
         let ids = state.tasks().iter().map(|task| task.id).collect();
         state.remove_tasks(&ids);
         assert_eq!(state.checkout_for(&shared, Some(&linux)), Some("/srv/a"));
+    }
+
+    #[test]
+    fn a_removed_environment_stays_removed_through_a_save_and_its_references_keep_its_id() {
+        let mut disk = DomainState::new();
+        let id = create_sample(&mut disk);
+        let linux = env("linux");
+        disk.register_environment(&linux, "devbox").expect("env");
+        disk.set_task_env(id, Some(linux.clone())).expect("set");
+        disk.clear_merge_bases();
+        assert_eq!(disk.environment_named("DevBox"), Some(&linux));
+        assert_eq!(disk.environment_name(&linux), "devbox");
+
+        let mut local = disk.clone();
+        assert!(local.unregister_environment(&linux));
+        assert!(!local.unregister_environment(&linux));
+        local.merge_for_save(&disk).expect("merge");
+        assert!(local.environments().is_empty());
+        assert_eq!(local.environment_named("devbox"), None);
+        let task = local.get(id).expect("task");
+        assert_eq!(task.env, Some(linux.clone()));
+        assert_eq!(local.environment_name(&linux), "linux");
+    }
+
+    #[test]
+    fn a_remote_project_runs_its_tasks_there_and_no_two_projects_share_a_checkout() {
+        let mut state = two_projects();
+        let linux = env("linux");
+        let TaskScope::Project { path: local } = state.tasks()[0].scope.clone() else {
+            panic!("a project task");
+        };
+        assert_eq!(
+            state.register_remote_project(&linux, "/srv/api", "Api"),
+            Err(DomainError::UnknownEnvironment(linux.clone()))
+        );
+        state.register_environment(&linux, "devbox").expect("env");
+        assert_eq!(
+            state.register_remote_project(&linux, "srv/api", "Api"),
+            Err(DomainError::InvalidCheckout)
+        );
+        let key = "tsk-env://linux/srv/api".to_string();
+        assert_eq!(
+            state.register_remote_project(&linux, "/srv/api/", "Api"),
+            Ok((key.clone(), true))
+        );
+        assert_eq!(state.undo_len(), 0);
+        assert_eq!(
+            state.register_remote_project(&linux, "/srv/api", " Api "),
+            Ok((key.clone(), false))
+        );
+        for refused in [
+            state
+                .register_remote_project(&linux, "/srv/api", "Other")
+                .map(drop),
+            state
+                .register_checkout(&local, &linux, "/srv/api")
+                .map(drop),
+        ] {
+            assert!(matches!(refused, Err(DomainError::CheckoutTaken { .. })));
+        }
+        assert!(matches!(
+            state.register_remote_project(&linux, "/srv/other", "api"),
+            Err(DomainError::ProjectTitleTaken { .. })
+        ));
+
+        let id = state
+            .create(
+                "there",
+                None,
+                TaskScope::Project { path: key.clone() },
+                ProvenanceOrigin::Manual,
+                None,
+            )
+            .expect("create");
+        let env_of = |state: &DomainState, id| state.env_of(state.get(id).expect("task"));
+        assert_eq!(env_of(&state, id), Some(linux.clone()));
+        let local_id = state.tasks()[0].id;
+        assert_eq!(env_of(&state, local_id), None);
+        state
+            .set_env_on_create(local_id, Some(linux.clone()))
+            .expect("env");
+        assert_eq!(env_of(&state, local_id), Some(linux));
+
+        // Another process's save in between keeps this one's unsaved project.
+        state.merge_tasks_from_disk(&two_projects());
+        assert!(state.projects()[&key].default_env.is_some());
+        assert_eq!(state.project_title(&key), Some("Api"));
     }
 
     fn two_projects() -> DomainState {

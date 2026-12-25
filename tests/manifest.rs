@@ -210,7 +210,7 @@ fn workspace_versions_and_lock_entries_match_root_package() {
             dir.display()
         );
     }
-    assert_eq!(members.len(), 6, "expected 6 workspace crates");
+    assert_eq!(members.len(), 7, "expected 7 workspace crates");
 
     let lock_doc = fs::read_to_string(root.join("Cargo.lock"))
         .expect("Cargo.lock")
@@ -230,5 +230,41 @@ fn workspace_versions_and_lock_entries_match_root_package() {
             vec![root_version],
             "Cargo.lock entry for {member} must exist once at {root_version}"
         );
+    }
+}
+
+/// Headless crates stay free of the terminal UI, and the transport of an async runtime, through
+/// every dependency they lock, dev ones included.
+#[test]
+fn headless_crates_lock_no_terminal_ui_or_async_runtime() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let lock = fs::read_to_string(root.join("Cargo.lock"))
+        .expect("Cargo.lock")
+        .parse::<toml_edit::DocumentMut>()
+        .expect("valid Cargo.lock");
+    let packages = lock["package"].as_array_of_tables().expect("lock packages");
+    for member in ["tsk-cli", "tsk-transport"] {
+        let mut seen = std::collections::BTreeSet::new();
+        let mut left = vec![member.to_string()];
+        while let Some(name) = left.pop() {
+            if !seen.insert(name.clone()) {
+                continue;
+            }
+            let named = |package: &&toml_edit::Table| {
+                package.get("name").and_then(|v| v.as_str()) == Some(name.as_str())
+            };
+            for package in packages.iter().filter(named) {
+                let dependencies = package.get("dependencies").and_then(|v| v.as_array());
+                left.extend(dependencies.into_iter().flatten().map(|dependency| {
+                    let entry = dependency.as_str().expect("a dependency is text");
+                    entry.split(' ').next().expect("a name").to_string()
+                }));
+            }
+        }
+        assert!(seen.contains("serde_json"), "{member} was followed");
+        for banned in ["ratatui", "crossterm", "tokio", "async-std", "smol", "mio"] {
+            let found = seen.iter().find(|name| name.starts_with(banned));
+            assert_eq!(found, None, "{member} must not depend on {banned}");
+        }
     }
 }

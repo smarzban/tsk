@@ -198,6 +198,11 @@ fn real_dir(path: &Path) -> bool {
     }
 }
 
+/// Whether `name` is a program this process finds on `PATH`.
+pub(crate) fn program_on_path(name: &str) -> bool {
+    CliSearchPath::from_env().executable_cli_on_path(name)
+}
+
 // Snapshot the process search path at the entry point. Tests inject their own
 // search path instead of changing PATH/PATHEXT for concurrent subprocess users.
 pub(super) struct CliSearchPath {

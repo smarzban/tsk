@@ -305,7 +305,7 @@ pub(super) fn claim_job(
 }
 
 /// Whether the `stored` task is still one to launch `job` for: not dispatched, finished, or put
-/// away since the job was checked, and its project and agent the same. A task a done started is
+/// away since the job was checked, and its project, machine and agent the same. A task a done started is
 /// held to how that done left it, since the job may have been checked long after: it must not
 /// have been given a status since either. One a person started launches, and keeps the status.
 fn still_to_launch(job: &EligibleDispatch, stored: &Task) -> Result<(), DispatchError> {
@@ -334,6 +334,8 @@ fn still_to_launch(job: &EligibleDispatch, stored: &Task) -> Result<(), Dispatch
         Err(DispatchError::DoneTask)
     } else if decided_on.iter().any(|task| task.scope != stored.scope) {
         Err(changed("moved to another project"))
+    } else if decided_on.iter().any(|task| task.env != stored.env) {
+        Err(changed("moved to another machine"))
     } else if decided_on
         .iter()
         .any(|task| task.agent_assignee() != stored.agent_assignee())
