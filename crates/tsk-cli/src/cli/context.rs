@@ -8,10 +8,11 @@ use crate::cli::common;
 use crate::context::{snapshot_from_env, InvocationSnapshot};
 use crate::dispatch::HostKind;
 use crate::domain::{
-    Admission, ArtifactDraft, ArtifactError, DomainState, EnvId, HumanStatus, OperationId,
-    ProvenanceOrigin, TaskScope,
+    Admission, ArtifactDraft, ArtifactError, DomainState, EnvId, OperationId, ProvenanceOrigin,
+    TaskScope,
 };
 use crate::scope::{remote_project_key, resolve_permissive_project_path, ProjectResolveError};
+use crate::spool::Seen;
 use crate::store::{TaskStore, TrashLine};
 
 pub struct InvocationContext {
@@ -24,8 +25,8 @@ pub struct InvocationContext {
     pub allow_dispatch: bool,
     /// The change it stands for in that machine's outbox. It is saved in one with the change.
     pub op_id: Option<OperationId>,
-    /// For a change that waited there: the status its task had when it was made.
-    pub seen: Option<HumanStatus>,
+    /// For a change that waited there: what it found when it was made, as far as anyone knows.
+    pub seen: Option<Seen>,
     board: Board,
     outcome: Cell<Outcome>,
 }

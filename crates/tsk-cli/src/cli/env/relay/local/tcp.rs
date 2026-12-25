@@ -6,12 +6,13 @@ use std::fs;
 use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::agents::write_state_file;
+use crate::spool::with_endpoint_lock;
 use crate::transport::Streams;
 
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -48,7 +49,10 @@ impl Listener {
             caller: Uuid::new_v4(),
             server: Uuid::new_v4(),
         };
-        write_state_file(state_dir, ENDPOINT_FILE, &serde_json::to_string(&address)?)?;
+        let content = serde_json::to_string(&address)?;
+        with_endpoint_lock(state_dir, || {
+            write_state_file(state_dir, ENDPOINT_FILE, &content)
+        })?;
         Ok(Self {
             socket,
             endpoint: state_dir.join(ENDPOINT_FILE),
@@ -65,15 +69,26 @@ impl Listener {
     }
 
     pub(super) fn withdraw(&self) {
-        if read(&self.endpoint).is_ok_and(|now| now == self.address) {
-            let _ = fs::remove_file(&self.endpoint);
+        let ours = || read(&self.endpoint).is_ok_and(|now| now == self.address);
+        let state_dir = self.endpoint.parent().filter(|_| ours());
+        if let Some(state_dir) = state_dir {
+            // Asked again under the lock: a server may be putting its own there right now.
+            let _ = with_endpoint_lock(state_dir, || match ours() {
+                true => fs::remove_file(&self.endpoint),
+                false => Ok(()),
+            });
         }
     }
 }
 
 impl Caller {
-    pub(super) fn open(mut self) -> io::Result<Streams> {
-        expect(&mut self.stream, self.address.caller)?;
+    pub(super) fn open(self) -> io::Result<Streams> {
+        self.open_within(PATIENCE)
+    }
+
+    fn open_within(mut self, patience: Duration) -> io::Result<Streams> {
+        let deadline = Instant::now() + patience;
+        expect(&mut self.stream, self.address.caller, deadline)?;
         self.stream.write_all(self.address.server.as_bytes())?;
         streams(self.stream)
     }
@@ -81,10 +96,11 @@ impl Caller {
 
 pub(super) fn connect(endpoint: &Path) -> io::Result<Streams> {
     let address = read(endpoint)?;
+    let deadline = Instant::now() + PATIENCE;
     let to = SocketAddr::from((Ipv4Addr::LOCALHOST, address.port));
     let mut stream = TcpStream::connect_timeout(&to, PATIENCE)?;
     stream.write_all(address.caller.as_bytes())?;
-    expect(&mut stream, address.server)?;
+    expect(&mut stream, address.server, deadline)?;
     streams(stream)
 }
 
@@ -92,10 +108,23 @@ fn read(endpoint: &Path) -> io::Result<Address> {
     Ok(serde_json::from_slice(&fs::read(endpoint)?)?)
 }
 
-fn expect(stream: &mut TcpStream, secret: Uuid) -> io::Result<()> {
-    stream.set_read_timeout(Some(PATIENCE))?;
+/// Read the other side's secret until `deadline`, however slowly it comes.
+fn expect(stream: &mut TcpStream, secret: Uuid, deadline: Instant) -> io::Result<()> {
     let mut shown = [0; 16];
-    stream.read_exact(&mut shown)?;
+    let mut read = 0;
+    while read < shown.len() {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        stream.set_read_timeout(Some(left))?;
+        match stream.read(&mut shown[read..]) {
+            Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
+            Ok(more) => read += more,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
     // Every byte is looked at, so the time taken says nothing about where it differs.
     let differs = shown.iter().zip(secret.as_bytes());
     if differs.fold(0, |differs, (a, b)| differs | (a ^ b)) != 0 {
@@ -149,17 +178,70 @@ mod tests {
         };
         let content = serde_json::to_string(&stale).expect("json");
         fs::write(&endpoint, content).expect("write");
-        thread::scope(|scope| {
-            let caller = scope.spawn(|| connect(&endpoint).is_ok());
-            let (mut stream, _) = port.accept().expect("caller");
-            stream.write_all(&[7; 16]).expect("write");
-            assert!(!caller.join().expect("caller"));
-        });
+        // It may say anything, also what it was just told.
+        for echo in [false, true] {
+            thread::scope(|scope| {
+                let caller = scope.spawn(|| connect(&endpoint).err().map(|error| error.kind()));
+                let (mut stream, _) = port.accept().expect("caller");
+                let mut shown = [0; 16];
+                stream.read_exact(&mut shown).expect("read");
+                let answer = if echo { shown } else { [7; 16] };
+                stream.write_all(&answer).expect("write");
+                let refused = caller.join().expect("caller");
+                assert_eq!(refused, Some(io::ErrorKind::PermissionDenied), "{echo}");
+            });
+        }
 
         listener.withdraw();
         assert!(endpoint.exists(), "another server has it now");
         Listener::bind(&dir).expect("bind").withdraw();
         assert!(!endpoint.exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// One byte at a time, each in good time.
+    #[test]
+    fn a_caller_has_so_long_in_all_to_show_the_secret() {
+        let dir = super::super::test_dir();
+        let listener = Listener::bind(&dir).expect("bind");
+        let to = (Ipv4Addr::LOCALHOST, listener.address.port);
+        let mut slow = TcpStream::connect(to).expect("connect");
+        let caller = listener.accept().expect("caller");
+        let secret = listener.address.caller;
+        thread::scope(|scope| {
+            scope.spawn(move || {
+                for byte in secret.as_bytes() {
+                    thread::sleep(Duration::from_millis(50));
+                    if slow.write_all(&[*byte]).is_err() {
+                        return;
+                    }
+                }
+            });
+            // Sixteen of those take twice as long.
+            let refused = caller.open_within(Duration::from_millis(400)).err();
+            let refused = refused.expect("refused").kind();
+            let late = [io::ErrorKind::TimedOut, io::ErrorKind::WouldBlock];
+            assert!(late.contains(&refused), "{refused:?}");
+        });
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn one_server_at_a_time_puts_its_endpoint_there_or_takes_it_away() {
+        let dir = super::super::test_dir();
+        let listener = Listener::bind(&dir).expect("bind");
+        super::super::waits_for_the_lock(
+            &dir,
+            || read(&listener.endpoint).ok(),
+            || drop(Listener::bind(&dir).expect("bind")),
+        );
+        let second = Listener::bind(&dir).expect("bind");
+        super::super::waits_for_the_lock(
+            &dir,
+            || read(&second.endpoint).ok(),
+            || second.withdraw(),
+        );
+        assert!(!second.endpoint.exists());
         let _ = fs::remove_dir_all(&dir);
     }
 }

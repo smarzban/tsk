@@ -56,7 +56,7 @@ pub(super) fn connect(endpoint: &Path) -> io::Result<Streams> {
 
 /// A directory for one test. Short: a socket's path must fit in about 100 bytes.
 #[cfg(test)]
-fn test_dir() -> std::path::PathBuf {
+pub(super) fn test_dir() -> std::path::PathBuf {
     use std::sync::atomic::{AtomicUsize, Ordering};
     static SEQ: AtomicUsize = AtomicUsize::new(0);
     let seq = SEQ.fetch_add(1, Ordering::Relaxed);
@@ -64,4 +64,25 @@ fn test_dir() -> std::path::PathBuf {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("dir");
     dir
+}
+
+/// `act` changes what is `there` in `dir`, and never while another server has the lock.
+#[cfg(test)]
+fn waits_for_the_lock<T: PartialEq + std::fmt::Debug>(
+    dir: &Path,
+    there: impl Fn() -> T,
+    act: impl FnOnce() + Send,
+) {
+    std::thread::scope(|scope| {
+        let before = there();
+        let acting = crate::spool::with_endpoint_lock(dir, || {
+            let acting = scope.spawn(act);
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            assert_eq!(there(), before);
+            assert!(!acting.is_finished());
+            Ok(acting)
+        });
+        acting.expect("lock").join().expect("done");
+        assert_ne!(there(), before);
+    });
 }

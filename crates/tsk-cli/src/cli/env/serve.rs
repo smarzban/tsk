@@ -11,16 +11,18 @@ use serde_json::{json, Value};
 use super::relay::client::{listen, Heard, Relaying};
 use super::relay::RELAY;
 use super::remote::{
-    Capabilities, Dump, Outbox, OutboxAfter, RemoteProject, CAPABILITIES, CLEAR_PRIMARY,
-    DISCOVER_PROJECTS, IMPORT_DUMP, MARK_PRIMARY, MIRROR, OUTBOX, PING, PRIMARY,
+    Capabilities, Dump, Marker, Outbox, OutboxAfter, RemoteProject, CAPABILITIES, CLEAR_PRIMARY,
+    DISCOVER_PROJECTS, IMPORT_DUMP, MARK_PRIMARY, MIRROR, NOT_DRAINED, OUTBOX, PING, PRIMARY,
 };
 use super::{own_id, repos, EnvError};
 use crate::agents::ConfigDocument;
 use crate::cli::common;
 use crate::domain::{AgentHost, DomainState, TaskScope};
-use crate::environments::{read_primary, Primary};
+use crate::environments::read_primary;
 use crate::scope::is_remote_project_key;
-use crate::spool::{mark_primary, read_spool, set_mirror, unmark_primary, Mirror};
+use crate::spool::{
+    mark_primary, read_spool, set_mirror, unmark_primary, Marked, Mirror, Unmarked,
+};
 use crate::store::{document_bytes, TaskStore};
 use crate::transport::{
     connect, ConnectError, Connection, Handler, Hello, Peer, RpcError, Streams,
@@ -110,10 +112,11 @@ impl Handler for Server {
                 .map(|marker| json!(marker))
                 .map_err(store_error),
             MARK_PRIMARY => {
-                let primary: Primary = read_params(method, params)?;
-                match mark_primary(&self.state_dir, &primary).map_err(store_error)? {
-                    Ok(replaced) => Ok(json!(replaced)),
-                    Err(other) => Err(RpcError::new(
+                let Marker { primary, drained } = read_params(method, params)?;
+                match mark_primary(&self.state_dir, &primary, drained).map_err(store_error)? {
+                    Marked::Replacing(before) => Ok(json!(before)),
+                    Marked::Waiting => Err(not_drained()),
+                    Marked::OtherBoard(other) => Err(RpcError::new(
                         "other-primary",
                         format!(
                             "this machine is {} on the board of {}; unlink it there first",
@@ -123,10 +126,11 @@ impl Handler for Server {
                 }
             }
             CLEAR_PRIMARY => {
-                let primary: Primary = read_params(method, params)?;
-                unmark_primary(&self.state_dir, &primary)
-                    .map(Value::Bool)
-                    .map_err(store_error)
+                let Marker { primary, drained } = read_params(method, params)?;
+                match unmark_primary(&self.state_dir, &primary, drained).map_err(store_error)? {
+                    Unmarked::Waiting => Err(not_drained()),
+                    done => Ok(Value::Bool(done == Unmarked::Cleared)),
+                }
             }
             OUTBOX => {
                 let OutboxAfter { after } = read_params(method, params)?;
@@ -229,6 +233,13 @@ fn is_under(path: &Path, roots: &[PathBuf]) -> bool {
 fn read_params<T: DeserializeOwned>(method: &str, params: Value) -> Result<T, RpcError> {
     serde_json::from_value(params)
         .map_err(|error| RpcError::new("invalid-params", format!("{method}: {error}")))
+}
+
+fn not_drained() -> RpcError {
+    RpcError::new(
+        NOT_DRAINED,
+        "changes wait here that the board has not taken",
+    )
 }
 
 fn store_error(error: impl std::fmt::Display) -> RpcError {

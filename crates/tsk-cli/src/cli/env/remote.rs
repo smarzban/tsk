@@ -12,6 +12,7 @@ use super::{own_id, Board, EnvError, Linked};
 use crate::agents::EnvironmentSettings;
 use crate::domain::EnvId;
 use crate::environments::Primary;
+use crate::spool::Drained;
 use crate::transport::{
     connect_command, ssh_command, CallError, ConnectError, Connection, Handler, Hello, RefuseAll,
 };
@@ -24,10 +25,12 @@ pub(super) const DISCOVER_PROJECTS: &str = "discover-projects";
 pub(super) const IMPORT_DUMP: &str = "import-dump";
 /// Asks for the machine's [`Primary`] marker, if it has one.
 pub(super) const PRIMARY: &str = "primary";
-/// Sets the [`Primary`] in its params, and answers with the one it replaced.
+/// Sets the [`Primary`] in its [`Marker`] params, and answers with the one it replaced.
 pub(super) const MARK_PRIMARY: &str = "mark-primary";
-/// Removes the marker of the link whose [`Primary`] is in its params, and no other.
+/// Removes the marker of the link whose [`Primary`] is in its [`Marker`] params, and no other.
 pub(super) const CLEAR_PRIMARY: &str = "clear-primary";
+/// Refuses [`MARK_PRIMARY`] or [`CLEAR_PRIMARY`]: changes wait there past [`Marker::drained`].
+pub(super) const NOT_DRAINED: &str = "outbox-not-drained";
 /// Asks for the changes made there since [`OutboxAfter`].
 pub(super) const OUTBOX: &str = "outbox";
 /// Replaces the machine's copy of the board with the [`Mirror`](crate::spool::Mirror) in its
@@ -73,6 +76,15 @@ pub struct RemoteProject {
 pub(super) struct Dump {
     /// The store document, in the format the other machine's tsk writes.
     pub(super) document: String,
+}
+
+#[derive(Serialize, Deserialize)]
+pub(super) struct Marker {
+    #[serde(flatten)]
+    pub(super) primary: Primary,
+    /// How far the board took the changes waiting there, which this would otherwise drop.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) drained: Option<Drained>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -162,15 +174,36 @@ pub(super) fn ask<T: DeserializeOwned>(
     timeout: Duration,
 ) -> Result<T, EnvError> {
     let params = serde_json::to_value(params).expect("params are serializable");
-    let answer = connection
-        .call(method, params, timeout)
-        .map_err(|error| match error {
-            CallError::Refused(refusal) => EnvError::refused(
-                "remote-refused",
-                format!("{name}: {}: {}", refusal.code, refusal.message),
-            ),
-            other => EnvError::refused("unreachable", format!("{name}: {other}")),
-        })?;
+    read_answer(name, method, connection.call(method, params, timeout))
+}
+
+/// Ask for `method`, [`MARK_PRIMARY`] or [`CLEAR_PRIMARY`]. `None` when it did nothing because
+/// changes wait there past `marker.drained`.
+pub(super) fn ask_marker<T: DeserializeOwned>(
+    connection: &Connection,
+    name: &str,
+    method: &str,
+    marker: &Marker,
+) -> Result<Option<T>, EnvError> {
+    let params = serde_json::to_value(marker).expect("params are serializable");
+    match connection.call(method, params, CALL_TIMEOUT) {
+        Err(CallError::Refused(refusal)) if refusal.code == NOT_DRAINED => Ok(None),
+        answer => read_answer(name, method, answer).map(Some),
+    }
+}
+
+fn read_answer<T: DeserializeOwned>(
+    name: &str,
+    method: &str,
+    answer: Result<Value, CallError>,
+) -> Result<T, EnvError> {
+    let answer = answer.map_err(|error| match error {
+        CallError::Refused(refusal) => EnvError::refused(
+            "remote-refused",
+            format!("{name}: {}: {}", refusal.code, refusal.message),
+        ),
+        other => EnvError::refused("unreachable", format!("{name}: {other}")),
+    })?;
     serde_json::from_value(answer).map_err(|error| {
         EnvError::refused(
             "remote-refused",

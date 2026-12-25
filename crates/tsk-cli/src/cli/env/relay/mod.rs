@@ -61,6 +61,16 @@ impl RelayAnswer {
     }
 }
 
+/// Say which command the board did not take, and why.
+fn not_taken(args: &[String], answer: &RelayAnswer) -> String {
+    let command: Vec<&str> = args.iter().skip(1).take(3).map(String::as_str).collect();
+    format!(
+        "not taken: {}: {}",
+        command.join(" "),
+        answer.stderr.trim_end()
+    )
+}
+
 /// Who a change from another machine is recorded as made by. Never the board's owner, whose
 /// replies are delivered to agents as theirs: without an agent's name it is the machine's.
 fn relayed_actor(claimed: &str, env: &EnvId, env_name: &str, owner: Option<&str>) -> String {

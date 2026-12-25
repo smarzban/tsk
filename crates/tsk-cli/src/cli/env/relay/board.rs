@@ -6,14 +6,14 @@ use std::path::{Path, PathBuf};
 use serde_json::{json, Value};
 
 use super::gate::{self, Verdict};
-use super::{relayed_actor, RelayAnswer, RelayCall, RELAY};
+use super::{not_taken, relayed_actor, RelayAnswer, RelayCall, RELAY};
 use crate::cli::context::{InvocationContext, Outcome};
 use crate::cli::env::remote::{ask, Outbox, OutboxAfter, CALL_TIMEOUT, MIRROR, OUTBOX, PRIMARY};
 use crate::cli::env::{hub, Board, EnvError, Linked};
 use crate::cli::{owner_name, run_in, CliOutput};
 use crate::domain::{DomainState, EnvId, OperationId};
 use crate::environments::Primary;
-use crate::spool::{Mirror, QueuedChange};
+use crate::spool::{number_copy, Drained, Mirror, QueuedChange};
 use crate::store::{document_bytes, TaskStore};
 use crate::transport::{Connection, Handler, Peer, RpcError};
 
@@ -73,7 +73,9 @@ impl BoardSide {
             link: call.link,
             seq,
         });
-        context.seen = call.command.seen.filter(|_| call.replay);
+        // One that comes as it is given is judged by the board alone: the copy there may be a
+        // moment old.
+        context.seen = call.replay.then(|| call.command.seen.unwrap_or_default());
         let output = run_in(
             call.command.args,
             &mut std::io::empty(),
@@ -109,6 +111,24 @@ pub struct Brought {
     pub refused: Vec<String>,
 }
 
+impl Brought {
+    fn add(&mut self, more: Self) {
+        self.applied += more.applied;
+        self.refused.extend(more.refused);
+    }
+
+    /// `error`, which ended the work, with what was refused before it: the board has counted
+    /// those, so nobody will hear of them again.
+    pub(in crate::cli::env) fn and_then_failed(self, error: EnvError) -> EnvError {
+        let said = |message: String| [vec![message], self.refused].concat().join("; ");
+        match error {
+            EnvError::Refused { code, message } => EnvError::refused(code, said(message)),
+            EnvError::Config(message) => EnvError::Config(said(message)),
+            EnvError::Store(message) => EnvError::Store(said(message)),
+        }
+    }
+}
+
 /// Apply every change waiting on `linked`, oldest first. Each is counted in the save that
 /// applies it, so one that comes again, over this connection or another, changes nothing.
 pub(in crate::cli::env) fn bring_in(
@@ -124,19 +144,25 @@ pub(in crate::cli::env) fn bring_in(
         connection,
         after,
     )
+    .map(|(brought, _)| brought)
 }
 
-/// [`bring_in`] for a link whose marker is known to be the board's. Takes no link lock, for a
-/// caller that holds it.
-pub(in crate::cli::env) fn apply_waiting(
+/// [`bring_in`] for a link whose marker is known to be the board's, and how far that went. Takes
+/// no link lock, for a caller that holds it.
+fn apply_waiting(
     state_dir: &Path,
     name: &str,
     env: &EnvId,
     connection: &Connection,
     after: u64,
-) -> Result<Brought, EnvError> {
-    let after = OutboxAfter { after };
-    let outbox: Outbox = ask(connection, name, OUTBOX, after, CALL_TIMEOUT)?;
+) -> Result<(Brought, u64), EnvError> {
+    let outbox: Outbox = ask(
+        connection,
+        name,
+        OUTBOX,
+        OutboxAfter { after },
+        CALL_TIMEOUT,
+    )?;
     let count = outbox.entries.len();
     let changes: Vec<QueuedChange> = outbox
         .entries
@@ -156,9 +182,9 @@ pub(in crate::cli::env) fn apply_waiting(
         env: env.clone(),
     };
     let mut brought = Brought::default();
+    let mut drained = after;
     for change in changes {
-        let command = change.command.args.iter().skip(1).take(3);
-        let command: Vec<String> = command.cloned().collect();
+        let args = change.command.args.clone();
         let answer = side
             .answer(RelayCall {
                 link: change.link,
@@ -169,11 +195,15 @@ pub(in crate::cli::env) fn apply_waiting(
             })
             .map_err(|error| {
                 EnvError::refused("remote-refused", format!("{name}: {}", error.message))
-            })?;
+            });
+        let answer = match answer {
+            Ok(answer) => answer,
+            Err(error) => return Err(brought.and_then_failed(error)),
+        };
         if !answer.counted {
             // The ones after it must wait for it.
             let reason = answer.stderr.trim_end().to_string();
-            return Err(if answer.code == 3 {
+            return Err(brought.and_then_failed(if answer.code == 3 {
                 EnvError::Store(reason)
             } else {
                 // Made by a tsk that allows more than this one.
@@ -181,29 +211,32 @@ pub(in crate::cli::env) fn apply_waiting(
                     "unsupported-outbox",
                     format!("{name}: {reason}; update tsk here"),
                 )
-            });
+            }));
         }
+        drained = change.seq;
         if answer.repeated {
             continue;
         }
         if answer.code == 0 {
             brought.applied += 1;
         } else {
-            brought.refused.push(format!(
-                "{name}: not taken: {}: {}",
-                command.join(" "),
-                answer.stderr.trim_end()
-            ));
+            brought
+                .refused
+                .push(format!("{name}: {}", not_taken(&args, &answer)));
         }
     }
-    Ok(brought)
+    Ok((brought, drained))
 }
 
 /// Sends a linked machine its copy of the board, each time it differs from the last one sent.
 #[derive(Default)]
 pub(in crate::cli::env) struct MirrorSender {
-    sent: Option<(u64, String)>,
+    /// The number of that one, and what it showed.
+    sent: Option<(u64, Shown)>,
 }
+
+/// What a copy shows: the last change from there, and the document.
+type Shown = (u64, String);
 
 impl MirrorSender {
     pub(in crate::cli::env) fn send(
@@ -217,29 +250,37 @@ impl MirrorSender {
         if !methods.iter().any(|method| method == MIRROR) {
             return Ok(());
         }
-        let state = board
-            .store
-            .load()
-            .map_err(|error| EnvError::Store(error.to_string()))?;
-        let Some((record, link)) = state
-            .environments()
-            .get(&linked.id)
-            .and_then(|record| Some((record, record.link?)))
-        else {
-            return Err(hub::unlinked_meanwhile(&linked.name));
-        };
-        let copy = (record.applied_seq, document(&state, &linked.id)?);
-        if self.sent.as_ref() == Some(&copy) {
+        let env = &linked.id;
+        let numbered = number_copy(&board.state_dir, env, |last| {
+            let state = board
+                .store
+                .load()
+                .map_err(|error| EnvError::Store(error.to_string()))?;
+            let Some((record, link)) = state
+                .environments()
+                .get(env)
+                .and_then(|record| Some((record, record.link?)))
+            else {
+                return Err(hub::unlinked_meanwhile(&linked.name));
+            };
+            let shown = (record.applied_seq, document(&state, env)?);
+            // The last one there, unless another process sent one after it.
+            let there = matches!(&self.sent, Some((sent, same)) if *sent == last && *same == shown);
+            Ok((!there).then_some((link, shown)))
+        });
+        let numbered = numbered.map_err(|error| EnvError::Store(error.to_string()))??;
+        let Some((revision, (link, shown))) = numbered else {
             return Ok(());
-        }
+        };
         let mirror = Mirror {
             link,
-            applied_seq: copy.0,
-            at: std::time::SystemTime::now(),
-            document: copy.1.clone(),
+            revision,
+            applied_seq: shown.0,
+            at: None,
+            document: shown.1.clone(),
         };
         if ask::<bool>(connection, &linked.name, MIRROR, &mirror, CALL_TIMEOUT)? {
-            self.sent = Some(copy);
+            self.sent = Some((revision, shown));
         }
         Ok(())
     }
@@ -254,20 +295,56 @@ fn document(state: &DomainState, env: &EnvId) -> Result<String, EnvError> {
         })
 }
 
-/// Bring in what waits on the machine `env` before its link ends or is replaced, which ends the
-/// outbox there too. Nothing waits for this board under a marker it does not count. For a
-/// caller that holds the link lock.
-pub(in crate::cli::env) fn settle(
+/// How often a link that ends asks for the changes made since it last did.
+const SETTLE_TRIES: usize = 10;
+
+/// Bring in what waits on the machine `env`, then `close` its outbox there: end or replace its
+/// link. That gets the marker there, and how far its changes were taken when the board counts
+/// them, and gives `None` when more came meanwhile, which starts this over. Nothing waits for
+/// this board under a marker it does not count. For a caller that holds the link lock.
+pub(in crate::cli::env) fn settle<T>(
     board: &Board,
     name: &str,
     env: &EnvId,
     connection: &Connection,
-) -> Result<Brought, EnvError> {
-    let marker: Option<Primary> = ask(connection, name, PRIMARY, (), CALL_TIMEOUT)?;
-    match board.domain.environments().get(env) {
-        Some(record) if marker.is_some_and(|marker| record.link == Some(marker.link)) => {
-            apply_waiting(&board.state_dir, name, env, connection, record.applied_seq)
+    close: impl Fn(Option<Primary>, Option<Drained>) -> Result<Option<T>, EnvError>,
+) -> Result<(Brought, T), EnvError> {
+    let mut brought = Brought::default();
+    let record = board.domain.environments().get(env);
+    let mut after = record.map_or(0, |record| record.applied_seq);
+    for _ in 0..SETTLE_TRIES {
+        let marker: Option<Primary> = ask(connection, name, PRIMARY, (), CALL_TIMEOUT)?;
+        let link = marker.as_ref().map(|marker| marker.link);
+        let mut drained = None;
+        match link {
+            Some(link) if record.is_some_and(|record| record.link == Some(link)) => {
+                let more = apply_waiting(&board.state_dir, name, env, connection, after);
+                let (more, seq) = match more {
+                    Ok(more) => more,
+                    Err(error) => return Err(brought.and_then_failed(error)),
+                };
+                brought.add(more);
+                after = seq;
+                drained = Some(Drained { link, seq });
+            }
+            Some(_) => {
+                // An older tsk there keeps none.
+                let every = OutboxAfter { after: 0 };
+                let left = ask::<Outbox>(connection, name, OUTBOX, every, CALL_TIMEOUT);
+                let left = left.map_or(0, |outbox| outbox.entries.len());
+                if left > 0 {
+                    brought.refused.push(format!(
+                        "{name}: not taken: {left} made under a link that is over"
+                    ));
+                }
+            }
+            None => {}
         }
-        _ => Ok(Brought::default()),
+        match close(marker, drained) {
+            Ok(Some(closed)) => return Ok((brought, closed)),
+            Ok(None) => {}
+            Err(error) => return Err(brought.and_then_failed(error)),
+        }
     }
+    Err(brought.and_then_failed(hub::still_waiting(name)))
 }

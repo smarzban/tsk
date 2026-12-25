@@ -4,6 +4,7 @@
 //! The decision is made on what the verb's own parser reads, so no spelling gets past it.
 
 use crate::cli::artifacts::ArtifactsAction;
+use crate::cli::checks::ChecksAction;
 use crate::cli::parser::{self, TaskAddress};
 use crate::cli::presenter::quiet;
 use crate::cli::steps::StepsAction;
@@ -27,6 +28,8 @@ pub(crate) struct Write {
     pub(crate) json: bool,
     /// Whether it hands the task back, which a person's own change since then overrules.
     pub(crate) hands_back: bool,
+    /// The positions of the review checks it sets.
+    pub(crate) checks: Vec<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -78,6 +81,7 @@ pub(crate) fn check(args: &[String]) -> Verdict {
             task,
             json,
             hands_back,
+            checks: Vec::new(),
         }),
         _ => Verdict::Usage,
     };
@@ -102,9 +106,21 @@ pub(crate) fn check(args: &[String]) -> Verdict {
         },
         "checks" => match parser::parse_flag_checks(args) {
             Err(_) => Verdict::Usage,
-            Ok(input) if input.help || input.action.is_none() => Verdict::Usage,
-            Ok(input) if input.state_dir.is_some() => other_store(),
-            Ok(input) => write(input.task, input.json, input.compact, false),
+            Ok(input) if input.help => Verdict::Usage,
+            Ok(input) if input.action.is_some() && input.state_dir.is_some() => other_store(),
+            Ok(input) => {
+                let checks = match input.action {
+                    None => return Verdict::Usage,
+                    Some(ChecksAction::Set { position, .. }) => vec![position],
+                    Some(ChecksAction::SetMany(pairs)) => {
+                        pairs.into_iter().map(|(position, _)| position).collect()
+                    }
+                };
+                match write(input.task, input.json, input.compact, false) {
+                    Verdict::Write(write) => Verdict::Write(Write { checks, ..write }),
+                    other => other,
+                }
+            }
         },
         "artifacts" => match parser::parse_flag_artifacts(args) {
             Err(_) => Verdict::Usage,
@@ -198,6 +214,12 @@ mod tests {
                     assert_eq!(write.task, TaskAddress::Number(1), "{words:?}");
                     assert_eq!(write.hands_back, hands_back, "{words:?}");
                     assert_eq!(write.json, words.contains(&"--json"), "{words:?}");
+                    let checks = match words {
+                        ["checks", _, _, "1", _] => vec![1],
+                        ["checks", ..] => vec![1, 2],
+                        _ => vec![],
+                    };
+                    assert_eq!(write.checks, checks, "{words:?}");
                 }
                 // A flag's value never starts with a dash, so this one is malformed instead.
                 Verdict::Usage => assert_eq!(words[4], "--state-dir=x", "{words:?}"),

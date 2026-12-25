@@ -6,7 +6,7 @@ use std::os::unix::fs::{symlink, DirBuilderExt, MetadataExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 
-use crate::fsperm::ensure_private_dir;
+use crate::spool::with_endpoint_lock;
 use crate::transport::Streams;
 
 pub(crate) const ENDPOINT_FILE: &str = "relay.sock";
@@ -27,7 +27,11 @@ pub(super) struct Caller(UnixStream);
 
 impl Listener {
     pub(super) fn bind(state_dir: &Path) -> io::Result<Self> {
-        ensure_private_dir(state_dir)?;
+        with_endpoint_lock(state_dir, || Self::publish(state_dir))
+    }
+
+    /// For the holder of the endpoint's lock.
+    fn publish(state_dir: &Path) -> io::Result<Self> {
         let endpoint = state_dir.join(ENDPOINT_FILE);
         // Made under a name of its own, private before it can be found, then moved over whatever
         // was there: a dead server's socket, or one that lost its board.
@@ -62,8 +66,14 @@ impl Listener {
     }
 
     pub(super) fn withdraw(&self) {
-        if identity(&self.endpoint).is_ok_and(|now| now == self.made) {
-            let _ = fs::remove_file(&self.endpoint);
+        let ours = || identity(&self.endpoint).is_ok_and(|now| now == self.made);
+        let state_dir = self.endpoint.parent().filter(|_| ours());
+        if let Some(state_dir) = state_dir {
+            // Asked again under the lock: a server may be putting its own there right now.
+            let _ = with_endpoint_lock(state_dir, || match ours() {
+                true => fs::remove_file(&self.endpoint),
+                false => Ok(()),
+            });
         }
         if let Some(dir) = &self.elsewhere {
             let _ = fs::remove_file(dir.join("sock"));
@@ -112,8 +122,26 @@ mod tests {
         let third = Listener::bind(&dir).expect("over a dead one");
         assert!(connect(&endpoint).is_ok());
         third.withdraw();
-        let left: Vec<_> = fs::read_dir(&dir).expect("dir").collect();
-        assert!(left.is_empty(), "{left:?}");
+        let left = fs::read_dir(&dir).expect("dir");
+        let left: Vec<_> = left
+            .map(|entry| entry.expect("entry").file_name())
+            .collect();
+        assert_eq!(left, ["relay.lock"]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn one_server_at_a_time_puts_its_endpoint_there_or_takes_it_away() {
+        let dir = super::super::test_dir();
+        let endpoint = dir.join(ENDPOINT_FILE);
+        let there = || identity(&endpoint).ok();
+        let _first = Listener::bind(&dir).expect("bind");
+        super::super::waits_for_the_lock(&dir, there, || {
+            drop(Listener::bind(&dir).expect("bind"));
+        });
+        let second = Listener::bind(&dir).expect("bind");
+        super::super::waits_for_the_lock(&dir, there, || second.withdraw());
+        assert_eq!(there(), None);
         let _ = fs::remove_dir_all(&dir);
     }
 

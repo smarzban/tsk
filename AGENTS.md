@@ -371,8 +371,25 @@ migration or design work they imply. What the behaviour *is* lives in the docs
   first (`with_send_lock`). The board counts it (`EnvRecord.link` and `applied_seq`) in the save
   that applies it, refusals too. That pair is what makes a change apply once when its answer is
   lost: never send past an unanswered change, never count in a save of its own.
+- Whoever made a queued change was told that it is queued. What the board then refuses is said
+  by whichever command or sync sends it, and is never dropped in silence.
+- A repeated change is not a refused one: nobody knows how it ended. It stays in the outbox until
+  a copy that counts it arrives.
+- A queued change carries what it found (`spool::Seen`): the status under a hand-back, the round
+  and check texts under `checks set`. The board and the copy both compare it on replay, and never
+  for a change sent as it is given, where the copy may lag behind the board.
+- A command is for the link it read before it waited for the send lock. After a relink the same
+  number is another board's task.
 - Outbox numbers only grow, also when a link is replaced: the board starts a new link's count at
-  zero, and a link that could not be made is taken back to the one before.
+  zero, and a link that could not be made is taken back to the one before. A marker put back
+  carries the count (`Drained`), because the outbox goes with the marker.
+- A link ends on the linked machine first, under its spool lock, and only when nothing waits past
+  what the board took (`outbox-not-drained`, then `settle` asks again). The other way round, a
+  change made in between belongs to a link the board has forgotten.
+- Copies are ordered by a number given under the same lock as the read of the store
+  (`spool::number_copy`), never by `applied_seq`: that one does not move for the board's own edits.
+- The way to a server (`relay.sock`, `relay.json`) is put there and taken away under `relay.lock`,
+  or one that ends removes its successor's.
 - With `primary.json` or `TSK_ENDPOINT` present, no command opens a store on this machine
   (`relay::client::endpoint`). The copy of the board is worked on in memory only.
 - Archive is a flag, never a move: archived tasks and projects stay in `tsk.json`.

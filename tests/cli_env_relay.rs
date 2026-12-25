@@ -12,6 +12,8 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 use tsk_tui::domain::{EnvId, HumanStatus, Task, TaskScope};
 use tsk_tui::environments::{set_primary, Primary};
+use tsk_tui::spool::{enqueue, set_mirror, Mirror, RelayedCommand};
+use tsk_tui::store::document_bytes;
 use tsk_tui::transport::{connect, CallError, Connection, Hello, RefuseAll, Streams};
 
 use crate::cli_env::over_ssh::appears;
@@ -26,6 +28,15 @@ struct Hub {
 impl Hub {
     fn line(&self) -> String {
         self.lines.recv_timeout(WAIT).expect("a line")
+    }
+
+    /// Have the board's end stand still, or go on, with every connection open.
+    fn signal(&self, signal: &str) {
+        let pid = self.child.id().to_string();
+        let sent = std::process::Command::new("/bin/kill")
+            .args([signal, &pid])
+            .status();
+        assert!(sent.expect("kill").success());
     }
 
     fn stop(mut self) {
@@ -159,6 +170,50 @@ impl World {
         };
         self.remote_program("cut", &script);
         self.set_remote_tsk(Some("cut"));
+    }
+
+    /// Have the tsk that ssh starts on `box` run `script` there once, right before it gets the
+    /// board's first message with `method`.
+    fn just_before(&self, method: &str, script: &str) {
+        let script = format!(
+            r#"#!/bin/sh
+{{ while IFS= read -r line; do
+  case "$line" in *'"method":"{method}"'*)
+    if [ ! -e "$HOME/{method}" ]; then : >"$HOME/{method}"; {{ {script}; }} </dev/null; fi ;;
+  esac
+  printf '%s\n' "$line"
+done; }} | tsk "$@"
+"#
+        );
+        self.remote_program("late", &script);
+    }
+
+    /// Run `body` with no way from `box` to the hub, which stays connected.
+    fn out_of_reach<T>(&self, body: impl FnOnce() -> T) -> T {
+        let endpoint = self.state("box").join("relay.sock");
+        let aside = self.state("box").join("aside.sock");
+        std::fs::rename(&endpoint, &aside).expect("aside");
+        let result = body();
+        std::fs::rename(&aside, &endpoint).expect("back");
+        result
+    }
+
+    /// Put a change in the outbox of `box`, as a tsk there would.
+    fn queue(&self, args: &[&str]) -> u64 {
+        let link = self.primary("box").expect("marker")["link"].clone();
+        let command = RelayedCommand {
+            args: [&["tsk"], args]
+                .concat()
+                .iter()
+                .map(|word| word.to_string())
+                .collect(),
+            actor: "claude".into(),
+            roots: Vec::new(),
+            seen: None,
+        };
+        let link = serde_json::from_value(link).expect("uuid");
+        let change = enqueue(&self.state("box"), link, command).expect("write");
+        change.expect("the same link").seq
     }
 
     fn set_remote_tsk(&self, tsk: Option<&str>) {
@@ -666,22 +721,227 @@ fn what_a_person_did_meanwhile_wins_and_the_hand_back_is_kept() {
     assert_eq!(task.past_blocks.len(), 2, "{:?}", task.past_blocks);
 }
 
+/// The position alone would pass a check nobody ran.
+#[test]
+fn a_check_set_while_away_is_only_set_on_the_review_it_was_read_in() {
+    let (world, _) = World::at_work();
+    let review = |check: &str| {
+        world.ok(&["status", "T1", "review", "--check", check]);
+    };
+    let set = || {
+        let receipt = world.receipt(&["checks", "T1", "set", "1", "passed"]);
+        assert_eq!(receipt["queued"], true, "{receipt}");
+    };
+    let state = || {
+        let round = world.task("board", 1).block.expect("a review");
+        serde_json::to_value(round.checks[0].state).expect("json")
+    };
+    review("it builds");
+    world.sync();
+    set();
+    assert_eq!(world.sync()["applied"], 1);
+    assert_eq!(state(), "passed");
+
+    let refused = |what: &str| {
+        let synced = world.sync();
+        assert_eq!(synced["applied"], 0, "{what}: {synced}");
+        let refused = synced["refused"][0].as_str().expect("one refusal");
+        assert!(refused.contains("checks T1 set"), "{what}: {refused}");
+        assert!(refused.contains("review-changed"), "{what}: {refused}");
+        assert_eq!(state(), "open", "{what}");
+        assert_eq!(world.sync()["refused"], json!([]), "{what}: dealt with");
+    };
+    // The next round, whose first check even reads the same.
+    set();
+    world.ok(&["status", "T1", "started"]);
+    review("it builds");
+    refused("another round");
+    // The same round, with another check in that place.
+    set();
+    review("no secrets in the log");
+    refused("another check");
+}
+
+/// Whoever made it was told that it is queued. The next command here is the last to hear of it.
+#[test]
+fn a_command_says_that_an_earlier_change_was_not_taken() {
+    let (world, _) = World::at_work();
+    world.receipt_setup_block();
+    let _hub = world.hub();
+    world.out_of_reach(|| {
+        assert_eq!(world.receipt(&["reply", "T1", "too late"])["queued"], true);
+    });
+    world.ok(&["status", "T1", "done"]);
+    let add = ["artifacts", "T1", "add", "https://a.dev/1", "--json"];
+    let output = world.agent("box", &add);
+    assert_eq!(output.status.code(), Some(0));
+    let receipt: Value = serde_json::from_slice(&output.stdout).expect("json");
+    assert_eq!(
+        (&receipt["number"], &receipt["queued"]),
+        (&json!(1), &Value::Null)
+    );
+    let stderr = text(&output.stderr);
+    let start = "tsk artifacts: an earlier change was not taken: reply T1 too late: ";
+    assert!(stderr.starts_with(start), "{stderr}");
+    assert!(stderr.contains("not-blocked"), "{stderr}");
+    assert_eq!(stderr.lines().count(), 1, "{stderr}");
+    assert_eq!(world.replies(), [""; 0]);
+    let add = ["artifacts", "T1", "add", "https://a.dev/2", "--json"];
+    assert_eq!(text(&world.agent("box", &add).stderr), "", "said once");
+}
+
+/// The board has counted it, so a later sync has nothing left to say about it.
+#[test]
+fn a_sync_that_fails_says_what_was_not_taken_before_that() {
+    let (world, _) = World::at_work();
+    world.receipt_setup_block();
+    world.sync();
+    world.receipt(&["reply", "T1", "too late"]);
+    world.ok(&["status", "T1", "done"]);
+    world.cut_at("board", r#"*'"method":"mirror"'*"#);
+    let stderr = world.refused(&["env", "sync"], "unreachable");
+    assert!(
+        stderr.contains("not taken: reply T1 too late: "),
+        "{stderr}"
+    );
+    world.set_remote_tsk(None);
+    assert_eq!(world.sync()["refused"], json!([]));
+
+    world.receipt(&["status", "T1", "blocked"]);
+    world.queue(&["reply", "T1", ""]);
+    world.queue(&["dispatch", "T1"]);
+    let stderr = world.refused(&["env", "sync"], "unsupported-outbox");
+    assert!(stderr.contains("empty-reply"), "{stderr}");
+}
+
+#[test]
+fn a_command_sends_what_waits_before_itself() {
+    let (world, env) = World::at_work();
+    world.receipt_setup_block();
+    let _hub = world.hub();
+    world.out_of_reach(|| {
+        assert_eq!(world.receipt(&["reply", "T1", "first"])["queued"], true);
+    });
+    assert_eq!(world.replies(), [""; 0]);
+    let receipt = world.receipt(&["reply", "T1", "second"]);
+    assert_eq!(receipt["queued"], Value::Null, "{receipt}");
+    assert_eq!(world.replies(), ["first", "second"]);
+    assert_eq!(world.load("board").environments()[&env].applied_seq, 2);
+    assert_eq!(world.outbox().1, 2);
+}
+
+/// Made there by a tsk that allows more than this board's.
+#[test]
+fn a_sync_stops_at_a_change_it_does_not_know_and_loses_nothing() {
+    let (world, env) = World::at_work();
+    world.receipt_setup_block();
+    world.sync();
+    assert_eq!(world.queue(&["dispatch", "T1"]), 1);
+    assert_eq!(world.queue(&["reply", "T1", "after it"]), 2);
+    for _ in ["at first", "and again"] {
+        world.refused(&["env", "sync"], "unsupported-outbox");
+        assert_eq!(world.load("board").environments()[&env].applied_seq, 0);
+        assert_eq!(world.replies(), [""; 0]);
+        assert_eq!(world.outbox(), (vec![1, 2], 0));
+    }
+    // An unlink goes through all the same, and leaves them there.
+    let output = world.tsk(&["env", "unlink", "box"]);
+    let stderr = text(&output.stderr);
+    assert_eq!(output.status.code(), Some(0), "{stderr}");
+    assert!(stderr.contains("they stay in outbox.jsonl"), "{stderr}");
+    assert!(stderr.contains("delete primary.json"), "{stderr}");
+    assert_eq!(world.outbox(), (vec![1, 2], 0));
+}
+
+/// The board saved it and could not say so, and its next copy is late.
+#[test]
+fn a_change_that_was_dealt_with_before_shows_until_the_copy_has_it() {
+    let (world, env) = World::at_work();
+    world.receipt_setup_block();
+    // Every copy after the first gets lost.
+    let script = r#"#!/bin/sh
+{ while IFS= read -r line; do
+  case "$line" in *'"method":"mirror"'*)
+    if [ -e "$HOME/copied" ]; then continue; fi; : >"$HOME/copied" ;;
+  esac
+  printf '%s\n' "$line"
+done; } | tsk "$@"
+"#;
+    world.remote_program("forgetful", script);
+    world.set_remote_tsk(Some("forgetful"));
+    let hub = world.hub();
+    let link = world.primary("box").expect("marker")["link"].clone();
+    assert_eq!(world.queue(&["reply", "T1", "saved"]), 1);
+    let relay = world.speak_to_the_relay(&env);
+    let saved = relayed(&relay, &link, json!(1), &["reply", "T1", "saved"]);
+    assert_eq!(saved.expect("an answer")["code"], 0);
+
+    let output = world.agent("box", &["reply", "T1", "next", "--json"]);
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(text(&output.stderr), "", "it is no refusal");
+    assert_eq!(world.replies(), ["saved", "next"]);
+    assert_eq!(world.outbox(), (vec![1, 2], 2), "answered, and not shown");
+    drop(hub);
+    let listed = world.receipt(&["list", "T1"]);
+    let replies = listed[0]["block"]["replies"].as_array().expect("replies");
+    let texts: Vec<_> = replies.iter().map(|reply| reply["text"].clone()).collect();
+    assert_eq!(texts, ["saved", "next"], "{listed}");
+    world.set_remote_tsk(None);
+    world.sync();
+    assert_eq!(world.outbox(), (vec![], 2));
+}
+
+/// A newer copy can come while a change waits: one made after a sync asked for what waits.
+#[test]
+fn a_copy_that_shows_a_task_as_done_keeps_it_done_under_a_waiting_review() {
+    let (world, env) = World::at_work();
+    world.sync();
+    let review = ["status", "T1", "review", "--done", "built"];
+    assert_eq!(world.receipt(&review)["queued"], true);
+    let status = || world.receipt(&["list", "T1"])[0]["status"].clone();
+    assert_eq!(status(), "review");
+
+    world.ok(&["status", "T1", "done"]);
+    let board = world.load("board");
+    let document = document_bytes(&board.mirror_for(&env)).expect("document");
+    let mirror = Mirror {
+        link: board.environments()[&env].link.expect("linked"),
+        revision: u64::MAX,
+        applied_seq: 0,
+        at: None,
+        document: String::from_utf8(document).expect("utf-8"),
+    };
+    assert!(set_mirror(&world.state("box"), &mirror).expect("write"));
+    assert_eq!(world.outbox().0, [1], "it still waits");
+    assert_eq!(status(), "done");
+    world.turned_down(&["reply", "T1", "see the PR"], "not-blocked");
+}
+
 /// Every command is told what became of its own change, whichever process sent it. A sync that
 /// takes the change first has its receipt, and then the command says only that it is queued.
 #[test]
 fn commands_given_at_once_each_apply_once() {
     let (world, env) = World::at_work();
-    world.receipt_setup_block();
+    let tasks: Vec<u64> = (3..15).collect();
+    world.change("board", |state| {
+        for _ in &tasks {
+            let id = add(state, "more remote work", TaskScope::Global);
+            state.set_task_env(id, Some(env.clone())).expect("env");
+            state.set_status(id, HumanStatus::Blocked).expect("block");
+        }
+    });
     let _hub = world.hub();
-    let mut expected = Vec::new();
-    for syncing in [false, true] {
-        let texts: Vec<String> = (0..12).map(|one| format!("{syncing} {one:02}")).collect();
+    for (round, syncing) in [(1, false), (2, true)] {
         std::thread::scope(|scope| {
-            for text in &texts {
+            for number in &tasks {
                 let world = &world;
                 scope.spawn(move || {
-                    let receipt = world.receipt(&["reply", "T1", text]);
-                    assert!(syncing || receipt["queued"].is_null(), "{receipt}");
+                    let (task, text) = (format!("T{number}"), format!("{round} for T{number}"));
+                    let receipt = world.receipt(&["reply", &task, &text]);
+                    assert_eq!(receipt["number"], *number, "{receipt}");
+                    assert_eq!(receipt["by"], "claude", "{receipt}");
+                    let queued = &receipt["queued"];
+                    assert!(queued.is_null() || syncing && *queued == true, "{receipt}");
                 });
             }
             if syncing {
@@ -689,14 +949,44 @@ fn commands_given_at_once_each_apply_once() {
                 scope.spawn(|| world.sync());
             }
         });
-        expected.extend(texts);
-        let mut replies = world.replies();
-        replies.sort();
-        assert_eq!(replies, expected);
-        let count = expected.len() as u64;
+        for number in &tasks {
+            let block = world.task("board", *number).block.expect("block");
+            let mut replies: Vec<_> = block.replies.iter().map(|one| one.text.clone()).collect();
+            replies.sort();
+            let expected = (1..=round).map(|round| format!("{round} for T{number}"));
+            assert_eq!(replies, expected.collect::<Vec<_>>());
+        }
+        let count = round * tasks.len() as u64;
         let applied = world.load("board").environments()[&env].applied_seq;
         assert_eq!((applied, world.outbox().1), (count, count));
     }
+}
+
+/// The command is on its way to a board that stands still, and a sync takes the change first.
+#[test]
+fn a_command_that_a_sync_overtook_says_that_its_change_is_queued() {
+    let (world, _) = World::at_work();
+    world.receipt_setup_block();
+    let hub = world.hub();
+    hub.signal("-STOP");
+    let receipt = std::thread::scope(|scope| {
+        let asking = scope.spawn(|| world.receipt(&["reply", "T1", "only once"]));
+        eventually("the change is kept", || {
+            let outbox = std::fs::read_to_string(world.state("box").join("outbox.jsonl"));
+            outbox.is_ok_and(|outbox| outbox.contains("only once"))
+        });
+        assert_eq!(world.sync()["applied"], 1);
+        assert!(!asking.is_finished(), "nobody answered it yet");
+        hub.signal("-CONT");
+        asking.join().expect("a receipt")
+    });
+    assert_eq!(receipt["queued"], true, "{receipt}");
+    assert_eq!(
+        (&receipt["number"], &receipt["by"]),
+        (&json!(1), &json!("claude"))
+    );
+    assert_eq!(world.replies(), ["only once"]);
+    assert_eq!(world.outbox(), (vec![], 1));
 }
 
 #[test]
@@ -760,6 +1050,72 @@ fn a_link_that_ends_brings_in_what_waits_and_never_leaves_it_to_the_next() {
     assert_eq!(world.sync()["applied"], 1);
     assert_eq!(world.replies(), [&all[..], &["in time"]].concat());
     assert!(world.load("board").environments().contains_key(&env));
+}
+
+/// A command there can come after the board looked and before the link ends.
+#[test]
+fn a_change_made_while_its_link_ends_is_taken_too() {
+    let (world, env) = World::at_work();
+    world.receipt_setup_block();
+    world.sync();
+    let reply =
+        |text: &str| format!("TSK_AGENT=claude tsk reply T1 '{text}' --json >\"$HOME/receipt\"");
+    let receipt = || {
+        let receipt = std::fs::read(world.0.join("box/home/receipt")).expect("receipt");
+        serde_json::from_slice::<Value>(&receipt).expect("json")
+    };
+    world.just_before("mark-primary", &reply("during the relink"));
+    world.ok(&["env", "link", "box", "--ssh", "box", "--tsk", "late"]);
+    assert_eq!(receipt()["queued"], true);
+    assert_eq!(world.replies(), ["during the relink"]);
+    assert_eq!(world.outbox().0, [0; 0]);
+    world.sync();
+
+    world.just_before("clear-primary", &reply("during the unlink"));
+    world.ok(&["env", "unlink", "box"]);
+    assert_eq!(receipt()["queued"], true);
+    assert_eq!(world.replies(), ["during the relink", "during the unlink"]);
+    for name in ["primary.json", "outbox.jsonl", "mirror.json"] {
+        assert!(!world.state("box").join(name).exists(), "{name}");
+    }
+    assert!(!world.load("board").environments().contains_key(&env));
+}
+
+/// The machine is told first, so what the board then refuses has to come back there.
+#[test]
+fn an_unlink_the_board_refuses_at_the_last_moment_leaves_the_link_as_it_was() {
+    let (world, env) = World::at_work();
+    world.receipt_setup_block();
+    world.sync();
+    assert_eq!(world.receipt(&["reply", "T1", "one"])["queued"], true);
+    world.sync();
+    // A dispatch there is recorded between the two halves.
+    let store = world.state("board").join("tsk.json");
+    let dispatched = world.0.join("dispatched.json");
+    let before = std::fs::read(&store).expect("store");
+    world.change("board", |state| {
+        let id = state.task_by_number(1).expect("task").id;
+        let record = tsk_tui::domain::Dispatch {
+            env: Some(env.clone()),
+            ..crate::cli_env::over_ssh::dispatch(None)
+        };
+        state.record_dispatch(id, record).expect("dispatch");
+    });
+    std::fs::rename(&store, &dispatched).expect("aside");
+    std::fs::write(&store, before).expect("store");
+    let record = format!("cp '{}' '{}'", dispatched.display(), store.display());
+    world.just_before("clear-primary", &record);
+    world.set_remote_tsk(Some("late"));
+    let marker = world.primary("box");
+    world.refused(&["env", "unlink", "box"], "live-dispatch");
+    assert_eq!(world.primary("box"), marker);
+    assert_eq!(world.load("board").environments()[&env].applied_seq, 1);
+    // Its numbers go on: one given out twice would read as a change the board has.
+    world.receipt_setup_block();
+    assert_eq!(world.queue(&["reply", "T1", "two"]), 2);
+    let synced = world.sync();
+    assert_eq!(synced["applied"], 1, "{synced}");
+    assert_eq!(world.replies(), ["two", "one"], "on a block of its own");
 }
 
 /// A link T645's tsk made: neither the board's store nor its outbox knows about link identities.

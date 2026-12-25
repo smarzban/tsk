@@ -4,7 +4,7 @@ pub use tsk_cli::{cli, setup, setup_agent};
 pub use tsk_dispatch::{dispatch, git_base};
 pub use tsk_domain::{activity, age, context, domain, queue, scope, text, wrap};
 pub use tsk_store::{
-    agents, backup, delivery, environments, fsperm, net, process, store, update, worker_hub,
+    agents, backup, delivery, environments, fsperm, net, process, spool, store, update, worker_hub,
 };
 pub use tsk_transport as transport;
 pub use tsk_tui_ui::{capture, save_recovery, ui};

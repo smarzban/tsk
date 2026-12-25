@@ -90,7 +90,7 @@ this file names things.
   tasks are on, and `tsk` there works on that board.
 - **relay**: running a command given on a linked machine on the board, over the link a hub holds.
 - **mirror**: a linked machine's copy of the tasks that run on it and what they wait on, read
-  while the board is out of reach.
+  while the board is out of reach. Each has a **revision**, the order the board made them in.
 - **outbox**: the changes made on a linked machine that the board has not confirmed, in order.
 - **feedback**: a reply in a review round. A send-back sends the unsent feedback and the
   failed checks to the running agent.

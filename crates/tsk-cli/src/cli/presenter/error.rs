@@ -102,6 +102,9 @@ fn task_refusal_message(code: &str, task: TaskAddress) -> String {
         "same-step" => "a step cannot be placed relative to itself".to_string(),
         "not-in-review" => format!("{display} has no open review round"),
         "unknown-check" => format!("{display}'s review round has no check at that position"),
+        "review-changed" => format!(
+            "{display}'s review is not the one these checks were set for; read it and set them again"
+        ),
         "unknown-artifact" => format!("{display} has no artifact at that position"),
         "invalid-artifact" => ArtifactError::Invalid.to_string(),
         "artifact-too-long" => ArtifactError::TooLong.to_string(),

@@ -911,7 +911,8 @@ fn apply(
     };
     // A change that waited on another machine never takes back what a person did meanwhile:
     // what it says is kept, and the task stays where it is now.
-    let overtaken = context.seen.is_some_and(|seen| seen != found.current);
+    let seen = context.seen.as_ref().and_then(|seen| seen.status);
+    let overtaken = seen.is_some_and(|seen| seen != found.current);
     let result = StatusResult {
         number,
         title: found.title,

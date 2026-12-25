@@ -6,16 +6,17 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::{json, Value};
+use uuid::Uuid;
 
 use super::gate::{self, refuse, Refusal, Verdict, Write};
-use super::{local, relayed_actor, RelayAnswer, RelayCall, RELAY};
+use super::{local, not_taken, relayed_actor, RelayAnswer, RelayCall, RELAY};
 use crate::cli::context::InvocationContext;
 use crate::cli::env::remote::PING;
 use crate::cli::env::{self, own_id, EnvAction};
 use crate::cli::{args, common, run_in, verb_help_requested, CliOutput};
-use crate::domain::{actor_from_env, DomainState, EnvId, HumanStatus, TaskScope};
+use crate::domain::{actor_from_env, DomainState, EnvId, TaskScope};
 use crate::environments::{read_primary, PRIMARY_FILE};
-use crate::spool::{self, QueuedChange, RelayedCommand, Spool};
+use crate::spool::{self, QueuedChange, RelayedCommand, Seen, SeenReview, Spool};
 use crate::store::parse_document;
 use crate::text::terminal_text;
 use crate::transport::{connect, CallError, Connection, Handler, Hello, Peer, RefuseAll, RpcError};
@@ -32,6 +33,9 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(25);
 /// A board that has said nothing for this long is asleep, whatever its connection looks like: it
 /// checks the link more often than that.
 const QUIET: Duration = Duration::from_secs(45);
+/// How many callers may be connected here at once without having shown who they are. On a
+/// loopback port that may be any user of this machine, and each has a thread.
+const STRANGERS_MAX: usize = 64;
 
 /// When the board was last heard on a connection.
 #[derive(Clone)]
@@ -46,9 +50,10 @@ impl Heard {
         *self.0.lock().unwrap_or_else(|held| held.into_inner()) = Instant::now();
     }
 
-    fn quiet(&self) -> bool {
+    /// Whether it had said nothing for too long at `now`.
+    fn quiet(&self, now: Instant) -> bool {
         let last = *self.0.lock().unwrap_or_else(|held| held.into_inner());
-        last.elapsed() > QUIET
+        now.saturating_duration_since(last) > QUIET
     }
 }
 
@@ -61,8 +66,15 @@ struct LocalSide {
 
 impl Handler for LocalSide {
     fn request(&self, _: &Peer, method: &str, params: Value) -> Result<Value, RpcError> {
+        self.answer(Instant::now(), method, params)
+    }
+}
+
+impl LocalSide {
+    /// Answer what is asked at `now`.
+    fn answer(&self, now: Instant, method: &str, params: Value) -> Result<Value, RpcError> {
         let away = |reason: String| RpcError::new("primary-unreachable", reason);
-        if self.heard.quiet() {
+        if self.heard.quiet(now) {
             return Err(away("it has gone quiet".into()));
         }
         match method {
@@ -93,17 +105,25 @@ pub(in crate::cli::env) fn listen(
     std::thread::Builder::new()
         .name("tsk-relay".into())
         .spawn(move || {
+            // One more for each caller who has not said hello.
+            let strangers = Arc::new(());
             // Ends with the process at the latest: accepting has no other end.
             while let Some(listener) = accepting.upgrade() {
                 let Ok(caller) = listener.accept() else {
                     std::thread::sleep(Duration::from_millis(50));
                     continue;
                 };
+                if Arc::strong_count(&strangers) > STRANGERS_MAX {
+                    continue;
+                }
+                let stranger = Arc::clone(&strangers);
                 let (side, hello) = (side.clone(), hello.clone());
                 let _ = std::thread::Builder::new().spawn(move || {
                     let Ok(streams) = caller.open() else { return };
                     let own = hello.machine_id.clone();
-                    if let Ok(open) = connect(streams, &hello, Some(&own), side, OPEN_TIMEOUT) {
+                    let open = connect(streams, &hello, Some(&own), side, OPEN_TIMEOUT);
+                    drop(stranger);
+                    if let Ok(open) = open {
                         open.wait();
                     }
                 });
@@ -284,6 +304,7 @@ pub(crate) fn run(args: Vec<String>, endpoint: &Endpoint, width: Option<usize>) 
             let written = spool::with_send_lock(&endpoint.state_dir, || {
                 Changing {
                     endpoint,
+                    link: spool.primary.link,
                     verb: &verb,
                     write,
                     width,
@@ -352,8 +373,9 @@ fn list_away(
         1 => ", with 1 change waiting to be sent".into(),
         count => format!(", with {count} changes waiting to be sent"),
     };
-    let age = SystemTime::now()
-        .duration_since(mirror.at)
+    let age = mirror
+        .at
+        .and_then(|at| SystemTime::now().duration_since(at).ok())
         .unwrap_or_default()
         .as_secs();
     let age = match age {
@@ -372,6 +394,8 @@ fn list_away(
 /// One change, while no other process here sends any.
 struct Changing<'a> {
     endpoint: &'a Endpoint,
+    /// The link when the command was given. Its tasks are those of that link's board.
+    link: Uuid,
     verb: &'a str,
     write: Write,
     width: Option<usize>,
@@ -383,8 +407,8 @@ impl Changing<'_> {
         // Read again: another process may have sent, queued or been linked while this one waited.
         let state_dir = &self.endpoint.state_dir;
         let spool = match spool::read_spool(state_dir) {
-            Ok(Some(spool)) => spool,
-            Ok(None) => return unreachable(self.verb, self.board, &unlinked()),
+            Ok(Some(spool)) if spool.primary.link == self.link => spool,
+            Ok(_) => return self.link_is_over(),
             Err(error) => return failed(self.verb, &error),
         };
         match Line::open(self.endpoint) {
@@ -393,23 +417,43 @@ impl Changing<'_> {
         }
     }
 
-    /// Keep the change, then send everything that waits, oldest first and this one last. When
-    /// the link ends before the board answers, nobody knows whether it was applied: it stays
-    /// queued under its number, and the board tells.
-    fn through(&self, line: &Line, spool: Spool, mut command: RelayedCommand) -> CliOutput {
+    /// Keep the change, then send everything that waits, oldest first and this one last. Whoever
+    /// made an earlier one was told that it is queued and is gone, so what the board did not
+    /// take of those is said here.
+    fn through(&self, line: &Line, spool: Spool, command: RelayedCommand) -> CliOutput {
+        let mut refused = Vec::new();
+        let mut output = self.send_all(line, spool, command, &mut refused);
+        for earlier in refused {
+            let line = format!("tsk {}: an earlier change was {earlier}", self.verb);
+            output
+                .stderr
+                .push_str(&format!("{}\n", terminal_text(&line)));
+        }
+        output
+    }
+
+    /// When the link ends before the board answers, nobody knows whether a change was applied: it
+    /// stays queued under its number, and the board tells.
+    fn send_all(
+        &self,
+        line: &Line,
+        spool: Spool,
+        mut command: RelayedCommand,
+        refused: &mut Vec<String>,
+    ) -> CliOutput {
         let state_dir = &self.endpoint.state_dir;
         // Without a copy, or with one this tsk cannot read, the board alone judges the change.
         if let Ok(Some(overlay)) = Overlay::of(self.endpoint, &spool, None) {
             command.seen = overlay.seen(&self.write);
         }
-        let change = match spool::enqueue(state_dir, spool.primary.link, command) {
+        let change = match spool::enqueue(state_dir, self.link, command) {
             Ok(Some(change)) => change,
-            Ok(None) => return unreachable(self.verb, self.board, &unlinked()),
+            Ok(None) => return self.link_is_over(),
             Err(error) => return failed(self.verb, &error),
         };
         let mut waiting: Vec<QueuedChange> = spool.outbox.undelivered().cloned().collect();
         waiting.push(change.clone());
-        for next in waiting {
+        for mut next in waiting {
             let own = next.seq == change.seq;
             let sent = line.send(&RelayCall {
                 link: next.link,
@@ -423,8 +467,16 @@ impl Changing<'_> {
                 // The board cannot save now, and the later ones must wait for this one.
                 break;
             }
-            // Not counted, this one is the caller's to try again, as after any failed save.
-            let applied = answer.counted && answer.code == 0;
+            // Not counted, this one is the caller's to try again, as after any failed save. One
+            // that was dealt with before may well be applied: the copy will tell.
+            let applied = answer.counted && (answer.repeated || answer.code == 0);
+            if !own && !applied {
+                refused.push(not_taken(&next.command.args, &answer));
+            }
+            if own && !answer.repeated {
+                // Applied as it was given, whatever it found here.
+                next.command.seen = None;
+            }
             if let Err(error) = spool::delivered(state_dir, &next, applied) {
                 return failed(self.verb, &error);
             }
@@ -448,9 +500,9 @@ impl Changing<'_> {
         if output.code != 0 {
             return output;
         }
-        match spool::enqueue(&self.endpoint.state_dir, spool.primary.link, command) {
+        match spool::enqueue(&self.endpoint.state_dir, self.link, command) {
             Ok(Some(_)) => mark_queued(output, self.write.json),
-            Ok(None) => unreachable(self.verb, self.board, &unlinked()),
+            Ok(None) => self.link_is_over(),
             Err(error) => failed(self.verb, &error),
         }
     }
@@ -459,8 +511,9 @@ impl Changing<'_> {
     fn queued_receipt(&self, change: &QueuedChange) -> CliOutput {
         let spool = spool::read_spool(&self.endpoint.state_dir).ok().flatten();
         let overlay = spool
+            .filter(|spool| spool.primary.link == self.link)
             .and_then(|spool| Overlay::of(self.endpoint, &spool, Some(change.seq)).ok()?)
-            .map(|mut overlay| overlay.run(&change.command, self.width))
+            .map(|mut overlay| overlay.replay(&change.command, self.width))
             .filter(|output| output.code == 0);
         let bare = || CliOutput {
             stdout: if self.write.json { "{}\n" } else { "" }.into(),
@@ -468,10 +521,16 @@ impl Changing<'_> {
         };
         mark_queued(overlay.unwrap_or_else(bare), self.write.json)
     }
-}
 
-fn unlinked() -> Away {
-    Away("this machine was unlinked".into())
+    /// The machine was unlinked, or linked again, since the command was given. The same number
+    /// may be another task on the board it belongs to now.
+    fn link_is_over(&self) -> CliOutput {
+        let reason = format!(
+            "this machine's link to {} ended meanwhile; nothing was changed",
+            self.board
+        );
+        refuse(self.verb, "stale-link", &reason)
+    }
 }
 
 /// Say on a receipt that the board has not confirmed the change.
@@ -524,7 +583,7 @@ impl Overlay {
             .map_err(|error| format!("this machine's copy of the board cannot be read: {error}"))?;
         for change in spool.outbox.after(mirror.applied_seq) {
             if before.is_none_or(|before| change.seq < before) {
-                overlay.run(&change.command, None);
+                overlay.replay(&change.command, None);
             }
         }
         Ok(Some(overlay))
@@ -532,13 +591,29 @@ impl Overlay {
 
     /// Run `command` as the board would, keeping what it changes in here.
     fn run(&mut self, command: &RelayedCommand, width: Option<usize>) -> CliOutput {
-        let context = InvocationContext::on_copy(
+        self.run_as_seen(command, width, None)
+    }
+
+    /// [`Self::run`], for a change that waits: a newer copy may show that someone changed its
+    /// task since, and the board will not take it over that.
+    fn replay(&mut self, command: &RelayedCommand, width: Option<usize>) -> CliOutput {
+        self.run_as_seen(command, width, command.seen.clone())
+    }
+
+    fn run_as_seen(
+        &mut self,
+        command: &RelayedCommand,
+        width: Option<usize>,
+        seen: Option<Seen>,
+    ) -> CliOutput {
+        let mut context = InvocationContext::on_copy(
             self.env.clone(),
             relayed_actor(&command.actor, &self.env, &self.env_name, None),
             command.roots.clone(),
             std::mem::take(&mut self.state),
             self.state_dir.clone(),
         );
+        context.seen = seen;
         let output = run_in(
             command.args.clone(),
             &mut std::io::empty(),
@@ -550,18 +625,26 @@ impl Overlay {
         output
     }
 
-    /// The status a hand-back finds its task in.
-    fn seen(&self, write: &Write) -> Option<HumanStatus> {
+    /// What `write` finds here, for the board to compare when it comes later.
+    fn seen(&self, write: &Write) -> Option<Seen> {
         let task = common::find_task(&self.state, write.task)?;
-        write.hands_back.then_some(task.status)
+        Some(Seen {
+            status: write.hands_back.then_some(task.status),
+            review: Some(&write.checks)
+                .filter(|checks| !checks.is_empty())
+                .and_then(|checks| SeenReview::of(task, checks.iter().copied())),
+        })
     }
 }
 
 #[cfg(all(test, unix))]
 mod tests {
+    use std::io::Read;
     use std::os::unix::net::UnixStream;
 
     use super::*;
+    use crate::domain::{HumanStatus, ProvenanceOrigin};
+    use crate::environments::Primary;
     use crate::transport::Streams;
 
     struct Echo;
@@ -601,21 +684,128 @@ mod tests {
             board: to_board.peer().clone(),
             heard: heard.clone(),
         };
-        let (line, _server) = pair(RefuseAll, side);
+        let (line, _server) = pair(RefuseAll, side.clone());
         let ask = |method: &str| line.call(method, json!("x"), OPEN_TIMEOUT);
         assert_eq!(ask(RELAY), Ok(json!("x")));
         assert_eq!(ask(PING), Ok(Value::Null));
 
-        let long_ago = Instant::now().checked_sub(QUIET + Duration::from_secs(1));
-        *heard.0.lock().expect("lock") = long_ago.expect("a machine up for a minute");
-        for method in [RELAY, PING] {
-            assert!(
-                matches!(ask(method), Err(CallError::Refused(error)) if error.code == "primary-unreachable"),
-                "{method}"
-            );
+        let last = *heard.0.lock().expect("lock");
+        let ask_after = |silence, method| {
+            let answer = side.answer(last + silence, method, json!("x"));
+            answer.map_err(|error| error.code)
+        };
+        let moment = Duration::from_secs(1);
+        for (method, answer) in [(PING, Value::Null), (RELAY, json!("x"))] {
+            let away = Err("primary-unreachable".to_string());
+            assert_eq!(ask_after(QUIET + moment, method), away, "{method}");
+            assert_eq!(ask_after(QUIET - moment, method), Ok(answer), "{method}");
         }
-        heard.again();
-        assert_eq!(ask(RELAY), Ok(json!("x")));
+        // The answer was a sign of life.
+        assert_ne!(*heard.0.lock().expect("lock"), last);
+    }
+
+    /// A caller of a loopback port may be anyone, and each one costs a thread.
+    #[test]
+    fn only_so_many_may_connect_without_saying_who_they_are() {
+        let dir = local::test_dir();
+        let (to_board, _board) = pair(RefuseAll, Echo);
+        let hello = Hello::new(own_id(&dir).expect("id"), &[]);
+        let board = to_board.peer().clone();
+        let _relaying = listen(&dir, &hello, board, Heard::now()).expect("listen");
+        let endpoint = Endpoint {
+            path: dir.join(local::ENDPOINT_FILE),
+            state_dir: dir.clone(),
+        };
+        let stranger = || UnixStream::connect(&endpoint.path).expect("connect");
+        let mut strangers: Vec<_> = (0..STRANGERS_MAX).map(|_| stranger()).collect();
+        // Said goodbye to, not left waiting.
+        let mut turned_away = stranger();
+        let patience = Some(Duration::from_secs(2));
+        turned_away.set_read_timeout(patience).expect("timeout");
+        assert_eq!(turned_away.read(&mut [0]).expect("the end"), 0);
+        assert!(Line::open(&endpoint).is_err());
+
+        // Those who said it do not count, however long they stay.
+        strangers.pop();
+        let asked = Instant::now();
+        let opened = || loop {
+            match Line::open(&endpoint) {
+                Ok(line) => return line,
+                Err(away) => assert!(asked.elapsed() < OPEN_TIMEOUT, "{}", away.0),
+            }
+        };
+        let _open = [opened(), opened(), opened()];
+        drop(strangers);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The command waited its turn while this machine went to another board, where T1 is
+    /// another task.
+    #[test]
+    fn a_change_is_only_for_the_board_it_was_given_for() {
+        let dir = local::test_dir();
+        let mark = |board: &str| {
+            let id = EnvId::parse(board).expect("id");
+            let primary = Primary::new(id, board.into(), "box".into());
+            let marked = spool::mark_primary(&dir, &primary, None).expect("write");
+            assert!(matches!(marked, spool::Marked::Replacing(_)), "{marked:?}");
+            primary
+        };
+        let first = mark("mac-11111111");
+        let unmarked = spool::unmark_primary(&dir, &first, None).expect("write");
+        assert_eq!(unmarked, spool::Unmarked::Cleared);
+        let second = mark("mac-22222222");
+        let mut board = DomainState::new();
+        let origin = ProvenanceOrigin::Manual;
+        let task = board.create("another", None, TaskScope::Global, origin, None);
+        let blocked = board.set_status(task.expect("task"), HumanStatus::Blocked);
+        blocked.expect("block");
+        board.assign_numbers_for_persistence();
+        let document = crate::store::document_bytes(&board).expect("document");
+        let mirror = spool::Mirror {
+            link: second.link,
+            revision: 1,
+            applied_seq: 0,
+            at: None,
+            document: String::from_utf8(document).expect("utf-8"),
+        };
+        assert!(spool::set_mirror(&dir, &mirror).expect("write"));
+
+        let endpoint = Endpoint {
+            path: dir.join(local::ENDPOINT_FILE),
+            state_dir: dir.clone(),
+        };
+        let reply = |link| {
+            let args = ["tsk", "reply", "T1", "yes"].map(str::to_string).to_vec();
+            let Verdict::Write(write) = gate::check(&args) else {
+                panic!("a reply is a change");
+            };
+            let changing = Changing {
+                endpoint: &endpoint,
+                link,
+                verb: "reply",
+                write,
+                width: None,
+                board: "the board",
+            };
+            let output = changing.run(RelayedCommand {
+                args,
+                actor: "claude".into(),
+                roots: Vec::new(),
+                seen: None,
+            });
+            let spool = spool::read_spool(&dir).expect("read").expect("marked");
+            (
+                output.code,
+                output.stderr,
+                spool.outbox.undelivered().count(),
+            )
+        };
+        let (code, stderr, waiting) = reply(first.link);
+        assert_eq!((code, waiting), (1, 0), "{stderr}");
+        assert!(stderr.starts_with("tsk reply: stale-link: "), "{stderr}");
+        assert_eq!(reply(second.link), (0, String::new(), 1));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

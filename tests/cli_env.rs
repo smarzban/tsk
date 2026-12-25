@@ -206,7 +206,7 @@ pub(crate) mod over_ssh {
         TaskScope::Project { path: path.into() }
     }
 
-    fn dispatch(env: Option<EnvId>) -> Dispatch {
+    pub(crate) fn dispatch(env: Option<EnvId>) -> Dispatch {
         Dispatch {
             argv: vec!["claude".into()],
             worktree: "/srv/w/t1".into(),
