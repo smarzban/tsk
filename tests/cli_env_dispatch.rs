@@ -21,6 +21,7 @@ const AGENT: &str = r#"#!/bin/sh
   echo "cwd=$(pwd -P)"
 } >>"$HOME/agent-starts"
 printf '%s\n' "$@" >"$HOME/agent-args"
+if [ -e "$HOME/agent-does" ]; then . "$HOME/agent-does"; fi
 "#;
 
 /// `git` there: `$HOME/on-git`, when a test left one, runs before each call.
@@ -310,6 +311,30 @@ fn a_task_there_is_dispatched_answered_merged_and_cleaned_up_there() {
     let task = world.board_task(1);
     assert_eq!(task.status, HumanStatus::Done);
     assert!(task.dispatch.expect("kept").cleaned);
+}
+
+/// The launcher gives the agent's own `tsk` its way to the board, past a login shell that sets
+/// another store for it.
+#[test]
+fn an_agent_there_hands_its_task_back_to_the_board() {
+    let (world, _) = World::with_atlas_there();
+    world.on_login(
+        "box",
+        "[ -z \"$IN_PANE\" ] || export TSK_STATE_DIR=\"$HOME/other\"\n",
+    );
+    let hand_back = "tsk status 1 review --on you --done 'Opened it' >\"$HOME/handed\" 2>&1\n";
+    std::fs::write(world.there("home/agent-does"), hand_back).expect("script");
+    let _hub = world.hub();
+    world.add_there("Ship it");
+    world.ok(&["dispatch", "T1"]);
+    let handed = std::fs::read_to_string(world.there("home/handed")).expect("it ran");
+    // It is quicker than the launch it is part of, which then leaves its status alone.
+    let task = world.board_task(1);
+    assert_eq!(task.status, HumanStatus::Review, "{handed}");
+    assert!(task.dispatch.is_some());
+    let by = task.block.expect("a round").by;
+    assert_eq!(by, "pi", "{handed}");
+    assert!(!world.there("home/other").exists());
 }
 
 #[test]
@@ -747,4 +772,38 @@ fn the_board_sets_a_base_starts_and_cleans_up_a_task_there() {
     assert_eq!(world.board_task(1).status, HumanStatus::Done);
     assert!(!Path::new(&record.worktree).exists());
     assert!(world.branches_there() == ["release"], "merged, so it went");
+}
+
+/// With the machine off, `ctrl+d` only completes the task: its worktree and its record stay for
+/// later. Undone, it is cleaned up once the machine is back. No link was open before either.
+#[test]
+fn the_board_cleans_up_there_over_a_link_of_its_own() {
+    let (world, _) = World::with_atlas_there();
+    world.add_there("Quartz");
+    world.ok(&["dispatch", "T1"]);
+    let record = world.record(1);
+    world.off();
+    let mut board = world.open_board();
+    board.output_until("projects");
+    board.send(b"3");
+    board.output_until("PROJECT");
+    board.send(b"j\r");
+    board.output_until("Quartz");
+    board.send(b"\x04");
+    shown(&mut board, "it is done", || {
+        world.board_task(1).status == HumanStatus::Done
+    });
+    assert_eq!(world.record(1), record);
+    board.send(b"\x15");
+    shown(&mut board, "it is undone", || {
+        world.board_task(1).status == HumanStatus::Started
+    });
+    world.back();
+    // For a few seconds the machine is taken to be away still.
+    std::thread::sleep(Duration::from_secs(6));
+    board.send(b"\x04");
+    board.output_until("Merged into main");
+    board.send(b"y");
+    shown(&mut board, "it is cleaned up", || world.record(1).cleaned);
+    assert!(!Path::new(&record.worktree).exists());
 }

@@ -152,7 +152,7 @@ pub fn run_done(
     context: &InvocationContext,
 ) -> Result<(StatusResult, Vec<dispatch::Released>), StatusError> {
     let state_dir = context.state_dir(state_dir);
-    let (state_dir, mut host) = crate::cli::dispatch::system_host(Some(state_dir));
+    let (state_dir, mut host) = crate::cli::dispatch::system_host(Some(state_dir), context);
     let outcome = run_done_with_host(
         target,
         Some(state_dir),
@@ -293,7 +293,7 @@ pub fn run_started(
     context: &InvocationContext,
 ) -> Result<StartOutcome, StatusError> {
     let state_dir = context.state_dir(state_dir);
-    let (state_dir, mut host) = crate::cli::dispatch::system_host(Some(state_dir));
+    let (state_dir, mut host) = crate::cli::dispatch::system_host(Some(state_dir), context);
     let outcome = run_started_with_host(
         target,
         flags,
@@ -421,7 +421,7 @@ pub fn run_ready(
     context: &InvocationContext,
 ) -> Result<(StatusResult, Option<String>), StatusError> {
     let state_dir = context.state_dir(state_dir);
-    let (state_dir, mut host) = crate::cli::dispatch::system_host(Some(state_dir));
+    let (state_dir, mut host) = crate::cli::dispatch::system_host(Some(state_dir), context);
     run_ready_with_host(
         target,
         Some(state_dir),
@@ -527,7 +527,7 @@ pub fn run_many(
     context: &InvocationContext,
 ) -> Result<ManyStatus, (StatusError, TaskAddress)> {
     let state_dir = context.state_dir(state_dir);
-    let (state_dir, mut host) = crate::cli::dispatch::system_host(Some(state_dir));
+    let (state_dir, mut host) = crate::cli::dispatch::system_host(Some(state_dir), context);
     let outcome = run_many_with_host(
         targets,
         status,
@@ -738,7 +738,7 @@ pub fn run_started_reply(
     context: &InvocationContext,
 ) -> Result<(StatusResult, StartReply), StatusError> {
     let state_dir = context.state_dir(state_dir);
-    let (state_dir, mut host) = crate::cli::dispatch::system_host(Some(state_dir));
+    let (state_dir, mut host) = crate::cli::dispatch::system_host(Some(state_dir), context);
     run_started_reply_with_host(
         target,
         flags,

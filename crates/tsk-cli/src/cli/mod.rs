@@ -375,7 +375,8 @@ fn run_clean(args: Vec<String>, context: &InvocationContext) -> CliOutput {
     };
     share_fetch_window(&input.state_dir);
     let output = if input.merge {
-        let (state_dir, mut host) = dispatch::system_host(Some(context.state_dir(input.state_dir)));
+        let (state_dir, mut host) =
+            dispatch::system_host(Some(context.state_dir(input.state_dir)), context);
         let host_kind = context.host_kind();
         merge_done_clean_with_host(
             task,
@@ -591,7 +592,8 @@ fn run_status(args: Vec<String>, context: &InvocationContext) -> CliOutput {
     }
     if input.merge {
         share_fetch_window(&input.state_dir);
-        let (state_dir, mut host) = dispatch::system_host(Some(context.state_dir(input.state_dir)));
+        let (state_dir, mut host) =
+            dispatch::system_host(Some(context.state_dir(input.state_dir)), context);
         let host_kind = context.host_kind();
         // With `--json` the receipt is the one `tsk clean --merge --json` prints.
         let output = merge_done_clean_with_host(

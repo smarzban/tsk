@@ -102,7 +102,7 @@ pub fn run_send(
     context: &InvocationContext,
 ) -> Result<(ReplyResult, SendOutcome), ReplyError> {
     let state_dir = context.state_dir(state_dir);
-    let (state_dir, mut host) = crate::cli::dispatch::system_host(Some(state_dir));
+    let (state_dir, mut host) = crate::cli::dispatch::system_host(Some(state_dir), context);
     run_send_with_host(
         target,
         text,

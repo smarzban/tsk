@@ -20,7 +20,7 @@ use crate::cli_env::over_ssh::appears;
 use crate::cli_env::{add, text, World, WAIT};
 
 /// A hub on the board, stopped with the test.
-struct Hub {
+pub(crate) struct Hub {
     child: Child,
     lines: Receiver<String>,
 }
@@ -78,7 +78,7 @@ impl World {
     }
 
     /// Hold the links, up to the first one that opens.
-    fn hub(&self) -> Hub {
+    pub(crate) fn hub(&self) -> Hub {
         self.hub_with(&["env", "hub"])
     }
 
