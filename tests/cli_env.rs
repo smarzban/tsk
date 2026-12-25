@@ -3,14 +3,12 @@
 //! does what sshd does: hand the command line to a login shell on "the other machine".
 
 use std::path::PathBuf;
-use std::process::{Command, Output};
+use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use serde_json::{json, Value};
-use tsk_tui::domain::{
-    AgentHost, CleanupOutcome, Dispatch, DomainState, EnvId, ProvenanceOrigin, TaskScope,
-};
+use tsk_tui::domain::{DomainState, EnvId, ProvenanceOrigin, TaskScope};
 use tsk_tui::store::TaskStore;
 use tsk_tui::transport::{connect_command, CallError, ConnectError, Hello, RefuseAll};
 
@@ -30,7 +28,13 @@ impl World {
         ));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).expect("root");
-        Self(root.canonicalize().expect("root"))
+        // macOS reaches its temp directory through a link. Windows would get a `\\?\` path,
+        // which no process can start in.
+        Self(if cfg!(unix) {
+            root.canonicalize().expect("root")
+        } else {
+            root
+        })
     }
 
     /// The state directory of `machine`.
@@ -65,10 +69,6 @@ impl World {
             .locked_transition(|state| Ok(change(state)))
             .expect("save")
     }
-
-    fn load(&self, machine: &str) -> DomainState {
-        TaskStore::new(self.state(machine)).load().expect("load")
-    }
 }
 
 impl Drop for World {
@@ -81,34 +81,12 @@ fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
 
-fn project(path: &str) -> TaskScope {
-    TaskScope::Project { path: path.into() }
-}
-
 fn add(state: &mut DomainState, title: &str, scope: TaskScope) -> uuid::Uuid {
     let id = state
         .create(title, None, scope, ProvenanceOrigin::Manual, None)
         .expect("create");
     state.assign_numbers_for_persistence();
     id
-}
-
-fn dispatch(env: Option<EnvId>) -> Dispatch {
-    Dispatch {
-        argv: vec!["claude".into()],
-        worktree: "/srv/w/t1".into(),
-        branch: "tsk/t1".into(),
-        base: None,
-        base_ref: None,
-        base_commit: None,
-        base_remote: None,
-        host: AgentHost::Herdr,
-        session: "w1".into(),
-        at: SystemTime::now(),
-        cleaned: false,
-        env,
-        operation_id: None,
-    }
 }
 
 /// The server on every platform, spoken to over its own stdio with no ssh between.
@@ -193,9 +171,34 @@ fn usage_errors_change_nothing_and_exit_2() {
 #[cfg(unix)]
 mod over_ssh {
     use std::io::{BufRead, BufReader, Read};
-    use std::process::Stdio;
+    use std::process::{Output, Stdio};
+    use std::time::SystemTime;
+
+    use tsk_tui::domain::{AgentHost, CleanupOutcome, Dispatch};
 
     use super::*;
+
+    fn project(path: &str) -> TaskScope {
+        TaskScope::Project { path: path.into() }
+    }
+
+    fn dispatch(env: Option<EnvId>) -> Dispatch {
+        Dispatch {
+            argv: vec!["claude".into()],
+            worktree: "/srv/w/t1".into(),
+            branch: "tsk/t1".into(),
+            base: None,
+            base_ref: None,
+            base_commit: None,
+            base_remote: None,
+            host: AgentHost::Herdr,
+            session: "w1".into(),
+            at: SystemTime::now(),
+            cleaned: false,
+            env,
+            operation_id: None,
+        }
+    }
 
     impl World {
         /// A world whose `ssh <machine>` reaches a directory of that name, when it exists. `tsk`
@@ -228,6 +231,10 @@ exec /bin/sh -c "$*"
             );
             crate::stub::write_stub(&bin.join("ssh"), script, 0o755);
             world
+        }
+
+        fn load(&self, machine: &str) -> DomainState {
+            TaskStore::new(self.state(machine)).load().expect("load")
         }
 
         fn machine(&self, name: &str) {

@@ -269,6 +269,20 @@ verb_help_test!(
     ]
 );
 verb_help_test!(
+    env_help_has_reference_sections,
+    ["env", "--help"],
+    [
+        "usage:",
+        "Arguments",
+        "Actions",
+        "Options",
+        "Output",
+        "Examples:",
+        "Refusals (exit 1):",
+        "Exit:"
+    ]
+);
+verb_help_test!(
     setup_help_has_reference_sections,
     ["setup", "--help"],
     [
@@ -336,6 +350,7 @@ fn command_help_lines_have_no_trailing_whitespace() {
         &["archive", "--help"],
         &["unarchive", "--help"],
         &["project", "--help"],
+        &["env", "--help"],
         &["trash", "--help"],
         &["backup", "--help"],
         &["restore", "--help"],
@@ -374,6 +389,7 @@ fn help_fits_80_columns_and_examples_never_wrap() {
         "archive",
         "unarchive",
         "project",
+        "env",
         "trash",
         "backup",
         "restore",
@@ -428,6 +444,7 @@ fn every_command_help_purpose_is_a_capitalized_sentence() {
         &["archive", "--help"],
         &["unarchive", "--help"],
         &["project", "--help"],
+        &["env", "--help"],
         &["trash", "--help"],
         &["backup", "--help"],
         &["restore", "--help"],

@@ -210,7 +210,7 @@ fn workspace_versions_and_lock_entries_match_root_package() {
             dir.display()
         );
     }
-    assert_eq!(members.len(), 6, "expected 6 workspace crates");
+    assert_eq!(members.len(), 7, "expected 7 workspace crates");
 
     let lock_doc = fs::read_to_string(root.join("Cargo.lock"))
         .expect("Cargo.lock")
