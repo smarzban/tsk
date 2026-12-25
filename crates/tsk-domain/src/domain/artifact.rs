@@ -10,6 +10,7 @@ use std::time::SystemTime;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use super::env::{is_absolute_somewhere, is_windows_absolute};
 use super::task::record_event;
 use super::{
     DomainError, DomainState, EnvId, EventDetail, Task, TaskEvent, TaskEventKind, UndoEntry,
@@ -317,14 +318,48 @@ pub fn validate_label(input: Option<&str>) -> Result<Option<String>, ArtifactErr
 pub struct ArtifactDraft {
     target: String,
     label: Option<String>,
+    /// The environment whose disk holds the file. Never set for a URL.
+    env: Option<EnvId>,
 }
 
 impl ArtifactDraft {
     pub fn from_input(target: &str, label: Option<&str>) -> Result<Self, ArtifactError> {
+        Self::on(None, target, label)
+    }
+
+    /// A draft for a reference given on `env`: a path is one of that machine's, absolute by the
+    /// rules of whatever it runs. `None` is this machine.
+    pub fn on(
+        env: Option<&EnvId>,
+        target: &str,
+        label: Option<&str>,
+    ) -> Result<Self, ArtifactError> {
+        let Some(env) = env.filter(|_| !is_http_url(target.trim())) else {
+            return Ok(Self {
+                target: validate_target(target)?,
+                label: validate_label(label)?,
+                env: None,
+            });
+        };
+        if target.chars().any(char::is_control) {
+            return Err(ArtifactError::Invalid);
+        }
+        let target = target.trim();
+        check_text(target, ArtifactError::Invalid, ArtifactError::TooLong)?;
+        let windows = is_windows_absolute(target);
+        if !is_absolute_somewhere(target) || is_network_path_on(target, windows) {
+            return Err(ArtifactError::Invalid);
+        }
         Ok(Self {
-            target: validate_target(target)?,
+            target: target.to_string(),
             label: validate_label(label)?,
+            env: Some(env.clone()),
         })
+    }
+
+    /// The machine a path is on, `None` for this one and for a URL.
+    pub fn env(&self) -> Option<&EnvId> {
+        self.env.as_ref()
     }
 
     /// The trimmed target.
@@ -359,7 +394,7 @@ pub(super) fn attach(
         let existing = task
             .artifacts
             .iter_mut()
-            .find(|artifact| artifact.refers_to(&draft.target, None));
+            .find(|artifact| artifact.refers_to(&draft.target, draft.env()));
         let (kind, detail) = match existing {
             Some(existing) => {
                 if draft.label.is_none() || existing.label == draft.label {
@@ -375,7 +410,7 @@ pub(super) fn attach(
                     by: by.to_string(),
                     round,
                     at,
-                    env: None,
+                    env: draft.env.clone(),
                 };
                 let detail = artifact_detail(&artifact);
                 task.artifacts.push(artifact);
@@ -415,6 +450,17 @@ impl DomainState {
         by: &str,
     ) -> Result<bool, DomainError> {
         let draft = ArtifactDraft::from_input(target, label).map_err(DomainError::Artifact)?;
+        self.add_artifact_draft(id, draft, round, by)
+    }
+
+    /// [`Self::add_artifact`], for a draft that is checked already.
+    pub fn add_artifact_draft(
+        &mut self,
+        id: Uuid,
+        draft: ArtifactDraft,
+        round: u32,
+        by: &str,
+    ) -> Result<bool, DomainError> {
         self.check_takes_artifacts(id)?;
         let previous = self.task_mut(id)?.artifacts.clone();
         if self.attach_as_one_change(id, &[draft], round, by)? == 0 {
@@ -1128,6 +1174,36 @@ mod tests {
         };
         assert_eq!(validate_target(local).as_deref(), Ok(local));
         assert_eq!(validate_target(share), Err(ArtifactError::Invalid));
+    }
+
+    #[test]
+    fn a_path_given_on_another_machine_is_that_machines_by_its_own_rules() {
+        let there = EnvId::parse("linux").expect("id");
+        let mut state = DomainState::new();
+        let id = sample(&mut state);
+        for target in ["/srv/shot.png", r"C:\work\shot.png", PR] {
+            let draft = ArtifactDraft::on(Some(&there), target, None).expect(target);
+            assert_eq!(draft.env().is_some(), target != PR, "{target}");
+            assert_eq!(state.add_artifact_draft(id, draft, 0, "claude"), Ok(true));
+        }
+        let again = ArtifactDraft::on(Some(&there), "/srv/shot.png", None).expect("draft");
+        assert_eq!(state.add_artifact_draft(id, again, 0, "claude"), Ok(false));
+        let artifacts = &state.get(id).expect("task").artifacts;
+        let envs: Vec<_> = artifacts.iter().map(|one| one.env.clone()).collect();
+        assert_eq!(envs, [Some(there.clone()), Some(there.clone()), None]);
+        for target in [
+            "shot.png",
+            "~/shot.png",
+            "//server/a",
+            r"\\server\a",
+            "/a\nb",
+        ] {
+            assert_eq!(
+                ArtifactDraft::on(Some(&there), target, None),
+                Err(ArtifactError::Invalid),
+                "{target}"
+            );
+        }
     }
 
     #[test]

@@ -21,7 +21,7 @@ pub use artifact::{
 pub use block::*;
 pub use due::*;
 pub(crate) use env::{is_absolute_somewhere, is_windows_absolute};
-pub use env::{EnvId, EnvRecord, InvalidEnvId};
+pub use env::{Admission, EnvId, EnvRecord, InvalidEnvId, OperationId};
 pub use events::*;
 pub use import::ImportedTask;
 pub use index::DomainIndex;

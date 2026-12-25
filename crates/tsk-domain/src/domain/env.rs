@@ -2,6 +2,7 @@
 //! project has on each.
 
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
 /// The longest environment id, in bytes.
 const ENV_ID_MAX: usize = 64;
@@ -77,6 +78,30 @@ pub struct EnvRecord {
     pub name: String,
     /// The last change from this environment the board has applied; 0 before the first.
     pub applied_seq: u64,
+    /// The link `applied_seq` counts in, as the other machine's marker names it. `None` for a
+    /// link made before the board kept it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<Uuid>,
+}
+
+/// One change another environment made, by its place in that machine's outbox.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OperationId {
+    pub env: EnvId,
+    /// The link it was made under. A change from an earlier link never applies.
+    pub link: Uuid,
+    pub seq: u64,
+}
+
+/// Whether the board takes a change from another environment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Admission {
+    /// Not seen before. It counts as applied from now on.
+    New,
+    /// This one, or a later one, was applied already.
+    Applied,
+    /// Made under a link that is not the current one.
+    OtherLink,
 }
 
 /// Whether `path` is absolute on the machine that has it, whatever that machine runs:
