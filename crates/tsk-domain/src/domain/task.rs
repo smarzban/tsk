@@ -4161,6 +4161,30 @@ mod tests {
         assert_eq!(state.get(id).unwrap().env, None);
         assert_eq!(last(&state), (TaskEventKind::EnvSet, None));
         assert_eq!(state.undo_len(), 0);
+
+        // Where a launch ran is the record's own, on the trail and whatever the task says.
+        let record = Dispatch {
+            argv: vec!["claude".into()],
+            worktree: "/srv/w/t1".into(),
+            branch: "tsk/t1".into(),
+            base: None,
+            base_ref: None,
+            base_commit: None,
+            base_remote: None,
+            host: AgentHost::Herdr,
+            session: "w1".into(),
+            at: SystemTime::now(),
+            cleaned: false,
+            env: Some(env("linux")),
+            operation_id: Some(Uuid::new_v4()),
+        };
+        state.record_dispatch(id, record.clone()).expect("dispatch");
+        assert_eq!(
+            last(&state),
+            (TaskEventKind::Dispatched, record.env.clone())
+        );
+        let task = state.get(id).unwrap();
+        assert_eq!((&task.env, &task.dispatch), (&None, &Some(record)));
     }
 
     #[test]
