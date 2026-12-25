@@ -11,14 +11,18 @@ use serde_json::{json, Value};
 
 use super::record::elsewhere;
 use crate::dispatch::exec::{Connector, EnvironmentExecutor, ExecServer, LinkError, Linked};
-use crate::dispatch::exec::{ExecutionRouter, FoundLaunch, LaunchQuery, ServedMachine, METHODS};
+use crate::dispatch::exec::{ExecutionRouter, ServedMachine, METHODS};
+#[cfg(unix)]
+use crate::dispatch::exec::{FoundLaunch, LaunchQuery};
 use crate::dispatch::{
     ask_after_agent, AgentCheck, ClosingMessage, Delivery, DispatchHost, HostKind, ReplyJob,
     RootPaneError, StartRoute, SystemDispatchHost,
 };
 use crate::domain::{AgentHost, Dispatch, DomainState, EnvId, ProvenanceOrigin, Task, TaskScope};
 use crate::environments::{set_primary, Primary};
-use crate::transport::{connect, CallError, Handler, Hello, Peer, RefuseAll, RpcError, Streams};
+#[cfg(unix)]
+use crate::transport::CallError;
+use crate::transport::{connect, Handler, Hello, Peer, RefuseAll, RpcError, Streams};
 use crate::worker_hub::{WorkerEvent, WorkerHub};
 
 const WAIT: Duration = Duration::from_secs(20);
