@@ -181,10 +181,15 @@ fn the_board_shows_what_its_hub_is_connected_to() {
         .status();
     assert!(ended.expect("kill").success());
     board.output_until("offline");
-    assert!(board.shown().contains("0/1 connected"));
+    // The rest of that frame may still be on its way.
+    eventually("no link is counted", || {
+        board.shown().contains("0/1 connected")
+    });
     std::fs::remove_file(&off).expect("on");
     board.output_until("1/1 connected");
-    assert!(!board.shown().contains("offline"));
+    eventually("nothing is offline any more", || {
+        !board.shown().contains("offline")
+    });
 
     let status = world.state("board").join("env-hub-status.json");
     hub.stop();

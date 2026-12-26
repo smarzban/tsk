@@ -1550,9 +1550,13 @@ impl DomainState {
         let TaskScope::Project { path } = scope else {
             return TargetEnv::Local;
         };
+        // Where else a project of this machine is says nothing about where its tasks run, and
+        // comparing its path would ask the disk.
+        let remote = crate::scope::is_remote_project_key(path);
         let record = self
             .placed_projects()
             .into_iter()
+            .filter(|(_, record)| remote || record.default_env.is_some())
             .find(|(key, _)| paths_equivalent(key, path))
             .map(|(_, record)| record);
         Self::project_target(path, record)
