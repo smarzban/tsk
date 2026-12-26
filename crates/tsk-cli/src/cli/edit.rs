@@ -415,7 +415,7 @@ fn resolve_env(
         Some(None) => Ok(Some(None)),
         Some(Some(word)) => common::find_environment(state, word)
             .map(|env| Some(Some(env)))
-            .ok_or_else(|| EditError::UnknownEnvironment(common::unknown_environment(word))),
+            .map_err(EditError::UnknownEnvironment),
     }
 }
 

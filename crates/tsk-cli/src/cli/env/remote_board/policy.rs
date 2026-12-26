@@ -13,8 +13,8 @@ use uuid::Uuid;
 use crate::cli::env::relay::relayed_actor;
 use crate::domain::{
     normalize_project_title, normalize_thread, parse_due, Block, BlockKind, ChangeSet, DomainState,
-    EnvId, HumanStatus, ProjectChange, Reply, Task, TaskScope, UndoEntry, BLOCK_TEXT_MAX, OWNER,
-    STORE_FORMAT_VERSION, UNDO_CAP,
+    EnvId, HumanStatus, ProjectChange, Reply, TargetEnv, Task, TaskScope, UndoEntry,
+    BLOCK_TEXT_MAX, OWNER, STORE_FORMAT_VERSION, UNDO_CAP,
 };
 use crate::git_base::is_valid_branch_ref;
 use crate::scope::parse_remote_project_key;
@@ -58,9 +58,13 @@ pub(super) fn admit(
         return Err("the two machines run different versions of tsk; update the older one".into());
     }
     let mut finished = HashSet::new();
+    let mut seen_ids = HashSet::new();
     for mut task in std::mem::take(&mut changes.tasks) {
-        let stored = board.get(task.id);
         let label = label(&task);
+        if !seen_ids.insert(task.id) {
+            return Err(format!("{label} appears more than once in one save"));
+        }
+        let stored = board.get(task.id);
         match stored {
             Some(stored) if stored.revision == task.revision => continue,
             Some(stored) if task.merge_base_revision != Some(stored.revision) => {
@@ -204,7 +208,11 @@ fn check(
             &|leaf| matches!(leaf, UndoEntry::SetEnv { id: of, previous, .. } if of == id && previous == env),
         )
     };
-    if stored.and_then(|stored| stored.env.as_ref()) != env.as_ref() && !env_undone() {
+    let has_active_dispatch =
+        stored.is_some_and(|stored| stored.dispatch.as_ref().is_some_and(|run| !run.cleaned));
+    if stored.and_then(|stored| stored.env.as_ref()) != env.as_ref()
+        && (has_active_dispatch || !env_undone())
+    {
         return only_here("the machine a task runs on");
     }
     let artifacts_undone = || {
@@ -541,6 +549,41 @@ fn put_back(task: &mut Task, leaf: &UndoEntry) {
     }
 }
 
+const ARMED_REFUSAL: &str =
+    "a ready task whose agent starts by itself is set up only on the board's own machine";
+
+/// Whether `task` on `board` is armed to launch an agent automatically on another machine than
+/// `env`.
+fn is_armed_elsewhere(board: &DomainState, task: &Task, env: &EnvId) -> bool {
+    task.status == HumanStatus::Ready
+        && !task.after.is_empty()
+        && task.agent_assignee().is_some()
+        && task.dispatch.is_none()
+        && !matches!(board.resolve_target_env(task), TargetEnv::Remote(on) if on == *env)
+}
+
+/// Whether `stored` and `task` carry identical launch-facing content: every field that decides
+/// whether, where, or with what prompt an auto-launched agent runs.
+fn same_launch_inputs(stored: &Task, task: &Task) -> bool {
+    (stored.status, &stored.after, &stored.assignee, &stored.base)
+        == (task.status, &task.after, &task.assignee, &task.base)
+        && (&stored.title, &stored.notes, &stored.steps, &stored.scope)
+            == (&task.title, &task.notes, &task.steps, &task.scope)
+        && (
+            stored.assignee_kind,
+            &stored.env,
+            &stored.artifacts,
+            &stored.block,
+            &stored.past_blocks,
+        ) == (
+            task.assignee_kind,
+            &task.env,
+            &task.artifacts,
+            &task.block,
+            &task.past_blocks,
+        )
+}
+
 /// A ready task of an agent that waits on others launches by itself once they are done, whoever
 /// finishes them. On any machine but the sender's own, that agent would be given words that
 /// nobody there read, so a linked machine neither makes such a task nor changes what one says.
@@ -553,23 +596,34 @@ fn check_launch(
     let Sender::Linked { env, .. } = sender else {
         return Ok(());
     };
-    let launches = task.status == HumanStatus::Ready
-        && !task.after.is_empty()
-        && task.agent_assignee().is_some()
-        && task.dispatch.is_none()
-        && board.env_of(task).as_ref() != Some(*env);
-    let same = |stored: &Task| {
-        (stored.status, &stored.after, &stored.assignee, &stored.base)
-            == (task.status, &task.after, &task.assignee, &task.base)
-            && (&stored.title, &stored.notes, &stored.steps, &stored.scope)
-                == (&task.title, &task.notes, &task.steps, &task.scope)
-            && (stored.assignee_kind, &stored.artifacts) == (task.assignee_kind, &task.artifacts)
-    };
-    if launches && !stored.is_some_and(same) {
-        return Err(
-            "a ready task whose agent starts by itself is set up only on the board's own machine"
-                .into(),
-        );
+    if is_armed_elsewhere(board, task, env)
+        && !stored.is_some_and(|stored| same_launch_inputs(stored, task))
+    {
+        return Err(ARMED_REFUSAL.into());
+    }
+    Ok(())
+}
+
+/// Refuse any relayed CLI change from `env` that touches a task armed to launch on another
+/// machine, or leaves one armed with changed launch inputs.
+pub(crate) fn check_relayed_armed(
+    before: &DomainState,
+    after: &DomainState,
+    env: &EnvId,
+) -> Result<(), String> {
+    for task in after.tasks() {
+        let stored = before.get(task.id);
+        if stored == Some(task.as_ref()) {
+            continue;
+        }
+        if stored.is_some_and(|stored| is_armed_elsewhere(before, stored, env)) {
+            return Err(ARMED_REFUSAL.into());
+        }
+        if is_armed_elsewhere(after, task, env)
+            && !stored.is_some_and(|stored| same_launch_inputs(stored, task))
+        {
+            return Err(ARMED_REFUSAL.into());
+        }
     }
     Ok(())
 }

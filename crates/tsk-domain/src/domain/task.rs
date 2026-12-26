@@ -1600,18 +1600,21 @@ impl DomainState {
 
     /// The registered environment `word` names: by its name, in any case, or by its id.
     pub fn find_environment(&self, word: &str) -> Result<EnvId, EnvironmentWordError> {
-        let mut named = self
+        let mut matches: BTreeSet<EnvId> = self
             .environments
             .iter()
             .filter(|(_, record)| record.name.eq_ignore_ascii_case(word))
-            .map(|(id, _)| id);
-        match (named.next(), named.next()) {
-            (Some(id), None) => Ok(id.clone()),
-            (Some(_), Some(_)) => Err(EnvironmentWordError::Ambiguous),
-            _ => EnvId::parse(word)
-                .ok()
-                .filter(|id| self.environments.contains_key(id))
-                .ok_or(EnvironmentWordError::Unknown),
+            .map(|(id, _)| id.clone())
+            .collect();
+        if let Ok(id) = EnvId::parse(word) {
+            if self.environments.contains_key(&id) {
+                matches.insert(id);
+            }
+        }
+        match matches.len() {
+            0 => Err(EnvironmentWordError::Unknown),
+            1 => Ok(matches.into_iter().next().expect("one match")),
+            _ => Err(EnvironmentWordError::Ambiguous),
         }
     }
 
@@ -1673,11 +1676,7 @@ impl DomainState {
     /// the board is in it, and it has nothing to undo.
     pub fn mirror_for(&self, env: &EnvId) -> DomainState {
         let live = |task: &Task| !task.soft_deleted && !task.is_notice();
-        let there = |task: &Task| {
-            let dispatch = task.dispatch.as_ref().filter(|run| !run.cleaned);
-            self.env_of(task).as_ref() == Some(env)
-                || dispatch.is_some_and(|run| run.env.as_ref() == Some(env))
-        };
+        let there = |task: &Task| matches!(self.resolve_target_env(task), TargetEnv::Remote(on) if &on == env);
         let mut wanted: Vec<&Task> = self
             .tasks
             .iter()
@@ -4862,6 +4861,81 @@ mod tests {
         let ambiguous = Err(EnvironmentWordError::Ambiguous);
         assert_eq!(state.find_environment("devbox"), ambiguous);
         assert_eq!(state.find_environment("win-2"), Ok(win));
+
+        // A machine named after another machine's stable id cannot silently shadow that id.
+        let mut shadowed = DomainState::new();
+        let (gpu, other) = (env("gpu-12345678"), env("other-99999999"));
+        shadowed.register_environment(&gpu, "gpu").expect("gpu");
+        shadowed
+            .register_environment(&other, "gpu-12345678")
+            .expect("shadow");
+        assert_eq!(shadowed.find_environment("gpu-12345678"), ambiguous);
+        assert_eq!(shadowed.find_environment("other-99999999"), Ok(other));
+    }
+
+    #[test]
+    fn mirror_follows_resolved_target_and_skips_ambiguous_tasks() {
+        let mut state = DomainState::new();
+        let (box_env, gpu) = (env("box-1"), env("gpu-2"));
+        state.register_environment(&box_env, "box").expect("box");
+        state.register_environment(&gpu, "gpu").expect("gpu");
+
+        // Task with an active remote dispatch on `box` after its own `env` was cleared.
+        let dispatched = state
+            .create(
+                "running on box",
+                None,
+                TaskScope::Project {
+                    path: "/w/app".into(),
+                },
+                ProvenanceOrigin::Manual,
+                None,
+            )
+            .expect("task");
+        state
+            .record_dispatch(
+                dispatched,
+                Dispatch {
+                    argv: vec!["claude".into()],
+                    worktree: "/wt".into(),
+                    branch: "tsk/t1".into(),
+                    base: None,
+                    base_ref: None,
+                    base_commit: None,
+                    base_remote: None,
+                    host: AgentHost::Herdr,
+                    session: "w1".into(),
+                    at: SystemTime::now(),
+                    cleaned: false,
+                    env: Some(box_env.clone()),
+                    operation_id: None,
+                },
+            )
+            .expect("dispatch");
+
+        // Ambiguous remote project present on both `gpu` and `box` without a default.
+        let key = "tsk-env://gpu-2/mnt/train";
+        state
+            .register_checkout(key, &box_env, "/srv/train")
+            .expect("checkout");
+        let ambiguous = state
+            .create(
+                "ambiguous train",
+                None,
+                TaskScope::Project { path: key.into() },
+                ProvenanceOrigin::Manual,
+                None,
+            )
+            .expect("task");
+        state.assign_numbers_for_persistence();
+
+        let box_mirror = state.mirror_for(&box_env);
+        assert!(box_mirror.get(dispatched).is_some());
+        assert!(box_mirror.get(ambiguous).is_none());
+
+        let gpu_mirror = state.mirror_for(&gpu);
+        assert!(gpu_mirror.get(dispatched).is_none());
+        assert!(gpu_mirror.get(ambiguous).is_none());
     }
 
     #[test]

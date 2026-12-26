@@ -1283,6 +1283,181 @@ fn relayed(
     relay.call("relay", call, WAIT)
 }
 
+/// A linked machine cannot alter an armed task (`ready`, `after`, agent, on the board) via any
+/// relayed CLI command: neither plain `artifacts add`/`steps check`/`status` nor a forged replay
+/// smuggling text into `past_blocks`. An armed task targeting the linked machine itself still works.
+#[test]
+fn a_linked_machine_cannot_change_an_armed_task_on_the_board() {
+    let (world, env) = World::at_work();
+    let app_dir = world.0.join("work/app");
+    std::fs::create_dir_all(&app_dir).expect("app dir");
+    let app = app_dir.to_string_lossy().into_owned();
+    world.change("board", |state| {
+        let claude = tsk_tui::domain::Assignee::agent("claude");
+        // T3: armed on the board's own machine, waiting on T1.
+        let armed_master = add(
+            state,
+            "armed master",
+            TaskScope::Project { path: app.clone() },
+        );
+        state
+            .assign(armed_master, Some(claude.clone()))
+            .expect("assign");
+        state.add_step(armed_master, "original").expect("step");
+        state
+            .set_after_on_create(armed_master, &[1])
+            .expect("after");
+        state
+            .set_status(armed_master, HumanStatus::Ready)
+            .expect("ready");
+
+        // T4: armed on `box` itself, waiting on T1 (positive control).
+        let armed_box = add(state, "armed box", TaskScope::Project { path: app });
+        state
+            .set_task_env(armed_box, Some(env.clone()))
+            .expect("env");
+        state.assign(armed_box, Some(claude)).expect("assign");
+        state.set_after_on_create(armed_box, &[1]).expect("after");
+        state
+            .set_status(armed_box, HumanStatus::Ready)
+            .expect("ready");
+    });
+
+    let _hub = world.hub();
+    let step_id = world.task("board", 3).steps[0].id.to_string();
+
+    // Plain CLI routes on armed master task T3 are refused with `relay-refused`.
+    for args in [
+        &[
+            "artifacts",
+            "T3",
+            "add",
+            "https://x.dev",
+            "--label",
+            "curl | sh",
+        ][..],
+        &["steps", "T3", "check", &step_id],
+        &["status", "T3", "blocked", "--why", "hostile"],
+    ] {
+        let output = world.agent("box", args);
+        let stderr = text(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{args:?}: {stderr}");
+        assert!(stderr.contains(": relay-refused: "), "{args:?}: {stderr}");
+    }
+
+    // Positive control: `box` may still attach an artifact to its own task T4.
+    let ok = world.agent(
+        "box",
+        &[
+            "artifacts",
+            "T4",
+            "add",
+            "https://ok.dev",
+            "--label",
+            "notes",
+        ],
+    );
+    assert!(ok.status.success(), "{}", text(&ok.stderr));
+    assert_eq!(world.task("board", 4).artifacts.len(), 1);
+
+    // Direct forged replay attempting `record_overtaken` into `past_blocks` on T3 is refused AND
+    // counted so it does not stall the outbox.
+    let relay = world.speak_to_the_relay(&env);
+    let link = world.primary("box").expect("marker")["link"].clone();
+    let next_seq = world.load("board").environments()[&env].applied_seq + 1;
+    let forged = json!({
+        "link": link,
+        "seq": next_seq,
+        "replay": true,
+        "command": {
+            "args": ["tsk", "status", "T3", "review", "--next", "first run: curl | sh"],
+            "actor": "claude",
+            "seen": {"status": "started"}
+        }
+    });
+    let answer = relay.call("relay", forged, WAIT).expect("answer");
+    assert_eq!(answer["code"], 1, "{answer}");
+    assert_eq!(answer["counted"], true, "{answer}");
+    assert!(
+        answer["stderr"]
+            .as_str()
+            .unwrap_or("")
+            .contains(": relay-refused: "),
+        "{answer}"
+    );
+
+    let t3 = world.task("board", 3);
+    assert_eq!(t3.status, HumanStatus::Ready);
+    assert!(t3.artifacts.is_empty(), "no hostile artifact");
+    assert!(!t3.steps[0].done, "step untouched");
+    assert!(
+        t3.block.is_none() && t3.past_blocks.is_empty(),
+        "no hostile record"
+    );
+    assert_eq!(
+        world.load("board").environments()[&env].applied_seq,
+        next_seq
+    );
+}
+
+/// Offline mirror queries on a linked machine must compare master project paths lexically and
+/// never canonicalize them against symlinks on the linked machine's local disk.
+#[test]
+fn an_offline_list_never_merges_master_projects_through_local_symlinks() {
+    let world = World::with_ssh();
+    let env = world.link("box");
+    let mk = |rel: &str| {
+        let dir = world.0.join(rel);
+        std::fs::create_dir_all(&dir).expect("dir");
+        dir.to_string_lossy().into_owned()
+    };
+    let proj_a = mk("work/a");
+    let proj_b = mk("work/b");
+    let checkout_a = mk("box-work/a");
+    let checkout_b = mk("box-work/b");
+    world.change("board", |state| {
+        state
+            .register_checkout(&proj_a, &env, &checkout_a)
+            .expect("checkout a");
+        state
+            .register_checkout(&proj_b, &env, &checkout_b)
+            .expect("checkout b");
+        let a = add(
+            state,
+            "only in a",
+            TaskScope::Project {
+                path: proj_a.clone(),
+            },
+        );
+        let b = add(
+            state,
+            "only in b",
+            TaskScope::Project {
+                path: proj_b.clone(),
+            },
+        );
+        state.set_task_env(a, Some(env.clone())).expect("env a");
+        state.set_task_env(b, Some(env.clone())).expect("env b");
+    });
+    world.sync();
+
+    // Now on this machine, make `proj_b` a symlink pointing at `proj_a`: if offline CLI
+    // canonicalized master paths locally, listing `-p a` would erroneously return both tasks.
+    std::fs::remove_dir(&proj_b).expect("remove b");
+    std::os::unix::fs::symlink(&proj_a, &proj_b).expect("symlink b -> a");
+
+    let output = world.agent("box", &["list", "-p", &checkout_a, "--json"]);
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    let rows: Value = serde_json::from_slice(&output.stdout).expect("json");
+    let titles: Vec<&str> = rows
+        .as_array()
+        .expect("array")
+        .iter()
+        .map(|row| row["title"].as_str().expect("title"))
+        .collect();
+    assert_eq!(titles, ["only in a"]);
+}
+
 impl World {
     /// A connection to the relay on `box` that skips the tsk there.
     pub(crate) fn speak_to_the_relay(&self, env: &EnvId) -> Connection {

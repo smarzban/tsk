@@ -255,7 +255,7 @@ pub fn run(input: FlagAdd, context: &InvocationContext) -> Result<FlagAddResult,
             adopt_stored_identity(&mut snapshot, &domain);
             let env = env
                 .as_deref()
-                .and_then(|word| common::find_environment(&domain, word));
+                .and_then(|word| common::find_environment(&domain, word).ok());
             if let Ok(scope) = resolve_flag_scope(project.as_deref(), global, &domain, &snapshot) {
                 bases.prepare(&domain, &scope, env.as_ref(), base);
             }
@@ -284,9 +284,8 @@ pub fn run(input: FlagAdd, context: &InvocationContext) -> Result<FlagAddResult,
             }
             let env = match env.as_deref() {
                 Some(word) => match common::find_environment(domain, word) {
-                    Some(env) => Some(env),
-                    None => {
-                        let reason = common::unknown_environment(word);
+                    Ok(env) => Some(env),
+                    Err(reason) => {
                         return Ok((Err(AddError::UnknownEnvironment(reason)), false));
                     }
                 },

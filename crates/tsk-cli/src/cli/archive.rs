@@ -290,10 +290,12 @@ fn checkout_transition(
     context
         .store(state_dir)
         .locked_transition_if_changed(|domain| {
-            let Some(id) = common::find_environment(domain, env) else {
-                let reason = common::unknown_environment(env);
-                let refused = ProjectCheckoutError::refused("unknown-environment", reason);
-                return Ok((Err(refused), false));
+            let id = match common::find_environment(domain, env) {
+                Ok(id) => id,
+                Err(reason) => {
+                    let refused = ProjectCheckoutError::refused("unknown-environment", reason);
+                    return Ok((Err(refused), false));
+                }
             };
             Ok(match change(domain, &id) {
                 Ok((project, changed)) => (

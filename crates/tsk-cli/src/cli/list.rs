@@ -9,7 +9,8 @@ use crate::cli::context::InvocationContext;
 use crate::cli::parser::{parse_task_address, TaskAddress};
 use crate::cli::{args, common};
 use crate::domain::{
-    normalize_thread, thread_refusal_message, DomainState, EnvId, HumanStatus, TaskScope,
+    normalize_thread, thread_refusal_message, DomainState, EnvId, EnvironmentWordError,
+    HumanStatus, TargetEnv, TaskScope,
 };
 use crate::queue::{arrange_rows, GroupBy, SortBy, ThreadFilter};
 use crate::scope::{ArchivedProjects, PathIdentityCache, ProjectNames};
@@ -1204,21 +1205,29 @@ fn listing(
 }
 
 /// The environment `--env` filters by. One that was unlinked is still found by its id while a
-/// task runs on it, by its own setting or its project's.
+/// task runs on it, by its own setting, its project's, or its active dispatch.
 fn listed_environment(domain: &DomainState, word: &str) -> Result<EnvId, ListError> {
-    common::find_environment(domain, word)
-        .or_else(|| {
-            let id = EnvId::parse(word).ok()?;
-            let mut tasks = domain.tasks().iter();
-            tasks
-                .any(|task| runs_on(domain, task, Some(&id)))
-                .then_some(id)
-        })
-        .ok_or_else(|| ListError::UnknownEnvironment(common::unknown_environment(word)))
+    match domain.find_environment(word) {
+        Ok(env) => Ok(env),
+        Err(EnvironmentWordError::Ambiguous) => Err(ListError::UnknownEnvironment(
+            common::ambiguous_environment(word),
+        )),
+        Err(EnvironmentWordError::Unknown) => EnvId::parse(word)
+            .ok()
+            .filter(|id| {
+                domain
+                    .tasks()
+                    .iter()
+                    .any(|task| runs_on(domain, task, Some(id)))
+            })
+            .ok_or_else(|| ListError::UnknownEnvironment(common::unknown_environment(word))),
+    }
 }
 
 fn runs_on(domain: &DomainState, task: &crate::domain::Task, env: Option<&EnvId>) -> bool {
-    env.is_none_or(|env| domain.env_of(task).as_ref() == Some(env))
+    env.is_none_or(
+        |env| matches!(domain.resolve_target_env(task), TargetEnv::Remote(on) if &on == env),
+    )
 }
 
 /// Keep `limit` rows after skipping `offset`, in listed order.

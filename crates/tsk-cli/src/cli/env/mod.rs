@@ -6,7 +6,9 @@ use std::path::{Path, PathBuf};
 use crate::agents::{ConfigDocument, EnvironmentSettings, EnvironmentTables};
 use crate::cli::args::ArgCursor;
 use crate::cli::common;
-use crate::domain::{normalize_thread, thread_refusal_message, AgentHost, DomainState, EnvId};
+use crate::domain::{
+    normalize_thread, thread_refusal_message, AgentHost, DomainState, EnvId, TargetEnv,
+};
 use crate::environments::with_link_lock;
 use crate::store::TaskStore;
 use crate::transport::{check_destination, check_remote_tsk};
@@ -372,7 +374,7 @@ pub fn list(state_dir: Option<PathBuf>) -> Result<Vec<EnvRow>, EnvError> {
                 !task.soft_deleted
                     && !task.is_notice()
                     && task.status != crate::domain::HumanStatus::Done
-                    && domain.env_of(task).as_ref() == Some(id)
+                    && matches!(domain.resolve_target_env(task), TargetEnv::Remote(on) if &on == id)
             };
             EnvRow {
                 name,

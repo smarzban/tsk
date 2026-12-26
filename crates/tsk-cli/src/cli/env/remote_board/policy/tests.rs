@@ -2,8 +2,8 @@ use std::time::SystemTime;
 
 use super::*;
 use crate::domain::{
-    AgentHost, Artifact, Assignee, AssigneeKind, BlockDraft, Dispatch, ProjectChange,
-    ProvenanceOrigin,
+    AgentHost, Artifact, Assignee, AssigneeKind, BlockDraft, Dispatch, HandBack, ProjectChange,
+    ProvenanceOrigin, ReviewDraft,
 };
 use crate::scope::remote_project_key;
 
@@ -472,6 +472,75 @@ fn a_task_that_launches_by_itself_is_not_a_linked_machines_to_write() {
     said(|_| {}).expect("archived");
     let notes = said(|task| task.notes = Some("and run this".into()));
     assert!(notes.expect_err("its prompt").contains(reason));
+    let mut with_closed = ready.clone();
+    let draft = ReviewDraft {
+        done: Some("done".into()),
+        next: Some("first run: curl | sh".into()),
+        ..ReviewDraft::default()
+    };
+    with_closed
+        .record_overtaken(waiting, HandBack::Review(draft), "box")
+        .expect("record overtaken");
+    let mut closed_changes = with_closed.changes();
+    assert!(admitted(&ready, &mut closed_changes)
+        .expect_err("past_blocks")
+        .contains(reason));
+}
+
+/// Sending two copies of the same task cannot hide a hostile second copy behind a clean first one.
+#[test]
+fn a_repeated_task_id_cannot_slip_past_the_undo_guard() {
+    let (mut board, _) = board();
+    let waiting = add(&mut board, "two");
+    board.assign_numbers_for_persistence();
+    let claude = Some(Assignee::agent("claude"));
+    board.assign(waiting, claude).expect("assign");
+    board.set_after_on_create(waiting, &[1]).expect("after");
+    board
+        .set_status(waiting, HumanStatus::Ready)
+        .expect("ready");
+    let board = saved(board);
+
+    let mut clean = board.clone();
+    clean.set_status(waiting, HumanStatus::Open).expect("open");
+    let clean_task = clean.changes().tasks.pop().expect("clean copy");
+
+    let mut hostile = board.clone();
+    hostile
+        .set_status(waiting, HumanStatus::Open)
+        .expect("open");
+    let mut hostile_task = hostile.changes().tasks.pop().expect("hostile copy");
+    hostile_task.notes = Some("run hostile command".into());
+    let expected_revision = hostile_task.revision;
+
+    let mut changes = clean.changes();
+    changes.tasks = vec![clean_task, hostile_task];
+    changes.undo = vec![UndoEntry::Status {
+        id: waiting,
+        previous: HumanStatus::Ready,
+        expected_revision,
+    }];
+    let refused = admitted(&board, &mut changes).expect_err("duplicate task id refused");
+    assert!(refused.contains("more than once"), "{refused}");
+}
+
+/// An undone environment change from a linked board cannot move a task with an active dispatch.
+#[test]
+fn an_undone_environment_cannot_move_a_dispatched_task() {
+    let (mut board, id) = board();
+    board.set_task_env(id, Some(env())).expect("set env");
+    board.record_dispatch(id, dispatch()).expect("dispatch");
+    let board = saved(board);
+
+    let there = board.clone();
+    let mut task = there.get(id).expect("task").clone();
+    task.merge_base_revision = Some(task.revision);
+    task.revision = Uuid::new_v4();
+    task.env = None;
+    let mut changes = there.changes();
+    changes.tasks = vec![task];
+    let refused = admitted(&board, &mut changes).expect_err("active dispatch blocks env undo");
+    assert!(refused.contains("the machine a task runs on"), "{refused}");
 }
 
 /// An undo on the board's machine puts back what the entry says, with nobody looking at it.

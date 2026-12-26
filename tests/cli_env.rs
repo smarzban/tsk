@@ -797,9 +797,16 @@ done | tsk "$@"
             let there = add(state, "there", TaskScope::Global);
             let record = dispatch(Some(id.clone()));
             state.record_dispatch(there, record).expect("dispatch");
+            let waiting = add(state, "waiting", TaskScope::Global);
+            state
+                .set_env_on_create(waiting, Some(id.clone()))
+                .expect("env");
         });
         let stderr = world.refused(&["env", "unlink", "box"], "live-dispatch");
-        assert!(stderr.contains("T2 ") && !stderr.contains("T1"), "{stderr}");
+        assert!(
+            stderr.contains("T2 ") && !stderr.contains("T1") && !stderr.contains("T3"),
+            "{stderr}"
+        );
         assert_eq!(world.load("board").environments().len(), 1);
         assert!(world.primary("box").is_some());
 
@@ -811,12 +818,23 @@ done | tsk "$@"
         assert!(text(&output.stderr).contains("warning: delete primary.json"));
         assert!(!world.config().contains("env.box"));
 
-        // Its task still means that machine, and linking it again names it as before.
-        let task = || world.json(&["list", "T1"])[0]["env"].clone();
-        assert_eq!(task(), id.as_str());
+        // Unlinked tasks still mean that machine (T2 by live dispatch, T3 by task.env), while T1
+        // reports local while its local dispatch is active; relinking names it as before.
+        let task_env = |n: &str| world.json(&["list", n])[0]["env"].clone();
+        assert_eq!(task_env("T1"), Value::Null);
+        assert_eq!(task_env("T2"), id.as_str());
+        assert_eq!(task_env("T3"), id.as_str());
         std::fs::rename(world.0.join("off"), world.0.join("box")).expect("on");
         assert_eq!(world.link("box"), id);
-        assert_eq!(task(), "box");
+        assert_eq!(task_env("T2"), "box");
+        assert_eq!(task_env("T3"), "box");
+        world.change("board", |state| {
+            let t1 = state.task_by_number(1).expect("T1").id;
+            state
+                .record_dispatch_cleaned(t1, tsk_tui::domain::CleanupOutcome::Removed)
+                .expect("cleaned");
+        });
+        assert_eq!(task_env("T1"), "box");
     }
 
     #[test]
@@ -1518,5 +1536,148 @@ done
         world.refused(&["list", "--all", "--env", "box"], "unknown-environment");
         assert!(!world.state("board").join("machine-id").exists());
         assert!(world.json(&["list", "T1"])[0].get("env").is_none());
+    }
+
+    /// CLI `--env` filters, direct JSON `env`, and `tsk env list` task counts agree with
+    /// `resolve_target_env`: active remote dispatches follow their dispatch record, and ambiguous
+    /// remote projects are counted under neither machine.
+    #[test]
+    fn cli_environment_filters_and_counts_follow_dispatch_and_omit_ambiguous_tasks() {
+        let world = World::with_ssh();
+        let box_id = world.link("box");
+        let app_dir = world.0.join("work/app");
+        std::fs::create_dir_all(&app_dir).expect("app dir");
+        let app = app_dir.to_string_lossy().into_owned();
+        world.change("board", |state| {
+            let gpu = EnvId::parse("gpu-2").expect("id");
+            state.register_environment(&gpu, "gpu").expect("env");
+            // T1: local project with an active remote dispatch on `box`, task.env cleared.
+            let t1 = add(state, "dispatched on box", project(&app));
+            state
+                .record_dispatch(
+                    t1,
+                    tsk_tui::domain::Dispatch {
+                        argv: vec!["claude".into()],
+                        worktree: "/wt".into(),
+                        branch: "tsk/t1".into(),
+                        base: None,
+                        base_ref: None,
+                        base_commit: None,
+                        base_remote: None,
+                        host: tsk_tui::domain::AgentHost::Herdr,
+                        session: "w1".into(),
+                        at: std::time::SystemTime::now(),
+                        cleaned: false,
+                        env: Some(box_id.clone()),
+                        operation_id: None,
+                    },
+                )
+                .expect("dispatch");
+            // T2: ambiguous remote project on both `gpu` and `box` with no default.
+            let key = "tsk-env://gpu-2/mnt/train";
+            state
+                .register_checkout(key, &box_id, "/srv/train")
+                .expect("checkout");
+            add(state, "ambiguous train", project(key));
+        });
+
+        let box_rows = world.json(&["list", "--all", "--env", "box"]);
+        let box_nums: Vec<u64> = box_rows
+            .as_array()
+            .expect("rows")
+            .iter()
+            .map(|r| r["number"].as_u64().expect("num"))
+            .collect();
+        assert_eq!(
+            box_nums,
+            [1],
+            "box lists active dispatch only, not ambiguous T2"
+        );
+
+        let gpu_rows = world.json(&["list", "--all", "--env", "gpu"]);
+        assert_eq!(
+            gpu_rows.as_array().expect("rows").len(),
+            0,
+            "gpu omits ambiguous T2"
+        );
+
+        let t1_direct = world.json(&["list", "T1"]);
+        assert_eq!(t1_direct[0]["env"], "box");
+        let t2_direct = world.json(&["list", "T2"]);
+        assert!(
+            t2_direct[0].get("env").is_none(),
+            "ambiguous T2 has no single env"
+        );
+
+        let envs = world.json(&["env", "list"]);
+        let count_of = |name: &str| {
+            envs.as_array()
+                .expect("envs")
+                .iter()
+                .find(|row| row["name"] == name)
+                .expect("env row")["tasks"]
+                .as_u64()
+                .expect("count")
+        };
+        assert_eq!(count_of("box"), 1);
+        assert_eq!(count_of("gpu"), 0);
+    }
+
+    /// Naming a machine after another machine's stable id is refused on link (in either order),
+    /// and a hand-edited collision refuses rather than silently choosing one machine.
+    #[test]
+    fn linking_refuses_a_name_that_shadows_another_machines_id() {
+        let world = World::with_ssh();
+        let box_id = world.link("box");
+        world.machine("other");
+        // Linking `other` under `box`'s stable id is refused.
+        world.refused(
+            &["env", "link", box_id.as_str(), "--ssh", "other"],
+            "machine-mismatch",
+        );
+
+        // Reverse order: a machine is already named after `other`'s id, then `other` tries to link.
+        let other_id = world.link("other");
+        world.ok(&["env", "unlink", "other"]);
+        world.ok(&["env", "unlink", "box"]);
+        world.link(other_id.as_str());
+        world.refused(
+            &["env", "link", "other", "--ssh", "other"],
+            "machine-mismatch",
+        );
+
+        // Hand-edited collision in the store: every CLI flag refuses rather than guessing.
+        let app_dir = world.0.join("work/app");
+        std::fs::create_dir_all(&app_dir).expect("app dir");
+        let app = app_dir.to_string_lossy().into_owned();
+        world.ok(&["add", "-t", "task", "-p", &app]);
+        world.change("board", |state| {
+            let gpu = EnvId::parse("gpu-12345678").expect("id");
+            let shadow = EnvId::parse("other-99999999").expect("id");
+            state.register_environment(&gpu, "gpu").expect("gpu");
+            state
+                .register_environment(&shadow, "gpu-12345678")
+                .expect("shadow");
+        });
+        for args in [
+            &["add", "-t", "x", "--desk", "--env", "gpu-12345678"][..],
+            &["edit", "T1", "--env", "gpu-12345678"],
+            &["list", "--all", "--env", "gpu-12345678"],
+            &[
+                "project",
+                "link",
+                &app,
+                "--env",
+                "gpu-12345678",
+                "--path",
+                "/srv/app",
+            ],
+        ] {
+            let stderr = world.refused(args, "unknown-environment");
+            assert!(
+                stderr.contains("more than one environment matches"),
+                "{args:?}: {stderr}"
+            );
+        }
     }
 }

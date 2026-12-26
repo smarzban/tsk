@@ -93,7 +93,8 @@ pub(crate) fn run_in<R: Read>(
     // the first time a verb needs it, and every setting a verb reads shares one read of
     // `config.toml`.
     let state_dir = context.state_dir(Some(args::scan_state_dir(&args)));
-    crate::agents::with_config_cache(|| {
+    let verb = args.get(1).cloned().unwrap_or_default();
+    let output = crate::agents::with_config_cache(|| {
         crate::domain::with_owner_name_lazy(
             move || owner_name(&state_dir),
             || {
@@ -102,7 +103,11 @@ pub(crate) fn run_in<R: Read>(
                 })
             },
         )
-    })
+    });
+    if let Some(reason) = context.take_relay_refusal() {
+        return env::relay::gate::refuse(&verb, "relay-refused", &reason);
+    }
+    output
 }
 
 /// The line a person at a terminal gets after a board verb when an installed agent skill is

@@ -191,7 +191,7 @@ fn record(
     registered
 }
 
-/// One name for one machine, both ways.
+/// One name for one machine, both ways, and never another machine's id.
 fn check_name(domain: &DomainState, name: &str, id: &EnvId) -> Result<(), EnvError> {
     if let Some(record) = domain.environments().get(id) {
         if record.name != name {
@@ -205,6 +205,21 @@ fn check_name(domain: &DomainState, name: &str, id: &EnvId) -> Result<(), EnvErr
         }
     } else if domain.environment_named(name).is_some() {
         return Err(another_machine(name));
+    }
+    if let Ok(as_id) = EnvId::parse(name) {
+        if as_id != *id && domain.environments().contains_key(&as_id) {
+            return Err(another_machine(name));
+        }
+    }
+    if let Some((other_id, _)) = domain
+        .environments()
+        .iter()
+        .find(|(other_id, record)| *other_id != id && record.name.eq_ignore_ascii_case(id.as_str()))
+    {
+        return Err(EnvError::refused(
+            "machine-mismatch",
+            format!("{other_id} is already named {id}; unlink it first"),
+        ));
     }
     Ok(())
 }

@@ -29,6 +29,7 @@ pub struct InvocationContext {
     pub seen: Option<Seen>,
     board: Board,
     outcome: Cell<Outcome>,
+    relay_refusal: RefCell<Option<String>>,
 }
 
 /// Where a command was given.
@@ -93,6 +94,7 @@ impl InvocationContext {
             seen: None,
             board: Board::AsAsked,
             outcome: Cell::new(Outcome::Unsaved),
+            relay_refusal: RefCell::new(None),
         }
     }
 
@@ -129,6 +131,10 @@ impl InvocationContext {
 
     pub(crate) fn outcome(&self) -> Outcome {
         self.outcome.get()
+    }
+
+    pub(crate) fn take_relay_refusal(&self) -> Option<String> {
+        self.relay_refusal.borrow_mut().take()
     }
 
     /// The copy as the commands run on it left it.
@@ -177,13 +183,45 @@ impl InvocationContext {
             let mut next = state.clone();
             let (result, changed) = change(&mut next)?;
             if changed {
+                if let Some(env) = &self.env_id {
+                    if let Err(reason) = crate::cli::env::remote_board::policy::check_relayed_armed(
+                        &state, &next, env,
+                    ) {
+                        self.relay_refusal.replace(Some(reason));
+                        return Err("refused by relay policy".into());
+                    }
+                }
                 *state = next;
             }
             return Ok(result);
         }
         let Some(operation) = &self.op_id else {
-            return store.locked_transition_if_changed(change);
+            let mut armed_refusal = None;
+            let result = store.locked_transition_if_changed(|state| {
+                let before = self.env_id.as_ref().map(|_| state.clone());
+                let (result, changed) = change(state)?;
+                if changed {
+                    if let (Some(env), Some(before)) = (&self.env_id, before.as_ref()) {
+                        if let Err(reason) =
+                            crate::cli::env::remote_board::policy::check_relayed_armed(
+                                before, state, env,
+                            )
+                        {
+                            *state = before.clone();
+                            armed_refusal = Some(reason);
+                            return Ok((None, false));
+                        }
+                    }
+                }
+                Ok((Some(result), changed))
+            })?;
+            if let Some(reason) = armed_refusal {
+                self.relay_refusal.replace(Some(reason));
+                return Err("refused by relay policy".into());
+            }
+            return Ok(result.expect("saved without refusal"));
         };
+        let mut armed_refusal = None;
         let result = store.locked_transition_if_changed(|state| {
             match state.admit(operation) {
                 Admission::New => {}
@@ -198,13 +236,27 @@ impl InvocationContext {
             }
             let counted = state.clone();
             let (result, changed) = change(state)?;
-            if !changed {
+            if changed {
+                if let Some(env) = &self.env_id {
+                    if let Err(reason) = crate::cli::env::remote_board::policy::check_relayed_armed(
+                        &counted, state, env,
+                    ) {
+                        *state = counted;
+                        armed_refusal = Some(reason);
+                        return Ok((None, true));
+                    }
+                }
+            } else {
                 *state = counted;
             }
-            Ok((result, true))
+            Ok((Some(result), true))
         })?;
         self.outcome.set(Outcome::Saved);
-        Ok(result)
+        if let Some(reason) = armed_refusal {
+            self.relay_refusal.replace(Some(reason));
+            return Err("refused by relay policy".into());
+        }
+        Ok(result.expect("saved without refusal"))
     }
 
     pub(crate) fn host_kind(&self) -> HostKind {

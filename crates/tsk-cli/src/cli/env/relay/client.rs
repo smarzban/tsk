@@ -666,13 +666,15 @@ impl Overlay {
             self.state_dir.clone(),
         );
         context.seen = seen;
-        let output = run_in(
-            command.args.clone(),
-            &mut std::io::empty(),
-            false,
-            width,
-            &context,
-        );
+        let output = crate::scope::with_projects_elsewhere(true, || {
+            run_in(
+                command.args.clone(),
+                &mut std::io::empty(),
+                false,
+                width,
+                &context,
+            )
+        });
         self.state = context.into_copy().unwrap_or_default();
         output
     }

@@ -13,7 +13,7 @@ use uuid::Uuid;
 use crate::domain::{ChangeSet, EnvId};
 
 pub mod client;
-mod policy;
+pub(crate) mod policy;
 pub mod serve;
 
 /// Asks for the board as [`Loaded`], with [`Load`] params.

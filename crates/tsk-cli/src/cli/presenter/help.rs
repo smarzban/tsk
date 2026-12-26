@@ -587,7 +587,7 @@ pub fn watch_help() -> CliOutput {
                 "Tasks",
                 &[(
                     "scope, filters",
-                    "as tsk list: -p, --desk, --all, --thread, --no-thread, --assignee, --open, --ready, --done, --archived, --status, --needs-you, --in-motion, --on, -q",
+                    "as tsk list: -p, --desk, --all, --thread, --no-thread, --assignee, --env, --open, --ready, --done, --archived, --status, --needs-you, --in-motion, --on, -q",
                 )],
             ),
             group(
