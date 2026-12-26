@@ -1045,19 +1045,24 @@ mod tests {
         let elsewhere = start("a3f20000-0000-4000-8000-000000000001");
         let near = start("a3f2c000-0000-4000-8000-000000000001");
         state.task_mut(waiting).expect("task").after_ids = vec![elsewhere];
+        // The other tasks' ids are random, and may start like any of these.
+        let handle = |state: &DomainState, id, named: &[Uuid]| {
+            let all = state.tasks().iter().map(|task| task.id);
+            crate::domain::local_handle(id, all.chain(named.iter().copied()))
+        };
+        let pending = handle(&state, elsewhere, &[elsewhere]);
         assert_eq!(
-            text(&state).as_deref(),
-            Some("T2 runs after L-a3f2 (pending)")
+            text(&state),
+            Some(format!("T2 runs after {pending} (pending)"))
         );
         state.set_after(waiting, &[1]).expect("after");
-        let pending = vec![elsewhere, near, unnumbered, ids[0]];
-        state.task_mut(waiting).expect("task").after_ids = pending;
-        let all = state.tasks().iter().map(|task| task.id);
-        let known = crate::domain::local_handle(unnumbered, all);
+        let named = vec![elsewhere, near, unnumbered, ids[0]];
+        let [far, near, known] = [elsewhere, near, unnumbered].map(|id| handle(&state, id, &named));
+        state.task_mut(waiting).expect("task").after_ids = named;
         assert_eq!(
             text(&state),
             Some(format!(
-                "T2 runs after T1 (open), L-a3f20 (pending), L-a3f2c (pending), {known} (open), \
+                "T2 runs after T1 (open), {far} (pending), {near} (pending), {known} (open), \
                  T1 (open)"
             ))
         );

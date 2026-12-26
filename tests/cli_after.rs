@@ -305,6 +305,8 @@ fn a_start_is_refused_while_only_a_prerequisite_named_by_id_is_pending() {
     let pending = uuid::Uuid::parse_str("a3f20000-0000-4000-8000-000000000001").expect("uuid");
     state.add_after_id(id, pending).expect("link");
     store.reload_merge_save(&mut state).expect("save");
+    // The tasks' own ids are random, and may start like this one.
+    let handle = tsk_tui::domain::local_handle(pending, state.tasks().iter().map(|task| task.id));
 
     let (task, other) = (format!("T{number}"), format!("T{other}"));
     for args in [
@@ -315,7 +317,7 @@ fn a_start_is_refused_while_only_a_prerequisite_named_by_id_is_pending() {
         assert_eq!(output.code, 1, "{args:?}");
         assert!(
             output.stderr.contains(&format!(
-                "after-not-done: {task} runs after L-a3f2 (pending); --force starts it anyway"
+                "after-not-done: {task} runs after {handle} (pending); --force starts it anyway"
             )),
             "{}",
             output.stderr
