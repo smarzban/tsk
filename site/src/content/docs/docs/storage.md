@@ -45,8 +45,8 @@ Where tsk keeps your tasks and settings, how to configure it, and how to back it
 | `launchers/` | Dispatch launchers. Each one deletes itself once its agent starts |
 | `launching/` | Marks of launches under way. One left by an [interrupted launch](/docs/dispatch/#interrupted-launches) tells the next dispatch what to pick up |
 | `cleanups/` | Marks of worktree removals under way. After an interrupted removal, the next cleanup refuses and says how to finish by hand |
-| `primary.json` | On a [linked machine](/docs/environments/): the board it belongs to. While it is there, board commands go to that board. A `tsk.json` from before the link stays, and is used again without this file. `tsk env unlink` removes it when it [reaches the machine](/docs/environments/#unlink) |
-| `outbox.jsonl` | On a linked machine: changes the board has not taken yet. Never delete it by hand. After an [unlink out of reach](/docs/environments/#unlink) it holds what the board missed |
+| `primary.json` | On a [linked machine](/docs/environments/): the board it belongs to. While it is there, board commands go to that board. A `tsk.json` from before the link stays, and is used again without this file. `tsk env unlink` removes it once it reaches the machine and has taken in the changes that wait there. Otherwise [it stays](/docs/environments/#unlink) |
+| `outbox.jsonl` | On a linked machine: changes the board has not taken yet. Never delete it by hand. After an [unlink](/docs/environments/#unlink) that could not take them in, it can hold changes the board missed, and ones it took before a fresh copy arrived. Compare with the board before you repeat any |
 | `mirror.json`, `board-copy.json` | The last copy of a board on another machine, to read and check changes against while that one is away. It comes again with the next link |
 | `worktrees/` | [Dispatch](/docs/dispatch/#names) worktrees, one folder per repository, unless [`[project."<path>"]`](#project-settings) or [`[dispatch]`](#worktree-location) moves them. Never backed up |
 
