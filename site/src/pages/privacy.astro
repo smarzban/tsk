@@ -2,7 +2,7 @@
 import InfoPage from '../layouts/InfoPage.astro';
 import { SITE } from '../lib/agent-docs.mjs';
 
-const UPDATED = '2026-12-18';
+const UPDATED = '2026-12-26';
 const REPO = 'https://github.com/smarzban/tsk';
 const TITLE = 'tsk privacy: what gettsk.sh and the tsk app collect';
 const DESCRIPTION =
@@ -110,7 +110,8 @@ const jsonLd = {
   <p>tsk sends no telemetry or usage data beyond the optional daily GitHub release check.</p>
   <p>
     Other network use comes only from features you run: git and the GitHub CLI when you dispatch,
-    clean up, or back up. The installers and <code>tsk update</code> download releases from
+    clean up, or back up, and ssh when you <a href="/docs/environments/">link another machine</a>. Your
+    tasks then go to that machine, over your own ssh login. The installers and <code>tsk update</code> download releases from
     GitHub.
   </p>
 

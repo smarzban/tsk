@@ -37,7 +37,7 @@ Where tsk keeps your tasks and settings, how to configure it, and how to back it
 | `trash.jsonl` | [Deleted tasks](#deleted-tasks) |
 | `delivery.json` | Which [starter tasks](#starter-tasks) and release notes this directory has received |
 | `backup-status.json` | Each backup target's last success, last attempt, and last error |
-| `machine-id` | This directory's id, which names its folder in a backup repository. Set once, from the host name |
+| `machine-id` | This directory's id, which names its folder in a backup repository and this machine to [linked boards](/docs/environments/). Set once, from the host name |
 | `backup-repos/` | Local clones of backup targets |
 | `update.json` | The cached [update check](#update-check) |
 | `skill-notice` | The newest agent skill version tsk has checked your installed skills against ([agent skill](/docs/install/#agent-skill)). Safe to delete |
@@ -45,6 +45,9 @@ Where tsk keeps your tasks and settings, how to configure it, and how to back it
 | `launchers/` | Dispatch launchers. Each one deletes itself once its agent starts |
 | `launching/` | Marks of launches under way. One left by an [interrupted launch](/docs/dispatch/#interrupted-launches) tells the next dispatch what to pick up |
 | `cleanups/` | Marks of worktree removals under way. After an interrupted removal, the next cleanup refuses and says how to finish by hand |
+| `primary.json` | On a [linked machine](/docs/environments/): the board it belongs to. While it is there, tsk keeps no tasks of its own here. `tsk env unlink` removes it |
+| `outbox.jsonl` | On a linked machine: changes the board has not taken yet. Never delete it by hand |
+| `mirror.json`, `board-copy.json` | The last copy of a board on another machine, to read while that one is away. Safe to delete |
 | `worktrees/` | [Dispatch](/docs/dispatch/#names) worktrees, one folder per repository, unless [`[project."<path>"]`](#project-settings) or [`[dispatch]`](#worktree-location) moves them. Never backed up |
 
 `tsk.json` is plain JSON with each task on a line of its own, so a change to one task is a one-line diff in a [git backup](#git-backups).
@@ -61,11 +64,11 @@ A board that was already open still holds your tasks: its next save writes `tsk.
 
 ## Configuration
 
-`config.toml` in the state directory holds agent profiles, project settings, the worktree location, the merge method, board defaults, and [backup targets](#settings).
+`config.toml` in the state directory holds agent profiles, project settings, the worktree location, the merge method, board defaults, [environments](#environments), and [backup targets](#settings).
 
 - The first full board open writes a starter file when none exists. It lists every setting of that version with its options and default, and holds commented examples that take effect only when you uncomment them.
 - Quick capture, the CLI, and setup never create the file. tsk never replaces an existing file, even an empty one.
-- tsk never edits profiles or other settings: edit the file yourself. Only the [backup verbs](#git-backups) write to it, adding and removing `[[backup]]` entries.
+- tsk never edits profiles or other settings: edit the file yourself. Only two commands write to it: the [backup verbs](#git-backups) add and remove `[[backup]]` entries, and [`tsk env`](/docs/cli/#env) adds and removes `[env.<name>]` tables.
 
 ### Agent profiles
 
@@ -245,6 +248,38 @@ me = "sam"                # your name on the board; the default is you
 - The name follows the [thread name](/docs/capture/#thread-names) rules.
 - A name that is also an agent profile is an error: the board says so on its status row and calls you `you`.
 
+### Environments
+
+Three tables are about [other machines](/docs/environments/). Each goes in the `config.toml` of the machine named here:
+
+| Table | On | Says |
+| --- | --- | --- |
+| `[env.<name>]` | The master | How to reach a linked machine. `tsk env link` writes it |
+| `[serve]` | A linked machine | What the board may work on here |
+| `[master]` | A machine that only shows a board | Where that board is |
+
+```toml
+[env.devbox]
+ssh = "sam@devbox"
+tsk = "~/.local/bin/tsk"
+host = "herdr"
+id = "devbox-664a1c4a"
+
+[serve]
+allowed_roots = ["~/code"]
+
+[master]
+ssh = "sam@studio"
+```
+
+| Key | Value |
+| --- | --- |
+| `ssh` | Where ssh logs in: a host, `user@host`, or a `Host` of your ssh config. Required in `[master]` |
+| `tsk` | `tsk` on that machine, when ssh does not find it on the `PATH`: a command name, an absolute path, or a path under `~/` |
+| `host` | `[env.<name>]` only: `herdr` or `rex`, where agents run there. Needed when both are installed |
+| `id` | `[env.<name>]` only: the machine's id, so another machine at the same address is noticed |
+| `allowed_roots` | `[serve]` only: folders with the repositories a board may dispatch in. Absolute or starting with `~`. None are allowed until you list one |
+
 ### Errors
 
 An unknown key or a bad value in one table never blocks the others. A file that is not valid TOML breaks them all.
@@ -252,11 +287,14 @@ An unknown key or a bad value in one table never blocks the others. A file that 
 | Mistake | What happens |
 | --- | --- |
 | Unknown top-level key or table | Ignored, so a file written for a newer tsk still loads |
-| Unknown key inside `[agent.<name>]`, `[project."<path>"]`, `[dispatch]`, `[merge]`, `[board]`, or `[[backup]]` | That table is an error |
+| Unknown key inside `[agent.<name>]`, `[project."<path>"]`, `[dispatch]`, `[merge]`, `[board]`, `[env.<name>]`, `[serve]`, `[master]`, or `[[backup]]` | That table is an error |
 | Broken profile or `[project."<path>"]` | The board opens without profiles and shows the error on its status row. `tsk add` and `tsk edit` with an assignee exit 2 without saving |
 | Broken `[dispatch]`, any invalid `[project."<path>"]` `worktrees`, or a `worktrees` folder that puts worktrees inside the project | Only dispatch and `--show-prompt` refuse, with `agent-config`. The board, profiles, assignment, and cleanup still work |
 | Broken `[merge]` | Only merging refuses: the cleanup card says why, and the CLI refuses with `merge-config` |
 | Broken `[board]` | The board opens at the default layout and shows the error on its status row. A bad `me` leaves the layout alone and names you `you` |
+| Broken `[env.<name>]` | Only that machine cannot be reached. `tsk env list` says why |
+| Broken `[serve]` | This machine refuses dispatches from its board |
+| Broken `[master]` | `tsk` refuses to open the board, so it never opens an empty one instead |
 | Broken `[[backup]]` | No backup runs. Every full board open shows `backup off:` and the error on its status row. `tsk backup`, `tsk backup list`, and `tsk restore` exit 1 with the error |
 
 ## Git backups
@@ -322,7 +360,7 @@ Each machine writes its own folder, `machines/<machine-id>/`, such as `machines/
 The folder holds:
 
 - `tsk.json`, byte for byte.
-- `config.toml`, with every value under `[agent.<name>.env]` replaced by `"<not backed up>"`, credentials removed from backup URLs, and every comment left out. Fill the values in by hand after copying a profile over.
+- `config.toml`, with every value under `[agent.<name>.env]` replaced by `"<not backed up>"`, credentials removed from backup URLs and ssh addresses, and every comment left out. In `[env.<name>]`, `[serve]`, and `[master]`, a value tsk does not recognise is replaced the same way. Fill the values in by hand after copying a profile over.
 - `machine.toml`: the host name and tsk version.
 
 Each backup is one commit on the repository's default branch, so its history holds every version. Several machines can share one repository.
@@ -384,7 +422,7 @@ tsk restore
 
 ## Store version
 
-This version writes store format 8. tsk 0.14 and older refuse a format 8 store, as older tsk refuses any newer store. tsk keeps a `tsk.json.v<N>` copy when it upgrades the file.
+This version writes store format 9. tsk 0.15 and older refuse a format 9 store, as older tsk refuses any newer store. tsk keeps a `tsk.json.v<N>` copy when it upgrades the file: `tsk.json.v8` is the store from before this version.
 
 To roll back: quit every board, then copy `tsk.json.v<N>` over `tsk.json`. Changes made since the upgrade are lost.
 
@@ -416,6 +454,7 @@ The check sends no task data, and a failed check stays silent. Quick capture and
 | `TSK_STATE_DIR` | Override the [state directory](#location) |
 | `TSK_MODE=capture` | Open [quick capture](/docs/capture/) instead of the board |
 | `TSK_AGENT` | Set automatically inside a dispatched agent so CLI writes carry its profile name |
+| `TSK_ENDPOINT` | Set automatically for an agent dispatched on a [linked machine](/docs/environments/), so its `tsk` reaches the board |
 | `HERDR_ENV`, `REX_BLOCK`, `REX_SESSION` | Set by Herdr (`HERDR_ENV=1`) or Rex to enable [dispatch](/docs/dispatch/) and cleanup (Herdr takes precedence when both are set) |
 | `TSK_NO_UPDATE_CHECK` | Turn off the release check and update notice |
 | `TSK_UPDATE_CURL=/path/to/curl` | macOS and Linux: absolute path to `curl` for update checks and `tsk update` (default `/usr/bin/curl`). Windows uses a built-in HTTPS client |

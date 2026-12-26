@@ -39,28 +39,30 @@ function articleText(html) {
 }
 
 const PAGES = [
-  { path: "/about/", h1: "About tsk" },
-  { path: "/privacy/", h1: "Privacy: what gettsk.sh and tsk collect" },
+  { path: "/about/", h1: "About tsk", updated: "2026-12-18" },
+  { path: "/privacy/", h1: "Privacy: what gettsk.sh and tsk collect", updated: "2026-12-26" },
   {
     path: "/compare/",
+    updated: "2026-12-26",
     h1: "Best terminal task boards and CLI task managers for coding agents \\(2026\\)",
   },
 ];
-const UPDATED = "2026-12-18";
+// When the rows of the compare page were last checked.
+const CHECKED = "2026-12-18";
 
 test("about, privacy, and compare are canonical, in the sitemap, and dated", async () => {
   ensureDist();
   const sitemap = await read(join(distDir, "sitemap-0.xml"));
-  for (const { path, h1 } of PAGES) {
+  for (const { path, h1, updated } of PAGES) {
     assert.match(sitemap, new RegExp(`<loc>https://www\\.gettsk\\.sh${path}</loc>`), `${path} in sitemap`);
     const html = await read(join(distDir, path, "index.html"));
     assert.match(html, new RegExp(`<link rel="canonical" href="https://www\\.gettsk\\.sh${path}">`));
     assert.match(html, new RegExp(`<h1>${h1}</h1>`));
-    assert.match(html, new RegExp(`Updated <time datetime="${UPDATED}">${UPDATED}</time>`), `${path} updated date`);
+    assert.match(html, new RegExp(`Updated <time datetime="${updated}">${updated}</time>`), `${path} updated date`);
     const ld = jsonLdBlocks(html);
     assert.equal(ld.length, 1, `${path} has one JSON-LD block`);
     assert.equal(ld[0].url, `https://www.gettsk.sh${path}`);
-    assert.equal(ld[0].dateModified, UPDATED);
+    assert.equal(ld[0].dateModified, updated);
   }
 });
 
@@ -234,7 +236,7 @@ test("compare page keeps to the agreed scope, structure, and links", async () =>
     assert.doesNotMatch(text, dropped);
   }
   assert.match(text, /Linear\/Notion alternative that stays in the terminal/);
-  assert.match(html, new RegExp(`Facts checked <time datetime="${UPDATED}">${UPDATED}</time>`));
+  assert.match(html, new RegExp(`Facts checked <time datetime="${CHECKED}">${CHECKED}</time>`));
   for (const id of [
     "what-is-the-best-task-manager-for-coding-agents",
     "best-cli-or-tui-task-managers",

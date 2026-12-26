@@ -29,6 +29,7 @@ The footer reads `@assignee · ⎇ <base> · due 2026-03-15 · after T202 · bef
 | Slot | Shows |
 | --- | --- |
 | `@assignee` | The [assignee](/docs/dispatch/#assign): an agent profile, you, or a person. An unassigned task shows `+ assign` when at least one [agent profile](/docs/storage/#configuration) exists. Click to pick |
+| `runs on devbox` | Where the task runs, on a board [linked to other machines](/docs/environments/). `(default)` means the project says so, not the task. Click to pick |
 | `⎇ <base>` | The base branch. Unset, it shows the repository default, such as `⎇ main (default)`, or `⎇ default` on the desk. Click to pick |
 | `due 2026-03-15` | The day the task is due. Shown only when set, or during an edit. During an edit, click to select it |
 | `after T202` | The tasks this one [runs after](/docs/board/#after). Shown only when set, or during an edit. Click to pick |
@@ -43,6 +44,8 @@ The page opens in view mode. `ctrl+e` starts an edit at the title, or at the sel
 
 Title → Notes → steps → **+ step** → Assignee → Base → Due → After → Thread → Scope → Title
 
+On a linked board, **runs on** comes between Assignee and Base.
+
 The footer shows the same fields in the same order. Clicking a field during an edit moves there and keeps what you changed. A click does not start an edit.
 
 | Field | Holds |
@@ -51,6 +54,7 @@ The footer shows the same fields in the same order. Clicking a field during an e
 | Notes | Free text, shown as [Markdown](#notes-markdown) |
 | Steps | The checklist. [Steps](/docs/steps/) |
 | Assignee | An agent profile, you, or none. The task's current person stays on the list |
+| Runs on | The machine the task runs on. A choice saves at once, also during an edit: `ctrl+u` takes it back, `Esc` does not |
 | Base | An existing local or remote branch that dispatch starts from, not a tag or commit. Unset uses the repository default. [Base branch](/docs/dispatch/#base-branch) |
 | Due | A day written `YYYY-MM-DD`, or `2026-8-8` with a one-digit month or day, optional. Empty clears it |
 | After | The tasks this one waits for |
@@ -65,9 +69,10 @@ The footer shows the same fields in the same order. Clicking a field during an e
 
 ### Without an edit
 
-In view mode, three fields save at once:
+In view mode, these fields save at once:
 
 - `@`, or a click on the footer's `@name` or `+ assign`, opens the assignee picker. During a task edit with no text or footer field focused (or on a step), `@` opens the Assignee field's list instead.
+- A click on the footer's **runs on**, or **set environment** in the palette, opens the environment picker.
 - A click on the footer's `⎇` slot, or **set base** in the palette, opens the base picker.
 - A click on the footer's `after` slot, or **set after (wait for)…** in the palette, opens the task picker.
 
@@ -212,7 +217,7 @@ In the box:
 
 Press `ctrl+w` on a review round waiting on an agent profile to launch that profile as a reviewer. It works in Herdr and Rex on macOS, Linux, and Windows.
 
-- The task must have an active dispatch worktree on the same host, and the reviewer must be a different agent profile from the task's assignee. The footer shows `ctrl+w launch @pi` when available.
+- The task must have an active dispatch worktree on this machine and the same host. The reviewer must be a different agent profile from the task's assignee. The footer shows `ctrl+w launch @pi` when available.
 - The reviewer runs in a separate pane or tab block labelled `review-t12-pi`, using the profile's command and environment with a built-in review prompt.
 - Builder prompts and `prompt_append` layers are ignored. The reviewer reads the task, checks the diff, marks checks, replies with findings, and hands the round back.
 - A running reviewer pane refuses a second launch. An idle shell in the worktree is reused; a shell elsewhere refuses. In Herdr on Windows, close an existing reviewer pane before relaunching. An exited Rex block is replaced.
@@ -239,6 +244,8 @@ ARTIFACTS · 2
 | Open the selected artifact | `o`, or click any artifact |
 
 Your system opens the target in its default app: your browser for a URL, the file's own app for a path. On Linux this needs `xdg-open` and a display. Without a display, such as over SSH, the status row says `no display to open <target> on`. A file that is gone says `file does not exist`.
+
+A file on another machine does not open here, and the status row says so.
 
 Check who attached a file before you open it. An agent can attach any path, and some files run when opened.
 
@@ -272,6 +279,7 @@ Below the steps, the paper trail lists who did what to the task, newest first. I
 | Created | `created · you 3d` |
 | Status change | `open → started · @claude 2m`, `started · after T202` (its last prerequisite was done) |
 | Assignee, base | `assigned @claude`, `unassigned`, `base ⎇ origin/dev`, `base cleared` |
+| Environment | `environment devbox-664a1c4a`, `environment cleared` |
 | Due | `due edited` |
 | Waiting on | `on: you → @pi` |
 | Dispatch | `dispatched tsk/t12-fix from origin/main @ 3333b79`, or `relaunched …` |

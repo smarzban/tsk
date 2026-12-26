@@ -31,6 +31,7 @@ export const SIDEBAR_SLUGS = [
   "capture",
   "task-page",
   "steps",
+  "environments",
   "agents",
   "coordinator",
   "cli",

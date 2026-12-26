@@ -4,7 +4,7 @@ import { SITE } from '../lib/agent-docs.mjs';
 
 // UPDATED moves with any edit; CHECKED moves only when every row below is re-verified
 // against the project's own repository and site.
-const UPDATED = '2026-12-18';
+const UPDATED = '2026-12-26';
 const CHECKED = '2026-12-18';
 const TITLE = 'Best terminal task boards for coding agents (2026) | tsk';
 const DESCRIPTION =
@@ -213,8 +213,9 @@ const jsonLd = {
       Your team wants a hosted web workspace for project management: use Linear or Notion.
     </li>
     <li>
-      You need the same live board on several machines: tsk has no sync. Its git backups are
-      copies, not sync. taskbook, Taskwarrior, dstask, and Beads offer sync.
+      You want to edit tasks on several machines while they are offline: tsk keeps them on one
+      machine, and <a href="/docs/environments/">linked machines</a> show its board over ssh.
+      taskbook, Taskwarrior, dstask, and Beads offer sync.
     </li>
     <li>
       You want tasks as Markdown files reviewed in pull requests: use Backlog.md or Kanbn.
