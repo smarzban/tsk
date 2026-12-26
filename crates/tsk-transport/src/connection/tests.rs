@@ -66,6 +66,17 @@ fn raw_peer_of<F>(serve: F, stall: Duration) -> (Connection, impl BufRead, impl 
 where
     F: Fn(&Peer, &str, Value) -> Result<Value, RpcError> + Send + Sync + 'static,
 {
+    raw_peer_at(serve, stall, HEARTBEAT)
+}
+
+fn raw_peer_at<F>(
+    serve: F,
+    stall: Duration,
+    beat: Duration,
+) -> (Connection, impl BufRead, impl Write)
+where
+    F: Fn(&Peer, &str, Value) -> Result<Value, RpcError> + Send + Sync + 'static,
+{
     let (left_reads, mut raw_writes) = pipe().expect("pipe");
     let (raw_reads, left_writes) = pipe().expect("pipe");
     let frame = serde_json::to_string(&json!({"tsk_hello": hello("devbox")})).expect("hello");
@@ -74,6 +85,7 @@ where
         hello: WAIT,
         given_up: &|| false,
         stall,
+        beat,
     };
     let connection = connect_with(
         Streams::new(left_reads, left_writes, || {}),
@@ -555,4 +567,68 @@ fn a_wait_that_is_given_up_ends_at_once() {
     );
     assert!(matches!(refused, Err(ConnectError::Closed(_))));
     assert!(asked.elapsed() < WAIT / 2);
+}
+
+/// Two missed in a row must mean silence on a busy machine too.
+const BEAT: Duration = Duration::from_millis(300);
+
+const SILENT: &str = "the other side stopped answering";
+
+/// A connection to a peer that answers nothing, to be kept alive every [`BEAT`].
+fn to_a_mute_peer() -> (Connection, impl BufRead, impl Write) {
+    raw_peer_at(|_, _, _| Ok(Value::Null), WRITE_STALL, BEAT)
+}
+
+#[test]
+fn keeping_alive_asks_and_ends_a_link_that_gives_no_answer() {
+    let (connection, mut reads, _writes) = to_a_mute_peer();
+    connection.keep_alive().expect("heartbeat");
+    let (send, asked) = channel();
+    thread::spawn(move || {
+        while let Ok(Some(frame)) = read_frame(&mut reads, MAX_FRAME) {
+            let _ = send.send(Message::decode(&frame));
+        }
+    });
+    let asked = asked.recv_timeout(WAIT).expect("a question comes");
+    assert!(matches!(asked, Ok(Message::Request { method, .. }) if method == "ping"));
+    assert_eq!(connection.ended_within(WAIT).as_deref(), Some(SILENT));
+}
+
+#[test]
+fn a_connection_beats_every_15_seconds_unless_a_test_says_otherwise() {
+    let (board, _env) = linked(RefuseAll, RefuseAll);
+    assert_eq!(board.peer.shared.beat, Duration::from_secs(15));
+}
+
+/// A long message on a slow line keeps every answer behind it waiting.
+#[test]
+fn a_heartbeat_takes_a_message_that_still_arrives_for_a_sign_of_life() {
+    let (connection, _reads, mut writes) = to_a_mute_peer();
+    connection.keep_alive().expect("heartbeat");
+    let started = Instant::now();
+    while started.elapsed() < BEAT * 5 {
+        writes.write_all(b" ").expect("a little more");
+        assert_eq!(connection.ended_within(Duration::from_millis(20)), None);
+    }
+    assert_eq!(connection.ended_within(WAIT).as_deref(), Some(SILENT));
+}
+
+/// The question itself is behind a long message there, so no answer can come yet.
+#[test]
+fn a_heartbeat_waits_for_a_message_that_is_still_on_its_way_out() {
+    let (connection, mut reads, _writes) = to_a_mute_peer();
+    // More than is read below, 16 KiB every 20 ms.
+    let upload = json!("x".repeat(2 * 1024 * 1024));
+    connection.peer().notify("sink", upload).expect("queued");
+    // Only now: a slow machine takes longer than two beats to make the message.
+    connection.keep_alive().expect("heartbeat");
+    let started = Instant::now();
+    let mut chunk = vec![0; 16 * 1024];
+    while started.elapsed() < BEAT * 5 {
+        assert!(reads.read(&mut chunk).expect("read") > 0);
+        assert_eq!(connection.ended_within(Duration::from_millis(20)), None);
+    }
+    // Once it is out, the silence after it counts.
+    thread::spawn(move || std::io::copy(&mut reads, &mut std::io::sink()));
+    assert_eq!(connection.ended_within(WAIT).as_deref(), Some(SILENT));
 }
