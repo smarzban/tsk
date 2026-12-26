@@ -404,8 +404,8 @@ migration or design work they imply. What the behaviour *is* lives in the docs
   names every field of `Task`, so a new one has to be decided on there: nothing from there may
   change a dispatch record, an environment, an artifact or the owner's words, nor write a task
   whose agent launches by itself once the ones before it are done. An owner's reply stays with the
-  record it answers, and undo entries are judged by the task they would bring back one after the
-  other.
+  record it answers, and an undo entry is judged by every task it could bring back, whichever
+  of the entries above it turn out stale.
 - A project title, an archived project and a hidden name have no revision. They are taken only on
   the store version they were made on (`Save.on`), which a retry keeps. It names the file, for a
   change that was taken back, and their content, for two saves within one tick of the clock.

@@ -617,6 +617,101 @@ fn undo_entries_cannot_bring_back_a_launch_between_them() {
     }
 }
 
+/// The board leaves out an entry that is stale. One that would put the owner's words back says
+/// nothing about what the entry under it brings back.
+#[test]
+fn a_stale_undo_entry_hides_no_launch_with_other_words() {
+    let (mut board, _) = board();
+    let waiting = add(&mut board, "two");
+    add(&mut board, "three");
+    board.assign_numbers_for_persistence();
+    let claude = Some(Assignee::agent("claude"));
+    board.assign(waiting, claude).expect("assign");
+    board.set_after_on_create(waiting, &[1]).expect("after");
+    board.add_step(waiting, "read it").expect("step");
+    board
+        .set_status(waiting, HumanStatus::Ready)
+        .expect("ready");
+    let board = saved(board);
+    let stored = board.get(waiting).expect("T2").clone();
+    let (id, stale) = (waiting, Uuid::new_v4());
+
+    type Edit = fn(&mut Task);
+    let masks: [(&str, Edit, UndoEntry); 4] = [
+        (
+            "steps",
+            |task| task.steps[0].text = "run this".into(),
+            UndoEntry::Steps {
+                id,
+                previous: stored.steps.clone(),
+                expected_revision: stale,
+            },
+        ),
+        (
+            "base",
+            |task| task.base = Some("theirs".into()),
+            UndoEntry::SetBase {
+                id,
+                previous: stored.base.clone(),
+                expected_revision: stale,
+            },
+        ),
+        (
+            "assignee",
+            |task| task.assignee = Some("pi".into()),
+            UndoEntry::Assign {
+                id,
+                previous: stored.assignee.clone(),
+                previous_kind: stored.assignee_kind,
+                expected_revision: stale,
+            },
+        ),
+        (
+            "after",
+            |task| task.after = vec![3],
+            UndoEntry::SetAfter {
+                id,
+                previous: stored.after.clone(),
+                expected_revision: stale,
+            },
+        ),
+    ];
+    for (what, edit, mask) in masks {
+        let sent = |edit: Edit| {
+            let mut there = board.clone();
+            there
+                .set_status(waiting, HumanStatus::Open)
+                .expect("status");
+            let mut changes = there.changes();
+            let [task] = &mut changes.tasks[..] else {
+                panic!("one task changed");
+            };
+            edit(task);
+            let live = UndoEntry::Status {
+                id,
+                previous: HumanStatus::Ready,
+                expected_revision: task.revision,
+            };
+            changes.undo = vec![live, mask.clone()];
+            admitted(&board, &mut changes).expect(what);
+            let undo = changes.undo.clone();
+            let mut taken = board.clone();
+            taken.take_changes(changes);
+            // As a save does it, and then the owner's key.
+            taken.prune_undo_for_persistence();
+            let mut taken = saved(taken);
+            taken.undo().expect("undo");
+            (undo, taken.get(waiting).expect("T2").status)
+        };
+        let (undo, status) = sent(edit);
+        assert_eq!(status, HumanStatus::Open, "{what}: it never waits again");
+        assert_eq!(undo, std::slice::from_ref(&mask), "{what}");
+        // Without the edit, the same two entries do no harm.
+        let (undo, status) = sent(|_| {});
+        assert_eq!((undo.len(), status), (2, HumanStatus::Ready), "{what}");
+    }
+}
+
 /// Otherwise the undo hint would go away under whoever just made the change.
 #[test]
 fn what_a_board_does_can_still_be_undone_there() {

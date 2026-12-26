@@ -6,7 +6,7 @@
 //! worktree a cleanup removes, an artifact is opened with a key, a reply of the owner's is given
 //! to agents as theirs, and a task that waits on others may launch an agent when they are done.
 
-use std::collections::{hash_map::Entry, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 
 use uuid::Uuid;
 
@@ -456,9 +456,9 @@ fn tells_the_truth(board: &DomainState, entry: &UndoEntry) -> bool {
 /// words than the board has. That is a change like any other, only made later and by the owner's
 /// own key.
 ///
-/// The entries are undone one after the other, the last one first, as that key does: two that
-/// are harmless alone may bring such a task back between them. The board refuses the second one
-/// today, since the first gives the task a new revision. What is let in does not count on it.
+/// The board leaves out an entry that is stale, and which ones are is not known here. So each is
+/// judged on every state that the ones above it can leave, whichever of them are undone: alone,
+/// after all of them, and after any of them.
 fn without_what_arms(
     board: &DomainState,
     changed: &[Task],
@@ -466,42 +466,51 @@ fn without_what_arms(
     sender: &Sender,
 ) -> Vec<UndoEntry> {
     let known = board.undo_entries();
-    let mut undone: HashMap<Uuid, Task> = HashMap::new();
-    let task_now = |undone: &HashMap<Uuid, Task>, id| {
-        let task = undone.get(&id);
-        let task = task.or_else(|| changed.iter().find(|task| task.id == id));
-        task.or_else(|| board.get(id)).cloned()
-    };
+    let mut reached: HashMap<Uuid, Vec<Task>> = HashMap::new();
     let mut kept = Vec::with_capacity(undo.len());
     'entries: for entry in undo.into_iter().rev() {
-        let mut back: HashMap<Uuid, Task> = HashMap::new();
-        for leaf in entry.leaf_entries().into_iter().rev() {
-            for (id, _) in leaf.targets() {
-                if let Entry::Vacant(place) = back.entry(id) {
-                    let Some(task) = task_now(&undone, id) else {
-                        continue 'entries;
-                    };
-                    place.insert(task);
-                }
-                put_back(back.get_mut(&id).expect("just added"), leaf);
-            }
-        }
+        let leaves = entry.leaf_entries();
+        let targets: HashSet<Uuid> = entry.targets().into_iter().map(|(id, _)| id).collect();
         // The owner's own entry, for tasks that say what they said.
         let as_it_was =
-            known.contains(&entry) && !changed.iter().any(|task| back.contains_key(&task.id));
-        let mut tasks = back.values();
-        if as_it_was
-            || tasks.all(|task| check_launch(board, board.get(task.id), task, sender).is_ok())
-        {
-            undone.extend(back);
-            kept.push(entry);
+            known.contains(&entry) && !changed.iter().any(|task| targets.contains(&task.id));
+        let mut more: Vec<(Uuid, Vec<Task>)> = Vec::new();
+        for id in targets {
+            let sent = changed.iter().find(|task| task.id == id);
+            let Some(now) = sent.or_else(|| board.get(id)) else {
+                continue 'entries;
+            };
+            let states = reached.entry(id).or_insert_with(|| vec![now.clone()]);
+            let mut new: Vec<Task> = Vec::new();
+            for state in &*states {
+                let mut back = state.clone();
+                for leaf in leaves.iter().rev() {
+                    if leaf.targets().iter().any(|(target, _)| *target == id) {
+                        put_back(&mut back, leaf);
+                    }
+                }
+                if states.contains(&back) || new.contains(&back) {
+                    continue;
+                }
+                if !as_it_was && check_launch(board, board.get(id), &back, sender).is_err() {
+                    continue 'entries;
+                }
+                new.push(back);
+            }
+            more.push((id, new));
         }
+        for (id, new) in more {
+            reached.entry(id).or_default().extend(new);
+        }
+        kept.push(entry);
     }
     kept.reverse();
     kept
 }
 
-/// What undoing `leaf` does to `task`, as far as a launch goes by it.
+/// What undoing `leaf` does to whether `task` launches by itself. What its agent would be given
+/// stays as it is: an entry that puts that back may be one the board leaves out, and would only
+/// make a changed task look unchanged.
 fn put_back(task: &mut Task, leaf: &UndoEntry) {
     match leaf {
         UndoEntry::Complete { previous, .. }
@@ -517,11 +526,11 @@ fn put_back(task: &mut Task, leaf: &UndoEntry) {
             task.assignee_kind = *previous_kind;
         }
         UndoEntry::SetAfter { previous, .. } => task.after.clone_from(previous),
-        UndoEntry::SetBase { previous, .. } => task.base.clone_from(previous),
         UndoEntry::SetEnv { previous, .. } => task.env.clone_from(previous),
-        UndoEntry::Steps { previous, .. } => task.steps.clone_from(previous),
-        UndoEntry::Artifacts { previous, .. } => task.artifacts.clone_from(previous),
-        UndoEntry::EditRecord { .. }
+        UndoEntry::Steps { .. }
+        | UndoEntry::SetBase { .. }
+        | UndoEntry::Artifacts { .. }
+        | UndoEntry::EditRecord { .. }
         | UndoEntry::SoftDelete { .. }
         | UndoEntry::Archive { .. }
         | UndoEntry::SetOn { .. }
