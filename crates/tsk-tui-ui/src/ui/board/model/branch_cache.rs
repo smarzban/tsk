@@ -10,7 +10,7 @@ use uuid::Uuid;
 
 use crate::dispatch::exec::BaseAt;
 use crate::dispatch::EligibleDispatch;
-use crate::scope::{is_remote_project_key, projects_elsewhere};
+use crate::scope::{is_local_project_path, projects_elsewhere};
 use crate::worker_hub::{WorkerEvent, WorkerWaker};
 
 use super::*;
@@ -136,7 +136,11 @@ impl BoardModel {
     /// A project that is only on another machine has none here to look up, and a board shown on
     /// another machine than its own has no project here at all.
     pub fn default_branch_name(&self, project: &Path) -> String {
-        if projects_elsewhere() || project.to_str().is_some_and(is_remote_project_key) {
+        if projects_elsewhere()
+            || project
+                .to_str()
+                .is_some_and(|key| !is_local_project_path(key))
+        {
             return "default".to_string();
         }
         self.default_branches.get_or_request(project)

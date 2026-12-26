@@ -14,6 +14,7 @@ pub mod fsperm;
 pub(crate) mod git_fixture;
 pub mod net;
 pub mod process;
+pub mod repository;
 pub mod spool;
 pub mod store;
 #[cfg(all(test, unix))]

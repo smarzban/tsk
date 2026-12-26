@@ -44,6 +44,7 @@ fn task(id: u128, title: &str, status: HumanStatus, scope: TaskScope, updated_se
         due: None,
         dispatch: None,
         after: Vec::new(),
+        after_ids: Vec::new(),
         status,
         block: None,
         past_blocks: Vec::new(),

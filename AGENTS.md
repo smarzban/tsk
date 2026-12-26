@@ -73,8 +73,8 @@ Do not add `crates/*/tests/` directories (`tests/cli_discovery.rs` keeps root ta
 | `src/board_pane.rs` | board pane lookup, and the installed plugin's launchers (`tsk --open-board`, `tsk --open-capture`) |
 | `src/open.rs` | the shell-free system opener for artifacts, behind the `Opener` seam in `SessionEnv` so tests never launch a browser |
 | `src/guides.rs`, `src/announcements.rs`, `src/announcements/catalog.toml` | seeded notice tasks (kept in root so only full board open seeds them, and `parity-pty-smoke.py` reads them directly) |
-| `crates/tsk-domain/src/` | pure core: `domain/` (`after`, `artifact`, `block`, `due`, `env`, `events`, `import`, `index`, `task`, `thread`, `time_serde`, `undo`), `scope`, `context`, `text` (escaping, width, base64), `wrap` (the one wrap engine), `age`, `activity`, `queue` |
-| `crates/tsk-store/src/` | `store` (`tsk.json` format, migrations, trash), `fsperm`, `process`, `delivery`, `backup/`, `agents` (`config.toml` profiles), `environments` (`[env.<name>]` edits, `primary.json`), `spool` (a linked machine's `mirror.json` and `outbox.jsonl`), `update` (release check), `net` (shared HTTPS/PowerShell helpers), `worker_hub` |
+| `crates/tsk-domain/src/` | pure core: `domain/` (`after`, `artifact`, `block`, `due`, `env`, `events`, `handle`, `import`, `index`, `origin`, `project`, `task`, `thread`, `time_serde`, `undo`), `scope`, `context`, `text` (escaping, width, base64), `wrap` (the one wrap engine), `age`, `activity`, `queue` |
+| `crates/tsk-store/src/` | `store` (`tsk.json` format, migrations, trash), `fsperm`, `process`, `repository` (a worktree's main checkout, and `origin`), `delivery`, `backup/`, `agents` (`config.toml` profiles), `environments` (`[env.<name>]` edits, `primary.json`), `spool` (a linked machine's `mirror.json` and `outbox.jsonl`), `update` (release check), `net` (shared HTTPS/PowerShell helpers), `worker_hub` |
 | `crates/tsk-transport/src/` | the link to tsk on another machine: `frame` (JSON lines), `message` (hello, requests), `connection` (both ways at once, `heartbeat`), `child`, `ssh` (the one command line), `upgrade/` (the link over HTTPS: `dial`, `listen`, `tls`, `head`) |
 | `crates/tsk-dispatch/src/` | `dispatch.rs` + `dispatch/` (host seam, `claim`, launch, `record`, launcher, naming, cleanup, `pr`, `review`, `rex`, `batch`, `released`, `reply`, `route`, `system/`, `exec/` for the machine an operation runs on), `git_base` |
 | `crates/tsk-cli/src/` | `cli/` (headless verbs, `context` for who runs one and where, `env/` for other machines with `env/relay/` for commands given on them and `env/remote_board/` for the board shown on them, `parser`, `router`, `presenter/`), `setup.rs` + `setup/` (`tsk setup herdr`, `tsk setup rex`, `rex.lua`), `setup_agent/` (skill install for `tsk-cli` and `tsk-coordinator`) |
@@ -345,6 +345,18 @@ migration or design work they imply. What the behaviour *is* lives in the docs
 - Existing task scopes never move when scope resolution rules change.
 - A project that is only on another machine has a `tsk-env://<env-id>/<path>` key. `scope.rs`
   compares it as text and never asks the local disk: the same path here is another directory.
+- A `tsk-proj://<uuid>` key belongs to no one machine: its record alone says where the project is,
+  the board's own machine included. Ask `scope::is_local_project_path` before a key goes to the
+  disk or to git. "Not a remote key" is not enough.
+- A project may have several checkouts on one machine, and the first is where its tasks run there.
+  `register_checkout` changes that one, `add_checkout` only notes another.
+- `origin` is a hint for finding clones, and only that remote is read. Anyone can write any address
+  into a clone: it never allows a launch, a path or a change. One a person set (`by_hand`) stays.
+- `board_generation` is made by `TaskStore::ensure_board_generation`, never by a migration: two
+  loads of an unsaved document have to agree. A whole-store restore replaces it, so changes queued
+  for the board before are not taken for changes to this one.
+- `after_ids` names prerequisites the board has not numbered. An id it does not know is waited on,
+  unlike an unknown number: its task may still be on its way. A save moves each to `after`.
 - `env` is absent for the board's own machine, so a one-machine store carries no environment
   key. Reading the environment id (`backup::known_env_id`) never creates one; only a backup and
   the `tsk env` verbs that connect or serve do.

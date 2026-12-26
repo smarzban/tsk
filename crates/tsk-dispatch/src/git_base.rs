@@ -22,7 +22,7 @@ pub fn validate_task_base(
     let crate::domain::TaskScope::Project { path } = scope else {
         return Err("base requires a project task".into());
     };
-    if crate::scope::is_remote_project_key(path) {
+    if !crate::scope::is_local_project_path(path) {
         return Err(
             "the project is only on another machine, so its branches are not known here".into(),
         );
@@ -40,7 +40,7 @@ pub fn validate_task_base(
 /// refusal: validation reads whatever refs are on disk.
 pub fn refresh_task_base(scope: &crate::domain::TaskScope, base: &str) {
     if let crate::domain::TaskScope::Project { path } = scope {
-        if crate::scope::is_remote_project_key(path) {
+        if !crate::scope::is_local_project_path(path) {
             return;
         }
         let _ = refresh_explicit_remote(Path::new(path), base);

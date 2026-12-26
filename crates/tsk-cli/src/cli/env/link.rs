@@ -15,7 +15,7 @@ use super::{own_id, repos, Board, EnvError, LinkInput};
 use crate::agents::EnvironmentSettings;
 use crate::domain::{AgentHost, DomainState, EnvId, TaskScope};
 use crate::environments::{remove_environment, set_environment, Primary};
-use crate::scope::{is_remote_project_key, parse_remote_project_key};
+use crate::scope::{is_local_project_path, parse_remote_project_key};
 use crate::spool::Drained;
 use crate::transport::Connection;
 
@@ -287,7 +287,7 @@ fn describe(
 }
 
 /// Every pair of a board project with no checkout on `env` and an unknown directory there that
-/// share a git remote.
+/// are clones of one repository, by their `origin`.
 fn suggestions(domain: &DomainState, env: &EnvId, there: &[KnownProject]) -> Vec<Suggestion> {
     let unknown: Vec<&RemoteProject> = there
         .iter()
@@ -297,25 +297,25 @@ fn suggestions(domain: &DomainState, env: &EnvId, there: &[KnownProject]) -> Vec
     if unknown.is_empty() {
         return Vec::new();
     }
-    let mut here: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
+    let mut here: BTreeMap<&str, String> = BTreeMap::new();
     for path in project_keys(domain) {
         let scope = TaskScope::Project { path: path.into() };
-        if !is_remote_project_key(path) && domain.checkout_for(&scope, Some(env)).is_none() {
-            here.insert(path, repos::remotes(Path::new(path)));
+        if is_local_project_path(path) && domain.checkout_for(&scope, Some(env)).is_none() {
+            if let Some(origin) = repos::origin(Path::new(path)) {
+                here.insert(path, origin.to_string());
+            }
         }
     }
     let mut suggestions = Vec::new();
-    for (project, remotes) in here {
+    for (project, origin) in here {
         for candidate in &unknown {
-            let shared = candidate
-                .remotes
-                .iter()
-                .find(|name| remotes.contains(*name));
-            if let Some(remote) = shared {
+            // Many hosts take a path in any case, and a person decides about a suggestion.
+            let mut remotes = candidate.remotes.iter();
+            if remotes.any(|remote| remote.eq_ignore_ascii_case(&origin)) {
                 suggestions.push(Suggestion {
                     project: project.to_string(),
                     path: candidate.path.clone(),
-                    remote: remote.clone(),
+                    remote: origin.clone(),
                 });
             }
         }

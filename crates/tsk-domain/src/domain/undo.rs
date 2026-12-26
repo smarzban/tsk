@@ -106,6 +106,9 @@ pub enum UndoEntry {
     SetAfter {
         id: Uuid,
         previous: Vec<u64>,
+        /// The prerequisites it named by id then.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        previous_ids: Vec<Uuid>,
         expected_revision: Uuid,
     },
     /// A change to who the open block or review round waits on; reversing puts `previous`
@@ -360,7 +363,12 @@ impl UndoEntry {
             UndoEntry::Artifacts { id, previous, .. } => state.restore_artifacts(id, previous),
             UndoEntry::EditRecord { id, previous, .. } => state.restore_record(id, *previous),
             UndoEntry::Archive { id, previous, .. } => state.restore_archived(id, previous),
-            UndoEntry::SetAfter { id, previous, .. } => state.restore_after(id, previous),
+            UndoEntry::SetAfter {
+                id,
+                previous,
+                previous_ids,
+                ..
+            } => state.restore_after(id, previous, previous_ids),
             UndoEntry::SetOn { id, previous, .. } => state.restore_on(id, previous),
             UndoEntry::HideAssignee { name } => {
                 state.unhide_assignee(&name);

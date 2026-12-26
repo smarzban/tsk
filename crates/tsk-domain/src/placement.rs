@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use uuid::Uuid;
 
-use crate::domain::{DomainState, EnvId, ProjectRecord, TargetEnv, Task, TaskScope};
-use crate::scope::{is_remote_project_key, parse_remote_project_key, ProjectKeys};
+use crate::domain::{Checkout, DomainState, EnvId, ProjectRecord, TargetEnv, Task, TaskScope};
+use crate::scope::{is_local_project_path, parse_remote_project_key, ProjectKeys};
 
 /// What people call the board's own machine, beside its environments.
 pub const LOCAL: &str = "local";
@@ -46,14 +46,14 @@ pub struct Places {
 impl Placement {
     pub fn of(state: &DomainState) -> Self {
         let scoped = |task: &Task| match &task.scope {
-            TaskScope::Project { path } => is_remote_project_key(path),
+            TaskScope::Project { path } => !is_local_project_path(path),
             TaskScope::Global => false,
         };
         let dispatched = |task: &Task| task.dispatch.as_ref().is_some_and(|run| run.env.is_some());
         let says = |(key, record): (&String, &ProjectRecord)| {
             !record.checkouts.is_empty()
                 || record.default_env.is_some()
-                || is_remote_project_key(key)
+                || !is_local_project_path(key)
         };
         let known = !state.environments().is_empty()
             || state.projects().iter().any(says)
@@ -76,14 +76,14 @@ impl Placement {
             );
         }
         for (key, record) in state.projects() {
-            placement.place(key, record.checkouts.clone());
+            placement.place(key, record);
         }
         // Every path of the board is looked up once, not compared with each record: that would
         // ask the disk about every pair.
         let placed = state.placed_projects();
         let stored = state.projects().keys().map(String::as_str);
-        let remote = stored.clone().filter(|key| is_remote_project_key(key));
-        let keys = ProjectKeys::new(placed.iter().map(|(key, _)| *key).chain(remote));
+        let elsewhere = stored.clone().filter(|key| !is_local_project_path(key));
+        let keys = ProjectKeys::new(placed.iter().map(|(key, _)| *key).chain(elsewhere));
         let records: HashMap<&str, &ProjectRecord> = placed.into_iter().collect();
         let paths = state.tasks().iter().filter_map(|task| match &task.scope {
             TaskScope::Project { path } => Some(path.as_str()),
@@ -120,16 +120,25 @@ impl Placement {
         placement
     }
 
-    /// Note where the project `key` is, when that is on another machine at all.
-    fn place(&mut self, key: &str, mut on: BTreeMap<EnvId, String>) {
-        let local = match parse_remote_project_key(key) {
-            Some((env, path)) => {
-                on.entry(env).or_insert_with(|| path.to_string());
-                None
-            }
-            None => Some(key.to_string()),
+    /// Note where the project `key` is, when that is on another machine at all: on each, the
+    /// checkout its tasks run in.
+    fn place(&mut self, key: &str, record: &ProjectRecord) {
+        let first = |there: &[Checkout]| there.first().map(|checkout| checkout.path.clone());
+        let mut on: BTreeMap<EnvId, String> = record
+            .checkouts
+            .iter()
+            .filter_map(|(env, there)| Some((env.clone(), first(there)?)))
+            .collect();
+        if let Some((env, path)) = parse_remote_project_key(key) {
+            on.entry(env).or_insert_with(|| path.to_string());
+        }
+        let is_path = is_local_project_path(key);
+        let local = if is_path {
+            Some(key.to_string())
+        } else {
+            first(&record.local_checkouts)
         };
-        if !on.is_empty() {
+        if !on.is_empty() || !is_path {
             self.projects.insert(key.to_string(), Places { local, on });
         }
     }
@@ -142,8 +151,8 @@ impl Placement {
         }
         if let Some(key) = key.filter(|key| self.projects.contains_key(*key)) {
             self.aliases.insert(path.to_string(), key.to_string());
-        } else if is_remote_project_key(path) {
-            self.place(path, BTreeMap::new());
+        } else if !is_local_project_path(path) {
+            self.place(path, &ProjectRecord::default());
         }
     }
 

@@ -50,8 +50,8 @@ type MigrationStep = fn(serde_json::Value) -> Result<serde_json::Value, StoreErr
 /// v1 documents gain the empty per-project record map, v2 documents the notice
 /// counter, v3 documents rewrite ready to open, v4 documents gain batch undo, v5
 /// documents gain everything [`migrate_v5_to_v6`] lists, v6 documents everything
-/// [`migrate_v6_to_v7`] lists, v7 documents what [`migrate_v7_to_v8`] lists, and v8
-/// documents what [`migrate_v8_to_v9`] lists.
+/// [`migrate_v6_to_v7`] lists, v7 documents what [`migrate_v7_to_v8`] lists, v8 documents
+/// what [`migrate_v8_to_v9`] lists, and v9 documents what [`migrate_v9_to_v10`] lists.
 const MIGRATIONS: &[MigrationStep] = &[
     migrate_v1_to_v2,
     migrate_v2_to_v3,
@@ -61,6 +61,7 @@ const MIGRATIONS: &[MigrationStep] = &[
     migrate_v6_to_v7,
     migrate_v7_to_v8,
     migrate_v8_to_v9,
+    migrate_v9_to_v10,
 ];
 
 const _: () = assert!(
@@ -212,6 +213,33 @@ fn migrate_v7_to_v8(document: serde_json::Value) -> Result<serde_json::Value, St
 ///   `operation_id`. None reads as the board's own machine.
 /// - The `env_set` event and the `set_env` undo entry.
 fn migrate_v8_to_v9(document: serde_json::Value) -> Result<serde_json::Value, StoreError> {
+    Ok(document)
+}
+
+/// v9 -> v10: a project record's `checkouts` name a list of directories for each machine, where v9
+/// had one path. Everything else is absent when unused, so a v9 line of `trash.jsonl`, which no
+/// migration touches, reads as v10 as it is, and no project key or task scope changes. v10 adds:
+///
+/// - The document's `board_generation` ([`TaskStore::ensure_board_generation`]). A migration does
+///   not make one: two loads of an unsaved document have to agree.
+/// - A project record's `local_checkouts` and `origin`, and `tsk-proj://` keys for a project that
+///   belongs to no one machine.
+/// - A task's `after_ids`, and `previous_ids` on the `set_after` undo entry.
+fn migrate_v9_to_v10(mut document: serde_json::Value) -> Result<serde_json::Value, StoreError> {
+    let records = document
+        .get_mut("projects")
+        .and_then(|projects| projects.as_object_mut());
+    for record in records.into_iter().flat_map(|records| records.values_mut()) {
+        let checkouts = record
+            .get_mut("checkouts")
+            .and_then(|checkouts| checkouts.as_object_mut());
+        for checkout in checkouts.into_iter().flat_map(|all| all.values_mut()) {
+            if checkout.is_string() {
+                let path = checkout.take();
+                *checkout = serde_json::json!([{ "path": path }]);
+            }
+        }
+    }
     Ok(document)
 }
 
@@ -635,6 +663,20 @@ impl TaskStore {
         Ok(result)
     }
 
+    /// Which history of the board this store holds, giving it one the first time anything asks.
+    /// Whoever keeps changes for the board remembers it beside them: a board with another one, or
+    /// none, was restored or is not the same, and its tasks are not the ones they were made on.
+    pub fn ensure_board_generation(&self) -> Result<Uuid, String> {
+        self.locked_transition_if_changed(|state| {
+            if let Some(generation) = state.board_generation() {
+                return Ok((generation, false));
+            }
+            let generation = Uuid::new_v4();
+            state.set_board_generation(generation);
+            Ok((generation, true))
+        })
+    }
+
     /// Hold the exclusive store lock across a domain transition and a delivery-record
     /// read-modify-write, so a seeder's guide marks or watermark cannot be written from
     /// a record that went stale while the state transition ran, losing another process's
@@ -1029,10 +1071,11 @@ impl TaskStore {
     /// replaced document is first copied to `tsk.json.pre-restore-<UTC time>`; that path is
     /// returned (`None` when there was no live document).
     ///
-    /// The one change to the bytes: task numbering never goes backwards. When the replaced
+    /// Two things change the bytes. Task numbering never goes backwards: when the replaced
     /// document or the trash holds a number at or past the restored `next_task_number`, the
     /// counter is raised past it (see [`numbering_floor`]), so new tasks never reuse a number
-    /// a trashed task still carries.
+    /// a trashed task still carries. And a document with a board generation gets a new one, so
+    /// changes made for the board before the restore are not taken for changes to this one.
     pub fn restore_document(
         &self,
         document: &[u8],
@@ -1062,6 +1105,8 @@ impl TaskStore {
         let floor = numbering_floor(replaced.as_deref(), &trash);
         let raised = raise_next_task_number(document, floor);
         let document = raised.as_deref().unwrap_or(document);
+        let renewed = renew_board_generation(document);
+        let document = renewed.as_deref().unwrap_or(document);
         let kept = if file.exists() {
             let mut kept = self.path.join(format!(
                 "{PRE_RESTORE_PREFIX}{}",
@@ -1430,6 +1475,14 @@ fn raise_next_task_number(document: &[u8], floor: u64) -> Option<Vec<u8>> {
     let raised = serde_json::to_string_pretty(&value).ok()?.into_bytes();
     check_document(&raised).ok()?;
     Some(raised)
+}
+
+/// `document` with another board generation, or `None` when it has none.
+fn renew_board_generation(document: &[u8]) -> Option<Vec<u8>> {
+    let mut value: serde_json::Value = serde_json::from_slice(document).ok()?;
+    let generation = value.get_mut("board_generation")?;
+    *generation = serde_json::json!(Uuid::new_v4());
+    Some(serde_json::to_string_pretty(&value).ok()?.into_bytes())
 }
 
 /// A store document's `format_version`, when it has one.

@@ -323,6 +323,7 @@ fn brief(eligible: &EligibleDispatch) -> Task {
         past_blocks: Vec::new(),
         history: Vec::new(),
         after: Vec::new(),
+        after_ids: Vec::new(),
         ..eligible.task.clone()
     }
 }

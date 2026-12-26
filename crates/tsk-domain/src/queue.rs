@@ -1798,6 +1798,7 @@ mod tests {
             due: None,
             dispatch: None,
             after: Vec::new(),
+            after_ids: Vec::new(),
             status,
             block: None,
             past_blocks: Vec::new(),

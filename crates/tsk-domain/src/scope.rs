@@ -4,6 +4,8 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
+use uuid::Uuid;
+
 use crate::context::InvocationSnapshot;
 use crate::domain::{
     is_absolute_somewhere, is_windows_absolute, DomainState, EnvId, Task, TaskScope,
@@ -11,6 +13,26 @@ use crate::domain::{
 
 /// What a remote project key starts with.
 const REMOTE_KEY_SCHEME: &str = "tsk-env://";
+/// What a neutral project key starts with.
+const NEUTRAL_KEY_SCHEME: &str = "tsk-proj://";
+
+/// Whether a project key is a path on the board's own machine, the only kind its disk can be asked
+/// about. The others are text: [remote](is_remote_project_key) and
+/// [neutral](neutral_project_key) keys.
+pub fn is_local_project_path(key: &str) -> bool {
+    !is_remote_project_key(key) && !is_neutral_project_key(key)
+}
+
+/// The key of a project that belongs to no one machine (`tsk-proj://<uuid>`). Where it is on each
+/// machine, the board's own included, is in its record alone.
+pub fn neutral_project_key(id: Uuid) -> String {
+    format!("{NEUTRAL_KEY_SCHEME}{}", id.hyphenated())
+}
+
+/// Whether a project key is a [neutral](neutral_project_key) one, well formed or not.
+pub fn is_neutral_project_key(key: &str) -> bool {
+    key.starts_with(NEUTRAL_KEY_SCHEME)
+}
 
 /// Whether a project key names a directory on another machine
 /// (`tsk-env://<env-id>/<remote path>`). Such a key is compared as text only: this machine's
@@ -56,10 +78,10 @@ pub fn parse_remote_project_key(key: &str) -> Option<(EnvId, &str)> {
     Some((EnvId::parse(env).ok()?, path))
 }
 
-/// Whether two project keys are the same text, for a pair with a remote key in it: `None` when
-/// both are local paths. Case counts on every host, since only the remote machine knows better.
-fn remote_keys_equal(a: &str, b: &str) -> Option<bool> {
-    (is_remote_project_key(a) || is_remote_project_key(b))
+/// Whether two project keys are the same text, for a pair that is not two local paths: `None` when
+/// it is. Case counts on every host, since only the remote machine knows better.
+fn keys_equal_as_text(a: &str, b: &str) -> Option<bool> {
+    (!is_local_project_path(a) || !is_local_project_path(b))
         .then(|| a.trim_end_matches('/') == b.trim_end_matches('/'))
 }
 
@@ -69,11 +91,11 @@ fn remote_keys_equal(a: &str, b: &str) -> Option<bool> {
 /// sides exist on disk they are compared canonically, so the same repository reached
 /// as `/tmp/repo` and `/private/tmp/repo` (macOS) still matches. A missing or
 /// nonexistent side falls back to platform lexical equality (case-insensitive on Windows),
-/// so a stored path whose directory has not been created yet stays addressable. A remote key
-/// ([`is_remote_project_key`]) equals only itself, with no disk lookup.
+/// so a stored path whose directory has not been created yet stays addressable. A key that is no
+/// path here ([`is_local_project_path`]) equals only itself, with no disk lookup.
 pub fn paths_equivalent(a: &str, b: &str) -> bool {
     count_comparison();
-    if let Some(equal) = remote_keys_equal(a, b) {
+    if let Some(equal) = keys_equal_as_text(a, b) {
         return equal;
     }
     if lexical_path_eq(trim(a), trim(b)) {
@@ -172,7 +194,7 @@ impl PathIdentityCache {
     /// grouping many of them without comparing each pair. Only good within this cache, and never
     /// a path to show or to store.
     pub fn identity_key(&self, path: &str) -> String {
-        if is_remote_project_key(path) {
+        if !is_local_project_path(path) {
             return path_text(path);
         }
         match self.canonical_path(path) {
@@ -183,7 +205,7 @@ impl PathIdentityCache {
 
     pub fn equivalent(&self, a: &str, b: &str) -> bool {
         count_comparison();
-        if let Some(equal) = remote_keys_equal(a, b) {
+        if let Some(equal) = keys_equal_as_text(a, b) {
             return equal;
         }
         if lexical_path_eq(trim(a), trim(b)) {
@@ -230,7 +252,7 @@ impl<'a> ProjectKeys<'a> {
         let mut index = Self::default();
         for key in keys {
             index.texts.entry(path_text(key)).or_insert(key);
-            if !is_remote_project_key(key) {
+            if is_local_project_path(key) {
                 index.local.push(key);
             }
         }
@@ -242,7 +264,7 @@ impl<'a> ProjectKeys<'a> {
         if let Some(key) = self.texts.get(&path_text(path)) {
             return Some(key);
         }
-        if self.local.is_empty() || is_remote_project_key(path) {
+        if self.local.is_empty() || !is_local_project_path(path) {
             return None;
         }
         let directories = self.directories.get_or_init(|| {
@@ -266,7 +288,7 @@ impl<'a> ProjectKeys<'a> {
 
 /// A project key as text, the same for every spelling that is equal without asking the disk.
 fn path_text(path: &str) -> String {
-    if is_remote_project_key(path) {
+    if !is_local_project_path(path) {
         path.trim_end_matches('/').to_string()
     } else {
         fold_case(trim(path))
@@ -457,7 +479,7 @@ fn trim_on(path: &str, windows: bool) -> &str {
 /// this system for local paths. A remote key never goes through those: a `\` that ends a name
 /// on a Unix machine is part of the name.
 fn same_spelling_on(a: &str, b: &str, windows: bool) -> bool {
-    remote_keys_equal(a, b).unwrap_or_else(|| trim_on(a, windows) == trim_on(b, windows))
+    keys_equal_as_text(a, b).unwrap_or_else(|| trim_on(a, windows) == trim_on(b, windows))
 }
 
 #[cfg(all(test, unix))]
@@ -498,6 +520,29 @@ mod tests {
         });
         assert!(paths_equivalent(&real, &alias), "back to this machine");
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_neutral_key_is_text_and_names_only_a_project_the_board_has() {
+        let key = neutral_project_key(Uuid::from_u128(7));
+        assert_eq!(key, "tsk-proj://00000000-0000-0000-0000-000000000007");
+        assert!(!is_local_project_path(&key) && !is_remote_project_key(&key));
+        assert!(is_local_project_path("/w/app"));
+        let mut domain = DomainState::new();
+        let before = disk_lookups();
+        assert!(paths_equivalent(&key, &format!("{key}/")));
+        assert!(!paths_equivalent(&key, "/w/app"));
+        let cache = PathIdentityCache::default();
+        assert!(!cache.equivalent(&key, "/w/app"));
+        assert_eq!(cache.identity_key(&key), key);
+        let unknown = Err(ProjectResolveError::Unknown);
+        assert_eq!(resolve_project_path(&key, &domain, None), unknown);
+        let known = domain.add_neutral_project("App").expect("project");
+        for token in [known.as_str(), "app"] {
+            let found = resolve_project_path(token, &domain, None);
+            assert_eq!(found.as_ref(), Ok(&known), "{token}");
+        }
+        assert_eq!(disk_lookups(), before);
     }
 
     #[test]
@@ -905,9 +950,9 @@ pub fn resolve_flag_scope(
 /// A project title matches first, ignoring case: titles are deliberate and unique.
 /// Bare tokens must otherwise have one ASCII-case-insensitive basename match. Path tokens must be
 /// absolute existing directories; `~/…` expands through `HOME`. An equivalent stored path
-/// wins over a new spelling so capture never rewrites an existing project identity. A remote key
-/// resolves only to itself, and only when the board already has that project. So does a path of
-/// a board whose projects are on another machine.
+/// wins over a new spelling so capture never rewrites an existing project identity. A remote or
+/// neutral key resolves only to itself, and only when the board already has that project. So does
+/// a path of a board whose projects are on another machine.
 pub fn resolve_project_path(
     token: &str,
     domain: &DomainState,
@@ -917,7 +962,7 @@ pub fn resolve_project_path(
         return resolved;
     }
     let candidates = project_candidates(domain, snapshot);
-    if is_remote_project_key(token) {
+    if !is_local_project_path(token) {
         return candidates
             .preferred_equivalent(token)
             .ok_or(ProjectResolveError::Unknown);
@@ -1066,7 +1111,7 @@ impl ProjectCandidates {
         // Existing persisted identity wins over transient invocation spellings. Within each
         // source, honor an exact spelling before considering canonical aliases.
         for candidates in [&self.stored, &self.invocation] {
-            if is_remote_project_key(path) && candidates.contains(path) {
+            if !is_local_project_path(path) && candidates.contains(path) {
                 return Some(path.to_string());
             }
             if let Some(exact) = candidates

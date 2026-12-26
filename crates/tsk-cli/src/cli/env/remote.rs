@@ -61,7 +61,8 @@ pub struct Capabilities {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RemoteProject {
     pub path: String,
-    /// Its git remotes as `host/owner/name`, never with credentials.
+    /// What its `origin` remote says it is a clone of, as `host/owner/name` and never with
+    /// credentials.
     pub remotes: Vec<String>,
     /// Live tasks in the machine's own store.
     pub tasks: usize,

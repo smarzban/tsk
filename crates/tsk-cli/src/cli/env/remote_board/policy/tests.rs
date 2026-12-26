@@ -738,12 +738,23 @@ fn an_undo_entry_cannot_carry_what_the_board_never_had() {
         UndoEntry::SetAfter {
             id,
             previous: vec![1],
+            previous_ids: Vec::new(),
             expected_revision,
         },
     ];
     changes.undo.extend(forged);
     admitted(&board, &mut changes).expect("admitted without them");
     assert_eq!(changes.undo, honest);
+}
+
+/// It decides when an agent starts here, and nothing there sets one yet.
+#[test]
+fn a_prerequisite_named_by_id_changes_only_on_the_board() {
+    let (board, id) = board();
+    let mut there = board.clone();
+    there.add_after_id(id, Uuid::new_v4()).expect("link");
+    let refused = admitted(&board, &mut there.changes()).expect_err("refused");
+    assert!(refused.contains("a prerequisite named by id"), "{refused}");
 }
 
 /// The owner's own `ctrl+u` would make the task launch again, with words put in meanwhile.
@@ -809,6 +820,7 @@ fn undo_entries_cannot_bring_back_a_launch_between_them() {
     let after = |task: &Task| UndoEntry::SetAfter {
         id: waiting,
         previous: vec![1],
+        previous_ids: Vec::new(),
         expected_revision: task.revision,
     };
     let status = |task: &Task| UndoEntry::Status {
@@ -904,6 +916,7 @@ fn a_stale_undo_entry_hides_no_launch_with_other_words() {
             UndoEntry::SetAfter {
                 id,
                 previous: stored.after.clone(),
+                previous_ids: Vec::new(),
                 expected_revision: stale,
             },
         ),

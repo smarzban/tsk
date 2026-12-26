@@ -277,3 +277,19 @@ fn notices_and_deleted_tasks_stay_behind() {
     assert_eq!(import(&mut here, &there), []);
     assert!(here.tasks().is_empty());
 }
+
+/// A task keeps its id, so a prerequisite named by one is still the same. One that was deleted
+/// there would be unknown here, and an unknown one is waited on.
+#[test]
+fn a_prerequisite_named_by_id_comes_along_unless_it_was_deleted_there() {
+    let mut there = DomainState::new();
+    let gone = add(&mut there, "gone", TaskScope::Global);
+    let waiting = add(&mut there, "waiting", TaskScope::Global);
+    let elsewhere = Uuid::new_v4();
+    there.task_mut(waiting).expect("task").after_ids = vec![gone, elsewhere];
+    there.task_mut(gone).expect("task").soft_deleted = true;
+    let mut here = board(1);
+    assert_eq!(import(&mut here, &there), [(2, 2)]);
+    let task = here.get(waiting).expect("imported");
+    assert_eq!(task.after_ids, [elsewhere]);
+}

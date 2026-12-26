@@ -91,6 +91,11 @@ impl DomainState {
                 task.scope = TaskScope::Project { path: key };
             }
             view.translate(&mut task);
+            // One that is deleted there is waited on no more, and would be unknown here.
+            task.after_ids.retain(|id| {
+                let known = source.get(*id);
+                known.is_none_or(|prerequisite| !prerequisite.soft_deleted)
+            });
             task.number = Some(number);
             task.revision = Uuid::new_v4();
             task.merge_base_revision = None;
