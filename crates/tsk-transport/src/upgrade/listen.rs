@@ -212,3 +212,15 @@ fn refusal(status: u16) -> String {
     };
     format!("HTTP/1.1 {status} {reason}\r\n{header}Connection: {connection}\r\nContent-Length: 0\r\n\r\n")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_listener_has_the_limits_that_are_documented() {
+        let listener = Listener::bind(0, []).expect("bind");
+        assert_eq!(listener.limits.handshake, HANDSHAKE_TIMEOUT);
+        assert_eq!(listener.limits.pending, MAX_PENDING);
+    }
+}

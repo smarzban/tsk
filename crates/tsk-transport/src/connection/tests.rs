@@ -574,16 +574,15 @@ const BEAT: Duration = Duration::from_millis(300);
 
 const SILENT: &str = "the other side stopped answering";
 
-/// A connection kept alive every [`BEAT`], to a peer that answers nothing.
-fn beating() -> (Connection, impl BufRead, impl Write) {
-    let kept = raw_peer_at(|_, _, _| Ok(Value::Null), WRITE_STALL, BEAT);
-    kept.0.keep_alive().expect("heartbeat");
-    kept
+/// A connection to a peer that answers nothing, to be kept alive every [`BEAT`].
+fn to_a_mute_peer() -> (Connection, impl BufRead, impl Write) {
+    raw_peer_at(|_, _, _| Ok(Value::Null), WRITE_STALL, BEAT)
 }
 
 #[test]
 fn keeping_alive_asks_and_ends_a_link_that_gives_no_answer() {
-    let (connection, mut reads, _writes) = beating();
+    let (connection, mut reads, _writes) = to_a_mute_peer();
+    connection.keep_alive().expect("heartbeat");
     let (send, asked) = channel();
     thread::spawn(move || {
         while let Ok(Some(frame)) = read_frame(&mut reads, MAX_FRAME) {
@@ -604,7 +603,8 @@ fn a_connection_beats_every_15_seconds_unless_a_test_says_otherwise() {
 /// A long message on a slow line keeps every answer behind it waiting.
 #[test]
 fn a_heartbeat_takes_a_message_that_still_arrives_for_a_sign_of_life() {
-    let (connection, _reads, mut writes) = beating();
+    let (connection, _reads, mut writes) = to_a_mute_peer();
+    connection.keep_alive().expect("heartbeat");
     let started = Instant::now();
     while started.elapsed() < BEAT * 5 {
         writes.write_all(b" ").expect("a little more");
@@ -616,9 +616,12 @@ fn a_heartbeat_takes_a_message_that_still_arrives_for_a_sign_of_life() {
 /// The question itself is behind a long message there, so no answer can come yet.
 #[test]
 fn a_heartbeat_waits_for_a_message_that_is_still_on_its_way_out() {
-    let (connection, mut reads, _writes) = beating();
-    let upload = json!("x".repeat(16 * 1024 * 1024));
+    let (connection, mut reads, _writes) = to_a_mute_peer();
+    // More than is read below, 16 KiB every 20 ms.
+    let upload = json!("x".repeat(2 * 1024 * 1024));
     connection.peer().notify("sink", upload).expect("queued");
+    // Only now: a slow machine takes longer than two beats to make the message.
+    connection.keep_alive().expect("heartbeat");
     let started = Instant::now();
     let mut chunk = vec![0; 16 * 1024];
     while started.elapsed() < BEAT * 5 {

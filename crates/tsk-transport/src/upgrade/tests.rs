@@ -334,12 +334,10 @@ fn a_read_goes_on_while_a_write_waits_inside_the_socket() {
     writing.join().expect("writer").expect("written");
 }
 
-/// Writes until the other side, which reads nothing, has no room left.
+/// Writes for as long as there is room, to another side that takes nothing.
 struct Stuck {
     writing: thread::JoinHandle<()>,
     wrote: std::sync::Arc<AtomicUsize>,
-    /// How many writes there was room for.
-    room: usize,
 }
 
 impl Stuck {
@@ -351,45 +349,45 @@ impl Stuck {
                 count.fetch_add(1, Ordering::SeqCst);
             }
         });
-        let (started, mut room) = (Instant::now(), 0);
-        loop {
-            assert!(started.elapsed() < WAIT, "never stuck: {room} writes");
-            thread::sleep(Duration::from_millis(500));
-            match wrote.load(Ordering::SeqCst) {
-                same if same == room && same > 0 => break,
-                more => room = more,
-            }
-        }
-        let stuck = Self {
-            writing,
-            wrote,
-            room,
-        };
-        stuck.assert_still();
+        let stuck = Self { writing, wrote };
+        stuck.wait_until_stuck();
         stuck
     }
 
-    /// The same write waits as when it got stuck.
-    fn assert_still(&self) {
-        assert!(!self.writing.is_finished());
-        assert_eq!(self.wrote.load(Ordering::SeqCst), self.room);
+    /// Linux finds room for a little more whenever it hears from the other side, so this holds
+    /// only until the next read.
+    fn wait_until_stuck(&self) {
+        let (started, mut before) = (Instant::now(), 0);
+        loop {
+            thread::sleep(Duration::from_millis(500));
+            self.assert_waiting();
+            let now = self.wrote.load(Ordering::SeqCst);
+            if now == before && now > 0 {
+                return;
+            }
+            before = now;
+            assert!(started.elapsed() < WAIT, "never stuck: {now} writes");
+        }
+    }
+
+    fn assert_waiting(&self) {
+        assert!(!self.writing.is_finished(), "the writes ended");
     }
 
     fn assert_closing_ends_it(self, close: impl FnOnce(), reading: thread::JoinHandle<()>) {
-        self.assert_still();
+        self.wait_until_stuck();
         assert!(!reading.is_finished());
         close();
         let closed = Instant::now();
         loop {
             let left = (!reading.is_finished(), !self.writing.is_finished());
             if left == (false, false) {
-                break;
+                return;
             }
             let waited = closed.elapsed();
             assert!(waited < WAIT, "still waiting (read, write): {left:?}");
             thread::sleep(Duration::from_millis(5));
         }
-        assert_eq!(self.wrote.load(Ordering::SeqCst), self.room);
     }
 }
 
@@ -422,7 +420,7 @@ fn a_waiting_write_holds_up_no_read_and_closing_ends_both() {
     for text in [b"first", b"again"] {
         say.send(text).expect("front");
         assert_eq!(heard.recv_timeout(WAIT).as_ref(), Ok(text));
-        stuck.assert_still();
+        stuck.assert_waiting();
     }
     stuck.assert_closing_ends_it(streams.close, reading);
 }
