@@ -45,8 +45,8 @@ Where tsk keeps your tasks and settings, how to configure it, and how to back it
 | `launchers/` | Dispatch launchers. Each one deletes itself once its agent starts |
 | `launching/` | Marks of launches under way. One left by an [interrupted launch](/docs/dispatch/#interrupted-launches) tells the next dispatch what to pick up |
 | `cleanups/` | Marks of worktree removals under way. After an interrupted removal, the next cleanup refuses and says how to finish by hand |
-| `primary.json` | On a [linked machine](/docs/environments/): the board it belongs to. While it is there, tsk keeps no tasks of its own here. `tsk env unlink` removes it |
-| `outbox.jsonl` | On a linked machine: changes the board has not taken yet. Never delete it by hand |
+| `primary.json` | On a [linked machine](/docs/environments/): the board it belongs to. While it is there, board commands go to that board. A `tsk.json` from before the link stays, and is used again without this file. `tsk env unlink` removes it when it [reaches the machine](/docs/environments/#unlink) |
+| `outbox.jsonl` | On a linked machine: changes the board has not taken yet. Never delete it by hand. After an [unlink out of reach](/docs/environments/#unlink) it holds what the board missed |
 | `mirror.json`, `board-copy.json` | The last copy of a board on another machine, to read and check changes against while that one is away. It comes again with the next link |
 | `worktrees/` | [Dispatch](/docs/dispatch/#names) worktrees, one folder per repository, unless [`[project."<path>"]`](#project-settings) or [`[dispatch]`](#worktree-location) moves them. Never backed up |
 
@@ -282,7 +282,7 @@ ssh = "sam@studio"
 
 ### Errors
 
-An unknown key or a bad value in one table never blocks the others. A file that is not valid TOML breaks them all.
+An unknown key or a bad value in one table never blocks the others. A file that is not valid TOML breaks them all. `[master]` is then not read either: `tsk` opens the board it would open without that table, and its status row shows the error.
 
 | Mistake | What happens |
 | --- | --- |
@@ -294,7 +294,7 @@ An unknown key or a bad value in one table never blocks the others. A file that 
 | Broken `[board]` | The board opens at the default layout and shows the error on its status row. A bad `me` leaves the layout alone and names you `you` |
 | Broken `[env.<name>]` | Only that machine cannot be reached. `tsk env list` says why |
 | Broken `[serve]` | This machine refuses dispatches from its board |
-| Broken `[master]` | `tsk` refuses to open the board, so it never opens an empty one instead |
+| Broken `[master]` | In a file that is valid TOML, `tsk` refuses to open any board and says why |
 | Broken `[[backup]]` | No backup runs. Every full board open shows `backup off:` and the error on its status row. `tsk backup`, `tsk backup list`, and `tsk restore` exit 1 with the error |
 
 ## Git backups
@@ -360,18 +360,31 @@ Each machine writes its own folder, `machines/<machine-id>/`, such as `machines/
 The folder holds:
 
 - `tsk.json`, byte for byte.
-- `config.toml`, with every value under `[agent.<name>.env]` replaced by `"<not backed up>"`, credentials removed from backup URLs and ssh addresses, and every comment left out. In `[env.<name>]`, `[serve]`, and `[master]`, a value tsk does not recognise is replaced the same way. Fill the values in by hand after copying a profile over.
+- `config.toml`, [without its secrets](#what-is-left-out-of-configtoml).
 - `machine.toml`: the host name and tsk version.
 
 Each backup is one commit on the repository's default branch, so its history holds every version. Several machines can share one repository.
 
 - Backups are not encrypted and contain your task notes: keep the repository private.
-- The arguments of a profile's `command` are pushed as you wrote them. Keep keys and tokens out of them: put those under `[agent.<name>.env]`.
 - Trash is not backed up.
 - A store or `config.toml` that does not parse is not pushed. A store unchanged since the last backup is not pushed again.
 - tsk never deletes a machine folder that stopped receiving backups, or a clone under `backup-repos/`. Delete them by hand when you no longer need them.
 
 Once the store holds 10 tasks with no backup target set, the board shows `No backup yet: run tsk backup setup` once per state directory.
+
+### What is left out of `config.toml`
+
+| Setting | In the backup |
+| --- | --- |
+| Comments | Left out |
+| Values under `[agent.<name>.env]` | `"<not backed up>"` |
+| `url` of a backup target | Without its credentials |
+| `ssh` in `[env.<name>]` and `[master]` | Without a password. `"<not backed up>"` when it is no plain address, such as one with a space or an option |
+| `host` and `id` in `[env.<name>]` | As written when valid, else `"<not backed up>"` |
+| `tsk`, and `allowed_roots` in `[serve]` | As written, unchecked |
+| An unknown key, or a value of the wrong type, in `[env.<name>]`, `[serve]`, or `[master]` | `"<not backed up>"` |
+
+Everything else is pushed as you wrote it, the arguments of a profile's `command` included. Keep keys and tokens out of those: put them under `[agent.<name>.env]`. Fill in what was left out by hand after copying a table over.
 
 ### Troubleshooting
 
@@ -422,7 +435,9 @@ tsk restore
 
 ## Store version
 
-This version writes store format 9. tsk 0.15 and older refuse a format 9 store, as older tsk refuses any newer store. tsk keeps a `tsk.json.v<N>` copy when it upgrades the file: `tsk.json.v8` is the store from before this version.
+Some releases change how `tsk.json` is written. The first save after such an update keeps the file from before as `tsk.json.v<N>`, and an older tsk cannot open the new one.
+
+This version does so: tsk 0.15 and older cannot open its `tsk.json`. The copy from before is `tsk.json.v8`.
 
 To roll back: quit every board, then copy `tsk.json.v<N>` over `tsk.json`. Changes made since the upgrade are lost.
 

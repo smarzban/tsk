@@ -174,8 +174,10 @@ A task that [runs on a linked machine](/docs/environments/#choose-where-a-task-r
 - The agent's profile must be in `config.toml` on both machines, under the same name. Nothing from the board's profile is sent.
 - The repository must be under [`allowed_roots`](/docs/storage/#environments) there, or the dispatch refuses with `not-allowed`.
 - Replies, send backs, relaunch, cleanup, and `--merge` work as they do here. Each one goes to the machine the agent was launched on. `--merge` needs `gh` logged in there.
+- For the agent to hand back, [keep the links open](/docs/environments/#keep-the-links-open), or run `tsk env sync` after the dispatch.
 - When a prerequisite is done, a waiting task on a linked machine starts there. If that machine is out of reach, the task goes back to ready.
-- You launch a reviewer (`ctrl+w`) yourself on that machine. `--show-prompt` refuses for such a task.
+- tsk launches no [reviewer](/docs/task-page/#launch-a-reviewer) for such a task, from any machine. Start one by hand on that machine, in the task's worktree.
+- `--show-prompt` refuses for such a task.
 
 ### Which machine
 
@@ -189,9 +191,12 @@ You cannot move a task while its dispatch is live. Clean it up first.
 
 ### When the machine is out of reach
 
-- A dispatch refuses with `unreachable`. If the link broke during the launch, the agent may run. Dispatch again: tsk asks that machine first and never starts a second agent.
-- A dispatched task keeps its record. It is never relaunched or cleaned up on a guess.
-- A start only sets the status. Your replies stay on the task, and the status row says why they were not sent.
+| The task | What happens |
+| --- | --- |
+| Was never dispatched | A start or dispatch refuses with `unreachable`, and the task stays as it was |
+| Has a dispatch there that is not cleaned up | A start only sets the status. Your replies stay on the task, and the status row says why they were not sent. It is never relaunched or cleaned up on a guess |
+
+If the link broke during a launch, the agent may run. Dispatch again: tsk asks that machine first and never starts a second agent.
 
 ## Base branch
 

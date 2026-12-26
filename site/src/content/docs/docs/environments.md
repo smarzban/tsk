@@ -12,7 +12,7 @@ head:
 
 Link your other machines to one board, so you and your agents share the same tasks on all of them. This page is for anyone who works on more than one computer.
 
-An **environment** is another machine with its own tsk, linked to your board over ssh. The tasks stay on one machine, the **master**. On a linked machine, `tsk` works on the master's board.
+An **environment** is another machine with its own tsk, linked to your board over ssh. The board's tasks live on one machine, the **master**. On a linked machine, `tsk` works on the master's board. A machine that shows the board keeps a copy on its own disk, to read while the master is away.
 
 ## Pick a setup
 
@@ -52,7 +52,7 @@ Then:
    ```
 
 3. Run each `tsk project link` line it prints for a repository that is on both machines.
-4. If that machine has tasks of its own, bring them over with `tsk env import devbox`. They get new numbers.
+4. If that machine has tasks of its own, copy them over with `tsk env import devbox`. The copies get new numbers, and the originals stay where they are.
 5. [Keep the links open](#keep-the-links-open).
 
 `tsk env list` shows every environment without connecting. `tsk env inspect devbox` asks the machine for its version, hosts, and projects. Every action: [`tsk env`](/docs/cli/#env).
@@ -60,6 +60,13 @@ Then:
 ### Unlink
 
 `tsk env unlink devbox` takes in the changes that wait there, then forgets the machine. Its tasks stay on the board and belong to it again once you link it again. A worktree that is not cleaned up refuses with `live-dispatch`.
+
+If the machine is out of reach, or its changes cannot be brought in, tsk still unlinks it and prints a warning. Two things then stay in the [state directory](/docs/storage/) there:
+
+- **`primary.json`:** `tsk` on that machine keeps looking for the board. Delete the file to use the machine alone, or link it again.
+- **`outbox.jsonl`:** the changes that waited. The board does not take them any more, and linking again drops them. Read them there first, and repeat them on the master.
+
+To lose nothing, run `tsk env sync devbox` before you unlink, and unlink once it succeeds.
 
 ## Projects on several machines
 
@@ -78,7 +85,7 @@ Then:
 | Board | `e`, or **set environment** in the [palette](/docs/board/#palette) |
 | Quick-add | [`!e devbox`](/docs/capture/#title-tokens) |
 | Task page | [**runs on**](/docs/task-page/#what-the-page-shows) in the footer |
-| CLI | `tsk add --env devbox`, `tsk edit T12 --env devbox`, `tsk edit T12 --clear-env` |
+| CLI | `tsk add -t "Fix login timeout" --env devbox`, `tsk edit T12 --env devbox`, `tsk edit T12 --clear-env` |
 
 A task with a dispatch that is not cleaned up stays where its agent is. Clean it up before you move it.
 
@@ -97,13 +104,19 @@ While the link is open, these commands run on the board and print the same recei
 | `tsk artifacts` | `add` |
 | `tsk reply` | Without `--send` |
 
-- Any other command refuses with `relay-refused` and changes nothing. Starting, finishing, dispatching, cleaning up, adding, and editing belong to the board.
+- Any other board command refuses with `relay-refused` and changes nothing. Starting, finishing, dispatching, cleaning up, adding, and editing belong to the board.
+- Commands that need no board, such as `tsk guide` and `tsk help`, run on the machine itself.
 - A change carries the agent's name, or the machine's name when no agent made it. It never carries yours.
-- The machine keeps no task store of its own while it is linked.
+- Tasks the machine had before the link stay in its own task file. You see them there again after you [unlink](#unlink) it.
 
 ## While the board is out of reach
 
-When the laptop sleeps or the network drops, agents keep working:
+When the laptop sleeps or the network drops, agents keep working from a copy of the board on their own machine. `tsk env link` does not send one. These do:
+
+- `tsk env hub` or `tsk env bridge`, on every change while it runs
+- `tsk env sync`, once each time you run it
+
+Without a copy, every board command there refuses, and `tsk status T12 review` says `primary-unreachable`. With one:
 
 - **Reading:** `tsk list` shows the last copy, says how old it is, and includes the changes that wait. The copy holds the tasks that run on this machine and the ones they wait on.
 - **Handing back:** the changes in the table above are checked against the copy and kept. With `--json` the receipt says `"queued":true`.
@@ -138,12 +151,14 @@ ssh = "sam@studio"
 
 You can add, edit, assign, block, review, and finish tasks. These happen only on the master:
 
-- launching, relaunching, or cleaning up an agent, launching a reviewer, and merging
+- launching, relaunching, or cleaning up an agent, launching a [reviewer](/docs/task-page/#launch-a-reviewer), and merging
 - sending a reply to an agent: the reply is saved, and the status row says its agent is not told
 - choosing a task's environment or base
 - opening an artifact that is a file on the master
 
-A task that waits on others and has an agent stays ready when they are done. Start it on the master.
+A task that waits on others and has an agent stays ready when you finish them here. Start it on the master.
+
+A linked machine's board also refuses to set up or edit a ready task whose agent would start by itself on another machine. That is a task that waits on others, has an agent, and was never dispatched. Do it on the master. A board opened with `[master]` has no such limit.
 
 ### While the master is away
 
@@ -160,7 +175,7 @@ Both do the same: they hold a link to every environment until you stop them with
 
 - Run one per board, in a spare pane or as a service. A second one refuses with `already-running`.
 - With one running, the board shows [which machines are connected](/docs/board/#environments).
-- Dispatch, replies, and cleanup work without it: the board connects when it needs to.
+- Dispatch, replies, and cleanup work without it: the board connects when it needs to. For the agent to hand back, that machine needs a [copy of the task](#while-the-board-is-out-of-reach): run `tsk env sync` after the dispatch.
 
 ## When a link fails
 

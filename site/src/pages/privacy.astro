@@ -29,7 +29,8 @@ const jsonLd = {
 >
   <p>
     What this website and the tsk app collect, and what leaves your machine. In short: no
-    accounts, no cookies, no telemetry, and your tasks stay on your disk.
+    accounts, no cookies, no telemetry, and your tasks stay on your disk unless you back them up
+    or use tsk on several machines.
   </p>
 
   <h2 id="website">The website</h2>
@@ -110,9 +111,21 @@ const jsonLd = {
   <p>tsk sends no telemetry or usage data beyond the optional daily GitHub release check.</p>
   <p>
     Other network use comes only from features you run: git and the GitHub CLI when you dispatch,
-    clean up, or back up, and ssh when you <a href="/docs/environments/">link another machine</a>. Your
-    tasks then go to that machine, over your own ssh login. The installers and <code>tsk update</code> download releases from
-    GitHub.
+    clean up, or back up, and ssh when you use tsk on several machines. The installers and
+    <code>tsk update</code> download releases from GitHub.
+  </p>
+
+  <h3 id="other-machines">Your other machines</h3>
+  <p>
+    Your tasks go to another machine in two cases, both over your own ssh login: when you
+    <a href="/docs/environments/">link it to your board</a>, and when you open your board from it
+    with <a href="/docs/environments/#from-any-machine-over-ssh"><code>[master]</code></a>, which
+    needs no link.
+  </p>
+  <p>
+    Either way, that machine keeps a copy on its own disk, to read while the board is out of reach.
+    A linked machine keeps the tasks that run on it and the ones they wait on. A machine with
+    <code>[master]</code> keeps the whole board.
   </p>
 
   <h3 id="backups">Backups</h3>
