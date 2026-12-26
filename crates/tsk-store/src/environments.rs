@@ -163,8 +163,13 @@ pub fn read_hub_status(state_dir: &Path) -> Option<BTreeSet<EnvId>> {
     let lock = fs::File::open(state_dir.join(HUB_LOCK_FILE)).ok()?;
     match lock.try_lock_shared() {
         Err(TryLockError::WouldBlock) => serde_json::from_slice(&content).ok(),
-        // Nobody holds it. Closing the file lets go of it again.
-        Ok(()) | Err(TryLockError::Error(_)) => None,
+        // Nobody holds it. Closing alone would leave the look with any child another thread is
+        // starting right now, which shares the open file until it execs, and keep a hub out.
+        Ok(()) => {
+            let _ = lock.unlock();
+            None
+        }
+        Err(TryLockError::Error(_)) => None,
     }
 }
 
@@ -429,7 +434,9 @@ mod tests {
         let mut kept_out = 0;
         let ends = || {
             kept_out += 1;
-            drop(look.take());
+            if let Some(look) = look.take() {
+                look.unlock().expect("release the look");
+            }
         };
         let held = with_hub_lock_waiting(&dir.0, ends, || 7);
         assert_eq!(held.expect("lock"), Some(7));
