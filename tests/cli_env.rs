@@ -787,14 +787,16 @@ done | tsk "$@"
         let id = world.link("box");
         world.change("board", |state| {
             let here = add(state, "here", TaskScope::Global);
+            // Where a worktree is says its record, not where the task would run next.
+            state
+                .set_env_on_create(here, Some(id.clone()))
+                .expect("env");
             state
                 .record_dispatch(here, dispatch(None))
                 .expect("dispatch");
             let there = add(state, "there", TaskScope::Global);
             let record = dispatch(Some(id.clone()));
             state.record_dispatch(there, record).expect("dispatch");
-            // Where a worktree is says its record, not where the task would run next.
-            state.set_task_env(here, Some(id.clone())).expect("env");
         });
         let stderr = world.refused(&["env", "unlink", "box"], "live-dispatch");
         assert!(stderr.contains("T2 ") && !stderr.contains("T1"), "{stderr}");
@@ -931,6 +933,50 @@ done | tsk "$@"
         board.undo().expect("one undo for the set");
         assert!(board.tasks().iter().all(|task| task.env.is_none()));
         assert_eq!(world.json(&["env", "list"])[0]["tasks"], 3);
+    }
+
+    /// Where a task runs stays with its dispatch until that is cleaned up. A set is refused whole.
+    #[test]
+    fn a_dispatched_task_keeps_its_environment_until_it_is_cleaned_up() {
+        let world = World::with_ssh();
+        world.link("box");
+        world.change("board", |state| {
+            let busy = add(state, "busy", TaskScope::Global);
+            state
+                .record_dispatch(busy, dispatch(None))
+                .expect("dispatch");
+            add(state, "free", TaskScope::Global);
+        });
+        let envs = || -> Vec<bool> {
+            let board = world.load("board");
+            board
+                .tasks()
+                .iter()
+                .map(|task| task.env.is_some())
+                .collect()
+        };
+        for args in [
+            &["edit", "T1", "--env", "box"][..],
+            &["edit", "T2", "T1", "--env", "box"],
+        ] {
+            let stderr = world.refused(args, "active-dispatch");
+            assert!(
+                stderr.contains("T1: clean up the active dispatch"),
+                "{stderr}"
+            );
+            assert_eq!(envs(), [false, false], "{args:?} changed nothing");
+        }
+
+        world.change("board", |state| {
+            let busy = state.tasks()[0].id;
+            state
+                .record_dispatch_cleaned(busy, tsk_tui::domain::CleanupOutcome::Removed)
+                .expect("cleaned");
+        });
+        world.ok(&["edit", "T2", "T1", "--env", "box"]);
+        assert_eq!(envs(), [true, true]);
+        world.ok(&["edit", "T1", "--clear-env"]);
+        assert_eq!(envs(), [false, true]);
     }
 
     /// A link inside an allowed root is no way out of it.

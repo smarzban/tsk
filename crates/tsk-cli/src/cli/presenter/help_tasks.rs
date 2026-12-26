@@ -554,6 +554,7 @@ pub fn edit_help() -> CliOutput {
         ],
         refusals: vec![
             "unknown-task, soft-deleted-task, empty-title, invalid-title, unknown-base, unknown-environment, invalid-due".into(),
+            "active-dispatch: the task's dispatch is not cleaned up, so where it runs stays".into(),
             "--on: not-blocked (nothing open to change), invalid-blocker, text-too-long".into(),
             "invalid-after: the task itself, one not on the board, or one already done".into(),
             "after-loop: the link would close a loop".into(),

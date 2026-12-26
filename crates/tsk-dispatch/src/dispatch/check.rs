@@ -194,10 +194,7 @@ fn agent_assignee_for_dispatch(
 /// The machine a launch of `task` runs on, `None` for this one: where its dispatch is while that
 /// is not cleaned up, else where the task is sent.
 pub(super) fn launch_env(state: &DomainState, task: &Task) -> Option<EnvId> {
-    match &task.dispatch {
-        Some(record) if !record.cleaned => record.env.clone(),
-        _ => state.env_of(task),
-    }
+    state.effective_env(task)
 }
 
 /// Where the repository of `scope` is on the linked machine `env`.

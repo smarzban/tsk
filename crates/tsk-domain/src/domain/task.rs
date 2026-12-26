@@ -482,6 +482,8 @@ pub enum DomainError {
     UnknownEnvironment(EnvId),
     /// An environment name that breaks the thread-name rules.
     InvalidEnvironmentName(super::ThreadError),
+    /// The task's dispatch is not cleaned up yet, so where it runs cannot change.
+    ActiveDispatch(Uuid),
     /// A checkout path that is not absolute or holds a control character.
     InvalidCheckout,
     /// A project of an imported store whose path is not absolute, so nothing here can name it.
@@ -539,6 +541,7 @@ impl std::fmt::Display for DomainError {
             DomainError::InvalidEnvironmentName(error) => f.write_str(
                 &super::thread_refusal_message(error.clone()).replacen("thread", "environment", 1),
             ),
+            DomainError::ActiveDispatch(_) => f.write_str(ACTIVE_DISPATCH),
             DomainError::InvalidCheckout => {
                 write!(
                     f,
@@ -556,6 +559,34 @@ impl std::fmt::Display for DomainError {
 }
 
 impl std::error::Error for DomainError {}
+
+/// Why a task whose dispatch is not cleaned up yet cannot be sent elsewhere.
+pub const ACTIVE_DISPATCH: &str =
+    "clean up the active dispatch before changing where this task runs";
+
+/// Where a task runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TargetEnv {
+    /// The board's own machine.
+    Local,
+    Remote(EnvId),
+    /// Its project is only on other machines, on more than one of them, and nothing says which.
+    Ambiguous(Vec<EnvId>),
+}
+
+impl From<Option<EnvId>> for TargetEnv {
+    fn from(env: Option<EnvId>) -> Self {
+        env.map_or(Self::Local, Self::Remote)
+    }
+}
+
+/// Why a word names no environment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EnvironmentWordError {
+    Unknown,
+    /// Two environments have that name.
+    Ambiguous,
+}
 
 /// Keep the open record in step with a status change: entering `blocked` opens an empty
 /// block and entering `review` an empty review round when none of that kind is open; a record
@@ -1492,6 +1523,67 @@ impl DomainState {
             .find(|(key, _)| paths_equivalent(key, path))
             .map(|(_, env)| env.clone())
             .or_else(|| parse_remote_project_key(path).map(|(env, _)| env))
+    }
+
+    /// The environment `task` is on now: where its dispatch is until that is cleaned up, else
+    /// where it is sent ([`Self::env_of`]). `None` is the board's own machine.
+    pub fn effective_env(&self, task: &Task) -> Option<EnvId> {
+        match &task.dispatch {
+            Some(run) if !run.cleaned => run.env.clone(),
+            _ => self.env_of(task),
+        }
+    }
+
+    /// [`Self::effective_env`], or the machines to choose from when nothing says which one.
+    pub fn resolve_target_env(&self, task: &Task) -> TargetEnv {
+        match &task.dispatch {
+            Some(run) if !run.cleaned => run.env.clone().into(),
+            _ => self.target_for(&task.scope, task.env.as_ref()),
+        }
+    }
+
+    /// Where a task in `scope` runs when its own environment is `env`.
+    pub fn target_for(&self, scope: &TaskScope, env: Option<&EnvId>) -> TargetEnv {
+        let resolved = self.env_for(scope, env);
+        let TaskScope::Project { path } = scope else {
+            return resolved.into();
+        };
+        let Some((owner, _)) = parse_remote_project_key(path).filter(|_| env.is_none()) else {
+            return resolved.into();
+        };
+        let record = self
+            .stored_project_key(path)
+            .and_then(|key| self.projects.get(&key));
+        if record.is_some_and(|record| record.default_env.is_some()) {
+            return resolved.into();
+        }
+        let mut on: BTreeSet<EnvId> = record
+            .into_iter()
+            .flat_map(|record| record.checkouts.keys().cloned())
+            .collect();
+        on.insert(owner);
+        if on.len() > 1 {
+            TargetEnv::Ambiguous(on.into_iter().collect())
+        } else {
+            resolved.into()
+        }
+    }
+
+    /// The registered environment `word` names: by its name, in any case, or by its id.
+    pub fn find_environment(&self, word: &str) -> Result<EnvId, EnvironmentWordError> {
+        let mut named = self
+            .environments
+            .iter()
+            .filter(|(_, record)| record.name.eq_ignore_ascii_case(word))
+            .map(|(id, _)| id);
+        match (named.next(), named.next()) {
+            (Some(id), None) => Ok(id.clone()),
+            (Some(_), Some(_)) => Err(EnvironmentWordError::Ambiguous),
+            _ => EnvId::parse(word)
+                .ok()
+                .filter(|id| self.environments.contains_key(id))
+                .ok_or(EnvironmentWordError::Unknown),
+        }
     }
 
     /// Tasks whose dispatch was not cleaned up yet, deleted ones too: each has a worktree, and
@@ -2916,35 +3008,63 @@ impl DomainState {
     }
 
     /// Set the environment a task runs on, or clear it, and make the change undoable.
-    /// `Ok(false)` when it already holds.
+    /// `Ok(false)` when it already holds. A task whose dispatch is not cleaned up refuses.
     pub fn set_task_env(&mut self, id: Uuid, env: Option<EnvId>) -> Result<bool, DomainError> {
-        if let Some(env) = &env {
-            self.check_environment(env)?;
+        self.set_env_batch(&[id], env)
+    }
+
+    /// [`Self::set_task_env`] for an ordered task set, as one atomic, undoable action: one task
+    /// that refuses leaves every other as it was.
+    pub fn set_env_batch(&mut self, ids: &[Uuid], env: Option<EnvId>) -> Result<bool, DomainError> {
+        let mut changed = Vec::new();
+        for id in self.prevalidate_batch_ids(ids)? {
+            if self.env_changes(id, &env)? {
+                changed.push(id);
+            }
         }
-        let previous = self.get(id).ok_or(DomainError::UnknownId(id))?.env.clone();
-        if previous == env {
-            return Ok(false);
+        let mut entries = Vec::with_capacity(changed.len());
+        for id in changed {
+            let previous = self.task_mut(id)?.env.clone();
+            self.restore_env(id, env.clone())?;
+            entries.push(UndoEntry::SetEnv {
+                id,
+                previous,
+                expected_revision: self.task_mut(id)?.revision,
+            });
         }
-        self.restore_env(id, env)?;
-        let expected_revision = self.task_mut(id)?.revision;
-        self.undo_stack.push(UndoEntry::SetEnv {
-            id,
-            previous,
-            expected_revision,
-        });
+        let entry = match entries.len() {
+            0 => return Ok(false),
+            1 => entries.pop().expect("one environment undo"),
+            _ => UndoEntry::Batch { entries },
+        };
+        self.undo_stack.push(entry);
         Ok(true)
     }
 
     /// Set or clear the environment a task runs on as an edit, with no undo entry (the CLI's
-    /// `edit --env`). `Ok(false)` when it already holds.
+    /// `edit --env`). `Ok(false)` when it already holds. A task whose dispatch is not cleaned up
+    /// refuses.
     pub fn edit_env(&mut self, id: Uuid, env: Option<EnvId>) -> Result<bool, DomainError> {
-        if let Some(env) = &env {
-            self.check_environment(env)?;
-        }
-        if self.get(id).ok_or(DomainError::UnknownId(id))?.env == env {
+        if !self.env_changes(id, &env)? {
             return Ok(false);
         }
         self.restore_env(id, env).map(|()| true)
+    }
+
+    /// Whether sending the task to `env` changes it. Its agent works where it was launched, so
+    /// until that dispatch is cleaned up the task cannot say otherwise.
+    fn env_changes(&self, id: Uuid, env: &Option<EnvId>) -> Result<bool, DomainError> {
+        if let Some(env) = env {
+            self.check_environment(env)?;
+        }
+        let task = self.get(id).ok_or(DomainError::UnknownId(id))?;
+        if task.env == *env {
+            return Ok(false);
+        }
+        if task.dispatch.as_ref().is_some_and(|run| !run.cleaned) {
+            return Err(DomainError::ActiveDispatch(id));
+        }
+        Ok(true)
     }
 
     /// Give a task created in this same mutation the environment it runs on. Part of the
@@ -4560,6 +4680,125 @@ mod tests {
         );
         let task = state.get(id).unwrap();
         assert_eq!((&task.env, &task.dispatch), (&None, &Some(record)));
+    }
+
+    fn dispatched_on(state: &mut DomainState, id: Uuid, on: Option<EnvId>) {
+        let record = Dispatch {
+            argv: vec!["pi".into()],
+            worktree: "/wt".into(),
+            branch: "t".into(),
+            base: None,
+            base_ref: None,
+            base_commit: None,
+            base_remote: None,
+            host: AgentHost::Herdr,
+            session: "w1".into(),
+            at: SystemTime::now(),
+            cleaned: false,
+            env: on,
+            operation_id: None,
+        };
+        state.record_dispatch(id, record).expect("dispatch");
+    }
+
+    #[test]
+    fn a_target_is_resolved_in_order_and_asks_only_when_nothing_says_which() {
+        let mut state = DomainState::new();
+        let (linux, win) = (env("linux"), env("win"));
+        for id in [&linux, &win] {
+            state.register_environment(id, id.as_str()).expect("env");
+        }
+        let key = remote_project_key(&linux, "/srv/app").expect("key");
+        let scope = |path: &str| TaskScope::Project { path: path.into() };
+        let add = |state: &mut DomainState, scope: TaskScope| {
+            let origin = ProvenanceOrigin::Manual;
+            state.create("t", None, scope, origin, None).expect("task")
+        };
+        let (desk, here, there) = (
+            add(&mut state, TaskScope::Global),
+            add(&mut state, scope("/w/app")),
+            add(&mut state, scope(&key)),
+        );
+        let target = |state: &DomainState, id| {
+            let task = state.get(id).expect("task");
+            let target = state.resolve_target_env(task);
+            // Whatever launches goes by the same rule.
+            match &target {
+                TargetEnv::Local => assert_eq!(state.effective_env(task), None),
+                TargetEnv::Remote(env) => assert_eq!(state.effective_env(task).as_ref(), Some(env)),
+                TargetEnv::Ambiguous(_) => {}
+            }
+            target
+        };
+        let remote = |env: &EnvId| TargetEnv::Remote(env.clone());
+        assert_eq!(target(&state, desk), TargetEnv::Local);
+        assert_eq!(target(&state, here), TargetEnv::Local);
+        assert_eq!(target(&state, there), remote(&linux), "its only checkout");
+
+        // A second checkout makes a remote-only project ask. One that is here too stays here.
+        for (project, path) in [("/w/app", "/c/here"), (key.as_str(), "/c/app")] {
+            state.register_checkout(project, &win, path).expect("path");
+        }
+        assert_eq!(target(&state, here), TargetEnv::Local);
+        let both = TargetEnv::Ambiguous(vec![linux.clone(), win.clone()]);
+        assert_eq!(target(&state, there), both);
+
+        // The project's default answers, the task's own choice wins over it, and an agent that
+        // is still out there over both.
+        state.settle_remote_project(&key, &win, None);
+        assert_eq!(target(&state, there), remote(&win));
+        state.set_task_env(there, Some(linux.clone())).expect("set");
+        assert_eq!(target(&state, there), remote(&linux));
+        dispatched_on(&mut state, there, Some(win.clone()));
+        assert_eq!(target(&state, there), remote(&win));
+        dispatched_on(&mut state, there, None);
+        assert_eq!(target(&state, there), TargetEnv::Local);
+    }
+
+    #[test]
+    fn a_task_with_an_agent_out_there_keeps_its_target_until_it_is_cleaned_up() {
+        let mut state = DomainState::new();
+        let linux = env("linux");
+        state.register_environment(&linux, "linux").expect("env");
+        let (busy, free) = (create_sample(&mut state), create_sample(&mut state));
+        dispatched_on(&mut state, busy, None);
+        let events = |state: &DomainState| state.get(free).expect("task").history.len();
+        let before = events(&state);
+        let refused = Err(DomainError::ActiveDispatch(busy));
+        assert_eq!(state.set_task_env(busy, Some(linux.clone())), refused);
+        assert_eq!(state.edit_env(busy, Some(linux.clone())), refused);
+        let set = state.set_env_batch(&[free, busy], Some(linux.clone()));
+        assert_eq!(set, refused);
+        assert_eq!(events(&state), before, "nothing of the set moved");
+        assert_eq!(state.set_task_env(busy, None), Ok(false), "no change");
+
+        let task = state.task_mut(busy).expect("task");
+        task.dispatch.as_mut().expect("run").cleaned = true;
+        let set = state.set_env_batch(&[free, busy], Some(linux.clone()));
+        assert_eq!(set, Ok(true));
+        for id in [free, busy] {
+            assert_eq!(state.get(id).expect("task").env, Some(linux.clone()));
+        }
+        state.undo().expect("one undo for the set");
+        for id in [free, busy] {
+            assert_eq!(state.get(id).expect("task").env, None);
+        }
+    }
+
+    #[test]
+    fn an_environment_is_found_by_name_in_any_case_or_by_id() {
+        let mut state = DomainState::new();
+        let (linux, win) = (env("linux-1"), env("win-2"));
+        state.register_environment(&linux, "devbox").expect("env");
+        assert_eq!(state.find_environment("DevBox"), Ok(linux.clone()));
+        assert_eq!(state.find_environment("linux-1"), Ok(linux.clone()));
+        let unknown = Err(EnvironmentWordError::Unknown);
+        assert_eq!(state.find_environment("win-2"), unknown);
+        assert_eq!(state.find_environment("a/b"), unknown);
+        state.register_environment(&win, "devbox").expect("env");
+        let ambiguous = Err(EnvironmentWordError::Ambiguous);
+        assert_eq!(state.find_environment("devbox"), ambiguous);
+        assert_eq!(state.find_environment("win-2"), Ok(win));
     }
 
     #[test]

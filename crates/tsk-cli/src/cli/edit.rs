@@ -90,6 +90,8 @@ pub enum EditError {
     UnknownBase(String),
     /// `--env` names no linked environment.
     UnknownEnvironment(String),
+    /// `--env` or `--clear-env` on a task whose dispatch is not cleaned up.
+    ActiveDispatch,
     /// `--due` is not a real `YYYY-MM-DD` day.
     InvalidDue(String),
     AgentConfig(String),
@@ -115,6 +117,7 @@ impl EditError {
             Self::InvalidTitle => "invalid-title",
             Self::UnknownBase(_) => "unknown-base",
             Self::UnknownEnvironment(_) => "unknown-environment",
+            Self::ActiveDispatch => "active-dispatch",
             Self::InvalidDue(_) => "invalid-due",
             Self::AgentConfig(_) => "agent-config",
             Self::InvalidAfter(_) => "invalid-after",
@@ -391,6 +394,7 @@ fn apply(
         ),
         Err(DomainError::EmptyTitle) => (Err(EditError::EmptyTitle), false),
         Err(DomainError::UnknownId(_)) => (Err(EditError::UnknownTask), false),
+        Err(DomainError::ActiveDispatch(_)) => (Err(EditError::ActiveDispatch), false),
         Err(
             error @ (DomainError::AfterSelf(_)
             | DomainError::AfterUnknown(_)
@@ -569,9 +573,7 @@ fn apply_many(
             changed |= state.set_base_batch(&ids, base.clone())?;
         }
         if let Some(env) = &env {
-            for id in &ids {
-                changed |= state.set_task_env(*id, env.clone())?;
-            }
+            changed |= state.set_env_batch(&ids, env.clone())?;
         }
         if let Some(after) = fields.after.as_ref() {
             changed |= state.set_after_batch(&ids, after)?;
@@ -588,6 +590,11 @@ fn apply_many(
                 Err((EditError::Store(error.to_string()), targets[0])),
                 false,
             )
+        }
+        Err(DomainError::ActiveDispatch(id)) => {
+            let busy = found.iter().find(|(found, ..)| *found == id);
+            let target = busy.map_or(targets[0], |(.., target)| *target);
+            return (Err((EditError::ActiveDispatch, target)), false);
         }
         Err(error) => return (Err((after_error(error), targets[0])), false),
     };
