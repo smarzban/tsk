@@ -107,6 +107,7 @@ export default defineConfig({
             { label: 'Capture', slug: 'docs/capture' },
             { label: 'Task page', slug: 'docs/task-page' },
             { label: 'Steps', slug: 'docs/steps' },
+            { label: 'Environments', slug: 'docs/environments' },
           ],
         },
         {

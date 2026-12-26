@@ -12,7 +12,21 @@ first added in the same Unreleased section is not an entry: edit that entry inst
 
 ## Unreleased
 
+### Breaking
+
+- This version updates your task file on its first save, and tsk 0.15 or older cannot open it afterwards. To go back, restore the `tsk.json.v8` copy beside it.
+
 ### Added
+
+- Environments: link other machines to one board over ssh with `tsk env link`, and share its tasks on all of them ([environments](https://gettsk.sh/docs/environments/)).
+- `tsk env hub` and `tsk env bridge` keep the links open, so `tsk` on a linked machine works on the master's board ([keep the links open](https://gettsk.sh/docs/environments/#keep-the-links-open)).
+- Agents on a linked machine keep working while the board is out of reach: hand-backs wait and apply once when it is back ([offline](https://gettsk.sh/docs/environments/#while-the-board-is-out-of-reach)).
+- `[master]` in `config.toml` opens another machine's board over ssh ([from any machine](https://gettsk.sh/docs/environments/#from-any-machine-over-ssh)).
+- `tsk project link` and `tsk project add --env` say where a project is on another machine ([projects](https://gettsk.sh/docs/cli/#on-another-machine)).
+- Choose where a task runs with `e`, `!e devbox`, the task page's **runs on**, or `--env` and `--clear-env` ([choose](https://gettsk.sh/docs/environments/#choose-where-a-task-runs)).
+- Dispatch, relaunch, replies, cleanup, and merge work for tasks on linked machines ([dispatch](https://gettsk.sh/docs/dispatch/#on-another-machine)).
+- A linked board shows each task's machine, which links are open, and an `environments` filter ([board](https://gettsk.sh/docs/board/#environments)).
+- `--env` on `tsk list` and `tsk watch` picks the tasks of one machine, and `--json` rows carry `env` ([list](https://gettsk.sh/docs/cli/#list)).
 
 - `tsk help add` shows the shape of a JSON plan.
 - `--fields` on `tsk list` and `tsk watch` picks one key inside an object, such as `block.why` or `review.done` ([short output](https://gettsk.sh/docs/cli/#short-output)).

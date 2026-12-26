@@ -45,6 +45,7 @@ Docs pages live in `site/src/content/docs/docs/`.
 | CLI verbs, exit codes, error codes | `cli.md`, code in `crates/tsk-cli/src/cli/` |
 | Terms | `CONTEXT.md` |
 | Storage, env vars, update check, `config.toml` profiles, backups | `storage.md` |
+| Linked machines: setups, relay, offline work, the board elsewhere | `environments.md`, code in `crates/tsk-cli/src/cli/env/` |
 | Assignee, dispatch, cleanup | `dispatch.md`, code in `crates/tsk-dispatch/src/dispatch/` |
 | Install, Homebrew, `tsk setup herdr` | `install.md` |
 | Packaging, release steps, installer contracts | `packaging/README.md` |
@@ -295,8 +296,8 @@ pages link to it instead of repeating it.
 
 - Keys: `ctrl+d`, `alt+←`, `shift+M`, `Enter`, `Esc`, `Tab`, `Space` (lowercase
   modifiers, named keys capitalised).
-- One name per thing: desk, project, thread, assignee, agent profile, dispatch, worktree,
-  workspace, block, review, check, round, paper trail, Projects view.
+- One name per thing: desk, project, thread, assignee, agent profile, environment, master, linked
+  machine, dispatch, worktree, workspace, block, review, check, round, paper trail, Projects view.
 
 ### Per surface
 

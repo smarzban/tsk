@@ -416,7 +416,7 @@ pub fn status_help() -> CliOutput {
             "unknown-task, soft-deleted-task, text-too-long, invalid-blocker".into(),
             "--artifact: invalid-artifact, artifact-too-long".into(),
             "several tasks, or --reply: would-dispatch; --reply: not-blocked, empty-reply".into(),
-            "started: after-not-done, agent-gone, other-host, other-environment, ambiguous-environment, needs-git-project, unknown-agent, agent-config, unknown-base, no-default-base, host-failed, unsafe-state-dir, on a linked machine unreachable, not-linked and not-allowed, and on Windows unsupported-platform".into(),
+            "started: after-not-done, agent-gone, other-host, other-environment, ambiguous-environment, needs-git-project, unknown-agent, agent-config, unknown-base, no-default-base, host-failed, unsafe-state-dir, on a linked machine no-host, unreachable, not-linked and not-allowed, and on Windows unsupported-platform".into(),
             "done --clean: the clean codes except not-dispatched and already-cleaned".into(),
             "done --merge: the --clean codes, not-dispatched, already-cleaned, gh-unavailable, no-pr, pr-not-open, pr-base-mismatch, merge-failed, merge-config".into(),
         ],

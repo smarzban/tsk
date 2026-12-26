@@ -161,10 +161,23 @@ pub fn read_hub_status(state_dir: &Path) -> Option<BTreeSet<EnvId>> {
     // Most boards have no hub, and touch no lock.
     let content = fs::read(state_dir.join(HUB_STATUS_FILE)).ok()?;
     let lock = fs::File::open(state_dir.join(HUB_LOCK_FILE)).ok()?;
+    if !is_held(&lock) {
+        return None;
+    }
+    serde_json::from_slice(&content).ok()
+}
+
+/// Whether a hub holds its lock file, open here as `lock`. The look is over on return.
+fn is_held(lock: &fs::File) -> bool {
     match lock.try_lock_shared() {
-        Err(TryLockError::WouldBlock) => serde_json::from_slice(&content).ok(),
-        // Nobody holds it. Closing the file lets go of it again.
-        Ok(()) | Err(TryLockError::Error(_)) => None,
+        Err(TryLockError::WouldBlock) => true,
+        // Nobody holds it. Closing alone would leave the look with any child another thread is
+        // starting right now, which shares the open file until it execs, and keep a hub out.
+        Ok(()) => {
+            let _ = lock.unlock();
+            false
+        }
+        Err(TryLockError::Error(_)) => false,
     }
 }
 
@@ -429,11 +442,29 @@ mod tests {
         let mut kept_out = 0;
         let ends = || {
             kept_out += 1;
-            drop(look.take());
+            if let Some(look) = look.take() {
+                look.unlock().expect("release the look");
+            }
         };
         let held = with_hub_lock_waiting(&dir.0, ends, || 7);
         assert_eq!(held.expect("lock"), Some(7));
         assert_eq!(kept_out, 1, "tried again, and once was enough");
+    }
+
+    /// A child that another thread starts during a look shares its open file for a moment.
+    #[test]
+    fn a_look_is_over_while_a_child_still_shares_its_file() {
+        let dir = Dir::new();
+        with_hub_lock(&dir.0, || ()).expect("lock file");
+        let open = || fs::File::open(dir.0.join(HUB_LOCK_FILE)).expect("open");
+        let look = open();
+        let child = look.try_clone().expect("the child's");
+        assert!(!is_held(&look), "no hub runs");
+        drop(look);
+        let hub = open();
+        hub.try_lock().expect("a hub starts at once");
+        assert!(is_held(&open()), "and is seen");
+        drop(child);
     }
 
     thread_local! {

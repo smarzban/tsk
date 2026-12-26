@@ -81,14 +81,32 @@ Titles are unique, ignoring case. A taken title refuses on the status row (for e
 - `ctrl+u` undoes a title change.
 - `-p` accepts a title wherever it accepts a project name ([scope](/docs/cli/#scope)). Quick-add's `!p` accepts a one-word title.
 
+## Environments
+
+On a board [linked to other machines](/docs/environments/), each surface says where work is. A board of one machine shows none of this.
+
+| Where | Shows |
+| --- | --- |
+| Rows and the peek | The machine at the end of the label, such as `#auth · app · devbox`. A task on the board's own machine names none |
+| Status row | `1/2 connected · gpu offline`, while [`tsk env hub` or `tsk env bridge`](/docs/environments/#keep-the-links-open) runs |
+| Projects view | One row per project. At 100 columns or wider, **ENVIRONMENTS** lists its machines, such as `local · devbox` |
+| Projects view and project picker | The selected project's path on every machine: `local: ~/code/app · devbox: /home/sam/code/app` |
+| Start and relaunch cards | `runs on devbox` |
+
+- `local` is the board's own machine.
+- `devbox offline` replaces `devbox` when it is known to be out of reach. Without a hub or bridge, tsk knows it only after something failed there.
+- `gpu or devbox` means that nothing says which of the two runs the task.
+
+Press `e` to choose where the selected task or the marked set runs. The first choice, such as **default (local)**, leaves it to the project. One `ctrl+u` undoes the choice. A task with a live dispatch refuses: `clean up the active dispatch before changing where this task runs`.
+
 ## Search
 
 Press `/` to filter the rows the current tab shows. Typing filters at once: empty sections disappear, and section counts show only matches.
 
 | Tab | Matches |
 | --- | --- |
-| Projects view, on **Overview** | Project names and paths |
-| Desk, project board, thread or assignee view | Title, notes, step text, thread, assignee (`claude` or `@claude`), task number (`T12`) |
+| Projects view, on **Overview** | Project names, paths, and [environments](#environments) |
+| Desk, project board, thread or assignee view | Title, notes, step text, thread, assignee (`claude` or `@claude`), environment (`devbox`), task number (`T12`) |
 
 In a task list, every word you type must match somewhere in the same task, ignoring case. Search narrows inside the [filter](#filter). The done drawer is searched only while it is open.
 
@@ -106,6 +124,7 @@ A **thread** groups related tasks, such as `release` or `login-fix`, and can spa
 
 - On a project board, the threads tab lists `all`, the threads, then **Without a thread**.
 - The `@assignees` tab lists `all`, then `@you` when a task is yours, and each profile as `@name`. Other names on tasks (people, or removed profiles) follow, then `unassigned`.
+- On a linked board, both have one more tab, `environments`: `all`, `local`, then each machine. A task that could run on several machines shows under `all` only.
 - Choices from different tabs combine: `#release @claude` shows release tasks assigned to claude. `all` clears its own tab.
 
 The desk's tabs work the same way, and its projects tab also offers `desk`. The desk filter lasts for the session. A project board's filter clears when you leave that board. A thread or `@name` view lists matching tasks from every project and the desk, grouped by status. There is no `unassigned` view.
@@ -207,7 +226,7 @@ A task with prerequisites lists them with their status (`after T202 · started`)
 
 `shift+M` turns on multi-select. Mark tasks with `Space`, `shift+↑`/`shift+↓`, or a click; marked rows show `▪`.
 
-With tasks marked, status changes, delete, archive, assignee, base, after, and waiting on act on the whole set in one save and one undo step. `Enter`, editing, task-page actions, and relaunch stay on the cursor.
+With tasks marked, status changes, delete, archive, assignee, environment, base, after, and waiting on act on the whole set. That is one save and one undo step. `Enter`, editing, task-page actions, and relaunch stay on the cursor.
 
 - Starting a set that would launch agents opens [one card first](/docs/dispatch/#start-a-marked-set).
 - Starting moves only open, ready, and blocked tasks. It skips marked done tasks, and the status row counts them.
@@ -359,7 +378,7 @@ Launching the board inside an archived project asks whether to restore it. Keepi
 - block and review cards, and every other status change,
 - a start that dispatched, leaving the agent running,
 - step changes on the task page,
-- assignee, base, after, and waiting-on changes,
+- assignee, environment, base, after, and waiting-on changes,
 - project title changes, and removing a person name from the assignee picker.
 
 Undo keeps the last 50 steps, and never stops an agent. A marked set is one step. Each task keeps only its latest step: a new change to T12 replaces the one before it.
@@ -380,6 +399,7 @@ Press `:` on the board or a task page and type to find an action. Matching takes
 | Set project title… | A project tab or a Projects view row has focus |
 | Set open/ready/started/blocked/review, edit notes, move to project / desk, delete task | A task is selected |
 | Set assignee, set base, set after (wait for)… | A task is selected |
+| Set environment | A task is selected on a linked board |
 | Set waiting on… | A task with an open block or review is selected or marked |
 | Dispatch again | A task with a dispatch record is selected |
 | Chain marked tasks in order | Two or more tasks are marked |
@@ -390,7 +410,7 @@ While a save has failed, the palette shows only retry and cancel.
 
 A task list has focus unless the Projects view or a task page does:
 
-- **Set assignee**, **set waiting on…**, **set base**, and **set after** act on the marked set when there is one. **Set waiting on…** needs an open block or review on every targeted task.
+- **Set assignee**, **set environment**, **set waiting on…**, **set base**, and **set after** act on the marked set when there is one. **Set waiting on…** needs an open block or review on every targeted task.
 - **Set status: started** dispatches an assigned task and also moves `review` and `done` tasks to `started` (reopening `done` without launching).
 - **Set status: blocked** and **set status: review** always set that status rather than toggling back to `ready`.
 - **Dispatch again** clears the marks and [relaunches](/docs/dispatch/#relaunch) the cursor task. It is not offered for a task assigned to you or a person.
@@ -406,5 +426,7 @@ If a save fails, your change stays open and the status row says why. Press `r` o
 ### When the store cannot be read
 
 The board stays open and keeps your drafts, but saves nothing. The status row says why, such as `can't read the task store: Permission denied`, until the file reads again. Then the same key saves.
+
+A board shown on another machine says `read-only · master studio offline` while its master is away ([open the board on another machine](/docs/environments/#while-the-master-is-away)).
 
 `the task store was written by a newer tsk` means `tsk` was updated while this board was open. Copy any draft you need, then quit and open the board again.

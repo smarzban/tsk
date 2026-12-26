@@ -12,7 +12,7 @@ head:
 
 Dispatch hands a task to a coding agent. The agent gets its own Git branch, worktree, and a Herdr workspace or Rex tab. When you complete the task, tsk tidies them up.
 
-Dispatch needs [Herdr](/docs/install/#add-to-herdr) or [Rex](/docs/install/#add-to-rex), a task in a project that is a Git repository, and an agent assignee. Assigning works everywhere. On Windows, dispatch is a [preview](#windows-preview).
+Dispatch needs [Herdr](/docs/install/#add-to-herdr) or [Rex](/docs/install/#add-to-rex), a task in a project that is a Git repository, and an agent assignee. The agent can also run [on another machine](#on-another-machine). Assigning works everywhere. On Windows, dispatch is a [preview](#windows-preview).
 
 ## Assign
 
@@ -105,6 +105,7 @@ When tsk stops in the middle of a launch, such as when its terminal closes, the 
 | Dispatched, agent still running | Sets started |
 | Dispatched, agent gone | Asks first: [relaunch](#relaunch) |
 | Assigned, outside Herdr or Rex, or on the desk | Sets started; the status row says why nothing launched |
+| Assigned, on a linked machine | Dispatches [there](#on-another-machine) |
 | Done or archived | Sets started; never launches |
 
 When the host cannot say whether the agent still runs, the start is plain and launches nothing. Outside Herdr or Rex the status row reads `started · no launch: outside Herdr or Rex`. Other refusals leave the task unstarted: an unknown agent, a base that cannot be resolved, or a Git, Herdr, or Rex failure.
@@ -159,6 +160,43 @@ When you send a review round back, tsk forwards every unsent entry from you and 
 - Reviewer replies carry their author prefix, such as `@pi: missing check on empty input`.
 - Your entries are sent as written, followed by any failed checks.
 - Deleted entries, entries already sent, and the builder's own replies are skipped.
+
+## On another machine
+
+A task that [runs on a linked machine](/docs/environments/#choose-where-a-task-runs) is dispatched there. The board can be in any terminal: only the other machine needs Herdr or Rex.
+
+| What | Comes from |
+| --- | --- |
+| Command, `env`, prompts, and worktree location | That machine's own `config.toml` |
+| Herdr or Rex | `host` in the board's [`[env.<name>]`](/docs/storage/#environments), else the only one installed there |
+| Base branch | The repository on that machine |
+
+- The agent's profile must be in `config.toml` on both machines, under the same name. Nothing from the board's profile is sent.
+- The repository must be under [`allowed_roots`](/docs/storage/#environments) there, or the dispatch refuses with `not-allowed`.
+- Replies, send backs, relaunch, cleanup, and `--merge` work as they do here. Each one goes to the machine the agent was launched on. `--merge` needs `gh` logged in there.
+- For the agent to hand back, [keep the links open](/docs/environments/#keep-the-links-open), or run `tsk env sync` after the dispatch.
+- When a prerequisite is done, a waiting task on a linked machine starts there. If that machine is out of reach, the task goes back to ready.
+- tsk launches no [reviewer](/docs/task-page/#launch-a-reviewer) for such a task, from any machine. Start one by hand on that machine, in the task's worktree.
+- `--show-prompt` refuses for such a task.
+
+### Which machine
+
+A dispatch goes to the machine the task names, else to where its project is. When the project is only on several other machines and nothing says which one, tsk launches nothing by itself:
+
+- **On the board,** a start asks `run on`, saves your answer on the task, and goes on.
+- **From the CLI,** it refuses with `ambiguous-environment` and names the machines.
+- **In a marked set,** the task is listed under **not started**: `on several machines (e chooses one)`.
+
+You cannot move a task while its dispatch is live. Clean it up first.
+
+### When the machine is out of reach
+
+| The task | What happens |
+| --- | --- |
+| Was never dispatched | A start or dispatch refuses with `unreachable`, and the task stays as it was |
+| Has a dispatch there that is not cleaned up | A start only sets the status. Your replies stay on the task, and the status row says why they were not sent. It is never relaunched or cleaned up on a guess |
+
+If the link broke during a launch, the agent may run. Dispatch again: tsk asks that machine first and never starts a second agent.
 
 ## Base branch
 

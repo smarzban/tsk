@@ -42,6 +42,12 @@ Cleanup closes the workspace or tab and removes the worktree, and deletes the br
 only when it is merged. It never touches uncommitted changes. Dispatch runs in Herdr or
 Rex; on Windows it is a preview. [Dispatch](https://gettsk.sh/docs/dispatch/).
 
+### One board, several machines
+
+Link a server to the board on your laptop, or the other way round. Agents on every linked
+machine work on the same tasks, and their updates wait while the board is out of reach.
+[Environments](https://gettsk.sh/docs/environments/).
+
 ## Quickstart
 
 ### Install

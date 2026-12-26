@@ -845,3 +845,25 @@ fn build_help_card_lines(query: &str, environments: bool) -> Vec<String> {
 pub fn help_card_lines() -> Vec<String> {
     help_card_lines_for_query("")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `tests/v1_keymap_guard.rs` holds the card of a one-machine board to the same width.
+    #[test]
+    fn the_linked_boards_help_card_fits_the_modal_body_too() {
+        let lines = help_card_lines_shared("", true);
+        for (chord, action) in [
+            ("e", "choose where it runs"),
+            ("!e name", "choose where it runs (quick-add)"),
+        ] {
+            let row = format!(" {chord:<17}  {action}");
+            assert!(lines.contains(&row), "no {row:?} in {lines:#?}");
+        }
+        for line in lines.iter() {
+            let width = crate::ui::display_width(line);
+            assert!(width <= 58, "{width} cells: {line:?}");
+        }
+    }
+}
