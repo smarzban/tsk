@@ -131,6 +131,8 @@ fn an_answer_that_was_not_saved_launches_nothing() {
     );
     assert!(recovery.is_pending());
     assert!(host.batch.is_none());
+    let said = model.message().expect("the failure");
+    assert!(said.contains("Retry or Cancel"), "{said}");
     let retry = BoardIntent::RetrySave;
     act(
         &temp,
