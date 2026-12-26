@@ -24,7 +24,7 @@ From the top: the title and status, a BLOCKED or REVIEW section while the task h
 
 Click the task's `T` number to copy it.
 
-The footer reads `@assignee · ⎇ <base> · due 2026-03-15 · after T202 · before T205 · #thread · project`:
+The footer reads `@assignee · ⎇ <base> · due 2026-03-15 · after T202 · before T205 · #thread · project`. A linked board adds `runs on devbox` before the base:
 
 | Slot | Shows |
 | --- | --- |

@@ -47,7 +47,7 @@ Where tsk keeps your tasks and settings, how to configure it, and how to back it
 | `cleanups/` | Marks of worktree removals under way. After an interrupted removal, the next cleanup refuses and says how to finish by hand |
 | `primary.json` | On a [linked machine](/docs/environments/): the board it belongs to. While it is there, tsk keeps no tasks of its own here. `tsk env unlink` removes it |
 | `outbox.jsonl` | On a linked machine: changes the board has not taken yet. Never delete it by hand |
-| `mirror.json`, `board-copy.json` | The last copy of a board on another machine, to read while that one is away. Safe to delete |
+| `mirror.json`, `board-copy.json` | The last copy of a board on another machine, to read and check changes against while that one is away. It comes again with the next link |
 | `worktrees/` | [Dispatch](/docs/dispatch/#names) worktrees, one folder per repository, unless [`[project."<path>"]`](#project-settings) or [`[dispatch]`](#worktree-location) moves them. Never backed up |
 
 `tsk.json` is plain JSON with each task on a line of its own, so a change to one task is a one-line diff in a [git backup](#git-backups).

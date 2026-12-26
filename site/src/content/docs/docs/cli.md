@@ -303,7 +303,7 @@ tsk list --all --needs-you --json --fields number,block.why,review.done
 | `project_title` | The project's [title](/docs/board/#project-titles). Absent when it has none |
 | `thread`, `assignee`, `base` | Thread, assignee name, and explicit base branch, each `null` when unset. An assignee of `you` is you |
 | `due` | The due day as `YYYY-MM-DD`. The key is absent when the task has none |
-| `env` | The linked machine it runs on, or `null` for the board's own machine |
+| `env` | The linked machine it runs on. The key is absent on the board's own machine |
 | `assignee_kind` | `agent` for an agent profile, `person` for you or a named person, `null` when unassigned |
 | `after` | Tasks this one runs after, in order, each `{"task": 202, "done": false}`. A task gone from the board reads as done |
 | `before` | Numbers of the tasks that run after this one |
