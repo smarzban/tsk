@@ -115,7 +115,7 @@ pub(super) struct OverlayPayloads {
 impl OverlayPayloads {
     pub(super) fn collect(model: &BoardModel) -> Self {
         let help_lines = if model.input_mode() == BoardInputMode::Help {
-            help_card_lines_shared(model.help_query())
+            help_card_lines_shared(model.help_query(), model.env_choice(&[]))
         } else {
             std::sync::Arc::from([])
         };
@@ -285,11 +285,19 @@ impl OverlayPayloads {
                 }
                 TaskScope::Global => "desk".to_string(),
             };
+            let destination = match model.env_hint(&quick_add.scope, quick_add.env.as_ref()) {
+                Some(env) => format!("{destination} · {env}"),
+                None => destination,
+            };
             return Some(QueueOverlay::QuickAdd {
                 input: crate::ui::render::BottomInputSlot {
                     text: title,
                     cursor_col: u16::try_from(cursor_column).unwrap_or(u16::MAX),
-                    placeholder: "title…   !p project · !t thread · !a assignee · !b base · !d due",
+                    placeholder: if model.env_choice(&[]) {
+                        "title…   !p project · !t thread · !a assignee · !e environment · !b base · !d due"
+                    } else {
+                        "title…   !p project · !t thread · !a assignee · !b base · !d due"
+                    },
                     refusal: None,
                     // Save recovery owns the verb row; ordinary quick-add refusals
                     // use the shared slot's reserved row above the cursor. A wrapped
@@ -331,9 +339,11 @@ impl OverlayPayloads {
             return Some(block_card_overlay(model, card));
         }
         if let Some(prompt) = model.dispatch_prompt() {
-            return Some(dispatch_overlay(prompt, |launch| {
-                model.default_branch_of(launch)
-            }));
+            return Some(dispatch_overlay(
+                prompt,
+                |launch| model.default_branch_of(launch),
+                |target| model.card_env(target),
+            ));
         }
         if let Some(prompt) = model.launch_card() {
             return Some(launch_overlay(prompt));
@@ -353,6 +363,7 @@ impl OverlayPayloads {
                 Some(crate::ui::board::ListPickerKind::Assignee) => "assignee",
                 Some(crate::ui::board::ListPickerKind::WaitingOn) => "waiting on",
                 Some(crate::ui::board::ListPickerKind::Base) => "base",
+                Some(crate::ui::board::ListPickerKind::Env) => "run on",
                 Some(crate::ui::board::ListPickerKind::GroupBy) => "group by",
                 Some(crate::ui::board::ListPickerKind::SortBy) => "sort by",
                 _ => "filter",
@@ -362,20 +373,12 @@ impl OverlayPayloads {
                 selected: self
                     .list_picker_selected
                     .min(self.list_picker_options.len().saturating_sub(1)),
-                tabs: model.list_picker_tab().map(|tab| {
-                    // The desk filter has threads, projects, and assignees; the project
-                    // board's Filter and the overview's View pair threads with assignees.
-                    if model.list_picker_kind()
-                        == Some(crate::ui::board::ListPickerKind::DeskFilter)
-                    {
-                        render::PickerTabsPaint::DeskFilter { active: tab }
-                    } else {
-                        render::PickerTabsPaint::Filter {
-                            second: crate::ui::board::FilterTab::Assignees,
-                            second_active: tab == crate::ui::board::FilterTab::Assignees,
-                        }
-                    }
-                }),
+                tabs: model
+                    .list_picker_tab()
+                    .map(|active| render::PickerTabsPaint::Filter {
+                        tabs: model.list_picker_tabs(),
+                        active,
+                    }),
                 title: Some(title),
                 query: self.list_picker_query.as_deref(),
                 removable: model.assignee_picker_person().is_some(),
@@ -507,6 +510,7 @@ fn draw_board_hits(frame: &mut Frame, model: &BoardModel) -> render::QueueHitMap
         inbox_header_selected: model.inbox_header_selected(),
         rows_dim: model.focus_is_archived(),
         folded_groups: model.layout().folded.clone(),
+        env: model.env_paint(),
     };
     let (hits, painted_list_scroll) = render::draw_queue_frame(frame, &frame_model, &geo, area);
     if let Some((scroll, max_scroll)) = painted_list_scroll {

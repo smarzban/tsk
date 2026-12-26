@@ -183,7 +183,7 @@ pub(crate) fn form_verb_items(
         CaptureField::Thread | CaptureField::Due => FORM_THREAD_VERBS,
         CaptureField::Scope => FORM_SCOPE_VERBS,
         CaptureField::Assignee => FORM_ASSIGNEE_VERBS,
-        CaptureField::Base | CaptureField::After => FORM_BASE_VERBS,
+        CaptureField::Env | CaptureField::Base | CaptureField::After => FORM_BASE_VERBS,
     }
 }
 

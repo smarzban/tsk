@@ -65,6 +65,20 @@ pub enum FilterTab {
     Threads,
     Assignees,
     Projects,
+    /// The machines tasks are on. Only on a board linked to others.
+    Environments,
+}
+
+impl FilterTab {
+    /// The tab's word in a picker's tab row.
+    pub(in crate::ui) fn word(self) -> &'static str {
+        match self {
+            Self::Threads => "threads",
+            Self::Assignees => "@assignees",
+            Self::Projects => "projects",
+            Self::Environments => "environments",
+        }
+    }
 }
 
 impl BoardModel {
@@ -228,6 +242,7 @@ impl BoardModel {
         right.review_launch = self.review_launch.clone();
         right.cleanup_run = self.cleanup_run.clone();
         right.linked_branches = self.linked_branches.clone();
+        right.env_links = self.env_links.clone();
         right.attach_worker_waker(self.worker_waker.clone());
         right.seed_selection();
         self.right_seat = Some(Box::new(right));

@@ -139,6 +139,15 @@ pub(super) const NORMAL_KEYMAP: &[NormalKeyEntry] = &[
         help_label: "assign an agent, you, or a person",
         modifier: NormalModifier::Bare,
     },
+    // `e` opens the environment picker, an input surface like `@`. The help card lists it on a
+    // board with other machines only.
+    NormalKeyEntry {
+        code: KeyCode::Char('e'),
+        intent: BoardIntent::OpenEnvPicker,
+        help_chord: "e",
+        help_label: "choose where it runs",
+        modifier: NormalModifier::Bare,
+    },
     // `r` opens the reply box under a blocked row (the feedback box under a review row): an
     // editor like `@`'s picker, so bare.
     NormalKeyEntry {
@@ -329,7 +338,6 @@ pub(super) const NORMAL_KEYMAP: &[NormalKeyEntry] = &[
     },
 ];
 
-/// Every active-tier help binding (chord, label), derived from the key map.
 /// The complete unmodified normal-mode table, for documentation and regression guards.
 pub fn normal_mode_keymap() -> Vec<(KeyCode, BoardIntent)> {
     NORMAL_KEYMAP
@@ -338,9 +346,12 @@ pub fn normal_mode_keymap() -> Vec<(KeyCode, BoardIntent)> {
         .collect()
 }
 
+/// Every active-tier help binding (chord, label) of a board of one machine, derived from the
+/// key map. Where a task runs is no question there.
 pub fn normal_help_bindings() -> Vec<(&'static str, &'static str)> {
     let mut bindings = Vec::new();
-    for entry in NORMAL_KEYMAP {
+    let environments = |entry: &&NormalKeyEntry| entry.intent == BoardIntent::OpenEnvPicker;
+    for entry in NORMAL_KEYMAP.iter().filter(|entry| !environments(entry)) {
         let binding = (entry.help_chord, entry.help_label);
         if !bindings.contains(&binding) {
             bindings.push(binding);

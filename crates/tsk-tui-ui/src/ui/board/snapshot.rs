@@ -8,6 +8,7 @@ use std::sync::{Arc, OnceLock};
 use uuid::Uuid;
 
 use crate::domain::{DomainState, Task};
+use crate::placement::Placement;
 
 /// Snapshot ids are process-unique, so a cache keyed on one never matches a different
 /// snapshot, even after a reload restarts the domain's own version counter.
@@ -21,6 +22,8 @@ pub struct BoardSnapshot {
     tasks: Vec<Arc<Task>>,
     archived_projects: BTreeSet<String>,
     project_titles: BTreeMap<String, String>,
+    /// Which machine each task and project is on.
+    placement: Placement,
     by_id: OnceLock<HashMap<Uuid, usize>>,
 }
 
@@ -41,17 +44,21 @@ impl BoardSnapshot {
             tasks,
             archived_projects,
             project_titles,
+            placement: Placement::default(),
             by_id: OnceLock::new(),
         }
     }
 
     /// The tasks and project records of `state`, sharing its task handles.
     pub(crate) fn from_domain(state: &DomainState) -> Self {
-        Self::new(
-            state.tasks().to_vec(),
-            state.archived_projects(),
-            state.project_titles(),
-        )
+        Self {
+            placement: Placement::of(state),
+            ..Self::new(
+                state.tasks().to_vec(),
+                state.archived_projects(),
+                state.project_titles(),
+            )
+        }
     }
 
     /// Owned tasks wrapped once, for boards built without a domain state (tests, fixtures).
@@ -78,6 +85,10 @@ impl BoardSnapshot {
 
     pub(crate) fn project_titles(&self) -> &BTreeMap<String, String> {
         &self.project_titles
+    }
+
+    pub(crate) fn placement(&self) -> &Placement {
+        &self.placement
     }
 
     /// The task with `id`, by index rather than by scanning.

@@ -12,6 +12,10 @@ use crate::worker_hub::{WorkerEvent, WorkerWaker};
 /// links to those of other machines, are there.
 pub const BASES_ELSEWHERE: &str = "a base is chosen only on the board's own machine";
 
+/// Why it chooses no machine for a task either: which one runs a program is not for another
+/// machine to say.
+pub const RUNS_ELSEWHERE: &str = "where a task runs is chosen only on the board's own machine";
+
 /// Clones share the lists. The default one knows no other machine.
 #[derive(Debug, Clone, Default)]
 pub struct LinkedBranches {

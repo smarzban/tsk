@@ -95,13 +95,17 @@ impl BoardModel {
                 command("set base", BoardIntent::OpenBasePicker),
                 command("set after (wait for)…", BoardIntent::OpenAfterPicker),
             ]);
-            // Who an open block or review waits on: offered while a target has one. A marked
-            // set with a task that has none still refuses as a whole.
+            // Offered while there is a machine to choose or to leave.
             let targets: Vec<Uuid> = if self.marks_under_palette() > 0 {
                 self.marked_ids.iter().copied().collect()
             } else {
                 self.selected_id().into_iter().collect()
             };
+            if self.env_choice(&targets) {
+                commands.push(command("set environment", BoardIntent::OpenEnvPicker));
+            }
+            // Who an open block or review waits on: offered while a target has one. A marked
+            // set with a task that has none still refuses as a whole.
             if self
                 .snapshot
                 .tasks()

@@ -131,16 +131,19 @@ impl BoardModel {
 
     pub(super) fn build_queue_view(&self) -> QueueView {
         let mut view = if self.projects_overview() {
-            queue::query_board(
+            queue::query_board_in(
                 self.snapshot.tasks(),
                 self.snapshot.archived_projects(),
                 self.this_repo.as_deref(),
                 self.effective_lens(),
                 self.drawer_open,
                 &self.filter,
+                &DeskFilter::default(),
+                "",
+                self.snapshot.placement(),
             )
         } else {
-            queue::query_board_search(
+            queue::query_board_in(
                 self.snapshot.tasks(),
                 self.snapshot.archived_projects(),
                 self.this_repo.as_deref(),
@@ -149,6 +152,7 @@ impl BoardModel {
                 &self.filter,
                 &self.desk_filter,
                 &self.search_query,
+                self.snapshot.placement(),
             )
         };
         let layout = self.layout();
@@ -171,7 +175,9 @@ impl BoardModel {
                 &names,
             );
             view.projects.sort_by_key(|row| !row.current);
-            // Overview rows search their painted name, folder name, and path.
+            // Overview rows search their painted name, folder name, and path, and the
+            // machines the project is on.
+            let envs = self.env_paint();
             let query = self.search_query.trim().to_lowercase();
             if !query.is_empty() {
                 view.projects.retain(|row| {
@@ -180,6 +186,7 @@ impl BoardModel {
                             .to_lowercase()
                             .contains(&query)
                         || row.path.to_lowercase().contains(&query)
+                        || envs.project_matches(&row.path, &query)
                 });
             }
         }

@@ -22,7 +22,7 @@ use super::remote::{
 use super::remote_board::serve::{look, tell_changed, LOOK_EVERY};
 use super::{own_id, Board, EnvError, Linked, Target};
 use crate::domain::EnvId;
-use crate::environments::{with_hub_lock, Primary};
+use crate::environments::{with_hub_lock, HubStatus, Primary};
 use crate::spool::Drained;
 use crate::text::terminal_text;
 use crate::transport::{Connection, Peer};
@@ -202,6 +202,7 @@ impl Line {
 }
 
 fn hold_all(mut board: Board, out: &mut impl Write, stop: &dyn Fn() -> bool) {
+    let status = &HubStatus::publish(&board.state_dir);
     let (say, said) = mpsc::channel::<String>();
     let mut write = |line: String| {
         // Nobody listening is no reason to drop the links.
@@ -212,6 +213,7 @@ fn hold_all(mut board: Board, out: &mut impl Write, stop: &dyn Fn() -> bool) {
         let mut read = board.store.state_signature();
         let mut looked = Instant::now();
         while !stop() {
+            status.retry();
             let wanted = board.links();
             held.retain(|id, link| {
                 if !wanted
@@ -237,7 +239,9 @@ fn hold_all(mut board: Board, out: &mut impl Write, stop: &dyn Fn() -> bool) {
                             let (linked, line, say) =
                                 (linked.clone(), Arc::clone(&line), say.clone());
                             let state_dir = board.state_dir.clone();
-                            Some(scope.spawn(move || stay_linked(state_dir, &linked, &line, &say)))
+                            Some(scope.spawn(move || {
+                                stay_linked(state_dir, &linked, &line, status, &say)
+                            }))
                         }
                         Err(error) => {
                             let _ = say.send(format!("lost {name}: {}", error.message()));
@@ -271,13 +275,19 @@ fn hold_all(mut board: Board, out: &mut impl Write, stop: &dyn Fn() -> bool) {
 }
 
 /// Keep the link to one machine, opening it again each time it ends.
-fn stay_linked(state_dir: PathBuf, linked: &Linked, line: &Line, say: &Sender<String>) {
+fn stay_linked(
+    state_dir: PathBuf,
+    linked: &Linked,
+    line: &Line,
+    status: &HubStatus,
+    say: &Sender<String>,
+) {
     let mut wait = RETRY_FIRST;
     let mut told: Option<String> = None;
     while !line.over() {
         let mut opened = false;
         let ended = Board::open(Some(state_dir.clone()))
-            .and_then(|board| hold(&board, linked, line, say, &mut opened));
+            .and_then(|board| hold(&board, linked, line, status, say, &mut opened));
         let reason = match ended {
             Ok(()) => return,
             Err(error) => error.message().to_string(),
@@ -307,6 +317,7 @@ fn hold(
     board: &Board,
     linked: &Linked,
     line: &Line,
+    status: &HubStatus,
     say: &Sender<String>,
     opened: &mut bool,
 ) -> Result<(), EnvError> {
@@ -319,6 +330,7 @@ fn hold(
         return Err(brought.and_then_failed(error));
     }
     *opened = true;
+    let _connected = status.connected(&linked.id);
     let _ = say.send(format!("connected {}", linked.name));
     if brought.applied > 0 {
         let _ = say.send(format!("applied {} from {}", brought.applied, linked.name));

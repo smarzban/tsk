@@ -3,6 +3,7 @@
 
 mod remote;
 
+use std::collections::BTreeSet;
 use std::path::Path;
 
 use crate::app::bootstrap::load_snapshot;
@@ -52,6 +53,10 @@ pub trait BoardBackend {
     /// is what the save started, when the board's own machine decided on that.
     fn merge_save(&self, state: &mut DomainState) -> Result<Option<String>, StoreError>;
 
+    /// The environments the hub or bridge of the board is connected to, without asking anyone.
+    /// `None` while none runs, or nobody can say.
+    fn hub_status(&self) -> Option<BTreeSet<EnvId>>;
+
     /// What this process was started from, with its project as the board knows it.
     fn snapshot(&self, state: &DomainState) -> InvocationSnapshot;
 
@@ -90,6 +95,10 @@ impl BoardBackend for LocalBoardBackend {
 
     fn merge_save(&self, state: &mut DomainState) -> Result<Option<String>, StoreError> {
         self.reload_merge_save(state).map(|()| None)
+    }
+
+    fn hub_status(&self) -> Option<BTreeSet<EnvId>> {
+        crate::environments::read_hub_status(self.path())
     }
 
     fn snapshot(&self, state: &DomainState) -> InvocationSnapshot {

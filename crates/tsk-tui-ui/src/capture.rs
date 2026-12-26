@@ -8,9 +8,9 @@ use uuid::Uuid;
 use crate::context::InvocationSnapshot;
 use crate::domain::{
     normalize_thread, resolve_assignee, thread_refusal_message, Assignee, DomainError, DomainState,
-    TaskScope,
+    EnvId, EnvironmentWordError, TaskScope,
 };
-use crate::linked_branches::LinkedBranches;
+use crate::linked_branches::{LinkedBranches, RUNS_ELSEWHERE};
 use crate::store::{StoreError, TaskStore};
 
 /// Task id returned by a successful capture (domain `Uuid`).
@@ -81,7 +81,8 @@ pub fn capture_save(
     Ok(id)
 }
 
-/// Board capture variant carrying validated assignment, dispatch base, and due day fields.
+/// Board capture variant carrying validated assignment, environment, dispatch base, and due day
+/// fields.
 #[allow(clippy::too_many_arguments)]
 pub fn capture_save_configured(
     state: &mut DomainState,
@@ -92,6 +93,7 @@ pub fn capture_save_configured(
     scope_override: Option<TaskScope>,
     thread: Option<String>,
     assignee: Option<Assignee>,
+    env: Option<EnvId>,
     base: Option<String>,
     due: Option<String>,
     branches: &LinkedBranches,
@@ -101,11 +103,18 @@ pub fn capture_save_configured(
     if let Some(text) = due.as_deref() {
         crate::domain::parse_due(text).map_err(DomainError::InvalidDue)?;
     }
+    // So does an environment unlinked while the draft was open.
+    if let Some(env) = env
+        .as_ref()
+        .filter(|env| !state.environments().contains_key(env))
+    {
+        return Err(DomainError::UnknownEnvironment(env.clone()).into());
+    }
     // An expanded draft may change project after its !b token was lifted. Validate
     // again at save against the final destination, before any domain mutation.
     if let Some(branch) = base.as_deref() {
         branches
-            .check(state, &scope, None, branch)
+            .check(state, &scope, env.as_ref(), branch)
             .map_err(CaptureError::UnknownBase)?;
     }
 
@@ -118,6 +127,7 @@ pub fn capture_save_configured(
         assignee,
         base,
     )?;
+    state.set_env_on_create(id, env)?;
     state.set_due_on_create(id, due)?;
     if let Some(store) = store {
         store.reload_merge_save(state)?;
@@ -132,6 +142,8 @@ pub struct QuickAddTokens {
     pub scope: Option<TaskScope>,
     pub thread: Option<String>,
     pub assignee: Option<Assignee>,
+    /// `!e vps`: the linked machine the new task runs on.
+    pub env: Option<EnvId>,
     pub base: Option<String>,
     /// `!d 2026-11-30`: the new task's due day, already checked to be a real day.
     pub due: Option<String>,
@@ -139,9 +151,11 @@ pub struct QuickAddTokens {
     pub after: Vec<u64>,
 }
 
-/// Lift and validate whitespace-delimited `!p`, `!t`, `!a`, `!b`, `!d`, and `!w` directives.
+/// Lift and validate whitespace-delimited `!p`, `!t`, `!a`, `!e`, `!b`, `!d`, and `!w`
+/// directives.
 ///
-/// Base validation uses the effective task destination, never the process checkout.
+/// Base validation uses the effective task destination and its machine, never the process
+/// checkout.
 pub fn lift_quick_add_tokens(
     value: &str,
     domain: &DomainState,
@@ -155,6 +169,7 @@ pub fn lift_quick_add_tokens(
     let mut scope = None;
     let mut thread = None;
     let mut assignee = None;
+    let mut env = None;
     let mut base = None;
     let mut due = None;
     let mut after = Vec::new();
@@ -204,6 +219,27 @@ pub fn lift_quick_add_tokens(
                 };
                 index += usize::from(argument.is_some()) + 1;
             }
+            // `!e vps`: a linked machine, by name or id. Bare, the project says where.
+            "!e" => {
+                if crate::scope::projects_elsewhere() {
+                    return Err(RUNS_ELSEWHERE.to_string());
+                }
+                let argument = quick_add_token_argument(&words, index);
+                env = match argument {
+                    Some(word) => {
+                        Some(domain.find_environment(word).map_err(|error| match error {
+                            EnvironmentWordError::Unknown => {
+                                format!("no environment {word} is linked; tsk env list shows them")
+                            }
+                            EnvironmentWordError::Ambiguous => {
+                                format!("two environments are named {word}; use the id of one")
+                            }
+                        })?)
+                    }
+                    None => None,
+                };
+                index += usize::from(argument.is_some()) + 1;
+            }
             "!b" => {
                 let argument = quick_add_token_argument(&words, index);
                 base = argument.map(str::to_owned);
@@ -242,7 +278,7 @@ pub fn lift_quick_add_tokens(
 
     if let Some(branch) = base.as_deref() {
         let scope = scope.as_ref().unwrap_or(default_scope);
-        branches.check(domain, scope, None, branch)?;
+        branches.check(domain, scope, env.as_ref(), branch)?;
     }
 
     Ok(QuickAddTokens {
@@ -250,6 +286,7 @@ pub fn lift_quick_add_tokens(
         scope,
         thread,
         assignee,
+        env,
         base,
         due,
         after,
@@ -261,7 +298,7 @@ pub const QUICK_ADD_DUE_NEEDS_DAY: &str = "!d needs a day like 2026-11-30";
 
 fn quick_add_token_argument<'a>(words: &'a [&str], index: usize) -> Option<&'a str> {
     words.get(index + 1).copied().filter(|word| {
-        !matches!(*word, "!p" | "!t" | "!a" | "!b" | "!d" | "!w") && !word.starts_with('#')
+        !matches!(*word, "!p" | "!t" | "!a" | "!e" | "!b" | "!d" | "!w") && !word.starts_with('#')
     })
 }
 
@@ -419,6 +456,7 @@ mod tests {
             None,
             None,
             None,
+            None,
             Some("2026-11-30".into()),
             &LinkedBranches::default(),
         )
@@ -436,6 +474,7 @@ mod tests {
             "Bad day",
             None,
             Some(TaskScope::Global),
+            None,
             None,
             None,
             None,
@@ -461,6 +500,7 @@ mod tests {
             "Captured",
             None,
             Some(TaskScope::Global),
+            None,
             None,
             None,
             Some("main".into()),

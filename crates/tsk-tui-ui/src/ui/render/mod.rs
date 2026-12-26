@@ -33,6 +33,7 @@ use super::tier::TierGeometry;
 use crate::domain::{HumanStatus, Task};
 
 pub(crate) use self::chrome::bottom_input_geometry;
+pub(crate) use self::frame::with_context_rows;
 pub use self::frame::{
     draw_project_preview_frame, draw_queue_footer, draw_queue_frame,
     draw_queue_frame_without_selector, draw_rail_frame, draw_task_column, has_bottom_input,

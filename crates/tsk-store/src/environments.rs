@@ -1,9 +1,13 @@
 //! The two files a link between a board and another machine leaves: `[env.<name>]` in the
 //! board's `config.toml`, and `primary.json` in the other machine's state directory.
 
-use std::fs;
+use std::collections::BTreeSet;
+use std::fs::{self, TryLockError};
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
+use std::thread;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use toml_edit::{DocumentMut, Item, Table};
@@ -22,17 +26,145 @@ pub(crate) const LINK_LOCK_FILE: &str = "env-link.lock";
 /// Held by the one process that keeps this board's links open.
 pub(crate) const HUB_LOCK_FILE: &str = "env-hub.lock";
 
+/// Which links that process has open, for whoever shows the board. True only while it runs.
+pub(crate) const HUB_STATUS_FILE: &str = "env-hub-status.json";
+
+/// How often a held hub lock is tried again, and how long apart. [`read_hub_status`] takes it
+/// for a moment, which must not read as another hub.
+const HUB_LOCK_TRIES: u32 = 5;
+const HUB_LOCK_RETRY: Duration = Duration::from_millis(20);
+
 /// Run `body` as the one process that keeps this board's links open. `None` when another does.
 pub fn with_hub_lock<T>(state_dir: &Path, body: impl FnOnce() -> T) -> io::Result<Option<T>> {
+    with_hub_lock_waiting(state_dir, || thread::sleep(HUB_LOCK_RETRY), body)
+}
+
+/// [`with_hub_lock`], which calls `wait` before each further try.
+fn with_hub_lock_waiting<T>(
+    state_dir: &Path,
+    mut wait: impl FnMut(),
+    body: impl FnOnce() -> T,
+) -> io::Result<Option<T>> {
     let mut body = Some(body);
-    let ran = with_lock_file(state_dir, HUB_LOCK_FILE, false, || {
-        Ok((body.take().expect("run once"))())
-    });
-    match ran {
-        Ok(result) => Ok(Some(result)),
-        // Still here, so the lock was not had.
-        Err(error) if body.is_some() && error.kind() == io::ErrorKind::WouldBlock => Ok(None),
-        Err(error) => Err(error),
+    for tried in 1..=HUB_LOCK_TRIES {
+        let ran = with_lock_file(state_dir, HUB_LOCK_FILE, false, || {
+            Ok((body.take().expect("run once"))())
+        });
+        match ran {
+            Ok(result) => return Ok(Some(result)),
+            // Still here, so the lock was not had.
+            Err(error) if body.is_some() && error.kind() == io::ErrorKind::WouldBlock => {}
+            Err(error) => return Err(error),
+        }
+        if tried < HUB_LOCK_TRIES {
+            wait();
+        }
+    }
+    Ok(None)
+}
+
+/// The links a hub has open, written down for [`read_hub_status`] as they come and go. Made
+/// under the hub lock, and gone from the disk once dropped.
+#[derive(Debug)]
+pub struct HubStatus {
+    state_dir: PathBuf,
+    links: Mutex<Links>,
+    write: WriteState,
+}
+
+/// [`write_state_file`], which a test makes fail.
+type WriteState = fn(&Path, &str, &str) -> io::Result<()>;
+
+#[derive(Debug, Default)]
+struct Links {
+    connected: BTreeSet<EnvId>,
+    /// They could not be written, and the file is gone meanwhile.
+    unwritten: bool,
+}
+
+impl HubStatus {
+    pub fn publish(state_dir: &Path) -> Self {
+        Self::publish_with(state_dir, write_state_file)
+    }
+
+    fn publish_with(state_dir: &Path, write: WriteState) -> Self {
+        let status = Self {
+            state_dir: state_dir.to_path_buf(),
+            links: Mutex::default(),
+            write,
+        };
+        // What an earlier hub left would show links this one does not have yet.
+        status.change(|_| true);
+        status
+    }
+
+    /// `env` is connected until the answer is dropped, however its link ends.
+    pub fn connected(&self, env: &EnvId) -> Connected<'_> {
+        self.change(|connected| connected.insert(env.clone()));
+        Connected {
+            status: self,
+            env: env.clone(),
+        }
+    }
+
+    /// Write down what could not be written before. The hub asks for it every now and then: the
+    /// next link to come or go may be hours away.
+    pub fn retry(&self) {
+        let mut links = self.links.lock().unwrap_or_else(PoisonError::into_inner);
+        if links.unwritten {
+            self.write_down(&mut links);
+        }
+    }
+
+    fn change(&self, change: impl FnOnce(&mut BTreeSet<EnvId>) -> bool) {
+        let mut links = self.links.lock().unwrap_or_else(PoisonError::into_inner);
+        if change(&mut links.connected) {
+            self.write_down(&mut links);
+        }
+    }
+
+    /// The links hold just as well when it cannot be written. The file goes then: while the hub
+    /// runs a board believes it, and it would tell of links that are no more.
+    fn write_down(&self, links: &mut Links) {
+        let written = serde_json::to_string(&links.connected)
+            .map_err(io::Error::from)
+            .and_then(|content| (self.write)(&self.state_dir, HUB_STATUS_FILE, &content));
+        links.unwritten = written.is_err();
+        if links.unwritten {
+            let _ = fs::remove_file(self.state_dir.join(HUB_STATUS_FILE));
+        }
+    }
+}
+
+impl Drop for HubStatus {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(self.state_dir.join(HUB_STATUS_FILE));
+    }
+}
+
+/// One open link of a [`HubStatus`].
+#[derive(Debug)]
+pub struct Connected<'a> {
+    status: &'a HubStatus,
+    env: EnvId,
+}
+
+impl Drop for Connected<'_> {
+    fn drop(&mut self) {
+        self.status.change(|connected| connected.remove(&self.env));
+    }
+}
+
+/// The environments the running hub or bridge of this board is connected to. `None` while none
+/// runs: a hub that was killed leaves its file, and nothing is known then. Waits for nobody.
+pub fn read_hub_status(state_dir: &Path) -> Option<BTreeSet<EnvId>> {
+    // Most boards have no hub, and touch no lock.
+    let content = fs::read(state_dir.join(HUB_STATUS_FILE)).ok()?;
+    let lock = fs::File::open(state_dir.join(HUB_LOCK_FILE)).ok()?;
+    match lock.try_lock_shared() {
+        Err(TryLockError::WouldBlock) => serde_json::from_slice(&content).ok(),
+        // Nobody holds it. Closing the file lets go of it again.
+        Ok(()) | Err(TryLockError::Error(_)) => None,
     }
 }
 
@@ -250,6 +382,104 @@ mod tests {
         let second = with_hub_lock(&dir.0, || with_hub_lock(&dir.0, || ()).expect("lock"));
         assert_eq!(second.expect("lock"), Some(None));
         assert_eq!(with_hub_lock(&dir.0, || 7).expect("free again"), Some(7));
+    }
+
+    #[test]
+    fn a_hub_says_what_it_is_connected_to_only_while_it_runs() {
+        let dir = Dir::new();
+        let read = || read_hub_status(&dir.0);
+        let (linux, win) = (id("linux"), id("win"));
+        assert_eq!(read(), None, "no hub was ever here");
+        with_hub_lock(&dir.0, || {
+            assert_eq!(read(), None, "a hub of a tsk that says nothing");
+            let status = HubStatus::publish(&dir.0);
+            assert_eq!(read(), Some(BTreeSet::new()));
+            let first = status.connected(&linux);
+            let second = status.connected(&win);
+            assert_eq!(read(), Some([linux.clone(), win.clone()].into()));
+            drop(first);
+            assert_eq!(read(), Some([win.clone()].into()));
+            drop(second);
+            assert_eq!(read(), Some(BTreeSet::new()));
+        })
+        .expect("lock");
+        assert!(!dir.0.join(HUB_STATUS_FILE).exists(), "a clean end");
+
+        // One that was killed leaves the file, and the lock goes with the process.
+        fs::write(dir.0.join(HUB_STATUS_FILE), r#"["linux"]"#).expect("stale");
+        assert_eq!(read(), None);
+        with_hub_lock(&dir.0, || {
+            let _status = HubStatus::publish(&dir.0);
+            assert_eq!(read(), Some(BTreeSet::new()), "not what the last one had");
+            fs::write(dir.0.join(HUB_STATUS_FILE), "{").expect("torn");
+            assert_eq!(read(), None);
+        })
+        .expect("lock");
+    }
+
+    /// A board looks after a killed hub just as the next one starts.
+    #[test]
+    fn looking_at_the_status_never_keeps_a_hub_from_starting() {
+        let dir = Dir::new();
+        with_hub_lock(&dir.0, || ()).expect("lock file");
+        let lock = fs::File::open(dir.0.join(HUB_LOCK_FILE)).expect("open");
+        lock.try_lock_shared().expect("a look");
+        // The look ends once the hub was kept out by it.
+        let mut look = Some(lock);
+        let mut kept_out = 0;
+        let ends = || {
+            kept_out += 1;
+            drop(look.take());
+        };
+        let held = with_hub_lock_waiting(&dir.0, ends, || 7);
+        assert_eq!(held.expect("lock"), Some(7));
+        assert_eq!(kept_out, 1, "tried again, and once was enough");
+    }
+
+    thread_local! {
+        static DISK_FULL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    fn write_unless_full(dir: &Path, name: &str, content: &str) -> io::Result<()> {
+        if DISK_FULL.with(std::cell::Cell::get) {
+            return Err(io::Error::from(io::ErrorKind::StorageFull));
+        }
+        write_state_file(dir, name, content)
+    }
+
+    #[test]
+    fn a_status_that_cannot_be_written_says_nothing_until_it_can() {
+        let dir = Dir::new();
+        let full = |full: bool| DISK_FULL.with(|slot| slot.set(full));
+        let read = || read_hub_status(&dir.0);
+        let linux = id("linux");
+        with_hub_lock(&dir.0, || {
+            // What a killed hub left, which this one cannot replace.
+            fs::write(dir.0.join(HUB_STATUS_FILE), r#"["linux"]"#).expect("stale");
+            full(true);
+            let status = HubStatus::publish_with(&dir.0, write_unless_full);
+            assert_eq!(read(), None, "not what the last one had");
+            status.retry();
+            assert_eq!(read(), None, "still full");
+            full(false);
+            status.retry();
+            assert_eq!(read(), Some(BTreeSet::new()));
+
+            let link = status.connected(&linux);
+            assert_eq!(read(), Some([linux.clone()].into()));
+            full(true);
+            drop(link);
+            assert_eq!(read(), None, "a link that is gone never shows as open");
+            full(false);
+            // No link comes or goes.
+            status.retry();
+            assert_eq!(read(), Some(BTreeSet::new()));
+            // Nothing to make up for, nothing written.
+            fs::remove_file(dir.0.join(HUB_STATUS_FILE)).expect("remove");
+            status.retry();
+            assert_eq!(read(), None);
+        })
+        .expect("lock");
     }
 
     #[test]

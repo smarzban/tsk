@@ -12,7 +12,7 @@ pub(in crate::app) use review::{
 
 use crate::agents::AgentProfiles;
 use crate::dispatch::{self, DispatchError, DispatchHost, DispatchResult, HostKind};
-use crate::domain::{DomainState, HumanStatus};
+use crate::domain::{DomainState, HumanStatus, TargetEnv};
 use crate::save_recovery::SaveRecovery;
 use crate::store::TaskStore;
 use crate::ui::board::BoardModel;
@@ -223,6 +223,19 @@ pub(in crate::app) fn run_board_dispatch(
             model.set_message(message);
             return;
         }
+        // The answer goes on the task, and the launch goes on from there.
+        Err(DispatchError::AmbiguousEnvironment(_)) => {
+            let task = domain.get(target);
+            let on = match task.map(|task| domain.resolve_target_env(task)) {
+                Some(TargetEnv::Ambiguous(on)) => on,
+                _ => Vec::new(),
+            };
+            model.clear_message();
+            if !model.ask_where_to_launch(target, again, &on) {
+                model.set_message(NO_MACHINE_LINKED);
+            }
+            return;
+        }
         Err(error) => {
             model.set_message(error.to_string());
             return;
@@ -241,6 +254,9 @@ pub(in crate::app) fn run_board_dispatch(
     // which went to save recovery.
     let _ = land_bulk_dispatch_with_host(store, domain, model, save_recovery, name_agent);
 }
+
+/// A project that is only on machines the board is no longer linked to.
+const NO_MACHINE_LINKED: &str = "no environment with this project is linked; tsk env link adds one";
 
 /// What is still landing, for a refusal that waits on it.
 pub(in crate::app) fn dispatch_running(model: &BoardModel) -> &'static str {

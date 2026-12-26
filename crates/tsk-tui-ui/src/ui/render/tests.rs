@@ -338,6 +338,7 @@ fn narrow_selector_reserves_desk_and_projects_tabs() {
         inbox_header_selected: false,
         rows_dim: false,
         folded_groups: BTreeSet::new(),
+        env: Default::default(),
     };
     let (line, hits) = paint_selector_row(&model, &tier::resolve(40, 24));
     let text = plain(&line);
@@ -409,6 +410,7 @@ fn selector_model(active: NavTab) -> QueueFrameModel<'static> {
         inbox_header_selected: false,
         rows_dim: false,
         folded_groups: BTreeSet::new(),
+        env: Default::default(),
     }
 }
 
@@ -545,6 +547,7 @@ fn index_status_path_is_escaped_and_rows_carry_only_the_basename() {
         inbox_header_selected: false,
         rows_dim: false,
         folded_groups: BTreeSet::new(),
+        env: Default::default(),
     };
     // The status row paints the selected path, escaped.
     let idle = idle_context(&model);

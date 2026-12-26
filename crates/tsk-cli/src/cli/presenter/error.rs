@@ -275,6 +275,14 @@ pub fn edit_rejected(error: EditError, task: TaskAddress) -> CliOutput {
             format!("unknown-environment: {}", terminal_text(&detail)),
             1,
         ),
+        EditError::ActiveDispatch => (
+            format!(
+                "active-dispatch: {}: {}",
+                task.display(),
+                crate::domain::ACTIVE_DISPATCH
+            ),
+            1,
+        ),
         EditError::InvalidDue(detail) => (format!("invalid-due: {}", terminal_text(&detail)), 1),
         EditError::InvalidAfter(detail) => (format!("invalid-after: {detail}"), 1),
         EditError::AfterLoop(detail) => (format!("after-loop: {detail}"), 1),

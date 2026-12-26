@@ -803,6 +803,25 @@ pub(in crate::app) fn handle_board_intent_with_host(
             }
         }
     }
+    // A launch that asked for its machine goes on once that very answer is saved. Without one a
+    // refused choice, or a machine somebody else chose meanwhile, launches nothing.
+    if let (Some(answer), Some(store)) = (model.take_launch_answer(), here) {
+        let task = domain.get(answer.id);
+        let sent = task.and_then(|task| task.env.as_ref()) == Some(&answer.env);
+        if sent && !save_recovery.is_pending() {
+            run_board_dispatch(
+                store,
+                domain,
+                model,
+                save_recovery,
+                Some(answer.id),
+                answer.again,
+                host_kind,
+                host,
+                name_agent,
+            );
+        }
+    }
     match outcome {
         IntentOutcome::Quit => Ok(true),
         IntentOutcome::Persist | IntentOutcome::Persisted | IntentOutcome::None => {

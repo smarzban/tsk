@@ -7,7 +7,7 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 use crate::context::InvocationSnapshot;
-use crate::domain::{Assignee, Task, TaskEdit, TaskScope};
+use crate::domain::{Assignee, EnvId, Task, TaskEdit, TaskScope};
 use crate::scope::{ArchivedProjects, PathIdentityCache};
 use crate::ui::capture::CaptureField;
 use crate::ui::edit::{seeded_draft, EditBuffer};
@@ -62,7 +62,7 @@ impl TaskEditSave {
     }
 }
 
-/// Every task field a page edits.
+/// Every task field a page keeps a draft of. Where the task runs is none: choosing it saves it.
 const TASK_FIELDS: [CaptureField; 8] = [
     CaptureField::Title,
     CaptureField::Notes,
@@ -86,6 +86,7 @@ fn copy_field(field: CaptureField, from: &Task, to: &mut Task) {
             to.assignee_kind = from.assignee_kind;
         }
         CaptureField::Base => to.base.clone_from(&from.base),
+        CaptureField::Env => {}
         CaptureField::Due => to.due.clone_from(&from.due),
         CaptureField::After => to.after.clone_from(&from.after),
     }
@@ -111,6 +112,8 @@ pub(in crate::ui::board) struct BoardForm {
     pub(in crate::ui::board) thread_refusal: Option<String>,
     /// Optional assignee draft and the defined choices available this session.
     pub(in crate::ui::board) assignee: Option<Assignee>,
+    /// The machine a new task is sent to. A stored task's is changed at once, never drafted.
+    pub(in crate::ui::board) env: Option<EnvId>,
     /// Optional explicit dispatch branch. `None` means the repository's remote default.
     pub(in crate::ui::board) base: Option<String>,
     /// Optional due day draft (`YYYY-MM-DD`), checked at save. Empty clears the day.
@@ -310,6 +313,7 @@ impl BoardForm {
             thread: seeded_draft(""),
             thread_refusal: None,
             assignee: None,
+            env: None,
             base: None,
             due: seeded_draft(""),
             due_refusal: None,
@@ -405,6 +409,7 @@ impl BoardForm {
                 self.select_current_assignee();
             }
             CaptureField::Base => self.base = task.base.clone(),
+            CaptureField::Env => {}
             CaptureField::Due => {
                 self.due = seeded_draft(task.due.as_deref().unwrap_or_default());
                 self.due_refusal = None;
@@ -425,6 +430,7 @@ impl BoardForm {
             CaptureField::Scope => self.scope != task.scope,
             CaptureField::Assignee => self.assignee != task.assigned(),
             CaptureField::Base => self.base != task.base,
+            CaptureField::Env => false,
             CaptureField::Due => self.due.value() != task.due.as_deref().unwrap_or_default(),
             CaptureField::After => self.after != task.after,
         }
@@ -473,7 +479,8 @@ impl BoardForm {
         self.focus = match self.focus {
             CaptureField::Title => CaptureField::Notes,
             CaptureField::Notes => CaptureField::Assignee,
-            CaptureField::Assignee => CaptureField::Base,
+            // The board steps to and from `Env`, which it alone knows to be there.
+            CaptureField::Assignee | CaptureField::Env => CaptureField::Base,
             CaptureField::Base => CaptureField::Due,
             CaptureField::Due => CaptureField::After,
             CaptureField::After => CaptureField::Thread,
@@ -487,7 +494,7 @@ impl BoardForm {
             CaptureField::Title => CaptureField::Scope,
             CaptureField::Notes => CaptureField::Title,
             CaptureField::Assignee => CaptureField::Notes,
-            CaptureField::Base => CaptureField::Assignee,
+            CaptureField::Base | CaptureField::Env => CaptureField::Assignee,
             CaptureField::Due => CaptureField::Base,
             CaptureField::After => CaptureField::Due,
             CaptureField::Thread => CaptureField::After,
@@ -997,6 +1004,7 @@ impl BoardModel {
         match form.focus {
             CaptureField::Title
             | CaptureField::Scope
+            | CaptureField::Env
             | CaptureField::Base
             | CaptureField::After => form.title.value(),
             CaptureField::Notes => form.notes.value(),
@@ -1014,6 +1022,7 @@ impl BoardModel {
         match form.focus {
             CaptureField::Title
             | CaptureField::Scope
+            | CaptureField::Env
             | CaptureField::Base
             | CaptureField::After => form.title.cursor(),
             CaptureField::Notes => form.notes.cursor(),

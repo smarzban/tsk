@@ -248,7 +248,8 @@ pub fn dispatch_help() -> CliOutput {
         refusals: vec![
             "unknown-task, soft-deleted-task, done-task, archived-task".into(),
             "no-assignee, assignee-not-agent, unknown-agent, agent-config".into(),
-            "already-dispatched, other-host, other-environment, no-host, needs-git-project".into(),
+            "already-dispatched, other-host, no-host, needs-git-project".into(),
+            "other-environment, ambiguous-environment".into(),
             "unknown-base, no-default-base, host-failed, unsafe-state-dir".into(),
             "on a linked machine: unreachable, not-linked, not-allowed".into(),
             "Windows: unsupported-platform".into(),
@@ -415,7 +416,7 @@ pub fn status_help() -> CliOutput {
             "unknown-task, soft-deleted-task, text-too-long, invalid-blocker".into(),
             "--artifact: invalid-artifact, artifact-too-long".into(),
             "several tasks, or --reply: would-dispatch; --reply: not-blocked, empty-reply".into(),
-            "started: after-not-done, agent-gone, other-host, other-environment, needs-git-project, unknown-agent, agent-config, unknown-base, no-default-base, host-failed, unsafe-state-dir, on a linked machine unreachable, not-linked and not-allowed, and on Windows unsupported-platform".into(),
+            "started: after-not-done, agent-gone, other-host, other-environment, ambiguous-environment, needs-git-project, unknown-agent, agent-config, unknown-base, no-default-base, host-failed, unsafe-state-dir, on a linked machine unreachable, not-linked and not-allowed, and on Windows unsupported-platform".into(),
             "done --clean: the clean codes except not-dispatched and already-cleaned".into(),
             "done --merge: the --clean codes, not-dispatched, already-cleaned, gh-unavailable, no-pr, pr-not-open, pr-base-mismatch, merge-failed, merge-config".into(),
         ],
@@ -554,6 +555,7 @@ pub fn edit_help() -> CliOutput {
         ],
         refusals: vec![
             "unknown-task, soft-deleted-task, empty-title, invalid-title, unknown-base, unknown-environment, invalid-due".into(),
+            "active-dispatch: the task's dispatch is not cleaned up, so where it runs stays".into(),
             "--on: not-blocked (nothing open to change), invalid-blocker, text-too-long".into(),
             "invalid-after: the task itself, one not on the board, or one already done".into(),
             "after-loop: the link would close a loop".into(),

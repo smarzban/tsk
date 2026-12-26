@@ -1,11 +1,8 @@
 //! Start routing and live agent checks before status changes or relaunches.
 
-use crate::domain::{AgentHost, Dispatch, DomainState, Task, TaskScope};
+use crate::domain::{AgentHost, Dispatch, DomainState, TargetEnv, Task, TaskScope};
 
-use super::{
-    check::launch_env, naming::agent_name, DispatchHost, FoundAgent, HostKind, PaneAgent,
-    RootPaneError,
-};
+use super::{naming::agent_name, DispatchHost, FoundAgent, HostKind, PaneAgent, RootPaneError};
 
 /// What starting a task does, decided before any status change.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,14 +46,14 @@ pub fn owned_elsewhere(record: &Dispatch, host_kind: HostKind) -> bool {
 /// refusal: tsk is outside any host, or the task is on the desk. Every other launch refusal
 /// (profile, base, git, Herdr failures) still leaves the task unstarted.
 ///
-/// A task sent to a linked machine launches there, wherever tsk runs. Whether that machine can
-/// is for the launch to find out.
+/// A task sent to a linked machine launches there, wherever tsk runs. Whether that machine can,
+/// and which one it is when nothing says so, is for the launch to find out.
 pub fn launch_unavailable(
     state: &DomainState,
     task: &Task,
     host_kind: HostKind,
 ) -> Option<&'static str> {
-    if !host_kind.is_hosted() && launch_env(state, task).is_none() {
+    if !host_kind.is_hosted() && state.resolve_target_env(task) == TargetEnv::Local {
         Some(NO_LAUNCH_NO_HOST)
     } else if task.scope == TaskScope::Global {
         Some(NO_LAUNCH_DESK)

@@ -125,6 +125,8 @@ pub enum BoardIntent {
     BeginEditScope,
     /// Open the common branch picker for the selected task, marked set, or Base field.
     OpenBasePicker,
+    /// Choose the machine the selected or marked tasks run on (`e`).
+    OpenEnvPicker,
     /// Open the task picker for what the selected task, marked set, or After field runs after
     /// (palette **set after…**, the page's After field).
     OpenAfterPicker,

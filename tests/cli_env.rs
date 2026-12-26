@@ -787,14 +787,16 @@ done | tsk "$@"
         let id = world.link("box");
         world.change("board", |state| {
             let here = add(state, "here", TaskScope::Global);
+            // Where a worktree is says its record, not where the task would run next.
+            state
+                .set_env_on_create(here, Some(id.clone()))
+                .expect("env");
             state
                 .record_dispatch(here, dispatch(None))
                 .expect("dispatch");
             let there = add(state, "there", TaskScope::Global);
             let record = dispatch(Some(id.clone()));
             state.record_dispatch(there, record).expect("dispatch");
-            // Where a worktree is says its record, not where the task would run next.
-            state.set_task_env(here, Some(id.clone())).expect("env");
         });
         let stderr = world.refused(&["env", "unlink", "box"], "live-dispatch");
         assert!(stderr.contains("T2 ") && !stderr.contains("T1"), "{stderr}");
@@ -931,6 +933,50 @@ done | tsk "$@"
         board.undo().expect("one undo for the set");
         assert!(board.tasks().iter().all(|task| task.env.is_none()));
         assert_eq!(world.json(&["env", "list"])[0]["tasks"], 3);
+    }
+
+    /// Where a task runs stays with its dispatch until that is cleaned up. A set is refused whole.
+    #[test]
+    fn a_dispatched_task_keeps_its_environment_until_it_is_cleaned_up() {
+        let world = World::with_ssh();
+        world.link("box");
+        world.change("board", |state| {
+            let busy = add(state, "busy", TaskScope::Global);
+            state
+                .record_dispatch(busy, dispatch(None))
+                .expect("dispatch");
+            add(state, "free", TaskScope::Global);
+        });
+        let envs = || -> Vec<bool> {
+            let board = world.load("board");
+            board
+                .tasks()
+                .iter()
+                .map(|task| task.env.is_some())
+                .collect()
+        };
+        for args in [
+            &["edit", "T1", "--env", "box"][..],
+            &["edit", "T2", "T1", "--env", "box"],
+        ] {
+            let stderr = world.refused(args, "active-dispatch");
+            assert!(
+                stderr.contains("T1: clean up the active dispatch"),
+                "{stderr}"
+            );
+            assert_eq!(envs(), [false, false], "{args:?} changed nothing");
+        }
+
+        world.change("board", |state| {
+            let busy = state.tasks()[0].id;
+            state
+                .record_dispatch_cleaned(busy, tsk_tui::domain::CleanupOutcome::Removed)
+                .expect("cleaned");
+        });
+        world.ok(&["edit", "T2", "T1", "--env", "box"]);
+        assert_eq!(envs(), [true, true]);
+        world.ok(&["edit", "T1", "--clear-env"]);
+        assert_eq!(envs(), [false, true]);
     }
 
     /// A link inside an allowed root is no way out of it.
@@ -1091,6 +1137,57 @@ done | tsk "$@"
         assert!(create.contains(&format!("--cwd {atlas} ")), "{create}");
         let base = format!("--base {} ", git(&["rev-parse", "main"]));
         assert!(create.contains(&base), "{create}");
+    }
+
+    /// Nobody is there to ask, so nothing launches by itself on whichever machine comes first.
+    #[test]
+    fn an_agents_task_that_may_run_on_two_machines_starts_on_neither() {
+        let world = World::with_ssh();
+        world.configure("board", "[agent.pi]\ncommand = [\"pi\"]\n");
+        let box_id = world.link("box");
+        world.change("board", |state| {
+            let gpu = EnvId::parse("gpu-2").expect("id");
+            state.register_environment(&gpu, "gpu").expect("env");
+            let key = "tsk-env://gpu-2/mnt/train";
+            for title in ["asked", "released"] {
+                let id = add(state, title, project(key));
+                let pi = tsk_tui::domain::Assignee::agent("pi");
+                state.assign(id, Some(pi)).expect("assign");
+            }
+            let checkout = state.register_checkout(key, &box_id, "/srv/train");
+            checkout.expect("checkout");
+        });
+        world.ok(&["add", "-t", "first", "--desk"]);
+        world.ok(&["edit", "T2", "--after", "T3"]);
+        world.ok(&["status", "T2", "ready"]);
+        let herdr = |args: &[&str]| {
+            let mut command = world.ready("board", args);
+            command
+                .env("HERDR_ENV", "1")
+                .env("HERDR_WORKSPACE_ID", "w1");
+            command.output().expect("run tsk")
+        };
+        let reason = "runs on box or gpu; tsk edit T1 --env <name> chooses";
+        for args in [&["dispatch", "T1"][..], &["status", "T1", "started"]] {
+            let output = herdr(args);
+            let stderr = text(&output.stderr);
+            assert_eq!(output.status.code(), Some(1), "{args:?}: {stderr}");
+            assert!(stderr.contains(": ambiguous-environment: "), "{stderr}");
+            assert!(stderr.contains(reason), "{stderr}");
+        }
+        // The done stands, and what it released waits for somebody to choose.
+        let output = herdr(&["status", "T3", "done"]);
+        assert!(output.status.success(), "{}", text(&output.stderr));
+        let said = text(&output.stdout) + &text(&output.stderr);
+        assert!(said.contains("whether T2 runs on box or gpu"), "{said}");
+        let board = world.load("board");
+        let status = |number| {
+            let task = board.task_by_number(number).expect("task");
+            assert!(task.dispatch.is_none());
+            task.status
+        };
+        let expected = [HumanStatus::Open, HumanStatus::Ready, HumanStatus::Done];
+        assert_eq!([1, 2, 3].map(status), expected);
     }
 
     #[test]
@@ -1385,6 +1482,8 @@ done
         let servers = ["one", "two", "three"].map(server);
         assert!(kill(signal, &hub.id().to_string()));
         assert_eq!(hub.wait().expect("end").code(), Some(0));
+        let status = world.state("board").join("env-hub-status.json");
+        assert!(!status.exists(), "nothing is known of links nobody holds");
         let mut stderr = String::new();
         let mut pipe = hub.stderr.take().expect("stderr");
         pipe.read_to_string(&mut stderr).expect("stderr");

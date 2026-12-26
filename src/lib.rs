@@ -2,7 +2,7 @@
 
 pub use tsk_cli::{cli, setup, setup_agent};
 pub use tsk_dispatch::{dispatch, git_base};
-pub use tsk_domain::{activity, age, context, domain, queue, scope, text, wrap};
+pub use tsk_domain::{activity, age, context, domain, placement, queue, scope, text, wrap};
 pub use tsk_store::{
     agents, backup, delivery, environments, fsperm, net, process, spool, store, update, worker_hub,
 };

@@ -152,6 +152,133 @@ fn a_linked_machine_shows_and_changes_the_board_through_its_link() {
     world.has_no_store("box");
 }
 
+/// The board's own machine, with the real hub beside it: what it holds a link to shows as it
+/// comes and goes, also when the hub is killed and leaves its file.
+#[test]
+fn the_board_shows_what_its_hub_is_connected_to() {
+    let world = World::with_ssh();
+    let env = world.link("box");
+    // The server there says its process id, so the test can end it.
+    world.on_login("box", "echo $$ >\"$HOME/pid\"\n");
+    world.change("board", |state| {
+        let there = add(state, "zebra", TaskScope::Global);
+        state
+            .set_env_on_create(there, Some(env.clone()))
+            .expect("env");
+    });
+    let mut board = world.opens("board", &[], &world.0);
+    let screen = board.output_until("zebra");
+    assert!(!screen.contains("connected"), "{screen}");
+
+    let hub = world.hub();
+    board.output_until("1/1 connected");
+    // The machine goes away under the hub, and comes back.
+    let off = world.0.join("box-is-off");
+    std::fs::write(&off, "").expect("off");
+    let pid = std::fs::read_to_string(world.0.join("box/home/pid")).expect("pid");
+    let ended = std::process::Command::new("/bin/kill")
+        .args(["-TERM", pid.trim()])
+        .status();
+    assert!(ended.expect("kill").success());
+    board.output_until("offline");
+    // The rest of that frame may still be on its way.
+    eventually("no link is counted", || {
+        board.shown().contains("0/1 connected")
+    });
+    std::fs::remove_file(&off).expect("on");
+    board.output_until("1/1 connected");
+    eventually("nothing is offline any more", || {
+        !board.shown().contains("offline")
+    });
+
+    let status = world.state("board").join("env-hub-status.json");
+    hub.stop();
+    assert!(status.exists(), "killed, so nothing cleaned up");
+    eventually("the board stops counting its links", || {
+        !board.shown().contains("connected")
+    });
+    // Nothing is said to be offline for it, nor on the next frame.
+    let screen = board.shown();
+    assert!(!screen.contains("offline"), "{screen}");
+    board.send(b"/zebra\r");
+    board.output_until("/zebra");
+    let screen = board.shown();
+    assert!(screen.contains("zebra"), "{screen}");
+    for word in ["connected", "offline"] {
+        assert!(!screen.contains(word), "{word}: {screen}");
+    }
+    ends_well(board);
+}
+
+/// Nothing comes or goes once the link is open: the hub itself tries again.
+#[test]
+fn a_hub_that_could_not_write_its_status_writes_it_later() {
+    let world = World::with_ssh();
+    let env = world.link("box");
+    let status = world.state("board").join("env-hub-status.json");
+    std::fs::create_dir(&status).expect("in the way");
+    let _hub = world.hub();
+    assert!(status.is_dir());
+    std::fs::remove_dir(&status).expect("out of the way");
+    let expected = format!("[\"{env}\"]");
+    eventually("the status is written", || {
+        std::fs::read_to_string(&status).is_ok_and(|status| status == expected)
+    });
+}
+
+/// The real binary in a terminal: `e` and `!e` send tasks to a linked machine, and `ctrl+u`
+/// takes one back.
+#[test]
+fn the_board_sends_tasks_to_a_linked_machine() {
+    let world = World::with_ssh();
+    let env = world.link("box");
+    world.change("board", |state| {
+        let zebra = add(state, "zebra", TaskScope::Global);
+        state
+            .set_status(zebra, HumanStatus::Started)
+            .expect("start");
+    });
+    let sent = |title: &str| {
+        let state = world.load("board");
+        let task = state.tasks().iter().find(|task| task.title == title);
+        task.and_then(|task| task.env.clone())
+    };
+    let mut board = world.opens("board", &[], &world.0);
+    board.output_until("zebra");
+    // Past the starter tasks, which run nowhere.
+    board.send(b"/zebra\r");
+    board.output_until("/zebra");
+    board.send(b"e");
+    board.output_until("run on");
+    board.send(b"box\r");
+    board.output_until("T1 runs on box");
+    assert_eq!(sent("zebra"), Some(env.clone()));
+    board.send(b"\x15");
+    meanwhile(&mut board, "it is taken back", || sent("zebra").is_none());
+
+    board.send(b"+okapi !e BOX");
+    board.output_until("add to desk · box");
+    board.send(b"\r");
+    meanwhile(&mut board, "it is added", || sent("okapi").is_some());
+    assert_eq!(sent("okapi"), Some(env.clone()));
+    ends_well(board);
+
+    // The popup opens on the whole draft: its footer has the field, six steps back from the
+    // title past project, thread, after, due and base.
+    let mut capture = world.opens("board", &["capture"], &world.0);
+    capture.output_until("runs on local");
+    capture.send(b"quagga");
+    capture.send(&b"\x1b[Z".repeat(6));
+    capture.send(b"\r");
+    capture.output_until("run on");
+    capture.send(b"box\r");
+    capture.output_until("runs on box");
+    capture.send(SHIFT_ENTER);
+    let ended = capture.wait_exit(Duration::from_secs(20));
+    assert!(ended.success(), "{ended:?}");
+    assert_eq!(sent("quagga"), Some(env));
+}
+
 #[test]
 fn a_board_opened_with_nobody_to_ask_is_only_to_look_at() {
     let (world, _) = World::at_work();

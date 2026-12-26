@@ -1,6 +1,7 @@
 use crate::agents::AgentProfiles;
 use crate::dispatch::{self, DispatchError, DispatchHost, HostKind};
 use crate::domain::{DomainState, HumanStatus};
+use crate::placement::LOCAL;
 use crate::save_recovery::SaveRecovery;
 use crate::store::TaskStore;
 use crate::ui::board::BoardModel;
@@ -8,7 +9,9 @@ use std::io;
 
 use crate::app::bootstrap::record_notice_dismissals_without_blocking_persist;
 use crate::app::cleanup::{plural, CLEANUP_BUSY};
-use crate::app::dispatch_flow::start::{start_launches, start_moves, start_no_launch};
+use crate::app::dispatch_flow::start::{
+    start_launches, start_moves, start_no_launch, START_TARGET_CHANGED,
+};
 use crate::app::dispatch_flow::{
     dispatch_running, land_released_run, run_board_dispatch, start_plain_and_save,
 };
@@ -34,6 +37,8 @@ fn bulk_dispatch_skip_reason(error: &DispatchError) -> String {
         DispatchError::DoneTask => "done".into(),
         DispatchError::ArchivedTask => "archived".into(),
         DispatchError::SoftDeletedTask => "deleted".into(),
+        // One question at a time: a set asks none.
+        DispatchError::AmbiguousEnvironment(_) => "on several machines (e chooses one)".into(),
         error => error.to_string(),
     }
 }
@@ -52,16 +57,18 @@ pub(in crate::app) fn check_marked_dispatches(
     let mut launch = Vec::new();
     let mut skipped = Vec::new();
     for id in ids {
-        match dispatch::check_task(domain, id, profiles, host_kind) {
-            Ok(eligible) => launch.push(eligible),
-            Err(error) => {
-                let identifier = domain
-                    .get(id)
-                    .and_then(|task| task.board_identifier())
-                    .unwrap_or_else(|| "task".to_string());
-                skipped.push((identifier, bulk_dispatch_skip_reason(&error)));
+        let reason = match dispatch::check_task(domain, id, profiles, host_kind) {
+            Ok(eligible) => {
+                launch.push(eligible);
+                continue;
             }
-        }
+            Err(error) => bulk_dispatch_skip_reason(&error),
+        };
+        let identifier = domain
+            .get(id)
+            .and_then(|task| task.board_identifier())
+            .unwrap_or_else(|| "task".to_string());
+        skipped.push((identifier, reason));
     }
     (launch, skipped)
 }
@@ -200,7 +207,8 @@ pub fn open_bulk_dispatch_card(
 
 /// `y` on the start card. The relaunch card relaunches its one task. The bulk card starts its
 /// start-only rows in one save, then rechecks each listed launch against the refreshed board
-/// (another board or the CLI may have dispatched or changed it), clears the marks, and starts
+/// (another board or the CLI may have dispatched or changed it, or sent it to another machine
+/// than the card names), clears the marks, and starts
 /// the launches through the host. Each launch confirms its repository before creating
 /// anything. Outcomes are recorded as they land ([`land_bulk_dispatch_with_host`]).
 #[allow(clippy::too_many_arguments)]
@@ -218,6 +226,12 @@ pub(in crate::app) fn start_bulk_dispatch(
         return Ok(());
     };
     if let Some(relaunch) = prompt.relaunch {
+        let task = domain.get(relaunch.task_id);
+        if task.is_some_and(|task| domain.resolve_target_env(task) != relaunch.env) {
+            model.clear_marks();
+            model.set_message(START_TARGET_CHANGED);
+            return Ok(());
+        }
         run_board_dispatch(
             store,
             domain,
@@ -287,12 +301,23 @@ pub(in crate::app) fn start_bulk_dispatch(
         }
     };
     let total = prompt.launch.len();
-    let (jobs, failed) = check_marked_dispatches(
+    let (mut jobs, mut failed) = check_marked_dispatches(
         domain,
         prompt.launch.iter().map(|eligible| eligible.id),
         &profiles,
         host_kind,
     );
+    // Nobody said yes to a launch on another machine than the one the card named.
+    jobs.retain(|job| {
+        let listed = prompt.launch.iter().find(|listed| listed.id == job.id);
+        let stays = listed.is_some_and(|listed| listed.env() == job.env());
+        if !stays {
+            let on = job.env().map_or(LOCAL, |env| domain.environment_name(env));
+            let reason = format!("moved to {on} since the card opened");
+            failed.push((format!("T{}", job.number), reason));
+        }
+        stays
+    });
     model.clear_marks();
     if jobs.is_empty() {
         model.set_message(crate::ui::board::nothing_to_dispatch(&failed));

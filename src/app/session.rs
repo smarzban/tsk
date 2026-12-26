@@ -180,6 +180,7 @@ impl<S: BoardBackend> BoardSession<S> {
         env.waker = hub.waker();
         model.attach_worker_waker(hub.waker());
         store.wake_through(hub.waker());
+        model.set_hub_status(store.hub_status());
         let store_watch = if let Some(store) = store.local_store() {
             env.router = ExecutionRouter::linked(store.path());
             model.attach_linked_branches(LinkedBranches::new(env.router.clone(), hub.waker()));
@@ -298,6 +299,10 @@ impl<S: BoardBackend> BoardSession<S> {
                 &mut self.env.dispatch_host(store),
                 &mut |naming| drop(dispatch::spawn_agent_naming(host_kind, naming)),
             )?;
+            // Whoever asked something of another machine says elsewhere how that went.
+            for (env, reached) in self.env.router.take_reached() {
+                self.model.note_env(Some(&env), reached);
+            }
         }
         if self.model.quit_after_cleanup_due() {
             return Ok(Step::Quit);
@@ -2459,6 +2464,36 @@ mod tests {
             h.step();
         }
         assert_eq!(h.session.redraws, redraws + 1);
+    }
+
+    /// Whatever was asked of a machine in vain, the open board says that it is away, until
+    /// something reaches it. No hub runs here.
+    #[test]
+    fn a_machine_that_did_not_answer_reads_offline_on_the_open_board() {
+        use crate::dispatch::exec::{Connector, EnvironmentExecutor, LinkError, Linked};
+        use crate::domain::EnvId;
+        struct Away;
+        impl Connector for Away {
+            fn connect(&self, _: &EnvId) -> Result<Linked, LinkError> {
+                Err(LinkError::Unreachable("vps: no route to host".into()))
+            }
+        }
+        let mut h = Harness::new("away", &TITLES);
+        let vps = EnvId::parse("vps-1").expect("id");
+        h.session
+            .domain
+            .register_environment(&vps, "vps")
+            .expect("env");
+        h.session.model.sync_from_domain(&h.session.domain);
+        h.session.env.router = ExecutionRouter::through(Away);
+        h.step();
+        assert!(!h.screen().contains("offline"));
+        let mut there = h.session.env.router.remote(&vps);
+        assert!(there.branches(std::path::Path::new("/srv/app")).is_err());
+        h.step();
+        assert!(h.session.model.env_offline(&vps));
+        h.step();
+        assert!(h.screen().contains("vps offline"), "{}", h.screen());
     }
 
     #[test]

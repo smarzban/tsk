@@ -125,6 +125,7 @@ impl PageFocus {
             CaptureField::Thread => Self::Field(CaptureField::Thread, FieldState::Edit),
             CaptureField::Scope => Self::Field(CaptureField::Scope, FieldState::Edit),
             CaptureField::Assignee => Self::Field(CaptureField::Assignee, FieldState::Edit),
+            CaptureField::Env => Self::Field(CaptureField::Env, FieldState::Select),
             CaptureField::Base => Self::Field(CaptureField::Base, FieldState::Select),
             CaptureField::Due if form.is_task() => {
                 Self::Field(CaptureField::Due, FieldState::Select)
@@ -142,6 +143,7 @@ impl PageFocus {
             Self::Field(CaptureField::Notes, _) => BoardInputMode::EditNotes,
             Self::Field(CaptureField::Thread, FieldState::Select) => BoardInputMode::SelectThread,
             Self::Field(CaptureField::Thread, FieldState::Edit) => BoardInputMode::EditThread,
+            Self::Field(CaptureField::Env, _) => BoardInputMode::SelectEnv,
             Self::Field(CaptureField::Base, _) => BoardInputMode::SelectBase,
             Self::Field(CaptureField::After, _) => BoardInputMode::SelectAfter,
             Self::Field(CaptureField::Due, FieldState::Select) => BoardInputMode::SelectDue,

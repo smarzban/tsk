@@ -9,8 +9,8 @@ use crate::ui::capture::CaptureField;
 use crate::ui::input::BoardIntent;
 use crate::ui::mouse::BoardPopup;
 use crate::ui::queue::{
-    self, AssigneeFilter, GroupBy, NavTab, ProjectFilter, ProjectSort, SectionKind, SortBy,
-    ThreadFilter,
+    self, AssigneeFilter, EnvFilter, GroupBy, NavTab, ProjectFilter, ProjectSort, SectionKind,
+    SortBy, ThreadFilter,
 };
 use crate::ui::tier::WideStage;
 
@@ -435,6 +435,7 @@ fn loading_picker(request: Uuid, ids: Vec<Uuid>) -> ListPickerState {
             selection_pending: true,
         }),
         after_target: None,
+        env_target: None,
         active: None,
         tabs: None,
     }
@@ -2192,4 +2193,124 @@ fn an_open_dropdown_keeps_its_highlight_when_the_field_changes_elsewhere() {
             _ => assert_eq!(form.scope, scope),
         }
     }
+}
+
+/// Every sync refreshes an open filter picker, so only a snapshot that came another way can be
+/// behind it. A filter on a machine that is gone would have no tab to take it off with.
+#[test]
+fn a_filter_the_board_no_longer_has_is_not_applied() {
+    use crate::domain::EnvId;
+    let vps = EnvId::parse("vps-1").expect("id");
+    let mut state = DomainState::new();
+    let app = TaskScope::Project {
+        path: "/w/app".into(),
+    };
+    let origin = ProvenanceOrigin::Manual;
+    let task = state.create("work", None, app, origin, None);
+    task.expect("task");
+    let without = state.clone();
+    state.register_environment(&vps, "vps").expect("env");
+    for on_desk in [true, false] {
+        let mut model = BoardModel::from_domain(&state, None);
+        if on_desk {
+            model.open_desk_filter_picker(FilterTab::Environments);
+        } else {
+            model.set_selected_project(Some(PathBuf::from("/w/app")));
+            model.open_thread_filter_picker();
+            assert!(model.switch_list_picker_tab(Some(FilterTab::Environments), true));
+        }
+        assert!(model.select_list_picker_option(2));
+        let (_, option) = model.selected_list_picker_option().expect("option");
+        assert_eq!(option.value, ListPickerValue::EnvFilterOn(vps.clone()));
+        model.snapshot = Arc::new(BoardSnapshot::from_domain(&without));
+        assert_eq!(model.confirm_list_picker(), None);
+        assert_eq!(model.filter.env, EnvFilter::All);
+        assert_eq!(model.desk_filter.env, EnvFilter::All);
+        assert_eq!(model.list_picker_tab(), Some(FilterTab::Threads));
+    }
+}
+
+/// Many projects, each under two spellings: they are one row a project, found without comparing
+/// every pair, and a tab that lists no project looks at none.
+#[cfg(unix)]
+#[test]
+fn the_desk_filter_groups_the_spellings_of_a_project_without_comparing_every_pair() {
+    use crate::domain::EnvId;
+    const PROJECTS: usize = 30;
+    let root = std::env::temp_dir().join(format!("tsk-desk-filter-{}", Uuid::new_v4()));
+    let mut state = DomainState::new();
+    let vps = EnvId::parse("vps-1").expect("id");
+    state.register_environment(&vps, "vps").expect("env");
+    let add = |state: &mut DomainState, path: String| {
+        let origin = ProvenanceOrigin::Manual;
+        let scope = TaskScope::Project { path };
+        let task = state.create("work", None, scope, origin, None);
+        task.expect("task");
+    };
+    let mut real = Vec::new();
+    for number in 0..PROJECTS {
+        let [path, link] = ["app", "link"].map(|kind| root.join(format!("{kind}-{number:02}")));
+        std::fs::create_dir_all(&path).expect("project");
+        std::os::unix::fs::symlink(&path, &link).expect("link");
+        let [path, link] = [path, link].map(|path| path.to_string_lossy().into_owned());
+        add(&mut state, path.clone());
+        add(&mut state, link);
+        real.push(path);
+    }
+    // The first one's path on another machine is another project.
+    let there = format!("tsk-env://vps-1{}", real[0]);
+    add(&mut state, there.clone());
+    let mut model = BoardModel::from_domain(&state, None);
+    let measured = |model: &mut BoardModel, act: &dyn Fn(&mut BoardModel)| {
+        use crate::scope::{disk_lookups, path_comparisons};
+        let before = (disk_lookups(), path_comparisons());
+        act(model);
+        (disk_lookups() - before.0, path_comparisons() - before.1)
+    };
+
+    let open = |model: &mut BoardModel| model.open_desk_filter_picker(FilterTab::Projects);
+    let (asked, compared) = measured(&mut model, &open);
+    assert!(asked <= 2 * PROJECTS, "{asked} lookups");
+    assert_eq!(compared, 0, "no filter to find, no pair to compare");
+    let listed = |model: &BoardModel| -> Vec<(String, usize)> {
+        let options = model.visible_list_picker_options().into_iter();
+        let project = |(_, option): (usize, ListPickerOption)| match option.value {
+            ListPickerValue::DeskProject(path) => Some((path, option.count.expect("count"))),
+            _ => None,
+        };
+        options.filter_map(project).collect()
+    };
+    let mut expected: Vec<(String, usize)> = real.iter().map(|path| (path.clone(), 2)).collect();
+    expected.insert(1, (there, 1));
+    assert_eq!(listed(&model), expected, "under the first spelling");
+
+    // The choice in force and the cursor are each looked for once, not in every pair.
+    model.desk_filter.project = ProjectFilter::Named(real[7].replace("app-", "link-"));
+    let refresh = |model: &mut BoardModel| model.refresh_filter_picker();
+    let (asked, compared) = measured(&mut model, &refresh);
+    assert!(asked <= 4 * PROJECTS + 4, "{asked} lookups");
+    assert!(compared <= 2 * PROJECTS + 4, "{compared} comparisons");
+    let active = model.list_picker_active().expect("active");
+    let (_, option) = &model.visible_list_picker_options()[active];
+    assert_eq!(option.value, ListPickerValue::DeskProject(real[7].clone()));
+
+    // On a tab without projects none is looked at, also when its choice is checked again.
+    model.open_desk_filter_picker(FilterTab::Environments);
+    assert!(model.select_list_picker_option(2));
+    let confirm = |model: &mut BoardModel| {
+        let chosen = ListPickerValue::EnvFilterOn(EnvId::parse("vps-1").expect("id"));
+        assert_eq!(model.confirm_list_picker(), Some(chosen));
+    };
+    for tab in [FilterTab::Threads, FilterTab::Assignees] {
+        let open = |model: &mut BoardModel| {
+            let mut other = model.clone();
+            other.open_desk_filter_picker(tab);
+            other.refresh_filter_picker();
+        };
+        assert_eq!(measured(&mut model, &open), (0, 0), "{tab:?}");
+    }
+    assert_eq!(measured(&mut model, &refresh), (0, 0));
+    assert_eq!(measured(&mut model, &confirm), (0, 0));
+    assert_eq!(model.desk_filter.env, EnvFilter::Env(vps));
+    std::fs::remove_dir_all(&root).expect("clean up");
 }

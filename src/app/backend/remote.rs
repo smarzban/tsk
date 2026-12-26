@@ -2,6 +2,7 @@
 //! shows what came last and takes no change: nothing is ever kept here to be saved later, and no
 //! store is made on this machine.
 
+use std::collections::BTreeSet;
 use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -95,6 +96,11 @@ impl BoardBackend for RemoteBoardBackend {
                 self.link.name()
             ))),
         }
+    }
+
+    fn hub_status(&self) -> Option<BTreeSet<EnvId>> {
+        // While its machine is away, so is any word of the others.
+        self.link.latest().ok()?.hub.clone()
     }
 
     fn snapshot(&self, state: &DomainState) -> InvocationSnapshot {

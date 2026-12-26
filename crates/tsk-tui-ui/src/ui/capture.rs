@@ -36,6 +36,9 @@ pub enum CaptureField {
     Thread,
     Scope,
     Assignee,
+    /// The machine the task runs on, on a board linked to others. Standalone capture never
+    /// focuses this field.
+    Env,
     /// Task-page-only dispatch base chooser. Standalone capture never focuses this field.
     Base,
     /// Task-page-only one-line due day (`YYYY-MM-DD`). Standalone capture never focuses this
@@ -304,6 +307,7 @@ impl CaptureModel {
             CaptureField::Thread => Some(&mut self.thread),
             CaptureField::Scope
             | CaptureField::Assignee
+            | CaptureField::Env
             | CaptureField::Base
             | CaptureField::Due
             | CaptureField::After => None,
@@ -318,6 +322,7 @@ impl CaptureModel {
             CaptureField::Thread => CaptureField::Scope,
             CaptureField::Scope => CaptureField::Title,
             CaptureField::Assignee
+            | CaptureField::Env
             | CaptureField::Base
             | CaptureField::Due
             | CaptureField::After => CaptureField::Title,
@@ -332,6 +337,7 @@ impl CaptureModel {
             CaptureField::Thread => CaptureField::Notes,
             CaptureField::Scope => CaptureField::Thread,
             CaptureField::Assignee
+            | CaptureField::Env
             | CaptureField::Base
             | CaptureField::Due
             | CaptureField::After => CaptureField::Scope,
@@ -508,6 +514,7 @@ pub fn apply_capture_intent(
                     }
                 }
                 CaptureField::Assignee
+                | CaptureField::Env
                 | CaptureField::Base
                 | CaptureField::Due
                 | CaptureField::After => {}
@@ -526,6 +533,7 @@ pub fn apply_capture_intent(
                     }
                 }
                 CaptureField::Assignee
+                | CaptureField::Env
                 | CaptureField::Base
                 | CaptureField::Due
                 | CaptureField::After => {}
@@ -548,6 +556,7 @@ pub fn apply_capture_intent(
                     }
                 }
                 CaptureField::Assignee
+                | CaptureField::Env
                 | CaptureField::Base
                 | CaptureField::Due
                 | CaptureField::After => {}

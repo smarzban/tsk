@@ -8,7 +8,8 @@ use std::time::SystemTime;
 
 use uuid::Uuid;
 
-use crate::domain::{BlockOn, HumanStatus, Task, TaskScope};
+use crate::domain::{BlockOn, EnvId, HumanStatus, Task, TaskScope};
+use crate::placement::{Placement, LOCAL};
 use crate::scope::{PathIdentityCache, ProjectNames};
 
 /// An assignee as its handle: `@claude`, `@dana`, or `@you` (your configured name).
@@ -154,11 +155,43 @@ impl AssigneeFilter {
     }
 }
 
-/// The project board's combined filter: a thread choice AND an assignee choice.
+/// Session filter by the machine a task is on, on a board linked to others. It combines with
+/// the other filters and narrows every status section, done drawer included.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum EnvFilter {
+    #[default]
+    All,
+    /// Only tasks on the board's own machine.
+    Local,
+    Env(EnvId),
+}
+
+impl EnvFilter {
+    fn admits(&self, task: &Task, placement: &Placement) -> bool {
+        match self {
+            EnvFilter::All => true,
+            // One that may go to several machines is on none of them, nor here.
+            EnvFilter::Local => placement.task_target(task.id).is_none(),
+            EnvFilter::Env(env) => placement.env(task.id) == Some(env),
+        }
+    }
+
+    /// The label the board's filter control paints for this filter.
+    pub fn label(&self, placement: &Placement) -> String {
+        match self {
+            EnvFilter::All => "all".to_string(),
+            EnvFilter::Local => LOCAL.to_string(),
+            EnvFilter::Env(env) => placement.name(env).to_string(),
+        }
+    }
+}
+
+/// The project board's combined filter: a thread choice AND an assignee choice AND a machine.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct BoardFilter {
     pub thread: ThreadFilter,
     pub assignee: AssigneeFilter,
+    pub env: EnvFilter,
 }
 
 impl BoardFilter {
@@ -166,35 +199,58 @@ impl BoardFilter {
     pub fn thread(thread: ThreadFilter) -> Self {
         Self {
             thread,
-            assignee: AssigneeFilter::All,
+            ..Self::default()
         }
     }
 
     /// An assignee-only filter (thread `All`).
     pub fn assignee(assignee: AssigneeFilter) -> Self {
         Self {
-            thread: ThreadFilter::All,
             assignee,
+            ..Self::default()
         }
     }
 
     pub fn is_all(&self) -> bool {
-        self.thread == ThreadFilter::All && self.assignee == AssigneeFilter::All
+        *self == Self::default()
     }
 
-    fn admits(&self, task: &Task) -> bool {
-        self.thread.admits(task) && self.assignee.admits(task)
+    fn admits(&self, task: &Task, placement: &Placement) -> bool {
+        self.thread.admits(task) && self.assignee.admits(task) && self.env.admits(task, placement)
     }
 
-    /// The chip label: `all`, one active choice, or both joined by a space
-    /// (`#release @claude`).
+    /// [`Self::label_in`] for a board of one machine.
     pub fn label(&self) -> String {
-        match (&self.thread, &self.assignee) {
-            (ThreadFilter::All, AssigneeFilter::All) => "all".to_string(),
-            (thread, AssigneeFilter::All) => thread.label(),
-            (ThreadFilter::All, assignee) => assignee.label(),
-            (thread, assignee) => format!("{} {}", thread.label(), assignee.label()),
-        }
+        self.label_in(&Placement::default())
+    }
+
+    /// The chip label: `all`, or the active choices joined by a space (`#release @claude vps`).
+    pub fn label_in(&self, placement: &Placement) -> String {
+        filter_label(None, &self.thread, &self.assignee, &self.env, placement)
+    }
+}
+
+/// The active choices of a filter joined by a space, or `all`.
+fn filter_label(
+    project: Option<String>,
+    thread: &ThreadFilter,
+    assignee: &AssigneeFilter,
+    env: &EnvFilter,
+    placement: &Placement,
+) -> String {
+    let parts: Vec<String> = [
+        project,
+        (*thread != ThreadFilter::All).then(|| thread.label()),
+        (*assignee != AssigneeFilter::All).then(|| assignee.label()),
+        (*env != EnvFilter::All).then(|| env.label(placement)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    if parts.is_empty() {
+        "all".to_string()
+    } else {
+        parts.join(" ")
     }
 }
 
@@ -220,42 +276,33 @@ impl ProjectFilter {
     }
 }
 
-/// The desk's session filter: one project, one thread, and one assignee choice, combined.
+/// The desk's session filter: one project, thread, assignee, and machine choice, combined.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct DeskFilter {
     pub project: ProjectFilter,
     pub thread: ThreadFilter,
     pub assignee: AssigneeFilter,
+    pub env: EnvFilter,
 }
 
 impl DeskFilter {
     pub fn is_all(&self) -> bool {
-        self.project == ProjectFilter::All
-            && self.thread == ThreadFilter::All
-            && self.assignee == AssigneeFilter::All
+        *self == Self::default()
+    }
+
+    /// [`Self::label_in`] for a board of one machine.
+    pub fn label(&self, names: &ProjectNames<'_>) -> String {
+        self.label_in(names, &Placement::default())
     }
 
     /// The desk filter control's label: `all`, or the active choices, e.g.
-    /// `tsk #release @claude`.
-    pub fn label(&self, names: &ProjectNames<'_>) -> String {
-        let mut parts = Vec::new();
-        if let Some(project) = self.project.label(names) {
-            parts.push(project);
-        }
-        if self.thread != ThreadFilter::All {
-            parts.push(self.thread.label());
-        }
-        if self.assignee != AssigneeFilter::All {
-            parts.push(self.assignee.label());
-        }
-        if parts.is_empty() {
-            "all".to_string()
-        } else {
-            parts.join(" ")
-        }
+    /// `tsk #release @claude vps`.
+    pub fn label_in(&self, names: &ProjectNames<'_>, placement: &Placement) -> String {
+        let project = self.project.label(names);
+        filter_label(project, &self.thread, &self.assignee, &self.env, placement)
     }
 
-    fn admits(&self, task: &Task, identities: &PathIdentityCache) -> bool {
+    fn admits(&self, task: &Task, identities: &PathIdentityCache, placement: &Placement) -> bool {
         let project = match (&self.project, &task.scope) {
             (ProjectFilter::All, _) => true,
             (ProjectFilter::Desk, scope) => matches!(scope, TaskScope::Global),
@@ -264,7 +311,10 @@ impl DeskFilter {
             }
             (ProjectFilter::Named(_), TaskScope::Global) => false,
         };
-        project && self.thread.admits(task) && self.assignee.admits(task)
+        project
+            && self.thread.admits(task)
+            && self.assignee.admits(task)
+            && self.env.admits(task, placement)
     }
 }
 
@@ -531,6 +581,11 @@ pub fn search_words(query: &str) -> Vec<String> {
 /// Whether a task matches every content-search term in its title, notes, steps,
 /// thread, assignee (with or without its `@`), or painted task number. Search is Unicode-case-insensitive substring.
 pub fn task_matches(task: &Task, words: &[String]) -> bool {
+    task_matches_in(task, words, &Placement::default())
+}
+
+/// [`task_matches`], and the name of the machine the task is on when that is not the board's own.
+pub fn task_matches_in(task: &Task, words: &[String], placement: &Placement) -> bool {
     if words.is_empty() {
         return true;
     }
@@ -555,6 +610,10 @@ pub fn task_matches(task: &Task, words: &[String]) -> bool {
     if let Some(identifier) = task.board_identifier() {
         searchable.push('\n');
         searchable.push_str(&identifier.to_lowercase());
+    }
+    for env in placement.env_names(task.id) {
+        searchable.push('\n');
+        searchable.push_str(&env.to_lowercase());
     }
     words.iter().all(|word| searchable.contains(word))
 }
@@ -690,28 +749,60 @@ pub fn query_board_search(
     desk_filter: &DeskFilter,
     query: &str,
 ) -> QueueView {
+    query_board_in(
+        tasks,
+        archived_projects,
+        current_repo,
+        lens,
+        drawer_open,
+        filter,
+        desk_filter,
+        query,
+        &Placement::default(),
+    )
+}
+
+/// [`query_board_search`] on a board linked to other machines: `placement` says which one each
+/// task and project is on.
+#[allow(clippy::too_many_arguments)]
+pub fn query_board_in(
+    tasks: &[Arc<Task>],
+    archived_projects: &BTreeSet<String>,
+    current_repo: Option<&Path>,
+    lens: BoardLens<'_>,
+    drawer_open: bool,
+    filter: &BoardFilter,
+    desk_filter: &DeskFilter,
+    query: &str,
+    placement: &Placement,
+) -> QueueView {
     let identities = PathIdentityCache::default();
     let words = search_words(query);
+    let matches = |task: &Task| task_matches_in(task, &words, placement);
     let mut view = match lens {
         BoardLens::Desk => query_desk(
             tasks,
             archived_projects,
             drawer_open,
-            desk_filter,
+            |task| desk_filter.admits(task, &identities, placement),
             &identities,
-            &words,
+            matches,
         ),
-        BoardLens::Projects => {
-            query_projects_index(tasks, archived_projects, current_repo, &identities)
-        }
+        BoardLens::Projects => query_projects_index(
+            tasks,
+            archived_projects,
+            current_repo,
+            &identities,
+            placement,
+        ),
         BoardLens::Project(path) => query_project_focus(
             tasks,
             archived_projects,
             path,
             drawer_open,
-            filter,
+            |task| filter.admits(task, placement),
             &identities,
-            &words,
+            matches,
         ),
         BoardLens::ThreadView(name) => query_cross_view(
             tasks,
@@ -723,7 +814,7 @@ pub fn query_board_search(
             },
             drawer_open,
             &identities,
-            &words,
+            matches,
         ),
         BoardLens::AssigneeView(name) => query_cross_view(
             tasks,
@@ -735,7 +826,7 @@ pub fn query_board_search(
             },
             drawer_open,
             &identities,
-            &words,
+            matches,
         ),
         // AC-41/AC-45: the read-only focus is the only lens that paints an archived
         // project's tasks. It is the project focus computed as if the project were live.
@@ -744,9 +835,9 @@ pub fn query_board_search(
             &BTreeSet::new(),
             path,
             drawer_open,
-            &BoardFilter::default(),
+            |_| true,
             &identities,
-            &words,
+            matches,
         ),
     };
     if !words.is_empty() && !matches!(lens, BoardLens::Projects) {
@@ -844,18 +935,17 @@ fn query_desk(
     tasks: &[Arc<Task>],
     archived_projects: &BTreeSet<String>,
     drawer_open: bool,
-    filter: &DeskFilter,
+    admits: impl Fn(&Task) -> bool,
     identities: &PathIdentityCache,
-    search: &[String],
+    matches: impl Fn(&Task) -> bool,
 ) -> QueueView {
     let live: Vec<&Task> = tasks
         .iter()
         .map(Arc::as_ref)
         .filter(|task| {
             is_live(task, archived_projects, identities)
-                && filter.admits(task, identities)
-                && (task_matches(task, search)
-                    || (!drawer_open && task.status == HumanStatus::Done))
+                && admits(task)
+                && (matches(task) || (!drawer_open && task.status == HumanStatus::Done))
         })
         .collect();
     // The archived group paints only in an open drawer; a closed one skips the scan.
@@ -866,8 +956,8 @@ fn query_desk(
             .filter(|task| {
                 task.archived
                     && !task_owned_by_archived_project(task, archived_projects, identities)
-                    && filter.admits(task, identities)
-                    && task_matches(task, search)
+                    && admits(task)
+                    && matches(task)
             })
             .collect()
     } else {
@@ -918,6 +1008,7 @@ fn query_projects_index(
     archived_projects: &BTreeSet<String>,
     current_repo: Option<&Path>,
     identities: &PathIdentityCache,
+    placement: &Placement,
 ) -> QueueView {
     let live: Vec<&Task> = tasks
         .iter()
@@ -955,6 +1046,16 @@ fn query_projects_index(
                 .any(|path| identities.equivalent(path, repo_string))
         {
             paths.push(repo_string.clone());
+            owned.push(Vec::new());
+        }
+    }
+
+    // A project on another machine is listed as soon as it is added, before its first task.
+    for key in placement.projects() {
+        if !identities.contains(archived_projects, key)
+            && !paths.iter().any(|path| identities.equivalent(path, key))
+        {
+            paths.push(key.to_string());
             owned.push(Vec::new());
         }
     }
@@ -1047,7 +1148,7 @@ fn query_cross_view(
     matches_view: impl Fn(&Task) -> bool,
     drawer_open: bool,
     identities: &PathIdentityCache,
-    search: &[String],
+    matches: impl Fn(&Task) -> bool,
 ) -> QueueView {
     let live: Vec<&Task> = tasks
         .iter()
@@ -1055,8 +1156,7 @@ fn query_cross_view(
         .filter(|task| {
             is_live(task, archived_projects, identities)
                 && matches_view(task)
-                && (task_matches(task, search)
-                    || (!drawer_open && task.status == HumanStatus::Done))
+                && (matches(task) || (!drawer_open && task.status == HumanStatus::Done))
         })
         .collect();
     // The archived group paints only in an open drawer; a closed one skips the scan.
@@ -1068,7 +1168,7 @@ fn query_cross_view(
                 task.archived
                     && !task_owned_by_archived_project(task, archived_projects, identities)
                     && matches_view(task)
-                    && task_matches(task, search)
+                    && matches(task)
             })
             .collect()
     } else {
@@ -1102,9 +1202,9 @@ fn query_project_focus(
     archived_projects: &BTreeSet<String>,
     path: &Path,
     drawer_open: bool,
-    filter: &BoardFilter,
+    admits: impl Fn(&Task) -> bool,
     identities: &PathIdentityCache,
-    search: &[String],
+    matches: impl Fn(&Task) -> bool,
 ) -> QueueView {
     let live: Vec<&Task> = tasks
         .iter()
@@ -1112,11 +1212,9 @@ fn query_project_focus(
         .filter(|task| {
             is_live(task, archived_projects, identities)
                 && task_matches_scope(task, path, identities)
-                && (task_matches(task, search)
-                    || (!drawer_open && task.status == HumanStatus::Done))
+                && (matches(task) || (!drawer_open && task.status == HumanStatus::Done))
         })
         .collect();
-    let admits = |task: &Task| filter.admits(task);
     let path_string = path.to_string_lossy();
 
     // One pass over the scope's live tasks: the label is the first stored spelling of the
@@ -1169,7 +1267,7 @@ fn query_project_focus(
             .map(Arc::as_ref)
             .filter(|task| task.archived && task_matches_scope(task, path, identities))
             .filter(|task| !task_owned_by_archived_project(task, archived_projects, identities))
-            .filter(|task| admits(task) && task_matches(task, search))
+            .filter(|task| admits(task) && matches(task))
             .collect()
     } else {
         Vec::new()
@@ -3416,6 +3514,7 @@ mod tests {
             project: ProjectFilter::Named("/r/a".into()),
             thread: ThreadFilter::Named("ship".into()),
             assignee: AssigneeFilter::All,
+            ..DeskFilter::default()
         };
         assert_eq!(filter.label(&ProjectNames::untitled()), "a #ship");
         let view = desk_view(&shared_tasks(&tasks), &filter);
@@ -3428,6 +3527,7 @@ mod tests {
             project: ProjectFilter::Desk,
             thread: ThreadFilter::All,
             assignee: AssigneeFilter::All,
+            ..DeskFilter::default()
         };
         assert_eq!(
             all_listed_ids(&desk_view(&shared_tasks(&tasks), &desk_only)),
@@ -3631,11 +3731,159 @@ mod tests {
         for repo in &repos {
             let repo = repo.as_deref().map(Path::new);
             let identities = PathIdentityCache::default();
-            let bucketed = query_projects_index(&tasks, &archived_projects, repo, &identities);
+            let bucketed = query_projects_index(
+                &tasks,
+                &archived_projects,
+                repo,
+                &identities,
+                &Placement::default(),
+            );
             let identities = PathIdentityCache::default();
             let scanned = reference_projects_index(&tasks, &archived_projects, repo, &identities);
             assert_eq!(bucketed, scanned, "current repo {repo:?}");
         }
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A board with one task here and one on `vps`, in a project that is on both.
+    fn placed() -> (crate::domain::DomainState, EnvId, [Uuid; 2]) {
+        let mut state = crate::domain::DomainState::new();
+        let vps = EnvId::parse("vps-1").expect("id");
+        state.register_environment(&vps, "vps").expect("env");
+        state
+            .register_checkout("/w/app", &vps, "/srv/app")
+            .expect("checkout");
+        let ids = ["here", "there"].map(|title| {
+            let scope = TaskScope::Project {
+                path: "/w/app".into(),
+            };
+            let origin = crate::domain::ProvenanceOrigin::Manual;
+            let id = state.create(title, None, scope, origin, None);
+            let id = id.expect("task");
+            state.set_status(id, HumanStatus::Started).expect("start");
+            id
+        });
+        state.set_task_env(ids[1], Some(vps.clone())).expect("env");
+        (state, vps, ids)
+    }
+
+    #[test]
+    fn a_machine_filter_combines_with_the_others_on_a_project_board_and_the_desk() {
+        let (mut state, vps, [here, there]) = placed();
+        let scope = state.get(there).expect("task").scope.clone();
+        let edited = state.edit(there, "there", None, scope, Some("ship".into()));
+        edited.expect("thread");
+        let placement = Placement::of(&state);
+        let shown = |filter: &BoardFilter, desk: &DeskFilter, lens| -> Vec<Uuid> {
+            let view = query_board_in(
+                state.tasks(),
+                &BTreeSet::new(),
+                None,
+                lens,
+                false,
+                filter,
+                desk,
+                "",
+                &placement,
+            );
+            let mut ids: Vec<Uuid> = view.sections.into_iter().flat_map(|s| s.task_ids).collect();
+            ids.sort();
+            ids
+        };
+        let mut both = vec![here, there];
+        both.sort();
+        for (env, expected, label) in [
+            (EnvFilter::All, both, "all"),
+            (EnvFilter::Local, vec![here], "local"),
+            (EnvFilter::Env(vps.clone()), vec![there], "vps"),
+        ] {
+            let board = BoardFilter {
+                env: env.clone(),
+                ..BoardFilter::default()
+            };
+            let desk = DeskFilter {
+                env,
+                ..DeskFilter::default()
+            };
+            assert_eq!(shown(&board, &desk, BoardLens::Desk), expected);
+            let project = BoardLens::Project(Path::new("/w/app"));
+            assert_eq!(shown(&board, &desk, project), expected);
+            assert_eq!(board.label_in(&placement), label);
+            assert_eq!(desk.label_in(&ProjectNames::untitled(), &placement), label);
+            assert_eq!(board.is_all(), label == "all");
+        }
+        let board = BoardFilter {
+            thread: ThreadFilter::Named("ship".into()),
+            env: EnvFilter::Local,
+            ..BoardFilter::default()
+        };
+        let project = BoardLens::Project(Path::new("/w/app"));
+        assert!(shown(&board, &DeskFilter::default(), project).is_empty());
+        assert_eq!(board.label_in(&placement), "#ship local");
+    }
+
+    #[test]
+    fn search_finds_the_name_of_the_machine_a_task_is_on() {
+        let (state, _, [here, there]) = placed();
+        let placement = Placement::of(&state);
+        let words = search_words("vps");
+        let found = |id| task_matches_in(state.get(id).expect("task"), &words, &placement);
+        assert!(found(there) && !found(here));
+        assert!(!task_matches(state.get(there).expect("task"), &words));
+    }
+
+    #[test]
+    fn a_task_that_may_go_to_two_machines_is_under_no_filter_and_found_by_both_names() {
+        let (mut state, vps, _) = placed();
+        let gpu = EnvId::parse("gpu-2").expect("id");
+        state.register_environment(&gpu, "gpu").expect("env");
+        let path = crate::scope::remote_project_key(&gpu, "/mnt/train").expect("key");
+        let scope = TaskScope::Project { path: path.clone() };
+        let origin = crate::domain::ProvenanceOrigin::Manual;
+        let task = state.create("train it", None, scope, origin, None);
+        let task = task.expect("task");
+        let checkout = state.register_checkout(&path, &vps, "/srv/train");
+        checkout.expect("checkout");
+        let placement = Placement::of(&state);
+        let row = state.get(task).expect("task");
+        assert!(EnvFilter::All.admits(row, &placement));
+        for one in [
+            EnvFilter::Local,
+            EnvFilter::Env(gpu),
+            EnvFilter::Env(vps.clone()),
+        ] {
+            assert!(!one.admits(row, &placement), "{one:?}");
+        }
+        for name in ["gpu", "vps"] {
+            let words = search_words(name);
+            assert!(task_matches_in(row, &words, &placement), "{name}");
+        }
+        state.set_task_env(task, Some(vps.clone())).expect("env");
+        let placement = Placement::of(&state);
+        let row = state.get(task).expect("task");
+        assert!(EnvFilter::Env(vps).admits(row, &placement));
+        assert!(!task_matches_in(row, &search_words("gpu"), &placement));
+    }
+
+    #[test]
+    fn a_project_on_another_machine_is_listed_once_and_before_its_first_task() {
+        let (mut state, vps, _) = placed();
+        let (key, _) = state
+            .register_remote_project(&vps, "/srv/train", "")
+            .expect("project");
+        let rows = |state: &crate::domain::DomainState, placement: &Placement| -> Vec<String> {
+            let view = query_projects_index(
+                state.tasks(),
+                &state.archived_projects(),
+                None,
+                &PathIdentityCache::default(),
+                placement,
+            );
+            view.projects.into_iter().map(|row| row.path).collect()
+        };
+        assert_eq!(rows(&state, &Placement::default()), ["/w/app"]);
+        assert_eq!(rows(&state, &Placement::of(&state)), ["/w/app", &key]);
+        state.archive_project(&key).expect("archive");
+        assert_eq!(rows(&state, &Placement::of(&state)), ["/w/app"]);
     }
 }

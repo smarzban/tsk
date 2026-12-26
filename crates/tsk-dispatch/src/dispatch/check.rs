@@ -7,7 +7,9 @@ use std::time::Duration;
 use uuid::Uuid;
 
 use crate::agents::{AgentProfiles, RenderContext, WorktreeSource};
-use crate::domain::{AgentHost, Dispatch, DomainState, EnvId, HumanStatus, Task, TaskScope};
+use crate::domain::{
+    AgentHost, Dispatch, DomainState, EnvId, HumanStatus, TargetEnv, Task, TaskScope,
+};
 
 use super::{
     exec::AskedLaunch,
@@ -191,13 +193,27 @@ fn agent_assignee_for_dispatch(
     }
 }
 
-/// The machine a launch of `task` runs on, `None` for this one: where its dispatch is while that
-/// is not cleaned up, else where the task is sent.
-pub(super) fn launch_env(state: &DomainState, task: &Task) -> Option<EnvId> {
-    match &task.dispatch {
-        Some(record) if !record.cleaned => record.env.clone(),
-        _ => state.env_of(task),
-    }
+/// Why nothing launches `number` while its project is on each of `on` and nothing says which.
+fn ambiguous(state: &DomainState, number: u64, on: &[EnvId]) -> DispatchError {
+    let linked = |env: &&EnvId| state.environments().contains_key(*env);
+    let mut names: Vec<String> = on
+        .iter()
+        .map(|env| {
+            let name = state.environment_name(env);
+            let away = if linked(&env) { "" } else { " (not linked)" };
+            format!("{name}{away}")
+        })
+        .collect();
+    names.sort_by_key(|name| name.to_lowercase());
+    let which = names.join(" or ");
+    let choose = if on.iter().any(|env| linked(&env)) {
+        format!("tsk edit T{number} --env <name> chooses")
+    } else {
+        "tsk env link adds one".to_string()
+    };
+    DispatchError::AmbiguousEnvironment(format!(
+        "nothing says whether T{number} runs on {which}; {choose}"
+    ))
 }
 
 /// Where the repository of `scope` is on the linked machine `env`.
@@ -234,8 +250,8 @@ fn check_inner(
     let task = state.get(id).cloned().ok_or(DispatchError::UnknownTask)?;
     let number = task.number.ok_or(DispatchError::UnknownTask)?;
     let assignee = agent_assignee_for_dispatch(&task, number, profiles)?;
-    let env = launch_env(state, &task);
-    if env.is_none() && !host_kind.is_hosted() {
+    let target = state.resolve_target_env(&task);
+    if target == TargetEnv::Local && !host_kind.is_hosted() {
         return Err(DispatchError::NoHost);
     }
     if task.soft_deleted {
@@ -255,11 +271,19 @@ fn check_inner(
     if task.scope == TaskScope::Global {
         return Err(DispatchError::NeedsGitProject);
     }
-    // The other machine has the repository, the profiles and the host to check.
-    if let Some(env) = env {
-        if let (Some(existing), false) = (&task.dispatch, again) {
+    if let (Some(existing), false) = (&task.dispatch, again) {
+        if target != TargetEnv::Local {
             return Err(DispatchError::AlreadyDispatched(existing.worktree.clone()));
         }
+    }
+    let env = match target {
+        TargetEnv::Local => None,
+        TargetEnv::Remote(env) => Some(env),
+        // Before anything is asked of one of them: none may answer for the others.
+        TargetEnv::Ambiguous(on) => return Err(ambiguous(state, number, &on)),
+    };
+    // The other machine has the repository, the profiles and the host to check.
+    if let Some(env) = env {
         let project =
             checkout_there(state, &task.scope, &env).map_err(DispatchError::OtherEnvironment)?;
         return Ok(EligibleDispatch {
@@ -359,11 +383,15 @@ pub fn preview_prompt(
     let task = state.get(id).ok_or(DispatchError::UnknownTask)?;
     let number = task.number.ok_or(DispatchError::UnknownTask)?;
     let assignee = agent_assignee_for_dispatch(task, number, profiles)?;
-    if let Some(env) = launch_env(state, task) {
-        return Err(DispatchError::OtherEnvironment(format!(
-            "the task runs on {}, which builds the prompt from its own config.toml",
-            state.environment_name(&env)
-        )));
+    match state.resolve_target_env(task) {
+        TargetEnv::Local => {}
+        TargetEnv::Remote(env) => {
+            return Err(DispatchError::OtherEnvironment(format!(
+                "the task runs on {}, which builds the prompt from its own config.toml",
+                state.environment_name(&env)
+            )));
+        }
+        TargetEnv::Ambiguous(on) => return Err(ambiguous(state, number, &on)),
     }
     let profile = profiles
         .get(&assignee)

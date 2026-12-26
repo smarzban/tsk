@@ -515,12 +515,33 @@ impl DomainState {
     /// True when `entry` is the top of the undo stack and every task it targets is still at
     /// the revision it recorded, so `undo` would reverse exactly that entry.
     pub fn undo_entry_is_live_top(&self, entry: &UndoEntry) -> bool {
-        self.last_undo() == Some(entry)
-            && entry
-                .targets()
-                .into_iter()
-                .all(|(id, revision)| self.get(id).is_some_and(|task| task.revision == revision))
-            && self.stale_project_title(entry).is_none()
+        self.last_undo() == Some(entry) && self.undo_refusal(entry).is_none()
+    }
+
+    /// Why `entry` cannot be undone now: a task or a project it targets has moved on, or it
+    /// would send a task elsewhere while its agent is out ([`DomainError::ActiveDispatch`]).
+    /// Asked before anything is reversed, so a batch is undone whole or not at all.
+    fn undo_refusal(&self, entry: &UndoEntry) -> Option<DomainError> {
+        for (id, expected_revision) in entry.targets() {
+            match self.get(id) {
+                None => return Some(DomainError::UnknownId(id)),
+                Some(task) if task.revision != expected_revision => {
+                    return Some(DomainError::StaleUndo(id));
+                }
+                Some(_) => {}
+            }
+        }
+        if let Some(path) = self.stale_project_title(entry) {
+            return Some(DomainError::StaleProjectUndo(path));
+        }
+        // A launch that kept the undo entries of its task left them expecting its revision.
+        entry.leaf_entries().into_iter().find_map(|leaf| {
+            let UndoEntry::SetEnv { id, .. } = leaf else {
+                return None;
+            };
+            let run = self.get(*id)?.dispatch.as_ref()?;
+            (!run.cleaned).then_some(DomainError::ActiveDispatch(*id))
+        })
     }
 
     /// The project of the first title step in `entry` whose project no longer carries the
@@ -545,14 +566,8 @@ impl DomainState {
         let Some(entry) = self.last_undo().cloned() else {
             return Ok(());
         };
-        for (id, expected_revision) in entry.targets() {
-            let current_revision = self.get(id).ok_or(DomainError::UnknownId(id))?.revision;
-            if current_revision != expected_revision {
-                return Err(DomainError::StaleUndo(id));
-            }
-        }
-        if let Some(path) = self.stale_project_title(&entry) {
-            return Err(DomainError::StaleProjectUndo(path));
+        if let Some(refusal) = self.undo_refusal(&entry) {
+            return Err(refusal);
         }
 
         // A batch may reverse several leaves on one task; like `as_one_change`, the task keeps
@@ -566,7 +581,7 @@ impl DomainState {
             })
             .collect();
         self.pop_undo()
-            .expect("undo entry remains present after revision checks")
+            .expect("undo entry remains present after its checks")
             .reverse(self)?;
         for (id, revision, merge_base) in baselines {
             let task = self.task_mut(id)?;
@@ -577,14 +592,10 @@ impl DomainState {
         Ok(())
     }
 
-    /// Whether the top undo entry would apply now: every task it targets is still at the
-    /// revision it recorded.
+    /// Whether the top undo entry would apply now.
     pub fn top_undo_is_live(&self) -> bool {
-        self.last_undo().is_some_and(|entry| {
-            entry.targets().into_iter().all(|(id, expected_revision)| {
-                self.get(id).map(|task| task.revision) == Some(expected_revision)
-            }) && self.stale_project_title(entry).is_none()
-        })
+        self.last_undo()
+            .is_some_and(|entry| self.undo_refusal(entry).is_none())
     }
 }
 

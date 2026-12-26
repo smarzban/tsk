@@ -3,7 +3,7 @@
 use uuid::Uuid;
 
 use crate::context::InvocationSnapshot;
-use crate::domain::TaskScope;
+use crate::domain::{EnvId, TaskScope};
 use crate::ui::edit::{seeded_draft, EditBuffer};
 
 use super::*;
@@ -24,6 +24,8 @@ pub(in crate::ui::board) struct QuickAddState {
     /// Current visible destination: the default below, overridden while `!p` tokens are
     /// typed. The input row paints it (`Add to …`).
     pub(in crate::ui::board) scope: TaskScope,
+    /// The machine `!e` names, for the same row.
+    pub(in crate::ui::board) env: Option<EnvId>,
     /// The pre-token destination this draft saves to when no `!p` override applies.
     pub(in crate::ui::board) default: TaskScope,
 }
@@ -42,6 +44,7 @@ impl QuickAddState {
             snapshot: Box::new(snapshot),
             default: scope.clone(),
             scope,
+            env: None,
         }
     }
 }
@@ -122,6 +125,7 @@ impl BoardModel {
         if pending.keep_open {
             if let Some(quick_add) = self.quick_add.as_mut() {
                 quick_add.title = seeded_draft("");
+                quick_add.env = None;
             }
             self.ui.set_quick_add();
         } else {

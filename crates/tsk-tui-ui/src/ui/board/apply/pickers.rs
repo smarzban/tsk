@@ -273,6 +273,15 @@ pub(super) fn apply_list_pickers(
             model.open_assignee_picker(ids, current);
             Ok(ArmResult::Handled(IntentOutcome::None))
         }
+        BoardIntent::OpenEnvPicker => {
+            super::envs::open_env_picker(domain, model);
+            Ok(ArmResult::Handled(IntentOutcome::None))
+        }
+        BoardIntent::ConfirmListPicker
+            if model.list_picker_kind() == Some(crate::ui::board::ListPickerKind::Env) =>
+        {
+            super::envs::confirm_env_picker(domain, model).map(ArmResult::Handled)
+        }
         BoardIntent::OpenBasePicker => {
             if model.ui.project_picker().is_some() || model.ui.recovery.is_some() {
                 return Ok(ArmResult::Handled(IntentOutcome::None));
@@ -307,11 +316,12 @@ pub(super) fn apply_list_pickers(
                 return Ok(ArmResult::Handled(IntentOutcome::None));
             }
             let repository = if edit_draft {
-                let env = ids
-                    .first()
-                    .and_then(|id| domain.get(*id))
-                    .and_then(|task| task.env.as_ref());
-                let scope = model.form.as_ref().map(|form| &form.scope);
+                let form = model.form.as_ref();
+                let env = match ids.first().and_then(|id| domain.get(*id)) {
+                    Some(task) => task.env.as_ref(),
+                    None => form.and_then(|form| form.env.as_ref()),
+                };
+                let scope = form.map(|form| &form.scope);
                 repository_of(domain, scope.unwrap_or(&TaskScope::Global), env)
             } else {
                 base_target_project(domain, &ids)

@@ -1,6 +1,7 @@
 //! The machine with the store: hands out its board and saves what a board elsewhere changed.
 //! Nothing here starts a process, and nothing it is asked can make it.
 
+use std::collections::BTreeSet;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -19,6 +20,7 @@ use crate::cli::env::remote::PING;
 use crate::delivery::record_dismissed_notices;
 use crate::dispatch::{released_message, save_releasing_elsewhere};
 use crate::domain::{DomainState, EnvId, StoreSignature, OWNER};
+use crate::environments::read_hub_status;
 use crate::store::{document_bytes, StoreError, TaskStore};
 use crate::transport::{Connection, Handler, Peer, RpcError};
 
@@ -187,11 +189,13 @@ fn store_version(file: String, state: &DomainState) -> Result<StoreVersion, RpcE
     })
 }
 
-/// What `config.toml` beside a store says that a board shown elsewhere goes by.
+/// What a board shown elsewhere goes by besides the store: what `config.toml` says, and what the
+/// hub is connected to.
 struct Settings {
     /// The agent profiles, by name.
     agents: Vec<String>,
     owner: Option<String>,
+    hub: Option<BTreeSet<EnvId>>,
 }
 
 impl Settings {
@@ -201,12 +205,13 @@ impl Settings {
         Self {
             agents: profiles.names().map(str::to_string).collect(),
             owner: config.owner_name(&profiles).name,
+            hub: read_hub_status(state_dir),
         }
     }
 
     /// Names these settings, served over `link`.
     fn around(&self, link: Option<Uuid>) -> String {
-        json!([link, self.agents, self.owner]).to_string()
+        json!([link, self.agents, self.owner, self.hub]).to_string()
     }
 
     fn beside(self, state: &DomainState) -> Result<Document, RpcError> {
@@ -216,6 +221,7 @@ impl Settings {
             restore_token: state.restore_token().unwrap_or_default().to_string(),
             agents: self.agents,
             owner: self.owner,
+            hub: self.hub,
         })
     }
 }
@@ -254,9 +260,18 @@ pub(in crate::cli::env) fn tell_changed(peer: &Peer) {
     let _ = peer.notify(BOARD_CHANGED, Value::Null);
 }
 
-/// What moves when the board in `store` or the settings beside it change. Two `stat`s.
-pub(in crate::cli::env) fn look(store: &TaskStore) -> (Option<StoreSignature>, ConfigStamp) {
-    (store.state_signature(), ConfigDocument::stamp(store.path()))
+/// What [`look`] saw.
+type Seen = (Option<StoreSignature>, ConfigStamp, Option<BTreeSet<EnvId>>);
+
+/// What moves when the board in `store`, the settings beside it, or the links of its hub change.
+/// Two `stat`s, and one small file while a hub runs.
+pub(in crate::cli::env) fn look(store: &TaskStore) -> Seen {
+    let dir = store.path();
+    (
+        store.state_signature(),
+        ConfigDocument::stamp(dir),
+        read_hub_status(dir),
+    )
 }
 
 fn read<T: DeserializeOwned>(method: &str, params: Value) -> Result<T, RpcError> {

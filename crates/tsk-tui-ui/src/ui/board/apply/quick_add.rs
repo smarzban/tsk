@@ -177,6 +177,7 @@ pub(super) fn apply_quick_add(
             form.thread =
                 crate::ui::edit::seeded_draft(lifted.thread.as_deref().unwrap_or_default());
             form.assignee = lifted.assignee;
+            form.env = lifted.env;
             form.base = lifted.base;
             form.due = crate::ui::edit::seeded_draft(lifted.due.as_deref().unwrap_or_default());
             form.after = lifted.after;
@@ -232,6 +233,7 @@ pub(super) fn refresh_quick_add_scope(model: &mut BoardModel, domain: &DomainSta
     };
     if let Some(quick_add) = model.quick_add.as_mut() {
         quick_add.scope = lifted.scope.unwrap_or(default);
+        quick_add.env = lifted.env;
     }
 }
 
@@ -272,6 +274,7 @@ pub(super) fn quick_add_save(
         Some(scope.clone()),
         lifted.thread,
         lifted.assignee,
+        lifted.env,
         lifted.base,
         lifted.due,
         &model.linked_branches,

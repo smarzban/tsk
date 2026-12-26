@@ -507,6 +507,15 @@ impl Session {
         while self.read_tty(&mut [0; 8192]) > 0 {}
     }
 
+    /// The whole screen as it is now, after reading what is there.
+    #[allow(dead_code)]
+    pub fn shown(&mut self) -> String {
+        self.drain();
+        let rows = self.screen.rows.iter();
+        let row = |row: &Vec<char>| row.iter().filter(|cell| **cell != COVERED).collect();
+        rows.map(row).collect::<Vec<String>>().join("\n")
+    }
+
     /// What it painted since the last look.
     #[allow(dead_code)]
     pub fn painted(&mut self) -> String {
