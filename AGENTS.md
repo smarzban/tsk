@@ -75,7 +75,7 @@ Do not add `crates/*/tests/` directories (`tests/cli_discovery.rs` keeps root ta
 | `src/guides.rs`, `src/announcements.rs`, `src/announcements/catalog.toml` | seeded notice tasks (kept in root so only full board open seeds them, and `parity-pty-smoke.py` reads them directly) |
 | `crates/tsk-domain/src/` | pure core: `domain/` (`after`, `artifact`, `block`, `due`, `env`, `events`, `import`, `index`, `task`, `thread`, `time_serde`, `undo`), `scope`, `context`, `text` (escaping, width, base64), `wrap` (the one wrap engine), `age`, `activity`, `queue` |
 | `crates/tsk-store/src/` | `store` (`tsk.json` format, migrations, trash), `fsperm`, `process`, `delivery`, `backup/`, `agents` (`config.toml` profiles), `environments` (`[env.<name>]` edits, `primary.json`), `spool` (a linked machine's `mirror.json` and `outbox.jsonl`), `update` (release check), `net` (shared HTTPS/PowerShell helpers), `worker_hub` |
-| `crates/tsk-transport/src/` | the link to tsk on another machine: `frame` (JSON lines), `message` (hello, requests), `connection` (both ways at once), `child`, `ssh` (the one command line) |
+| `crates/tsk-transport/src/` | the link to tsk on another machine: `frame` (JSON lines), `message` (hello, requests), `connection` (both ways at once, `heartbeat`), `child`, `ssh` (the one command line), `upgrade/` (the link over HTTPS: `dial`, `listen`, `tls`, `head`) |
 | `crates/tsk-dispatch/src/` | `dispatch.rs` + `dispatch/` (host seam, `claim`, launch, `record`, launcher, naming, cleanup, `pr`, `review`, `rex`, `batch`, `released`, `reply`, `route`, `system/`, `exec/` for the machine an operation runs on), `git_base` |
 | `crates/tsk-cli/src/` | `cli/` (headless verbs, `context` for who runs one and where, `env/` for other machines with `env/relay/` for commands given on them and `env/remote_board/` for the board shown on them, `parser`, `router`, `presenter/`), `setup.rs` + `setup/` (`tsk setup herdr`, `tsk setup rex`, `rex.lua`), `setup_agent/` (skill install for `tsk-cli` and `tsk-coordinator`) |
 | `crates/tsk-tui-ui/src/` | `ui/` (`input/`, `mouse`, `render/`, `edit` re-exporting `tsk_domain::wrap`, `markdown`, `tier`, `board/` with `model/`, `apply/`, `draw/`, cards, commands, selector), `capture`, `linked_branches` (branches of linked machines), `save_recovery` |
@@ -412,6 +412,14 @@ migration or design work they imply. What the behaviour *is* lives in the docs
   change that was taken back, and their content, for two saves within one tick of the clock.
 - The version of a served board names its store and its settings (`config.toml`), and is read before
   the document. Read after it, a save in between would never show there.
+- TLS uses `rustls` with the `graviola` provider, named in every config and never the process's
+  default. It needs only `rustc`. `ring` and `aws-lc-rs`, also as dev-dependencies, run a C
+  compiler for each target and break the lint of all three from Linux.
+- `upgrade/listen.rs` binds 127.0.0.1 only. It refuses Tailscale Funnel, an `Origin` header and an
+  unknown `Host` before it looks at what is asked for. A caller keeps its `Slot` until it proved
+  who it is.
+- `upgrade/tls.rs` holds the TLS state only for bytes in memory, never while it waits for the
+  socket, and only its writer sends.
 - An open board stays with the machine it was opened on (`Master::Linked`), also when this one is
   linked to another board: what was written for the first is none of the second's.
 - A board on another machine takes no change while its master is away, and never writes a

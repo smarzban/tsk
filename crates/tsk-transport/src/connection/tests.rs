@@ -556,3 +556,18 @@ fn a_wait_that_is_given_up_ends_at_once() {
     assert!(matches!(refused, Err(ConnectError::Closed(_))));
     assert!(asked.elapsed() < WAIT / 2);
 }
+
+/// A long message on a slow line keeps every answer behind it waiting.
+#[test]
+fn a_heartbeat_takes_a_message_that_still_arrives_for_a_sign_of_life() {
+    let (connection, _reads, mut writes) = raw_peer();
+    let beat = Duration::from_millis(300);
+    connection.keep_alive_every(beat).expect("heartbeat");
+    let started = Instant::now();
+    while started.elapsed() < beat * 5 {
+        writes.write_all(b" ").expect("a little more");
+        assert_eq!(connection.ended_within(Duration::from_millis(20)), None);
+    }
+    let ended = connection.ended_within(WAIT);
+    assert_eq!(ended.as_deref(), Some("the other side stopped answering"));
+}
