@@ -662,6 +662,51 @@ fn a_project_on_two_other_machines_is_one_with_every_checkout() {
     assert_eq!(state.resolve_target_env(task), both);
 }
 
+/// Saying where the tasks run on a machine replaces the checkout the writer saw there, never one
+/// that another writer added meanwhile.
+#[test]
+fn a_checkout_set_beside_one_added_elsewhere_keeps_both_in_either_order() {
+    let project = "/tmp/example-project";
+    let env = EnvId::parse("devbox-664a1c4a").expect("id");
+    let new = EnvId::parse("laptop-1").expect("id");
+    let was = "/home/sam/example-project";
+    for (env, set_first, expected) in [
+        (&new, true, &["/set", "/added"][..]),
+        (&new, false, &["/set", "/added"][..]),
+        (&env, true, &["/set", "/added"][..]),
+        (&env, false, &["/set", "/added"][..]),
+    ] {
+        let dir = temp_state_dir();
+        let _guard = TempDirGuard(dir.clone());
+        let literal = include_str!("fixtures/environments_store_v9.json");
+        fs::write(dir.join("tsk.json"), literal).expect("install fixture");
+        let store = TaskStore::new(&dir);
+        let mut seed = store.load().expect("load");
+        seed.register_environment(&new, "laptop").expect("env");
+        store.reload_merge_save(&mut seed).expect("seed");
+        let mut setter = store.load().expect("load");
+        let mut adder = store.load().expect("load");
+        setter.register_checkout(project, env, "/set").expect("set");
+        adder
+            .add_checkout(project, Some(env), "/added")
+            .expect("add");
+        let mut writers = [&mut setter, &mut adder];
+        if !set_first {
+            writers.reverse();
+        }
+        for writer in writers {
+            store.reload_merge_save(writer).expect("save");
+        }
+        let state = store.load().expect("reload");
+        let scope = TaskScope::Project {
+            path: project.into(),
+        };
+        let there = state.checkouts_for(&scope, Some(env));
+        assert_eq!(there, expected, "{env}, set first: {set_first}");
+        assert!(!there.contains(&was));
+    }
+}
+
 /// A board gets a generation when something first asks, keeps it through every save, and gets
 /// another one with a restore: what was queued for the board before is not for this one.
 #[test]

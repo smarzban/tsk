@@ -1828,11 +1828,17 @@ impl DomainState {
         let first = self
             .projects
             .get(&key)
-            .and_then(|record| record.checkouts.get(env)?.first());
-        if known && first.is_some_and(|first| first.path == path) {
+            .and_then(|record| record.checkouts.get(env)?.first())
+            .map(|first| first.path.clone());
+        if known && first.as_deref() == Some(path) {
             return Ok(false);
         }
-        self.change_checkouts(key, CheckoutChange::Set(env.clone(), path.to_string()));
+        let change = CheckoutChange::Set {
+            env: env.clone(),
+            path: path.to_string(),
+            replaces: first,
+        };
+        self.change_checkouts(key, change);
         Ok(true)
     }
 

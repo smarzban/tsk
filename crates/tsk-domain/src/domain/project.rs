@@ -97,20 +97,20 @@ impl ProjectRecord {
             && self.default_env.is_none()
     }
 
-    /// Make `path` the checkout its tasks use on `env`. One that is known already moves to the
-    /// front; any other takes the place of the first.
-    fn set_checkout(&mut self, env: &EnvId, path: &str) {
+    /// Make `path` the checkout its tasks use on `env`. A known one only moves to the front. A new
+    /// one takes the place of `replaces`, the first one its writer saw: any other that is there by
+    /// now is another writer's.
+    fn set_checkout(&mut self, env: &EnvId, path: &str, replaces: Option<&str>) {
         let there = self.checkouts.entry(env.clone()).or_default();
-        if let Some(known) = there
-            .iter()
-            .position(|known| same_place(Some(env), &known.path, path))
-        {
-            there[..=known].rotate_right(1);
+        let at = |wanted: &str| {
+            there
+                .iter()
+                .position(|known| same_place(Some(env), &known.path, wanted))
+        };
+        if let Some(old) = at(path).or_else(|| at(replaces?)) {
+            there.remove(old);
         }
-        match there.first_mut() {
-            Some(first) => *first = Checkout::at(path),
-            None => there.push(Checkout::at(path)),
-        }
+        there.insert(0, Checkout::at(path));
     }
 
     /// Note another checkout on `env`, `None` being the board's own machine.
@@ -168,7 +168,11 @@ pub(super) struct ProjectIntent {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum CheckoutChange {
     /// [`ProjectRecord::set_checkout`].
-    Set(EnvId, String),
+    Set {
+        env: EnvId,
+        path: String,
+        replaces: Option<String>,
+    },
     /// [`ProjectRecord::add_checkout`].
     Add(Option<EnvId>, String),
 }
@@ -176,7 +180,11 @@ pub(super) enum CheckoutChange {
 impl CheckoutChange {
     pub(super) fn apply(&self, record: &mut ProjectRecord) {
         match self {
-            Self::Set(env, path) => record.set_checkout(env, path),
+            Self::Set {
+                env,
+                path,
+                replaces,
+            } => record.set_checkout(env, path, replaces.as_deref()),
             Self::Add(env, path) => record.add_checkout(env.as_ref(), path),
         }
     }
