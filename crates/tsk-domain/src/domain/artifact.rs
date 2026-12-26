@@ -10,9 +10,10 @@ use std::time::SystemTime;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use super::env::{is_absolute_somewhere, is_windows_absolute};
 use super::task::record_event;
 use super::{
-    DomainError, DomainState, EventDetail, Task, TaskEvent, TaskEventKind, UndoEntry,
+    DomainError, DomainState, EnvId, EventDetail, Task, TaskEvent, TaskEventKind, UndoEntry,
     BLOCK_TEXT_MAX,
 };
 
@@ -32,6 +33,10 @@ pub struct Artifact {
     pub round: u32,
     #[serde(with = "super::time_serde")]
     pub at: SystemTime,
+    /// The environment whose disk holds the file; `None` is the board's own machine. It means
+    /// nothing on a URL.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub env: Option<EnvId>,
 }
 
 /// An artifact as a store holds it, before its text is checked.
@@ -46,6 +51,8 @@ struct ArtifactWire {
     round: u32,
     #[serde(with = "super::time_serde")]
     at: SystemTime,
+    #[serde(default)]
+    env: Option<EnvId>,
 }
 
 impl TryFrom<ArtifactWire> for Artifact {
@@ -69,6 +76,7 @@ impl TryFrom<ArtifactWire> for Artifact {
             by: wire.by,
             round: wire.round,
             at: wire.at,
+            env: wire.env,
         })
     }
 }
@@ -99,6 +107,17 @@ impl Artifact {
     /// The label, when it says something the target does not.
     pub fn distinct_label(&self) -> Option<&str> {
         self.label.as_deref().filter(|label| *label != self.target)
+    }
+
+    /// Whether this is the reference to `target` on `env`: the same URL, or the same path on
+    /// the same machine. A task holds each one once.
+    pub fn refers_to(&self, target: &str, env: Option<&EnvId>) -> bool {
+        self.target == target && (is_http_url(target) || self.env.as_ref() == env)
+    }
+
+    /// Whether `other` is the same reference, whatever its label.
+    pub fn same_reference(&self, other: &Artifact) -> bool {
+        self.refers_to(&other.target, other.env.as_ref())
     }
 }
 
@@ -299,14 +318,48 @@ pub fn validate_label(input: Option<&str>) -> Result<Option<String>, ArtifactErr
 pub struct ArtifactDraft {
     target: String,
     label: Option<String>,
+    /// The environment whose disk holds the file. Never set for a URL.
+    env: Option<EnvId>,
 }
 
 impl ArtifactDraft {
     pub fn from_input(target: &str, label: Option<&str>) -> Result<Self, ArtifactError> {
+        Self::on(None, target, label)
+    }
+
+    /// A draft for a reference given on `env`: a path is one of that machine's, absolute by the
+    /// rules of whatever it runs. `None` is this machine.
+    pub fn on(
+        env: Option<&EnvId>,
+        target: &str,
+        label: Option<&str>,
+    ) -> Result<Self, ArtifactError> {
+        let Some(env) = env.filter(|_| !is_http_url(target.trim())) else {
+            return Ok(Self {
+                target: validate_target(target)?,
+                label: validate_label(label)?,
+                env: None,
+            });
+        };
+        if target.chars().any(char::is_control) {
+            return Err(ArtifactError::Invalid);
+        }
+        let target = target.trim();
+        check_text(target, ArtifactError::Invalid, ArtifactError::TooLong)?;
+        let windows = is_windows_absolute(target);
+        if !is_absolute_somewhere(target) || is_network_path_on(target, windows) {
+            return Err(ArtifactError::Invalid);
+        }
         Ok(Self {
-            target: validate_target(target)?,
+            target: target.to_string(),
             label: validate_label(label)?,
+            env: Some(env.clone()),
         })
+    }
+
+    /// The machine a path is on, `None` for this one and for a URL.
+    pub fn env(&self) -> Option<&EnvId> {
+        self.env.as_ref()
     }
 
     /// The trimmed target.
@@ -315,11 +368,13 @@ impl ArtifactDraft {
     }
 }
 
-/// Detail of an artifact event: the target, and the label it had or gained.
+/// Detail of an artifact event: the target, the environment that holds it, and the label it had
+/// or gained.
 fn artifact_detail(artifact: &Artifact) -> Option<EventDetail> {
     Some(EventDetail {
         artifact: Some(artifact.target.clone()),
         label: artifact.label.clone(),
+        env: artifact.env.clone(),
         ..EventDetail::default()
     })
 }
@@ -339,7 +394,7 @@ pub(super) fn attach(
         let existing = task
             .artifacts
             .iter_mut()
-            .find(|artifact| artifact.target == draft.target);
+            .find(|artifact| artifact.refers_to(&draft.target, draft.env()));
         let (kind, detail) = match existing {
             Some(existing) => {
                 if draft.label.is_none() || existing.label == draft.label {
@@ -355,6 +410,7 @@ pub(super) fn attach(
                     by: by.to_string(),
                     round,
                     at,
+                    env: draft.env.clone(),
                 };
                 let detail = artifact_detail(&artifact);
                 task.artifacts.push(artifact);
@@ -394,6 +450,17 @@ impl DomainState {
         by: &str,
     ) -> Result<bool, DomainError> {
         let draft = ArtifactDraft::from_input(target, label).map_err(DomainError::Artifact)?;
+        self.add_artifact_draft(id, draft, round, by)
+    }
+
+    /// [`Self::add_artifact`], for a draft that is checked already.
+    pub fn add_artifact_draft(
+        &mut self,
+        id: Uuid,
+        draft: ArtifactDraft,
+        round: u32,
+        by: &str,
+    ) -> Result<bool, DomainError> {
         self.check_takes_artifacts(id)?;
         let previous = self.task_mut(id)?.artifacts.clone();
         if self.attach_as_one_change(id, &[draft], round, by)? == 0 {
@@ -493,7 +560,7 @@ impl DomainState {
                 let current = task
                     .artifacts
                     .iter()
-                    .find(|current| current.target == artifact.target);
+                    .find(|current| current.same_reference(artifact));
                 match current {
                     None => Some(event(TaskEventKind::ArtifactAdded, artifact)),
                     Some(current) if current.label != artifact.label => {
@@ -506,7 +573,7 @@ impl DomainState {
         events.extend(
             task.artifacts
                 .iter()
-                .filter(|current| !previous.iter().any(|old| old.target == current.target))
+                .filter(|current| !previous.iter().any(|old| old.same_reference(current)))
                 .map(|current| event(TaskEventKind::ArtifactRemoved, current)),
         );
         task.artifacts = previous;
@@ -1110,6 +1177,47 @@ mod tests {
     }
 
     #[test]
+    fn a_path_given_on_another_machine_is_that_machines_by_its_own_rules() {
+        let there = EnvId::parse("linux").expect("id");
+        let mut state = DomainState::new();
+        let id = sample(&mut state);
+        for target in ["/srv/shot.png", r"C:\work\shot.png", PR] {
+            let draft = ArtifactDraft::on(Some(&there), target, None).expect(target);
+            assert_eq!(draft.env().is_some(), target != PR, "{target}");
+            assert_eq!(state.add_artifact_draft(id, draft, 0, "claude"), Ok(true));
+        }
+        let again = ArtifactDraft::on(Some(&there), "/srv/shot.png", None).expect("draft");
+        assert_eq!(state.add_artifact_draft(id, again, 0, "claude"), Ok(false));
+        let artifacts = &state.get(id).expect("task").artifacts;
+        let envs: Vec<_> = artifacts.iter().map(|one| one.env.clone()).collect();
+        assert_eq!(envs, [Some(there.clone()), Some(there.clone()), None]);
+        // On this machine only this one's rules count, whichever way it is added.
+        let (ours, theirs) = if cfg!(windows) {
+            (r"C:\work\shot.png", "/srv/shot.png")
+        } else {
+            ("/srv/shot.png", r"C:\work\shot.png")
+        };
+        assert_eq!(state.add_artifact(id, ours, None, 0, "you"), Ok(true));
+        assert_eq!(
+            state.add_artifact(id, theirs, None, 0, "you"),
+            Err(DomainError::Artifact(ArtifactError::Invalid))
+        );
+        for target in [
+            "shot.png",
+            "~/shot.png",
+            "//server/a",
+            r"\\server\a",
+            "/a\nb",
+        ] {
+            assert_eq!(
+                ArtifactDraft::on(Some(&there), target, None),
+                Err(ArtifactError::Invalid),
+                "{target}"
+            );
+        }
+    }
+
+    #[test]
     fn a_stored_artifact_with_broken_text_refuses_to_load_wherever_it_sits() {
         let long = "x".repeat(BLOCK_TEXT_MAX + 1);
         let artifact = |target: &str, label: &str| serde_json::json!({ "target": target, "label": label, "by": "you", "at": [0, 0] });
@@ -1147,6 +1255,81 @@ mod tests {
     }
 
     #[test]
+    fn the_same_path_on_another_environment_is_another_artifact_and_a_url_is_not() {
+        let mut state = DomainState::new();
+        let id = sample(&mut state);
+        state.add_artifact(id, SHOT, None, 0, "you").expect("file");
+        state.add_artifact(id, PR, None, 0, "you").expect("url");
+        for artifact in &mut state.task_mut(id).expect("task").artifacts {
+            artifact.env = Some(EnvId::parse("linux").expect("id"));
+        }
+        assert_eq!(state.add_artifact(id, PR, None, 0, "you"), Ok(false));
+        assert_eq!(
+            state.add_artifact(id, SHOT, Some("mine"), 0, "you"),
+            Ok(true)
+        );
+        let labels = |state: &DomainState| -> Vec<Option<String>> {
+            let artifacts = &state.get(id).expect("task").artifacts;
+            artifacts.iter().map(|a| a.label.clone()).collect()
+        };
+        assert_eq!(labels(&state), [None, None, Some("mine".into())]);
+        state.undo().expect("undo the last add");
+        assert_eq!(labels(&state), [None, None]);
+        assert_eq!(
+            kinds(&state, id).last(),
+            Some(&TaskEventKind::ArtifactRemoved)
+        );
+    }
+
+    /// Every change to a remote file's artifact names its environment, beside a local copy with
+    /// the same path and label, and undoing its removal is a change of its own.
+    #[test]
+    fn a_remote_copy_is_journaled_with_its_environment_and_comes_back_by_undo() {
+        let linux = EnvId::parse("linux").expect("id");
+        let mut state = DomainState::new();
+        let id = sample(&mut state);
+        state
+            .add_artifact(id, SHOT, Some("shot"), 0, "you")
+            .expect("local");
+        let last = |state: &DomainState| {
+            let event = state.get(id).expect("task").history.last().cloned();
+            let event = event.expect("event");
+            (event.kind, event.detail.expect("detail").env)
+        };
+        assert_eq!(last(&state), (TaskEventKind::ArtifactAdded, None));
+        let mut remote = state.get(id).expect("task").artifacts[0].clone();
+        remote.env = Some(linux.clone());
+        state
+            .task_mut(id)
+            .expect("task")
+            .artifacts
+            .push(remote.clone());
+        let both = state.get(id).expect("task").artifacts.clone();
+
+        assert_eq!(state.remove_artifact(id, 2, "you"), Ok(remote));
+        assert_eq!(
+            last(&state),
+            (TaskEventKind::ArtifactRemoved, Some(linux.clone()))
+        );
+        let removed_at = state.get(id).expect("task").revision;
+
+        state.undo().expect("undo the removal");
+        let task = state.get(id).expect("task");
+        assert_eq!(task.artifacts, both);
+        assert_ne!(task.revision, removed_at);
+        assert_eq!(
+            last(&state),
+            (TaskEventKind::ArtifactAdded, Some(linux.clone()))
+        );
+
+        // A label that comes back is journaled for the copy it is on.
+        let mut relabeled = both.clone();
+        relabeled[1].label = Some("other".into());
+        state.restore_artifacts(id, relabeled).expect("relabel");
+        assert_eq!(last(&state), (TaskEventKind::ArtifactLabeled, Some(linux)));
+    }
+
+    #[test]
     fn the_wire_omits_defaults_and_refuses_unknown_fields() {
         let artifact = Artifact {
             target: PR.into(),
@@ -1154,6 +1337,7 @@ mod tests {
             by: "you".into(),
             round: 0,
             at: SystemTime::UNIX_EPOCH,
+            env: None,
         };
         let wire = serde_json::json!({ "target": PR, "by": "you", "at": [0, 0] });
         assert_eq!(serde_json::to_value(&artifact).expect("encode"), wire);

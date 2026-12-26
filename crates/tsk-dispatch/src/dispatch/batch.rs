@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::domain::{Dispatch, EnvId};
 use crate::worker_hub::{WorkerEvent, WorkerWaker};
 
 use super::{
@@ -57,24 +58,42 @@ impl InspectionBatch {
     }
 }
 
-/// Deliveries running off the event loop, filled in once every one is sent.
+/// Deliveries running off the event loop, each landing as it is sent.
 #[derive(Debug, Clone, Default)]
-pub struct ReplyBatch(std::sync::Arc<std::sync::Mutex<Option<Vec<ReplyOutcome>>>>);
+pub struct ReplyBatch(std::sync::Arc<std::sync::Mutex<ReplyBatchState>>);
+
+#[derive(Debug, Default)]
+struct ReplyBatchState {
+    /// Deliveries not landed yet.
+    running: usize,
+    landed: Vec<ReplyOutcome>,
+}
 
 impl ReplyBatch {
-    pub fn finish(&self, outcomes: Vec<ReplyOutcome>) {
-        *self
-            .0
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(outcomes);
+    pub fn new(jobs: usize) -> Self {
+        let batch = Self::default();
+        batch.state().running = jobs;
+        batch
     }
 
-    /// The outcomes once every delivery ran.
-    pub fn take(&self) -> Option<Vec<ReplyOutcome>> {
+    fn state(&self) -> std::sync::MutexGuard<'_, ReplyBatchState> {
         self.0
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .take()
+    }
+
+    /// One delivery ran. `None` when it had nothing to send.
+    pub fn land(&self, outcome: Option<ReplyOutcome>) {
+        let mut state = self.state();
+        state.running = state.running.saturating_sub(1);
+        state.landed.extend(outcome);
+    }
+
+    /// The outcomes landed since the last take, in the order they landed, and whether they are
+    /// the last.
+    pub fn take_landed(&self) -> (Vec<ReplyOutcome>, bool) {
+        let mut state = self.state();
+        (std::mem::take(&mut state.landed), state.running == 0)
     }
 }
 
@@ -208,8 +227,84 @@ impl RepoProbeCache {
     }
 }
 
-/// Most repositories one batch works in at once.
+/// A repository, on the machine it is on.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(in crate::dispatch) struct Repository {
+    /// The linked machine, `None` for this one.
+    pub(in crate::dispatch) env: Option<EnvId>,
+    pub(in crate::dispatch) path: PathBuf,
+}
+
+impl Repository {
+    pub(in crate::dispatch) fn of_record(path: &Path, record: &Dispatch) -> Self {
+        Self {
+            env: record.env.clone(),
+            path: path.to_path_buf(),
+        }
+    }
+}
+
+/// `items` by the machine `env` names, each group in the order given.
+pub(in crate::dispatch) fn per_machine<T>(
+    items: Vec<T>,
+    env: impl Fn(&T) -> Option<EnvId>,
+) -> Vec<Vec<T>> {
+    let mut machines: Vec<(Option<EnvId>, Vec<T>)> = Vec::new();
+    for item in items {
+        let env = env(&item);
+        match machines.iter_mut().find(|(known, _)| *known == env) {
+            Some((_, group)) => group.push(item),
+            None => machines.push((env, vec![item])),
+        }
+    }
+    machines.into_iter().map(|(_, group)| group).collect()
+}
+
+/// Most repositories one batch works in at once, on each machine.
 pub(in crate::dispatch) const BATCH_WORKERS: usize = 4;
+
+/// [`per_repository_here`] for the items of each machine, all machines at once: one that is slow
+/// to answer holds up only its own.
+pub(in crate::dispatch) fn per_repository<T, H>(
+    items: Vec<T>,
+    project: impl Fn(&T) -> Repository + Sync,
+    host: &H,
+    work: impl Fn(T, &mut H) + Sync,
+) where
+    T: Send,
+    H: Clone + Send + Sync,
+{
+    let mut machines = per_machine(items, |item| project(item).env);
+    let last = machines.pop();
+    let (project, work) = (&project, &work);
+    std::thread::scope(|scope| {
+        for items in machines {
+            // A thread the system refuses runs its items here instead.
+            let items = std::sync::Arc::new(std::sync::Mutex::new(items));
+            let theirs = std::sync::Arc::clone(&items);
+            let run = move || {
+                let items = std::mem::take(
+                    &mut *theirs
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner()),
+                );
+                per_repository_here(items, project, host, work);
+            };
+            if std::thread::Builder::new()
+                .spawn_scoped(scope, run)
+                .is_err()
+            {
+                let items = std::mem::take(
+                    &mut *items
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner()),
+                );
+                per_repository_here(items, project, host, work);
+            }
+        }
+        per_repository_here(last.unwrap_or_default(), project, host, work);
+    });
+}
 
 /// Run `work` on every item, grouped by the repository `project` names: each group in order
 /// on one thread, distinct repositories on up to [`BATCH_WORKERS`] threads at once, each with
@@ -217,9 +312,9 @@ pub(in crate::dispatch) const BATCH_WORKERS: usize = 4;
 /// list and refs, so its tasks never run side by side. Items of one repository run in order on
 /// the calling thread. `work` catches its own panics: a panicking thread would stop its whole
 /// group.
-pub(in crate::dispatch) fn per_repository<T, H>(
+fn per_repository_here<T, H>(
     items: Vec<T>,
-    project: impl Fn(&T) -> PathBuf,
+    project: impl Fn(&T) -> Repository,
     host: &H,
     work: impl Fn(T, &mut H) + Sync,
 ) where
@@ -227,7 +322,7 @@ pub(in crate::dispatch) fn per_repository<T, H>(
     H: Clone + Send + Sync,
 {
     let mut groups: Vec<(PathBuf, Vec<T>)> = Vec::new();
-    let mut paths: Vec<(PathBuf, PathBuf)> = Vec::new();
+    let mut paths: Vec<(Repository, PathBuf)> = Vec::new();
     let distinct = {
         let mut seen = items.iter().map(&project).collect::<Vec<_>>();
         seen.sort();
@@ -298,7 +393,13 @@ pub(in crate::dispatch) fn per_repository<T, H>(
 /// The repository a project path belongs to: git's common directory, which every worktree of
 /// one repository shares, so two project paths in one repository never run side by side. A
 /// path git cannot answer for is its own repository.
-fn repository_key(project: &Path) -> PathBuf {
+///
+/// One on another machine is its own: this disk says nothing about it.
+fn repository_key(repository: &Repository) -> PathBuf {
+    let project = repository.path.as_path();
+    if repository.env.is_some() {
+        return project.to_path_buf();
+    }
     let common = crate::git_base::git_process_output(project, &["rev-parse", "--git-common-dir"])
         .ok()
         .filter(|output| output.status.success())

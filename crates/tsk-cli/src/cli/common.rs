@@ -7,7 +7,7 @@ use uuid::Uuid;
 
 use crate::agents::AgentProfiles;
 use crate::cli::parser::TaskAddress;
-use crate::domain::{Assignee, DomainState, Task};
+use crate::domain::{Assignee, DomainState, EnvId, EnvironmentWordError, TargetEnv, Task};
 use crate::store::{default_state_dir, TaskStore};
 
 /// Resolve an optional `--state-dir` override to the concrete state directory.
@@ -80,6 +80,30 @@ pub(crate) fn find_tasks_unique<'a>(
         }
     }
     Ok(found)
+}
+
+/// The linked environment `word` names, by its name or its id.
+pub(crate) fn find_environment(state: &DomainState, word: &str) -> Result<EnvId, String> {
+    state.find_environment(word).map_err(|error| match error {
+        EnvironmentWordError::Unknown => unknown_environment(word),
+        EnvironmentWordError::Ambiguous => ambiguous_environment(word),
+    })
+}
+
+/// What people call the environment `task` runs on; `None` is this machine or ambiguous.
+pub(crate) fn env_name(state: &DomainState, task: &Task) -> Option<String> {
+    let TargetEnv::Remote(env) = state.resolve_target_env(task) else {
+        return None;
+    };
+    Some(state.environment_name(&env).to_string())
+}
+
+pub(crate) fn unknown_environment(word: &str) -> String {
+    format!("no environment {word} is linked; tsk env list shows them")
+}
+
+pub(crate) fn ambiguous_environment(word: &str) -> String {
+    format!("more than one environment matches {word}")
 }
 
 /// Load `config.toml` profiles and resolve an assignee name (refusing broken configs).

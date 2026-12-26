@@ -152,24 +152,59 @@ pub fn draw_rail_frame(
     hits
 }
 
+/// `geo` with the footer raised by as many rows as the idle context of `model` needs, and how
+/// many those are. A wide footer is one row, however long a path is, except on a board linked to
+/// other machines: a project there has a path on each, and all of them are to be read.
+///
+/// A bottom input (`input`) reserves the rows it needs by itself.
+pub(crate) fn with_context_rows(
+    model: &QueueFrameModel<'_>,
+    geo: TierGeometry,
+    input: bool,
+) -> (TierGeometry, u16) {
+    if input || !model.env.any() {
+        return (geo, 0);
+    }
+    let extra = idle_context_extra_rows(model, &geo);
+    let raised = |row: Option<u16>| row.map(|row| row.saturating_sub(extra));
+    let geo = TierGeometry {
+        rule_row: raised(geo.rule_row),
+        status_row: raised(geo.status_row),
+        viewport_height: geo.viewport_height.saturating_sub(extra),
+        ..geo
+    };
+    (geo, extra)
+}
+
 /// Paint only the shared footer (rule, status, verb bar) of a wide frame across `surface`.
 ///
 /// `model.overlay` names the surface that owns the footer this frame: a bottom input paints
 /// on the status row, a modal card blanks the verb bar, and the palette's query row lands
 /// here rather than inside its column. `hint` is the dim stage crumb on the status row.
+/// `context_extra` are the rows [`with_context_rows`] reserved above it.
 pub fn draw_queue_footer(
     frame: &mut Frame<'_>,
     model: &QueueFrameModel<'_>,
     geo: &TierGeometry,
     surface: Rect,
     hint: Option<StatusHint<'_>>,
+    context_extra: u16,
 ) -> QueueHitMap {
     let surface = clipped_area(surface, frame.area());
     let mut hits = QueueHitMap::default();
     if geo.row_width == 0 || geo.height == 0 {
         return hits;
     }
-    paint_footer(frame, model, geo, surface, &mut hits, hint, true, 0);
+    paint_footer(
+        frame,
+        model,
+        geo,
+        surface,
+        &mut hits,
+        hint,
+        true,
+        context_extra,
+    );
     hits.translate_and_clip(surface);
     hits
 }

@@ -33,6 +33,7 @@ Status, edit, delete, and archive keys take `ctrl`. Bare letters move, open, and
 | Undo the last change ([what undoes](/docs/board/#delete-and-undo)) | `ctrl+u` |
 | Archive / restore | `ctrl+f` |
 | Assign to an agent, you, or a person, or **none** | `@` |
+| Choose where the task runs, on a board [linked to other machines](/docs/board/#environments) | `e` |
 | Reply to a blocked row, or give feedback on a review row | `r` |
 | Open / close the done drawer | `d` |
 | Group by none, project, thread, or assignee | `g` |
@@ -48,7 +49,7 @@ Status, edit, delete, and archive keys take `ctrl`. Bare letters move, open, and
 | Command palette | `:` |
 | All keys | `?` |
 
-- On the desk, `t` filters by thread, project, or assignee. On a project board it filters by thread or assignee.
+- On the desk, `t` filters by thread, project, or assignee. On a project board it filters by thread or assignee. A linked board adds environments to both.
 - Bare `d`, `s`, and `f` open the drawer, sort, and fold. With `ctrl` they mark done, start, and archive.
 
 ### Group headers
@@ -72,7 +73,7 @@ Group sub-headers, the inbox, and archived in the done drawer are headers.
 | Mark / unmark the cursor task | `Space` |
 | Mark the current task, then move | `shift+↑` / `shift+↓` |
 
-- With tasks marked, status keys, `ctrl+x`, `ctrl+f`, `@`, and the palette's set commands act on the whole set. `Enter`, `ctrl+e`, and task-page keys stay on the cursor.
+- With tasks marked, status keys, `ctrl+x`, `ctrl+f`, `@`, `e`, and the palette's set commands act on the whole set. `Enter`, `ctrl+e`, and task-page keys stay on the cursor.
 - `ctrl+s` starts each open, ready, or blocked task in the set and skips the rest.
 - `ctrl+b` and `ctrl+r` skip done tasks and send the rest to blocked or review through one card. If every one already has that status, they all return to ready.
 - `ctrl+n` and `ctrl+o` also reopen done tasks.
@@ -172,7 +173,7 @@ On a blocked page or a review:
 | Existing step: keep the rename in this edit | `Enter` |
 | Add a step from a selected step, **+ step**, the Scope row, or a selected Thread or Due | `ctrl+a` |
 | Stage removal of the selected step | `ctrl+x` |
-| Open the Scope, Assignee, Base, or After picker; confirm the choice. In the After picker, `Enter` pins and `shift+Enter` saves | `Enter` |
+| Open the Scope, Assignee, **runs on**, Base, or After picker; confirm the choice. In the After picker, `Enter` pins and `shift+Enter` saves | `Enter` |
 | Cycle Scope or Assignee without opening it | `Space` or `←` / `→` |
 | Open / close the Thread or Due editor | `Enter` |
 | Line start / end | `Home` / `End` or `ctrl+a` / `ctrl+e` |
@@ -208,6 +209,8 @@ Some terminals send a plain line feed for `shift+Enter`, such as Ghostty with `k
 | Open notes and details | `Tab` |
 | Cancel the line, or return from details | `Esc` |
 
+`!e devbox` in the line chooses where the task runs. All tokens: [Title tokens](/docs/capture/#title-tokens).
+
 In the Herdr, Rex, or `tsk capture` popup, the full draft opens with Title focused: `Enter` moves from Title to Notes, and `shift+Enter` saves and closes the popup. `Esc` or `ctrl+c` discards the popup, after first closing an open step editor or picker. [Capture](/docs/capture/).
 
 ## Pickers, search, palette, help
@@ -219,7 +222,7 @@ In the Herdr, Rex, or `tsk capture` popup, the full draft opens with Title focus
 | Project picker or Projects view, title | `ctrl+e` edits the selected project's [title](/docs/board/#project-titles) · `Enter` or `shift+Enter` saves · `Esc` cancels · `ctrl+u` in the picker undoes a title change |
 | Archived project's board | `ctrl+u` restores · `Esc`, `p`, or `1`–`3` leaves |
 | Filter and view pickers (`t`, `v`) | type to filter · `↑` / `↓` select · `Tab` or `←` / `→` switch tabs, `shift+Tab` back · `Enter` chooses · `Esc` closes |
-| Group, sort, assignee, and base pickers | type to filter · `↑` / `↓` or `Tab` / `shift+Tab` select · `Enter` applies · `Esc` closes with no change |
+| Group, sort, assignee, environment, and base pickers | type to filter · `↑` / `↓` or `Tab` / `shift+Tab` select · `Enter` applies · `Esc` closes with no change |
 | Assignee and waiting-on pickers, **type a name…** | the row shows what you typed, such as `@dana` · `Enter` applies it |
 | Assignee picker, a person selected | `ctrl+x` [removes the name](/docs/dispatch/#remove-a-name-from-the-list) from the list · `ctrl+u` puts it back |
 | Waiting-on picker | as the assignee picker, and `←` / `→` also move |
@@ -230,6 +233,7 @@ In the Herdr, Rex, or `tsk capture` popup, the full draft opens with Title focus
 | Help (`?`) | type to filter by key or action · `↑` / `↓`, page keys, or the wheel scroll · `Esc` clears the search, then closes |
 | Failed save | `r` or `Enter` retries · `c` or `Esc` cancels · `↑` / `↓` or `j` / `k` scroll · `?` help |
 
+- `e` works on the board only. On the task page, open the environment picker from the footer's **runs on** or the palette's **set environment**.
 - The base and after pickers have no shortcut. Open them from the palette (**set base**, **set after**), the task page footer, or the edit form's Base and After fields.
 - `h`, `j`, `k`, `l`, `?`, and `/` are text wherever you type: text fields, search, the palette, Help, and the pickers you type into. On non-text surfaces (decision cards, failed save, project picker, form dropdown, and footer fields), `?` opens Help.
 

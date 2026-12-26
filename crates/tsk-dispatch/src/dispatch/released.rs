@@ -15,7 +15,7 @@ use super::{
     launch::{launch_with_host, Launched, RESTORED_LAUNCH_KEPT},
     naming::ensure_platform_supported,
     record::{record_launch, save_recording},
-    route::{route_without_host, start_route, KnownRoute, StartRoute},
+    route::{ask_after_agent, route_without_host, KnownRoute, StartRoute},
     DispatchError, DispatchHost, DispatchResult, HostKind, HERDR_WORKTREE_TIMEOUT,
 };
 
@@ -90,9 +90,9 @@ pub fn plan_released(
         let Some(number) = task.number else {
             continue;
         };
-        let route = match route_without_host(task, actor, host_kind) {
+        let route = match route_without_host(state, task, actor, host_kind) {
             KnownRoute::Decided(route, _) => route,
-            KnownRoute::AsksHost { .. } => {
+            KnownRoute::AsksHost => {
                 dispatched_before.push(task.clone());
                 StartRoute::Plain
             }
@@ -143,17 +143,17 @@ pub struct PlannedRelease {
 }
 
 impl PlannedRelease {
+    /// What was released, for a board that has no host to ask.
+    pub(super) fn without_asking(self) -> Vec<Released> {
+        self.released
+    }
+
     /// After the save: ask the host which tasks lost their agent, and say so
     /// ([`ReleasedStart::AgentGone`]). The answer changes what is reported, never what was saved.
-    pub fn ask_host(
-        mut self,
-        actor: &str,
-        host_kind: HostKind,
-        host: &mut impl DispatchHost,
-    ) -> Vec<Released> {
+    pub fn ask_host(mut self, host_kind: HostKind, host: &mut impl DispatchHost) -> Vec<Released> {
         for task in &self.dispatched_before {
-            let StartRoute::AgentGone { assignee } = start_route(task, actor, host_kind, host)
-            else {
+            let (route, _) = ask_after_agent(task, host_kind, host);
+            let StartRoute::AgentGone { assignee } = route else {
                 continue;
             };
             let planned = self.released.iter_mut().find(|released| {
@@ -405,7 +405,7 @@ pub fn save_releasing_planned(
     match store.reload_merge_save_then(local, |merged| {
         plan_released(merged, actor, host_kind, launch_blocked)
     }) {
-        Ok(planned) => Ok(planned.ask_host(actor, host_kind, host)),
+        Ok(planned) => Ok(planned.ask_host(host_kind, host)),
         Err(error) => {
             // The write failed after the merge decided: keep what Retry needs to decide again.
             local.restore_completed(completed);
@@ -457,7 +457,7 @@ fn settle_and_save(
     }
     for released in &settled {
         if let ReleasedStart::Dispatched(result) = &released.start {
-            result.claim.clear();
+            result.claim.recorded();
         }
     }
     (settled, saved)

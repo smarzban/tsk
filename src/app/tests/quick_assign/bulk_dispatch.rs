@@ -6,7 +6,12 @@ use crate::domain::Dispatch;
 use std::os::unix::fs::PermissionsExt;
 
 /// Mark `ids` on the board after saving them.
-fn marked(domain: &mut DomainState, model: &mut BoardModel, temp: &Temp, ids: &[uuid::Uuid]) {
+pub(super) fn marked(
+    domain: &mut DomainState,
+    model: &mut BoardModel,
+    temp: &Temp,
+    ids: &[uuid::Uuid],
+) {
     temp.store.reload_merge_save(domain).expect("save");
     model.sync_from_domain(domain);
     apply_intent(domain, model, BoardIntent::ToggleMarkMode, None).expect("mark mode");
@@ -29,7 +34,7 @@ fn number(domain: &DomainState, id: uuid::Uuid) -> String {
     )
 }
 
-fn earlier_dispatch() -> Dispatch {
+pub(super) fn earlier_dispatch() -> Dispatch {
     Dispatch {
         argv: vec!["true".into()],
         worktree: "/tmp/tsk-bulk-dispatch-earlier".into(),
@@ -42,6 +47,8 @@ fn earlier_dispatch() -> Dispatch {
         session: "w0".into(),
         at: std::time::SystemTime::now(),
         cleaned: false,
+        env: None,
+        operation_id: None,
     }
 }
 
@@ -102,23 +109,29 @@ fn saved(temp: &Temp, id: uuid::Uuid) -> crate::domain::Task {
 
 /// A host that leaves launches and git checks pending until the test lands them, like
 /// the system host's background threads. It counts git checks made on the board thread.
-struct DeferredHost {
+pub(super) struct DeferredHost {
     inner: FakeHost,
-    batch: Option<(LaunchBatch, Vec<EligibleDispatch>)>,
+    pub(super) batch: Option<(LaunchBatch, Vec<EligibleDispatch>)>,
     checks: Option<(GitChecks, Vec<std::path::PathBuf>)>,
     git_calls: usize,
+    /// The way to the linked machines, none unless the test sets one.
+    pub(super) router: crate::dispatch::exec::ExecutionRouter,
 }
 
-fn deferred(temp: &Temp) -> DeferredHost {
+pub(super) fn deferred(temp: &Temp) -> DeferredHost {
     DeferredHost {
         inner: fake_host(temp),
         batch: None,
         checks: None,
         git_calls: 0,
+        router: Default::default(),
     }
 }
 
 impl DispatchHost for DeferredHost {
+    fn router(&self) -> crate::dispatch::exec::ExecutionRouter {
+        self.router.clone()
+    }
     fn is_git_repo(&mut self, project: &Path) -> Result<bool, String> {
         self.git_calls += 1;
         self.inner.is_git_repo(project)

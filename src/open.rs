@@ -10,7 +10,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 
-use crate::domain::{is_http_url, validate_target};
+use crate::domain::{is_http_url, validate_target, Artifact, EnvId};
 
 /// Which opener a system has.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,9 +63,17 @@ impl Opener {
         })
     }
 
-    /// Open `target`, or say in one line why it did not open.
-    pub fn open(&self, target: &str) -> Result<(), String> {
-        (self.0)(target)
+    /// Open `artifact`, or say in one line why it did not open. A file on another environment
+    /// than `here` refuses before the opener is asked: this disk may hold a different file at
+    /// that path. A URL opens anywhere.
+    pub fn open(&self, artifact: &Artifact, here: Option<&EnvId>) -> Result<(), String> {
+        let target = &artifact.target;
+        match &artifact.env {
+            Some(env) if !is_http_url(target) && here != Some(env) => Err(format!(
+                "could not open {target}: the file is on environment {env}"
+            )),
+            _ => (self.0)(target),
+        }
     }
 }
 
@@ -254,5 +262,46 @@ mod tests {
     #[test]
     fn a_program_that_does_not_exist_is_an_error_not_a_panic() {
         assert!(spawn_detached("tsk-no-such-opener", &["x"]).is_err());
+    }
+
+    #[test]
+    fn a_file_on_another_environment_never_reaches_the_opener() {
+        let id = |id: &str| EnvId::parse(id).expect("id");
+        let (here, there) = (id("here"), id("there"));
+        let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = Arc::clone(&asked);
+        let opener = Opener::new(move |target| {
+            sink.lock().expect("sink").push(target.to_string());
+            Ok(())
+        });
+        let artifact = |target: &str, env: Option<&EnvId>| Artifact {
+            target: target.into(),
+            label: None,
+            by: "claude".into(),
+            round: 0,
+            at: std::time::SystemTime::UNIX_EPOCH,
+            env: env.cloned(),
+        };
+        const FILE: &str = "/tmp/shot.png";
+        // A board with no id of its own is not that environment either.
+        for current in [Some(&here), None] {
+            assert_eq!(
+                opener.open(&artifact(FILE, Some(&there)), current),
+                Err(format!(
+                    "could not open {FILE}: the file is on environment there"
+                ))
+            );
+        }
+        assert!(asked.lock().expect("asked").is_empty());
+
+        for (target, env, current) in [
+            (FILE, None, None),
+            (FILE, None, Some(&here)),
+            (FILE, Some(&here), Some(&here)),
+            (URL, Some(&there), Some(&here)),
+        ] {
+            assert_eq!(opener.open(&artifact(target, env), current), Ok(()));
+        }
+        assert_eq!(*asked.lock().expect("asked"), [FILE, FILE, FILE, URL]);
     }
 }

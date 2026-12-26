@@ -7,7 +7,7 @@ use std::time::SystemTime;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use tsk_tui::domain::{
-    BlockDraft, Dispatch, DomainState, HumanStatus, ProvenanceOrigin, TaskScope,
+    BlockDraft, Dispatch, DomainState, EnvId, HumanStatus, ProvenanceOrigin, TaskScope,
 };
 use tsk_tui::ui::board::{apply_intent, BoardInputMode, BoardModel};
 use tsk_tui::ui::input::{map_key, BoardIntent};
@@ -64,6 +64,7 @@ fn promised_labels(cell: &str) -> Vec<String> {
             "set assignee"
                 | "set waiting on…"
                 | "set base"
+                | "set environment"
                 | "set after (wait for)…"
                 | "set project title…"
         ) {
@@ -108,6 +109,8 @@ fn selected_model(dispatched: bool) -> BoardModel {
                     session: "w1".into(),
                     at: SystemTime::now(),
                     cleaned: false,
+                    env: None,
+                    operation_id: None,
                 },
             )
             .expect("dispatch");
@@ -133,6 +136,25 @@ fn blocked_model() -> BoardModel {
         .block(id, BlockDraft::default(), "you")
         .expect("block");
     let model = BoardModel::from_tasks(domain.cloned_tasks(), None);
+    assert!(model.selected_id().is_some(), "a task must be selected");
+    model
+}
+
+/// One task, selected on a board that is linked to another machine.
+fn linked_model() -> BoardModel {
+    let mut domain = DomainState::new();
+    domain
+        .create(
+            "linked witness",
+            None,
+            TaskScope::Global,
+            ProvenanceOrigin::Manual,
+            None,
+        )
+        .expect("seed task");
+    let env = EnvId::parse("devbox-1").expect("id");
+    domain.register_environment(&env, "devbox").expect("link");
+    let model = BoardModel::from_domain(&domain, None);
     assert!(model.selected_id().is_some(), "a task must be selected");
     model
 }
@@ -208,6 +230,7 @@ fn board_md_palette_table_matches_the_palette_catalog() {
     let with_dispatch = labels(&selected_model(true));
     let with_block = labels(&blocked_model());
     let with_marks = labels(&marked_model());
+    let on_linked_board = labels(&linked_model());
 
     model.begin_save_recovery("disk full");
     let recovery = labels(&model);
@@ -254,6 +277,7 @@ fn board_md_palette_table_matches_the_palette_catalog() {
             "A task with a dispatch record is selected" => &with_dispatch,
             "A task with an open block or review is selected or marked" => &with_block,
             "Two or more tasks are marked" => &with_marks,
+            "A task is selected on a linked board" => &on_linked_board,
             "A save has failed" => &recovery,
             "A task-page step is selected" => &with_step,
             "The Projects view has focus" => &on_projects,
@@ -283,6 +307,10 @@ fn board_md_palette_table_matches_the_palette_catalog() {
             "A task with an open block or review is selected or marked" => assert!(
                 !with_selection.contains(label),
                 "{label:?} is documented for an open block or review but a plain selection offers it"
+            ),
+            "A task is selected on a linked board" => assert!(
+                !with_selection.contains(label),
+                "{label:?} is documented for a linked board but a board of one machine offers it"
             ),
             "Always" => {
                 assert!(
@@ -369,6 +397,20 @@ fn board_md_palette_table_matches_the_palette_catalog() {
                 ]
             ),
             "a blocked board offers {label:?} but board.md's table does not list it"
+        );
+    }
+    for label in &on_linked_board {
+        assert!(
+            covers(
+                label,
+                &[
+                    "Always",
+                    "A task list has focus",
+                    "A task is selected",
+                    "A task is selected on a linked board"
+                ]
+            ),
+            "a linked board offers {label:?} but board.md's table does not list it"
         );
     }
     for label in &with_marks {

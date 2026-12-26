@@ -321,6 +321,8 @@ pub struct RelaunchPrompt {
     pub any_status: bool,
     pub assignee: String,
     pub worktree: String,
+    /// Where `y` relaunches it.
+    pub env: crate::domain::TargetEnv,
 }
 
 /// Session-only cleanup confirmation: one row for the cursor task, or one per live dispatch

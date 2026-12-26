@@ -12,7 +12,7 @@ use crate::domain::{DomainError, DomainState, HumanStatus};
 use crate::store::TaskStore;
 use crate::ui::board::{BoardModel, BulkCleanup, CleanupCheckFor, CleanupPrompt, CleanupRow};
 
-use crate::app::cleanup::checks::{begin_cleanup_pr_probe, card_inspections, CLEANUP_CHECK_STALE};
+use crate::app::cleanup::checks::{card_inspections, CLEANUP_CHECK_STALE};
 
 pub use crate::ui::board::CLEANUP_BUSY;
 
@@ -28,11 +28,11 @@ pub enum CleanupOffer {
     /// completes. The card opens once the check lands ([`land_cleanup_checks_with_host`]).
     Checking,
     /// The worktree was already gone: converged and completed, for the caller to save. With
-    /// `close_workspace`, its workspace is still open and closes once the save lands
+    /// `close_workspace`, that dispatch's workspace is still open and closes once the save lands
     /// ([`close_converged_workspace`]).
     MissingConverged {
         result: CleanupResult,
-        close_workspace: bool,
+        close_workspace: Option<crate::domain::Dispatch>,
     },
 }
 
@@ -91,8 +91,10 @@ pub(in crate::app) fn offer_cleanup_prompt_for(
     let (_, preview, merge_check) = inspections.pop().expect("one inspection per target");
     let preview = preview?;
     if !preview.inspection.worktree_exists {
+        let host_kind = host_kind.for_record(&preview.record);
         let workspace = dispatch::untouched_workspace(host_kind, &preview.inspection);
-        let close_workspace = host_kind.is_hosted() && preview.inspection.workspace_exists;
+        let close_workspace = (host_kind.is_hosted() && preview.inspection.workspace_exists)
+            .then(|| preview.record.clone());
         domain
             .record_dispatch_cleaned(id, crate::domain::CleanupOutcome::Missing)
             .and_then(|()| domain.complete_after_cleanup(id))
@@ -117,7 +119,7 @@ pub(in crate::app) fn offer_cleanup_prompt_for(
             close_workspace,
         });
     }
-    let pr_probe = begin_cleanup_pr_probe(task_project(domain, id), &preview.record, host);
+    let pr_probe = Some(host.begin_pr_probe(&preview.project, &preview.record));
     model.begin_cleanup_prompt(CleanupPrompt::single(cleanup_row(
         id,
         preview,
@@ -131,13 +133,12 @@ pub(in crate::app) fn offer_cleanup_prompt_for(
 /// and say what happened for the status row.
 pub(in crate::app) fn close_converged_workspace(
     result: &CleanupResult,
-    close_workspace: bool,
+    close_workspace: Option<crate::domain::Dispatch>,
     host: &mut impl DispatchHost,
 ) -> String {
-    let (workspace, warning) = if close_workspace {
-        dispatch::close_orphaned_workspace(host, &result.workspace_id, result.number)
-    } else {
-        (result.workspace, None)
+    let (workspace, warning) = match close_workspace {
+        Some(record) => dispatch::close_orphaned_workspace(host, &record, result.number),
+        None => (result.workspace, None),
     };
     let mut parts = vec![
         format!("done T{}", result.number),
@@ -157,13 +158,13 @@ pub(in crate::app) fn close_converged_workspace(
 /// Close each workspace a marked set's gone worktrees left open, once its completion is
 /// saved: how many closed, and why each other one stayed open.
 pub(in crate::app) fn close_converged_workspaces(
-    workspaces: &[(String, u64)],
+    workspaces: &[(crate::domain::Dispatch, u64)],
     host: &mut impl DispatchHost,
 ) -> (usize, Vec<String>) {
     let mut closed = 0;
     let mut warnings = Vec::new();
-    for (workspace_id, number) in workspaces {
-        match dispatch::close_orphaned_workspace(host, workspace_id, *number) {
+    for (record, number) in workspaces {
+        match dispatch::close_orphaned_workspace(host, record, *number) {
             (dispatch::WorkspaceCleanup::Removed, _) => closed += 1,
             (_, warning) => warnings.extend(warning),
         }
@@ -193,15 +194,14 @@ pub(in crate::app) fn cleanup_targets(domain: &DomainState, model: &BoardModel) 
         .collect()
 }
 
-/// The project a task lives in, for host work on its repository.
+/// The repository a task's dispatch ran in, on the machine it ran on, for host work there.
 pub(in crate::app) fn task_project(
     domain: &DomainState,
     id: uuid::Uuid,
 ) -> Option<std::path::PathBuf> {
-    match domain.get(id).map(|task| &task.scope) {
-        Some(crate::domain::TaskScope::Project { path }) => Some(path.into()),
-        _ => None,
-    }
+    dispatch::cleanup_plan(domain, id, dispatch::CleanupRefs::Cached)
+        .ok()
+        .map(|plan| plan.project)
 }
 
 fn cleanup_row(
@@ -259,7 +259,7 @@ pub enum BulkCleanupOffer {
     MissingConverged {
         done: usize,
         missing: usize,
-        workspaces: Vec<(String, u64)>,
+        workspaces: Vec<(crate::domain::Dispatch, u64)>,
     },
 }
 
@@ -324,15 +324,16 @@ pub fn offer_bulk_cleanup_prompt_with_host(
         };
         match preview {
             Ok(preview) if !preview.inspection.worktree_exists => {
-                if host_kind.is_hosted() && preview.inspection.workspace_exists {
-                    workspaces.push((preview.record.session.clone(), preview.number));
+                if host_kind.for_record(&preview.record).is_hosted()
+                    && preview.inspection.workspace_exists
+                {
+                    workspaces.push((preview.record.clone(), preview.number));
                     bulk.missing_panes.push(identifier.clone());
                 }
                 bulk.missing.push((id, identifier, preview.record));
             }
             Ok(preview) => {
-                let pr_probe =
-                    begin_cleanup_pr_probe(task_project(domain, id), &preview.record, host);
+                let pr_probe = Some(host.begin_pr_probe(&preview.project, &preview.record));
                 rows.push(cleanup_row(id, preview, merge_check, pr_probe));
             }
             Err(error) => bulk.refused.push((id, identifier, error.reason())),

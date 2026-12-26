@@ -1,13 +1,15 @@
 //! Closing messages, reply delivery, agent-name healing, and batch reply jobs.
 
+use serde::{Deserialize, Serialize};
 use std::path::Path;
 
-use crate::domain::{AgentHost, Dispatch, HumanStatus, Task};
+use crate::domain::{AgentHost, Dispatch, EnvId, HumanStatus, Task};
 
 use super::{
     caps,
+    exec::AgentMessage,
     naming::agent_name,
-    route::{other_host, start_route_checked, AgentCheck, NO_LAUNCH_NO_HOST},
+    route::{ask_after_agent, other_host, AgentCheck, NO_LAUNCH_NO_HOST},
     system::git::normalize_windows_path,
     DispatchHost, HostKind, PaneAgent, PromptError, RenameError,
 };
@@ -26,6 +28,13 @@ pub struct ReplyJob {
     pub host_kind: HostKind,
 }
 
+impl ReplyJob {
+    /// The linked machine the agent runs on, `None` for this one.
+    pub fn env(&self) -> Option<&EnvId> {
+        self.task.dispatch.as_ref()?.env.as_ref()
+    }
+}
+
 /// How one [`ReplyJob`] went.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReplyOutcome {
@@ -35,29 +44,28 @@ pub struct ReplyOutcome {
     pub delivery: Delivery,
 }
 
-/// Send each job in order; a job with nothing to send (no live dispatch) has no outcome.
-pub fn run_reply_jobs(jobs: &[ReplyJob], host: &mut impl DispatchHost) -> Vec<ReplyOutcome> {
-    jobs.iter()
-        .filter_map(|job| {
-            let assignee = job.task.agent_assignee()?.to_string();
-            let check = match &job.check {
-                Some(check) => check.clone(),
-                None => start_route_checked(&job.task, crate::domain::OWNER, job.host_kind, host).1,
-            };
-            let text = job.message.text.as_deref();
-            let delivery = deliver_reply(&job.task, &check, job.message.label, text, host)?;
-            Some(ReplyOutcome {
-                status: job.status,
-                assignee,
-                message: job.message.clone(),
-                delivery,
-            })
-        })
-        .collect()
+/// Send one job. With nothing to send (no live dispatch) it has no outcome.
+pub fn run_reply_job(job: &ReplyJob, host: &mut impl DispatchHost) -> Option<ReplyOutcome> {
+    let assignee = job.task.agent_assignee()?.to_string();
+    let elsewhere = job.env().is_some();
+    let check = match &job.check {
+        // The board only looked at a link that was open. Here there is time to open one.
+        Some(AgentCheck::Unreachable { .. }) if elsewhere => None,
+        check => check.clone(),
+    };
+    let check = check.unwrap_or_else(|| ask_after_agent(&job.task, job.host_kind, host).1);
+    let text = job.message.text.as_deref();
+    let delivery = deliver_reply(&job.task, &check, job.message.label, text, host)?;
+    Some(ReplyOutcome {
+        status: job.status,
+        assignee,
+        message: job.message.clone(),
+        delivery,
+    })
 }
 
 /// How a reply delivery ended. Nothing here changes the task.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Delivery {
     Sent,
     /// The agent waits on a permission prompt or question; nothing was sent.
@@ -98,10 +106,8 @@ pub fn deliver_reply(
 ) -> Option<Delivery> {
     let number = task.number?;
     let expected = agent_name(number, task.agent_assignee()?);
-    let herdr = task
-        .dispatch
-        .as_ref()
-        .filter(|record| record.host == AgentHost::Herdr);
+    let record = task.dispatch.as_ref();
+    let herdr = record.is_some_and(|record| record.host == AgentHost::Herdr);
     match check {
         AgentCheck::NotChecked => None,
         AgentCheck::NoHost => Some(Delivery::NoHost),
@@ -110,37 +116,58 @@ pub fn deliver_reply(
         AgentCheck::Running {
             name: Some(name), ..
         } if *name != expected => Some(Delivery::NotInPane),
-        AgentCheck::Running { name: None, .. } if herdr.is_none() => Some(Delivery::NotInPane),
+        AgentCheck::Running { name: None, .. } if !herdr => Some(Delivery::NotInPane),
         AgentCheck::Running { pane, label, .. } => {
-            let text = delivery_text(number, label_text, reply);
-            // The route was read before the save: confirm the pane still holds this agent. A
-            // host that reads the name with the agent's state right before its send does both
-            // in that one read.
-            if herdr.is_none() {
-                if let Some(sent) = host.prompt_if_named(pane, &expected, &text) {
-                    return Some(prompt_delivery(sent));
-                }
-            }
-            let healed = match host.pane_agent(pane) {
-                Ok(PaneAgent::Present { name: Some(name) }) if name == expected => false,
-                Ok(PaneAgent::Present { name: None }) => match herdr {
-                    Some(record) => match heal_agent_name(record, pane, &expected, host) {
-                        Ok(()) => true,
-                        Err(delivery) => return Some(delivery),
-                    },
-                    None => return Some(Delivery::NotInPane),
-                },
-                Ok(_) => return Some(Delivery::NotInPane),
-                Err(reason) => return Some(Delivery::Unreachable(reason)),
+            let record = record?;
+            let message = AgentMessage {
+                record: record.clone(),
+                agent: expected,
+                pane: pane.clone(),
+                label: label.clone(),
+                text: delivery_text(number, label_text, reply),
             };
-            let delivery = prompt_delivery(host.prompt_named(pane, &expected, &text));
-            // The route's pane list already showed a label: no pane to label.
-            if delivery == Delivery::Sent && herdr.is_some() && !healed && label.is_none() {
-                backfill_pane_label(pane, &expected, host);
-            }
-            Some(delivery)
+            let mut machine =
+                host.router()
+                    .on(record.env.as_ref(), host, HostKind::of(record.host));
+            Some(machine.deliver(&message))
         }
     }
+}
+
+/// Send `message` to its agent on this machine, once its pane still holds it.
+pub(super) fn deliver_here(message: &AgentMessage, host: &mut impl DispatchHost) -> Delivery {
+    let AgentMessage {
+        record,
+        agent: expected,
+        pane,
+        label,
+        text,
+    } = message;
+    let herdr = record.host == AgentHost::Herdr;
+    // The route was read before the save: confirm the pane still holds this agent. A host that
+    // reads the name with the agent's state right before its send does both in that one read.
+    if !herdr {
+        if let Some(sent) = host.prompt_if_named(pane, expected, text) {
+            return prompt_delivery(sent);
+        }
+    }
+    let healed = match host.pane_agent(pane) {
+        Ok(PaneAgent::Present { name: Some(name) }) if name == *expected => false,
+        Ok(PaneAgent::Present { name: None }) if herdr => {
+            match heal_agent_name(record, pane, expected, host) {
+                Ok(()) => true,
+                Err(delivery) => return delivery,
+            }
+        }
+        Ok(_) => return Delivery::NotInPane,
+        Err(reason) => return Delivery::Unreachable(reason),
+    };
+    let delivery = prompt_delivery(host.prompt_named(pane, expected, text));
+    // The route's pane list already showed a label: no pane to label.
+    if delivery == Delivery::Sent && herdr && !healed && label.is_none() {
+        backfill_pane_label(pane, expected, host);
+    }
+    delivery
 }
 
 /// What a prompt's outcome means for a delivery.

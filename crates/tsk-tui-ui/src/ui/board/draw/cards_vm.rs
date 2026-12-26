@@ -1,7 +1,7 @@
 //! Card and row-reply overlay view models.
 
-use std::path::Path;
-
+use crate::dispatch::EligibleDispatch;
+use crate::domain::TargetEnv;
 use crate::ui::render::{self, CleanupCardLine, CleanupTitle, QueueOverlay};
 use crate::ui::terminal_text;
 
@@ -322,14 +322,15 @@ pub(super) fn block_card_overlay<'a>(
 }
 
 /// The bulk start card: one row per task `y` launches (assignee and base), then the start-only
-/// and skipped tasks, then its one option and the way out. `default_branch` names a
-/// repository's remote default.
+/// and skipped tasks, then its one option and the way out. `default_branch` names the
+/// remote default of a launch's repository.
 pub(crate) fn dispatch_overlay<'a>(
     prompt: &DispatchPrompt,
-    default_branch: impl Fn(&Path) -> String,
+    default_branch: impl Fn(&EligibleDispatch) -> String,
+    runs_on: impl Fn(&TargetEnv) -> Option<String>,
 ) -> QueueOverlay<'a> {
     if let Some(relaunch) = &prompt.relaunch {
-        return relaunch_overlay(prompt, relaunch);
+        return relaunch_overlay(prompt, relaunch, runs_on(&relaunch.env));
     }
     if let Some(start) = &prompt.start_anyway {
         return start_anyway_overlay(prompt, start);
@@ -357,7 +358,7 @@ pub(crate) fn dispatch_overlay<'a>(
     for eligible in &prompt.launch {
         let base = match eligible.base() {
             Some(base) => format!("from {base}"),
-            None => match default_branch(eligible.project()) {
+            None => match default_branch(eligible) {
                 default if default == "default" => "from default".to_string(),
                 default => format!("from default ({default})"),
             },
@@ -367,9 +368,12 @@ pub(crate) fn dispatch_overlay<'a>(
         } else {
             ""
         };
+        let on = runs_on(&eligible.env().cloned().into()).map_or_else(String::new, |env| {
+            format!("{}{env}  ", crate::ui::board::RUNS_ON)
+        });
         lines.push(CleanupCardLine::Field {
             label: format!("T{}", eligible.number),
-            value: format!("@{}  {base}{checking}", eligible.assignee),
+            value: format!("@{}  {on}{base}{checking}", eligible.assignee),
         });
     }
     if !prompt.start_only.is_empty() {
@@ -485,6 +489,7 @@ pub(super) fn start_anyway_overlay<'a>(
 pub(super) fn relaunch_overlay<'a>(
     prompt: &DispatchPrompt,
     relaunch: &RelaunchPrompt,
+    runs_on: Option<String>,
 ) -> QueueOverlay<'a> {
     let number = relaunch.number;
     let assignee = &relaunch.assignee;
@@ -497,11 +502,13 @@ pub(super) fn relaunch_overlay<'a>(
     let lines = vec![CleanupCardLine::Text(format!(
         "@{assignee} is no longer running."
     ))];
-    let worktree = vec![CleanupCardLine::Field {
-        label: "worktree".into(),
-        value: relaunch.worktree.clone(),
-    }];
-    start_card(prompt, title, lines, worktree)
+    let field = |label: &str, value: String| CleanupCardLine::Field {
+        label: label.into(),
+        value,
+    };
+    let mut fields = vec![field("worktree", relaunch.worktree.clone())];
+    fields.extend(runs_on.map(|env| field(crate::ui::board::RUNS_ON.trim_end(), env)));
+    start_card(prompt, title, lines, fields)
 }
 
 /// The reply box open under a blocked board row, with the block's why and needs above it; on a

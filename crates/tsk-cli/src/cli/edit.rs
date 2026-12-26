@@ -1,4 +1,4 @@
-//! Headless edits: title, notes, assignee, thread, base, due date, after, and who an open
+//! Headless edits: title, notes, assignee, thread, base, environment, due date, after, and who an open
 //! block or review waits on.
 
 use std::path::PathBuf;
@@ -6,9 +6,12 @@ use std::path::PathBuf;
 use crate::agents::AgentProfiles;
 use crate::cli::add::has_c0_control;
 use crate::cli::common::{self, MultiTaskLookupError};
+use crate::cli::context::InvocationContext;
 use crate::cli::parser::TaskAddress;
+use crate::dispatch::exec::{BaseChecks, ExecutionRouter};
 use crate::domain::{
-    block_text, Assignee, BlockField, BlockKind, BlockOn, DomainError, DomainState, TaskScope,
+    block_text, Assignee, BlockField, BlockKind, BlockOn, DomainError, DomainState, EnvId,
+    TaskScope,
 };
 use crate::store::TaskStore;
 use uuid::Uuid;
@@ -26,6 +29,8 @@ pub struct EditFields {
     pub thread: Option<Option<String>>,
     /// `None` leaves it unchanged, `Some(None)` clears it.
     pub base: Option<Option<String>>,
+    /// `None` leaves it unchanged, `Some(None)` leaves it to the project. As typed.
+    pub env: Option<Option<String>>,
     /// `None` leaves it unchanged, `Some(None)` clears it. A day is `YYYY-MM-DD`.
     pub due: Option<Option<String>>,
     /// `None` leaves it unchanged; `Some` replaces the list (empty clears it).
@@ -52,6 +57,8 @@ pub struct EditedTask {
     pub assignee: Option<String>,
     pub thread: Option<String>,
     pub base: Option<String>,
+    /// The environment it runs on, by name; `None` is this machine.
+    pub env: Option<String>,
     pub due: Option<String>,
     pub after: Vec<u64>,
     /// Who an open block or review waits on, in its wire spelling.
@@ -66,6 +73,7 @@ fn edited_task(state: &DomainState, id: Uuid) -> EditedTask {
             assignee: task.assignee.clone(),
             thread: task.thread.clone(),
             base: task.base.clone(),
+            env: common::env_name(state, task),
             due: task.due.clone(),
             after: task.after.clone(),
             on: task.block.as_ref().map(|block| block.on.wire()),
@@ -80,6 +88,10 @@ pub enum EditError {
     EmptyTitle,
     InvalidTitle,
     UnknownBase(String),
+    /// `--env` names no linked environment.
+    UnknownEnvironment(String),
+    /// `--env` or `--clear-env` on a task whose dispatch is not cleaned up.
+    ActiveDispatch,
     /// `--due` is not a real `YYYY-MM-DD` day.
     InvalidDue(String),
     AgentConfig(String),
@@ -104,6 +116,8 @@ impl EditError {
             Self::EmptyTitle => "empty-title",
             Self::InvalidTitle => "invalid-title",
             Self::UnknownBase(_) => "unknown-base",
+            Self::UnknownEnvironment(_) => "unknown-environment",
+            Self::ActiveDispatch => "active-dispatch",
             Self::InvalidDue(_) => "invalid-due",
             Self::AgentConfig(_) => "agent-config",
             Self::InvalidAfter(_) => "invalid-after",
@@ -124,6 +138,7 @@ pub fn run(
     target: TaskAddress,
     mut fields: EditFields,
     state_dir: Option<PathBuf>,
+    context: &InvocationContext,
 ) -> Result<EditResult, EditError> {
     if let Some(title) = fields.title.as_deref() {
         if has_c0_control(title) {
@@ -137,7 +152,7 @@ pub fn run(
         *text = crate::domain::parse_due(text)
             .map_err(|error| EditError::InvalidDue(format!("{text:?}: {error}")))?;
     }
-    let state_dir = common::state_dir_or_default(state_dir);
+    let state_dir = context.state_dir(state_dir);
     // The name rule: you, an agent profile, or any other name for a person. Broken profiles
     // refuse rather than guess, so a profile's name never becomes a person by accident.
     let assignee = match fields.assignee.as_ref() {
@@ -159,16 +174,21 @@ pub fn run(
         assignee,
         thread: fields.thread,
         base: fields.base,
+        env: fields.env,
         due: fields.due,
         after: fields.after,
         on: fields.on.zip(profiles),
     };
+    let mut bases = BaseChecks::through(ExecutionRouter::linked(&state_dir));
     let store = TaskStore::new(state_dir);
-    // Fetch before the lock; the transaction below refuses in its own order, from disk.
+    // Before the lock; the transaction below refuses in its own order, from what this finds.
     if let Some(Some(base)) = edit.base.as_ref() {
         if let Ok(state) = store.load() {
             if let Some(task) = common::find_task(&state, target) {
-                crate::git_base::refresh_task_base(&task.scope, base);
+                if let Ok(env) = resolve_env(&state, edit.env.as_ref()) {
+                    let env = env.as_ref().unwrap_or(&task.env);
+                    bases.prepare(&state, &task.scope, env.as_ref(), base);
+                }
             }
         }
     }
@@ -183,11 +203,12 @@ pub fn run(
                 thread: task.thread.clone(),
                 assignee: task.assigned(),
                 base: task.base.clone(),
+                env: task.env.clone(),
                 due: task.due.clone(),
                 after: task.after.clone(),
                 soft_deleted: task.soft_deleted,
             });
-            Ok(apply(state, found, &edit))
+            Ok(apply(state, found, &edit, &bases))
         })
         .map_err(EditError::Store)?
 }
@@ -200,6 +221,7 @@ struct Edit {
     assignee: Option<Option<Assignee>>,
     thread: Option<Option<String>>,
     base: Option<Option<String>>,
+    env: Option<Option<String>>,
     due: Option<Option<String>>,
     after: Option<Vec<u64>>,
     /// The typed `--on` value and the profiles it is read against.
@@ -215,6 +237,7 @@ struct Found {
     thread: Option<String>,
     assignee: Option<Assignee>,
     base: Option<String>,
+    env: Option<EnvId>,
     due: Option<String>,
     after: Vec<u64>,
     soft_deleted: bool,
@@ -224,6 +247,7 @@ fn apply(
     state: &mut DomainState,
     found: Option<Found>,
     fields: &Edit,
+    bases: &BaseChecks,
 ) -> (Result<EditResult, EditError>, bool) {
     let Some(found) = found else {
         return (Err(EditError::UnknownTask), false);
@@ -262,8 +286,13 @@ fn apply(
         .clone()
         .unwrap_or_else(|| found.thread.clone());
     let next_base = fields.base.clone().unwrap_or_else(|| found.base.clone());
+    let env = match resolve_env(state, fields.env.as_ref()) {
+        Ok(env) => env,
+        Err(error) => return (Err(error), false),
+    };
     if let Some(base) = fields.base.as_ref().and_then(|value| value.as_deref()) {
-        if let Err(error) = crate::git_base::validate_task_base(&found.scope, base, false) {
+        let env = env.as_ref().unwrap_or(&found.env);
+        if let Err(error) = bases.check(state, &found.scope, env.as_ref(), base) {
             return (Err(EditError::UnknownBase(error)), false);
         }
     }
@@ -276,6 +305,9 @@ fn apply(
             return (Err(after_error(error)), false);
         }
     }
+    let changed_env = env
+        .as_ref()
+        .is_some_and(|env| state.get(found.id).is_some_and(|task| task.env != *env));
     let on = match fields.on.as_ref() {
         Some((value, profiles)) => match waiting_on(state, found.id, number, value, profiles) {
             Ok(on) => Some(on),
@@ -295,6 +327,7 @@ fn apply(
         && next_thread == found.thread
         && next_assignee == found.assignee
         && next_base == found.base
+        && !changed_env
         && !changed_after
         && !changed_due
         && !changed_on
@@ -334,6 +367,10 @@ fn apply(
             Ok(())
         }
     });
+    let edited = edited.and_then(|()| match env {
+        Some(env) if changed_env => state.edit_env(found.id, env).map(|_| ()),
+        _ => Ok(()),
+    });
     let edited = edited.and_then(|()| match on {
         Some(on) if changed_on => state.set_on(found.id, on).map(|_| ()),
         _ => Ok(()),
@@ -357,6 +394,7 @@ fn apply(
         ),
         Err(DomainError::EmptyTitle) => (Err(EditError::EmptyTitle), false),
         Err(DomainError::UnknownId(_)) => (Err(EditError::UnknownTask), false),
+        Err(DomainError::ActiveDispatch(_)) => (Err(EditError::ActiveDispatch), false),
         Err(
             error @ (DomainError::AfterSelf(_)
             | DomainError::AfterUnknown(_)
@@ -364,6 +402,20 @@ fn apply(
             | DomainError::AfterLoop { .. }),
         ) => (Err(after_error(error)), false),
         Err(other) => (Err(EditError::Store(other.to_string())), false),
+    }
+}
+
+/// The environment an `--env` or `--clear-env` sets, `None` when neither was given.
+fn resolve_env(
+    state: &DomainState,
+    env: Option<&Option<String>>,
+) -> Result<Option<Option<EnvId>>, EditError> {
+    match env {
+        None => Ok(None),
+        Some(None) => Ok(Some(None)),
+        Some(Some(word)) => common::find_environment(state, word)
+            .map(|env| Some(Some(env)))
+            .map_err(EditError::UnknownEnvironment),
     }
 }
 
@@ -408,16 +460,17 @@ fn after_error(error: DomainError) -> EditError {
     }
 }
 
-/// Edit several tasks as one set: `assignee`, `base`, `after` and `on` only, since those are
+/// Edit several tasks as one set: `assignee`, `base`, `env`, `after` and `on` only, since those are
 /// the fields one undo can put back. Every address and value is checked first; the changes
 /// land in one save with one undo entry. A refusal names the task it came from.
 pub fn run_many(
     targets: &[TaskAddress],
     fields: EditFields,
     state_dir: Option<PathBuf>,
+    context: &InvocationContext,
 ) -> Result<Vec<EditResult>, (EditError, TaskAddress)> {
     let first = targets[0];
-    let state_dir = common::state_dir_or_default(state_dir);
+    let state_dir = context.state_dir(state_dir);
     let assignee = match fields.assignee.as_ref() {
         Some(Some(name)) => Some(Some(
             common::resolve_assignee(&state_dir, name)
@@ -430,16 +483,16 @@ pub fn run_many(
         .on
         .as_ref()
         .map(|_| AgentProfiles::load(&state_dir).unwrap_or_default());
+    let mut bases = BaseChecks::through(ExecutionRouter::linked(&state_dir));
     let store = TaskStore::new(state_dir);
-    // Fetch before the lock; the transaction below refuses in its own order, from disk.
+    // Before the lock; the transaction below refuses in its own order, from what this finds.
     if let Some(Some(base)) = fields.base.as_ref() {
         if let Ok(state) = store.load() {
-            let mut refreshed: Vec<TaskScope> = Vec::new();
-            for target in targets {
-                if let Some(task) = common::find_task(&state, *target) {
-                    if !refreshed.contains(&task.scope) {
-                        crate::git_base::refresh_task_base(&task.scope, base);
-                        refreshed.push(task.scope.clone());
+            if let Ok(env) = resolve_env(&state, fields.env.as_ref()) {
+                for target in targets {
+                    if let Some(task) = common::find_task(&state, *target) {
+                        let env = env.as_ref().unwrap_or(&task.env);
+                        bases.prepare(&state, &task.scope, env.as_ref(), base);
                     }
                 }
             }
@@ -453,6 +506,7 @@ pub fn run_many(
                 &assignee,
                 &fields,
                 profiles.as_ref(),
+                &bases,
             ))
         })
         .map_err(|error| (EditError::Store(error), first))?
@@ -466,6 +520,7 @@ fn apply_many(
     assignee: &Option<Option<Assignee>>,
     fields: &EditFields,
     profiles: Option<&AgentProfiles>,
+    bases: &BaseChecks,
 ) -> ManyOutcome {
     let tasks = match common::find_tasks_unique(state, targets) {
         Ok(tasks) => tasks,
@@ -488,10 +543,16 @@ fn apply_many(
             )
         })
         .collect();
+    let env = match resolve_env(state, fields.env.as_ref()) {
+        Ok(env) => env,
+        Err(error) => return (Err((error, targets[0])), false),
+    };
     let mut on_changes = Vec::new();
     for (id, number, _, scope, target) in &found {
         if let Some(base) = fields.base.as_ref().and_then(|value| value.as_deref()) {
-            if let Err(error) = crate::git_base::validate_task_base(scope, base, false) {
+            let own = state.get(*id).and_then(|task| task.env.clone());
+            let env = env.as_ref().unwrap_or(&own);
+            if let Err(error) = bases.check(state, scope, env.as_ref(), base) {
                 return (Err((EditError::UnknownBase(error), *target)), false);
             }
         }
@@ -511,6 +572,9 @@ fn apply_many(
         if let Some(base) = fields.base.as_ref() {
             changed |= state.set_base_batch(&ids, base.clone())?;
         }
+        if let Some(env) = &env {
+            changed |= state.set_env_batch(&ids, env.clone())?;
+        }
         if let Some(after) = fields.after.as_ref() {
             changed |= state.set_after_batch(&ids, after)?;
         }
@@ -526,6 +590,11 @@ fn apply_many(
                 Err((EditError::Store(error.to_string()), targets[0])),
                 false,
             )
+        }
+        Err(DomainError::ActiveDispatch(id)) => {
+            let busy = found.iter().find(|(found, ..)| *found == id);
+            let target = busy.map_or(targets[0], |(.., target)| *target);
+            return (Err((EditError::ActiveDispatch, target)), false);
         }
         Err(error) => return (Err((after_error(error), targets[0])), false),
     };

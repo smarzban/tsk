@@ -6,6 +6,7 @@ use serde::Serialize;
 
 use crate::cli::add::has_c0_control;
 use crate::cli::common;
+use crate::cli::context::InvocationContext;
 use crate::cli::parser::TaskAddress;
 use crate::domain::{DomainError, DomainState, Step};
 use uuid::Uuid;
@@ -127,10 +128,11 @@ pub fn run(
     task_address: TaskAddress,
     action: StepsAction,
     state_dir: Option<PathBuf>,
+    context: &InvocationContext,
 ) -> Result<StepsDone, StepsError> {
-    let store = common::open_store(state_dir);
-    store
-        .locked_transition_if_changed(|domain| {
+    let store = context.store(state_dir);
+    context
+        .transition(&store, |domain| {
             let task_id = common::find_task_id(domain, task_address);
             let outcome = task_id.map_or(Err(StepsError::UnknownTask), |task_id| {
                 apply(domain, task_id, &action)

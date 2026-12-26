@@ -1,5 +1,6 @@
 //! Read-only agent profile configuration and launch command rendering.
 
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::error::Error;
 use std::fmt;
@@ -12,8 +13,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use toml_edit::TableLike;
 
 use crate::domain::{
-    normalize_thread, resolve_assignee, resolve_on, thread_refusal_message, Assignee, BlockKind,
-    BlockOn,
+    normalize_thread, resolve_assignee, resolve_on, thread_refusal_message, AgentHost, Assignee,
+    BlockKind, BlockOn, EnvId,
 };
 use crate::queue::{GroupBy, SortBy};
 
@@ -239,6 +240,31 @@ pub const STARTER_CONFIG: &str = r##"# tsk configuration
 # me = "sam"
 
 # =============================================================================
+# Other machines
+# =============================================================================
+
+# `tsk env link <name> --ssh <target>` links another machine to this board and
+# writes its table here. https://gettsk.sh/docs/environments/
+#   ssh   where ssh logs in, without a prompt
+#   tsk   tsk on that machine, when ssh does not find it on the PATH
+#   host  "herdr" or "rex": where agents run there, when both are installed
+#   id    that machine's id, written by `tsk env link`
+# [env.devbox]
+# ssh = "sam@devbox"
+
+# On a machine that is linked to a board: the folders with the repositories
+# that board may dispatch agents in. None are allowed until you list one.
+#   allowed_roots  absolute paths, or paths starting with `~`
+# [serve]
+# allowed_roots = ["~/code"]
+
+# To show the board of another machine here instead of this one's.
+#   ssh  where ssh logs in, without a prompt
+#   tsk  tsk on that machine, when ssh does not find it on the PATH
+# [master]
+# ssh = "sam@studio"
+
+# =============================================================================
 # Backups
 # =============================================================================
 
@@ -327,9 +353,14 @@ pub(crate) fn read_config(state_dir: &Path) -> io::Result<Option<String>> {
     }
 }
 
-/// Replace `<state_dir>/config.toml` with `content`: a private, synced temp file renamed over
-/// the target, so a reader sees the old file or the new one, never a torn one.
+/// Replace `<state_dir>/config.toml` with `content`.
 pub(crate) fn write_config(state_dir: &Path, content: &str) -> io::Result<()> {
+    write_state_file(state_dir, CONFIG_FILE, content)
+}
+
+/// Replace `<state_dir>/<name>` with `content`: a private, synced temp file renamed over the
+/// target, so a reader sees the old file or the new one, never a torn one.
+pub fn write_state_file(state_dir: &Path, name: &str, content: &str) -> io::Result<()> {
     crate::fsperm::ensure_private_dir(state_dir)?;
     let tmp = unique_tmp_path(state_dir);
     let result = (|| -> io::Result<()> {
@@ -337,7 +368,7 @@ pub(crate) fn write_config(state_dir: &Path, content: &str) -> io::Result<()> {
         temp_file.write_all(content.as_bytes())?;
         crate::fsperm::sync_file(&temp_file)?;
         drop(temp_file);
-        crate::fsperm::replace_file(&tmp, &state_dir.join(CONFIG_FILE))?;
+        crate::fsperm::replace_file(&tmp, &state_dir.join(name))?;
         #[cfg(not(windows))]
         crate::fsperm::sync_file(&fs::File::open(state_dir)?)?;
         Ok(())
@@ -382,7 +413,7 @@ enum ConfigState {
 }
 
 /// The document's identity on disk, so a cached read is reused only while the file is unchanged.
-type ConfigStamp = Option<(u64, Option<SystemTime>, u64)>;
+pub type ConfigStamp = Option<(u64, Option<SystemTime>, u64)>;
 
 thread_local! {
     /// Reads cached by [`with_config_cache`] while its work runs; `None` outside it.
@@ -425,6 +456,11 @@ fn config_stamp(path: &Path) -> ConfigStamp {
 }
 
 impl ConfigDocument {
+    /// Moves when the file of [`Self::read`] is written again. One `stat`.
+    pub fn stamp(state_dir: impl AsRef<Path>) -> ConfigStamp {
+        config_stamp(&state_dir.as_ref().join(CONFIG_FILE))
+    }
+
     /// Read `<state_dir>/config.toml`, or reuse this verb's read of it (see
     /// [`with_config_cache`]).
     pub fn read(state_dir: impl AsRef<Path>) -> Self {
@@ -536,6 +572,25 @@ impl ConfigDocument {
             || Ok(DispatchSettings::default()),
             DispatchSettings::from_table,
         )
+    }
+
+    /// `[env.<name>]` tables, by name. Each carries its own error, so one bad table leaves the
+    /// other environments usable.
+    pub fn environments(&self) -> Result<EnvironmentTables, AgentLoadError> {
+        self.table()?
+            .map_or_else(|| Ok(EnvironmentTables::new()), environments_from_table)
+    }
+
+    /// `[master]`, `None` when there is none.
+    pub fn master_settings(&self) -> Result<Option<MasterSettings>, AgentLoadError> {
+        self.table()?
+            .map_or_else(|| Ok(None), MasterSettings::from_table)
+    }
+
+    /// `[serve]` settings.
+    pub fn serve_settings(&self) -> Result<ServeSettings, AgentLoadError> {
+        self.table()?
+            .map_or_else(|| Ok(ServeSettings::default()), ServeSettings::from_table)
     }
 }
 
@@ -691,7 +746,7 @@ impl OwnerName {
 }
 
 /// One named launch profile from `config.toml`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AgentProfile {
     pub command: Vec<String>,
     pub prompt: Option<String>,
@@ -985,7 +1040,7 @@ fn base64_text(value: &str) -> String {
 
 /// How `m` on the cleanup card and `--merge` merge a task's pull request: `[merge] method`
 /// in `config.toml`. Without the setting, a merge commit, as GitHub's own default.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MergeMethod {
     #[default]
     Merge,
@@ -1157,7 +1212,7 @@ impl BoardDefaults {
 }
 
 /// Which `config.toml` setting (or the default) chose a task's worktree root.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum WorktreeSource {
     #[default]
     Default,
@@ -1295,6 +1350,180 @@ fn parse_worktrees(
         )));
     }
     Ok(expanded)
+}
+
+/// Every `[env.<name>]` table by name, each parsed or refused on its own.
+pub type EnvironmentTables = BTreeMap<String, Result<EnvironmentSettings, AgentLoadError>>;
+
+/// The keys of `[env.<name>]`, `[master]` and `[serve]`. A backup pushes no value under any
+/// other key there ([`crate::backup::sanitized_config`]).
+pub(crate) const ENVIRONMENT_KEYS: &[&str] = &["ssh", "tsk", "host", "id"];
+pub(crate) const MASTER_KEYS: &[&str] = &["ssh", "tsk", "url"];
+pub(crate) const SERVE_KEYS: &[&str] = &["allowed_roots"];
+
+/// `[env.<name>]` in `config.toml`: how to reach another machine's tsk.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EnvironmentSettings {
+    /// The `ssh` destination, as given to `ssh`.
+    pub ssh: Option<String>,
+    /// The `tsk` program there, when it is not on the login `PATH`.
+    pub tsk: Option<String>,
+    /// The terminal host its agents run in: `herdr` or `rex`.
+    pub host: Option<AgentHost>,
+    /// The environment's stable id, pinned so another machine at the same address is noticed.
+    pub id: Option<EnvId>,
+}
+
+/// `[master]` in `config.toml`: how to reach the machine that holds the board.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MasterSettings {
+    pub ssh: Option<String>,
+    pub tsk: Option<String>,
+    pub url: Option<String>,
+}
+
+/// `[serve]` in `config.toml`: what this machine lets a remote board do.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ServeSettings {
+    /// Directories a remote board may work in, `~` expanded and absolute. Empty allows none.
+    pub allowed_roots: Vec<PathBuf>,
+}
+
+fn environments_from_table(
+    document: &toml_edit::Table,
+) -> Result<EnvironmentTables, AgentLoadError> {
+    let Some(item) = document.get("env") else {
+        return Ok(EnvironmentTables::new());
+    };
+    let tables = item
+        .as_table_like()
+        .ok_or_else(|| AgentLoadError::InvalidDocument {
+            message: "expected [env.<name>] tables".into(),
+        })?;
+    Ok(tables
+        .iter()
+        .map(|(name, item)| (name.to_string(), EnvironmentSettings::from_item(name, item)))
+        .collect())
+}
+
+impl EnvironmentSettings {
+    fn from_item(name: &str, item: &toml_edit::Item) -> Result<Self, AgentLoadError> {
+        let label = format!("[env.{name}]");
+        if normalize_thread(name).as_deref() != Ok(name) {
+            return Err(refused_table(
+                &label,
+                "a name is lowercase letters, digits, - and ., up to 32 characters, and starts \
+                 with a letter or digit",
+            ));
+        }
+        let table = checked_table(&label, item, ENVIRONMENT_KEYS)?;
+        Ok(Self {
+            ssh: ssh_destination(&label, table)?,
+            tsk: text_value(&label, table, "tsk")?,
+            host: text_value(&label, table, "host")?
+                .map(|host| {
+                    AgentHost::parse(&host)
+                        .ok_or_else(|| refused_table(&label, "host must be herdr or rex"))
+                })
+                .transpose()?,
+            id: text_value(&label, table, "id")?
+                .map(|id| EnvId::parse(&id))
+                .transpose()
+                .map_err(|error| refused_table(&label, format!("id: {error}")))?,
+        })
+    }
+}
+
+impl MasterSettings {
+    fn from_table(document: &toml_edit::Table) -> Result<Option<Self>, AgentLoadError> {
+        let Some(item) = document.get("master") else {
+            return Ok(None);
+        };
+        let label = "[master]";
+        let table = checked_table(label, item, MASTER_KEYS)?;
+        Ok(Some(Self {
+            ssh: ssh_destination(label, table)?,
+            tsk: text_value(label, table, "tsk")?,
+            url: text_value(label, table, "url")?,
+        }))
+    }
+}
+
+impl ServeSettings {
+    fn from_table(document: &toml_edit::Table) -> Result<Self, AgentLoadError> {
+        let Some(item) = document.get("serve") else {
+            return Ok(Self::default());
+        };
+        let label = "[serve]";
+        let table = checked_table(label, item, SERVE_KEYS)?;
+        let Some(roots) = table.get("allowed_roots") else {
+            return Ok(Self::default());
+        };
+        let refuse = || {
+            refused_table(
+                label,
+                "allowed_roots must be a list of absolute paths, or paths starting with ~",
+            )
+        };
+        let allowed_roots = roots
+            .as_array()
+            .ok_or_else(refuse)?
+            .iter()
+            .map(|root| {
+                let root = root.as_str().ok_or_else(refuse)?;
+                let root = PathBuf::from(crate::scope::expand_home(root.trim()));
+                root.is_absolute().then_some(root).ok_or_else(refuse)
+            })
+            .collect::<Result<_, _>>()?;
+        Ok(Self { allowed_roots })
+    }
+}
+
+/// A refusal naming the table. It never quotes a value: one may hold a credential.
+fn refused_table(label: &str, message: impl fmt::Display) -> AgentLoadError {
+    AgentLoadError::InvalidDocument {
+        message: format!("{label} {message}"),
+    }
+}
+
+/// `item` as a table holding only `keys`.
+fn checked_table<'a>(
+    label: &str,
+    item: &'a toml_edit::Item,
+    keys: &[&str],
+) -> Result<&'a dyn TableLike, AgentLoadError> {
+    let table = item
+        .as_table_like()
+        .ok_or_else(|| refused_table(label, "must be a table"))?;
+    match table.iter().find(|(key, _)| !keys.contains(key)) {
+        Some((key, _)) => Err(refused_table(label, format!("unknown key {key:?}"))),
+        None => Ok(table),
+    }
+}
+
+/// The trimmed string under `key`: absent, or something with no control character in it.
+fn text_value(
+    label: &str,
+    table: &dyn TableLike,
+    key: &str,
+) -> Result<Option<String>, AgentLoadError> {
+    let Some(item) = table.get(key) else {
+        return Ok(None);
+    };
+    item.as_str()
+        .map(str::trim)
+        .filter(|text| !text.is_empty() && !text.chars().any(char::is_control))
+        .map(|text| Some(text.to_string()))
+        .ok_or_else(|| refused_table(label, format!("{key} must be a one-line, non-empty string")))
+}
+
+/// `ssh`, which ends up as an argument of the `ssh` program and so must not read as an option.
+fn ssh_destination(label: &str, table: &dyn TableLike) -> Result<Option<String>, AgentLoadError> {
+    let ssh = text_value(label, table, "ssh")?;
+    if ssh.as_deref().is_some_and(|ssh| ssh.starts_with('-')) {
+        return Err(refused_table(label, "ssh must not start with -"));
+    }
+    Ok(ssh)
 }
 
 /// Typed failures from reading or validating `config.toml`.
@@ -2979,6 +3208,11 @@ These commands are all you need; `tsk guide worker` has the rest. Exit 1 is a re
             "kind ",
             "url ",
             "every ",
+            "ssh ",
+            "tsk ",
+            "host ",
+            "id ",
+            "allowed_roots ",
         ] {
             assert!(
                 STARTER_CONFIG.contains(&format!("#   {key}")),
@@ -3007,6 +3241,40 @@ These commands are all you need; `tsk guide worker` has the rest. Exit 1 is a re
                 "[dispatch] documents {key:?}"
             );
         }
+    }
+
+    #[test]
+    fn starter_environment_examples_parse_once_uncommented() {
+        let starter = ConfigDocument::parse(STARTER_CONFIG);
+        assert!(starter.environments().expect("tables").is_empty());
+        assert_eq!(starter.master_settings().expect("none"), None);
+        let mut examples = STARTER_CONFIG.to_string();
+        for line in [
+            "[env.devbox]",
+            "ssh = \"sam@devbox\"",
+            "[serve]",
+            "allowed_roots = [\"~/code\"]",
+            "[master]",
+            "ssh = \"sam@studio\"",
+        ] {
+            let commented = format!("\n# {line}\n");
+            assert_eq!(examples.matches(&commented).count(), 1, "{line}");
+            examples = examples.replace(&commented, &format!("\n{line}\n"));
+        }
+        let examples = ConfigDocument::parse(&examples);
+        let environments = examples.environments().expect("tables");
+        let devbox = environments["devbox"].as_ref().expect("devbox");
+        assert_eq!(devbox.ssh.as_deref(), Some("sam@devbox"));
+        assert_eq!(
+            examples
+                .serve_settings()
+                .expect("serve")
+                .allowed_roots
+                .len(),
+            1
+        );
+        let master = examples.master_settings().expect("master").expect("set");
+        assert_eq!(master.ssh.as_deref(), Some("sam@studio"));
     }
 
     #[test]
@@ -3105,5 +3373,156 @@ LITERAL = "{branch}"
             ),
             "{script}"
         );
+    }
+
+    #[test]
+    fn environment_master_and_serve_tables_parse() {
+        let home = std::env::temp_dir().join("tsk-roots");
+        let document = ConfigDocument::parse(&format!(
+            r#"
+serve = {{ allowed_roots = ['{}', "~/code"] }}
+
+[env.linux]
+ssh = "sam@linux"
+tsk = "/home/sam/.local/bin/tsk"
+host = "herdr"
+id = "linux-664a1c4a"
+
+[env.bare]
+
+[env.rexed]
+host = "rex"
+
+[master]
+ssh = "sam@mac"
+tsk = "tsk"
+url = "http://127.0.0.1:7788"
+"#,
+            home.display()
+        ));
+        let environments = document.environments().expect("tables");
+        assert_eq!(
+            environments["linux"].as_ref().expect("linux"),
+            &EnvironmentSettings {
+                ssh: Some("sam@linux".into()),
+                tsk: Some("/home/sam/.local/bin/tsk".into()),
+                host: Some(AgentHost::Herdr),
+                id: Some(EnvId::parse("linux-664a1c4a").expect("id")),
+            }
+        );
+        assert_eq!(
+            environments["bare"].as_ref().expect("bare"),
+            &EnvironmentSettings::default()
+        );
+        assert_eq!(
+            environments["rexed"].as_ref().expect("rexed").host,
+            Some(AgentHost::Rex)
+        );
+        let master = document.master_settings().expect("master").expect("set");
+        assert_eq!(master.url.as_deref(), Some("http://127.0.0.1:7788"));
+        let roots = document.serve_settings().expect("serve").allowed_roots;
+        assert_eq!(roots[0], home);
+        assert!(roots[1].is_absolute() && roots[1].ends_with("code"));
+
+        let empty = ConfigDocument::parse("");
+        assert!(empty.environments().expect("none").is_empty());
+        assert_eq!(empty.master_settings().expect("none"), None);
+        assert!(empty
+            .serve_settings()
+            .expect("none")
+            .allowed_roots
+            .is_empty());
+    }
+
+    /// Each table fails alone: the other two, the other environments, profiles and backup
+    /// targets still load beside it, and it still loads beside a broken profile.
+    #[test]
+    fn a_bad_environment_master_or_serve_table_breaks_only_itself() {
+        const GOOD: [&str; 3] = [
+            "[env.good]\nssh = \"good\"\n",
+            "[master]\nssh = \"mac\"\n",
+            "[serve]\nallowed_roots = [\"~/code\"]\n",
+        ];
+        const REST: &str = "[agent.pi]\ncommand = [\"pi\"]\n[[backup]]\nurl = \"/srv/b.git\"\n";
+        let loads = |config: &str| {
+            let document = ConfigDocument::parse(config);
+            assert!(document
+                .agent_profiles()
+                .expect("profiles")
+                .get("pi")
+                .is_some());
+            assert_eq!(
+                crate::backup::parse_targets(config).expect("targets").len(),
+                1
+            );
+            [
+                document
+                    .environments()
+                    .is_ok_and(|all| all.get("good").is_some_and(|good| good.is_ok())),
+                document
+                    .master_settings()
+                    .is_ok_and(|master| master.is_some()),
+                document
+                    .serve_settings()
+                    .is_ok_and(|serve| !serve.allowed_roots.is_empty()),
+            ]
+        };
+        assert_eq!(loads(&format!("{}{REST}", GOOD.concat())), [true; 3]);
+        for (table, bad) in [
+            (0, "env = \"s3cret\"\n"),
+            (1, "master = \"s3cret\"\n"),
+            (1, "[master]\nssh = \"-oProxyCommand=s3cret\"\n"),
+            (1, "[master]\nurl = 7\n"),
+            (1, "[master]\ntoken = \"s3cret\"\n"),
+            (2, "serve = [\"s3cret\"]\n"),
+            (2, "[serve]\nallowed_roots = \"/s3cret\"\n"),
+            (2, "[serve]\nallowed_roots = [\"/\", \"s3cret\"]\n"),
+            (2, "[serve]\nallowed_roots = [\"~/a\", 7]\n"),
+        ] {
+            let good: String = (0..3).filter(|i| *i != table).map(|i| GOOD[i]).collect();
+            let config = format!("{bad}{good}{REST}");
+            let mut expected = [true; 3];
+            expected[table] = false;
+            assert_eq!(loads(&config), expected, "{bad}");
+            let document = ConfigDocument::parse(&config);
+            let errors = [
+                document.environments().err(),
+                document.master_settings().err(),
+                document.serve_settings().err(),
+            ];
+            let error = errors[table].as_ref().expect(bad).to_string();
+            assert!(error.starts_with("config.toml: "), "{error}");
+            assert!(!error.contains("s3cret"), "{error}");
+        }
+
+        for bad in [
+            "[env.bad]\nssh = \"-s3cret\"\n",
+            "[env.bad]\nssh = \" \"\n",
+            "[env.bad]\nid = \"S3cret s3cret\"\n",
+            "[env.bad]\npassword = \"s3cret\"\n",
+            "[env.bad]\nhost = \"s3cret.example\"\n",
+            "[env.bad]\nhost = \"Herdr\"\n",
+            "[env.bad]\nhost = [\"rex\"]\n",
+            "[env]\nbad = \"s3cret\"\n",
+            "[env.\"Not A Name\"]\nssh = \"a\"\n",
+        ] {
+            let config = format!("{bad}{}{REST}", GOOD.concat());
+            assert_eq!(loads(&config), [true; 3], "{bad}");
+            let environments = ConfigDocument::parse(&config)
+                .environments()
+                .expect("tables");
+            let errors: Vec<String> = environments
+                .values()
+                .filter_map(|settings| settings.as_ref().err())
+                .map(ToString::to_string)
+                .collect();
+            assert_eq!(errors.len(), 1, "{bad}");
+            assert!(!errors[0].contains("s3cret"), "{errors:?}");
+        }
+
+        let broken = ConfigDocument::parse(&format!("{}[agent.pi]\ncommand = 7\n", GOOD.concat()));
+        assert!(broken.agent_profiles().is_err());
+        assert!(broken.environments().expect("tables")["good"].is_ok());
+        assert!(broken.master_settings().is_ok() && broken.serve_settings().is_ok());
     }
 }

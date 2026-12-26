@@ -1,13 +1,17 @@
 //! Board model submodule: `filter_pickers`.
 
-use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::collections::{BTreeMap, HashMap};
+use std::path::Path;
 
 use uuid::Uuid;
 
 use crate::domain::{Assignee, BlockKey, BlockKind, BlockOn, HumanStatus, Task, TaskScope};
-use crate::scope::{paths_equivalent, PathIdentityCache};
-use crate::ui::queue::{AssigneeFilter, GroupBy, ProjectFilter, ProjectSort, SortBy, ThreadFilter};
+use crate::domain::{EnvId, TargetEnv};
+use crate::placement::LOCAL;
+use crate::scope::PathIdentityCache;
+use crate::ui::queue::{
+    AssigneeFilter, EnvFilter, GroupBy, ProjectFilter, ProjectSort, SortBy, ThreadFilter,
+};
 use crate::ui::terminal_text;
 
 use super::*;
@@ -26,6 +30,8 @@ pub enum ListPickerKind {
     WaitingOn,
     /// Explicit dispatch base, including the leading remote-default choice.
     Base,
+    /// The machine a task runs on, on a board linked to others.
+    Env,
     /// The tasks a task runs after: a search box over the tasks, the chosen ones pinned on top.
     After,
     /// The desk's filter (bare `t` on the desk): a threads tab and a projects tab.
@@ -54,6 +60,10 @@ pub enum ListPickerValue {
     AssigneeFilterAll,
     AssigneeFilterNamed(String),
     AssigneeFilterUnassigned,
+    /// Environments tab of both `t` filters.
+    EnvFilterAll,
+    EnvFilterLocal,
+    EnvFilterOn(EnvId),
     ProjectsOverview,
     ProjectsThread(String),
     ProjectsAssignee(String),
@@ -66,6 +76,8 @@ pub enum ListPickerValue {
     TypedName,
     /// Set this exact branch name, or clear the explicit base with `None`.
     Base(Option<String>),
+    /// Run on this machine, or wherever the project does with `None`.
+    Env(Option<EnvId>),
     /// A task-picker match the target may run after, by number.
     After(u64),
     /// A task the target runs after, pinned on top of the task picker.
@@ -128,6 +140,15 @@ impl OnPickerTarget {
     }
 }
 
+/// The filter an `environments` tab choice sets.
+fn env_filter(value: &ListPickerValue) -> EnvFilter {
+    match value {
+        ListPickerValue::EnvFilterLocal => EnvFilter::Local,
+        ListPickerValue::EnvFilterOn(env) => EnvFilter::Env(env.clone()),
+        _ => EnvFilter::All,
+    }
+}
+
 /// The empty typed row's label in the assignee and waiting-on pickers.
 pub(in crate::ui::board) const TYPE_A_NAME: &str = "type a name…";
 
@@ -138,9 +159,23 @@ pub(in crate::ui::board) struct BasePickerTarget {
     pub ids: Vec<Uuid>,
     pub edit_draft: bool,
     pub(super) request: Uuid,
-    pub(super) project: PathBuf,
+    pub(super) project: Repository,
     pub(super) current: Option<String>,
     pub(super) selection_pending: bool,
+}
+
+/// What the environment picker applies to, captured when it opened.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::ui::board) enum EnvPickerTarget {
+    /// The open quick-add form's draft.
+    Draft,
+    Tasks(Vec<Uuid>),
+    /// One task whose launch asked which machine it is for, and goes on with the answer. `again`:
+    /// it was launched before.
+    Launch {
+        id: Uuid,
+        again: bool,
+    },
 }
 
 /// What the task picker applies to, captured when it opens. An edit-ring picker updates only
@@ -189,18 +224,36 @@ pub(in crate::ui::board) struct ListPickerState {
     pub on_target: Option<OnPickerTarget>,
     pub base_target: Option<BasePickerTarget>,
     pub after_target: Option<AfterPickerTarget>,
+    pub env_target: Option<EnvPickerTarget>,
     /// Source index of the option the board currently applies (painted `✓`).
     pub active: Option<usize>,
     /// The tabbed filter pickers keep the inactive tab here; `None` for single lists.
     pub tabs: Option<ListPickerTabs>,
 }
 
-/// The inactive tab of a tabbed list picker, swapped in by `Tab`.
+/// The other tabs of a tabbed list picker, in the order `Tab` gets to them.
 #[derive(Debug, Clone)]
 pub(in crate::ui::board) struct ListPickerTabs {
     pub active_tab: FilterTab,
-    pub other_options: Vec<ListPickerOption>,
-    pub other_active: Option<usize>,
+    pub others: Vec<ListPickerTab>,
+}
+
+/// One tab that does not show.
+#[derive(Debug, Clone)]
+pub(in crate::ui::board) struct ListPickerTab {
+    pub tab: FilterTab,
+    pub options: Vec<ListPickerOption>,
+    pub active: Option<usize>,
+}
+
+/// Whether two options stand for one choice. A project goes by any spelling of its path.
+fn same_choice(a: &ListPickerValue, b: &ListPickerValue, identities: &PathIdentityCache) -> bool {
+    match (a, b) {
+        (ListPickerValue::DeskProject(a), ListPickerValue::DeskProject(b)) => {
+            identities.equivalent(a, b)
+        }
+        _ => a == b,
+    }
 }
 
 impl BoardModel {
@@ -219,7 +272,8 @@ impl BoardModel {
     }
 
     /// Open the project board's tabbed Filter picker (bare `t`): the threads tab first,
-    /// then `@assignees`. Each tab marks its active choice.
+    /// then `@assignees`, then the environments of a board that has any. Each tab marks its
+    /// active choice.
     pub(in crate::ui::board) fn open_thread_filter_picker(&mut self) {
         let BoardLocation::Project(path) = &self.board_location else {
             return;
@@ -306,6 +360,23 @@ impl BoardModel {
                 }
                 _ => false,
             });
+        let mut others = vec![ListPickerTab {
+            tab: FilterTab::Assignees,
+            options: assignee_options,
+            active: assignee_active,
+        }];
+        if !self.filter_envs().is_empty() {
+            let (options, active) = self.env_filter_options(in_project, &self.filter.env);
+            others.push(ListPickerTab {
+                tab: FilterTab::Environments,
+                options,
+                active,
+            });
+        }
+        let tabs = ListPickerTabs {
+            active_tab: FilterTab::Threads,
+            others,
+        };
         self.ui.open_picker(
             ListPickerState {
                 kind: ListPickerKind::ThreadFilter,
@@ -317,12 +388,9 @@ impl BoardModel {
                 on_target: None,
                 base_target: None,
                 after_target: None,
+                env_target: None,
                 active: thread_active,
-                tabs: Some(ListPickerTabs {
-                    active_tab: FilterTab::Threads,
-                    other_options: assignee_options,
-                    other_active: assignee_active,
-                }),
+                tabs: Some(tabs),
             },
             PickerReturn::Board,
         );
@@ -403,22 +471,28 @@ impl BoardModel {
         let thread_active = active_in(&options);
         let assignee_active = active_in(&assignee_options);
         // An `@name` view reopens on its own tab, so Enter right away keeps it.
-        let (tab, options, active, other_options, other_active) =
+        let (tab, options, active, other) =
             if matches!(self.projects_view, ProjectsView::Assignee(_)) {
                 (
                     FilterTab::Assignees,
                     assignee_options,
                     assignee_active,
-                    options,
-                    thread_active,
+                    ListPickerTab {
+                        tab: FilterTab::Threads,
+                        options,
+                        active: thread_active,
+                    },
                 )
             } else {
                 (
                     FilterTab::Threads,
                     options,
                     thread_active,
-                    assignee_options,
-                    assignee_active,
+                    ListPickerTab {
+                        tab: FilterTab::Assignees,
+                        options: assignee_options,
+                        active: assignee_active,
+                    },
                 )
             };
         self.ui.open_picker(
@@ -432,11 +506,11 @@ impl BoardModel {
                 on_target: None,
                 base_target: None,
                 after_target: None,
+                env_target: None,
                 active,
                 tabs: Some(ListPickerTabs {
                     active_tab: tab,
-                    other_options,
-                    other_active,
+                    others: vec![other],
                 }),
             },
             PickerReturn::Board,
@@ -448,42 +522,26 @@ impl BoardModel {
         if !matches!(self.board_location, BoardLocation::Desk) {
             return;
         }
-        let mut threads: BTreeMap<String, usize> = BTreeMap::new();
-        let mut unthreaded = 0usize;
-        let mut projects: BTreeMap<String, usize> = BTreeMap::new();
         let identities = PathIdentityCache::default();
-        let mut desk = 0usize;
-        let mut assignees: BTreeMap<String, usize> = BTreeMap::new();
-        let mut unassigned = 0usize;
-        let mut open = 0usize;
         let archived = self.archived_projects();
-        for task in self.snapshot.tasks() {
-            if task.soft_deleted || task.status == HumanStatus::Done || archived.hides(task) {
-                continue;
-            }
-            open += 1;
-            match task.thread.as_deref() {
-                Some(name) => *threads.entry(name.to_ascii_lowercase()).or_default() += 1,
-                None => unthreaded += 1,
-            }
-            match &task.scope {
-                TaskScope::Project { path } => {
-                    let key = projects
-                        .keys()
-                        .find(|known| identities.equivalent(known, path))
-                        .cloned()
-                        .unwrap_or_else(|| path.clone());
-                    *projects.entry(key).or_default() += 1;
-                }
-                TaskScope::Global => desk += 1,
-            }
-            match task.assignee.as_deref() {
-                Some(name) => *assignees.entry(name.to_ascii_lowercase()).or_default() += 1,
-                None => unassigned += 1,
-            }
-        }
+        // Each tab counts only what it lists: an open picker is built again with every change.
+        let tasks = self.snapshot.tasks().iter().filter(|task| {
+            !(task.soft_deleted || task.status == HumanStatus::Done || archived.hides(task))
+        });
+        let mut open = 0usize;
         let options = match tab {
             FilterTab::Assignees => {
+                let mut assignees: BTreeMap<String, usize> = BTreeMap::new();
+                let mut unassigned = 0usize;
+                for task in tasks {
+                    open += 1;
+                    match task.assignee.as_deref() {
+                        Some(name) => {
+                            *assignees.entry(name.to_ascii_lowercase()).or_default() += 1;
+                        }
+                        None => unassigned += 1,
+                    }
+                }
                 let mut options = vec![ListPickerOption {
                     label: "All assignees".to_string(),
                     count: Some(open),
@@ -504,6 +562,15 @@ impl BoardModel {
                 options
             }
             FilterTab::Threads => {
+                let mut threads: BTreeMap<String, usize> = BTreeMap::new();
+                let mut unthreaded = 0usize;
+                for task in tasks {
+                    open += 1;
+                    match task.thread.as_deref() {
+                        Some(name) => *threads.entry(name.to_ascii_lowercase()).or_default() += 1,
+                        None => unthreaded += 1,
+                    }
+                }
                 let mut options = vec![ListPickerOption {
                     label: "All threads".to_string(),
                     count: Some(open),
@@ -524,6 +591,19 @@ impl BoardModel {
                 options
             }
             FilterTab::Projects => {
+                // By what a path is, under the spelling its first task has.
+                let mut projects: HashMap<String, (&str, usize)> = HashMap::new();
+                let mut desk = 0usize;
+                for task in tasks {
+                    open += 1;
+                    match &task.scope {
+                        TaskScope::Project { path } => {
+                            let project = projects.entry(identities.identity_key(path));
+                            project.or_insert((path, 0)).1 += 1;
+                        }
+                        TaskScope::Global => desk += 1,
+                    }
+                }
                 let mut options = vec![
                     ListPickerOption {
                         label: "All projects".to_string(),
@@ -537,20 +617,21 @@ impl BoardModel {
                     },
                 ];
                 let names = self.project_names();
-                let mut named: Vec<(String, usize)> = projects.into_iter().collect();
+                let mut named: Vec<(&str, usize)> = projects.into_values().collect();
                 named.sort_by(|a, b| {
                     names
-                        .name(&a.0)
-                        .cmp(names.name(&b.0))
-                        .then_with(|| a.0.cmp(&b.0))
+                        .name(a.0)
+                        .cmp(names.name(b.0))
+                        .then_with(|| a.0.cmp(b.0))
                 });
                 options.extend(named.into_iter().map(|(path, count)| ListPickerOption {
-                    label: project_option_label(Path::new(&path), &names),
+                    label: project_option_label(Path::new(path), &names),
                     count: Some(count),
-                    value: ListPickerValue::DeskProject(path),
+                    value: ListPickerValue::DeskProject(path.to_string()),
                 }));
                 options
             }
+            FilterTab::Environments => self.env_filter_options(|_| true, &self.desk_filter.env).0,
         };
         let filter = &self.desk_filter;
         let selected = options
@@ -564,7 +645,7 @@ impl BoardModel {
                 ListPickerValue::DeskProjectAll => filter.project == ProjectFilter::All,
                 ListPickerValue::DeskProjectDesk => filter.project == ProjectFilter::Desk,
                 ListPickerValue::DeskProject(path) => {
-                    matches!(&filter.project, ProjectFilter::Named(active) if paths_equivalent(active, path))
+                    matches!(&filter.project, ProjectFilter::Named(active) if identities.equivalent(active, path))
                 }
                 ListPickerValue::AssigneeFilterAll => filter.assignee == AssigneeFilter::All,
                 ListPickerValue::AssigneeFilterNamed(name) => {
@@ -573,6 +654,9 @@ impl BoardModel {
                 ListPickerValue::AssigneeFilterUnassigned => {
                     filter.assignee == AssigneeFilter::Unassigned
                 }
+                ListPickerValue::EnvFilterAll => filter.env == EnvFilter::All,
+                ListPickerValue::EnvFilterLocal => filter.env == EnvFilter::Local,
+                ListPickerValue::EnvFilterOn(env) => filter.env == EnvFilter::Env(env.clone()),
                 _ => false,
             })
             .unwrap_or(0);
@@ -587,11 +671,106 @@ impl BoardModel {
                 on_target: None,
                 base_target: None,
                 after_target: None,
+                env_target: None,
                 active: Some(selected),
                 tabs: None,
             },
             PickerReturn::Board,
         );
+    }
+
+    /// Take an open filter picker along with the board: the choices it lists come and go with
+    /// the tasks and the links. Its query stays, and the cursor stays on its choice. A tab that
+    /// is gone gives way to the first one.
+    pub(in crate::ui::board) fn refresh_filter_picker(&mut self) {
+        let (Some(kind), Some(tab)) = (self.list_picker_kind(), self.list_picker_tab()) else {
+            return;
+        };
+        let on_desk = kind == ListPickerKind::DeskFilter;
+        if !on_desk && kind != ListPickerKind::ThreadFilter {
+            return;
+        }
+        let query = self.list_picker_query().unwrap_or_default().to_string();
+        let position = self.list_picker_selected();
+        let choice = self.selected_list_picker_option();
+        let gone = tab == FilterTab::Environments && self.filter_envs().is_empty();
+        let shown = if gone { FilterTab::Threads } else { tab };
+        if on_desk {
+            self.open_desk_filter_picker(shown);
+        } else {
+            self.open_thread_filter_picker();
+            self.switch_list_picker_tab(Some(shown), true);
+        }
+        if gone {
+            return;
+        }
+        if let Some(picker) = self.ui.picker_state_mut() {
+            picker.query = query;
+        }
+        let visible = self.visible_list_picker_options();
+        let identities = PathIdentityCache::default();
+        let kept = choice.and_then(|(_, choice)| {
+            let mut options = visible.iter().map(|(_, option)| &option.value);
+            options.position(|value| same_choice(value, &choice.value, &identities))
+        });
+        let selected = kept.unwrap_or(position.min(visible.len().saturating_sub(1)));
+        if let Some(picker) = self.ui.picker_state_mut() {
+            picker.selected = selected;
+        }
+    }
+
+    /// The `environments` tab of a filter picker: every machine with its open tasks among
+    /// those `counted` takes, and the row of the choice in force.
+    fn env_filter_options(
+        &self,
+        counted: impl Fn(&Task) -> bool,
+        current: &EnvFilter,
+    ) -> (Vec<ListPickerOption>, Option<usize>) {
+        let placement = self.snapshot.placement();
+        let paint = self.env_paint();
+        let archived = self.archived_projects();
+        let mut open = 0usize;
+        let mut here = 0usize;
+        let mut on: BTreeMap<&EnvId, usize> = BTreeMap::new();
+        for task in self.snapshot.tasks() {
+            if task.soft_deleted
+                || task.status == HumanStatus::Done
+                || archived.hides(task)
+                || !counted(task)
+            {
+                continue;
+            }
+            open += 1;
+            // As the filter has it: one that may go to several machines is under `all` alone.
+            match placement.task_target(task.id) {
+                None | Some(TargetEnv::Local) => here += 1,
+                Some(TargetEnv::Remote(env)) => *on.entry(env).or_default() += 1,
+                Some(TargetEnv::Ambiguous(_)) => {}
+            }
+        }
+        let mut options = vec![
+            ListPickerOption {
+                label: "all".to_string(),
+                count: Some(open),
+                value: ListPickerValue::EnvFilterAll,
+            },
+            ListPickerOption {
+                label: LOCAL.to_string(),
+                count: Some(here),
+                value: ListPickerValue::EnvFilterLocal,
+            },
+        ];
+        options.extend(self.filter_envs().into_iter().map(|env| ListPickerOption {
+            label: terminal_text(&paint.label(env)),
+            count: Some(on.get(env).copied().unwrap_or(0)),
+            value: ListPickerValue::EnvFilterOn(env.clone()),
+        }));
+        let active = options.iter().position(|option| match &option.value {
+            ListPickerValue::EnvFilterLocal => *current == EnvFilter::Local,
+            ListPickerValue::EnvFilterOn(env) => *current == EnvFilter::Env(env.clone()),
+            _ => *current == EnvFilter::All,
+        });
+        (options, active)
     }
 
     /// Show one of the desk filter picker's `threads · projects · @assignees` tabs, or step
@@ -607,15 +786,11 @@ impl BoardModel {
         if picker.kind != ListPickerKind::DeskFilter {
             return;
         }
-        const ORDER: [FilterTab; 3] = [
-            FilterTab::Threads,
-            FilterTab::Projects,
-            FilterTab::Assignees,
-        ];
+        let order = self.list_picker_tabs();
         let next = tab.unwrap_or_else(|| {
-            let at = ORDER.iter().position(|tab| *tab == picker.tab).unwrap_or(0);
-            let step = if forward { 1 } else { ORDER.len() - 1 };
-            ORDER[(at + step) % ORDER.len()]
+            let at = order.iter().position(|tab| *tab == picker.tab).unwrap_or(0);
+            let step = if forward { 1 } else { order.len() - 1 };
+            order[(at + step) % order.len()]
         });
         self.open_desk_filter_picker(next);
     }
@@ -650,6 +825,7 @@ impl BoardModel {
                 on_target: None,
                 base_target: None,
                 after_target: None,
+                env_target: None,
                 active: Some(selected),
                 tabs: None,
             },
@@ -698,6 +874,7 @@ impl BoardModel {
                 on_target: None,
                 base_target: None,
                 after_target: None,
+                env_target: None,
                 active: Some(selected),
                 tabs: None,
             },
@@ -715,13 +892,37 @@ impl BoardModel {
         picker.tabs.as_ref().map(|tabs| tabs.active_tab)
     }
 
+    /// The open list picker's tabs as they are painted; empty for an untabbed one.
+    pub(in crate::ui::board) fn list_picker_tabs(&self) -> &'static [FilterTab] {
+        const DESK: [FilterTab; 4] = [
+            FilterTab::Threads,
+            FilterTab::Projects,
+            FilterTab::Assignees,
+            FilterTab::Environments,
+        ];
+        const BOARD: [FilterTab; 3] = [
+            FilterTab::Threads,
+            FilterTab::Assignees,
+            FilterTab::Environments,
+        ];
+        match self.ui.picker_state() {
+            Some(picker) if picker.kind == ListPickerKind::DeskFilter => {
+                &DESK[..DESK.len() - usize::from(self.filter_envs().is_empty())]
+            }
+            Some(ListPickerState {
+                tabs: Some(tabs), ..
+            }) => &BOARD[..=tabs.others.len()],
+            _ => &[],
+        }
+    }
+
     /// Source index of the option the board currently applies in the open picker's tab.
     pub fn list_picker_active(&self) -> Option<usize> {
         self.ui.picker_state().and_then(|picker| picker.active)
     }
 
     /// Show `target` in a tabbed picker, or step to the next (`forward`) or previous tab when
-    /// `None`: the desk filter cycles three tabs, the others flip between two. The query
+    /// `None`, wrapping. The query
     /// clears and the cursor lands on that tab's active choice. Returns false for an
     /// untabbed picker.
     pub(in crate::ui::board) fn switch_list_picker_tab(
@@ -743,15 +944,26 @@ impl BoardModel {
         let Some(tabs) = picker.tabs.as_mut() else {
             return false;
         };
-        if target.is_some_and(|tab| tab == tabs.active_tab) {
-            return true;
-        }
-        tabs.active_tab = match tabs.active_tab {
-            FilterTab::Threads => FilterTab::Assignees,
-            _ => FilterTab::Threads,
+        let next = match target {
+            Some(tab) => tabs.others.iter().position(|other| other.tab == tab),
+            None if forward => Some(0),
+            None => tabs.others.len().checked_sub(1),
         };
-        std::mem::swap(&mut picker.options, &mut tabs.other_options);
-        std::mem::swap(&mut picker.active, &mut tabs.other_active);
+        let Some(next) = next.filter(|next| *next < tabs.others.len()) else {
+            return true;
+        };
+        // The tabs are a ring: what is before the next one comes after it from here on.
+        let shown = ListPickerTab {
+            tab: tabs.active_tab,
+            options: std::mem::take(&mut picker.options),
+            active: picker.active,
+        };
+        let mut others = tabs.others.split_off(next + 1);
+        let shows = tabs.others.pop().expect("the next tab");
+        others.push(shown);
+        others.append(&mut tabs.others);
+        tabs.others = others;
+        (tabs.active_tab, picker.options, picker.active) = (shows.tab, shows.options, shows.active);
         picker.query.clear();
         picker.selected = picker.active.unwrap_or(0);
         true
@@ -915,11 +1127,17 @@ impl BoardModel {
     }
 
     /// Confirm the highlighted picker option: apply its value, close the picker, and
-    /// report what was applied so the reducer can reanchor. `None` leaves the picker
-    /// untouched (no visible option, or a kind/value mismatch).
+    /// report what was applied so the reducer can reanchor. `None` leaves the picker open
+    /// (no visible option, a kind/value mismatch, or a filter the board no longer has).
     pub(in crate::ui::board) fn confirm_list_picker(&mut self) -> Option<ListPickerValue> {
         let (_, option) = self.selected_list_picker_option()?;
         let value = option.value.clone();
+        // A filter nothing lists any more could not be seen, nor taken off again.
+        self.refresh_filter_picker();
+        let (_, now) = self.selected_list_picker_option()?;
+        if !same_choice(&now.value, &value, &PathIdentityCache::default()) {
+            return None;
+        }
         let kind = self.ui.picker_state()?.kind;
         let applied = match (kind, &value) {
             (ListPickerKind::ThreadFilter, ListPickerValue::ThreadAll) => {
@@ -944,6 +1162,24 @@ impl BoardModel {
             }
             (ListPickerKind::ThreadFilter, ListPickerValue::AssigneeFilterUnassigned) => {
                 self.filter.assignee = AssigneeFilter::Unassigned;
+                true
+            }
+            (
+                ListPickerKind::ThreadFilter,
+                ListPickerValue::EnvFilterAll
+                | ListPickerValue::EnvFilterLocal
+                | ListPickerValue::EnvFilterOn(_),
+            ) => {
+                self.filter.env = env_filter(&value);
+                true
+            }
+            (
+                ListPickerKind::DeskFilter,
+                ListPickerValue::EnvFilterAll
+                | ListPickerValue::EnvFilterLocal
+                | ListPickerValue::EnvFilterOn(_),
+            ) => {
+                self.desk_filter.env = env_filter(&value);
                 true
             }
             (ListPickerKind::ProjectsView, ListPickerValue::ProjectsOverview) => {

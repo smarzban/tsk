@@ -806,6 +806,8 @@ pub(super) fn hand_dispatched(
                         session: format!("w-{name}-{index}"),
                         at: SystemTime::now(),
                         cleaned: false,
+                        env: None,
+                        operation_id: None,
                     },
                 )
                 .expect("record");

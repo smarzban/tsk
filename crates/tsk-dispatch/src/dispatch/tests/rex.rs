@@ -19,6 +19,16 @@ use super::super::launcher::is_own_launcher;
 use super::super::*;
 use super::kit::*;
 
+/// On a board that is linked to no other machine.
+fn start_route_checked(
+    task: &crate::domain::Task,
+    actor: &str,
+    host_kind: HostKind,
+    host: &mut impl DispatchHost,
+) -> (StartRoute, AgentCheck) {
+    crate::dispatch::start_route_checked(&DomainState::new(), task, actor, host_kind, host)
+}
+
 /// A throwaway repository on `main` with one commit, under its own temp root.
 #[cfg(unix)]
 fn rex_repo(name: &str) -> (PathBuf, PathBuf) {

@@ -41,6 +41,21 @@ struct HelpBinding {
     chord: String,
     action: &'static str,
     aliases: &'static str,
+    /// Says something only on a board with other machines.
+    environments: bool,
+}
+
+/// A binding a board of one machine has no use for, which its help card leaves out.
+fn environment_binding(
+    group: HelpGroup,
+    chord: &str,
+    action: &'static str,
+    aliases: &'static str,
+) -> HelpBinding {
+    HelpBinding {
+        environments: true,
+        ..help_binding(group, chord, action, aliases)
+    }
 }
 
 fn help_binding(
@@ -54,6 +69,7 @@ fn help_binding(
         chord: chord.into(),
         action,
         aliases,
+        environments: false,
     }
 }
 
@@ -71,6 +87,7 @@ fn board_help_group(intent: &BoardIntent) -> HelpGroup {
         | BoardIntent::CollapseDetail => HelpGroup::Navigation,
         BoardIntent::PrimaryVerb
         | BoardIntent::OpenAssigneePicker
+        | BoardIntent::OpenEnvPicker
         | BoardIntent::SetStatus(_)
         | BoardIntent::Complete
         | BoardIntent::Reopen
@@ -113,7 +130,7 @@ fn help_bindings() -> Vec<HelpBinding> {
         } else {
             entry.help_chord.to_string()
         };
-        let binding = help_binding(
+        let mut binding = help_binding(
             board_help_group(&entry.intent),
             chord,
             entry.help_label,
@@ -127,6 +144,7 @@ fn help_bindings() -> Vec<HelpBinding> {
                 _ => "board",
             },
         );
+        binding.environments = entry.intent == BoardIntent::OpenEnvPicker;
         if !bindings
             .iter()
             .any(|seen: &HelpBinding| seen.chord == binding.chord && seen.action == binding.action)
@@ -467,6 +485,12 @@ fn help_bindings() -> Vec<HelpBinding> {
             "clear thread (quick-add)",
             "capture group none",
         ),
+        environment_binding(
+            HelpGroup::CreateEdit,
+            "!e name",
+            "choose where it runs (quick-add)",
+            "capture environment machine",
+        ),
         help_binding(
             HelpGroup::PickersEditing,
             "↑↓",
@@ -752,29 +776,35 @@ fn help_catalog() -> &'static HelpCatalog {
 /// Complete, one-binding-per-row help content, filtered by shortcut, action, functional
 /// group, or aliases. Group headings only appear when they retain a matching binding.
 pub fn help_card_lines_for_query(query: &str) -> Vec<String> {
-    help_card_lines_shared(query).to_vec()
+    help_card_lines_shared(query, false).to_vec()
 }
 
 /// [`help_card_lines_for_query`] shared with the last caller that asked for the same query,
-/// so an open help card does not rebuild its lines on every frame.
-pub(crate) fn help_card_lines_shared(query: &str) -> std::sync::Arc<[String]> {
+/// so an open help card does not rebuild its lines on every frame. `environments`: the board
+/// has other machines, and the card their keys.
+pub(crate) fn help_card_lines_shared(query: &str, environments: bool) -> std::sync::Arc<[String]> {
+    type Last = Option<(String, bool, std::sync::Arc<[String]>)>;
     thread_local! {
-        static LAST: std::cell::RefCell<Option<(String, std::sync::Arc<[String]>)>> =
-            const { std::cell::RefCell::new(None) };
+        static LAST: std::cell::RefCell<Last> = const { std::cell::RefCell::new(None) };
     }
     if let Some(lines) = LAST.with_borrow(|last| {
         last.as_ref()
-            .filter(|(last_query, _)| last_query == query)
-            .map(|(_, lines)| std::sync::Arc::clone(lines))
+            .filter(|(last_query, with, _)| last_query == query && *with == environments)
+            .map(|(_, _, lines)| std::sync::Arc::clone(lines))
     }) {
         return lines;
     }
-    let lines: std::sync::Arc<[String]> = build_help_card_lines(query).into();
-    LAST.set(Some((query.to_string(), std::sync::Arc::clone(&lines))));
+    let lines: std::sync::Arc<[String]> = build_help_card_lines(query, environments).into();
+    let last = (
+        query.to_string(),
+        environments,
+        std::sync::Arc::clone(&lines),
+    );
+    LAST.set(Some(last));
     lines
 }
 
-fn build_help_card_lines(query: &str) -> Vec<String> {
+fn build_help_card_lines(query: &str, environments: bool) -> Vec<String> {
     let catalog = help_catalog();
     let query = query.trim().to_ascii_lowercase();
     let matches = |index: usize| {
@@ -788,6 +818,7 @@ fn build_help_card_lines(query: &str) -> Vec<String> {
             .bindings
             .iter()
             .enumerate()
+            .filter(|(_, binding)| environments || !binding.environments)
             .filter(|(index, binding)| binding.group == group && matches(*index))
             .map(|(_, binding)| binding)
             .collect();
@@ -813,4 +844,26 @@ fn build_help_card_lines(query: &str) -> Vec<String> {
 /// Unfiltered help content, retained as the public keymap coverage surface for tests.
 pub fn help_card_lines() -> Vec<String> {
     help_card_lines_for_query("")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `tests/v1_keymap_guard.rs` holds the card of a one-machine board to the same width.
+    #[test]
+    fn the_linked_boards_help_card_fits_the_modal_body_too() {
+        let lines = help_card_lines_shared("", true);
+        for (chord, action) in [
+            ("e", "choose where it runs"),
+            ("!e name", "choose where it runs (quick-add)"),
+        ] {
+            let row = format!(" {chord:<17}  {action}");
+            assert!(lines.contains(&row), "no {row:?} in {lines:#?}");
+        }
+        for line in lines.iter() {
+            let width = crate::ui::display_width(line);
+            assert!(width <= 58, "{width} cells: {line:?}");
+        }
+    }
 }

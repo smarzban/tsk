@@ -16,6 +16,7 @@ use ratatui_core::backend::Backend;
 use ratatui_core::layout::{Position, Rect};
 use ratatui_core::terminal::Terminal;
 
+use super::backend::{BoardBackend, LocalBoardBackend};
 use super::worker_hub::{WorkerHub, WorkerWaker};
 use super::{board_background_step, mouse_intent_target};
 use super::{
@@ -25,8 +26,9 @@ use super::{
     sync_frame_presentation, take_pending_after_paint, tick_drag_autoscroll, BoardDispatchRoute,
     BoardIntentTarget, FramePoll, ReflowRowClick, RoutedBoardIntent, StoreWatch,
 };
-use crate::dispatch::{self, HostKind, SystemDispatchHost};
+use crate::dispatch::{self, ExecutionRouter, HostKind, SystemDispatchHost};
 use crate::domain::DomainState;
+use crate::linked_branches::LinkedBranches;
 use crate::open::Opener;
 use crate::save_recovery::SaveRecovery;
 use crate::store::TaskStore;
@@ -72,6 +74,8 @@ pub(crate) struct SessionEnv {
     pub(crate) waker: WorkerWaker,
     /// Opens an artifact in the system's own app.
     pub(crate) opener: Opener,
+    /// The way to the machines the board is linked to, kept for the session with its open links.
+    pub(crate) router: ExecutionRouter,
 }
 
 impl SessionEnv {
@@ -87,6 +91,7 @@ impl SessionEnv {
             } else {
                 Opener::system()
             },
+            router: ExecutionRouter::default(),
         }
     }
 
@@ -96,6 +101,8 @@ impl SessionEnv {
             .on(self.host_kind)
             .in_rex(self.rex_here.clone())
             .waking(self.waker.clone())
+            // Its workers wait; the event loop never does.
+            .routing(self.router.clone().at_once())
     }
 }
 
@@ -123,9 +130,9 @@ impl PaintedFrame {
     }
 }
 
-/// One board session: the store, its state, the view model, and the loop's own bookkeeping.
-pub(crate) struct BoardSession {
-    pub(crate) store: TaskStore,
+/// One board session: where its tasks are, its state, the view model, and the loop's own bookkeeping.
+pub(crate) struct BoardSession<S = LocalBoardBackend> {
+    pub(crate) store: S,
     pub(crate) domain: DomainState,
     pub(crate) model: BoardModel,
     quick_capture: bool,
@@ -157,9 +164,9 @@ pub(crate) struct BoardSession {
     pub(crate) redraws: u64,
 }
 
-impl BoardSession {
+impl<S: BoardBackend> BoardSession<S> {
     pub(crate) fn new(
-        store: TaskStore,
+        store: S,
         domain: DomainState,
         mut model: BoardModel,
         quick_capture: bool,
@@ -172,9 +179,21 @@ impl BoardSession {
         let hub = WorkerHub::new();
         env.waker = hub.waker();
         model.attach_worker_waker(hub.waker());
-        // `load_board` just read the store, so seed the watch from that snapshot: the first
-        // idle tick must not immediately re-merge what is already loaded.
-        let store_watch = StoreWatch::seeded(&store);
+        store.wake_through(hub.waker());
+        model.set_hub_status(store.hub_status());
+        let store_watch = if let Some(store) = store.local_store() {
+            env.router = ExecutionRouter::linked(store.path());
+            model.attach_linked_branches(LinkedBranches::new(env.router.clone(), hub.waker()));
+            // `load_board` just read the store, so seed the watch from that snapshot: the first
+            // idle tick must not immediately re-merge what is already loaded.
+            StoreWatch::seeded(store)
+        } else {
+            // The terminal host here, and the machines this one is linked to, are none of the
+            // board's.
+            env.host_kind = HostKind::Standalone;
+            // A copy may have come since the board was opened.
+            StoreWatch::new()
+        };
         Self {
             store,
             domain,
@@ -205,6 +224,23 @@ impl BoardSession {
         self
     }
 
+    /// Have `intent` done as if a key or a click had asked for it.
+    #[cfg(test)]
+    pub(crate) fn dispatch(&mut self, route: BoardDispatchRoute, intent: BoardIntent) {
+        let quit = dispatch_board_intent_in(
+            &self.env,
+            &self.store,
+            &mut self.domain,
+            &mut self.model,
+            route,
+            intent,
+            &mut self.save_recovery,
+            self.quick_capture,
+        );
+        assert!(!quit.expect("dispatched"));
+        self.mark_dirty();
+    }
+
     fn mark_dirty(&mut self) {
         self.dirty = true;
         self.render_gen = self.render_gen.wrapping_add(1);
@@ -230,23 +266,44 @@ impl BoardSession {
         W: Write,
         E: BoardEvents,
     {
+        let elsewhere = self.store.local_store().is_none();
+        crate::scope::with_projects_elsewhere(elsewhere, || self.turn(terminal, input, events))
+    }
+
+    fn turn<B, W, E>(
+        &mut self,
+        terminal: &mut Terminal<B>,
+        input: &mut TerminalInputGuard<W>,
+        events: &mut E,
+    ) -> io::Result<Step>
+    where
+        B: Backend<Error = io::Error>,
+        W: Write,
+        E: BoardEvents,
+    {
         // Work off the event loop says when it lands; a turn with nothing landed paints nothing
         // for it, however much is still in flight.
         if !self.hub.drain().is_empty() {
             self.mark_dirty();
         }
         // Apply completed branch discovery and cleanup checks only on the board thread,
-        // before painting.
-        let host_kind = self.env.host_kind;
-        board_background_step(
-            &self.store,
-            &mut self.domain,
-            &mut self.model,
-            &mut self.save_recovery,
-            host_kind,
-            &mut self.env.dispatch_host(&self.store),
-            &mut |naming| drop(dispatch::spawn_agent_naming(host_kind, naming)),
-        )?;
+        // before painting. A board of another machine starts none of that work.
+        if let Some(store) = self.store.local_store() {
+            let host_kind = self.env.host_kind;
+            board_background_step(
+                store,
+                &mut self.domain,
+                &mut self.model,
+                &mut self.save_recovery,
+                host_kind,
+                &mut self.env.dispatch_host(store),
+                &mut |naming| drop(dispatch::spawn_agent_naming(host_kind, naming)),
+            )?;
+            // Whoever asked something of another machine says elsewhere how that went.
+            for (env, reached) in self.env.router.take_reached() {
+                self.model.note_env(Some(&env), reached);
+            }
+        }
         if self.model.quit_after_cleanup_due() {
             return Ok(Step::Quit);
         }
@@ -973,6 +1030,40 @@ mod tests {
         h.find("no display to open");
         assert!(!h.rows().join("\n").contains('\u{1b}'));
         h.find("ARTIFACTS · 2");
+    }
+
+    /// `o` and a click on a file that is on another machine say so and open nothing, a URL from
+    /// there opens, and once this board is that machine the file does too.
+    #[test]
+    fn a_file_on_another_environment_is_refused_on_the_board() {
+        let (mut h, opened) = artifact_board("artifacts-foreign", 80);
+        let live = h.dir.join("tsk.json");
+        let text = std::fs::read_to_string(&live).expect("store");
+        let mut document: serde_json::Value = serde_json::from_str(&text).expect("json");
+        for artifact in document["tasks"][0]["artifacts"]
+            .as_array_mut()
+            .expect("two")
+        {
+            artifact["env"] = "devbox-664a1c4a".into();
+        }
+        std::fs::write(&live, document.to_string()).expect("write");
+        h.session.domain = h.session.store.load().expect("load");
+        h.session.model.sync_from_domain(&h.session.domain);
+
+        h.press(KeyCode::Enter);
+        h.press(KeyCode::Tab);
+        h.press(KeyCode::Char('o'));
+        assert_eq!(taken(&opened), [PR]);
+        h.press(KeyCode::Tab);
+        h.press(KeyCode::Char('o'));
+        h.find("the file is on environment");
+        h.click_text(SHOT);
+        assert_eq!(taken(&opened), [""; 0]);
+        assert!(!h.dir.join("machine-id").exists(), "asking creates no id");
+
+        std::fs::write(h.dir.join("machine-id"), "devbox-664a1c4a\n").expect("id");
+        h.press(KeyCode::Char('o'));
+        assert_eq!(taken(&opened), [SHOT]);
     }
 
     #[test]
@@ -2373,6 +2464,36 @@ mod tests {
             h.step();
         }
         assert_eq!(h.session.redraws, redraws + 1);
+    }
+
+    /// Whatever was asked of a machine in vain, the open board says that it is away, until
+    /// something reaches it. No hub runs here.
+    #[test]
+    fn a_machine_that_did_not_answer_reads_offline_on_the_open_board() {
+        use crate::dispatch::exec::{Connector, EnvironmentExecutor, LinkError, Linked};
+        use crate::domain::EnvId;
+        struct Away;
+        impl Connector for Away {
+            fn connect(&self, _: &EnvId) -> Result<Linked, LinkError> {
+                Err(LinkError::Unreachable("vps: no route to host".into()))
+            }
+        }
+        let mut h = Harness::new("away", &TITLES);
+        let vps = EnvId::parse("vps-1").expect("id");
+        h.session
+            .domain
+            .register_environment(&vps, "vps")
+            .expect("env");
+        h.session.model.sync_from_domain(&h.session.domain);
+        h.session.env.router = ExecutionRouter::through(Away);
+        h.step();
+        assert!(!h.screen().contains("offline"));
+        let mut there = h.session.env.router.remote(&vps);
+        assert!(there.branches(std::path::Path::new("/srv/app")).is_err());
+        h.step();
+        assert!(h.session.model.env_offline(&vps));
+        h.step();
+        assert!(h.screen().contains("vps offline"), "{}", h.screen());
     }
 
     #[test]

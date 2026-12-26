@@ -4,6 +4,7 @@ use std::env;
 use std::error::Error;
 use std::path::PathBuf;
 
+pub mod backend;
 mod bootstrap;
 mod cleanup;
 mod dispatch_flow;
@@ -40,6 +41,7 @@ pub use selection_drag::{drag_content_area, tick_drag_autoscroll};
 
 // Internal re-exports consumed by `session.rs` and `crate::app::ClosingSummary`.
 use crate::store::default_state_dir;
+use backend::BoardBackend;
 use bootstrap::{hold_board_presence, load_board_inner};
 use dispatch_flow::ClosingSummary;
 use orchestrator::handle_board_intent_in;
@@ -108,6 +110,10 @@ pub fn run(args: impl IntoIterator<Item = impl AsRef<str>>) -> Result<(), Box<dy
         .into_iter()
         .map(|arg| arg.as_ref().to_owned())
         .collect();
+    if let Some(master) = crate::cli::env::remote_board::client::master(&args)? {
+        let quick_capture = resolve_mode(&args) == AppMode::Capture;
+        return run_elsewhere(master, quick_capture);
+    }
     match resolve_mode(&args) {
         AppMode::Board => run_board(),
         AppMode::Capture => {
@@ -132,6 +138,22 @@ fn run_capture(state_dir: PathBuf) -> Result<(), Box<dyn Error>> {
     let snapshot = load_snapshot(&domain);
     seed_quick_capture(&mut domain, &mut model, &snapshot);
     run_board_loop(store, domain, model, true)
+}
+
+/// The board of another machine, or a quick capture onto it.
+fn run_elsewhere(
+    master: crate::cli::env::remote_board::client::Master,
+    quick_capture: bool,
+) -> Result<(), Box<dyn Error>> {
+    crate::scope::with_projects_elsewhere(true, || {
+        let mut board = backend::open_elsewhere(master)?;
+        let mut model = bootstrap::model_elsewhere(&board, !quick_capture);
+        if quick_capture {
+            let snapshot = board.backend.snapshot(&board.domain);
+            seed_quick_capture(&mut board.domain, &mut model, &snapshot);
+        }
+        run_board_loop(board.backend, board.domain, model, quick_capture)
+    })
 }
 
 fn run_board() -> Result<(), Box<dyn Error>> {

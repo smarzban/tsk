@@ -1,6 +1,7 @@
 //! Board intent reducer, split into contiguous arm-group handlers in exact original order.
 
 mod cards;
+mod envs;
 mod form;
 mod navigation;
 mod pickers;
@@ -38,7 +39,10 @@ use std::path::PathBuf;
 use uuid::Uuid;
 
 use crate::context::InvocationSnapshot;
-use crate::domain::{status_word, DomainError, DomainState, HumanStatus, TaskScope, UndoEntry};
+use crate::dispatch::exec::BaseAt;
+use crate::domain::{
+    status_word, DomainError, DomainState, EnvId, HumanStatus, TaskScope, UndoEntry,
+};
 use crate::ui::edit::{delete_last_word, flatten_line_breaks};
 use crate::ui::input::BoardIntent;
 use crate::ui::mouse::BoardPopup;
@@ -46,7 +50,7 @@ use crate::ui::tier::FocusedSurface;
 
 use super::commands::{resolve_board_command, CommandSurface};
 use super::model::{
-    BoardForm, BoardInputMode, BoardLocation, BoardModel, IntentOutcome, ProjectsView,
+    BoardForm, BoardInputMode, BoardLocation, BoardModel, IntentOutcome, ProjectsView, Repository,
 };
 
 /// What the row says when an action that aims at the selection is asked for on a board that
@@ -56,16 +60,31 @@ const NO_SELECTION: &str = "select a task first";
 /// Enter on an empty `type a name…` row.
 pub(crate) const TYPE_A_NAME_FIRST: &str = "type a name first";
 
-fn base_target_project(domain: &DomainState, ids: &[Uuid]) -> Result<PathBuf, String> {
+fn base_target_project(domain: &DomainState, ids: &[Uuid]) -> Result<Repository, String> {
     for id in ids {
         let task = domain
             .get(*id)
             .ok_or_else(|| format!("unknown task {id}"))?;
-        if let TaskScope::Project { path } = &task.scope {
-            return Ok(PathBuf::from(path));
+        if let TaskScope::Project { .. } = &task.scope {
+            return repository_of(domain, &task.scope, task.env.as_ref());
         }
     }
     Err("base requires a project task".to_string())
+}
+
+/// The repository a task in `scope`, sent to `env` itself, runs in.
+fn repository_of(
+    domain: &DomainState,
+    scope: &TaskScope,
+    env: Option<&EnvId>,
+) -> Result<Repository, String> {
+    let TaskScope::Project { path } = scope else {
+        return Err("base requires a project task".to_string());
+    };
+    Ok(match BaseAt::of(domain, scope, env)? {
+        Some(at) => Repository::There(at),
+        None => Repository::Here(PathBuf::from(path)),
+    })
 }
 
 /// What the row says when Shift+Enter reaches a form as Ctrl+J (#125).
@@ -159,6 +178,7 @@ fn undo_action_word(domain: &DomainState, leaf: &UndoEntry) -> &'static str {
         }
         UndoEntry::Assign { .. } => "assignee",
         UndoEntry::SetBase { .. } => "base",
+        UndoEntry::SetEnv { .. } => "environment",
         UndoEntry::SetAfter { .. } => "after",
         UndoEntry::SetOn { .. } => "waiting on",
         UndoEntry::Steps { .. } => "steps",
@@ -369,6 +389,7 @@ fn stale_undo_message(domain: &DomainState, id: Uuid) -> String {
         Some(UndoEntry::Block { .. }) => "since its block or review",
         Some(UndoEntry::Assign { .. }) => "since it was assigned",
         Some(UndoEntry::SetBase { .. }) => "since its base change",
+        Some(UndoEntry::SetEnv { .. }) => "since its environment change",
         Some(UndoEntry::SetAfter { .. }) => "since its after change",
         Some(UndoEntry::SetOn { .. }) => "since its waiting-on change",
         Some(UndoEntry::Steps { .. }) => "since its step change",
@@ -447,6 +468,7 @@ pub fn board_intent_may_persist(model: &BoardModel, intent: &BoardIntent) -> boo
                 crate::ui::board::ListPickerKind::Assignee
                     | crate::ui::board::ListPickerKind::WaitingOn
                     | crate::ui::board::ListPickerKind::Base
+                    | crate::ui::board::ListPickerKind::Env
                     | crate::ui::board::ListPickerKind::After
             )
         );
@@ -593,6 +615,7 @@ fn read_only_focus_refuses(model: &BoardModel, intent: &BoardIntent) -> bool {
             | BoardIntent::BeginEditScope
             | BoardIntent::OpenAssigneePicker
             | BoardIntent::OpenBasePicker
+            | BoardIntent::OpenEnvPicker
             | BoardIntent::OpenAfterPicker
             | BoardIntent::OpenOnPicker
             | BoardIntent::LaunchReviewer
@@ -781,6 +804,7 @@ fn apply_board_intent(
                 | BoardInputMode::EditScope
                 | BoardInputMode::EditAssignee
                 | BoardInputMode::SelectBase
+                | BoardInputMode::SelectEnv
                 | BoardInputMode::SelectAfter
                 | BoardInputMode::FormDropdown
         )

@@ -1,17 +1,18 @@
 use crate::dispatch::{self, DispatchHost, HostKind};
 use crate::domain::{DomainState, HumanStatus};
 use crate::save_recovery::SaveRecovery;
-use crate::store::TaskStore;
 use crate::ui::board::{BoardModel, CleanupCheckFor};
 use crate::ui::input::BoardIntent;
 use std::io;
 
+use crate::app::backend::BoardBackend;
 use crate::app::bootstrap::record_notice_dismissals_without_blocking_persist;
 use crate::app::cleanup::{
     adopt_merge_method, close_converged_workspace, offer_cleanup_prompt_for, CleanupOffer,
     CLEANUP_BUSY,
 };
 use crate::app::dispatch_flow::bulk::open_bulk_start_card;
+use crate::app::dispatch_flow::elsewhere;
 use crate::app::dispatch_flow::{
     report_released, run_board_dispatch, save_releasing, start_plain_and_save, with_released,
 };
@@ -32,12 +33,16 @@ pub(in crate::app) fn start_moves(task: &crate::domain::Task, any_status: bool) 
 /// Whether a start of `task` would launch its agent: assigned, never dispatched, not done, not
 /// archived, and dispatch can work here. A done task set back to started is a status
 /// correction and never launches.
-pub(in crate::app) fn start_launches(task: &crate::domain::Task, host_kind: HostKind) -> bool {
-    start_assigns_a_launch(task) && dispatch::launch_unavailable(task, host_kind).is_none()
+pub(in crate::app) fn start_launches(
+    domain: &DomainState,
+    task: &crate::domain::Task,
+    host_kind: HostKind,
+) -> bool {
+    start_assigns_a_launch(task) && dispatch::launch_unavailable(domain, task, host_kind).is_none()
 }
 
 /// Assigned, never dispatched, not done, not archived: a start that would launch if it could.
-fn start_assigns_a_launch(task: &crate::domain::Task) -> bool {
+pub(in crate::app) fn start_assigns_a_launch(task: &crate::domain::Task) -> bool {
     task.agent_assignee().is_some()
         && task.dispatch.is_none()
         && task.status != HumanStatus::Done
@@ -47,11 +52,12 @@ fn start_assigns_a_launch(task: &crate::domain::Task) -> bool {
 /// Why a start of `task` launches nothing although it is assigned and never dispatched:
 /// outside Herdr, or a desk task. Such a start is plain and says why.
 pub(in crate::app) fn start_no_launch(
+    domain: &DomainState,
     task: &crate::domain::Task,
     host_kind: HostKind,
 ) -> Option<&'static str> {
     start_assigns_a_launch(task)
-        .then(|| dispatch::launch_unavailable(task, host_kind))
+        .then(|| dispatch::launch_unavailable(domain, task, host_kind))
         .flatten()
 }
 
@@ -88,7 +94,7 @@ fn no_launch_rows_message(rows: &[(String, &'static str)]) -> Option<String> {
 ///   only starts. Dispatched tasks in a set only start; relaunching stays cursor-only.
 #[allow(clippy::too_many_arguments)]
 pub(in crate::app) fn route_board_start(
-    store: &TaskStore,
+    store: &dyn BoardBackend,
     domain: &mut DomainState,
     model: &mut BoardModel,
     save_recovery: &mut SaveRecovery<DomainState>,
@@ -112,8 +118,15 @@ pub(in crate::app) fn route_board_start(
         model.set_message(START_TARGET_CHANGED);
         return true;
     }
+    let Some(store) = store.local_store() else {
+        // Without an agent to launch it is the reducer's, as on the board's own machine.
+        let refusal = elsewhere::start_refusal(domain, &targets, any_status);
+        let refused = refusal.is_some();
+        refusal.into_iter().for_each(|line| model.set_message(line));
+        return refused;
+    };
     let launches = |task: &crate::domain::Task| {
-        start_moves(task, any_status) && start_launches(task, host_kind)
+        start_moves(task, any_status) && start_launches(domain, task, host_kind)
     };
     if model.bulk_verb_active() {
         // A set where nothing would launch is the plain batch, with no card and no
@@ -128,7 +141,7 @@ pub(in crate::app) fn route_board_start(
                 .filter_map(|id| domain.get(*id))
                 .filter(|task| start_moves(task, any_status))
                 .filter_map(|task| {
-                    start_no_launch(task, host_kind).map(|reason| {
+                    start_no_launch(domain, task, host_kind).map(|reason| {
                         (
                             task.board_identifier()
                                 .unwrap_or_else(|| "task".to_string()),
@@ -180,7 +193,7 @@ pub(in crate::app) fn route_board_start(
     {
         return false;
     }
-    match dispatch::start_route(task, crate::domain::OWNER, host_kind, host) {
+    match dispatch::start_route(domain, task, crate::domain::OWNER, host_kind, host) {
         dispatch::StartRoute::Plain => false,
         dispatch::StartRoute::NoLaunch { reason } => {
             let target = task.id;
@@ -280,6 +293,7 @@ pub(in crate::app) fn open_relaunch_card(
             .as_ref()
             .map(|record| record.worktree.clone())
             .unwrap_or_default(),
+        env: domain.resolve_target_env(task),
     };
     model.clear_marks();
     model.begin_dispatch_prompt(crate::ui::board::DispatchPrompt::relaunch(prompt));
@@ -289,7 +303,7 @@ pub(in crate::app) fn open_relaunch_card(
 /// close the box, then complete the task through the cleanup card when its dispatch is live.
 #[allow(clippy::too_many_arguments)]
 pub(in crate::app) fn approve_review(
-    store: &TaskStore,
+    store: &dyn BoardBackend,
     domain: &mut DomainState,
     model: &mut BoardModel,
     save_recovery: &mut SaveRecovery<DomainState>,
@@ -346,7 +360,7 @@ pub(in crate::app) fn approve_review(
 /// dispatch, else the task completes.
 #[allow(clippy::too_many_arguments)]
 pub(in crate::app) fn finish_approval(
-    store: &TaskStore,
+    store: &dyn BoardBackend,
     domain: &mut DomainState,
     model: &mut BoardModel,
     save_recovery: &mut SaveRecovery<DomainState>,
@@ -360,42 +374,45 @@ pub(in crate::app) fn finish_approval(
     let Some(baseline) = load_baseline(store, domain, model) else {
         return Ok(());
     };
-    let what = CleanupCheckFor::Approve(id);
-    match offer_cleanup_prompt_for(domain, model, id, what, host_kind, host) {
-        Ok(CleanupOffer::Prompted) => {
-            adopt_merge_method(store, model);
-            return Ok(());
-        }
-        Ok(CleanupOffer::MissingConverged {
-            result,
-            close_workspace,
-        }) => {
-            let dispatches = model.bulk_dispatch_slot();
-            let released = match save_releasing(store, domain, &dispatches, host_kind, host) {
-                Ok(released) => released,
-                Err(error) => {
-                    fail_board_save(domain, model, save_recovery, baseline, error.to_string());
-                    return Ok(());
-                }
-            };
-            model.sync_from_domain(domain);
-            let message = close_converged_workspace(&result, close_workspace, host);
-            model.set_message(with_released(
-                message,
-                report_released(&released, name_agent),
-            ));
-            record_notice_dismissals_without_blocking_persist(store, domain);
-            return Ok(());
-        }
-        Ok(CleanupOffer::Busy) => {
-            model.set_message(CLEANUP_BUSY);
-            return Ok(());
-        }
-        Ok(CleanupOffer::Checking) => return Ok(()),
-        Ok(CleanupOffer::None) => {}
-        Err(error) => {
-            model.set_message(error.to_string());
-            return Ok(());
+    // On another machine than the store's there is no cleanup to offer.
+    if let Some(store) = store.local_store() {
+        let what = CleanupCheckFor::Approve(id);
+        match offer_cleanup_prompt_for(domain, model, id, what, host_kind, host) {
+            Ok(CleanupOffer::Prompted) => {
+                adopt_merge_method(store, model);
+                return Ok(());
+            }
+            Ok(CleanupOffer::MissingConverged {
+                result,
+                close_workspace,
+            }) => {
+                let dispatches = model.bulk_dispatch_slot();
+                let released = match save_releasing(store, domain, &dispatches, host_kind, host) {
+                    Ok(released) => released,
+                    Err(error) => {
+                        fail_board_save(domain, model, save_recovery, baseline, error.to_string());
+                        return Ok(());
+                    }
+                };
+                model.sync_from_domain(domain);
+                let message = close_converged_workspace(&result, close_workspace, host);
+                model.set_message(with_released(
+                    message,
+                    report_released(&released, name_agent),
+                ));
+                record_notice_dismissals_without_blocking_persist(store, domain);
+                return Ok(());
+            }
+            Ok(CleanupOffer::Busy) => {
+                model.set_message(CLEANUP_BUSY);
+                return Ok(());
+            }
+            Ok(CleanupOffer::Checking) => return Ok(()),
+            Ok(CleanupOffer::None) => {}
+            Err(error) => {
+                model.set_message(error.to_string());
+                return Ok(());
+            }
         }
     }
     handle_board_intent_with_host(

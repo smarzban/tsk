@@ -122,9 +122,11 @@ pub fn map_capture_key_state(
             KeyCode::Char('p') | KeyCode::Char('e') => Some(CaptureIntent::BeginScopePathEdit),
             _ => None,
         },
-        CaptureField::Assignee | CaptureField::Base | CaptureField::Due | CaptureField::After => {
-            None
-        }
+        CaptureField::Assignee
+        | CaptureField::Env
+        | CaptureField::Base
+        | CaptureField::Due
+        | CaptureField::After => None,
     }
 }
 
@@ -169,6 +171,7 @@ pub fn map_capture_paste_state(
         CaptureField::Scope if path_editing => Some(CaptureIntent::InsertText(text.to_string())),
         CaptureField::Scope
         | CaptureField::Assignee
+        | CaptureField::Env
         | CaptureField::Base
         | CaptureField::Due
         | CaptureField::After => None,
@@ -204,6 +207,7 @@ pub fn intent_primary_capture_action(intent: &CaptureIntent) -> Option<PrimaryCa
         CaptureIntent::FocusField(
             CaptureField::Scope
             | CaptureField::Assignee
+            | CaptureField::Env
             | CaptureField::Base
             | CaptureField::Due
             | CaptureField::After,

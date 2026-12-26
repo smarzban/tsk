@@ -41,7 +41,8 @@ impl BoardModel {
     ///
     /// Home and desk are always available. Project entries are paths that really
     /// carry a non-soft-deleted project-scoped task in the current snapshot, plus the
-    /// resolved invocation repository and current selection: no path is ever invented.
+    /// projects on other machines, the resolved invocation repository and current selection:
+    /// no path is ever invented.
     pub fn project_options(&self) -> Vec<ProjectScopeOption> {
         let mut paths: Vec<PathBuf> = Vec::new();
         // Aliases of one directory (`/tmp/x` and `/private/tmp/x`) are one option. The
@@ -80,6 +81,12 @@ impl BoardModel {
                 if archived.contains(path) {
                     continue;
                 }
+                push(PathBuf::from(path), &mut from_tasks);
+            }
+        }
+        // One on another machine is there before its first task, as in the Projects view.
+        for path in self.snapshot.placement().projects() {
+            if !archived.contains(path) {
                 push(PathBuf::from(path), &mut from_tasks);
             }
         }

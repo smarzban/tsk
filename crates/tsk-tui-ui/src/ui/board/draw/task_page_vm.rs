@@ -251,6 +251,13 @@ pub(super) fn build_task_page_overlay<'a>(
         meta.push_str(&segment);
     }
 
+    if let Some(segment) = model.env_field(form, bound_task) {
+        if !meta.is_empty() {
+            meta.push_str(" · ");
+        }
+        meta.push_str(&segment);
+    }
+
     let shown_base = if capture_form || (form.is_task() && form.editing) {
         form.base.as_deref()
     } else {
@@ -633,6 +640,7 @@ pub(super) fn build_task_page_overlay<'a>(
         BoardInputMode::SelectThread | BoardInputMode::EditThread => Some(CaptureField::Thread),
         BoardInputMode::SelectDue | BoardInputMode::EditDue => Some(CaptureField::Due),
         BoardInputMode::SelectBase => Some(CaptureField::Base),
+        BoardInputMode::SelectEnv => Some(CaptureField::Env),
         BoardInputMode::SelectAfter => Some(CaptureField::After),
         BoardInputMode::EditScope => Some(CaptureField::Scope),
         BoardInputMode::EditAssignee => Some(CaptureField::Assignee),

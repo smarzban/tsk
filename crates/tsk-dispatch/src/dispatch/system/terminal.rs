@@ -113,7 +113,14 @@ impl SystemDispatchHost {
                 "this host cannot open an agent session".into(),
             ));
         }
-        let session = rex::tab_session(&self.rex, near, &self.rex_here)?;
+        let here = match self.serving {
+            true => rex::RexHere {
+                block: None,
+                session: rex::any_session(&self.rex)?,
+            },
+            false => self.rex_here.clone(),
+        };
+        let session = rex::tab_session(&self.rex, near, &here)?;
         let opened = rex::open_tab(&self.rex, &session, label, worktree, command)?;
         // Re-key the worktree to the session: a record save that fails after this undoes the
         // launch by the session id, and must still find the worktree to take back.
@@ -126,6 +133,19 @@ impl SystemDispatchHost {
             self.rex_pending.insert(opened.0.clone(), entry);
         }
         Ok(opened)
+    }
+
+    /// Only Rex needs to know what to take back ([`Self::remove_host_worktree_impl`]).
+    pub(super) fn adopt_launch_impl(
+        &mut self,
+        workspace_id: &str,
+        project: &Path,
+        worktree: &Path,
+    ) {
+        if self.rex() {
+            let launched = (project.to_path_buf(), worktree.to_path_buf());
+            self.rex_pending.insert(workspace_id.to_string(), launched);
+        }
     }
 
     pub(super) fn launched_session_impl(

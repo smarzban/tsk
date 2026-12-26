@@ -521,7 +521,7 @@ fn edit_without_fields_is_usage() {
     assert!(output
         .stderr
         .contains(
-        "title, notes, append-notes, assignee, thread, base, due, after, on, --unassign, --clear-thread, --clear-base, --clear-due, or --clear-after is required"
+        "title, notes, append-notes, assignee, thread, base, env, due, after, on, --unassign, --clear-thread, --clear-base, --clear-env, --clear-due, or --clear-after is required"
     ));
 }
 

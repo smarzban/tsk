@@ -242,6 +242,8 @@ fn board(label: &str, titles: &[&str]) -> Board {
                         session: format!("w-{title}"),
                         at: SystemTime::now(),
                         cleaned: false,
+                        env: None,
+                        operation_id: None,
                     },
                 )
                 .expect("dispatch");

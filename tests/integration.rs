@@ -19,6 +19,8 @@ mod board_artifacts;
 mod board_backup_process;
 mod board_blocks;
 mod board_cleanup_card;
+mod board_env_target;
+mod board_envs;
 mod board_paper_trail;
 mod board_project_title;
 mod board_start_cards;
@@ -32,6 +34,13 @@ mod cli_discovery;
 mod cli_dispatch;
 mod cli_due;
 mod cli_edit;
+mod cli_env;
+#[cfg(unix)]
+mod cli_env_board;
+#[cfg(unix)]
+mod cli_env_dispatch;
+#[cfg(unix)]
+mod cli_env_relay;
 mod cli_guide;
 mod cli_help;
 mod cli_list_agent;

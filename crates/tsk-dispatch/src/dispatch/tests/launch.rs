@@ -20,6 +20,7 @@ use super::super::naming::{rename_when_detected, Rename};
 use super::super::system::{AGENT_DETECTION_POLL, AGENT_DETECTION_TIMEOUT};
 use super::super::*;
 use super::kit::*;
+use super::record::elsewhere;
 
 #[test]
 fn every_precondition_refuses_before_host_launch_and_without_mutation() {
@@ -665,6 +666,14 @@ fn refusal_codes_are_stable() {
             "unsafe-state-dir",
         ),
         (DispatchError::NeedsGitProject, "needs-git-project"),
+        (
+            DispatchError::OtherEnvironment("devbox".into()),
+            "other-environment",
+        ),
+        (
+            DispatchError::AmbiguousEnvironment("gpu or vps".into()),
+            "ambiguous-environment",
+        ),
         (DispatchError::DoneTask, "done-task"),
         (DispatchError::ArchivedTask, "archived-task"),
         (
@@ -689,6 +698,127 @@ fn refusal_codes_are_stable() {
     for (error, code) in cases {
         assert_eq!(error.code(), code);
     }
+}
+
+/// By its own setting or its project's, in a repository that is here too, and also when it ran
+/// here before. This host knows no other machine.
+#[test]
+fn a_task_on_another_machine_never_launches_here() {
+    let (path, profiles) = profiles();
+    let env = crate::domain::EnvId::parse("devbox-664a1c4a").expect("id");
+    let there = TaskScope::Project {
+        path: "tsk-env://devbox-664a1c4a/srv/app".into(),
+    };
+    type Change = fn(&mut DomainState, Uuid, &TaskScope);
+    let sent: Change = |state, id, _| {
+        let env = state.environment_named("devbox").cloned();
+        state.set_task_env(id, env).map(drop).expect("send");
+    };
+    let moved: Change = |state, id, there| {
+        let title = state.get(id).expect("task").title.clone();
+        state
+            .edit(id, &title, None, there.clone(), None)
+            .expect("move");
+    };
+    let ran_here: Change = |state, id, _| {
+        state.record_dispatch(id, elsewhere()).expect("dispatch");
+        state
+            .record_dispatch_cleaned(id, crate::domain::CleanupOutcome::Removed)
+            .expect("clean");
+        let env = state.environment_named("devbox").cloned();
+        state.set_task_env(id, env).map(drop).expect("send");
+    };
+    let no_checkout = "the task runs on devbox, where its project has no checkout; tsk project \
+                       link <project> --env devbox --path <path> adds one";
+    for (label, change, again, reason) in [
+        ("sent", sent, false, no_checkout),
+        ("moved", moved, false, "devbox-664a1c4a is not linked here"),
+        ("ran here", ran_here, true, no_checkout),
+    ] {
+        let (mut state, id) = task();
+        state.register_environment(&env, "devbox").expect("env");
+        change(&mut state, id, &there);
+        let mut host = FakeHost {
+            git: true,
+            ..FakeHost::default()
+        };
+        let refused = Err(DispatchError::OtherEnvironment(reason.into()));
+        // Whatever this machine's own terminal is.
+        for kind in [HostKind::Herdr, HostKind::Rex, HostKind::Standalone] {
+            let ran = run_with_host(&mut state, id, &profiles, again, kind, &mut host);
+            assert_eq!(ran, refused, "{label}");
+        }
+        assert_eq!((host.creates, host.runs.len()), (0, 0), "{label}");
+    }
+    fs::remove_dir_all(path).expect("cleanup");
+}
+
+/// A project on two other machines, with nothing to say which one is meant.
+fn on_two_machines() -> (DomainState, Uuid) {
+    let (mut state, id) = task();
+    for name in ["gpu", "vps"] {
+        let env = crate::domain::EnvId::parse(name).expect("id");
+        state.register_environment(&env, name).expect("env");
+    }
+    let path = "tsk-env://gpu/mnt/train";
+    let title = state.get(id).expect("task").title.clone();
+    let scope = TaskScope::Project { path: path.into() };
+    state.edit(id, &title, None, scope, None).expect("move");
+    let vps = crate::domain::EnvId::parse("vps").expect("id");
+    let checkout = state.register_checkout(path, &vps, "/srv/train");
+    checkout.expect("checkout");
+    (state, id)
+}
+
+/// Which machine is asked first: the one that owns the key has no better claim, and neither has
+/// the only one that is still linked.
+#[test]
+fn a_task_that_may_run_on_two_machines_launches_on_neither() {
+    let (path, profiles) = profiles();
+    let gpu = crate::domain::EnvId::parse("gpu").expect("id");
+    let vps = crate::domain::EnvId::parse("vps").expect("id");
+    for (unlinked, reason) in [
+        (
+            vec![],
+            "nothing says whether T1 runs on gpu or vps; tsk edit T1 --env <name> chooses",
+        ),
+        (
+            vec![&gpu],
+            "nothing says whether T1 runs on gpu (not linked) or vps; tsk edit T1 --env <name> \
+             chooses",
+        ),
+        (
+            vec![&gpu, &vps],
+            "nothing says whether T1 runs on gpu (not linked) or vps (not linked); tsk env link \
+             adds one",
+        ),
+    ] {
+        let (mut state, id) = on_two_machines();
+        for env in unlinked {
+            assert!(state.unregister_environment(env));
+        }
+        let mut host = FakeHost {
+            git: true,
+            ..FakeHost::default()
+        };
+        let refused = DispatchError::AmbiguousEnvironment(reason.into());
+        for kind in [HostKind::Herdr, HostKind::Standalone] {
+            let ran = run_with_host(&mut state, id, &profiles, false, kind, &mut host);
+            assert_eq!(ran, Err(refused.clone()));
+            let checked = check_task(&state, id, &profiles, kind);
+            assert_eq!(checked, Err(refused.clone()));
+        }
+        let preview = preview_prompt(&state, id, &profiles, None, &mut host);
+        assert_eq!(preview, Err(refused));
+        assert_eq!((host.creates, host.runs.len()), (0, 0));
+        assert!(state.get(id).expect("task").dispatch.is_none());
+    }
+    // Once something says which, that one is asked.
+    let (mut state, id) = on_two_machines();
+    state.set_task_env(id, Some(vps.clone())).expect("send");
+    let checked = check_task(&state, id, &profiles, HostKind::Herdr);
+    assert_eq!(checked.expect("eligible").env(), Some(&vps));
+    fs::remove_dir_all(path).expect("cleanup");
 }
 
 #[test]
@@ -746,6 +876,7 @@ fn person_assignee_refuses_with_assignee_not_agent_and_never_promotes() {
         );
         assert_eq!(
             start_route(
+                &state,
                 state.get(id).expect("task"),
                 OWNER,
                 HostKind::Herdr,
@@ -1007,6 +1138,10 @@ fn a_batch_runs_repositories_side_by_side_and_each_repository_in_order() {
         .iter()
         .flat_map(|project| (0..3).map(move |step| (project.clone(), step)))
         .collect::<Vec<_>>();
+    let here = |path: &PathBuf| crate::dispatch::batch::Repository {
+        env: None,
+        path: path.clone(),
+    };
     let (active, most) = (AtomicUsize::new(0), AtomicUsize::new(0));
     // Each task waits, up to one shared deadline, for a second one to run beside it: a
     // slow machine still shows the overlap, and a serial run fails within seconds.
@@ -1014,7 +1149,7 @@ fn a_batch_runs_repositories_side_by_side_and_each_repository_in_order() {
     let ran: Mutex<Vec<(PathBuf, usize, std::thread::ThreadId, bool)>> = Mutex::new(Vec::new());
     per_repository(
         items,
-        |(project, _)| project.clone(),
+        |(project, _)| here(project),
         &(),
         |(project, step), _| {
             let now = active.fetch_add(1, Ordering::SeqCst) + 1;
@@ -1066,7 +1201,7 @@ fn a_batch_runs_repositories_side_by_side_and_each_repository_in_order() {
     let seen = Mutex::new(Vec::new());
     per_repository(
         vec![1, 2, 3],
-        |_| repo.clone(),
+        |_| here(&repo),
         &(),
         |item, _| {
             seen.lock()

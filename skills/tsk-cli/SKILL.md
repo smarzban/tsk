@@ -42,6 +42,7 @@ agent). `tsk checks T12 set 1=passed 2=failed` only on a review that is on you.
 5. Never pass `--state-dir` unless asked. Ignore `N1`… notice rows.
 6. A value starting with `-` needs `=`: `--title="-x"`. Before `reply` or `steps` text, put `--`.
 7. `--assignee`: a `config.toml` profile, `me`, or a person. `--base`: an existing branch.
+   `--env`: a linked machine to run on.
    `--due`: `YYYY-MM-DD`. `tsk edit T205 --after T12` holds T205 until T12 is done; it replaces
    the list, so repeat `--after` for more.
 8. Add steps only when the user asks. One call: `tsk add -t "…" --step "…" --after T12 --status ready`.
@@ -76,6 +77,10 @@ Many rows: `--format tsv` (no `--json`), `--limit`, `--offset`. Wait with these 
 | 3 | store error, write indeterminate | `tsk list --all --json`; redo what is missing |
 
 A refusal starts with a stable code (`tsk status: unknown-task: …`): branch on it.
+
+On a linked machine `tsk` works on another machine's board. `relay-refused`: only the board may do
+that (`started`, `watch`, `add`, `edit`); go on without it. `"queued":true`: kept for the board, so
+never repeat it. `primary-unreachable`: tell the user.
 
 ## Dispatch and cleanup
 

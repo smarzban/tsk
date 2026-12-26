@@ -28,6 +28,60 @@ pub(super) struct ScopeDropdownPaint<'a> {
     pub(super) editing: Option<(&'a str, usize)>,
 }
 
+/// One tab of a picker: its label, whether it is the one that shows, and its click target.
+type TabCell = (String, bool, QueueHitTarget);
+
+fn picker_tabs(tabs: PickerTabsPaint) -> Vec<TabCell> {
+    match tabs {
+        PickerTabsPaint::Project {
+            archived_active,
+            archived_count,
+            ..
+        } => vec![
+            (
+                " projects ".to_string(),
+                !archived_active,
+                QueueHitTarget::PickerTab(crate::ui::board::PickerTab::Main),
+            ),
+            (
+                format!(" archived ({archived_count}) "),
+                archived_active,
+                QueueHitTarget::PickerTab(crate::ui::board::PickerTab::Archived),
+            ),
+        ],
+        PickerTabsPaint::Filter { tabs, active } => tabs
+            .iter()
+            .map(|tab| {
+                (
+                    format!(" {} ", tab.word()),
+                    *tab == active,
+                    QueueHitTarget::ListPickerTab(*tab),
+                )
+            })
+            .collect(),
+    }
+}
+
+/// `cells` over as many lines as they need at `width`, each tab whole.
+fn tab_lines(cells: Vec<TabCell>, width: usize) -> Vec<Vec<TabCell>> {
+    let mut lines: Vec<Vec<TabCell>> = Vec::new();
+    let mut used = 0;
+    for cell in cells {
+        let cell_width = display_width(&cell.0);
+        match lines.last_mut() {
+            Some(line) if used + 1 + cell_width <= width => {
+                used += 1 + cell_width;
+                line.push(cell);
+            }
+            _ => {
+                used = cell_width;
+                lines.push(vec![cell]);
+            }
+        }
+    }
+    lines
+}
+
 /// The board's `P` project-scope picker: a centered modal card, not the chip-anchored
 /// dropdown this used to paint. [`paint_page_form_dropdown`] (the task-page form's own
 /// scope control) is a separate, unrelated painter and keeps its chip-anchored panel.
@@ -50,7 +104,6 @@ pub(super) fn paint_scope_dropdown(
     if geo.row_width == 0 || (tabs.is_none() && title_override.is_none() && options.is_empty()) {
         return;
     }
-    let tabs_rows = usize::from(tabs.is_some());
     // Search owns a visible menu even when nothing matches, so its query can be
     // corrected or dismissed. Archived lists also retain their empty-state row.
     let empty_state = options.is_empty();
@@ -63,9 +116,32 @@ pub(super) fn paint_scope_dropdown(
     let capacity = bounds
         .height
         .saturating_sub(modal_chrome_rows(geo.tier, true));
+    // The tabs wrap where the card is too narrow for them, as the card below measures itself.
+    let tabs_width = tabs.map_or(0, |tabs| {
+        let cells = picker_tabs(tabs);
+        cells
+            .iter()
+            .map(|(label, ..)| display_width(label))
+            .sum::<usize>()
+            + cells.len().saturating_sub(1)
+    });
+    let pad: u16 = if geo.tier == Tier::Compact { 0 } else { 1 };
+    let tabs_rows = match tabs {
+        Some(tabs @ PickerTabsPaint::Filter { .. }) => {
+            let width = modal_card_width(geo, bounds, tabs_width.min(u16::MAX as usize) as u16);
+            tab_lines(
+                picker_tabs(tabs),
+                width.saturating_sub(2 + 2 * pad) as usize,
+            )
+            .len()
+        }
+        Some(PickerTabsPaint::Project { .. }) => 1,
+        None => 0,
+    };
     // The tab row and the dim rule under it (AC-37) share the card's content area with
     // the list, so both come off the capacity or the last row is clipped.
-    let list_capacity = (capacity.max(1) as usize).saturating_sub(tabs_rows * 2);
+    let list_capacity =
+        (capacity.max(1) as usize).saturating_sub(tabs_rows + usize::from(tabs.is_some()));
     let max_n = if geo.tier == Tier::Compact {
         list_capacity.max(1)
     } else {
@@ -89,9 +165,7 @@ pub(super) fn paint_scope_dropdown(
     let legend = match (legend, tabs) {
         (Some(legend), _) => legend,
         // Every tabbed filter and view picker takes the same keys, so one legend.
-        (None, Some(PickerTabsPaint::Filter { .. } | PickerTabsPaint::DeskFilter { .. })) => {
-            FILTER_PICKER_FOOTER
-        }
+        (None, Some(PickerTabsPaint::Filter { .. })) => FILTER_PICKER_FOOTER,
         (
             None,
             Some(PickerTabsPaint::Project {
@@ -151,13 +225,8 @@ pub(super) fn paint_scope_dropdown(
                     .map(|option| display_width(option) + 2)
                     .max()
                     .unwrap_or(0)
-                    // A Filter tab row (` threads · @assignees `, or the desk's
-                    // ` threads · projects · @assignees `) is never clipped.
-                    .max(match tabs {
-                        Some(PickerTabsPaint::Filter { .. }) => 22,
-                        Some(PickerTabsPaint::DeskFilter { .. }) => 33,
-                        _ => 0,
-                    })
+                    // A filter's tab row takes one line while the frame has the room.
+                    .max(tabs_width)
                     .min(u16::MAX as usize) as u16
             } else {
                 0
@@ -175,79 +244,39 @@ pub(super) fn paint_scope_dropdown(
     // filter's `threads · projects · @assignees`), active bold, inactive dim.
     if let Some(tabs) = tabs {
         let y = content.y;
-        use crate::ui::board::FilterTab;
-        let filter_tab = |tab: FilterTab, active: bool| {
-            let label = match tab {
-                FilterTab::Threads => " threads ",
-                FilterTab::Projects => " projects ",
-                FilterTab::Assignees => " @assignees ",
-            };
-            (
-                label.to_string(),
-                active,
-                QueueHitTarget::ListPickerTab(tab),
-            )
-        };
-        let cells: Vec<(String, bool, QueueHitTarget)> = match tabs {
-            PickerTabsPaint::Project {
-                archived_active,
-                archived_count,
-                ..
-            } => vec![
-                (
-                    " projects ".to_string(),
-                    !archived_active,
-                    QueueHitTarget::PickerTab(crate::ui::board::PickerTab::Main),
-                ),
-                (
-                    format!(" archived ({archived_count}) "),
-                    archived_active,
-                    QueueHitTarget::PickerTab(crate::ui::board::PickerTab::Archived),
-                ),
-            ],
-            PickerTabsPaint::Filter {
-                second,
-                second_active,
-            } => vec![
-                filter_tab(FilterTab::Threads, !second_active),
-                filter_tab(second, second_active),
-            ],
-            PickerTabsPaint::DeskFilter { active } => [
-                FilterTab::Threads,
-                FilterTab::Projects,
-                FilterTab::Assignees,
-            ]
+        for (line, cells) in tab_lines(picker_tabs(tabs), content.width as usize)
             .into_iter()
-            .map(|tab| filter_tab(tab, tab == active))
-            .collect(),
-        };
-        let mut spans = Vec::new();
-        let mut x = content.x;
-        for (index, (label, active, hit)) in cells.into_iter().enumerate() {
-            if index > 0 {
-                spans.push(Span::styled("·".to_string(), style_dim()));
-                x = x.saturating_add(1);
+            .enumerate()
+        {
+            let y = y.saturating_add(line as u16);
+            let mut spans = Vec::new();
+            let mut x = content.x;
+            for (index, (label, active, hit)) in cells.into_iter().enumerate() {
+                if index > 0 {
+                    spans.push(Span::styled("·".to_string(), style_dim()));
+                    x = x.saturating_add(1);
+                }
+                let width = display_width(&label) as u16;
+                hits.push(hit, Rect::new(x, y, width, 1));
+                x = x.saturating_add(width);
+                spans.push(Span::styled(
+                    label,
+                    if active { style_bold() } else { style_dim() },
+                ));
             }
-            let width = display_width(&label) as u16;
-            hits.push(hit, Rect::new(x, y, width, 1));
-            x = x.saturating_add(width);
-            spans.push(Span::styled(
-                label,
-                if active { style_bold() } else { style_dim() },
-            ));
+            put_line_at(
+                frame,
+                surface,
+                Rect::new(content.x, y, content.width, 1),
+                &Line::from(spans),
+            );
         }
-        put_line_at(
-            frame,
-            surface,
-            Rect::new(content.x, y, content.width, 1),
-            &Line::from(spans),
-        );
     }
     // AC-37: a dim rule row sits directly under the picker's tabs row, like the
     // board's rule under its tabs.
     let rule_rows = usize::from(tabs.is_some());
     if tabs.is_some() {
-        let y = content.y.saturating_add(1);
+        let y = content.y.saturating_add(tabs_rows as u16);
         let rule = "\u{2500}".repeat(content.width as usize);
         put_line_at(
             frame,

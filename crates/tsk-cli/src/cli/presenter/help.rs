@@ -92,11 +92,11 @@ pub(super) fn group(heading: &str, options: &[(&str, &str)]) -> HelpGroup {
 
 /// Usage lines shared by a command's `--help` and its usage errors, so the two never disagree.
 pub(super) const ADD_USAGE: &[&str] = &[
-    "tsk add -t <title> [-n <notes>] [-p <project> | --desk] [--thread <name>] [--assignee <name> | --unassign] [--base <branch> | --clear-base] [--due <date>] [--step <text>]... [--after <task>]... [--status open|ready] [--json] [--compact] [--state-dir <dir>]",
+    "tsk add -t <title> [-n <notes>] [-p <project> | --desk] [--thread <name>] [--assignee <name> | --unassign] [--base <branch> | --clear-base] [--env <name> | --clear-env] [--due <date>] [--step <text>]... [--after <task>]... [--status open|ready] [--json] [--compact] [--state-dir <dir>]",
     "tsk add [--file <path|->] [--state-dir <dir>]",
 ];
 pub(super) const LIST_USAGE: &[&str] = &[
-    "tsk list [-p <project> | --desk | --all] [--thread <name> | --no-thread] [--assignee <name>] [--open | --ready | --on-deck | --done | --deleted | --archived] [--status <list>] [--needs-you | --in-motion] [--on <who>] [-q <words>] [--since <when>] [--group <by>] [--sort <by>] [--limit <n>] [--offset <n>] [--json] [--compact] [--fields <keys>] [--format tsv] [--count | --summary] [--state-dir <dir>]",
+    "tsk list [-p <project> | --desk | --all] [--thread <name> | --no-thread] [--assignee <name>] [--env <name>] [--open | --ready | --on-deck | --done | --deleted | --archived] [--status <list>] [--needs-you | --in-motion] [--on <who>] [-q <words>] [--since <when>] [--group <by>] [--sort <by>] [--limit <n>] [--offset <n>] [--json] [--compact] [--fields <keys>] [--format tsv] [--count | --summary] [--state-dir <dir>]",
     "tsk list <task>... [--json] [--compact] [--include <parts>] [--fields <keys>] [--format tsv] [--state-dir <dir>]",
 ];
 pub(super) const STATUS_USAGE: &[&str] = &[
@@ -108,7 +108,7 @@ pub(super) const STATUS_USAGE: &[&str] = &[
     "tsk status <task> review [--done <text>] [--check <text>]... [--next <text>] [--artifact <url|path>]... [--on <who>]",
 ];
 pub(super) const EDIT_USAGE: &[&str] = &[
-    "tsk edit <task>... [--title <title>] [--notes <notes> | --append-notes <text>] [--assignee <name> | --unassign] [--thread <name> | --clear-thread] [--base <branch> | --clear-base] [--due <date> | --clear-due] [--after <task>]... [--clear-after] [--on <who>] [--json] [--compact] [--state-dir <dir>]",
+    "tsk edit <task>... [--title <title>] [--notes <notes> | --append-notes <text>] [--assignee <name> | --unassign] [--thread <name> | --clear-thread] [--base <branch> | --clear-base] [--env <name> | --clear-env] [--due <date> | --clear-due] [--after <task>]... [--clear-after] [--on <who>] [--json] [--compact] [--state-dir <dir>]",
 ];
 pub(super) const STEPS_USAGE: &[&str] = &[
     "tsk steps <task> add <text> [<place>] [--json] [--compact] [--state-dir <dir>]",
@@ -140,10 +140,23 @@ pub(super) const PROJECT_USAGE: &[&str] = &[
     "tsk project unarchive <name> [--state-dir <dir>]",
     "tsk project title <name> <title> [--state-dir <dir>]",
     "tsk project title <name> --clear [--state-dir <dir>]",
+    "tsk project link <name> --env <env> --path <path> [--state-dir <dir>]",
+    "tsk project add <title> --env <env> --path <path> [--state-dir <dir>]",
+];
+pub(super) const ENV_USAGE: &[&str] = &[
+    "tsk env link <name> --ssh <target> [--tsk <path>] [--host herdr|rex] [--json] [--compact] [--state-dir <dir>]",
+    "tsk env list [--json] [--compact] [--state-dir <dir>]",
+    "tsk env inspect <name> [--json] [--compact] [--state-dir <dir>]",
+    "tsk env unlink <name> [--force] [--json] [--compact] [--state-dir <dir>]",
+    "tsk env import <name> [--json] [--compact] [--state-dir <dir>]",
+    "tsk env sync [<name>] [--json] [--compact] [--state-dir <dir>]",
+    "tsk env hub [--state-dir <dir>]",
+    "tsk env bridge [--state-dir <dir>]",
+    "tsk env serve --stdio [--state-dir <dir>]",
 ];
 pub(super) const TRASH_USAGE: &[&str] = &["tsk trash restore <task> [--state-dir <dir>]"];
 pub(super) const WATCH_USAGE: &[&str] = &[
-    "tsk watch --once [-p <project> | --desk | --all] [--thread <name> | --no-thread] [--assignee <name>] [--open | --ready | --done | --archived] [--status <list>] [--needs-you | --in-motion] [--on <who>] [-q <words>] [--immediate] [--timeout <secs>] [--interval-ms <ms>] [--json] [--compact] [--fields <keys>] [--state-dir <dir>]",
+    "tsk watch --once [-p <project> | --desk | --all] [--thread <name> | --no-thread] [--assignee <name>] [--env <name>] [--open | --ready | --done | --archived] [--status <list>] [--needs-you | --in-motion] [--on <who>] [-q <words>] [--immediate] [--timeout <secs>] [--interval-ms <ms>] [--json] [--compact] [--fields <keys>] [--state-dir <dir>]",
     "tsk watch --once <task>... [--status <list>] [--needs-you | --in-motion] [--on <who>] [-q <words>] [--immediate] [--timeout <secs>] [--interval-ms <ms>] [--json] [--compact] [--fields <keys>] [--state-dir <dir>]",
 ];
 pub(super) const BACKUP_USAGE: &[&str] = &[
@@ -165,6 +178,7 @@ fn list_refusals() -> Vec<String> {
     vec![
         "unknown-task: a task address that is not on the board".into(),
         "unknown-project: a -p name shared by two or more projects".into(),
+        "unknown-environment: an --env name nothing is linked as".into(),
     ]
 }
 
@@ -199,6 +213,7 @@ pub fn top_level_help() -> String {
         "  archive    hide a task from the working views\n",
         "  unarchive  put an archived task back\n",
         "  project    archive or unarchive a project\n",
+        "  env        link another machine to the board\n",
         "  trash      restore a deleted task\n",
         "  backup     back the store up to one or more git repositories\n",
         "  restore    put a backed-up version of the store back\n\n",
@@ -250,6 +265,8 @@ pub fn add_help() -> CliOutput {
                         "dispatch from this existing branch of the project",
                     ),
                     ("--clear-base", "dispatch from the project's default branch"),
+                    ("--env <name>", "run on this linked machine, see tsk env"),
+                    ("--clear-env", "run where the project does"),
                     (
                         "--due <date>",
                         "the day it is due, as YYYY-MM-DD; no time of day",
@@ -310,7 +327,7 @@ pub fn add_help() -> CliOutput {
             "echo '[{\"title\":\"Fix\",\"ref\":\"a\"},{\"title\":\"Ship\",\"after\":[\"@a\"]}]' | tsk add".into(),
         ],
         refusals: vec![
-            "empty-title, invalid-title, unknown-project, project-archived, unknown-base, invalid-due, invalid-after, empty-step-text, invalid-step-text".into(),
+            "empty-title, invalid-title, unknown-project, project-archived, unknown-base, unknown-environment, invalid-due, invalid-after, empty-step-text, invalid-step-text".into(),
             "in a plan item: invalid-item, invalid-ref, invalid-thread, invalid-assignee, invalid-after, invalid-due, empty-step-text, invalid-step-text".into(),
         ],
         exit: exit_line(
@@ -349,6 +366,10 @@ pub fn list_help(_terminal_width: Option<usize>) -> CliOutput {
                     (
                         "--assignee <name>",
                         "only tasks assigned to this agent profile or person; me for yours",
+                    ),
+                    (
+                        "--env <name>",
+                        "only tasks that run on this linked machine, see tsk env",
                     ),
                     ("--open, --ready", "only open, or only ready, tasks"),
                     ("--on-deck", "the same as --ready"),
@@ -441,7 +462,7 @@ pub fn list_help(_terminal_width: Option<usize>) -> CliOutput {
         refusals: list_refusals(),
         exit: exit_line(
             "tasks listed",
-            Some("unknown task, or a -p name matches more than one project"),
+            Some("unknown task or environment, or a -p name matches more than one project"),
             true,
         ),
     })
@@ -566,7 +587,7 @@ pub fn watch_help() -> CliOutput {
                 "Tasks",
                 &[(
                     "scope, filters",
-                    "as tsk list: -p, --desk, --all, --thread, --no-thread, --assignee, --open, --ready, --done, --archived, --status, --needs-you, --in-motion, --on, -q",
+                    "as tsk list: -p, --desk, --all, --thread, --no-thread, --assignee, --env, --open, --ready, --done, --archived, --status, --needs-you, --in-motion, --on, -q",
                 )],
             ),
             group(

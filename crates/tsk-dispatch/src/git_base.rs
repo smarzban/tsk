@@ -1,7 +1,8 @@
 //! Branch-only dispatch bases, resolved in the task repository, never the caller's checkout.
+use serde::{Deserialize, Serialize};
 use std::path::Path;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResolvedBase {
     pub reference: String,
     /// Exact branch namespace, independent of later remote configuration changes.
@@ -21,6 +22,11 @@ pub fn validate_task_base(
     let crate::domain::TaskScope::Project { path } = scope else {
         return Err("base requires a project task".into());
     };
+    if crate::scope::is_remote_project_key(path) {
+        return Err(
+            "the project is only on another machine, so its branches are not known here".into(),
+        );
+    }
     if fresh {
         validate_branch_fresh(Path::new(path), base)
     } else {
@@ -34,6 +40,9 @@ pub fn validate_task_base(
 /// refusal: validation reads whatever refs are on disk.
 pub fn refresh_task_base(scope: &crate::domain::TaskScope, base: &str) {
     if let crate::domain::TaskScope::Project { path } = scope {
+        if crate::scope::is_remote_project_key(path) {
+            return;
+        }
         let _ = refresh_explicit_remote(Path::new(path), base);
     }
 }

@@ -1,7 +1,7 @@
 //! Board model submodule: `task_pickers`.
 
 use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 use uuid::Uuid;
@@ -42,6 +42,7 @@ impl BoardModel {
                 on_target: None,
                 base_target: None,
                 after_target: None,
+                env_target: None,
                 active: None,
                 tabs: None,
             },
@@ -125,13 +126,39 @@ impl BoardModel {
     /// Open on the branches already on disk (bounded local queries, never the network). Unless
     /// origin was fetched inside the fetch window, a background worker fetches and refreshes
     /// the list in place behind a disabled `refreshing…` row.
+    ///
+    /// A linked machine's list is the one it last gave, refreshed the same way.
     pub(in crate::ui::board) fn open_base_picker(
         &mut self,
         ids: Vec<Uuid>,
         current: Option<String>,
-        project: &Path,
+        repository: Repository,
         edit_draft: bool,
     ) {
+        if crate::scope::projects_elsewhere() {
+            self.set_message(crate::linked_branches::BASES_ELSEWHERE);
+            return;
+        }
+        let project = match repository {
+            Repository::Here(project) => project,
+            Repository::There(at) => {
+                let known = self.linked_branches.known(&at);
+                let default = known
+                    .as_ref()
+                    .and_then(|known| known.default.clone())
+                    .unwrap_or_else(|| "default".into());
+                self.open_base_picker_from(
+                    ids,
+                    current,
+                    Repository::There(at),
+                    edit_draft,
+                    default,
+                    |_| false,
+                    |_| known.map(|known| known.names).ok_or_else(String::new),
+                );
+                return;
+            }
+        };
         let project = project
             .canonicalize()
             .unwrap_or_else(|_| project.to_path_buf());
@@ -140,11 +167,11 @@ impl BoardModel {
         self.open_base_picker_from(
             ids,
             current,
-            project,
+            Repository::Here(project.clone()),
             edit_draft,
             default,
-            |project| crate::git_base::fetch_is_fresh(project, "origin"),
-            crate::git_base::list_cached_branches,
+            |_| crate::git_base::fetch_is_fresh(&project, "origin"),
+            |_| crate::git_base::list_cached_branches(&project),
         );
     }
 
@@ -155,11 +182,11 @@ impl BoardModel {
         &mut self,
         ids: Vec<Uuid>,
         current: Option<String>,
-        project: PathBuf,
+        project: Repository,
         edit_draft: bool,
         default: String,
-        is_fresh: impl FnOnce(&Path) -> bool,
-        cached_branches: impl FnOnce(&Path) -> Result<Vec<String>, String>,
+        is_fresh: impl FnOnce(&Repository) -> bool,
+        cached_branches: impl FnOnce(&Repository) -> Result<Vec<String>, String>,
     ) {
         let request = Uuid::new_v4();
         let fresh = is_fresh(&project);
@@ -209,6 +236,7 @@ impl BoardModel {
                     selection_pending: cached.is_err(),
                 }),
                 after_target: None,
+                env_target: None,
                 active: None,
                 tabs: None,
             },
@@ -239,10 +267,19 @@ impl BoardModel {
         let mailbox = Arc::clone(&self.base_picker_results);
         let workers = Arc::clone(&self.base_picker_workers);
         let waker = self.worker_waker.clone();
+        let linked = self.linked_branches.clone();
         std::thread::spawn(move || {
-            let branches = crate::git_base::list_branches_with_warning(&project);
-            let default =
-                crate::git_base::default_branch_name(&project).unwrap_or_else(|| "default".into());
+            let (branches, default) = match &project {
+                Repository::Here(project) => (
+                    crate::git_base::list_branches_with_warning(project),
+                    crate::git_base::default_branch_name(project),
+                ),
+                Repository::There(at) => match linked.list(at) {
+                    Ok(listed) => (Ok((listed.names, listed.warning)), listed.default),
+                    Err(reason) => (Err(reason), None),
+                },
+            };
+            let default = default.unwrap_or_else(|| "default".into());
             if let Ok(mut workers) = workers.lock() {
                 if workers
                     .get(&project)
@@ -382,6 +419,7 @@ impl BoardModel {
                 assignee_target: None,
                 on_target: None,
                 base_target: None,
+                env_target: None,
                 after_target: Some(AfterPickerTarget {
                     ids,
                     edit_draft,
@@ -596,6 +634,7 @@ impl BoardModel {
                 on_target: Some(target),
                 base_target: None,
                 after_target: None,
+                env_target: None,
                 active: None,
                 tabs: None,
             },

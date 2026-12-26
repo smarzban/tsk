@@ -18,11 +18,12 @@ use uuid::Uuid;
 use super::{
     batch::{GitChecks, InspectionBatch, LaunchBatch, ReplyBatch, RepoProbeCache},
     check::EligibleDispatch,
-    claim::{ClaimError, LaunchClaim, LaunchNote, ListedWorktree, StoredTask, WorktreeBy},
+    claim::{self, ClaimError, LaunchClaim, LaunchNote, ListedWorktree, StoredTask, WorktreeBy},
     cleanup::{
         BranchDeletion, CleanupInspection, CleanupJob, CleanupPlanRow, MergeCheck, RemovalBlock,
         RemovalState,
     },
+    exec::ExecutionRouter,
     launcher::{launcher_file_name, launcher_stem},
     pr,
     reply::ReplyJob,
@@ -104,6 +105,11 @@ pub struct SystemDispatchHost {
     probes: Option<RepoProbeCache>,
     /// Tells the board that work this host runs off its event loop landed.
     waker: WorkerWaker,
+    /// The way to the machines this board is linked to.
+    router: ExecutionRouter,
+    /// Works for a linked machine's board: the tasks are not in this machine's store, and tsk
+    /// runs in no terminal.
+    serving: bool,
 }
 
 /// [`SystemDispatchHost::merged`].
@@ -124,6 +130,28 @@ impl SystemDispatchHost {
             delete_on_merge: std::sync::Arc::default(),
             probes: None,
             waker: WorkerWaker::none(),
+            router: ExecutionRouter::default(),
+            serving: false,
+        }
+    }
+
+    /// Reach the machines this board is linked to through `router`.
+    pub fn routing(mut self, router: ExecutionRouter) -> Self {
+        self.router = router;
+        self
+    }
+
+    /// Work for the board of a linked machine.
+    pub fn serving(mut self) -> Self {
+        self.serving = true;
+        self
+    }
+
+    /// A clone for a thread of its own, which may wait for a machine to answer.
+    fn for_worker(&self) -> Self {
+        Self {
+            router: self.router.clone().waiting(),
+            ..self.clone()
         }
     }
 
@@ -137,16 +165,19 @@ impl SystemDispatchHost {
     fn for_batch(&self) -> Self {
         Self {
             probes: Some(RepoProbeCache::default()),
-            ..self.clone()
+            ..self.for_worker()
         }
     }
 
     /// The host of this process: the one [`HostKind::detect`] names, opening Rex dispatch tabs
     /// in the session tsk runs in.
     pub fn detected(state_dir: impl Into<PathBuf>) -> Self {
+        let state_dir = state_dir.into();
+        let router = ExecutionRouter::linked(&state_dir);
         Self::in_state_dir(state_dir)
             .on(HostKind::detect())
             .in_rex(HostKind::rex_here())
+            .routing(router)
     }
 
     /// Open Rex dispatch tabs in the session `here` names. Tests name the stub's.
@@ -215,6 +246,26 @@ impl SystemDispatchHost {
 }
 
 impl DispatchHost for SystemDispatchHost {
+    fn router(&self) -> ExecutionRouter {
+        self.router.clone()
+    }
+
+    fn operation_over(&mut self, operation: Uuid) -> Result<Option<Option<Dispatch>>, String> {
+        claim::operation_over(&self.state_dir, operation)
+    }
+
+    fn end_operation(
+        &mut self,
+        operation: Uuid,
+        launched: Option<&Dispatch>,
+    ) -> Result<(), String> {
+        claim::end_operation(&self.state_dir, operation, launched)
+    }
+
+    fn adopt_launch(&mut self, workspace_id: &str, project: &Path, worktree: &Path) {
+        self.adopt_launch_impl(workspace_id, project, worktree)
+    }
+
     fn is_git_repo(&mut self, project: &Path) -> Result<bool, String> {
         self.is_git_repo_impl(project)
     }
@@ -228,6 +279,10 @@ impl DispatchHost for SystemDispatchHost {
 
     fn stored_task(&mut self, task: Uuid) -> Result<StoredTask, String> {
         use crate::store::{StoreError, TaskStore};
+        // A store here is from before the machine was linked, and holds none of the board's.
+        if self.serving {
+            return Ok(StoredTask::NoStore);
+        }
         match TaskStore::new(&self.state_dir).load() {
             Ok(state) if !state.was_saved() => Ok(StoredTask::NoStore),
             Ok(state) => Ok(match state.get(task) {
@@ -245,6 +300,10 @@ impl DispatchHost for SystemDispatchHost {
         by: WorktreeBy<'_>,
     ) -> Result<Option<ListedWorktree>, String> {
         git::find_listed_worktree(project, by)
+    }
+
+    fn confirm_dispatch(&mut self, project: &Path, record: &Dispatch) -> Result<(), String> {
+        self.confirm_dispatch_impl(project, record)
     }
 
     fn launched_session(&mut self, note: &LaunchNote) -> Result<Option<String>, String> {
@@ -414,8 +473,8 @@ impl DispatchHost for SystemDispatchHost {
         self.pause_impl(duration)
     }
 
-    fn begin_pr_probe(&mut self, project: &Path, branch: &str) -> PrProbe {
-        self.begin_pr_probe_impl(project, branch)
+    fn begin_pr_probe(&mut self, project: &Path, record: &Dispatch) -> PrProbe {
+        self.begin_pr_probe_impl(project, record)
     }
 
     fn begin_merges(&mut self, job: pr::MergeJob, rows: Vec<MergeRow>, method: MergeMethod) {

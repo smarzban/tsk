@@ -249,7 +249,9 @@ pub fn dispatch_help() -> CliOutput {
             "unknown-task, soft-deleted-task, done-task, archived-task".into(),
             "no-assignee, assignee-not-agent, unknown-agent, agent-config".into(),
             "already-dispatched, other-host, no-host, needs-git-project".into(),
+            "other-environment, ambiguous-environment".into(),
             "unknown-base, no-default-base, host-failed, unsafe-state-dir".into(),
+            "on a linked machine: unreachable, not-linked, not-allowed".into(),
             "Windows: unsupported-platform".into(),
         ],
         exit: format!(
@@ -414,7 +416,7 @@ pub fn status_help() -> CliOutput {
             "unknown-task, soft-deleted-task, text-too-long, invalid-blocker".into(),
             "--artifact: invalid-artifact, artifact-too-long".into(),
             "several tasks, or --reply: would-dispatch; --reply: not-blocked, empty-reply".into(),
-            "started: after-not-done, agent-gone, other-host, needs-git-project, unknown-agent, agent-config, unknown-base, no-default-base, host-failed, unsafe-state-dir, and on Windows unsupported-platform".into(),
+            "started: after-not-done, agent-gone, other-host, other-environment, ambiguous-environment, needs-git-project, unknown-agent, agent-config, unknown-base, no-default-base, host-failed, unsafe-state-dir, on a linked machine no-host, unreachable, not-linked and not-allowed, and on Windows unsupported-platform".into(),
             "done --clean: the clean codes except not-dispatched and already-cleaned".into(),
             "done --merge: the --clean codes, not-dispatched, already-cleaned, gh-unavailable, no-pr, pr-not-open, pr-base-mismatch, merge-failed, merge-config".into(),
         ],
@@ -476,13 +478,13 @@ pub fn reply_help() -> CliOutput {
 pub fn edit_help() -> CliOutput {
     help(HelpDoc {
         usage: lines(EDIT_USAGE),
-        purpose: "Change a task's title, notes, assignee, thread, dispatch base, due date, the tasks it runs after, or who its open block or review waits on. Scope stays as it is.".into(),
+        purpose: "Change a task's title, notes, assignee, thread, dispatch base, environment, due date, the tasks it runs after, or who its open block or review waits on. Scope stays as it is.".into(),
         groups: vec![
             group(
                 "Arguments",
                 &[(
                     "<task>...",
-                    "a task number or UUID; several take --assignee, --unassign, --base, --clear-base, --after, --clear-after, and --on, as one set",
+                    "a task number or UUID; several take --assignee, --unassign, --base, --clear-base, --env, --clear-env, --after, --clear-after, and --on, as one set",
                 )],
             ),
             group(
@@ -512,6 +514,8 @@ pub fn edit_help() -> CliOutput {
                         "--clear-base",
                         "dispatch from the project's default branch",
                     ),
+                    ("--env <name>", "run on this linked machine, see tsk env"),
+                    ("--clear-env", "run where the project does"),
                     (
                         "--due <date>",
                         "set the day it is due, as YYYY-MM-DD; no time of day",
@@ -550,7 +554,8 @@ pub fn edit_help() -> CliOutput {
             "tsk edit T12 --on coordinator".into(),
         ],
         refusals: vec![
-            "unknown-task, soft-deleted-task, empty-title, invalid-title, unknown-base, invalid-due".into(),
+            "unknown-task, soft-deleted-task, empty-title, invalid-title, unknown-base, unknown-environment, invalid-due".into(),
+            "active-dispatch: the task's dispatch is not cleaned up, so where it runs stays".into(),
             "--on: not-blocked (nothing open to change), invalid-blocker, text-too-long".into(),
             "invalid-after: the task itself, one not on the board, or one already done".into(),
             "after-loop: the link would close a loop".into(),

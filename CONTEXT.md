@@ -6,14 +6,14 @@ this file names things.
 ## CLI contract
 
 - **data command**: a verb that reads or writes the board: `add`, `list`, `status`, `edit`,
-  `steps`, `reply`, `dispatch`, `clean`, `archive`, `unarchive`, `project`, `trash`,
+  `steps`, `reply`, `dispatch`, `clean`, `archive`, `unarchive`, `project`, `env`, `trash`,
   `backup`, `restore`. Takes `--state-dir` and follows the exit contract.
 - **add command**: `tsk add`, which creates tasks without opening a TUI.
 - **list command**: `tsk list`, which prints tasks without changing them.
 - **status command**: `tsk status`, which sets a task's human status. `start` is an alias
   for `started`.
 - **edit command**: `tsk edit`, which changes a task's title, notes, assignee, thread, base,
-  due date, or `after` list. It never changes scope.
+  environment, due date, or `after` list. It never changes scope.
 - **bulk add**: one `add` of many items. It reports each item and makes one durable write
   of the successes.
 - **invocation default**: the scope `add` uses when no project or `--desk` is given: the
@@ -64,6 +64,8 @@ this file names things.
 - **unthreaded**: carrying no thread. Unthreaded tasks stay in the project's flat board.
 - **base token**: the `!b branch` capture directive, sibling of `!p` / `!t` / `!a`. Sets
   the task's dispatch base branch. Stripped from the saved title.
+- **environment token**: the `!e name` capture directive, sibling of `!b`; bare `!e` leaves it to the
+  project. Names a linked environment. Stripped from the saved title.
 - **after token**: the `!w T12` capture directive ("wait for"), sibling of `!p` / `!t` /
   `!a` / `!b`. Adds a prerequisite by task number (`!w 12` works too). Repeatable.
   Stripped from the saved title.
@@ -82,7 +84,28 @@ this file names things.
   Checks never become steps.
 - **artifact**: a reference attached to a task: an http(s) URL or an absolute file path, with an
   optional label, who attached it, and the review round it came with (0 for none). tsk stores
-  the reference only. A target appears at most once per task.
+  the reference only. A URL appears at most once per task, a path once per environment.
+- **environment**: a machine with its own tsk, known to the board by a stable id. A task,
+  dispatch, or file artifact that names none belongs to the board's own machine.
+- **checkout**: where a project is on one other environment: an absolute path there.
+- **shared project**: a project of the board's own machine with a checkout on another. Its tasks run
+  on the board's machine unless they name an environment.
+- **remote-only project**: a project that is on other environments and not on the board's machine.
+- **target environment**: where a task's next launch goes: the one it names, else its project's.
+  Ambiguous when the project is on several others and nothing says which. A live dispatch pins it.
+- **linked machine**: an environment as seen from itself: its `primary.json` names the board its
+  tasks are on, and `tsk` there works on that board.
+- **relay**: running a command given on a linked machine on the board, over the link a hub holds.
+- **mirror**: a linked machine's copy of the tasks that run on it and what they wait on, read
+  while the board is out of reach. Each has a **revision**, the order the board made them in.
+- **outbox**: the changes made on a linked machine that the board has not confirmed, in order.
+- **master**: the machine that has the board, as seen from one that only shows it. A linked
+  machine reaches it over the link its hub holds, any other over ssh with `[master]`.
+- **hub**, **bridge**: `tsk env hub` and `tsk env bridge`, one program under two names. It runs on
+  the master and holds a link to every environment. Bridge is the name for a master that comes and
+  goes, like a laptop.
+- **launch request**: one dispatch the board asks of a linked machine, under an operation id that
+  both sides keep until the board has the record. It launches once, even when its answer is lost.
 - **feedback**: a reply in a review round. A send-back sends the unsent feedback and the
   failed checks to the running agent.
 - **paper trail**: a task's history, newest first: who did what and when, including its

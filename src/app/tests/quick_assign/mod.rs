@@ -1,6 +1,7 @@
 mod after_picker;
 mod assign_picker;
 mod bulk_dispatch;
+mod environments;
 mod launch_cursor;
 mod replies;
 mod review;
@@ -168,6 +169,8 @@ pub(super) struct FakeHost {
             crate::dispatch::InspectionBatch,
         )>,
     >,
+    /// When set, only the first of several replies is sent at once. The others wait here.
+    pub(super) held_replies: Option<Vec<(dispatch::ReplyBatch, dispatch::ReplyJob)>>,
 }
 
 impl FakeHost {
@@ -187,6 +190,17 @@ impl FakeHost {
 }
 
 impl DispatchHost for FakeHost {
+    fn begin_replies(&mut self, jobs: Vec<dispatch::ReplyJob>) -> dispatch::ReplyBatch {
+        let batch = dispatch::ReplyBatch::new(jobs.len());
+        for (index, job) in jobs.into_iter().enumerate() {
+            match &mut self.held_replies {
+                Some(held) if index > 0 => held.push((batch.clone(), job)),
+                _ => batch.land(dispatch::run_reply_job(&job, self)),
+            }
+        }
+        batch
+    }
+
     fn claim_launch(
         &mut self,
         task: uuid::Uuid,
@@ -414,6 +428,7 @@ pub(super) fn fake_host(temp: &Temp) -> FakeHost {
         anchors: Default::default(),
         renames: Vec::new(),
         held_inspections: None,
+        held_replies: None,
     }
 }
 
@@ -506,6 +521,8 @@ pub(super) fn dispatched_in(
                 session: workspace.into(),
                 at: std::time::SystemTime::now(),
                 cleaned: false,
+                env: None,
+                operation_id: None,
             },
         )
         .expect("record earlier launch");

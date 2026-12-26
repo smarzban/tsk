@@ -899,6 +899,7 @@ pub fn map_board_mouse(
         | BoardInputMode::EditScope
         | BoardInputMode::EditAssignee
         | BoardInputMode::SelectBase
+        | BoardInputMode::SelectEnv
         | BoardInputMode::SelectAfter => match hit_at(hits, pos) {
             Some(QueueHitTarget::FormTitle) => {
                 Some(BoardIntent::FocusFormField(CaptureField::Title))
@@ -912,6 +913,7 @@ pub fn map_board_mouse(
             Some(QueueHitTarget::FormAssignee) => {
                 Some(BoardIntent::OpenFormDropdown(CaptureField::Assignee))
             }
+            Some(QueueHitTarget::FormEnv) => Some(BoardIntent::OpenEnvPicker),
             Some(QueueHitTarget::FormBase) => Some(BoardIntent::OpenBasePicker),
             Some(QueueHitTarget::FormAfter) => Some(BoardIntent::OpenAfterPicker),
             Some(QueueHitTarget::FormThread) => {
@@ -963,6 +965,7 @@ pub fn map_board_mouse(
             Some(QueueHitTarget::FormAssignee) => {
                 Some(BoardIntent::OpenFormDropdown(CaptureField::Assignee))
             }
+            Some(QueueHitTarget::FormEnv) => Some(BoardIntent::OpenEnvPicker),
             Some(QueueHitTarget::FormBase) => Some(BoardIntent::OpenBasePicker),
             Some(QueueHitTarget::FormAfter) => Some(BoardIntent::OpenAfterPicker),
             Some(QueueHitTarget::Step(index)) if model.task_editing() => {
@@ -992,6 +995,7 @@ pub fn map_board_mouse(
             Some(QueueHitTarget::FormAssignee) if model.task_editing() => {
                 Some(BoardIntent::OpenFormDropdown(CaptureField::Assignee))
             }
+            Some(QueueHitTarget::FormEnv) => Some(BoardIntent::OpenEnvPicker),
             Some(QueueHitTarget::FormBase) => Some(BoardIntent::OpenBasePicker),
             Some(QueueHitTarget::FormAfter) => Some(BoardIntent::OpenAfterPicker),
             Some(QueueHitTarget::FooterBefore(number)) => Some(BoardIntent::OpenBeforeTask(number)),
@@ -1036,6 +1040,7 @@ pub fn map_board_mouse(
             Some(QueueHitTarget::FormAssignee) => {
                 Some(BoardIntent::OpenFormDropdown(CaptureField::Assignee))
             }
+            Some(QueueHitTarget::FormEnv) => Some(BoardIntent::OpenEnvPicker),
             Some(QueueHitTarget::FormBase) => Some(BoardIntent::OpenBasePicker),
             Some(QueueHitTarget::FormAfter) => Some(BoardIntent::OpenAfterPicker),
             Some(QueueHitTarget::Step(index)) => Some(BoardIntent::SelectStep(index)),

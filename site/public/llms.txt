@@ -15,15 +15,14 @@ The human works the board in a TUI; agents read and write the same tasks with th
 - Status: `open` (inbox), `ready` (picked), `started`, `blocked`, `review`, `done`. The human owns status; checking every step never completes a task.
 - Desk and project: a project is a Git repository root, named by its folder or by a title (`tsk project title`). `-p` takes the title or the folder name. The desk holds tasks with no project.
 - Thread: a label that groups related work, within a project or across several. `tsk add --thread`, `tsk edit --thread` and `--clear-thread` set it.
-- Task number: `T12`, `12`, and the task's UUID address the same task.
-- Notice: `N` rows on the desk (starter tasks, What's new) are for the human only. `tsk list` never shows them.
+- Task number: `T12`, `12`, and the task's UUID address the same task. A notice, an `N` row on the desk (starter tasks, What's new), is for the human only. `tsk list` never shows them.
 - Agent profile: an `[agent.<name>]` table in `config.toml` holding the command that launches an agent.
 - Assignee: an agent profile, the human (`you`), or a named person. Only an agent assignee dispatches.
 - Dispatch: in Herdr or Rex, starting an agent-assigned project task launches it in a new Git worktree and Herdr workspace or Rex tab from its base branch. Worktrees live in `~/.tsk/worktrees/<repo>/` unless `[project."<path>"]` or `[dispatch]` `worktrees` moves them; `prompt` and `prompt_append` layer across `[dispatch]`, project, and profile. A Rex tab moved to another session stays the agent's tab.
 - Block: a task waiting on an answer, with why, what it needs, and options to choose from. Replies answer it; unblocking sends them to the running dispatched agent, also after a Herdr restart resumes it. `tsk edit T12 --on <who>` changes who an open block or review waits on.
 - Review: work handed back with what was done and checks to verify. The human marks the checks, then approves or sends it back with feedback. Artifacts are URLs or absolute file paths kept with a task; the human opens them from the task page, and tsk never fetches or copies them.
-- After: a task waits until the tasks it runs after are done. The last done starts it if it is ready.
-- Due: an optional `YYYY-MM-DD` day with no time. Set with `tsk add --due`, `tsk edit --due`, `--clear-due`, the Due field, or quick-add `!d 2026-11-30`; sort with `tsk list --sort due --json`.
+- After and due: a task waits until the tasks it runs after are done. The last done starts it if it is ready. A due day is an optional `YYYY-MM-DD` day with no time. Set with `tsk add --due`, `tsk edit --due`, `--clear-due`, the Due field, or quick-add `!d 2026-11-30`; sort with `tsk list --sort due --json`.
+- Environment: another machine with its own tsk, linked to one board over ssh with `tsk env link devbox --ssh sam@devbox`. The tasks live on the master; a machine that shows its board keeps a copy to read offline. `tsk env hub` or `tsk env bridge` on the master keeps the links open. `tsk project link` and `tsk project add --env` say where projects are; `--env`, `--clear-env`, the board's `e`, and quick-add `!e devbox` choose where a task runs, and its agent launches there. `[master]` in `config.toml` opens another machine's board over ssh. Details: https://www.gettsk.sh/docs/environments.md
 - Paper trail: who changed what on a task, newest first.
 
 ## For agents
@@ -34,7 +33,7 @@ The human works the board in a TUI; agents read and write the same tasks with th
 - When your work is finished, hand it back: `tsk status T12 review --done "…" --check "…"`. Set `done` only when the user says so.
 - When you need the human: `tsk status T12 blocked --why "…" --option "…"`, then stop. `tsk reply T12 "…"` answers a block or adds review feedback.
 - `tsk dispatch T12` launches an assigned project task's agent in Herdr or Rex. After a launch that stopped halfway, the same command picks it up. `tsk dispatch T12 --show-prompt` prints the prompt it would send. `tsk clean T12` removes its worktree and merged branch, and closes its Herdr workspace or Rex tab; never clean the worktree you run in.
-- Inside a dispatched agent, `TSK_AGENT` names the profile as the author of each change.
+- On a linked machine `tsk` works on the master's board: `list`, `status` with `blocked` or `review`, `steps check`, `uncheck`, and `toggle`, `checks set`, `artifacts add`, and `reply`. Other board commands refuse with `relay-refused`; `tsk guide` and `tsk help` still work. While the board is out of reach, those changes are kept (`"queued":true`) and applied once later; do not repeat them. Offline work needs a copy of the board on the machine, sent by a hub, a bridge, or `tsk env sync`: without one, commands refuse with `primary-unreachable`; with one, a missing task refuses with `unknown-task` and other verb refusals still apply. Inside a dispatched agent, `TSK_AGENT` names the profile as the author of each change.
 - Guide: https://www.gettsk.sh/docs/agents.md
 - Coordinating other agents (task delegation, review gate, live tests): https://www.gettsk.sh/docs/coordinator.md
 
@@ -48,6 +47,7 @@ The human works the board in a TUI; agents read and write the same tasks with th
 - Capture: https://www.gettsk.sh/docs/capture.md
 - Task page: https://www.gettsk.sh/docs/task-page.md
 - Steps: https://www.gettsk.sh/docs/steps.md
+- Environments: https://www.gettsk.sh/docs/environments.md
 - tsk for agents: https://www.gettsk.sh/docs/agents.md
 - Coordinator skill: https://www.gettsk.sh/docs/coordinator.md
 - CLI: https://www.gettsk.sh/docs/cli.md

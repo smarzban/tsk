@@ -45,6 +45,7 @@ Docs pages live in `site/src/content/docs/docs/`.
 | CLI verbs, exit codes, error codes | `cli.md`, code in `crates/tsk-cli/src/cli/` |
 | Terms | `CONTEXT.md` |
 | Storage, env vars, update check, `config.toml` profiles, backups | `storage.md` |
+| Linked machines: setups, relay, offline work, the board elsewhere | `environments.md`, code in `crates/tsk-cli/src/cli/env/` |
 | Assignee, dispatch, cleanup | `dispatch.md`, code in `crates/tsk-dispatch/src/dispatch/` |
 | Install, Homebrew, `tsk setup herdr` | `install.md` |
 | Packaging, release steps, installer contracts | `packaging/README.md` |
@@ -57,24 +58,27 @@ same PR, never leave them apart.
 
 ### Where things live
 
-Non-virtual 6-crate Cargo workspace (`default-members = [".", "crates/*"]`):
-`tsk-domain <- tsk-store <- tsk-dispatch <- {tsk-cli, tsk-tui-ui} <- tsk-tui` (root).
-`tsk-cli` has zero `ratatui*` or `crossterm` dependency (normal or dev). Root `src/lib.rs`
+Non-virtual 7-crate Cargo workspace (`default-members = [".", "crates/*"]`):
+`tsk-domain <- tsk-store <- tsk-dispatch <- {tsk-cli, tsk-tui-ui} <- tsk-tui` (root), and
+`tsk-domain <- tsk-transport <- {tsk-dispatch, tsk-cli}`. `tsk-cli`, `tsk-dispatch` and
+`tsk-transport` have zero `ratatui*` or `crossterm` dependency (normal or dev), and no crate has
+an async runtime. Root `src/lib.rs`
 re-exports every member module so root `tests/` integration suites keep their import paths.
 Do not add `crates/*/tests/` directories (`tests/cli_discovery.rs` keeps root targets bounded).
 
 | Path | What |
 | --- | --- |
 | `src/main.rs`, `src/lib.rs` | `tsk` binary entry (enables background backups & release checks); facade re-exports |
-| `src/app/` | application orchestration split by concern: `bootstrap`, `cleanup/`, `dispatch_flow/`, `orchestrator`, `persistence`, `routing/`, `runtime`, `selection_drag`, `session` (board loop), `terminal` |
+| `src/app/` | application orchestration split by concern: `backend/` (where a session's board is), `bootstrap`, `cleanup/`, `dispatch_flow/`, `orchestrator`, `persistence`, `routing/`, `runtime`, `selection_drag`, `session` (board loop), `terminal` |
 | `src/board_pane.rs` | board pane lookup, and the installed plugin's launchers (`tsk --open-board`, `tsk --open-capture`) |
 | `src/open.rs` | the shell-free system opener for artifacts, behind the `Opener` seam in `SessionEnv` so tests never launch a browser |
 | `src/guides.rs`, `src/announcements.rs`, `src/announcements/catalog.toml` | seeded notice tasks (kept in root so only full board open seeds them, and `parity-pty-smoke.py` reads them directly) |
-| `crates/tsk-domain/src/` | pure core: `domain/` (`after`, `artifact`, `block`, `due`, `events`, `index`, `task`, `thread`, `time_serde`, `undo`), `scope`, `context`, `text` (escaping, width, base64), `wrap` (the one wrap engine), `age`, `activity`, `queue` |
-| `crates/tsk-store/src/` | `store` (`tsk.json` format, migrations, trash), `fsperm`, `process`, `delivery`, `backup/`, `agents` (`config.toml` profiles), `update` (release check), `net` (shared HTTPS/PowerShell helpers), `worker_hub` |
-| `crates/tsk-dispatch/src/` | `dispatch.rs` + `dispatch/` (host seam, `claim`, launch, `record`, launcher, naming, cleanup, `pr`, `review`, `rex`, `batch`, `released`, `reply`, `route`, `system/`), `git_base` |
-| `crates/tsk-cli/src/` | `cli/` (headless verbs, `parser`, `router`, `presenter/`), `setup.rs` + `setup/` (`tsk setup herdr`, `tsk setup rex`, `rex.lua`), `setup_agent/` (skill install for `tsk-cli` and `tsk-coordinator`) |
-| `crates/tsk-tui-ui/src/` | `ui/` (`input/`, `mouse`, `render/`, `edit` re-exporting `tsk_domain::wrap`, `markdown`, `tier`, `board/` with `model/`, `apply/`, `draw/`, cards, commands, selector), `capture`, `save_recovery` |
+| `crates/tsk-domain/src/` | pure core: `domain/` (`after`, `artifact`, `block`, `due`, `env`, `events`, `import`, `index`, `task`, `thread`, `time_serde`, `undo`), `scope`, `context`, `text` (escaping, width, base64), `wrap` (the one wrap engine), `age`, `activity`, `queue` |
+| `crates/tsk-store/src/` | `store` (`tsk.json` format, migrations, trash), `fsperm`, `process`, `delivery`, `backup/`, `agents` (`config.toml` profiles), `environments` (`[env.<name>]` edits, `primary.json`), `spool` (a linked machine's `mirror.json` and `outbox.jsonl`), `update` (release check), `net` (shared HTTPS/PowerShell helpers), `worker_hub` |
+| `crates/tsk-transport/src/` | the link to tsk on another machine: `frame` (JSON lines), `message` (hello, requests), `connection` (both ways at once), `child`, `ssh` (the one command line) |
+| `crates/tsk-dispatch/src/` | `dispatch.rs` + `dispatch/` (host seam, `claim`, launch, `record`, launcher, naming, cleanup, `pr`, `review`, `rex`, `batch`, `released`, `reply`, `route`, `system/`, `exec/` for the machine an operation runs on), `git_base` |
+| `crates/tsk-cli/src/` | `cli/` (headless verbs, `context` for who runs one and where, `env/` for other machines with `env/relay/` for commands given on them and `env/remote_board/` for the board shown on them, `parser`, `router`, `presenter/`), `setup.rs` + `setup/` (`tsk setup herdr`, `tsk setup rex`, `rex.lua`), `setup_agent/` (skill install for `tsk-cli` and `tsk-coordinator`) |
+| `crates/tsk-tui-ui/src/` | `ui/` (`input/`, `mouse`, `render/`, `edit` re-exporting `tsk_domain::wrap`, `markdown`, `tier`, `board/` with `model/`, `apply/`, `draw/`, cards, commands, selector), `capture`, `linked_branches` (branches of linked machines), `save_recovery` |
 | `scripts/open-board.sh`, `scripts/open-capture.sh`, `scripts/*.ps1` | Herdr launchers for a source checkout's `herdr plugin link .`; `tsk setup herdr` registers the native flags instead |
 | `scripts/release.py`, `.github/workflows/release.yml`, `packaging/` | native packaging |
 | `site/` | landing page + Starlight docs (Astro), shell and PowerShell installers, `llms.txt`, `board-demo.js` |
@@ -292,8 +296,8 @@ pages link to it instead of repeating it.
 
 - Keys: `ctrl+d`, `alt+←`, `shift+M`, `Enter`, `Esc`, `Tab`, `Space` (lowercase
   modifiers, named keys capitalised).
-- One name per thing: desk, project, thread, assignee, agent profile, dispatch, worktree,
-  workspace, block, review, check, round, paper trail, Projects view.
+- One name per thing: desk, project, thread, assignee, agent profile, environment, master, linked
+  machine, dispatch, worktree, workspace, block, review, check, round, paper trail, Projects view.
 
 ### Per surface
 
@@ -339,6 +343,86 @@ migration or design work they imply. What the behaviour *is* lives in the docs
 - The projectless scope displays as `desk` but serializes as `global` and is
   `TaskScope::Global` internally. Do not rename either without a store migration.
 - Existing task scopes never move when scope resolution rules change.
+- A project that is only on another machine has a `tsk-env://<env-id>/<path>` key. `scope.rs`
+  compares it as text and never asks the local disk: the same path here is another directory.
+- `env` is absent for the board's own machine, so a one-machine store carries no environment
+  key. Reading the environment id (`backup::known_env_id`) never creates one; only a backup and
+  the `tsk env` verbs that connect or serve do.
+- `ssh` gets one fixed command line (`tsk_transport::ssh_command`): the destination after `--`,
+  and a checked, quoted path of `tsk`. Task text and every other value travel in messages.
+- A connection sends and serves nothing before the other side's hello passed the version and
+  machine-id check. An unlinked machine's id stays on its tasks and checkouts: clearing it
+  would run them here.
+- Only a connection's writer thread touches its stream, and a request keeps its place until the
+  writer takes the answer: a peer that stops reading then costs a bounded queue and loses the
+  connection, and never blocks a caller past its timeout.
+- A link is in three places: the store, `[env.<name>]`, and the other machine's `primary.json`.
+  Whatever writes one of them does it in `Board::while_links_hold`, on a board read again there:
+  a copy from before the connection may be minutes old. Connect before taking that lock.
+- `primary.json` names its link by a UUID, and only the end of that very link removes it. A late
+  unlink must not free a machine that was linked again.
+- A verb reads who runs it, from where and on which board from its `InvocationContext`, never
+  from the process. A command from a linked machine runs with one of its own.
+- `env/relay/gate.rs` lists what a linked machine may ask of the board and refuses the rest. It
+  is asked inside `run_in` for every context with an `env_id`, on what the verb's own parser
+  read. A verb or flag added to the CLI stays refused until it is listed: whoever controls that
+  machine must not get to run anything, or prompt an agent, on the board's.
+- A relayed change is never recorded as the owner's (`relayed_actor`): their replies are delivered
+  to agents as theirs.
+- A linked machine writes a change to `outbox.jsonl` before it sends it, and sends its oldest
+  first (`with_send_lock`). The board counts it (`EnvRecord.link` and `applied_seq`) in the save
+  that applies it, refusals too. That pair is what makes a change apply once when its answer is
+  lost: never send past an unanswered change, never count in a save of its own.
+- Whoever made a queued change was told that it is queued. What the board then refuses is said
+  by whichever command or sync sends it, and is never dropped in silence.
+- A repeated change is not a refused one: nobody knows how it ended. It stays in the outbox until
+  a copy that counts it arrives.
+- A queued change carries what it found (`spool::Seen`): the status under a hand-back, the round
+  and check texts under `checks set`. The board and the copy both compare it on replay, and never
+  for a change sent as it is given, where the copy may lag behind the board.
+- A command is for the link it read before it waited for the send lock. After a relink the same
+  number is another board's task.
+- Outbox numbers only grow, also when a link is replaced: the board starts a new link's count at
+  zero, and a link that could not be made is taken back to the one before. A marker put back
+  carries the count (`Drained`), because the outbox goes with the marker.
+- A link ends on the linked machine first, under its spool lock, and only when nothing waits past
+  what the board took (`outbox-not-drained`, then `settle` asks again). The other way round, a
+  change made in between belongs to a link the board has forgotten.
+- Copies are ordered by a number given under the same lock as the read of the store
+  (`spool::number_copy`), never by `applied_seq`: that one does not move for the board's own edits.
+- The way to a server (`relay.sock`, `relay.json`) is put there and taken away under `relay.lock`,
+  or one that ends removes its successor's.
+- With `primary.json` or `TSK_ENDPOINT` present, no command opens a store on this machine
+  (`relay::client::endpoint`). The copy of the board is worked on in memory only.
+- A board session reaches its tasks through `BoardBackend` (`src/app/backend/`). Whatever runs
+  something for a task takes `local_store()`, a `TaskStore`, so a board shown on another machine
+  cannot start it. Such a session has no terminal host, router or background work either.
+- Who asks for the board is settled by the way the request came, never by what it says:
+  `BoardSide` serves a linked machine, and `env serve` the user who logged in, only on a machine
+  without `primary.json`.
+- `env/remote_board/policy.rs` judges every change a linked machine sends against the store, under
+  the lock of the save that takes it (`TaskStore::make_and_save`), never on an earlier read. It
+  names every field of `Task`, so a new one has to be decided on there: nothing from there may
+  change a dispatch record, an environment, an artifact or the owner's words, nor write a task
+  whose agent launches by itself once the ones before it are done. An owner's reply stays with the
+  record it answers, and an undo entry is judged by every task it could bring back, whichever
+  of the entries above it turn out stale.
+- A project title, an archived project and a hidden name have no revision. They are taken only on
+  the store version they were made on (`Save.on`), which a retry keeps. It names the file, for a
+  change that was taken back, and their content, for two saves within one tick of the clock.
+- The version of a served board names its store and its settings (`config.toml`), and is read before
+  the document. Read after it, a save in between would never show there.
+- An open board stays with the machine it was opened on (`Master::Linked`), also when this one is
+  linked to another board: what was written for the first is none of the second's.
+- A board on another machine takes no change while its master is away, and never writes a
+  `tsk.json`. What it shows then is a copy (`mirror.json`, `board-copy.json`).
+- Paths of a board on another machine are text (`scope::with_projects_elsewhere`): the same path
+  on this disk is another directory. This machine's own project is found by its environment id.
+- How a link is doing is never in a store. A hub or bridge says what it is connected to in
+  `env-hub-status.json`, which counts only while `env-hub.lock` is held: a killed one leaves its
+  file. What failed in a session is in that session's memory only.
+- One `tsk env hub` or `bridge` holds the links of a board (`env-hub.lock`). Two would take each
+  other's place on every machine.
 - Archive is a flag, never a move: archived tasks and projects stay in `tsk.json`.
 - A save drops a local task the disk no longer has only when it is unchanged here and was
   numbered there (`drop_tasks_trashed_elsewhere`): another process moved it to trash. Unsaved
@@ -453,8 +537,10 @@ migration or design work they imply. What the behaviour *is* lives in the docs
   - uncertainty (the host cannot answer, outside Herdr or Rex) never launches;
   - a gone agent asks (board) or refuses `agent-gone` (CLI).
 
-  Outside Herdr or Rex (neither `HERDR_ENV=1` nor a non-empty `REX_BLOCK` or `REX_SESSION`) `tsk dispatch`
-  refuses; a start there, or on a desk task, is plain and says why (`dispatch::launch_unavailable`).
+  Outside Herdr or Rex (neither `HERDR_ENV=1` nor a non-empty `REX_BLOCK` or `REX_SESSION`),
+  local `tsk dispatch` refuses and a local start, or a desk task, is plain and says why
+  (`dispatch::launch_unavailable`); a task targeting a linked machine still dispatches through
+  that machine's terminal host.
 - A Rex record keeps the session its tab opened in, never rewritten on a read (launcher and
   removal-mark files key on it). Every recorded-tab lookup goes through `rex::locate_window`,
   which follows a moved tab by window id; only a readable "no session holds it" reads as gone.
@@ -506,9 +592,48 @@ migration or design work they imply. What the behaviour *is* lives in the docs
   which beats `git -C`: without them tsk acts on the hook's repository.
 - Every herdr and git call that a dispatch, reply, or cleanup makes goes through the
   `DispatchHost` seam so tests use a fake host. The CLI and the board call `git_base` directly
-  to list branches and check a task's base.
+  to list branches and check a task's base, for a repository on this machine only.
   Changes to the real host need a live herdr smoke against a throwaway repo under `/tmp`,
   never this one.
+
+### Dispatch on a linked machine
+
+The mechanism is in the doc comments of `crates/tsk-dispatch/src/dispatch/exec/`.
+
+- `DispatchHost::router` picks the machine: whole operations (launch, reply, clean, merge) go
+  there, never single git or herdr calls. A launch goes where `env_of` says. Everything about an
+  existing dispatch goes where its record's `env` says, wherever the task was sent since.
+- A task whose project is only on several other machines, with nothing to say which one, launches
+  on none of them (`TargetEnv::Ambiguous`). `check_inner` refuses it before it asks anything of
+  one of them. Only the board asks a person, and goes on only with the answer it saved.
+- A path of another machine never reaches this machine's disk or git. Group work by
+  `batch::Repository`, not by path alone, and check a base with `BaseChecks` (CLI) or
+  `LinkedBranches` (board).
+- The other machine launches with its own `[agent.<name>]`, worktree root and host. Never send it
+  a command, a prompt or an `env` value, and never take one from it.
+- It acts only for the board in its `primary.json`, read again for every request. That board is
+  the machine the connection's hello named (`Peer::machine_id`), never one a request names.
+- It acts only under its `[serve] allowed_roots`, on records that name it. A relaunch uses the
+  record's worktree and workspace only after `confirm_dispatch` found both to be the project's.
+- Silence is not an answer. A machine out of reach reads as `AgentCheck::Unreachable`: never
+  gone, never relaunched, never cleaned.
+- A launch request is noted with its `operation_id` before it is sent, and the note goes only when
+  the answer is known. The next dispatch or cleanup asks `lookup_launch` first. Skipping that
+  starts a second agent.
+- `lookup_launch` that finds nothing ends the request there (`launching/over/`), so one that
+  arrives late launches nothing. Never answer "nothing" without ending it, nor for a worktree
+  without an agent: `tsk clean` needs `FoundLaunch::Worktree` to be rid of it.
+- What an interrupted launch left on one machine is settled before the task launches on another
+  (`reconcile`): an agent is recorded, a worktree without one is removed, or the launch refuses.
+- A launch asks the store for the task again once the other machine is ready: connecting may take
+  half a minute.
+- A relaunch in a pane that was there before cannot be taken back. Say that its agent may run, and
+  keep its request open.
+- The other machine holds its claim until `ack_launch` or `undo_launch`. A lost ack is harmless:
+  its note names a dispatch the task has moved on from.
+- Never open a link on the event loop or under the store lock. The board's host has an
+  `at_once` router there, and a `waiting` one in its workers.
+- Replies land one by one, in a lane for each machine, so a slow one holds up no other.
 
 ### Host integration
 

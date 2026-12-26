@@ -24,6 +24,9 @@ pub(crate) struct IndexColumns {
     pub name_x: usize,
     /// Cells available to the name cell (basename, path disambiguation, `here`).
     pub name_w: usize,
+    /// Column `(x, width)` of the machines each project is on, on a board linked to others and
+    /// as wide as the threads column takes.
+    pub envs: Option<(usize, usize)>,
     /// Threads column `(x, width)` when the frame paints one.
     pub threads: Option<(usize, usize)>,
     /// Exclusive right edge of NEEDS YOU.
@@ -82,6 +85,7 @@ pub(crate) fn index_columns(width: usize) -> IndexColumns {
     IndexColumns {
         name_x: INDEX_NAME_X,
         name_w: threads.map_or(available.max(1), |(name_w, _, _)| name_w),
+        envs: None,
         threads: threads.map(|(_, x, w)| (x, w)),
         needs_end,
         motion_end,
@@ -90,6 +94,18 @@ pub(crate) fn index_columns(width: usize) -> IndexColumns {
         done_visible,
         labels,
     }
+}
+
+/// [`index_columns`], with half of the threads column for the machines when `envs`.
+fn index_columns_with(width: usize, envs: bool) -> IndexColumns {
+    let mut columns = index_columns(width);
+    if let Some((x, room)) = columns.threads.filter(|_| envs) {
+        let envs_w = room.saturating_sub(INDEX_GAP) / 2;
+        let taken = envs_w + INDEX_GAP;
+        columns.envs = Some((x, envs_w));
+        columns.threads = Some((x + taken, room.saturating_sub(taken)));
+    }
+    columns
 }
 
 /// Pad `spans` from `*x` to `target`, then push `text` there and advance `*x`.
@@ -122,8 +138,8 @@ fn place_right(
 
 /// The projects index's dim column legend: names left, counts right-aligned over
 /// their numbers.
-pub(super) fn paint_index_header(width: u16) -> Line<'static> {
-    let columns = index_columns(width as usize);
+pub(super) fn paint_index_header(width: u16, envs: bool) -> Line<'static> {
+    let columns = index_columns_with(width as usize, envs);
     let mut spans = Vec::new();
     let mut x = 0;
     place_span(
@@ -133,6 +149,10 @@ pub(super) fn paint_index_header(width: u16) -> Line<'static> {
         "PROJECT".to_string(),
         style_dim(),
     );
+    if let Some((envs_x, _)) = columns.envs {
+        let label = "ENVIRONMENTS".to_string();
+        place_span(&mut spans, &mut x, envs_x, label, style_dim());
+    }
     if let Some((threads_x, threads_w)) = columns.threads {
         if threads_w >= "THREADS".len() {
             place_span(
@@ -216,7 +236,7 @@ pub(super) fn paint_project_row(
     let Some(row) = model.projects.get(index) else {
         return (paint_bounded_line("", width, style_plain()), None);
     };
-    let columns = index_columns(width as usize);
+    let columns = index_columns_with(width as usize, model.env.any());
     let marker = if selected { "\u{25b8} " } else { "  " };
     let basename = crate::ui::board::project_option_label(Path::new(&row.path), names);
     let name_style = if selected {
@@ -259,6 +279,11 @@ pub(super) fn paint_project_row(
     if !suffix.is_empty() {
         let at = x;
         place_span(&mut spans, &mut x, at, suffix, style_dim());
+    }
+    if let Some((envs_x, envs_w)) = columns.envs {
+        if let Some(cell) = model.env.project_cell(&row.path, envs_w) {
+            place_span(&mut spans, &mut x, envs_x, cell, style_dim());
+        }
     }
     if let Some((threads_x, threads_w)) = columns.threads {
         let cell = threads_cell(&row.threads, threads_w);

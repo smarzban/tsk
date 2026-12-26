@@ -8,6 +8,7 @@ publish = false
 [dependencies]
 tsk-domain.workspace = true
 tsk-store.workspace = true
+tsk-transport.workspace = true
 tsk-dispatch.workspace = true
 serde.workspace = true
 serde_json.workspace = true

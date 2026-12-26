@@ -13,6 +13,7 @@ use std::fmt;
 use std::path::PathBuf;
 
 pub use self::notice::outdated_skill_notice;
+pub(crate) use self::probe::program_on_path;
 pub use self::probe::{detect, detected_ids, detection_json, skill_states_text};
 pub use self::specs::{
     list_text, AgentStatus, BatchResult, InstallOutcome, Selection, SkillFileStatus, SkillState,

@@ -6,6 +6,7 @@ mod projects_preview;
 mod projects_view;
 mod queued_cleanup;
 mod quick_assign;
+mod remote_board;
 mod revalidation;
 mod routing;
 mod save_recovery;

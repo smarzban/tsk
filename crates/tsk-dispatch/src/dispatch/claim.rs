@@ -21,8 +21,10 @@ use crate::fsperm;
 use crate::store::{StoreError, TaskStore};
 
 use super::{
-    check::{status_touched, EligibleDispatch},
+    check::{checkout_there, status_touched, EligibleDispatch},
     cleanup::CleanupError,
+    exec::{look_up, FoundLaunch, LaunchAck},
+    launch::LaunchUndo,
     naming::workspace_label,
     record, AgentNaming, DispatchError, DispatchHost, HostKind,
 };
@@ -33,6 +35,13 @@ const LAUNCHING_DIR: &str = "launching";
 /// Held while a claim file is opened or removed, never while a launch runs: without it, a
 /// process could lock a file another one just removed, and a third could claim the same task.
 const GATE_FILE: &str = "gate.lock";
+
+/// Under [`LAUNCHING_DIR`]: one file for each launch request of a linked board that is over.
+const OVER_DIR: &str = "over";
+
+/// How long a request that is over is remembered. One that comes later than this was sent over a
+/// connection that ended long ago.
+const REMEMBERED: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
 /// How long after its note the commands of an interrupted launch may go on unseen. They run in
 /// their own process group, so what stopped tsk did not stop them. Twice the time tsk itself
@@ -74,6 +83,10 @@ pub struct LaunchNote {
     /// The tabs that carried the agent's name before the launch opened its own, so none of them
     /// is taken for it. `None` when the host could not say.
     pub tabs_before: Option<Vec<String>>,
+    /// What the launch made, for whoever takes it back after this process. `None` before it is
+    /// known, and in a note from before this was kept.
+    #[serde(default)]
+    pub undo: Option<LaunchUndo>,
 }
 
 /// Why a task could not be claimed.
@@ -84,12 +97,25 @@ pub enum ClaimError {
     Failed(String),
 }
 
+impl From<ClaimError> for DispatchError {
+    fn from(error: ClaimError) -> Self {
+        match error {
+            ClaimError::Taken => Self::AlreadyLaunching,
+            ClaimError::Failed(reason) => Self::Host(reason),
+        }
+    }
+}
+
 /// This process's claim on one task's launch. Clones share it. Dropped without
 /// [`Self::clear`], it leaves its note for the next launch to pick up.
 ///
 /// Any two compare equal: a claim says who may launch, not what was launched.
 #[derive(Debug, Clone, Default)]
-pub struct LaunchClaim(Option<Arc<Mutex<Held>>>);
+pub struct LaunchClaim {
+    held: Option<Arc<Mutex<Held>>>,
+    /// The machine that launched, which keeps a claim of its own until it hears of the record.
+    ack: Option<LaunchAck>,
+}
 
 impl PartialEq for LaunchClaim {
     fn eq(&self, _: &Self) -> bool {
@@ -139,11 +165,31 @@ impl LaunchClaim {
             noted: note.is_some(),
             last: note.clone(),
         };
-        Ok((Self(Some(Arc::new(Mutex::new(held)))), note))
+        let claim = Self {
+            held: Some(Arc::new(Mutex::new(held))),
+            ack: None,
+        };
+        Ok((claim, note))
+    }
+
+    /// The same claim, for a launch that `ack` tells another machine about.
+    pub(super) fn answering(self, ack: LaunchAck) -> Self {
+        Self {
+            ack: Some(ack),
+            ..self
+        }
+    }
+
+    /// The same claim, for the launch `other` answers for.
+    pub(super) fn answering_as(self, other: &Self) -> Self {
+        Self {
+            ack: other.ack.clone(),
+            ..self
+        }
     }
 
     fn held(&self) -> Option<MutexGuard<'_, Held>> {
-        let held = self.0.as_ref()?;
+        let held = self.held.as_ref()?;
         Some(held.lock().unwrap_or_else(|gone| gone.into_inner()))
     }
 
@@ -186,6 +232,30 @@ impl LaunchClaim {
     pub(super) fn fail_notes(&self) {
         let mut held = self.held().expect("a real claim");
         held.file = Some(File::open(&held.path).expect("read only"));
+    }
+
+    /// What the note says is dealt with: drop it, and keep the claim for the launch that goes on.
+    pub(super) fn settled(&self) {
+        let Some(mut held) = self.held() else {
+            return;
+        };
+        if held
+            .file
+            .as_ref()
+            .is_some_and(|file| file.set_len(0).is_ok())
+        {
+            held.noted = false;
+            held.last = None;
+        }
+    }
+
+    /// The launch's record is saved: free the task, here and on the machine that launched. Only
+    /// after the store's lock is released.
+    pub fn recorded(&self) {
+        self.clear();
+        if let Some(ack) = &self.ack {
+            ack.send();
+        }
     }
 
     /// The launch is recorded, or nothing of it is left to pick up: free the task.
@@ -233,6 +303,57 @@ fn open_gate(directory: &Path) -> io::Result<File> {
     let gate = fsperm::open_lock_file(&directory.join(GATE_FILE))?;
     gate.lock()?;
     Ok(gate)
+}
+
+/// Whether the launch request `operation` is over, with the record of what it launched.
+pub(super) fn operation_over(
+    state_dir: &Path,
+    operation: Uuid,
+) -> Result<Option<Option<Dispatch>>, String> {
+    match std::fs::read(over_file(state_dir, operation)) {
+        Ok(content) => serde_json::from_slice(&content)
+            .map(Some)
+            .map_err(|error| format!("could not read what became of a launch: {error}")),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("could not read what became of a launch: {error}")),
+    }
+}
+
+/// Remember that the launch request `operation` is over, and forget the ones long past. Asked
+/// again, however late, it launches nothing. Call it under the claim on its task.
+pub(super) fn end_operation(
+    state_dir: &Path,
+    operation: Uuid,
+    launched: Option<&Dispatch>,
+) -> Result<(), String> {
+    let write = || -> io::Result<()> {
+        let path = over_file(state_dir, operation);
+        let directory = path.parent().expect("the file has a directory");
+        fsperm::ensure_private_dir(&state_dir.join(LAUNCHING_DIR))?;
+        fsperm::ensure_private_dir(directory)?;
+        // Written whole or not at all: half a file would read as no answer for good.
+        let part = path.with_extension("part");
+        let mut file = fsperm::open_lock_file(&part)?;
+        file.set_len(0)?;
+        file.write_all(&serde_json::to_vec(&launched)?)?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&part, &path)?;
+        for entry in std::fs::read_dir(directory)?.flatten() {
+            let age = entry.metadata().and_then(|file| file.modified());
+            let age = age.ok().and_then(|at| at.elapsed().ok());
+            if age.is_some_and(|age| age > REMEMBERED) {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+        Ok(())
+    };
+    write().map_err(|error| format!("could not note what became of the launch: {error}"))
+}
+
+fn over_file(state_dir: &Path, operation: Uuid) -> PathBuf {
+    let directory = state_dir.join(LAUNCHING_DIR).join(OVER_DIR);
+    directory.join(format!("{operation}.json"))
 }
 
 /// The worktree an interrupted launch made, by what is known of it. Never by its branch alone:
@@ -291,21 +412,51 @@ pub(super) fn claim_job(
             taken => break taken,
         }
     };
-    let (claim, note) = taken.map_err(|error| match error {
-        ClaimError::Taken => DispatchError::AlreadyLaunching,
-        ClaimError::Failed(reason) => DispatchError::Host(reason),
-    })?;
-    match host.stored_task(job.id).map_err(DispatchError::Store)? {
-        StoredTask::NoStore => {}
-        StoredTask::Gone => return Err(DispatchError::UnknownTask),
-        StoredTask::Held(stored) => still_to_launch(job, &stored)?,
+    let (claim, note) = taken?;
+    if let Some(asked) = &job.asked {
+        // The board gave this request up, or heard its answer, before it got here.
+        let over = host.operation_over(asked.operation_id);
+        if over.map_err(DispatchError::Host)?.is_some() {
+            return Err(DispatchError::Host("that launch request is over".into()));
+        }
     }
+    check_stored(job, host)?;
     let note = note.filter(|note| note.replaces.as_ref() == job.checked_dispatch());
     Ok((claim, note))
 }
 
+/// Whether the task as the store holds it now is still one to launch `job` for.
+pub(super) fn check_stored(
+    job: &EligibleDispatch,
+    host: &mut impl DispatchHost,
+) -> Result<(), DispatchError> {
+    match host.stored_task(job.id).map_err(DispatchError::Store)? {
+        StoredTask::NoStore => {
+            if job
+                .released
+                .as_ref()
+                .is_some_and(|turn| !same_launch_words(&turn.started, &job.task))
+            {
+                return Err(DispatchError::Host(format!(
+                    "T{} was edited just before its launch; nothing launched",
+                    job.number
+                )));
+            }
+            Ok(())
+        }
+        StoredTask::Gone => Err(DispatchError::UnknownTask),
+        StoredTask::Held(stored) => still_to_launch(job, &stored),
+    }
+}
+
+/// Whether `a` and `b` carry identical prompt-facing words and records for a released launch.
+fn same_launch_words(a: &Task, b: &Task) -> bool {
+    (&a.title, &a.notes, &a.steps, &a.base) == (&b.title, &b.notes, &b.steps, &b.base)
+        && (&a.artifacts, &a.block, &a.past_blocks) == (&b.artifacts, &b.block, &b.past_blocks)
+}
+
 /// Whether the `stored` task is still one to launch `job` for: not dispatched, finished, or put
-/// away since the job was checked, and its project and agent the same. A task a done started is
+/// away since the job was checked, and its project, machine and agent the same. A task a done started is
 /// held to how that done left it, since the job may have been checked long after: it must not
 /// have been given a status since either. One a person started launches, and keeps the status.
 fn still_to_launch(job: &EligibleDispatch, stored: &Task) -> Result<(), DispatchError> {
@@ -334,6 +485,8 @@ fn still_to_launch(job: &EligibleDispatch, stored: &Task) -> Result<(), Dispatch
         Err(DispatchError::DoneTask)
     } else if decided_on.iter().any(|task| task.scope != stored.scope) {
         Err(changed("moved to another project"))
+    } else if decided_on.iter().any(|task| task.env != stored.env) {
+        Err(changed("moved to another machine"))
     } else if decided_on
         .iter()
         .any(|task| task.agent_assignee() != stored.agent_assignee())
@@ -341,6 +494,10 @@ fn still_to_launch(job: &EligibleDispatch, stored: &Task) -> Result<(), Dispatch
         Err(changed("was reassigned"))
     } else if started.is_some_and(|started| status_touched(started, stored)) {
         Err(changed("was given a status"))
+    } else if started.is_some_and(|started| {
+        !same_launch_words(started, stored) || !same_launch_words(started, &job.task)
+    }) {
+        Err(changed("was edited"))
     } else {
         Ok(())
     }
@@ -489,6 +646,36 @@ pub fn record_interrupted(
         claim.clear();
         return Ok(());
     }
+    if let Some(env) = &note.record.env {
+        // Asked of another machine, which knows what became of it.
+        let found = look_up(
+            &note,
+            id,
+            task.number.unwrap_or_default(),
+            &task.title,
+            host,
+        )
+        .map_err(|error| CleanupError::Host(error.to_string()))?;
+        let launched = match found {
+            FoundLaunch::Launched(launched) | FoundLaunch::Worktree(launched) => launched,
+            FoundLaunch::Nothing => {
+                claim.clear();
+                return Ok(());
+            }
+        };
+        if !checkout_there(local, &task.scope, env).is_ok_and(|now| now == note.project) {
+            return Err(CleanupError::Host(format!(
+                "an interrupted launch left {} in {}, the task's project then; stop any agent \
+                 there and remove it with git worktree remove on that machine",
+                launched.record.worktree,
+                note.project.display()
+            )));
+        }
+        save_interrupted(store, local, id, &note, launched.record)?;
+        claim.clear();
+        launched.claim.recorded();
+        return Ok(());
+    }
     if !matches!(&task.scope, TaskScope::Project { path } if Path::new(path) == note.project) {
         return match note.left_elsewhere(host) {
             Some(left) => Err(CleanupError::Host(left)),
@@ -504,18 +691,29 @@ pub fn record_interrupted(
         error => CleanupError::Host(error.to_string()),
     })?;
     if let Leftover::Worktree(found) | Leftover::Agent(found) = left {
-        let ((), saved) = record::save_recording(store, local, found, |state, found| {
-            let current = state.get(id).map(|task| &task.dispatch);
-            if current == Some(&note.replaces) {
-                state
-                    .record_dispatch_keeping_undo(id, found)
-                    .expect("the task was just read");
-            }
-        });
-        saved.map_err(|error| CleanupError::Store(error.to_string()))?;
+        save_interrupted(store, local, id, &note, found)?;
     }
     claim.clear();
     Ok(())
+}
+
+/// Record what `note`'s launch left, unless the task was dispatched since.
+fn save_interrupted(
+    store: &TaskStore,
+    local: &mut DomainState,
+    id: Uuid,
+    note: &LaunchNote,
+    found: Dispatch,
+) -> Result<(), CleanupError> {
+    let ((), saved) = record::save_recording(store, local, found, |state, found| {
+        let current = state.get(id).map(|task| &task.dispatch);
+        if current == Some(&note.replaces) {
+            state
+                .record_dispatch_keeping_undo(id, found)
+                .expect("the task was just read");
+        }
+    });
+    saved.map_err(|error| CleanupError::Store(error.to_string()))
 }
 
 #[cfg(test)]

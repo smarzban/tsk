@@ -8,6 +8,8 @@ use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+use unicode_width::UnicodeWidthChar;
+
 static SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// A fresh scratch root under the system temp dir, unique per process and call.
@@ -109,6 +111,182 @@ fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
         .position(|window| window == needle)
 }
 
+/// Where on the screen a text is: row and column.
+type Places = Vec<(usize, usize)>;
+
+/// What the terminal shows, as far as ratatui paints: it jumps over every cell that stays as it
+/// is, so words that a person reads side by side do not arrive side by side. A command that
+/// prints line by line needs none of this.
+struct Screen {
+    rows: Vec<Vec<char>>,
+    row: usize,
+    column: usize,
+    /// The start of an escape sequence or of a character, until the rest of it comes.
+    unread: Vec<u8>,
+    looked_for: String,
+    /// Where it was when the last frame ended.
+    was_at: Places,
+    /// A frame put it where it was not one frame before.
+    appeared: bool,
+}
+
+/// The second cell of a wide character.
+const COVERED: char = '\0';
+
+impl Screen {
+    fn new(rows: u16, cols: u16) -> Screen {
+        Screen {
+            rows: vec![vec![' '; cols.into()]; rows.into()],
+            row: 0,
+            column: 0,
+            unread: Vec::new(),
+            looked_for: String::new(),
+            was_at: Vec::new(),
+            appeared: false,
+        }
+    }
+
+    /// Have `appeared` say whether `text` comes from now on. What is there already does not count.
+    fn look_for(&mut self, text: &str) {
+        self.looked_for = text.to_string();
+        self.was_at = self.places();
+        self.appeared = false;
+    }
+
+    fn places(&self) -> Places {
+        let wanted: Vec<char> = self.looked_for.chars().collect();
+        if wanted.is_empty() {
+            return Vec::new();
+        }
+        let starts = |row: &[char]| -> Vec<usize> {
+            let shown: Vec<(usize, char)> = row
+                .iter()
+                .copied()
+                .enumerate()
+                .filter(|(_, letter)| *letter != COVERED)
+                .collect();
+            shown
+                .windows(wanted.len())
+                .filter(|cells| cells.iter().map(|(_, letter)| letter).eq(&wanted))
+                .map(|cells| cells[0].0)
+                .collect()
+        };
+        self.rows
+            .iter()
+            .enumerate()
+            .flat_map(|(row, cells)| starts(cells).into_iter().map(move |column| (row, column)))
+            .collect()
+    }
+
+    fn feed(&mut self, bytes: &[u8]) {
+        for byte in bytes {
+            self.unread.push(*byte);
+            if self.unread[0] == 0x1b {
+                if ends_escape(&self.unread) {
+                    let sequence = std::mem::take(&mut self.unread);
+                    self.escape(&sequence);
+                }
+                continue;
+            }
+            match std::str::from_utf8(&self.unread) {
+                Ok(text) => {
+                    let letter = text.chars().next().expect("a character");
+                    self.unread.clear();
+                    self.print(letter);
+                }
+                Err(error) if error.error_len().is_some() => self.unread.clear(),
+                // The rest of it comes with the next byte.
+                Err(_) => {}
+            }
+        }
+    }
+
+    fn print(&mut self, letter: char) {
+        match letter {
+            '\r' => self.column = 0,
+            '\n' => {
+                self.row += 1;
+                if self.row >= self.rows.len() {
+                    let blank = vec![' '; self.rows[0].len()];
+                    self.rows.remove(0);
+                    self.rows.push(blank);
+                    self.row = self.rows.len() - 1;
+                }
+            }
+            _ => {
+                let width = letter.width().unwrap_or(0);
+                for (at, shown) in std::iter::once(letter)
+                    .chain(std::iter::repeat(COVERED))
+                    .take(width)
+                    .enumerate()
+                {
+                    let cell = self.rows[self.row].get_mut(self.column + at);
+                    if let Some(cell) = cell {
+                        *cell = shown;
+                    }
+                }
+                self.column += width;
+            }
+        }
+    }
+
+    fn escape(&mut self, sequence: &[u8]) {
+        let Some((kind, arguments)) = sequence
+            .strip_prefix(b"\x1b[")
+            .and_then(|rest| rest.split_last())
+        else {
+            return;
+        };
+        let arguments = String::from_utf8_lossy(arguments);
+        let number = |at: usize| -> usize {
+            let given = arguments.split(';').nth(at);
+            given.and_then(|given| given.parse().ok()).unwrap_or(0)
+        };
+        let blank_from = |cells: &mut [char], from: usize| {
+            let from = from.min(cells.len());
+            cells[from..].fill(' ');
+        };
+        match (*kind, &*arguments) {
+            (b'H' | b'f', _) => {
+                self.row = number(0).max(1).min(self.rows.len()) - 1;
+                self.column = number(1).max(1) - 1;
+            }
+            (b'K', "" | "0") => blank_from(&mut self.rows[self.row], self.column),
+            (b'K', "2") => blank_from(&mut self.rows[self.row], 0),
+            (b'J', "" | "0") => {
+                blank_from(&mut self.rows[self.row], self.column);
+                for cells in &mut self.rows[self.row + 1..] {
+                    blank_from(cells, 0);
+                }
+            }
+            (b'J', "2") | (b'h' | b'l', "?1049") => {
+                for cells in &mut self.rows {
+                    blank_from(cells, 0);
+                }
+            }
+            // ratatui shows or hides the cursor once a frame is painted.
+            (b'h' | b'l', "?25") => {
+                let places = self.places();
+                self.appeared |= places.iter().any(|place| !self.was_at.contains(place));
+                self.was_at = places;
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Whether the escape sequence that starts `bytes` is complete.
+fn ends_escape(bytes: &[u8]) -> bool {
+    match bytes {
+        [_] | [_, b'[' | b']' | b'P' | b'_' | b'(' | b')'] => false,
+        [_, b'[', .., last] => (0x40..=0x7e).contains(last),
+        [_, b']' | b'P' | b'_', .., last] => {
+            *last == 0x07 || (bytes.len() > 3 && bytes.ends_with(b"\x1b\\"))
+        }
+        _ => true,
+    }
+}
+
 pub struct Session {
     child: Child,
     tty: Option<File>,
@@ -116,6 +294,7 @@ pub struct Session {
     query_tail: Vec<u8>,
     pending_replies: usize,
     reply_to_queries: bool,
+    screen: Screen,
 }
 
 impl Drop for Session {
@@ -225,6 +404,7 @@ impl Session {
             query_tail: Vec::new(),
             pending_replies: 0,
             reply_to_queries: true,
+            screen: Screen::new(rows, cols),
         }
     }
 
@@ -260,6 +440,7 @@ impl Session {
         let Ok(n) = self.tty().read(buf) else {
             return 0;
         };
+        self.screen.feed(&buf[..n]);
         if n > 0 && self.reply_to_queries {
             let mut window = Vec::with_capacity(self.query_tail.len() + n);
             window.extend_from_slice(&self.query_tail);
@@ -279,17 +460,20 @@ impl Session {
     }
 
     /// Read the terminal until `needle` paints, panicking with the output after a minute: a
-    /// loaded suite can take many seconds to start and paint a debug board.
+    /// loaded suite can take many seconds to start and paint a debug board. It counts when it
+    /// arrives in one piece, and when a frame completes it on the screen. One that is there from
+    /// before and stays does not. Gives back the output as it came.
     pub fn output_until(&mut self, needle: &str) -> String {
         let deadline = Instant::now() + Duration::from_secs(60);
         let mut out = String::new();
+        self.screen.look_for(needle);
         while Instant::now() < deadline {
             let mut bytes = [0; 8192];
             let n = self.read_tty(&mut bytes);
             if n > 0 {
                 out.push_str(&String::from_utf8_lossy(&bytes[..n]));
             }
-            if out.contains(needle) {
+            if out.contains(needle) || self.screen.appeared {
                 return out;
             }
             if n == 0 {
@@ -302,7 +486,7 @@ impl Session {
                         }
                         out.push_str(&String::from_utf8_lossy(&bytes[..extra]));
                     }
-                    if out.contains(needle) {
+                    if out.contains(needle) || self.screen.appeared {
                         return out;
                     }
                     panic!("process exited ({status}) before painting {needle}: {out}");
@@ -315,6 +499,33 @@ impl Session {
 
     pub fn send(&mut self, bytes: &[u8]) {
         self.tty().write_all(bytes).unwrap();
+    }
+
+    /// Read what is there, so a board that repaints meanwhile never waits for its terminal.
+    #[allow(dead_code)]
+    pub fn drain(&mut self) {
+        while self.read_tty(&mut [0; 8192]) > 0 {}
+    }
+
+    /// The whole screen as it is now, after reading what is there.
+    #[allow(dead_code)]
+    pub fn shown(&mut self) -> String {
+        self.drain();
+        let rows = self.screen.rows.iter();
+        let row = |row: &Vec<char>| row.iter().filter(|cell| **cell != COVERED).collect();
+        rows.map(row).collect::<Vec<String>>().join("\n")
+    }
+
+    /// What it painted since the last look.
+    #[allow(dead_code)]
+    pub fn painted(&mut self) -> String {
+        let (mut painted, mut bytes) = (Vec::new(), [0; 8192]);
+        loop {
+            match self.read_tty(&mut bytes) {
+                0 => return String::from_utf8_lossy(&painted).into_owned(),
+                n => painted.extend_from_slice(&bytes[..n]),
+            }
+        }
     }
 
     /// What the child still prints until it exits.
@@ -354,5 +565,50 @@ impl Session {
                 std::thread::sleep(Duration::from_millis(20));
             }
         }
+    }
+}
+
+/// Taken from a cleanup card that took the place of one with the same letters at the gaps.
+#[test]
+fn words_that_a_frame_paints_apart_are_found_side_by_side() {
+    const TEXT: &str = "Merged into release";
+    let painted =
+        b"\x1b[11;22H\x1b[22mMerged\x1b[11;29Hinto\x1b[11;34Hrelease\x1b[11;42H\xe2\x9c\x93";
+    let screen = || {
+        let mut screen = Screen::new(30, 100);
+        screen.look_for(TEXT);
+        screen
+    };
+    for size in 1..=painted.len() {
+        let mut screen = screen();
+        for piece in painted.chunks(size) {
+            screen.feed(piece);
+        }
+        assert!(!screen.appeared, "the frame may go on");
+        screen.feed(b"\x1b[?25l");
+        assert!(screen.appeared, "in pieces of {size}");
+
+        // It stays while something else is painted, also over it in another style.
+        screen.look_for(TEXT);
+        screen.feed(b"\x1b[1;1Hother\x1b[11;22H\x1b[1mMerged\x1b[?25l");
+        assert!(!screen.appeared, "it was there before");
+        // It goes and comes back.
+        screen.feed(b"\x1b[11;30H \x1b[?25l");
+        assert!(!screen.appeared);
+        screen.feed(b"\x1b[11;30Hn\x1b[?25l");
+        assert!(screen.appeared);
+    }
+    // Other words in the gap, on another row, or in another order are not it.
+    for other in [
+        "\x1b[11;28H-",
+        "\x1b[11;29Hin  ",
+        "\x1b[11;22H      \x1b[12;22HMerged",
+        "\x1b[2J",
+    ] {
+        let mut screen = screen();
+        screen.feed(painted);
+        screen.feed(other.as_bytes());
+        screen.feed(b"\x1b[?25l");
+        assert!(!screen.appeared, "{other:?}");
     }
 }

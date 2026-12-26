@@ -28,8 +28,8 @@ pub use self::config::{
     sanitized_config, AddOutcome, Every, Kind, Target, Trigger, ENV_PLACEHOLDER,
 };
 pub use self::machine::{
-    hostname, list_versions, machine_id, read_version, repo_contents, version_config, Listing,
-    RepoContents, Version,
+    hostname, known_env_id, list_versions, machine_id, read_version, repo_contents, version_config,
+    Listing, RepoContents, Version,
 };
 pub use self::redact::{redacted, shown_location, without_credentials};
 pub use self::run::{run, RunMode, RunOutcome, TargetRun};
@@ -37,7 +37,9 @@ pub use self::schedule::{
     after_open, any_due, enable_background_backups, failure_message, is_due, probe_detached,
     run_probe, statuses, take_backup_nudge, Probe, TargetStatus, NUDGE_AFTER_TASKS,
 };
-pub(crate) use self::schedule::{after_save, is_private_state_name, STATUS_TEMP_PREFIX};
+pub(crate) use self::schedule::{
+    after_save, is_private_state_name, with_lock_file, with_run_lock, STATUS_TEMP_PREFIX,
+};
 
 /// A git target is listed with this many versions per machine unless `--all` asks for more.
 pub const GIT_VERSIONS_SHOWN: usize = 20;

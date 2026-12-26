@@ -273,6 +273,7 @@ const SIDEBAR_TITLES = [
   "Capture",
   "Task page",
   "Steps",
+  "Environments",
   "tsk for agents",
   "Coordinator skill",
   "CLI",
@@ -311,6 +312,17 @@ test("llms_full_txt_contains_every_docs_title_in_sidebar_order", async () => {
     assert.ok(index >= 0, `missing title ${title}`);
     cursor = index + heading.length;
   }
+});
+
+test("built_sidebar_links_every_docs_title_in_order", async () => {
+  ensureDist();
+  const html = await read(join(distDir, "docs/index.html"));
+  const nav = html.match(/<nav\b[^>]*aria-label="?Main"?[^>]*>([\s\S]*?)<\/nav>/)?.[1] ?? "";
+  const links = [...nav.matchAll(/<a\b[^>]*href="?(\/docs\/[^"\s>]*)"?[^>]*>([\s\S]*?)<\/a>/g)].map(
+    ([, href, label]) => [label.replace(/<[^>]+>/g, "").trim(), href],
+  );
+  assert.deepEqual(links.map(([title]) => title), SIDEBAR_TITLES);
+  assert.equal(new Map(links).get("Environments"), "/docs/environments/");
 });
 
 function jsonLdBlocks(html) {

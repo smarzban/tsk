@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 
 use crate::cli::common::{self, MultiTaskLookupError};
+use crate::cli::context::InvocationContext;
 use crate::cli::parser::TaskAddress;
 use crate::domain::{DomainError, DomainState};
 
@@ -51,8 +52,9 @@ pub fn run_project(
     name: String,
     archive: bool,
     state_dir: Option<PathBuf>,
+    context: &InvocationContext,
 ) -> Result<ProjectResult, ArchiveCliError> {
-    let store = common::open_store(state_dir);
+    let store = context.store(state_dir);
     store
         .locked_transition_if_changed(|domain: &mut DomainState| {
             // Project verbs keep the old permissive path contract so outside-Git invocation
@@ -61,7 +63,7 @@ pub fn run_project(
             let resolved = match crate::scope::resolve_permissive_project_path(
                 &name,
                 domain,
-                Some(&crate::context::snapshot_from_env()),
+                Some(&context.snapshot()),
             ) {
                 Ok(resolved) => resolved,
                 Err(error) => {
@@ -136,14 +138,15 @@ pub fn run_project_title(
     name: String,
     title: Option<String>,
     state_dir: Option<PathBuf>,
+    context: &InvocationContext,
 ) -> Result<ProjectTitleResult, ProjectTitleError> {
-    let store = common::open_store(state_dir);
+    let store = context.store(state_dir);
     store
         .locked_transition_if_changed(|domain: &mut DomainState| {
             let resolved = match crate::scope::resolve_permissive_project_path(
                 &name,
                 domain,
-                Some(&crate::context::snapshot_from_env()),
+                Some(&context.snapshot()),
             ) {
                 Ok(resolved) => resolved,
                 Err(error) => {
@@ -181,6 +184,134 @@ pub fn run_project_title(
         .map_err(ProjectTitleError::Store)?
 }
 
+/// Where a project is on another machine now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectCheckout {
+    /// The project's title or folder name.
+    pub name: String,
+    /// The environment's name.
+    pub env: String,
+    pub path: String,
+}
+
+/// A `tsk project link` or `tsk project add` refusal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProjectCheckoutError {
+    Refused { code: &'static str, message: String },
+    Store(String),
+}
+
+impl ProjectCheckoutError {
+    fn refused(code: &'static str, message: impl Into<String>) -> Self {
+        Self::Refused {
+            code,
+            message: message.into(),
+        }
+    }
+
+    fn of(error: DomainError) -> Self {
+        let code = match &error {
+            DomainError::InvalidCheckout => "invalid-path",
+            DomainError::CheckoutTaken { .. } => "checkout-taken",
+            DomainError::ProjectTitleTaken { .. } => "title-taken",
+            DomainError::ProjectTitleInvalid(_) => "invalid-title",
+            _ => return Self::Store(error.to_string()),
+        };
+        Self::refused(code, error.to_string())
+    }
+}
+
+/// Record that the project `name` is at `path` on `env`. The path is that machine's, so nothing
+/// here can check that it exists. Repeating it writes nothing.
+pub fn link_project(
+    name: &str,
+    env: &str,
+    path: &str,
+    state_dir: Option<PathBuf>,
+    context: &InvocationContext,
+) -> Result<ProjectCheckout, ProjectCheckoutError> {
+    checkout_transition(env, path, state_dir, context, |domain, env| {
+        let snapshot = context.snapshot();
+        let project =
+            crate::scope::resolve_project_path(name, domain, Some(&snapshot)).map_err(|error| {
+                ProjectCheckoutError::refused("unknown-project", error.message(name))
+            })?;
+        if let Some((owner, there)) = crate::scope::parse_remote_project_key(&project) {
+            if owner == *env {
+                return Err(ProjectCheckoutError::refused(
+                    "checkout-taken",
+                    format!(
+                        "{} is only there, at {there}",
+                        domain.project_name(&project)
+                    ),
+                ));
+            }
+        }
+        let changed = domain
+            .register_checkout(&project, env, path)
+            .map_err(ProjectCheckoutError::of)?;
+        Ok((project, changed))
+    })
+}
+
+/// Add the project at `path` on `env`, which is on no other machine, under `title`.
+pub fn add_remote_project(
+    title: &str,
+    env: &str,
+    path: &str,
+    state_dir: Option<PathBuf>,
+    context: &InvocationContext,
+) -> Result<ProjectCheckout, ProjectCheckoutError> {
+    if crate::domain::normalize_project_title(title).is_none() {
+        return Err(ProjectCheckoutError::refused(
+            "invalid-title",
+            "the project title is empty",
+        ));
+    }
+    checkout_transition(env, path, state_dir, context, |domain, env| {
+        domain
+            .register_remote_project(env, path, title)
+            .map_err(ProjectCheckoutError::of)
+    })
+}
+
+/// Run `change` on the environment `env` names, under the store's lock. It returns the
+/// project's key and whether anything changed.
+fn checkout_transition(
+    env: &str,
+    path: &str,
+    state_dir: Option<PathBuf>,
+    context: &InvocationContext,
+    change: impl FnOnce(
+        &mut DomainState,
+        &crate::domain::EnvId,
+    ) -> Result<(String, bool), ProjectCheckoutError>,
+) -> Result<ProjectCheckout, ProjectCheckoutError> {
+    context
+        .store(state_dir)
+        .locked_transition_if_changed(|domain| {
+            let id = match common::find_environment(domain, env) {
+                Ok(id) => id,
+                Err(reason) => {
+                    let refused = ProjectCheckoutError::refused("unknown-environment", reason);
+                    return Ok((Err(refused), false));
+                }
+            };
+            Ok(match change(domain, &id) {
+                Ok((project, changed)) => (
+                    Ok(ProjectCheckout {
+                        name: domain.project_name(&project),
+                        env: domain.environment_name(&id).to_string(),
+                        path: path.to_string(),
+                    }),
+                    changed,
+                ),
+                Err(refused) => (Err(refused), false),
+            })
+        })
+        .map_err(ProjectCheckoutError::Store)?
+}
+
 /// Archive or unarchive one task by address.
 ///
 /// The decision is resolved under the store lock; the domain verb's own bool is the
@@ -190,8 +321,9 @@ pub fn run_task(
     target: TaskAddress,
     archive: bool,
     state_dir: Option<PathBuf>,
+    context: &InvocationContext,
 ) -> Result<ArchiveResult, ArchiveCliError> {
-    let store = common::open_store(state_dir);
+    let store = context.store(state_dir);
     let display = target.display();
     store
         .locked_transition_if_changed(|state: &mut DomainState| {
@@ -263,8 +395,9 @@ pub fn run_tasks(
     targets: &[TaskAddress],
     archive: bool,
     state_dir: Option<PathBuf>,
+    context: &InvocationContext,
 ) -> Result<Vec<ArchiveResult>, ArchiveCliError> {
-    let store = common::open_store(state_dir);
+    let store = context.store(state_dir);
     store
         .locked_transition_if_changed(|state: &mut DomainState| {
             let tasks = match common::find_tasks_unique(state, targets) {

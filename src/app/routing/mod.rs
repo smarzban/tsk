@@ -2,7 +2,6 @@ pub(super) mod mouse;
 
 use crate::domain::DomainState;
 use crate::save_recovery::SaveRecovery;
-use crate::store::TaskStore;
 use crate::ui::board::{resolve_board_command, BoardInputMode, BoardModel};
 use crate::ui::input::{
     map_edit_paste, map_key, map_task_form_key, route_responsive_key, BoardIntent,
@@ -13,6 +12,7 @@ use crossterm::event::{KeyCode, KeyEventKind, KeyModifiers};
 use ratatui_core::layout::Rect;
 use std::io;
 
+use crate::app::backend::BoardBackend;
 use crate::app::orchestrator::handle_board_intent_in;
 use crate::app::persistence::domain_stamp;
 use crate::app::session;
@@ -532,7 +532,7 @@ pub(in crate::app) fn sync_focused_project_preview(
 /// part of the dispatch path rather than a test-only follow-up.
 #[cfg(test)]
 pub(in crate::app) fn dispatch_board_intent(
-    store: &TaskStore,
+    store: &dyn BoardBackend,
     domain: &mut DomainState,
     model: &mut BoardModel,
     route: BoardDispatchRoute,
@@ -556,7 +556,7 @@ pub(in crate::app) fn dispatch_board_intent(
 #[allow(clippy::too_many_arguments)]
 pub(in crate::app) fn dispatch_board_intent_in(
     env: &session::SessionEnv,
-    store: &TaskStore,
+    store: &dyn BoardBackend,
     domain: &mut DomainState,
     model: &mut BoardModel,
     route: BoardDispatchRoute,

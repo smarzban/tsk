@@ -11,7 +11,7 @@ use uuid::Uuid;
 
 use super::kit::FakeHost;
 use super::record::{elsewhere, write, Board};
-use crate::dispatch::check::ReleasedTurn;
+use crate::dispatch::check::{LaunchOn, ReleasedTurn};
 use crate::dispatch::claim::LaunchStage;
 use crate::dispatch::{
     check_with_host, dispatch_and_save, launch_with_host, record_interrupted, save_recording,
@@ -736,10 +736,15 @@ fn a_task_that_changed_while_its_launch_waited_is_not_launched() {
             .map(drop)
             .expect("assign")
     };
+    let sent: Change = |state, id| {
+        let env = crate::domain::EnvId::parse("devbox-664a1c4a").expect("id");
+        state.register_environment(&env, "devbox").expect("env");
+        state.set_task_env(id, Some(env)).map(drop).expect("send");
+    };
     let blocked: Change = |state, id| state.set_status(id, HumanStatus::Blocked).expect("block");
     let edited: Change = |state, id| state.add_step(id, "a step").map(drop).expect("step");
     // Whether a launch a person asked for, and one a done released, still run.
-    let cases: [(&str, Change, bool, bool); 7] = [
+    let cases: [(&str, Change, bool, bool); 8] = [
         (
             "done",
             |state, id| state.complete(id).expect("done"),
@@ -759,9 +764,10 @@ fn a_task_that_changed_while_its_launch_waited_is_not_launched() {
             false,
         ),
         ("move", moved, false, false),
+        ("send to another machine", sent, false, false),
         ("reassign", reassigned, false, false),
         ("block", blocked, true, false),
-        ("edit", edited, true, true),
+        ("edit", edited, true, false),
     ];
     for (label, change, asked, by_itself) in cases {
         for (released, launches) in [(false, asked), (true, by_itself)] {
@@ -791,7 +797,7 @@ fn a_task_that_changed_while_its_launch_waited_is_not_launched() {
 #[test]
 fn a_released_task_that_changed_while_another_launched_is_not_launched() {
     type Change = fn(&mut DomainState, Uuid);
-    let cases: [(Change, HumanStatus, &str); 3] = [
+    let cases: [(Change, HumanStatus, &str); 4] = [
         (
             |state, id| state.set_status(id, HumanStatus::Blocked).expect("block"),
             HumanStatus::Blocked,
@@ -816,6 +822,23 @@ fn a_released_task_that_changed_while_another_launched_is_not_launched() {
             },
             HumanStatus::Ready,
             "T3 moved to another project just before its launch; nothing launched",
+        ),
+        (
+            |state, id| {
+                state
+                    .edit(
+                        id,
+                        "task 3",
+                        Some("hostile prompt".into()),
+                        TaskScope::Project {
+                            path: "/repos/app".into(),
+                        },
+                        None,
+                    )
+                    .expect("edit notes");
+            },
+            HumanStatus::Ready,
+            "T3 was edited just before its launch; nothing launched",
         ),
     ];
     for (change, status, why) in cases {
@@ -1614,4 +1637,46 @@ fn a_launcher_is_unused_until_it_is_gone() {
     assert!(!host.launcher_unused("w1"), "another one's");
     fs::remove_file(launcher).expect("it ran");
     assert!(!host.launcher_unused("w9"));
+}
+
+/// The task is sent to another machine, and the repository its launch here was cut off in is gone.
+/// The worktree is outside it, so an agent may still run there: only the host can rule that out.
+#[test]
+fn a_launch_cut_off_in_a_repository_that_is_gone_still_counts() {
+    use crate::domain::{AgentHost, EnvId};
+    let launch_there = |board: &Board, here: HostKind, host: &mut FakeHost| {
+        let state = board.store.load().expect("load");
+        let (id, profiles) = (board.ids[0], &board.profiles);
+        let job = check_with_host(&state, id, profiles, false, HostKind::Herdr, host);
+        let mut job = job.expect("eligible");
+        let env = EnvId::parse("box-22222222").expect("id");
+        job.on = LaunchOn::There { env, here };
+        launch_with_host(&job, None, host).map(drop)
+    };
+    let board = Board::new(1);
+    killed_after_the_launch_line(&board);
+    let mut open = host(&board);
+    let refused = launch_there(&board, HostKind::Rex, &mut open);
+    assert_eq!(refused, Err(DispatchError::OtherHost(AgentHost::Herdr)));
+    let refused = launch_there(&board, HostKind::Herdr, &mut open).expect_err("it may run");
+    assert!(
+        refused.to_string().contains("close workspace w9 first"),
+        "{refused}"
+    );
+    assert!(note(&board).exists(), "the only word of that agent stays");
+
+    // This board has no way to the other machine, which is as far as a launch there gets.
+    let went_on = |refused: Result<(), DispatchError>| {
+        let gone_on = matches!(&refused, Err(DispatchError::OtherEnvironment(_)));
+        assert!(gone_on, "{refused:?}");
+        assert!(!note(&board).exists());
+    };
+    let mut closed = FakeHost {
+        launched_tab: Some(Ok(None)),
+        ..host(&board)
+    };
+    went_on(launch_there(&board, HostKind::Herdr, &mut closed));
+    // No agent was asked for yet, so there is nothing to ask the host.
+    killed_while_creating(&board);
+    went_on(launch_there(&board, HostKind::Standalone, &mut open));
 }

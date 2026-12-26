@@ -68,6 +68,19 @@ pub enum DispatchError {
     AlreadyLaunching,
     /// A relaunch of a dispatch another host owns: only that host can relaunch it.
     OtherHost(AgentHost),
+    /// The task runs on another machine, which this board has no way to: it is not linked, not
+    /// in `config.toml`, or has no checkout of the project. The text names it and says which.
+    OtherEnvironment(String),
+    /// The task's project is only on other machines, on more than one of them, and nothing says
+    /// which one it runs on. The text names them and says how to choose.
+    AmbiguousEnvironment(String),
+    /// The machine the task runs on is out of reach. What it did before is unknown.
+    Unreachable(String),
+    /// The machine the task runs on refused, by its own code and in its own words.
+    Elsewhere {
+        code: &'static str,
+        message: String,
+    },
     UnknownAgent(String),
     UnknownBase(String),
     /// No base was given and the repository's default branch (`origin/HEAD`) is unresolved.
@@ -93,6 +106,10 @@ impl DispatchError {
             Self::SoftDeletedTask => "soft-deleted-task",
             Self::AlreadyDispatched(_) | Self::AlreadyLaunching => "already-dispatched",
             Self::OtherHost(_) => "other-host",
+            Self::OtherEnvironment(_) => "other-environment",
+            Self::AmbiguousEnvironment(_) => "ambiguous-environment",
+            Self::Unreachable(_) => "unreachable",
+            Self::Elsewhere { code, .. } => code,
             Self::UnknownAgent(_) => "unknown-agent",
             Self::UnknownBase(_) => "unknown-base",
             Self::NoDefaultBase(_) => "no-default-base",
@@ -111,6 +128,13 @@ impl DispatchError {
             Self::AgentConfig(reason) => Self::AgentConfig(note(reason)),
             Self::Host(reason) => Self::Host(note(reason)),
             Self::Store(reason) => Self::Store(note(reason)),
+            Self::OtherEnvironment(reason) => Self::OtherEnvironment(note(reason)),
+            Self::AmbiguousEnvironment(reason) => Self::AmbiguousEnvironment(note(reason)),
+            Self::Unreachable(reason) => Self::Unreachable(note(reason)),
+            Self::Elsewhere { code, message } => Self::Elsewhere {
+                code,
+                message: note(message),
+            },
             other => Self::Host(note(other.to_string())),
         }
     }
@@ -158,6 +182,12 @@ impl std::fmt::Display for DispatchError {
             | Self::UnsafeStateDir(reason)
             | Self::AgentConfig(reason)
             | Self::Host(reason)
+            | Self::OtherEnvironment(reason)
+            | Self::AmbiguousEnvironment(reason)
+            | Self::Unreachable(reason)
+            | Self::Elsewhere {
+                message: reason, ..
+            }
             | Self::Store(reason) => {
                 write!(formatter, "{reason}")
             }

@@ -14,6 +14,7 @@ pub(super) const ROW_FIELDS: &[&str] = &[
     "before",
     "block",
     "due",
+    "env",
     "group",
     "id",
     "number",
@@ -40,6 +41,7 @@ pub(super) const DIRECT_FIELDS: &[&str] = &[
     "block",
     "dispatch",
     "due",
+    "env",
     "id",
     "last_closed",
     "notes",
@@ -477,6 +479,8 @@ struct DirectRow<'a> {
     assignee_kind: Option<&'static str>,
     base: &'a Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    env: &'a Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     due: &'a Option<String>,
     thread: &'a Option<String>,
     after: &'a [crate::cli::list::AfterLink],
@@ -520,6 +524,7 @@ fn direct_row(result: &ListResult) -> DirectRow<'_> {
         assignee: &row.assignee,
         assignee_kind: row.assignee_kind,
         base: &row.base,
+        env: &row.env,
         due: &row.due,
         thread: &row.thread,
         after: &row.after,

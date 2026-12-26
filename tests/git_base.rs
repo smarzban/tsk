@@ -268,6 +268,8 @@ fn cleanup_fetches_recorded_upstream_without_a_local_pull_and_keeps_squash_branc
         session: "not-used".into(),
         at: std::time::SystemTime::now(),
         cleaned: false,
+        env: None,
+        operation_id: None,
     };
     let mut host = r.host();
     let inspection = host
@@ -389,6 +391,7 @@ fn no_origin_default_ref_refuses_instead_of_using_head() {
 #[test]
 fn quick_add_tokens_lift_base_and_validate_it_in_the_effective_task_repo() {
     use tsk_tui::capture::lift_quick_add_tokens;
+    let here = tsk_tui::linked_branches::LinkedBranches::default();
     use tsk_tui::domain::{DomainState, TaskScope};
     let r = repo();
     git(&r.local, &["branch", "release"]);
@@ -396,13 +399,20 @@ fn quick_add_tokens_lift_base_and_validate_it_in_the_effective_task_repo() {
         path: r.local.to_string_lossy().into_owned(),
     };
     let state = DomainState::new();
-    let lifted =
-        lift_quick_add_tokens("Ship it !b release !t Launch", &state, None, &scope, &[]).unwrap();
+    let lifted = lift_quick_add_tokens(
+        "Ship it !b release !t Launch",
+        &state,
+        None,
+        &scope,
+        &[],
+        &here,
+    )
+    .unwrap();
     assert_eq!(lifted.title, "Ship it");
     assert_eq!(lifted.thread.as_deref(), Some("launch"));
     assert_eq!(lifted.base.as_deref(), Some("release"));
-    let error =
-        lift_quick_add_tokens("Do not save !b missing", &state, None, &scope, &[]).unwrap_err();
+    let error = lift_quick_add_tokens("Do not save !b missing", &state, None, &scope, &[], &here)
+        .unwrap_err();
     assert!(error.contains("missing"));
 }
 
@@ -459,6 +469,8 @@ fn footer_default_cache_refreshes_after_dispatch_updates_origin_head() {
                 session: "not-opened".into(),
                 at: std::time::SystemTime::now(),
                 cleaned: false,
+                env: None,
+                operation_id: None,
             },
         )
         .unwrap();
@@ -652,7 +664,7 @@ fn dispatch_exact_base_ref_is_optional_and_round_trips() {
         "herdr_workspace_id": "unused", "at": [0, 0]
     });
     let mut dispatch: Dispatch = serde_json::from_value(old).unwrap();
-    assert_eq!(STORE_FORMAT_VERSION, 8);
+    assert_eq!(STORE_FORMAT_VERSION, 9);
     assert_eq!(dispatch.base_ref, None);
     assert!(serde_json::to_value(&dispatch)
         .unwrap()
@@ -733,6 +745,8 @@ fn cleanup_confirmed_during_a_background_check_waits_for_that_one_fetch() {
         session: "not-used".into(),
         at: std::time::SystemTime::now(),
         cleaned: false,
+        env: None,
+        operation_id: None,
     };
     let mut host = r.host();
     let cached = host
@@ -834,6 +848,8 @@ fn a_background_merge_check_sees_a_remote_merge_the_cached_refs_miss() {
         session: "not-used".into(),
         at: std::time::SystemTime::now(),
         cleaned: false,
+        env: None,
+        operation_id: None,
     };
     let mut host = r.host();
     assert!(

@@ -1,7 +1,8 @@
 use crate::dispatch::{self, DispatchHost, HostKind};
-use crate::domain::{DomainState, HumanStatus};
+use crate::domain::{is_http_url, DomainState, HumanStatus};
 use crate::open::Opener;
 use crate::save_recovery::SaveRecovery;
+#[cfg(test)]
 use crate::store::TaskStore;
 use crate::ui::board::{
     apply_intent, board_intent_may_persist, resolve_board_command, BoardInputMode, BoardModel,
@@ -11,8 +12,9 @@ use crate::ui::input::BoardIntent;
 use std::io;
 use std::time::Instant;
 
+use crate::app::backend::BoardBackend;
 use crate::app::bootstrap::{
-    load_snapshot, quick_capture_finished, record_notice_dismissals_without_blocking_persist,
+    quick_capture_finished, record_notice_dismissals_without_blocking_persist,
 };
 use crate::app::cleanup::confirm::{
     begin_cleanup_merges, confirm_cleanup_and_save, CleanupChoice, MergeReport,
@@ -23,6 +25,7 @@ use crate::app::cleanup::{
     CleanupOffer, CLEANUP_BUSY,
 };
 use crate::app::dispatch_flow::bulk::{start_bulk_dispatch, REPLY_RUNNING};
+use crate::app::dispatch_flow::elsewhere;
 use crate::app::dispatch_flow::replies::{
     closing_candidates, deliver_closed_records, deliver_reply_after_start, reply_unblock_route,
 };
@@ -76,7 +79,7 @@ pub(in crate::app) fn handle_board_intent(
 /// [`handle_board_intent`] in a session whose environment was read once at its start.
 pub(in crate::app) fn handle_board_intent_in(
     env: &session::SessionEnv,
-    store: &TaskStore,
+    store: &dyn BoardBackend,
     domain: &mut DomainState,
     model: &mut BoardModel,
     intent: BoardIntent,
@@ -91,11 +94,24 @@ pub(in crate::app) fn handle_board_intent_in(
             // The reducer first: like any other intent, this disarms a delete waiting for its
             // second `ctrl+x`.
             let _ = apply_intent(domain, model, intent.clone(), None);
-            open_artifact(model, &intent, &env.opener);
+            open_artifact(model, &intent, &env.opener, store);
         }
         return Ok(false);
     }
     let host_kind = env.host_kind;
+    let Some(local) = store.local_store() else {
+        return handle_board_intent_with_host(
+            store,
+            domain,
+            model,
+            intent,
+            save_recovery,
+            quick_capture,
+            host_kind,
+            &mut dispatch::NoDispatchHost,
+            &mut |_| (),
+        );
+    };
     handle_board_intent_with_host(
         store,
         domain,
@@ -104,7 +120,7 @@ pub(in crate::app) fn handle_board_intent_in(
         save_recovery,
         quick_capture,
         host_kind,
-        &mut env.dispatch_host(store),
+        &mut env.dispatch_host(local),
         // Detached: the board never waits on Herdr's agent detection.
         &mut |naming| drop(dispatch::spawn_agent_naming(host_kind, naming)),
     )
@@ -112,23 +128,35 @@ pub(in crate::app) fn handle_board_intent_in(
 
 /// `o` on the selected artifact, or a click on one: open its target. Nothing is saved, and a
 /// refusal takes the status row.
-fn open_artifact(model: &mut BoardModel, intent: &BoardIntent, opener: &Opener) {
+fn open_artifact(
+    model: &mut BoardModel,
+    intent: &BoardIntent,
+    opener: &Opener,
+    store: &dyn BoardBackend,
+) {
     if let BoardIntent::OpenArtifactAt(index) = intent {
         // A row the page no longer shows opens nothing, never whatever is selected instead.
         if !model.select_artifact(*index) {
             return;
         }
     }
-    let Some(target) = model
-        .selected_artifact()
-        .map(|artifact| artifact.target.clone())
-    else {
+    let Some(artifact) = model.selected_artifact().cloned() else {
         if model.page_shows_artifacts() {
             model.set_message("tab to an artifact, then o opens it");
         }
         return;
     };
-    match opener.open(&target) {
+    let here = store.env_id();
+    let not_here = store.local_store().is_none() && artifact.env.is_none();
+    if not_here && !is_http_url(&artifact.target) {
+        // This disk may hold another file at that path.
+        model.set_message(crate::ui::terminal_text(&format!(
+            "could not open {}: the file is on the board's own machine",
+            artifact.target
+        )));
+        return;
+    }
+    match opener.open(&artifact, here.as_ref()) {
         Ok(()) => model.clear_message(),
         Err(refusal) => model.set_message(crate::ui::terminal_text(&refusal)),
     }
@@ -144,7 +172,7 @@ fn resolve_cleanup_choice(model: &mut BoardModel, intent: BoardIntent) -> Option
 /// cleanup through the real boundary with a fake host.
 #[allow(clippy::too_many_arguments)]
 pub(in crate::app) fn handle_board_intent_with_host(
-    store: &TaskStore,
+    store: &dyn BoardBackend,
     domain: &mut DomainState,
     model: &mut BoardModel,
     intent: BoardIntent,
@@ -174,6 +202,15 @@ pub(in crate::app) fn handle_board_intent_with_host(
     } else {
         intent
     };
+    // What runs something for a task takes the store itself, which a board of another machine
+    // does not have.
+    let here = store.local_store();
+    if here.is_none() && !save_recovery.is_pending() {
+        if let Some(refusal) = elsewhere::refusal(&intent) {
+            model.set_message(refusal);
+            return Ok(false);
+        }
+    }
     let dispatch_target = if intent == BoardIntent::DispatchAgain {
         model.selected_id()
     } else {
@@ -301,7 +338,9 @@ pub(in crate::app) fn handle_board_intent_with_host(
         return Ok(false);
     }
 
-    if intent == BoardIntent::Complete && !save_recovery.is_pending() && model.bulk_verb_active() {
+    // A cleanup has nothing to offer elsewhere: a completion there is only that.
+    let cleans = here.filter(|_| intent == BoardIntent::Complete && !save_recovery.is_pending());
+    if let Some(store) = cleans.filter(|_| model.bulk_verb_active()) {
         match offer_bulk_cleanup_prompt_with_host(domain, model, host_kind, host) {
             Ok(BulkCleanupOffer::Prompted) => {
                 adopt_merge_method(store, model);
@@ -327,9 +366,9 @@ pub(in crate::app) fn handle_board_intent_with_host(
                     format!("{} already gone", plural(missing, "worktree")),
                 ];
                 if closed > 0 {
-                    let noun = workspaces
-                        .first()
-                        .map_or("workspace", |(id, _)| crate::domain::AgentHost::noun_of(id));
+                    let noun = workspaces.first().map_or("workspace", |(record, _)| {
+                        crate::domain::AgentHost::noun_of(&record.session)
+                    });
                     parts.push(format!("{} closed", plural(closed, noun)));
                 }
                 parts.extend(warnings);
@@ -353,7 +392,7 @@ pub(in crate::app) fn handle_board_intent_with_host(
         }
     }
 
-    if intent == BoardIntent::Complete && !save_recovery.is_pending() {
+    if let Some(store) = cleans {
         if let Some(target) = model.selected_id() {
             match offer_cleanup_prompt_with_host(domain, model, target, host_kind, host) {
                 Ok(CleanupOffer::Prompted) => {
@@ -411,6 +450,9 @@ pub(in crate::app) fn handle_board_intent_with_host(
         {
             return Ok(false);
         }
+        let Some(store) = here else {
+            return Ok(false);
+        };
         if intent == BoardIntent::MergeCleanup {
             begin_cleanup_merges(store, domain, model, host);
             return Ok(false);
@@ -459,16 +501,18 @@ pub(in crate::app) fn handle_board_intent_with_host(
         }
     }
     if intent == BoardIntent::ConfirmDispatch && !save_recovery.is_pending() {
-        start_bulk_dispatch(
-            store,
-            domain,
-            model,
-            save_recovery,
-            baseline,
-            host_kind,
-            host,
-            name_agent,
-        )?;
+        if let Some(store) = here {
+            start_bulk_dispatch(
+                store,
+                domain,
+                model,
+                save_recovery,
+                baseline,
+                host_kind,
+                host,
+                name_agent,
+            )?;
+        }
         return Ok(false);
     }
 
@@ -497,22 +541,26 @@ pub(in crate::app) fn handle_board_intent_with_host(
     }
 
     if intent == BoardIntent::DispatchAgain && !save_recovery.is_pending() {
-        run_board_dispatch(
-            store,
-            domain,
-            model,
-            save_recovery,
-            dispatch_target,
-            true,
-            host_kind,
-            host,
-            name_agent,
-        );
+        if let Some(store) = here {
+            run_board_dispatch(
+                store,
+                domain,
+                model,
+                save_recovery,
+                dispatch_target,
+                true,
+                host_kind,
+                host,
+                name_agent,
+            );
+        }
         return Ok(false);
     }
 
     if intent == BoardIntent::LaunchReviewer && !save_recovery.is_pending() {
-        launch_reviewer_from_board(store, domain, model, host_kind, host, name_agent)?;
+        if let Some(store) = here {
+            launch_reviewer_from_board(store, domain, model, host_kind, host, name_agent)?;
+        }
         return Ok(false);
     }
 
@@ -563,6 +611,8 @@ pub(in crate::app) fn handle_board_intent_with_host(
         model.sync_from_domain(domain);
         match reply_unblock_route(domain, model, host_kind, host) {
             None => intent,
+            // The agent it would launch is the board's own machine's to launch: ready says so.
+            Some((_, route, _)) if here.is_none() && route != dispatch::StartRoute::Plain => intent,
             Some((id, dispatch::StartRoute::Plain, check)) => {
                 deliver_to = Some((id, check));
                 BoardIntent::ReplySaveStart
@@ -608,7 +658,7 @@ pub(in crate::app) fn handle_board_intent_with_host(
 
     let loaded_snapshot;
     let snapshot_for_intent = if !save_recovery.is_pending() && intent == BoardIntent::OpenCapture {
-        loaded_snapshot = load_snapshot(domain);
+        loaded_snapshot = store.snapshot(domain);
         Some(&loaded_snapshot)
     } else {
         None
@@ -616,6 +666,8 @@ pub(in crate::app) fn handle_board_intent_with_host(
 
     // A completion the reducer made starts what it released, decided in the save.
     let mut released = Vec::new();
+    // On another machine than the store's, that one decides it, and says what it started.
+    let mut started_there = None;
     let dispatches = model.bulk_dispatch_slot();
     let outcome = apply_board_intent_presenting_rejection(
         domain,
@@ -627,15 +679,16 @@ pub(in crate::app) fn handle_board_intent_with_host(
             snapshot: snapshot_for_intent,
         },
         |state| {
-            released.extend(
-                save_releasing(store, state, &dispatches, host_kind, host)
-                    .map_err(|error| error.to_string())?,
-            );
-            Ok(())
+            let saved = match here {
+                Some(store) => save_releasing(store, state, &dispatches, host_kind, host)
+                    .map(|started| released.extend(started)),
+                None => store.merge_save(state).map(|note| started_there = note),
+            };
+            saved.map_err(|error| error.to_string())
         },
     );
     if outcome == IntentOutcome::Persisted {
-        if let Some(note) = report_released(&released, name_agent) {
+        if let Some(note) = report_released(&released, name_agent).or(started_there) {
             model.set_message(note);
         }
     }
@@ -656,15 +709,19 @@ pub(in crate::app) fn handle_board_intent_with_host(
                     .get(target)
                     .filter(|task| task.agent_assignee().is_some() && !task.archived)
                     .map(|task| {
-                        let route =
-                            dispatch::start_route(task, crate::domain::OWNER, host_kind, host);
+                        let route = dispatch::start_route(
+                            domain,
+                            task,
+                            crate::domain::OWNER,
+                            host_kind,
+                            host,
+                        );
                         (target, route)
                     });
             }
             if let Some(target) = model.pending_reply_delivery.take() {
                 deliver_to = domain.get(target).map(|task| {
-                    let (_, check) =
-                        dispatch::start_route_checked(task, crate::domain::OWNER, host_kind, host);
+                    let (_, check) = dispatch::ask_after_agent(task, host_kind, host);
                     (target, check)
                 });
             }
@@ -686,10 +743,18 @@ pub(in crate::app) fn handle_board_intent_with_host(
             model.set_message(dispatch::no_launch_message(reason));
         }
         if let Some((target, check)) = deliver_to.take() {
-            deliver_reply_after_start(domain, model, target, &check, host_kind, host);
+            if here.is_some() {
+                deliver_reply_after_start(domain, model, target, &check, host_kind, host);
+            } else {
+                model.set_message(elsewhere::REPLIES_ELSEWHERE);
+            }
         }
         if !save_recovery.is_pending() {
-            if let Some(line) = deliver_closed_records(domain, model, &closing, host_kind, host) {
+            let line = match here {
+                Some(_) => deliver_closed_records(domain, model, &closing, host_kind, host),
+                None => elsewhere::undelivered(domain, &closing),
+            };
+            if let Some(line) = line {
                 model.set_message(line);
             }
         }
@@ -699,7 +764,8 @@ pub(in crate::app) fn handle_board_intent_with_host(
                 open_relaunch_card(domain, model, target, assignee, true);
             } else if let Some(baseline) = load_baseline(store, domain, model) {
                 // The start lands on that fresh read.
-                if route == dispatch::StartRoute::Dispatch {
+                let launches = here.filter(|_| route == dispatch::StartRoute::Dispatch);
+                if let Some(store) = launches {
                     run_board_dispatch(
                         store,
                         domain,
@@ -735,6 +801,25 @@ pub(in crate::app) fn handle_board_intent_with_host(
                 // The reply is on disk already: say which half happened.
                 model.set_message("reply saved · not started: can't read the task store");
             }
+        }
+    }
+    // A launch that asked for its machine goes on once that very answer is saved. Without one a
+    // refused choice, or a machine somebody else chose meanwhile, launches nothing.
+    if let (Some(answer), Some(store)) = (model.take_launch_answer(), here) {
+        let task = domain.get(answer.id);
+        let sent = task.and_then(|task| task.env.as_ref()) == Some(&answer.env);
+        if sent && !save_recovery.is_pending() {
+            run_board_dispatch(
+                store,
+                domain,
+                model,
+                save_recovery,
+                Some(answer.id),
+                answer.again,
+                host_kind,
+                host,
+                name_agent,
+            );
         }
     }
     match outcome {

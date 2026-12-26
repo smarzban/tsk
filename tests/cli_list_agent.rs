@@ -475,6 +475,8 @@ fn compact_says_where_a_dispatched_agent_works_and_include_adds_the_rest() {
                 session: "w1".into(),
                 at: std::time::SystemTime::now(),
                 cleaned: false,
+                env: None,
+                operation_id: None,
             },
         )
         .expect("record dispatch");

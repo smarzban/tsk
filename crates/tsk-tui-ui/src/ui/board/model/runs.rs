@@ -250,6 +250,8 @@ pub struct LandedInspections {
 pub struct ReplyRun {
     pub batch: crate::dispatch::ReplyBatch,
     pub closing: bool,
+    /// The outcomes so far. The status row counts them all each time another lands.
+    pub landed: Vec<crate::dispatch::ReplyOutcome>,
 }
 
 /// The deliveries in flight, shared between a board and its project preview.
@@ -938,19 +940,18 @@ impl BoardModel {
         Some((run.number, result))
     }
 
-    /// The deliveries that landed since the last call, each with whether it was a closing one.
+    /// Every outcome so far of the deliveries where one landed since the last call, each with
+    /// whether they were closing ones.
     pub fn take_landed_replies(&mut self) -> Vec<(Vec<crate::dispatch::ReplyOutcome>, bool)> {
         let mut landed = Vec::new();
-        self.replies
-            .0
-            .borrow_mut()
-            .retain(|run| match run.batch.take() {
-                Some(outcomes) => {
-                    landed.push((outcomes, run.closing));
-                    false
-                }
-                None => true,
-            });
+        self.replies.0.borrow_mut().retain_mut(|run| {
+            let (outcomes, finished) = run.batch.take_landed();
+            if !outcomes.is_empty() {
+                run.landed.extend(outcomes);
+                landed.push((run.landed.clone(), run.closing));
+            }
+            !finished
+        });
         landed
     }
 
@@ -985,7 +986,11 @@ impl BoardModel {
         prompt.git_checks = None;
         let (launch, outside): (Vec<_>, Vec<_>) = std::mem::take(&mut prompt.launch)
             .into_iter()
-            .partition(|eligible| results.get(eligible.project()).copied().unwrap_or(false));
+            .partition(|eligible| {
+                // The machine it runs on checks its own disk, as it launches.
+                eligible.env().is_some()
+                    || results.get(eligible.project()).copied().unwrap_or(false)
+            });
         prompt.launch = launch;
         for eligible in outside {
             prompt.skipped.push((

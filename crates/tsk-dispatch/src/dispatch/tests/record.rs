@@ -149,6 +149,8 @@ pub(super) fn elsewhere() -> Dispatch {
         session: "w1".into(),
         at: std::time::SystemTime::UNIX_EPOCH,
         cleaned: false,
+        env: None,
+        operation_id: None,
     }
 }
 
@@ -393,6 +395,27 @@ fn a_failed_released_launch_never_takes_a_task_someone_moved_back_to_ready() {
             "{label}: {released:?}"
         );
     }
+}
+
+/// The done stands, and the task it released waits for a person: that machine has no checkout.
+#[test]
+fn a_released_task_of_another_machine_goes_back_to_ready() {
+    let board = Board::releasing(2);
+    write(&board.dir, |state| {
+        let env = crate::domain::EnvId::parse("devbox-664a1c4a").expect("id");
+        state.register_environment(&env, "devbox").expect("env");
+        state.set_task_env(board.ids[1], Some(env)).expect("send");
+    });
+    let mut host = git_host();
+    let released = board.done(&mut host, |_, _| {});
+    assert!(
+        matches!(&released[0].start, ReleasedStart::BackToReady(reason)
+            if reason.contains("devbox, where its project has no checkout")),
+        "{released:?}"
+    );
+    assert_eq!(board.saved(0).status, HumanStatus::Done);
+    assert_eq!(board.saved(1).status, HumanStatus::Ready);
+    assert_eq!((host.creates, host.runs.len()), (0, 0));
 }
 
 /// A slow host is asked after the done saved, so it holds up no other tsk process. Whether the

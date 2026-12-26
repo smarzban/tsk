@@ -3,6 +3,7 @@
 pub mod board;
 pub mod capture;
 pub mod edit;
+pub mod envs;
 pub mod input;
 pub mod markdown;
 pub mod mouse;

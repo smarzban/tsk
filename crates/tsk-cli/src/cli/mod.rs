@@ -5,6 +5,7 @@ use std::io::{IsTerminal, Read};
 
 use serde_json::Value;
 
+use self::context::InvocationContext;
 use crate::dispatch::{CleanupError, HostKind};
 
 pub mod add;
@@ -15,8 +16,10 @@ pub mod backup;
 pub mod checks;
 pub mod clean;
 mod common;
+pub mod context;
 pub mod dispatch;
 pub mod edit;
+pub mod env;
 pub mod guide;
 pub mod list;
 pub mod parser;
@@ -65,21 +68,46 @@ where
             .map(|argument| argument.as_ref().to_owned())
             .collect::<Vec<_>>(),
     );
-    // Every change a verb makes is recorded as made by the agent `TSK_AGENT` names, or you.
+    if let Some(endpoint) = env::relay::client::endpoint(&args) {
+        return env::relay::client::run(args, &endpoint, terminal_width);
+    }
+    let context = InvocationContext::from_process();
+    run_in(args, &mut stdin, stdin_is_tty, terminal_width, &context)
+}
+
+/// Run a command as `context` has it: by whom, from where, and on which board.
+pub(crate) fn run_in<R: Read>(
+    args: Vec<String>,
+    stdin: &mut R,
+    stdin_is_tty: bool,
+    terminal_width: Option<usize>,
+    context: &InvocationContext,
+) -> CliOutput {
+    if context.env_id.is_some() {
+        if let env::relay::gate::Verdict::Refused(refusal) = env::relay::gate::check(&args) {
+            return refusal.output();
+        }
+    }
+    // Every change a verb makes is recorded as made by the context's actor.
     // Your handle reads as the store's `[board] me`, which typed names also accept. It is read
     // the first time a verb needs it, and every setting a verb reads shares one read of
     // `config.toml`.
-    let state_dir = args::scan_state_dir(&args);
-    crate::agents::with_config_cache(|| {
+    let state_dir = context.state_dir(Some(args::scan_state_dir(&args)));
+    let verb = args.get(1).cloned().unwrap_or_default();
+    let output = crate::agents::with_config_cache(|| {
         crate::domain::with_owner_name_lazy(
             move || owner_name(&state_dir),
             || {
-                crate::domain::acting_as(&crate::domain::actor_from_env(), || {
-                    run_verb(args, &mut stdin, stdin_is_tty, terminal_width)
+                crate::domain::acting_as(&context.actor, || {
+                    run_verb(args, stdin, stdin_is_tty, terminal_width, context)
                 })
             },
         )
-    })
+    });
+    if let Some(reason) = context.take_relay_refusal() {
+        return env::relay::gate::refuse(&verb, "relay-refused", &reason);
+    }
+    output
 }
 
 /// The line a person at a terminal gets after a board verb when an installed agent skill is
@@ -132,6 +160,7 @@ pub fn verb_help_requested(args: &[String]) -> bool {
             parser::parse_flag_archive(args, verb).is_ok_and(|input| input.help)
         }
         Some("project") => parser::parse_flag_project(args).is_ok_and(|input| input.help),
+        Some("env") => env::parse(args).is_ok_and(|input| input.help),
         _ => false,
     }
 }
@@ -149,6 +178,7 @@ fn run_verb<R: Read>(
     mut stdin: &mut R,
     stdin_is_tty: bool,
     terminal_width: Option<usize>,
+    context: &InvocationContext,
 ) -> CliOutput {
     match args.get(1).map(String::as_str) {
         Some("help") => run_help(args),
@@ -160,31 +190,32 @@ fn run_verb<R: Read>(
         Some("update") if args.get(2).map(String::as_str) == Some("--help") => {
             presenter::update_help()
         }
-        Some("add") => run_add(args, &mut stdin, stdin_is_tty),
-        Some("steps") => run_steps(args),
-        Some("checks") => run_checks(args),
-        Some("artifacts") => run_artifacts(args),
-        Some("list") => run_list(args, terminal_width),
-        Some("watch") => run_watch(args),
-        Some("status") => run_status(args),
-        Some("reply") => run_reply(args),
-        Some("dispatch") => run_dispatch(args),
-        Some("clean") => run_clean(args),
-        Some("edit") => run_edit(args),
-        Some("trash") => run_trash(args),
+        Some("add") => run_add(args, &mut stdin, stdin_is_tty, context),
+        Some("steps") => run_steps(args, context),
+        Some("checks") => run_checks(args, context),
+        Some("artifacts") => run_artifacts(args, context),
+        Some("list") => run_list(args, terminal_width, context),
+        Some("watch") => run_watch(args, context),
+        Some("status") => run_status(args, context),
+        Some("reply") => run_reply(args, context),
+        Some("dispatch") => run_dispatch(args, context),
+        Some("clean") => run_clean(args, context),
+        Some("edit") => run_edit(args, context),
+        Some("trash") => run_trash(args, context),
         Some("backup") => backup::run_backup(args),
         Some("restore") => backup::run_restore(args, &mut stdin, stdin_is_tty),
-        Some("project") => run_project(args),
+        Some("project") => run_project(args, context),
+        Some("env") => run_env(args),
         verb @ (Some("archive") | Some("unarchive")) => {
             let (verb, archive) = if verb == Some("archive") {
                 ("archive", true)
             } else {
                 ("unarchive", false)
             };
-            run_archive(args, verb, archive)
+            run_archive(args, verb, archive, context)
         }
         _ => presenter::usage(
-            "expected add, steps, checks, artifacts, list, watch, status, reply, dispatch, clean, edit, trash, backup, restore, archive, unarchive, or project command",
+            "expected add, steps, checks, artifacts, list, watch, status, reply, dispatch, clean, edit, trash, backup, restore, archive, unarchive, project, or env command",
         ),
     }
 }
@@ -226,6 +257,7 @@ fn run_help(args: Vec<String>) -> CliOutput {
             "archive" => presenter::archive_help("archive"),
             "unarchive" => presenter::archive_help("unarchive"),
             "project" => presenter::project_help(),
+            "env" => presenter::env_help(),
             "setup" => presenter::setup_help(),
             "update" => presenter::update_help(),
             "guide" => presenter::guide_help(),
@@ -235,7 +267,7 @@ fn run_help(args: Vec<String>) -> CliOutput {
     }
 }
 
-fn run_steps(args: Vec<String>) -> CliOutput {
+fn run_steps(args: Vec<String>, context: &InvocationContext) -> CliOutput {
     let input = match parser::parse_flag_steps(&args) {
         Ok(input) => input,
         Err(reason) => return presenter::steps_usage(&reason),
@@ -249,14 +281,14 @@ fn run_steps(args: Vec<String>) -> CliOutput {
     let (Some(task), Some(action)) = (input.task, input.action) else {
         return presenter::steps_usage("task id and action are required");
     };
-    match steps::run(task, action, input.state_dir) {
+    match steps::run(task, action, input.state_dir, context) {
         Ok(result) if input.json => presenter::steps_json(&result, input.compact),
         Ok(result) => presenter::steps(result),
         Err(error) => presenter::steps_rejected(error, task),
     }
 }
 
-fn run_checks(args: Vec<String>) -> CliOutput {
+fn run_checks(args: Vec<String>, context: &InvocationContext) -> CliOutput {
     let input = match parser::parse_flag_checks(&args) {
         Ok(input) => input,
         Err(reason) => return presenter::checks_usage(&reason),
@@ -271,7 +303,7 @@ fn run_checks(args: Vec<String>) -> CliOutput {
         return presenter::checks_usage("task id and action are required");
     };
     let many = matches!(action, checks::ChecksAction::SetMany(_));
-    match checks::run(task, action, input.state_dir) {
+    match checks::run(task, action, input.state_dir, context) {
         Ok(result) if many && input.json => presenter::checks_many_json(&result, input.compact),
         Ok(result) if many => presenter::checks_many(result),
         Ok(result) if input.json => presenter::checks_json(&result, input.compact),
@@ -280,7 +312,7 @@ fn run_checks(args: Vec<String>) -> CliOutput {
     }
 }
 
-fn run_artifacts(args: Vec<String>) -> CliOutput {
+fn run_artifacts(args: Vec<String>, context: &InvocationContext) -> CliOutput {
     let input = match parser::parse_flag_artifacts(&args) {
         Ok(input) => input,
         Err(reason) => return presenter::artifacts_usage(&reason),
@@ -294,14 +326,14 @@ fn run_artifacts(args: Vec<String>) -> CliOutput {
     let (Some(task), Some(action)) = (input.task, input.action) else {
         return presenter::artifacts_usage("task id is required");
     };
-    match artifacts::run(task, action, input.state_dir) {
+    match artifacts::run(task, action, input.state_dir, context) {
         Ok(done) if input.json => presenter::artifacts_json(&done, input.compact),
         Ok(done) => presenter::artifacts(&done),
         Err(error) => presenter::artifacts_rejected(error, task),
     }
 }
 
-fn run_dispatch(args: Vec<String>) -> CliOutput {
+fn run_dispatch(args: Vec<String>, context: &InvocationContext) -> CliOutput {
     let input = match parser::parse_flag_dispatch(&args) {
         Ok(input) => input,
         Err(reason) => return presenter::dispatch_usage(&reason),
@@ -319,20 +351,20 @@ fn run_dispatch(args: Vec<String>) -> CliOutput {
         return presenter::dispatch_usage("task number is required");
     };
     if input.show_prompt {
-        return match dispatch::show_prompt(task, input.base.as_deref(), input.state_dir) {
+        return match dispatch::show_prompt(task, input.base.as_deref(), input.state_dir, context) {
             Ok(preview) => presenter::prompt_preview(preview),
             Err(error) => presenter::dispatch_rejected(error, task),
         };
     }
     share_fetch_window(&input.state_dir);
-    match dispatch::run(task, input.again, input.base, input.state_dir) {
+    match dispatch::run(task, input.again, input.base, input.state_dir, context) {
         Ok(result) if input.json => presenter::dispatched_json(result, input.compact),
         Ok(result) => presenter::dispatched(result),
         Err(error) => presenter::dispatch_rejected(error, task),
     }
 }
 
-fn run_clean(args: Vec<String>) -> CliOutput {
+fn run_clean(args: Vec<String>, context: &InvocationContext) -> CliOutput {
     let input = match parser::parse_flag_clean(&args) {
         Ok(input) => input,
         Err(reason) => return presenter::clean_usage(&reason),
@@ -348,11 +380,20 @@ fn run_clean(args: Vec<String>) -> CliOutput {
     };
     share_fetch_window(&input.state_dir);
     let output = if input.merge {
-        let (state_dir, mut host) = dispatch::system_host(input.state_dir);
-        let host_kind = crate::dispatch::HostKind::detect();
-        merge_done_clean_with_host(task, state_dir, "clean", input.json, host_kind, &mut host)
+        let (state_dir, mut host) =
+            dispatch::system_host(Some(context.state_dir(input.state_dir)), context);
+        let host_kind = context.host_kind();
+        merge_done_clean_with_host(
+            task,
+            state_dir,
+            "clean",
+            input.json,
+            &context.actor,
+            host_kind,
+            &mut host,
+        )
     } else {
-        match clean::run(task, input.state_dir) {
+        match clean::run(task, input.state_dir, context) {
             Ok(result) => presenter::cleaned(result, input.json),
             Err(error) => presenter::clean_rejected(error, task),
         }
@@ -373,6 +414,7 @@ pub fn merge_done_clean_with_host(
     state_dir: std::path::PathBuf,
     verb: &str,
     json: bool,
+    actor: &str,
     host_kind: HostKind,
     host: &mut impl crate::dispatch::DispatchHost,
 ) -> CliOutput {
@@ -388,13 +430,7 @@ pub fn merge_done_clean_with_host(
     if !json {
         output.stdout.push_str(&presenter::merged(&merged));
     }
-    let done = status::run_done_with_host(
-        task,
-        Some(state_dir.clone()),
-        host_kind,
-        &crate::domain::actor_from_env(),
-        host,
-    );
+    let done = status::run_done_with_host(task, Some(state_dir.clone()), host_kind, actor, host);
     let (result, released) = match done {
         Ok(done) => done,
         Err(error) => {
@@ -454,7 +490,7 @@ pub fn merge_done_clean_with_host(
     output
 }
 
-fn run_status(args: Vec<String>) -> CliOutput {
+fn run_status(args: Vec<String>, context: &InvocationContext) -> CliOutput {
     let input = match parser::parse_flag_status(&args) {
         Ok(input) => input,
         Err(reason) => return presenter::status_usage(&reason),
@@ -482,14 +518,21 @@ fn run_status(args: Vec<String>) -> CliOutput {
         // A done may release and launch what waited on the set.
         share_fetch_window(&input.state_dir);
         let targets: Vec<parser::TaskAddress> = std::iter::once(task).chain(input.more).collect();
-        return match status::run_many(&targets, status, flags, input.state_dir) {
+        return match status::run_many(&targets, status, flags, input.state_dir, context) {
             Ok(many) if json => presenter::status_many_json(many, compact),
             Ok(many) => presenter::status_many(many),
             Err((error, task)) => presenter::status_rejected(error, task),
         };
     }
     if let Some(text) = input.reply {
-        return match status::run_started_reply(task, flags, &text, input.send, input.state_dir) {
+        return match status::run_started_reply(
+            task,
+            flags,
+            &text,
+            input.send,
+            input.state_dir,
+            context,
+        ) {
             Ok((result, reply)) => presenter::status_replied(&result, reply, json, compact),
             Err(error) => presenter::status_rejected(error, task),
         };
@@ -500,7 +543,7 @@ fn run_status(args: Vec<String>) -> CliOutput {
     // A start may launch the assigned agent (`--again` and `--no-dispatch` only reach here).
     if status == crate::domain::HumanStatus::Started {
         share_fetch_window(&input.state_dir);
-        return match status::run_started(task, flags, input.state_dir) {
+        return match status::run_started(task, flags, input.state_dir, context) {
             Ok(status::StartOutcome::Status(result)) if json => {
                 receipt(&result, presenter::StatusExtras::default())
             }
@@ -554,11 +597,19 @@ fn run_status(args: Vec<String>) -> CliOutput {
     }
     if input.merge {
         share_fetch_window(&input.state_dir);
-        let (state_dir, mut host) = dispatch::system_host(input.state_dir);
-        let host_kind = crate::dispatch::HostKind::detect();
+        let (state_dir, mut host) =
+            dispatch::system_host(Some(context.state_dir(input.state_dir)), context);
+        let host_kind = context.host_kind();
         // With `--json` the receipt is the one `tsk clean --merge --json` prints.
-        let output =
-            merge_done_clean_with_host(task, state_dir, "status", json, host_kind, &mut host);
+        let output = merge_done_clean_with_host(
+            task,
+            state_dir,
+            "status",
+            json,
+            &context.actor,
+            host_kind,
+            &mut host,
+        );
         return if compact {
             presenter::compact_stdout(output)
         } else {
@@ -568,10 +619,10 @@ fn run_status(args: Vec<String>) -> CliOutput {
     let state_dir = input.state_dir.clone();
     let outcome = if status == crate::domain::HumanStatus::Done {
         share_fetch_window(&input.state_dir);
-        status::run_done(task, input.state_dir)
+        status::run_done(task, input.state_dir, context)
     } else if status == crate::domain::HumanStatus::Ready {
         // Leaving a block for ready sends its replies to the running agent.
-        return match status::run_ready(task, input.state_dir) {
+        return match status::run_ready(task, input.state_dir, context) {
             Ok((result, line)) if json => receipt(
                 &result,
                 presenter::StatusExtras {
@@ -590,7 +641,8 @@ fn run_status(args: Vec<String>) -> CliOutput {
             Err(error) => presenter::status_rejected(error, task),
         };
     } else {
-        status::run(task, status, input.block, input.state_dir).map(|result| (result, Vec::new()))
+        status::run(task, status, input.block, input.state_dir, context)
+            .map(|result| (result, Vec::new()))
     };
     match outcome {
         Ok((result, released)) => {
@@ -622,7 +674,7 @@ fn run_status(args: Vec<String>) -> CliOutput {
             }
             if input.clean {
                 share_fetch_window(&state_dir);
-                match clean::run(task, state_dir) {
+                match clean::run(task, state_dir, context) {
                     Ok(cleaned) if json => {
                         let cleaned = presenter::cleaned(cleaned, true).stdout;
                         extras.clean = serde_json::from_str(&cleaned).ok();
@@ -659,7 +711,7 @@ fn run_status(args: Vec<String>) -> CliOutput {
     }
 }
 
-fn run_reply(args: Vec<String>) -> CliOutput {
+fn run_reply(args: Vec<String>, context: &InvocationContext) -> CliOutput {
     let input = match parser::parse_flag_reply(&args) {
         Ok(input) => input,
         Err(reason) => return presenter::reply_usage(&reason),
@@ -678,7 +730,7 @@ fn run_reply(args: Vec<String>) -> CliOutput {
         });
     };
     if input.send {
-        return match reply::run_send(task, &text, input.state_dir) {
+        return match reply::run_send(task, &text, input.state_dir, context) {
             Ok((result, outcome)) if input.json => {
                 presenter::replied_json(&result, Some(&outcome), input.compact)
             }
@@ -686,14 +738,14 @@ fn run_reply(args: Vec<String>) -> CliOutput {
             Err(error) => presenter::reply_rejected(error, task),
         };
     }
-    match reply::run(task, &text, input.state_dir) {
+    match reply::run(task, &text, input.state_dir, context) {
         Ok(result) if input.json => presenter::replied_json(&result, None, input.compact),
         Ok(result) => presenter::replied(result),
         Err(error) => presenter::reply_rejected(error, task),
     }
 }
 
-fn run_edit(args: Vec<String>) -> CliOutput {
+fn run_edit(args: Vec<String>, context: &InvocationContext) -> CliOutput {
     let input = match parser::parse_flag_edit(&args) {
         Ok(input) => input,
         Err(reason) => return presenter::edit_usage(&reason),
@@ -716,6 +768,7 @@ fn run_edit(args: Vec<String>) -> CliOutput {
         ("assignee", input.assignee.is_some() || input.unassign),
         ("thread", input.thread.is_some() || input.clear_thread),
         ("base", input.base.is_some() || input.clear_base),
+        ("env", input.env.is_some() || input.clear_env),
         ("due", input.due.is_some() || input.clear_due),
         ("after", !input.after.is_empty() || input.clear_after),
         ("on", input.on.is_some()),
@@ -733,6 +786,8 @@ fn run_edit(args: Vec<String>) -> CliOutput {
         && !input.clear_thread
         && input.base.is_none()
         && !input.clear_base
+        && input.env.is_none()
+        && !input.clear_env
         && input.due.is_none()
         && !input.clear_due
         && input.after.is_empty()
@@ -740,7 +795,7 @@ fn run_edit(args: Vec<String>) -> CliOutput {
         && input.on.is_none()
     {
         return presenter::edit_usage(
-            "title, notes, append-notes, assignee, thread, base, due, after, on, --unassign, --clear-thread, --clear-base, --clear-due, or --clear-after is required",
+            "title, notes, append-notes, assignee, thread, base, env, due, after, on, --unassign, --clear-thread, --clear-base, --clear-env, --clear-due, or --clear-after is required",
         );
     }
     let assignee = if input.unassign {
@@ -757,6 +812,11 @@ fn run_edit(args: Vec<String>) -> CliOutput {
         Some(None)
     } else {
         input.base.map(Some)
+    };
+    let env = if input.clear_env {
+        Some(None)
+    } else {
+        input.env.map(Some)
     };
     let due = if input.clear_due {
         Some(None)
@@ -775,6 +835,7 @@ fn run_edit(args: Vec<String>) -> CliOutput {
             assignee,
             thread: None,
             base,
+            env,
             due: None,
             after: if input.clear_after {
                 Some(Vec::new())
@@ -783,7 +844,7 @@ fn run_edit(args: Vec<String>) -> CliOutput {
             },
             on: input.on,
         };
-        return match edit::run_many(&targets, fields, input.state_dir) {
+        return match edit::run_many(&targets, fields, input.state_dir, context) {
             Ok(results) if json => presenter::edited_many_json(&results, &updated, compact),
             Ok(results) => presenter::edited_many(results),
             Err((error, task)) => presenter::edit_rejected(error, task),
@@ -798,6 +859,7 @@ fn run_edit(args: Vec<String>) -> CliOutput {
             assignee,
             thread,
             base,
+            env,
             due,
             after: if input.clear_after {
                 Some(Vec::new())
@@ -807,6 +869,7 @@ fn run_edit(args: Vec<String>) -> CliOutput {
             on: input.on,
         },
         input.state_dir,
+        context,
     ) {
         Ok(result) if json => presenter::edited_json(&result, &updated, compact),
         Ok(result) => presenter::edited(result),
@@ -814,7 +877,12 @@ fn run_edit(args: Vec<String>) -> CliOutput {
     }
 }
 
-fn run_archive(args: Vec<String>, verb: &'static str, archive: bool) -> CliOutput {
+fn run_archive(
+    args: Vec<String>,
+    verb: &'static str,
+    archive: bool,
+    context: &InvocationContext,
+) -> CliOutput {
     let input = match parser::parse_flag_archive(&args, verb) {
         Ok(input) => input,
         Err(reason) => return presenter::archive_usage(verb, &reason),
@@ -830,20 +898,20 @@ fn run_archive(args: Vec<String>, verb: &'static str, archive: bool) -> CliOutpu
     };
     if !input.more.is_empty() {
         let targets: Vec<parser::TaskAddress> = std::iter::once(task).chain(input.more).collect();
-        return match archive::run_tasks(&targets, archive, input.state_dir) {
+        return match archive::run_tasks(&targets, archive, input.state_dir, context) {
             Ok(results) if input.json => presenter::archived_many_json(&results, input.compact),
             Ok(results) => presenter::archived_many(results, verb),
             Err(error) => presenter::archive_rejected(error, verb),
         };
     }
-    match archive::run_task(task, archive, input.state_dir) {
+    match archive::run_task(task, archive, input.state_dir, context) {
         Ok(result) if input.json => presenter::archived_json(&result, input.compact),
         Ok(result) => presenter::archived(result, verb),
         Err(error) => presenter::archive_rejected(error, verb),
     }
 }
 
-fn run_project(args: Vec<String>) -> CliOutput {
+fn run_project(args: Vec<String>, context: &InvocationContext) -> CliOutput {
     let input = match parser::parse_flag_project(&args) {
         Ok(input) => input,
         Err(reason) => return presenter::project_usage(&reason),
@@ -858,19 +926,84 @@ fn run_project(args: Vec<String>) -> CliOutput {
         parser::ProjectAction::Archive { name } => ("archive", name, true),
         parser::ProjectAction::Unarchive { name } => ("unarchive", name, false),
         parser::ProjectAction::Title { name, title } => {
-            return match archive::run_project_title(name, title, input.state_dir) {
+            return match archive::run_project_title(name, title, input.state_dir, context) {
                 Ok(result) => presenter::project_titled(result),
                 Err(error) => presenter::project_title_rejected(error),
             };
         }
+        parser::ProjectAction::Link { name, env, path } => {
+            return match archive::link_project(&name, &env, &path, input.state_dir, context) {
+                Ok(result) => presenter::project_linked(&result),
+                Err(error) => presenter::project_checkout_rejected(&error),
+            };
+        }
+        parser::ProjectAction::Add { title, env, path } => {
+            return match archive::add_remote_project(&title, &env, &path, input.state_dir, context)
+            {
+                Ok(result) => presenter::project_added(&result),
+                Err(error) => presenter::project_checkout_rejected(&error),
+            };
+        }
     };
-    match archive::run_project(name, archive, input.state_dir) {
+    match archive::run_project(name, archive, input.state_dir, context) {
         Ok(result) => presenter::project_archived(result, verb),
         Err(error) => presenter::archive_rejected(error, verb),
     }
 }
 
-fn run_list(args: Vec<String>, terminal_width: Option<usize>) -> CliOutput {
+fn run_env(args: Vec<String>) -> CliOutput {
+    let input = match env::parse(&args) {
+        Ok(input) => input,
+        Err(reason) => return presenter::env_usage(&reason),
+    };
+    if input.help {
+        return presenter::env_help();
+    }
+    if input.compact && !input.json {
+        return presenter::env_usage("--compact needs --json");
+    }
+    let Some(action) = input.action else {
+        return presenter::env_usage("env action is required");
+    };
+    let shape = presenter::EnvShape {
+        json: input.json,
+        compact: input.compact,
+    };
+    let state_dir = input.state_dir;
+    let output = match action {
+        env::EnvAction::Link(link) => {
+            env::link::link(link, state_dir).map(|machine| presenter::env_linked(&machine, shape))
+        }
+        env::EnvAction::List => {
+            env::list(state_dir).map(|rows| presenter::env_listed(&rows, shape))
+        }
+        env::EnvAction::Inspect { name } => env::link::inspect(&name, state_dir)
+            .map(|machine| presenter::env_inspected(&machine, shape)),
+        env::EnvAction::Unlink { name, force } => env::link::unlink(&name, force, state_dir)
+            .map(|unlinked| presenter::env_unlinked(&unlinked, shape)),
+        env::EnvAction::Import { name } => env::import::import(&name, state_dir)
+            .map(|imported| presenter::env_imported(&imported, shape)),
+        env::EnvAction::Sync { name } => env::hub::sync(name.as_deref(), state_dir)
+            .map(|synced| presenter::env_synced(&synced, shape)),
+        // These talk on this process's own streams while they run.
+        env::EnvAction::Serve => env::serve::run(state_dir).map(|()| presenter::quiet()),
+        env::EnvAction::Hub | env::EnvAction::Bridge => {
+            if let Err(error) = env::stop::listen() {
+                // It works without: a signal then ends it as it ends any program.
+                eprintln!("tsk env: could not listen for signals: {error}");
+            }
+            env::hub::hub(state_dir, &mut std::io::stdout(), &env::stop::asked)
+                .map(|()| presenter::quiet())
+        }
+    };
+    output.unwrap_or_else(|error| presenter::env_rejected(&error))
+}
+
+fn run_list(
+    args: Vec<String>,
+    terminal_width: Option<usize>,
+    context: &InvocationContext,
+) -> CliOutput {
     let input = match list::parse(&args) {
         Ok(input) => input,
         Err(reason) => return presenter::list_usage(&reason, terminal_width),
@@ -879,13 +1012,13 @@ fn run_list(args: Vec<String>, terminal_width: Option<usize>) -> CliOutput {
         return presenter::list_help(terminal_width);
     }
     let output = input.output.clone();
-    match list::run(input) {
+    match list::run(input, context) {
         Ok(results) => presenter::list(results, &output, terminal_width),
         Err(error) => presenter::list_rejected(error, terminal_width),
     }
 }
 
-fn run_watch(args: Vec<String>) -> CliOutput {
+fn run_watch(args: Vec<String>, context: &InvocationContext) -> CliOutput {
     let input = match watch::parse(&args) {
         Ok(input) => input,
         Err(reason) => return presenter::watch_usage(&reason),
@@ -894,13 +1027,13 @@ fn run_watch(args: Vec<String>) -> CliOutput {
         return presenter::watch_help();
     }
     let output = input.list.output.clone();
-    match watch::Watcher::start(input).and_then(watch::Watcher::wait) {
+    match watch::Watcher::start(input, context).and_then(watch::Watcher::wait) {
         Ok(event) => presenter::watch_event(&event, &output),
         Err(error) => presenter::watch_rejected(error),
     }
 }
 
-fn run_trash(args: Vec<String>) -> CliOutput {
+fn run_trash(args: Vec<String>, context: &InvocationContext) -> CliOutput {
     let input = match parser::parse_flag_trash(&args) {
         Ok(input) => input,
         Err(reason) => return presenter::trash_usage(&reason),
@@ -913,7 +1046,7 @@ fn run_trash(args: Vec<String>) -> CliOutput {
     };
     match action {
         parser::TrashAction::Restore { target } => {
-            match trash::run_restore(target, input.state_dir) {
+            match trash::run_restore(target, input.state_dir, context) {
                 Ok(result) => presenter::trash_restored(result),
                 Err(error) => presenter::trash_rejected(error),
             }
@@ -921,7 +1054,12 @@ fn run_trash(args: Vec<String>) -> CliOutput {
     }
 }
 
-fn run_add<R: Read>(args: Vec<String>, stdin: &mut R, stdin_is_tty: bool) -> CliOutput {
+fn run_add<R: Read>(
+    args: Vec<String>,
+    stdin: &mut R,
+    stdin_is_tty: bool,
+    context: &InvocationContext,
+) -> CliOutput {
     let input = match parser::parse_flag_add(&args) {
         Ok(input) => input,
         Err(reason) => return presenter::usage(&reason),
@@ -934,7 +1072,7 @@ fn run_add<R: Read>(args: Vec<String>, stdin: &mut R, stdin_is_tty: bool) -> Cli
         return presenter::usage("--compact needs --json");
     }
     let compact = input.compact;
-    let output = add_output(input, stdin, stdin_is_tty);
+    let output = add_output(input, stdin, stdin_is_tty, context);
     if compact {
         presenter::compact_stdout(output)
     } else {
@@ -942,14 +1080,19 @@ fn run_add<R: Read>(args: Vec<String>, stdin: &mut R, stdin_is_tty: bool) -> Cli
     }
 }
 
-fn add_output<R: Read>(input: parser::FlagAdd, stdin: &mut R, stdin_is_tty: bool) -> CliOutput {
+fn add_output<R: Read>(
+    input: parser::FlagAdd,
+    stdin: &mut R,
+    stdin_is_tty: bool,
+    context: &InvocationContext,
+) -> CliOutput {
     share_fetch_window(&input.state_dir);
     if input.has_item_flags {
         if input.title.is_none() {
             return presenter::usage("title is required");
         }
         let json = input.json;
-        return match add::run(input) {
+        return match add::run(input, context) {
             Ok(result) => presenter::added(result, json),
             Err(error) => presenter::rejected(error),
         };
@@ -972,7 +1115,7 @@ fn add_output<R: Read>(input: parser::FlagAdd, stdin: &mut R, stdin_is_tty: bool
         Ok(values) => values,
         Err(reason) => return presenter::usage(&reason),
     };
-    match add::run_plan(values, input.state_dir) {
+    match add::run_plan(values, input.state_dir, context) {
         Ok(result) => presenter::plan(result),
         Err(error) => presenter::rejected(error),
     }

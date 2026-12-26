@@ -222,6 +222,8 @@ fn dispatched(label: &str) -> Dispatch {
         session: format!("w-{label}"),
         at: SystemTime::now(),
         cleaned: false,
+        env: None,
+        operation_id: None,
     }
 }
 

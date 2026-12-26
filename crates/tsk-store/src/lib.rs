@@ -1,4 +1,5 @@
-//! Task persistence, locking, trash, backups, agent profiles, delivery ledger, and update checks.
+//! Task persistence, locking, trash, backups, agent profiles, environment links, delivery ledger,
+//! and update checks.
 
 #[allow(unused_imports)]
 pub(crate) use tsk_domain::{activity, age, context, domain, queue, scope, text, wrap};
@@ -6,12 +7,14 @@ pub(crate) use tsk_domain::{activity, age, context, domain, queue, scope, text, 
 pub mod agents;
 pub mod backup;
 pub mod delivery;
+pub mod environments;
 pub mod fsperm;
 #[cfg(test)]
 #[path = "../../../tests/support/git_fixture.rs"]
 pub(crate) mod git_fixture;
 pub mod net;
 pub mod process;
+pub mod spool;
 pub mod store;
 #[cfg(all(test, unix))]
 #[path = "../../../tests/support/stub.rs"]

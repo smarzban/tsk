@@ -1,5 +1,6 @@
 //! Text and JSON output for headless command results.
 
+mod env;
 mod error;
 mod help;
 mod help_board;
@@ -13,6 +14,11 @@ mod setup;
 #[cfg(test)]
 mod tests;
 
+pub use env::{
+    env_help, env_imported, env_inspected, env_linked, env_listed, env_rejected, env_synced,
+    env_unlinked, env_usage, project_added, project_checkout_rejected, project_linked, quiet,
+    EnvShape,
+};
 pub use error::{
     archive_rejected, archive_usage, artifacts_rejected, artifacts_usage, backup_usage,
     capture_usage, checks_rejected, checks_usage, clean_rejected, clean_usage, dispatch_rejected,

@@ -57,6 +57,8 @@ fn the_system_host_lands_cleanup_inspections_and_wakes_the_hub() {
             session: "w1".into(),
             at: std::time::SystemTime::now(),
             cleaned: false,
+            env: None,
+            operation_id: None,
         },
         refs: CleanupRefs::Cached,
     };
@@ -117,6 +119,8 @@ fn the_system_host_lands_review_launches_and_wakes_the_hub() {
                 session: "w1".into(),
                 at: std::time::SystemTime::UNIX_EPOCH,
                 cleaned: false,
+                env: None,
+                operation_id: None,
             },
         )
         .expect("dispatch");
@@ -210,6 +214,8 @@ fn the_system_host_refuses_symlink_aliased_archived_projects_off_loop() {
                 session: "w1".into(),
                 at: std::time::SystemTime::UNIX_EPOCH,
                 cleaned: false,
+                env: None,
+                operation_id: None,
             },
         )
         .expect("dispatch");

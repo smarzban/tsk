@@ -386,6 +386,8 @@ fn cleaned_marker_is_optional() {
         session: "w1".into(),
         at: SystemTime::now(),
         cleaned: false,
+        env: None,
+        operation_id: None,
     };
     let value = serde_json::to_value(&record).unwrap();
     assert!(value.get("base").is_none());
@@ -463,6 +465,8 @@ fn system_inspection_sees_the_branch_checked_out_in_another_worktree() {
         session: "w9".into(),
         at: SystemTime::now(),
         cleaned: false,
+        env: None,
+        operation_id: None,
     };
     let inspect = || {
         SystemDispatchHost::in_state_dir(root.join("state"))
@@ -556,6 +560,8 @@ fn system_inspection_converges_a_pruned_missing_worktree_before_the_registration
         session: "w9".into(),
         at: SystemTime::now(),
         cleaned: false,
+        env: None,
+        operation_id: None,
     };
     let inspection = SystemDispatchHost::in_state_dir(root.join("state"))
         .inspect_cleanup(&project, &record, HostKind::Standalone)

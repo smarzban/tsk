@@ -104,6 +104,13 @@ pub(super) fn apply_form_focus(
             {
                 model.focus_form_field(CaptureField::Title);
             } else if model.ui.base_mode() == BoardInputMode::EditAssignee && model.form.is_some() {
+                let env = model.env_field_shown();
+                model.focus_form_field(if env {
+                    CaptureField::Env
+                } else {
+                    CaptureField::Base
+                });
+            } else if model.ui.base_mode() == BoardInputMode::SelectEnv && model.form.is_some() {
                 model.focus_form_field(CaptureField::Base);
             } else if model.ui.base_mode() == BoardInputMode::SelectBase && model.form.is_some() {
                 model.focus_form_field(CaptureField::Due);
@@ -222,6 +229,13 @@ pub(super) fn apply_form_focus(
             {
                 model.focus_form_field(CaptureField::Base);
             } else if model.ui.base_mode() == BoardInputMode::SelectBase && model.form.is_some() {
+                let env = model.env_field_shown();
+                model.focus_form_field(if env {
+                    CaptureField::Env
+                } else {
+                    CaptureField::Assignee
+                });
+            } else if model.ui.base_mode() == BoardInputMode::SelectEnv && model.form.is_some() {
                 model.focus_form_field(CaptureField::Assignee);
             } else if model.ui.base_mode() == BoardInputMode::EditScope
                 && model.form.as_ref().is_some_and(|form| form.is_task())
@@ -619,6 +633,7 @@ pub(super) fn apply_form_edit(
                     | BoardInputMode::EditScope
                     | BoardInputMode::EditAssignee
                     | BoardInputMode::SelectBase
+                    | BoardInputMode::SelectEnv
                     | BoardInputMode::SelectAfter
             ) && model.form.as_ref().is_some_and(BoardForm::is_task)
             {
@@ -707,6 +722,7 @@ pub(super) fn apply_form_edit(
                     }
                 };
                 let assignee = form.assignee.clone();
+                let env = form.env.clone();
                 let base = form.base.clone();
                 let due = match form_due(form.due.value()) {
                     Ok(due) => due,
@@ -730,8 +746,10 @@ pub(super) fn apply_form_edit(
                     scope_override,
                     thread,
                     assignee,
+                    env,
                     base,
                     due,
+                    &model.linked_branches,
                 ) {
                     Ok(id) => {
                         domain.set_after_on_create(id, &after)?;
@@ -827,8 +845,11 @@ pub(super) fn edit_draft(model: &mut BoardModel, operation: impl FnOnce(&mut Edi
             form.due_refusal = None;
             operation(&mut form.due);
         }
-        CaptureField::Scope | CaptureField::Assignee | CaptureField::Base | CaptureField::After => {
-        }
+        CaptureField::Scope
+        | CaptureField::Assignee
+        | CaptureField::Env
+        | CaptureField::Base
+        | CaptureField::After => {}
     }
 }
 
@@ -1121,7 +1142,10 @@ pub(super) fn confirm_edit(
     if edit.base.is_some() || edit.scope.is_some() {
         let scope = edit.scope.as_ref().unwrap_or(&task.scope);
         if let Some(branch) = edit.base.as_ref().unwrap_or(&task.base) {
-            if let Err(message) = crate::git_base::validate_task_base(scope, branch, false) {
+            let checked = model
+                .linked_branches
+                .check(domain, scope, task.env.as_ref(), branch);
+            if let Err(message) = checked {
                 model.set_message(message);
                 return Ok(IntentOutcome::None);
             }

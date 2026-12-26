@@ -6,8 +6,9 @@ use uuid::Uuid;
 
 use crate::agents::AgentProfiles;
 use crate::cli::common;
+use crate::cli::context::InvocationContext;
 use crate::cli::parser::FlagAdd;
-use crate::context::snapshot_from_env;
+use crate::dispatch::exec::{BaseChecks, ExecutionRouter};
 use crate::domain::{
     normalize_thread, thread_refusal_message, Assignee, DomainState, HumanStatus, ProvenanceOrigin,
     TaskScope,
@@ -25,6 +26,8 @@ pub enum AddError {
     /// The resolved scope is an archived project (cwd default or explicit `-p`).
     ProjectArchived(String),
     UnknownBase(String),
+    /// `--env` names no linked environment.
+    UnknownEnvironment(String),
     /// `--due` is not a real `YYYY-MM-DD` day.
     InvalidDue(String),
     /// A `--step` holds a control character.
@@ -45,6 +48,7 @@ impl AddError {
             Self::UnknownProject(_) => "unknown-project",
             Self::ProjectArchived(_) => "project-archived",
             Self::UnknownBase(_) => "unknown-base",
+            Self::UnknownEnvironment(_) => "unknown-environment",
             Self::InvalidDue(_) => "invalid-due",
             Self::InvalidStepText => "invalid-step-text",
             Self::EmptyStepText => "empty-step-text",
@@ -152,15 +156,18 @@ struct ResolvedPlanItem {
 pub struct AddedShape {
     pub status: HumanStatus,
     pub after: Vec<u64>,
+    /// The environment it runs on, by name; `None` is this machine.
+    pub env: Option<String>,
     /// Each step as `(short_id, text, done)`.
     pub steps: Vec<(String, String, bool)>,
 }
 
 impl AddedShape {
-    fn of(task: &crate::domain::Task) -> Self {
+    fn of(domain: &DomainState, task: &crate::domain::Task) -> Self {
         Self {
             status: task.status,
             after: task.after.clone(),
+            env: common::env_name(domain, task),
             steps: crate::cli::steps::step_lines(&task.steps)
                 .into_iter()
                 .map(|line| (line.short_id, line.text, line.done))
@@ -193,7 +200,7 @@ pub enum FlagAddResult {
 }
 
 /// Create one headless task, or report a non-soft-deleted match without changing it.
-pub fn run(input: FlagAdd) -> Result<FlagAddResult, AddError> {
+pub fn run(input: FlagAdd, context: &InvocationContext) -> Result<FlagAddResult, AddError> {
     let title = input.title.ok_or(AddError::EmptyTitle)?;
     // AC-21 rejects any C0 control, including one that end trimming would remove.
     if has_c0_control(&title) {
@@ -223,7 +230,7 @@ pub fn run(input: FlagAdd) -> Result<FlagAddResult, AddError> {
     let after = input.after;
     let status = input.status.unwrap_or(HumanStatus::Open);
 
-    let state_dir = common::state_dir_or_default(input.state_dir);
+    let state_dir = context.state_dir(input.state_dir);
     // The name rule: you, an agent profile, or any other name for a person. Broken profiles
     // refuse rather than guess, so a profile's name never becomes a person by accident.
     let assignee = match input.assignee.as_deref() {
@@ -232,20 +239,25 @@ pub fn run(input: FlagAdd) -> Result<FlagAddResult, AddError> {
         }
         None => None,
     };
+    let mut bases = BaseChecks::through(ExecutionRouter::linked(&state_dir));
     let store = TaskStore::new(state_dir);
-    let snapshot = snapshot_from_env();
+    let snapshot = context.snapshot();
     let project = input.project;
     let global = input.global;
     let notes = input.notes.filter(|notes| !notes.trim().is_empty());
     let thread = input.thread;
     let base = input.base;
-    // Fetch before the lock; the transaction below refuses in its own order, from disk.
+    let env = input.env;
+    // Before the lock; the transaction below refuses in its own order, from what this finds.
     if let Some(base) = base.as_deref() {
         if let Ok(domain) = store.load() {
             let mut snapshot = snapshot.clone();
             adopt_stored_identity(&mut snapshot, &domain);
+            let env = env
+                .as_deref()
+                .and_then(|word| common::find_environment(&domain, word).ok());
             if let Ok(scope) = resolve_flag_scope(project.as_deref(), global, &domain, &snapshot) {
-                crate::git_base::refresh_task_base(&scope, base);
+                bases.prepare(&domain, &scope, env.as_ref(), base);
             }
         }
     }
@@ -270,8 +282,17 @@ pub fn run(input: FlagAdd) -> Result<FlagAddResult, AddError> {
                     return Ok((Err(AddError::ProjectArchived(name)), false));
                 }
             }
+            let env = match env.as_deref() {
+                Some(word) => match common::find_environment(domain, word) {
+                    Ok(env) => Some(env),
+                    Err(reason) => {
+                        return Ok((Err(AddError::UnknownEnvironment(reason)), false));
+                    }
+                },
+                None => None,
+            };
             if let Some(base) = base.as_deref() {
-                if let Err(error) = crate::git_base::validate_task_base(&scope, base, false) {
+                if let Err(error) = bases.check(domain, &scope, env.as_ref(), base) {
                     return Ok((Err(AddError::UnknownBase(error)), false));
                 }
             }
@@ -282,6 +303,7 @@ pub fn run(input: FlagAdd) -> Result<FlagAddResult, AddError> {
                 thread.as_deref(),
                 assignee.as_ref(),
                 base.as_deref(),
+                env.as_ref(),
                 due.as_deref(),
             ) {
                 Ok(FlagAddResult::Existing {
@@ -293,7 +315,7 @@ pub fn run(input: FlagAdd) -> Result<FlagAddResult, AddError> {
                     project: scope_project(&task.scope),
                     project_title: scope_title(domain, &task.scope),
                     assignee: task.assigned(),
-                    shape: AddedShape::of(task),
+                    shape: AddedShape::of(domain, task),
                 })
             } else {
                 if let Err(error) = domain.check_new_after(&after) {
@@ -315,6 +337,9 @@ pub fn run(input: FlagAdd) -> Result<FlagAddResult, AddError> {
                         return Ok((Err(AddError::Store(error.to_string())), false));
                     }
                 };
+                if let Err(error) = domain.set_env_on_create(id, env) {
+                    return Ok((Err(AddError::Store(error.to_string())), false));
+                }
                 if let Err(error) = domain.set_due_on_create(id, due) {
                     return Ok((Err(AddError::Store(error.to_string())), false));
                 }
@@ -333,7 +358,7 @@ pub fn run(input: FlagAdd) -> Result<FlagAddResult, AddError> {
                     project,
                     project_title,
                     assignee: task.assigned(),
-                    shape: AddedShape::of(task),
+                    shape: AddedShape::of(domain, task),
                 })
             };
             let changed = matches!(outcome, Ok(FlagAddResult::Created { .. }));
@@ -349,6 +374,7 @@ pub fn run(input: FlagAdd) -> Result<FlagAddResult, AddError> {
 pub fn run_plan(
     values: Vec<Value>,
     state_dir: Option<std::path::PathBuf>,
+    context: &InvocationContext,
 ) -> Result<PlanResult, AddError> {
     let mut valid = Vec::new();
     let mut failed = Vec::new();
@@ -402,27 +428,24 @@ pub fn run_plan(
         });
     }
 
-    let state_dir = common::state_dir_or_default(state_dir);
+    let state_dir = context.state_dir(state_dir);
     let profiles = if valid.iter().any(|item| item.assignee.is_some()) {
         AgentProfiles::load(&state_dir).map_err(|error| AddError::AgentConfig(error.to_string()))?
     } else {
         AgentProfiles::default()
     };
+    let mut bases = BaseChecks::through(ExecutionRouter::linked(&state_dir));
     let store = TaskStore::new(state_dir);
-    let snapshot = snapshot_from_env();
-    // Fetch each distinct base before the lock; the transaction below refuses in its own
-    // order, from disk.
+    let snapshot = context.snapshot();
+    // Before the lock; the transaction below refuses in its own order, from what this finds.
     if valid.iter().any(|item| item.base.is_some()) {
         if let Ok(domain) = store.load() {
             let mut snapshot = snapshot.clone();
             adopt_stored_identity(&mut snapshot, &domain);
             let (resolved, _) = resolve_plan_items(valid.clone(), &domain, &snapshot, &profiles);
-            let mut refreshed: Vec<(TaskScope, String)> = Vec::new();
             for item in resolved {
-                let Some(base) = item.base else { continue };
-                if !refreshed.contains(&(item.scope.clone(), base.clone())) {
-                    crate::git_base::refresh_task_base(&item.scope, &base);
-                    refreshed.push((item.scope, base));
+                if let Some(base) = &item.base {
+                    bases.prepare(&domain, &item.scope, None, base);
                 }
             }
         }
@@ -493,7 +516,7 @@ pub fn run_plan(
                                 .expect("every ref resolved above"),
                         })
                         .collect();
-                    match create_plan_item(domain, item, &after) {
+                    match create_plan_item(domain, item, &after, &bases) {
                         Ok(PlanOutcome::Created(entry)) => {
                             if let Some(plan_ref) = &entry.plan_ref {
                                 numbers.push((plan_ref.clone(), entry.number));
@@ -553,6 +576,7 @@ fn create_plan_item(
     domain: &mut DomainState,
     item: ResolvedPlanItem,
     after: &[u64],
+    bases: &BaseChecks,
 ) -> Result<PlanOutcome, Failed> {
     if let TaskScope::Project { path } = &item.scope {
         if domain.is_project_archived(path) {
@@ -564,7 +588,7 @@ fn create_plan_item(
         }
     }
     if let Some(base) = item.base.as_deref() {
-        if let Err(error) = crate::git_base::validate_task_base(&item.scope, base, false) {
+        if let Err(error) = bases.check(domain, &item.scope, None, base) {
             return Err(fail_ref_item(&item, "unknown-base", error));
         }
     }
@@ -575,6 +599,7 @@ fn create_plan_item(
         item.thread.as_deref(),
         item.assignee.as_ref(),
         item.base.as_deref(),
+        None,
         item.due.as_deref(),
     ) {
         return Ok(PlanOutcome::Existing(Existing {
@@ -734,6 +759,7 @@ fn scope_title(domain: &DomainState, scope: &TaskScope) -> Option<String> {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn existing_task<'a>(
     domain: &'a DomainState,
     title: &str,
@@ -741,6 +767,7 @@ fn existing_task<'a>(
     thread: Option<&str>,
     assignee: Option<&Assignee>,
     base: Option<&str>,
+    env: Option<&crate::domain::EnvId>,
     due: Option<&str>,
 ) -> Option<&'a crate::domain::Task> {
     // Notice rows are board-only (no CLI address reaches them, not even their UUID) and
@@ -757,6 +784,7 @@ fn existing_task<'a>(
                 && task.thread.as_deref() == thread
                 && task.assigned().as_ref() == assignee
                 && task.base.as_deref() == base
+                && task.env.as_ref() == env
                 && task.due.as_deref() == due
         })
         .map(|task| &**task)
@@ -1099,6 +1127,8 @@ mod tests {
             unassign: false,
             base: None,
             clear_base: false,
+            env: None,
+            clear_env: false,
             due: None,
             steps: Vec::new(),
             after: Vec::new(),
@@ -1111,6 +1141,11 @@ mod tests {
             help: false,
             compact: false,
         };
-        assert_eq!(run(input).unwrap_err().code(), "invalid-title");
+        assert_eq!(
+            run(input, &crate::cli::context::InvocationContext::of("you"))
+                .unwrap_err()
+                .code(),
+            "invalid-title"
+        );
     }
 }

@@ -5,17 +5,16 @@ use std::path::PathBuf;
 use serde::Serialize;
 use uuid::Uuid;
 
+use crate::cli::context::InvocationContext;
 use crate::cli::parser::{parse_task_address, TaskAddress};
 use crate::cli::{args, common};
-use crate::context::snapshot_from_env;
 use crate::domain::{
-    normalize_thread, thread_refusal_message, DomainState, HumanStatus, TaskScope,
+    normalize_thread, thread_refusal_message, DomainState, EnvId, EnvironmentWordError,
+    HumanStatus, TargetEnv, TaskScope,
 };
 use crate::queue::{arrange_rows, GroupBy, SortBy, ThreadFilter};
-use crate::scope::{
-    resolve_permissive_project_path, ArchivedProjects, PathIdentityCache, ProjectNames,
-};
-use crate::store::TaskStore;
+use crate::scope::{ArchivedProjects, PathIdentityCache, ProjectNames};
+use crate::store::{TaskStore, TrashLine};
 
 /// Parsed `list` input.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,6 +32,8 @@ pub struct ListInput {
     /// Exact normalized assignee filter: a profile, a person, or `you` (also `me` or your
     /// configured name). Removed profiles remain listable.
     pub assignee: Option<String>,
+    /// `--env`: only tasks that run on this environment, as typed.
+    pub env: Option<String>,
     /// Unthreaded tasks only: the board filter's `without a thread`.
     pub no_thread: bool,
     /// The board's `g` grouping, applied under each status heading. `None` when the
@@ -227,6 +228,8 @@ pub enum ListError {
     UnknownTask(TaskAddress),
     /// A bare `-p` name that matches more than one project; the refusal message.
     UnknownProject(String),
+    /// `--env` names no environment; the refusal message.
+    UnknownEnvironment(String),
 }
 
 /// One task visible to the list command.
@@ -245,6 +248,9 @@ pub(crate) struct ListRow {
     /// `agent` or `person` (you, or a named person); `null` when unassigned.
     pub(crate) assignee_kind: Option<&'static str>,
     pub(crate) base: Option<String>,
+    /// The name of the environment it runs on; the key is absent for this machine.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) env: Option<String>,
     /// The due day, `YYYY-MM-DD`; the key is absent when the task has none.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) due: Option<String>,
@@ -336,6 +342,7 @@ pub(crate) fn parse_verb(
         ready: false,
         thread: None,
         assignee: None,
+        env: None,
         no_thread: false,
         group: None,
         sort: None,
@@ -379,6 +386,11 @@ pub(crate) fn parse_verb(
                 .take_value_flag("--assignee")?
                 .expect("matched --assignee");
             input.assignee = Some(assignee_filter(&raw)?);
+            continue;
+        }
+        if args::is_flag(flag, "--env") {
+            once("--env")?;
+            input.env = cursor.take_value_flag("--env")?;
             continue;
         }
         if args::is_flag(flag, "--group") {
@@ -491,10 +503,11 @@ pub(crate) fn parse_verb(
             || input.project.is_some()
             || input.thread.is_some()
             || input.assignee.is_some()
+            || input.env.is_some()
             || input.no_thread)
     {
         return Err(
-            "task operand cannot be used with --project, --desk, --all, --thread, --no-thread, or --assignee"
+            "task operand cannot be used with --project, --desk, --all, --thread, --no-thread, --assignee, or --env"
                 .into(),
         );
     }
@@ -947,11 +960,9 @@ fn parse_sort(value: &str) -> Result<SortBy, String> {
 
 /// Load tasks in the requested scope and view, ordered by their displayed status groups: one
 /// result for a listing, or one per addressed task, in the order given.
-pub fn run(input: ListInput) -> Result<Vec<ListResult>, ListError> {
-    let store = common::open_store(input.state_dir.clone());
-    let domain = store
-        .load()
-        .map_err(|error| ListError::Store(error.to_string()))?;
+pub fn run(input: ListInput, context: &InvocationContext) -> Result<Vec<ListResult>, ListError> {
+    let store = context.store(input.state_dir.clone());
+    let domain = context.load(&store).map_err(ListError::Store)?;
     // Read-only from here: every row's `after` and `before` lookups share one index.
     domain.index();
     if !input.tasks.is_empty() {
@@ -968,8 +979,9 @@ pub fn run(input: ListInput) -> Result<Vec<ListResult>, ListError> {
             })
             .collect();
     }
-    let scope = resolve_scope(&input, &domain)?;
-    listing(&input, scope.as_ref(), &store, &domain).map(|result| vec![result])
+    let scope = resolve_scope(&input, &domain, context)?;
+    let trash = || context.load_trash(&store);
+    listing(&input, scope.as_ref(), &trash, &domain).map(|result| vec![result])
 }
 
 /// The tasks a parsed list input matches in `domain`, in listed order, each with its row:
@@ -994,7 +1006,8 @@ pub(crate) fn matching_rows<'a>(
             .map(|task| (task, row_for(task, domain, &names)))
             .collect());
     }
-    Ok(listing(input, scope, store, domain)?
+    let trash = || store.load_trash().map_err(|error| error.to_string());
+    Ok(listing(input, scope, &trash, domain)?
         .rows
         .into_iter()
         .filter_map(|row| domain.get(row.id).map(|task| (task, row)))
@@ -1006,15 +1019,17 @@ pub(crate) fn matching_rows<'a>(
 pub(crate) fn resolve_scope(
     input: &ListInput,
     domain: &DomainState,
+    context: &InvocationContext,
 ) -> Result<Option<TaskScope>, ListError> {
     Ok(match (input.all, input.project.as_deref()) {
         (true, _) => None,
         (false, Some(project)) => Some(TaskScope::Project {
-            path: resolve_permissive_project_path(project, domain, Some(&snapshot_from_env()))
+            path: context
+                .project(project, domain)
                 .map_err(|error| ListError::UnknownProject(error.message(project)))?,
         }),
         (false, None) if input.global => Some(TaskScope::Global),
-        (false, None) => Some(snapshot_from_env().default_scope),
+        (false, None) => Some(context.default_scope(domain)),
     })
 }
 
@@ -1052,7 +1067,7 @@ fn direct_result(
 fn listing(
     input: &ListInput,
     scope: Option<&TaskScope>,
-    store: &TaskStore,
+    trash: &dyn Fn() -> Result<Vec<TrashLine>, String>,
     domain: &DomainState,
 ) -> Result<ListResult, ListError> {
     let view = if input.deleted {
@@ -1071,13 +1086,18 @@ fn listing(
     } else {
         ThreadFilter::All
     };
+    let env = match input.env.as_deref() {
+        Some(word) => Some(listed_environment(domain, word)?),
+        None => None,
+    };
     if view == ListView::Deleted {
         let mut result = deleted_rows(
-            store,
+            trash().map_err(ListError::Store)?,
             domain,
             scope,
             &thread_filter,
             input.assignee.as_deref(),
+            env.as_ref(),
             input.all,
             &RowFilters::of(input),
         )?;
@@ -1100,6 +1120,7 @@ fn listing(
                 .as_deref()
                 .is_none_or(|assignee| task.assignee.as_deref() == Some(assignee))
         })
+        .filter(|task| runs_on(domain, task, env.as_ref()))
         .filter(|task| match view {
             ListView::Open => {
                 !task.soft_deleted
@@ -1183,6 +1204,47 @@ fn listing(
     })
 }
 
+/// The environment `--env` filters by. One that was unlinked is still found by its id while a
+/// task runs on it, by its own setting, its project's, or its active dispatch.
+fn listed_environment(domain: &DomainState, word: &str) -> Result<EnvId, ListError> {
+    let mut matches = std::collections::BTreeSet::new();
+    match domain.find_environment(word) {
+        Ok(env) => {
+            matches.insert(env);
+        }
+        Err(EnvironmentWordError::Ambiguous) => {
+            return Err(ListError::UnknownEnvironment(
+                common::ambiguous_environment(word),
+            ));
+        }
+        Err(EnvironmentWordError::Unknown) => {}
+    }
+    if let Ok(id) = EnvId::parse(word) {
+        if domain
+            .tasks()
+            .iter()
+            .any(|task| runs_on(domain, task, Some(&id)))
+        {
+            matches.insert(id);
+        }
+    }
+    match matches.len() {
+        0 => Err(ListError::UnknownEnvironment(common::unknown_environment(
+            word,
+        ))),
+        1 => Ok(matches.into_iter().next().expect("one match")),
+        _ => Err(ListError::UnknownEnvironment(
+            common::ambiguous_environment(word),
+        )),
+    }
+}
+
+fn runs_on(domain: &DomainState, task: &crate::domain::Task, env: Option<&EnvId>) -> bool {
+    env.is_none_or(
+        |env| matches!(domain.resolve_target_env(task), TargetEnv::Remote(on) if &on == env),
+    )
+}
+
 /// Keep `limit` rows after skipping `offset`, in listed order.
 fn paginate(rows: &mut Vec<ListRow>, offset: Option<usize>, limit: Option<usize>) {
     let offset = offset.unwrap_or(0).min(rows.len());
@@ -1196,18 +1258,17 @@ fn paginate(rows: &mut Vec<ListRow>, offset: Option<usize>, limit: Option<usize>
 /// with the live copy winning, ordered by `deleted_at` descending. Trash entries
 /// render exactly like live rows and keep their `T<n>` number. Notices are skipped
 /// in both places.
+#[allow(clippy::too_many_arguments)]
 fn deleted_rows(
-    store: &TaskStore,
+    trash: Vec<TrashLine>,
     domain: &crate::domain::DomainState,
     scope: Option<&TaskScope>,
     thread_filter: &ThreadFilter,
     assignee: Option<&str>,
+    env: Option<&EnvId>,
     include_scope: bool,
     filters: &RowFilters<'_>,
 ) -> Result<ListResult, ListError> {
-    let trash = store
-        .load_trash()
-        .map_err(|error| ListError::Store(error.to_string()))?;
     let identities = PathIdentityCache::default();
     let titles = domain.project_titles();
     let names = ProjectNames::new(&titles);
@@ -1216,6 +1277,7 @@ fn deleted_rows(
             && scope.is_none_or(|scope| in_scope(task, scope, &identities))
             && thread_filter.admits(task)
             && assignee.is_none_or(|assignee| task.assignee.as_deref() == Some(assignee))
+            && runs_on(domain, task, env)
             && filters.admits(task, domain.tasks())
     };
     let mut dated: Vec<(std::time::SystemTime, ListRow)> = domain
@@ -1276,6 +1338,7 @@ pub(crate) fn row_for(
         assignee: task.assignee.clone(),
         assignee_kind: task.assignee.as_ref().map(|_| task.assignee_kind.name()),
         base: task.base.clone(),
+        env: common::env_name(domain, task),
         due: task.due.clone(),
         after: task
             .after
@@ -1465,7 +1528,7 @@ mod tests {
             let mut input = parse(&args).expect("parse");
             input.state_dir = Some(state.clone());
             let before = crate::scope::disk_lookups();
-            let listed = run(input).expect("list");
+            let listed = run(input, &InvocationContext::of("you")).expect("list");
             let lookups = crate::scope::disk_lookups() - before;
             assert_eq!(listed[0].rows.len(), rows, "{view:?}");
             // Four projects, each asked for at most once by the archived check and the titles.

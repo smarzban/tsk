@@ -40,7 +40,7 @@ fn usage_block(usage: &[impl AsRef<str>]) -> String {
 
 /// A usage error: the reason, a `hint:` line for a mistyped flag, then every usage form of
 /// the command (exit 2).
-fn usage_error(verb: &str, reason: &str, usage: &[&str]) -> CliOutput {
+pub(super) fn usage_error(verb: &str, reason: &str, usage: &[&str]) -> CliOutput {
     let hint = unknown_flag(reason)
         .and_then(|flag| flag_hint(verb, flag, usage))
         .map(|hint| format!("hint: {}\n", terminal_text(&hint)))
@@ -102,6 +102,9 @@ fn task_refusal_message(code: &str, task: TaskAddress) -> String {
         "same-step" => "a step cannot be placed relative to itself".to_string(),
         "not-in-review" => format!("{display} has no open review round"),
         "unknown-check" => format!("{display}'s review round has no check at that position"),
+        "review-changed" => format!(
+            "{display}'s review is not the one these checks were set for; read it and set them again"
+        ),
         "unknown-artifact" => format!("{display} has no artifact at that position"),
         "invalid-artifact" => ArtifactError::Invalid.to_string(),
         "artifact-too-long" => ArtifactError::TooLong.to_string(),
@@ -268,6 +271,18 @@ pub fn edit_usage(reason: &str) -> CliOutput {
 pub fn edit_rejected(error: EditError, task: TaskAddress) -> CliOutput {
     let (detail, code) = match error {
         EditError::UnknownBase(detail) => (format!("unknown-base: {}", terminal_text(&detail)), 1),
+        EditError::UnknownEnvironment(detail) => (
+            format!("unknown-environment: {}", terminal_text(&detail)),
+            1,
+        ),
+        EditError::ActiveDispatch => (
+            format!(
+                "active-dispatch: {}: {}",
+                task.display(),
+                crate::domain::ACTIVE_DISPATCH
+            ),
+            1,
+        ),
         EditError::InvalidDue(detail) => (format!("invalid-due: {}", terminal_text(&detail)), 1),
         EditError::InvalidAfter(detail) => (format!("invalid-after: {detail}"), 1),
         EditError::AfterLoop(detail) => (format!("after-loop: {detail}"), 1),
@@ -327,6 +342,14 @@ pub fn watch_rejected(error: ListError) -> CliOutput {
         ListError::UnknownProject(detail) => CliOutput {
             stdout: String::new(),
             stderr: format!("tsk watch: unknown-project: {}\n", terminal_text(&detail)),
+            code: 1,
+        },
+        ListError::UnknownEnvironment(detail) => CliOutput {
+            stdout: String::new(),
+            stderr: format!(
+                "tsk watch: unknown-environment: {}\n",
+                terminal_text(&detail)
+            ),
             code: 1,
         },
     }
@@ -422,6 +445,17 @@ pub fn list_rejected(error: ListError, terminal_width: Option<usize>) -> CliOutp
             ),
             code: 1,
         },
+        ListError::UnknownEnvironment(detail) => CliOutput {
+            stdout: String::new(),
+            stderr: wrap_list_document(
+                &format!(
+                    "tsk list: unknown-environment: {}\n",
+                    terminal_text(&detail)
+                ),
+                terminal_width,
+            ),
+            code: 1,
+        },
     }
 }
 
@@ -440,6 +474,9 @@ pub fn rejected(error: AddError) -> CliOutput {
             )
         }
         AddError::UnknownBase(detail) => (format!("unknown-base: {}", terminal_text(detail)), 1),
+        AddError::UnknownEnvironment(detail) => {
+            (format!("unknown-environment: {}", terminal_text(detail)), 1)
+        }
         AddError::InvalidDue(detail) => (format!("invalid-due: {}", terminal_text(detail)), 1),
         AddError::InvalidAfter(detail) => (format!("invalid-after: {}", terminal_text(detail)), 1),
         AddError::InvalidStepText => (

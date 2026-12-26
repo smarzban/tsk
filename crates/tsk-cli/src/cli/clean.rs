@@ -3,18 +3,19 @@
 use std::path::PathBuf;
 
 use crate::cli::common;
+use crate::cli::context::InvocationContext;
 use crate::cli::parser::TaskAddress;
 use crate::dispatch::{self, CleanupError, CleanupResult, DispatchHost, HostKind};
 use crate::store::TaskStore;
 
-pub fn run(target: TaskAddress, state_dir: Option<PathBuf>) -> Result<CleanupResult, CleanupError> {
-    let (state_dir, mut host) = crate::cli::dispatch::system_host(state_dir);
-    run_with_host(
-        target,
-        Some(state_dir),
-        dispatch::HostKind::detect(),
-        &mut host,
-    )
+pub fn run(
+    target: TaskAddress,
+    state_dir: Option<PathBuf>,
+    context: &InvocationContext,
+) -> Result<CleanupResult, CleanupError> {
+    let state_dir = context.state_dir(state_dir);
+    let (state_dir, mut host) = crate::cli::dispatch::system_host(Some(state_dir), context);
+    run_with_host(target, Some(state_dir), context.host_kind(), &mut host)
 }
 
 /// Clean one dispatch, saving its marker only after host cleanup succeeds. A removal takes up to

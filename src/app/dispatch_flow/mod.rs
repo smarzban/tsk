@@ -1,4 +1,5 @@
 pub(super) mod bulk;
+pub(super) mod elsewhere;
 pub(super) mod replies;
 pub(super) mod review;
 pub(super) mod start;
@@ -11,11 +12,12 @@ pub(in crate::app) use review::{
 
 use crate::agents::AgentProfiles;
 use crate::dispatch::{self, DispatchError, DispatchHost, DispatchResult, HostKind};
-use crate::domain::{DomainState, HumanStatus};
+use crate::domain::{DomainState, HumanStatus, TargetEnv};
 use crate::save_recovery::SaveRecovery;
 use crate::store::TaskStore;
 use crate::ui::board::BoardModel;
 
+use crate::app::backend::BoardBackend;
 use crate::app::bootstrap::record_notice_dismissals_without_blocking_persist;
 use crate::app::cleanup::CLEANUP_BUSY;
 use crate::app::dispatch_flow::bulk::{BULK_DISPATCH_RUNNING, DISPATCH_RUNNING};
@@ -221,6 +223,19 @@ pub(in crate::app) fn run_board_dispatch(
             model.set_message(message);
             return;
         }
+        // The answer goes on the task, and the launch goes on from there.
+        Err(DispatchError::AmbiguousEnvironment(_)) => {
+            let task = domain.get(target);
+            let on = match task.map(|task| domain.resolve_target_env(task)) {
+                Some(TargetEnv::Ambiguous(on)) => on,
+                _ => Vec::new(),
+            };
+            model.clear_message();
+            if !model.ask_where_to_launch(target, again, &on) {
+                model.set_message(NO_MACHINE_LINKED);
+            }
+            return;
+        }
         Err(error) => {
             model.set_message(error.to_string());
             return;
@@ -239,6 +254,9 @@ pub(in crate::app) fn run_board_dispatch(
     // which went to save recovery.
     let _ = land_bulk_dispatch_with_host(store, domain, model, save_recovery, name_agent);
 }
+
+/// A project that is only on machines the board is no longer linked to.
+const NO_MACHINE_LINKED: &str = "no environment with this project is linked; tsk env link adds one";
 
 /// What is still landing, for a refusal that waits on it.
 pub(in crate::app) fn dispatch_running(model: &BoardModel) -> &'static str {
@@ -260,7 +278,7 @@ pub(in crate::app) fn dispatch_running(model: &BoardModel) -> &'static str {
 /// Returns the refusals and the delivery line, or `None` when the save failed into recovery.
 #[allow(clippy::too_many_arguments)]
 pub(in crate::app) fn start_plain_and_save(
-    store: &TaskStore,
+    store: &dyn BoardBackend,
     domain: &mut DomainState,
     model: &mut BoardModel,
     save_recovery: &mut SaveRecovery<DomainState>,
@@ -287,7 +305,7 @@ pub(in crate::app) fn start_plain_and_save(
         {
             continue;
         }
-        if start_launches(task, host_kind) {
+        if start_launches(domain, task, host_kind) {
             refused.push(
                 task.board_identifier()
                     .unwrap_or_else(|| "task".to_string()),
@@ -321,14 +339,18 @@ pub(in crate::app) fn start_plain_and_save(
             delivered: None,
         });
     }
-    if let Err(error) = store.reload_merge_save(domain) {
+    if let Err(error) = store.merge_save(domain) {
         fail_board_save(domain, model, save_recovery, baseline, error.to_string());
         model.pending_closing.extend(closing);
         return None;
     }
     model.sync_from_domain(domain);
     record_notice_dismissals_without_blocking_persist(store, domain);
-    let delivered = deliver_closed_records(domain, model, &closing, host_kind, host);
+    let delivered = if store.local_store().is_some() {
+        deliver_closed_records(domain, model, &closing, host_kind, host)
+    } else {
+        elsewhere::undelivered(domain, &closing)
+    };
     if let Some(line) = &delivered {
         model.set_message(line.clone());
     }

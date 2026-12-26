@@ -552,6 +552,52 @@ fn navigation_digits_route_from_project_focus_and_preserve_input_interception() 
     ));
 }
 
+/// The footer's `runs on` has the form's keys, on a stored task and on a new one.
+#[test]
+fn a_selected_environment_field_keeps_the_keys_of_the_form() {
+    let mut domain = DomainState::new();
+    let vps = crate::domain::EnvId::parse("vps-1").expect("id");
+    domain.register_environment(&vps, "vps").expect("env");
+    let origin = ProvenanceOrigin::Manual;
+    domain
+        .create("sent task", None, TaskScope::Global, origin, None)
+        .expect("task");
+    let field = CaptureField::Env;
+    for open in [
+        [BoardIntent::OpenTaskPage, BoardIntent::BeginEditTitle],
+        [BoardIntent::OpenCapture, BoardIntent::ExpandQuickAdd],
+    ] {
+        let mut model = BoardModel::from_domain(&domain, None);
+        for intent in open.into_iter().chain([BoardIntent::FocusFormField(field)]) {
+            apply_intent(&mut domain, &mut model, intent, None).expect("open");
+        }
+        let mode = model.input_mode();
+        assert_eq!(mode, BoardInputMode::SelectEnv);
+        for (code, modifiers, intent) in [
+            (
+                KeyCode::Enter,
+                KeyModifiers::NONE,
+                BoardIntent::OpenEnvPicker,
+            ),
+            (KeyCode::Tab, KeyModifiers::NONE, BoardIntent::FormFocusNext),
+            (
+                KeyCode::BackTab,
+                KeyModifiers::SHIFT,
+                BoardIntent::FormFocusPrev,
+            ),
+            (
+                KeyCode::Enter,
+                KeyModifiers::SHIFT,
+                BoardIntent::ConfirmEdit,
+            ),
+            (KeyCode::Esc, KeyModifiers::NONE, BoardIntent::CancelEdit),
+        ] {
+            let key = KeyEvent::new(code, modifiers);
+            assert_eq!(board_keyboard_intent(&model, mode, key), Some(intent));
+        }
+    }
+}
+
 #[test]
 fn projects_search_owns_bound_keys_paste_and_mouse_focus() {
     let (mut domain, _) = board_fixture("search", None);
@@ -587,6 +633,10 @@ fn projects_search_owns_bound_keys_paste_and_mouse_focus() {
     // retain their ordinary routes or are inert until slash/footer search focus.
     assert_eq!(
         board_keyboard_intent(&model, BoardInputMode::Normal, key(KeyCode::Char('e'))),
+        Some(BoardIntent::OpenEnvPicker)
+    );
+    assert_eq!(
+        board_keyboard_intent(&model, BoardInputMode::Normal, key(KeyCode::Char('y'))),
         None
     );
     assert_eq!(
