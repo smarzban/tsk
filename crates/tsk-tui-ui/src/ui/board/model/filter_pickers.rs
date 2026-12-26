@@ -1,6 +1,6 @@
 //! Board model submodule: `filter_pickers`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
 use uuid::Uuid;
@@ -8,7 +8,7 @@ use uuid::Uuid;
 use crate::domain::{Assignee, BlockKey, BlockKind, BlockOn, HumanStatus, Task, TaskScope};
 use crate::domain::{EnvId, TargetEnv};
 use crate::placement::LOCAL;
-use crate::scope::{paths_equivalent, PathIdentityCache};
+use crate::scope::PathIdentityCache;
 use crate::ui::queue::{
     AssigneeFilter, EnvFilter, GroupBy, ProjectFilter, ProjectSort, SortBy, ThreadFilter,
 };
@@ -247,10 +247,10 @@ pub(in crate::ui::board) struct ListPickerTab {
 }
 
 /// Whether two options stand for one choice. A project goes by any spelling of its path.
-fn same_choice(a: &ListPickerValue, b: &ListPickerValue) -> bool {
+fn same_choice(a: &ListPickerValue, b: &ListPickerValue, identities: &PathIdentityCache) -> bool {
     match (a, b) {
         (ListPickerValue::DeskProject(a), ListPickerValue::DeskProject(b)) => {
-            paths_equivalent(a, b)
+            identities.equivalent(a, b)
         }
         _ => a == b,
     }
@@ -522,42 +522,26 @@ impl BoardModel {
         if !matches!(self.board_location, BoardLocation::Desk) {
             return;
         }
-        let mut threads: BTreeMap<String, usize> = BTreeMap::new();
-        let mut unthreaded = 0usize;
-        let mut projects: BTreeMap<String, usize> = BTreeMap::new();
         let identities = PathIdentityCache::default();
-        let mut desk = 0usize;
-        let mut assignees: BTreeMap<String, usize> = BTreeMap::new();
-        let mut unassigned = 0usize;
-        let mut open = 0usize;
         let archived = self.archived_projects();
-        for task in self.snapshot.tasks() {
-            if task.soft_deleted || task.status == HumanStatus::Done || archived.hides(task) {
-                continue;
-            }
-            open += 1;
-            match task.thread.as_deref() {
-                Some(name) => *threads.entry(name.to_ascii_lowercase()).or_default() += 1,
-                None => unthreaded += 1,
-            }
-            match &task.scope {
-                TaskScope::Project { path } => {
-                    let key = projects
-                        .keys()
-                        .find(|known| identities.equivalent(known, path))
-                        .cloned()
-                        .unwrap_or_else(|| path.clone());
-                    *projects.entry(key).or_default() += 1;
-                }
-                TaskScope::Global => desk += 1,
-            }
-            match task.assignee.as_deref() {
-                Some(name) => *assignees.entry(name.to_ascii_lowercase()).or_default() += 1,
-                None => unassigned += 1,
-            }
-        }
+        // Each tab counts only what it lists: an open picker is built again with every change.
+        let tasks = self.snapshot.tasks().iter().filter(|task| {
+            !(task.soft_deleted || task.status == HumanStatus::Done || archived.hides(task))
+        });
+        let mut open = 0usize;
         let options = match tab {
             FilterTab::Assignees => {
+                let mut assignees: BTreeMap<String, usize> = BTreeMap::new();
+                let mut unassigned = 0usize;
+                for task in tasks {
+                    open += 1;
+                    match task.assignee.as_deref() {
+                        Some(name) => {
+                            *assignees.entry(name.to_ascii_lowercase()).or_default() += 1;
+                        }
+                        None => unassigned += 1,
+                    }
+                }
                 let mut options = vec![ListPickerOption {
                     label: "All assignees".to_string(),
                     count: Some(open),
@@ -578,6 +562,15 @@ impl BoardModel {
                 options
             }
             FilterTab::Threads => {
+                let mut threads: BTreeMap<String, usize> = BTreeMap::new();
+                let mut unthreaded = 0usize;
+                for task in tasks {
+                    open += 1;
+                    match task.thread.as_deref() {
+                        Some(name) => *threads.entry(name.to_ascii_lowercase()).or_default() += 1,
+                        None => unthreaded += 1,
+                    }
+                }
                 let mut options = vec![ListPickerOption {
                     label: "All threads".to_string(),
                     count: Some(open),
@@ -598,6 +591,19 @@ impl BoardModel {
                 options
             }
             FilterTab::Projects => {
+                // By what a path is, under the spelling its first task has.
+                let mut projects: HashMap<String, (&str, usize)> = HashMap::new();
+                let mut desk = 0usize;
+                for task in tasks {
+                    open += 1;
+                    match &task.scope {
+                        TaskScope::Project { path } => {
+                            let project = projects.entry(identities.identity_key(path));
+                            project.or_insert((path, 0)).1 += 1;
+                        }
+                        TaskScope::Global => desk += 1,
+                    }
+                }
                 let mut options = vec![
                     ListPickerOption {
                         label: "All projects".to_string(),
@@ -611,17 +617,17 @@ impl BoardModel {
                     },
                 ];
                 let names = self.project_names();
-                let mut named: Vec<(String, usize)> = projects.into_iter().collect();
+                let mut named: Vec<(&str, usize)> = projects.into_values().collect();
                 named.sort_by(|a, b| {
                     names
-                        .name(&a.0)
-                        .cmp(names.name(&b.0))
-                        .then_with(|| a.0.cmp(&b.0))
+                        .name(a.0)
+                        .cmp(names.name(b.0))
+                        .then_with(|| a.0.cmp(b.0))
                 });
                 options.extend(named.into_iter().map(|(path, count)| ListPickerOption {
-                    label: project_option_label(Path::new(&path), &names),
+                    label: project_option_label(Path::new(path), &names),
                     count: Some(count),
-                    value: ListPickerValue::DeskProject(path),
+                    value: ListPickerValue::DeskProject(path.to_string()),
                 }));
                 options
             }
@@ -639,7 +645,7 @@ impl BoardModel {
                 ListPickerValue::DeskProjectAll => filter.project == ProjectFilter::All,
                 ListPickerValue::DeskProjectDesk => filter.project == ProjectFilter::Desk,
                 ListPickerValue::DeskProject(path) => {
-                    matches!(&filter.project, ProjectFilter::Named(active) if paths_equivalent(active, path))
+                    matches!(&filter.project, ProjectFilter::Named(active) if identities.equivalent(active, path))
                 }
                 ListPickerValue::AssigneeFilterAll => filter.assignee == AssigneeFilter::All,
                 ListPickerValue::AssigneeFilterNamed(name) => {
@@ -702,10 +708,10 @@ impl BoardModel {
             picker.query = query;
         }
         let visible = self.visible_list_picker_options();
+        let identities = PathIdentityCache::default();
         let kept = choice.and_then(|(_, choice)| {
-            let same =
-                |(_, option): &(usize, ListPickerOption)| same_choice(&option.value, &choice.value);
-            visible.iter().position(same)
+            let mut options = visible.iter().map(|(_, option)| &option.value);
+            options.position(|value| same_choice(value, &choice.value, &identities))
         });
         let selected = kept.unwrap_or(position.min(visible.len().saturating_sub(1)));
         if let Some(picker) = self.ui.picker_state_mut() {
@@ -1129,7 +1135,7 @@ impl BoardModel {
         // A filter nothing lists any more could not be seen, nor taken off again.
         self.refresh_filter_picker();
         let (_, now) = self.selected_list_picker_option()?;
-        if !same_choice(&now.value, &value) {
+        if !same_choice(&now.value, &value, &PathIdentityCache::default()) {
             return None;
         }
         let kind = self.ui.picker_state()?.kind;

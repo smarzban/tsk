@@ -72,6 +72,7 @@ fn remote_keys_equal(a: &str, b: &str) -> Option<bool> {
 /// so a stored path whose directory has not been created yet stays addressable. A remote key
 /// ([`is_remote_project_key`]) equals only itself, with no disk lookup.
 pub fn paths_equivalent(a: &str, b: &str) -> bool {
+    count_comparison();
     if let Some(equal) = remote_keys_equal(a, b) {
         return equal;
     }
@@ -128,9 +129,22 @@ fn count_disk_lookup() {
     DISK_LOOKUPS.with(|count| count.set(count.get() + 1));
 }
 
+fn count_comparison() {
+    #[cfg(any(test, feature = "test-support"))]
+    COMPARISONS.with(|count| count.set(count.get() + 1));
+}
+
 #[cfg(any(test, feature = "test-support"))]
 thread_local! {
     static DISK_LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static COMPARISONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many times this thread compared two project paths, for tests that keep a pass over many
+/// projects from comparing every pair.
+#[cfg(any(test, feature = "test-support"))]
+pub fn path_comparisons() -> usize {
+    COMPARISONS.with(std::cell::Cell::get)
 }
 
 /// How many times this thread asked the disk about a project path, for tests that bound a
@@ -154,7 +168,21 @@ pub struct PathIdentityCache {
 }
 
 impl PathIdentityCache {
+    /// A text that two paths share exactly when they are [`equivalent`](Self::equivalent), for
+    /// grouping many of them without comparing each pair. Only good within this cache, and never
+    /// a path to show or to store.
+    pub fn identity_key(&self, path: &str) -> String {
+        if is_remote_project_key(path) {
+            return path_text(path);
+        }
+        match self.canonical_path(path) {
+            Some(directory) => fold_case(&directory.to_string_lossy()),
+            None => path_text(path),
+        }
+    }
+
     pub fn equivalent(&self, a: &str, b: &str) -> bool {
+        count_comparison();
         if let Some(equal) = remote_keys_equal(a, b) {
             return equal;
         }
@@ -229,6 +257,7 @@ impl<'a> ProjectKeys<'a> {
         directories.get(&self.directory(path)?).copied()
     }
 
+    /// Unlike [`PathIdentityCache::identity_key`], nothing for a path that is not on disk.
     fn directory(&self, path: &str) -> Option<String> {
         let directory = self.identities.canonical_path(path)?;
         Some(fold_case(&directory.to_string_lossy()))
@@ -494,6 +523,27 @@ mod tests {
             &first.to_string_lossy()
         ));
         assert!(cache.equivalent(&alias.to_string_lossy(), &first.to_string_lossy()));
+
+        // Two paths have one key exactly when they are equivalent.
+        let mut paths: Vec<String> = [&first, &second, &alias, &root_alias, &root.join("missing")]
+            .map(|path| path.to_string_lossy().into_owned())
+            .into();
+        paths.extend([format!("{}/", paths[0]), format!("{}/", paths[4])]);
+        // The same path on another machine, and with another case there.
+        paths.push(format!("tsk-env://vps-1{}", paths[0]));
+        paths.push(format!("{}/", paths[7]));
+        paths.push(
+            paths[7]
+                .to_uppercase()
+                .replace("TSK-ENV://VPS-1", "tsk-env://vps-1"),
+        );
+        paths.extend(["/".to_string(), "legacy-name".to_string()]);
+        for a in &paths {
+            for b in &paths {
+                let same = cache.identity_key(a) == cache.identity_key(b);
+                assert_eq!(same, cache.equivalent(a, b), "{a} and {b}");
+            }
+        }
 
         fs::remove_file(&alias).expect("remove old alias");
         symlink(&second, &alias).expect("second alias");
