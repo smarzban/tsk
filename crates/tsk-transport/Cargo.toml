@@ -12,6 +12,7 @@ serde_json.workspace = true
 graviola.workspace = true
 rustls.workspace = true
 rustls-graviola.workspace = true
+uuid.workspace = true
 webpki-roots.workspace = true
 
 [target.'cfg(windows)'.dependencies]

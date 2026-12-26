@@ -1,0 +1,534 @@
+//! Who is at the other end, settled before the hellos and before a long frame is read. Every way
+//! to a board goes through here: HTTPS, and the pipe of `tsk serve --stdio`.
+//!
+//! A device holds a secret and Home only its SHA-256 digest. Both put the claim, a nonce from
+//! each side and Home's identity into one transcript. Then
+//!
+//! 1. Home shows that it has the digest, by an HMAC of the transcript keyed with it;
+//! 2. the device, only once that fits, sends its secret under a mask that takes the digest to
+//!    make (another HMAC of the transcript), and Home compares the digest of what comes out.
+//!
+//! This is SCRAM (RFC 5802) without the password hashing that 256 random bits do not need. The
+//! secret never crosses in the clear, whoever has no digest learns nothing from any of it, and a
+//! copy of Home's registry is not enough to come in as a device. (It is enough to pass as Home, for
+//! whoever also gets hold of Home's HTTPS address.) A pairing code is a secret too, and works the
+//! same way.
+
+use std::io::{self, BufReader, Read, Write};
+use std::sync::mpsc::{sync_channel, RecvTimeoutError};
+use std::thread;
+use std::time::Duration;
+
+use graviola::hashing::{hmac::Hmac, Hash, Sha256};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use tsk_domain::device::{Role, Secret};
+use tsk_domain::domain::EnvId;
+use uuid::Uuid;
+
+use crate::connection::Streams;
+use crate::frame::read_frame;
+use crate::message::RpcError;
+
+/// Raised for a change of the exchange that an older side cannot follow.
+const VERSION: u32 = 1;
+
+/// The longest frame from someone who has proven nothing.
+const MAX_AUTH_FRAME: usize = 4 * 1024;
+
+/// How long the whole exchange may take.
+pub const AUTH_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Which board this is: its machine, and which history of its tasks.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Home {
+    pub id: EnvId,
+    pub generation: Uuid,
+}
+
+/// What a caller says it is, before it proves it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Claim {
+    /// It has the pairing code, and learns which Home it belongs to.
+    Pairing,
+    /// It was paired before, with this Home.
+    Device { id: Uuid, home: Home },
+}
+
+/// What Home tells a device it lets in. Home alone decides all of it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Welcome {
+    pub device: Uuid,
+    pub name: String,
+    pub role: Role,
+    pub runner: bool,
+    /// The secret for every later link. Only a pairing has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token: Option<Secret>,
+}
+
+/// What Home knows of its devices.
+pub trait Door: Send + 'static {
+    fn home(&self) -> Result<Home, RpcError>;
+
+    /// The digest of the secret that `claim` has to be proven with. For a pairing this uses up
+    /// one of the attempts, whatever comes of it.
+    fn digest(&mut self, claim: &Claim) -> Result<Secret, RpcError>;
+
+    /// `claim` was proven. The last word on it, asked again on what is stored now.
+    fn admit(&mut self, claim: &Claim) -> Result<Welcome, RpcError>;
+}
+
+/// Why nobody was let in, or this side would not go in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AuthError {
+    /// This machine's CPU lacks the instructions the cryptography is written in.
+    UnsupportedCpu,
+    /// The system gave no random bytes, or no thread.
+    System(String),
+    Closed(String),
+    TimedOut(Duration),
+    /// Something other than tsk answered.
+    NotTsk,
+    /// Home said no. Nothing proves that it was Home.
+    Refused(RpcError),
+    /// Home does not have the digest of this side's secret, or it is not that Home. It learned
+    /// nothing.
+    HomeNotProven,
+    /// The caller does not have the secret it claimed.
+    CallerNotProven,
+}
+
+impl std::fmt::Display for AuthError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::UnsupportedCpu => {
+                f.write_str("this CPU lacks the AES and vector instructions tsk needs for this")
+            }
+            Self::System(reason) | Self::Closed(reason) => f.write_str(reason),
+            Self::TimedOut(after) => write!(f, "no answer within {} seconds", after.as_secs()),
+            Self::NotTsk => f.write_str("something other than tsk answered"),
+            Self::Refused(error) => f.write_str(&error.message),
+            Self::HomeNotProven => f.write_str("what answered did not prove to be your Home"),
+            Self::CallerNotProven => f.write_str("the caller did not prove who it is"),
+        }
+    }
+}
+
+impl std::error::Error for AuthError {}
+
+/// graviola panics on its first use on a CPU without these.
+fn check_cpu() -> Result<(), AuthError> {
+    match graviola::util::is_cpu_supported() {
+        true => Ok(()),
+        false => Err(AuthError::UnsupportedCpu),
+    }
+}
+
+fn random<const N: usize>() -> Result<[u8; N], AuthError> {
+    check_cpu()?;
+    let mut bytes = [0; N];
+    graviola::random::fill(&mut bytes)
+        .map_err(|_| AuthError::System("the system gave no random bytes".into()))?;
+    Ok(bytes)
+}
+
+fn sha256(bytes: &[u8]) -> Secret {
+    let hash = Sha256::hash(bytes);
+    Secret::new(hash.as_ref().try_into().expect("SHA-256 has 32 bytes"))
+}
+
+/// What Home keeps of `secret`.
+fn digest_of(secret: &Secret) -> Secret {
+    sha256(secret.bytes())
+}
+
+/// A new token for a device, and what Home keeps of it.
+pub fn new_token() -> Result<(Secret, Secret), AuthError> {
+    let token = Secret::new(random()?);
+    let digest = digest_of(&token);
+    Ok((token, digest))
+}
+
+/// What a person carries from Home to a new device: 140 random bits, as letters and digits that
+/// are hard to mistake for each other. `Debug` hides it.
+#[derive(Clone, PartialEq, Eq)]
+pub struct PairingCode(String);
+
+/// Crockford's base32: no I, L, O or U.
+const CODE_LETTERS: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+const CODE_LENGTH: usize = 28;
+const CODE_GROUP: usize = 4;
+
+impl PairingCode {
+    pub fn random() -> Result<Self, AuthError> {
+        // 32 divides 256, so each letter is as likely as the others.
+        let letter = |byte: u8| char::from(CODE_LETTERS[usize::from(byte % 32)]);
+        Ok(Self(
+            random::<CODE_LENGTH>()?.into_iter().map(letter).collect(),
+        ))
+    }
+
+    /// Read a code as a person types it: any case, with or without the dashes.
+    pub fn parse(typed: &str) -> Option<Self> {
+        let letters = typed
+            .chars()
+            .filter(|letter| *letter != '-' && !letter.is_whitespace());
+        let code = letters
+            .map(|letter| match letter.to_ascii_uppercase() {
+                'O' => Some('0'),
+                'I' | 'L' => Some('1'),
+                letter => CODE_LETTERS
+                    .contains(&u8::try_from(letter).ok()?)
+                    .then_some(letter),
+            })
+            .collect::<Option<String>>()?;
+        (code.len() == CODE_LENGTH).then_some(Self(code))
+    }
+
+    /// In groups, for the one screen it is meant to be read from.
+    pub fn shown(&self) -> String {
+        let letters: Vec<char> = self.0.chars().collect();
+        let groups: Vec<String> = letters
+            .chunks(CODE_GROUP)
+            .map(|group| group.iter().collect())
+            .collect();
+        groups.join("-")
+    }
+
+    /// The secret it stands for.
+    pub fn secret(&self) -> Result<Secret, AuthError> {
+        check_cpu()?;
+        Ok(sha256(format!("tsk pairing code\n{}", self.0).as_bytes()))
+    }
+
+    /// What Home keeps of it.
+    pub fn digest(&self) -> Result<Secret, AuthError> {
+        Ok(digest_of(&self.secret()?))
+    }
+}
+
+impl std::fmt::Debug for PairingCode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PairingCode(..)")
+    }
+}
+
+/// The caller's first frame.
+#[derive(Serialize, Deserialize)]
+struct Opening {
+    tsk_auth: u32,
+    claim: Claim,
+    nonce: Secret,
+}
+
+/// All that is read of an [`Opening`] before its version is known.
+#[derive(Deserialize)]
+struct AnyOpening {
+    tsk_auth: u32,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum Challenge {
+    Proven {
+        nonce: Secret,
+        proof: Secret,
+        /// For a pairing. A device knows it, and Home tells no stranger.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        home: Option<Home>,
+    },
+    Refused(RpcError),
+}
+
+/// The secret under its mask.
+#[derive(Serialize, Deserialize)]
+struct Proof {
+    proof: Secret,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum Verdict {
+    Welcome(Welcome),
+    Refused(RpcError),
+}
+
+/// What both sides have to agree on, or no proof fits.
+struct Transcript<'a> {
+    claim: &'a Claim,
+    home: &'a Home,
+    caller: &'a Secret,
+    server: &'a Secret,
+}
+
+impl Transcript<'_> {
+    /// An HMAC of it with `digest`. `by` keeps the proof of one side from passing as the other's.
+    fn mac(&self, digest: &Secret, by: &str) -> Secret {
+        let device = match self.claim {
+            Claim::Pairing => Vec::new(),
+            Claim::Device { id, .. } => id.as_bytes().to_vec(),
+        };
+        let mut mac = Hmac::<Sha256>::new(digest.bytes());
+        for field in [
+            b"tsk-auth".as_slice(),
+            &VERSION.to_be_bytes(),
+            by.as_bytes(),
+            &device,
+            self.home.id.as_str().as_bytes(),
+            self.home.generation.as_bytes(),
+            self.caller.bytes(),
+            self.server.bytes(),
+        ] {
+            // With its length, so that no two sets of fields run together to the same bytes.
+            mac.update((field.len() as u64).to_be_bytes());
+            mac.update(field);
+        }
+        let mac = mac.finish();
+        Secret::new(mac.as_ref().try_into().expect("HMAC-SHA-256 has 32 bytes"))
+    }
+
+    fn home_proof(&self, digest: &Secret) -> Secret {
+        self.mac(digest, "home")
+    }
+
+    /// Puts the mask on the caller's secret, and takes it off again.
+    fn masked(&self, digest: &Secret, secret: &Secret) -> Secret {
+        let mask = self.mac(digest, "device");
+        Secret::new(std::array::from_fn(|at| {
+            mask.bytes()[at] ^ secret.bytes()[at]
+        }))
+    }
+}
+
+/// Go in as `claim`, which `secret` proves, over a new stream. Nothing but the claim is sent
+/// before the other side proved to be Home.
+pub fn prove(
+    streams: Streams,
+    claim: Claim,
+    secret: Secret,
+    timeout: Duration,
+) -> Result<(Streams, Home, Welcome), AuthError> {
+    let nonce = Secret::new(random()?);
+    let (streams, (home, welcome)) = within(streams, timeout, move |line| {
+        line.send(&Opening {
+            tsk_auth: VERSION,
+            claim: claim.clone(),
+            nonce: nonce.clone(),
+        })?;
+        let (server, proof, told) = match line.receive()? {
+            Challenge::Proven { nonce, proof, home } => (nonce, proof, home),
+            Challenge::Refused(error) => return Err(AuthError::Refused(error)),
+        };
+        // A device goes by the Home it knows, whatever this one says it is.
+        let home = match &claim {
+            Claim::Device { home, .. } => home.clone(),
+            Claim::Pairing => told.ok_or(AuthError::NotTsk)?,
+        };
+        let transcript = Transcript {
+            claim: &claim,
+            home: &home,
+            caller: &nonce,
+            server: &server,
+        };
+        let digest = digest_of(&secret);
+        if transcript.home_proof(&digest) != proof {
+            return Err(AuthError::HomeNotProven);
+        }
+        line.send(&Proof {
+            proof: transcript.masked(&digest, &secret),
+        })?;
+        match line.receive()? {
+            Verdict::Welcome(welcome) => Ok((home, welcome)),
+            Verdict::Refused(error) => Err(AuthError::Refused(error)),
+        }
+    })?;
+    Ok((streams, home, welcome))
+}
+
+/// Let in whoever is at the other end of a new stream, if `door` knows it. There is no other
+/// way in: being on this machine, or logged in to it, proves nothing here.
+pub fn admit(
+    streams: Streams,
+    mut door: impl Door,
+    timeout: Duration,
+) -> Result<(Streams, Claim, Welcome), AuthError> {
+    let nonce = Secret::new(random()?);
+    let (streams, (claim, welcome)) = within(streams, timeout, move |line| {
+        let opening = line.frame()?;
+        let any: AnyOpening = decode(&opening)?;
+        if any.tsk_auth != VERSION {
+            let theirs = any.tsk_auth;
+            let reason = format!(
+                "this tsk speaks auth version {VERSION}, not {theirs}; update the older one"
+            );
+            return line.refuse(
+                Challenge::Refused,
+                RpcError::new("protocol-mismatch", reason),
+            );
+        }
+        let Opening {
+            claim,
+            nonce: caller,
+            ..
+        } = decode(&opening)?;
+        let asked = door.home().and_then(|home| {
+            if let Claim::Device { home: theirs, .. } = &claim {
+                check_home(&home, theirs)?;
+            }
+            Ok((door.digest(&claim)?, home))
+        });
+        let (digest, home) = match asked {
+            Ok(asked) => asked,
+            Err(error) => return line.refuse(Challenge::Refused, error),
+        };
+        let transcript = Transcript {
+            claim: &claim,
+            home: &home,
+            caller: &caller,
+            server: &nonce,
+        };
+        line.send(&Challenge::Proven {
+            nonce: nonce.clone(),
+            proof: transcript.home_proof(&digest),
+            home: (claim == Claim::Pairing).then(|| home.clone()),
+        })?;
+        let Proof { proof } = line.receive()?;
+        if digest_of(&transcript.masked(&digest, &proof)) != digest {
+            let error = RpcError::new("not-proven", "that is not the secret");
+            let _ = line.send(&Verdict::Refused(error));
+            return Err(AuthError::CallerNotProven);
+        }
+        let mut welcome = match door.admit(&claim) {
+            Ok(welcome) => welcome,
+            Err(error) => return line.refuse(Verdict::Refused, error),
+        };
+        line.send(&Verdict::Welcome(welcome.clone()))?;
+        // The device alone has it from here.
+        welcome.token = None;
+        Ok((claim, welcome))
+    })?;
+    Ok((streams, claim, welcome))
+}
+
+/// Whether `theirs`, which a device was paired with, is this very board.
+fn check_home(ours: &Home, theirs: &Home) -> Result<(), RpcError> {
+    if ours.id != theirs.id {
+        return Err(RpcError::new(
+            "other-home",
+            "another Home answers there than the one this machine is paired with",
+        ));
+    }
+    if ours.generation != theirs.generation {
+        return Err(RpcError::new(
+            "board-restored",
+            "the board was restored since this machine was paired; pair it again",
+        ));
+    }
+    Ok(())
+}
+
+/// The two directions of a stream during the exchange, one short frame at a time.
+struct Line {
+    reader: BufReader<Box<dyn Read + Send>>,
+    writer: Box<dyn Write + Send>,
+}
+
+impl Line {
+    fn send(&mut self, message: &impl Serialize) -> Result<(), AuthError> {
+        let mut frame = serde_json::to_vec(message).expect("a message is serializable");
+        frame.push(b'\n');
+        let sent = self.writer.write_all(&frame);
+        sent.and_then(|()| self.writer.flush()).map_err(closed)
+    }
+
+    fn frame(&mut self) -> Result<Vec<u8>, AuthError> {
+        match read_frame(&mut self.reader, MAX_AUTH_FRAME) {
+            Ok(Some(frame)) => Ok(frame),
+            Ok(None) => Err(AuthError::Closed(
+                "the other side closed the connection".into(),
+            )),
+            Err(error) if error.kind() == io::ErrorKind::InvalidData => Err(AuthError::NotTsk),
+            Err(error) => Err(closed(error)),
+        }
+    }
+
+    fn receive<T: DeserializeOwned>(&mut self) -> Result<T, AuthError> {
+        decode(&self.frame()?)
+    }
+
+    fn refuse<T, M: Serialize>(
+        &mut self,
+        wrap: impl FnOnce(RpcError) -> M,
+        error: RpcError,
+    ) -> Result<T, AuthError> {
+        let _ = self.send(&wrap(error.clone()));
+        Err(AuthError::Refused(error))
+    }
+}
+
+fn decode<T: DeserializeOwned>(frame: &[u8]) -> Result<T, AuthError> {
+    // Its reason could quote what was sent.
+    serde_json::from_slice(frame).map_err(|_| AuthError::NotTsk)
+}
+
+fn closed(error: io::Error) -> AuthError {
+    AuthError::Closed(format!("the connection ended: {error}"))
+}
+
+/// Run `exchange` on `streams` and give them back, or end them when it fails or takes longer than
+/// `timeout`. However slowly the other side sends, all of it together may take no longer.
+fn within<T: Send + 'static>(
+    streams: Streams,
+    timeout: Duration,
+    exchange: impl FnOnce(&mut Line) -> Result<T, AuthError> + Send + 'static,
+) -> Result<(Streams, T), AuthError> {
+    let Streams {
+        reader,
+        writer,
+        close,
+    } = streams;
+    let (send, done) = sync_channel(1);
+    let started = thread::Builder::new()
+        .name("tsk-link-auth".into())
+        .spawn(move || {
+            let mut line = Line {
+                reader: BufReader::new(reader),
+                writer,
+            };
+            let result = exchange(&mut line);
+            // Without the streams a failure ends them, and what was said last still goes out.
+            let _ = send.send(result.map(|value| (line, value)));
+        });
+    let result = match started {
+        Err(error) => Err(AuthError::System(format!(
+            "could not start a thread: {error}"
+        ))),
+        Ok(_) => match done.recv_timeout(timeout) {
+            Ok(result) => result,
+            Err(RecvTimeoutError::Timeout) => Err(AuthError::TimedOut(timeout)),
+            Err(RecvTimeoutError::Disconnected) => {
+                Err(AuthError::System("the exchange failed".into()))
+            }
+        },
+    };
+    match result {
+        Ok((line, value)) => {
+            // The buffer may hold the start of what follows.
+            let streams = Streams {
+                reader: Box::new(line.reader),
+                writer: line.writer,
+                close,
+            };
+            Ok((streams, value))
+        }
+        Err(error) => {
+            close();
+            Err(error)
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests;

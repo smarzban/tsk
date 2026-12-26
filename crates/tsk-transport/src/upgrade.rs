@@ -15,7 +15,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 pub use dial::{dial, DialError, LinkUrl};
-pub use listen::{Arrival, Listener, Slot, HANDSHAKE_TIMEOUT, MAX_PENDING};
+pub use listen::{Arrival, Listener, Slot, Stopper, HANDSHAKE_TIMEOUT, MAX_PENDING};
 pub use tls::Tls;
 
 /// What the link is asked for at.

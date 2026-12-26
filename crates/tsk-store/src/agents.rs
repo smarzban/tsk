@@ -361,10 +361,26 @@ pub(crate) fn write_config(state_dir: &Path, content: &str) -> io::Result<()> {
 /// Replace `<state_dir>/<name>` with `content`: a private, synced temp file renamed over the
 /// target, so a reader sees the old file or the new one, never a torn one.
 pub fn write_state_file(state_dir: &Path, name: &str, content: &str) -> io::Result<()> {
+    replace_state_file(state_dir, name, content, create_private_temp)
+}
+
+/// [`write_state_file`] for a file that holds a secret. No other user can open it, on Windows
+/// either, and at no moment.
+pub(crate) fn write_secret_file(state_dir: &Path, name: &str, content: &str) -> io::Result<()> {
+    let create = crate::fsperm::create_owner_only_file;
+    replace_state_file(state_dir, name, content, create)
+}
+
+fn replace_state_file(
+    state_dir: &Path,
+    name: &str,
+    content: &str,
+    create: fn(&Path) -> io::Result<fs::File>,
+) -> io::Result<()> {
     crate::fsperm::ensure_private_dir(state_dir)?;
     let tmp = unique_tmp_path(state_dir);
     let result = (|| -> io::Result<()> {
-        let mut temp_file = create_private_temp(&tmp)?;
+        let mut temp_file = create(&tmp)?;
         temp_file.write_all(content.as_bytes())?;
         crate::fsperm::sync_file(&temp_file)?;
         drop(temp_file);

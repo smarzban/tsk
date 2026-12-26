@@ -2,11 +2,12 @@
 //! and update checks.
 
 #[allow(unused_imports)]
-pub(crate) use tsk_domain::{activity, age, context, domain, queue, scope, text, wrap};
+pub(crate) use tsk_domain::{activity, age, context, device, domain, queue, scope, text, wrap};
 
 pub mod agents;
 pub mod backup;
 pub mod delivery;
+pub mod devices;
 pub mod environments;
 pub mod fsperm;
 #[cfg(test)]

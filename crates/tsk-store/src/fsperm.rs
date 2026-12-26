@@ -7,11 +7,16 @@
 //! or a looser umask left readable. Tightening only ever strips bits: an
 //! existing stricter mode (a file an admin locked to `0400`, a read-only
 //! directory) is left as it is. No permission is claimed on other platforms:
-//! there these helpers compile down to plain create/copy.
+//! there these helpers compile down to plain create/copy. The one exception is
+//! [`create_owner_only_file`], for a file that holds a secret: on Windows it
+//! gets an access list of its own.
 
 use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::path::Path;
+
+#[cfg(windows)]
+pub(crate) mod owner_only;
 
 #[cfg(test)]
 thread_local! {
@@ -269,6 +274,15 @@ pub fn create_private_file(path: &Path) -> io::Result<File> {
 /// so what is written never lands in another file.
 pub fn create_new_private_file(path: &Path) -> io::Result<File> {
     private_file_options().create_new(true).open(path)
+}
+
+/// [`create_new_private_file`] for a file that holds a secret: on Windows, too, nobody but this
+/// user can open it, whatever its directory grants. It keeps that when it is renamed.
+pub fn create_owner_only_file(path: &Path) -> io::Result<File> {
+    #[cfg(windows)]
+    return owner_only::create_new(path);
+    #[cfg(not(windows))]
+    create_new_private_file(path)
 }
 
 fn private_file_options() -> OpenOptions {

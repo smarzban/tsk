@@ -2,7 +2,7 @@
 
 use std::io::{self, Cursor, Read, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
-use std::sync::mpsc::sync_channel;
+use std::sync::mpsc::{channel, sync_channel};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -17,6 +17,9 @@ use crate::connection::Streams;
 
 const HTTPS: &str = "https://";
 const HTTPS_PORT: u16 = 443;
+
+/// How long one address of a name has before the next is tried beside it (RFC 8305).
+const NEXT_ADDRESS: Duration = Duration::from_millis(250);
 
 /// Where a board is served: `https://`, a name, and a port when it is not 443.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,8 +56,8 @@ impl LinkUrl {
         }
     }
 
-    /// As the `Host` header has it.
-    fn authority(&self) -> String {
+    /// As the `Host` header has it: the name, and the port when it is not 443.
+    pub fn authority(&self) -> String {
         match self.port {
             HTTPS_PORT => self.host.as_ref().to_string(),
             port => format!("{}:{port}", self.host.as_ref()),
@@ -162,18 +165,51 @@ fn status(line: &str) -> Option<u16> {
 }
 
 fn connect(url: &LinkUrl, deadline: Instant) -> io::Result<TcpStream> {
+    let left = deadline.saturating_duration_since(Instant::now());
+    connect_first(resolve(url, left)?, deadline)
+}
+
+/// Connect to whichever of `addresses` answers first. They start in order, a moment apart, so one
+/// that nobody answers at costs that moment and not the whole time.
+pub(super) fn connect_first(
+    addresses: Vec<SocketAddr>,
+    deadline: Instant,
+) -> io::Result<TcpStream> {
     let left = || match deadline.saturating_duration_since(Instant::now()) {
         Duration::ZERO => Err(io::Error::from(io::ErrorKind::TimedOut)),
         left => Ok(left),
     };
     let mut last = io::Error::new(io::ErrorKind::NotFound, "the name has no address");
-    for address in resolve(url, left()?)? {
-        match TcpStream::connect_timeout(&address, left()?) {
-            Ok(socket) => return Ok(socket),
-            Err(error) => last = error,
+    let mut waiting = addresses.into_iter();
+    let (send, results) = channel();
+    let mut trying = 0;
+    loop {
+        let next = waiting.next();
+        let patience = match &next {
+            Some(address) => {
+                let (send, address, left) = (send.clone(), *address, left()?);
+                // Left behind when another is faster. What it connects to is closed again.
+                thread::Builder::new()
+                    .name("tsk-link-connect".into())
+                    .spawn(move || {
+                        let _ = send.send(TcpStream::connect_timeout(&address, left));
+                    })?;
+                trying += 1;
+                left.min(NEXT_ADDRESS)
+            }
+            None if trying == 0 => return Err(last),
+            None => left()?,
+        };
+        match results.recv_timeout(patience) {
+            Ok(Ok(socket)) => return Ok(socket),
+            Ok(Err(error)) => {
+                trying -= 1;
+                last = error;
+            }
+            Err(_) if next.is_some() => {}
+            Err(_) => return Err(io::ErrorKind::TimedOut.into()),
         }
     }
-    Err(last)
 }
 
 /// The system resolver takes no timeout, so it is asked on a thread that may be left behind.

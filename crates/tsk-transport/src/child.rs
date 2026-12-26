@@ -60,29 +60,46 @@ pub fn connect_command_unless(
     timeout: Duration,
     given_up: &dyn Fn() -> bool,
 ) -> Result<Connection, ConnectFailure> {
+    let (streams, said) = open_command(command).map_err(|reason| ConnectFailure {
+        error: ConnectError::Closed(reason),
+        stderr: String::new(),
+    })?;
+    let open = connect_unless(streams, hello, expected, handler, timeout, given_up);
+    open.map_err(|error| ConnectFailure {
+        error,
+        stderr: said.after_the_end(),
+    })
+}
+
+/// What a child prints to stderr.
+pub struct Said(Receiver<String>);
+
+impl Said {
+    /// The end of it, once the child's streams were closed. One that it left behind may hold
+    /// stderr open, and is not waited for.
+    pub fn after_the_end(&self) -> String {
+        self.0.recv_timeout(EXIT_GRACE).unwrap_or_default()
+    }
+}
+
+/// Start `command` for what comes before a connection: its stdin and stdout, which end it when
+/// they are closed, and its stderr. The error says why it did not start.
+pub fn open_command(command: &mut Command) -> Result<(Streams, Said), String> {
     let program = command.get_program().to_string_lossy().into_owned();
     let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|error| ConnectFailure {
-            error: ConnectError::Closed(format!("could not run {program}: {error}")),
-            stderr: String::new(),
-        })?;
+        .map_err(|error| format!("could not run {program}: {error}"))?;
     let (stdin, stdout, stderr) = (child.stdin.take(), child.stdout.take(), child.stderr.take());
-    let said = tail(stderr.expect("stderr is piped"));
+    let said = Said(tail(stderr.expect("stderr is piped")));
     let streams = Streams::new(
         stdout.expect("stdout is piped"),
         stdin.expect("stdin is piped"),
         move || end(child),
     );
-    let open = connect_unless(streams, hello, expected, handler, timeout, given_up);
-    open.map_err(|error| ConnectFailure {
-        error,
-        // The child ended with the failed connection. One it left behind may hold stderr open.
-        stderr: said.recv_timeout(EXIT_GRACE).unwrap_or_default(),
-    })
+    Ok((streams, said))
 }
 
 /// Drain `stderr`, so the child never blocks on it, and hand over its end once it closes.

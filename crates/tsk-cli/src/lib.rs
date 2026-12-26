@@ -3,11 +3,11 @@
 #[allow(unused_imports)]
 pub(crate) use tsk_dispatch::{dispatch, git_base};
 #[allow(unused_imports)]
-pub(crate) use tsk_domain::{activity, age, context, domain, queue, scope, text, wrap};
+pub(crate) use tsk_domain::{activity, age, context, device, domain, queue, scope, text, wrap};
 #[allow(unused_imports)]
 pub(crate) use tsk_store::{
-    agents, backup, delivery, environments, fsperm, net, process, repository, spool, store, update,
-    worker_hub,
+    agents, backup, delivery, devices, environments, fsperm, net, process, repository, spool,
+    store, update, worker_hub,
 };
 pub(crate) use tsk_transport as transport;
 

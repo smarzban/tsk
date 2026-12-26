@@ -2,10 +2,10 @@
 
 pub use tsk_cli::{cli, setup, setup_agent};
 pub use tsk_dispatch::{dispatch, git_base};
-pub use tsk_domain::{activity, age, context, domain, placement, queue, scope, text, wrap};
+pub use tsk_domain::{activity, age, context, device, domain, placement, queue, scope, text, wrap};
 pub use tsk_store::{
-    agents, backup, delivery, environments, fsperm, net, process, repository, spool, store, update,
-    worker_hub,
+    agents, backup, delivery, devices, environments, fsperm, net, process, repository, spool,
+    store, update, worker_hub,
 };
 pub use tsk_transport as transport;
 pub use tsk_tui_ui::{capture, linked_branches, save_recovery, ui};

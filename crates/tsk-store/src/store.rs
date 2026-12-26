@@ -1392,6 +1392,7 @@ fn is_private_state_name(name: &str) -> bool {
         || name == crate::environments::LINK_LOCK_FILE
         || name == crate::environments::HUB_LOCK_FILE
         || name == crate::environments::HUB_STATUS_FILE
+        || crate::devices::is_private_state_name(name)
         || crate::spool::is_private_state_name(name)
         || name.starts_with(&format!("{STATE_FILE}.v"))
         || name.starts_with(&format!(".{STATE_FILE}.tmp."))
