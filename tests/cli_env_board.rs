@@ -152,6 +152,55 @@ fn a_linked_machine_shows_and_changes_the_board_through_its_link() {
     world.has_no_store("box");
 }
 
+/// The board's own machine, with the real hub beside it: what it holds a link to shows as it
+/// comes and goes, also when the hub is killed and leaves its file.
+#[test]
+fn the_board_shows_what_its_hub_is_connected_to() {
+    let world = World::with_ssh();
+    let env = world.link("box");
+    // The server there says its process id, so the test can end it.
+    world.on_login("box", "echo $$ >\"$HOME/pid\"\n");
+    world.change("board", |state| {
+        let there = add(state, "zebra", TaskScope::Global);
+        state
+            .set_env_on_create(there, Some(env.clone()))
+            .expect("env");
+    });
+    let mut board = world.opens("board", &[], &world.0);
+    let screen = board.output_until("zebra");
+    assert!(!screen.contains("connected"), "{screen}");
+
+    let hub = world.hub();
+    board.output_until("1/1 connected");
+    // The machine goes away under the hub, and comes back.
+    let off = world.0.join("box-is-off");
+    std::fs::write(&off, "").expect("off");
+    let pid = std::fs::read_to_string(world.0.join("box/home/pid")).expect("pid");
+    let ended = std::process::Command::new("/bin/kill")
+        .args(["-TERM", pid.trim()])
+        .status();
+    assert!(ended.expect("kill").success());
+    meanwhile(&mut board, "the hub says so", || {
+        std::fs::read_to_string(world.state("board").join("env-hub-status.json"))
+            .is_ok_and(|status| status == "[]")
+    });
+    let away = quiet_for(&mut board, Duration::from_secs(1));
+    assert!(away.contains("offline"), "{away}");
+    std::fs::remove_file(&off).expect("on");
+    meanwhile(&mut board, "the hub got back to it", || {
+        std::fs::read_to_string(world.state("board").join("env-hub-status.json"))
+            .is_ok_and(|status| status.contains(env.as_str()))
+    });
+
+    let status = world.state("board").join("env-hub-status.json");
+    hub.stop();
+    assert!(status.exists(), "killed, so nothing cleaned up");
+    // Nothing is said to be offline for it.
+    let painted = quiet_for(&mut board, Duration::from_secs(1));
+    assert!(!painted.contains("offline"), "{painted}");
+    ends_well(board);
+}
+
 #[test]
 fn a_board_opened_with_nobody_to_ask_is_only_to_look_at() {
     let (world, _) = World::at_work();

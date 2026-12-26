@@ -413,9 +413,9 @@ pub(super) fn status_reserve(
 pub(super) fn footer_context(model: &BoardModel, surface: BoardSurface) -> String {
     // The project title editor names the full path of the project it renames.
     if let Some(edit) = model.project_title_edit() {
-        return format!(" {}", edit.path);
+        return format!(" {}", model.env_paint().project_path(&edit.path));
     }
-    match surface {
+    let mut context = match surface {
         BoardSurface::Desk => " desk".to_string(),
         BoardSurface::Projects | BoardSurface::ThreadView => " projects".to_string(),
         BoardSurface::Project => {
@@ -427,11 +427,15 @@ pub(super) fn footer_context(model: &BoardModel, surface: BoardSurface) -> Strin
             if model.focus_is_archived() {
                 context.push_str(" · archived");
             } else if !model.board_filter().is_all() {
-                context.push_str(&format!(" · {}", model.board_filter().label()));
+                context.push_str(&format!(" · {}", model.board_filter_label()));
             }
             context
         }
+    };
+    if let Some(connected) = model.env_paint().links_status() {
+        context.push_str(&format!(" · {connected}"));
     }
+    context
 }
 
 /// The persistent navigation row's paint for this model: fixed tabs, slot 2's label,
@@ -455,12 +459,14 @@ pub(super) fn nav_paint(model: &BoardModel) -> NavPaint {
     };
     let chip = match (&model.board_location, model.projects_view()) {
         (BoardLocation::Desk, _) => Some(NavChipPaint {
-            label: model.desk_filter().label(&model.project_names()),
+            label: model
+                .desk_filter()
+                .label_in(&model.project_names(), model.snapshot.placement()),
             kind: NavChipKind::ThreadFilter,
             optional: model.desk_filter().is_all(),
         }),
         (BoardLocation::Project(_), _) => Some(NavChipPaint {
-            label: model.board_filter().label(),
+            label: model.board_filter_label(),
             kind: NavChipKind::ThreadFilter,
             optional: false,
         }),

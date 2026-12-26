@@ -704,6 +704,7 @@ pub(super) fn paint_task_page(
         }
 
         let mut component_x = 0u16;
+        let mut env_slot = None;
         let mut thread_slot = None;
         let mut after_slot = None;
         let mut due_slot = None;
@@ -722,6 +723,9 @@ pub(super) fn paint_task_page(
                     }
                     x = x.saturating_add(cells).saturating_add(2);
                 }
+            }
+            if component.starts_with(crate::ui::board::RUNS_ON) {
+                env_slot = Some((component_x, component_width));
             }
             if component == "thread" || component.starts_with('#') {
                 thread_slot = Some((component_x, component_width));
@@ -746,6 +750,7 @@ pub(super) fn paint_task_page(
                 QueueHitTarget::FormAssignee,
                 meta_assignee_x.map(|x| (x, meta_assignee_width)),
             ),
+            (CaptureField::Env, QueueHitTarget::FormEnv, env_slot),
             (
                 CaptureField::Base,
                 QueueHitTarget::FormBase,

@@ -1431,6 +1431,8 @@ done
         let servers = ["one", "two", "three"].map(server);
         assert!(kill(signal, &hub.id().to_string()));
         assert_eq!(hub.wait().expect("end").code(), Some(0));
+        let status = world.state("board").join("env-hub-status.json");
+        assert!(!status.exists(), "nothing is known of links nobody holds");
         let mut stderr = String::new();
         let mut pipe = hub.stderr.take().expect("stderr");
         pipe.read_to_string(&mut stderr).expect("stderr");

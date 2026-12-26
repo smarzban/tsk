@@ -92,6 +92,11 @@ fn edit_chrome_legends(mode: BoardInputMode, review: bool) -> [&'static str; 3] 
             "enter choose · tab next · esc",
             "enter choose · esc",
         ],
+        BoardInputMode::SelectEnv => [
+            "enter choose where it runs · tab next · esc cancel",
+            "enter choose · tab next · esc",
+            "enter choose · esc",
+        ],
         BoardInputMode::SelectAfter => [
             "enter choose tasks · tab next · esc cancel",
             "enter choose · tab next · esc",
@@ -332,6 +337,7 @@ mod tests {
             BoardInputMode::EditNotes,
             BoardInputMode::SelectThread,
             BoardInputMode::SelectBase,
+            BoardInputMode::SelectEnv,
             BoardInputMode::SelectAfter,
             BoardInputMode::SelectDue,
             BoardInputMode::EditThread,

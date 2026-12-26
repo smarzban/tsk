@@ -1,6 +1,6 @@
 use crate::agents::AgentProfiles;
 use crate::dispatch::{self, DispatchError, DispatchHost, HostKind};
-use crate::domain::{DomainState, HumanStatus};
+use crate::domain::{DomainState, HumanStatus, TargetEnv};
 use crate::save_recovery::SaveRecovery;
 use crate::store::TaskStore;
 use crate::ui::board::BoardModel;
@@ -52,16 +52,23 @@ pub(in crate::app) fn check_marked_dispatches(
     let mut launch = Vec::new();
     let mut skipped = Vec::new();
     for id in ids {
-        match dispatch::check_task(domain, id, profiles, host_kind) {
-            Ok(eligible) => launch.push(eligible),
-            Err(error) => {
-                let identifier = domain
-                    .get(id)
-                    .and_then(|task| task.board_identifier())
-                    .unwrap_or_else(|| "task".to_string());
-                skipped.push((identifier, bulk_dispatch_skip_reason(&error)));
+        let target = domain.get(id).map(|task| domain.resolve_target_env(task));
+        let reason = match dispatch::check_task(domain, id, profiles, host_kind) {
+            // One question at a time: a set asks none.
+            Ok(_) if matches!(target, Some(TargetEnv::Ambiguous(_))) => {
+                "on several machines (e chooses one)".to_string()
             }
-        }
+            Ok(eligible) => {
+                launch.push(eligible);
+                continue;
+            }
+            Err(error) => bulk_dispatch_skip_reason(&error),
+        };
+        let identifier = domain
+            .get(id)
+            .and_then(|task| task.board_identifier())
+            .unwrap_or_else(|| "task".to_string());
+        skipped.push((identifier, reason));
     }
     (launch, skipped)
 }

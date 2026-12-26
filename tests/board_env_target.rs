@@ -1,0 +1,546 @@
+//! Choosing where a task runs on a linked board: `e`, the page's `runs on`, the palette, `!e` in
+//! quick-add, and what the start cards say.
+
+use std::io::pipe;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use crossterm::event::{KeyCode, KeyModifiers};
+use ratatui_core::layout::Rect;
+use serde_json::{json, Value};
+use uuid::Uuid;
+
+use super::board_envs::{add, env, linked, Board};
+use tsk_tui::context::InvocationSnapshot;
+use tsk_tui::dispatch::exec::{Connector, ExecutionRouter, LinkError, Linked, METHODS};
+use tsk_tui::domain::{
+    AgentHost, CleanupOutcome, Dispatch, DomainError, DomainState, EnvId, HumanStatus,
+    ProvenanceOrigin, TaskScope, UndoEntry,
+};
+use tsk_tui::linked_branches::LinkedBranches;
+use tsk_tui::transport::{connect, Handler, Hello, Peer, RefuseAll, RpcError, Streams};
+use tsk_tui::ui::board::{
+    apply_intent, board_hit_map, BoardInputMode, BoardModel, DispatchPrompt, IntentOutcome,
+    ListPickerKind, RelaunchPrompt,
+};
+use tsk_tui::ui::capture::CaptureField;
+use tsk_tui::ui::input::BoardIntent;
+use tsk_tui::ui::mouse::{left_click, map_board_mouse};
+use tsk_tui::ui::render::QueueHitTarget;
+use tsk_tui::worker_hub::WorkerWaker;
+
+const WIDTHS: [u16; 3] = [40, 80, 120];
+const NO_ENVIRONMENTS: &str = "no environments linked; tsk env link adds one";
+const ACTIVE: &str = "clean up the active dispatch before changing where this task runs";
+
+fn project(path: &str) -> TaskScope {
+    TaskScope::Project { path: path.into() }
+}
+
+/// The intent, then what the app does with a change: save it and show it.
+fn act(board: &mut Board, intent: BoardIntent) -> IntentOutcome {
+    let outcome = board.intent(intent);
+    board.model.sync_from_domain(&board.domain);
+    outcome
+}
+
+fn enter(board: &mut Board) {
+    board.enter();
+    board.model.sync_from_domain(&board.domain);
+}
+
+fn env_of(board: &Board, id: Uuid) -> Option<EnvId> {
+    board.domain.get(id).expect("task").env.clone()
+}
+
+fn labels(board: &Board) -> Vec<String> {
+    let options = board.model.visible_list_picker_options();
+    options
+        .into_iter()
+        .map(|(_, option)| option.label)
+        .collect()
+}
+
+fn commands(model: &BoardModel) -> Vec<String> {
+    let commands = model.available_commands();
+    commands.into_iter().map(|command| command.label).collect()
+}
+
+fn one_machine() -> (Board, Uuid) {
+    let mut state = DomainState::new();
+    let id = add(&mut state, "local work", project("/w/app"));
+    state.set_status(id, HumanStatus::Started).expect("start");
+    (Board::new(state), id)
+}
+
+fn record(env: Option<EnvId>) -> Dispatch {
+    Dispatch {
+        argv: vec!["pi".into()],
+        worktree: "/wt".into(),
+        branch: "t1".into(),
+        base: None,
+        base_ref: None,
+        base_commit: None,
+        base_remote: None,
+        host: AgentHost::Herdr,
+        session: "w1".into(),
+        at: std::time::SystemTime::now(),
+        cleaned: false,
+        env,
+        operation_id: None,
+    }
+}
+
+#[test]
+fn e_sends_the_selected_task_to_a_machine_and_ctrl_u_takes_it_back() {
+    let (mut board, [here, _, far]) = linked();
+    board.hub(Some(&["vps-1"]));
+    board.select(here);
+    board.keys("e");
+    assert_eq!(board.model.list_picker_kind(), Some(ListPickerKind::Env));
+    assert_eq!(labels(&board), ["default (local)", "gpu offline", "vps"]);
+    for width in WIDTHS {
+        let text = board.text(width, 30);
+        assert!(text.contains("run on"), "{width}: {text}");
+        assert!(text.contains("gpu offline"), "{width}: {text}");
+    }
+    board.keys("vp");
+    enter(&mut board);
+    assert_eq!(env_of(&board, here), Some(env("vps-1")));
+    assert_eq!(board.model.message(), Some("T1 runs on vps"));
+    let text = board.text(80, 30);
+    assert!(text.contains("└─ app · vps"), "{text}");
+
+    act(&mut board, BoardIntent::Undo);
+    assert_eq!(env_of(&board, here), None);
+
+    // Where the project says is the default, and what the task has is under the cursor.
+    board.select(far);
+    board.keys("e");
+    assert_eq!(labels(&board)[0], "default (gpu offline)");
+    board.keys("vps");
+    enter(&mut board);
+    board.keys("e");
+    let selected = board.model.list_picker_selected();
+    assert_eq!(labels(&board)[selected], "vps");
+    board.key(KeyCode::Up, KeyModifiers::NONE);
+    board.key(KeyCode::Up, KeyModifiers::NONE);
+    enter(&mut board);
+    assert_eq!(env_of(&board, far), None);
+    assert_eq!(board.model.message(), Some("T3 runs on the default"));
+}
+
+#[test]
+fn a_marked_set_goes_as_one_step() {
+    let (mut board, [here, there, far]) = linked();
+    board.intent(BoardIntent::ToggleMarkMode);
+    for id in [here, there] {
+        board.select(id);
+        board.intent(BoardIntent::MarkToggle);
+    }
+    board.keys("e");
+    board.keys("gpu");
+    enter(&mut board);
+    assert_eq!(board.model.message(), Some("2 tasks run on gpu"));
+    assert_eq!(board.model.marked_count(), 0);
+    assert_eq!(env_of(&board, here), Some(env("gpu-2")));
+    assert_eq!(env_of(&board, there), Some(env("gpu-2")));
+    assert_eq!(env_of(&board, far), None, "not marked");
+    assert!(matches!(
+        board.domain.last_undo(),
+        Some(UndoEntry::Batch { entries }) if entries.len() == 2
+    ));
+    act(&mut board, BoardIntent::Undo);
+    assert_eq!(env_of(&board, here), None);
+    assert_eq!(env_of(&board, there), Some(env("vps-1")));
+}
+
+#[test]
+fn a_board_of_one_machine_has_nothing_to_choose() {
+    let (mut board, _) = one_machine();
+    assert!(!commands(&board.model).contains(&"set environment".to_string()));
+    board.keys("e");
+    assert_eq!(board.model.message(), Some(NO_ENVIRONMENTS));
+    assert!(!board.model.list_picker_open());
+    assert_eq!(board.model.input_mode(), BoardInputMode::Normal);
+
+    board.intent(BoardIntent::OpenHelp);
+    for word in ["where", "environment"] {
+        let help = board.model.help_query().to_string() + word;
+        for character in help.chars() {
+            board.intent(BoardIntent::HelpQueryInsert(character));
+        }
+        let text = board.text(80, 40);
+        assert!(text.contains("no shortcuts match"), "{word}: {text}");
+        for _ in word.chars() {
+            board.intent(BoardIntent::HelpQueryBackspace);
+        }
+    }
+
+    // A task that was sent somewhere before the last link went can still come home.
+    let (mut board, [here, there, far]) = linked();
+    for id in ["vps-1", "gpu-2"] {
+        board.domain.unregister_environment(&env(id));
+    }
+    board.model.sync_from_domain(&board.domain);
+    board.select(here);
+    assert!(!commands(&board.model).contains(&"set environment".to_string()));
+    board.keys("e");
+    assert_eq!(board.model.message(), Some(NO_ENVIRONMENTS));
+    board.select(there);
+    assert!(commands(&board.model).contains(&"set environment".to_string()));
+    board.keys("e");
+    assert_eq!(labels(&board), ["default (local)"]);
+    enter(&mut board);
+    assert_eq!(env_of(&board, there), None);
+    let _ = far;
+}
+
+#[test]
+fn a_linked_board_offers_the_choice_in_the_palette_and_the_help_card() {
+    let (mut board, [here, ..]) = linked();
+    board.select(here);
+    assert!(commands(&board.model).contains(&"set environment".to_string()));
+    board.intent(BoardIntent::OpenHelp);
+    for character in "where it runs".chars() {
+        board.intent(BoardIntent::HelpQueryInsert(character));
+    }
+    for width in WIDTHS {
+        let text = board.text(width, 40);
+        // On the narrow frame the card's own borders are between the words.
+        let row = ["e choose where", "e choose where it runs"][usize::from(width > 40)];
+        assert!(text.contains(row), "{width}: {text}");
+        assert!(text.contains("!e name"), "{width}: {text}");
+    }
+
+    let empty = {
+        let mut state = DomainState::new();
+        state
+            .register_environment(&env("vps-1"), "vps")
+            .expect("env");
+        Board::new(state)
+    };
+    assert!(!commands(&empty.model).contains(&"set environment".to_string()));
+}
+
+#[test]
+fn a_dispatched_task_stays_where_its_agent_is() {
+    let (mut board, [here, there, _]) = linked();
+    let run = board.domain.record_dispatch(here, record(None));
+    run.expect("dispatch");
+    board.model.sync_from_domain(&board.domain);
+    board.select(here);
+    board.keys("e");
+    assert_eq!(board.model.message(), Some(ACTIVE));
+    assert!(!board.model.list_picker_open());
+
+    // One of a set stops it, and says which.
+    board.intent(BoardIntent::ToggleMarkMode);
+    for id in [there, here] {
+        board.select(id);
+        board.intent(BoardIntent::MarkToggle);
+    }
+    board.keys("e");
+    let refusal = format!("T1: {ACTIVE}");
+    assert_eq!(board.model.message(), Some(refusal.as_str()));
+    assert_eq!(board.model.marked_count(), 2, "the marks stay");
+    board.intent(BoardIntent::MarkClear);
+
+    // Launched while the picker was open: the save refuses, whatever was chosen.
+    let cleaned = CleanupOutcome::Removed;
+    let done = board.domain.record_dispatch_cleaned(here, cleaned);
+    done.expect("cleaned");
+    board.model.sync_from_domain(&board.domain);
+    board.select(here);
+    board.keys("evps");
+    let again = board.domain.record_dispatch(here, record(None));
+    again.expect("dispatch");
+    let confirm = BoardIntent::ConfirmListPicker;
+    let refused = apply_intent(&mut board.domain, &mut board.model, confirm, None);
+    assert_eq!(refused, Err(DomainError::ActiveDispatch(here)));
+    assert_eq!(env_of(&board, here), None);
+    assert!(!board.model.list_picker_open());
+}
+
+#[test]
+fn the_page_footer_says_where_the_task_runs_and_changes_it() {
+    let (mut board, [here, there, far]) = linked();
+    board.hub(Some(&["vps-1"]));
+    for (id, said) in [
+        (here, "runs on local ·"),
+        (there, "runs on vps ·"),
+        (far, "runs on gpu offline (default) ·"),
+    ] {
+        board.select(id);
+        act(&mut board, BoardIntent::OpenTaskPage);
+        for width in WIDTHS {
+            let text = board.text(width, 30);
+            assert!(text.contains(said), "{width}: {said}: {text}");
+        }
+        act(&mut board, BoardIntent::CloseLayer);
+    }
+
+    // A click opens the picker from the page, and the page shows the answer.
+    board.select(here);
+    act(&mut board, BoardIntent::OpenTaskPage);
+    let click = |board: &Board, target: QueueHitTarget| {
+        let hits = board_hit_map(Rect::new(0, 0, 80, 30), &board.model);
+        let hit = hits.regions.iter().find(|hit| hit.target == target);
+        let area = hit.unwrap_or_else(|| panic!("no {target:?}")).area;
+        map_board_mouse(&board.model, &hits, left_click(area.x, area.y))
+    };
+    let opens = click(&board, QueueHitTarget::FormEnv);
+    assert_eq!(opens, Some(BoardIntent::OpenEnvPicker));
+    act(&mut board, BoardIntent::OpenEnvPicker);
+    board.keys("vps");
+    enter(&mut board);
+    assert_eq!(board.model.input_mode(), BoardInputMode::TaskPage);
+    assert!(board.text(80, 30).contains("runs on vps ·"));
+    act(&mut board, BoardIntent::Undo);
+    assert_eq!(env_of(&board, here), None);
+}
+
+#[test]
+fn an_edit_session_stops_at_the_field_and_keeps_its_other_drafts() {
+    let (mut board, [here, ..]) = linked();
+    board.select(here);
+    act(&mut board, BoardIntent::OpenTaskPage);
+    act(&mut board, BoardIntent::BeginEditTitle);
+    board.keys("!");
+    let assignee = CaptureField::Assignee;
+    act(&mut board, BoardIntent::FocusFormField(assignee));
+    for mode in [BoardInputMode::SelectEnv, BoardInputMode::SelectBase] {
+        act(&mut board, BoardIntent::FormFocusNext);
+        assert_eq!(board.model.input_mode(), mode);
+    }
+    for mode in [BoardInputMode::SelectEnv, BoardInputMode::EditAssignee] {
+        act(&mut board, BoardIntent::FormFocusPrev);
+        assert_eq!(board.model.input_mode(), mode);
+    }
+    act(&mut board, BoardIntent::FormFocusNext);
+    enter(&mut board);
+    assert_eq!(board.model.list_picker_kind(), Some(ListPickerKind::Env));
+    board.keys("vps");
+    enter(&mut board);
+    assert_eq!(env_of(&board, here), Some(env("vps-1")), "saved at once");
+    assert_eq!(board.model.input_mode(), BoardInputMode::SelectEnv);
+    let task = board.domain.get(here).expect("task");
+    assert_eq!(task.title, "local work", "the title is a draft still");
+    act(&mut board, BoardIntent::ConfirmEdit);
+    let task = board.domain.get(here).expect("task");
+    assert_eq!(task.title, "local work!");
+    assert_eq!(task.env, Some(env("vps-1")));
+
+    // With one machine there is no such stop.
+    let (mut board, _) = one_machine();
+    act(&mut board, BoardIntent::OpenTaskPage);
+    assert!(!board.text(80, 30).contains("runs on"));
+    act(&mut board, BoardIntent::FocusFormField(assignee));
+    act(&mut board, BoardIntent::FormFocusNext);
+    assert_eq!(board.model.input_mode(), BoardInputMode::SelectBase);
+    act(&mut board, BoardIntent::FormFocusPrev);
+    assert_eq!(board.model.input_mode(), BoardInputMode::EditAssignee);
+}
+
+fn quick_add(board: &mut Board, line: &str) {
+    let snapshot = InvocationSnapshot {
+        default_scope: project("/w/app"),
+        this_repo: None,
+        title_prefill: None,
+        provenance: ProvenanceOrigin::Capture,
+    };
+    let open = BoardIntent::OpenCapture;
+    apply_intent(&mut board.domain, &mut board.model, open, Some(&snapshot)).expect("open");
+    board.intent(BoardIntent::QuickAddInsertText(line.into()));
+}
+
+/// The task quick-add made last.
+fn added(board: &Board) -> &tsk_tui::domain::Task {
+    board.domain.tasks().last().expect("task")
+}
+
+#[test]
+fn quick_add_sends_a_new_task_to_a_machine() {
+    // By name in any case, or by id. The token leaves the title.
+    for word in ["vps", "VPS", "vps-1"] {
+        let (mut board, _) = linked();
+        quick_add(&mut board, &format!("ship !e {word} it"));
+        for width in WIDTHS {
+            let text = board.text(width, 30);
+            assert!(text.contains("add to app · vps"), "{width}: {text}");
+        }
+        let undo = board.domain.last_undo().cloned();
+        act(&mut board, BoardIntent::QuickAddSave);
+        assert_eq!(added(&board).title, "ship it");
+        assert_eq!(added(&board).env, Some(env("vps-1")), "{word}");
+        // The machine is part of the add, and no step of its own to undo.
+        assert_eq!(board.domain.last_undo(), undo.as_ref());
+    }
+
+    // Bare, or taken back by a later bare one, the project says where.
+    for line in ["ship it !e", "ship it !e vps !e", "ship it"] {
+        let (mut board, _) = linked();
+        quick_add(&mut board, line);
+        let text = board.text(80, 30);
+        assert!(text.contains("add to app "), "{line}: {text}");
+        assert!(!text.contains("add to app ·"), "{line}: {text}");
+        act(&mut board, BoardIntent::QuickAddSave);
+        assert_eq!(added(&board).title, "ship it");
+        assert_eq!(added(&board).env, None, "{line}");
+    }
+
+    // The project of another machine is there without a word about it.
+    let (mut board, _) = linked();
+    quick_add(&mut board, "ship it !p train");
+    assert!(board.text(80, 30).contains("add to train · gpu"));
+
+    let (mut board, _) = linked();
+    quick_add(&mut board, "");
+    assert!(board.text(120, 30).contains("!e environment"));
+    let (mut board, _) = one_machine();
+    quick_add(&mut board, "");
+    assert!(!board.text(120, 30).contains("!e"));
+}
+
+#[test]
+fn quick_add_keeps_a_line_that_names_no_machine() {
+    let (mut board, _) = linked();
+    let tasks = board.domain.tasks().len();
+    let line = "ship it !e nas";
+    quick_add(&mut board, line);
+    for intent in [BoardIntent::QuickAddSave, BoardIntent::ExpandQuickAdd] {
+        act(&mut board, intent);
+        let refusal = "no environment nas is linked; tsk env list shows them";
+        assert_eq!(board.model.message(), Some(refusal));
+        assert_eq!(board.model.quick_add_title_value(), line);
+        assert_eq!(board.model.input_mode(), BoardInputMode::QuickAdd);
+    }
+    assert_eq!(board.domain.tasks().len(), tasks);
+}
+
+#[test]
+fn an_expanded_draft_carries_its_machine_and_can_change_it() {
+    let (mut board, _) = linked();
+    quick_add(&mut board, "ship it !e vps");
+    act(&mut board, BoardIntent::ExpandQuickAdd);
+    for width in WIDTHS {
+        assert!(board.text(width, 30).contains("runs on vps ·"), "{width}");
+    }
+    let field = CaptureField::Env;
+    act(&mut board, BoardIntent::FocusFormField(field));
+    assert_eq!(board.model.input_mode(), BoardInputMode::SelectEnv);
+    enter(&mut board);
+    board.keys("gpu");
+    enter(&mut board);
+    assert_eq!(board.model.input_mode(), BoardInputMode::SelectEnv);
+    assert!(board.text(80, 30).contains("runs on gpu ·"));
+    let before = board.domain.tasks().len();
+    act(&mut board, BoardIntent::ConfirmEdit);
+    assert_eq!(board.domain.tasks().len(), before + 1);
+    assert_eq!(added(&board).env, Some(env("gpu-2")));
+
+    // Unlinked while the draft was open: nothing half-made is left behind.
+    let (mut board, _) = linked();
+    quick_add(&mut board, "ship it !e vps");
+    act(&mut board, BoardIntent::ExpandQuickAdd);
+    board.domain.unregister_environment(&env("vps-1"));
+    let before = board.domain.tasks().len();
+    act(&mut board, BoardIntent::ConfirmEdit);
+    assert_eq!(board.domain.tasks().len(), before);
+    assert!(board.model.message().is_some());
+    assert!(board.model.expanded_capture_open());
+}
+
+/// A machine whose repositories have the branch `release`.
+struct HasRelease;
+
+impl Handler for HasRelease {
+    fn request(&self, _: &Peer, method: &str, params: Value) -> Result<Value, RpcError> {
+        assert_eq!(method, "branches");
+        assert_eq!(params["project"], "/srv/app");
+        Ok(json!({"names": ["main", "release"], "default": "main", "warning": null}))
+    }
+}
+
+impl Connector for HasRelease {
+    fn connect(&self, machine: &EnvId) -> Result<Linked, LinkError> {
+        const WAIT: Duration = Duration::from_secs(20);
+        assert_eq!(machine, &env("vps-1"), "only this one is asked");
+        let (board_reads, there_writes) = pipe().expect("pipe");
+        let (there_reads, board_writes) = pipe().expect("pipe");
+        let hello = Hello::new(machine.clone(), &METHODS);
+        std::thread::spawn(move || {
+            let streams = Streams::new(there_reads, there_writes, || {});
+            if let Ok(connection) = connect(streams, &hello, None, HasRelease, WAIT) {
+                connection.wait();
+            }
+        });
+        let streams = Streams::new(board_reads, board_writes, || {});
+        let hello = Hello::new(env("board-9"), &[]);
+        let connection = connect(streams, &hello, Some(machine), RefuseAll, WAIT);
+        Ok(Linked {
+            name: "vps".into(),
+            host: None,
+            connection: connection.expect("connect"),
+        })
+    }
+}
+
+#[test]
+fn a_base_is_looked_up_on_the_machine_the_line_names() {
+    let (mut board, _) = linked();
+    let router = ExecutionRouter::through(HasRelease);
+    let branches = LinkedBranches::new(router, WorkerWaker::none());
+    board.model.attach_linked_branches(branches);
+    let tasks = board.domain.tasks().len();
+    quick_add(&mut board, "ship it !e vps !b release");
+    // The first try asks for the list, and says so.
+    let asked = Instant::now();
+    while board.domain.tasks().len() == tasks {
+        act(&mut board, BoardIntent::QuickAddSave);
+        assert!(asked.elapsed() < Duration::from_secs(20), "never listed");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(added(&board).base.as_deref(), Some("release"));
+    assert_eq!(added(&board).env, Some(env("vps-1")));
+
+    quick_add(&mut board, "ship it !b missing !e vps");
+    act(&mut board, BoardIntent::QuickAddSave);
+    let refusal = "unknown base branch missing on vps";
+    assert_eq!(board.model.message(), Some(refusal));
+
+    // Without the machine it is a branch here, where `/w/app` is no repository.
+    quick_add(&mut board, "ship it !b release");
+    act(&mut board, BoardIntent::QuickAddSave);
+    let said = board.model.message().expect("refused");
+    assert!(!said.contains("vps"), "{said}");
+    assert_eq!(board.domain.tasks().len(), tasks + 1);
+}
+
+#[test]
+fn a_relaunch_card_says_which_machine_it_is_for() {
+    let card = |board: &mut Board, on: Option<EnvId>| {
+        let prompt = RelaunchPrompt {
+            task_id: Uuid::from_u128(1),
+            number: 1,
+            any_status: false,
+            assignee: "pi".into(),
+            worktree: PathBuf::from("/wt").display().to_string(),
+            env: on,
+        };
+        let prompt = DispatchPrompt::relaunch(prompt);
+        board.model.begin_dispatch_prompt(prompt);
+        WIDTHS.map(|width| board.text(width, 30))
+    };
+    let (mut board, _) = linked();
+    for text in card(&mut board, Some(env("vps-1"))) {
+        assert!(text.contains("runs on vps"), "{text}");
+    }
+    for text in card(&mut board, None) {
+        assert!(text.contains("runs on local"), "{text}");
+    }
+    let (mut board, _) = one_machine();
+    for text in card(&mut board, None) {
+        assert!(!text.contains("runs on"), "{text}");
+    }
+}

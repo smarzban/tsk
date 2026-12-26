@@ -3,6 +3,7 @@
 mod branch_cache;
 mod cards;
 mod chrome_state;
+mod envs;
 mod filter_pickers;
 mod form;
 mod gesture;
@@ -31,6 +32,7 @@ use crate::context::InvocationSnapshot;
 use crate::domain::{DomainState, Task, TaskScope};
 use crate::linked_branches::LinkedBranches;
 use crate::scope::paths_equivalent;
+use crate::ui::envs::SharedEnvLinks;
 use crate::ui::input::BoardIntent;
 use crate::ui::mouse::BoardPopup;
 pub use crate::ui::queue::BoardTab;
@@ -49,9 +51,10 @@ pub use self::cards::{
     StartAnywayPrompt,
 };
 pub(super) use self::chrome_state::{PendingDelete, StatusChrome, DELETE_NOTICE_TTL};
+pub(crate) use self::envs::RUNS_ON;
 pub(super) use self::filter_pickers::{
-    AfterPickerTarget, AssigneePickerTarget, BasePickerTarget, ListPickerState, OnPickerTarget,
-    TYPE_A_NAME,
+    AfterPickerTarget, AssigneePickerTarget, BasePickerTarget, EnvPickerTarget, ListPickerState,
+    OnPickerTarget, TYPE_A_NAME,
 };
 pub use self::filter_pickers::{ListPickerKind, ListPickerOption, ListPickerValue};
 use self::form::PreviewForm;
@@ -93,6 +96,8 @@ pub enum BoardInputMode {
     SelectThread,
     /// The task page footer's dispatch base is selected. Enter opens the branch picker.
     SelectBase,
+    /// The task page footer's `runs on` is selected. Enter opens the environment picker.
+    SelectEnv,
     /// The task page footer's `after` list is selected. Enter opens the task picker.
     SelectAfter,
     /// The task page footer's optional due day is selected, ready for Enter or a second click
@@ -198,6 +203,8 @@ pub struct BoardModel {
     pub(super) this_repo: Option<PathBuf>,
     default_branches: DefaultBranchCache,
     pub(in crate::ui::board) linked_branches: LinkedBranches,
+    /// How the machines this board is linked to are doing, shared with the project preview.
+    pub(super) env_links: SharedEnvLinks,
     /// Session board location (active surface). Not durable.
     pub(super) board_location: BoardLocation,
     /// Slot 2 identity, independent from the active surface (for example after switching to
@@ -370,6 +377,7 @@ impl BoardModel {
             this_repo: this_repo.clone(),
             default_branches: DefaultBranchCache::default(),
             linked_branches: LinkedBranches::default(),
+            env_links: SharedEnvLinks::default(),
             board_location: BoardLocation::Desk,
             selected_project: this_repo,
             wide_stage: WideStage::FullBoard,
@@ -510,6 +518,7 @@ impl BoardModel {
             }
         }
         self.snapshot = Arc::new(BoardSnapshot::from_domain(state));
+        self.drop_stale_env_filters();
         self.hidden_assignees = state.hidden_assignees().clone();
         if self
             .chrome

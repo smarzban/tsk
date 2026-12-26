@@ -1,7 +1,7 @@
 //! The connections a board keeps to the machines its dispatches run on: one each, opened when
 //! first needed and shared by everything the process does there.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, RecvTimeoutError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
@@ -222,6 +222,8 @@ impl Slot {
 pub(super) struct Links {
     connector: Box<dyn Connector>,
     slots: Mutex<HashMap<EnvId, Arc<Mutex<Slot>>>>,
+    /// Whether each machine asked for something since this was last read answered in the end.
+    reached: Mutex<BTreeMap<EnvId, bool>>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -233,7 +235,16 @@ impl Links {
         Self {
             connector: Box::new(connector),
             slots: Mutex::default(),
+            reached: Mutex::default(),
         }
+    }
+
+    fn note(&self, env: &EnvId, reached: bool) {
+        lock(&self.reached).insert(env.clone(), reached);
+    }
+
+    pub(super) fn take_reached(&self) -> BTreeMap<EnvId, bool> {
+        std::mem::take(&mut lock(&self.reached))
     }
 
     /// The machine's own slot, so one that is slow to answer holds up no other.
@@ -258,9 +269,13 @@ impl Links {
                 let linked = Arc::new(linked);
                 slot.open = Some(Arc::clone(&linked));
                 slot.failed = None;
+                self.note(env, true);
                 Ok(linked)
             }
             Err(error) => {
+                if matches!(error, LinkError::Unreachable(_)) {
+                    self.note(env, false);
+                }
                 slot.failed = Some((Instant::now(), error.clone()));
                 Err(error)
             }
@@ -315,6 +330,12 @@ impl Links {
             ))));
         }
         let answer = call_watched(&linked.connection, method, params(&linked), timeout);
+        match &answer {
+            Ok(_) | Err(CallError::Refused(_)) => self.note(env, true),
+            Err(CallError::TimedOut | CallError::Closed(_)) => self.note(env, false),
+            // Nothing was asked of it.
+            Err(CallError::Busy | CallError::TooLong) => {}
+        }
         let answer = answer.map_err(|error| match error {
             // Its handler gave up part way, or did the work and could not say what came of it.
             CallError::Refused(error) if BROKE_OFF.contains(&error.code.as_str()) => {
@@ -418,6 +439,8 @@ mod tests {
         failed_before(AWAY / 2);
         assert!(links.open(&env).is_err());
         assert_eq!(tried.load(Ordering::SeqCst), 1, "not tried again yet");
+        assert_eq!(links.take_reached(), [(env.clone(), false)].into());
+        assert!(links.take_reached().is_empty(), "said once");
         failed_before(AWAY);
         assert!(links.open(&env).is_err());
         assert_eq!(tried.load(Ordering::SeqCst), 2);

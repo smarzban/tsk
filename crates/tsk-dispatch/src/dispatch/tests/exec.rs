@@ -199,7 +199,11 @@ fn the_event_loop_never_waits_for_a_link_to_open() {
     }
     asked.recv_timeout(WAIT).expect("opened in the background");
     assert!(asked.try_recv().is_err(), "once, however often it is asked");
+    // Not open yet is no news about the machine. That it did not answer is.
+    assert!(router.take_reached().is_empty());
     drop(answer);
+    let away = [(id("box-22222222"), false)].into();
+    eventually("it is away", || router.take_reached() == away);
 
     let dir = scratch("at-once");
     link_to(&dir, Some("board-11111111"));
@@ -215,6 +219,9 @@ fn the_event_loop_never_waits_for_a_link_to_open() {
             .is_err_and(|reason| reason.contains("allowed_roots"))
     });
     assert_eq!(connected.load(Ordering::SeqCst), 1);
+    // A refusal is an answer.
+    let answered = [(id("box-22222222"), true)].into();
+    assert_eq!(router.take_reached(), answered);
     std::fs::remove_dir_all(dir).expect("cleanup");
 }
 

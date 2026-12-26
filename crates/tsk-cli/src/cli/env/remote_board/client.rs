@@ -5,6 +5,7 @@
 //! reads the copy, or asks over a link that is open and gives up soon. Nothing about the link is
 //! ever written to a store.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::thread;
@@ -220,6 +221,8 @@ pub struct Copy {
     pub agents: Vec<String>,
     /// How the owner's handle reads there.
     pub owner: Option<String>,
+    /// The environments the hub there is connected to, `None` while none runs.
+    pub hub: Option<BTreeSet<EnvId>>,
     /// As it came, until it is kept for later.
     document: String,
 }
@@ -670,6 +673,7 @@ impl Shared {
             state,
             agents: board.agents,
             owner: board.owner,
+            hub: board.hub,
             document: board.document,
         });
         let mut shared = self.lock();

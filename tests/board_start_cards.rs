@@ -43,6 +43,7 @@ fn relaunch() -> BoardModel {
         any_status: false,
         assignee: "claude".into(),
         worktree: "~/worktrees/tsk-t12-card".into(),
+        env: None,
     }))
 }
 

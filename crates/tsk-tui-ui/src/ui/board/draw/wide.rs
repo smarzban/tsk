@@ -57,7 +57,60 @@ pub(super) fn draw_wide_board(
                 model.input_mode(),
                 BoardInputMode::EditThread | BoardInputMode::EditDue
             ));
-    let footer_geo = render::bottom_input_geometry(frame_geo, footer_needs_input);
+    let board_frame = QueueFrameModel {
+        tasks: model.snapshot.tasks(),
+        project_titles: model.snapshot.project_titles(),
+        project_title_edit: model
+            .project_title_edit()
+            .filter(|_| model.ui.project_picker().is_none())
+            .map(|edit| (edit.buffer.value(), edit.buffer.cursor())),
+        title_edit_path: model.project_title_edit().map(|edit| edit.path.as_str()),
+        view: &queue_view,
+        selection_id,
+        marked_ids: model.marked_ids.clone(),
+        nav: nav_paint(model),
+        surface,
+        thread_labels: model.row_label_dimensions().0,
+        show_project_meta: model.row_label_dimensions().1,
+        assignee_labels: model.assignee_label_shown(),
+        messages_hidden: model.messages_hidden(),
+        projects: &queue_view.projects,
+        projects_index: surface == BoardSurface::Projects
+            && matches!(model.projects_view(), ProjectsView::Overview),
+        projects_cursor: model.projects_cursor(),
+        search_query: model.search_query(),
+        search_pinned: model.search_pinned(),
+        summary: None,
+        context: status_idle(model, surface, status_owned.is_some()),
+        reserve_context: status_reserve(model, surface, status_owned.is_some()),
+        has_update_notice: model.update_notice().is_some(),
+        status_message: status_owned.as_deref(),
+        status_undo_offset,
+        status_undo_width,
+        verb_items: &verbs,
+        now: model.now(),
+        overlay: if task_focus {
+            QueueOverlay::None
+        } else {
+            modal.clone().unwrap_or(QueueOverlay::None)
+        },
+        detail_open: None,
+        row_reply: row_reply_paint(model),
+        list_scroll: model.list_scroll.get(),
+        follow_list: model.follow_list.get(),
+        archived_collapsed: model.archived_collapsed,
+        archived_header_selected: model.archived_header_selected(),
+        inbox_collapsed: model.inbox_collapsed,
+        inbox_header_selected: model.inbox_header_selected(),
+        rows_dim: model.focus_is_archived(),
+        folded_groups: model.layout().folded.clone(),
+        env: model.env_paint(),
+    };
+    let (footer_geo, context_extra) = render::with_context_rows(
+        &board_frame,
+        render::bottom_input_geometry(frame_geo, footer_needs_input),
+        footer_needs_input,
+    );
     let column_height = footer_geo.rule_row.unwrap_or(area.height);
     let column_geo = |width: u16| tier::resolve_column(width, column_height, area.height, density);
     let column_rect = |rect: ratatui_core::layout::Rect| {
@@ -126,54 +179,6 @@ pub(super) fn draw_wide_board(
             bold: task_focus,
         });
 
-    let board_frame = QueueFrameModel {
-        tasks: model.snapshot.tasks(),
-        project_titles: model.snapshot.project_titles(),
-        project_title_edit: model
-            .project_title_edit()
-            .filter(|_| model.ui.project_picker().is_none())
-            .map(|edit| (edit.buffer.value(), edit.buffer.cursor())),
-        title_edit_path: model.project_title_edit().map(|edit| edit.path.as_str()),
-        view: &queue_view,
-        selection_id,
-        marked_ids: model.marked_ids.clone(),
-        nav: nav_paint(model),
-        surface,
-        thread_labels: model.row_label_dimensions().0,
-        show_project_meta: model.row_label_dimensions().1,
-        assignee_labels: model.assignee_label_shown(),
-        messages_hidden: model.messages_hidden(),
-        projects: &queue_view.projects,
-        projects_index: surface == BoardSurface::Projects
-            && matches!(model.projects_view(), ProjectsView::Overview),
-        projects_cursor: model.projects_cursor(),
-        search_query: model.search_query(),
-        search_pinned: model.search_pinned(),
-        summary: None,
-        context: status_idle(model, surface, status_owned.is_some()),
-        reserve_context: status_reserve(model, surface, status_owned.is_some()),
-        has_update_notice: model.update_notice().is_some(),
-        status_message: status_owned.as_deref(),
-        status_undo_offset,
-        status_undo_width,
-        verb_items: &verbs,
-        now: model.now(),
-        overlay: if task_focus {
-            QueueOverlay::None
-        } else {
-            modal.clone().unwrap_or(QueueOverlay::None)
-        },
-        detail_open: None,
-        row_reply: row_reply_paint(model),
-        list_scroll: model.list_scroll.get(),
-        follow_list: model.follow_list.get(),
-        archived_collapsed: model.archived_collapsed,
-        archived_header_selected: model.archived_header_selected(),
-        inbox_collapsed: model.inbox_collapsed,
-        inbox_header_selected: model.inbox_header_selected(),
-        rows_dim: model.focus_is_archived(),
-        folded_groups: model.layout().folded.clone(),
-    };
     let task_frame = QueueFrameModel {
         overlay: task_overlay.clone(),
         list_scroll: 0,
@@ -260,6 +265,7 @@ pub(super) fn draw_wide_board(
         &footer_geo,
         area,
         Some(render::StatusHint { crumb, keys }),
+        context_extra,
     );
     hits.regions.append(&mut footer_hits.regions);
     hits.copyable.append(&mut footer_hits.copyable);
@@ -317,7 +323,58 @@ pub(super) fn draw_projects_wide_board(
     } else {
         outer_modal.as_ref().is_some_and(render::has_bottom_input)
     };
-    let footer_geo = render::bottom_input_geometry(frame_geo, footer_needs_input);
+    let outer_verbs = board_verb_items(model);
+    let outer_frame = QueueFrameModel {
+        tasks: model.snapshot.tasks(),
+        project_titles: model.snapshot.project_titles(),
+        project_title_edit: model
+            .project_title_edit()
+            .filter(|_| model.ui.project_picker().is_none())
+            .map(|edit| (edit.buffer.value(), edit.buffer.cursor())),
+        title_edit_path: model.project_title_edit().map(|edit| edit.path.as_str()),
+        view: &outer_view,
+        selection_id: None,
+        marked_ids: BTreeSet::new(),
+        nav: nav_paint(model),
+        surface: BoardSurface::Projects,
+        thread_labels: false,
+        show_project_meta: false,
+        assignee_labels: true,
+        messages_hidden: model.messages_hidden(),
+        projects: &outer_view.projects,
+        projects_index: true,
+        projects_cursor: model.projects_cursor(),
+        search_query: model.search_query(),
+        search_pinned: model.search_pinned(),
+        summary: None,
+        context: status_idle(model, BoardSurface::Projects, outer_status.0.is_some()),
+        reserve_context: status_reserve(model, BoardSurface::Projects, outer_status.0.is_some()),
+        has_update_notice: model.update_notice().is_some(),
+        status_message: outer_status.0.as_deref(),
+        status_undo_offset: outer_status.1,
+        status_undo_width: outer_status.2,
+        verb_items: &outer_verbs,
+        now: model.now(),
+        overlay: outer_modal.clone().unwrap_or(QueueOverlay::None),
+        detail_open: None,
+        row_reply: None,
+        list_scroll: model.list_scroll.get(),
+        follow_list: model.follow_list.get(),
+        archived_collapsed: model.archived_collapsed,
+        archived_header_selected: false,
+        inbox_collapsed: model.inbox_collapsed,
+        inbox_header_selected: false,
+        rows_dim: false,
+        folded_groups: BTreeSet::new(),
+        env: model.env_paint(),
+    };
+
+    // Reserved for the index whichever seat has the focus, so moving there resizes nothing.
+    let (footer_geo, context_extra) = render::with_context_rows(
+        &outer_frame,
+        render::bottom_input_geometry(frame_geo, footer_needs_input),
+        footer_needs_input,
+    );
     let column_height = footer_geo.rule_row.unwrap_or(area.height);
     let column_geo = |width: u16| tier::resolve_column(width, column_height, area.height, density);
     let column_rect = |rect: ratatui_core::layout::Rect| {
@@ -405,51 +462,6 @@ pub(super) fn draw_projects_wide_board(
         bold: true,
     });
 
-    let outer_verbs = board_verb_items(model);
-    let outer_frame = QueueFrameModel {
-        tasks: model.snapshot.tasks(),
-        project_titles: model.snapshot.project_titles(),
-        project_title_edit: model
-            .project_title_edit()
-            .filter(|_| model.ui.project_picker().is_none())
-            .map(|edit| (edit.buffer.value(), edit.buffer.cursor())),
-        title_edit_path: model.project_title_edit().map(|edit| edit.path.as_str()),
-        view: &outer_view,
-        selection_id: None,
-        marked_ids: BTreeSet::new(),
-        nav: nav_paint(model),
-        surface: BoardSurface::Projects,
-        thread_labels: false,
-        show_project_meta: false,
-        assignee_labels: true,
-        messages_hidden: model.messages_hidden(),
-        projects: &outer_view.projects,
-        projects_index: true,
-        projects_cursor: model.projects_cursor(),
-        search_query: model.search_query(),
-        search_pinned: model.search_pinned(),
-        summary: None,
-        context: status_idle(model, BoardSurface::Projects, outer_status.0.is_some()),
-        reserve_context: status_reserve(model, BoardSurface::Projects, outer_status.0.is_some()),
-        has_update_notice: model.update_notice().is_some(),
-        status_message: outer_status.0.as_deref(),
-        status_undo_offset: outer_status.1,
-        status_undo_width: outer_status.2,
-        verb_items: &outer_verbs,
-        now: model.now(),
-        overlay: outer_modal.clone().unwrap_or(QueueOverlay::None),
-        detail_open: None,
-        row_reply: None,
-        list_scroll: model.list_scroll.get(),
-        follow_list: model.follow_list.get(),
-        archived_collapsed: model.archived_collapsed,
-        archived_header_selected: false,
-        inbox_collapsed: model.inbox_collapsed,
-        inbox_header_selected: false,
-        rows_dim: false,
-        folded_groups: BTreeSet::new(),
-    };
-
     let right_frame = right.and_then(|right| {
         let view = right_view.as_ref()?;
         let status = right_status.as_ref()?;
@@ -495,6 +507,7 @@ pub(super) fn draw_projects_wide_board(
             inbox_header_selected: right.inbox_header_selected(),
             rows_dim: stage == tier::WideStage::Split || right.focus_is_archived(),
             folded_groups: right.layout().folded.clone(),
+            env: right.env_paint(),
         })
     });
     let footer_frame = if right_focused {
@@ -615,6 +628,7 @@ pub(super) fn draw_projects_wide_board(
         &footer_geo,
         area,
         Some(render::StatusHint { crumb, keys }),
+        context_extra,
     );
     hits.regions.append(&mut footer_hits.regions);
     hits.copyable.append(&mut footer_hits.copyable);

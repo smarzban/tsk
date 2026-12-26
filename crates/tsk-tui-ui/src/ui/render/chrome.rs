@@ -396,30 +396,32 @@ pub(super) fn idle_context_extra_rows(model: &QueueFrameModel<'_>, geo: &TierGeo
         // cursor never resizes the list under it.
         (0..model.projects.len().max(1))
             .map(|cursor| {
-                let mut context = model
-                    .projects
-                    .get(cursor)
-                    .map(|row| format!(" {}", row.path))
-                    .unwrap_or_default();
+                let mut context = index_path(model, cursor);
                 push_pinned_search(model, &mut context);
                 idle_context_rows(&context, geo.row_width).len()
             })
             .chain(
                 model
                     .title_edit_path
-                    .map(|path| idle_context_rows(&format!(" {path}"), geo.row_width).len()),
+                    .map(|path| path_context(model, path))
+                    .map(|path| idle_context_rows(&path, geo.row_width).len()),
             )
             .max()
             .unwrap_or(1) as u16
     } else {
         idle_context_rows(&idle_context(model), geo.row_width).len() as u16
     };
+    // Moving through an open project picker names one project's checkouts after another's.
+    let picked = model.env.picked.as_ref().map_or(0, |(_, longest)| {
+        idle_context_rows(longest, geo.row_width).len() as u16
+    });
     let reserve = model.reserve_context.as_ref().map_or(0, |context| {
         let mut context = context.clone();
         push_pinned_search(model, &mut context);
         idle_context_rows(&context, geo.row_width).len() as u16
     });
     rows.max(reserve)
+        .max(picked)
         .saturating_sub(1)
         .min(geo.viewport_height.saturating_sub(1))
 }
@@ -436,7 +438,10 @@ fn idle_context_rows(idle: &str, width: u16) -> Vec<String> {
 
 pub(super) fn idle_context(model: &QueueFrameModel<'_>) -> String {
     if let Some(path) = model.title_edit_path {
-        return format!(" {path}");
+        return path_context(model, path);
+    }
+    if let Some((picked, _)) = &model.env.picked {
+        return format!(" {picked}");
     }
     let mut context = if model.projects_index && !model.has_update_notice {
         // The index's status row names the selected project's full path; rows carry
@@ -460,11 +465,25 @@ fn push_pinned_search(model: &QueueFrameModel<'_>, context: &mut String) {
 /// The projects index's idle status: the selected row's stored path, so same-named
 /// projects stay distinguishable without crowding the rows.
 fn index_selected_path(model: &QueueFrameModel<'_>) -> String {
-    model
-        .projects
-        .get(model.projects_cursor)
-        .map(|row| format!(" {}", row.path))
-        .unwrap_or_default()
+    index_path(model, model.projects_cursor)
+}
+
+/// Where the project of index row `cursor` is, and how the machines of the board are doing.
+fn index_path(model: &QueueFrameModel<'_>, cursor: usize) -> String {
+    let row = model.projects.get(cursor);
+    let mut context = row
+        .map(|row| path_context(model, &row.path))
+        .unwrap_or_default();
+    if let Some(connected) = model.env.connected() {
+        let separator = if context.is_empty() { " " } else { " · " };
+        context.push_str(&format!("{separator}{connected}"));
+    }
+    context
+}
+
+/// Where the project at `path` is, as the idle status row names it.
+fn path_context(model: &QueueFrameModel<'_>, path: &str) -> String {
+    format!(" {}", model.env.project_path(path))
 }
 
 /// The status line, plus the `ctrl+u undo` control's (column, width) inside it when the

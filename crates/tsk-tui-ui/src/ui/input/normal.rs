@@ -10,7 +10,8 @@ use crate::ui::tier::{ResponsivePresentation, WideStage};
 use super::forms::{
     altgr_text_char, map_board_form_key, map_due_edit_key, map_form_edit_key, map_quick_add_key,
     map_search, map_selected_after_key, map_selected_base_key, map_selected_due_key,
-    map_selected_thread_key, map_thread_edit_key, query_deletes_word, FormEditNavigation,
+    map_selected_env_key, map_selected_thread_key, map_thread_edit_key, query_deletes_word,
+    FormEditNavigation,
 };
 use super::intent::BoardIntent;
 use super::keymap::{NormalModifier, NORMAL_KEYMAP};
@@ -31,6 +32,7 @@ pub fn map_key(mode: BoardInputMode, key: KeyEvent) -> Option<BoardIntent> {
                 | BoardInputMode::CapturePage
                 | BoardInputMode::SelectThread
                 | BoardInputMode::SelectBase
+                | BoardInputMode::SelectEnv
                 | BoardInputMode::SelectDue
                 | BoardInputMode::SelectAfter
                 | BoardInputMode::EditScope
@@ -74,6 +76,7 @@ pub fn map_key(mode: BoardInputMode, key: KeyEvent) -> Option<BoardIntent> {
         BoardInputMode::EditAssignee => map_board_form_key(CaptureField::Assignee, false, key),
         BoardInputMode::SelectThread => map_selected_thread_key(key),
         BoardInputMode::SelectBase => map_selected_base_key(key),
+        BoardInputMode::SelectEnv => map_selected_env_key(key),
         BoardInputMode::SelectAfter => map_selected_after_key(key),
         BoardInputMode::SelectDue => map_selected_due_key(key),
         BoardInputMode::EditThread => map_thread_edit_key(key),

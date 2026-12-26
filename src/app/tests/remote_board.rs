@@ -680,6 +680,84 @@ fn the_masters_settings_show_here_and_follow_it() {
     assert!(picker(&mut here).contains("plover"));
 }
 
+/// The hub runs beside the store. Both boards say what it is connected to, and neither says so
+/// once it has ended or, over there, while its machine is away.
+#[test]
+fn what_the_hub_is_connected_to_shows_on_every_open_board() {
+    use crate::environments::{with_hub_lock, HubStatus};
+    let master = MasterMachine::new(&[]);
+    let gpu = id("gpu-2");
+    master.change(|state| {
+        for (env, name) in [(id("vps-1"), "vps"), (gpu.clone(), "gpu")] {
+            state.register_environment(&env, name).expect("env");
+        }
+        let origin = ProvenanceOrigin::Manual;
+        let task = state.create("far work", None, TaskScope::Global, origin, None);
+        let task = task.expect("task");
+        state
+            .set_env_on_create(task, Some(gpu.clone()))
+            .expect("env");
+    });
+    let laptop = Laptop::new();
+    let mut here = at_master(&master);
+    let mut there = laptop.open(&master);
+    let quiet = |text: &str| !text.contains("connected") && !text.contains("offline");
+    here.until("the task", |text| text.contains("gpu") && quiet(text));
+    there.until("the task", |text| text.contains("gpu") && quiet(text));
+    with_hub_lock(&master.dir, || {
+        let status = HubStatus::publish(&master.dir);
+        let vps = status.connected(&id("vps-1"));
+        let half = |text: &str| text.contains("1/2 connected") && text.contains("gpu offline");
+        here.until("one of two", half);
+        there.until("one of two", half);
+        let gpu = status.connected(&gpu);
+        let both = |text: &str| text.contains("2/2 connected") && !text.contains("offline");
+        here.until("both", both);
+        there.until("both", both);
+        drop((vps, gpu));
+
+        master.go_away();
+        there.until("nothing of machines nobody can ask", |text| {
+            text.contains("read-only · master") && !text.contains("gpu offline")
+        });
+        master.come_back();
+        there.until("none connected", |text| text.contains("0/2 connected"));
+    })
+    .expect("lock");
+    here.until("no hub", quiet);
+    there.until("no hub", quiet);
+    laptop.has_no_store();
+}
+
+/// Which machine runs a program is for the board's own one to say. Its board refuses that change
+/// whoever sends it, so it is not offered here to be lost.
+#[test]
+fn a_board_elsewhere_chooses_no_machine_for_a_task() {
+    let master = MasterMachine::new(&["the first"]);
+    master.change(|state| {
+        state
+            .register_environment(&id("vps-1"), "vps")
+            .expect("env");
+    });
+    let laptop = Laptop::new();
+    let mut there = laptop.open(&master);
+    there.until("the task", |text| text.contains("the first"));
+    let first = master.load().task_by_number(1).expect("task").id;
+    there.select(first);
+    let refusal = crate::linked_branches::RUNS_ELSEWHERE;
+    there.write("e");
+    there.shows(refusal);
+    assert!(!there.screen().contains("run on"));
+
+    there.write("+go !e vps");
+    there.press(KeyCode::Enter);
+    there.shows(refusal);
+    assert!(there.screen().contains("go !e vps"), "the line stays");
+    assert!(master.wire.saves.lock().expect("saves").is_empty());
+    assert_eq!(master.titles(), ["the first"]);
+    assert_eq!(master.load().get(first).expect("task").env, None);
+}
+
 #[test]
 fn a_file_of_the_master_never_opens_here() {
     let master = MasterMachine::new(&["the first"]);

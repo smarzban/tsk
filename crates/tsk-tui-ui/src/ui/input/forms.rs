@@ -33,6 +33,19 @@ pub(super) fn map_selected_after_key(key: KeyEvent) -> Option<BoardIntent> {
 
 /// Map the selected task-page Base footer. It is a chooser, never a text editor.
 pub(super) fn map_selected_base_key(key: KeyEvent) -> Option<BoardIntent> {
+    map_selected_chooser_key(CaptureField::Base, BoardIntent::OpenBasePicker, key)
+}
+
+/// Map the selected `runs on` footer, a chooser like Base.
+pub(super) fn map_selected_env_key(key: KeyEvent) -> Option<BoardIntent> {
+    map_selected_chooser_key(CaptureField::Env, BoardIntent::OpenEnvPicker, key)
+}
+
+fn map_selected_chooser_key(
+    field: CaptureField,
+    opens: BoardIntent,
+    key: KeyEvent,
+) -> Option<BoardIntent> {
     if key.code == KeyCode::Char('?')
         && !key
             .modifiers
@@ -41,9 +54,9 @@ pub(super) fn map_selected_base_key(key: KeyEvent) -> Option<BoardIntent> {
         return Some(BoardIntent::OpenHelp);
     }
     if key.code == KeyCode::Enter && key.modifiers.is_empty() {
-        return Some(BoardIntent::OpenBasePicker);
+        return Some(opens);
     }
-    match map_form_edit_key(CaptureField::Base, FormEditNavigation::Form, true, key) {
+    match map_form_edit_key(field, FormEditNavigation::Form, true, key) {
         intent @ Some(
             BoardIntent::BeginAddStep
             | BoardIntent::ConfirmEdit
@@ -343,7 +356,7 @@ pub(super) fn map_form_edit_key(
     let alt = mods.contains(KeyModifiers::ALT);
     let shift = mods.contains(KeyModifiers::SHIFT);
     let super_key = mods.contains(KeyModifiers::SUPER);
-    // Only these rows have a text cursor; Scope, Assignee, Base and After are choosers.
+    // Only these rows have a text cursor; Scope, Assignee, Env, Base and After are choosers.
     let text_field = matches!(
         focused,
         CaptureField::Title | CaptureField::Notes | CaptureField::Thread | CaptureField::Due
@@ -423,6 +436,12 @@ pub(super) fn map_form_edit_key(
             KeyCode::Char('?') => Some(BoardIntent::OpenHelp),
             KeyCode::Esc => Some(BoardIntent::CancelEdit),
             KeyCode::Enter => Some(BoardIntent::OpenBasePicker),
+            _ => None,
+        },
+        CaptureField::Env => match key.code {
+            KeyCode::Char('?') => Some(BoardIntent::OpenHelp),
+            KeyCode::Esc => Some(BoardIntent::CancelEdit),
+            KeyCode::Enter => Some(BoardIntent::OpenEnvPicker),
             _ => None,
         },
         CaptureField::After => match key.code {
@@ -507,6 +526,7 @@ pub fn map_edit_paste(mode: BoardInputMode, text: &str) -> Option<BoardIntent> {
         | BoardInputMode::EditProjectTitle => Some(BoardIntent::EditInsertText(text.to_string())),
         BoardInputMode::SelectThread
         | BoardInputMode::SelectBase
+        | BoardInputMode::SelectEnv
         | BoardInputMode::SelectDue
         | BoardInputMode::SelectAfter
         | BoardInputMode::EditScope

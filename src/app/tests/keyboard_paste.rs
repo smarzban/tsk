@@ -587,6 +587,10 @@ fn projects_search_owns_bound_keys_paste_and_mouse_focus() {
     // retain their ordinary routes or are inert until slash/footer search focus.
     assert_eq!(
         board_keyboard_intent(&model, BoardInputMode::Normal, key(KeyCode::Char('e'))),
+        Some(BoardIntent::OpenEnvPicker)
+    );
+    assert_eq!(
+        board_keyboard_intent(&model, BoardInputMode::Normal, key(KeyCode::Char('y'))),
         None
     );
     assert_eq!(

@@ -31,6 +31,7 @@ pub use draw::scratch_hit_map;
 pub use draw::scratch_hit_maps;
 pub use draw::{board_hit_map, board_verb_items, draw_board};
 pub use launch_card::{LaunchChoice, LaunchPrompt};
+pub(crate) use model::RUNS_ON;
 pub use model::{
     nothing_to_dispatch, project_option_label, BoardInputMode, BoardLayout, BoardModel, BoardTab,
     BulkCleanup, BulkDispatchRun, CleanupCheck, CleanupCheckFor, CleanupPr, CleanupPrompt,

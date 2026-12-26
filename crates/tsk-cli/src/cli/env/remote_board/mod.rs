@@ -5,10 +5,12 @@
 //! Who asks is settled by the way a request came, never by what it says: over ssh it is the
 //! user who logged in, and through a linked machine it is whoever runs programs there.
 
+use std::collections::BTreeSet;
+
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::domain::ChangeSet;
+use crate::domain::{ChangeSet, EnvId};
 
 pub mod client;
 mod policy;
@@ -32,7 +34,8 @@ pub(super) const METHODS: [&str; 2] = [BOARD_LOAD, BOARD_SAVE];
 pub(super) struct Version {
     /// The document of the store.
     store: StoreVersion,
-    /// What goes with it: the link it is served over, and the settings beside the store.
+    /// What goes with it: the link it is served over, the settings beside the store, and what
+    /// its hub is connected to.
     around: String,
 }
 
@@ -77,6 +80,10 @@ pub(super) struct Document {
     /// How the owner's handle reads there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     owner: Option<String>,
+    /// The environments the hub there is connected to. `None` while none runs, and from a tsk
+    /// that does not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    hub: Option<BTreeSet<EnvId>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

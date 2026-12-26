@@ -435,6 +435,7 @@ fn loading_picker(request: Uuid, ids: Vec<Uuid>) -> ListPickerState {
             selection_pending: true,
         }),
         after_target: None,
+        env_target: None,
         active: None,
         tabs: None,
     }

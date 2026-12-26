@@ -1,6 +1,7 @@
 mod after_picker;
 mod assign_picker;
 mod bulk_dispatch;
+mod environments;
 mod launch_cursor;
 mod replies;
 mod review;

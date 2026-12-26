@@ -9,6 +9,7 @@ use uuid::Uuid;
 
 use crate::domain::Task;
 use crate::ui::capture::CaptureField;
+use crate::ui::envs::EnvPaint;
 use crate::ui::queue::{NavTab, ProjectRow, QueueView};
 
 use super::overlays::{AfterPickerPaint, CleanupCardLine, CleanupLayout, CleanupTitle};
@@ -412,6 +413,8 @@ pub struct QueueFrameModel<'a> {
     pub rows_dim: bool,
     /// Sub-header ids of folded groups (session-only).
     pub folded_groups: BTreeSet<Uuid>,
+    /// What the frame says about other machines. The default says nothing.
+    pub env: EnvPaint<'a>,
 }
 
 /// Persistent navigation row paint: three fixed tabs plus the destination control.
@@ -490,14 +493,12 @@ pub enum PickerTabsPaint {
         /// The project order's name, painted in the footer as `s sort: name A–Z`.
         sort: &'static str,
     },
-    /// A two-tab list picker: `threads` first, then `second` (the project Filter / View
-    /// picker's `@assignees`).
+    /// A filter or View picker: `threads · @assignees`, the desk's `threads · projects ·
+    /// @assignees`, and `environments` last where the board is linked to any.
     Filter {
-        second: crate::ui::board::FilterTab,
-        second_active: bool,
+        tabs: &'static [crate::ui::board::FilterTab],
+        active: crate::ui::board::FilterTab,
     },
-    /// The desk filter's three tabs, `threads · projects · @assignees`.
-    DeskFilter { active: crate::ui::board::FilterTab },
 }
 
 /// Logical control under a painted rectangle (rebuilt every frame).
@@ -566,6 +567,8 @@ pub enum QueueHitTarget {
     FormScope,
     /// Shared-form assignee portion of the task-page footer.
     FormAssignee,
+    /// Shared-form `runs on` portion of the task-page footer.
+    FormEnv,
     /// Shared-form dispatch base portion of the task-page footer.
     FormBase,
     /// Shared-form `after` portion of the task-page footer.

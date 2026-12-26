@@ -444,6 +444,7 @@ fn fixture_model_on_tab<'a>(
         inbox_header_selected: false,
         rows_dim: false,
         folded_groups: std::collections::BTreeSet::new(),
+        env: Default::default(),
     }
 }
 

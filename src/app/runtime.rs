@@ -114,6 +114,8 @@ pub fn board_idle_tick(
     model.expire_delete_notice();
     let poll = board_frame(model, paint, wait, active_animations)?;
     if poll == FramePoll::Idle {
+        // Links come and go without a word in the store.
+        model.set_hub_status(store.hub_status());
         revalidate_board_from_store(store, domain, model, watch, save_recovery);
     }
     Ok(poll)

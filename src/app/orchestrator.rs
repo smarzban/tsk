@@ -656,6 +656,14 @@ pub(in crate::app) fn handle_board_intent_with_host(
         _ => None,
     };
 
+    // A launch that asked for its machine goes on once the answer is saved.
+    let asked_where = model.launch_asking_where().filter(|_| {
+        matches!(
+            intent,
+            BoardIntent::ConfirmListPicker | BoardIntent::SelectListOption(_)
+        ) && !save_recovery.is_pending()
+    });
+
     let loaded_snapshot;
     let snapshot_for_intent = if !save_recovery.is_pending() && intent == BoardIntent::OpenCapture {
         loaded_snapshot = store.snapshot(domain);
@@ -801,6 +809,25 @@ pub(in crate::app) fn handle_board_intent_with_host(
                 // The reply is on disk already: say which half happened.
                 model.set_message("reply saved · not started: can't read the task store");
             }
+        }
+    }
+    if let (Some((target, again)), Some(store)) = (asked_where, here) {
+        let sent = |task: &crate::domain::Task| task.env.is_some();
+        let answered = !save_recovery.is_pending()
+            && !model.list_picker_open()
+            && domain.get(target).is_some_and(sent);
+        if answered {
+            run_board_dispatch(
+                store,
+                domain,
+                model,
+                save_recovery,
+                Some(target),
+                again,
+                host_kind,
+                host,
+                name_agent,
+            );
         }
     }
     match outcome {

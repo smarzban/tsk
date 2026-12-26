@@ -67,7 +67,7 @@ pub(super) fn push_task_rows(
         model.assignee_labels && !(in_group && model.view.group == GroupBy::Assignee);
     // The peek's closing line; only the peeked row paints one.
     let peek_meta = if detail_target == Some(task.id) {
-        fit_row_meta(
+        let peek = fit_row_meta(
             task.assignee
                 .as_deref()
                 .filter(|_| assignee_label)
@@ -75,7 +75,8 @@ pub(super) fn push_task_rows(
             task.base.as_deref().map(|name| format!("⎇ {name}")),
             row_artifact_label(task),
             Some(meta.clone()),
-        )
+        );
+        model.env.on_row(task.id, peek)
     } else {
         String::new()
     };
@@ -108,6 +109,7 @@ pub(super) fn push_task_rows(
         row_artifact_label(task),
         Some(meta.clone()),
     );
+    let row_meta = model.env.on_row(task.id, row_meta);
     let row_meta = if hidden_message {
         fit_row_meta(
             None,
@@ -363,7 +365,10 @@ pub(super) fn build_list_rows_inner(
     // The projects index paints navigation rows, not task sections. It is the one
     // surface whose rows are neither tasks nor chrome.
     if model.projects_index {
-        out.push(ListRow::IndexHeader(paint_index_header(geo.row_width)));
+        out.push(ListRow::IndexHeader(paint_index_header(
+            geo.row_width,
+            model.env.any(),
+        )));
         out.push(ListRow::Blank);
         if model.projects.is_empty() {
             out.push(ListRow::Hint(paint_bounded_line(

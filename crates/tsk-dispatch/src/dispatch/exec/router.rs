@@ -1,5 +1,6 @@
 //! Which machine carries out an operation.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -63,6 +64,13 @@ impl ExecutionRouter {
 
     pub(super) fn links(&self) -> Option<(&Arc<Links>, bool)> {
         self.links.as_ref().map(|links| (links, !self.at_once))
+    }
+
+    /// Which machines something was asked of since the last call, and whether they answered. One
+    /// without an open link says nothing here until opening it succeeded or failed.
+    pub fn take_reached(&self) -> BTreeMap<EnvId, bool> {
+        let links = self.links.as_ref();
+        links.map(|links| links.take_reached()).unwrap_or_default()
     }
 
     /// The machine `env`.
