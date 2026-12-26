@@ -767,7 +767,7 @@ fn a_task_that_changed_while_its_launch_waited_is_not_launched() {
         ("send to another machine", sent, false, false),
         ("reassign", reassigned, false, false),
         ("block", blocked, true, false),
-        ("edit", edited, true, true),
+        ("edit", edited, true, false),
     ];
     for (label, change, asked, by_itself) in cases {
         for (released, launches) in [(false, asked), (true, by_itself)] {
@@ -797,7 +797,7 @@ fn a_task_that_changed_while_its_launch_waited_is_not_launched() {
 #[test]
 fn a_released_task_that_changed_while_another_launched_is_not_launched() {
     type Change = fn(&mut DomainState, Uuid);
-    let cases: [(Change, HumanStatus, &str); 3] = [
+    let cases: [(Change, HumanStatus, &str); 4] = [
         (
             |state, id| state.set_status(id, HumanStatus::Blocked).expect("block"),
             HumanStatus::Blocked,
@@ -822,6 +822,23 @@ fn a_released_task_that_changed_while_another_launched_is_not_launched() {
             },
             HumanStatus::Ready,
             "T3 moved to another project just before its launch; nothing launched",
+        ),
+        (
+            |state, id| {
+                state
+                    .edit(
+                        id,
+                        "task 3",
+                        Some("hostile prompt".into()),
+                        TaskScope::Project {
+                            path: "/repos/app".into(),
+                        },
+                        None,
+                    )
+                    .expect("edit notes");
+            },
+            HumanStatus::Ready,
+            "T3 was edited just before its launch; nothing launched",
         ),
     ];
     for (change, status, why) in cases {

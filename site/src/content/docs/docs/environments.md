@@ -105,6 +105,7 @@ While the link is open, these commands run on the board and print the same recei
 | `tsk reply` | Without `--send` |
 
 - Any other board command refuses with `relay-refused` and changes nothing. Starting, finishing, dispatching, cleaning up, adding, and editing belong to the board.
+- Commands also refuse with `relay-refused` on a ready task that waits to launch an agent automatically on another machine.
 - Commands that need no board, such as `tsk guide` and `tsk help`, run on the machine itself.
 - A change carries the agent's name, or the machine's name when no agent made it. It never carries yours.
 - Tasks the machine had before the link stay in its own task file. You see them there again after you [unlink](#unlink) it.

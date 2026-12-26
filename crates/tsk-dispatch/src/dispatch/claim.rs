@@ -431,10 +431,28 @@ pub(super) fn check_stored(
     host: &mut impl DispatchHost,
 ) -> Result<(), DispatchError> {
     match host.stored_task(job.id).map_err(DispatchError::Store)? {
-        StoredTask::NoStore => Ok(()),
+        StoredTask::NoStore => {
+            if job
+                .released
+                .as_ref()
+                .is_some_and(|turn| !same_launch_words(&turn.started, &job.task))
+            {
+                return Err(DispatchError::Host(format!(
+                    "T{} was edited just before its launch; nothing launched",
+                    job.number
+                )));
+            }
+            Ok(())
+        }
         StoredTask::Gone => Err(DispatchError::UnknownTask),
         StoredTask::Held(stored) => still_to_launch(job, &stored),
     }
+}
+
+/// Whether `a` and `b` carry identical prompt-facing words and records for a released launch.
+fn same_launch_words(a: &Task, b: &Task) -> bool {
+    (&a.title, &a.notes, &a.steps, &a.base) == (&b.title, &b.notes, &b.steps, &b.base)
+        && (&a.artifacts, &a.block, &a.past_blocks) == (&b.artifacts, &b.block, &b.past_blocks)
 }
 
 /// Whether the `stored` task is still one to launch `job` for: not dispatched, finished, or put
@@ -476,6 +494,10 @@ fn still_to_launch(job: &EligibleDispatch, stored: &Task) -> Result<(), Dispatch
         Err(changed("was reassigned"))
     } else if started.is_some_and(|started| status_touched(started, stored)) {
         Err(changed("was given a status"))
+    } else if started.is_some_and(|started| {
+        !same_launch_words(started, stored) || !same_launch_words(started, &job.task)
+    }) {
+        Err(changed("was edited"))
     } else {
         Ok(())
     }

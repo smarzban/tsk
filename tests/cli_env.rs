@@ -1623,11 +1623,17 @@ done
         assert_eq!(count_of("gpu"), 0);
     }
 
-    /// Naming a machine after another machine's stable id is refused on link (in either order),
-    /// and a hand-edited collision refuses rather than silently choosing one machine.
+    /// Naming a machine after another machine's stable id (linked or unlinked with retained tasks)
+    /// is refused on link in either order, and a hand-edited collision refuses rather than guessing.
     #[test]
     fn linking_refuses_a_name_that_shadows_another_machines_id() {
         let world = World::with_ssh();
+        // Seed deterministic short machine IDs so long CI hostnames never trip the 32-char name cap.
+        for (machine, id) in [("box", "box-12345678"), ("other", "other-87654321")] {
+            let dir = world.state(machine);
+            std::fs::create_dir_all(&dir).expect("state dir");
+            std::fs::write(dir.join("machine-id"), format!("{id}\n")).expect("machine-id");
+        }
         let box_id = world.link("box");
         world.machine("other");
         // Linking `other` under `box`'s stable id is refused.
@@ -1636,17 +1642,27 @@ done
             "machine-mismatch",
         );
 
-        // Reverse order: a machine is already named after `other`'s id, then `other` tries to link.
+        // Even after unlinking `box`, while a task still references `box`'s id, another machine
+        // cannot take that id as its name.
+        world.ok(&["add", "-t", "kept on box", "--desk", "--env", "box"]);
+        world.ok(&["env", "unlink", "box"]);
+        world.refused(
+            &["env", "link", box_id.as_str(), "--ssh", "other"],
+            "machine-mismatch",
+        );
+        // Clear the task's env so `box_id` is no longer referenced, then test reverse link order.
+        world.ok(&["edit", "T1", "--clear-env"]);
+
         let other_id = world.link("other");
         world.ok(&["env", "unlink", "other"]);
-        world.ok(&["env", "unlink", "box"]);
         world.link(other_id.as_str());
         world.refused(
             &["env", "link", "other", "--ssh", "other"],
             "machine-mismatch",
         );
 
-        // Hand-edited collision in the store: every CLI flag refuses rather than guessing.
+        // Hand-edited collisions (both registered-vs-registered and registered-vs-unlinked):
+        // every CLI flag refuses rather than guessing one machine.
         let app_dir = world.0.join("work/app");
         std::fs::create_dir_all(&app_dir).expect("app dir");
         let app = app_dir.to_string_lossy().into_owned();
@@ -1658,11 +1674,25 @@ done
             state
                 .register_environment(&shadow, "gpu-12345678")
                 .expect("shadow");
+            // Unlinked machine `alpha-11111111` still referenced by a task, shadowed by a
+            // hand-edited registered machine named `alpha-11111111`.
+            let alpha = EnvId::parse("alpha-11111111").expect("id");
+            let beta = EnvId::parse("beta-22222222").expect("id");
+            state.register_environment(&alpha, "alpha").expect("alpha");
+            let t = add(state, "unlinked alpha", TaskScope::Global);
+            state
+                .set_env_on_create(t, Some(alpha.clone()))
+                .expect("env");
+            state.unregister_environment(&alpha);
+            state
+                .register_environment(&beta, "alpha-11111111")
+                .expect("beta");
         });
         for args in [
             &["add", "-t", "x", "--desk", "--env", "gpu-12345678"][..],
-            &["edit", "T1", "--env", "gpu-12345678"],
+            &["edit", "T2", "--env", "gpu-12345678"],
             &["list", "--all", "--env", "gpu-12345678"],
+            &["list", "--all", "--env", "alpha-11111111"],
             &[
                 "project",
                 "link",

@@ -234,7 +234,7 @@ These are usage errors (exit 2):
 - `--count` with `--summary`, or either with a task, `--limit`, `--offset`, `--compact`, `--fields`, or `--format tsv`
 - a value flag given twice, or a word that is not a task address
 
-**Refusals:** `unknown-task` when a task is not on the board. `unknown-project` when `-p <name>` is ambiguous. `unknown-environment` when `--env` names no linked machine, nor the id of one a task still runs on. All exit 1. Bad flags are usage errors, exit 2 ([exit contract](#exit-contract)).
+**Refusals:** `unknown-task` when a task is not on the board. `unknown-project` when `-p <name>` is ambiguous. `unknown-environment` when `--env` names no linked machine (nor the id of one a task still runs on), or matches more than one. All exit 1. Bad flags are usage errors, exit 2 ([exit contract](#exit-contract)).
 
 ```sh
 tsk list --all --thread release --json
@@ -917,7 +917,7 @@ Output is `linked project app (/home/sam/code/app on devbox)` or `added project 
 
 | Code | Cause |
 | --- | --- |
-| `unknown-environment` | No machine is linked under that name |
+| `unknown-environment` | No machine is linked under that name, or more than one matches it |
 | `invalid-path` | The path is not absolute |
 | `checkout-taken` | Another project is at that path there, or the project is already only there |
 | `unknown-project` | With `link`: no such project, or the name is ambiguous |

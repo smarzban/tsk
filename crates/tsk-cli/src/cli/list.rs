@@ -1207,20 +1207,35 @@ fn listing(
 /// The environment `--env` filters by. One that was unlinked is still found by its id while a
 /// task runs on it, by its own setting, its project's, or its active dispatch.
 fn listed_environment(domain: &DomainState, word: &str) -> Result<EnvId, ListError> {
+    let mut matches = std::collections::BTreeSet::new();
     match domain.find_environment(word) {
-        Ok(env) => Ok(env),
-        Err(EnvironmentWordError::Ambiguous) => Err(ListError::UnknownEnvironment(
+        Ok(env) => {
+            matches.insert(env);
+        }
+        Err(EnvironmentWordError::Ambiguous) => {
+            return Err(ListError::UnknownEnvironment(
+                common::ambiguous_environment(word),
+            ));
+        }
+        Err(EnvironmentWordError::Unknown) => {}
+    }
+    if let Ok(id) = EnvId::parse(word) {
+        if domain
+            .tasks()
+            .iter()
+            .any(|task| runs_on(domain, task, Some(&id)))
+        {
+            matches.insert(id);
+        }
+    }
+    match matches.len() {
+        0 => Err(ListError::UnknownEnvironment(common::unknown_environment(
+            word,
+        ))),
+        1 => Ok(matches.into_iter().next().expect("one match")),
+        _ => Err(ListError::UnknownEnvironment(
             common::ambiguous_environment(word),
         )),
-        Err(EnvironmentWordError::Unknown) => EnvId::parse(word)
-            .ok()
-            .filter(|id| {
-                domain
-                    .tasks()
-                    .iter()
-                    .any(|task| runs_on(domain, task, Some(id)))
-            })
-            .ok_or_else(|| ListError::UnknownEnvironment(common::unknown_environment(word))),
     }
 }
 

@@ -207,7 +207,7 @@ fn check_name(domain: &DomainState, name: &str, id: &EnvId) -> Result<(), EnvErr
         return Err(another_machine(name));
     }
     if let Ok(as_id) = EnvId::parse(name) {
-        if as_id != *id && domain.environments().contains_key(&as_id) {
+        if as_id != *id && domain.references_environment(&as_id) {
             return Err(another_machine(name));
         }
     }

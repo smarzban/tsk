@@ -232,7 +232,7 @@ pub fn lift_quick_add_tokens(
                                 format!("no environment {word} is linked; tsk env list shows them")
                             }
                             EnvironmentWordError::Ambiguous => {
-                                format!("two environments are named {word}; use the id of one")
+                                format!("more than one environment matches {word}")
                             }
                         })?)
                     }

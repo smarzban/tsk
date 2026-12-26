@@ -1598,6 +1598,32 @@ impl DomainState {
         }
     }
 
+    /// Whether `id` is registered or still referenced by any task, dispatch, artifact, or project
+    /// on the board (including an unlinked machine whose tasks stay behind).
+    pub fn references_environment(&self, id: &EnvId) -> bool {
+        if self.environments.contains_key(id) {
+            return true;
+        }
+        let remote_key =
+            |path: &str| parse_remote_project_key(path).is_some_and(|(owner, _)| owner == *id);
+        self.projects.iter().any(|(key, record)| {
+            remote_key(key)
+                || record.default_env.as_ref() == Some(id)
+                || record.checkouts.contains_key(id)
+        }) || self.tasks.iter().any(|task| {
+            task.env.as_ref() == Some(id)
+                || task
+                    .dispatch
+                    .as_ref()
+                    .is_some_and(|run| run.env.as_ref() == Some(id))
+                || task
+                    .artifacts
+                    .iter()
+                    .any(|artifact| artifact.env.as_ref() == Some(id))
+                || matches!(&task.scope, TaskScope::Project { path } if remote_key(path))
+        })
+    }
+
     /// The registered environment `word` names: by its name, in any case, or by its id.
     pub fn find_environment(&self, word: &str) -> Result<EnvId, EnvironmentWordError> {
         let mut matches: BTreeSet<EnvId> = self
@@ -1701,10 +1727,34 @@ impl DomainState {
             })
             .collect();
         mirror.projects.retain(|key, record| {
+            let was_ambiguous = matches!(
+                Self::project_target(key, Some(record)),
+                TargetEnv::Ambiguous(_)
+            );
+            let other_checkout = record
+                .checkouts
+                .keys()
+                .find(|on| {
+                    *on != env
+                        && parse_remote_project_key(key).is_none_or(|(owner, _)| owner != **on)
+                })
+                .cloned();
             record.checkouts.retain(|on, _| on == env);
-            record.checkouts.contains_key(env)
+            let keep = record.checkouts.contains_key(env)
                 || record.default_env.as_ref() == Some(env)
-                || scopes.iter().any(|path| paths_equivalent(key, path))
+                || scopes.iter().any(|path| paths_equivalent(key, path));
+            if keep
+                && was_ambiguous
+                && !matches!(
+                    Self::project_target(key, Some(record)),
+                    TargetEnv::Ambiguous(_)
+                )
+            {
+                if let Some(other) = other_checkout {
+                    record.checkouts.insert(other, String::new());
+                }
+            }
+            keep
         });
         mirror.environments.retain(|id, _| id == env);
         mirror.hidden_assignees.clear();
@@ -4936,6 +4986,41 @@ mod tests {
         let gpu_mirror = state.mirror_for(&gpu);
         assert!(gpu_mirror.get(dispatched).is_none());
         assert!(gpu_mirror.get(ambiguous).is_none());
+
+        // An ambiguous prerequisite owned by `box` (with a second checkout on `gpu`) stays
+        // ambiguous in `box`'s mirror when retained via `after`, without leaking `gpu`'s path.
+        let box_owned_key = "tsk-env://box-1/mnt/shared";
+        state
+            .register_checkout(box_owned_key, &gpu, "/gpu/secret/shared")
+            .expect("gpu checkout");
+        let prereq = state
+            .create(
+                "ambiguous prereq",
+                None,
+                TaskScope::Project {
+                    path: box_owned_key.into(),
+                },
+                ProvenanceOrigin::Manual,
+                None,
+            )
+            .expect("prereq");
+        state.assign_numbers_for_persistence();
+        let prereq_num = state.get(prereq).expect("prereq").number.expect("num");
+        state
+            .set_after_on_create(dispatched, &[prereq_num])
+            .expect("after");
+
+        let box_mirror = state.mirror_for(&box_env);
+        let kept_prereq = box_mirror.get(prereq).expect("prerequisite retained");
+        assert_eq!(
+            box_mirror.resolve_target_env(kept_prereq),
+            TargetEnv::Ambiguous(vec![box_env.clone(), gpu.clone()])
+        );
+        assert_eq!(
+            box_mirror.projects()[box_owned_key].checkouts.get(&gpu),
+            Some(&String::new()),
+            "foreign checkout path is redacted"
+        );
     }
 
     #[test]

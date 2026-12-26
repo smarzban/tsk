@@ -543,6 +543,103 @@ fn an_undone_environment_cannot_move_a_dispatched_task() {
     assert!(refused.contains("the machine a task runs on"), "{refused}");
 }
 
+/// A linked board cannot re-arm a shelved task by unarchiving it, undeleting it, forging a
+/// soft-delete undo entry, or unarchiving the project holding it. Blocking an armed task still
+/// keeps its undo entry on the linked board.
+#[test]
+fn shelved_armed_tasks_stay_shelved_and_blocking_keeps_undo() {
+    let (mut board, _) = board();
+    let waiting = add(&mut board, "two");
+    board.assign_numbers_for_persistence();
+    let claude = Some(Assignee::agent("claude"));
+    board.assign(waiting, claude).expect("assign");
+    board.set_after_on_create(waiting, &[1]).expect("after");
+    board
+        .set_status(waiting, HumanStatus::Ready)
+        .expect("ready");
+    let armed = saved(board);
+    let reason = "set up only on the board's own machine";
+
+    // Blocking an armed task on a linked board keeps its undo entry (`ctrl+u` still works).
+    let mut blocked = armed.clone();
+    blocked
+        .block(
+            waiting,
+            BlockDraft {
+                why: Some("hold on".into()),
+                ..BlockDraft::default()
+            },
+            "box",
+        )
+        .expect("block");
+    let mut block_changes = blocked.changes();
+    assert!(!block_changes.undo.is_empty());
+    admitted(&armed, &mut block_changes).expect("block admitted");
+    assert!(
+        !block_changes.undo.is_empty(),
+        "UndoEntry::Block survives without_what_arms"
+    );
+
+    // Unarchiving an archived armed task is refused.
+    let mut archived_board = armed.clone();
+    archived_board.archive_task(waiting).expect("archive");
+    let archived_board = saved(archived_board);
+    let mut unarchive_task = archived_board.clone();
+    unarchive_task.unarchive_task(waiting).expect("unarchive");
+    let mut changes = unarchive_task.changes();
+    assert!(admitted(&archived_board, &mut changes)
+        .expect_err("unarchive armed task")
+        .contains(reason));
+
+    // Undeleting a soft-deleted armed task is refused, and a forged SoftDelete undo is dropped.
+    let mut deleted_board = armed.clone();
+    deleted_board.soft_delete(waiting).expect("delete");
+    let deleted_board = saved(deleted_board);
+    let mut restored = deleted_board.get(waiting).expect("task").clone();
+    restored.merge_base_revision = Some(restored.revision);
+    restored.revision = Uuid::new_v4();
+    restored.soft_deleted = false;
+    let mut changes = deleted_board.clone().changes();
+    changes.tasks = vec![restored];
+    assert!(admitted(&deleted_board, &mut changes)
+        .expect_err("undelete armed task")
+        .contains(reason));
+    // Push the owner's original delete entry off the undo stack, then try to forge a fresh one.
+    let mut aged_deleted = deleted_board.clone();
+    for i in 0..=UNDO_CAP {
+        aged_deleted.hide_assignee(&format!("u{i}"));
+    }
+    aged_deleted.prune_undo_for_persistence();
+    let aged_deleted = saved(aged_deleted);
+    assert!(
+        !aged_deleted
+            .undo_entries()
+            .iter()
+            .any(|e| matches!(e, UndoEntry::SoftDelete { .. })),
+        "original delete entry aged out"
+    );
+    let mut forged_undo = aged_deleted.clone().changes();
+    forged_undo.undo = vec![UndoEntry::SoftDelete {
+        id: waiting,
+        expected_revision: aged_deleted.get(waiting).expect("task").revision,
+    }];
+    admitted(&aged_deleted, &mut forged_undo).expect("admitted without forged undo");
+    assert!(forged_undo.undo.is_empty());
+
+    // Unarchiving an archived project that holds an armed task is refused.
+    let mut archived_proj = armed.clone();
+    archived_proj.archive_project(PROJECT).expect("archive");
+    let archived_proj = saved(archived_proj);
+    let mut unarchive_proj = archived_proj.clone();
+    unarchive_proj
+        .unarchive_project(PROJECT)
+        .expect("unarchive");
+    let mut changes = unarchive_proj.changes();
+    assert!(admitted(&archived_proj, &mut changes)
+        .expect_err("unarchive project with armed task")
+        .contains(reason));
+}
+
 /// An undo on the board's machine puts back what the entry says, with nobody looking at it.
 #[test]
 fn an_undo_entry_cannot_carry_what_the_board_never_had() {

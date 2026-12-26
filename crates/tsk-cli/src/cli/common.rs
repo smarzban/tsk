@@ -103,7 +103,7 @@ pub(crate) fn unknown_environment(word: &str) -> String {
 }
 
 pub(crate) fn ambiguous_environment(word: &str) -> String {
-    format!("more than one environment matches {word}; use the id of one")
+    format!("more than one environment matches {word}")
 }
 
 /// Load `config.toml` profiles and resolve an assignee name (refusing broken configs).

@@ -17,7 +17,7 @@ use crate::domain::{
     BLOCK_TEXT_MAX, OWNER, STORE_FORMAT_VERSION, UNDO_CAP,
 };
 use crate::git_base::is_valid_branch_ref;
-use crate::scope::parse_remote_project_key;
+use crate::scope::{parse_remote_project_key, paths_equivalent};
 
 /// Whose board it is that sent the changes.
 pub(super) enum Sender<'a> {
@@ -93,6 +93,25 @@ pub(super) fn admit(
     for (key, change) in &changes.projects {
         if !is_project(board, key) {
             return Err(format!("no project {key} on the board"));
+        }
+        if let Sender::Linked { env, .. } = sender {
+            if change.archived == Some(false) && board.is_project_archived(key) {
+                let in_project = |task: &Task| matches!(&task.scope, TaskScope::Project { path } if paths_equivalent(path, key));
+                let unarchived_armed = board.tasks().iter().any(|stored| {
+                    let task = changes
+                        .tasks
+                        .iter()
+                        .find(|t| t.id == stored.id)
+                        .unwrap_or(stored.as_ref());
+                    !task.soft_deleted
+                        && !task.archived
+                        && in_project(task)
+                        && is_armed_elsewhere(board, task, env)
+                });
+                if unarchived_armed {
+                    return Err(ARMED_REFUSAL.into());
+                }
+            }
         }
         if let Some(title) = &change.title {
             let given = normalize_project_title(title).unwrap_or_default();
@@ -452,9 +471,9 @@ fn tells_the_truth(board: &DomainState, entry: &UndoEntry) -> bool {
         UndoEntry::ProjectTitle { path, previous, .. } => {
             board.project_title(path) == previous.as_deref()
         }
+        UndoEntry::SoftDelete { id, .. } => was(id, &|task| !task.soft_deleted),
         // Nothing to put back but what they say themselves.
-        UndoEntry::SoftDelete { .. }
-        | UndoEntry::HideAssignee { .. }
+        UndoEntry::HideAssignee { .. }
         | UndoEntry::ShowAssignee { .. }
         | UndoEntry::Batch { .. } => true,
     })
@@ -522,9 +541,12 @@ fn without_what_arms(
 fn put_back(task: &mut Task, leaf: &UndoEntry) {
     match leaf {
         UndoEntry::Complete { previous, .. }
-        | UndoEntry::Block { previous, .. }
         | UndoEntry::Start { previous, .. }
         | UndoEntry::Status { previous, .. } => task.status = *previous,
+        UndoEntry::Block { previous, .. } => {
+            task.status = *previous;
+            task.block = None;
+        }
         UndoEntry::Assign {
             previous,
             previous_kind,
@@ -535,12 +557,12 @@ fn put_back(task: &mut Task, leaf: &UndoEntry) {
         }
         UndoEntry::SetAfter { previous, .. } => task.after.clone_from(previous),
         UndoEntry::SetEnv { previous, .. } => task.env.clone_from(previous),
+        UndoEntry::SoftDelete { .. } => task.soft_deleted = false,
+        UndoEntry::Archive { previous, .. } => task.archived = *previous,
         UndoEntry::Steps { .. }
         | UndoEntry::SetBase { .. }
         | UndoEntry::Artifacts { .. }
         | UndoEntry::EditRecord { .. }
-        | UndoEntry::SoftDelete { .. }
-        | UndoEntry::Archive { .. }
         | UndoEntry::SetOn { .. }
         | UndoEntry::HideAssignee { .. }
         | UndoEntry::ShowAssignee { .. }
@@ -565,8 +587,10 @@ fn is_armed_elsewhere(board: &DomainState, task: &Task, env: &EnvId) -> bool {
 /// Whether `stored` and `task` carry identical launch-facing content: every field that decides
 /// whether, where, or with what prompt an auto-launched agent runs.
 fn same_launch_inputs(stored: &Task, task: &Task) -> bool {
-    (stored.status, &stored.after, &stored.assignee, &stored.base)
-        == (task.status, &task.after, &task.assignee, &task.base)
+    (!stored.archived || task.archived)
+        && (!stored.soft_deleted || task.soft_deleted)
+        && (stored.status, &stored.after, &stored.assignee, &stored.base)
+            == (task.status, &task.after, &task.assignee, &task.base)
         && (&stored.title, &stored.notes, &stored.steps, &stored.scope)
             == (&task.title, &task.notes, &task.steps, &task.scope)
         && (
