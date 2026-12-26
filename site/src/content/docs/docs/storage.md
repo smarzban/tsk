@@ -67,7 +67,7 @@ A board that was already open still holds your tasks: its next save writes `tsk.
 `config.toml` in the state directory holds agent profiles, project settings, the worktree location, the merge method, board defaults, [environments](#environments), and [backup targets](#settings).
 
 - The first full board open writes a starter file when none exists. It lists every setting of that version with its options and default, and holds commented examples that take effect only when you uncomment them.
-- Quick capture, the CLI, and setup never create the file. tsk never replaces an existing file, even an empty one.
+- `tsk backup setup`, `tsk backup add`, and `tsk env link` also create the file when they have an entry to write. Quick capture, setup, and every other command never do. tsk never replaces an existing file, even an empty one.
 - tsk never edits profiles or other settings: edit the file yourself. Only two commands write to it: the [backup verbs](#git-backups) add and remove `[[backup]]` entries, and [`tsk env`](/docs/cli/#env) adds and removes `[env.<name>]` tables.
 
 ### Agent profiles
