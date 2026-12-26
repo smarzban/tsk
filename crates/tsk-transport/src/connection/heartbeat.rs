@@ -22,15 +22,10 @@ impl Connection {
     /// From now on ask the other side for a sign of life every [`HEARTBEAT`], and end the
     /// connection when it gives none.
     pub fn keep_alive(&self) -> io::Result<()> {
-        self.keep_alive_every(HEARTBEAT)
-    }
-
-    /// [`Connection::keep_alive`] at a pace a test can wait for.
-    pub(crate) fn keep_alive_every(&self, every: Duration) -> io::Result<()> {
         let peer = self.peer.clone();
         thread::Builder::new()
             .name("tsk-link-heartbeat".into())
-            .spawn(move || peer.beat(every))?;
+            .spawn(move || peer.beat(peer.shared.beat))?;
         Ok(())
     }
 }

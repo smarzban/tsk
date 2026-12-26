@@ -1,7 +1,7 @@
 //! What stands in for `tailscale serve`: it ends TLS for `localhost` and hands on the stream.
 //! The key in `testdata/` is public. Only [`Tls::for_tests`] trusts the authority behind it.
 
-use std::net::{Shutdown, TcpListener};
+use std::net::TcpListener;
 use std::sync::Arc;
 
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
@@ -33,9 +33,15 @@ impl Front {
     }
 }
 
+/// Listens on the address that a dial to `localhost` tries first. Windows takes two seconds to
+/// refuse one that nobody listens on.
+pub(super) fn on_localhost() -> TcpListener {
+    TcpListener::bind("localhost:0").expect("bind")
+}
+
 /// Listen on loopback and give each connection to `serve`, on a thread of its own.
 pub(super) fn plain_front(serve: impl Fn(TcpStream) + Send + Sync + 'static) -> Front {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let listener = on_localhost();
     let port = listener.local_addr().expect("address").port();
     let serve = Arc::new(serve);
     thread::spawn(move || {
@@ -56,6 +62,19 @@ pub(super) fn secure_front_with(
     protocol: &[u8],
     serve: impl Fn(Streams) + Send + Sync + 'static,
 ) -> Front {
+    let config = server_config(certificate, protocol);
+    plain_front(move |mut socket| {
+        let mut session = ServerConnection::new(Arc::clone(&config)).expect("session");
+        while session.is_handshaking() {
+            if session.complete_io(&mut socket).is_err() {
+                return;
+            }
+        }
+        serve(tls::split(session.into(), socket));
+    })
+}
+
+pub(super) fn server_config(certificate: &'static [u8], protocol: &[u8]) -> Arc<ServerConfig> {
     let certificate = CertificateDer::from_slice(certificate);
     let key = PrivatePkcs8KeyDer::from(&include_bytes!("../testdata/key.der")[..]);
     let mut config =
@@ -66,28 +85,20 @@ pub(super) fn secure_front_with(
             .with_single_cert(vec![certificate], PrivateKeyDer::Pkcs8(key))
             .expect("certificate");
     config.alpn_protocols = vec![protocol.to_vec()];
-    let config = Arc::new(config);
-    plain_front(move |mut socket| {
-        let mut session = ServerConnection::new(Arc::clone(&config)).expect("session");
-        while session.is_handshaking() {
-            if session.complete_io(&mut socket).is_err() {
-                return;
-            }
-        }
-        serve(tls::split(session.into(), socket).expect("split"));
-    })
+    Arc::new(config)
 }
 
 /// Pass everything on to loopback `port` and back, until either side ends.
 pub(super) fn pass_on(streams: Streams, port: u16) {
     let backend = TcpStream::connect(("127.0.0.1", port)).expect("backend");
-    let up = backend.try_clone().expect("clone");
+    let mut backend = Socket::new(backend);
+    let mut up = backend.clone();
     let (mut reader, mut writer) = (streams.reader, streams.writer);
     let upwards = thread::spawn(move || {
-        let _ = io::copy(&mut reader, &mut &up);
-        let _ = up.shutdown(Shutdown::Both);
+        let _ = io::copy(&mut reader, &mut up);
+        up.end();
     });
-    let _ = io::copy(&mut &backend, &mut writer);
+    let _ = io::copy(&mut backend, &mut writer);
     drop(writer);
     (streams.close)();
     upwards.join().expect("upwards");

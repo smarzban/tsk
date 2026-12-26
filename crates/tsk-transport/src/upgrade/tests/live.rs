@@ -5,13 +5,24 @@ use super::*;
 /// How long the link says nothing: longer than any idle limit a proxy is likely to have.
 const IDLE: Duration = Duration::from_secs(35);
 
-/// `TSK_LIVE_LINK_URL` is the served address, and `TSK_LIVE_LINK_PORT` the loopback port that
-/// it passes on to:
+/// Needs a port that `tailscale serve` passes on to loopback. This gives it one that nothing else
+/// uses, takes back only that one however the test ends, and says whether all is as before:
 ///
 /// ```sh
-/// tailscale serve --bg --https=18443 http://127.0.0.1:$TSK_LIVE_LINK_PORT
-/// cargo test -p tsk-transport live_serve -- --ignored --nocapture
-/// tailscale serve --https=18443 off
+/// port=18443 to=18444
+/// before=$(tailscale serve status --json) || exit 1
+/// case $before in *"\"$port\""*) echo "port $port is already served" >&2; exit 1 ;; esac
+/// restore() {
+///   tailscale serve --https=$port off
+///   [ "$(tailscale serve status --json)" = "$before" ] && echo "serve status: as before" && return
+///   echo "serve status: CHANGED" >&2; exit 1
+/// }
+/// trap restore EXIT
+/// trap 'exit 1' HUP INT TERM
+/// tailscale serve --bg --https=$port http://127.0.0.1:$to || exit 1
+/// name=$(tailscale status --json | jq -r '.Self.DNSName | rtrimstr(".")')
+/// TSK_LIVE_LINK_URL=https://$name:$port TSK_LIVE_LINK_PORT=$to \
+///   cargo test -p tsk-transport live_serve -- --ignored --nocapture
 /// ```
 #[test]
 #[ignore = "needs a tailscale serve route"]
@@ -42,9 +53,13 @@ fn live_serve_carries_the_link_both_ways_and_again_after_it_ended() {
     let (client, server) = talk(dial(&url, &tls, WAIT).expect("dial again"), &board);
     said("dialled again: requests and notifications both ways");
     client.keep_alive().expect("heartbeat");
-    let past_one = HEARTBEAT + Duration::from_secs(3);
-    assert_eq!(client.ended_within(past_one), None);
-    said("dialled again: open past a 15 s heartbeat");
+    let kept_since = Instant::now();
+    let asked = board.notified.recv_timeout(HEARTBEAT * 2);
+    assert_eq!(asked, Ok(("ping".to_string(), Value::Null)));
+    assert!(kept_since.elapsed() >= HEARTBEAT);
+    said("dialled again: the server was asked for a sign of life after 15 s");
+    assert_eq!(client.ended_within(Duration::from_secs(3)), None);
+    said("dialled again: still open");
     drop(client);
     let ended = server.ended_within(WAIT).expect("the end is noticed");
     said(&format!(

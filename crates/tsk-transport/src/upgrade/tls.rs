@@ -1,12 +1,12 @@
 //! TLS over a blocking socket, split so that a waiting read never holds up a write.
 
 use std::io::{self, Read, Write};
-use std::net::{Shutdown, TcpStream};
+use std::net::TcpStream;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use rustls::{ClientConfig, RootCertStore};
 
-use super::DialError;
+use super::{DialError, Socket};
 use crate::connection::Streams;
 
 /// The most plaintext made into one record, which is the longest TLS allows.
@@ -42,47 +42,53 @@ impl Tls {
 
 /// Both halves hold the TLS state only while they work on bytes in memory, never while they
 /// wait for the socket.
-struct Shared {
-    tls: Mutex<rustls::Connection>,
-    socket: TcpStream,
-}
+#[derive(Clone)]
+struct Shared(Arc<Mutex<rustls::Connection>>);
 
 impl Shared {
     fn tls(&self) -> MutexGuard<'_, rustls::Connection> {
-        self.tls.lock().unwrap_or_else(PoisonError::into_inner)
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
 /// Split a stream whose handshake is done. Its socket must have no timeouts left.
-pub(super) fn split(tls: rustls::Connection, socket: TcpStream) -> io::Result<Streams> {
-    let closer = socket.try_clone()?;
-    let shared = Arc::new(Shared {
-        tls: Mutex::new(tls),
-        socket,
-    });
+pub(super) fn split(tls: rustls::Connection, socket: TcpStream) -> Streams {
+    let socket = Socket::new(socket);
+    let (reader, writer) = halves(tls, socket.clone(), socket.clone());
+    Streams::new(reader, writer, move || socket.end())
+}
+
+/// The two directions of `tls`, over the two of what carries it.
+pub(super) fn halves<R: Read, W: Write>(
+    tls: rustls::Connection,
+    from: R,
+    to: W,
+) -> (TlsReader<R>, TlsWriter<W>) {
+    let shared = Shared(Arc::new(Mutex::new(tls)));
     let reader = TlsReader {
-        shared: Arc::clone(&shared),
+        shared: shared.clone(),
+        socket: from,
         received: vec![0; MAX_RECORD],
         unread: 0..0,
     };
     let writer = TlsWriter {
         shared,
+        socket: to,
         failed: false,
     };
-    Ok(Streams::new(reader, writer, move || {
-        let _ = closer.shutdown(Shutdown::Both);
-    }))
+    (reader, writer)
 }
 
-struct TlsReader {
-    shared: Arc<Shared>,
+pub(super) struct TlsReader<R> {
+    shared: Shared,
+    socket: R,
     /// What the socket gave.
     received: Vec<u8>,
     /// The part of `received` that TLS has not taken yet.
     unread: std::ops::Range<usize>,
 }
 
-impl Read for TlsReader {
+impl<R: Read> Read for TlsReader<R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         if buf.is_empty() {
             return Ok(0);
@@ -105,7 +111,7 @@ impl Read for TlsReader {
                     continue;
                 }
             }
-            match (&self.shared.socket).read(&mut self.received) {
+            match self.socket.read(&mut self.received) {
                 Ok(0) => {
                     self.shared.tls().read_tls(&mut io::empty())?;
                 }
@@ -118,13 +124,14 @@ impl Read for TlsReader {
 }
 
 /// The only one that writes to the socket, so records go out in the order TLS made them.
-struct TlsWriter {
-    shared: Arc<Shared>,
+pub(super) struct TlsWriter<W: Write> {
+    shared: Shared,
+    socket: W,
     /// A record may have gone out in part. Nothing can follow it.
     failed: bool,
 }
 
-impl TlsWriter {
+impl<W: Write> TlsWriter<W> {
     fn send_records(&mut self) -> io::Result<()> {
         loop {
             let mut records = Vec::new();
@@ -137,7 +144,7 @@ impl TlsWriter {
             if records.is_empty() {
                 return Ok(());
             }
-            if let Err(error) = (&self.shared.socket).write_all(&records) {
+            if let Err(error) = self.socket.write_all(&records) {
                 self.failed = true;
                 return Err(error);
             }
@@ -145,7 +152,7 @@ impl TlsWriter {
     }
 }
 
-impl Write for TlsWriter {
+impl<W: Write> Write for TlsWriter<W> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         let record = &buf[..buf.len().min(MAX_RECORD)];
         let taken = self.shared.tls().writer().write(record)?;
@@ -158,7 +165,7 @@ impl Write for TlsWriter {
     }
 }
 
-impl Drop for TlsWriter {
+impl<W: Write> Drop for TlsWriter<W> {
     /// Say goodbye, so the other side can tell the end from a cut line.
     fn drop(&mut self) {
         if !self.failed {

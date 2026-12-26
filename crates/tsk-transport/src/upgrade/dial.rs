@@ -148,7 +148,7 @@ pub fn dial(url: &LinkUrl, tls: &Tls, timeout: Duration) -> Result<Streams, Dial
         status => return Err(DialError::Refused(status)),
     }
     until.lift().map_err(failed)?;
-    let mut streams = split(session.into(), socket).map_err(failed)?;
+    let mut streams = split(session.into(), socket);
     streams.reader = Box::new(Cursor::new(rest).chain(streams.reader));
     Ok(streams)
 }

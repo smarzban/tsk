@@ -8,7 +8,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use super::head::{Head, HeadError};
-use super::{Until, LINK_PATH, LINK_PROTOCOL};
+use super::{Socket, Until, LINK_PATH, LINK_PROTOCOL};
 use crate::connection::Streams;
 
 /// How long a caller has for its whole request.
@@ -151,13 +151,11 @@ fn answer(socket: TcpStream, hosts: &[String], deadline: Instant) -> io::Result<
     until.write_all(accepted.as_bytes())?;
     until.lift()?;
     socket.set_nodelay(true)?;
-    let (reader, closer) = (socket.try_clone()?, socket.try_clone()?);
+    let socket = Socket::new(socket);
     Ok(Some(Streams::new(
-        Cursor::new(rest).chain(reader),
-        socket,
-        move || {
-            let _ = closer.shutdown(Shutdown::Both);
-        },
+        Cursor::new(rest).chain(socket.clone()),
+        socket.clone(),
+        move || socket.end(),
     )))
 }
 

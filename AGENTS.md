@@ -420,6 +420,8 @@ migration or design work they imply. What the behaviour *is* lives in the docs
   who it is.
 - `upgrade/tls.rs` holds the TLS state only for bytes in memory, never while it waits for the
   socket, and only its writer sends.
+- A socket of `upgrade/` ends through `Socket::end`. Winsock's `shutdown` leaves a call that
+  already waits waiting, so a plain `shutdown` leaks its thread on Windows, and only there.
 - An open board stays with the machine it was opened on (`Master::Linked`), also when this one is
   linked to another board: what was written for the first is none of the second's.
 - A board on another machine takes no change while its master is away, and never writes a

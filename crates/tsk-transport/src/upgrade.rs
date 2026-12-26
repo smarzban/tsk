@@ -10,7 +10,8 @@ mod listen;
 mod tls;
 
 use std::io::{self, Read, Write};
-use std::net::TcpStream;
+use std::net::{Shutdown, TcpStream};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 pub use dial::{dial, DialError, LinkUrl};
@@ -70,6 +71,51 @@ impl Write for Until<'_> {
     fn flush(&mut self) -> io::Result<()> {
         self.socket.flush()
     }
+}
+
+/// One socket for both directions and for whoever ends them. All hold the same handle.
+#[derive(Clone)]
+struct Socket(Arc<TcpStream>);
+
+impl Socket {
+    fn new(socket: TcpStream) -> Self {
+        Self(Arc::new(socket))
+    }
+
+    /// End it for every thread that reads or writes, those that wait right now included.
+    fn end(&self) {
+        // First, so that no later call can begin to wait.
+        let _ = self.0.shutdown(Shutdown::Both);
+        #[cfg(windows)]
+        cancel_waiting(&self.0);
+    }
+}
+
+impl Read for Socket {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        (&*self.0).read(buf)
+    }
+}
+
+impl Write for Socket {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        (&*self.0).write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        (&*self.0).flush()
+    }
+}
+
+/// Winsock's `shutdown` refuses later calls, but leaves one that waits already waiting.
+#[cfg(windows)]
+fn cancel_waiting(socket: &TcpStream) {
+    use std::os::windows::io::AsRawSocket;
+    use windows_sys::Win32::System::IO::CancelIoEx;
+
+    // SAFETY: the handle stays open while `socket` is borrowed. Without an OVERLAPPED this is
+    // for every call on it, and only makes them return.
+    unsafe { CancelIoEx(socket.as_raw_socket() as _, std::ptr::null()) };
 }
 
 #[cfg(test)]

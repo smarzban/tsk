@@ -179,6 +179,8 @@ struct Shared {
     close: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     /// [`WRITE_STALL`], but for tests.
     stall: Duration,
+    /// [`HEARTBEAT`], but for tests.
+    beat: Duration,
     /// When the other side last sent anything.
     heard: Mutex<Instant>,
     /// The machine the accepted hello named. Set before anything from it is served.
@@ -667,22 +669,25 @@ pub fn connect_unless(
         hello: timeout,
         given_up,
         stall: WRITE_STALL,
+        beat: HEARTBEAT,
     };
     connect_with(streams, hello, expected, handler, patience)
 }
 
 /// How long the other side is waited for.
-struct Patience<'a> {
-    hello: Duration,
-    given_up: &'a dyn Fn() -> bool,
+pub(crate) struct Patience<'a> {
+    pub(crate) hello: Duration,
+    pub(crate) given_up: &'a dyn Fn() -> bool,
     /// For it to read a chunk.
-    stall: Duration,
+    pub(crate) stall: Duration,
+    /// Between two signs of life, once [`Connection::keep_alive`] asks for them.
+    pub(crate) beat: Duration,
 }
 
 /// How often a wait for a hello looks whether it was given up.
 const GIVE_UP_CHECK: Duration = Duration::from_millis(100);
 
-fn connect_with(
+pub(crate) fn connect_with(
     streams: Streams,
     hello: &Hello,
     expected: Option<&EnvId>,
@@ -695,6 +700,7 @@ fn connect_with(
             changed: Condvar::new(),
             close: Mutex::new(Some(streams.close)),
             stall: patience.stall,
+            beat: patience.beat,
             heard: Mutex::new(Instant::now()),
             machine: OnceLock::new(),
         }),

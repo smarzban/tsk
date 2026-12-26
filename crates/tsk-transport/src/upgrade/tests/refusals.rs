@@ -1,11 +1,10 @@
 //! What is refused before anyone proved who they are, on both sides.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::net::TcpListener;
 use std::sync::Arc;
 
-use super::front::{plain_front, secure_front_with, LOCALHOST, OTHER_NAME};
+use super::front::{on_localhost, plain_front, secure_front_with, LOCALHOST, OTHER_NAME};
 use super::*;
-use listen::Limits;
 
 const HOST: &str = "board.example.ts.net:8443";
 
@@ -19,19 +18,49 @@ fn ask(port: u16, request: &str) -> String {
     answer
 }
 
-/// A listener for [`HOST`], and how many links arrived there.
-fn listening(limits: Limits) -> (u16, Arc<AtomicUsize>) {
-    let listener = Listener::bind_with(0, [HOST.to_string()], limits).expect("bind");
+/// A listener for [`HOST`], and the links that arrive there.
+fn listening(limits: Limits) -> (u16, Receiver<Arrival>) {
+    let bound = Listener::bind_with(0, [HOST.to_string()], limits);
+    running(bound.expect("bind"))
+}
+
+fn running(listener: Listener) -> (u16, Receiver<Arrival>) {
     let address = listener.local_addr().expect("address");
     assert!(address.ip().is_loopback());
-    let arrived = Arc::new(AtomicUsize::new(0));
-    let count = Arc::clone(&arrived);
+    let (send, arrived) = channel();
+    let send = Mutex::new(send);
     thread::spawn(move || {
-        listener.run(move |_| {
-            count.fetch_add(1, Ordering::SeqCst);
+        listener.run(move |arrival| {
+            let _ = send.lock().unwrap().send(arrival);
         })
     });
     (address.port(), arrived)
+}
+
+/// Ask for a link properly and keep the socket.
+fn call(port: u16) -> TcpStream {
+    let mut socket = TcpStream::connect(("127.0.0.1", port)).expect("connect");
+    let asked = socket.write_all(request(GET, HOST, "").as_bytes());
+    asked.expect("send");
+    socket
+}
+
+/// The start of what a caller is told that said nothing yet.
+fn told(port: u16) -> [u8; 12] {
+    let mut socket = TcpStream::connect(("127.0.0.1", port)).expect("connect");
+    socket.set_read_timeout(Some(WAIT)).expect("timeout");
+    let mut answer = [0; 12];
+    socket.read_exact(&mut answer).expect("answer");
+    answer
+}
+
+/// Whether anyone connected to `listener`, which accepts only here. They wait there in the order
+/// they came, so whoever did is in front of this call's own.
+fn somebody_came_to(listener: &TcpListener) -> bool {
+    let address = listener.local_addr().expect("address");
+    let last = TcpStream::connect(address).expect("connect");
+    let (_, first) = listener.accept().expect("accept");
+    first != last.local_addr().expect("address")
 }
 
 const ROOMY: Limits = Limits {
@@ -102,6 +131,16 @@ fn a_request_that_is_no_link_of_ours_is_refused() {
             request(GET, HOST, "").replace("tsk-link", "websocket"),
         ),
         ("no upgrade", 426, format!("{GET}\r\nHost: {HOST}\r\n\r\n")),
+        (
+            "upgrade not in connection",
+            426,
+            format!("{GET}\r\nHost: {HOST}\r\nUpgrade: tsk-link\r\n\r\n"),
+        ),
+        (
+            "connection for something else",
+            426,
+            request(GET, HOST, "").replace("Connection: Upgrade", "Connection: keep-alive"),
+        ),
     ];
     for (what, status, request) in refused {
         let answer = ask(port, &request);
@@ -110,10 +149,13 @@ fn a_request_that_is_no_link_of_ours_is_refused() {
             "{what}: {answer}"
         );
     }
-    assert_eq!(arrived.load(Ordering::SeqCst), 0);
+    assert!(arrived.try_recv().is_err());
+    // Its streams have to go before the caller hears the end of them.
+    let accepted =
+        thread::spawn(move || (arrived.recv_timeout(WAIT).expect("arrives").streams.close)());
     let answer = ask(port, &request(GET, &HOST.to_uppercase(), ""));
     assert!(answer.starts_with("HTTP/1.1 101 "), "{answer}");
-    assert_eq!(arrived.load(Ordering::SeqCst), 1);
+    accepted.join().expect("accepted");
 }
 
 #[test]
@@ -133,38 +175,28 @@ fn a_caller_that_trickles_its_request_is_hung_up_on() {
 
 #[test]
 fn callers_that_prove_nothing_have_few_places_and_give_them_back() {
-    let limits = Limits {
+    let (port, arrived) = listening(Limits {
         pending: 2,
         ..ROOMY
-    };
-    let listener = Listener::bind_with(0, [HOST.to_string()], limits).expect("bind");
-    let port = listener.local_addr().expect("address").port();
-    let (send, arrived) = channel();
-    let send = Mutex::new(send);
-    thread::spawn(move || {
-        listener.run(move |arrival| send.lock().unwrap().send(arrival).expect("told"))
     });
-    let call = || {
-        let mut socket = TcpStream::connect(("127.0.0.1", port)).expect("connect");
-        socket.set_read_timeout(Some(WAIT)).expect("timeout");
-        socket
-            .write_all(request(GET, HOST, "").as_bytes())
-            .expect("send");
-        socket
-    };
+    let arrives = || (call(port), arrived.recv_timeout(WAIT).expect("arrives"));
     // The place is taken for as long as whoever got the link holds on to it.
-    let first = (call(), arrived.recv_timeout(WAIT).expect("arrives"));
-    let _second = (call(), arrived.recv_timeout(WAIT).expect("arrives"));
-    let mut full = TcpStream::connect(("127.0.0.1", port)).expect("connect");
-    full.set_read_timeout(Some(WAIT)).expect("timeout");
-    let mut answer = [0; 12];
-    full.read_exact(&mut answer).expect("answer");
-    assert_eq!(&answer, b"HTTP/1.1 503");
+    let (first, _second) = (arrives(), arrives());
+    assert_eq!(&told(port), b"HTTP/1.1 503");
     drop(first);
-    let _third = (
-        call(),
-        arrived.recv_timeout(WAIT).expect("a place is free again"),
-    );
+    let _third = arrives();
+}
+
+/// The limit a board really has, through the constructor it is made with.
+#[test]
+fn a_board_has_32_places_for_callers_that_prove_nothing() {
+    let listener = Listener::bind(0, [HOST.to_string()]).expect("bind");
+    let (port, arrived) = running(listener);
+    let arrives = |_| (call(port), arrived.recv_timeout(WAIT).expect("arrives"));
+    let mut held: Vec<_> = (0..32).map(arrives).collect();
+    assert_eq!(&told(port), b"HTTP/1.1 503");
+    held.pop();
+    held.push(arrives(0));
 }
 
 /// Some send their hello right behind the request, in the same packet.
@@ -243,29 +275,18 @@ fn dial_error(front: &Front, tls: &Tls) -> DialError {
 
 #[test]
 fn a_redirect_is_reported_and_not_followed() {
-    let followed = Arc::new(AtomicUsize::new(0));
-    let count = Arc::clone(&followed);
-    let elsewhere = plain_front(move |_| {
-        count.fetch_add(1, Ordering::SeqCst);
-    });
+    let elsewhere = on_localhost();
+    let port = elsewhere.local_addr().expect("address").port();
     for status in [301, 302, 303, 307, 308] {
         let front = answering(format!(
-            "HTTP/1.1 {status} Elsewhere\r\nLocation: https://localhost:{}/v1/link\r\nContent-Length: 0\r\n\r\n",
-            elsewhere.port
+            "HTTP/1.1 {status} Elsewhere\r\nLocation: https://localhost:{port}/v1/link\r\nContent-Length: 0\r\n\r\n"
         ));
         assert_eq!(
             dial_error(&front, &Tls::for_tests()),
             DialError::Redirected(status)
         );
     }
-    // Connections are counted in the order they come, so this one is behind any that followed.
-    let _ = TcpStream::connect(("127.0.0.1", elsewhere.port)).expect("connect");
-    let asked = Instant::now();
-    while followed.load(Ordering::SeqCst) == 0 {
-        assert!(asked.elapsed() < WAIT);
-        thread::sleep(Duration::from_millis(5));
-    }
-    assert_eq!(followed.load(Ordering::SeqCst), 1);
+    assert!(!somebody_came_to(&elsewhere));
 }
 
 #[test]
@@ -293,6 +314,10 @@ fn an_answer_that_is_no_upgrade_to_tsk_makes_no_link() {
         ),
         (
             "HTTP/1.1 101 Switching Protocols\r\n\r\n".into(),
+            DialError::NotTsk,
+        ),
+        (
+            "HTTP/1.1 101 Switching Protocols\r\nUpgrade: tsk-link\r\n\r\n".into(),
             DialError::NotTsk,
         ),
         ("SSH-2.0-OpenSSH_9.9\r\n\r\n".into(), DialError::NotTsk),
@@ -367,11 +392,8 @@ fn a_proxy_in_the_environment_is_never_asked() {
         talk(dial(&url, &Tls::for_tests(), WAIT).expect("dial"), &board);
         return;
     }
-    let asked = Arc::new(AtomicUsize::new(0));
-    let count = Arc::clone(&asked);
-    let proxy = plain_front(move |_| {
-        count.fetch_add(1, Ordering::SeqCst);
-    });
+    let proxy = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let proxy_url = format!("http://{}", proxy.local_addr().expect("address"));
     let mut child = std::process::Command::new(std::env::current_exe().expect("this test"));
     child.args([
         "--exact",
@@ -386,7 +408,7 @@ fn a_proxy_in_the_environment_is_never_asked() {
         "ALL_PROXY",
         "all_proxy",
     ] {
-        child.env(name, format!("http://127.0.0.1:{}", proxy.port));
+        child.env(name, &proxy_url);
     }
     child.env_remove("NO_PROXY").env_remove("no_proxy");
     let output = child.output().expect("run");
@@ -395,5 +417,5 @@ fn a_proxy_in_the_environment_is_never_asked() {
         output.status.success() && said.contains("1 passed"),
         "{said}"
     );
-    assert_eq!(asked.load(Ordering::SeqCst), 0);
+    assert!(!somebody_came_to(&proxy));
 }

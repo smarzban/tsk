@@ -13,3 +13,6 @@ graviola.workspace = true
 rustls.workspace = true
 rustls-graviola.workspace = true
 webpki-roots.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true

@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::Mutex;
 use std::thread;
@@ -6,15 +7,18 @@ use serde_json::{json, Value};
 use tsk_domain::domain::EnvId;
 
 use super::*;
-use crate::connection::{connect, Connection, Handler, Peer, Streams, HEARTBEAT};
+use crate::connection::{
+    connect, connect_with, Connection, Handler, Patience, Peer, Streams, HEARTBEAT,
+};
 use crate::message::{Hello, RpcError};
 use head::Head;
+use listen::Limits;
 
 mod front;
 mod live;
 mod refusals;
 
-use front::{pass_on, secure_front, Front};
+use front::{pass_on, secure_front, server_config, Front, LOCALHOST};
 
 const WAIT: Duration = Duration::from_secs(20);
 
@@ -28,7 +32,8 @@ fn hello(machine: &str) -> Hello {
     Hello::new(EnvId::parse(machine).expect("id"), &["echo"])
 }
 
-/// Answers `echo`, asks the caller back for `ask-back`, and passes notifications on.
+/// Answers `echo`, asks the caller back for `ask-back`, and passes on notifications and whatever
+/// else it is asked.
 struct Echo(Mutex<std::sync::mpsc::Sender<(String, Value)>>);
 
 impl Echo {
@@ -45,7 +50,10 @@ impl Handler for Echo {
             "ask-back" => peer
                 .call("echo", params, WAIT)
                 .map_err(|error| RpcError::new("no-answer", error.to_string())),
-            _ => Err(RpcError::unknown_method(method)),
+            _ => {
+                let _ = self.0.lock().unwrap().send((method.into(), params));
+                Err(RpcError::unknown_method(method))
+            }
         }
     }
 
@@ -92,11 +100,33 @@ impl Handler for Shared {
     }
 }
 
+/// The client's end of a link to `board`.
+fn greet(beat: Duration, streams: Streams, handler: Echo) -> Connection {
+    let expected = EnvId::parse("board").expect("id");
+    let patience = Patience {
+        hello: WAIT,
+        given_up: &|| false,
+        stall: WAIT,
+        beat,
+    };
+    connect_with(
+        streams,
+        &hello("laptop"),
+        Some(&expected),
+        handler,
+        patience,
+    )
+    .expect("hello")
+}
+
 /// Requests and notifications each way, and one of each inside the other.
 fn talk(streams: Streams, board: &Board) -> (Connection, Connection) {
+    talk_at(HEARTBEAT, streams, board)
+}
+
+fn talk_at(beat: Duration, streams: Streams, board: &Board) -> (Connection, Connection) {
     let (echo, notified) = Echo::new();
-    let expected = EnvId::parse("board").expect("id");
-    let client = connect(streams, &hello("laptop"), Some(&expected), echo, WAIT).expect("hello");
+    let client = greet(beat, streams, echo);
     let server = board.arrived.recv_timeout(WAIT).expect("the link arrives");
     assert_eq!(client.call("echo", json!("up"), WAIT), Ok(json!("up")));
     assert_eq!(server.call("echo", json!("down"), WAIT), Ok(json!("down")));
@@ -113,12 +143,20 @@ fn talk(streams: Streams, board: &Board) -> (Connection, Connection) {
 
 /// A board on loopback behind a TLS front, and the way to it.
 fn served() -> (Board, LinkUrl) {
+    served_within(listen::HANDSHAKE_TIMEOUT)
+}
+
+fn served_within(handshake: Duration) -> (Board, LinkUrl) {
     // Each needs the other's port: `Host` names the front's, as it does through `tailscale serve`.
     let behind = std::sync::Arc::new(std::sync::OnceLock::new());
     let port = std::sync::Arc::clone(&behind);
     let front = secure_front(move |streams| pass_on(streams, *port.get().expect("a backend")));
     let host = format!("localhost:{}", front.port);
-    let listener = Listener::bind(0, [host]).expect("bind");
+    let limits = Limits {
+        handshake,
+        pending: MAX_PENDING,
+    };
+    let listener = Listener::bind_with(0, [host], limits).expect("bind");
     let port = listener.local_addr().expect("address").port();
     behind.set(port).expect("set once");
     (Board::serve(listener), front.url())
@@ -156,23 +194,203 @@ fn either_side_can_end_a_link_and_the_next_dial_makes_a_new_one() {
 #[test]
 fn a_heartbeat_keeps_a_link_and_ends_one_that_fell_silent() {
     let (board, url) = served();
-    let (client, _server) = talk(dial(&url, &Tls::for_tests(), WAIT).expect("dial"), &board);
-    client.keep_alive_every(BEAT).expect("heartbeat");
+    let streams = dial(&url, &Tls::for_tests(), WAIT).expect("dial");
+    let (client, _server) = talk_at(BEAT, streams, &board);
+    client.keep_alive().expect("heartbeat");
+    let asked = board.notified.recv_timeout(WAIT);
+    assert_eq!(asked, Ok(("ping".to_string(), Value::Null)));
     assert_eq!(client.ended_within(BEAT * 4), None);
 
-    // Says hello, then takes everything and gives nothing.
-    let front = secure_front(|mut streams| {
-        Head::read(&mut streams.reader).expect("request");
-        let hello = json!({"tsk_hello": hello("board")});
-        writeln!(streams.writer, "{ACCEPTED}{hello}").expect("answer");
-        let _ = io::copy(&mut streams.reader, &mut io::sink());
-    });
-    let streams = dial(&front.url(), &Tls::for_tests(), WAIT).expect("dial");
-    let (echo, _) = Echo::new();
-    let client = connect(streams, &hello("laptop"), None, echo, WAIT).expect("hello");
-    client.keep_alive_every(BEAT).expect("heartbeat");
+    let streams = dial(&silent_board().url(), &Tls::for_tests(), WAIT).expect("dial");
+    let client = greet(BEAT, streams, Echo::new().0);
+    client.keep_alive().expect("heartbeat");
     let ended = client.ended_within(WAIT);
     assert_eq!(ended.as_deref(), Some("the other side stopped answering"));
+}
+
+/// Accepts a link and says hello in one write, then takes everything and gives nothing.
+fn silent_board() -> Front {
+    secure_front(|mut streams| {
+        Head::read(&mut streams.reader).expect("request");
+        let answer = format!("{ACCEPTED}{}\n", json!({"tsk_hello": hello("board")}));
+        streams.writer.write_all(answer.as_bytes()).expect("answer");
+        let _ = io::copy(&mut streams.reader, &mut io::sink());
+    })
+}
+
+/// One TLS record holds both, so the client reads its hello along with the end of the head.
+#[test]
+fn what_follows_the_answer_belongs_to_the_link() {
+    let streams = dial(&silent_board().url(), &Tls::for_tests(), WAIT).expect("dial");
+    let client = greet(HEARTBEAT, streams, Echo::new().0);
+    assert_eq!(client.hello(), &hello("board"));
+}
+
+/// The timeouts of the handshake are the socket's, so what is left of them would cut the link.
+#[test]
+fn a_link_may_be_silent_for_longer_than_its_handshake_could_take() {
+    let handshake = Duration::from_secs(2);
+    let (board, url) = served_within(handshake);
+    let streams = dial(&url, &Tls::for_tests(), handshake).expect("dial");
+    let (client, server) = talk(streams, &board);
+    assert_eq!(client.ended_within(handshake * 5 / 4), None);
+    assert_eq!(server.ended_within(Duration::ZERO), None);
+    assert_eq!(client.call("echo", json!("up"), WAIT), Ok(json!("up")));
+    assert_eq!(server.call("echo", json!("down"), WAIT), Ok(json!("down")));
+}
+
+#[test]
+fn a_socket_has_no_timeout_left_once_it_is_lifted() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let socket = TcpStream::connect(listener.local_addr().expect("address")).expect("connect");
+    let (mut there, _) = listener.accept().expect("accept");
+    there.write_all(b"a").expect("send");
+    let mut until = Until {
+        socket: &socket,
+        deadline: Instant::now() + WAIT,
+    };
+    until.write_all(b"b").expect("write");
+    until.read_exact(&mut [0]).expect("read");
+    let timeouts = || {
+        let read = socket.read_timeout().expect("read timeout");
+        (read, socket.write_timeout().expect("write timeout"))
+    };
+    assert!(matches!(timeouts(), (Some(_), Some(_))));
+    until.lift().expect("lift");
+    assert_eq!(timeouts(), (None, None));
+}
+
+/// Takes nothing until it is let go, and says when something waits for it.
+struct Gate {
+    waiting: std::sync::mpsc::Sender<()>,
+    open: Receiver<()>,
+}
+
+impl Write for Gate {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let _ = self.waiting.send(());
+        // Open for good once the other end is dropped.
+        let _ = self.open.recv();
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// The write is known to be inside the socket, not only slow to get there.
+#[test]
+fn a_read_goes_on_while_a_write_waits_inside_the_socket() {
+    let tls = Tls::for_tests();
+    let name = rustls::pki_types::ServerName::try_from("localhost").expect("name");
+    let mut client = rustls::ClientConnection::new(tls.0, name).expect("client");
+    let config = server_config(LOCALHOST, b"http/1.1");
+    let mut server = rustls::ServerConnection::new(config).expect("server");
+    while client.is_handshaking() || server.is_handshaking() {
+        let mut flight = Vec::new();
+        while client.wants_write() {
+            client.write_tls(&mut flight).expect("client writes");
+        }
+        let mut flight = &flight[..];
+        while !flight.is_empty() {
+            server.read_tls(&mut flight).expect("server reads");
+            server.process_new_packets().expect("from the client");
+        }
+        let mut flight = Vec::new();
+        while server.wants_write() {
+            server.write_tls(&mut flight).expect("server writes");
+        }
+        let mut flight = &flight[..];
+        while !flight.is_empty() {
+            client.read_tls(&mut flight).expect("client reads");
+            client.process_new_packets().expect("from the server");
+        }
+    }
+    server.writer().write_all(b"first").expect("say");
+    let mut said = Vec::new();
+    while server.wants_write() {
+        server.write_tls(&mut said).expect("server writes");
+    }
+
+    let (waiting, waits) = channel();
+    let (open, opened) = channel();
+    let gate = Gate {
+        waiting,
+        open: opened,
+    };
+    let (mut reader, mut writer) = tls::halves(client.into(), io::Cursor::new(said), gate);
+    let writing = thread::spawn(move || writer.write_all(b"up"));
+    waits.recv_timeout(WAIT).expect("the write is inside");
+    let (hear, heard) = channel();
+    thread::spawn(move || {
+        let mut text = [0; 5];
+        reader.read_exact(&mut text).expect("read");
+        hear.send(text).expect("told");
+    });
+    assert_eq!(heard.recv_timeout(WAIT).as_ref(), Ok(b"first"));
+    assert!(!writing.is_finished());
+    drop(open);
+    writing.join().expect("writer").expect("written");
+}
+
+/// Writes until the other side, which reads nothing, has no room left.
+struct Stuck {
+    writing: thread::JoinHandle<()>,
+    wrote: std::sync::Arc<AtomicUsize>,
+    /// How many writes there was room for.
+    room: usize,
+}
+
+impl Stuck {
+    fn behind(mut writer: impl Write + Send + 'static) -> Self {
+        let wrote = std::sync::Arc::new(AtomicUsize::new(0));
+        let count = std::sync::Arc::clone(&wrote);
+        let writing = thread::spawn(move || {
+            while writer.write_all(&[0; 64 * 1024]).is_ok() {
+                count.fetch_add(1, Ordering::SeqCst);
+            }
+        });
+        let (started, mut room) = (Instant::now(), 0);
+        loop {
+            assert!(started.elapsed() < WAIT, "never stuck: {room} writes");
+            thread::sleep(Duration::from_millis(500));
+            match wrote.load(Ordering::SeqCst) {
+                same if same == room && same > 0 => break,
+                more => room = more,
+            }
+        }
+        let stuck = Self {
+            writing,
+            wrote,
+            room,
+        };
+        stuck.assert_still();
+        stuck
+    }
+
+    /// The same write waits as when it got stuck.
+    fn assert_still(&self) {
+        assert!(!self.writing.is_finished());
+        assert_eq!(self.wrote.load(Ordering::SeqCst), self.room);
+    }
+
+    fn assert_closing_ends_it(self, close: impl FnOnce(), reading: thread::JoinHandle<()>) {
+        self.assert_still();
+        assert!(!reading.is_finished());
+        close();
+        let closed = Instant::now();
+        loop {
+            let left = (!reading.is_finished(), !self.writing.is_finished());
+            if left == (false, false) {
+                break;
+            }
+            let waited = closed.elapsed();
+            assert!(waited < WAIT, "still waiting (read, write): {left:?}");
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(self.wrote.load(Ordering::SeqCst), self.room);
+    }
 }
 
 /// The other side stops reading, so a write waits for the socket. Reads go on meanwhile, and
@@ -192,18 +410,8 @@ fn a_waiting_write_holds_up_no_read_and_closing_ends_both() {
         }
     });
     let streams = dial(&front.url(), &Tls::for_tests(), WAIT).expect("dial");
-    let (mut reader, mut writer) = (streams.reader, streams.writer);
-    let (wrote, written) = channel();
-    let writing = thread::spawn(move || loop {
-        match writer.write_all(&[0; 64 * 1024]) {
-            Ok(()) => wrote.send(()).expect("told"),
-            Err(error) => break error,
-        }
-    });
-    // Until no more fits into the buffers on the way.
-    while written.recv_timeout(Duration::from_millis(500)).is_ok() {}
-    assert!(!writing.is_finished());
-
+    let mut reader = streams.reader;
+    let stuck = Stuck::behind(streams.writer);
     let (hear, heard) = channel();
     let reading = thread::spawn(move || {
         let mut text = [0; 5];
@@ -214,14 +422,26 @@ fn a_waiting_write_holds_up_no_read_and_closing_ends_both() {
     for text in [b"first", b"again"] {
         say.send(text).expect("front");
         assert_eq!(heard.recv_timeout(WAIT).as_ref(), Ok(text));
+        stuck.assert_still();
     }
-    assert!(!reading.is_finished() && !writing.is_finished());
-    (streams.close)();
-    let closing = Instant::now();
-    while !(reading.is_finished() && writing.is_finished()) {
-        assert!(closing.elapsed() < WAIT, "closing left one waiting");
-        thread::sleep(Duration::from_millis(5));
-    }
+    stuck.assert_closing_ends_it(streams.close, reading);
+}
+
+/// The same for the board's end, which has no TLS of its own.
+#[test]
+fn closing_an_arrival_ends_its_waiting_read_and_write() {
+    let listener = Listener::bind(0, ["board.test".to_string()]).expect("bind");
+    let port = listener.local_addr().expect("address").port();
+    let (send, arrived) = channel();
+    let send = Mutex::new(send);
+    thread::spawn(move || listener.run(move |arrival| drop(send.lock().unwrap().send(arrival))));
+    let mut caller = TcpStream::connect(("127.0.0.1", port)).expect("connect");
+    let request = "GET /v1/link HTTP/1.1\r\nHost: board.test\r\nConnection: Upgrade\r\nUpgrade: tsk-link\r\n\r\n";
+    caller.write_all(request.as_bytes()).expect("send");
+    let streams = arrived.recv_timeout(WAIT).expect("arrives").streams;
+    let mut reader = streams.reader;
+    let reading = thread::spawn(move || drop(reader.read(&mut [0])));
+    Stuck::behind(streams.writer).assert_closing_ends_it(streams.close, reading);
 }
 
 /// A line cut without a goodbye must not look like a clean end.
