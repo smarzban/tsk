@@ -143,6 +143,11 @@ pub struct PlannedRelease {
 }
 
 impl PlannedRelease {
+    /// What was released, for a board that has no host to ask.
+    pub(super) fn without_asking(self) -> Vec<Released> {
+        self.released
+    }
+
     /// After the save: ask the host which tasks lost their agent, and say so
     /// ([`ReleasedStart::AgentGone`]). The answer changes what is reported, never what was saved.
     pub fn ask_host(mut self, host_kind: HostKind, host: &mut impl DispatchHost) -> Vec<Released> {

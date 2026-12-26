@@ -19,6 +19,23 @@ pub const PRIMARY_FILE: &str = "primary.json";
 /// Held while a link is made, checked or ended.
 pub(crate) const LINK_LOCK_FILE: &str = "env-link.lock";
 
+/// Held by the one process that keeps this board's links open.
+pub(crate) const HUB_LOCK_FILE: &str = "env-hub.lock";
+
+/// Run `body` as the one process that keeps this board's links open. `None` when another does.
+pub fn with_hub_lock<T>(state_dir: &Path, body: impl FnOnce() -> T) -> io::Result<Option<T>> {
+    let mut body = Some(body);
+    let ran = with_lock_file(state_dir, HUB_LOCK_FILE, false, || {
+        Ok((body.take().expect("run once"))())
+    });
+    match ran {
+        Ok(result) => Ok(Some(result)),
+        // Still here, so the lock was not had.
+        Err(error) if body.is_some() && error.kind() == io::ErrorKind::WouldBlock => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 /// Run `body` while no other process changes which machines this board is linked to. A link is
 /// spread over the store, `config.toml` and the other machine's marker, so whoever changes it
 /// reads all of them again in here. Not reentrant.
@@ -225,6 +242,14 @@ mod tests {
             host: Some(AgentHost::Rex),
             id: Some(id("devbox-664a1c4a")),
         }
+    }
+
+    #[test]
+    fn one_process_at_a_time_keeps_the_links() {
+        let dir = Dir::new();
+        let second = with_hub_lock(&dir.0, || with_hub_lock(&dir.0, || ()).expect("lock"));
+        assert_eq!(second.expect("lock"), Some(None));
+        assert_eq!(with_hub_lock(&dir.0, || 7).expect("free again"), Some(7));
     }
 
     #[test]

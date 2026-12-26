@@ -3,6 +3,7 @@
 mod after;
 mod artifact;
 mod block;
+mod changes;
 mod due;
 mod env;
 mod events;
@@ -19,6 +20,7 @@ pub use artifact::{
     is_http_url, validate_label, validate_target, Artifact, ArtifactDraft, ArtifactError,
 };
 pub use block::*;
+pub use changes::{ChangeSet, ProjectChange};
 pub use due::*;
 pub(crate) use env::{is_absolute_somewhere, is_windows_absolute};
 pub use env::{Admission, EnvId, EnvRecord, InvalidEnvId, OperationId};

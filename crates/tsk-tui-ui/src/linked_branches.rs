@@ -8,6 +8,10 @@ use crate::dispatch::exec::{BaseAt, Branches, EnvironmentExecutor, ExecutionRout
 use crate::domain::{DomainState, EnvId, TaskScope};
 use crate::worker_hub::{WorkerEvent, WorkerWaker};
 
+/// Why a board shown on another machine than its own takes no base: the repositories, and the
+/// links to those of other machines, are there.
+pub const BASES_ELSEWHERE: &str = "a base is chosen only on the board's own machine";
+
 /// Clones share the lists. The default one knows no other machine.
 #[derive(Debug, Clone, Default)]
 pub struct LinkedBranches {
@@ -81,6 +85,9 @@ impl LinkedBranches {
         env: Option<&EnvId>,
         base: &str,
     ) -> Result<(), String> {
+        if crate::scope::projects_elsewhere() {
+            return Err(BASES_ELSEWHERE.into());
+        }
         let Some(at) = BaseAt::of(state, scope, env)? else {
             return crate::git_base::validate_task_base(scope, base, false);
         };

@@ -1,7 +1,8 @@
 //! The board's one wake path for work that runs off its event loop.
 //!
 //! Every background worker (branch lookups, dispatch checks and launches, cleanup inspection
-//! and runs, pull-request probes and merges, reply delivery, the release check) lands its
+//! and runs, pull-request probes and merges, reply delivery, the release check, a board on
+//! another machine) lands its
 //! result where the board reads it, then sends a [`WorkerEvent`] through a [`WorkerWaker`].
 //! The session drains the [`WorkerHub`] once per turn and paints only when something arrived,
 //! so work in flight costs no frames while nothing lands.
@@ -37,6 +38,10 @@ pub enum WorkerEvent {
     ReviewLaunch,
     /// The release check finished.
     UpdateCheck,
+    /// A newer copy of a board that is on another machine.
+    RemoteState,
+    /// The link to the machine that holds the board opened or ended.
+    EnvLink,
 }
 
 /// The sending half, cloned into every worker. Never blocks; a board that already exited

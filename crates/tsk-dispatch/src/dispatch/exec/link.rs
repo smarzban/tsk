@@ -16,8 +16,8 @@ use crate::agents::{ConfigDocument, EnvironmentSettings};
 use crate::domain::{AgentHost, EnvId};
 use crate::store::TaskStore;
 use crate::transport::{
-    connect_command, ssh_command, CallError, ConnectError, Connection, Handler, Hello, RefuseAll,
-    RpcError,
+    connect_command_unless, ssh_command, CallError, ConnectError, Connection, Handler, Hello,
+    RefuseAll, RpcError,
 };
 
 /// How long the other machine has to answer first, a slow ssh login included.
@@ -88,6 +88,19 @@ pub fn connect_environment(
     methods: &[&str],
     handler: impl Handler,
 ) -> Result<Connection, Unconnected> {
+    connect_environment_unless(own, name, settings, expected, methods, handler, &|| false)
+}
+
+/// [`connect_environment`], ending early once `given_up` says that nobody waits for it any more.
+pub fn connect_environment_unless(
+    own: &EnvId,
+    name: &str,
+    settings: &EnvironmentSettings,
+    expected: Option<&EnvId>,
+    methods: &[&str],
+    handler: impl Handler,
+    given_up: &dyn Fn() -> bool,
+) -> Result<Connection, Unconnected> {
     let failed = |code, message| Unconnected { code, message };
     let ssh = settings.ssh.as_deref().ok_or_else(|| {
         failed(
@@ -102,7 +115,9 @@ pub fn connect_environment(
         )
     })?;
     let hello = Hello::new(own.clone(), methods);
-    connect_command(&mut command, &hello, expected, handler, CONNECT_TIMEOUT).map_err(|failure| {
+    let timeout = CONNECT_TIMEOUT;
+    let open = connect_command_unless(&mut command, &hello, expected, handler, timeout, given_up);
+    open.map_err(|failure| {
         match &failure.error {
             ConnectError::Protocol { .. } => {
                 failed("protocol-mismatch", failure.error.to_string())

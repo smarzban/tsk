@@ -9,6 +9,7 @@ use super::gate::{self, Verdict};
 use super::{not_taken, relayed_actor, RelayAnswer, RelayCall, RELAY};
 use crate::cli::context::{InvocationContext, Outcome};
 use crate::cli::env::remote::{ask, Outbox, OutboxAfter, CALL_TIMEOUT, MIRROR, OUTBOX, PRIMARY};
+use crate::cli::env::remote_board::serve::BoardServer;
 use crate::cli::env::{hub, own_id, Board, EnvError, Linked};
 use crate::cli::{owner_name, run_in, CliOutput};
 use crate::domain::{DomainState, EnvId, OperationId};
@@ -26,7 +27,11 @@ pub(in crate::cli::env) struct BoardSide {
 impl Handler for BoardSide {
     fn request(&self, _: &Peer, method: &str, params: Value) -> Result<Value, RpcError> {
         if method != RELAY {
-            return Err(RpcError::unknown_method(method));
+            // Whoever shows the board there is one of that machine's programs, like whoever gives
+            // a command there.
+            return BoardServer::for_linked(&self.state_dir, self.env.clone())
+                .answer(method, params)
+                .unwrap_or_else(|| Err(RpcError::unknown_method(method)));
         }
         let call: RelayCall = serde_json::from_value(params)
             .map_err(|error| RpcError::new("invalid-params", format!("{method}: {error}")))?;

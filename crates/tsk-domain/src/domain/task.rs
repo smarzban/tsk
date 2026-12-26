@@ -1101,6 +1101,11 @@ impl DomainState {
         self.undo_stack.last()
     }
 
+    /// The undo stack, oldest first.
+    pub fn undo_entries(&self) -> &[UndoEntry] {
+        &self.undo_stack
+    }
+
     /// How many undo entries the stack holds.
     #[doc(hidden)]
     pub fn undo_len(&self) -> usize {
@@ -1801,6 +1806,56 @@ impl DomainState {
             self.note_change();
         }
         changed
+    }
+
+    /// This process's unsaved project archives and titles, by project.
+    pub(super) fn project_changes(&self) -> BTreeMap<String, super::ProjectChange> {
+        self.project_intents
+            .iter()
+            .map(|(key, intent)| {
+                let title = intent.title.clone();
+                let change = super::ProjectChange {
+                    archived: intent.archived,
+                    title: title.map(Option::unwrap_or_default),
+                };
+                (key.clone(), change)
+            })
+            .filter(|(_, change)| *change != super::ProjectChange::default())
+            .collect()
+    }
+
+    pub(super) fn put_project_change(&mut self, key: &str, change: super::ProjectChange) {
+        if let Some(archived) = change.archived {
+            self.update_project_record(key, |record| record.archived = archived);
+            let intent = self.project_intents.entry(key.to_string()).or_default();
+            intent.archived = Some(archived);
+        }
+        if let Some(title) = change.title {
+            self.write_project_title(key, normalize_project_title(&title));
+        }
+    }
+
+    /// This process's unsaved hides (true) and shows of assignee names.
+    pub(super) fn hidden_changes(&self) -> &BTreeMap<String, bool> {
+        &self.hidden_intents
+    }
+
+    pub(super) fn put_hidden_change(&mut self, name: String, hidden: bool) {
+        if hidden {
+            self.hidden_assignees.insert(name.clone());
+        } else {
+            self.hidden_assignees.remove(&name);
+        }
+        self.hidden_intents.insert(name, hidden);
+        self.note_change();
+    }
+
+    /// `task` in place of the one with its id, or as a new one.
+    pub(super) fn put_changed_task(&mut self, task: Task) {
+        match self.position(task.id) {
+            Some(position) => *self.task_at_mut(position) = task,
+            None => self.tasks_mut().push(Arc::new(task)),
+        }
     }
 
     fn has_project_task(&self, path: &str) -> bool {

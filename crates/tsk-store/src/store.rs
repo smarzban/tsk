@@ -702,6 +702,26 @@ impl TaskStore {
         self.reload_merge_save_with(local, &StdFilesystem, merged)
     }
 
+    /// [`Self::reload_merge_save_then`] for a change that is judged by the very state it is saved
+    /// on. `make` gets what the store has, under the lock, and gives back that state with the
+    /// change made, or `None` to save nothing. Gives back the state the store has then, and the
+    /// signature of its document.
+    pub fn make_and_save<T, E: From<StoreError>>(
+        &self,
+        make: impl FnOnce(&DomainState) -> Result<Option<DomainState>, E>,
+        merged: impl FnOnce(&mut DomainState) -> T,
+    ) -> Result<(DomainState, Option<StoreSignature>, Option<T>), E> {
+        let guard = self.lock_exclusive()?;
+        let loaded = self.load_unlocked()?;
+        let Some(mut local) = make(&loaded.0)? else {
+            return Ok((loaded.0, self.state_signature(), None));
+        };
+        let result =
+            self.merge_save_onto(Some(loaded), &mut local, &StdFilesystem, merged, &guard)?;
+        let signature = local.merge_saved_signature();
+        Ok((local, signature, Some(result)))
+    }
+
     /// Internal filesystem seam for the merge-save durability boundary.
     ///
     /// The caller's state keeps its merge bases until the replacement succeeds, so Save
@@ -721,6 +741,18 @@ impl TaskStore {
             Err(StoreError::Missing { .. }) if local.was_saved() => None,
             loaded => Some(loaded?),
         };
+        self.merge_save_onto(loaded, local, filesystem, merged, &guard)
+    }
+
+    /// The rest of a merge-save, once the store is locked and `loaded` read under that lock.
+    fn merge_save_onto<F: AtomicFilesystem, T>(
+        &self,
+        loaded: Option<(DomainState, DiskVersion)>,
+        local: &mut DomainState,
+        filesystem: &F,
+        merged: impl FnOnce(&mut DomainState) -> T,
+        guard: &StoreLockGuard,
+    ) -> Result<T, StoreError> {
         let restore_token = match &loaded {
             Some((disk, _)) => disk.restore_token().unwrap_or_default().to_string(),
             None => self.restore_token()?,
@@ -748,7 +780,7 @@ impl TaskStore {
         let signature = self.save_unlocked_with(
             &mut durable,
             filesystem,
-            &guard,
+            guard,
             KnownDisk::Loaded(disk_version),
         )?;
         // Under the lock: the signature names exactly the document `local` now holds, and the
@@ -1313,6 +1345,7 @@ fn is_private_state_name(name: &str) -> bool {
         || name == crate::delivery::DELIVERY_FILE
         || name == crate::environments::PRIMARY_FILE
         || name == crate::environments::LINK_LOCK_FILE
+        || name == crate::environments::HUB_LOCK_FILE
         || crate::spool::is_private_state_name(name)
         || name.starts_with(&format!("{STATE_FILE}.v"))
         || name.starts_with(&format!(".{STATE_FILE}.tmp."))
@@ -1681,6 +1714,10 @@ pub enum StoreError {
     Missing {
         directory: PathBuf,
     },
+    /// The store is on another machine, which is out of reach. Says so in one line.
+    Away(String),
+    /// The store is on another machine, which did not take the changes, and why.
+    NotTaken(String),
 }
 
 impl std::fmt::Display for StoreError {
@@ -1701,6 +1738,7 @@ impl std::fmt::Display for StoreError {
                 "{STATE_FILE} is missing from {} but {BACKUP_FILE}, the copy before the last save, is there: copy {BACKUP_FILE} to {STATE_FILE} to recover it, or move {BACKUP_FILE} away to start an empty board",
                 directory.display()
             ),
+            StoreError::Away(reason) | StoreError::NotTaken(reason) => f.write_str(reason),
         }
     }
 }
@@ -1712,7 +1750,9 @@ impl std::error::Error for StoreError {
             StoreError::Json(e) => Some(e),
             StoreError::UnsupportedFormat { .. }
             | StoreError::Restored
-            | StoreError::Missing { .. } => None,
+            | StoreError::Missing { .. }
+            | StoreError::Away(_)
+            | StoreError::NotTaken(_) => None,
         }
     }
 }

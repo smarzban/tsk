@@ -1,3 +1,4 @@
+use crate::app::backend::{BoardBackend, BoardElsewhere};
 use crate::context::{build_snapshot, InvocationSnapshot, RawHostContext};
 use crate::domain::DomainState;
 use crate::store::{default_state_dir, TaskStore};
@@ -12,11 +13,16 @@ use std::path::{Path, PathBuf};
 /// aliases (`/tmp/repo` for a launch from `/private/tmp/repo`). Board open, the quick-capture
 /// popup, and the board's quick add all take their snapshot from here.
 pub fn load_snapshot(state: &DomainState) -> InvocationSnapshot {
-    let raw = RawHostContext::from_env();
-    let cwd = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let mut snapshot = build_snapshot(&raw, cwd);
+    let mut snapshot = launch_snapshot();
     crate::scope::adopt_stored_identity(&mut snapshot, state);
     snapshot
+}
+
+/// What this process was started from, as its environment and directory say.
+pub(in crate::app) fn launch_snapshot() -> InvocationSnapshot {
+    let raw = RawHostContext::from_env();
+    let cwd = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    build_snapshot(&raw, cwd)
 }
 
 /// Load store + snapshot into domain and board view-model (no TTY).
@@ -113,10 +119,39 @@ fn seed_notices_without_blocking_open(store: &TaskStore) {
 }
 
 pub(in crate::app) fn record_notice_dismissals_without_blocking_persist(
-    store: &TaskStore,
+    store: &dyn BoardBackend,
     domain: &DomainState,
 ) {
-    let _ = crate::delivery::record_dismissed_notices(store, domain.tasks());
+    // The board's own machine records what it saves for another one.
+    if let Some(store) = store.local_store() {
+        let _ = crate::delivery::record_dismissed_notices(store, domain.tasks());
+    }
+}
+
+/// The view-model of a board on another machine. Nothing is seeded, backed up or written: all
+/// that belongs to the machine with the store.
+pub(in crate::app) fn model_elsewhere(board: &BoardElsewhere, full_board_open: bool) -> BoardModel {
+    let BoardElsewhere {
+        backend,
+        domain,
+        read_only,
+    } = board;
+    let snapshot = backend.snapshot(domain);
+    let mut model = BoardModel::from_domain_for_snapshot(domain, &snapshot);
+    backend.adopt_settings(&mut model);
+    // How a board is laid out is this machine's own.
+    match crate::agents::ConfigDocument::read(backend.state_dir()).board_defaults() {
+        Ok(defaults) => model.set_layout_defaults(defaults),
+        Err(error) => model.set_message(error.to_string()),
+    }
+    model.set_store_trouble(read_only.clone());
+    if full_board_open {
+        model.offer_launch_card(domain, &snapshot);
+        let check = crate::update::UpdateCheck::new(backend.state_dir(), env!("CARGO_PKG_VERSION"));
+        model.set_update_notice(check.poll(crate::update::unix_now()).flatten());
+        model.set_update_check(Some(check));
+    }
+    model
 }
 
 /// Load store + context into a board view-model (no TTY).

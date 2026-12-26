@@ -68,7 +68,7 @@ Do not add `crates/*/tests/` directories (`tests/cli_discovery.rs` keeps root ta
 | Path | What |
 | --- | --- |
 | `src/main.rs`, `src/lib.rs` | `tsk` binary entry (enables background backups & release checks); facade re-exports |
-| `src/app/` | application orchestration split by concern: `bootstrap`, `cleanup/`, `dispatch_flow/`, `orchestrator`, `persistence`, `routing/`, `runtime`, `selection_drag`, `session` (board loop), `terminal` |
+| `src/app/` | application orchestration split by concern: `backend/` (where a session's board is), `bootstrap`, `cleanup/`, `dispatch_flow/`, `orchestrator`, `persistence`, `routing/`, `runtime`, `selection_drag`, `session` (board loop), `terminal` |
 | `src/board_pane.rs` | board pane lookup, and the installed plugin's launchers (`tsk --open-board`, `tsk --open-capture`) |
 | `src/open.rs` | the shell-free system opener for artifacts, behind the `Opener` seam in `SessionEnv` so tests never launch a browser |
 | `src/guides.rs`, `src/announcements.rs`, `src/announcements/catalog.toml` | seeded notice tasks (kept in root so only full board open seeds them, and `parity-pty-smoke.py` reads them directly) |
@@ -76,7 +76,7 @@ Do not add `crates/*/tests/` directories (`tests/cli_discovery.rs` keeps root ta
 | `crates/tsk-store/src/` | `store` (`tsk.json` format, migrations, trash), `fsperm`, `process`, `delivery`, `backup/`, `agents` (`config.toml` profiles), `environments` (`[env.<name>]` edits, `primary.json`), `spool` (a linked machine's `mirror.json` and `outbox.jsonl`), `update` (release check), `net` (shared HTTPS/PowerShell helpers), `worker_hub` |
 | `crates/tsk-transport/src/` | the link to tsk on another machine: `frame` (JSON lines), `message` (hello, requests), `connection` (both ways at once), `child`, `ssh` (the one command line) |
 | `crates/tsk-dispatch/src/` | `dispatch.rs` + `dispatch/` (host seam, `claim`, launch, `record`, launcher, naming, cleanup, `pr`, `review`, `rex`, `batch`, `released`, `reply`, `route`, `system/`, `exec/` for the machine an operation runs on), `git_base` |
-| `crates/tsk-cli/src/` | `cli/` (headless verbs, `context` for who runs one and where, `env/` for other machines with `env/relay/` for commands given on them, `parser`, `router`, `presenter/`), `setup.rs` + `setup/` (`tsk setup herdr`, `tsk setup rex`, `rex.lua`), `setup_agent/` (skill install for `tsk-cli` and `tsk-coordinator`) |
+| `crates/tsk-cli/src/` | `cli/` (headless verbs, `context` for who runs one and where, `env/` for other machines with `env/relay/` for commands given on them and `env/remote_board/` for the board shown on them, `parser`, `router`, `presenter/`), `setup.rs` + `setup/` (`tsk setup herdr`, `tsk setup rex`, `rex.lua`), `setup_agent/` (skill install for `tsk-cli` and `tsk-coordinator`) |
 | `crates/tsk-tui-ui/src/` | `ui/` (`input/`, `mouse`, `render/`, `edit` re-exporting `tsk_domain::wrap`, `markdown`, `tier`, `board/` with `model/`, `apply/`, `draw/`, cards, commands, selector), `capture`, `linked_branches` (branches of linked machines), `save_recovery` |
 | `scripts/open-board.sh`, `scripts/open-capture.sh`, `scripts/*.ps1` | Herdr launchers for a source checkout's `herdr plugin link .`; `tsk setup herdr` registers the native flags instead |
 | `scripts/release.py`, `.github/workflows/release.yml`, `packaging/` | native packaging |
@@ -393,6 +393,33 @@ migration or design work they imply. What the behaviour *is* lives in the docs
   or one that ends removes its successor's.
 - With `primary.json` or `TSK_ENDPOINT` present, no command opens a store on this machine
   (`relay::client::endpoint`). The copy of the board is worked on in memory only.
+- A board session reaches its tasks through `BoardBackend` (`src/app/backend/`). Whatever runs
+  something for a task takes `local_store()`, a `TaskStore`, so a board shown on another machine
+  cannot start it. Such a session has no terminal host, router or background work either.
+- Who asks for the board is settled by the way the request came, never by what it says:
+  `BoardSide` serves a linked machine, and `env serve` the user who logged in, only on a machine
+  without `primary.json`.
+- `env/remote_board/policy.rs` judges every change a linked machine sends against the store, under
+  the lock of the save that takes it (`TaskStore::make_and_save`), never on an earlier read. It
+  names every field of `Task`, so a new one has to be decided on there: nothing from there may
+  change a dispatch record, an environment, an artifact or the owner's words, nor write a task
+  whose agent launches by itself once the ones before it are done. An owner's reply stays with the
+  record it answers, and an undo entry is judged by every task it could bring back, whichever
+  of the entries above it turn out stale.
+- A project title, an archived project and a hidden name have no revision. They are taken only on
+  the store version they were made on (`Save.on`), which a retry keeps. It names the file, for a
+  change that was taken back, and their content, for two saves within one tick of the clock.
+- The version of a served board names its store and its settings (`config.toml`), and is read before
+  the document. Read after it, a save in between would never show there.
+- An open board stays with the machine it was opened on (`Master::Linked`), also when this one is
+  linked to another board: what was written for the first is none of the second's.
+- A board on another machine takes no change while its master is away, and never writes a
+  `tsk.json`. What it shows then is a copy (`mirror.json`, `board-copy.json`).
+- Paths of a board on another machine are text (`scope::with_projects_elsewhere`): the same path
+  on this disk is another directory. This machine's own project is found by its environment id.
+- How a link is doing is kept in memory only: the status row says it, and no store ever does.
+- One `tsk env hub` or `bridge` holds the links of a board (`env-hub.lock`). Two would take each
+  other's place on every machine.
 - Archive is a flag, never a move: archived tasks and projects stay in `tsk.json`.
 - A save drops a local task the disk no longer has only when it is unchanged here and was
   numbered there (`drop_tasks_trashed_elsewhere`): another process moved it to trash. Unsaved

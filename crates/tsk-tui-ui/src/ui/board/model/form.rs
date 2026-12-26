@@ -897,12 +897,18 @@ impl BoardModel {
     }
 
     pub fn set_agent_profiles(&mut self, profiles: &crate::agents::AgentProfiles) {
-        self.agent_names = profiles.names().map(str::to_string).collect();
+        let names: Vec<String> = profiles.names().map(str::to_string).collect();
+        self.set_agent_names(&names);
+    }
+
+    /// The agent profiles a task can be assigned to, by name.
+    pub fn set_agent_names(&mut self, names: &[String]) {
+        self.agent_names = names.to_vec();
         if let Some(form) = self.form.as_mut() {
             form.set_agent_names(&self.agent_names);
         }
         if let Some(right) = self.right_seat.as_mut() {
-            right.set_agent_profiles(profiles);
+            right.set_agent_names(names);
         }
     }
 

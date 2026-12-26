@@ -16,6 +16,7 @@ use ratatui_core::backend::Backend;
 use ratatui_core::layout::{Position, Rect};
 use ratatui_core::terminal::Terminal;
 
+use super::backend::{BoardBackend, LocalBoardBackend};
 use super::worker_hub::{WorkerHub, WorkerWaker};
 use super::{board_background_step, mouse_intent_target};
 use super::{
@@ -129,9 +130,9 @@ impl PaintedFrame {
     }
 }
 
-/// One board session: the store, its state, the view model, and the loop's own bookkeeping.
-pub(crate) struct BoardSession {
-    pub(crate) store: TaskStore,
+/// One board session: where its tasks are, its state, the view model, and the loop's own bookkeeping.
+pub(crate) struct BoardSession<S = LocalBoardBackend> {
+    pub(crate) store: S,
     pub(crate) domain: DomainState,
     pub(crate) model: BoardModel,
     quick_capture: bool,
@@ -163,9 +164,9 @@ pub(crate) struct BoardSession {
     pub(crate) redraws: u64,
 }
 
-impl BoardSession {
+impl<S: BoardBackend> BoardSession<S> {
     pub(crate) fn new(
-        store: TaskStore,
+        store: S,
         domain: DomainState,
         mut model: BoardModel,
         quick_capture: bool,
@@ -178,11 +179,20 @@ impl BoardSession {
         let hub = WorkerHub::new();
         env.waker = hub.waker();
         model.attach_worker_waker(hub.waker());
-        env.router = ExecutionRouter::linked(store.path());
-        model.attach_linked_branches(LinkedBranches::new(env.router.clone(), hub.waker()));
-        // `load_board` just read the store, so seed the watch from that snapshot: the first
-        // idle tick must not immediately re-merge what is already loaded.
-        let store_watch = StoreWatch::seeded(&store);
+        store.wake_through(hub.waker());
+        let store_watch = if let Some(store) = store.local_store() {
+            env.router = ExecutionRouter::linked(store.path());
+            model.attach_linked_branches(LinkedBranches::new(env.router.clone(), hub.waker()));
+            // `load_board` just read the store, so seed the watch from that snapshot: the first
+            // idle tick must not immediately re-merge what is already loaded.
+            StoreWatch::seeded(store)
+        } else {
+            // The terminal host here, and the machines this one is linked to, are none of the
+            // board's.
+            env.host_kind = HostKind::Standalone;
+            // A copy may have come since the board was opened.
+            StoreWatch::new()
+        };
         Self {
             store,
             domain,
@@ -213,6 +223,23 @@ impl BoardSession {
         self
     }
 
+    /// Have `intent` done as if a key or a click had asked for it.
+    #[cfg(test)]
+    pub(crate) fn dispatch(&mut self, route: BoardDispatchRoute, intent: BoardIntent) {
+        let quit = dispatch_board_intent_in(
+            &self.env,
+            &self.store,
+            &mut self.domain,
+            &mut self.model,
+            route,
+            intent,
+            &mut self.save_recovery,
+            self.quick_capture,
+        );
+        assert!(!quit.expect("dispatched"));
+        self.mark_dirty();
+    }
+
     fn mark_dirty(&mut self) {
         self.dirty = true;
         self.render_gen = self.render_gen.wrapping_add(1);
@@ -238,23 +265,40 @@ impl BoardSession {
         W: Write,
         E: BoardEvents,
     {
+        let elsewhere = self.store.local_store().is_none();
+        crate::scope::with_projects_elsewhere(elsewhere, || self.turn(terminal, input, events))
+    }
+
+    fn turn<B, W, E>(
+        &mut self,
+        terminal: &mut Terminal<B>,
+        input: &mut TerminalInputGuard<W>,
+        events: &mut E,
+    ) -> io::Result<Step>
+    where
+        B: Backend<Error = io::Error>,
+        W: Write,
+        E: BoardEvents,
+    {
         // Work off the event loop says when it lands; a turn with nothing landed paints nothing
         // for it, however much is still in flight.
         if !self.hub.drain().is_empty() {
             self.mark_dirty();
         }
         // Apply completed branch discovery and cleanup checks only on the board thread,
-        // before painting.
-        let host_kind = self.env.host_kind;
-        board_background_step(
-            &self.store,
-            &mut self.domain,
-            &mut self.model,
-            &mut self.save_recovery,
-            host_kind,
-            &mut self.env.dispatch_host(&self.store),
-            &mut |naming| drop(dispatch::spawn_agent_naming(host_kind, naming)),
-        )?;
+        // before painting. A board of another machine starts none of that work.
+        if let Some(store) = self.store.local_store() {
+            let host_kind = self.env.host_kind;
+            board_background_step(
+                store,
+                &mut self.domain,
+                &mut self.model,
+                &mut self.save_recovery,
+                host_kind,
+                &mut self.env.dispatch_host(store),
+                &mut |naming| drop(dispatch::spawn_agent_naming(host_kind, naming)),
+            )?;
+        }
         if self.model.quit_after_cleanup_due() {
             return Ok(Step::Quit);
         }

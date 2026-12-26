@@ -162,6 +162,39 @@ fn serve_answers_over_stdio_and_only_as_the_machine_it_is() {
     );
 }
 
+/// Whoever logs in to a linked machine finds no board there: it is on yet another one.
+#[test]
+fn a_machine_that_works_for_a_board_serves_none_of_its_own() {
+    let world = World::new();
+    let state = world.state("box");
+    std::fs::create_dir_all(&state).expect("state");
+    let mut command = world.command("box", TSK);
+    command.args(["env", "serve", "--stdio"]);
+    let id = |id: &str| EnvId::parse(id).expect("id");
+    let hello = Hello::new(id("laptop-11111111"), &[]);
+    let connection = connect_command(&mut command, &hello, None, RefuseAll, WAIT).expect("connect");
+    // Linked while the connection is open.
+    let primary = Primary::new(id("mac-22222222"), "mac".into(), "box".into());
+    let marked = tsk_tui::environments::set_primary(&state, &primary);
+    assert!(marked.expect("mark").is_ok());
+    let mut made = DomainState::new();
+    add(&mut made, "a second board", TaskScope::Global);
+    let changes = json!(made.changes());
+    for (method, params) in [
+        ("board-load", json!({})),
+        ("board-save", json!({ "changes": changes })),
+    ] {
+        match connection.call(method, params, WAIT) {
+            Err(CallError::Refused(refusal)) => {
+                assert_eq!(refusal.code, "other-primary", "{method}");
+                assert!(refusal.message.contains("mac"), "{}", refusal.message);
+            }
+            other => panic!("{method}: {other:?}"),
+        }
+        assert!(!state.join("tsk.json").exists(), "{method}");
+    }
+}
+
 #[test]
 fn usage_errors_change_nothing_and_exit_2() {
     let world = World::new();
@@ -350,7 +383,11 @@ exec cat <"$line-out" 3<&-
 
         /// Start on the board, without waiting for the end.
         pub(crate) fn start(&self, args: &[&str]) -> Child {
-            self.ready("board", args)
+            self.start_on("board", args)
+        }
+
+        pub(crate) fn start_on(&self, machine: &str, args: &[&str]) -> Child {
+            self.ready(machine, args)
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
                 .spawn()
@@ -1280,16 +1317,29 @@ done
         assert_eq!(world.primary("two"), None);
     }
 
-    #[test]
-    fn a_hub_holds_every_link_and_says_when_one_ends() {
+    /// Through every way a link comes and goes while `verb` runs, to the signal that ends it.
+    fn holds_every_link(verb: &str, signal: &str) {
         let world = World::with_ssh();
-        world.refused(&["env", "hub"], "unknown-environment");
-        for name in ["one", "two"] {
+        world.refused(&["env", verb], "unknown-environment");
+        // The server there says its process id, so the test can end it.
+        let link = |name: &str| {
             world.link(name);
-            // The server there says its process id, so the test can end it.
             world.on_login(name, "echo $$ >\"$HOME/pid\"\n");
-        }
-        let mut hub = world.start(&["env", "hub"]);
+        };
+        let server = |name: &str| {
+            let pid = std::fs::read_to_string(world.0.join(name).join("home/pid"));
+            pid.expect("pid").trim().to_string()
+        };
+        let kill = |signal: &str, pid: &str| {
+            let status = Command::new("/bin/kill")
+                .args([signal, pid])
+                .stderr(Stdio::null())
+                .status();
+            status.expect("kill").success()
+        };
+        link("one");
+        link("two");
+        let mut hub = world.start(&["env", verb]);
         // Read on a thread, so a hub that says nothing fails the test instead of holding it.
         let (send, lines) = std::sync::mpsc::channel();
         let stdout = BufReader::new(hub.stdout.take().expect("stdout"));
@@ -1298,30 +1348,65 @@ done
                 let _ = send.send(line);
             }
         });
-        let mut connected = [(); 2].map(|()| lines.recv_timeout(WAIT).expect("a line"));
+        let line = || lines.recv_timeout(WAIT).expect("a line");
+        let mut connected = [(); 2].map(|()| line());
         connected.sort();
         assert_eq!(connected, ["connected one", "connected two"]);
-        let signal = |name: &str, signal: &str| {
-            let pid = world.0.join(name).join("home/pid");
-            let pid = std::fs::read_to_string(pid).expect("pid");
-            let status = Command::new("kill").args([signal, pid.trim()]).status();
-            assert!(status.expect("kill").success(), "{name}");
-        };
-        signal("one", "-TERM");
-        let lost = lines.recv_timeout(WAIT).expect("a line");
+        world.refused(&["env", "hub"], "already-running");
+        world.refused(&["env", "bridge"], "already-running");
+
+        // One that ends is opened again, and the other one never notices.
+        let (first, other) = (server("one"), server("two"));
+        assert!(kill("-TERM", &first));
+        let lost = line();
         assert!(lost.starts_with("lost one: "), "{lost}");
-        let more = lines.recv_timeout(Duration::from_millis(300));
+        assert_eq!(line(), "connected one");
+        assert_ne!(server("one"), first);
+        assert_eq!(server("two"), other);
+
+        // While it cannot be reached it says so once.
+        let off = world.0.join("one-is-off");
+        std::fs::write(&off, "").expect("off");
+        assert!(kill("-TERM", &server("one")));
+        assert!(line().starts_with("lost one: "));
+        let lost = line();
+        assert!(lost.contains("Could not resolve"), "{lost}");
+        let more = lines.recv_timeout(Duration::from_millis(2500));
         assert_eq!(more, Err(std::sync::mpsc::RecvTimeoutError::Timeout));
-        assert_eq!(hub.try_wait().expect("running"), None);
-        signal("two", "-0");
-        signal("two", "-TERM");
-        let lost = lines.recv_timeout(WAIT).expect("a line");
-        assert!(lost.starts_with("lost two: "), "{lost}");
-        assert_eq!(hub.wait().expect("end").code(), Some(1));
+        std::fs::remove_file(&off).expect("on");
+        assert_eq!(line(), "connected one");
+
+        // A machine linked meanwhile is held too.
+        link("three");
+        assert_eq!(line(), "connected three");
+
+        let endpoints = ["one", "two", "three"].map(|name| world.state(name).join("relay.sock"));
+        endpoints.iter().for_each(|endpoint| appears(endpoint));
+        let servers = ["one", "two", "three"].map(server);
+        assert!(kill(signal, &hub.id().to_string()));
+        assert_eq!(hub.wait().expect("end").code(), Some(0));
         let mut stderr = String::new();
         let mut pipe = hub.stderr.take().expect("stderr");
         pipe.read_to_string(&mut stderr).expect("stderr");
-        assert_eq!(stderr, "tsk env: unreachable: every link ended\n");
+        assert_eq!(stderr, "");
+        let asked = std::time::Instant::now();
+        let left = || {
+            servers.iter().any(|pid| kill("-0", pid)) || endpoints.iter().any(|path| path.exists())
+        };
+        while left() {
+            assert!(asked.elapsed() < WAIT, "a server or its way in is left");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn a_hub_holds_every_link_until_it_is_stopped() {
+        holds_every_link("hub", "-TERM");
+    }
+
+    #[test]
+    fn a_bridge_holds_every_link_until_it_is_stopped() {
+        holds_every_link("bridge", "-INT");
     }
 
     /// The board's own files say nothing new until a machine is linked.
