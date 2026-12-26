@@ -2,6 +2,8 @@
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
+use crate::domain::{DomainState, TaskScope};
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResolvedBase {
     pub reference: String,
@@ -12,38 +14,38 @@ pub struct ResolvedBase {
     pub warning: Option<String>,
 }
 
-/// A task base names a branch in the task's own repository, so a desk task has none. `fresh`
-/// lets CLI validation refresh an explicitly named remote branch first.
-pub fn validate_task_base(
-    scope: &crate::domain::TaskScope,
-    base: &str,
-    fresh: bool,
-) -> Result<(), String> {
-    let crate::domain::TaskScope::Project { path } = scope else {
+/// The repository on this machine that a task in `scope` runs in. A desk task has none, nor has a
+/// project without a checkout here.
+pub fn repository_here<'a>(
+    state: &'a DomainState,
+    scope: &'a TaskScope,
+) -> Result<&'a Path, String> {
+    if *scope == TaskScope::Global {
         return Err("base requires a project task".into());
-    };
-    if crate::scope::is_remote_project_key(path) {
-        return Err(
-            "the project is only on another machine, so its branches are not known here".into(),
-        );
     }
-    if fresh {
-        validate_branch_fresh(Path::new(path), base)
-    } else {
-        validate_branch(Path::new(path), base)
-    }
+    state
+        .checkout_for(scope, None)
+        .map(Path::new)
+        .ok_or_else(|| {
+            "the project is only on another machine, so its branches are not known here".into()
+        })
 }
 
-/// Refresh the remote a task base names, as `validate_task_base(.., true)` does first, and
-/// nothing else. The CLI runs this before taking the store's lock, because a fetch is
-/// network I/O, then validates under the lock without fetching. A failed fetch is not a
-/// refusal: validation reads whatever refs are on disk.
-pub fn refresh_task_base(scope: &crate::domain::TaskScope, base: &str) {
-    if let crate::domain::TaskScope::Project { path } = scope {
-        if crate::scope::is_remote_project_key(path) {
-            return;
-        }
-        let _ = refresh_explicit_remote(Path::new(path), base);
+/// A task base names a branch in the task's own repository. Only what is on disk counts.
+pub fn validate_task_base(
+    state: &DomainState,
+    scope: &TaskScope,
+    base: &str,
+) -> Result<(), String> {
+    validate_branch(repository_here(state, scope)?, base)
+}
+
+/// Refresh the remote a task base names, and nothing else. The CLI runs this before taking the
+/// store's lock, because a fetch is network I/O, then validates under the lock without fetching.
+/// A failed fetch is not a refusal: validation reads whatever refs are on disk.
+pub fn refresh_task_base(state: &DomainState, scope: &TaskScope, base: &str) {
+    if let Ok(project) = repository_here(state, scope) {
+        let _ = refresh_explicit_remote(project, base);
     }
 }
 

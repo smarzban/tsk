@@ -176,6 +176,7 @@ fn check(
         base,
         due,
         after,
+        after_ids,
         scope,
         status,
         block,
@@ -203,6 +204,10 @@ fn check(
     }
     if stored.and_then(|stored| stored.dispatch.as_ref()) != dispatch.as_ref() {
         return only_here("a dispatch record");
+    }
+    // Nothing there names one by id yet, and what a task waits on decides when its agent starts.
+    if stored.map_or(&[][..], |stored| &stored.after_ids) != after_ids.as_slice() {
+        return only_here("a prerequisite named by id");
     }
     if stored.is_some_and(|stored| stored.created_at != *created_at) {
         return only_here("when a task was made");
@@ -452,7 +457,14 @@ fn tells_the_truth(board: &DomainState, entry: &UndoEntry) -> bool {
         | UndoEntry::Status { id, previous, .. } => was(id, &|task| task.status == *previous),
         UndoEntry::Steps { id, previous, .. } => was(id, &|task| task.steps == *previous),
         UndoEntry::Archive { id, previous, .. } => was(id, &|task| task.archived == *previous),
-        UndoEntry::SetAfter { id, previous, .. } => was(id, &|task| task.after == *previous),
+        UndoEntry::SetAfter {
+            id,
+            previous,
+            previous_ids,
+            ..
+        } => was(id, &|task| {
+            task.after == *previous && task.after_ids == *previous_ids
+        }),
         UndoEntry::SetOn { id, previous, .. } => was(id, &|task| {
             let record = task.block.as_ref();
             record.is_some_and(|record| record.on == *previous)
@@ -544,7 +556,14 @@ fn put_back(task: &mut Task, leaf: &UndoEntry) {
             task.assignee.clone_from(previous);
             task.assignee_kind = *previous_kind;
         }
-        UndoEntry::SetAfter { previous, .. } => task.after.clone_from(previous),
+        UndoEntry::SetAfter {
+            previous,
+            previous_ids,
+            ..
+        } => {
+            task.after.clone_from(previous);
+            task.after_ids.clone_from(previous_ids);
+        }
         UndoEntry::SetEnv { previous, .. } => task.env.clone_from(previous),
         UndoEntry::SoftDelete { .. } => task.soft_deleted = false,
         UndoEntry::Archive { previous, .. } => task.archived = *previous,
@@ -567,7 +586,7 @@ const ARMED_REFUSAL: &str =
 /// `env`.
 fn is_armed_elsewhere(board: &DomainState, task: &Task, env: &EnvId) -> bool {
     task.status == HumanStatus::Ready
-        && !task.after.is_empty()
+        && !(task.after.is_empty() && task.after_ids.is_empty())
         && task.agent_assignee().is_some()
         && task.dispatch.is_none()
         && !matches!(board.resolve_target_env(task), TargetEnv::Remote(on) if on == *env)
@@ -578,8 +597,9 @@ fn is_armed_elsewhere(board: &DomainState, task: &Task, env: &EnvId) -> bool {
 fn same_launch_inputs(stored: &Task, task: &Task) -> bool {
     (!stored.archived || task.archived)
         && (!stored.soft_deleted || task.soft_deleted)
-        && (stored.status, &stored.after, &stored.assignee, &stored.base)
-            == (task.status, &task.after, &task.assignee, &task.base)
+        && (stored.status, &stored.after, &stored.after_ids)
+            == (task.status, &task.after, &task.after_ids)
+        && (&stored.assignee, &stored.base) == (&task.assignee, &task.base)
         && (&stored.title, &stored.notes, &stored.steps, &stored.scope)
             == (&task.title, &task.notes, &task.steps, &task.scope)
         && (

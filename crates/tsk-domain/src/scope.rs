@@ -4,6 +4,8 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
+use uuid::Uuid;
+
 use crate::context::InvocationSnapshot;
 use crate::domain::{
     is_absolute_somewhere, is_windows_absolute, DomainState, EnvId, Task, TaskScope,
@@ -11,6 +13,26 @@ use crate::domain::{
 
 /// What a remote project key starts with.
 const REMOTE_KEY_SCHEME: &str = "tsk-env://";
+/// What a neutral project key starts with.
+const NEUTRAL_KEY_SCHEME: &str = "tsk-proj://";
+
+/// Whether a project key is a path on the board's own machine, the only kind its disk can be asked
+/// about. The others are text: [remote](is_remote_project_key) and
+/// [neutral](neutral_project_key) keys.
+pub fn is_local_project_path(key: &str) -> bool {
+    !is_remote_project_key(key) && !is_neutral_project_key(key)
+}
+
+/// The key of a project that belongs to no one machine (`tsk-proj://<uuid>`). Where it is on each
+/// machine, the board's own included, is in its record alone.
+pub fn neutral_project_key(id: Uuid) -> String {
+    format!("{NEUTRAL_KEY_SCHEME}{}", id.hyphenated())
+}
+
+/// Whether a project key is a [neutral](neutral_project_key) one, well formed or not.
+pub fn is_neutral_project_key(key: &str) -> bool {
+    key.starts_with(NEUTRAL_KEY_SCHEME)
+}
 
 /// Whether a project key names a directory on another machine
 /// (`tsk-env://<env-id>/<remote path>`). Such a key is compared as text only: this machine's
@@ -56,10 +78,10 @@ pub fn parse_remote_project_key(key: &str) -> Option<(EnvId, &str)> {
     Some((EnvId::parse(env).ok()?, path))
 }
 
-/// Whether two project keys are the same text, for a pair with a remote key in it: `None` when
-/// both are local paths. Case counts on every host, since only the remote machine knows better.
-fn remote_keys_equal(a: &str, b: &str) -> Option<bool> {
-    (is_remote_project_key(a) || is_remote_project_key(b))
+/// Whether two project keys are the same text, for a pair that is not two local paths: `None` when
+/// it is. Case counts on every host, since only the remote machine knows better.
+fn keys_equal_as_text(a: &str, b: &str) -> Option<bool> {
+    (!is_local_project_path(a) || !is_local_project_path(b))
         .then(|| a.trim_end_matches('/') == b.trim_end_matches('/'))
 }
 
@@ -69,11 +91,11 @@ fn remote_keys_equal(a: &str, b: &str) -> Option<bool> {
 /// sides exist on disk they are compared canonically, so the same repository reached
 /// as `/tmp/repo` and `/private/tmp/repo` (macOS) still matches. A missing or
 /// nonexistent side falls back to platform lexical equality (case-insensitive on Windows),
-/// so a stored path whose directory has not been created yet stays addressable. A remote key
-/// ([`is_remote_project_key`]) equals only itself, with no disk lookup.
+/// so a stored path whose directory has not been created yet stays addressable. A key that is no
+/// path here ([`is_local_project_path`]) equals only itself, with no disk lookup.
 pub fn paths_equivalent(a: &str, b: &str) -> bool {
     count_comparison();
-    if let Some(equal) = remote_keys_equal(a, b) {
+    if let Some(equal) = keys_equal_as_text(a, b) {
         return equal;
     }
     if lexical_path_eq(trim(a), trim(b)) {
@@ -172,7 +194,7 @@ impl PathIdentityCache {
     /// grouping many of them without comparing each pair. Only good within this cache, and never
     /// a path to show or to store.
     pub fn identity_key(&self, path: &str) -> String {
-        if is_remote_project_key(path) {
+        if !is_local_project_path(path) {
             return path_text(path);
         }
         match self.canonical_path(path) {
@@ -183,7 +205,7 @@ impl PathIdentityCache {
 
     pub fn equivalent(&self, a: &str, b: &str) -> bool {
         count_comparison();
-        if let Some(equal) = remote_keys_equal(a, b) {
+        if let Some(equal) = keys_equal_as_text(a, b) {
             return equal;
         }
         if lexical_path_eq(trim(a), trim(b)) {
@@ -230,7 +252,7 @@ impl<'a> ProjectKeys<'a> {
         let mut index = Self::default();
         for key in keys {
             index.texts.entry(path_text(key)).or_insert(key);
-            if !is_remote_project_key(key) {
+            if is_local_project_path(key) {
                 index.local.push(key);
             }
         }
@@ -242,7 +264,7 @@ impl<'a> ProjectKeys<'a> {
         if let Some(key) = self.texts.get(&path_text(path)) {
             return Some(key);
         }
-        if self.local.is_empty() || is_remote_project_key(path) {
+        if self.local.is_empty() || !is_local_project_path(path) {
             return None;
         }
         let directories = self.directories.get_or_init(|| {
@@ -266,7 +288,7 @@ impl<'a> ProjectKeys<'a> {
 
 /// A project key as text, the same for every spelling that is equal without asking the disk.
 fn path_text(path: &str) -> String {
-    if is_remote_project_key(path) {
+    if !is_local_project_path(path) {
         path.trim_end_matches('/').to_string()
     } else {
         fold_case(trim(path))
@@ -457,7 +479,7 @@ fn trim_on(path: &str, windows: bool) -> &str {
 /// this system for local paths. A remote key never goes through those: a `\` that ends a name
 /// on a Unix machine is part of the name.
 fn same_spelling_on(a: &str, b: &str, windows: bool) -> bool {
-    remote_keys_equal(a, b).unwrap_or_else(|| trim_on(a, windows) == trim_on(b, windows))
+    keys_equal_as_text(a, b).unwrap_or_else(|| trim_on(a, windows) == trim_on(b, windows))
 }
 
 #[cfg(all(test, unix))]
@@ -497,6 +519,93 @@ mod tests {
             assert_eq!(disk_lookups(), before);
         });
         assert!(paths_equivalent(&real, &alias), "back to this machine");
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_neutral_key_is_text_and_names_only_a_project_the_board_has() {
+        let key = neutral_project_key(Uuid::from_u128(7));
+        assert_eq!(key, "tsk-proj://00000000-0000-0000-0000-000000000007");
+        assert!(!is_local_project_path(&key) && !is_remote_project_key(&key));
+        assert!(is_local_project_path("/w/app"));
+        let mut domain = DomainState::new();
+        let before = disk_lookups();
+        assert!(paths_equivalent(&key, &format!("{key}/")));
+        assert!(!paths_equivalent(&key, "/w/app"));
+        let cache = PathIdentityCache::default();
+        assert!(!cache.equivalent(&key, "/w/app"));
+        assert_eq!(cache.identity_key(&key), key);
+        let unknown = Err(ProjectResolveError::Unknown);
+        assert_eq!(resolve_project_path(&key, &domain, None), unknown);
+        let known = domain.add_neutral_project("App").expect("project");
+        for token in [known.as_str(), "app"] {
+            let found = resolve_project_path(token, &domain, None);
+            assert_eq!(found.as_ref(), Ok(&known), "{token}");
+        }
+        assert_eq!(disk_lookups(), before);
+    }
+
+    /// Its key is no path, so the directory of its checkout has to lead back to it, or work there
+    /// would start a second project.
+    #[test]
+    fn the_directory_of_a_checkout_is_its_project() {
+        let root = std::env::temp_dir().join(format!(
+            "tsk-checkout-project-{}-{}",
+            std::process::id(),
+            TEMP_SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let (checkout, alias, own) = (root.join("app"), root.join("alias"), root.join("own"));
+        fs::create_dir_all(&checkout).expect("checkout");
+        fs::create_dir_all(&own).expect("own");
+        symlink(&checkout, &alias).expect("alias");
+        let text = |path: &Path| path.to_string_lossy().into_owned();
+        let (checkout, alias, own) = (text(&checkout), text(&alias), text(&own));
+        let mut domain = DomainState::new();
+        let key = domain.add_neutral_project("Shared").expect("project");
+        let snapshot = |at: &str| InvocationSnapshot {
+            default_scope: TaskScope::Project { path: at.into() },
+            this_repo: Some(at.into()),
+            title_prefill: None,
+            provenance: crate::domain::ProvenanceOrigin::Capture,
+        };
+        let from = |domain: &DomainState, at: &str| {
+            let mut snapshot = snapshot(at);
+            adopt_stored_identity(&mut snapshot, domain);
+            snapshot.default_scope
+        };
+        let in_project = |path: &str| TaskScope::Project { path: path.into() };
+        assert_eq!(from(&domain, &checkout), in_project(&checkout), "not yet");
+
+        assert_eq!(domain.add_checkout(&key, None, &checkout), Ok(true));
+        for spelling in [&checkout, &alias, &format!("{checkout}/")] {
+            let found = resolve_project_path(spelling, &domain, Some(&snapshot(spelling)));
+            assert_eq!(found.as_ref(), Ok(&key), "{spelling}");
+            let read = resolve_permissive_project_path(spelling, &domain, None);
+            assert_eq!(read.as_ref(), Ok(&key), "{spelling}");
+            assert_eq!(from(&domain, spelling), in_project(&key));
+            let mut scope = in_project(spelling);
+            adopt_checkout(&mut scope, &domain);
+            assert_eq!(scope, in_project(&key));
+        }
+        let by_folder = resolve_project_path("app", &domain, Some(&snapshot(&checkout)));
+        assert_eq!(by_folder.as_ref(), Ok(&key));
+
+        // Any other directory, one that names a project of its own, and one of another machine
+        // stay what they are.
+        assert_eq!(resolve_project_path(&own, &domain, None), Ok(own.clone()));
+        with_projects_elsewhere(true, || {
+            let found = resolve_project_path(&checkout, &domain, None);
+            assert_eq!(found, Err(ProjectResolveError::Unknown));
+            let read = resolve_permissive_project_path(&checkout, &domain, None);
+            assert_eq!(read.as_ref(), Ok(&checkout));
+        });
+        let origin = crate::domain::ProvenanceOrigin::Manual;
+        let created = domain.create("t", None, in_project(&checkout), origin, None);
+        created.expect("a task from before the checkout");
+        let found = resolve_project_path(&checkout, &domain, None);
+        assert_eq!(found.as_ref(), Ok(&checkout));
+        let read = resolve_permissive_project_path(&alias, &domain, None);
+        assert_eq!(read.as_ref(), Ok(&alias));
         let _ = fs::remove_dir_all(root);
     }
 
@@ -905,9 +1014,10 @@ pub fn resolve_flag_scope(
 /// A project title matches first, ignoring case: titles are deliberate and unique.
 /// Bare tokens must otherwise have one ASCII-case-insensitive basename match. Path tokens must be
 /// absolute existing directories; `~/…` expands through `HOME`. An equivalent stored path
-/// wins over a new spelling so capture never rewrites an existing project identity. A remote key
-/// resolves only to itself, and only when the board already has that project. So does a path of
-/// a board whose projects are on another machine.
+/// wins over a new spelling so capture never rewrites an existing project identity, and the
+/// directory of a project's checkout is that project. A remote or
+/// neutral key resolves only to itself, and only when the board already has that project. So does
+/// a path of a board whose projects are on another machine.
 pub fn resolve_project_path(
     token: &str,
     domain: &DomainState,
@@ -917,7 +1027,7 @@ pub fn resolve_project_path(
         return resolved;
     }
     let candidates = project_candidates(domain, snapshot);
-    if is_remote_project_key(token) {
+    if !is_local_project_path(token) {
         return candidates
             .preferred_equivalent(token)
             .ok_or(ProjectResolveError::Unknown);
@@ -980,10 +1090,38 @@ fn ambiguous_labels(domain: &DomainState, paths: Vec<String>) -> Vec<String> {
 /// alias never starts a second project; `None` when no stored project is equivalent.
 pub fn stored_spelling(domain: &DomainState, path: &str) -> Option<String> {
     ProjectCandidates {
+        domain,
         stored: stored_project_paths(domain),
         invocation: BTreeSet::new(),
     }
     .preferred_equivalent(path)
+}
+
+/// The project that has a checkout at `path` on this machine without being named by that path, as
+/// a [neutral](neutral_project_key) one is. `None` for a board whose projects are on another
+/// machine: its paths are not of this disk.
+fn project_with_checkout(domain: &DomainState, path: &str) -> Option<String> {
+    if projects_elsewhere() || !is_local_project_path(path) {
+        return None;
+    }
+    domain.project_checked_out(None, path)
+}
+
+/// Rewrite a scope that is only read by, so the directory of a checkout means its project. Any
+/// other path stays as it is spelled.
+pub fn adopt_checkout(scope: &mut TaskScope, domain: &DomainState) {
+    if let TaskScope::Project { path } = scope {
+        if let Some(project) = checkout_of_no_other(domain, path) {
+            *path = project;
+        }
+    }
+}
+
+/// [`project_with_checkout`], unless `path` names a project of its own.
+fn checkout_of_no_other(domain: &DomainState, path: &str) -> Option<String> {
+    let project = project_with_checkout(domain, path)?;
+    let own = stored_project_paths(domain);
+    (!archived_path_contains(&own, path)).then_some(project)
 }
 
 /// Rewrite an invocation's default destination to the stored project it aliases.
@@ -1002,7 +1140,8 @@ pub fn adopt_stored_identity(snapshot: &mut InvocationSnapshot, domain: &DomainS
 
 /// Resolve with the pre-T82 permissive rules used by read and project archive verbs.
 /// Slash paths and bare names matching no project stay literal, so legacy relative
-/// scopes and removed directories stay addressable. A bare name matching two or more
+/// scopes and removed directories stay addressable, and only a checkout's directory reads as its
+/// project. A bare name matching two or more
 /// distinct projects refuses like `add` does, rather than silently matching nothing.
 pub fn resolve_permissive_project_path(
     token: &str,
@@ -1013,7 +1152,7 @@ pub fn resolve_permissive_project_path(
         return resolved;
     }
     if has_path_separator(token) {
-        return Ok(token.to_string());
+        return Ok(checkout_of_no_other(domain, token).unwrap_or_else(|| token.to_string()));
     }
     let stored = stored_project_paths(domain);
     // A legacy bare scope (`atlas`) is addressable only by its own spelling, so an exact
@@ -1056,31 +1195,37 @@ pub fn resolve_permissive_project_path(
     }
 }
 
-struct ProjectCandidates {
+struct ProjectCandidates<'a> {
+    domain: &'a DomainState,
     stored: BTreeSet<String>,
     invocation: BTreeSet<String>,
 }
 
-impl ProjectCandidates {
+impl ProjectCandidates<'_> {
     fn preferred_equivalent(&self, path: &str) -> Option<String> {
-        // Existing persisted identity wins over transient invocation spellings. Within each
-        // source, honor an exact spelling before considering canonical aliases.
-        for candidates in [&self.stored, &self.invocation] {
-            if is_remote_project_key(path) && candidates.contains(path) {
-                return Some(path.to_string());
-            }
-            if let Some(exact) = candidates
-                .iter()
-                .find(|candidate| same_spelling_on(candidate, path, cfg!(windows)))
-            {
-                return Some(exact.clone());
-            }
-            if let Some(equivalent) = candidates
-                .iter()
-                .find(|candidate| paths_equivalent(candidate, path))
-            {
-                return Some(equivalent.clone());
-            }
+        // Existing persisted identity wins over transient invocation spellings, a project named by
+        // the path over one with a checkout there. Within each source, honor an exact spelling
+        // before considering canonical aliases.
+        Self::equivalent_in(&self.stored, path)
+            .or_else(|| project_with_checkout(self.domain, path))
+            .or_else(|| Self::equivalent_in(&self.invocation, path))
+    }
+
+    fn equivalent_in(candidates: &BTreeSet<String>, path: &str) -> Option<String> {
+        if !is_local_project_path(path) && candidates.contains(path) {
+            return Some(path.to_string());
+        }
+        if let Some(exact) = candidates
+            .iter()
+            .find(|candidate| same_spelling_on(candidate, path, cfg!(windows)))
+        {
+            return Some(exact.clone());
+        }
+        if let Some(equivalent) = candidates
+            .iter()
+            .find(|candidate| paths_equivalent(candidate, path))
+        {
+            return Some(equivalent.clone());
         }
         None
     }
@@ -1101,10 +1246,10 @@ impl ProjectCandidates {
     }
 }
 
-fn project_candidates(
-    domain: &DomainState,
+fn project_candidates<'a>(
+    domain: &'a DomainState,
     snapshot: Option<&InvocationSnapshot>,
-) -> ProjectCandidates {
+) -> ProjectCandidates<'a> {
     let stored = stored_project_paths(domain);
     let mut invocation = BTreeSet::new();
     if let Some(snapshot) = snapshot {
@@ -1115,7 +1260,11 @@ fn project_candidates(
             invocation.insert(this_repo.to_string_lossy().into_owned());
         }
     }
-    ProjectCandidates { stored, invocation }
+    ProjectCandidates {
+        domain,
+        stored,
+        invocation,
+    }
 }
 
 fn stored_project_paths(domain: &DomainState) -> BTreeSet<String> {
@@ -1633,7 +1782,9 @@ mod remote_key_tests {
         assert!(same_spelling_on(r"D:\srv\api", r"D:\srv\api\", true));
         assert!(!same_spelling_on("/srv/api", r"/srv/api\", false));
 
+        let domain = DomainState::new();
         let candidates = |stored: &[&String]| ProjectCandidates {
+            domain: &domain,
             stored: stored.iter().map(|key| key.to_string()).collect(),
             invocation: BTreeSet::new(),
         };

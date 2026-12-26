@@ -291,3 +291,40 @@ fn a_done_starts_ready_tasks_it_released_across_projects() {
     let output = temp.run(&["status", &format!("T{first}"), "done"]);
     assert_eq!(output.stdout, format!("status T{first} done first\n"));
 }
+
+/// A task made elsewhere may wait on one this board has not numbered. Nothing starts it, and what
+/// it waits on has a name.
+#[test]
+fn a_start_is_refused_while_only_a_prerequisite_named_by_id_is_pending() {
+    let temp = Temp::new("pending");
+    let number = temp.add("waits", None);
+    let other = temp.add("free", None);
+    let store = TaskStore::new(temp.state());
+    let mut state = store.load().expect("load");
+    let id = state.task_by_number(number).expect("task").id;
+    let pending = uuid::Uuid::parse_str("a3f20000-0000-4000-8000-000000000001").expect("uuid");
+    state.add_after_id(id, pending).expect("link");
+    store.reload_merge_save(&mut state).expect("save");
+    // The tasks' own ids are random, and may start like this one.
+    let handle = tsk_tui::domain::local_handle(pending, state.tasks().iter().map(|task| task.id));
+
+    let (task, other) = (format!("T{number}"), format!("T{other}"));
+    for args in [
+        &["status", &task, "started"][..],
+        &["status", &task, &other, "started"],
+    ] {
+        let output = temp.run(args);
+        assert_eq!(output.code, 1, "{args:?}");
+        assert!(
+            output.stderr.contains(&format!(
+                "after-not-done: {task} runs after {handle} (pending); --force starts it anyway"
+            )),
+            "{}",
+            output.stderr
+        );
+        assert_eq!(temp.status(number), HumanStatus::Open);
+    }
+    let output = temp.run(&["status", &task, "started", "--force"]);
+    assert_eq!(output.code, 0, "{}", output.stderr);
+    assert_eq!(temp.status(number), HumanStatus::Started);
+}

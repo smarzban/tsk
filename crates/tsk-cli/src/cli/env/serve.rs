@@ -23,7 +23,7 @@ use crate::dispatch::exec::{self, is_under, ExecServer, ServedMachine};
 use crate::dispatch::{spawn_agent_naming_process, SystemDispatchHost};
 use crate::domain::{AgentHost, DomainState, EnvId, TaskScope};
 use crate::environments::read_primary;
-use crate::scope::is_remote_project_key;
+use crate::scope::is_local_project_path;
 use crate::spool::{
     mark_primary, read_spool, set_mirror, unmark_primary, Marked, Mirror, Unmarked,
 };
@@ -259,7 +259,7 @@ impl Server {
         let mut tasks: BTreeMap<PathBuf, usize> = BTreeMap::new();
         for task in live_tasks(&state) {
             if let TaskScope::Project { path } = &task.scope {
-                if !is_remote_project_key(path) {
+                if is_local_project_path(path) {
                     *tasks.entry(PathBuf::from(path)).or_default() += 1;
                 }
             }
@@ -276,7 +276,10 @@ impl Server {
                 Some(RemoteProject {
                     // A path that is not text cannot be named on the board.
                     path: path.to_str()?.to_string(),
-                    remotes: repos::remotes(&path).into_iter().collect(),
+                    remotes: repos::origin(&path)
+                        .map(|origin| origin.to_string())
+                        .into_iter()
+                        .collect(),
                     tasks: tasks.get(&path).copied().unwrap_or_default(),
                     allowed: is_under(&path, &roots),
                 })

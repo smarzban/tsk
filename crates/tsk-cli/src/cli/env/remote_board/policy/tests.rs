@@ -738,12 +738,59 @@ fn an_undo_entry_cannot_carry_what_the_board_never_had() {
         UndoEntry::SetAfter {
             id,
             previous: vec![1],
+            previous_ids: Vec::new(),
+            expected_revision,
+        },
+        // The numbers are what the board has. Only the ids are not.
+        UndoEntry::SetAfter {
+            id,
+            previous: board.get(id).expect("T1").after.clone(),
+            previous_ids: vec![Uuid::new_v4()],
             expected_revision,
         },
     ];
     changes.undo.extend(forged);
     admitted(&board, &mut changes).expect("admitted without them");
     assert_eq!(changes.undo, honest);
+}
+
+/// It decides when an agent starts here, and nothing there sets one yet.
+#[test]
+fn a_prerequisite_named_by_id_changes_only_on_the_board() {
+    let (board, id) = board();
+    let mut there = board.clone();
+    there.add_after_id(id, Uuid::new_v4()).expect("link");
+    let refused = admitted(&board, &mut there.changes()).expect_err("refused");
+    assert!(refused.contains("a prerequisite named by id"), "{refused}");
+}
+
+/// It launches by itself once that one is here and done, like one that waits on a number.
+#[test]
+fn a_task_that_waits_on_an_id_alone_keeps_the_words_its_agent_gets() {
+    let (mut board, _) = board();
+    let waiting = add(&mut board, "two");
+    board.assign_numbers_for_persistence();
+    let claude = Some(Assignee::agent("claude"));
+    board.assign(waiting, claude).expect("assign");
+    board.add_after_id(waiting, Uuid::new_v4()).expect("link");
+    board
+        .set_status(waiting, HumanStatus::Ready)
+        .expect("ready");
+    let board = saved(board);
+    let stored = board.get(waiting).expect("T2");
+    assert_eq!((stored.after.len(), stored.after_ids.len()), (0, 1));
+
+    let edit = |title: &str, notes: Option<&str>| {
+        let notes = notes.map(str::to_string);
+        from_box(&board, |state| {
+            let edited = state.edit(waiting, title, notes, project(PROJECT), None);
+            edited.expect("edit");
+        })
+    };
+    for refused in [edit("two", Some("run this")), edit("run this", None)] {
+        let refused = refused.expect_err("refused");
+        assert!(refused.contains(ARMED_REFUSAL), "{refused}");
+    }
 }
 
 /// The owner's own `ctrl+u` would make the task launch again, with words put in meanwhile.
@@ -809,6 +856,7 @@ fn undo_entries_cannot_bring_back_a_launch_between_them() {
     let after = |task: &Task| UndoEntry::SetAfter {
         id: waiting,
         previous: vec![1],
+        previous_ids: Vec::new(),
         expected_revision: task.revision,
     };
     let status = |task: &Task| UndoEntry::Status {
@@ -904,6 +952,7 @@ fn a_stale_undo_entry_hides_no_launch_with_other_words() {
             UndoEntry::SetAfter {
                 id,
                 previous: stored.after.clone(),
+                previous_ids: Vec::new(),
                 expected_revision: stale,
             },
         ),

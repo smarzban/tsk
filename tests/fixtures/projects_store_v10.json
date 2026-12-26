@@ -1,0 +1,21 @@
+{
+  "format_version": 10,
+  "next_task_number": 3,
+  "next_notice_number": 1,
+  "tasks": [
+    {"id":"11111111-1111-4111-8111-111111111111","number":1,"revision":"22222222-2222-4222-8222-222222222222","title":"Pinned shared task","notes":null,"status":"open","scope":{"project":{"path":"tsk-proj://66666666-6666-4666-8666-666666666666"}},"provenance":"manual","history":[{"kind":"created","at":[1700000000,123456700],"by":"you"}],"soft_deleted":false,"created_at":[1700000000,123456700],"updated_at":[1700000000,123456700]},
+    {"id":"33333333-3333-4333-8333-333333333333","number":2,"revision":"44444444-4444-4444-8444-444444444444","title":"Pinned waiting task","notes":null,"after":[1],"after_ids":["55555555-5555-4555-8555-555555555555"],"status":"ready","scope":{"project":{"path":"/tmp/example-project"}},"provenance":"manual","history":[{"kind":"created","at":[1700000000,123456700],"by":"you"},{"kind":"edited","at":[1700000100,123456800],"by":"you","detail":{"fields":["after"]}}],"soft_deleted":false,"created_at":[1700000000,123456700],"updated_at":[1700000100,123456800]}
+  ],
+  "projects": {
+    "/tmp/example-project": {"archived":false,"checkouts":{"devbox-664a1c4a":[{"path":"/home/sam/example-project"},{"path":"/home/sam/.t3/worktrees/example"}]},"local_checkouts":[{"path":"/tmp/example-again"}],"origin":{"repository":"example.com:8443/Sam/App"}},
+    "tsk-proj://66666666-6666-4666-8666-666666666666": {"archived":false,"title":"Shared","checkouts":{"devbox-664a1c4a":[{"path":"/home/sam/shared"}],"laptop-1":[{"path":"/Users/sam/shared"}]},"origin":{"repository":"example.com/Sam/Shared","by_hand":true}}
+  },
+  "environments": {
+    "devbox-664a1c4a": {"name":"devbox","applied_seq":0},
+    "laptop-1": {"name":"laptop","applied_seq":0}
+  },
+  "board_generation": "77777777-7777-4777-8777-777777777777",
+  "undo_stack": [
+    {"set_after":{"id":"33333333-3333-4333-8333-333333333333","previous":[],"previous_ids":["11111111-1111-4111-8111-111111111111"],"expected_revision":"44444444-4444-4444-8444-444444444444"}}
+  ]
+}

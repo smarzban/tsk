@@ -6,12 +6,12 @@
 //! the next launch of the task first asks what became of it ([`reconcile`]): what started is
 //! recorded, never started again.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use uuid::Uuid;
 
-use crate::domain::{AgentHost, Dispatch, EnvId, Task, TaskScope};
+use crate::domain::{AgentHost, Dispatch, EnvId, Task};
 use crate::transport::Peer;
 
 use super::super::{
@@ -88,7 +88,11 @@ pub(in crate::dispatch) fn reconcile(
     let Some(env) = &note.record.env else {
         return match &eligible.on {
             LaunchOn::Here(_) => Ok(Reconciled::Launch(Some(Box::new(note)))),
-            LaunchOn::There { here, .. } => settle_here(eligible, *here, claim, note, host),
+            LaunchOn::There {
+                here,
+                checkouts_here,
+                ..
+            } => settle_here(eligible, *here, checkouts_here, claim, note, host),
         };
     };
     let title = &eligible.task.title;
@@ -116,10 +120,12 @@ pub(in crate::dispatch) fn reconcile(
 
 /// Settle `note`, an interrupted launch on this machine, before its task launches on another one:
 /// an agent it may have started is recorded instead, and a worktree no agent ran in is removed.
-/// Refuses while either cannot be done. `here` is the terminal host this process is in.
+/// Refuses while either cannot be done. `here` is the terminal host this process is in, and
+/// `checkouts` is where the task's project is on this machine.
 fn settle_here(
     eligible: &EligibleDispatch,
     here: HostKind,
+    checkouts: &[PathBuf],
     claim: &LaunchClaim,
     note: LaunchNote,
     host: &mut impl DispatchHost,
@@ -145,10 +151,7 @@ fn settle_here(
         return Ok(Reconciled::Launch(None));
     }
     let left = note.left_elsewhere(host);
-    let same_project = matches!(
-        &eligible.task.scope,
-        TaskScope::Project { path } if Path::new(path) == note.project
-    );
+    let same_project = checkouts.contains(&note.project);
     // No record of this task could name what is in another project, so nothing would clean it up.
     if let Some(left) = left.as_ref().filter(|_| !same_project) {
         return Err(DispatchError::Host(left.clone()));
@@ -323,6 +326,7 @@ fn brief(eligible: &EligibleDispatch) -> Task {
         past_blocks: Vec::new(),
         history: Vec::new(),
         after: Vec::new(),
+        after_ids: Vec::new(),
         ..eligible.task.clone()
     }
 }

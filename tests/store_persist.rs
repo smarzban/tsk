@@ -8,10 +8,11 @@ use std::sync::{Arc, Barrier};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use tsk_tui::domain::{
-    DomainError, DomainState, EnvId, HumanStatus, ProvenanceOrigin, Step, TaskEdit, TaskEventKind,
-    TaskScope, STORE_FORMAT_VERSION,
+    DomainError, DomainState, EnvId, HumanStatus, ProvenanceOrigin, RepositoryOrigin, Step,
+    TargetEnv, TaskEdit, TaskEventKind, TaskScope, STORE_FORMAT_VERSION,
 };
 use tsk_tui::store::TaskStore;
+use uuid::Uuid;
 
 fn temp_state_dir() -> PathBuf {
     let nanos = SystemTime::now()
@@ -44,14 +45,14 @@ fn platform_nanos(nanos: u32) -> u32 {
 
 fn platform_current_fixture() -> Vec<u8> {
     #[cfg(not(windows))]
-    return include_bytes!("fixtures/current_store_v9.json").to_vec();
+    return include_bytes!("fixtures/current_store_v10.json").to_vec();
     #[cfg(windows)]
     {
         // Round-trip through the persisted type, not Value's sorted map. SystemTime applies
         // Windows' 100 ns precision while DomainState preserves the canonical field order.
         let state: DomainState =
-            serde_json::from_str(include_str!("fixtures/current_store_v9.json"))
-                .expect("v9 fixture");
+            serde_json::from_str(include_str!("fixtures/current_store_v10.json"))
+                .expect("v10 fixture");
         tsk_tui::store::document_bytes(&state).expect("encode platform fixture")
     }
 }
@@ -346,10 +347,10 @@ fn literal_v5_fixture_migrates_to_canonical_current() {
     );
 }
 
-/// v9 is the current format: it opens with no migration, a board with one machine carries no
-/// environment key, it writes no version copy, and it saves byte for byte.
+/// v10 is the current format: it opens with no migration, a board with one machine carries no
+/// environment key and no generation, it writes no version copy, and it saves byte for byte.
 #[test]
-fn literal_v9_fixture_is_current_and_round_trips() {
+fn literal_v10_fixture_is_current_and_round_trips() {
     let dir = temp_state_dir();
     let _guard = TempDirGuard(dir.clone());
     let current = platform_current_fixture();
@@ -362,9 +363,10 @@ fn literal_v9_fixture_is_current_and_round_trips() {
     assert!(loaded.tasks().iter().all(|task| task.artifacts.is_empty()));
     assert!(loaded.environments().is_empty());
     assert!(loaded.tasks().iter().all(|task| task.env.is_none()));
+    assert_eq!(loaded.board_generation(), None);
     store.save(&loaded).expect("save current state");
     assert!(
-        !dir.join("tsk.json.v9").exists(),
+        !dir.join("tsk.json.v10").exists(),
         "a current document needs no version copy"
     );
     assert_eq!(
@@ -416,7 +418,7 @@ fn literal_v8_store_migrates_deterministically_and_keeps_tasks_undo_and_trash() 
         let live: serde_json::Value =
             serde_json::from_slice(&fs::read(dir.join("tsk.json")).expect("live")).expect("json");
         let mut expected: serde_json::Value = serde_json::from_str(v8).expect("json");
-        expected["format_version"] = 9.into();
+        expected["format_version"] = 10.into();
         #[cfg(not(windows))]
         assert_eq!(live, expected, "only the version changes");
         #[cfg(windows)]
@@ -434,9 +436,10 @@ fn literal_v8_store_migrates_deterministically_and_keeps_tasks_undo_and_trash() 
 }
 
 /// The literal v9 names of everything an environment adds. Renaming a field breaks this before
-/// it breaks a user's store.
+/// it breaks a user's store. A v9 store keeps all of it on its way to the current format: only a
+/// checkout becomes a list of one.
 #[test]
-fn literal_v9_environments_round_trip_field_for_field() {
+fn literal_v9_environments_migrate_field_for_field() {
     let dir = temp_state_dir();
     let _guard = TempDirGuard(dir.clone());
     let literal = include_str!("fixtures/environments_store_v9.json");
@@ -448,6 +451,10 @@ fn literal_v9_environments_round_trip_field_for_field() {
     let task = &loaded.tasks()[0];
     assert_eq!(task.env.as_ref(), Some(&env));
     assert_eq!(task.artifacts[0].env.as_ref(), Some(&env));
+    assert_eq!(
+        loaded.checkout_for(&task.scope, Some(&env)),
+        Some("/home/sam/example-project")
+    );
     let dispatch = task.dispatch.as_ref().expect("dispatch");
     assert_eq!(dispatch.env.as_ref(), Some(&env));
     assert!(dispatch.operation_id.is_some());
@@ -455,9 +462,22 @@ fn literal_v9_environments_round_trip_field_for_field() {
 
     store.save(&loaded).expect("save");
     let json = |text: &str| serde_json::from_str::<serde_json::Value>(text).expect("json");
+    let mut expected = json(literal);
+    expected["format_version"] = STORE_FORMAT_VERSION.into();
+    for (project, path) in [
+        ("/tmp/example-project", "/home/sam/example-project"),
+        (
+            "tsk-env://devbox-664a1c4a/home/sam/only-there",
+            "/home/sam/only-there",
+        ),
+    ] {
+        let checkout = &mut expected["projects"][project]["checkouts"]["devbox-664a1c4a"];
+        assert_eq!(*checkout, path, "what v9 had");
+        *checkout = serde_json::json!([{ "path": path }]);
+    }
     assert_eq!(
         json(&fs::read_to_string(dir.join("tsk.json")).expect("live")),
-        json(literal)
+        expected
     );
     // The entry is live, not just readable: a stale one would say so. Only the agent that is
     // still out there keeps it from being undone.
@@ -465,6 +485,331 @@ fn literal_v9_environments_round_trip_field_for_field() {
     let before = bytes(&loaded);
     assert_eq!(loaded.undo(), Err(DomainError::ActiveDispatch(id)));
     assert_eq!(bytes(&loaded), before);
+}
+
+/// A dev v9 store migrates by its version alone, to the same state every time: loading writes
+/// nothing, the first save keeps the original as `tsk.json.v9`, and the project keys, tasks, undo
+/// and trash stay as they are.
+#[test]
+fn literal_v9_store_migrates_deterministically_and_keeps_keys_tasks_undo_and_trash() {
+    let environments = include_str!("fixtures/environments_store_v9.json");
+    let json = |text: &str| serde_json::from_str::<serde_json::Value>(text).expect("json");
+    for v9 in [include_str!("fixtures/current_store_v9.json"), environments] {
+        let dir = temp_state_dir();
+        let _guard = TempDirGuard(dir.clone());
+        fs::write(dir.join("tsk.json"), v9).expect("install v9 fixture");
+        let mut trashed = json(environments)["tasks"][0].take();
+        trashed["id"] = "55555555-5555-4555-8555-555555555555".into();
+        trashed["number"] = 90.into();
+        trashed["after"] = serde_json::json!([1]);
+        trashed["soft_deleted"] = true.into();
+        let line = serde_json::json!({ "deleted_at": [1_700_000_300, 0], "task": trashed });
+        fs::write(dir.join("trash.jsonl"), format!("{line}\n")).expect("install trash");
+        let store = TaskStore::new(&dir);
+
+        let loaded = store.load().expect("load v9 fixture");
+        assert_eq!(loaded.format_version(), STORE_FORMAT_VERSION);
+        let bytes = |state: &DomainState| tsk_tui::store::document_bytes(state).expect("encode");
+        assert_eq!(
+            bytes(&loaded),
+            bytes(&store.load().expect("load again")),
+            "two unsaved loads agree"
+        );
+        assert_eq!(fs::read_to_string(dir.join("tsk.json")).expect("live"), v9);
+        assert!(!dir.join("tsk.json.v9").exists(), "a load writes no copy");
+
+        store.save(&loaded).expect("save migrated state");
+        let copy = fs::read_to_string(dir.join("tsk.json.v9")).expect("v9 copy");
+        assert_eq!(copy, v9);
+        let live = json(&fs::read_to_string(dir.join("tsk.json")).expect("live"));
+        let was = json(v9);
+        assert_eq!(live["undo_stack"], was["undo_stack"]);
+        assert_eq!(live["environments"], was["environments"]);
+        let keys = |document: &serde_json::Value| -> Vec<String> {
+            let projects = document["projects"].as_object().expect("projects");
+            projects.keys().cloned().collect()
+        };
+        assert_eq!(keys(&live), keys(&was), "no project key moves");
+        #[cfg(not(windows))]
+        assert_eq!(live["tasks"], was["tasks"], "no task changes");
+        assert_eq!(live["tasks"][0]["scope"], was["tasks"][0]["scope"]);
+        assert_eq!(bytes(&store.load().expect("reload")), bytes(&loaded));
+
+        let restored = store
+            .restore_from_trash(tsk_tui::store::TrashTarget::Number(90))
+            .expect("a v9 trash line restores");
+        assert_eq!(restored.task.after, [1]);
+        assert!(restored.task.after_ids.is_empty());
+        let env = EnvId::parse("devbox-664a1c4a").expect("id");
+        assert_eq!(restored.task.env, Some(env.clone()));
+        assert_eq!(restored.task.dispatch.expect("dispatch").env, Some(env));
+    }
+}
+
+/// The literal v10 names of everything a shared project and an offline prerequisite add.
+#[test]
+fn literal_v10_projects_and_prerequisites_round_trip_field_for_field() {
+    let dir = temp_state_dir();
+    let _guard = TempDirGuard(dir.clone());
+    let literal = include_str!("fixtures/projects_store_v10.json");
+    fs::write(dir.join("tsk.json"), literal).expect("install fixture");
+    let store = TaskStore::new(&dir);
+    let mut loaded = store.load().expect("load fixture");
+    assert_eq!(
+        loaded.board_generation().expect("generation").to_string(),
+        "77777777-7777-4777-8777-777777777777"
+    );
+    let env = EnvId::parse("devbox-664a1c4a").expect("id");
+    let [shared, waiting] = loaded.tasks() else {
+        panic!("two tasks");
+    };
+    assert_eq!(
+        loaded.checkouts_for(&waiting.scope, Some(&env)),
+        [
+            "/home/sam/example-project",
+            "/home/sam/.t3/worktrees/example"
+        ]
+    );
+    assert_eq!(
+        loaded.checkouts_for(&waiting.scope, None),
+        ["/tmp/example-project", "/tmp/example-again"]
+    );
+    assert_eq!(loaded.checkout_for(&shared.scope, None), None);
+    assert_eq!(loaded.waiting_on(waiting), [1]);
+    assert_eq!(loaded.waiting_on_ids(waiting), waiting.after_ids);
+    let (shared, waiting) = (shared.id, waiting.id);
+
+    store.save(&loaded).expect("save");
+    let json = |text: &str| serde_json::from_str::<serde_json::Value>(text).expect("json");
+    assert_eq!(
+        json(&fs::read_to_string(dir.join("tsk.json")).expect("live")),
+        json(literal)
+    );
+    assert!(!dir.join("tsk.json.v10").exists());
+    loaded.undo().expect("the undo entry is live");
+    let task = loaded.get(waiting).expect("task");
+    assert_eq!((task.after.len(), &task.after_ids[..]), (0, &[shared][..]));
+}
+
+/// An older tsk must not open a store and drop what it does not know, wherever that is.
+#[test]
+fn an_unknown_field_of_a_checkout_or_an_origin_is_refused() {
+    let project = "/tmp/example-project";
+    type Place = fn(&mut serde_json::Value) -> &mut serde_json::Value;
+    let places: [Place; 3] = [
+        |record| &mut record["checkouts"]["devbox-664a1c4a"][1],
+        |record| &mut record["local_checkouts"][0],
+        |record| &mut record["origin"],
+    ];
+    for place in places {
+        let literal = include_str!("fixtures/projects_store_v10.json");
+        let mut document: serde_json::Value = serde_json::from_str(literal).expect("json");
+        let known = place(&mut document["projects"][project]);
+        assert!(known.is_object(), "{known}");
+        known["from_a_newer_tsk"] = true.into();
+        assert_store_document_refused_without_rewrite(document);
+    }
+}
+
+/// A project that is on two other machines and not on this one is one project with one key, and
+/// two processes that each add a checkout at once both keep theirs.
+#[test]
+fn a_project_on_two_other_machines_is_one_with_every_checkout() {
+    let dir = temp_state_dir();
+    let _guard = TempDirGuard(dir.clone());
+    let (first, second) = (TaskStore::new(&dir), TaskStore::new(&dir));
+    let id = |id: &str| EnvId::parse(id).expect("id");
+    let (vps, laptop) = (id("vps-1"), id("laptop-1"));
+    let origin = |url: &str| RepositoryOrigin::of_url(url).expect("origin");
+
+    let mut ours = DomainState::new();
+    for env in [&vps, &laptop] {
+        ours.register_environment(env, env.as_str()).expect("env");
+    }
+    let key = ours.add_neutral_project("App").expect("project");
+    let of_vps = origin("git@example.com:Sam/App.git");
+    ours.set_project_origin(&key, of_vps, false)
+        .expect("origin");
+    first.save(&ours).expect("save");
+    let mut ours = first.load().expect("load");
+    let mut theirs = second.load().expect("load");
+    let add = |state: &mut DomainState, env: &EnvId, path: &str| {
+        // Another machine finds the project by what its own clone says.
+        let there = origin("https://sam:s3cret@example.com/Sam/App");
+        let found = state.projects_with_origin(&there);
+        assert_eq!(found, [key.as_str()]);
+        assert_eq!(state.add_checkout(&key, Some(env), path), Ok(true));
+    };
+    add(&mut ours, &vps, "/srv/app");
+    add(&mut ours, &vps, "/home/sam/.t3/worktrees/app/wt");
+    first.reload_merge_save(&mut ours).expect("first save");
+    add(&mut theirs, &laptop, "/Users/sam/app");
+    add(&mut theirs, &vps, "/srv/app-again");
+    second.reload_merge_save(&mut theirs).expect("second save");
+
+    let scope = TaskScope::Project { path: key.clone() };
+    let mut state = first.load().expect("reload");
+    assert_eq!(state.projects().len(), 1);
+    assert_eq!(
+        state.checkouts_for(&scope, Some(&vps)),
+        [
+            "/srv/app",
+            "/home/sam/.t3/worktrees/app/wt",
+            "/srv/app-again"
+        ]
+    );
+    assert_eq!(
+        state.checkouts_for(&scope, Some(&laptop)),
+        ["/Users/sam/app"]
+    );
+    for (env, path) in [
+        (&vps, "/srv/app-again/"),
+        (&laptop, "/Users/sam/app"),
+        (&vps, "/home/sam/.t3/worktrees/app/wt"),
+    ] {
+        assert_eq!(state.project_at(env, path).as_ref(), Some(&key), "{path}");
+    }
+    // It is on neither machine more than on the other, and never on this one.
+    assert_eq!(state.checkout_for(&scope, None), None);
+    let both = TargetEnv::Ambiguous(vec![laptop.clone(), vps.clone()]);
+    assert_eq!(state.target_for(&scope, None), both);
+    let task = state
+        .create("t", None, scope, ProvenanceOrigin::Manual, None)
+        .expect("task");
+    first.reload_merge_save(&mut state).expect("save");
+    let state = first.load().expect("reload");
+    let task = state.get(task).expect("task");
+    assert_eq!(state.resolve_target_env(task), both);
+}
+
+/// Saying where the tasks run on a machine replaces the checkout the writer saw there, never one
+/// that another writer added meanwhile.
+#[test]
+fn a_checkout_set_beside_one_added_elsewhere_keeps_both_in_either_order() {
+    let project = "/tmp/example-project";
+    let env = EnvId::parse("devbox-664a1c4a").expect("id");
+    let new = EnvId::parse("laptop-1").expect("id");
+    let was = "/home/sam/example-project";
+    for (env, set_first, expected) in [
+        (&new, true, &["/set", "/added"][..]),
+        (&new, false, &["/set", "/added"][..]),
+        (&env, true, &["/set", "/added"][..]),
+        (&env, false, &["/set", "/added"][..]),
+    ] {
+        let dir = temp_state_dir();
+        let _guard = TempDirGuard(dir.clone());
+        let literal = include_str!("fixtures/environments_store_v9.json");
+        fs::write(dir.join("tsk.json"), literal).expect("install fixture");
+        let store = TaskStore::new(&dir);
+        let mut seed = store.load().expect("load");
+        seed.register_environment(&new, "laptop").expect("env");
+        store.reload_merge_save(&mut seed).expect("seed");
+        let mut setter = store.load().expect("load");
+        let mut adder = store.load().expect("load");
+        setter.register_checkout(project, env, "/set").expect("set");
+        adder
+            .add_checkout(project, Some(env), "/added")
+            .expect("add");
+        let mut writers = [&mut setter, &mut adder];
+        if !set_first {
+            writers.reverse();
+        }
+        for writer in writers {
+            store.reload_merge_save(writer).expect("save");
+        }
+        let state = store.load().expect("reload");
+        let scope = TaskScope::Project {
+            path: project.into(),
+        };
+        let there = state.checkouts_for(&scope, Some(env));
+        assert_eq!(there, expected, "{env}, set first: {set_first}");
+        assert!(!there.contains(&was));
+    }
+}
+
+/// A board gets a generation when something first asks, keeps it through every save, and gets
+/// another one with a restore: what was queued for the board before is not for this one.
+#[test]
+fn a_board_keeps_its_generation_until_a_restore() {
+    let dir = temp_state_dir();
+    let _guard = TempDirGuard(dir.clone());
+    fs::write(
+        dir.join("tsk.json"),
+        include_str!("fixtures/environments_store_v9.json"),
+    )
+    .expect("install fixture");
+    let store = TaskStore::new(&dir);
+    // Open since before there was one.
+    let mut open = store.load().expect("load");
+    let before = store.load().expect("load");
+    assert_eq!(before.board_generation(), None);
+    let first = store.ensure_board_generation().expect("generation");
+    let signature = store.state_signature();
+    assert_eq!(store.ensure_board_generation(), Ok(first));
+    assert_eq!(store.state_signature(), signature, "asking writes nothing");
+
+    open.hide_assignee("dana");
+    store.reload_merge_save(&mut open).expect("save");
+    assert_eq!(open.board_generation(), Some(first));
+    let mut look = before;
+    look.merge_tasks_from_disk(&store.load().expect("load"));
+    assert_eq!(look.board_generation(), Some(first));
+
+    let restore = |document: &[u8]| {
+        store
+            .restore_document(document, SystemTime::now())
+            .expect("restore");
+        store.load().expect("load")
+    };
+    let json = |bytes: &[u8]| serde_json::from_slice::<serde_json::Value>(bytes).expect("json");
+    let document = fs::read(dir.join("tsk.json")).expect("live");
+    let restored = restore(&document).board_generation().expect("generation");
+    assert_ne!(restored, first, "the very same document is another history");
+    let mut live = json(&fs::read(dir.join("tsk.json")).expect("live"));
+    live["board_generation"] = first.to_string().into();
+    assert_eq!(live, json(&document), "nothing else changes");
+    assert_ne!(
+        restore(&document).board_generation(),
+        Some(restored),
+        "each restore begins its own"
+    );
+
+    // A document from before the board had one leaves it without: no known one matches that.
+    let old = include_bytes!("fixtures/current_store_v9.json");
+    assert_eq!(restore(old).board_generation(), None);
+    let next = store.ensure_board_generation().expect("generation");
+    assert!(next != first && next != restored);
+}
+
+/// A task made after one the board had not numbered yet runs after its number once a save gives
+/// it one.
+#[test]
+fn a_prerequisite_named_by_id_gets_its_number_with_the_save() {
+    let dir = temp_state_dir();
+    let _guard = TempDirGuard(dir.clone());
+    let store = TaskStore::new(&dir);
+    let mut state = DomainState::new();
+    let mut add = |title: &str| {
+        let origin = ProvenanceOrigin::Manual;
+        let created = state.create(title, None, TaskScope::Global, origin, None);
+        created.expect("task")
+    };
+    let (first, waiting) = (add("first"), add("waiting"));
+    let elsewhere = Uuid::new_v4();
+    for prerequisite in [first, elsewhere] {
+        assert_eq!(state.add_after_id(waiting, prerequisite), Ok(true));
+    }
+    store.reload_merge_save(&mut state).expect("save");
+    for state in [&state, &store.load().expect("load")] {
+        let task = state.get(waiting).expect("task");
+        assert_eq!(task.after, [1]);
+        assert_eq!(task.after_ids, [elsewhere], "not on the board yet");
+    }
+    // The next save of the same state finds the task as it left it.
+    state.set_status(first, HumanStatus::Started).expect("set");
+    store.reload_merge_save(&mut state).expect("save again");
+    let live = store.load().expect("load");
+    assert_eq!(live.get(waiting).expect("task").after, [1]);
 }
 
 /// The undo entry keeps which environment a task had, through a save and a reload.
@@ -1604,7 +1949,7 @@ fn noncurrent_store_is_refused_without_rewriting_the_file() {
     let error = TaskStore::new(&dir)
         .save(&DomainState::new())
         .expect_err("current writer refuses noncurrent store");
-    assert!(error.to_string().contains("expected 9"));
+    assert!(error.to_string().contains("expected 10"));
     assert_eq!(fs::read(dir.join("tsk.json")).expect("read"), bytes);
 }
 
@@ -2380,8 +2725,8 @@ fn a_populated_v6_store_migrates_and_keeps_tsk_json_v6() {
 /// Unreleased dev builds marked their stores up to 18. The numbers above the current format are
 /// refused like any newer format, and the refusal writes nothing.
 #[test]
-fn dev_formats_10_to_18_are_refused_without_a_write() {
-    for version in 10..=18u32 {
+fn dev_formats_11_to_18_are_refused_without_a_write() {
+    for version in 11..=18u32 {
         let dir = temp_state_dir();
         let _guard = TempDirGuard(dir.clone());
         let mut document: serde_json::Value =

@@ -3,6 +3,9 @@
 //! A task waits while any prerequisite is not done. When the last one becomes done, a waiting
 //! task in `ready` starts; the board and CLI take [`DomainState::take_completed`] before they
 //! save and start what it released, so the start lands in the same save as the done.
+//!
+//! A prerequisite made where the board could not number it is named by its id instead
+//! ([`Task::after_ids`]), until a save finds its task on the board and moves it to the numbers.
 
 use std::collections::BTreeSet;
 use std::time::SystemTime;
@@ -52,6 +55,16 @@ pub fn dedupe(numbers: &[u64]) -> Vec<u64> {
         .collect()
 }
 
+/// The prerequisites named by id that `task` keeps when its numbers become `after`. Whoever sets
+/// the numbers may not know of the others, so only taking every prerequisite away takes them.
+pub(super) fn ids_beside(after: &[u64], task: &Task) -> Vec<Uuid> {
+    if after.is_empty() {
+        Vec::new()
+    } else {
+        task.after_ids.clone()
+    }
+}
+
 impl DomainState {
     /// The live (not deleted, not a notice) task carrying `number`.
     pub fn task_by_number(&self, number: u64) -> Option<&Task> {
@@ -80,27 +93,108 @@ impl DomainState {
             .collect()
     }
 
-    /// `T3 runs after T2 (started), T4 (open)`: what `task` still waits on, or `None` when it
-    /// waits on nothing.
+    /// The prerequisites named by id that `task` still waits on: not done, or not on the board
+    /// yet. One that is deleted there is waited on no more, like a number.
+    pub fn waiting_on_ids(&self, task: &Task) -> Vec<Uuid> {
+        let waits = |id: &Uuid| match self.get(*id) {
+            Some(prerequisite) => {
+                !prerequisite.soft_deleted && prerequisite.status != HumanStatus::Done
+            }
+            None => true,
+        };
+        task.after_ids.iter().copied().filter(waits).collect()
+    }
+
+    /// Name one more prerequisite of `id` by its own id. The tasks need no number, and the
+    /// prerequisite need not be here yet. `Ok(false)` when `id` runs after it already.
+    pub fn add_after_id(&mut self, id: Uuid, prerequisite: Uuid) -> Result<bool, DomainError> {
+        let task = self.get(id).ok_or(DomainError::UnknownId(id))?;
+        if task.soft_deleted {
+            return Err(DomainError::SoftDeleted(id));
+        }
+        let number = self.get(prerequisite).and_then(|task| task.number);
+        if task.after_ids.contains(&prerequisite)
+            || number.is_some_and(|number| task.after.contains(&number))
+        {
+            return Ok(false);
+        }
+        if self.runs_after(prerequisite, id) {
+            return Err(DomainError::AfterIdLoop { id, prerequisite });
+        }
+        let task = self.task_mut(id)?;
+        match number {
+            Some(number) => task.after.push(number),
+            None => task.after_ids.push(prerequisite),
+        }
+        let at = SystemTime::now();
+        record_event(task, TaskEventKind::Edited, at, None, after_detail());
+        Ok(true)
+    }
+
+    /// Move each prerequisite named by id to the numbers once its task has one. Bookkeeping like
+    /// the numbering it follows: no event, and no revision. One that would close a loop stays an
+    /// id, so nothing in the loop starts by itself.
+    pub(super) fn settle_after_ids(&mut self) {
+        let pending: Vec<Uuid> = self
+            .tasks()
+            .iter()
+            .filter(|task| !task.after_ids.is_empty())
+            .map(|task| task.id)
+            .collect();
+        for id in pending {
+            let task = self.get(id).expect("a task listed just now");
+            let mut after = task.after.clone();
+            let mut left = Vec::new();
+            for &prerequisite in &task.after_ids {
+                let number = self
+                    .get(prerequisite)
+                    .filter(|task| !task.soft_deleted)
+                    .and_then(|task| task.number);
+                match number {
+                    Some(number) if after.contains(&number) => {}
+                    Some(number) if !self.runs_after(prerequisite, id) => after.push(number),
+                    _ => left.push(prerequisite),
+                }
+            }
+            if left.len() < task.after_ids.len() {
+                let task = self.task_mut(id).expect("a task listed just now");
+                task.after = after;
+                task.after_ids = left;
+            }
+        }
+    }
+
+    /// `T3 runs after T2 (started), L-a3f2 (pending)`: what `task` still waits on, or `None` when
+    /// it waits on nothing. One that is not on the board yet is pending.
     pub fn waiting_text(&self, task: &Task) -> Option<String> {
-        let waiting = self.waiting_on(task);
-        if waiting.is_empty() {
+        let numbered = self.waiting_on(task).into_iter().map(|number| {
+            let status = self
+                .task_by_number(number)
+                .map_or(HumanStatus::Open, |task| task.status);
+            format!("T{number} ({})", status_word(status))
+        });
+        let named = self.waiting_on_ids(task).into_iter().map(|id| {
+            let known = self.get(id);
+            let name = known
+                .and_then(|task| task.number)
+                .map_or_else(|| self.handle_beside(id, task), |n| format!("T{n}"));
+            let status = known.map_or("pending", |task| status_word(task.status));
+            format!("{name} ({status})")
+        });
+        let list = numbered.chain(named).collect::<Vec<_>>().join(", ");
+        if list.is_empty() {
             return None;
         }
-        let list = waiting
-            .iter()
-            .map(|number| {
-                let status = self
-                    .task_by_number(*number)
-                    .map_or(HumanStatus::Open, |task| task.status);
-                format!("T{number} ({})", status_word(status))
-            })
-            .collect::<Vec<_>>()
-            .join(", ");
         Some(format!(
             "T{} runs after {list}",
             task.number.unwrap_or_default()
         ))
+    }
+
+    /// The handle of `id`, which `waiting` names, among the board's tasks and all it names.
+    fn handle_beside(&self, id: Uuid, waiting: &Task) -> String {
+        let tasks = self.tasks().iter().map(|task| task.id);
+        super::local_handle(id, tasks.chain(waiting.after_ids.iter().copied()))
     }
 
     /// The live tasks that run after `number`, by number: the read-only `before` side.
@@ -136,7 +230,7 @@ impl DomainState {
                 return Err(DomainError::AfterDone(number));
             }
             if let Some(own) = task.number {
-                if self.runs_after(number, own) {
+                if self.runs_after(prerequisite.id, id) {
                     return Err(DomainError::AfterLoop {
                         waiting: number,
                         prerequisite: own,
@@ -147,19 +241,22 @@ impl DomainState {
         Ok(())
     }
 
-    /// Whether task `from` runs after task `target`, following `after` links transitively.
-    fn runs_after(&self, from: u64, target: u64) -> bool {
+    /// Whether task `from` is task `target` or runs after it, following links by number and by id
+    /// transitively.
+    fn runs_after(&self, from: Uuid, target: Uuid) -> bool {
         let mut seen = BTreeSet::new();
         let mut stack = vec![from];
-        while let Some(number) = stack.pop() {
-            if number == target {
+        while let Some(id) = stack.pop() {
+            if id == target {
                 return true;
             }
-            if !seen.insert(number) {
+            if !seen.insert(id) {
                 continue;
             }
-            if let Some(task) = self.task_by_number(number) {
-                stack.extend(task.after.iter().copied());
+            if let Some(task) = self.get(id).filter(|task| !task.soft_deleted) {
+                let numbered = task.after.iter().filter_map(|n| self.task_by_number(*n));
+                stack.extend(numbered.map(|task| task.id));
+                stack.extend(&task.after_ids);
             }
         }
         false
@@ -176,7 +273,13 @@ impl DomainState {
     pub fn set_after_batch(&mut self, ids: &[Uuid], after: &[u64]) -> Result<bool, DomainError> {
         let ids = self.prevalidate_batch_ids(ids)?;
         let after = dedupe(after);
-        let changes = ids.into_iter().map(|id| (id, after.clone())).collect();
+        let changes = ids
+            .into_iter()
+            .map(|id| {
+                let left = self.get(id).map(|task| ids_beside(&after, task));
+                (id, after.clone(), left.unwrap_or_default())
+            })
+            .collect();
         self.apply_after_changes(changes)
     }
 
@@ -195,40 +298,48 @@ impl DomainState {
             if !after.contains(&previous) {
                 after.push(previous);
             }
-            changes.push((pair[1], after));
+            changes.push((pair[1], after, task.after_ids.clone()));
         }
         self.apply_after_changes(changes)
     }
 
     /// Check every change against the links the earlier ones made, then apply them as one undo
-    /// step. Nothing changes when any is refused.
-    fn apply_after_changes(&mut self, changes: Vec<(Uuid, Vec<u64>)>) -> Result<bool, DomainError> {
+    /// step. Each is a task with all it runs after from now on, by number and by id. Nothing
+    /// changes when any is refused.
+    fn apply_after_changes(
+        &mut self,
+        changes: Vec<(Uuid, Vec<u64>, Vec<Uuid>)>,
+    ) -> Result<bool, DomainError> {
         let mut work = self.clone();
         let mut changed = Vec::new();
-        for (id, after) in changes {
+        for (id, after, after_ids) in changes {
             let current = work.get(id).ok_or(DomainError::UnknownId(id))?;
             if current.soft_deleted {
                 return Err(DomainError::SoftDeleted(id));
             }
-            if current.after == after {
+            if current.after == after && current.after_ids == after_ids {
                 continue;
             }
             work.check_after(id, &after)?;
-            work.task_mut(id)?.after.clone_from(&after);
-            changed.push((id, after));
+            let task = work.task_mut(id)?;
+            task.after.clone_from(&after);
+            task.after_ids.clone_from(&after_ids);
+            changed.push((id, after, after_ids));
         }
         if changed.is_empty() {
             return Ok(false);
         }
         let at = SystemTime::now();
         let mut entries = Vec::with_capacity(changed.len());
-        for (id, after) in changed {
+        for (id, after, after_ids) in changed {
             let task = self.task_mut(id)?;
             let previous = std::mem::replace(&mut task.after, after);
+            let previous_ids = std::mem::replace(&mut task.after_ids, after_ids);
             record_event(task, TaskEventKind::Edited, at, None, after_detail());
             entries.push(UndoEntry::SetAfter {
                 id,
                 previous,
+                previous_ids,
                 expected_revision: task.revision,
             });
         }
@@ -270,12 +381,14 @@ impl DomainState {
         if task.soft_deleted {
             return Err(DomainError::SoftDeleted(id));
         }
-        if task.after == after {
+        let after_ids = ids_beside(&after, task);
+        if task.after == after && task.after_ids == after_ids {
             return Ok(false);
         }
         self.check_after(id, &after)?;
         let task = self.task_mut(id)?;
         task.after = after;
+        task.after_ids = after_ids;
         record_event(
             task,
             TaskEventKind::Edited,
@@ -287,9 +400,15 @@ impl DomainState {
     }
 
     /// Undo's half of [`Self::set_after`]: put back an earlier list.
-    pub(crate) fn restore_after(&mut self, id: Uuid, after: Vec<u64>) -> Result<(), DomainError> {
+    pub(crate) fn restore_after(
+        &mut self,
+        id: Uuid,
+        after: Vec<u64>,
+        after_ids: Vec<Uuid>,
+    ) -> Result<(), DomainError> {
         let task = self.task_mut(id)?;
         task.after = after;
+        task.after_ids = after_ids;
         record_event(
             task,
             TaskEventKind::Edited,
@@ -326,6 +445,7 @@ impl DomainState {
                 entries.push(UndoEntry::SetAfter {
                     id: task.id,
                     previous,
+                    previous_ids: task.after_ids.clone(),
                     expected_revision: task.revision,
                 });
             },
@@ -360,13 +480,14 @@ impl DomainState {
                         .is_some_and(|prerequisite| prerequisite.status != HumanStatus::Done)
                 });
                 let gone = task.after.iter().copied().find(|n| numbers.contains(n))?;
+                let waits = waits || !self.waiting_on_ids(task).is_empty();
                 (!waits && !self.waiting_on(task).is_empty()).then_some((task.number?, gone))
             })
             .collect()
     }
 
-    /// Trash purge: drop the removed tasks' numbers from every task left. Bookkeeping, not a
-    /// user action, so undo entries that expected the old revision follow it.
+    /// Trash purge: drop the removed tasks, by number and by id, from every task left.
+    /// Bookkeeping, not a user action, so undo entries that expected the old revision follow it.
     pub(super) fn unlink_removed(&mut self, ids: &BTreeSet<Uuid>) {
         let numbers: BTreeSet<u64> = self
             .tasks()
@@ -374,7 +495,7 @@ impl DomainState {
             .filter(|task| ids.contains(&task.id))
             .filter_map(|task| task.number)
             .collect();
-        if numbers.is_empty() {
+        if ids.is_empty() {
             return;
         }
         let at = SystemTime::now();
@@ -385,11 +506,13 @@ impl DomainState {
             |task| {
                 !ids.contains(&task.id)
                     && !task.soft_deleted
-                    && task.after.iter().any(|n| numbers.contains(n))
+                    && (task.after.iter().any(|n| numbers.contains(n))
+                        || task.after_ids.iter().any(|id| ids.contains(id)))
             },
             |task| {
                 let before = task.revision;
                 task.after.retain(|number| !numbers.contains(number));
+                task.after_ids.retain(|id| !ids.contains(id));
                 record_event(task, TaskEventKind::Edited, at, None, after_detail());
                 moved.push((task.id, before, task.revision));
             },
@@ -419,11 +542,11 @@ impl DomainState {
     /// The `ready` tasks whose last prerequisite is among `done` (and still done), each with the
     /// prerequisite that released it, in board order by number.
     pub fn released_by(&self, done: &[Uuid]) -> Vec<(Uuid, u64)> {
-        let numbers: Vec<u64> = done
+        let done: Vec<(Uuid, u64)> = done
             .iter()
             .filter_map(|id| self.get(*id))
             .filter(|task| task.status == HumanStatus::Done && !task.soft_deleted)
-            .filter_map(|task| task.number)
+            .filter_map(|task| Some((task.id, task.number?)))
             .collect();
         let mut released: Vec<(Uuid, u64, u64)> = self
             .tasks()
@@ -434,13 +557,12 @@ impl DomainState {
                     && !task.archived
                     && !task.is_notice()
                     && self.waiting_on(task).is_empty()
+                    && self.waiting_on_ids(task).is_empty()
             })
             .filter_map(|task| {
-                let by = numbers
-                    .iter()
-                    .rev()
-                    .copied()
-                    .find(|number| task.after.contains(number))?;
+                let (_, by) = done.iter().rev().copied().find(|(id, number)| {
+                    task.after.contains(number) || task.after_ids.contains(id)
+                })?;
                 Some((task.id, task.number.unwrap_or(u64::MAX), by))
             })
             .collect();
@@ -586,6 +708,12 @@ mod tests {
 
     fn project(path: &str) -> TaskScope {
         TaskScope::Project { path: path.into() }
+    }
+
+    fn create(state: &mut DomainState, title: &str) -> Uuid {
+        let origin = ProvenanceOrigin::Manual;
+        let created = state.create(title, None, TaskScope::Global, origin, None);
+        created.expect("create")
     }
 
     /// `count` numbered tasks, alternating between two projects, then the desk.
@@ -839,5 +967,180 @@ mod tests {
             "the done goes back to the status it left"
         );
         assert_eq!(state.get(ids[1]).expect("task").status, HumanStatus::Ready);
+    }
+
+    /// A task waits on what it names by id as on a number, also while that is not here, and
+    /// nothing starts it before.
+    #[test]
+    fn a_prerequisite_named_by_id_holds_a_ready_task_until_it_is_here_and_done() {
+        let (mut state, ids) = board(3);
+        let (first, waiting) = (ids[0], ids[1]);
+        let elsewhere = Uuid::new_v4();
+        assert_eq!(state.add_after_id(waiting, elsewhere), Ok(true));
+        assert_eq!(state.add_after_id(waiting, elsewhere), Ok(false));
+        assert_eq!(state.add_after_id(waiting, first), Ok(true));
+        assert_eq!(state.add_after_id(waiting, first), Ok(false));
+        let task = state.get(waiting).expect("task");
+        assert_eq!(
+            (&task.after[..], &task.after_ids[..]),
+            (&[1][..], &[elsewhere][..])
+        );
+        state
+            .set_status(waiting, HumanStatus::Ready)
+            .expect("ready");
+
+        state.complete(first).expect("done");
+        assert_eq!(state.released_by(&[first]), [], "the other is not here");
+        let mut arrived = Task::clone(state.get(ids[2]).expect("task"));
+        (arrived.id, arrived.number) = (elsewhere, Some(9));
+        arrived.after.clear();
+        state.tasks_mut().push(std::sync::Arc::new(arrived));
+        assert_eq!(state.released_by(&[first]), [], "here, and not done");
+        state.complete(elsewhere).expect("done");
+        assert_eq!(state.released_by(&[elsewhere]), [(waiting, 9)]);
+    }
+
+    #[test]
+    fn links_by_id_close_no_loop_and_one_that_would_starts_nothing() {
+        let (mut state, ids) = board(3);
+        let (a, b, c) = (ids[0], ids[1], ids[2]);
+        let looped = |id, prerequisite| Err(DomainError::AfterIdLoop { id, prerequisite });
+        assert_eq!(state.add_after_id(a, a), looped(a, a));
+        state.set_after(b, &[1]).expect("b after a");
+        state.add_after_id(c, b).expect("c after b");
+        assert_eq!(state.add_after_id(a, c), looped(a, c));
+
+        // No number anywhere on the way: only the ids can tell.
+        let (x, y) = (create(&mut state, "x"), create(&mut state, "y"));
+        assert_eq!(state.add_after_id(x, y), Ok(true));
+        let task = state.get(x).expect("task");
+        assert_eq!((task.number, &task.after_ids[..]), (None, &[y][..]));
+        assert_eq!(state.add_after_id(y, x), looped(y, x));
+        // Nor on the way of a link by number: T3 -> x -> y -> T1.
+        state.task_mut(c).expect("task").after = Vec::new();
+        state.task_mut(c).expect("task").after_ids = vec![x];
+        state.task_mut(y).expect("task").after_ids = vec![a];
+        let error = state.check_after(a, &[3]).expect_err("a loop");
+        assert_eq!(error.to_string(), "T3 already runs after T1");
+        state.task_mut(c).expect("task").after = vec![2];
+        state.task_mut(c).expect("task").after_ids = Vec::new();
+
+        // Made on two machines that did not know of each other's link.
+        state.task_mut(a).expect("task").after_ids = vec![c];
+        state.settle_after_ids();
+        let task = state.get(a).expect("task");
+        assert_eq!((task.after.len(), &task.after_ids[..]), (0, &[c][..]));
+        state.set_status(a, HumanStatus::Ready).expect("ready");
+        assert_eq!(state.waiting_on_ids(state.get(a).expect("task")), [c]);
+    }
+
+    #[test]
+    fn a_start_is_held_by_name_for_each_prerequisite_named_by_id() {
+        let (mut state, ids) = board(2);
+        let waiting = ids[1];
+        let text = |state: &DomainState| state.waiting_text(state.get(waiting).expect("task"));
+        assert_eq!(text(&state), None);
+        let unnumbered = create(&mut state, "not saved yet");
+        let start = |id: &str| Uuid::parse_str(id).expect("uuid");
+        let elsewhere = start("a3f20000-0000-4000-8000-000000000001");
+        let near = start("a3f2c000-0000-4000-8000-000000000001");
+        state.task_mut(waiting).expect("task").after_ids = vec![elsewhere];
+        // The other tasks' ids are random, and may start like any of these.
+        let handle = |state: &DomainState, id, named: &[Uuid]| {
+            let all = state.tasks().iter().map(|task| task.id);
+            crate::domain::local_handle(id, all.chain(named.iter().copied()))
+        };
+        let pending = handle(&state, elsewhere, &[elsewhere]);
+        assert_eq!(
+            text(&state),
+            Some(format!("T2 runs after {pending} (pending)"))
+        );
+        state.set_after(waiting, &[1]).expect("after");
+        let named = vec![elsewhere, near, unnumbered, ids[0]];
+        let [far, near, known] = [elsewhere, near, unnumbered].map(|id| handle(&state, id, &named));
+        state.task_mut(waiting).expect("task").after_ids = named;
+        assert_eq!(
+            text(&state),
+            Some(format!(
+                "T2 runs after T1 (open), {far} (pending), {near} (pending), {known} (open), \
+                 T1 (open)"
+            ))
+        );
+        state.complete(ids[0]).expect("done");
+        state.task_mut(waiting).expect("task").after_ids = vec![ids[0]];
+        assert_eq!(text(&state), None);
+    }
+
+    #[test]
+    fn a_chain_leaves_what_a_task_names_by_id() {
+        let (mut state, ids) = board(2);
+        let elsewhere = Uuid::new_v4();
+        state.add_after_id(ids[1], elsewhere).expect("link");
+        assert_eq!(state.chain_after(&ids), Ok(true));
+        let links = |state: &DomainState| {
+            let task = state.get(ids[1]).expect("task");
+            (task.after.clone(), task.after_ids.clone())
+        };
+        assert_eq!(links(&state), (vec![1], vec![elsewhere]));
+        state.undo().expect("undo");
+        assert_eq!(links(&state), (vec![], vec![elsewhere]));
+    }
+
+    /// What sets the numbers does not show the ids, so it may not lose them, and undo puts both
+    /// back.
+    #[test]
+    fn setting_numbers_keeps_the_ids_and_clearing_takes_both() {
+        let (mut state, ids) = board(3);
+        let waiting = ids[2];
+        let elsewhere = Uuid::new_v4();
+        state.add_after_id(waiting, elsewhere).expect("link");
+        let links = |state: &DomainState| {
+            let task = state.get(waiting).expect("task");
+            (task.after.clone(), task.after_ids.clone())
+        };
+        let kept = vec![elsewhere];
+        state.set_after(waiting, &[1]).expect("set");
+        assert_eq!(links(&state), (vec![1], kept.clone()));
+        state.edit_after(waiting, &[2]).expect("edit");
+        assert_eq!(links(&state), (vec![2], kept.clone()));
+        assert_eq!(state.edit_after(waiting, &[2]), Ok(false));
+        assert_eq!(state.set_after(waiting, &[]), Ok(true));
+        assert_eq!(links(&state), (vec![], vec![]));
+        state.undo().expect("undo");
+        assert_eq!(links(&state), (vec![2], kept));
+        assert_eq!(state.edit_after(waiting, &[]), Ok(true));
+        assert_eq!(links(&state), (vec![], vec![]));
+
+        // The task page's save does the same.
+        let save = |after: &[u64]| crate::domain::TaskEdit {
+            after: Some(after.to_vec()),
+            ..Default::default()
+        };
+        state.add_after_id(waiting, elsewhere).expect("link");
+        state.edit_task(waiting, &save(&[1])).expect("edit");
+        assert_eq!(links(&state), (vec![1], vec![elsewhere]));
+        state.edit_task(waiting, &save(&[])).expect("edit");
+        assert_eq!(links(&state), (vec![], vec![]));
+    }
+
+    /// Nobody waits on a deleted task, and trash takes the id along.
+    #[test]
+    fn a_deleted_prerequisite_named_by_id_is_waited_on_no_more() {
+        let (mut state, ids) = board(2);
+        let (gone, waiting) = (ids[0], ids[1]);
+        state.task_mut(waiting).expect("task").after_ids = vec![gone];
+        let waits = |state: &DomainState| {
+            let task = state.get(waiting).expect("task");
+            !state.waiting_on_ids(task).is_empty()
+        };
+        assert!(waits(&state));
+        state.soft_delete(gone).expect("delete");
+        assert!(!waits(&state));
+        state.undo().expect("undo");
+        assert!(waits(&state), "it is back");
+        state.soft_delete(gone).expect("delete");
+        state.remove_tasks(&BTreeSet::from([gone]));
+        assert!(!waits(&state));
+        assert!(state.get(waiting).expect("task").after_ids.is_empty());
     }
 }

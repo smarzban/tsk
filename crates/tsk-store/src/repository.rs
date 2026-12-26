@@ -1,0 +1,253 @@
+//! Which repository a directory belongs to, as Git itself has it.
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use crate::domain::RepositoryOrigin;
+use crate::process;
+
+const TIMEOUT: Duration = Duration::from_secs(5);
+
+/// The one directory that stands for the repository `directory` is in, the same from its main
+/// checkout, a directory below it, and every linked worktree, wherever that is. `None` outside
+/// Git, or when Git cannot answer.
+///
+/// That is the main checkout. A bare repository, and one whose Git directory was put elsewhere
+/// (`git init --separate-git-dir`), is its Git directory: that is all its worktrees know of it.
+/// A submodule is its own repository, not the one it is in.
+pub fn repository_root(directory: &Path) -> Option<PathBuf> {
+    let common = git_path(directory, &["rev-parse", "--git-common-dir"])?;
+    let common = directory.join(common).canonicalize().ok()?;
+    let root = if common.file_name().is_some_and(|name| name == ".git") {
+        common.parent()?.to_path_buf()
+    } else {
+        // Git notes where a submodule's checkout is, seen from its Git directory.
+        let checkout = ["config", "--file", "config", "--get", "core.worktree"];
+        git_path(&common, &checkout)
+            .and_then(|checkout| common.join(checkout).canonicalize().ok())
+            .unwrap_or(common)
+    };
+    Some(plain(root))
+}
+
+/// What the `origin` remote of the repository at `directory` says it is a clone of. No other
+/// remote is read: a fork's `upstream` is another repository. `None` when it has no `origin`, or
+/// one that is only a path.
+pub fn repository_origin(directory: &Path) -> Option<RepositoryOrigin> {
+    let urls = git_output(
+        directory,
+        &["config", "--local", "--get-all", "remote.origin.url"],
+    )?;
+    // Git fetches from the first.
+    RepositoryOrigin::of_url(std::str::from_utf8(&urls).ok()?.lines().next()?)
+}
+
+fn git_path(directory: &Path, args: &[&str]) -> Option<PathBuf> {
+    let mut path = git_output(directory, args)?;
+    if path.last() == Some(&b'\n') {
+        path.pop();
+    }
+    if path.is_empty() {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStringExt;
+        Some(std::ffi::OsString::from_vec(path).into())
+    }
+    #[cfg(not(unix))]
+    String::from_utf8(path).ok().map(PathBuf::from)
+}
+
+fn git_output(directory: &Path, args: &[&str]) -> Option<Vec<u8>> {
+    let mut command = process::git_command(directory);
+    let output = process::output(command.args(args), "git", TIMEOUT).ok()?;
+    output.status.success().then_some(output.stdout)
+}
+
+/// `path` without the `\\?\` that Windows puts before a canonical one, as people and Git write it.
+fn plain(path: PathBuf) -> PathBuf {
+    if !cfg!(windows) {
+        return path;
+    }
+    let Some(verbatim) = path.to_str().and_then(|path| path.strip_prefix(r"\\?\")) else {
+        return path;
+    };
+    match verbatim.strip_prefix(r"UNC\") {
+        Some(share) => PathBuf::from(format!(r"\\{share}")),
+        None => PathBuf::from(verbatim),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::git_fixture::Fixture;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        /// An empty directory under the temp dir, in the spelling the functions here answer with.
+        fn new() -> Self {
+            static SEQ: AtomicU64 = AtomicU64::new(0);
+            let root = std::env::temp_dir().join(format!(
+                "tsk-repository-{}-{}",
+                std::process::id(),
+                SEQ.fetch_add(1, Ordering::Relaxed)
+            ));
+            std::fs::create_dir_all(&root).expect("scratch");
+            Self(root)
+        }
+
+        fn path(&self, below: &str) -> PathBuf {
+            plain(self.0.canonicalize().expect("scratch")).join(below)
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// A repository with a worktree in a hidden directory elsewhere, a bare clone with one, and a
+    /// submodule with one.
+    fn repositories() -> Scratch {
+        static BUILT: std::sync::OnceLock<Fixture> = std::sync::OnceLock::new();
+        let built = BUILT.get_or_init(|| {
+            Fixture::build(|root, git| {
+                let main = root.join("code/repo");
+                std::fs::create_dir_all(main.join("src/deep")).expect("main");
+                std::fs::write(main.join("src/deep/a.txt"), "a").expect("file");
+                git.run(&main, &["init", "-q", "-b", "main"]);
+                git.run(&main, &["add", "."]);
+                git.run(&main, &["commit", "-q", "-m", "one"]);
+                let worktree = |repository: &Path, name: &str, at: &str| {
+                    let at = root.join(at);
+                    let at = at.to_str().expect("path");
+                    git.run(repository, &["worktree", "add", "-q", "-b", name, at]);
+                };
+                worktree(&main, "wt", ".t3/worktrees/repo/wt");
+
+                git.run(root, &["clone", "-q", "--bare", "code/repo", "bare.git"]);
+                worktree(&root.join("bare.git"), "of-bare", "of-bare");
+
+                let outer = root.join("outer");
+                std::fs::create_dir_all(&outer).expect("outer");
+                git.run(&outer, &["init", "-q", "-b", "main"]);
+                let main = main.to_str().expect("path");
+                let allow = "protocol.file.allow=always";
+                git.run(
+                    &outer,
+                    &["-c", allow, "submodule", "--quiet", "add", main, "sub"],
+                );
+                worktree(&outer.join("sub"), "of-sub", ".hidden/of-sub");
+            })
+        });
+        let scratch = Scratch::new();
+        built.write_to(&scratch.0);
+        scratch
+    }
+
+    #[test]
+    fn every_worktree_of_a_repository_has_its_main_checkout_as_root() {
+        let there = repositories();
+        let root = |below: &str| repository_root(&there.path(below));
+        for (below, expected) in [
+            ("code/repo", "code/repo"),
+            ("code/repo/src/deep", "code/repo"),
+            (".t3/worktrees/repo/wt", "code/repo"),
+            (".t3/worktrees/repo/wt/src/deep", "code/repo"),
+            ("bare.git", "bare.git"),
+            ("of-bare", "bare.git"),
+            ("outer", "outer"),
+            ("outer/sub", "outer/sub"),
+            (".hidden/of-sub", "outer/sub"),
+        ] {
+            assert_eq!(root(below), Some(there.path(expected)), "{below}");
+        }
+        assert_eq!(root("code"), None, "not in a repository");
+        assert_eq!(root("missing"), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_a_repository_has_the_same_root() {
+        let there = repositories();
+        std::os::unix::fs::symlink(there.path("code"), there.path("alias")).expect("link");
+        assert_eq!(
+            repository_root(&there.path("alias/repo")),
+            Some(there.path("code/repo"))
+        );
+    }
+
+    /// Set for the copy of this test program that stands in for a `tsk` in a Git hook, to the
+    /// directory it asks about.
+    const ASKED: &str = "TSK_TEST_REPOSITORY_ASKED";
+
+    /// A hook hands down its own repository, which beats the directory Git is called in.
+    #[test]
+    fn a_repository_is_its_own_inside_another_ones_hook() {
+        if let Some(asked) = std::env::var_os(ASKED) {
+            let asked = PathBuf::from(asked);
+            assert_eq!(repository_root(&asked), Some(asked.clone()));
+            let origin = repository_origin(&asked).map(|origin| origin.to_string());
+            assert_eq!(origin.as_deref(), Some("example.com/its/own"));
+            return;
+        }
+        let there = repositories();
+        for (repository, origin) in [("code/repo", "its/own"), ("outer", "the/hooks")] {
+            let mut command = process::git_command(&there.path(repository));
+            let url = format!("https://example.com/{origin}");
+            command.args(["config", "remote.origin.url", &url]);
+            let run = process::output(&mut command, "git", TIMEOUT).expect("git");
+            assert!(run.status.success());
+        }
+        let hook = there.path("outer/.git");
+        let mut copy = std::process::Command::new(std::env::current_exe().expect("this program"));
+        let name = "repository::tests::a_repository_is_its_own_inside_another_ones_hook";
+        copy.args(["--exact", name, "--nocapture"])
+            .env(ASKED, there.path("code/repo"))
+            .env("GIT_DIR", &hook)
+            .env("GIT_COMMON_DIR", &hook)
+            .env("GIT_WORK_TREE", there.path("outer"));
+        let ran = copy.output().expect("run the copy");
+        let said = String::from_utf8_lossy(&ran.stdout);
+        assert!(
+            ran.status.success(),
+            "{said}{}",
+            String::from_utf8_lossy(&ran.stderr)
+        );
+        assert!(said.contains("1 passed"), "the copy ran it: {said}");
+    }
+
+    #[test]
+    fn only_the_first_address_of_origin_counts() {
+        let there = repositories();
+        let main = there.path("code/repo");
+        let config = |args: &[&str]| {
+            let mut command = process::git_command(&main);
+            let run = process::output(command.arg("config").args(args), "git", TIMEOUT);
+            assert!(run.expect("git").status.success(), "{args:?}");
+        };
+        let origin = || repository_origin(&main).map(|origin| origin.to_string());
+        config(&["remote.upstream.url", "https://example.com/theirs/app.git"]);
+        config(&["remote.origin2.url", "https://example.com/other/app.git"]);
+        assert_eq!(origin(), None, "no other remote stands in for it");
+
+        config(&[
+            "remote.origin.url",
+            "https://sam:s3cret@Git.Example.com:8443/Sam/App.git",
+        ]);
+        let first = Some("git.example.com:8443/Sam/App".to_string());
+        assert_eq!(origin(), first);
+        config(&["--add", "remote.origin.url", "https://example.com/b/b"]);
+        assert_eq!(origin(), first);
+
+        // A worktree shares the remotes of its repository.
+        let worktree = repository_origin(&there.path(".t3/worktrees/repo/wt"));
+        assert_eq!(worktree.map(|origin| origin.to_string()), first);
+        assert_eq!(repository_origin(&there.path("code")), None);
+    }
+}

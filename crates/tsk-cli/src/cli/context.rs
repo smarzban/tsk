@@ -278,7 +278,11 @@ impl InvocationContext {
     /// The scope a listing reads when the command names none.
     pub(crate) fn default_scope(&self, domain: &DomainState) -> TaskScope {
         match (&self.scope, &self.env_id) {
-            (InvocationScope::Here(snapshot), _) => snapshot.default_scope.clone(),
+            (InvocationScope::Here(snapshot), _) => {
+                let mut scope = snapshot.default_scope.clone();
+                crate::scope::adopt_checkout(&mut scope, domain);
+                scope
+            }
             (InvocationScope::There { roots }, Some(env)) => {
                 let known = roots.iter().find_map(|root| domain.project_at(env, root));
                 known

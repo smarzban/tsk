@@ -344,7 +344,7 @@ pub fn launch_with_host(
     let router = host.router();
     let (kind, terminal) = match &eligible.on {
         LaunchOn::Here(host) => (HostKind::of(*host), None),
-        LaunchOn::There { env, here } => {
+        LaunchOn::There { env, here, .. } => {
             let terminal = router.remote(env).ready(&eligible.project, None)?;
             // Reaching that machine may have taken half a minute.
             check_stored(eligible, host)?;

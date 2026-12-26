@@ -87,7 +87,15 @@ this file names things.
   the reference only. A URL appears at most once per task, a path once per environment.
 - **environment**: a machine with its own tsk, known to the board by a stable id. A task,
   dispatch, or file artifact that names none belongs to the board's own machine.
-- **checkout**: where a project is on one other environment: an absolute path there.
+- **checkout**: a directory a project is in on one machine: an absolute path there. A machine can
+  have several, and its first one is where the project's tasks run there.
+- **neutral project**: a project whose key (`tsk-proj://<uuid>`) names no machine. It is wherever
+  it has a checkout.
+- **origin**: what a project's repository is a clone of, by its `origin` remote or set by hand. A
+  hint for matching checkouts, never a permission.
+- **board generation**: which history of a board a store is. A restore begins another one.
+- **local handle**: `L-<hex>`, what a task is called before the board has numbered it: the start of
+  its id, longer where two tasks start alike.
 - **shared project**: a project of the board's own machine with a checkout on another. Its tasks run
   on the board's machine unless they name an environment.
 - **remote-only project**: a project that is on other environments and not on the board's machine.

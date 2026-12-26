@@ -39,6 +39,37 @@ fn a_dispatch_sends_the_projects_review_on_and_both_prompt_appends() {
     );
 }
 
+/// The settings, the worktree and the base are those of the directory its launch runs in.
+#[test]
+fn a_neutral_project_is_previewed_in_its_checkout_here() {
+    let profiles = layered_profiles();
+    let (mut state, id) = task();
+    let key = state.add_neutral_project("App").expect("project");
+    let scope = TaskScope::Project { path: key.clone() };
+    state
+        .edit(id, "Ship Dispatch!!!", None, scope, None)
+        .expect("move");
+    let mut host = FakeHost {
+        git: true,
+        ..FakeHost::default()
+    };
+    let nowhere = preview_prompt(&state, id, &profiles, None, &mut host);
+    assert_eq!(nowhere, Err(DispatchError::NeedsGitProject));
+
+    state.add_checkout(&key, None, "/repos/app").expect("path");
+    let preview = preview_prompt(&state, id, &profiles, None, &mut host).expect("preview");
+    let expected = Path::new("/worktrees")
+        .join("app")
+        .join("tsk-t1-ship-dispatch");
+    let expected = expected.to_string_lossy().into_owned();
+    assert_eq!(preview.worktree.as_ref(), Some(&expected));
+    let prompt = preview.argv.last().expect("prompt");
+    assert!(
+        prompt.ends_with("Project rule for T1.\n\nProfile rule."),
+        "{prompt}"
+    );
+}
+
 #[test]
 fn a_prompt_preview_renders_like_a_dispatch_and_changes_nothing() {
     let profiles = layered_profiles();

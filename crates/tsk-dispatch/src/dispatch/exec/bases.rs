@@ -64,7 +64,7 @@ impl BaseChecks {
             Ok(None) => {
                 let refresh = (scope.clone(), base.to_string());
                 if !self.refreshed.contains(&refresh) {
-                    crate::git_base::refresh_task_base(scope, base);
+                    crate::git_base::refresh_task_base(state, scope, base);
                     self.refreshed.push(refresh);
                 }
             }
@@ -96,7 +96,7 @@ impl BaseChecks {
         base: &str,
     ) -> Result<(), String> {
         match BaseAt::of(state, scope, env)? {
-            None => crate::git_base::validate_task_base(scope, base, false),
+            None => crate::git_base::validate_task_base(state, scope, base),
             Some(at) => self.answer(&at, base).cloned().unwrap_or_else(|| {
                 Err("the task moved to another machine meanwhile; try again".into())
             }),
