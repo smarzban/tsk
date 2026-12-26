@@ -9,3 +9,7 @@ publish = false
 tsk-domain.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+graviola.workspace = true
+rustls.workspace = true
+rustls-graviola.workspace = true
+webpki-roots.workspace = true

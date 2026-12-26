@@ -1,0 +1,192 @@
+//! The client's side: from a URL to the two directions of an upgraded stream.
+
+use std::io::{self, Cursor, Read, Write};
+use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
+use std::sync::mpsc::sync_channel;
+use std::sync::Arc;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use rustls::pki_types::{DnsName, ServerName};
+use rustls::ClientConnection;
+
+use super::head::{Head, HeadError};
+use super::tls::{split, Tls};
+use super::{Until, LINK_PATH, LINK_PROTOCOL};
+use crate::connection::Streams;
+
+const HTTPS: &str = "https://";
+const HTTPS_PORT: u16 = 443;
+
+/// Where a board is served: `https://`, a name, and a port when it is not 443.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinkUrl {
+    host: DnsName<'static>,
+    port: u16,
+}
+
+impl LinkUrl {
+    pub fn parse(url: &str) -> Result<Self, DialError> {
+        let bad = |reason| Err(DialError::BadUrl(reason));
+        let scheme = url.get(..HTTPS.len());
+        if !scheme.is_some_and(|scheme| scheme.eq_ignore_ascii_case(HTTPS)) {
+            return bad("it must start with https://");
+        }
+        let rest = &url[HTTPS.len()..];
+        let authority = rest.strip_suffix('/').unwrap_or(rest);
+        if authority.contains(['/', '?', '#', '@', '\\']) {
+            return bad("it may hold only a name and a port");
+        }
+        let (host, port) = match authority.split_once(':') {
+            None => (authority, HTTPS_PORT),
+            Some((host, port)) => {
+                let digits = port.bytes().all(|byte| byte.is_ascii_digit());
+                match port.parse() {
+                    Ok(port @ 1..) if digits => (host, port),
+                    _ => return bad("its port is not a number from 1 to 65535"),
+                }
+            }
+        };
+        match ServerName::try_from(host.to_ascii_lowercase()) {
+            Ok(ServerName::DnsName(host)) => Ok(Self { host, port }),
+            _ => bad("it needs the name the certificate is for"),
+        }
+    }
+
+    /// As the `Host` header has it.
+    fn authority(&self) -> String {
+        match self.port {
+            HTTPS_PORT => self.host.as_ref().to_string(),
+            port => format!("{}:{port}", self.host.as_ref()),
+        }
+    }
+}
+
+impl std::fmt::Display for LinkUrl {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{HTTPS}{}", self.authority())
+    }
+}
+
+/// Why no upgraded stream was made.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DialError {
+    BadUrl(&'static str),
+    /// This machine's CPU lacks the instructions the cryptography is written in.
+    UnsupportedCpu,
+    /// No connection, or it ended early.
+    Unreachable(String),
+    /// The other side did not prove to be the server the URL names.
+    Tls(String),
+    TimedOut(Duration),
+    /// The server points elsewhere. Never followed.
+    Redirected(u16),
+    /// Any other status than the upgrade.
+    Refused(u16),
+    /// What answered does not speak HTTP/1.1, or upgraded to something else.
+    NotTsk,
+}
+
+impl std::fmt::Display for DialError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::BadUrl(reason) => write!(f, "not an address of a board: {reason}"),
+            Self::UnsupportedCpu => {
+                write!(
+                    f,
+                    "this CPU lacks the AES and vector instructions tsk needs for https"
+                )
+            }
+            Self::Unreachable(reason) => write!(f, "could not connect: {reason}"),
+            Self::Tls(reason) => write!(f, "could not connect securely: {reason}"),
+            Self::TimedOut(after) => write!(f, "no answer within {} seconds", after.as_secs()),
+            Self::Redirected(status) => {
+                write!(f, "the server points to another address (status {status}), which tsk does not follow")
+            }
+            Self::Refused(status) => write!(f, "the server refused the link with status {status}"),
+            Self::NotTsk => write!(f, "something other than tsk answered"),
+        }
+    }
+}
+
+impl std::error::Error for DialError {}
+
+/// Connect to `url` and upgrade, all within `timeout`. Goes straight to the host it names: no
+/// proxy setting is looked at, and no redirect followed.
+pub fn dial(url: &LinkUrl, tls: &Tls, timeout: Duration) -> Result<Streams, DialError> {
+    let deadline = Instant::now() + timeout;
+    let failed = |error: io::Error| match error.kind() {
+        io::ErrorKind::TimedOut => DialError::TimedOut(timeout),
+        // rustls puts its own reason inside.
+        io::ErrorKind::InvalidData => DialError::Tls(error.to_string()),
+        _ => DialError::Unreachable(error.to_string()),
+    };
+    let socket = connect(url, deadline).map_err(failed)?;
+    socket.set_nodelay(true).map_err(failed)?;
+    let server = ServerName::DnsName(url.host.clone());
+    let mut session = ClientConnection::new(Arc::clone(&tls.0), server)
+        .map_err(|error| DialError::Tls(error.to_string()))?;
+    let mut until = Until {
+        socket: &socket,
+        deadline,
+    };
+    let mut stream = rustls::Stream::new(&mut session, &mut until);
+    let request = format!(
+        "GET {LINK_PATH} HTTP/1.1\r\nHost: {}\r\nConnection: Upgrade\r\nUpgrade: {LINK_PROTOCOL}\r\n\r\n",
+        url.authority()
+    );
+    let sent = stream.write_all(request.as_bytes());
+    sent.and_then(|()| stream.flush()).map_err(failed)?;
+    let (head, rest) = Head::read(&mut stream).map_err(|error| match error {
+        HeadError::Io(error) => failed(error),
+        HeadError::TooLong | HeadError::Malformed => DialError::NotTsk,
+    })?;
+    match status(&head.start).ok_or(DialError::NotTsk)? {
+        101 if head.upgrades_to(LINK_PROTOCOL) => {}
+        101 => return Err(DialError::NotTsk),
+        status @ 300..=399 => return Err(DialError::Redirected(status)),
+        status => return Err(DialError::Refused(status)),
+    }
+    until.lift().map_err(failed)?;
+    let mut streams = split(session.into(), socket).map_err(failed)?;
+    streams.reader = Box::new(Cursor::new(rest).chain(streams.reader));
+    Ok(streams)
+}
+
+/// The status of an HTTP/1.1 answer.
+fn status(line: &str) -> Option<u16> {
+    let rest = line.strip_prefix("HTTP/1.1 ")?;
+    let code = rest.split(' ').next()?;
+    let three_digits = code.len() == 3 && code.bytes().all(|byte| byte.is_ascii_digit());
+    three_digits.then(|| code.parse().ok()).flatten()
+}
+
+fn connect(url: &LinkUrl, deadline: Instant) -> io::Result<TcpStream> {
+    let left = || match deadline.saturating_duration_since(Instant::now()) {
+        Duration::ZERO => Err(io::Error::from(io::ErrorKind::TimedOut)),
+        left => Ok(left),
+    };
+    let mut last = io::Error::new(io::ErrorKind::NotFound, "the name has no address");
+    for address in resolve(url, left()?)? {
+        match TcpStream::connect_timeout(&address, left()?) {
+            Ok(socket) => return Ok(socket),
+            Err(error) => last = error,
+        }
+    }
+    Err(last)
+}
+
+/// The system resolver takes no timeout, so it is asked on a thread that may be left behind.
+fn resolve(url: &LinkUrl, timeout: Duration) -> io::Result<Vec<SocketAddr>> {
+    let (host, port) = (url.host.as_ref().to_string(), url.port);
+    let (send, receive) = sync_channel(1);
+    thread::Builder::new()
+        .name("tsk-link-resolve".into())
+        .spawn(move || {
+            let found = (host.as_str(), port).to_socket_addrs();
+            let _ = send.send(found.map(Vec::from_iter));
+        })?;
+    receive
+        .recv_timeout(timeout)
+        .unwrap_or_else(|_| Err(io::ErrorKind::TimedOut.into()))
+}

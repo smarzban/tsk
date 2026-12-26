@@ -1,7 +1,7 @@
 //! A live connection: hellos, then requests, responses and notifications both ways at once.
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::io::{BufReader, Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::mpsc::{sync_channel, RecvTimeoutError, SyncSender, TrySendError};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
@@ -13,6 +13,11 @@ use tsk_domain::domain::EnvId;
 
 use crate::frame::{read_frame, MAX_FRAME, MAX_HELLO};
 use crate::message::{Hello, HelloFrame, Message, ProtocolRange, RpcError};
+
+mod heartbeat;
+
+use heartbeat::Heard;
+pub use heartbeat::HEARTBEAT;
 
 /// The most requests either side may have waiting on the other. A caller past it gets
 /// [`CallError::Busy`], and a peer past it is cut off.
@@ -174,6 +179,8 @@ struct Shared {
     close: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     /// [`WRITE_STALL`], but for tests.
     stall: Duration,
+    /// When the other side last sent anything.
+    heard: Mutex<Instant>,
     /// The machine the accepted hello named. Set before anything from it is served.
     machine: OnceLock<EnvId>,
 }
@@ -292,6 +299,15 @@ impl Peer {
     /// End the connection. Calls waiting on it fail.
     pub fn close(&self) {
         self.close_because("the connection was closed");
+    }
+
+    fn ended_within(&self, timeout: Duration) -> Option<String> {
+        let shared = &self.shared;
+        let (state, _) = shared
+            .changed
+            .wait_timeout_while(lock(&shared.state), timeout, |state| state.closed.is_none())
+            .unwrap_or_else(PoisonError::into_inner);
+        state.closed.clone()
     }
 
     fn closed_reason(&self) -> String {
@@ -465,7 +481,7 @@ impl Peer {
 
     /// Handle everything the other side sends until the stream ends. Never writes, so a peer
     /// that is slow to read can never stop this side from reading.
-    fn read_all(&self, reader: &mut BufReader<Box<dyn Read + Send>>, handler: &Arc<dyn Handler>) {
+    fn read_all(&self, reader: &mut impl BufRead, handler: &Arc<dyn Handler>) {
         let (notifications, queued) = sync_channel::<(String, Value)>(MAX_NOTIFICATIONS);
         let notified = {
             let (peer, handler) = (self.clone(), Arc::clone(handler));
@@ -602,12 +618,7 @@ impl Connection {
 
     /// Why the connection ended, waiting up to `timeout` for it to. `None` while it is open.
     pub fn ended_within(&self, timeout: Duration) -> Option<String> {
-        let shared = &self.peer.shared;
-        let (state, _) = shared
-            .changed
-            .wait_timeout_while(lock(&shared.state), timeout, |state| state.closed.is_none())
-            .unwrap_or_else(PoisonError::into_inner);
-        state.closed.clone()
+        self.peer.ended_within(timeout)
     }
 
     /// Wait until the connection ended and every request it brought has been carried out, and
@@ -684,6 +695,7 @@ fn connect_with(
             changed: Condvar::new(),
             close: Mutex::new(Some(streams.close)),
             stall: patience.stall,
+            heard: Mutex::new(Instant::now()),
             machine: OnceLock::new(),
         }),
     };
@@ -722,7 +734,10 @@ fn greet(
     thread::Builder::new()
         .name("tsk-link-reader".into())
         .spawn(move || {
-            let mut reader = BufReader::new(reader);
+            let mut reader = BufReader::new(Heard {
+                peer: reading.clone(),
+                reader,
+            });
             let _ = heard.send(read_hello(&mut reader));
             // Ends without a word when the hello was refused.
             if accepted.recv().is_ok() {
@@ -768,7 +783,7 @@ fn greet(
     Ok((theirs, protocol))
 }
 
-fn read_hello(reader: &mut BufReader<Box<dyn Read + Send>>) -> Result<Hello, ConnectError> {
+fn read_hello(reader: &mut impl BufRead) -> Result<Hello, ConnectError> {
     let frame = read_frame(reader, MAX_HELLO)
         .map_err(|error| match error.kind() {
             std::io::ErrorKind::InvalidData => ConnectError::NotTsk(String::new()),
