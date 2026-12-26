@@ -2023,6 +2023,12 @@ impl DomainState {
         scope: &'a TaskScope,
         env: Option<&EnvId>,
     ) -> Option<&'a str> {
+        if let (TaskScope::Project { path }, None) = (scope, env) {
+            // Its own path comes first, and finding its record would ask the disk.
+            if is_local_project_path(path) {
+                return Some(path);
+            }
+        }
         self.checkouts_for(scope, env).into_iter().next()
     }
 
@@ -5243,7 +5249,9 @@ mod tests {
             state.register_checkout(&shared_path, &linux, "/srv/a"),
             Ok(false)
         );
+        let before = crate::scope::disk_lookups();
         assert_eq!(state.checkout_for(&shared, None), Some(&*shared_path));
+        assert_eq!(crate::scope::disk_lookups(), before);
         assert_eq!(state.checkout_for(&shared, Some(&linux)), Some("/srv/a"));
         assert_eq!(state.checkout_for(&shared, Some(&win)), None);
 
