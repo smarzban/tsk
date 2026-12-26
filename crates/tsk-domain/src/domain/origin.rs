@@ -14,9 +14,9 @@ pub struct RepositoryOrigin(String);
 
 impl RepositoryOrigin {
     /// Read a remote's address. `None` for a path, which names a repository on its own machine
-    /// only, and for an address that does not parse: part of it may be a password.
+    /// only, and for an address that does not parse or may hold part of a password past its host.
     pub fn of_url(url: &str) -> Option<Self> {
-        let url = url.trim().split(['?', '#']).next()?;
+        let url = url.trim();
         let (host, port, path) = match url.split_once("://") {
             Some((scheme, rest)) => {
                 let own_port = match scheme.to_ascii_lowercase().as_str() {
@@ -24,30 +24,28 @@ impl RepositoryOrigin {
                     "ssh" | "git+ssh" | "ssh+git" => Some(22),
                     "https" => Some(443),
                     "http" => Some(80),
+                    "git" => Some(9418),
                     _ => None,
                 };
-                let (authority, path) = rest.split_once('/')?;
-                let (host, port) = host_and_port(without_user(authority))?;
+                // Nothing is cut off before the host is known: what a `?`, `#` or `/` ends may
+                // be a password.
+                let end = rest.find(['/', '?', '#'])?;
+                let path = rest[end..].strip_prefix('/')?;
+                let (host, port) = host_and_port(without_user(&rest[..end]))?;
                 (host, port.filter(|port| Some(*port) != own_port), path)
             }
             None => {
                 let (authority, path) = split_scp(url)?;
+                // `user:password@host` reads as a path on the host `user`.
+                let before = &url[..url.len() - path.len()];
+                if path.contains('@') && !before.contains('@') {
+                    return None;
+                }
                 let (host, port) = host_and_port(without_user(&authority))?;
                 (host, port.filter(|port| *port != 22), path)
             }
         };
-        let path = path.trim_matches('/');
-        let path = path
-            .strip_suffix(".git")
-            .unwrap_or(path)
-            .trim_end_matches('/');
-        // An `@` here follows a password with a `/` in it.
-        if path.is_empty() || path.starts_with(':') || path.contains('@') {
-            return None;
-        }
-        if path.chars().any(char::is_control) {
-            return None;
-        }
+        let path = repository_path(path)?;
         Some(Self(match port {
             Some(port) => format!("{host}:{port}/{path}"),
             None => format!("{host}/{path}"),
@@ -63,6 +61,25 @@ impl std::fmt::Display for RepositoryOrigin {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.0)
     }
+}
+
+/// The repository's path without what a query or fragment adds, `.git` and outer slashes. An `@` is
+/// part of a name only when nothing after it could be the path of a host: the host itself would
+/// then be part of a password.
+fn repository_path(path: &str) -> Option<&str> {
+    let end = path.find(['?', '#']).unwrap_or(path.len());
+    let (path, rest) = path.split_at(end);
+    let after = path.split_once('@').map_or("", |(_, after)| after);
+    if after.contains(['/', ':', '@']) || rest.contains('@') {
+        return None;
+    }
+    let path = path.trim_matches('/');
+    let path = path
+        .strip_suffix(".git")
+        .unwrap_or(path)
+        .trim_end_matches('/');
+    let odd = path.starts_with(':') || path.chars().any(char::is_control);
+    (!path.is_empty() && !odd).then_some(path)
 }
 
 fn without_user(authority: &str) -> &str {
@@ -162,6 +179,16 @@ mod tests {
                 "https://sam:s3cret@Git.Example.com:8443/Team/App",
                 "git.example.com:8443/Team/App",
             ),
+            ("git://example.org:9418/Team/App", "example.org/Team/App"),
+            ("git://example.org/Team/App", "example.org/Team/App"),
+            ("git://example.org:22/Team/App", "example.org:22/Team/App"),
+            // An `@` in the name of the repository.
+            (
+                "ssh://git@example.com:2222/Team/App@v2.git",
+                "example.com:2222/Team/App@v2",
+            ),
+            ("https://example.com/Team/App@v2", "example.com/Team/App@v2"),
+            ("git@example.com:Team/App@v2.git", "example.com/Team/App@v2"),
             // Another scheme's own port is not this one's.
             (
                 "https://git.example.com:22/Team/App",
@@ -205,6 +232,18 @@ mod tests {
             "https://sam:12/s3cret@github.com/owner/repo",
             "https://s3/cret@github.com/owner/repo",
             "https://sam:s3#cret@github.com/owner/repo",
+            "https://user:p/w@github.com/o/r",
+            "https://user:p?w@github.com/o/r",
+            "https://user:a@b/c@github.com/o/r",
+            "https://tok/en@github.com:8443",
+            "https://tok/en?x@github.com/o/r",
+            "https://tok/en#x@github.com/o/r",
+            "https://tok/en?x#y@github.com/o/r",
+            "https://tok?en/x@github.com/o/r",
+            "https://tok#en/x@github.com/o/r",
+            "https://tok/a@b.git?x@github.com/o/r",
+            "sam:s3cret@github.com:owner/repo",
+            "sam:s3cret@github.com",
         ] {
             assert_eq!(read(url), None, "{url}");
         }

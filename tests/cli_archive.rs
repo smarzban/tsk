@@ -593,3 +593,46 @@ fn project_title_reaches_add_json_scope_headings_and_project_sort() {
     let beta_at = sorted.stdout.find("in beta").expect("beta row");
     assert!(alpha_at < beta_at, "{}", sorted.stdout);
 }
+
+/// The directory of a checkout is its project for every verb: it adds there, lists it, and takes
+/// nothing once it is archived.
+#[test]
+fn the_directory_of_a_neutral_projects_checkout_is_that_project() {
+    let dir = temp_state_dir("neutral");
+    let _guard = TempDirGuard(dir.clone());
+    let checkout = dir.join("work").join("app");
+    fs::create_dir_all(&checkout).expect("checkout");
+    let checkout = checkout.to_string_lossy().into_owned();
+    let store = TaskStore::new(&dir);
+    let mut state = DomainState::new();
+    let key = state.add_neutral_project("Shared").expect("project");
+    state.add_checkout(&key, None, &checkout).expect("path");
+    store.save(&state).expect("seed");
+    let run = |args: &[&str]| {
+        let mut command = vec!["tsk".to_string()];
+        command.extend(args.iter().map(|arg| arg.to_string()));
+        command.extend(["--state-dir".into(), dir.to_string_lossy().into_owned()]);
+        cli(command)
+    };
+
+    let added = run(&["add", "-t", "one", "-p", &checkout]);
+    assert_eq!(added.code, 0, "{}", added.stderr);
+    let state = store.load().expect("load");
+    let scope = TaskScope::Project { path: key.clone() };
+    assert_eq!(state.tasks()[0].scope, scope);
+    assert_eq!(state.projects().len(), 1, "no second project");
+    let listed = run(&["list", "-p", &checkout, "--json"]);
+    assert!(listed.stdout.contains("\"one\""), "{listed:?}");
+
+    let archived = run(&["project", "archive", &checkout]);
+    assert_eq!(archived.code, 0, "{}", archived.stderr);
+    let refused = run(&["add", "-t", "two", "-p", &checkout]);
+    assert_eq!(refused.code, 1);
+    assert!(
+        refused.stderr.contains("project-archived"),
+        "{}",
+        refused.stderr
+    );
+    let state = store.load().expect("load");
+    assert_eq!((state.tasks().len(), state.projects().len()), (1, 1));
+}

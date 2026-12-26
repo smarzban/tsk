@@ -347,7 +347,8 @@ migration or design work they imply. What the behaviour *is* lives in the docs
   compares it as text and never asks the local disk: the same path here is another directory.
 - A `tsk-proj://<uuid>` key belongs to no one machine: its record alone says where the project is,
   the board's own machine included. Ask `scope::is_local_project_path` before a key goes to the
-  disk or to git. "Not a remote key" is not enough.
+  disk or to git, and take the directory from `checkout_for`. "Not a remote key" is not enough. The
+  directory of a checkout leads back to its project, or work there would start a second one.
 - A project may have several checkouts on one machine, and the first is where its tasks run there.
   `register_checkout` changes that one, `add_checkout` only notes another.
 - `origin` is a hint for finding clones, and only that remote is read. Anyone can write any address

@@ -16,12 +16,12 @@ use std::time::{Duration, Instant, SystemTime};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::domain::{Dispatch, DomainState, HumanStatus, Task, TaskScope};
+use crate::domain::{Dispatch, DomainState, HumanStatus, Task};
 use crate::fsperm;
 use crate::store::{StoreError, TaskStore};
 
 use super::{
-    check::{checkout_there, status_touched, EligibleDispatch},
+    check::{checkout_there, checkouts_here, status_touched, EligibleDispatch},
     cleanup::CleanupError,
     exec::{look_up, FoundLaunch, LaunchAck},
     launch::LaunchUndo,
@@ -676,7 +676,7 @@ pub fn record_interrupted(
         launched.claim.recorded();
         return Ok(());
     }
-    if !matches!(&task.scope, TaskScope::Project { path } if Path::new(path) == note.project) {
+    if !checkouts_here(local, &task.scope).contains(&note.project) {
         return match note.left_elsewhere(host) {
             Some(left) => Err(CleanupError::Host(left)),
             None => Ok(()),

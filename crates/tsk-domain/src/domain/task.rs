@@ -1920,7 +1920,7 @@ impl DomainState {
             .or_else(|| self.project_checked_out(None, path))
     }
 
-    fn project_checked_out(&self, env: Option<&EnvId>, path: &str) -> Option<String> {
+    pub(crate) fn project_checked_out(&self, env: Option<&EnvId>, path: &str) -> Option<String> {
         self.projects
             .iter()
             .find(|(_, record)| record.is_at(env, path))
@@ -5548,10 +5548,20 @@ mod tests {
         );
         assert_eq!(
             mirror.projects()["/mac/app"].checkouts,
-            BTreeMap::from([(linux, vec![Checkout::at("/srv/app")])])
+            BTreeMap::from([(linux.clone(), vec![Checkout::at("/srv/app")])])
         );
         assert!(mirror.hidden_assignees().is_empty());
         assert_eq!(mirror.undo_len(), 0);
+
+        // The same for one that is only named by id, and what that waits on.
+        state.set_after(work, &[]).expect("after");
+        assert_eq!(state.mirror_for(&linux).tasks().len(), 1);
+        state.task_mut(work).expect("task").after_ids = vec![near];
+        let mirror = state.mirror_for(&linux);
+        let mut ids: Vec<Uuid> = mirror.tasks().iter().map(|task| task.id).collect();
+        ids.sort();
+        assert_eq!(ids, expected);
+        assert_eq!(mirror.get(work).expect("work").after_ids, [near]);
     }
 
     #[test]

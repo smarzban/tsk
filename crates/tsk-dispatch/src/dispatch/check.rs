@@ -46,8 +46,13 @@ pub struct EligibleDispatch {
 pub(super) enum LaunchOn {
     /// On this machine, in this terminal host, which the dispatch records.
     Here(AgentHost),
-    /// On a linked machine, in the terminal host it picks. `here` is the one this process is in.
-    There { env: EnvId, here: HostKind },
+    /// On a linked machine, in the terminal host it picks. `here` is the one this process is in,
+    /// and `checkouts_here` is where the project is on this machine.
+    There {
+        env: EnvId,
+        here: HostKind,
+        checkouts_here: Vec<PathBuf>,
+    },
 }
 
 /// A launch nobody asked for by hand: what it waits for, and what it was decided on.
@@ -216,6 +221,12 @@ fn ambiguous(state: &DomainState, number: u64, on: &[EnvId]) -> DispatchError {
     ))
 }
 
+/// Every directory of this machine the project of `scope` is in.
+pub(super) fn checkouts_here(state: &DomainState, scope: &TaskScope) -> Vec<PathBuf> {
+    let here = state.checkouts_for(scope, None).into_iter();
+    here.map(PathBuf::from).collect()
+}
+
 /// Where the repository of `scope` is on the linked machine `env`.
 pub(super) fn checkout_there(
     state: &DomainState,
@@ -286,6 +297,7 @@ fn check_inner(
     if let Some(env) = env {
         let project =
             checkout_there(state, &task.scope, &env).map_err(DispatchError::OtherEnvironment)?;
+        let checkouts_here = checkouts_here(state, &task.scope);
         return Ok(EligibleDispatch {
             id,
             number,
@@ -298,6 +310,7 @@ fn check_inner(
             on: LaunchOn::There {
                 env,
                 here: host_kind,
+                checkouts_here,
             },
             asked: None,
             released: None,
@@ -401,7 +414,13 @@ pub fn preview_prompt(
         .dispatch_settings()
         .map_err(DispatchError::AgentConfig)?;
     let project = match &task.scope {
-        TaskScope::Project { path } => Some(PathBuf::from(path)),
+        TaskScope::Project { .. } => {
+            let here = state.checkout_for(&task.scope, None);
+            Some(
+                here.map(PathBuf::from)
+                    .ok_or(DispatchError::NeedsGitProject)?,
+            )
+        }
         TaskScope::Global => None,
     };
     let settings = project

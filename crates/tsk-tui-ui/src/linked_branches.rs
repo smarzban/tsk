@@ -93,7 +93,7 @@ impl LinkedBranches {
             return Err(BASES_ELSEWHERE.into());
         }
         let Some(at) = BaseAt::of(state, scope, env)? else {
-            return crate::git_base::validate_task_base(scope, base, false);
+            return crate::git_base::validate_task_base(state, scope, base);
         };
         let known = self.known(&at);
         if known.is_some_and(|branches| branches.names.iter().any(|name| name == base)) {

@@ -591,6 +591,26 @@ fn literal_v10_projects_and_prerequisites_round_trip_field_for_field() {
     assert_eq!((task.after.len(), &task.after_ids[..]), (0, &[shared][..]));
 }
 
+/// An older tsk must not open a store and drop what it does not know, wherever that is.
+#[test]
+fn an_unknown_field_of_a_checkout_or_an_origin_is_refused() {
+    let project = "/tmp/example-project";
+    type Place = fn(&mut serde_json::Value) -> &mut serde_json::Value;
+    let places: [Place; 3] = [
+        |record| &mut record["checkouts"]["devbox-664a1c4a"][1],
+        |record| &mut record["local_checkouts"][0],
+        |record| &mut record["origin"],
+    ];
+    for place in places {
+        let literal = include_str!("fixtures/projects_store_v10.json");
+        let mut document: serde_json::Value = serde_json::from_str(literal).expect("json");
+        let known = place(&mut document["projects"][project]);
+        assert!(known.is_object(), "{known}");
+        known["from_a_newer_tsk"] = true.into();
+        assert_store_document_refused_without_rewrite(document);
+    }
+}
+
 /// A project that is on two other machines and not on this one is one project with one key, and
 /// two processes that each add a checkout at once both keep theirs.
 #[test]

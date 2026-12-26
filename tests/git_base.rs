@@ -1006,3 +1006,49 @@ fn a_base_is_checked_in_its_project_from_inside_another_repositorys_hook() {
         String::from_utf8_lossy(&refused.stderr)
     );
 }
+
+/// Its key is no path. Its branches are those of its checkout on this machine, and without one
+/// nothing here knows them.
+#[test]
+fn the_branches_of_a_neutral_project_are_those_of_its_checkout_here() {
+    use tsk_tui::dispatch::exec::{BaseChecks, ExecutionRouter};
+    use tsk_tui::domain::{DomainState, EnvId, TaskScope};
+    use tsk_tui::linked_branches::LinkedBranches;
+    use tsk_tui::ui::BoardModel;
+    let r = repo();
+    let mut state = DomainState::new();
+    let key = state.add_neutral_project("App").unwrap();
+    let scope = TaskScope::Project { path: key.clone() };
+    let mut cli = BaseChecks::through(ExecutionRouter::default());
+    let board = LinkedBranches::default();
+    let nowhere = "its branches are not known here";
+    let refused = cli.check(&state, &scope, None, "main").unwrap_err();
+    assert!(refused.contains(nowhere), "{refused}");
+    let refused = board.check(&state, &scope, None, "main").unwrap_err();
+    assert!(refused.contains(nowhere), "{refused}");
+    let model = BoardModel::from_domain(&state, None);
+    assert_eq!(model.default_branch_name(Path::new(&key)), "default");
+
+    let local = r.local.to_string_lossy().into_owned();
+    state.add_checkout(&key, None, &local).unwrap();
+    git(&r.remote, &["branch", "pushed-later"]);
+    let pushed = "origin/pushed-later";
+    assert!(board.check(&state, &scope, None, pushed).is_err());
+    cli.prepare(&state, &scope, None, pushed);
+    cli.check(&state, &scope, None, pushed).expect("refreshed");
+    board.check(&state, &scope, None, "main").unwrap();
+    assert!(board.check(&state, &scope, None, "missing").is_err());
+    let model = BoardModel::from_domain(&state, None);
+    await_default_name(&model, Path::new(&key), "main");
+
+    // Only on another machine: that path is another directory here.
+    let mut state = DomainState::new();
+    let vps = EnvId::parse("vps-1").unwrap();
+    state.register_environment(&vps, "vps").unwrap();
+    let key = state.add_neutral_project("App").unwrap();
+    state.add_checkout(&key, Some(&vps), &local).unwrap();
+    let model = BoardModel::from_domain(&state, None);
+    assert_eq!(model.default_branch_name(Path::new(&key)), "default");
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    assert_eq!(model.default_branch_name(Path::new(&key)), "default");
+}

@@ -182,6 +182,46 @@ mod tests {
         );
     }
 
+    /// Set for the copy of this test program that stands in for a `tsk` in a Git hook, to the
+    /// directory it asks about.
+    const ASKED: &str = "TSK_TEST_REPOSITORY_ASKED";
+
+    /// A hook hands down its own repository, which beats the directory Git is called in.
+    #[test]
+    fn a_repository_is_its_own_inside_another_ones_hook() {
+        if let Some(asked) = std::env::var_os(ASKED) {
+            let asked = PathBuf::from(asked);
+            assert_eq!(repository_root(&asked), Some(asked.clone()));
+            let origin = repository_origin(&asked).map(|origin| origin.to_string());
+            assert_eq!(origin.as_deref(), Some("example.com/its/own"));
+            return;
+        }
+        let there = repositories();
+        for (repository, origin) in [("code/repo", "its/own"), ("outer", "the/hooks")] {
+            let mut command = process::git_command(&there.path(repository));
+            let url = format!("https://example.com/{origin}");
+            command.args(["config", "remote.origin.url", &url]);
+            let run = process::output(&mut command, "git", TIMEOUT).expect("git");
+            assert!(run.status.success());
+        }
+        let hook = there.path("outer/.git");
+        let mut copy = std::process::Command::new(std::env::current_exe().expect("this program"));
+        let name = "repository::tests::a_repository_is_its_own_inside_another_ones_hook";
+        copy.args(["--exact", name, "--nocapture"])
+            .env(ASKED, there.path("code/repo"))
+            .env("GIT_DIR", &hook)
+            .env("GIT_COMMON_DIR", &hook)
+            .env("GIT_WORK_TREE", there.path("outer"));
+        let ran = copy.output().expect("run the copy");
+        let said = String::from_utf8_lossy(&ran.stdout);
+        assert!(
+            ran.status.success(),
+            "{said}{}",
+            String::from_utf8_lossy(&ran.stderr)
+        );
+        assert!(said.contains("1 passed"), "the copy ran it: {said}");
+    }
+
     #[test]
     fn only_the_first_address_of_origin_counts() {
         let there = repositories();

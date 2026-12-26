@@ -515,8 +515,8 @@ impl BoardModel {
             .collect::<HashMap<_, _>>();
         for task in state.tasks() {
             if prior_dispatches.get(&task.id).copied() != task.dispatch.as_ref() {
-                if let TaskScope::Project { path } = &task.scope {
-                    self.default_branches.invalidate(Path::new(path));
+                if let Some(here) = state.checkout_for(&task.scope, None) {
+                    self.default_branches.invalidate(Path::new(here));
                 }
             }
         }

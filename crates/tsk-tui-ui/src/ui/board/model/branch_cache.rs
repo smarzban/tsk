@@ -133,17 +133,24 @@ impl BoardModel {
     /// Cached remote-default label for the task footer. Cache misses schedule metadata lookup and
     /// return `default` for this frame.
     ///
-    /// A project that is only on another machine has none here to look up, and a board shown on
-    /// another machine than its own has no project here at all.
+    /// `project` is a path or any other project key. One without a checkout on this machine has
+    /// none here to look up, and a board shown on another machine than its own has no project here
+    /// at all.
     pub fn default_branch_name(&self, project: &Path) -> String {
-        if projects_elsewhere()
-            || project
-                .to_str()
-                .is_some_and(|key| !is_local_project_path(key))
-        {
+        if projects_elsewhere() {
             return "default".to_string();
         }
-        self.default_branches.get_or_request(project)
+        let key = project.to_str().filter(|key| !is_local_project_path(key));
+        let Some(key) = key else {
+            return self.default_branches.get_or_request(project);
+        };
+        let places = self.snapshot.placement().places(key);
+        places
+            .and_then(|places| places.local.as_deref())
+            .map_or_else(
+                || "default".to_string(),
+                |here| self.default_branches.get_or_request(Path::new(here)),
+            )
     }
 
     /// The default branch a launch takes its base from, on the machine it runs on.

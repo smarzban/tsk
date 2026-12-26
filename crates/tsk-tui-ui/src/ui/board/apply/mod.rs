@@ -34,8 +34,6 @@ pub(super) enum ArmResult {
     Unhandled(BoardIntent),
 }
 
-use std::path::PathBuf;
-
 use uuid::Uuid;
 
 use crate::context::InvocationSnapshot;
@@ -78,13 +76,11 @@ fn repository_of(
     scope: &TaskScope,
     env: Option<&EnvId>,
 ) -> Result<Repository, String> {
-    let TaskScope::Project { path } = scope else {
-        return Err("base requires a project task".to_string());
-    };
-    Ok(match BaseAt::of(domain, scope, env)? {
-        Some(at) => Repository::There(at),
-        None => Repository::Here(PathBuf::from(path)),
-    })
+    if let Some(at) = BaseAt::of(domain, scope, env)? {
+        return Ok(Repository::There(at));
+    }
+    let here = crate::git_base::repository_here(domain, scope)?;
+    Ok(Repository::Here(here.to_path_buf()))
 }
 
 /// What the row says when Shift+Enter reaches a form as Ctrl+J (#125).

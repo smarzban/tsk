@@ -20,7 +20,7 @@ use crate::dispatch::{
     LaunchClaim, ListedWorktree, ReleasedStart, Reuse, RootPaneError, StoredTask,
     SystemDispatchHost,
 };
-use crate::domain::{CleanupOutcome, DomainState, HumanStatus, TaskScope};
+use crate::domain::{CleanupOutcome, DomainState, EnvId, HumanStatus, TaskScope};
 use crate::store::TaskStore;
 
 /// Where [`FakeHost`] puts a worktree.
@@ -1625,6 +1625,82 @@ fn the_host_reads_a_task_as_the_store_holds_it() {
     assert_eq!(host.stored_task(id), Ok(StoredTask::NoStore));
 }
 
+/// T1 in a project that no path names, checked out in `directory` here and at `/srv/app` on `box`.
+fn neutral(directory: &str) -> Board {
+    let board = Board::new(1);
+    write(&board.dir, |state| {
+        let box_env = EnvId::parse("box-22222222").expect("id");
+        state.register_environment(&box_env, "box").expect("env");
+        let path = state.add_neutral_project("App").expect("project");
+        let scope = TaskScope::Project { path: path.clone() };
+        let id = board.ids[0];
+        state.edit(id, "task 1", None, scope, None).expect("move");
+        for (env, at) in [(None, directory), (Some(&box_env), "/srv/app")] {
+            assert_eq!(state.add_checkout(&path, env, at), Ok(true));
+        }
+    });
+    board
+}
+
+/// Its key is no path, and what an interrupted launch notes is the directory it ran in.
+#[test]
+fn an_interrupted_launch_of_a_neutral_project_is_found_in_its_checkout() {
+    let clean = |board: &Board| {
+        let mut host = FakeHost {
+            listed: listed(false),
+            ..host(board)
+        };
+        let mut state = board.store.load().expect("load");
+        let id = board.ids[0];
+        record_interrupted(&board.store, &mut state, id, HostKind::Herdr, &mut host)
+    };
+    let board = neutral("/repos/app");
+    killed_after_the_launch_line(&board);
+    an_hour_later(&board);
+    clean(&board).expect("its own launch");
+    let record = board.saved(0).dispatch.expect("recorded for the cleanup");
+    assert_eq!(record.worktree, WORKTREE);
+
+    // One in a directory the project is not in stays another project's.
+    let board = neutral("/repos/app");
+    killed_after_the_launch_line(&board);
+    write(&board.dir, |state| {
+        let path = state.add_neutral_project("Other").expect("project");
+        let scope = TaskScope::Project { path };
+        let id = board.ids[0];
+        state.edit(id, "task 1", None, scope, None).expect("move");
+    });
+    let Err(CleanupError::Host(left)) = clean(&board) else {
+        panic!("nothing of this project to clean");
+    };
+    assert!(
+        left.contains("left /tmp/worktree in /repos/app, "),
+        "{left}"
+    );
+    assert_eq!(board.saved(0).dispatch, None);
+}
+
+/// The same when the task launches on another machine next: what is left here is settled first.
+#[test]
+fn a_neutral_projects_launch_here_is_settled_before_one_on_another_machine() {
+    let real = Board::new(0);
+    let board = neutral(&real.dir.to_string_lossy());
+    killed_after_the_launch_line(&board);
+    an_hour_later(&board);
+    write(&board.dir, |state| {
+        let env = EnvId::parse("box-22222222").expect("id");
+        assert_eq!(state.set_task_env(board.ids[0], Some(env)), Ok(true));
+    });
+    let mut host = FakeHost {
+        listed: listed(false),
+        ..host(&board)
+    };
+    let result = dispatch(&board, false, &mut host).expect("its own agent, found");
+    assert_eq!(result.record.env, None, "it runs here");
+    assert_eq!(result.record.worktree, WORKTREE);
+    assert_eq!(host.creates, 0);
+}
+
 /// The real host's answer: there from the moment it is written until it ran or was removed.
 #[test]
 fn a_launcher_is_unused_until_it_is_gone() {
@@ -1643,14 +1719,18 @@ fn a_launcher_is_unused_until_it_is_gone() {
 /// The worktree is outside it, so an agent may still run there: only the host can rule that out.
 #[test]
 fn a_launch_cut_off_in_a_repository_that_is_gone_still_counts() {
-    use crate::domain::{AgentHost, EnvId};
+    use crate::domain::AgentHost;
     let launch_there = |board: &Board, here: HostKind, host: &mut FakeHost| {
         let state = board.store.load().expect("load");
         let (id, profiles) = (board.ids[0], &board.profiles);
         let job = check_with_host(&state, id, profiles, false, HostKind::Herdr, host);
         let mut job = job.expect("eligible");
         let env = EnvId::parse("box-22222222").expect("id");
-        job.on = LaunchOn::There { env, here };
+        job.on = LaunchOn::There {
+            env,
+            here,
+            checkouts_here: vec!["/repos/app".into()],
+        };
         launch_with_host(&job, None, host).map(drop)
     };
     let board = Board::new(1);

@@ -164,27 +164,37 @@ impl DomainState {
         }
     }
 
-    /// `T3 runs after T2 (started), T4 (open)`: what `task` still waits on, or `None` when it
-    /// waits on nothing.
+    /// `T3 runs after T2 (started), L-a3f2 (pending)`: what `task` still waits on, or `None` when
+    /// it waits on nothing. One that is not on the board yet is pending.
     pub fn waiting_text(&self, task: &Task) -> Option<String> {
-        let waiting = self.waiting_on(task);
-        if waiting.is_empty() {
+        let numbered = self.waiting_on(task).into_iter().map(|number| {
+            let status = self
+                .task_by_number(number)
+                .map_or(HumanStatus::Open, |task| task.status);
+            format!("T{number} ({})", status_word(status))
+        });
+        let named = self.waiting_on_ids(task).into_iter().map(|id| {
+            let known = self.get(id);
+            let name = known
+                .and_then(|task| task.number)
+                .map_or_else(|| self.handle_beside(id, task), |n| format!("T{n}"));
+            let status = known.map_or("pending", |task| status_word(task.status));
+            format!("{name} ({status})")
+        });
+        let list = numbered.chain(named).collect::<Vec<_>>().join(", ");
+        if list.is_empty() {
             return None;
         }
-        let list = waiting
-            .iter()
-            .map(|number| {
-                let status = self
-                    .task_by_number(*number)
-                    .map_or(HumanStatus::Open, |task| task.status);
-                format!("T{number} ({})", status_word(status))
-            })
-            .collect::<Vec<_>>()
-            .join(", ");
         Some(format!(
             "T{} runs after {list}",
             task.number.unwrap_or_default()
         ))
+    }
+
+    /// The handle of `id`, which `waiting` names, among the board's tasks and all it names.
+    fn handle_beside(&self, id: Uuid, waiting: &Task) -> String {
+        let tasks = self.tasks().iter().map(|task| task.id);
+        super::local_handle(id, tasks.chain(waiting.after_ids.iter().copied()))
     }
 
     /// The live tasks that run after `number`, by number: the read-only `before` side.
@@ -700,6 +710,12 @@ mod tests {
         TaskScope::Project { path: path.into() }
     }
 
+    fn create(state: &mut DomainState, title: &str) -> Uuid {
+        let origin = ProvenanceOrigin::Manual;
+        let created = state.create(title, None, TaskScope::Global, origin, None);
+        created.expect("create")
+    }
+
     /// `count` numbered tasks, alternating between two projects, then the desk.
     fn board(count: usize) -> (DomainState, Vec<Uuid>) {
         let mut state = DomainState::new();
@@ -994,14 +1010,75 @@ mod tests {
         state.add_after_id(c, b).expect("c after b");
         assert_eq!(state.add_after_id(a, c), looped(a, c));
 
+        // No number anywhere on the way: only the ids can tell.
+        let (x, y) = (create(&mut state, "x"), create(&mut state, "y"));
+        assert_eq!(state.add_after_id(x, y), Ok(true));
+        let task = state.get(x).expect("task");
+        assert_eq!((task.number, &task.after_ids[..]), (None, &[y][..]));
+        assert_eq!(state.add_after_id(y, x), looped(y, x));
+        // Nor on the way of a link by number: T3 -> x -> y -> T1.
+        state.task_mut(c).expect("task").after = Vec::new();
+        state.task_mut(c).expect("task").after_ids = vec![x];
+        state.task_mut(y).expect("task").after_ids = vec![a];
+        let error = state.check_after(a, &[3]).expect_err("a loop");
+        assert_eq!(error.to_string(), "T3 already runs after T1");
+        state.task_mut(c).expect("task").after = vec![2];
+        state.task_mut(c).expect("task").after_ids = Vec::new();
+
         // Made on two machines that did not know of each other's link.
         state.task_mut(a).expect("task").after_ids = vec![c];
-        assert!(state.check_after(b, &[3]).is_err(), "found through the id");
         state.settle_after_ids();
         let task = state.get(a).expect("task");
         assert_eq!((task.after.len(), &task.after_ids[..]), (0, &[c][..]));
         state.set_status(a, HumanStatus::Ready).expect("ready");
         assert_eq!(state.waiting_on_ids(state.get(a).expect("task")), [c]);
+    }
+
+    #[test]
+    fn a_start_is_held_by_name_for_each_prerequisite_named_by_id() {
+        let (mut state, ids) = board(2);
+        let waiting = ids[1];
+        let text = |state: &DomainState| state.waiting_text(state.get(waiting).expect("task"));
+        assert_eq!(text(&state), None);
+        let unnumbered = create(&mut state, "not saved yet");
+        let start = |id: &str| Uuid::parse_str(id).expect("uuid");
+        let elsewhere = start("a3f20000-0000-4000-8000-000000000001");
+        let near = start("a3f2c000-0000-4000-8000-000000000001");
+        state.task_mut(waiting).expect("task").after_ids = vec![elsewhere];
+        assert_eq!(
+            text(&state).as_deref(),
+            Some("T2 runs after L-a3f2 (pending)")
+        );
+        state.set_after(waiting, &[1]).expect("after");
+        let pending = vec![elsewhere, near, unnumbered, ids[0]];
+        state.task_mut(waiting).expect("task").after_ids = pending;
+        let all = state.tasks().iter().map(|task| task.id);
+        let known = crate::domain::local_handle(unnumbered, all);
+        assert_eq!(
+            text(&state),
+            Some(format!(
+                "T2 runs after T1 (open), L-a3f20 (pending), L-a3f2c (pending), {known} (open), \
+                 T1 (open)"
+            ))
+        );
+        state.complete(ids[0]).expect("done");
+        state.task_mut(waiting).expect("task").after_ids = vec![ids[0]];
+        assert_eq!(text(&state), None);
+    }
+
+    #[test]
+    fn a_chain_leaves_what_a_task_names_by_id() {
+        let (mut state, ids) = board(2);
+        let elsewhere = Uuid::new_v4();
+        state.add_after_id(ids[1], elsewhere).expect("link");
+        assert_eq!(state.chain_after(&ids), Ok(true));
+        let links = |state: &DomainState| {
+            let task = state.get(ids[1]).expect("task");
+            (task.after.clone(), task.after_ids.clone())
+        };
+        assert_eq!(links(&state), (vec![1], vec![elsewhere]));
+        state.undo().expect("undo");
+        assert_eq!(links(&state), (vec![], vec![elsewhere]));
     }
 
     /// What sets the numbers does not show the ids, so it may not lose them, and undo puts both
@@ -1027,6 +1104,17 @@ mod tests {
         state.undo().expect("undo");
         assert_eq!(links(&state), (vec![2], kept));
         assert_eq!(state.edit_after(waiting, &[]), Ok(true));
+        assert_eq!(links(&state), (vec![], vec![]));
+
+        // The task page's save does the same.
+        let save = |after: &[u64]| crate::domain::TaskEdit {
+            after: Some(after.to_vec()),
+            ..Default::default()
+        };
+        state.add_after_id(waiting, elsewhere).expect("link");
+        state.edit_task(waiting, &save(&[1])).expect("edit");
+        assert_eq!(links(&state), (vec![1], vec![elsewhere]));
+        state.edit_task(waiting, &save(&[])).expect("edit");
         assert_eq!(links(&state), (vec![], vec![]));
     }
 
