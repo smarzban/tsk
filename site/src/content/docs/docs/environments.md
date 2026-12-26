@@ -64,7 +64,7 @@ Then:
 If the machine is out of reach, or its changes cannot be brought in, tsk still unlinks it and prints a warning. Two things then stay in the [state directory](/docs/storage/) there:
 
 - **`primary.json`:** `tsk` on that machine keeps looking for the board. Delete the file to use the machine alone, or link it again.
-- **`outbox.jsonl`:** the changes that waited. The board does not take them any more, and linking again drops them. Read them there first, and repeat them on the master.
+- **`outbox.jsonl`:** the changes that waited. The board does not take them any more, and linking again drops them. Before that, compare them with the board, and repeat on the master only the ones it is missing. The file can still hold a change the board took, until a fresh copy arrives.
 
 To lose nothing, run `tsk env sync devbox` before you unlink, and unlink once it succeeds.
 
