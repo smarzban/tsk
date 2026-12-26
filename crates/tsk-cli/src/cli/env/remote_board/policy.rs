@@ -94,25 +94,6 @@ pub(super) fn admit(
         if !is_project(board, key) {
             return Err(format!("no project {key} on the board"));
         }
-        if let Sender::Linked { env, .. } = sender {
-            if change.archived == Some(false) && board.is_project_archived(key) {
-                let in_project = |task: &Task| matches!(&task.scope, TaskScope::Project { path } if paths_equivalent(path, key));
-                let unarchived_armed = board.tasks().iter().any(|stored| {
-                    let task = changes
-                        .tasks
-                        .iter()
-                        .find(|t| t.id == stored.id)
-                        .unwrap_or(stored.as_ref());
-                    !task.soft_deleted
-                        && !task.archived
-                        && in_project(task)
-                        && is_armed_elsewhere(board, task, env)
-                });
-                if unarchived_armed {
-                    return Err(ARMED_REFUSAL.into());
-                }
-            }
-        }
         if let Some(title) = &change.title {
             let given = normalize_project_title(title).unwrap_or_default();
             let titled = board.clone().set_project_title(key, title);
@@ -125,11 +106,19 @@ pub(super) fn admit(
     if let Some(name) = changes.hidden.keys().find(|name| !is_name(name)) {
         return Err(format!("{name:?} is no assignee name"));
     }
-    if let Sender::Linked { .. } = sender {
+    if let Sender::Linked { env, .. } = sender {
         let known = board.undo_entries();
         let mut undo = std::mem::take(&mut changes.undo);
         undo.retain(|entry| known.contains(entry) || tells_the_truth(board, entry));
         changes.undo = without_what_arms(board, &changes.tasks, undo, sender);
+        for (key, change) in &changes.projects {
+            if change.archived == Some(false)
+                && board.is_project_archived(key)
+                && unarchive_exposes_armed(board, &changes.tasks, &changes.undo, key, env)
+            {
+                return Err(ARMED_REFUSAL.into());
+            }
+        }
     }
     let excess = changes.undo.len().saturating_sub(UNDO_CAP);
     changes.undo.drain(..excess);
@@ -606,6 +595,62 @@ fn same_launch_inputs(stored: &Task, task: &Task) -> bool {
             &task.block,
             &task.past_blocks,
         )
+}
+
+/// Whether unarchiving `key` could make a task in it live and armed on another machine, either at
+/// once or after undoing any entry on the board or in `undo`.
+fn unarchive_exposes_armed(
+    board: &DomainState,
+    changed: &[Task],
+    undo: &[UndoEntry],
+    key: &str,
+    env: &EnvId,
+) -> bool {
+    let in_project = |task: &Task| matches!(&task.scope, TaskScope::Project { path } if paths_equivalent(path, key));
+    let live_armed =
+        |task: &Task| !task.soft_deleted && !task.archived && is_armed_elsewhere(board, task, env);
+    let entries: Vec<&UndoEntry> = board.undo_entries().iter().chain(undo.iter()).collect();
+    for stored in board.tasks() {
+        let now = changed
+            .iter()
+            .find(|task| task.id == stored.id)
+            .unwrap_or(stored.as_ref());
+        if !in_project(now) && !in_project(stored) {
+            continue;
+        }
+        if live_armed(now) {
+            return true;
+        }
+        let mut states = vec![now.clone()];
+        for entry in entries.iter().rev() {
+            let leaves = entry.leaf_entries();
+            if !entry.targets().iter().any(|(id, _)| *id == stored.id) {
+                continue;
+            }
+            let mut new = Vec::new();
+            for state in &states {
+                let mut back = state.clone();
+                for leaf in leaves.iter().rev() {
+                    if leaf
+                        .targets()
+                        .iter()
+                        .any(|(target, _)| *target == stored.id)
+                    {
+                        put_back(&mut back, leaf);
+                    }
+                }
+                if states.contains(&back) || new.contains(&back) {
+                    continue;
+                }
+                if live_armed(&back) {
+                    return true;
+                }
+                new.push(back);
+            }
+            states.extend(new);
+        }
+    }
+    false
 }
 
 /// A ready task of an agent that waits on others launches by itself once they are done, whoever

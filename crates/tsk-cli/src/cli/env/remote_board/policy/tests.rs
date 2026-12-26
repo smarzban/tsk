@@ -560,12 +560,12 @@ fn shelved_armed_tasks_stay_shelved_and_blocking_keeps_undo() {
     let armed = saved(board);
     let reason = "set up only on the board's own machine";
 
-    // Blocking an armed task on a linked board keeps its undo entry (`ctrl+u` still works).
+    // Blocking an armed task on a linked board keeps its UndoEntry::Block (`ctrl+u` still works).
     let mut blocked = armed.clone();
     blocked
-        .block(
-            waiting,
-            BlockDraft {
+        .block_batch(
+            &[waiting],
+            &BlockDraft {
                 why: Some("hold on".into()),
                 ..BlockDraft::default()
             },
@@ -573,10 +573,15 @@ fn shelved_armed_tasks_stay_shelved_and_blocking_keeps_undo() {
         )
         .expect("block");
     let mut block_changes = blocked.changes();
-    assert!(!block_changes.undo.is_empty());
+    let has_block_undo = |undo: &[UndoEntry]| {
+        undo.iter()
+            .flat_map(UndoEntry::leaf_entries)
+            .any(|leaf| matches!(leaf, UndoEntry::Block { id, .. } if *id == waiting))
+    };
+    assert!(has_block_undo(&block_changes.undo));
     admitted(&armed, &mut block_changes).expect("block admitted");
     assert!(
-        !block_changes.undo.is_empty(),
+        has_block_undo(&block_changes.undo),
         "UndoEntry::Block survives without_what_arms"
     );
 
@@ -626,7 +631,8 @@ fn shelved_armed_tasks_stay_shelved_and_blocking_keeps_undo() {
     admitted(&aged_deleted, &mut forged_undo).expect("admitted without forged undo");
     assert!(forged_undo.undo.is_empty());
 
-    // Unarchiving an archived project that holds an armed task is refused.
+    // Unarchiving an archived project that holds an armed task is refused — directly, when
+    // paired with a shelving/de-arming undo in one save, or across two saves.
     let mut archived_proj = armed.clone();
     archived_proj.archive_project(PROJECT).expect("archive");
     let archived_proj = saved(archived_proj);
@@ -638,6 +644,66 @@ fn shelved_armed_tasks_stay_shelved_and_blocking_keeps_undo() {
     assert!(admitted(&archived_proj, &mut changes)
         .expect_err("unarchive project with armed task")
         .contains(reason));
+
+    // One-save bypasses: shelve or de-arm the task AND unarchive the project in the same save,
+    // leaving an undo entry that would re-arm the task on `ctrl+u`.
+    type DeArm = fn(&mut DomainState, Uuid);
+    let one_save: [(&str, DeArm); 3] = [
+        ("archive+unarchive", |state, id| {
+            state.file_tasks(&[id], false).expect("archive task");
+        }),
+        ("soft_delete+unarchive", |state, id| {
+            state.soft_delete(id).expect("delete task");
+        }),
+        ("status+unarchive", |state, id| {
+            state
+                .change_status(&[id], HumanStatus::Open, false)
+                .expect("open task");
+        }),
+    ];
+    for (label, de_arm) in one_save {
+        let mut there = archived_proj.clone();
+        de_arm(&mut there, waiting);
+        there.unarchive_project(PROJECT).expect("unarchive");
+        let mut changes = there.changes();
+        assert!(
+            admitted(&archived_proj, &mut changes)
+                .expect_err(label)
+                .contains(reason),
+            "{label}"
+        );
+    }
+
+    // Two-save bypass: save 1 de-arms the task (leaving a known undo entry on the board), then
+    // save 2 unarchives the project while leaving the task untouched.
+    let mut step1 = archived_proj.clone();
+    step1
+        .change_status(&[waiting], HumanStatus::Open, false)
+        .expect("open task");
+    let mut step1_changes = step1.changes();
+    admitted(&archived_proj, &mut step1_changes).expect("step 1 admitted");
+    let mut after_step1 = archived_proj.clone();
+    after_step1.take_changes(step1_changes);
+    let after_step1 = saved(after_step1);
+
+    let mut step2 = after_step1.clone();
+    step2.unarchive_project(PROJECT).expect("unarchive");
+    let mut step2_changes = step2.changes();
+    assert!(admitted(&after_step1, &mut step2_changes)
+        .expect_err("two-save unarchive with known undo entry")
+        .contains(reason));
+
+    // Once no undo entry can bring the task back to armed, unarchiving the project succeeds.
+    let mut clean_open = after_step1.clone();
+    for i in 0..=UNDO_CAP {
+        clean_open.hide_assignee(&format!("clear{i}"));
+    }
+    clean_open.prune_undo_for_persistence();
+    let clean_open = saved(clean_open);
+    let mut unarchive_ok = clean_open.clone();
+    unarchive_ok.unarchive_project(PROJECT).expect("unarchive");
+    let mut ok_changes = unarchive_ok.changes();
+    admitted(&clean_open, &mut ok_changes).expect("safe unarchive admitted");
 }
 
 /// An undo on the board's machine puts back what the entry says, with nobody looking at it.

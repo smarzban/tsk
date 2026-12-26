@@ -1621,6 +1621,14 @@ impl DomainState {
                     .iter()
                     .any(|artifact| artifact.env.as_ref() == Some(id))
                 || matches!(&task.scope, TaskScope::Project { path } if remote_key(path))
+        }) || self.undo_stack.iter().any(|entry| {
+            entry.leaf_entries().into_iter().any(|leaf| match leaf {
+                UndoEntry::SetEnv { previous, .. } => previous.as_ref() == Some(id),
+                UndoEntry::Artifacts { previous, .. } => previous
+                    .iter()
+                    .any(|artifact| artifact.env.as_ref() == Some(id)),
+                _ => false,
+            })
         })
     }
 
@@ -4921,6 +4929,16 @@ mod tests {
             .expect("shadow");
         assert_eq!(shadowed.find_environment("gpu-12345678"), ambiguous);
         assert_eq!(shadowed.find_environment("other-99999999"), Ok(other));
+
+        // An unlinked machine id held only in the undo stack is still treated as referenced.
+        let mut undone = DomainState::new();
+        let old = env("old-12345678");
+        undone.register_environment(&old, "old").expect("old");
+        let task = create_sample(&mut undone);
+        undone.set_task_env(task, Some(old.clone())).expect("set");
+        undone.set_task_env(task, None).expect("clear");
+        undone.unregister_environment(&old);
+        assert!(undone.references_environment(&old));
     }
 
     #[test]
