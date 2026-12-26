@@ -201,6 +201,44 @@ fn the_board_shows_what_its_hub_is_connected_to() {
     ends_well(board);
 }
 
+/// The real binary in a terminal: `e` and `!e` send tasks to a linked machine, and `ctrl+u`
+/// takes one back.
+#[test]
+fn the_board_sends_tasks_to_a_linked_machine() {
+    let world = World::with_ssh();
+    let env = world.link("box");
+    world.change("board", |state| {
+        let zebra = add(state, "zebra", TaskScope::Global);
+        state
+            .set_status(zebra, HumanStatus::Started)
+            .expect("start");
+    });
+    let sent = |title: &str| {
+        let state = world.load("board");
+        let task = state.tasks().iter().find(|task| task.title == title);
+        task.and_then(|task| task.env.clone())
+    };
+    let mut board = world.opens("board", &[], &world.0);
+    board.output_until("zebra");
+    // Past the starter tasks, which run nowhere.
+    board.send(b"/zebra\r");
+    board.output_until("/zebra");
+    board.send(b"e");
+    board.output_until("run on");
+    board.send(b"box\r");
+    board.output_until("T1 runs on box");
+    assert_eq!(sent("zebra"), Some(env.clone()));
+    board.send(b"\x15");
+    meanwhile(&mut board, "it is taken back", || sent("zebra").is_none());
+
+    board.send(b"+okapi !e BOX");
+    board.output_until("add to desk · box");
+    board.send(b"\r");
+    meanwhile(&mut board, "it is added", || sent("okapi").is_some());
+    assert_eq!(sent("okapi"), Some(env));
+    ends_well(board);
+}
+
 #[test]
 fn a_board_opened_with_nobody_to_ask_is_only_to_look_at() {
     let (world, _) = World::at_work();
