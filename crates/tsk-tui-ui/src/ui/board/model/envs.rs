@@ -14,6 +14,15 @@ use super::*;
 /// How the footer's field begins, which is how the painter finds it.
 pub(crate) const RUNS_ON: &str = "runs on ";
 
+/// The machine chosen for a launch that asked, which the app goes on with once it is saved.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LaunchAnswer {
+    pub id: Uuid,
+    /// The launch is a relaunch.
+    pub again: bool,
+    pub env: EnvId,
+}
+
 fn env_option(label: String, env: Option<EnvId>) -> ListPickerOption {
     ListPickerOption {
         label,
@@ -146,9 +155,9 @@ impl BoardModel {
     }
 
     /// The machine a card's launch is for. `None` where a launch can only be for this one.
-    pub(in crate::ui::board) fn card_env(&self, env: Option<&EnvId>) -> Option<String> {
+    pub(in crate::ui::board) fn card_env(&self, target: &TargetEnv) -> Option<String> {
         let linked = !self.snapshot.placement().linked().is_empty();
-        (linked || env.is_some()).then(|| self.env_paint().label_or_local(env))
+        (linked || *target != TargetEnv::Local).then(|| self.env_paint().target(target))
     }
 
     /// Whether there is a machine to choose for a task: the board is linked to one, or a target
@@ -202,12 +211,9 @@ impl BoardModel {
         true
     }
 
-    /// The launch that waits for the open picker's answer: its task, and whether it is one more.
-    pub fn launch_asking_where(&self) -> Option<(Uuid, bool)> {
-        match self.ui.picker_state()?.env_target {
-            Some(EnvPickerTarget::Launch { id, again }) => Some((id, again)),
-            _ => None,
-        }
+    /// The answer the last intent gave a launch that asked for its machine.
+    pub fn take_launch_answer(&mut self) -> Option<LaunchAnswer> {
+        self.launch_answer.take()
     }
 
     fn show_env_picker(

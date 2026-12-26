@@ -180,25 +180,45 @@ fn the_board_shows_what_its_hub_is_connected_to() {
         .args(["-TERM", pid.trim()])
         .status();
     assert!(ended.expect("kill").success());
-    meanwhile(&mut board, "the hub says so", || {
-        std::fs::read_to_string(world.state("board").join("env-hub-status.json"))
-            .is_ok_and(|status| status == "[]")
-    });
-    let away = quiet_for(&mut board, Duration::from_secs(1));
-    assert!(away.contains("offline"), "{away}");
+    board.output_until("offline");
+    assert!(board.shown().contains("0/1 connected"));
     std::fs::remove_file(&off).expect("on");
-    meanwhile(&mut board, "the hub got back to it", || {
-        std::fs::read_to_string(world.state("board").join("env-hub-status.json"))
-            .is_ok_and(|status| status.contains(env.as_str()))
-    });
+    board.output_until("1/1 connected");
+    assert!(!board.shown().contains("offline"));
 
     let status = world.state("board").join("env-hub-status.json");
     hub.stop();
     assert!(status.exists(), "killed, so nothing cleaned up");
-    // Nothing is said to be offline for it.
-    let painted = quiet_for(&mut board, Duration::from_secs(1));
-    assert!(!painted.contains("offline"), "{painted}");
+    eventually("the board stops counting its links", || {
+        !board.shown().contains("connected")
+    });
+    // Nothing is said to be offline for it, nor on the next frame.
+    let screen = board.shown();
+    assert!(!screen.contains("offline"), "{screen}");
+    board.send(b"/zebra\r");
+    board.output_until("/zebra");
+    let screen = board.shown();
+    assert!(screen.contains("zebra"), "{screen}");
+    for word in ["connected", "offline"] {
+        assert!(!screen.contains(word), "{word}: {screen}");
+    }
     ends_well(board);
+}
+
+/// Nothing comes or goes once the link is open: the hub itself tries again.
+#[test]
+fn a_hub_that_could_not_write_its_status_writes_it_later() {
+    let world = World::with_ssh();
+    let env = world.link("box");
+    let status = world.state("board").join("env-hub-status.json");
+    std::fs::create_dir(&status).expect("in the way");
+    let _hub = world.hub();
+    assert!(status.is_dir());
+    std::fs::remove_dir(&status).expect("out of the way");
+    let expected = format!("[\"{env}\"]");
+    eventually("the status is written", || {
+        std::fs::read_to_string(&status).is_ok_and(|status| status == expected)
+    });
 }
 
 /// The real binary in a terminal: `e` and `!e` send tasks to a linked machine, and `ctrl+u`

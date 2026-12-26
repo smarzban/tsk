@@ -1,7 +1,7 @@
 //! Shared project-path resolution for board and headless capture.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 use crate::context::InvocationSnapshot;
@@ -180,6 +180,84 @@ impl PathIdentityCache {
     pub(crate) fn contains(&self, paths: &BTreeSet<String>, path: &str) -> bool {
         paths.iter().any(|stored| self.equivalent(stored, path))
     }
+}
+
+/// Stored project keys, for finding which of them each of many paths means, by the rules of
+/// [`paths_equivalent`]. No pair is compared: a path costs one lookup and is asked of the disk
+/// once at most, and a key only when some path is not one of them as text. Owned by one pass,
+/// like the [`PathIdentityCache`] inside it.
+#[derive(Debug, Default)]
+pub(crate) struct ProjectKeys<'a> {
+    /// The keys that are paths on this machine.
+    local: Vec<&'a str>,
+    /// By what a key is as text. Of two that are equivalent the first one counts.
+    texts: HashMap<String, &'a str>,
+    /// By the directory a local key is on disk.
+    directories: std::cell::OnceCell<HashMap<String, &'a str>>,
+    identities: PathIdentityCache,
+}
+
+impl<'a> ProjectKeys<'a> {
+    pub(crate) fn new(keys: impl IntoIterator<Item = &'a str>) -> Self {
+        let mut index = Self::default();
+        for key in keys {
+            index.texts.entry(path_text(key)).or_insert(key);
+            if !is_remote_project_key(key) {
+                index.local.push(key);
+            }
+        }
+        index
+    }
+
+    /// The key that `path` is a spelling of.
+    pub(crate) fn find(&self, path: &str) -> Option<&'a str> {
+        if let Some(key) = self.texts.get(&path_text(path)) {
+            return Some(key);
+        }
+        if self.local.is_empty() || is_remote_project_key(path) {
+            return None;
+        }
+        let directories = self.directories.get_or_init(|| {
+            let mut directories = HashMap::new();
+            for key in &self.local {
+                if let Some(directory) = self.directory(key) {
+                    directories.entry(directory).or_insert(*key);
+                }
+            }
+            directories
+        });
+        directories.get(&self.directory(path)?).copied()
+    }
+
+    fn directory(&self, path: &str) -> Option<String> {
+        let directory = self.identities.canonical_path(path)?;
+        Some(fold_case(&directory.to_string_lossy()))
+    }
+}
+
+/// A project key as text, the same for every spelling that is equal without asking the disk.
+fn path_text(path: &str) -> String {
+    if is_remote_project_key(path) {
+        path.trim_end_matches('/').to_string()
+    } else {
+        fold_case(trim(path))
+    }
+}
+
+/// `path` with the case out of it where paths have none, letter by letter as
+/// [`lexical_path_eq`] compares them.
+fn fold_case(path: &str) -> String {
+    if !cfg!(windows) {
+        return path.to_string();
+    }
+    let upper = |letter: char| {
+        let mut upper = letter.to_uppercase();
+        match (upper.next(), upper.next()) {
+            (Some(one), None) => one,
+            _ => letter,
+        }
+    };
+    path.chars().map(upper).collect()
 }
 
 /// The archived projects, for asking about many tasks: one answer per path spelling, and one

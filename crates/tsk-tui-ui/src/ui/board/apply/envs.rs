@@ -8,7 +8,8 @@ use crate::scope::projects_elsewhere;
 use crate::ui::capture::CaptureField;
 
 use super::super::model::{
-    BoardForm, BoardInputMode, BoardModel, EnvPickerTarget, IntentOutcome, ListPickerValue,
+    BoardForm, BoardInputMode, BoardModel, EnvPickerTarget, IntentOutcome, LaunchAnswer,
+    ListPickerValue,
 };
 use super::NO_SELECTION;
 
@@ -102,6 +103,10 @@ pub(super) fn confirm_env_picker(
     let Some(target) = picker.and_then(|picker| picker.env_target) else {
         return Ok(IntentOutcome::None);
     };
+    let launch = match target {
+        EnvPickerTarget::Launch { id, again } => env.clone().map(|env| (id, again, env)),
+        _ => None,
+    };
     let ids = match target {
         EnvPickerTarget::Draft => {
             if let Some(form) = model.form.as_mut() {
@@ -114,6 +119,10 @@ pub(super) fn confirm_env_picker(
         EnvPickerTarget::Launch { id, .. } => vec![id],
     };
     let changed = domain.set_env_batch(&ids, env.clone())?;
+    // Only now: a refused choice answers nothing.
+    if let Some((id, again, env)) = launch {
+        model.launch_answer = Some(LaunchAnswer { id, again, env });
+    }
     model.clear_marks();
     if model.task_editing() {
         model.focus_form_field(CaptureField::Env);

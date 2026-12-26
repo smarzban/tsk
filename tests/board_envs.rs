@@ -330,10 +330,11 @@ fn the_projects_view_has_one_row_for_a_project_and_says_where_it_is() {
         assert!(!text.contains("tsk-env"), "{width}: {text}");
     }
 
-    // `/` finds a machine's projects.
-    board.keys("/gpu");
+    // `/` finds a machine's projects, by a name that is in neither of their keys.
+    board.keys("/vps");
     let text = board.text(80, 30);
-    assert!(text.contains("train") && !text.contains("app "), "{text}");
+    assert!(text.contains("local: /w/app · vps: /srv/app"), "{text}");
+    assert!(!text.contains("train"), "{text}");
 }
 
 #[test]
@@ -463,6 +464,102 @@ fn the_environments_tab_filters_the_desk_and_a_project_board() {
         text.contains("vps ▾") && text.contains("app · vps"),
         "{text}"
     );
+}
+
+/// The links go while the picker is open, or one of them does.
+#[test]
+fn an_open_filter_picker_follows_the_links() {
+    for on_desk in [true, false] {
+        let open = || {
+            let (mut board, _) = linked();
+            if !on_desk {
+                let project = Some(PathBuf::from("/w/app"));
+                board.model.set_selected_project(project);
+            }
+            board.keys("t");
+            board.key(KeyCode::Left, KeyModifiers::NONE);
+            assert!(board.text(80, 30).contains("local 1"));
+            board
+        };
+        // One is left: its row stays under the cursor, and the other one is gone.
+        let mut board = open();
+        board.keys("vps");
+        let far = board.domain.tasks()[2].id;
+        let sent = board.domain.set_task_env(far, Some(env("vps-1")));
+        sent.expect("send");
+        assert!(board.domain.unregister_environment(&env("gpu-2")));
+        board.model.sync_from_domain(&board.domain);
+        assert_eq!(board.model.list_picker_query(), Some("vps"));
+        for _ in 0..3 {
+            board.key(KeyCode::Backspace, KeyModifiers::NONE);
+        }
+        assert!(!board.text(80, 30).contains("gpu"), "desk {on_desk}");
+        board.keys("vps");
+        board.enter();
+        let text = board.text(80, 30);
+        assert!(text.contains("vps ▾"), "desk {on_desk}: {text}");
+
+        // None is left, and neither is the tab. What it had under the cursor filters nothing.
+        let mut board = open();
+        board.keys("vps");
+        for id in ["vps-1", "gpu-2"] {
+            assert!(board.domain.unregister_environment(&env(id)));
+        }
+        board.model.sync_from_domain(&board.domain);
+        assert!(board.model.list_picker_open());
+        let text = board.text(80, 30);
+        assert!(!text.contains("environments"), "desk {on_desk}: {text}");
+        assert!(text.contains("Without a thread"), "the first tab: {text}");
+        board.enter();
+        assert!(!board.model.list_picker_open());
+        let text = board.text(80, 30);
+        for title in ["local work", "remote work"] {
+            assert!(text.contains(title), "desk {on_desk}: {text}");
+        }
+    }
+}
+
+/// `train` is on `gpu`, which owns its key, and on `vps`. Nothing says where its task runs.
+#[test]
+fn a_task_that_may_go_to_two_machines_is_under_neither_name_alone() {
+    let mut state = DomainState::new();
+    let (vps, gpu) = (env("vps-1"), env("gpu-2"));
+    state.register_environment(&vps, "vps").expect("env");
+    state.register_environment(&gpu, "gpu").expect("env");
+    let key = tsk_tui::scope::remote_project_key(&gpu, "/mnt/train").expect("key");
+    let id = add(&mut state, "train it", project(&key));
+    state.set_status(id, HumanStatus::Started).expect("start");
+    let checkout = state.register_checkout(&key, &vps, "/srv/train");
+    checkout.expect("checkout");
+    let mut board = Board::new(state);
+    board.select(id);
+    for width in WIDTHS {
+        let text = board.text(width, 30);
+        assert!(text.contains("train · gpu or vps"), "{width}: {text}");
+    }
+    // The page says the same.
+    board.intent(BoardIntent::OpenTaskPage);
+    assert!(board.text(80, 30).contains("runs on gpu or vps"));
+    board.intent(BoardIntent::CloseLayer);
+
+    for name in ["gpu", "vps", "local"] {
+        board.keys("t");
+        board.key(KeyCode::Left, KeyModifiers::NONE);
+        let text = board.text(80, 30);
+        for row in ["all 1", "local 0", "gpu 0", "vps 0"] {
+            assert!(text.contains(row), "{row}: {text}");
+        }
+        board.keys(name);
+        board.enter();
+        assert!(!board.text(80, 30).contains("train it"), "{name}");
+        board.keys("t");
+        board.key(KeyCode::Left, KeyModifiers::NONE);
+        board.keys("all");
+        board.enter();
+        assert!(board.text(80, 30).contains("train it"));
+    }
+    board.keys("/vps");
+    assert!(board.text(80, 30).contains("train it"), "as its row says");
 }
 
 #[test]

@@ -16,7 +16,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use tsk_tui::agents::AgentProfiles;
-use tsk_tui::domain::{DomainState, ProvenanceOrigin, TaskScope};
+use tsk_tui::domain::{DomainState, ProvenanceOrigin, TargetEnv, TaskScope};
 use tsk_tui::store::TaskStore;
 use tsk_tui::ui::board::{
     apply_intent, board_hit_map, draw_board, BoardInputMode, BoardModel, DispatchPrompt,
@@ -43,7 +43,7 @@ fn relaunch() -> BoardModel {
         any_status: false,
         assignee: "claude".into(),
         worktree: "~/worktrees/tsk-t12-card".into(),
-        env: None,
+        env: TargetEnv::Local,
     }))
 }
 

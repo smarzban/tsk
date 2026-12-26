@@ -670,6 +670,10 @@ fn refusal_codes_are_stable() {
             DispatchError::OtherEnvironment("devbox".into()),
             "other-environment",
         ),
+        (
+            DispatchError::AmbiguousEnvironment("gpu or vps".into()),
+            "ambiguous-environment",
+        ),
         (DispatchError::DoneTask, "done-task"),
         (DispatchError::ArchivedTask, "archived-task"),
         (
@@ -746,6 +750,74 @@ fn a_task_on_another_machine_never_launches_here() {
         }
         assert_eq!((host.creates, host.runs.len()), (0, 0), "{label}");
     }
+    fs::remove_dir_all(path).expect("cleanup");
+}
+
+/// A project on two other machines, with nothing to say which one is meant.
+fn on_two_machines() -> (DomainState, Uuid) {
+    let (mut state, id) = task();
+    for name in ["gpu", "vps"] {
+        let env = crate::domain::EnvId::parse(name).expect("id");
+        state.register_environment(&env, name).expect("env");
+    }
+    let path = "tsk-env://gpu/mnt/train";
+    let title = state.get(id).expect("task").title.clone();
+    let scope = TaskScope::Project { path: path.into() };
+    state.edit(id, &title, None, scope, None).expect("move");
+    let vps = crate::domain::EnvId::parse("vps").expect("id");
+    let checkout = state.register_checkout(path, &vps, "/srv/train");
+    checkout.expect("checkout");
+    (state, id)
+}
+
+/// Which machine is asked first: the one that owns the key has no better claim, and neither has
+/// the only one that is still linked.
+#[test]
+fn a_task_that_may_run_on_two_machines_launches_on_neither() {
+    let (path, profiles) = profiles();
+    let gpu = crate::domain::EnvId::parse("gpu").expect("id");
+    let vps = crate::domain::EnvId::parse("vps").expect("id");
+    for (unlinked, reason) in [
+        (
+            vec![],
+            "nothing says whether T1 runs on gpu or vps; tsk edit T1 --env <name> chooses",
+        ),
+        (
+            vec![&gpu],
+            "nothing says whether T1 runs on gpu (not linked) or vps; tsk edit T1 --env <name> \
+             chooses",
+        ),
+        (
+            vec![&gpu, &vps],
+            "nothing says whether T1 runs on gpu (not linked) or vps (not linked); tsk env link \
+             adds one",
+        ),
+    ] {
+        let (mut state, id) = on_two_machines();
+        for env in unlinked {
+            assert!(state.unregister_environment(env));
+        }
+        let mut host = FakeHost {
+            git: true,
+            ..FakeHost::default()
+        };
+        let refused = DispatchError::AmbiguousEnvironment(reason.into());
+        for kind in [HostKind::Herdr, HostKind::Standalone] {
+            let ran = run_with_host(&mut state, id, &profiles, false, kind, &mut host);
+            assert_eq!(ran, Err(refused.clone()));
+            let checked = check_task(&state, id, &profiles, kind);
+            assert_eq!(checked, Err(refused.clone()));
+        }
+        let preview = preview_prompt(&state, id, &profiles, None, &mut host);
+        assert_eq!(preview, Err(refused));
+        assert_eq!((host.creates, host.runs.len()), (0, 0));
+        assert!(state.get(id).expect("task").dispatch.is_none());
+    }
+    // Once something says which, that one is asked.
+    let (mut state, id) = on_two_machines();
+    state.set_task_env(id, Some(vps.clone())).expect("send");
+    let checked = check_task(&state, id, &profiles, HostKind::Herdr);
+    assert_eq!(checked.expect("eligible").env(), Some(&vps));
     fs::remove_dir_all(path).expect("cleanup");
 }
 

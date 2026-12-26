@@ -51,7 +51,7 @@ pub use self::cards::{
     StartAnywayPrompt,
 };
 pub(super) use self::chrome_state::{PendingDelete, StatusChrome, DELETE_NOTICE_TTL};
-pub(crate) use self::envs::RUNS_ON;
+pub(crate) use self::envs::{LaunchAnswer, RUNS_ON};
 pub(super) use self::filter_pickers::{
     AfterPickerTarget, AssigneePickerTarget, BasePickerTarget, EnvPickerTarget, ListPickerState,
     OnPickerTarget, TYPE_A_NAME,
@@ -205,6 +205,8 @@ pub struct BoardModel {
     pub(in crate::ui::board) linked_branches: LinkedBranches,
     /// How the machines this board is linked to are doing, shared with the project preview.
     pub(super) env_links: SharedEnvLinks,
+    /// Set while an intent is applied, and taken right after it.
+    pub(in crate::ui::board) launch_answer: Option<LaunchAnswer>,
     /// Session board location (active surface). Not durable.
     pub(super) board_location: BoardLocation,
     /// Slot 2 identity, independent from the active surface (for example after switching to
@@ -378,6 +380,7 @@ impl BoardModel {
             default_branches: DefaultBranchCache::default(),
             linked_branches: LinkedBranches::default(),
             env_links: SharedEnvLinks::default(),
+            launch_answer: None,
             board_location: BoardLocation::Desk,
             selected_project: this_repo,
             wide_stage: WideStage::FullBoard,
@@ -581,6 +584,7 @@ impl BoardModel {
             self.set_message(format!("project {name} is archived"));
         }
         self.refresh_project_picker();
+        self.refresh_filter_picker();
         self.follow_page_task();
         let pinned_edit = self.task_edit_save.as_ref().map(|pending| pending.id);
         let pinned_quick_add = self.quick_add_save.as_ref().map(|pending| pending.id);

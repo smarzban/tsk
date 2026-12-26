@@ -223,22 +223,24 @@ pub(in crate::app) fn run_board_dispatch(
             model.set_message(message);
             return;
         }
+        // The answer goes on the task, and the launch goes on from there.
+        Err(DispatchError::AmbiguousEnvironment(_)) => {
+            let task = domain.get(target);
+            let on = match task.map(|task| domain.resolve_target_env(task)) {
+                Some(TargetEnv::Ambiguous(on)) => on,
+                _ => Vec::new(),
+            };
+            model.clear_message();
+            if !model.ask_where_to_launch(target, again, &on) {
+                model.set_message(NO_MACHINE_LINKED);
+            }
+            return;
+        }
         Err(error) => {
             model.set_message(error.to_string());
             return;
         }
     };
-    // Nothing says which machine: the answer goes on the task, and this goes on from there.
-    let target_env = domain
-        .get(target)
-        .map(|task| domain.resolve_target_env(task));
-    if let Some(TargetEnv::Ambiguous(on)) = target_env {
-        model.clear_message();
-        if !model.ask_where_to_launch(target, again, &on) {
-            model.set_message(NO_MACHINE_LINKED);
-        }
-        return;
-    }
     let single = crate::ui::board::SingleDispatch {
         identifier: format!("T{}", eligible.number),
         assignee: eligible.assignee.clone(),

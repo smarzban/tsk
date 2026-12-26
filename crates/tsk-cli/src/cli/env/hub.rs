@@ -213,6 +213,7 @@ fn hold_all(mut board: Board, out: &mut impl Write, stop: &dyn Fn() -> bool) {
         let mut read = board.store.state_signature();
         let mut looked = Instant::now();
         while !stop() {
+            status.retry();
             let wanted = board.links();
             held.retain(|id, link| {
                 if !wanted

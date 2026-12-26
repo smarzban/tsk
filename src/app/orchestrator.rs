@@ -656,14 +656,6 @@ pub(in crate::app) fn handle_board_intent_with_host(
         _ => None,
     };
 
-    // A launch that asked for its machine goes on once the answer is saved.
-    let asked_where = model.launch_asking_where().filter(|_| {
-        matches!(
-            intent,
-            BoardIntent::ConfirmListPicker | BoardIntent::SelectListOption(_)
-        ) && !save_recovery.is_pending()
-    });
-
     let loaded_snapshot;
     let snapshot_for_intent = if !save_recovery.is_pending() && intent == BoardIntent::OpenCapture {
         loaded_snapshot = store.snapshot(domain);
@@ -811,19 +803,19 @@ pub(in crate::app) fn handle_board_intent_with_host(
             }
         }
     }
-    if let (Some((target, again)), Some(store)) = (asked_where, here) {
-        let sent = |task: &crate::domain::Task| task.env.is_some();
-        let answered = !save_recovery.is_pending()
-            && !model.list_picker_open()
-            && domain.get(target).is_some_and(sent);
-        if answered {
+    // A launch that asked for its machine goes on once that very answer is saved. Without one a
+    // refused choice, or a machine somebody else chose meanwhile, launches nothing.
+    if let (Some(answer), Some(store)) = (model.take_launch_answer(), here) {
+        let task = domain.get(answer.id);
+        let sent = task.and_then(|task| task.env.as_ref()) == Some(&answer.env);
+        if sent && !save_recovery.is_pending() {
             run_board_dispatch(
                 store,
                 domain,
                 model,
                 save_recovery,
-                Some(target),
-                again,
+                Some(answer.id),
+                answer.again,
                 host_kind,
                 host,
                 name_agent,

@@ -1139,6 +1139,57 @@ done | tsk "$@"
         assert!(create.contains(&base), "{create}");
     }
 
+    /// Nobody is there to ask, so nothing launches by itself on whichever machine comes first.
+    #[test]
+    fn an_agents_task_that_may_run_on_two_machines_starts_on_neither() {
+        let world = World::with_ssh();
+        world.configure("board", "[agent.pi]\ncommand = [\"pi\"]\n");
+        let box_id = world.link("box");
+        world.change("board", |state| {
+            let gpu = EnvId::parse("gpu-2").expect("id");
+            state.register_environment(&gpu, "gpu").expect("env");
+            let key = "tsk-env://gpu-2/mnt/train";
+            for title in ["asked", "released"] {
+                let id = add(state, title, project(key));
+                let pi = tsk_tui::domain::Assignee::agent("pi");
+                state.assign(id, Some(pi)).expect("assign");
+            }
+            let checkout = state.register_checkout(key, &box_id, "/srv/train");
+            checkout.expect("checkout");
+        });
+        world.ok(&["add", "-t", "first", "--desk"]);
+        world.ok(&["edit", "T2", "--after", "T3"]);
+        world.ok(&["status", "T2", "ready"]);
+        let herdr = |args: &[&str]| {
+            let mut command = world.ready("board", args);
+            command
+                .env("HERDR_ENV", "1")
+                .env("HERDR_WORKSPACE_ID", "w1");
+            command.output().expect("run tsk")
+        };
+        let reason = "runs on box or gpu; tsk edit T1 --env <name> chooses";
+        for args in [&["dispatch", "T1"][..], &["status", "T1", "started"]] {
+            let output = herdr(args);
+            let stderr = text(&output.stderr);
+            assert_eq!(output.status.code(), Some(1), "{args:?}: {stderr}");
+            assert!(stderr.contains(": ambiguous-environment: "), "{stderr}");
+            assert!(stderr.contains(reason), "{stderr}");
+        }
+        // The done stands, and what it released waits for somebody to choose.
+        let output = herdr(&["status", "T3", "done"]);
+        assert!(output.status.success(), "{}", text(&output.stderr));
+        let said = text(&output.stdout) + &text(&output.stderr);
+        assert!(said.contains("whether T2 runs on box or gpu"), "{said}");
+        let board = world.load("board");
+        let status = |number| {
+            let task = board.task_by_number(number).expect("task");
+            assert!(task.dispatch.is_none());
+            task.status
+        };
+        let expected = [HumanStatus::Open, HumanStatus::Ready, HumanStatus::Done];
+        assert_eq!([1, 2, 3].map(status), expected);
+    }
+
     #[test]
     fn an_import_renumbers_relinks_and_repeats_without_copies() {
         let world = World::with_ssh();

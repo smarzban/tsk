@@ -9,8 +9,8 @@ use crate::ui::capture::CaptureField;
 use crate::ui::input::BoardIntent;
 use crate::ui::mouse::BoardPopup;
 use crate::ui::queue::{
-    self, AssigneeFilter, GroupBy, NavTab, ProjectFilter, ProjectSort, SectionKind, SortBy,
-    ThreadFilter,
+    self, AssigneeFilter, EnvFilter, GroupBy, NavTab, ProjectFilter, ProjectSort, SectionKind,
+    SortBy, ThreadFilter,
 };
 use crate::ui::tier::WideStage;
 
@@ -2192,5 +2192,40 @@ fn an_open_dropdown_keeps_its_highlight_when_the_field_changes_elsewhere() {
             CaptureField::Assignee => assert_eq!(form.assignee, assignee),
             _ => assert_eq!(form.scope, scope),
         }
+    }
+}
+
+/// Every sync refreshes an open filter picker, so only a snapshot that came another way can be
+/// behind it. A filter on a machine that is gone would have no tab to take it off with.
+#[test]
+fn a_filter_the_board_no_longer_has_is_not_applied() {
+    use crate::domain::EnvId;
+    let vps = EnvId::parse("vps-1").expect("id");
+    let mut state = DomainState::new();
+    let app = TaskScope::Project {
+        path: "/w/app".into(),
+    };
+    let origin = ProvenanceOrigin::Manual;
+    let task = state.create("work", None, app, origin, None);
+    task.expect("task");
+    let without = state.clone();
+    state.register_environment(&vps, "vps").expect("env");
+    for on_desk in [true, false] {
+        let mut model = BoardModel::from_domain(&state, None);
+        if on_desk {
+            model.open_desk_filter_picker(FilterTab::Environments);
+        } else {
+            model.set_selected_project(Some(PathBuf::from("/w/app")));
+            model.open_thread_filter_picker();
+            assert!(model.switch_list_picker_tab(Some(FilterTab::Environments), true));
+        }
+        assert!(model.select_list_picker_option(2));
+        let (_, option) = model.selected_list_picker_option().expect("option");
+        assert_eq!(option.value, ListPickerValue::EnvFilterOn(vps.clone()));
+        model.snapshot = Arc::new(BoardSnapshot::from_domain(&without));
+        assert_eq!(model.confirm_list_picker(), None);
+        assert_eq!(model.filter.env, EnvFilter::All);
+        assert_eq!(model.desk_filter.env, EnvFilter::All);
+        assert_eq!(model.list_picker_tab(), Some(FilterTab::Threads));
     }
 }

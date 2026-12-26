@@ -1,12 +1,12 @@
 //! Which machine each task and project of a board is on, worked out once per board state for
 //! whatever paints, filters or searches it.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use uuid::Uuid;
 
 use crate::domain::{DomainState, EnvId, ProjectRecord, TargetEnv, Task, TaskScope};
-use crate::scope::{is_remote_project_key, parse_remote_project_key, paths_equivalent};
+use crate::scope::{is_remote_project_key, parse_remote_project_key, ProjectKeys};
 
 /// What people call the board's own machine, beside its environments.
 pub const LOCAL: &str = "local";
@@ -16,8 +16,8 @@ pub const LOCAL: &str = "local";
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Placement {
     envs: BTreeMap<EnvId, Env>,
-    /// The tasks that are not on the board's own machine.
-    tasks: HashMap<Uuid, EnvId>,
+    /// Where each task is that is not on the board's own machine.
+    tasks: HashMap<Uuid, TargetEnv>,
     /// The projects that are on another machine too, or only there, by stored key.
     projects: BTreeMap<String, Places>,
     /// Another spelling of a key of `projects` that some task has.
@@ -77,44 +77,47 @@ impl Placement {
         }
         for (key, record) in state.projects() {
             placement.place(key, record.checkouts.clone());
-            placement.aim(state, key);
         }
-        // A project's own environment is looked up once, not for each of its tasks.
-        let mut project_env: HashMap<&str, Option<EnvId>> = HashMap::new();
-        for task in state.tasks() {
-            let path = match &task.scope {
-                TaskScope::Project { path } => Some(path.as_str()),
-                TaskScope::Global => None,
-            };
-            if let Some(path) = path.filter(|path| !project_env.contains_key(path)) {
-                project_env.insert(path, state.env_for(&task.scope, None));
-                placement.name_project(path);
-                placement.aim(state, path);
+        // Every path of the board is looked up once, not compared with each record: that would
+        // ask the disk about every pair.
+        let placed = state.placed_projects();
+        let stored = state.projects().keys().map(String::as_str);
+        let remote = stored.clone().filter(|key| is_remote_project_key(key));
+        let keys = ProjectKeys::new(placed.iter().map(|(key, _)| *key).chain(remote));
+        let records: HashMap<&str, &ProjectRecord> = placed.into_iter().collect();
+        let paths = state.tasks().iter().filter_map(|task| match &task.scope {
+            TaskScope::Project { path } => Some(path.as_str()),
+            TaskScope::Global => None,
+        });
+        let mut seen = HashSet::new();
+        for path in stored.chain(paths) {
+            if !seen.insert(path) {
+                continue;
             }
-            let env = match &task.dispatch {
-                Some(run) if !run.cleaned => run.env.clone(),
-                _ => task
-                    .env
-                    .clone()
-                    .or_else(|| project_env.get(path?).cloned().flatten()),
+            let key = keys.find(path);
+            placement.name_project(path, key);
+            let record = key.and_then(|key| records.get(key).copied());
+            let target = DomainState::project_target(path, record);
+            if target != TargetEnv::Local {
+                placement.targets.insert(path.to_string(), target);
+            }
+        }
+        for task in state.tasks() {
+            let target = match &task.dispatch {
+                Some(run) if !run.cleaned => run.env.clone().into(),
+                _ => placement.target(&task.scope, task.env.as_ref()),
             };
-            if let Some(env) = env {
+            if let TargetEnv::Remote(env) = &target {
                 placement.envs.entry(env.clone()).or_insert_with(|| Env {
                     name: env.to_string(),
                     linked: false,
                 });
-                placement.tasks.insert(task.id, env);
+            }
+            if target != TargetEnv::Local {
+                placement.tasks.insert(task.id, target);
             }
         }
         placement
-    }
-
-    /// Note where a task of the project `path` runs by default, when that is not here.
-    fn aim(&mut self, state: &DomainState, path: &str) {
-        let target = state.target_for(&TaskScope::Project { path: path.into() }, None);
-        if target != TargetEnv::Local {
-            self.targets.insert(path.to_string(), target);
-        }
     }
 
     /// Note where the project `key` is, when that is on another machine at all.
@@ -131,15 +134,14 @@ impl Placement {
         }
     }
 
-    /// Find the project a task calls `path`, which may be another spelling of its key, or a
+    /// Note which project a task calls `path`: another spelling of the stored `key`, or a
     /// project of another machine that has no record of its own.
-    fn name_project(&mut self, path: &str) {
+    fn name_project(&mut self, path: &str, key: Option<&str>) {
         if self.projects.contains_key(path) {
             return;
         }
-        let known = self.projects.keys().find(|key| paths_equivalent(key, path));
-        if let Some(key) = known.cloned() {
-            self.aliases.insert(path.to_string(), key);
+        if let Some(key) = key.filter(|key| self.projects.contains_key(*key)) {
+            self.aliases.insert(path.to_string(), key.to_string());
         } else if is_remote_project_key(path) {
             self.place(path, BTreeMap::new());
         }
@@ -150,9 +152,19 @@ impl Placement {
         !self.envs.is_empty() || !self.projects.is_empty()
     }
 
-    /// The machine the task `id` is on, `None` for the board's own.
-    pub fn env(&self, id: Uuid) -> Option<&EnvId> {
+    /// Where the task `id` is, as [`DomainState::resolve_target_env`] has it. `None` for the
+    /// board's own machine.
+    pub fn task_target(&self, id: Uuid) -> Option<&TargetEnv> {
         self.tasks.get(&id)
+    }
+
+    /// The one other machine the task `id` is on. `None` for the board's own, and while nothing
+    /// says which of several it is ([`Self::task_target`]).
+    pub fn env(&self, id: Uuid) -> Option<&EnvId> {
+        match self.tasks.get(&id)? {
+            TargetEnv::Remote(env) => Some(env),
+            _ => None,
+        }
     }
 
     /// Where a task in `scope` runs when its own machine is `env`, as
@@ -173,9 +185,15 @@ impl Placement {
         self.envs.get(env).map_or(env.as_str(), |env| &env.name)
     }
 
-    /// The name of the machine the task `id` is on, `None` for the board's own.
-    pub fn env_name(&self, id: Uuid) -> Option<&str> {
-        self.env(id).map(|env| self.name(env))
+    /// The names its row has for the task `id`: of the machine it is on, or of each it may go
+    /// to. None for one on the board's own.
+    pub fn env_names(&self, id: Uuid) -> Vec<&str> {
+        let on = match self.tasks.get(&id) {
+            Some(TargetEnv::Remote(env)) => std::slice::from_ref(env),
+            Some(TargetEnv::Ambiguous(on)) => on,
+            Some(TargetEnv::Local) | None => &[],
+        };
+        on.iter().map(|env| self.name(env)).collect()
     }
 
     /// Every environment the board is linked to, by name.
@@ -250,7 +268,7 @@ mod tests {
         let placement = Placement::of(&state);
         assert!(placement.any());
         assert_eq!(placement.env(here), None, "a checkout sends nobody there");
-        assert_eq!(placement.env_name(there), Some("alpha"));
+        assert_eq!(placement.env_names(there), ["alpha"]);
         assert_eq!(placement.env(sent), Some(&vps));
         for id in [here, there, sent] {
             let task = state.get(id).expect("task");
@@ -272,6 +290,67 @@ mod tests {
         let placement = Placement::of(&state);
         assert_eq!(placement.linked(), [&gpu]);
         assert_eq!(placement.envs(), [&gpu, &vps]);
-        assert_eq!(placement.env_name(sent), Some("vps-1"));
+        assert_eq!(placement.env_names(sent), ["vps-1"]);
+    }
+
+    #[test]
+    fn a_task_that_may_go_to_two_machines_is_on_neither() {
+        let mut state = DomainState::new();
+        let [vps, gpu] = ["vps-1", "gpu-2"].map(|id| EnvId::parse(id).expect("id"));
+        state.register_environment(&vps, "vps").expect("env");
+        state.register_environment(&gpu, "gpu").expect("env");
+        let key = crate::scope::remote_project_key(&gpu, "/srv/train").expect("key");
+        let task = add(&mut state, project(&key));
+        let checkout = state.register_checkout(&key, &vps, "/home/train");
+        checkout.expect("checkout");
+        let placement = Placement::of(&state);
+        let both = TargetEnv::Ambiguous(vec![gpu.clone(), vps.clone()]);
+        assert_eq!(placement.task_target(task), Some(&both));
+        assert_eq!(placement.env(task), None);
+        assert_eq!(placement.env_names(task), ["gpu", "vps"]);
+
+        state.set_task_env(task, Some(vps.clone())).expect("env");
+        let placement = Placement::of(&state);
+        assert_eq!(placement.env(task), Some(&vps));
+        assert_eq!(placement.env_names(task), ["vps"]);
+    }
+
+    /// Every task path is a link to a checked out project, so none is found as text.
+    #[cfg(unix)]
+    #[test]
+    fn other_spellings_are_found_with_one_disk_lookup_for_each_path() {
+        const PROJECTS: usize = 30;
+        let root = std::env::temp_dir().join(format!("tsk-placement-{}", Uuid::new_v4()));
+        let mut state = DomainState::new();
+        let vps = EnvId::parse("vps-1").expect("id");
+        state.register_environment(&vps, "vps").expect("env");
+        let mut linked = Vec::new();
+        for number in 0..PROJECTS {
+            let [real, link] = ["real", "link"].map(|kind| root.join(format!("{kind}-{number}")));
+            std::fs::create_dir_all(&real).expect("project");
+            std::os::unix::fs::symlink(&real, &link).expect("link");
+            let [real, link] = [real, link].map(|path| path.to_string_lossy().into_owned());
+            let there = format!("/srv/{number}");
+            state.register_checkout(&real, &vps, &there).expect("path");
+            // The odd ones run there by default.
+            if number % 2 == 1 {
+                state.settle_remote_project(&real, &vps, None);
+            }
+            linked.push((add(&mut state, project(&link)), real, link));
+        }
+        let before = crate::scope::disk_lookups();
+        let placement = Placement::of(&state);
+        let asked = crate::scope::disk_lookups() - before;
+        assert!(asked <= 2 * PROJECTS, "{asked} lookups");
+        for (number, (task, real, link)) in linked.iter().enumerate() {
+            let places = placement.places(link).expect("the same project");
+            assert_eq!(places.local.as_ref(), Some(real));
+            assert_eq!(places.on[&vps], format!("/srv/{number}"));
+            let expected = (number % 2 == 1).then_some(&vps);
+            assert_eq!(placement.env(*task), expected, "{number}");
+            let resolved = state.resolve_target_env(state.get(*task).expect("task"));
+            assert_eq!(placement.target(&project(link), None), resolved);
+        }
+        std::fs::remove_dir_all(&root).expect("clean up");
     }
 }

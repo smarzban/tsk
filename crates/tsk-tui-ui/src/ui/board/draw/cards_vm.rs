@@ -1,7 +1,7 @@
 //! Card and row-reply overlay view models.
 
 use crate::dispatch::EligibleDispatch;
-use crate::domain::EnvId;
+use crate::domain::TargetEnv;
 use crate::ui::render::{self, CleanupCardLine, CleanupTitle, QueueOverlay};
 use crate::ui::terminal_text;
 
@@ -327,10 +327,10 @@ pub(super) fn block_card_overlay<'a>(
 pub(crate) fn dispatch_overlay<'a>(
     prompt: &DispatchPrompt,
     default_branch: impl Fn(&EligibleDispatch) -> String,
-    runs_on: impl Fn(Option<&EnvId>) -> Option<String>,
+    runs_on: impl Fn(&TargetEnv) -> Option<String>,
 ) -> QueueOverlay<'a> {
     if let Some(relaunch) = &prompt.relaunch {
-        return relaunch_overlay(prompt, relaunch, runs_on(relaunch.env.as_ref()));
+        return relaunch_overlay(prompt, relaunch, runs_on(&relaunch.env));
     }
     if let Some(start) = &prompt.start_anyway {
         return start_anyway_overlay(prompt, start);
@@ -368,7 +368,7 @@ pub(crate) fn dispatch_overlay<'a>(
         } else {
             ""
         };
-        let on = runs_on(eligible.env()).map_or_else(String::new, |env| {
+        let on = runs_on(&eligible.env().cloned().into()).map_or_else(String::new, |env| {
             format!("{}{env}  ", crate::ui::board::RUNS_ON)
         });
         lines.push(CleanupCardLine::Field {

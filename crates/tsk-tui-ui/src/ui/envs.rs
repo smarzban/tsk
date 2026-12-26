@@ -118,18 +118,19 @@ impl EnvPaint<'_> {
         }
     }
 
-    /// `label` with the machine of the task `id` at its end, for one that is on another.
+    /// `label` with where the task `id` is at its end, for one that is not on the board's own
+    /// machine.
     pub(crate) fn on_row(&self, id: Uuid, label: String) -> String {
-        let Some(env) = self
+        let Some(target) = self
             .placed()
             .filter(|_| self.row_labels)
-            .and_then(|on| on.env(id))
+            .and_then(|on| on.task_target(id))
         else {
             return label;
         };
         // A bare `· vps` never reads as a last word of the title.
         let separator = if label.is_empty() { "· " } else { " · " };
-        format!("{label}{separator}{}", self.label(env))
+        format!("{label}{separator}{}", self.target(target))
     }
 
     /// `2/3 connected`, while a hub runs for a board with links.

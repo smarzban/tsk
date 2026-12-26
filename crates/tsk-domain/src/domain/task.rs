@@ -1544,28 +1544,53 @@ impl DomainState {
 
     /// Where a task in `scope` runs when its own environment is `env`.
     pub fn target_for(&self, scope: &TaskScope, env: Option<&EnvId>) -> TargetEnv {
-        let resolved = self.env_for(scope, env);
+        if let Some(env) = env {
+            return TargetEnv::Remote(env.clone());
+        }
         let TaskScope::Project { path } = scope else {
-            return resolved.into();
-        };
-        let Some((owner, _)) = parse_remote_project_key(path).filter(|_| env.is_none()) else {
-            return resolved.into();
+            return TargetEnv::Local;
         };
         let record = self
-            .stored_project_key(path)
-            .and_then(|key| self.projects.get(&key));
-        if record.is_some_and(|record| record.default_env.is_some()) {
-            return resolved.into();
-        }
-        let mut on: BTreeSet<EnvId> = record
+            .placed_projects()
             .into_iter()
-            .flat_map(|record| record.checkouts.keys().cloned())
+            .find(|(key, _)| paths_equivalent(key, path))
+            .map(|(_, record)| record);
+        Self::project_target(path, record)
+    }
+
+    /// The project records that say something about other machines, those with a default first:
+    /// it is the one that counts. Comparing any other local path would ask the disk for nothing.
+    pub(crate) fn placed_projects(&self) -> Vec<(&str, &ProjectRecord)> {
+        let says =
+            |record: &ProjectRecord| record.default_env.is_some() || !record.checkouts.is_empty();
+        let mut placed: Vec<(&str, &ProjectRecord)> = self
+            .projects
+            .iter()
+            .filter(|(_, record)| says(record))
+            .map(|(key, record)| (key.as_str(), record))
             .collect();
-        on.insert(owner);
+        placed.sort_by_key(|(_, record)| record.default_env.is_none());
+        placed
+    }
+
+    /// Where a task of the project `path` runs when it names no machine itself, by the `record`
+    /// the board has of that project.
+    pub(crate) fn project_target(path: &str, record: Option<&ProjectRecord>) -> TargetEnv {
+        if let Some(env) = record.and_then(|record| record.default_env.as_ref()) {
+            return TargetEnv::Remote(env.clone());
+        }
+        let Some((owner, _)) = parse_remote_project_key(path) else {
+            return TargetEnv::Local;
+        };
+        let checkouts = record
+            .into_iter()
+            .flat_map(|record| record.checkouts.keys());
+        let mut on: BTreeSet<EnvId> = checkouts.cloned().collect();
+        on.insert(owner.clone());
         if on.len() > 1 {
             TargetEnv::Ambiguous(on.into_iter().collect())
         } else {
-            resolved.into()
+            TargetEnv::Remote(owner)
         }
     }
 
@@ -1785,7 +1810,7 @@ impl DomainState {
     }
 
     /// Make the project under the remote `key` run on `env`, titled `title` when it has one.
-    pub(super) fn settle_remote_project(&mut self, key: &str, env: &EnvId, title: Option<String>) {
+    pub(crate) fn settle_remote_project(&mut self, key: &str, env: &EnvId, title: Option<String>) {
         self.update_project_record(key, |record| record.default_env = Some(env.clone()));
         self.project_intents
             .entry(key.to_string())
@@ -4682,8 +4707,8 @@ mod tests {
         assert_eq!((&task.env, &task.dispatch), (&None, &Some(record)));
     }
 
-    fn dispatched_on(state: &mut DomainState, id: Uuid, on: Option<EnvId>) {
-        let record = Dispatch {
+    fn run_on(on: Option<EnvId>) -> Dispatch {
+        Dispatch {
             argv: vec!["pi".into()],
             worktree: "/wt".into(),
             branch: "t".into(),
@@ -4697,8 +4722,11 @@ mod tests {
             cleaned: false,
             env: on,
             operation_id: None,
-        };
-        state.record_dispatch(id, record).expect("dispatch");
+        }
+    }
+
+    fn dispatched_on(state: &mut DomainState, id: Uuid, on: Option<EnvId>) {
+        state.record_dispatch(id, run_on(on)).expect("dispatch");
     }
 
     #[test]
@@ -4782,6 +4810,37 @@ mod tests {
         state.undo().expect("one undo for the set");
         for id in [free, busy] {
             assert_eq!(state.get(id).expect("task").env, None);
+        }
+    }
+
+    /// A launch that landed after the change keeps the entry live, so its revision says nothing.
+    #[test]
+    fn undo_sends_no_task_elsewhere_while_its_agent_is_out() {
+        let linux = env("linux");
+        for set in [false, true] {
+            let mut state = DomainState::new();
+            state.register_environment(&linux, "linux").expect("env");
+            let (busy, free) = (create_sample(&mut state), create_sample(&mut state));
+            let ids = if set { vec![free, busy] } else { vec![busy] };
+            let sent = state.set_env_batch(&ids, Some(linux.clone()));
+            assert_eq!(sent, Ok(true));
+            let run = run_on(Some(linux.clone()));
+            let kept = state.record_dispatch_keeping_undo(busy, run);
+            kept.expect("dispatch");
+
+            let before = serde_json::to_value(&state).expect("state");
+            assert_eq!(state.undo(), Err(DomainError::ActiveDispatch(busy)));
+            assert!(!state.top_undo_is_live());
+            let after = serde_json::to_value(&state).expect("state");
+            assert_eq!(after, before, "set {set}: no task moved, no entry gone");
+
+            // Once its worktree is gone the task may go anywhere again.
+            let task = state.task_mut(busy).expect("task");
+            task.dispatch.as_mut().expect("run").cleaned = true;
+            state.undo().expect("undo");
+            for id in ids {
+                assert_eq!(state.get(id).expect("task").env, None);
+            }
         }
     }
 

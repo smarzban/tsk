@@ -114,6 +114,8 @@ pub(super) struct DeferredHost {
     pub(super) batch: Option<(LaunchBatch, Vec<EligibleDispatch>)>,
     checks: Option<(GitChecks, Vec<std::path::PathBuf>)>,
     git_calls: usize,
+    /// The way to the linked machines, none unless the test sets one.
+    pub(super) router: crate::dispatch::exec::ExecutionRouter,
 }
 
 pub(super) fn deferred(temp: &Temp) -> DeferredHost {
@@ -122,10 +124,14 @@ pub(super) fn deferred(temp: &Temp) -> DeferredHost {
         batch: None,
         checks: None,
         git_calls: 0,
+        router: Default::default(),
     }
 }
 
 impl DispatchHost for DeferredHost {
+    fn router(&self) -> crate::dispatch::exec::ExecutionRouter {
+        self.router.clone()
+    }
     fn is_git_repo(&mut self, project: &Path) -> Result<bool, String> {
         self.git_calls += 1;
         self.inner.is_git_repo(project)

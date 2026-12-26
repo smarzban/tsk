@@ -8,8 +8,8 @@ use std::sync::{Arc, Barrier};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use tsk_tui::domain::{
-    DomainState, EnvId, HumanStatus, ProvenanceOrigin, Step, TaskEdit, TaskEventKind, TaskScope,
-    STORE_FORMAT_VERSION,
+    DomainError, DomainState, EnvId, HumanStatus, ProvenanceOrigin, Step, TaskEdit, TaskEventKind,
+    TaskScope, STORE_FORMAT_VERSION,
 };
 use tsk_tui::store::TaskStore;
 
@@ -459,11 +459,12 @@ fn literal_v9_environments_round_trip_field_for_field() {
         json(&fs::read_to_string(dir.join("tsk.json")).expect("live")),
         json(literal)
     );
-    // The entry is live, not just readable, and leaves the launch's own record alone.
-    loaded.undo().expect("undo the environment change");
-    let task = loaded.get(id).expect("task");
-    assert_eq!(task.env, None);
-    assert_eq!(task.dispatch.as_ref().expect("dispatch").env, Some(env));
+    // The entry is live, not just readable: a stale one would say so. Only the agent that is
+    // still out there keeps it from being undone.
+    let bytes = |state: &DomainState| tsk_tui::store::document_bytes(state).expect("encode");
+    let before = bytes(&loaded);
+    assert_eq!(loaded.undo(), Err(DomainError::ActiveDispatch(id)));
+    assert_eq!(bytes(&loaded), before);
 }
 
 /// The undo entry keeps which environment a task had, through a save and a reload.

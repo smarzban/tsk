@@ -36,6 +36,15 @@ const HUB_LOCK_RETRY: Duration = Duration::from_millis(20);
 
 /// Run `body` as the one process that keeps this board's links open. `None` when another does.
 pub fn with_hub_lock<T>(state_dir: &Path, body: impl FnOnce() -> T) -> io::Result<Option<T>> {
+    with_hub_lock_waiting(state_dir, || thread::sleep(HUB_LOCK_RETRY), body)
+}
+
+/// [`with_hub_lock`], which calls `wait` before each further try.
+fn with_hub_lock_waiting<T>(
+    state_dir: &Path,
+    mut wait: impl FnMut(),
+    body: impl FnOnce() -> T,
+) -> io::Result<Option<T>> {
     let mut body = Some(body);
     for tried in 1..=HUB_LOCK_TRIES {
         let ran = with_lock_file(state_dir, HUB_LOCK_FILE, false, || {
@@ -48,7 +57,7 @@ pub fn with_hub_lock<T>(state_dir: &Path, body: impl FnOnce() -> T) -> io::Resul
             Err(error) => return Err(error),
         }
         if tried < HUB_LOCK_TRIES {
-            thread::sleep(HUB_LOCK_RETRY);
+            wait();
         }
     }
     Ok(None)
@@ -59,14 +68,30 @@ pub fn with_hub_lock<T>(state_dir: &Path, body: impl FnOnce() -> T) -> io::Resul
 #[derive(Debug)]
 pub struct HubStatus {
     state_dir: PathBuf,
-    connected: Mutex<BTreeSet<EnvId>>,
+    links: Mutex<Links>,
+    write: WriteState,
+}
+
+/// [`write_state_file`], which a test makes fail.
+type WriteState = fn(&Path, &str, &str) -> io::Result<()>;
+
+#[derive(Debug, Default)]
+struct Links {
+    connected: BTreeSet<EnvId>,
+    /// They could not be written, and the file is gone meanwhile.
+    unwritten: bool,
 }
 
 impl HubStatus {
     pub fn publish(state_dir: &Path) -> Self {
+        Self::publish_with(state_dir, write_state_file)
+    }
+
+    fn publish_with(state_dir: &Path, write: WriteState) -> Self {
         let status = Self {
             state_dir: state_dir.to_path_buf(),
-            connected: Mutex::default(),
+            links: Mutex::default(),
+            write,
         };
         // What an earlier hub left would show links this one does not have yet.
         status.change(|_| true);
@@ -82,16 +107,31 @@ impl HubStatus {
         }
     }
 
-    /// The links hold just as well when it cannot be written: a board then says less.
+    /// Write down what could not be written before. The hub asks for it every now and then: the
+    /// next link to come or go may be hours away.
+    pub fn retry(&self) {
+        let mut links = self.links.lock().unwrap_or_else(PoisonError::into_inner);
+        if links.unwritten {
+            self.write_down(&mut links);
+        }
+    }
+
     fn change(&self, change: impl FnOnce(&mut BTreeSet<EnvId>) -> bool) {
-        let mut connected = self
-            .connected
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        if change(&mut connected) {
-            if let Ok(content) = serde_json::to_string(&*connected) {
-                let _ = write_state_file(&self.state_dir, HUB_STATUS_FILE, &content);
-            }
+        let mut links = self.links.lock().unwrap_or_else(PoisonError::into_inner);
+        if change(&mut links.connected) {
+            self.write_down(&mut links);
+        }
+    }
+
+    /// The links hold just as well when it cannot be written. The file goes then: while the hub
+    /// runs a board believes it, and it would tell of links that are no more.
+    fn write_down(&self, links: &mut Links) {
+        let written = serde_json::to_string(&links.connected)
+            .map_err(io::Error::from)
+            .and_then(|content| (self.write)(&self.state_dir, HUB_STATUS_FILE, &content));
+        links.unwritten = written.is_err();
+        if links.unwritten {
+            let _ = fs::remove_file(self.state_dir.join(HUB_STATUS_FILE));
         }
     }
 }
@@ -384,12 +424,62 @@ mod tests {
         with_hub_lock(&dir.0, || ()).expect("lock file");
         let lock = fs::File::open(dir.0.join(HUB_LOCK_FILE)).expect("open");
         lock.try_lock_shared().expect("a look");
-        let looking = thread::spawn(move || {
-            thread::sleep(HUB_LOCK_RETRY);
-            drop(lock);
-        });
-        assert_eq!(with_hub_lock(&dir.0, || 7).expect("lock"), Some(7));
-        looking.join().expect("look");
+        // The look ends once the hub was kept out by it.
+        let mut look = Some(lock);
+        let mut kept_out = 0;
+        let ends = || {
+            kept_out += 1;
+            drop(look.take());
+        };
+        let held = with_hub_lock_waiting(&dir.0, ends, || 7);
+        assert_eq!(held.expect("lock"), Some(7));
+        assert_eq!(kept_out, 1, "tried again, and once was enough");
+    }
+
+    thread_local! {
+        static DISK_FULL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    fn write_unless_full(dir: &Path, name: &str, content: &str) -> io::Result<()> {
+        if DISK_FULL.with(std::cell::Cell::get) {
+            return Err(io::Error::from(io::ErrorKind::StorageFull));
+        }
+        write_state_file(dir, name, content)
+    }
+
+    #[test]
+    fn a_status_that_cannot_be_written_says_nothing_until_it_can() {
+        let dir = Dir::new();
+        let full = |full: bool| DISK_FULL.with(|slot| slot.set(full));
+        let read = || read_hub_status(&dir.0);
+        let linux = id("linux");
+        with_hub_lock(&dir.0, || {
+            // What a killed hub left, which this one cannot replace.
+            fs::write(dir.0.join(HUB_STATUS_FILE), r#"["linux"]"#).expect("stale");
+            full(true);
+            let status = HubStatus::publish_with(&dir.0, write_unless_full);
+            assert_eq!(read(), None, "not what the last one had");
+            status.retry();
+            assert_eq!(read(), None, "still full");
+            full(false);
+            status.retry();
+            assert_eq!(read(), Some(BTreeSet::new()));
+
+            let link = status.connected(&linux);
+            assert_eq!(read(), Some([linux.clone()].into()));
+            full(true);
+            drop(link);
+            assert_eq!(read(), None, "a link that is gone never shows as open");
+            full(false);
+            // No link comes or goes.
+            status.retry();
+            assert_eq!(read(), Some(BTreeSet::new()));
+            // Nothing to make up for, nothing written.
+            fs::remove_file(dir.0.join(HUB_STATUS_FILE)).expect("remove");
+            status.retry();
+            assert_eq!(read(), None);
+        })
+        .expect("lock");
     }
 
     #[test]

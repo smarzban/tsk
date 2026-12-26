@@ -600,6 +600,9 @@ The mechanism is in the doc comments of `crates/tsk-dispatch/src/dispatch/exec/`
 - `DispatchHost::router` picks the machine: whole operations (launch, reply, clean, merge) go
   there, never single git or herdr calls. A launch goes where `env_of` says. Everything about an
   existing dispatch goes where its record's `env` says, wherever the task was sent since.
+- A task whose project is only on several other machines, with nothing to say which one, launches
+  on none of them (`TargetEnv::Ambiguous`). `check_inner` refuses it before it asks anything of
+  one of them. Only the board asks a person, and goes on only with the answer it saved.
 - A path of another machine never reaches this machine's disk or git. Group work by
   `batch::Repository`, not by path alone, and check a base with `BaseChecks` (CLI) or
   `LinkedBranches` (board).

@@ -342,7 +342,7 @@ impl OverlayPayloads {
             return Some(dispatch_overlay(
                 prompt,
                 |launch| model.default_branch_of(launch),
-                |env| model.card_env(env),
+                |target| model.card_env(target),
             ));
         }
         if let Some(prompt) = model.launch_card() {

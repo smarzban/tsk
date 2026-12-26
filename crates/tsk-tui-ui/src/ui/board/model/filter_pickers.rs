@@ -5,8 +5,8 @@ use std::path::Path;
 
 use uuid::Uuid;
 
-use crate::domain::EnvId;
 use crate::domain::{Assignee, BlockKey, BlockKind, BlockOn, HumanStatus, Task, TaskScope};
+use crate::domain::{EnvId, TargetEnv};
 use crate::placement::LOCAL;
 use crate::scope::{paths_equivalent, PathIdentityCache};
 use crate::ui::queue::{
@@ -244,6 +244,16 @@ pub(in crate::ui::board) struct ListPickerTab {
     pub tab: FilterTab,
     pub options: Vec<ListPickerOption>,
     pub active: Option<usize>,
+}
+
+/// Whether two options stand for one choice. A project goes by any spelling of its path.
+fn same_choice(a: &ListPickerValue, b: &ListPickerValue) -> bool {
+    match (a, b) {
+        (ListPickerValue::DeskProject(a), ListPickerValue::DeskProject(b)) => {
+            paths_equivalent(a, b)
+        }
+        _ => a == b,
+    }
 }
 
 impl BoardModel {
@@ -663,6 +673,46 @@ impl BoardModel {
         );
     }
 
+    /// Take an open filter picker along with the board: the choices it lists come and go with
+    /// the tasks and the links. Its query stays, and the cursor stays on its choice. A tab that
+    /// is gone gives way to the first one.
+    pub(in crate::ui::board) fn refresh_filter_picker(&mut self) {
+        let (Some(kind), Some(tab)) = (self.list_picker_kind(), self.list_picker_tab()) else {
+            return;
+        };
+        let on_desk = kind == ListPickerKind::DeskFilter;
+        if !on_desk && kind != ListPickerKind::ThreadFilter {
+            return;
+        }
+        let query = self.list_picker_query().unwrap_or_default().to_string();
+        let position = self.list_picker_selected();
+        let choice = self.selected_list_picker_option();
+        let gone = tab == FilterTab::Environments && self.filter_envs().is_empty();
+        let shown = if gone { FilterTab::Threads } else { tab };
+        if on_desk {
+            self.open_desk_filter_picker(shown);
+        } else {
+            self.open_thread_filter_picker();
+            self.switch_list_picker_tab(Some(shown), true);
+        }
+        if gone {
+            return;
+        }
+        if let Some(picker) = self.ui.picker_state_mut() {
+            picker.query = query;
+        }
+        let visible = self.visible_list_picker_options();
+        let kept = choice.and_then(|(_, choice)| {
+            let same =
+                |(_, option): &(usize, ListPickerOption)| same_choice(&option.value, &choice.value);
+            visible.iter().position(same)
+        });
+        let selected = kept.unwrap_or(position.min(visible.len().saturating_sub(1)));
+        if let Some(picker) = self.ui.picker_state_mut() {
+            picker.selected = selected;
+        }
+    }
+
     /// The `environments` tab of a filter picker: every machine with its open tasks among
     /// those `counted` takes, and the row of the choice in force.
     fn env_filter_options(
@@ -674,7 +724,8 @@ impl BoardModel {
         let paint = self.env_paint();
         let archived = self.archived_projects();
         let mut open = 0usize;
-        let mut on: BTreeMap<Option<&EnvId>, usize> = BTreeMap::new();
+        let mut here = 0usize;
+        let mut on: BTreeMap<&EnvId, usize> = BTreeMap::new();
         for task in self.snapshot.tasks() {
             if task.soft_deleted
                 || task.status == HumanStatus::Done
@@ -684,9 +735,13 @@ impl BoardModel {
                 continue;
             }
             open += 1;
-            *on.entry(placement.env(task.id)).or_default() += 1;
+            // As the filter has it: one that may go to several machines is under `all` alone.
+            match placement.task_target(task.id) {
+                None | Some(TargetEnv::Local) => here += 1,
+                Some(TargetEnv::Remote(env)) => *on.entry(env).or_default() += 1,
+                Some(TargetEnv::Ambiguous(_)) => {}
+            }
         }
-        let count = |env: Option<&EnvId>| Some(on.get(&env).copied().unwrap_or(0));
         let mut options = vec![
             ListPickerOption {
                 label: "all".to_string(),
@@ -695,13 +750,13 @@ impl BoardModel {
             },
             ListPickerOption {
                 label: LOCAL.to_string(),
-                count: count(None),
+                count: Some(here),
                 value: ListPickerValue::EnvFilterLocal,
             },
         ];
         options.extend(self.filter_envs().into_iter().map(|env| ListPickerOption {
             label: terminal_text(&paint.label(env)),
-            count: count(Some(env)),
+            count: Some(on.get(env).copied().unwrap_or(0)),
             value: ListPickerValue::EnvFilterOn(env.clone()),
         }));
         let active = options.iter().position(|option| match &option.value {
@@ -1066,11 +1121,17 @@ impl BoardModel {
     }
 
     /// Confirm the highlighted picker option: apply its value, close the picker, and
-    /// report what was applied so the reducer can reanchor. `None` leaves the picker
-    /// untouched (no visible option, or a kind/value mismatch).
+    /// report what was applied so the reducer can reanchor. `None` leaves the picker open
+    /// (no visible option, a kind/value mismatch, or a filter the board no longer has).
     pub(in crate::ui::board) fn confirm_list_picker(&mut self) -> Option<ListPickerValue> {
         let (_, option) = self.selected_list_picker_option()?;
         let value = option.value.clone();
+        // A filter nothing lists any more could not be seen, nor taken off again.
+        self.refresh_filter_picker();
+        let (_, now) = self.selected_list_picker_option()?;
+        if !same_choice(&now.value, &value) {
+            return None;
+        }
         let kind = self.ui.picker_state()?.kind;
         let applied = match (kind, &value) {
             (ListPickerKind::ThreadFilter, ListPickerValue::ThreadAll) => {

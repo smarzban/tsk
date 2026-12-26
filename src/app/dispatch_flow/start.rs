@@ -293,7 +293,7 @@ pub(in crate::app) fn open_relaunch_card(
             .as_ref()
             .map(|record| record.worktree.clone())
             .unwrap_or_default(),
-        env: domain.effective_env(task),
+        env: domain.resolve_target_env(task),
     };
     model.clear_marks();
     model.begin_dispatch_prompt(crate::ui::board::DispatchPrompt::relaunch(prompt));

@@ -170,7 +170,8 @@ impl EnvFilter {
     fn admits(&self, task: &Task, placement: &Placement) -> bool {
         match self {
             EnvFilter::All => true,
-            EnvFilter::Local => placement.env(task.id).is_none(),
+            // One that may go to several machines is on none of them, nor here.
+            EnvFilter::Local => placement.task_target(task.id).is_none(),
             EnvFilter::Env(env) => placement.env(task.id) == Some(env),
         }
     }
@@ -610,7 +611,7 @@ pub fn task_matches_in(task: &Task, words: &[String], placement: &Placement) -> 
         searchable.push('\n');
         searchable.push_str(&identifier.to_lowercase());
     }
-    if let Some(env) = placement.env_name(task.id) {
+    for env in placement.env_names(task.id) {
         searchable.push('\n');
         searchable.push_str(&env.to_lowercase());
     }
@@ -3829,6 +3830,39 @@ mod tests {
         let found = |id| task_matches_in(state.get(id).expect("task"), &words, &placement);
         assert!(found(there) && !found(here));
         assert!(!task_matches(state.get(there).expect("task"), &words));
+    }
+
+    #[test]
+    fn a_task_that_may_go_to_two_machines_is_under_no_filter_and_found_by_both_names() {
+        let (mut state, vps, _) = placed();
+        let gpu = EnvId::parse("gpu-2").expect("id");
+        state.register_environment(&gpu, "gpu").expect("env");
+        let path = crate::scope::remote_project_key(&gpu, "/mnt/train").expect("key");
+        let scope = TaskScope::Project { path: path.clone() };
+        let origin = crate::domain::ProvenanceOrigin::Manual;
+        let task = state.create("train it", None, scope, origin, None);
+        let task = task.expect("task");
+        let checkout = state.register_checkout(&path, &vps, "/srv/train");
+        checkout.expect("checkout");
+        let placement = Placement::of(&state);
+        let row = state.get(task).expect("task");
+        assert!(EnvFilter::All.admits(row, &placement));
+        for one in [
+            EnvFilter::Local,
+            EnvFilter::Env(gpu),
+            EnvFilter::Env(vps.clone()),
+        ] {
+            assert!(!one.admits(row, &placement), "{one:?}");
+        }
+        for name in ["gpu", "vps"] {
+            let words = search_words(name);
+            assert!(task_matches_in(row, &words, &placement), "{name}");
+        }
+        state.set_task_env(task, Some(vps.clone())).expect("env");
+        let placement = Placement::of(&state);
+        let row = state.get(task).expect("task");
+        assert!(EnvFilter::Env(vps).admits(row, &placement));
+        assert!(!task_matches_in(row, &search_words("gpu"), &placement));
     }
 
     #[test]

@@ -15,19 +15,19 @@ use tsk_tui::context::InvocationSnapshot;
 use tsk_tui::dispatch::exec::{Connector, ExecutionRouter, LinkError, Linked, METHODS};
 use tsk_tui::domain::{
     AgentHost, CleanupOutcome, Dispatch, DomainError, DomainState, EnvId, HumanStatus,
-    ProvenanceOrigin, TaskScope, UndoEntry,
+    ProvenanceOrigin, TargetEnv, TaskScope, UndoEntry,
 };
 use tsk_tui::linked_branches::LinkedBranches;
 use tsk_tui::transport::{connect, Handler, Hello, Peer, RefuseAll, RpcError, Streams};
 use tsk_tui::ui::board::{
-    apply_intent, board_hit_map, BoardInputMode, BoardModel, DispatchPrompt, IntentOutcome,
-    ListPickerKind, RelaunchPrompt,
+    apply_intent, board_hit_map, resolve_board_command, BoardInputMode, BoardModel, DispatchPrompt,
+    IntentOutcome, ListPickerKind, RelaunchPrompt,
 };
 use tsk_tui::ui::capture::CaptureField;
 use tsk_tui::ui::input::BoardIntent;
 use tsk_tui::ui::mouse::{left_click, map_board_mouse};
 use tsk_tui::ui::render::QueueHitTarget;
-use tsk_tui::worker_hub::WorkerWaker;
+use tsk_tui::worker_hub::{WorkerEvent, WorkerHub};
 
 const WIDTHS: [u16; 3] = [40, 80, 120];
 const NO_ENVIRONMENTS: &str = "no environments linked; tsk env link adds one";
@@ -200,7 +200,20 @@ fn a_board_of_one_machine_has_nothing_to_choose() {
 fn a_linked_board_offers_the_choice_in_the_palette_and_the_help_card() {
     let (mut board, [here, ..]) = linked();
     board.select(here);
-    assert!(commands(&board.model).contains(&"set environment".to_string()));
+    // Chosen in the palette, it opens the picker for the selected task.
+    board.intent(BoardIntent::OpenCommandPalette);
+    for character in "set environment".chars() {
+        board.intent(BoardIntent::CommandQueryInsert(character));
+    }
+    let confirm = BoardIntent::ConfirmCommand;
+    let chosen = resolve_board_command(&mut board.model, confirm).expect("command");
+    assert_eq!(chosen, BoardIntent::OpenEnvPicker);
+    act(&mut board, chosen);
+    assert_eq!(board.model.list_picker_kind(), Some(ListPickerKind::Env));
+    board.keys("vps");
+    enter(&mut board);
+    assert_eq!(env_of(&board, here), Some(env("vps-1")));
+    act(&mut board, BoardIntent::Undo);
     board.intent(BoardIntent::OpenHelp);
     for character in "where it runs".chars() {
         board.intent(BoardIntent::HelpQueryInsert(character));
@@ -343,8 +356,12 @@ fn an_edit_session_stops_at_the_field_and_keeps_its_other_drafts() {
 }
 
 fn quick_add(board: &mut Board, line: &str) {
+    quick_add_in(board, "/w/app", line);
+}
+
+fn quick_add_in(board: &mut Board, path: &str, line: &str) {
     let snapshot = InvocationSnapshot {
-        default_scope: project("/w/app"),
+        default_scope: project(path),
         this_repo: None,
         title_prefill: None,
         provenance: ProvenanceOrigin::Capture,
@@ -488,38 +505,58 @@ impl Connector for HasRelease {
 
 #[test]
 fn a_base_is_looked_up_on_the_machine_the_line_names() {
-    let (mut board, _) = linked();
+    // A directory that is there and is no repository, whatever else this machine has.
+    let name = format!("tsk-no-repository-{}", Uuid::new_v4());
+    let here = std::env::temp_dir().join(name);
+    std::fs::create_dir(&here).expect("directory");
+    let path = here.to_str().expect("utf-8").to_string();
+    let mut state = DomainState::new();
+    let vps = env("vps-1");
+    state.register_environment(&vps, "vps").expect("env");
+    let checkout = state.register_checkout(&path, &vps, "/srv/app");
+    checkout.expect("checkout");
+    let mut board = Board::new(state);
+    let hub = WorkerHub::new();
     let router = ExecutionRouter::through(HasRelease);
-    let branches = LinkedBranches::new(router, WorkerWaker::none());
+    let branches = LinkedBranches::new(router, hub.waker());
     board.model.attach_linked_branches(branches);
-    let tasks = board.domain.tasks().len();
-    quick_add(&mut board, "ship it !e vps !b release");
-    // The first try asks for the list, and says so.
+    let line = "ship it !e vps !b release";
+    quick_add_in(&mut board, &path, line);
+    // The first try asks for the list, says so and keeps the line.
+    act(&mut board, BoardIntent::QuickAddSave);
+    let asking = "asking vps for its branches; try again in a moment";
+    assert_eq!(board.model.message(), Some(asking));
+    assert_eq!(board.domain.tasks().len(), 0);
+    assert_eq!(board.model.input_mode(), BoardInputMode::QuickAdd);
+    assert_eq!(board.model.quick_add_title_value(), line);
     let asked = Instant::now();
-    while board.domain.tasks().len() == tasks {
-        act(&mut board, BoardIntent::QuickAddSave);
+    while !hub.drain().contains(&WorkerEvent::BranchLookup) {
         assert!(asked.elapsed() < Duration::from_secs(20), "never listed");
         std::thread::sleep(Duration::from_millis(2));
     }
+    // One more try is enough.
+    act(&mut board, BoardIntent::QuickAddSave);
+    assert_eq!(board.domain.tasks().len(), 1);
     assert_eq!(added(&board).base.as_deref(), Some("release"));
     assert_eq!(added(&board).env, Some(env("vps-1")));
 
-    quick_add(&mut board, "ship it !b missing !e vps");
+    quick_add_in(&mut board, &path, "ship it !b missing !e vps");
     act(&mut board, BoardIntent::QuickAddSave);
     let refusal = "unknown base branch missing on vps";
     assert_eq!(board.model.message(), Some(refusal));
 
-    // Without the machine it is a branch here, where `/w/app` is no repository.
-    quick_add(&mut board, "ship it !b release");
+    // Without the machine it is a branch here, where there is no repository.
+    quick_add_in(&mut board, &path, "ship it !b release");
     act(&mut board, BoardIntent::QuickAddSave);
     let said = board.model.message().expect("refused");
     assert!(!said.contains("vps"), "{said}");
-    assert_eq!(board.domain.tasks().len(), tasks + 1);
+    assert_eq!(board.domain.tasks().len(), 1);
+    std::fs::remove_dir_all(here).expect("clean up");
 }
 
 #[test]
 fn a_relaunch_card_says_which_machine_it_is_for() {
-    let card = |board: &mut Board, on: Option<EnvId>| {
+    let card = |board: &mut Board, on: TargetEnv| {
         let prompt = RelaunchPrompt {
             task_id: Uuid::from_u128(1),
             number: 1,
@@ -533,14 +570,18 @@ fn a_relaunch_card_says_which_machine_it_is_for() {
         WIDTHS.map(|width| board.text(width, 30))
     };
     let (mut board, _) = linked();
-    for text in card(&mut board, Some(env("vps-1"))) {
+    for text in card(&mut board, TargetEnv::Remote(env("vps-1"))) {
         assert!(text.contains("runs on vps"), "{text}");
     }
-    for text in card(&mut board, None) {
+    for text in card(&mut board, TargetEnv::Local) {
         assert!(text.contains("runs on local"), "{text}");
     }
+    let both = TargetEnv::Ambiguous(vec![env("gpu-2"), env("vps-1")]);
+    for text in card(&mut board, both) {
+        assert!(text.contains("runs on gpu or vps"), "{text}");
+    }
     let (mut board, _) = one_machine();
-    for text in card(&mut board, None) {
+    for text in card(&mut board, TargetEnv::Local) {
         assert!(!text.contains("runs on"), "{text}");
     }
 }
