@@ -320,7 +320,7 @@ fn the_projects_view_has_one_row_for_a_project_and_says_where_it_is() {
     // The status row names every checkout, whatever the width, and no key of the store.
     for width in WIDTHS {
         let text = board.text(width, 30);
-        let paths = "local: /w/app · vps: /srv/app · 1/2 connected";
+        let paths = "local: /w/app · vps: /srv/app · 1/2 connected · gpu offline";
         assert!(text.contains(paths), "{width}: {text}");
     }
     board.key(KeyCode::Down, KeyModifiers::NONE);

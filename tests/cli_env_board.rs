@@ -235,8 +235,23 @@ fn the_board_sends_tasks_to_a_linked_machine() {
     board.output_until("add to desk · box");
     board.send(b"\r");
     meanwhile(&mut board, "it is added", || sent("okapi").is_some());
-    assert_eq!(sent("okapi"), Some(env));
+    assert_eq!(sent("okapi"), Some(env.clone()));
     ends_well(board);
+
+    // The popup opens on the whole draft: its footer has the field, six steps back from the
+    // title past project, thread, after, due and base.
+    let mut capture = world.opens("board", &["capture"], &world.0);
+    capture.output_until("runs on local");
+    capture.send(b"quagga");
+    capture.send(&b"\x1b[Z".repeat(6));
+    capture.send(b"\r");
+    capture.output_until("run on");
+    capture.send(b"box\r");
+    capture.output_until("runs on box");
+    capture.send(SHIFT_ENTER);
+    let ended = capture.wait_exit(Duration::from_secs(20));
+    assert!(ended.success(), "{ended:?}");
+    assert_eq!(sent("quagga"), Some(env));
 }
 
 #[test]

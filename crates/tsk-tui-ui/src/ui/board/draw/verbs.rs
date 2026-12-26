@@ -432,8 +432,8 @@ pub(super) fn footer_context(model: &BoardModel, surface: BoardSurface) -> Strin
             context
         }
     };
-    if let Some(connected) = model.env_paint().links_status() {
-        context.push_str(&format!(" · {connected}"));
+    if let Some(links) = model.env_paint().links_status() {
+        context.push_str(&format!(" · {links}"));
     }
     context
 }

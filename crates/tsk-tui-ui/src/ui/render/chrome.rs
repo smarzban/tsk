@@ -474,9 +474,9 @@ fn index_path(model: &QueueFrameModel<'_>, cursor: usize) -> String {
     let mut context = row
         .map(|row| path_context(model, &row.path))
         .unwrap_or_default();
-    if let Some(connected) = model.env.connected() {
+    if let Some(links) = model.env.links_status() {
         let separator = if context.is_empty() { " " } else { " · " };
-        context.push_str(&format!("{separator}{connected}"));
+        context.push_str(&format!("{separator}{links}"));
     }
     context
 }

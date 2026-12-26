@@ -133,7 +133,7 @@ impl EnvPaint<'_> {
     }
 
     /// `2/3 connected`, while a hub runs for a board with links.
-    pub fn connected(&self) -> Option<String> {
+    fn connected(&self) -> Option<String> {
         let linked = self.placed()?.linked();
         let hub = self.links.hub.as_ref()?;
         let up = linked.iter().filter(|env| hub.contains(env)).count();
