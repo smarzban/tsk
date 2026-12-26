@@ -240,6 +240,31 @@ pub const STARTER_CONFIG: &str = r##"# tsk configuration
 # me = "sam"
 
 # =============================================================================
+# Other machines
+# =============================================================================
+
+# `tsk env link <name> --ssh <target>` links another machine to this board and
+# writes its table here. https://gettsk.sh/docs/environments/
+#   ssh   where ssh logs in, without a prompt
+#   tsk   tsk on that machine, when ssh does not find it on the PATH
+#   host  "herdr" or "rex": where agents run there, when both are installed
+#   id    that machine's id, written by `tsk env link`
+# [env.devbox]
+# ssh = "sam@devbox"
+
+# On a machine that is linked to a board: the folders with the repositories
+# that board may dispatch agents in. None are allowed until you list one.
+#   allowed_roots  absolute paths, or paths starting with `~`
+# [serve]
+# allowed_roots = ["~/code"]
+
+# To show the board of another machine here instead of this one's.
+#   ssh  where ssh logs in, without a prompt
+#   tsk  tsk on that machine, when ssh does not find it on the PATH
+# [master]
+# ssh = "sam@studio"
+
+# =============================================================================
 # Backups
 # =============================================================================
 
@@ -3183,6 +3208,11 @@ These commands are all you need; `tsk guide worker` has the rest. Exit 1 is a re
             "kind ",
             "url ",
             "every ",
+            "ssh ",
+            "tsk ",
+            "host ",
+            "id ",
+            "allowed_roots ",
         ] {
             assert!(
                 STARTER_CONFIG.contains(&format!("#   {key}")),
@@ -3211,6 +3241,40 @@ These commands are all you need; `tsk guide worker` has the rest. Exit 1 is a re
                 "[dispatch] documents {key:?}"
             );
         }
+    }
+
+    #[test]
+    fn starter_environment_examples_parse_once_uncommented() {
+        let starter = ConfigDocument::parse(STARTER_CONFIG);
+        assert!(starter.environments().expect("tables").is_empty());
+        assert_eq!(starter.master_settings().expect("none"), None);
+        let mut examples = STARTER_CONFIG.to_string();
+        for line in [
+            "[env.devbox]",
+            "ssh = \"sam@devbox\"",
+            "[serve]",
+            "allowed_roots = [\"~/code\"]",
+            "[master]",
+            "ssh = \"sam@studio\"",
+        ] {
+            let commented = format!("\n# {line}\n");
+            assert_eq!(examples.matches(&commented).count(), 1, "{line}");
+            examples = examples.replace(&commented, &format!("\n{line}\n"));
+        }
+        let examples = ConfigDocument::parse(&examples);
+        let environments = examples.environments().expect("tables");
+        let devbox = environments["devbox"].as_ref().expect("devbox");
+        assert_eq!(devbox.ssh.as_deref(), Some("sam@devbox"));
+        assert_eq!(
+            examples
+                .serve_settings()
+                .expect("serve")
+                .allowed_roots
+                .len(),
+            1
+        );
+        let master = examples.master_settings().expect("master").expect("set");
+        assert_eq!(master.ssh.as_deref(), Some("sam@studio"));
     }
 
     #[test]
