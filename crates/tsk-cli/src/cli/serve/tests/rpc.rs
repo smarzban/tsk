@@ -2363,6 +2363,77 @@ fn a_title_is_set_on_the_one_that_was_seen() {
     assert_eq!(title(json!("One"), "Two"), (Ok(()), is("Two")));
     // It is there already, so nothing of anyone's is lost.
     assert_eq!(title(json!("One"), " Two "), (Ok(()), is("Two")));
+
+    // One that is sent again says on which board too, for what was changed back since.
+    let version = || {
+        let watched = owner.ask("watch", Value::Null).expect("watched");
+        watched["version"].clone()
+    };
+    let set = |version: &Value, to: &str| {
+        let set = json!({
+            "project": "/w/app", "was": "Two", "title": to, "board_version": version,
+        });
+        let changes = json!({"changes": [{ "project-title": set }]});
+        four.world.directly(owner, changes).map(drop)
+    };
+    let now = || {
+        four.world
+            .state()
+            .project_title("/w/app")
+            .map(str::to_string)
+    };
+    let seen = version();
+    let home = four.world.home.0.clone();
+    // Not only when it is asked for: until it is saved.
+    four.world.meanwhile(Point::Change, move || {
+        let changed = TaskStore::new(&home).locked_transition(|state| {
+            for title in ["Three", "Two"] {
+                state.set_project_title("/w/app", title).expect("title");
+            }
+            Ok(())
+        });
+        changed.expect("save");
+    });
+    assert_eq!(set(&seen, "Four"), refused());
+    assert!(four.world.was_there());
+    assert_eq!(now(), is("Two"));
+    assert_eq!(set(&seen, "Two"), Ok(()), "it is there");
+    assert_eq!(set(&version(), "Four"), Ok(()));
+    assert_eq!(now(), is("Four"));
+}
+
+/// What a device says keeps the id it has there, and no id is there twice.
+#[test]
+fn a_reply_and_a_record_keep_the_ids_they_were_given() {
+    let four = Four::new();
+    let owner = four.client(Role::Owner);
+    let taken = || Err("id-taken".to_string());
+    let ids = [Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4()];
+    let status = |status: &str, record: Uuid| {
+        let set = json!({"task": T1, "status": status, "record": record});
+        owner.change(json!({ "status": set })).map(drop)
+    };
+    let reply = |id: Uuid| {
+        let reply = json!({"task": T1, "id": id, "text": "yes"});
+        owner.change(json!({ "reply": reply })).map(drop)
+    };
+    let open = || four.world.task(T1).block.expect("a record");
+    status("blocked", ids[0]).expect("blocked");
+    assert_eq!(open().id, Some(ids[0]));
+    status("blocked", ids[1]).expect("nothing new");
+    assert_eq!(open().id, Some(ids[0]), "it stays that one");
+    reply(ids[2]).expect("replied");
+    assert_eq!(reply(ids[2]), taken());
+    assert_eq!(open().replies.len(), 1);
+    assert_eq!(open().replies[0].id, Some(ids[2]));
+    assert_eq!(status("review", ids[0]), taken());
+    status("review", ids[1]).expect("a review");
+    assert_eq!(open().id, Some(ids[1]));
+    assert_eq!(reply(ids[2]), taken(), "of the record before");
+    // Without one Home gives it.
+    let plain = json!({"reply": {"task": T1, "text": "yes"}});
+    owner.change(plain).expect("replied");
+    assert!(open().replies[0].id.is_some());
 }
 
 /// Also for one who asks before Home has noted that it is there.

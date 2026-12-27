@@ -1169,3 +1169,197 @@ fn the_same_words_of_someone_else_are_not_ones_own() {
     assert_eq!(closed.closed_by.as_deref(), Some("one"));
     assert_eq!(task.block.expect("a block").by, "one");
 }
+
+/// Home signs what two devices of the owner's say the same way. It is not the same for that.
+#[test]
+fn two_owners_who_say_the_same_both_hear_what_became_of_it() {
+    let home = HomeMachine::new(&["the first"]);
+    let first = home.task(1).id;
+    let ask = |state: &mut DomainState| {
+        let block = BlockDraft {
+            why: Some("which one?".into()),
+            ..BlockDraft::default()
+        };
+        state.block(first, block, OWNER).expect("block");
+    };
+    let bare = |state: &mut DomainState| {
+        let blocked = state.set_status_by(first, HumanStatus::Blocked, OWNER);
+        blocked.expect("block");
+    };
+    let yes = |state: &mut DomainState| {
+        state.reply(first, "yes", OWNER).expect("reply");
+    };
+    let review = |state: &mut DomainState| {
+        let done = ReviewDraft::from_input(Some("all of it"), &[], None, BlockOn::You);
+        let done = done.expect("draft");
+        state.review(first, done, OWNER).expect("review");
+    };
+    let start = |state: &mut DomainState| {
+        let started = state.set_status_by(first, HumanStatus::Started, OWNER);
+        started.expect("start");
+    };
+    let owners = ["one", "two"].map(|name| Laptop::named(&home, name, Role::Owner));
+    let [slow, fast] = [&owners[0], &owners[1]].map(|device| device.backend(&home));
+    type Step<'a> = (&'a str, &'a dyn Fn(&mut DomainState));
+    let steps: [Step<'_>; 4] = [
+        ("a block", &ask),
+        ("a reply", &yes),
+        ("a review", &review),
+        ("a block without words", &bare),
+    ];
+    for (what, say) in steps {
+        // It never got there, and the other one says it.
+        let [mut mine, mut theirs] = [&slow, &fast].map(|it| caught_up(&home, it));
+        say(&mut mine);
+        say(&mut theirs);
+        home.way.cut(Cut::BeforeTheSave);
+        slow.merge_save(&mut mine).expect_err("no answer");
+        fast.merge_save(&mut theirs).expect("saved");
+        let before = home.load();
+        for _ in 0..2 {
+            caught_up(&home, &slow);
+            let refused = slow.merge_save(&mut mine).expect_err("it is not there");
+            assert!(refused.to_string().contains("changed"), "{what}: {refused}");
+        }
+        assert_eq!(home.load().tasks(), before.tasks(), "{what}");
+        if what != "a reply" {
+            // Out of it, for the same once more.
+            home.change(start);
+        }
+
+        // What did get there is one's own.
+        let mut mine = caught_up(&home, &slow);
+        let before = home.load();
+        say(&mut mine);
+        home.way.cut(Cut::BeforeTheAnswer);
+        slow.merge_save(&mut mine).expect_err("no answer");
+        landed(&home, &before);
+        caught_up(&home, &slow);
+        let saved = home.load();
+        let sent = home.way.changes().len();
+        let again = slow.merge_save(&mut mine);
+        assert!(again.is_ok(), "{what}: {again:?}");
+        assert_eq!(home.way.changes().len(), sent, "{what} was sent again");
+        assert_eq!(home.load().tasks(), saved.tasks(), "{what}");
+    }
+    let task = home.task(1);
+    let replies = task.past_blocks.iter().flat_map(|record| &record.replies);
+    let says: Vec<_> = replies.map(|it| (&*it.by, &*it.text)).collect();
+    assert_eq!(says, [(OWNER, "yes"); 2]);
+}
+
+/// A name taken off the assignee picker, or a title, looks the same each time it is done.
+#[test]
+fn an_undo_is_not_made_of_the_same_thing_done_again() {
+    let home = HomeMachine::new(&[]);
+    let app = "/w/app";
+    home.change(|state| {
+        let origin = ProvenanceOrigin::Manual;
+        let id = state.create("one", None, project(app), origin, None);
+        state.set_project_title(app, "before").expect("title");
+        assert!(state.hide_assignee("dana"));
+        id.expect("task");
+    });
+    let laptop = Laptop::new(&home);
+    let backend = laptop.backend(&home);
+    let title = || home.load().project_title(app).map(str::to_string);
+    let hidden = || home.load().hidden_assignees().contains("sam");
+
+    // The undo landed, and only its answer was lost.
+    let mut state = backend.fresh().expect("a live board");
+    assert!(state.set_project_title(app, "after").expect("title"));
+    backend.merge_save(&mut state).expect("saved");
+    let before = home.load();
+    home.way.cut(Cut::BeforeTheAnswer);
+    backend.undo(&mut state).expect_err("no answer");
+    landed(&home, &before);
+    assert_eq!(title().as_deref(), Some("before"));
+    // Another device of the owner's, so that Home notes it in the same way.
+    let tablet = Laptop::named(&home, "tablet", Role::Owner);
+    let other = tablet.backend(&home);
+    let mut theirs = other.fresh().expect("a live board");
+    assert!(theirs.set_project_title(app, "after").expect("title"));
+    other.merge_save(&mut theirs).expect("saved");
+    live_again(&backend);
+    let sent = home.way.changes().len();
+    backend.undo(&mut state).expect("nothing more to undo");
+    assert_eq!(title().as_deref(), Some("after"), "that is someone else's");
+    assert_eq!(home.way.changes().len(), sent);
+
+    // It was undone and done again after this device saw it.
+    home.change(|state| assert!(state.hide_assignee("sam")));
+    backend.fresh().expect("a live board");
+    let store = home.store();
+    home.way.meanwhile(move || {
+        let changed = store.locked_transition(|state| {
+            state.undo().expect("undone");
+            assert!(!state.hidden_assignees().contains("sam"));
+            assert!(state.hide_assignee("sam"));
+            Ok(())
+        });
+        changed.expect("save");
+    });
+    let refused = backend.undo(&mut state).expect_err("another one");
+    let refused = refused.to_string();
+    assert!(refused.contains("meanwhile; look again"), "{refused}");
+    assert!(hidden(), "that is a later one");
+    // Seen by now.
+    backend.undo(&mut state).expect("undone");
+    assert!(!hidden());
+}
+
+/// Whether it came through is known only of the board that was looked at. By the time that a
+/// second try gets there it may be another one.
+#[test]
+fn a_title_is_sent_again_only_for_the_board_that_was_looked_at() {
+    for cut in [Cut::BeforeTheAnswer, Cut::BeforeTheSave] {
+        let home = HomeMachine::new(&[]);
+        let app = "/w/app";
+        home.change(|state| {
+            let origin = ProvenanceOrigin::Manual;
+            let id = state.create("one", None, project(app), origin, None);
+            id.expect("task");
+            state.set_project_title(app, "before").expect("title");
+        });
+        let laptop = Laptop::new(&home);
+        let backend = laptop.backend(&home);
+        let title = || home.load().project_title(app).map(str::to_string);
+        let mut state = backend.fresh().expect("a live board");
+        assert!(state.set_project_title(app, "ours").expect("title"));
+        let before = home.load();
+        home.way.cut(cut);
+        backend.merge_save(&mut state).expect_err("no answer");
+        if cut == Cut::BeforeTheAnswer {
+            landed(&home, &before);
+        }
+        live_again(&backend);
+
+        // Whatever would be sent now finds the title as it was at first.
+        let store = home.store();
+        home.way.meanwhile(move || {
+            let changed = store.locked_transition(|state| {
+                for title in ["theirs", "before"] {
+                    state.set_project_title(app, title).expect("title");
+                }
+                Ok(())
+            });
+            changed.expect("save");
+        });
+        let sent = home.way.changes().len();
+        let again = backend.merge_save(&mut state);
+        let sent = home.way.changes().len() - sent;
+        match cut {
+            Cut::BeforeTheAnswer => {
+                assert!(again.is_ok(), "{again:?}");
+                assert_eq!(sent, 0, "it is there");
+                assert_eq!(title().as_deref(), Some("ours"));
+            }
+            Cut::BeforeTheSave => {
+                let refused = again.expect_err("another board").to_string();
+                assert!(refused.contains("look again"), "{refused}");
+                assert_eq!(sent, 1);
+                assert_eq!(title().as_deref(), Some("before"), "theirs");
+            }
+        }
+    }
+}

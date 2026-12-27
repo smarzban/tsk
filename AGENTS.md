@@ -385,9 +385,14 @@ migration or design work they imply. What the behaviour *is* lives in the docs
 - What is sent again after a lost answer has to be recognised (`translate::is_there`), and only that is
   looked for (`HomeLink`: `unanswered`). By then who and when are Home's words. They are taken over
   where Home signed for this device, never where someone else said the same: that is `task-changed`.
+  Two devices of the owner's are signed the same, so a reply and a record must also have the id they
+  were given here (`Reply::id`, `Block::id`). Home keeps it.
 - An undo or a title whose answer was lost goes again only while Home still shows what it was made on
   (`HomeLink`: `undoing`, `titling`). An undo beneath something newer is refused, never made of that.
-  A title that was changed and changed back looks untouched.
+  A title that was changed and changed back looks untouched: sent again it names the board it was
+  seen on (`board_version`), which Home compares under the lock. One that is there is not sent.
+- An undo entry of a title or of a name on the assignee picker has a `nonce`: without a revision, the
+  same thing undone and done again would be the same entry to whoever saw the first.
 - `tsk join` writes `home.json` under the store's lock and only while there is no `tsk.json`
   (`TaskStore::while_there_is_no_board`): the code may take minutes to type.
 - Whoever only ran out of time waiting for a board on its way never ends the link (`Shared::fetch`).

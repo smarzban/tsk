@@ -46,6 +46,7 @@ fn nested_fields_are_the_keys_each_object_prints() {
 
     let now = SystemTime::now();
     let record = |kind: BlockKind| Block {
+        id: None,
         kind,
         why: Some("why".into()),
         needs: Some("needs".into()),
@@ -207,6 +208,7 @@ fn reply_json_marks_sent_entries_and_omits_the_rest() {
     use crate::domain::{Block, BlockDraft, Reply, OWNER};
     let at = std::time::SystemTime::UNIX_EPOCH;
     let entry = |text: &str, edited, deleted, sent| Reply {
+        id: None,
         by: OWNER.into(),
         at,
         text: text.into(),

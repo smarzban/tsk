@@ -231,17 +231,25 @@ impl HomeLink {
     pub fn save(&self, made: &Made) -> Result<(Arc<HomeBoard>, Option<String>), Failure> {
         let mut copy = self.shared.copy()?;
         let again = self.was_sent(made);
-        if again || self.titles_before(made).next().is_some() {
+        let titles_again = self.titles_before(made).next().is_some();
+        if again || titles_again {
             // The copy may be from before the first try came through.
             copy = self.fresh()?;
         }
         self.titles_may_go(&copy, made)?;
-        let changes = match translate(&copy.state, made, OWNER, copy.machine()) {
+        let mut changes = match translate(&copy.state, made, OWNER, copy.machine()) {
             // It came through before, and only its answer was lost.
             Err(Untranslated::Overtaken)
                 if again && is_there(&copy.state, made, copy.machine(), &copy.signs) =>
             {
                 self.answered(made);
+                return Ok((copy, None));
+            }
+            Ok(changes) if changes.changes.is_empty() => {
+                // So it is with a title that came through.
+                if again || titles_again {
+                    self.answered(made);
+                }
                 return Ok((copy, None));
             }
             Err(Untranslated::Overtaken) => {
@@ -256,37 +264,32 @@ impl HomeLink {
                     message: format!("{what} is changed only on the board's own machine"),
                 })
             }
-            Ok(changes) if changes.changes.is_empty() => return Ok((copy, None)),
             Ok(changes) => changes,
         };
-        let saved = self.shared.change(&changes);
-        let sent = made.projects.values().filter_map(|it| it.title_change);
-        let mut state = self.shared.lock();
-        // Refused is refused also the next time, and what was sent before may still be there.
-        match &saved {
-            Ok(_) => {
-                // An undo from now on is of this.
-                state.undoing = None;
-                for revision in revisions(made) {
-                    state.unanswered.remove(&revision);
+        // Home looks again: the title may be changed, and changed back, until this gets there.
+        for (project, _) in self.titles_before(made) {
+            for change in &mut changes.changes {
+                if let Change::ProjectTitle(set) = change {
+                    if set.project == project {
+                        set.board_version = Some(copy.version.clone());
+                    }
                 }
             }
-            Err(Failure::Unanswered(_)) => state.unanswered.extend(revisions(made)),
-            Err(_) => {}
         }
-        for change in sent {
-            match &saved {
-                Err(Failure::Unanswered(_)) => {
+        let saved = self.shared.change(&changes);
+        match &saved {
+            Ok(_) => self.answered(made),
+            Err(Failure::Unanswered(_)) => {
+                let mut state = self.shared.lock();
+                state.unanswered.extend(revisions(made));
+                for change in title_changes(made) {
                     let on = || copy.version.clone();
                     state.titling.entry(change).or_insert_with(on);
                 }
-                Err(_) => {}
-                Ok(_) => {
-                    state.titling.remove(&change);
-                }
             }
+            // Refused is refused also the next time, and what was sent before may still be there.
+            Err(_) => {}
         }
-        drop(state);
         saved
     }
 
@@ -297,10 +300,16 @@ impl HomeLink {
         sent.peek().is_some() && sent.all(|revision| state.unanswered.contains(&revision))
     }
 
+    /// All that was `made` is on the board.
     fn answered(&self, made: &Made) {
         let mut state = self.shared.lock();
+        // An undo from now on is of this.
+        state.undoing = None;
         for revision in revisions(made) {
             state.unanswered.remove(&revision);
+        }
+        for change in title_changes(made) {
+            state.titling.remove(&change);
         }
     }
 
@@ -709,6 +718,11 @@ impl Shared {
 fn revisions(made: &Made) -> impl Iterator<Item = Uuid> + '_ {
     let tasks = made.new.iter().chain(&made.changed);
     tasks.map(|task| task.revision)
+}
+
+/// Which changes of a project's title are in `made`.
+fn title_changes(made: &Made) -> impl Iterator<Item = Uuid> + '_ {
+    made.projects.values().filter_map(|it| it.title_change)
 }
 
 fn busy() -> Failure {

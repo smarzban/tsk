@@ -476,7 +476,7 @@ fn ctrl_x_removes_a_person_from_the_assignee_list_and_undo_restores_it() {
     );
     assert!(matches!(
         domain.last_undo(),
-        Some(UndoEntry::HideAssignee { name }) if name == "dnaa"
+        Some(UndoEntry::HideAssignee { name, .. }) if name == "dnaa"
     ));
 
     // ctrl+u in the picker puts it back where it was.

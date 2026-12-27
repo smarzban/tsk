@@ -122,11 +122,16 @@ pub enum UndoEntry {
     /// task, so no revision guard applies.
     HideAssignee {
         name: String,
+        /// Tells it from the same removal made another time, as a revision does for a task.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        nonce: Option<Uuid>,
     },
     /// An assignment put a removed name back on the picker; reversing hides it again. It rides
     /// in the assignment's entry, or alone when the assignment changed nothing else.
     ShowAssignee {
         name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        nonce: Option<Uuid>,
     },
     /// A project's title set, changed, or cleared; reversing puts `previous` back. It targets
     /// no task: it is live while the project still carries `title`.
@@ -134,6 +139,8 @@ pub enum UndoEntry {
         path: String,
         previous: Option<String>,
         title: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        nonce: Option<Uuid>,
     },
     Batch {
         entries: Vec<UndoEntry>,
@@ -370,11 +377,11 @@ impl UndoEntry {
                 ..
             } => state.restore_after(id, previous, previous_ids),
             UndoEntry::SetOn { id, previous, .. } => state.restore_on(id, previous),
-            UndoEntry::HideAssignee { name } => {
+            UndoEntry::HideAssignee { name, .. } => {
                 state.unhide_assignee(&name);
                 Ok(())
             }
-            UndoEntry::ShowAssignee { name } => {
+            UndoEntry::ShowAssignee { name, .. } => {
                 state.rehide_assignee(&name);
                 Ok(())
             }
@@ -610,7 +617,7 @@ impl DomainState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::{HumanStatus, ProvenanceOrigin, TaskScope};
+    use crate::domain::{Assignee, HumanStatus, ProvenanceOrigin, TaskScope};
 
     fn create_sample(state: &mut DomainState) -> Uuid {
         state
@@ -1184,5 +1191,46 @@ mod tests {
         // Documented no-op: empty stack must not panic and must succeed.
         state.undo().expect("empty undo is Ok");
         assert!(state.tasks().is_empty());
+    }
+
+    /// A task's entry has the revision it made. These have nothing else that tells them apart.
+    #[test]
+    fn what_is_done_twice_the_same_way_is_two_entries() {
+        let mut state = DomainState::new();
+        let scope = TaskScope::Project {
+            path: "/w/app".into(),
+        };
+        let task = state.create("one", None, scope, ProvenanceOrigin::Manual, None);
+        let task = task.expect("task");
+        let dana = || Some(Assignee::person("dana"));
+        state.assign(task, dana()).expect("assign");
+        let mut round = || {
+            let mut made = Vec::new();
+            assert!(state.set_project_title("/w/app", "Atlas").expect("title"));
+            made.push(state.last_undo().expect("an entry").clone());
+            state.undo().expect("undo");
+            assert!(state.hide_assignee("dana"));
+            made.push(state.last_undo().expect("an entry").clone());
+            // She has the task already, so all that this does is to show her name.
+            state.assign(task, dana()).expect("assign");
+            made.push(state.last_undo().expect("an entry").clone());
+            made
+        };
+        let [first, second] = [round(), round()];
+        assert!(matches!(first[2], UndoEntry::ShowAssignee { .. }));
+        for (first, second) in first.iter().zip(&second) {
+            assert_ne!(first, second);
+            // One from before they were told apart still reads, and is written as it was.
+            let mut stored = serde_json::to_value(first).expect("json");
+            let fields = stored
+                .as_object_mut()
+                .expect("one kind")
+                .values_mut()
+                .next();
+            let fields = fields.and_then(|fields| fields.as_object_mut());
+            assert!(fields.expect("fields").remove("nonce").is_some());
+            let read: UndoEntry = serde_json::from_value(stored.clone()).expect("read");
+            assert_eq!(serde_json::to_value(read).expect("json"), stored);
+        }
     }
 }

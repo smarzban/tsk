@@ -675,7 +675,7 @@ pub(super) fn apply_list_pickers(
                 return Ok(ArmResult::Handled(IntentOutcome::None));
             }
             // Every task already had the name: the assignment only put it back on the list.
-            if let Some(UndoEntry::ShowAssignee { name }) = domain.last_undo() {
+            if let Some(UndoEntry::ShowAssignee { name, .. }) = domain.last_undo() {
                 model.set_message(format!(
                     "{} back on the list",
                     crate::domain::display_name(name)

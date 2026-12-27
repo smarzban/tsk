@@ -1446,6 +1446,7 @@ impl DomainState {
             path: key,
             previous,
             title,
+            nonce: Some(Uuid::new_v4()),
         });
         Ok(true)
     }
@@ -1922,6 +1923,7 @@ impl DomainState {
         }
         self.undo_stack.push(UndoEntry::HideAssignee {
             name: name.to_string(),
+            nonce: Some(Uuid::new_v4()),
         });
         true
     }
@@ -1950,21 +1952,25 @@ impl DomainState {
             self.note_change();
         }
         self.hidden_intents.insert(name.clone(), false);
-        was_hidden.then_some(UndoEntry::ShowAssignee { name })
+        was_hidden.then(|| UndoEntry::ShowAssignee {
+            name,
+            nonce: Some(Uuid::new_v4()),
+        })
     }
 
     /// Whether a name entry still describes the hidden set: a removal while the name is hidden,
     /// a re-show while it is not. Entries about tasks are always live here.
     pub(crate) fn name_leaf_is_live(&self, leaf: &UndoEntry) -> bool {
         match leaf {
-            UndoEntry::HideAssignee { name } => self.hidden_assignees.contains(name),
-            UndoEntry::ShowAssignee { name } => !self.hidden_assignees.contains(name),
+            UndoEntry::HideAssignee { name, .. } => self.hidden_assignees.contains(name),
+            UndoEntry::ShowAssignee { name, .. } => !self.hidden_assignees.contains(name),
             // A title step is live while the project still carries the title it set and the
             // title it would restore is still free: undoing it never makes a duplicate.
             UndoEntry::ProjectTitle {
                 path,
                 previous,
                 title,
+                nonce: _,
             } => {
                 self.project_title(path) == title.as_deref()
                     && previous.as_deref().is_none_or(|previous| {
@@ -2113,6 +2119,43 @@ impl DomainState {
         }
         let step = task.steps.iter_mut().find(|step| step.id == step_id);
         step.ok_or(DomainError::UnknownStep(step_id))?.id = known_as;
+        Ok(true)
+    }
+
+    /// [`Self::identify_new_task`] for the block or review that was just opened on `task_id`.
+    pub fn identify_new_record(
+        &mut self,
+        task_id: Uuid,
+        known_as: Uuid,
+    ) -> Result<bool, DomainError> {
+        let task = self.task_mut(task_id)?;
+        let mut records = task.past_blocks.iter().chain(&task.block);
+        if records.any(|record| record.id == Some(known_as)) {
+            return Ok(false);
+        }
+        let record = task.block.as_mut();
+        record.ok_or(DomainError::NotBlocked(task_id))?.id = Some(known_as);
+        Ok(true)
+    }
+
+    /// [`Self::identify_new_task`] for the reply that was just added at `index` of the open block
+    /// or review of `task_id`.
+    pub fn identify_new_reply(
+        &mut self,
+        task_id: Uuid,
+        index: usize,
+        known_as: Uuid,
+    ) -> Result<bool, DomainError> {
+        let task = self.task_mut(task_id)?;
+        let records = task.past_blocks.iter().chain(&task.block);
+        let mut replies = records.flat_map(|record| &record.replies);
+        if replies.any(|reply| reply.id == Some(known_as)) {
+            return Ok(false);
+        }
+        let record = task.block.as_mut();
+        let replies = &mut record.ok_or(DomainError::NotBlocked(task_id))?.replies;
+        let reply = replies.get_mut(index);
+        reply.ok_or(DomainError::UnknownReply(index))?.id = Some(known_as);
         Ok(true)
     }
 
@@ -2403,6 +2446,7 @@ impl DomainState {
             TaskEventKind::BlockEdited
         };
         *block = Block {
+            id: block.id,
             replies,
             ..previous
         };
@@ -2591,6 +2635,7 @@ impl DomainState {
         let block = task.block.as_mut().ok_or(DomainError::NotBlocked(id))?;
         let at = SystemTime::now();
         block.replies.push(Reply {
+            id: Some(Uuid::new_v4()),
             by: by.to_string(),
             at,
             text,
@@ -4214,7 +4259,7 @@ impl DomainState {
         let shown_later = |index: usize, name: &str| {
             stack[index + 1..].iter().any(|later| {
                 later.leaf_entries().into_iter().any(
-                    |leaf| matches!(leaf, UndoEntry::ShowAssignee { name: shown } if shown == name),
+                    |leaf| matches!(leaf, UndoEntry::ShowAssignee { name: shown, .. } if shown == name),
                 )
             })
         };
@@ -4228,7 +4273,7 @@ impl DomainState {
                 let name_only = leaves.iter().all(|leaf| leaf.targets().is_empty());
                 !leaves.is_empty()
                     && leaves.into_iter().all(|leaf| match leaf {
-                        UndoEntry::HideAssignee { name } => {
+                        UndoEntry::HideAssignee { name, .. } => {
                             !name_only || self.name_leaf_is_live(leaf) || shown_later(index, name)
                         }
                         UndoEntry::ShowAssignee { .. } | UndoEntry::ProjectTitle { .. } => {

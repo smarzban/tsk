@@ -22,6 +22,8 @@ use crate::transport::{Handler, LinkUrl, Streams};
 const WAIT: Duration = Duration::from_secs(20);
 const URL: &str = "https://home.example.ts.net:18443";
 
+type Meanwhile = Box<dyn FnOnce() + Send>;
+
 /// Where the link ends during the next change.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Cut {
@@ -38,6 +40,8 @@ struct Inner {
     off: AtomicBool,
     open: Mutex<Vec<TcpStream>>,
     cut: Mutex<Option<Cut>>,
+    /// What happens at Home while the next change is on its way.
+    meanwhile: Mutex<Option<Meanwhile>>,
     /// Every request for a change that left the device, as it was written.
     changes: Mutex<Vec<String>>,
     /// Requests for the board that are kept back, each with where it goes. `None` lets them pass.
@@ -69,6 +73,7 @@ impl TestHome {
             off: AtomicBool::new(false),
             open: Mutex::default(),
             cut: Mutex::default(),
+            meanwhile: Mutex::default(),
             changes: Mutex::default(),
             held: Mutex::default(),
             refuses: AtomicUsize::new(0),
@@ -110,6 +115,11 @@ impl TestHome {
 
     pub fn cut(&self, cut: Cut) {
         *lock(&self.0.cut) = Some(cut);
+    }
+
+    /// Do this while the next change is on its way to Home.
+    pub fn meanwhile(&self, then: impl FnOnce() + Send + 'static) {
+        *lock(&self.0.meanwhile) = Some(Box::new(then));
     }
 
     pub fn changes(&self) -> Vec<String> {
@@ -245,6 +255,10 @@ impl Write for Writes {
         let text = String::from_utf8_lossy(bytes);
         if text.contains("\"method\":\"change\"") {
             lock(&self.home.0.changes).push(text.to_string());
+            let meanwhile = lock(&self.home.0.meanwhile).take();
+            if let Some(then) = meanwhile {
+                then();
+            }
             match lock(&self.home.0.cut).take() {
                 Some(Cut::BeforeTheSave) => {
                     let _ = self.socket.shutdown(Shutdown::Both);

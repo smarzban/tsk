@@ -174,6 +174,9 @@ pub(crate) struct SetStatus {
     /// Start it although it still waits for others.
     #[serde(default)]
     pub(crate) force: bool,
+    /// The id that the block or review has on the device, when this opens one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) record: Option<Uuid>,
     /// Why it is blocked, or what is up for review.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) words: Option<Words>,
@@ -285,6 +288,9 @@ pub(crate) enum ArtifactChange {
 #[serde(deny_unknown_fields)]
 pub(crate) struct NewReply {
     pub(crate) task: TaskRef,
+    /// The id it has on the device.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) id: Option<Uuid>,
     pub(crate) text: String,
     /// Give it to the agent now. Only here to be refused by name.
     #[serde(default)]
@@ -351,6 +357,11 @@ pub(crate) struct ProjectTitle {
     /// Absent takes the title away.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) title: Option<String>,
+    /// The [`BoardState::version`](super::BoardState) it was seen on, when it is sent again. A
+    /// title that was changed and changed back looks as if nothing had happened: once the board
+    /// is another one, it stays.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) board_version: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

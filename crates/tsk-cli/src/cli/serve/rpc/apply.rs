@@ -40,6 +40,8 @@ pub(super) struct Maker<'a> {
     pub(super) device: &'a str,
     /// Who the changes are recorded as made by.
     pub(super) actor: &'a str,
+    /// The version of the board that they are made on.
+    pub(super) version: String,
     /// `None` when `config.toml` does not read.
     pub(super) profiles: Option<&'a AgentProfiles>,
 }
@@ -81,7 +83,13 @@ impl Maker<'_> {
             Change::Reply(reply) => {
                 let id = self.to_change(state, reply.task)?;
                 let index = state.reply(id, &reply.text, self.actor);
-                index.map_err(why_not)?;
+                let index = index.map_err(why_not)?;
+                if let Some(known_as) = reply.id {
+                    let named = state.identify_new_reply(id, index, known_as);
+                    if !named.map_err(why_not)? {
+                        return Err(id_taken());
+                    }
+                }
                 Ok((Target::Task(id), true))
             }
             Change::Archive(set) => {
@@ -115,7 +123,10 @@ impl Maker<'_> {
                 let now = state.projects().get(&key);
                 let now = now.and_then(|record| record.title.clone());
                 // One that came through before, without its answer, is there.
-                if now != set.was && now != normalize_project_title(title) {
+                let there = now == normalize_project_title(title);
+                let seen = set.board_version.as_ref();
+                let moved = seen.is_some_and(|seen| *seen != self.version);
+                if !there && (now != set.was || moved) {
                     let name = state.project_name(&key);
                     let why = format!("the project is called {name} by now; look again");
                     return Err(refused("title-changed", why));
@@ -409,7 +420,15 @@ impl Maker<'_> {
             }
             (status, None) => state.change_status(&[id], status, false),
         };
-        Ok((Target::Task(id), changed.map_err(why_not)?))
+        let changed = changed.map_err(why_not)?;
+        let opens = BlockKind::for_status(set.status).filter(|kind| record != Some(*kind));
+        if let (Some(known_as), Some(_)) = (set.record, opens) {
+            let named = state.identify_new_record(id, known_as);
+            if !named.map_err(why_not)? {
+                return Err(id_taken());
+            }
+        }
+        Ok((Target::Task(id), changed))
     }
 
     fn block(&self, state: &DomainState, id: Uuid, words: &Words) -> Result<BlockDraft, RpcError> {

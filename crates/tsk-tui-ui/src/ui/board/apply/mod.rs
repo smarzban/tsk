@@ -248,11 +248,11 @@ impl UndoNote {
                     | UndoEntry::Block { .. }
             ),
             name_note: match first {
-                UndoEntry::HideAssignee { name } => Some(format!(
+                UndoEntry::HideAssignee { name, .. } => Some(format!(
                     "{} back on the list",
                     crate::domain::display_name(name)
                 )),
-                UndoEntry::ShowAssignee { name } => Some(format!(
+                UndoEntry::ShowAssignee { name, .. } => Some(format!(
                     "{} removed from the list",
                     crate::domain::display_name(name)
                 )),

@@ -292,6 +292,7 @@ impl Board {
                 viewer: &viewer,
                 device: &device.name,
                 actor: &actor,
+                version: self.version(),
                 profiles: settings.profiles.as_ref(),
             };
             for (id, revision) in &changes.expect {

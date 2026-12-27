@@ -13,8 +13,8 @@ use crate::cli::serve::rpc::change::{
     SetChecks, SetStatus, StepChange, TaskRef, Words,
 };
 use crate::domain::{
-    is_http_url, Artifact, Block, BlockKind, BlockOn, Check, CheckState, DomainState, EnvId,
-    HumanStatus, Made, ProjectChange, Reply, Step, Task, TaskScope, OWNER,
+    is_http_url, normalize_project_title, Artifact, Block, BlockKind, BlockOn, Check, CheckState,
+    DomainState, EnvId, HumanStatus, Made, ProjectChange, Reply, Step, Task, TaskScope, OWNER,
 };
 
 /// Why a change cannot be sent.
@@ -70,11 +70,14 @@ pub(crate) fn translate(
             title_was,
             title_change: _,
         } = change;
-        if let Some(title) = title {
+        let title = title.as_deref().map(normalize_project_title);
+        // One that is there needs no saying, and must not be said: it may be changed by then.
+        if let Some(title) = title.filter(|title| board.project_title(key) != title.as_deref()) {
             changes.push(Change::ProjectTitle(ProjectTitle {
                 project: key.clone(),
                 was: title_was.clone(),
-                title: Some(title.clone()).filter(|title| !title.is_empty()),
+                title,
+                board_version: None,
             }));
         }
         if let Some(archived) = *archived {
@@ -98,7 +101,7 @@ pub(crate) fn translate(
 /// Whether `board` has all that was `made`, although not as a change of what it was made on. Only
 /// for what was sent before and never answered: it may be there by then, in Home's words for when it
 /// was, and for who made it, which is `signs` for this device. The same words of anyone else are
-/// theirs.
+/// theirs, also of another device that Home signs the same.
 pub(crate) fn is_there(board: &DomainState, made: &Made, here: &EnvId, signs: &str) -> bool {
     let mut made = made.clone();
     made.changed.append(&mut made.new);
@@ -118,9 +121,11 @@ pub(crate) fn is_there(board: &DomainState, made: &Made, here: &EnvId, signs: &s
 }
 
 /// Have `record` say of what was done to it here, by whom and when it was, what the record `there`
-/// in its place does. That is only what `signs` did there. Anything of someone else stays different.
+/// in its place does. That is only what `signs` did there, and of what is said only what has the id
+/// it was given here. Anything of someone else stays different.
 fn as_home_signed(record: &mut Block, there: &Block, signs: &str) {
-    if there.by == signs {
+    let same = |id: Option<Uuid>, there: Option<Uuid>| id.is_some() && id == there;
+    if there.by == signs && same(record.id, there.id) {
         record.by.clone_from(&there.by);
         record.at = there.at;
         record.edited_at = there.edited_at;
@@ -131,7 +136,9 @@ fn as_home_signed(record: &mut Block, there: &Block, signs: &str) {
         record.resolution.clone_from(&there.resolution);
     }
     let replies = record.replies.iter_mut().zip(&there.replies);
-    for (reply, there) in replies.filter(|(_, there)| there.by == signs) {
+    for (reply, there) in
+        replies.filter(|(reply, there)| there.by == signs && same(reply.id, there.id))
+    {
         reply.by.clone_from(&there.by);
         reply.at = there.at;
         reply.edited = there.edited;
@@ -289,6 +296,7 @@ impl<'a> Differences<'a> {
                 task: self.task,
                 status: *status,
                 force: *status == HumanStatus::Started && waits,
+                record: record.opened,
                 words,
                 again: false,
                 clean: false,
@@ -347,6 +355,7 @@ impl<'a> Differences<'a> {
                 return unsayable("a record that is not what the task waits for");
             }
             made.words = Some(words_of(new));
+            made.opened = new.id;
             for reply in &new.replies {
                 made.after.push(self.reply(reply)?);
             }
@@ -365,6 +374,7 @@ impl<'a> Differences<'a> {
         made: &mut Record,
     ) -> Result<Option<Words>, Untranslated> {
         let Block {
+            id,
             kind,
             why,
             needs,
@@ -384,7 +394,7 @@ impl<'a> Differences<'a> {
             resolution: _,
             replies,
         } = is;
-        if (*kind, *round) != (was.kind, was.round) {
+        if (*id, *kind, *round) != (was.id, was.kind, was.round) {
             return unsayable("another kind of record");
         }
         let texts = |checks: &[Check]| -> Vec<String> {
@@ -439,6 +449,7 @@ impl<'a> Differences<'a> {
         }
         for (at, (was, is)) in was.iter().zip(is).enumerate() {
             let Reply {
+                id,
                 by,
                 at: when,
                 text,
@@ -447,7 +458,9 @@ impl<'a> Differences<'a> {
                 // Only where agents run can one be sent.
                 sent,
             } = is;
-            if (by, when, sent) != (&was.by, &was.at, &was.sent) || (was.deleted && !deleted) {
+            if (id, by, when, sent) != (&was.id, &was.by, &was.at, &was.sent)
+                || (was.deleted && !deleted)
+            {
                 return unsayable("a reply that is another one");
             }
             if *deleted && !was.deleted {
@@ -475,6 +488,7 @@ impl<'a> Differences<'a> {
         }
         Ok(Change::Reply(NewReply {
             task: self.task,
+            id: reply.id,
             text: reply.text.clone(),
             send: false,
         }))
@@ -617,6 +631,8 @@ struct Record {
     on: Option<String>,
     /// What the open one says that is new.
     words: Option<Words>,
+    /// The id of the open one, when it is new.
+    opened: Option<Uuid>,
     /// On the record that the new status opens.
     after: Vec<Change>,
 }
