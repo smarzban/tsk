@@ -163,6 +163,7 @@ fn add(task: &Task) -> Result<(NewTask, Task), Untranslated> {
         machine: task.env.as_ref().map(EnvId::to_string),
         due: task.due.clone(),
         after: task.after.clone(),
+        after_ids: task.after_ids.clone(),
         steps: task.steps.iter().map(|step| step.text.clone()).collect(),
         step_ids: task.steps.iter().map(|step| step.id).collect(),
         ready,
@@ -173,7 +174,6 @@ fn add(task: &Task) -> Result<(NewTask, Task), Untranslated> {
         true => HumanStatus::Ready,
         false => HumanStatus::Open,
     };
-    there.after_ids.clear();
     there.block = None;
     there.past_blocks.clear();
     there.artifacts.clear();
@@ -220,6 +220,8 @@ impl<'a> Differences<'a> {
         let Task {
             id: _,
             number: _,
+            // Whoever has the task makes it of the id.
+            handle: _,
             notice,
             // Home makes these for itself.
             revision: _,
@@ -255,12 +257,10 @@ impl<'a> Differences<'a> {
         if *notice != before.notice {
             return unsayable("a notice");
         }
-        if *after_ids != before.after_ids {
-            return unsayable("a task to wait for that has no number");
-        }
         if assignee_kind != &before.assignee_kind && *assignee == before.assignee {
             return unsayable("who an assignee is");
         }
+        let waits_for_others = (runs_after, after_ids) != (&before.after, &before.after_ids);
         let record = self.record(before, after)?;
         self.changes.extend(record.answers);
         let edit = EditTask {
@@ -274,7 +274,8 @@ impl<'a> Differences<'a> {
             base: (*base != before.base).then(|| base.clone()),
             machine: (*env != before.env).then(|| env.as_ref().map(EnvId::to_string)),
             due: (*due != before.due).then(|| due.clone()),
-            after: (*runs_after != before.after).then(|| runs_after.clone()),
+            after: waits_for_others.then(|| runs_after.clone()),
+            after_ids: waits_for_others.then(|| after_ids.clone()),
             on: record.on,
         };
         if !is_empty(&edit) {
@@ -680,6 +681,7 @@ fn is_empty(edit: &EditTask) -> bool {
         machine: None,
         due: None,
         after: None,
+        after_ids: None,
         on: None,
     };
     *edit == nothing

@@ -7,7 +7,7 @@ use uuid::Uuid;
 use crate::cli::common;
 use crate::cli::context::InvocationContext;
 use crate::cli::parser::TaskAddress;
-use crate::domain::{Artifact, ArtifactError, DomainError};
+use crate::domain::{Artifact, ArtifactError, DomainError, TaskName};
 use crate::domain::{DomainState, Task};
 
 /// The `artifacts` action parsed from argv.
@@ -71,7 +71,7 @@ pub enum ArtifactsResult {
 /// A successful artifacts command, with how many artifacts the task has after it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArtifactsDone {
-    pub number: u64,
+    pub number: TaskName,
     pub result: ArtifactsResult,
     pub total: usize,
 }
@@ -119,7 +119,7 @@ fn live_task(domain: &DomainState, address: TaskAddress) -> Result<&Task, Artifa
 
 fn done(task: &Task, result: ArtifactsResult) -> ArtifactsDone {
     ArtifactsDone {
-        number: task.number.expect("loaded tasks have a number"),
+        number: task.name().expect("loaded tasks have a name"),
         result,
         total: task.artifacts.len(),
     }

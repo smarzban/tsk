@@ -2,6 +2,8 @@
 
 use std::path::Path;
 
+use uuid::Uuid;
+
 use crate::domain::{HumanStatus, TaskScope};
 use crate::ui::capture::CaptureField;
 use crate::ui::edit::{
@@ -304,20 +306,17 @@ pub(super) fn build_task_page_overlay<'a>(
     // `after T202, T205` beside the base, hidden when empty outside an edit session; the
     // read-only `before T203` follows, derived from the other tasks' `after`.
     let editing_links = capture_form || (form.is_task() && form.editing);
-    let shown_after: &[u64] = if editing_links {
-        &form.after
-    } else {
-        bound_task.map_or(&[], |task| task.after.as_slice())
+    let (shown_after, shown_ids): (&[u64], &[Uuid]) = match bound_task {
+        _ if editing_links => (&form.after, &form.after_ids),
+        Some(task) => (&task.after, &task.after_ids),
+        None => (&[], &[]),
     };
-    let after_segment = if !shown_after.is_empty() {
-        Some(format!(
-            "after {}",
-            shown_after
-                .iter()
-                .map(|number| format!("T{number}"))
-                .collect::<Vec<_>>()
-                .join(", ")
-        ))
+    let named = render::prerequisites(&[], shown_ids, model.snapshot.tasks());
+    let named: Vec<String> = named.iter().map(|it| it.name.to_string()).collect();
+    let after_segment = if !shown_after.is_empty() || !named.is_empty() {
+        let numbered = shown_after.iter().map(|number| format!("T{number}"));
+        let after: Vec<String> = numbered.chain(named).collect();
+        Some(format!("after {}", after.join(", ")))
     } else {
         editing_links.then(|| "after".to_string())
     };

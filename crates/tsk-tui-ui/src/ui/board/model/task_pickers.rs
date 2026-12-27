@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use uuid::Uuid;
 
-use crate::domain::{Assignee, BlockOn, HumanStatus, Task, TaskScope};
+use crate::domain::{Assignee, BlockOn, HumanStatus, Task, TaskName, TaskScope};
 use crate::ui::terminal_text;
 use crate::worker_hub::WorkerEvent;
 
@@ -326,10 +326,10 @@ impl BoardModel {
     pub(in crate::ui::board) fn open_after_picker(
         &mut self,
         ids: Vec<Uuid>,
-        current: Vec<u64>,
+        current: Vec<AfterKey>,
         scope: &TaskScope,
         edit_draft: bool,
-        own: Option<u64>,
+        own: Option<TaskName>,
     ) {
         let mut candidates: Vec<&Task> = self
             .snapshot
@@ -341,13 +341,13 @@ impl BoardModel {
                     && !task.is_notice()
                     && !task.archived
                     && task.status != HumanStatus::Done
-                    && task.number.is_some()
-                    && task.number != own
+                    && task.name().is_some()
+                    && (own.is_none() || task.name() != own)
                     && !ids.contains(&task.id)
             })
             .collect();
-        candidates.sort_by_key(|task| (task.scope != *scope, task.number));
-        let label = |task: &Task, number: u64| {
+        candidates.sort_by_key(|task| (task.scope != *scope, task.name()));
+        let label = |task: &Task| {
             let place = if task.scope == *scope {
                 String::new()
             } else {
@@ -358,35 +358,32 @@ impl BoardModel {
                     TaskScope::Global => " · desk".to_string(),
                 }
             };
-            format!("T{number} {}{place}", terminal_text(&task.title))
+            let name = task.board_identifier().unwrap_or_default();
+            format!("{name} {}{place}", terminal_text(&task.title))
         };
         let options: Vec<ListPickerOption> = candidates
             .iter()
-            .map(|task| {
-                let number = task.number.expect("listed tasks are numbered");
-                ListPickerOption {
-                    label: label(task, number),
-                    count: None,
-                    value: ListPickerValue::After(number),
-                }
+            .map(|task| ListPickerOption {
+                label: label(task),
+                count: None,
+                value: ListPickerValue::After(AfterKey::of(task)),
             })
             .collect();
-        let listed = |number: u64| {
+        let listed = |prerequisite: AfterKey| {
             options
                 .iter()
-                .any(|option| option.value == ListPickerValue::After(number))
+                .any(|option| option.value == ListPickerValue::After(prerequisite))
         };
-        let unlisted: Vec<(u64, String)> = current
+        let unlisted: Vec<(AfterKey, String)> = current
             .iter()
             .copied()
-            .filter(|number| !listed(*number))
-            .map(|number| {
-                let text = match self
-                    .snapshot
-                    .tasks()
-                    .iter()
-                    .find(|task| task.number == Some(number))
-                {
+            .filter(|prerequisite| !listed(*prerequisite))
+            .map(|prerequisite| {
+                let mut tasks = self.snapshot.tasks().iter();
+                let text = match tasks.find(|task| match prerequisite {
+                    AfterKey::Number(number) => task.number == Some(number),
+                    AfterKey::Id(id) => task.id == id,
+                }) {
                     Some(task) => {
                         let state = if task.soft_deleted {
                             " · deleted"
@@ -397,15 +394,26 @@ impl BoardModel {
                         } else {
                             ""
                         };
-                        format!("{}{state}", label(task, number))
+                        format!("{}{state}", label(task))
                     }
-                    None => format!("T{number} · deleted"),
+                    None => match prerequisite {
+                        AfterKey::Number(number) => format!("T{number} · deleted"),
+                        AfterKey::Id(id) => {
+                            let here = self.snapshot.tasks().iter().map(|task| task.id);
+                            let named = current.iter().filter_map(|key| match key {
+                                AfterKey::Id(id) => Some(*id),
+                                AfterKey::Number(_) => None,
+                            });
+                            let name = crate::domain::local_handle(id, here.chain(named));
+                            format!("{name} · pending")
+                        }
+                    },
                 };
-                (number, text)
+                (prerequisite, text)
             })
             .collect();
         let title = match (ids.len(), own) {
-            (1, Some(number)) => format!("T{number} runs after"),
+            (1, Some(name)) => format!("{name} runs after"),
             (0 | 1, _) => "new task runs after".to_string(),
             (count, _) => format!("{count} tasks run after"),
         };
@@ -447,24 +455,24 @@ impl BoardModel {
         let mut rows: Vec<ListPickerOption> = target
             .pinned
             .iter()
-            .map(|number| {
+            .map(|prerequisite| {
                 let text = picker
                     .options
                     .iter()
-                    .find(|option| option.value == ListPickerValue::After(*number))
+                    .find(|option| option.value == ListPickerValue::After(*prerequisite))
                     .map(|option| option.label.clone())
                     .or_else(|| {
                         target
                             .unlisted
                             .iter()
-                            .find(|(n, _)| n == number)
+                            .find(|(other, _)| other == prerequisite)
                             .map(|(_, text)| text.clone())
                     })
-                    .unwrap_or_else(|| format!("T{number}"));
+                    .unwrap_or_default();
                 ListPickerOption {
                     label: format!("✓ {text}"),
                     count: None,
-                    value: ListPickerValue::AfterPinned(*number),
+                    value: ListPickerValue::AfterPinned(*prerequisite),
                 }
             })
             .collect();
@@ -476,17 +484,14 @@ impl BoardModel {
                     .options
                     .iter()
                     .filter(|option| match option.value {
-                        ListPickerValue::After(number) => {
-                            !target.pinned.contains(&number) && {
-                                // The title and project, without the leading `T202 `.
-                                let text = option
-                                    .label
-                                    .split_once(' ')
-                                    .map_or("", |(_, rest)| rest)
-                                    .to_lowercase();
+                        ListPickerValue::After(prerequisite) => {
+                            !target.pinned.contains(&prerequisite) && {
+                                // `T202 `, then the title and project.
+                                let (name, text) = option.label.split_once(' ').unwrap_or_default();
+                                let text = text.to_lowercase();
                                 terms
                                     .iter()
-                                    .all(|term| after_term_matches(term, number, &text))
+                                    .all(|term| after_term_matches(term, name, &text))
                             }
                         }
                         _ => false,
@@ -537,14 +542,14 @@ impl BoardModel {
             return;
         };
         match option.value {
-            ListPickerValue::After(number) => {
-                target.pinned.push(number);
+            ListPickerValue::After(prerequisite) => {
+                target.pinned.push(prerequisite);
                 // The query found it; the next search starts empty, cursor on the new pin.
                 picker.selected = target.pinned.len() - 1;
                 picker.query.clear();
             }
-            ListPickerValue::AfterPinned(number) => {
-                target.pinned.retain(|n| *n != number);
+            ListPickerValue::AfterPinned(prerequisite) => {
+                target.pinned.retain(|other| *other != prerequisite);
                 let pinned = target.pinned.len();
                 let rows = self.after_picker_rows().len();
                 if let Some(picker) = self.ui.picker_state_mut() {

@@ -10,7 +10,7 @@ use crate::cli::status::StatusResult;
 use crate::cli::steps::StepsResult;
 use crate::cli::CliOutput;
 use crate::dispatch::DispatchResult;
-use crate::domain::HumanStatus;
+use crate::domain::{HumanStatus, TaskName};
 use crate::text::terminal_text;
 
 /// The steps a created or matched task holds, as `tsk list T12 --json` names them.
@@ -46,13 +46,31 @@ pub(super) fn added_json(
             object.insert("env".into(), serde_json::json!(env));
         }
         if !shape.after.is_empty() {
-            object.insert("after".into(), serde_json::json!(shape.after));
+            object.insert("after".into(), task_names(&shape.after));
         }
         if !shape.steps.is_empty() {
             object.insert("steps".into(), serde_json::json!(added_steps(shape)));
         }
     }
     format!("{value}\n")
+}
+
+/// `value`, which says something of the task `name`, with that name in it.
+pub(crate) fn named(name: TaskName, mut value: serde_json::Value) -> serde_json::Value {
+    let name = serde_json::to_value(name).expect("a name is serializable");
+    if let (Some(value), serde_json::Value::Object(name)) = (value.as_object_mut(), name) {
+        value.extend(name);
+    }
+    value
+}
+
+/// Tasks in a list of a receipt: numbers, and the handles of those that have none.
+fn task_names(names: &[TaskName]) -> serde_json::Value {
+    let names = names.iter().map(|name| match name {
+        TaskName::Number(number) => serde_json::json!(number),
+        TaskName::Local(handle) => serde_json::json!(handle.to_string()),
+    });
+    names.collect()
 }
 
 /// A write's `--json` receipt as one line; `compact` leaves out null and empty fields.
@@ -90,13 +108,15 @@ pub fn steps_json(result: &crate::cli::steps::StepsDone, compact: bool) -> CliOu
             .collect();
         return CliOutput {
             stdout: receipt(
-                serde_json::json!({
-                    "number": result.number,
-                    "action": if *done { "check" } else { "uncheck" },
-                    "steps": steps,
-                    "steps_done": result.steps_done,
-                    "steps_total": result.steps_total,
-                }),
+                named(
+                    result.number,
+                    serde_json::json!({
+                        "action": if *done { "check" } else { "uncheck" },
+                        "steps": steps,
+                        "steps_done": result.steps_done,
+                        "steps_total": result.steps_total,
+                    }),
+                ),
                 compact,
             ),
             stderr: String::new(),
@@ -124,13 +144,15 @@ pub fn steps_json(result: &crate::cli::steps::StepsDone, compact: bool) -> CliOu
     }
     CliOutput {
         stdout: receipt(
-            serde_json::json!({
-                "number": result.number,
-                "action": action,
-                "step": step,
-                "steps_done": result.steps_done,
-                "steps_total": result.steps_total,
-            }),
+            named(
+                result.number,
+                serde_json::json!({
+                    "action": action,
+                    "step": step,
+                    "steps_done": result.steps_done,
+                    "steps_total": result.steps_total,
+                }),
+            ),
             compact,
         ),
         stderr: String::new(),
@@ -150,12 +172,14 @@ pub fn checks_json(result: &ChecksResult, compact: bool) -> CliOutput {
         .collect();
     CliOutput {
         stdout: receipt(
-            serde_json::json!({
-                "number": result.number,
-                "check": result.position,
-                "state": result.state.name(),
-                "checks": checks,
-            }),
+            named(
+                result.number,
+                serde_json::json!({
+                    "check": result.position,
+                    "state": result.state.name(),
+                    "checks": checks,
+                }),
+            ),
             compact,
         ),
         stderr: String::new(),
@@ -180,7 +204,10 @@ pub fn checks_many_json(result: &ChecksResult, compact: bool) -> CliOutput {
         .collect();
     CliOutput {
         stdout: receipt(
-            serde_json::json!({ "number": result.number, "set": set, "checks": checks }),
+            named(
+                result.number,
+                serde_json::json!({ "set": set, "checks": checks }),
+            ),
             compact,
         ),
         stderr: String::new(),
@@ -198,32 +225,38 @@ pub fn artifacts_json(done: &ArtifactsDone, compact: bool) -> CliOutput {
         value
     };
     let value = match &done.result {
-        ArtifactsResult::Listed(artifacts) => serde_json::json!({
-            "number": done.number,
-            "artifacts": artifacts
-                .iter()
-                .enumerate()
-                .map(|(index, artifact)| indexed(index + 1, artifact))
-                .collect::<Vec<_>>(),
-        }),
+        ArtifactsResult::Listed(artifacts) => named(
+            done.number,
+            serde_json::json!({
+                "artifacts": artifacts
+                    .iter()
+                    .enumerate()
+                    .map(|(index, artifact)| indexed(index + 1, artifact))
+                    .collect::<Vec<_>>(),
+            }),
+        ),
         ArtifactsResult::Added {
             position,
             artifact,
             outcome,
-        } => serde_json::json!({
-            "number": done.number,
-            "action": "add",
-            "changed": *outcome != AddOutcome::Unchanged,
-            "artifact": indexed(*position, artifact),
-            "artifacts_total": done.total,
-        }),
-        ArtifactsResult::Removed { position, artifact } => serde_json::json!({
-            "number": done.number,
-            "action": "remove",
-            "changed": true,
-            "artifact": indexed(*position, artifact),
-            "artifacts_total": done.total,
-        }),
+        } => named(
+            done.number,
+            serde_json::json!({
+                "action": "add",
+                "changed": *outcome != AddOutcome::Unchanged,
+                "artifact": indexed(*position, artifact),
+                "artifacts_total": done.total,
+            }),
+        ),
+        ArtifactsResult::Removed { position, artifact } => named(
+            done.number,
+            serde_json::json!({
+                "action": "remove",
+                "changed": true,
+                "artifact": indexed(*position, artifact),
+                "artifacts_total": done.total,
+            }),
+        ),
     };
     CliOutput {
         stdout: receipt(value, compact),
@@ -301,11 +334,13 @@ pub fn replied_json(
     outcome: Option<&crate::cli::reply::SendOutcome>,
     compact: bool,
 ) -> CliOutput {
-    let mut value = serde_json::json!({
-        "number": result.number,
-        "kind": if result.review { "review" } else { "block" },
-        "by": result.by,
-    });
+    let mut value = named(
+        result.number,
+        serde_json::json!({
+            "kind": if result.review { "review" } else { "block" },
+            "by": result.by,
+        }),
+    );
     if let Some(outcome) = outcome {
         value["sent"] = matches!(outcome, crate::cli::reply::SendOutcome::Sent { .. }).into();
         value["send_note"] = outcome.line().into();
@@ -353,7 +388,7 @@ pub fn status_many_json(many: crate::cli::status::ManyStatus, compact: bool) -> 
                     released: many
                         .released
                         .iter()
-                        .filter(|released| released.after == result.number)
+                        .filter(|released| result.number == released.after)
                         .map(|released| released.number)
                         .collect(),
                     no_launch: many
@@ -377,11 +412,13 @@ pub fn status_many_json(many: crate::cli::status::ManyStatus, compact: bool) -> 
 }
 
 pub(super) fn status_value(result: &StatusResult, extras: StatusExtras) -> serde_json::Value {
-    let mut value = serde_json::json!({
-        "number": result.number,
-        "status": status_name(result.status),
-        "previous": status_name(result.previous),
-    });
+    let mut value = named(
+        result.number,
+        serde_json::json!({
+            "status": status_name(result.status),
+            "previous": status_name(result.previous),
+        }),
+    );
     if !extras.released.is_empty() {
         value["released"] = extras.released.into();
     }
@@ -423,12 +460,14 @@ pub fn edited_many_json(results: &[EditResult], updated: &[&str], compact: bool)
 
 fn edited_value(result: &EditResult, updated: &[&str]) -> serde_json::Value {
     let after = &result.after;
-    let mut value = serde_json::json!({
-        "number": result.number,
-        "updated": updated,
-        "title": result.title,
-        "status": after.status.map(status_name),
-    });
+    let mut value = named(
+        result.number,
+        serde_json::json!({
+            "updated": updated,
+            "title": result.title,
+            "status": after.status.map(status_name),
+        }),
+    );
     for field in updated {
         let field_value = match *field {
             "assignee" => serde_json::json!(after.assignee),
@@ -436,7 +475,7 @@ fn edited_value(result: &EditResult, updated: &[&str]) -> serde_json::Value {
             "base" => serde_json::json!(after.base),
             "env" => serde_json::json!(after.env),
             "due" => serde_json::json!(after.due),
-            "after" => serde_json::json!(after.after),
+            "after" => task_names(&after.after),
             "on" => serde_json::json!(after.on),
             _ => continue,
         };
@@ -449,7 +488,10 @@ fn edited_value(result: &EditResult, updated: &[&str]) -> serde_json::Value {
 pub fn archived_json(result: &ArchiveResult, compact: bool) -> CliOutput {
     CliOutput {
         stdout: receipt(
-            serde_json::json!({ "number": result.number, "archived": result.archived }),
+            named(
+                result.number,
+                serde_json::json!({ "archived": result.archived }),
+            ),
             compact,
         ),
         stderr: String::new(),
@@ -471,7 +513,12 @@ pub fn archived_many_json(results: &[ArchiveResult], compact: bool) -> CliOutput
     receipts(
         results
             .iter()
-            .map(|result| serde_json::json!({ "number": result.number, "archived": result.archived }))
+            .map(|result| {
+                named(
+                    result.number,
+                    serde_json::json!({ "archived": result.archived }),
+                )
+            })
             .collect(),
         compact,
     )

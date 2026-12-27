@@ -23,10 +23,11 @@ use crate::agents::{AgentProfiles, ConfigDocument};
 use crate::delivery::record_dismissed_notices;
 use crate::device::Role;
 use crate::devices::Device;
-use crate::dispatch::{save_releasing_elsewhere, SavedElsewhere};
+use crate::dispatch::{release_on_a_copy, save_releasing_elsewhere, SavedElsewhere};
 use crate::domain::{
     acting_as, normalize_thread, with_owner_name, DomainState, EnvId, StoreSignature, OWNER,
 };
+use crate::spool::number_copy;
 use crate::store::StoreError;
 use crate::transport::{Connection, Home, RpcError, MAX_FRAME};
 
@@ -39,7 +40,7 @@ pub(in crate::cli) mod view;
 use apply::{Maker, Target};
 use change::{Change, Changes, TaskRef, MAX_CHANGES, MAX_ITEMS};
 pub(super) use live::Live;
-use view::{Beside, PresentView, ReleasedView, Seen, TaskView, Viewer};
+use view::{Beside, BoardView, DeviceView, PresentView, ReleasedView, Seen, TaskView, Viewer};
 
 /// Told to a device that watches: the board is another one than it was told of last.
 pub(in crate::cli) const BOARD_CHANGED: &str = "board-changed";
@@ -111,7 +112,8 @@ pub(crate) struct Changed {
     pub(crate) board: BoardState,
     /// What each change was made to, in their order.
     pub(crate) targets: Vec<Target>,
-    /// Those of them that are tasks, each once, as they are now.
+    /// Those of them that are tasks, each once, as they are now, and the ones a completion moved
+    /// on when there is room for them.
     pub(crate) tasks: Vec<TaskView>,
     /// The tasks that a completion moved on.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -216,23 +218,7 @@ impl Board {
         self.is_still(&caller.home)?;
         match Operation::read(method, params)? {
             Operation::Ping {} => Ok(Value::Null),
-            Operation::Board {} => {
-                // Before the board: a save in between then counts as another state of it.
-                let version = self.version();
-                let settings = self.settings();
-                let (state, device) = self.look(caller)?;
-                let beside = Beside {
-                    version,
-                    generation: caller.home.generation,
-                    signs: signs(&device, None, &settings),
-                    owner: settings.owner,
-                    agents: settings.profiles.map_or_else(Vec::new, |profiles| {
-                        profiles.names().map(str::to_string).collect()
-                    }),
-                    device: &device,
-                };
-                Ok(json!(view::board(&state, &Viewer::of(&device), beside)))
-            }
+            Operation::Board {} => self.numbered_view(caller).map(|view| json!(view)),
             Operation::Task { task } => {
                 let (state, device) = self.look(caller)?;
                 let viewer = Viewer::of(&device);
@@ -273,10 +259,51 @@ impl Board {
         }
     }
 
+    /// The board as `caller` sees it, with its place among the copies that were made for them. No
+    /// other one is read or numbered meanwhile.
+    fn numbered_view(&self, caller: &Caller) -> Result<BoardView, RpcError> {
+        let machine = self.device(caller.device, &caller.home)?.machine();
+        let mut read = None;
+        let numbered = number_copy(self.store.path(), &machine, |_| {
+            read = Some(self.view(caller)?);
+            Ok::<_, RpcError>(Some(()))
+        });
+        let revision = match numbered {
+            Ok(Ok(numbered)) => numbered.map_or(0, |(revision, ())| revision),
+            Ok(Err(refused)) => return Err(refused),
+            // It can still be read, and only nobody can say how new it is.
+            Err(error) => {
+                self.log.warn(&error.to_string());
+                0
+            }
+        };
+        let view = read.map_or_else(|| self.view(caller), Ok)?;
+        Ok(BoardView { revision, ..view })
+    }
+
+    fn view(&self, caller: &Caller) -> Result<BoardView, RpcError> {
+        // Before the board: a save in between then counts as another state of it.
+        let version = self.version();
+        let settings = self.settings();
+        let (state, device) = self.look(caller)?;
+        let beside = Beside {
+            version,
+            revision: 0,
+            generation: caller.home.generation,
+            signs: signs(&device, None, &settings),
+            owner: settings.owner,
+            agents: settings.profiles.map_or_else(Vec::new, |profiles| {
+                profiles.names().map(str::to_string).collect()
+            }),
+            device: &device,
+        };
+        Ok(view::board(&state, &Viewer::of(&device), beside))
+    }
+
     /// Make `changes` as `caller`, all of them in one save or none.
     pub(super) fn change(&self, caller: &Caller, changes: &Changes) -> Result<Changed, RpcError> {
         let device = self.device(caller.device, &caller.home)?;
-        may_make(&device, changes)?;
+        may_make(device.role, changes)?;
         self.are_new(changes)?;
         let settings = self.settings();
         #[cfg(test)]
@@ -285,7 +312,7 @@ impl Board {
         // As it was judged: the role may have changed since the first look.
         let mut viewer = Viewer::of(&device);
         let saved = self.save(caller, |board, device| {
-            may_make(device, changes)?;
+            may_make(device.role, changes)?;
             viewer = Viewer::of(device);
             let actor = signs(device, changes.agent.as_deref(), &settings);
             let maker = Maker {
@@ -324,12 +351,23 @@ impl Board {
         }
         let seen = viewer.sees(&saved.state);
         let (released, note) = view::released(saved.released.as_deref().unwrap_or_default());
+        let mut tasks = touched(&targets, &saved.state, &seen, &viewer);
+        // It is saved: what no longer fits is left out, and never makes a failure of it.
+        let moved_on = released.iter().filter_map(|released| {
+            let task = saved.state.task_by_number(released.number)?;
+            Some(Target::Task(task.id))
+        });
+        let with_them = [targets.clone(), moved_on.collect()].concat();
+        let with_them = touched(&with_them, &saved.state, &seen, &viewer);
+        if fits(&with_them).is_ok() {
+            tasks = with_them;
+        }
         Ok(Changed {
             board: BoardState {
                 version: self.version_of(saved.signature),
                 generation: caller.home.generation,
             },
-            tasks: touched(&targets, &saved.state, &seen, &viewer),
+            tasks,
             targets,
             released,
             note,
@@ -471,7 +509,7 @@ impl Board {
 }
 
 /// Whether a device may make each of `changes`, as far as that shows without the board.
-fn may_make(device: &Device, changes: &Changes) -> Result<(), RpcError> {
+fn may_make(role: Role, changes: &Changes) -> Result<(), RpcError> {
     let count = changes.changes.len();
     if count == 0 || count > MAX_CHANGES {
         let why = format!("1 to {MAX_CHANGES} changes can be made at once");
@@ -486,7 +524,7 @@ fn may_make(device: &Device, changes: &Changes) -> Result<(), RpcError> {
         return Err(RpcError::new("invalid-params", why));
     }
     changes.changes.iter().try_for_each(|change| {
-        change.allowed(device.role)?;
+        change.allowed(role)?;
         change.is_bounded()
     })?;
     if changes.changes.iter().map(Change::ticks).sum::<usize>() > MAX_ITEMS {
@@ -494,6 +532,63 @@ fn may_make(device: &Device, changes: &Changes) -> Result<(), RpcError> {
         return Err(RpcError::new("invalid-params", why));
     }
     Ok(())
+}
+
+/// What came of [`rehearse`].
+pub(in crate::cli) struct Rehearsed {
+    pub(in crate::cli) state: DomainState,
+    /// The tasks that are different, as they are then.
+    pub(in crate::cli) tasks: Vec<TaskView>,
+    /// Those of them that a completion started, each with the one that was completed.
+    pub(in crate::cli) started: Vec<(Uuid, Uuid)>,
+}
+
+/// Make `changes` on `board`, a copy of it on the device `you` while Home is out of reach. By the
+/// rules of Home: what it would refuse is refused here, when it can still be said to whoever asks.
+/// `signs` is who Home says they are.
+pub(in crate::cli) fn rehearse(
+    board: &DomainState,
+    you: &DeviceView,
+    signs: &str,
+    agents: &[String],
+    owner: Option<&str>,
+    changes: &Changes,
+) -> Result<Rehearsed, RpcError> {
+    may_make(you.role, changes)?;
+    let viewer = Viewer {
+        role: you.role,
+        machine: you.machine.clone(),
+    };
+    let actor = match (&changes.agent, you.role) {
+        (None, _) => signs.to_string(),
+        (Some(agent), Role::Owner) => agent.clone(),
+        (Some(agent), _) => format!("{signs}/{agent}"),
+    };
+    let profiles = AgentProfiles::named(agents);
+    let maker = Maker {
+        viewer: &viewer,
+        device: &you.name,
+        actor: &actor,
+        version: String::new(),
+        profiles: Some(&profiles),
+    };
+    let mut next = board.clone();
+    let owner = owner.map(str::to_string);
+    let made = acting_as(&actor, || {
+        with_owner_name(owner, || make_all(&maker, &mut next, &changes.changes))
+    });
+    let (mut targets, _) = made?;
+    judge::judge(board, &next, &viewer)?;
+    let started = acting_as(&actor, || release_on_a_copy(&mut next, &actor));
+    targets.extend(started.iter().map(|(id, _)| Target::Task(*id)));
+    next.as_one_change_since(board);
+    let tasks = touched(&targets, &next, &viewer.sees(&next), &viewer);
+    fits(&tasks)?;
+    Ok(Rehearsed {
+        state: next,
+        tasks,
+        started,
+    })
 }
 
 /// The tasks among `targets`, each once, as they are in `state`.
@@ -531,6 +626,7 @@ fn stays_readable(
     let size = |state: &DomainState| {
         let beside = Beside {
             version: String::new(),
+            revision: u64::MAX,
             generation: Uuid::nil(),
             signs: String::new(),
             owner: None,

@@ -44,10 +44,16 @@ struct Inner {
     meanwhile: Mutex<Option<Meanwhile>>,
     /// Every request for a change that left the device, as it was written.
     changes: Mutex<Vec<String>>,
+    /// All that any device sent here.
+    heard: Mutex<Vec<u8>>,
     /// Requests for the board that are kept back, each with where it goes. `None` lets them pass.
     held: Mutex<Option<Vec<Held>>>,
+    /// Requests for the board that still get through before they are kept back.
+    passes: AtomicUsize,
     /// Requests for the board that are refused from now on.
     refuses: AtomicUsize,
+    /// Changes that are refused from now on.
+    refuses_changes: AtomicUsize,
     dialled: AtomicUsize,
     /// How many links there were so far, and how many of them, from the first, are asleep.
     links: AtomicUsize,
@@ -62,6 +68,11 @@ fn lock<T>(of: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl TestHome {
+    #[cfg(test)]
+    pub(super) fn board(&self) -> Arc<Board> {
+        Arc::clone(&self.0.board)
+    }
+
     /// Serve the board in `state_dir`.
     pub fn open(state_dir: &Path) -> Self {
         let board = Board::open(state_dir, Log::to(io::sink(), io::sink()));
@@ -75,8 +86,11 @@ impl TestHome {
             cut: Mutex::default(),
             meanwhile: Mutex::default(),
             changes: Mutex::default(),
+            heard: Mutex::default(),
             held: Mutex::default(),
+            passes: AtomicUsize::new(0),
             refuses: AtomicUsize::new(0),
+            refuses_changes: AtomicUsize::new(0),
             dialled: AtomicUsize::new(0),
             links: AtomicUsize::new(0),
             asleep: AtomicUsize::new(0),
@@ -126,9 +140,25 @@ impl TestHome {
         lock(&self.0.changes).clone()
     }
 
+    /// All that was ever sent here, as text.
+    pub fn heard(&self) -> String {
+        String::from_utf8_lossy(&lock(&self.0.heard)).into_owned()
+    }
+
     /// Keep every request for the board back from now on.
     pub fn hold_boards(&self) {
         *lock(&self.0.held) = Some(Vec::new());
+    }
+
+    /// [`Self::hold_boards`], after `boards` more of them.
+    pub fn hold_boards_after(&self, boards: usize) {
+        self.0.passes.store(boards, Ordering::SeqCst);
+        self.hold_boards();
+    }
+
+    /// How many still get through of the ones that [`Self::hold_boards_after`] let.
+    pub fn boards_to_pass(&self) -> usize {
+        self.0.passes.load(Ordering::SeqCst)
     }
 
     pub fn held_boards(&self) -> usize {
@@ -146,6 +176,11 @@ impl TestHome {
     pub fn sleep_on_open_links(&self) {
         let links = self.0.links.load(Ordering::SeqCst);
         self.0.asleep.store(links, Ordering::SeqCst);
+    }
+
+    /// Refuse that many changes, as a Home does whose store is busy.
+    pub fn refuse_changes(&self, changes: usize) {
+        self.0.refuses_changes.store(changes, Ordering::SeqCst);
     }
 
     /// Refuse the next request for the board, as a Home does whose store is busy.
@@ -172,7 +207,7 @@ impl TestHome {
         Ok(Client::by(&route(), credentials, handler, open)?)
     }
 
-    fn opened(&self) -> Opened {
+    pub(super) fn opened(&self) -> Opened {
         let listener = TcpListener::bind(("127.0.0.1", 0)).expect("listen");
         let here = TcpStream::connect(listener.local_addr().expect("address")).expect("connect");
         let (there, _) = listener.accept().expect("accept");
@@ -186,7 +221,7 @@ impl TestHome {
             let _: Result<(), HomeError> =
                 serve(&board, streams(&there), at.as_deref(), (), |_| {});
         });
-        let lost = Arc::new(AtomicBool::new(false));
+        let lost = Arc::new(Mutex::default());
         let reads = Reads {
             socket: here.try_clone().expect("clone"),
             lost: Arc::clone(&lost),
@@ -209,7 +244,7 @@ impl TestHome {
     }
 }
 
-fn route() -> Route {
+pub(super) fn route() -> Route {
     Route::Https(LinkUrl::parse(URL).expect("a link"))
 }
 
@@ -220,21 +255,50 @@ fn streams(socket: &TcpStream) -> Streams {
     })
 }
 
-/// Loses what comes once the link was cut before an answer.
+/// The change whose answer is to be lost, by the id of its request.
+type Lost = Arc<Mutex<Option<u64>>>;
+
+/// Loses what comes once the link was cut before an answer, and ends it with that answer. Home has
+/// the change by then: ended any sooner, what is on its way there may be lost as well.
 struct Reads {
     socket: TcpStream,
-    lost: Arc<AtomicBool>,
+    lost: Lost,
+}
+
+/// Whether `heard` has the whole answer to the request `id`.
+fn answers(heard: &[u8], id: u64) -> bool {
+    let whole = heard.split_inclusive(|byte| *byte == b'\n');
+    let mut whole = whole.filter(|line| line.ends_with(b"\n"));
+    whole.any(|line| {
+        let line: serde_json::Value = serde_json::from_slice(line).unwrap_or_default();
+        line["id"] == id && line.get("method").is_none()
+    })
 }
 
 impl Read for Reads {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         let read = self.socket.read(buffer)?;
-        if self.lost.load(Ordering::SeqCst) {
-            let _ = self.socket.shutdown(Shutdown::Both);
-            return Ok(0);
+        let Some(id) = *lock(&self.lost) else {
+            return Ok(read);
+        };
+        let mut heard = buffer[..read].to_vec();
+        while !answers(&heard, id) {
+            match self.socket.read(buffer)? {
+                0 => break,
+                more => heard.extend_from_slice(&buffer[..more]),
+            }
         }
-        Ok(read)
+        let _ = self.socket.shutdown(Shutdown::Both);
+        Ok(0)
     }
+}
+
+/// Take one off `left`, and say whether there was any.
+fn less(left: &AtomicUsize) -> bool {
+    let less = left.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+        left.checked_sub(1)
+    });
+    less.is_ok()
 }
 
 struct Writes {
@@ -243,7 +307,7 @@ struct Writes {
     answers: TcpStream,
     /// Which link it is, from 0.
     number: usize,
-    lost: Arc<AtomicBool>,
+    lost: Lost,
     home: TestHome,
 }
 
@@ -252,6 +316,7 @@ impl Write for Writes {
         if self.number < self.home.0.asleep.load(Ordering::SeqCst) {
             return Ok(bytes.len());
         }
+        lock(&self.home.0.heard).extend_from_slice(bytes);
         let text = String::from_utf8_lossy(bytes);
         if text.contains("\"method\":\"change\"") {
             lock(&self.home.0.changes).push(text.to_string());
@@ -259,25 +324,30 @@ impl Write for Writes {
             if let Some(then) = meanwhile {
                 then();
             }
+            if less(&self.home.0.refuses_changes) {
+                self.refuse(&text)?;
+                return Ok(bytes.len());
+            }
             match lock(&self.home.0.cut).take() {
                 Some(Cut::BeforeTheSave) => {
                     let _ = self.socket.shutdown(Shutdown::Both);
                     return Err(io::ErrorKind::BrokenPipe.into());
                 }
-                Some(Cut::BeforeTheAnswer) => self.lost.store(true, Ordering::SeqCst),
+                Some(Cut::BeforeTheAnswer) => {
+                    let request: serde_json::Value = serde_json::from_str(&text)?;
+                    *lock(&self.lost) = request["id"].as_u64();
+                }
                 None => {}
             }
         }
         if text.contains("\"method\":\"board\"") {
-            let refuses = &self.home.0.refuses;
-            let refused = refuses.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
-                left.checked_sub(1)
-            });
-            if refused.is_ok() {
+            if less(&self.home.0.refuses) {
                 self.refuse(&text)?;
                 return Ok(bytes.len());
             }
-            if let Some(held) = lock(&self.home.0.held).as_mut() {
+            let mut held = lock(&self.home.0.held);
+            let passes = less(&self.home.0.passes);
+            if let Some(held) = held.as_mut().filter(|_| !passes) {
                 held.push((self.socket.try_clone()?, bytes.to_vec()));
                 return Ok(bytes.len());
             }

@@ -32,9 +32,9 @@ pub struct ProjectChange {
 }
 
 impl DomainState {
-    /// What this state changed since it was last loaded or saved. Only a saved task has a number.
+    /// What this state changed since it was last loaded or saved. Only a saved task has a name.
     pub fn made(&self) -> Made {
-        let is_new = |task: &Task| task.number.is_none() && !task.is_notice();
+        let is_new = |task: &Task| task.name().is_none() && !task.is_notice();
         let tasks = self.tasks().iter();
         let (new, known): (Vec<_>, Vec<_>) = tasks.partition(|task| is_new(task));
         let changed = known.into_iter();

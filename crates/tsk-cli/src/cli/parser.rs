@@ -8,35 +8,33 @@ use super::args::ArgCursor;
 use super::artifacts::ArtifactsAction;
 use super::checks::ChecksAction;
 use super::steps::{StepPlacement, StepsAction};
-use crate::domain::{normalize_thread, thread_refusal_message, CheckState, HumanStatus};
+use crate::domain::{normalize_thread, thread_refusal_message, CheckState, Handle, HumanStatus};
 
-/// A direct task operand, either the internal UUID or its human task number.
+/// A direct task operand: the internal UUID, its human task number, or the handle of one that
+/// Home has yet to number.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TaskAddress {
     Id(Uuid),
     Number(u64),
+    Handle(Handle),
 }
 
 impl TaskAddress {
-    /// A notice row is board-only, so no CLI address reaches it, not even its UUID.
-    pub fn matches(self, task: &crate::domain::Task) -> bool {
-        !task.is_notice()
-            && match self {
-                Self::Id(id) => task.id == id,
-                Self::Number(number) => task.number == Some(number),
-            }
-    }
-
     pub fn display(self) -> String {
         match self {
             Self::Number(number) => format!("T{number}"),
             Self::Id(id) => id.to_string(),
+            Self::Handle(handle) => handle.to_string(),
         }
     }
 }
 
-/// Parse a task UUID, bare-decimal human number, or the displayed `T<number>` form.
+/// Parse a task UUID, bare-decimal human number, or one of the displayed forms: `T<number>` and
+/// `L-<hex>`.
 pub fn parse_task_address(value: &str) -> Result<TaskAddress, String> {
+    if let Some(handle) = Handle::parse(value) {
+        return Ok(TaskAddress::Handle(handle));
+    }
     let number = value
         .strip_prefix('T')
         .or_else(|| value.strip_prefix('t'))
@@ -750,8 +748,8 @@ pub struct FlagEdit {
     /// `invalid-due` rather than as a usage error.
     pub due: Option<String>,
     pub clear_due: bool,
-    /// `--after`, repeatable: the task numbers this task runs after, replacing the list.
-    pub after: Vec<u64>,
+    /// `--after`, repeatable: the tasks this task runs after, replacing the list.
+    pub after: Vec<TaskAddress>,
     pub clear_after: bool,
     /// `--on`: who the open block or review waits on, as typed.
     pub on: Option<String>,
@@ -776,9 +774,13 @@ fn parse_thread(value: &str) -> Result<String, String> {
         .map_err(|error| format!("invalid thread name · {}", thread_refusal_message(error)))
 }
 
-/// Parse one `--after` value: a task number, with or without its `T`.
-pub fn parse_after_number(value: &str) -> Result<u64, String> {
+/// Parse one `--after` value: a task number, with or without its `T`, or a handle.
+pub fn parse_after(value: &str) -> Result<TaskAddress, String> {
+    if let Some(handle) = Handle::parse(value) {
+        return Ok(TaskAddress::Handle(handle));
+    }
     crate::domain::parse_task_number(value)
+        .map(TaskAddress::Number)
         .ok_or_else(|| format!("invalid --after value {value} · use a task number like T12"))
 }
 
@@ -844,7 +846,7 @@ pub fn parse_flag_edit(args: &[String]) -> Result<FlagEdit, String> {
             continue;
         }
         if let Some(after) = cursor.take_value_flag("--after")? {
-            parsed.after.push(parse_after_number(&after)?);
+            parsed.after.push(parse_after(&after)?);
             continue;
         }
         if let Some(on) = cursor.take_value_flag("--on")? {
@@ -1270,7 +1272,7 @@ mod tests {
         };
         let edit =
             parse_flag_edit(&args("edit", &["T5", "--after", "T2", "--after=3"])).expect("after");
-        assert_eq!(edit.after, vec![2, 3]);
+        assert_eq!(edit.after, [2, 3].map(TaskAddress::Number));
         assert!(parse_flag_edit(&args("edit", &["T5", "--after", "x2"])).is_err());
         assert!(parse_flag_edit(&args("edit", &["T5", "--after", "0"])).is_err());
         assert!(parse_flag_edit(&args("edit", &["T5", "--after", "2", "--clear-after"])).is_err());
@@ -1734,8 +1736,8 @@ pub struct FlagAdd {
     pub due: Option<String>,
     /// `--step`, repeatable: steps the new task starts with, in order.
     pub steps: Vec<String>,
-    /// `--after`, repeatable: task numbers the new task runs after.
-    pub after: Vec<u64>,
+    /// `--after`, repeatable: the tasks the new task runs after.
+    pub after: Vec<TaskAddress>,
     /// `--status`: `open` (the default) or `ready`.
     pub status: Option<HumanStatus>,
     pub global: bool,
@@ -1834,7 +1836,7 @@ pub fn parse_flag_add(args: &[String]) -> Result<FlagAdd, String> {
             continue;
         }
         if let Some(after) = cursor.take_value_flag("--after")? {
-            parsed.after.push(parse_after_number(&after)?);
+            parsed.after.push(parse_after(&after)?);
             parsed.has_item_flags = true;
             continue;
         }

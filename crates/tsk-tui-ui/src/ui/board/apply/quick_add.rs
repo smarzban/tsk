@@ -181,6 +181,7 @@ pub(super) fn apply_quick_add(
             form.base = lifted.base;
             form.due = crate::ui::edit::seeded_draft(lifted.due.as_deref().unwrap_or_default());
             form.after = lifted.after;
+            form.after_ids = lifted.after_ids;
             form.set_agent_names(&model.agent_names);
             form.focus = CaptureField::Notes;
             form.select_current_scope();
@@ -281,6 +282,7 @@ pub(super) fn quick_add_save(
     ) {
         Ok(id) => {
             domain.set_after_on_create(id, &lifted.after)?;
+            domain.set_after_ids_on_create(id, &lifted.after_ids)?;
             // Do not discard the draft until the app save boundary confirms persistence. A
             // failed save keeps this exact state behind SaveRecovery for retry or cancel.
             model.form = None;

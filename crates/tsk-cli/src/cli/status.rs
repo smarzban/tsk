@@ -9,7 +9,7 @@ use crate::cli::parser::{BlockFlags, TaskAddress};
 use crate::dispatch::{self, DispatchError, DispatchHost, DispatchResult, HostKind, StartRoute};
 use crate::domain::{
     ArtifactError, BlockDraft, BlockField, BlockKind, BlockOn, BlockPatch, DomainError,
-    DomainState, HumanStatus, ReviewDraft, ReviewPatch, Task, OWNER,
+    DomainState, HumanStatus, ReviewDraft, ReviewPatch, Task, TaskName, OWNER,
 };
 use crate::store::TaskStore;
 use uuid::Uuid;
@@ -19,7 +19,7 @@ mod at_home;
 /// A successful status change, including an idempotent repeat.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StatusResult {
-    pub number: u64,
+    pub number: TaskName,
     pub title: String,
     pub status: HumanStatus,
     /// The status before this change (the same when it was already set).
@@ -129,7 +129,7 @@ fn run_as_seen(
             let before = common::find_task_arc(state, target);
             let found = before.as_deref().map(|task| Found {
                 id: task.id,
-                number: task.number,
+                number: task.name(),
                 title: task.title.clone(),
                 current: task.status,
                 soft_deleted: task.soft_deleted,
@@ -200,7 +200,7 @@ pub fn run_done_with_host(
         .locked_transition_if_changed(|state: &mut DomainState| {
             let found = common::find_task(state, target).map(|task| Found {
                 id: task.id,
-                number: task.number,
+                number: task.name(),
                 title: task.title.clone(),
                 current: task.status,
                 soft_deleted: task.soft_deleted,
@@ -411,7 +411,7 @@ pub fn run_started_with_host(
             other => StatusError::Dispatch(other),
         })?;
     let status = StatusResult {
-        number: result.number,
+        number: result.number.into(),
         title: result.title.clone(),
         status: result.status,
         previous,
@@ -530,9 +530,9 @@ pub struct ManyStatus {
     pub results: Vec<StatusResult>,
     pub released: Vec<dispatch::Released>,
     /// The status-row line of each delivery tried, by task number.
-    pub delivered: Vec<(u64, String)>,
+    pub delivered: Vec<(TaskName, String)>,
     /// Why an assigned start launched nothing, by task number.
-    pub no_launch: Vec<(u64, &'static str)>,
+    pub no_launch: Vec<(TaskName, &'static str)>,
 }
 
 /// `tsk status T12 T205 <status>` through the real host.
@@ -611,7 +611,7 @@ pub fn run_many_with_host(
                         }
                     }
                     StartRoute::NoLaunch { reason } => {
-                        no_launch.push((task.number.unwrap_or_default(), reason));
+                        no_launch.push((task.name().expect("found tasks have a name"), reason));
                     }
                     StartRoute::Dispatch => {
                         let assignee = task.agent_assignee().unwrap_or_default().to_string();
@@ -670,7 +670,7 @@ pub fn run_many_with_host(
             continue;
         };
         if let Some(line) = closing.deliver(task, host_kind, host) {
-            delivered.push((task.number.unwrap_or_default(), line));
+            delivered.push((task.name().expect("found tasks have a name"), line));
         }
     }
     Ok(ManyStatus {
@@ -700,7 +700,7 @@ fn change_all(
     let results: Vec<StatusResult> = found
         .iter()
         .map(|(task, _)| StatusResult {
-            number: task.number.expect("found tasks have a number"),
+            number: task.name().expect("found tasks have a name"),
             title: task.title.clone(),
             status,
             previous: task.status,
@@ -908,7 +908,7 @@ fn reply_and_start(
     };
     let (id, review) = (task.id, block.is_review());
     let result = StatusResult {
-        number: task.number.expect("found tasks have a number"),
+        number: task.name().expect("found tasks have a name"),
         title: task.title.clone(),
         status: HumanStatus::Started,
         previous: task.status,
@@ -933,7 +933,7 @@ fn reply_and_start(
 
 struct Found {
     id: Uuid,
-    number: Option<u64>,
+    number: Option<TaskName>,
     title: String,
     current: HumanStatus,
     soft_deleted: bool,
@@ -1016,7 +1016,7 @@ fn block_draft(
     state: &DomainState,
     flags: &BlockFlags,
     on: Option<BlockOn>,
-    own_number: u64,
+    own_number: TaskName,
 ) -> Result<BlockDraft, StatusError> {
     let on = on.unwrap_or_default();
     if let BlockOn::Task(number) = on {
@@ -1024,7 +1024,7 @@ fn block_draft(
             .tasks()
             .iter()
             .any(|task| task.number == Some(number) && !task.soft_deleted && !task.is_notice());
-        if number == own_number || !exists {
+        if own_number == number || !exists {
             return Err(StatusError::InvalidBlocker);
         }
     }

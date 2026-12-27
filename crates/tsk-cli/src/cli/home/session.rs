@@ -1,5 +1,6 @@
 //! One command on the board of Home. It works on a copy in memory. What it changed there goes to
-//! Home before it says anything, so what it says is what was saved.
+//! Home before it says anything, so what it says is what was saved. While Home is out of reach it
+//! works on the board that is kept here, and what it changes is kept to be sent ([`Keeper`]).
 
 use std::cell::{Cell, Ref, RefCell};
 use std::path::PathBuf;
@@ -8,9 +9,10 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
+use super::offline::{needs_home, Keeper, Kept};
 use super::place::{is_path, Known, Place};
 use super::translate::{translate, Untranslated};
-use super::{joined, Client, Failure, HomeBoard, HomeError, ANSWER};
+use super::{joined, name_of, Client, Failure, HomeBoard, HomeError, ANSWER};
 use crate::cli::serve::rpc::change::{Change, Changes, NewCheckout};
 use crate::cli::serve::rpc::view::ReleasedView;
 use crate::cli::serve::rpc::{BoardState, BOARD_CHANGED};
@@ -23,6 +25,9 @@ use crate::transport::{Handler, Peer, RpcError};
 
 /// How long a watch waits before it looks for a Home that went away again.
 const AGAIN: Duration = Duration::from_secs(2);
+
+/// How long a command that is done waits for the board with what it did, which it only keeps.
+const KEEP: Duration = Duration::from_secs(10);
 
 /// How often a wait looks whether the link is still there.
 const LOOK: Duration = Duration::from_millis(200);
@@ -47,15 +52,21 @@ pub(crate) enum Waited {
 }
 
 /// Opens a link to Home.
-type OpenLink = Arc<dyn Fn(&HomeCredentials, Bell) -> Result<Client, Failure> + Send + Sync>;
+pub(super) type OpenLink =
+    Arc<dyn Fn(&HomeCredentials, Bell) -> Result<Client, Failure> + Send + Sync>;
 
 /// Rings when Home says that the board changed.
 #[derive(Clone, Default)]
-struct Bell(Arc<(Mutex<u64>, Condvar)>);
+pub(super) struct Bell(Arc<(Mutex<u64>, Condvar)>);
 
 impl Bell {
     fn rung(&self) -> u64 {
         *self.0 .0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn ring(&self) {
+        *self.0 .0.lock().unwrap_or_else(PoisonError::into_inner) += 1;
+        self.0 .1.notify_all();
     }
 
     /// Wait until it rang after `last`, up to `timeout`, and say whether it did.
@@ -78,8 +89,7 @@ impl Handler for Bell {
 
     fn notification(&self, _: &Peer, method: &str, _: Value) {
         if method == BOARD_CHANGED {
-            *self.0 .0.lock().unwrap_or_else(PoisonError::into_inner) += 1;
-            self.0 .1.notify_all();
+            self.ring();
         }
     }
 }
@@ -89,9 +99,15 @@ pub(crate) struct HomeSession {
     state_dir: PathBuf,
     /// The Home it began with. This machine may join another one meanwhile.
     home: EnvId,
+    /// What people call it.
+    name: String,
+    keeper: Keeper,
     bell: Bell,
-    client: RefCell<Client>,
+    /// `None` while Home is out of reach.
+    client: RefCell<Option<Client>>,
     board: RefCell<HomeBoard>,
+    /// What to say beside what the command says.
+    notes: RefCell<Vec<String>>,
     /// Where the command was given. `None` when nothing there can be a project.
     place: Option<Here>,
     setback: RefCell<Option<Setback>>,
@@ -117,20 +133,48 @@ impl HomeSession {
         )
     }
 
-    fn open_by(
+    pub(super) fn open_by(
         dial: OpenLink,
         credentials: &HomeCredentials,
         state_dir: PathBuf,
     ) -> Result<Self, Failure> {
         let bell = Bell::default();
-        let client = dial(credentials, bell.clone())?;
-        let board = client.board(ANSWER)?;
+        let keeper = Keeper::new(&state_dir, credentials);
+        let name = name_of(credentials);
+        let mut notes = Vec::new();
+        let opened = dial(credentials, bell.clone()).and_then(|client| {
+            keeper.entered();
+            if let Some(why) = keeper.names_broken() {
+                notes.push(format!("some names that tasks got here may be lost: {why}"));
+            }
+            // First: the board then has what was made here before.
+            notes.extend(keeper.send_waiting(&client, ANSWER)?.told(&name));
+            let (board, not_kept) = keeper.board(&client, ANSWER)?;
+            if let Some(failure) = not_kept {
+                let why = failure.message();
+                notes.push(format!("no copy of the board is kept here: {why}"));
+            }
+            Ok((Some(client), board))
+        });
+        let (client, board) = match opened.map_err(|failure| keeper.heard(failure)) {
+            Ok(opened) => opened,
+            // Nothing was asked for yet, so it does not matter whether Home heard any of it.
+            Err(away) if away.may_pass() => {
+                let kept = keeper.kept(&away)?;
+                notes.push(offline(&name, &kept));
+                (None, kept.board)
+            }
+            Err(refused) => return Err(refused),
+        };
         Ok(Self {
             state_dir,
             home: credentials.home_id.clone(),
+            name,
+            keeper,
             bell,
             client: RefCell::new(client),
             board: RefCell::new(board),
+            notes: RefCell::new(notes),
             place: here(),
             setback: RefCell::default(),
             released: RefCell::default(),
@@ -138,6 +182,16 @@ impl HomeSession {
             dial,
             patience: ANSWER,
         })
+    }
+
+    /// Whether the command works on the board that is kept here.
+    pub(crate) fn is_offline(&self) -> bool {
+        self.client.borrow().is_none()
+    }
+
+    /// What to say beside what the command says, a line each.
+    pub(crate) fn take_notes(&self) -> Vec<String> {
+        self.notes.take()
     }
 
     pub(crate) fn board(&self) -> Ref<'_, HomeBoard> {
@@ -154,7 +208,11 @@ impl HomeSession {
 
     /// Get the board as it is now.
     pub(crate) fn refresh(&self) -> Result<(), Failure> {
-        let board = self.client.borrow().board(ANSWER)?;
+        let client = self.client.borrow();
+        let board = match client.as_ref() {
+            Some(client) => self.keeper.board(client, ANSWER)?.0,
+            None => self.keeper.kept(&no_link())?.board,
+        };
         self.board.replace(board);
         Ok(())
     }
@@ -174,6 +232,9 @@ impl HomeSession {
         actor: &str,
         change: impl FnOnce(&mut DomainState) -> Result<(T, bool), String>,
     ) -> Result<T, String> {
+        if self.is_offline() {
+            return self.transition_here(actor, change);
+        }
         let before = self.state();
         let mut next = before.clone();
         let (result, changed) = change(&mut next)?;
@@ -182,16 +243,58 @@ impl HomeSession {
             // The verb is about to say that it is done, so there has to be something to do.
             let sent = made.map_err(Setback::from).and_then(|made| {
                 if made.changes.is_empty() {
-                    return Err(Setback::Failed(Failure::Refused {
-                        code: "home-only".into(),
-                        message: "Home takes no such change from another machine".into(),
-                    }));
+                    return Err(Setback::Failed(home_only()));
                 }
                 self.send(&made)
             });
             sent.map_err(|setback| self.set_back(setback))?;
         }
         Ok(result)
+    }
+
+    /// [`Self::transition`] on the board that is kept here, for Home to hear of later.
+    fn transition_here<T>(
+        &self,
+        actor: &str,
+        change: impl FnOnce(&mut DomainState) -> Result<(T, bool), String>,
+    ) -> Result<T, String> {
+        /// Why nothing was kept.
+        enum Not {
+            /// The verb itself says so.
+            Changed(String),
+            Kept(Setback),
+        }
+        impl From<Failure> for Not {
+            fn from(failure: Failure) -> Self {
+                Self::Kept(Setback::Failed(failure))
+            }
+        }
+        let queued = self.keeper.queue(|board| {
+            let mut next = board.state.clone();
+            let (result, changed) = change(&mut next).map_err(Not::Changed)?;
+            if !changed {
+                return Ok((result, None));
+            }
+            let made = next.made_since(&board.state);
+            let made = translate(&board.state, &made, actor, board.machine());
+            let made = made.map_err(|why| Not::Kept(why.into()))?;
+            if made.changes.is_empty() {
+                return Err(home_only().into());
+            }
+            Ok((
+                result,
+                Some((made, next.new_handles().into_iter().collect())),
+            ))
+        });
+        let queued = queued.map_err(|not| match not {
+            Not::Changed(why) => why,
+            Not::Kept(setback) => self.set_back(setback),
+        })?;
+        self.released.replace(queued.released);
+        // It takes the place of what was said as the board was opened.
+        self.notes.replace(vec![offline(&self.name, &queued.kept)]);
+        self.board.replace(queued.kept.board);
+        Ok(queued.made)
     }
 
     /// End the command with `failure`.
@@ -210,7 +313,11 @@ impl HomeSession {
     }
 
     fn send(&self, changes: &Changes) -> Result<(), Setback> {
-        let done = self.client.borrow().change(changes, ANSWER);
+        let client = self.client.borrow();
+        let client = client
+            .as_ref()
+            .ok_or_else(|| Setback::Failed(needs_home("this change")))?;
+        let done = client.change(changes, ANSWER);
         let done = done.map_err(|failure| match failure {
             // A task may be gone by now, too. The verb says so itself on the board as it is.
             Failure::Refused { code, .. }
@@ -219,9 +326,13 @@ impl HomeSession {
             {
                 Setback::Overtaken
             }
-            failure => Setback::Failed(failure),
+            failure => Setback::Failed(self.keeper.heard(failure)),
         })?;
-        let next = self.board.borrow().with_tasks(done.tasks);
+        // With the whole board what was changed is also there once Home is out of reach.
+        let next = match self.keeper.board(client, KEEP) {
+            Ok((board, _)) => board,
+            Err(_) => self.board.borrow().with_tasks(done.tasks),
+        };
         self.board.replace(next);
         self.released.replace(done.released);
         Ok(())
@@ -281,6 +392,16 @@ impl HomeSession {
         if matches!(known, Known::Here(_)) {
             return Ok(());
         }
+        if self.is_offline() {
+            return match known {
+                // Home hears where the clone is the next time something is added there.
+                Known::Clone(_) => Ok(()),
+                _ => Err(self.fail(needs_home(&format!(
+                    "the first task of {}, a directory Home does not know,",
+                    place.path
+                )))),
+            };
+        }
         let title = Some(place.name().to_string());
         self.check_out(&place, None, title, false).map(drop)
     }
@@ -332,17 +453,25 @@ impl HomeSession {
         if !self.watches.get() && !self.watch(deadline)? {
             return Ok(Waited::CutShort);
         }
+        // How often it had rung when Home was last asked and said that nothing changed. While that
+        // is all, nothing changed since.
+        let mut unchanged_at = None;
+        let up = |unchanged_at: Option<u64>| match unchanged_at == Some(self.bell.rung()) {
+            true => Waited::Quiet,
+            false => Waited::CutShort,
+        };
         loop {
             let rung = self.bell.rung();
             // Asked for each time it rings: what it rang for may be in the copy already.
-            let Some(answer) = self.ask("board", deadline)? else {
-                return Ok(Waited::CutShort);
+            let Some(board) = self.ask_for_board(deadline)? else {
+                // The time was up before this answer was late. The one before may still hold.
+                return Ok(up(unchanged_at));
             };
-            let board = super::copy::read(answer)?;
             let before = self.board.replace(board);
             if self.board.borrow().version != before.version {
                 return Ok(Waited::Changed);
             }
+            unchanged_at = Some(rung);
             // And now and then without: a link may go dead and look open.
             let ask_again = Instant::now() + self.patience;
             loop {
@@ -350,7 +479,7 @@ impl HomeSession {
                     return Err(Failure::Away(why));
                 }
                 let Some(left) = left_until(deadline) else {
-                    return Ok(Waited::Quiet);
+                    return Ok(up(unchanged_at));
                 };
                 // It does not ring for a link that ended.
                 let rang = self.bell.wait_after(rung, left.min(LOOK));
@@ -372,8 +501,10 @@ impl HomeSession {
             let Some(left) = left_until(deadline) else {
                 return Ok(false);
             };
-            let client = open_within(Arc::clone(&self.dial), credentials, self.bell.clone(), left)?;
-            self.client.replace(client);
+            let opened = open_within(Arc::clone(&self.dial), credentials, self.bell.clone(), left);
+            let client = opened.map_err(|failure| self.keeper.heard(failure))?;
+            self.keeper.entered();
+            self.client.replace(Some(client));
         }
         let Some(answer) = self.ask("watch", deadline)? else {
             return Ok(false);
@@ -387,11 +518,28 @@ impl HomeSession {
     /// Ask Home, up to `deadline`. `None` when that came before the answer, and before an answer
     /// was late: that says nothing against Home.
     fn ask(&self, method: &str, deadline: Instant) -> Result<Option<Value>, Failure> {
+        self.ask_by(deadline, |client, patience| {
+            client.call_within(method, patience)
+        })
+    }
+
+    fn ask_for_board(&self, deadline: Instant) -> Result<Option<HomeBoard>, Failure> {
+        self.ask_by(deadline, |client, patience| {
+            self.keeper.board_within(client, patience)
+        })
+    }
+
+    fn ask_by<T>(
+        &self,
+        deadline: Instant,
+        ask: impl FnOnce(&Client, Duration) -> Result<Option<T>, Failure>,
+    ) -> Result<Option<T>, Failure> {
         let Some(left) = left_until(deadline) else {
             return Ok(None);
         };
         let client = self.client.borrow();
-        match client.call_within(method, left.min(self.patience))? {
+        let client = client.as_ref().ok_or_else(no_link)?;
+        match ask(client, left.min(self.patience))? {
             None if left > self.patience => {
                 Err(Failure::Unanswered("Home did not answer in time".into()))
             }
@@ -401,18 +549,39 @@ impl HomeSession {
 
     /// Why the link ended, if it did.
     fn ended(&self) -> Option<String> {
-        let client = self.client.borrow();
-        client.connection().ended_within(Duration::ZERO)
+        match self.client.borrow().as_ref() {
+            Some(client) => client.connection().ended_within(Duration::ZERO),
+            None => Some(no_link().message().to_string()),
+        }
     }
 
     /// Give up on the link. The next wait opens another.
     fn hang_up(&self) {
         self.watches.set(false);
         let client = self.client.borrow();
+        let Some(client) = client.as_ref() else {
+            return;
+        };
         let peer = client.connection().peer().clone();
         // It gives the other side a moment for what was sent, which a deadline may not have.
         std::thread::spawn(move || peer.close());
         client.connection().ended_within(AGAIN);
+    }
+}
+
+/// What a command on the board that is `kept` here says beside its own words.
+fn offline(name: &str, kept: &Kept) -> String {
+    format!("Home {name} cannot be reached; this is {}", kept.told())
+}
+
+fn no_link() -> Failure {
+    Failure::Away("Home cannot be reached".into())
+}
+
+fn home_only() -> Failure {
+    Failure::Refused {
+        code: "home-only".into(),
+        message: "Home takes no such change from another machine".into(),
     }
 }
 
@@ -533,15 +702,64 @@ mod tests {
     /// The link still looks open, and nothing will ever come over it again.
     #[test]
     fn a_wait_leaves_a_link_that_went_dead_for_a_new_one() {
-        let watching = Watching::new(Duration::from_secs(1));
-        assert_eq!(watching.wait(Duration::from_secs(2)), Ok(Waited::Quiet));
+        let mut watching = Watching::new(WAIT);
+        // However long the first answer takes here, there is one in the end.
+        let asked = Instant::now();
+        while watching.wait(Duration::from_millis(500)) != Ok(Waited::Quiet) {
+            assert!(asked.elapsed() < WAIT, "Home never said anything");
+        }
         watching.way.sleep_on_open_links();
         watching.change_the_board();
+        // Only silence is waited for, which takes no luck.
+        watching.session.patience = Duration::from_secs(1);
         let silent = watching.wait(WAIT);
         assert!(matches!(silent, Err(Failure::Unanswered(_))), "{silent:?}");
+        watching.session.patience = WAIT;
         assert_eq!(watching.wait(WAIT), Ok(Waited::Changed));
         assert_eq!(watching.session.state().tasks().len(), 1);
         assert_eq!(watching.way.dialled(), 2);
+    }
+
+    /// A wait asks again now and then. When its time is up in the middle of that, what Home said
+    /// before still holds, unless it said since that something changed.
+    #[test]
+    fn a_wait_whose_last_question_is_cut_short_was_quiet() {
+        let mut watching = Watching::new(Duration::from_secs(3));
+        watching.way.hold_boards_after(1);
+        assert_eq!(watching.wait(Duration::from_secs(4)), Ok(Waited::Quiet));
+        assert_eq!(watching.way.held_boards(), 1, "it was asked again");
+
+        watching.session.patience = WAIT;
+        let (way, bell) = (watching.way.clone(), watching.session.bell.clone());
+        way.let_boards_go();
+        way.hold_boards_after(1);
+        let rings = std::thread::spawn(move || {
+            while way.boards_to_pass() > 0 {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            bell.ring();
+        });
+        assert_eq!(watching.wait(Duration::from_secs(2)), Ok(Waited::CutShort));
+        rings.join().expect("rings");
+    }
+
+    /// Home says that something changed while the wait asks again, and its answer does not come in
+    /// time: what it said before holds no more.
+    #[test]
+    fn a_change_during_the_last_question_of_a_wait_is_not_quiet() {
+        let watching = Watching::new(Duration::from_secs(3));
+        watching.way.hold_boards_after(1);
+        let (way, bell) = (watching.way.clone(), watching.session.bell.clone());
+        let until = Instant::now() + WAIT;
+        let rings = std::thread::spawn(move || {
+            while way.held_boards() == 0 && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            bell.ring();
+            way.held_boards()
+        });
+        assert_eq!(watching.wait(Duration::from_secs(5)), Ok(Waited::CutShort));
+        assert_eq!(rings.join().expect("rings"), 1, "while it was asked again");
     }
 
     /// Too little time for an answer says nothing against Home.

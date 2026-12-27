@@ -42,6 +42,9 @@ pub(in crate::ui::board) struct StatusChrome {
     /// Why the task store cannot be read, until a read of it succeeds. No key clears it: it
     /// shows whenever no other message has the status row.
     pub(in crate::ui::board) store_trouble: Option<String>,
+    /// How the board of another machine is doing here, when it is not as it is there: that machine
+    /// is out of reach, or changes wait to be sent. Kept like [`Self::store_trouble`].
+    pub(in crate::ui::board) home_standing: Option<String>,
     /// Visible delete recovery notice, if armed.
     pub(in crate::ui::board) delete: Option<DeleteNotice>,
     /// When the delete recovery notice leaves the status row on its own.
@@ -97,6 +100,7 @@ impl BoardModel {
             .as_deref()
             .or(self.chrome.store_trouble.as_deref())
             .or(self.chrome.cleanup_status.as_deref())
+            .or(self.chrome.home_standing.as_deref())
     }
 
     /// Why the task store cannot be read, when the last read of it failed.
@@ -116,6 +120,19 @@ impl BoardModel {
         }
         self.chrome.store_trouble = trouble.map(|line| terminal_text(&line));
         self.request_repaint();
+    }
+
+    /// Say what is different here from the board as it is on its own machine, whenever nothing else
+    /// is to be said.
+    pub fn set_home_standing(&mut self, standing: Option<String>) {
+        let standing = standing.map(|line| terminal_text(&line));
+        if let Some(right) = self.right_seat.as_deref_mut() {
+            right.chrome.home_standing.clone_from(&standing);
+        }
+        if self.chrome.home_standing != standing {
+            self.chrome.home_standing = standing;
+            self.request_repaint();
+        }
     }
 
     pub fn update_notice(&self) -> Option<&str> {

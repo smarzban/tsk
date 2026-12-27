@@ -90,6 +90,8 @@ pub(crate) struct NewTask {
     pub(crate) machine: Option<String>,
     pub(crate) due: Option<String>,
     pub(crate) after: Vec<u64>,
+    /// The tasks it runs after that the device knows no number of, by their ids.
+    pub(crate) after_ids: Vec<Uuid>,
     pub(crate) steps: Vec<String>,
     /// The ids of its steps on the device, one for each. None at all leaves them to Home.
     pub(crate) step_ids: Vec<Uuid>,
@@ -154,6 +156,10 @@ pub(crate) struct EditTask {
     pub(crate) due: Option<Option<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) after: Option<Vec<u64>>,
+    /// Those it runs after that have no number on the device, by their ids. Absent leaves the ones
+    /// there are, unless `after` takes every number away.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) after_ids: Option<Vec<Uuid>>,
     /// Who its open block or review waits on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) on: Option<String>,
@@ -470,9 +476,14 @@ impl Change {
         let (longest, repeats) = match self {
             Self::Add(new) => {
                 let steps = new.steps.len().max(new.step_ids.len());
-                (new.after.len().max(steps), repeats(&new.step_ids))
+                let after = new.after.len() + new.after_ids.len();
+                (after.max(steps), repeats(&new.step_ids))
             }
-            Self::Edit(edit) => (edit.after.as_ref().map_or(0, Vec::len), false),
+            Self::Edit(edit) => {
+                let numbers = edit.after.as_ref().map_or(0, Vec::len);
+                let ids = edit.after_ids.as_ref().map_or(0, Vec::len);
+                (numbers + ids, false)
+            }
             Self::Status(set) => {
                 let words = set.words.as_ref();
                 let longest = words.map_or(0, |words| {

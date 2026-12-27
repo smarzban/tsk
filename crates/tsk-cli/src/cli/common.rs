@@ -6,7 +6,7 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 use crate::cli::parser::TaskAddress;
-use crate::domain::{DomainState, EnvId, EnvironmentWordError, TargetEnv, Task};
+use crate::domain::{DomainState, EnvId, EnvironmentWordError, TargetEnv, Task, TaskName};
 use crate::store::{default_state_dir, TaskStore};
 
 /// Resolve an optional `--state-dir` override to the concrete state directory.
@@ -24,6 +24,9 @@ pub(crate) fn open_store(state_dir: Option<PathBuf>) -> TaskStore {
 pub(crate) fn find_task(state: &DomainState, target: TaskAddress) -> Option<&Task> {
     match target {
         TaskAddress::Id(id) => state.get(id).filter(|task| !task.is_notice()),
+        TaskAddress::Handle(handle) => state
+            .task_by_handle(handle)
+            .filter(|task| !task.is_notice()),
         TaskAddress::Number(number) => state.task_by_number(number).or_else(|| {
             state
                 .tasks()
@@ -32,6 +35,36 @@ pub(crate) fn find_task(state: &DomainState, target: TaskAddress) -> Option<&Tas
                 .map(Arc::as_ref)
         }),
     }
+}
+
+/// The tasks that `--after` names, those with a number and the others by id. The error is the
+/// refusal message.
+pub(crate) fn find_after(
+    state: &DomainState,
+    after: &[TaskAddress],
+) -> Result<(Vec<u64>, Vec<Uuid>), String> {
+    let (mut numbers, mut ids) = (Vec::new(), Vec::new());
+    for address in after {
+        // A number says itself whether it is on the board.
+        if let TaskAddress::Number(number) = address {
+            numbers.push(*number);
+            continue;
+        }
+        let task = find_task(state, *address).filter(|task| !task.soft_deleted);
+        let task = task.ok_or_else(|| format!("{} is not on the board", address.display()))?;
+        match task.number {
+            Some(number) => numbers.push(number),
+            None => ids.push(task.id),
+        }
+    }
+    Ok((numbers, ids))
+}
+
+/// What `task` runs after, by number and then by handle.
+pub(crate) fn after_names(state: &DomainState, task: &Task) -> Vec<TaskName> {
+    let numbered = task.after.iter().copied().map(TaskName::Number);
+    let named = state.named_prerequisites(task).into_iter();
+    numbered.chain(named.map(|(_, name, _)| name)).collect()
 }
 
 /// Look up a task's UUID by CLI address.
@@ -58,7 +91,7 @@ pub(crate) enum MultiTaskLookupError {
 }
 
 /// Resolve every address in `targets` once each in input order, refusing if any task is
-/// missing, unnumbered, or soft-deleted.
+/// missing, not saved yet, or soft-deleted.
 pub(crate) fn find_tasks_unique<'a>(
     state: &'a DomainState,
     targets: &[TaskAddress],
@@ -68,7 +101,7 @@ pub(crate) fn find_tasks_unique<'a>(
         let Some(task) = find_task(state, *target) else {
             return Err(MultiTaskLookupError::Unknown(*target));
         };
-        if task.number.is_none() {
+        if task.name().is_none() {
             return Err(MultiTaskLookupError::Unknown(*target));
         }
         if task.soft_deleted {

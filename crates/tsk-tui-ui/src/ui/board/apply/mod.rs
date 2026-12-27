@@ -345,15 +345,6 @@ const NOTHING_TO_UNDO: &str = "nothing to undo";
 /// The refusal when **chain in order** has fewer than two marked tasks to chain.
 const CHAIN_NEEDS_MARKS: &str = "mark two or more tasks, in order, to chain them";
 
-/// `T202, T205`.
-fn after_list(numbers: &[u64]) -> String {
-    numbers
-        .iter()
-        .map(|number| format!("T{number}"))
-        .collect::<Vec<_>>()
-        .join(", ")
-}
-
 /// What the row says when an Undo is refused because its target moved on.
 ///
 /// The domain's [`DomainError::StaleUndo`] names the task by uuid, which is right for a log

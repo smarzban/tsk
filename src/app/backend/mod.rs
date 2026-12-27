@@ -14,6 +14,8 @@ use crate::worker_hub::WorkerWaker;
 
 /// The board of this machine is its store.
 pub use crate::store::TaskStore as LocalBoardBackend;
+#[cfg(test)]
+pub(in crate::app) use remote::open_over;
 pub use remote::RemoteBoardBackend;
 pub(in crate::app) use remote::{open_elsewhere, BoardElsewhere};
 
@@ -22,8 +24,9 @@ pub(in crate::app) use remote::{open_elsewhere, BoardElsewhere};
 pub enum BoardStamp {
     /// The document on this machine's disk.
     Store(Option<StoreSignature>),
-    /// The copies that came over a link, and whether it is open.
-    Link(u64),
+    /// The copies that came over a link, whether it is open, and what is kept here for while it is
+    /// not.
+    Link(u64, u64),
 }
 
 /// The board a session works on.

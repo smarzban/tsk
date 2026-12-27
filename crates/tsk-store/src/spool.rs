@@ -1,15 +1,18 @@
 //! What a joined device keeps so its agents can work while Home is out of reach: a copy of what it
-//! needs of the board (`mirror.json`), and the changes made on it in order (`outbox.jsonl`).
+//! may see of the board (`mirror.json`), the changes made on it in order (`outbox.jsonl`), and the
+//! names that tasks got here before Home numbered them (`aliases.json`). `refusal.json` is there
+//! while the last word of Home was that it no longer lets this device in.
 //!
-//! Every change is written here before it is sent, so a link that dies while the board answers
-//! loses nothing: the change is sent again, and the board tells it by its number. Numbers only
-//! grow, also across links. Both files belong to the link of `home.json`, which is the id that
-//! Home gave this device, and what an earlier link left counts as gone.
+//! A change made while Home is away is written here first and sent later, the oldest first. Numbers
+//! only grow, also across links. The copy and the changes belong to one [`Link`]: a Home, a
+//! history of its board, and the device this machine is there. A copy of another one is never
+//! shown, and changes for another one are set aside, not sent.
 //!
 //! The board numbers the copies it sends here too ([`number_copy`]).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -18,13 +21,17 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::agents::write_state_file;
+use crate::agents::{write_secret_file, write_state_file};
 use crate::backup::with_lock_file;
-use crate::devices::read_home;
-use crate::domain::EnvId;
+use crate::devices::{read_home, HomeCredentials};
+use crate::domain::{local_handle, EnvId};
 
 pub(crate) const OUTBOX_FILE: &str = "outbox.jsonl";
 pub(crate) const MIRROR_FILE: &str = "mirror.json";
+pub(crate) const ALIASES_FILE: &str = "aliases.json";
+pub(crate) const REFUSAL_FILE: &str = "refusal.json";
+/// Begins the name of an outbox that an earlier link left with changes in it.
+const SET_ASIDE_PREFIX: &str = "outbox-";
 /// Held while these files are read or changed together. Never held while waiting for the board.
 pub(crate) const SPOOL_LOCK_FILE: &str = "spool.lock";
 /// Held by the one process that sends changes, so they reach the board in order.
@@ -38,28 +45,80 @@ pub(crate) fn is_private_state_name(name: &str) -> bool {
     [
         OUTBOX_FILE,
         MIRROR_FILE,
+        ALIASES_FILE,
+        REFUSAL_FILE,
         SPOOL_LOCK_FILE,
         SEND_LOCK_FILE,
         REVISIONS_FILE,
         REVISIONS_LOCK_FILE,
     ]
     .contains(&name)
+        || name.starts_with(SET_ASIDE_PREFIX)
+}
+
+/// What a copy and the changes made on it belong to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Link {
+    pub home_id: EnvId,
+    pub board_generation: Uuid,
+    pub device_id: Uuid,
+}
+
+impl Link {
+    pub fn of(home: &HomeCredentials) -> Self {
+        Self {
+            home_id: home.home_id.clone(),
+            board_generation: home.board_generation,
+            device_id: home.device_id,
+        }
+    }
+
+    /// Whether both are the same history of the same board, on whatever device.
+    fn is_board_of(&self, home_id: &EnvId, generation: Uuid) -> bool {
+        self.home_id == *home_id && self.board_generation == generation
+    }
 }
 
 /// One change waiting in the outbox.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QueuedChange {
     pub seq: u64,
-    pub link: Uuid,
     pub at: SystemTime,
     /// What Home is asked for, as it is sent.
     pub change: Value,
+    /// The tasks it touches, as they are here once it is made.
+    pub tasks: Vec<Value>,
+    #[serde(default)]
+    pub sent: Sending,
+}
+
+/// What became of the tries to send a change that still waits.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Sending {
+    #[default]
+    Never,
+    /// It went, or was about to. Without an answer to that, Home may have it.
+    Asked,
+    /// Home said that it does not have it, and that the task is another one by now. It never takes
+    /// it after that.
+    Refused,
+}
+
+/// A change on its way into the outbox.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewChange {
+    pub change: Value,
+    pub tasks: Vec<Value>,
+    /// What the tasks that it adds are called here.
+    pub names: Vec<(String, Uuid)>,
 }
 
 /// The first line of `outbox.jsonl`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Header {
-    link: Uuid,
+    link: Link,
     /// The last change the board answered.
     delivered: u64,
     /// The last number given to a change.
@@ -75,7 +134,7 @@ pub struct Outbox {
 }
 
 impl Outbox {
-    fn empty(link: Uuid, last: u64) -> Self {
+    fn empty(link: Link, last: u64) -> Self {
         Self {
             header: Header {
                 link,
@@ -101,43 +160,55 @@ impl Outbox {
         self.entries.iter().filter(move |entry| entry.seq > seq)
     }
 
-    fn read(state_dir: &Path, link: Uuid) -> io::Result<Self> {
+    /// The one on the disk, whatever link it is of.
+    fn stored(state_dir: &Path) -> io::Result<Option<Self>> {
         let content = match fs::read_to_string(state_dir.join(OUTBOX_FILE)) {
             Ok(content) => content,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                return Ok(Self::empty(link, 0));
-            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error),
         };
-        let malformed = |error| io::Error::other(format!("{OUTBOX_FILE} is malformed: {error}"));
-        let mut lines = content.lines();
-        let header: Header =
-            serde_json::from_str(lines.next().unwrap_or_default()).map_err(malformed)?;
-        if header.link != link {
-            return Ok(Self::empty(link, header.last));
-        }
+        let malformed = |at| move |error| malformed(OUTBOX_FILE, at, &error);
+        let mut lines = content.lines().zip(1..);
+        let (header, _) = lines.next().unwrap_or_default();
+        let header: Header = serde_json::from_str(header).map_err(malformed(1))?;
         let entries = lines
-            .map(serde_json::from_str)
-            .collect::<Result<_, _>>()
-            .map_err(malformed)?;
-        Ok(Self { header, entries })
+            .map(|(line, at)| serde_json::from_str(line).map_err(malformed(at)))
+            .collect::<Result<_, _>>()?;
+        Ok(Some(Self { header, entries }))
     }
 
+    fn read(state_dir: &Path, link: &Link) -> io::Result<Self> {
+        Ok(match Self::stored(state_dir)? {
+            None => Self::empty(link.clone(), 0),
+            Some(other) if other.header.link != *link => {
+                Self::empty(link.clone(), other.header.last)
+            }
+            Some(own) => own,
+        })
+    }
+
+    /// Take the place of the one on the disk. What an earlier link never got to send is kept
+    /// beside it.
     fn write(&self, state_dir: &Path) -> io::Result<()> {
+        let before = Self::stored(state_dir)?.filter(|old| old.header.link != self.header.link);
+        if let Some(old) = before.filter(|old| old.undelivered().next().is_some()) {
+            let name = format!("{SET_ASIDE_PREFIX}{}.jsonl", old.header.link.device_id);
+            fs::rename(state_dir.join(OUTBOX_FILE), state_dir.join(name))?;
+        }
         let mut content = serde_json::to_string(&self.header)?;
         content.push('\n');
         for entry in &self.entries {
             content.push_str(&serde_json::to_string(entry)?);
             content.push('\n');
         }
-        write_state_file(state_dir, OUTBOX_FILE, &content)
+        write_secret_file(state_dir, OUTBOX_FILE, &content)
     }
 }
 
 /// A copy of the part of the board this machine works with.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Mirror {
-    pub link: Uuid,
+    pub link: Link,
     /// Its place among the copies the board made for this machine, from [`number_copy`].
     #[serde(default)]
     pub revision: u64,
@@ -151,24 +222,161 @@ pub struct Mirror {
 }
 
 impl Mirror {
-    fn read(state_dir: &Path, link: Uuid) -> io::Result<Option<Self>> {
+    /// The one on the disk, whatever link it is of.
+    fn stored(state_dir: &Path) -> io::Result<Option<Self>> {
         let content = match fs::read(state_dir.join(MIRROR_FILE)) {
             Ok(content) => content,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error),
         };
-        let mirror: Self = serde_json::from_slice(&content)
-            .map_err(|error| io::Error::other(format!("{MIRROR_FILE} is malformed: {error}")))?;
-        Ok(Some(mirror).filter(|mirror| mirror.link == link))
+        let mirror = serde_json::from_slice(&content).map(Some);
+        mirror.map_err(|error| malformed(MIRROR_FILE, error.line(), &error))
+    }
+}
+
+/// Only where `file` is broken: serde's own words may quote what is in it.
+fn malformed(file: &str, line: usize, error: &serde_json::Error) -> io::Error {
+    let column = error.column();
+    io::Error::other(format!(
+        "{file} is malformed at line {line}, column {column}"
+    ))
+}
+
+/// A name that a task got here before Home numbered it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Alias {
+    pub id: Uuid,
+    /// What Home called it, once it did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub number: Option<u64>,
+}
+
+/// `aliases.json`: every name that was given here to a task of one history of one board. Someone
+/// may have written it down, so it stays that task's.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Aliases {
+    home_id: EnvId,
+    board_generation: Uuid,
+    names: BTreeMap<String, Alias>,
+}
+
+impl Aliases {
+    fn none(link: &Link) -> Self {
+        Self {
+            home_id: link.home_id.clone(),
+            board_generation: link.board_generation,
+            names: BTreeMap::new(),
+        }
+    }
+
+    /// The names in `outbox`, made anew: of the tasks that wait to be added. None of them is one
+    /// that another task here may have been given, in `mirror` or in the outbox, numbered since or
+    /// not.
+    fn again(link: &Link, outbox: &Outbox, mirror: Option<&Mirror>) -> Self {
+        let id = |task: &Value| Uuid::parse_str(task["id"].as_str()?).ok();
+        let tasks = || outbox.entries.iter().flat_map(|entry| &entry.tasks);
+        let board = mirror.and_then(|mirror| serde_json::from_str::<Value>(&mirror.document).ok());
+        let shown = board.iter().filter_map(|board| board["tasks"].as_array());
+        let known: BTreeSet<Uuid> = tasks().chain(shown.flatten()).filter_map(id).collect();
+        let new = tasks().filter(|task| task["number"].is_null());
+        let new: BTreeSet<Uuid> = new.filter_map(id).collect();
+        let named = |id: &Uuid| {
+            let name = local_handle(*id, known.iter().copied()).to_string();
+            let number = None;
+            (name, Alias { id: *id, number })
+        };
+        Self {
+            names: new.iter().map(named).collect(),
+            ..Self::none(link)
+        }
+    }
+
+    /// The ones on the disk. When they are damaged, those that can still be told, and why: the next
+    /// write takes their place. Nothing that is sent or shown needs more of them.
+    fn read_or_again(
+        state_dir: &Path,
+        link: &Link,
+        outbox: &Outbox,
+        mirror: Option<&Mirror>,
+    ) -> io::Result<(Self, Option<String>)> {
+        match Self::read(state_dir, link) {
+            Ok(aliases) => Ok((aliases, None)),
+            Err(error) if error.kind() == io::ErrorKind::InvalidData => {
+                Ok((Self::again(link, outbox, mirror), Some(error.to_string())))
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    fn read(state_dir: &Path, link: &Link) -> io::Result<Self> {
+        let none = || Self::none(link);
+        let content = match fs::read(state_dir.join(ALIASES_FILE)) {
+            Ok(content) => content,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(none()),
+            Err(error) => return Err(error),
+        };
+        let aliases: Self = serde_json::from_slice(&content).map_err(|error| {
+            let error = malformed(ALIASES_FILE, error.line(), &error);
+            io::Error::new(io::ErrorKind::InvalidData, error.to_string())
+        })?;
+        Ok(
+            match link.is_board_of(&aliases.home_id, aliases.board_generation) {
+                true => aliases,
+                false => none(),
+            },
+        )
+    }
+
+    fn write(&self, state_dir: &Path) -> io::Result<()> {
+        write_secret_file(state_dir, ALIASES_FILE, &serde_json::to_string(self)?)
+    }
+}
+
+/// That Home no longer lets the device of `link` in. While it is the last that was heard of Home,
+/// what is kept here is not shown: it would hide that.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Refusal {
+    link: Link,
+    pub code: String,
+    pub message: String,
+}
+
+impl Refusal {
+    /// The one that was noted for `link`. One that cannot be read still says that there was one.
+    fn read(state_dir: &Path, link: &Link) -> io::Result<Option<Self>> {
+        let content = match fs::read(state_dir.join(REFUSAL_FILE)) {
+            Ok(content) => content,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let refusal = serde_json::from_slice(&content).unwrap_or_else(|_| Self {
+            link: link.clone(),
+            code: "revoked".into(),
+            message: "Home did not let this machine in the last time, and is out of reach now"
+                .into(),
+        });
+        Ok(Some(refusal).filter(|refusal| refusal.link == *link))
     }
 }
 
 /// The changes and the copy, as they were at one moment.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Spool {
-    pub link: Uuid,
+    pub link: Link,
     pub outbox: Outbox,
     pub mirror: Option<Mirror>,
+    /// There is a copy, and it is not of this link.
+    pub mirror_of_another: bool,
+    /// Why the copy that is there cannot be read. The next one takes its place.
+    pub mirror_broken: Option<String>,
+    /// What tasks are called here, by name.
+    pub aliases: BTreeMap<String, Alias>,
+    /// Why some of the names may be missing.
+    pub aliases_broken: Option<String>,
+    pub refusal: Option<Refusal>,
 }
 
 impl Spool {
@@ -176,17 +384,36 @@ impl Spool {
         let Some(link) = link_of(state_dir)? else {
             return Ok(None);
         };
+        let (stored, mirror_broken) = match Mirror::stored(state_dir) {
+            Ok(stored) => (stored, None),
+            Err(error) => (None, Some(error.to_string())),
+        };
+        let kept = stored.is_some();
+        let mirror = stored.filter(|mirror| mirror.link == link);
+        let outbox = Outbox::read(state_dir, &link)?;
+        let (aliases, aliases_broken) =
+            Aliases::read_or_again(state_dir, &link, &outbox, mirror.as_ref())?;
         Ok(Some(Self {
+            outbox,
+            mirror_of_another: kept && mirror.is_none(),
+            mirror_broken,
+            mirror,
+            aliases: aliases.names,
+            aliases_broken,
+            refusal: Refusal::read(state_dir, &link)?,
             link,
-            outbox: Outbox::read(state_dir, link)?,
-            mirror: Mirror::read(state_dir, link)?,
         }))
+    }
+
+    /// The last change from here that the copy shows.
+    pub fn shown(&self) -> u64 {
+        self.mirror.as_ref().map_or(0, |mirror| mirror.applied_seq)
     }
 }
 
 /// The link of the device whose state is in `state_dir`. `None` when it joined no board.
-fn link_of(state_dir: &Path) -> io::Result<Option<Uuid>> {
-    Ok(read_home(state_dir)?.map(|home| home.device_id))
+fn link_of(state_dir: &Path) -> io::Result<Option<Link>> {
+    Ok(read_home(state_dir)?.map(|home| Link::of(&home)))
 }
 
 fn with_spool_lock<T>(state_dir: &Path, body: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
@@ -236,66 +463,171 @@ pub fn read_spool(state_dir: &Path) -> io::Result<Option<Spool>> {
     with_spool_lock(state_dir, || Spool::read(state_dir))
 }
 
-/// Give `change` the next number and keep it, durably, for the link `link`. `None` when that is
-/// no longer the link of this machine.
-pub fn enqueue(state_dir: &Path, link: Uuid, change: Value) -> io::Result<Option<QueuedChange>> {
+/// Names what `state_dir` holds, cheap to read: while it stays the same there is nothing to read
+/// again.
+pub fn spool_stamp(state_dir: &Path) -> u64 {
+    let mut digest = DefaultHasher::new();
+    for name in [OUTBOX_FILE, MIRROR_FILE, ALIASES_FILE, REFUSAL_FILE] {
+        let file = fs::metadata(state_dir.join(name)).ok();
+        let file = file.map(|file| (file.len(), file.modified().ok(), of_disk(&file)));
+        file.hash(&mut digest);
+    }
+    digest.finish()
+}
+
+/// Which file it is: each is written anew, and a clock may be coarse.
+#[cfg(unix)]
+fn of_disk(file: &fs::Metadata) -> u64 {
+    std::os::unix::fs::MetadataExt::ino(file)
+}
+
+#[cfg(not(unix))]
+fn of_disk(_: &fs::Metadata) -> u64 {
+    0
+}
+
+/// Note that Home let the device of `link` in, or that it did not: the code and the words of that
+/// refusal. What waits to be sent stays, as nothing proves who refused.
+pub fn note_entry(state_dir: &Path, link: &Link, refused: Option<(&str, &str)>) -> io::Result<()> {
+    let path = state_dir.join(REFUSAL_FILE);
+    // It is asked for by every command, and nearly never there.
+    if refused.is_none() && !path.try_exists()? {
+        return Ok(());
+    }
     with_spool_lock(state_dir, || {
-        let Some(mut spool) = Spool::read(state_dir)?.filter(|spool| spool.link == link) else {
-            return Ok(None);
+        if link_of(state_dir)?.as_ref() != Some(link) {
+            return Ok(());
+        }
+        let Some((code, message)) = refused else {
+            return match fs::remove_file(&path) {
+                Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+                _ => Ok(()),
+            };
         };
-        // A copy that counts further than the outbox means the outbox was lost: a number the
-        // board has seen would read there as a change it has applied.
-        let shown = spool.mirror.map_or(0, |mirror| mirror.applied_seq);
-        let header = &mut spool.outbox.header;
-        header.last = header.last.max(shown) + 1;
-        let change = QueuedChange {
-            seq: header.last,
-            link,
-            at: SystemTime::now(),
-            change,
+        let refusal = Refusal {
+            link: link.clone(),
+            code: code.into(),
+            message: message.into(),
         };
-        spool.outbox.entries.push(change.clone());
-        spool.outbox.write(state_dir)?;
-        Ok(Some(change))
+        if Refusal::read(state_dir, link)?.as_ref() == Some(&refusal) {
+            return Ok(());
+        }
+        write_secret_file(state_dir, REFUSAL_FILE, &serde_json::to_string(&refusal)?)
     })
 }
 
-/// Note that the board answered `change`. One it `applied` stays, as it is given here, until the
-/// mirror shows it.
-pub fn delivered(state_dir: &Path, change: &QueuedChange, applied: bool) -> io::Result<()> {
+/// Make a change for the link `link` on what is kept here, and keep it with the next number,
+/// durably. No other process reads or changes any of it meanwhile, so two changes are never made
+/// on the same state. `make` gives no change when nothing is different. `None` when `link` is no
+/// longer the link of this machine.
+pub fn enqueue<T, E>(
+    state_dir: &Path,
+    link: &Link,
+    make: impl FnOnce(&Spool) -> Result<(T, Option<NewChange>), E>,
+) -> io::Result<Option<Result<T, E>>> {
     with_spool_lock(state_dir, || {
-        let Some(mut spool) = Spool::read(state_dir)?.filter(|spool| spool.link == change.link)
-        else {
+        let Some(mut spool) = Spool::read(state_dir)?.filter(|spool| spool.link == *link) else {
+            return Ok(None);
+        };
+        let (made, change) = match make(&spool) {
+            Ok((made, Some(change))) => (made, change),
+            Ok((made, None)) => return Ok(Some(Ok(made))),
+            Err(error) => return Ok(Some(Err(error))),
+        };
+        // First: a name without its task does no harm, and a task without its name would be lost
+        // to whoever was told of it.
+        if !change.names.is_empty() {
+            let (outbox, mirror) = (&spool.outbox, spool.mirror.as_ref());
+            let (mut aliases, _) = Aliases::read_or_again(state_dir, link, outbox, mirror)?;
+            let names = change.names.into_iter();
+            aliases
+                .names
+                .extend(names.map(|(name, id)| (name, Alias { id, number: None })));
+            aliases.write(state_dir)?;
+        }
+        // A copy that counts further than the outbox means the outbox was lost: a number the
+        // copy shows would read there as a change that it has.
+        let shown = spool.shown();
+        let header = &mut spool.outbox.header;
+        header.last = header.last.max(shown) + 1;
+        spool.outbox.entries.push(QueuedChange {
+            seq: header.last,
+            at: SystemTime::now(),
+            change: change.change,
+            tasks: change.tasks,
+            sent: Sending::Never,
+        });
+        spool.outbox.write(state_dir)?;
+        Ok(Some(Ok(made)))
+    })
+}
+
+/// Note what became of sending the change `seq` of `link`, or that it is about to be sent.
+pub fn note_sending(state_dir: &Path, link: &Link, seq: u64, sent: Sending) -> io::Result<()> {
+    with_spool_lock(state_dir, || {
+        let Some(mut spool) = Spool::read(state_dir)?.filter(|spool| spool.link == *link) else {
             return Ok(());
         };
-        let outbox = &mut spool.outbox;
-        outbox.header.delivered = outbox.header.delivered.max(change.seq);
-        let shown = spool.mirror.map_or(0, |mirror| mirror.applied_seq);
-        outbox
-            .entries
-            .retain(|entry| entry.seq != change.seq || (applied && entry.seq > shown));
-        for entry in &mut outbox.entries {
-            if entry.seq == change.seq {
-                *entry = change.clone();
+        let mut entries = spool.outbox.entries.iter_mut();
+        if let Some(entry) = entries.find(|entry| entry.seq == seq) {
+            entry.sent = sent;
+        }
+        spool.outbox.write(state_dir)
+    })
+}
+
+/// Note that Home has the change `seq` of `link`, and which numbers it gave out with it. The change
+/// stays until the copy shows it. `rewrite` makes good, in it and in the later ones, what is known
+/// better by now.
+pub fn delivered(
+    state_dir: &Path,
+    link: &Link,
+    seq: u64,
+    numbers: &BTreeMap<Uuid, u64>,
+    rewrite: impl FnOnce(&mut [QueuedChange]),
+) -> io::Result<()> {
+    with_spool_lock(state_dir, || {
+        let Some(mut spool) = Spool::read(state_dir)?.filter(|spool| spool.link == *link) else {
+            return Ok(());
+        };
+        let (outbox, mirror) = (&spool.outbox, spool.mirror.as_ref());
+        let (mut aliases, broken) = Aliases::read_or_again(state_dir, link, outbox, mirror)?;
+        let mut named = broken.is_some();
+        for alias in aliases.names.values_mut() {
+            if let Some(number) = numbers.get(&alias.id).filter(|_| alias.number.is_none()) {
+                alias.number = Some(*number);
+                named = true;
             }
         }
+        if named {
+            aliases.write(state_dir)?;
+        }
+        let shown = spool.shown();
+        let outbox = &mut spool.outbox;
+        outbox.header.delivered = outbox.header.delivered.max(seq);
+        outbox.entries.retain(|entry| entry.seq > shown);
+        let from = outbox.entries.partition_point(|entry| entry.seq < seq);
+        rewrite(&mut outbox.entries[from..]);
         outbox.write(state_dir)
     })
 }
 
-/// Take a newer copy of the board, which answers every change up to the ones it shows. False
-/// when it is from another link.
+/// Take a newer copy of the board. The changes that it shows are done with. False when it is of
+/// another link. One without a number is not taken: nobody can say that it is the newer one.
 pub fn set_mirror(state_dir: &Path, mirror: &Mirror) -> io::Result<bool> {
+    if mirror.revision == 0 {
+        return Err(io::Error::other("the board came without its number"));
+    }
     with_spool_lock(state_dir, || {
-        if link_of(state_dir)? != Some(mirror.link) {
+        if link_of(state_dir)?.as_ref() != Some(&mirror.link) {
             return Ok(false);
         }
         // Two connections of one board may bring their copies in either order. How many changes
         // from here they show says nothing about the board's own.
-        let newer = Mirror::read(state_dir, mirror.link)
+        let newer = Mirror::stored(state_dir)
             .ok()
             .flatten()
-            .is_some_and(|known| known.revision > mirror.revision);
+            .is_some_and(|known| known.link == mirror.link && known.revision > mirror.revision);
         if newer {
             return Ok(true);
         }
@@ -303,8 +635,11 @@ pub fn set_mirror(state_dir: &Path, mirror: &Mirror) -> io::Result<bool> {
             at: Some(SystemTime::now()),
             ..mirror.clone()
         };
-        write_state_file(state_dir, MIRROR_FILE, &serde_json::to_string(&kept)?)?;
-        let mut outbox = Outbox::read(state_dir, mirror.link)?;
+        write_secret_file(state_dir, MIRROR_FILE, &serde_json::to_string(&kept)?)?;
+        let mut outbox = Outbox::read(state_dir, &mirror.link)?;
+        if outbox.entries.is_empty() && outbox.header.last >= mirror.applied_seq {
+            return Ok(true);
+        }
         let header = &mut outbox.header;
         header.delivered = header.delivered.max(mirror.applied_seq);
         header.last = header.last.max(mirror.applied_seq);
@@ -317,227 +652,4 @@ pub fn set_mirror(state_dir: &Path, mirror: &Mirror) -> io::Result<bool> {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::path::PathBuf;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    use super::*;
-    use crate::devices::{write_home, HomeCredentials, HOME_FILE};
-    use crate::domain::EnvId;
-    use serde_json::json;
-
-    struct Dir(PathBuf);
-
-    impl Dir {
-        fn new() -> Self {
-            static SEQ: AtomicUsize = AtomicUsize::new(0);
-            let dir = std::env::temp_dir().join(format!(
-                "tsk-spool-{}-{}",
-                std::process::id(),
-                SEQ.fetch_add(1, Ordering::Relaxed)
-            ));
-            let _ = fs::remove_dir_all(&dir);
-            fs::create_dir_all(&dir).expect("dir");
-            Self(dir)
-        }
-
-        /// Join it to a board, as a new device of it.
-        fn link(&self) -> Uuid {
-            let link = Uuid::new_v4();
-            self.join(link);
-            link
-        }
-
-        fn join(&self, link: Uuid) {
-            let home = json!({
-                "version": HomeCredentials::VERSION,
-                "home_id": "mac-11111111",
-                "board_generation": Uuid::nil(),
-                "device_id": link,
-                "name": "devbox",
-                "urls": [],
-                "ssh": null,
-                "token": "ab".repeat(32),
-            });
-            let home = serde_json::from_value(home).expect("credentials");
-            write_home(&self.0, &home).expect("write");
-        }
-
-        fn add(&self, link: Uuid, text: &str) -> Option<u64> {
-            enqueue(&self.0, link, json!({ "reply": text }))
-                .expect("write")
-                .map(|change| change.seq)
-        }
-
-        fn spool(&self) -> Spool {
-            read_spool(&self.0).expect("read").expect("joined")
-        }
-
-        fn waiting(&self) -> Vec<u64> {
-            let spool = self.spool();
-            spool.outbox.undelivered().map(|entry| entry.seq).collect()
-        }
-
-        /// The changes a reader lays over the mirror.
-        fn unshown(&self) -> Vec<u64> {
-            let spool = self.spool();
-            let shown = spool.mirror.map_or(0, |mirror| mirror.applied_seq);
-            spool.outbox.after(shown).map(|entry| entry.seq).collect()
-        }
-
-        /// Bring the first copy that shows the changes up to `applied_seq`.
-        fn mirror(&self, link: Uuid, applied_seq: u64) -> bool {
-            self.copy(link, applied_seq * 10, applied_seq, "{}")
-        }
-
-        fn copy(&self, link: Uuid, revision: u64, applied_seq: u64, document: &str) -> bool {
-            let mirror = Mirror {
-                link,
-                revision,
-                applied_seq,
-                at: None,
-                document: document.into(),
-            };
-            set_mirror(&self.0, &mirror).expect("write")
-        }
-    }
-
-    impl Drop for Dir {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
-
-    #[test]
-    fn a_change_waits_until_it_is_answered_and_shows_until_the_mirror_has_it() {
-        let dir = Dir::new();
-        assert_eq!(read_spool(&dir.0).expect("read"), None);
-        assert_eq!(read_spool(&dir.0.join("nowhere")).expect("read"), None);
-        assert_eq!(fs::read_dir(&dir.0).expect("dir").count(), 0);
-        let link = dir.link();
-        assert!(dir.mirror(link, 0));
-        for (seq, text) in [(1, "a\nb"), (2, "two"), (3, "three")] {
-            assert_eq!(dir.add(link, text), Some(seq));
-        }
-        assert_eq!(dir.waiting(), [1, 2, 3]);
-        let first = dir.spool().outbox.undelivered().next().cloned();
-        let first = first.expect("an entry");
-        assert_eq!(first.change, json!({ "reply": "a\nb" }));
-
-        // Applied: answered, and still laid over the mirror that does not show it.
-        delivered(&dir.0, &first, true).expect("write");
-        assert_eq!((dir.waiting(), dir.unshown()), (vec![2, 3], vec![1, 2, 3]));
-        // Refused: there is nothing to show.
-        let second = dir.spool().outbox.undelivered().next().cloned();
-        delivered(&dir.0, &second.expect("an entry"), false).expect("write");
-        assert_eq!((dir.waiting(), dir.unshown()), (vec![3], vec![1, 3]));
-        assert!(dir.mirror(link, 2));
-        assert_eq!((dir.waiting(), dir.unshown()), (vec![3], vec![3]));
-        // An older copy that arrives late takes nothing back.
-        let known = dir.spool().mirror;
-        assert_eq!(known.as_ref().map(|mirror| mirror.applied_seq), Some(2));
-        assert!(dir.mirror(link, 1));
-        assert_eq!((dir.unshown(), dir.spool().mirror), (vec![3], known));
-        assert!(dir.mirror(link, 3));
-        assert_eq!((dir.waiting(), dir.unshown()), (vec![], vec![]));
-        assert_eq!(dir.add(link, "four"), Some(4), "an empty outbox counts on");
-    }
-
-    #[test]
-    fn a_later_link_starts_empty_and_never_reuses_a_number() {
-        let dir = Dir::new();
-        let first = dir.link();
-        assert!(dir.mirror(first, 0));
-        dir.add(first, "one");
-        dir.add(first, "two");
-
-        // It has no Home for a moment. Its changes are not lost by that.
-        fs::remove_file(dir.0.join(HOME_FILE)).expect("lose it");
-        assert_eq!(read_spool(&dir.0).expect("read"), None);
-        assert_eq!(dir.add(first, "to nobody"), None);
-        dir.join(first);
-        assert_eq!(dir.waiting(), [1, 2]);
-        assert!(dir.spool().mirror.is_some());
-
-        let second = dir.link();
-        assert!(dir.waiting().is_empty());
-        assert_eq!(dir.spool().mirror, None);
-        assert_eq!(dir.add(first, "late"), None, "the first link is over");
-        assert!(!dir.mirror(first, 9), "and so is its copy");
-        assert_eq!(dir.add(second, "new"), Some(3));
-    }
-
-    /// Both copies show the same changes from here: only the board's own differ.
-    #[test]
-    fn a_copy_of_an_older_board_never_replaces_a_newer_one() {
-        let dir = Dir::new();
-        let link = dir.link();
-        let shown = || dir.spool().mirror.expect("a copy").document;
-        assert!(dir.copy(link, 7, 0, "with a step"));
-        assert!(dir.copy(link, 6, 0, "without it"));
-        assert_eq!(shown(), "with a step");
-        assert!(dir.copy(link, 8, 0, "with another"));
-        assert_eq!(shown(), "with another");
-    }
-
-    /// The board's clock may be anywhere.
-    #[test]
-    fn a_copy_is_as_old_as_this_machine_has_it() {
-        let dir = Dir::new();
-        let before = SystemTime::now();
-        let mirror = Mirror {
-            link: dir.link(),
-            revision: 1,
-            applied_seq: 0,
-            at: Some(before + std::time::Duration::from_secs(3600)),
-            document: "{}".into(),
-        };
-        assert!(set_mirror(&dir.0, &mirror).expect("write"));
-        let at = dir.spool().mirror.expect("a copy").at.expect("a time");
-        assert!((before..=SystemTime::now()).contains(&at), "{at:?}");
-    }
-
-    #[test]
-    fn copies_are_numbered_in_the_order_the_board_was_read() {
-        let dir = Dir::new();
-        let [one, other] = ["box-11111111", "mac-22222222"].map(|id| EnvId::parse(id).expect("id"));
-        let number = |env: &EnvId| {
-            let numbered = number_copy(&dir.0, env, |last| Ok::<_, ()>(Some(last)));
-            numbered.expect("write").expect("read").expect("a copy")
-        };
-        let (first, last) = number(&one);
-        assert_eq!(last, 0);
-        assert_eq!(number(&other).1, 0, "each machine has its own");
-        // Asked for within one millisecond, or with the clock set back.
-        let ahead = first + 1_000_000;
-        let content = format!(r#"{{"{one}":{ahead}}}"#);
-        fs::write(dir.0.join(REVISIONS_FILE), content).expect("write");
-        assert_eq!(number(&one), (ahead + 1, ahead));
-        let none = number_copy(&dir.0, &one, |_| Ok::<Option<()>, ()>(None));
-        assert_eq!(none.expect("read"), Ok(None));
-        assert_eq!(number(&one), (ahead + 2, ahead + 1), "no copy, no number");
-        // Lost, it goes on from the clock, not from nothing.
-        fs::remove_file(dir.0.join(REVISIONS_FILE)).expect("lose it");
-        assert!(number(&one).0 >= first);
-
-        // Nobody reads the board for a copy while another process does.
-        let reading = number_copy(&dir.0, &one, |_| {
-            let lock = fs::File::open(dir.0.join(REVISIONS_LOCK_FILE)).expect("lock");
-            Err::<Option<()>, _>(lock.try_lock().is_err())
-        });
-        assert_eq!(reading.expect("read"), Err(true));
-    }
-
-    #[test]
-    fn a_lost_outbox_never_gives_out_a_number_the_board_has_seen() {
-        let dir = Dir::new();
-        let link = dir.link();
-        assert!(dir.mirror(link, 40));
-        fs::remove_file(dir.0.join(OUTBOX_FILE)).expect("lose it");
-        assert_eq!(dir.add(link, "new"), Some(41));
-        // One that cannot be read refuses, where an empty one would drop what waits in it.
-        fs::write(dir.0.join(OUTBOX_FILE), "{").expect("break it");
-        assert!(enqueue(&dir.0, link, json!("x")).is_err());
-        assert_eq!(fs::read(dir.0.join(OUTBOX_FILE)).expect("kept"), b"{");
-    }
-}
+mod tests;

@@ -6,12 +6,12 @@ use crate::cli::common::{self, MultiTaskLookupError};
 use crate::cli::context::InvocationContext;
 use crate::cli::home::place::Place;
 use crate::cli::parser::TaskAddress;
-use crate::domain::{DomainError, DomainState};
+use crate::domain::{DomainError, DomainState, TaskName};
 
 /// A successful archive/unarchive.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArchiveResult {
-    pub number: u64,
+    pub number: TaskName,
     pub title: String,
     pub archived: bool,
 }
@@ -332,7 +332,7 @@ pub fn run_task(
     context
         .transition(&store, |state: &mut DomainState| {
             let found = common::find_task(state, target)
-                .map(|task| (task.id, task.number, task.title.clone(), task.soft_deleted));
+                .map(|task| (task.id, task.name(), task.title.clone(), task.soft_deleted));
             let (outcome, changed) = match found {
                 None => (
                     Err(ArchiveCliError::UnknownTask(format!(
@@ -431,7 +431,7 @@ pub fn run_tasks(
                     (
                         task.id,
                         ArchiveResult {
-                            number: task.number.expect("find_tasks_unique guarantees a number"),
+                            number: task.name().expect("find_tasks_unique guarantees a name"),
                             title: task.title.clone(),
                             archived: archive,
                         },

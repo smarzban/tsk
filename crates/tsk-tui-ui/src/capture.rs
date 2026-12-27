@@ -8,7 +8,7 @@ use uuid::Uuid;
 use crate::context::InvocationSnapshot;
 use crate::domain::{
     normalize_thread, resolve_assignee, thread_refusal_message, Assignee, DomainError, DomainState,
-    EnvId, EnvironmentWordError, TaskScope,
+    EnvId, EnvironmentWordError, Handle, TaskScope,
 };
 use crate::linked_branches::LinkedBranches;
 use crate::store::{StoreError, TaskStore};
@@ -149,6 +149,8 @@ pub struct QuickAddTokens {
     pub due: Option<String>,
     /// `!w T202`, repeatable: the tasks the new task runs after.
     pub after: Vec<u64>,
+    /// `!w L-a3f2`: those of them that Home has not numbered yet.
+    pub after_ids: Vec<Uuid>,
 }
 
 /// Lift and validate whitespace-delimited `!p`, `!t`, `!a`, `!e`, `!b`, `!d`, and `!w`
@@ -173,6 +175,7 @@ pub fn lift_quick_add_tokens(
     let mut base = None;
     let mut due = None;
     let mut after = Vec::new();
+    let mut after_ids = Vec::new();
     let mut index = 0;
 
     while let Some(word) = words.get(index) {
@@ -255,14 +258,27 @@ pub fn lift_quick_add_tokens(
             }
             // `!w T202`: run after T202 ("wait for"). Unknown or done tasks refuse.
             "!w" => {
-                let number = quick_add_token_argument(&words, index)
-                    .and_then(crate::domain::parse_task_number)
-                    .ok_or_else(|| "!w needs a task number like T12".to_string())?;
-                domain
-                    .check_new_after(&[number])
-                    .map_err(|error| error.to_string())?;
-                if !after.contains(&number) {
-                    after.push(number);
+                let word = quick_add_token_argument(&words, index).unwrap_or_default();
+                if let Some(handle) = Handle::parse(word) {
+                    let task = domain
+                        .task_by_handle(handle)
+                        .ok_or_else(|| format!("no task {handle}"))?;
+                    match task.number {
+                        // Home gave it one since.
+                        Some(number) => lift_after(domain, &mut after, number)?,
+                        None => {
+                            domain
+                                .check_after_ids(None, &[task.id])
+                                .map_err(|error| error.to_string())?;
+                            if !after_ids.contains(&task.id) {
+                                after_ids.push(task.id);
+                            }
+                        }
+                    }
+                } else {
+                    let number = crate::domain::parse_task_number(word)
+                        .ok_or_else(|| "!w needs a task number like T12".to_string())?;
+                    lift_after(domain, &mut after, number)?;
                 }
                 index += 2;
             }
@@ -287,7 +303,18 @@ pub fn lift_quick_add_tokens(
         base,
         due,
         after,
+        after_ids,
     })
+}
+
+fn lift_after(domain: &DomainState, after: &mut Vec<u64>, number: u64) -> Result<(), String> {
+    domain
+        .check_new_after(&[number])
+        .map_err(|error| error.to_string())?;
+    if !after.contains(&number) {
+        after.push(number);
+    }
+    Ok(())
 }
 
 /// The refusal for a `!d` with no day after it.

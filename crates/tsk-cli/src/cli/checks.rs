@@ -7,7 +7,7 @@ use uuid::Uuid;
 use crate::cli::common;
 use crate::cli::context::InvocationContext;
 use crate::cli::parser::TaskAddress;
-use crate::domain::{CheckState, DomainError, DomainState};
+use crate::domain::{CheckState, DomainError, DomainState, TaskName};
 
 /// The `checks` action parsed from argv.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -43,7 +43,7 @@ impl ChecksError {
 /// A check after a successful `set`, whether or not its state changed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChecksResult {
-    pub number: u64,
+    pub number: TaskName,
     pub position: usize,
     pub text: String,
     pub state: CheckState,
@@ -131,7 +131,7 @@ fn apply(
     let (position, text, state) = set.first().cloned().expect("at least one check is set");
     Ok((
         ChecksResult {
-            number: task.number.expect("loaded tasks have a number"),
+            number: task.name().expect("loaded tasks have a name"),
             position,
             text,
             state,

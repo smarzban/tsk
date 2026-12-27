@@ -9,13 +9,13 @@ use crate::cli::common;
 use crate::cli::context::InvocationContext;
 use crate::cli::parser::TaskAddress;
 use crate::dispatch::{self, Delivery, DispatchHost, HostKind, StartRoute};
-use crate::domain::{BlockKey, DomainError, DomainState, Task, OWNER};
+use crate::domain::{BlockKey, DomainError, DomainState, Task, TaskName, OWNER};
 use crate::store::TaskStore;
 
 /// A stored reply.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReplyResult {
-    pub number: u64,
+    pub number: TaskName,
     pub title: String,
     pub by: String,
     /// The reply's index on its record.
@@ -194,7 +194,7 @@ fn store_reply(
     context
         .transition(store, |state: &mut DomainState| {
             let found = common::find_task(state, target)
-                .map(|task| (task.id, task.number, task.title.clone(), task.soft_deleted));
+                .map(|task| (task.id, task.name(), task.title.clone(), task.soft_deleted));
             let id = found.as_ref().map(|found| found.0);
             let (result, changed) = apply(state, found, text, &context.actor);
             let result = result.and_then(|result| {
@@ -210,7 +210,7 @@ fn store_reply(
 
 fn apply(
     state: &mut DomainState,
-    found: Option<(Uuid, Option<u64>, String, bool)>,
+    found: Option<(Uuid, Option<TaskName>, String, bool)>,
     text: &str,
     by: &str,
 ) -> (Result<ReplyResult, ReplyError>, bool) {

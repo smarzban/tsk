@@ -9,6 +9,10 @@ use std::process::Command;
 /// The program looked up on the other machine's `PATH` when no path is set.
 pub const DEFAULT_REMOTE_TSK: &str = "tsk";
 
+/// How long ssh has to connect. As short as over HTTPS, so that a machine that is offline finds out
+/// soon.
+const CONNECT_TIMEOUT: &str = "ConnectTimeout=3";
+
 /// Whether `destination` is one word `ssh` reads as a place to log in: `box`, `sam@box`,
 /// `ssh://sam@box:2222`. An option, a space, and whatever a shell reads (ssh may put the host
 /// name in a `ProxyCommand`) refuse. The reason never quotes the value.
@@ -38,15 +42,15 @@ pub fn check_remote_tsk(tsk: &str) -> Result<(), &'static str> {
     remote_program(tsk).map(drop)
 }
 
-/// `ssh -T -o BatchMode=yes -- <destination> '<tsk> serve --stdio'`: no terminal, and never a
-/// prompt, since its stdin and stdout carry the messages. A board answers its paired devices
+/// `ssh -T -o BatchMode=yes -o ConnectTimeout=3 -- <destination> '<tsk> serve --stdio'`: no
+/// terminal, and never a prompt, since its stdin and stdout carry the messages. A board answers its paired devices
 /// there. Logging in proves nothing to it: [`crate::prove`] comes next, as over HTTPS.
 pub fn ssh_home_command(destination: &str, tsk: Option<&str>) -> Result<Command, &'static str> {
     check_destination(destination)?;
     let program = remote_program(tsk.unwrap_or(DEFAULT_REMOTE_TSK))?;
     let mut command = Command::new("ssh");
     command
-        .args(["-T", "-o", "BatchMode=yes", "--"])
+        .args(["-T", "-o", "BatchMode=yes", "-o", CONNECT_TIMEOUT, "--"])
         .arg(destination)
         .arg(format!("{program} serve --stdio"));
     Ok(command)
@@ -115,6 +119,8 @@ mod tests {
                 "-T",
                 "-o",
                 "BatchMode=yes",
+                "-o",
+                "ConnectTimeout=3",
                 "--",
                 "sam@box",
                 "tsk serve --stdio"

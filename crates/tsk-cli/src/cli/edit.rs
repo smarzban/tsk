@@ -11,7 +11,7 @@ use crate::cli::parser::TaskAddress;
 use crate::dispatch::exec::BaseChecks;
 use crate::domain::{
     block_text, Assignee, BlockField, BlockKind, BlockOn, DomainError, DomainState, EnvId,
-    TaskScope,
+    TaskName, TaskScope,
 };
 use uuid::Uuid;
 
@@ -33,7 +33,7 @@ pub struct EditFields {
     /// `None` leaves it unchanged, `Some(None)` clears it. A day is `YYYY-MM-DD`.
     pub due: Option<Option<String>>,
     /// `None` leaves it unchanged; `Some` replaces the list (empty clears it).
-    pub after: Option<Vec<u64>>,
+    pub after: Option<Vec<TaskAddress>>,
     /// Who the open block or review waits on, as typed; `None` leaves it.
     pub on: Option<String>,
 }
@@ -41,7 +41,7 @@ pub struct EditFields {
 /// A successful edit, including an idempotent repeat.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EditResult {
-    pub number: u64,
+    pub number: TaskName,
     pub title: String,
     /// What `--assignee` resolved to, for the line that names a person.
     pub assignee: Option<Assignee>,
@@ -59,7 +59,7 @@ pub struct EditedTask {
     /// The environment it runs on, by name; `None` is this machine.
     pub env: Option<String>,
     pub due: Option<String>,
-    pub after: Vec<u64>,
+    pub after: Vec<TaskName>,
     /// Who an open block or review waits on, in its wire spelling.
     pub on: Option<String>,
 }
@@ -74,7 +74,7 @@ fn edited_task(state: &DomainState, id: Uuid) -> EditedTask {
             base: task.base.clone(),
             env: common::env_name(state, task),
             due: task.due.clone(),
-            after: task.after.clone(),
+            after: common::after_names(state, task),
             on: task.block.as_ref().map(|block| block.on.wire()),
         })
 }
@@ -197,7 +197,7 @@ pub fn run(
         .transition(&store, |state: &mut DomainState| {
             let found = common::find_task(state, target).map(|task| Found {
                 id: task.id,
-                number: task.number,
+                number: task.name(),
                 title: task.title.clone(),
                 notes: task.notes.clone(),
                 scope: task.scope.clone(),
@@ -207,6 +207,7 @@ pub fn run(
                 env: task.env.clone(),
                 due: task.due.clone(),
                 after: task.after.clone(),
+                after_ids: task.after_ids.clone(),
                 soft_deleted: task.soft_deleted,
             });
             Ok(apply(state, found, &edit, &bases))
@@ -224,14 +225,14 @@ struct Edit {
     base: Option<Option<String>>,
     env: Option<Option<String>>,
     due: Option<Option<String>>,
-    after: Option<Vec<u64>>,
+    after: Option<Vec<TaskAddress>>,
     /// The typed `--on` value and the profiles it is read against.
     on: Option<(String, AgentProfiles)>,
 }
 
 struct Found {
     id: Uuid,
-    number: Option<u64>,
+    number: Option<TaskName>,
     title: String,
     notes: Option<String>,
     scope: TaskScope,
@@ -241,6 +242,7 @@ struct Found {
     env: Option<EnvId>,
     due: Option<String>,
     after: Vec<u64>,
+    after_ids: Vec<Uuid>,
     soft_deleted: bool,
 }
 
@@ -297,12 +299,28 @@ fn apply(
             return (Err(EditError::UnknownBase(error)), false);
         }
     }
-    let next_after = fields.after.clone().unwrap_or_else(|| found.after.clone());
+    let after = fields.after.as_deref();
+    let after = match after
+        .map(|after| Prerequisites::find(state, after))
+        .transpose()
+    {
+        Ok(after) => after,
+        Err(error) => return (Err(error), false),
+    };
     let next_due = fields.due.clone().unwrap_or_else(|| found.due.clone());
     let changed_due = next_due != found.due;
-    let changed_after = next_after != found.after;
-    if changed_after {
-        if let Err(error) = state.check_after(found.id, &next_after) {
+    let after = after.filter(|after| {
+        after.numbers != found.after
+            || after
+                .ids
+                .as_ref()
+                .is_some_and(|ids| *ids != found.after_ids)
+    });
+    if let Some(after) = &after {
+        let checked = state.check_after(found.id, &after.numbers);
+        let ids = after.ids.as_deref().unwrap_or_default();
+        let checked = checked.and_then(|()| state.check_after_ids(Some(found.id), ids));
+        if let Err(error) = checked {
             return (Err(after_error(error)), false);
         }
     }
@@ -329,7 +347,7 @@ fn apply(
         && next_assignee == found.assignee
         && next_base == found.base
         && !changed_env
-        && !changed_after
+        && after.is_none()
         && !changed_due
         && !changed_on
     {
@@ -362,11 +380,12 @@ fn apply(
         Ok(())
     };
     let edited = edited.and_then(|()| {
-        if changed_after {
-            state.edit_after(found.id, &next_after).map(|_| ())
-        } else {
-            Ok(())
-        }
+        let Some(after) = &after else {
+            return Ok(());
+        };
+        let ids = after.ids.as_deref();
+        let edited = state.edit_after_named(found.id, &after.numbers, ids);
+        edited.map(|_| ())
     });
     let edited = edited.and_then(|()| match env {
         Some(env) if changed_env => state.edit_env(found.id, env).map(|_| ()),
@@ -400,9 +419,29 @@ fn apply(
             error @ (DomainError::AfterSelf(_)
             | DomainError::AfterUnknown(_)
             | DomainError::AfterDone(_)
-            | DomainError::AfterLoop { .. }),
+            | DomainError::AfterLoop { .. }
+            | DomainError::AfterIdUnknown(_)
+            | DomainError::AfterIdDone(_)
+            | DomainError::AfterIdLoop { .. }),
         ) => (Err(after_error(error)), false),
         Err(other) => (Err(EditError::Store(other.to_string())), false),
+    }
+}
+
+/// What `--after` names. With numbers alone nothing is said of the prerequisites that have none:
+/// whoever gives numbers may not know of them. Nothing at all takes every one away.
+struct Prerequisites {
+    numbers: Vec<u64>,
+    ids: Option<Vec<Uuid>>,
+}
+
+impl Prerequisites {
+    fn find(state: &DomainState, after: &[TaskAddress]) -> Result<Self, EditError> {
+        let (numbers, ids) = common::find_after(state, after).map_err(EditError::InvalidAfter)?;
+        Ok(Self {
+            numbers,
+            ids: (after.is_empty() || !ids.is_empty()).then_some(ids),
+        })
     }
 }
 
@@ -425,7 +464,7 @@ fn resolve_env(
 fn waiting_on(
     state: &DomainState,
     id: Uuid,
-    number: u64,
+    number: TaskName,
     value: &str,
     profiles: &AgentProfiles,
 ) -> Result<BlockOn, EditError> {
@@ -439,7 +478,7 @@ fn waiting_on(
             let exists = state.tasks().iter().any(|other| {
                 other.number == Some(task) && !other.soft_deleted && !other.is_notice()
             });
-            if task == number || !exists || kind != BlockKind::Blocked {
+            if number == task || !exists || kind != BlockKind::Blocked {
                 return Err(EditError::InvalidBlocker);
             }
             Ok(BlockOn::Task(task))
@@ -456,6 +495,9 @@ fn waiting_on(
 fn after_error(error: DomainError) -> EditError {
     match error {
         DomainError::AfterLoop { .. } => EditError::AfterLoop(error.to_string()),
+        DomainError::AfterIdLoop { id, prerequisite } if id != prerequisite => {
+            EditError::AfterLoop(error.to_string())
+        }
         DomainError::UnknownId(_) => EditError::UnknownTask,
         other => EditError::InvalidAfter(other.to_string()),
     }
@@ -533,12 +575,12 @@ fn apply_many(
             return (Err((EditError::SoftDeletedTask, target)), false);
         }
     };
-    let found: Vec<(Uuid, u64, String, TaskScope, TaskAddress)> = tasks
+    let found: Vec<(Uuid, TaskName, String, TaskScope, TaskAddress)> = tasks
         .into_iter()
         .map(|(task, target)| {
             (
                 task.id,
-                task.number.expect("find_tasks_unique guarantees a number"),
+                task.name().expect("find_tasks_unique guarantees a name"),
                 task.title.clone(),
                 task.scope.clone(),
                 target,
@@ -566,6 +608,14 @@ fn apply_many(
         }
     }
     let ids: Vec<Uuid> = found.iter().map(|(id, ..)| *id).collect();
+    let after = fields.after.as_deref();
+    let after = match after
+        .map(|after| Prerequisites::find(state, after))
+        .transpose()
+    {
+        Ok(after) => after,
+        Err(error) => return (Err((error, targets[0])), false),
+    };
     let applied = state.as_one_undo(|state| {
         let mut changed = false;
         if let Some(assignee) = assignee {
@@ -577,8 +627,8 @@ fn apply_many(
         if let Some(env) = &env {
             changed |= state.set_env_batch(&ids, env.clone())?;
         }
-        if let Some(after) = fields.after.as_ref() {
-            changed |= state.set_after_batch(&ids, after)?;
+        if let Some(after) = &after {
+            changed |= state.set_after_named(&ids, &after.numbers, after.ids.as_deref())?;
         }
         if !on_changes.is_empty() {
             changed |= state.set_on_batch(&on_changes)?;

@@ -10,7 +10,7 @@ use crate::cli::parser::{parse_task_address, TaskAddress};
 use crate::cli::{args, common};
 use crate::domain::{
     normalize_thread, thread_refusal_message, DomainState, EnvId, EnvironmentWordError,
-    HumanStatus, TargetEnv, TaskScope,
+    HumanStatus, TargetEnv, TaskName, TaskScope,
 };
 use crate::queue::{arrange_rows, GroupBy, SortBy, ThreadFilter};
 use crate::scope::{ArchivedProjects, PathIdentityCache, ProjectNames};
@@ -236,7 +236,8 @@ pub enum ListError {
 #[derive(Debug, Serialize)]
 pub(crate) struct ListRow {
     pub(crate) id: Uuid,
-    pub(crate) number: u64,
+    #[serde(flatten)]
+    pub(crate) number: TaskName,
     pub(crate) title: String,
     pub(crate) status: HumanStatus,
     pub(crate) project: Option<String>,
@@ -281,10 +282,29 @@ pub(crate) struct ListRow {
 
 /// One prerequisite of a listed task. A number no live task carries any more reads as done:
 /// nothing waits on it.
-#[derive(Debug, Serialize)]
+#[derive(Debug)]
 pub(crate) struct AfterLink {
-    pub(crate) task: u64,
+    pub(crate) name: TaskName,
     pub(crate) done: bool,
+    /// It was made on a device, and Home has not numbered it yet.
+    pub(crate) pending: bool,
+}
+
+/// `{"task": 12, "done": false}`. One without a number has `null` there and its `handle` beside.
+impl Serialize for AfterLink {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let mut map = serializer.serialize_map(None)?;
+        map.serialize_entry("task", &self.name.number())?;
+        if let TaskName::Local(handle) = self.name {
+            map.serialize_entry("handle", &handle.to_string())?;
+        }
+        map.serialize_entry("done", &self.done)?;
+        if self.pending {
+            map.serialize_entry("pending", &true)?;
+        }
+        map.end()
+    }
 }
 
 /// Complete detail attached only to a direct single-task listing.
@@ -1322,8 +1342,8 @@ pub(crate) fn row_for(
     ListRow {
         id: task.id,
         number: task
-            .number
-            .expect("loaded tasks receive a number before CLI presentation"),
+            .name()
+            .expect("loaded tasks receive a name before CLI presentation"),
         title: task.title.clone(),
         status: task.status,
         project: match &task.scope {
@@ -1344,9 +1364,20 @@ pub(crate) fn row_for(
             .after
             .iter()
             .map(|number| AfterLink {
-                task: *number,
+                name: TaskName::Number(*number),
                 done: !waiting.contains(number),
+                pending: false,
             })
+            .chain(
+                domain
+                    .named_prerequisites(task)
+                    .into_iter()
+                    .map(|(id, name, waits)| AfterLink {
+                        name,
+                        done: !waits,
+                        pending: domain.is_pending(id),
+                    }),
+            )
             .collect(),
         before: task
             .number

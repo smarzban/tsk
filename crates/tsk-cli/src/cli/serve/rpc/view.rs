@@ -120,6 +120,9 @@ fn is_live(task: &Task) -> bool {
 pub(crate) struct BoardView {
     /// Names this state of the board. It says nothing about which of two is newer.
     pub(crate) version: String,
+    /// Its place among the copies that were made for this device: of two, the higher one is newer.
+    /// 0 when Home could not number it, which is older than any other.
+    pub(crate) revision: u64,
     /// Which history of the board it is part of.
     pub(crate) generation: Uuid,
     pub(crate) you: DeviceView,
@@ -261,6 +264,8 @@ impl TaskView {
         let Task {
             id,
             number,
+            // Home has numbers.
+            handle: _,
             notice,
             revision,
             merge_base_revision: _,
@@ -318,6 +323,26 @@ impl TaskView {
             updated_at: *updated_at,
         }
     }
+}
+
+/// `task`, which the device `you` keeps, with no more than Home shows it now. `board` is the last one
+/// that came from there: the role of the device may have been another one when the task was kept.
+pub(in crate::cli) fn as_seen_by(
+    you: &DeviceView,
+    board: &DomainState,
+    mut task: TaskView,
+) -> TaskView {
+    let viewer = Viewer {
+        role: you.role,
+        machine: you.machine.clone(),
+    };
+    task.leave_out_hidden(board, &viewer.sees(board));
+    if let Some(run) = &mut task.dispatch {
+        if !viewer.may_know(run.machine.as_ref()) {
+            run.worktree = None;
+        }
+    }
+    task
 }
 
 /// That an agent was launched, and what it works on. Not how.
@@ -514,6 +539,7 @@ impl UndoView {
 /// What goes with the board from beside its store.
 pub(super) struct Beside<'a> {
     pub(super) version: String,
+    pub(super) revision: u64,
     pub(super) generation: Uuid,
     pub(super) signs: String,
     pub(super) owner: Option<String>,
@@ -529,6 +555,7 @@ pub(super) fn board(state: &DomainState, viewer: &Viewer, beside: Beside<'_>) ->
     let hidden = state.hidden_assignees().iter().filter(|_| is_owner);
     BoardView {
         version: beside.version,
+        revision: beside.revision,
         generation: beside.generation,
         you: DeviceView::of(beside.device),
         signs: beside.signs,

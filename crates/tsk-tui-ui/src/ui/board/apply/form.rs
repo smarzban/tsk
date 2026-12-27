@@ -732,7 +732,10 @@ pub(super) fn apply_form_edit(
                     }
                 };
                 let after = form.after.clone();
-                if let Err(error) = domain.check_new_after(&after) {
+                let after_ids = form.after_ids.clone();
+                let checked = domain.check_new_after(&after);
+                if let Err(error) = checked.and_then(|()| domain.check_after_ids(None, &after_ids))
+                {
                     model.set_message(error.to_string());
                     return Ok(ArmResult::Handled(IntentOutcome::None));
                 }
@@ -753,6 +756,7 @@ pub(super) fn apply_form_edit(
                 ) {
                     Ok(id) => {
                         domain.set_after_on_create(id, &after)?;
+                        domain.set_after_ids_on_create(id, &after_ids)?;
                         for text in &pending_adds {
                             domain.add_step(id, text)?;
                         }
@@ -945,13 +949,17 @@ fn page_save(form: &BoardForm, seen: &Task, now: &Task) -> Result<PageSave, Page
         None
     };
     // The list as the domain keeps it, so the landing check compares like with like.
-    let after = changed(
-        crate::domain::dedupe_after(&form.after),
-        &seen.after,
-        &now.after,
+    let (after, after_ids) = changed(
+        (
+            crate::domain::dedupe_after(&form.after),
+            form.after_ids.clone(),
+        ),
+        &(seen.after.clone(), seen.after_ids.clone()),
+        &(now.after.clone(), now.after_ids.clone()),
         "after",
         &mut conflicts,
-    );
+    )
+    .unzip();
 
     let text_in = |task: &Task, id: Uuid| {
         let step = task.steps.iter().find(|step| step.id == id);
@@ -996,6 +1004,7 @@ fn page_save(form: &BoardForm, seen: &Task, now: &Task) -> Result<PageSave, Page
             base,
             due,
             after,
+            after_ids,
             step_renames,
             step_removals,
             ..TaskEdit::default()
@@ -1154,7 +1163,9 @@ pub(super) fn confirm_edit(
 
     // Refused before anything changes: the draft stays for another choice.
     if let Some(after) = &edit.after {
-        if let Err(error) = domain.check_after(id, after) {
+        let ids = edit.after_ids.as_deref().unwrap_or_default();
+        let checked = domain.check_after(id, after);
+        if let Err(error) = checked.and_then(|()| domain.check_after_ids(Some(id), ids)) {
             model.set_message(error.to_string());
             return Ok(IntentOutcome::None);
         }

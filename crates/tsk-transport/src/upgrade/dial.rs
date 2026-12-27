@@ -1,8 +1,13 @@
 //! The client's side: from a URL to the two directions of an upgraded stream.
+//!
+//! Getting there ([`reach`], [`race`]) has a short time of its own. Nothing is said on a socket
+//! before [`Reached::upgrade`], which has another: a slow answer is not taken for a Home that is
+//! out of reach.
 
+use std::collections::BTreeMap;
 use std::io::{self, Cursor, Read, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
-use std::sync::mpsc::{channel, sync_channel};
+use std::sync::mpsc::{channel, sync_channel, Receiver, Sender};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -20,6 +25,9 @@ const HTTPS_PORT: u16 = 443;
 
 /// How long one address of a name has before the next is tried beside it (RFC 8305).
 const NEXT_ADDRESS: Duration = Duration::from_millis(250);
+
+/// The same for one URL of several.
+const NEXT_URL: Duration = Duration::from_millis(250);
 
 /// Where a board is served: `https://`, a name, and a port when it is not 443.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -114,46 +122,212 @@ impl std::fmt::Display for DialError {
 
 impl std::error::Error for DialError {}
 
-/// Connect to `url` and upgrade, all within `timeout`. Goes straight to the host it names: no
-/// proxy setting is looked at, and no redirect followed.
-pub fn dial(url: &LinkUrl, tls: &Tls, timeout: Duration) -> Result<Streams, DialError> {
+/// A connection to the host of a URL, on which nothing was said yet.
+pub struct Reached {
+    url: LinkUrl,
+    socket: TcpStream,
+}
+
+/// Connect to `url` within `timeout`, finding its addresses included. Goes straight to the host it
+/// names: no proxy setting is looked at.
+pub fn reach(url: &LinkUrl, timeout: Duration) -> Result<Reached, DialError> {
+    reach_until(url, Instant::now() + timeout).map_err(|error| failed(error, timeout))
+}
+
+fn reach_until(url: &LinkUrl, deadline: Instant) -> io::Result<Reached> {
+    let socket = connect(url, deadline)?;
+    Ok(Reached {
+        url: url.clone(),
+        socket,
+    })
+}
+
+/// Connect to every one of `urls` within `timeout`, all of them together. They start in their
+/// order, a moment apart, or as soon as one before them failed.
+pub fn race(urls: &[LinkUrl], timeout: Duration) -> Race<Reached> {
+    race_by(urls, timeout, NEXT_URL, reach_until)
+}
+
+/// How long each of `count` has before the next starts beside it: `usual`, and never so long that
+/// the last one would start in the second half of `time`.
+fn apart(usual: Duration, time: Duration, count: usize) -> Duration {
+    usual.min(time / (2 * count.max(1) as u32))
+}
+
+/// What the thread that starts the connections of a [`race`] hears.
+enum Event<T> {
+    Came(usize, Result<T, DialError>),
+    /// Whoever wanted one has it.
+    Over,
+}
+
+pub(super) fn race_by<T: Send + 'static>(
+    urls: &[LinkUrl],
+    timeout: Duration,
+    usually_apart: Duration,
+    connect: impl Fn(&LinkUrl, Instant) -> io::Result<T> + Clone + Send + 'static,
+) -> Race<T> {
     let deadline = Instant::now() + timeout;
-    let failed = |error: io::Error| match error.kind() {
+    let apart = apart(usually_apart, timeout, urls.len());
+    let (send, came) = channel();
+    let (tell, events) = channel();
+    let (own, count, reports) = (urls.to_vec(), urls.len(), tell.clone());
+    let start_all = move || {
+        let mut waiting = own.into_iter().enumerate();
+        let mut trying = 0;
+        loop {
+            let next = waiting.next();
+            let until = match &next {
+                Some(_) => deadline.min(Instant::now() + apart),
+                None if trying == 0 => return,
+                None => deadline,
+            };
+            if let Some((at, url)) = next {
+                let (report, connect) = (reports.clone(), connect.clone());
+                let run = move || {
+                    let reached = connect(&url, deadline).map_err(|error| failed(error, timeout));
+                    let _ = report.send(Event::Came(at, reached));
+                };
+                trying += 1;
+                let thread = thread::Builder::new().name("tsk-link-connect".into());
+                if let Err(error) = thread.spawn(run) {
+                    let failed = Err(DialError::Unreachable(error.to_string()));
+                    let _ = reports.send(Event::Came(at, failed));
+                }
+            }
+            loop {
+                match events.recv_timeout(until.saturating_duration_since(Instant::now())) {
+                    Ok(Event::Came(at, reached)) => {
+                        trying -= 1;
+                        let failed = reached.is_err();
+                        if send.send((at, reached)).is_err() {
+                            return;
+                        }
+                        if failed {
+                            break;
+                        }
+                    }
+                    Ok(Event::Over) => return,
+                    Err(_) if Instant::now() >= deadline => return,
+                    Err(_) => break,
+                }
+            }
+        }
+    };
+    let starter = thread::Builder::new().name("tsk-link-race".into());
+    // Without it nothing comes, which reads as nobody there.
+    let _starter = starter.spawn(start_all).ok();
+    Race {
+        came,
+        early: BTreeMap::new(),
+        next: 0,
+        count,
+        deadline,
+        timeout,
+        tell,
+        #[cfg(test)]
+        starter: _starter,
+    }
+}
+
+/// What comes of each URL of a [`race`], in their order: a later one is only told of once every
+/// one before it failed, or the time is up. Whoever drops it has what they wanted: those that did
+/// not start yet never do, and the others are closed.
+pub struct Race<T> {
+    came: Receiver<(usize, Result<T, DialError>)>,
+    /// What came before its turn.
+    early: BTreeMap<usize, Result<T, DialError>>,
+    next: usize,
+    count: usize,
+    deadline: Instant,
+    timeout: Duration,
+    tell: Sender<Event<T>>,
+    #[cfg(test)]
+    starter: Option<thread::JoinHandle<()>>,
+}
+
+impl<T> Iterator for Race<T> {
+    type Item = (usize, Result<T, DialError>);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let at = self.next;
+        if at == self.count {
+            return None;
+        }
+        self.next += 1;
+        loop {
+            if let Some(reached) = self.early.remove(&at) {
+                return Some((at, reached));
+            }
+            let left = self.deadline.saturating_duration_since(Instant::now());
+            match self.came.recv_timeout(left) {
+                Ok((other, reached)) => self.early.insert(other, reached),
+                Err(_) => return Some((at, Err(DialError::TimedOut(self.timeout)))),
+            };
+        }
+    }
+}
+
+impl<T> Drop for Race<T> {
+    fn drop(&mut self) {
+        let _ = self.tell.send(Event::Over);
+    }
+}
+
+#[cfg(test)]
+impl<T> Race<T> {
+    /// Drop it, and wait until nothing more can start.
+    pub(super) fn end(mut self) {
+        let starter = self.starter.take();
+        drop(self);
+        starter.expect("a thread").join().expect("ends");
+    }
+}
+
+fn failed(error: io::Error, timeout: Duration) -> DialError {
+    match error.kind() {
         io::ErrorKind::TimedOut => DialError::TimedOut(timeout),
         // rustls puts its own reason inside.
         io::ErrorKind::InvalidData => DialError::Tls(error.to_string()),
         _ => DialError::Unreachable(error.to_string()),
-    };
-    let socket = connect(url, deadline).map_err(failed)?;
-    socket.set_nodelay(true).map_err(failed)?;
-    let server = ServerName::DnsName(url.host.clone());
-    let mut session = ClientConnection::new(Arc::clone(&tls.0), server)
-        .map_err(|error| DialError::Tls(error.to_string()))?;
-    let mut until = Until {
-        socket: &socket,
-        deadline,
-    };
-    let mut stream = rustls::Stream::new(&mut session, &mut until);
-    let request = format!(
-        "GET {LINK_PATH} HTTP/1.1\r\nHost: {}\r\nConnection: Upgrade\r\nUpgrade: {LINK_PROTOCOL}\r\n\r\n",
-        url.authority()
-    );
-    let sent = stream.write_all(request.as_bytes());
-    sent.and_then(|()| stream.flush()).map_err(failed)?;
-    let (head, rest) = Head::read(&mut stream).map_err(|error| match error {
-        HeadError::Io(error) => failed(error),
-        HeadError::TooLong | HeadError::Malformed => DialError::NotTsk,
-    })?;
-    match status(&head.start).ok_or(DialError::NotTsk)? {
-        101 if head.upgrades_to(LINK_PROTOCOL) => {}
-        101 => return Err(DialError::NotTsk),
-        status @ 300..=399 => return Err(DialError::Redirected(status)),
-        status => return Err(DialError::Refused(status)),
     }
-    until.lift().map_err(failed)?;
-    let mut streams = split(session.into(), socket);
-    streams.reader = Box::new(Cursor::new(rest).chain(streams.reader));
-    Ok(streams)
+}
+
+impl Reached {
+    /// Prove who is there and upgrade, within `timeout`. No redirect is followed.
+    pub fn upgrade(self, tls: &Tls, timeout: Duration) -> Result<Streams, DialError> {
+        let Self { url, socket } = self;
+        let failed = |error| failed(error, timeout);
+        socket.set_nodelay(true).map_err(failed)?;
+        let server = ServerName::DnsName(url.host.clone());
+        let mut session = ClientConnection::new(Arc::clone(&tls.0), server)
+            .map_err(|error| DialError::Tls(error.to_string()))?;
+        let mut until = Until {
+            socket: &socket,
+            deadline: Instant::now() + timeout,
+        };
+        let mut stream = rustls::Stream::new(&mut session, &mut until);
+        let request = format!(
+            "GET {LINK_PATH} HTTP/1.1\r\nHost: {}\r\nConnection: Upgrade\r\nUpgrade: {LINK_PROTOCOL}\r\n\r\n",
+            url.authority()
+        );
+        let sent = stream.write_all(request.as_bytes());
+        sent.and_then(|()| stream.flush()).map_err(failed)?;
+        let (head, rest) = Head::read(&mut stream).map_err(|error| match error {
+            HeadError::Io(error) => failed(error),
+            HeadError::TooLong | HeadError::Malformed => DialError::NotTsk,
+        })?;
+        match status(&head.start).ok_or(DialError::NotTsk)? {
+            101 if head.upgrades_to(LINK_PROTOCOL) => {}
+            101 => return Err(DialError::NotTsk),
+            status @ 300..=399 => return Err(DialError::Redirected(status)),
+            status => return Err(DialError::Refused(status)),
+        }
+        until.lift().map_err(failed)?;
+        let mut streams = split(session.into(), socket);
+        streams.reader = Box::new(Cursor::new(rest).chain(streams.reader));
+        Ok(streams)
+    }
 }
 
 /// The status of an HTTP/1.1 answer.
@@ -184,6 +358,8 @@ pub(super) fn connect_first<T: Send + 'static>(
         left => Ok(left),
     };
     let mut last = io::Error::new(io::ErrorKind::NotFound, "the name has no address");
+    let time = deadline.saturating_duration_since(Instant::now());
+    let apart = apart(NEXT_ADDRESS, time, addresses.len());
     let mut waiting = addresses.into_iter();
     let (send, results) = channel();
     let mut trying = 0;
@@ -199,7 +375,7 @@ pub(super) fn connect_first<T: Send + 'static>(
                         let _ = send.send(connect(&address, left));
                     })?;
                 trying += 1;
-                left.min(NEXT_ADDRESS)
+                left.min(apart)
             }
             None if trying == 0 => return Err(last),
             None => left()?,

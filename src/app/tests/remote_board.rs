@@ -9,7 +9,7 @@ use std::time::{Duration, Instant, SystemTime};
 use serde_json::json;
 
 use super::*;
-use crate::app::backend::{BoardBackend, BoardElsewhere, RemoteBoardBackend};
+use crate::app::backend::{open_over, BoardBackend, BoardElsewhere, RemoteBoardBackend};
 use crate::app::bootstrap::model_elsewhere;
 use crate::app::session::{BoardEvents, BoardSession, SessionEnv, Step};
 use crate::cli::home::link::HomeLink;
@@ -252,7 +252,8 @@ impl Laptop {
     }
 
     fn backend_in(&self, home: &HomeMachine, directory: Option<&Path>) -> RemoteBoardBackend {
-        let link = HomeLink::through(home.way.way(self.own.clone()), "box");
+        let way = home.way.way(self.own.clone());
+        let link = HomeLink::keeping(way, "box", &self.dir, &self.own);
         link.opened_within(WAIT);
         RemoteBoardBackend::new(link, &self.dir, self.own.machine(), directory)
     }
@@ -273,7 +274,7 @@ impl Laptop {
     }
 }
 
-const OFFLINE: &str = "read-only · Home box offline";
+const OFFLINE: &str = "Home box offline";
 
 #[test]
 fn two_open_boards_follow_each_other_and_keep_their_drafts() {
@@ -307,7 +308,7 @@ fn two_open_boards_follow_each_other_and_keep_their_drafts() {
 }
 
 #[test]
-fn a_board_whose_home_goes_away_is_read_only_until_it_is_back() {
+fn a_board_goes_on_while_its_home_is_away_and_sends_it_once_it_is_back() {
     let home = HomeMachine::new(&["the first"]);
     let laptop = Laptop::new(&home);
     let mut here = laptop.open(&home);
@@ -318,16 +319,116 @@ fn a_board_whose_home_goes_away_is_read_only_until_it_is_back() {
     home.way.go_away();
     here.shows(OFFLINE);
     here.press(KeyCode::Enter);
-    here.shows(OFFLINE);
-    assert!(here.screen().contains("a draft"), "{}", here.screen());
+    let made = here.session.domain.tasks().last().expect("a task").clone();
+    let handle = made.name().expect("a name").to_string();
+    assert!(handle.starts_with("L-"), "{handle}");
+    here.shows(&format!("{handle} a draft"));
+    here.shows("1 change to send");
+    // What it has no word for is said, and the rest stays as it is.
+    here.ctrl('u');
+    here.shows("undo needs Home, which cannot be reached");
+    // On a task of Home's too, and on the new one by its name here.
+    here.select(home.task(1).id);
+    here.ctrl('s');
+    here.select(made.id);
+    here.ctrl('s');
+    assert_eq!(here.status(1), HumanStatus::Started);
     assert_eq!(home.titles(), ["the first"]);
+    assert_eq!(home.status(1), HumanStatus::Open);
     laptop.has_no_store();
 
     home.way.come_back();
     here.until("it is live again", |screen| !screen.contains(OFFLINE));
-    here.press(KeyCode::Enter);
+    here.shows("T2 a draft");
     assert_eq!(home.titles(), ["the first", "a draft"]);
+    assert_eq!(home.task(2).id, made.id);
+    let statuses = [1, 2].map(|number| home.status(number));
+    assert_eq!(statuses, [HumanStatus::Started; 2]);
+    assert!(!here.screen().contains(&handle), "{}", here.screen());
     laptop.has_no_store();
+}
+
+/// All that a new task is made of, without a link: what it waits for, its words, its steps.
+#[test]
+fn a_task_without_a_number_is_worked_on_by_its_name() {
+    let home = HomeMachine::new(&["the first"]);
+    let laptop = Laptop::new(&home);
+    let mut here = laptop.open(&home);
+    here.shows("the first");
+    home.way.go_away();
+    here.shows(OFFLINE);
+
+    let add = |here: &mut Seat<RemoteBoardBackend>, line: &str| {
+        here.press(KeyCode::Char('+'));
+        here.write(line);
+        here.press(KeyCode::Enter);
+        let task = here.session.domain.tasks().last().expect("a task").clone();
+        (task.id, task.name().expect("a name").to_string())
+    };
+    let (dig, dug) = add(&mut here, "dig");
+    let (plant, planted) = add(&mut here, &format!("plant !w {dug}"));
+    here.select(dig);
+    here.ctrl('n');
+    here.select(plant);
+    here.ctrl('n');
+    // Why it does not start by itself.
+    here.shows(&format!("after {dug}"));
+    here.press(KeyCode::Enter);
+    here.shows(&format!("after {dug}"));
+    here.ctrl('a');
+    here.write("in rows");
+    here.press(KeyCode::Enter);
+    here.press(KeyCode::Esc);
+    here.press(KeyCode::Esc);
+    let step = |state: &DomainState| {
+        let steps = &state.get(plant).expect("task").steps;
+        steps.iter().map(|it| it.text.clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(step(&here.session.domain), ["in rows"], "{}", here.screen());
+
+    // Another command here adds to it, and that shows.
+    let away = laptop.backend(&home);
+    let mut state = away.latest().expect("kept");
+    let deeper = crate::domain::TaskEdit {
+        title: Some("dig deep".into()),
+        ..Default::default()
+    };
+    state.edit_task(dig, &deeper).expect("edit");
+    away.merge_save(&mut state).expect("kept");
+    drop(away);
+    here.shows("dig deep");
+    assert_eq!(home.titles(), ["the first"]);
+
+    home.way.come_back();
+    here.until("it is live again", |screen| !screen.contains(OFFLINE));
+    here.shows("T3 plant");
+    assert!(!here.screen().contains(&planted), "{}", here.screen());
+    assert_eq!(home.titles(), ["the first", "dig deep", "plant"]);
+    let task = home.task(3);
+    assert_eq!((task.id, &task.after[..]), (plant, &[2][..]));
+    assert_eq!(step(&home.load()), ["in rows"]);
+    laptop.has_no_store();
+}
+
+/// Someone at Home was first. Theirs stays, and the board says what waits and why.
+#[test]
+fn a_change_that_home_does_not_take_is_told_on_the_board() {
+    let home = HomeMachine::new(&["the first"]);
+    let laptop = Laptop::new(&home);
+    let mut here = laptop.open(&home);
+    here.shows("the first");
+    home.way.go_away();
+    here.shows(OFFLINE);
+    here.select(home.task(1).id);
+    here.ctrl('s');
+    home.change(|state| {
+        let id = state.task_by_number(1).expect("T1").id;
+        state.set_status(id, HumanStatus::Ready).expect("ready");
+    });
+    home.way.come_back();
+    here.shows("1 change to send: box says");
+    here.until_status(1, HumanStatus::Ready);
+    assert_eq!(home.status(1), HumanStatus::Ready);
 }
 
 /// Whether the board took the save before the link ended or not, nobody here can tell.
@@ -349,13 +450,15 @@ fn a_save_whose_answer_is_lost_is_tried_again_and_applies_once() {
             std::thread::sleep(Duration::from_millis(50));
             here.press(KeyCode::Char('r'));
         }
+        // Kept here when the link was not back yet, and sent as it is.
+        here.until("it is live again", |screen| !screen.contains(OFFLINE));
+        here.shows("T2 only once");
         assert_eq!(home.titles(), ["the first", "only once"]);
         // The very same task, not another one like it, whether it was sent again or not.
         let id = home.task(2).id.to_string();
         let sent = home.way.changes();
         assert!(sent.iter().all(|change| change.contains(&id)), "{sent:?}");
-        let again = usize::from(cut == Cut::BeforeTheSave);
-        assert_eq!(sent.len(), 1 + again, "{cut:?}");
+        assert!(sent.len() <= 2, "{cut:?}: {sent:?}");
     }
 }
 
@@ -760,26 +863,337 @@ fn a_device_that_is_not_the_owners_takes_nothing_back() {
 
 /// Nothing is shown that nobody can vouch for: this machine keeps no copy.
 #[test]
-fn a_board_does_not_open_while_its_home_is_away() {
+fn a_board_opens_without_its_home_once_it_was_there() {
     let home = HomeMachine::new(&["the first"]);
     let laptop = Laptop::new(&home);
     home.way.go_away();
     let backend = laptop.backend(&home);
     let away = backend.latest().expect_err("away").to_string();
-    assert_eq!(away, OFFLINE);
+    assert!(away.ends_with(OFFLINE), "{away}");
     assert!(backend.present().is_none());
+    drop(backend);
+
+    home.way.come_back();
+    live_again(&laptop.backend(&home));
+    home.way.go_away();
+    let mut here = laptop.open(&home);
+    here.shows("the first");
+    here.shows(OFFLINE);
     laptop.has_no_store();
+}
+
+/// Home is there and says nothing. The board opens with what is kept, and follows Home once that has
+/// answered.
+#[test]
+fn a_board_opens_while_its_home_says_nothing() {
+    let home = HomeMachine::new(&["the first"]);
+    let laptop = Laptop::new(&home);
+    live_again(&laptop.backend(&home));
+    home.way.hold_boards();
+    let link = || {
+        HomeLink::keeping(
+            home.way.way(laptop.own.clone()),
+            "box",
+            &laptop.dir,
+            &laptop.own,
+        )
+    };
+    let open = || {
+        let patience = Duration::from_millis(300);
+        open_over(link(), laptop.own.machine(), laptop.dir.clone(), patience)
+    };
+    let board = open().unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(home.way.held_boards(), 1, "it is asked for");
+    let model = crate::scope::with_projects_elsewhere(true, || model_elsewhere(&board, false));
+    let mut here = Seat::at(board.backend, board.domain, model);
+    let route = BoardDispatchRoute {
+        area: Rect::new(0, 0, 100, 30),
+        target: BoardIntentTarget::Outer,
+    };
+    // It opens in the project that this test runs in.
+    here.intent(route, BoardIntent::SelectNavTab(NavTab::Desk));
+    here.shows("the first");
+    here.shows(OFFLINE);
+    here.select(home.task(1).id);
+    here.ctrl('s');
+    here.shows("1 change to send");
+    assert_eq!(home.status(1), HumanStatus::Open);
+
+    home.way.let_boards_go();
+    here.until("it is live", |screen| !screen.contains(OFFLINE));
+    here.until("it is sent", |_| home.status(1) == HumanStatus::Started);
+    here.until_status(1, HumanStatus::Started);
+    drop(here);
+
+    // With nothing kept there is no board to open.
+    std::fs::remove_file(laptop.dir.join("mirror.json")).expect("a copy");
+    home.way.hold_boards();
+    let refused = open().map(drop).expect_err("no board").to_string();
+    assert!(refused.contains("does not answer"), "{refused}");
+    laptop.has_no_store();
+}
+
+/// A revoked device shows nothing more, and gets nothing back by leaving the network: neither the
+/// board that is open nor one that is opened then.
+#[test]
+fn a_revoked_device_shows_no_board_without_a_network() {
+    let home = HomeMachine::new(&["the first"]);
+    let laptop = Laptop::new(&home);
+    let backend = laptop.backend(&home);
+    live_again(&backend);
+    crate::cli::serve::revoke(&home.dir, "laptop").expect("revoked");
+    let refused = |backend: &RemoteBoardBackend| {
+        let asked = Instant::now();
+        loop {
+            if let Err(why) = backend.latest() {
+                if why.to_string().contains("no longer lets this machine in") {
+                    return;
+                }
+            }
+            assert!(asked.elapsed() < WAIT, "it is still shown");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    refused(&backend);
+    home.way.go_away();
+    let dialled = Instant::now();
+    // Long enough for a try that finds nobody.
+    while dialled.elapsed() < Duration::from_secs(2) {
+        let shown = backend.latest().expect_err("not shown").to_string();
+        assert!(shown.contains("no longer lets this machine in"), "{shown}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    drop(backend);
+
+    let way = home.way.way(laptop.own.clone());
+    let link = HomeLink::keeping(way, "box", &laptop.dir, &laptop.own);
+    let opened = open_over(link, laptop.own.machine(), laptop.dir.clone(), WAIT);
+    let why = opened.map(drop).expect_err("no board").to_string();
+    assert!(why.contains("no longer lets this machine in"), "{why}");
+}
+
+/// Someone gave a worker's task to another machine. What the worker made on it without Home still
+/// waits, and the board shows the task no more, also without Home.
+#[test]
+fn a_task_that_went_to_another_machine_never_comes_back() {
+    let home = HomeMachine::new(&["for the laptop", "it stays"]);
+    let laptop = Laptop::named(&home, "laptop", Role::Worker);
+    let machine = laptop.own.machine();
+    let ids = [1, 2].map(|number| home.task(number).id);
+    let step = home.change(|state| {
+        let named = state.register_environment(&machine, "laptop");
+        named.expect("name");
+        for id in ids {
+            let on = Some(machine.clone());
+            state.set_task_env(id, on).expect("env");
+        }
+        state.add_step(ids[0], "dig").expect("step")
+    });
+    let mut here = laptop.open(&home);
+    here.shows("for the laptop");
+    home.way.go_away();
+    here.shows(OFFLINE);
+    let mut state = here.session.domain.clone();
+    state.toggle_step(ids[0], step).expect("step");
+    here.session.store.merge_save(&mut state).expect("kept");
+    here.shows("1 change to send");
+    assert!(here.session.domain.get(ids[0]).expect("task").steps[0].done);
+
+    home.change(|state| state.set_task_env(ids[0], None).expect("env"));
+    home.way.come_back();
+    here.until("it is gone", |screen| !screen.contains("for the laptop"));
+    here.shows("1 change to send: box says");
+    home.way.go_away();
+    here.shows(OFFLINE);
+    here.shows("it stays");
+    here.shows("1 change to send");
+    assert!(
+        !here.screen().contains("for the laptop"),
+        "{}",
+        here.screen()
+    );
+    assert!(here.session.domain.get(ids[0]).is_none());
+    let mut again = laptop.open(&home);
+    again.shows("it stays");
+    assert!(
+        !again.screen().contains("for the laptop"),
+        "{}",
+        again.screen()
+    );
+}
+
+/// The picker lists the tasks that Home has not numbered, says which are chosen, and takes them
+/// away again: for a task of the board, and for the draft of one.
+#[test]
+fn the_picker_links_tasks_without_a_number() {
+    let home = HomeMachine::new(&["the first"]);
+    let laptop = Laptop::new(&home);
+    let mut here = laptop.open(&home);
+    here.shows("the first");
+    home.way.go_away();
+    here.shows(OFFLINE);
+    let add = |here: &mut Seat<RemoteBoardBackend>, line: &str| {
+        here.press(KeyCode::Char('+'));
+        here.write(line);
+        here.press(KeyCode::Enter);
+        let task = here.session.domain.tasks().last().expect("a task").clone();
+        (task.id, task.name().expect("a name").to_string())
+    };
+    let (dig, dug) = add(&mut here, "dig");
+    let (plant, _) = add(&mut here, "plant");
+    here.select(plant);
+    let links = |here: &Seat<RemoteBoardBackend>, id| {
+        let task = here.session.domain.get(id).expect("task");
+        (task.after.clone(), task.after_ids.clone())
+    };
+    let route = || BoardDispatchRoute {
+        area: Rect::new(0, 0, 100, 30),
+        target: BoardIntentTarget::Outer,
+    };
+    let toggle = |here: &mut Seat<RemoteBoardBackend>, queries: &[&str]| {
+        here.intent(route(), BoardIntent::OpenAfterPicker);
+        for query in queries {
+            for letter in query.chars() {
+                here.intent(route(), BoardIntent::ListPickerQueryInsert(letter));
+            }
+            here.intent(route(), BoardIntent::AfterPickerPin);
+        }
+        let shown = here.screen();
+        here.intent(route(), BoardIntent::ConfirmListPicker);
+        shown
+    };
+    let shown = toggle(&mut here, &[&dug]);
+    assert!(shown.contains(&format!("{dug} dig")), "{shown}");
+    assert_eq!(
+        links(&here, plant),
+        (vec![], vec![dig]),
+        "{}",
+        here.screen()
+    );
+    // By its words as well, and what is there already stays.
+    toggle(&mut here, &["first"]);
+    assert_eq!(links(&here, plant), (vec![1], vec![dig]));
+    // The second of the two that are chosen.
+    here.intent(route(), BoardIntent::OpenAfterPicker);
+    let shown = here.screen();
+    for chosen in ["✓ T1 the first", &format!("✓ {dug} dig")] {
+        assert!(shown.contains(chosen), "{shown}");
+    }
+    for intent in [
+        BoardIntent::ListPickerNext,
+        BoardIntent::AfterPickerPin,
+        BoardIntent::ConfirmListPicker,
+    ] {
+        here.intent(route(), intent);
+    }
+    assert_eq!(links(&here, plant), (vec![1], vec![]), "it is taken away");
+
+    // On the page, as a draft that is saved with the rest.
+    here.ctrl('e');
+    toggle(&mut here, &[&dug]);
+    assert_eq!(links(&here, plant), (vec![1], vec![]), "a draft");
+    here.intent(route(), BoardIntent::ConfirmEdit);
+    assert_eq!(
+        links(&here, plant),
+        (vec![1], vec![dig]),
+        "{}",
+        here.screen()
+    );
+    here.shows(&format!("after T1, {dug}"));
+    here.press(KeyCode::Esc);
+
+    home.way.come_back();
+    here.until("it is live again", |screen| !screen.contains(OFFLINE));
+    here.shows("T3 plant");
+    let mut after = home.task(3).after;
+    after.sort();
+    assert_eq!(after, [1, 2]);
+}
+
+/// The picker was opened without Home, which numbers the task before it is confirmed.
+#[test]
+fn the_picker_takes_away_a_task_that_home_numbered_meanwhile() {
+    let home = HomeMachine::new(&["the first"]);
+    let laptop = Laptop::new(&home);
+    let mut here = laptop.open(&home);
+    here.shows("the first");
+    home.way.go_away();
+    here.shows(OFFLINE);
+    here.press(KeyCode::Char('+'));
+    here.write("dig");
+    here.press(KeyCode::Enter);
+    let dug = here.session.domain.tasks().last().expect("a task").clone();
+    let name = dug.name().expect("a name");
+    here.press(KeyCode::Char('+'));
+    here.write(&format!("plant !w {name}"));
+    here.press(KeyCode::Enter);
+    let plant = here.session.domain.tasks().last().expect("a task").clone();
+    assert_eq!(plant.after_ids, [dug.id], "{}", here.screen());
+    here.select(plant.id);
+    let route = || BoardDispatchRoute {
+        area: Rect::new(0, 0, 100, 30),
+        target: BoardIntentTarget::Outer,
+    };
+    here.intent(route(), BoardIntent::OpenAfterPicker);
+    here.shows(&format!("✓ {name} dig"));
+    here.intent(route(), BoardIntent::AfterPickerPin);
+
+    home.way.come_back();
+    here.until("it is live again", |screen| !screen.contains(OFFLINE));
+    here.shows("T3 plant");
+    assert_eq!(home.task(3).after, [2], "as it was made");
+    let task = here.session.domain.get(plant.id).expect("task");
+    assert_eq!(task.after, [2], "{}", here.screen());
+
+    here.intent(route(), BoardIntent::ConfirmListPicker);
+    here.shows("T3 runs after nothing");
+    let task = home.task(3);
+    assert_eq!((task.after, task.after_ids), (vec![], vec![]));
+}
+
+/// `!w` with a name from here, on a draft that goes on on its own page.
+#[test]
+fn a_name_from_here_survives_expanding_a_quick_add() {
+    let home = HomeMachine::new(&["the first"]);
+    let laptop = Laptop::new(&home);
+    let mut here = laptop.open(&home);
+    here.shows("the first");
+    home.way.go_away();
+    here.shows(OFFLINE);
+    here.press(KeyCode::Char('+'));
+    here.write("dig");
+    here.press(KeyCode::Enter);
+    let dug = here.session.domain.tasks().last().expect("a task").clone();
+    let name = dug.name().expect("a name").to_string();
+    here.press(KeyCode::Char('+'));
+    here.write(&format!("plant !w {name}"));
+    here.press(KeyCode::Tab);
+    here.shows(&format!("after {name}"));
+    here.key(KeyCode::Enter, KeyModifiers::SHIFT);
+    let last = here.session.domain.tasks().last().expect("a task").clone();
+    assert_eq!(last.title, "plant", "{}", here.screen());
+    assert_eq!(
+        (&last.after[..], &last.after_ids[..]),
+        (&[][..], &[dug.id][..])
+    );
 }
 
 fn live_again(backend: &RemoteBoardBackend) -> DomainState {
     let asked = Instant::now();
     loop {
-        if let Ok(state) = backend.latest() {
+        // Without a link there is a board too, the one that is kept here.
+        if let (Some(_), Ok(state)) = (backend.present(), backend.latest()) {
             return state;
         }
         assert!(asked.elapsed() < WAIT, "it never came back");
         std::thread::sleep(Duration::from_millis(5));
     }
+}
+
+/// The board as it is at Home now, over a link.
+fn fresh_again(backend: &RemoteBoardBackend) -> DomainState {
+    live_again(backend);
+    backend.fresh().expect("a live board")
 }
 
 /// Wait until Home is no more as it was `before`: it may still be at a change whose sender is gone.
@@ -973,7 +1387,7 @@ fn a_title_whose_answer_was_lost_never_takes_the_place_of_a_later_one() {
         home.change(|state| state.set_project_title(app, "before").map(drop))
             .expect("title");
         let backend = laptop.backend(&home);
-        let mut state = backend.fresh().expect("a live board");
+        let mut state = fresh_again(&backend);
         assert!(state.set_project_title(app, "ours").expect("title"));
         let before = home.load();
         home.way.cut(cut);
@@ -994,7 +1408,7 @@ fn a_title_whose_answer_was_lost_never_takes_the_place_of_a_later_one() {
         }
         if !taken {
             // Decided on anew, it is another change.
-            let mut state = backend.fresh().expect("a live board");
+            let mut state = fresh_again(&backend);
             assert!(state.set_project_title(app, "ours").expect("title"));
             backend.merge_save(&mut state).expect("a new try");
             assert_eq!(title().as_deref(), Some("ours"));
@@ -1083,7 +1497,7 @@ fn a_hand_back_whose_answer_is_lost_is_there_once() {
     state.reply(first, "mine", OWNER).expect("reply");
     home.change(|state| state.reply(first, "theirs", OWNER).map(drop))
         .expect("reply");
-    backend.fresh().expect("a live board");
+    fresh_again(&backend);
     let refused = backend.merge_save(&mut state).expect_err("overtaken");
     assert!(refused.to_string().contains("changed"), "{refused}");
 }
@@ -1126,7 +1540,7 @@ fn the_same_words_of_someone_else_are_not_ones_own() {
         replies.map(|reply| reply.by.clone()).collect()
     };
     let overtaken = |backend: &RemoteBoardBackend, state: &mut DomainState| {
-        backend.fresh().expect("a live board");
+        fresh_again(backend);
         let refused = backend.merge_save(state).expect_err("not saved");
         assert!(refused.to_string().contains("changed"), "{refused}");
     };
@@ -1266,7 +1680,7 @@ fn an_undo_is_not_made_of_the_same_thing_done_again() {
     let hidden = || home.load().hidden_assignees().contains("sam");
 
     // The undo landed, and only its answer was lost.
-    let mut state = backend.fresh().expect("a live board");
+    let mut state = fresh_again(&backend);
     assert!(state.set_project_title(app, "after").expect("title"));
     backend.merge_save(&mut state).expect("saved");
     let before = home.load();
@@ -1277,7 +1691,7 @@ fn an_undo_is_not_made_of_the_same_thing_done_again() {
     // Another device of the owner's, so that Home notes it in the same way.
     let tablet = Laptop::named(&home, "tablet", Role::Owner);
     let other = tablet.backend(&home);
-    let mut theirs = other.fresh().expect("a live board");
+    let mut theirs = fresh_again(&other);
     assert!(theirs.set_project_title(app, "after").expect("title"));
     other.merge_save(&mut theirs).expect("saved");
     live_again(&backend);
@@ -1288,7 +1702,7 @@ fn an_undo_is_not_made_of_the_same_thing_done_again() {
 
     // It was undone and done again after this device saw it.
     home.change(|state| assert!(state.hide_assignee("sam")));
-    backend.fresh().expect("a live board");
+    fresh_again(&backend);
     let store = home.store();
     home.way.meanwhile(move || {
         let changed = store.locked_transition(|state| {
@@ -1324,7 +1738,7 @@ fn a_title_is_sent_again_only_for_the_board_that_was_looked_at() {
         let laptop = Laptop::new(&home);
         let backend = laptop.backend(&home);
         let title = || home.load().project_title(app).map(str::to_string);
-        let mut state = backend.fresh().expect("a live board");
+        let mut state = fresh_again(&backend);
         assert!(state.set_project_title(app, "ours").expect("title"));
         let before = home.load();
         home.way.cut(cut);

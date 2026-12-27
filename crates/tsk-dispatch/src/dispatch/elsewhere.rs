@@ -4,10 +4,13 @@
 use std::cell::RefCell;
 use std::path::Path;
 
-use crate::domain::{acting_as, DomainState, StoreSignature};
+use uuid::Uuid;
+
+use crate::domain::{acting_as, DomainState, HumanStatus, StoreSignature};
 use crate::store::{StoreError, TaskStore};
 
 use super::released::plan_released;
+use super::route::{route_without_host, KnownRoute, StartRoute};
 use super::seam::{CreatedWorktree, DispatchHost, RootPaneError};
 use super::{HostKind, Released};
 
@@ -87,10 +90,28 @@ pub fn save_releasing_elsewhere<E: From<StoreError>>(
     })
 }
 
+/// Start on `state`, a copy of such a board, what the completions made on it release there in the
+/// name of `actor`, and say which tasks that was, each with the one that released it. As [`save_releasing_elsewhere`] will do it: what
+/// is done to them on the copy later is then done to the task the board has by then.
+pub fn release_on_a_copy(state: &mut DomainState, actor: &str) -> Vec<(Uuid, Uuid)> {
+    let done = state.take_completed();
+    let mut started = Vec::new();
+    for (id, by) in state.released_ids(&done) {
+        let route = state
+            .get(id)
+            .map(|task| route_without_host(state, task, actor, HostKind::Herdr));
+        let launches = matches!(route, Some(KnownRoute::Decided(StartRoute::Dispatch, _)));
+        if !launches && state.set_status(id, HumanStatus::Started).is_ok() {
+            started.push((id, by));
+        }
+    }
+    started
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::{Assignee, HumanStatus, ProvenanceOrigin, TaskScope};
+    use crate::domain::{Assignee, ProvenanceOrigin, TaskScope};
 
     #[test]
     fn a_release_starts_plain_tasks_and_leaves_agent_tasks_ready() {
@@ -135,5 +156,33 @@ mod tests {
         assert_eq!(status(agents), HumanStatus::Ready);
         assert!(super::super::take_launches(&mut done.state).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The copy on a device goes the way that the board itself will.
+    #[test]
+    fn a_release_on_a_copy_starts_plain_tasks_and_leaves_agent_tasks_ready() {
+        let mut state = DomainState::new();
+        let scope = TaskScope::Project {
+            path: "/w/app".into(),
+        };
+        let [first, plain, agents] = ["first", "plain", "agents"].map(|title| {
+            let origin = ProvenanceOrigin::Manual;
+            let made = state.create(title, None, scope.clone(), origin, None);
+            made.expect("create")
+        });
+        state.assign_numbers_for_persistence();
+        for id in [plain, agents] {
+            state.set_status(id, HumanStatus::Ready).expect("ready");
+            state.set_after_on_create(id, &[1]).expect("after");
+        }
+        let agent = Some(Assignee::agent("claude"));
+        state.assign(agents, agent).expect("assign");
+        assert_eq!(release_on_a_copy(&mut state, "laptop"), []);
+
+        state.complete(first).expect("done");
+        assert_eq!(release_on_a_copy(&mut state, "laptop"), [(plain, first)]);
+        let status = |id| state.get(id).expect("task").status;
+        assert_eq!(status(plain), HumanStatus::Started);
+        assert_eq!(status(agents), HumanStatus::Ready);
     }
 }

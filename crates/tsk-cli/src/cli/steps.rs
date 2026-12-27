@@ -8,7 +8,7 @@ use crate::cli::add::has_c0_control;
 use crate::cli::common;
 use crate::cli::context::InvocationContext;
 use crate::cli::parser::TaskAddress;
-use crate::domain::{DomainError, DomainState, Step};
+use crate::domain::{DomainError, DomainState, Step, TaskName};
 use uuid::Uuid;
 
 /// The `steps` action parsed from argv.
@@ -79,7 +79,7 @@ impl StepsError {
 /// A successful steps mutation, with the task's step counts after it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StepsDone {
-    pub number: u64,
+    pub number: TaskName,
     pub action: StepsResult,
     /// The step's checkbox after the action; `None` once it is removed.
     pub done: Option<bool>,
@@ -163,7 +163,7 @@ fn done_after(domain: &DomainState, task_id: Uuid, action: StepsResult) -> Steps
             .map(|step| step.done)
     });
     StepsDone {
-        number: task.number.expect("loaded tasks have a number"),
+        number: task.name().expect("loaded tasks have a name"),
         action,
         done,
         steps_done: task.steps.iter().filter(|step| step.done).count(),

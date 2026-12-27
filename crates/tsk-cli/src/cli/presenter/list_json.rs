@@ -2,7 +2,7 @@
 
 use crate::cli::list::{ListOutput, ListResult};
 use crate::cli::steps::StepLine;
-use crate::domain::HumanStatus;
+use crate::domain::{HumanStatus, TaskName};
 
 /// The keys a filtered `--json` row can carry, for `--fields`.
 pub(super) const ROW_FIELDS: &[&str] = &[
@@ -16,6 +16,7 @@ pub(super) const ROW_FIELDS: &[&str] = &[
     "due",
     "env",
     "group",
+    "handle",
     "id",
     "number",
     "project",
@@ -42,6 +43,7 @@ pub(super) const DIRECT_FIELDS: &[&str] = &[
     "dispatch",
     "due",
     "env",
+    "handle",
     "id",
     "last_closed",
     "notes",
@@ -464,7 +466,8 @@ impl<'a> From<&'a crate::domain::Artifact> for ArtifactJson<'a> {
 #[derive(serde::Serialize)]
 struct DirectRow<'a> {
     id: uuid::Uuid,
-    number: u64,
+    #[serde(flatten)]
+    number: TaskName,
     project: &'a Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     project_title: &'a Option<String>,

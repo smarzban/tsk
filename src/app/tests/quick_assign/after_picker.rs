@@ -1758,6 +1758,229 @@ fn quick_add_w_survives_expanding_and_saves_from_the_page() {
         .all(|task| task.title != "Late"));
 }
 
+/// Two that did not come yet and start alike are told apart, in the picker as on the row.
+#[test]
+fn two_missing_prerequisites_never_share_a_name() {
+    let temp = Temp::new("after-alike", &["builder"]);
+    let (mut domain, mut model, ids) = board(&temp, &["first", "second"]);
+    let alike = [
+        "a3f20000-0000-4000-8000-000000000001",
+        "a3f2c000-0000-4000-8000-000000000001",
+    ];
+    for id in alike {
+        let id = uuid::Uuid::parse_str(id).expect("id");
+        domain.add_after_id(ids[1], id).expect("link");
+    }
+    domain
+        .set_status(ids[1], HumanStatus::Ready)
+        .expect("ready");
+    model.sync_from_domain(&domain);
+    let (screen, _) = board_screen(&model, 80, 24);
+    assert!(screen.contains("after L-a3f20, L-a3f2c"), "{screen}");
+    select(&mut domain, &mut model, ids[1]);
+    apply_intent(&mut domain, &mut model, BoardIntent::OpenAfterPicker, None).expect("open");
+    let labels = picker_labels(&model);
+    assert_eq!(labels, ["✓ L-a3f20 · pending", "✓ L-a3f2c · pending"]);
+}
+
+/// Whether the task is here without a number, or did not even come yet.
+#[test]
+fn a_prerequisite_without_a_number_is_pending_wherever_it_shows() {
+    let temp = Temp::new("after-pending", &["builder"]);
+    let (mut domain, mut model, ids) = board(&temp, &["first", "second"]);
+    let unarrived = uuid::Uuid::parse_str("a3f20000-0000-4000-8000-000000000001").expect("id");
+    domain.leave_numbers_to_home();
+    let origin = crate::domain::ProvenanceOrigin::Manual;
+    let made = domain.create("made here", None, TaskScope::Global, origin, None);
+    let here = made.expect("task");
+    domain.assign_numbers_for_persistence();
+    for id in [unarrived, here] {
+        domain.add_after_id(ids[1], id).expect("link");
+    }
+    let ready = domain.set_status(ids[1], HumanStatus::Ready);
+    ready.expect("ready");
+    let names: Vec<String> = [unarrived, here]
+        .map(|id| {
+            let known = domain.get(id).and_then(|task| task.name());
+            let all = domain.tasks().iter().map(|task| task.id);
+            let name = known.map(|name| name.to_string());
+            name.unwrap_or_else(|| crate::domain::local_handle(id, all).to_string())
+        })
+        .into();
+    let task = domain.get(ids[1]).expect("task");
+    let now = std::time::SystemTime::now();
+    let line = crate::ui::render::status_line(task, domain.tasks(), now);
+    let expected = format!("after {} (pending), {} (pending)", names[0], names[1]);
+    assert_eq!(line, Some(expected.clone()));
+
+    model.sync_from_domain(&domain);
+    let (screen, _) = board_screen(&model, 80, 24);
+    let row = format!("after {}, {}", names[0], names[1]);
+    assert!(screen.contains(&row), "{screen}");
+    select(&mut domain, &mut model, ids[1]);
+    apply_intent(&mut domain, &mut model, BoardIntent::PeekDetail, None).expect("peek");
+    let (screen, _) = board_screen(&model, 80, 24);
+    let peek = format!("after {} · pending, {} · pending", names[0], names[1]);
+    assert!(screen.contains(&peek), "{screen}");
+}
+
+/// Home gives a number to a task while the picker is open that links or unlinks it.
+#[test]
+fn a_task_numbered_under_the_open_picker_is_the_one_that_was_picked() {
+    use crate::ui::capture::CaptureField;
+    let unpin = [BoardIntent::ListPickerNext, BoardIntent::AfterPickerPin];
+    let pin = [
+        BoardIntent::ListPickerQueryInsertText("dig".to_string()),
+        BoardIntent::AfterPickerPin,
+    ];
+    let repin = [&unpin[..], &pin[..]].concat();
+    // Whether the task runs after "dig" already, what is done in the picker, and what is left.
+    let cases = [
+        (true, &unpin[..], &[1][..]),
+        (true, &[], &[1, 4]),
+        (true, &repin, &[1, 4]),
+        (false, &pin, &[1, 4]),
+    ];
+    for (linked, keys, expected) in cases {
+        for on_the_page in [false, true] {
+            let case = format!("linked: {linked}, on the page: {on_the_page}, {keys:?}");
+            let temp = Temp::new("after-numbered", &["builder"]);
+            let (mut domain, mut model, ids) = board(&temp, &["first", "second", "third"]);
+            domain.set_after(ids[1], &[1]).expect("after");
+            domain.leave_numbers_to_home();
+            let scope = domain.get(ids[1]).expect("task").scope.clone();
+            let origin = crate::domain::ProvenanceOrigin::Manual;
+            let made = domain.create("dig", None, scope, origin, None);
+            let dig = made.expect("task");
+            domain.assign_numbers_for_persistence();
+            if linked {
+                domain.add_after_id(ids[1], dig).expect("link");
+            }
+            model.sync_from_domain(&domain);
+            select(&mut domain, &mut model, ids[1]);
+            let mut opened = vec![BoardIntent::OpenAfterPicker];
+            if on_the_page {
+                let page = [
+                    BoardIntent::OpenTaskPage,
+                    BoardIntent::BeginEditTitle,
+                    BoardIntent::FocusFormField(CaptureField::After),
+                ];
+                opened.splice(0..0, page);
+            }
+            for intent in opened.iter().chain(keys) {
+                apply_intent(&mut domain, &mut model, intent.clone(), None).expect("intent");
+            }
+
+            // A copy that is read again gives out numbers, as Home does.
+            let copy = serde_json::to_string(&domain).expect("a copy");
+            domain = serde_json::from_str(&copy).expect("a copy");
+            domain.assign_numbers_for_persistence();
+            assert_eq!(number_of(&domain, dig), 4, "{case}");
+            model.sync_from_domain(&domain);
+
+            let mut closed = vec![BoardIntent::ConfirmListPicker];
+            closed.extend(on_the_page.then_some(BoardIntent::ConfirmEdit));
+            for intent in closed {
+                apply_intent(&mut domain, &mut model, intent, None).expect("intent");
+            }
+            let task = domain.get(ids[1]).expect("task");
+            assert_eq!(task.after, expected, "{case}: {:?}", model.message());
+            assert!(task.after_ids.is_empty(), "{case}: {:?}", task.after_ids);
+        }
+    }
+}
+
+/// The draft of the page names a task by its id, and Home numbers it before the picker opens.
+#[test]
+fn a_draft_link_numbered_since_shows_once_and_is_unpinned() {
+    use crate::ui::capture::CaptureField;
+    let temp = Temp::new("after-draft-numbered", &["builder"]);
+    let (mut domain, mut model, ids) = board(&temp, &["first", "second"]);
+    domain.leave_numbers_to_home();
+    let scope = domain.get(ids[1]).expect("task").scope.clone();
+    let origin = crate::domain::ProvenanceOrigin::Manual;
+    let made = domain.create("dig", None, scope, origin, None);
+    let dig = made.expect("task");
+    domain.assign_numbers_for_persistence();
+    model.sync_from_domain(&domain);
+    select(&mut domain, &mut model, ids[1]);
+    for intent in [
+        BoardIntent::OpenTaskPage,
+        BoardIntent::BeginEditTitle,
+        BoardIntent::FocusFormField(CaptureField::After),
+        BoardIntent::OpenAfterPicker,
+        BoardIntent::ListPickerQueryInsertText("dig".to_string()),
+        BoardIntent::AfterPickerPin,
+        BoardIntent::ConfirmListPicker,
+    ] {
+        apply_intent(&mut domain, &mut model, intent, None).expect("intent");
+    }
+    let copy = serde_json::to_string(&domain).expect("a copy");
+    domain = serde_json::from_str(&copy).expect("a copy");
+    domain.assign_numbers_for_persistence();
+    assert_eq!(number_of(&domain, dig), 3);
+    model.sync_from_domain(&domain);
+
+    for intent in [
+        BoardIntent::OpenAfterPicker,
+        BoardIntent::ListPickerQueryInsertText("dig".to_string()),
+    ] {
+        apply_intent(&mut domain, &mut model, intent, None).expect("intent");
+    }
+    assert_eq!(picker_labels(&model), ["✓ T3 dig"]);
+    for intent in [
+        BoardIntent::AfterPickerPin,
+        BoardIntent::ConfirmListPicker,
+        BoardIntent::ConfirmEdit,
+    ] {
+        apply_intent(&mut domain, &mut model, intent, None).expect("intent");
+    }
+    let task = domain.get(ids[1]).expect("task");
+    assert_eq!((&task.after[..], &task.after_ids[..]), (&[][..], &[][..]));
+}
+
+/// A deleted task that a link names by its id stays named so, and the draft still takes others.
+#[test]
+fn a_deleted_prerequisite_named_by_its_id_does_not_stop_the_picker_of_a_draft() {
+    use crate::ui::capture::CaptureField;
+    let temp = Temp::new("after-deleted-id", &["builder"]);
+    let (mut domain, mut model, ids) = board(&temp, &["first", "second"]);
+    domain.leave_numbers_to_home();
+    let scope = domain.get(ids[1]).expect("task").scope.clone();
+    let origin = crate::domain::ProvenanceOrigin::Manual;
+    let made = domain.create("dig", None, scope, origin, None);
+    let dig = made.expect("task");
+    domain.soft_delete(dig).expect("delete");
+    domain.add_after_id(ids[1], dig).expect("link");
+    let copy = serde_json::to_string(&domain).expect("a copy");
+    domain = serde_json::from_str(&copy).expect("a copy");
+    domain.assign_numbers_for_persistence();
+    assert_eq!(number_of(&domain, dig), 3);
+    model.sync_from_domain(&domain);
+    select(&mut domain, &mut model, ids[1]);
+    for intent in [
+        BoardIntent::OpenTaskPage,
+        BoardIntent::BeginEditTitle,
+        BoardIntent::FocusFormField(CaptureField::After),
+        BoardIntent::OpenAfterPicker,
+        BoardIntent::ListPickerQueryInsertText("first".to_string()),
+        BoardIntent::AfterPickerPin,
+        BoardIntent::ConfirmListPicker,
+    ] {
+        apply_intent(&mut domain, &mut model, intent, None).expect("intent");
+    }
+    let refusal = model.message();
+    assert_eq!(
+        model.input_mode(),
+        BoardInputMode::SelectAfter,
+        "{refusal:?}"
+    );
+    apply_intent(&mut domain, &mut model, BoardIntent::ConfirmEdit, None).expect("intent");
+    let task = domain.get(ids[1]).expect("task");
+    let links = (&task.after[..], &task.after_ids[..]);
+    assert_eq!(links, (&[1][..], &[dig][..]), "{:?}", model.message());
+}
+
 #[test]
 fn a_waiting_row_shows_after_and_its_peek_shows_status_and_before() {
     let temp = Temp::new("after-row", &["builder"]);

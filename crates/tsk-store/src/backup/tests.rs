@@ -1143,6 +1143,23 @@ fn paired_devices_and_credentials_never_leave_the_machine() {
         token: secret(0xa3),
     };
     write_home(&state, &home).expect("write");
+    // Neither does what a device keeps for while its Home is away.
+    let link = crate::spool::Link::of(&home);
+    let mirror = crate::spool::Mirror {
+        link: link.clone(),
+        revision: 1,
+        applied_seq: 0,
+        at: None,
+        document: "kept of the board".into(),
+    };
+    assert!(crate::spool::set_mirror(&state, &mirror).expect("mirror"));
+    let waits = crate::spool::NewChange {
+        change: "made on the train".into(),
+        tasks: Vec::new(),
+        names: vec![("L-a3f2".into(), Uuid::from_u128(7))],
+    };
+    let queued = crate::spool::enqueue(&state, &link, |_| Ok::<_, ()>(((), Some(waits))));
+    assert_eq!(queued.expect("queued"), Some(Ok(())));
 
     run(&state, RunMode::Now, at(1_000)).expect("run");
     let tree = git_in(&remote, &["ls-tree", "-r", "--name-only", "HEAD"]);
@@ -1158,7 +1175,16 @@ fn paired_devices_and_credentials_never_leave_the_machine() {
         assert!(!pushed.contains(&secret.to_hex()));
     }
     assert!(!pushed.contains(&device.id.to_string()));
-    for name in [DEVICES_FILE, HOME_FILE] {
+    for kept in ["kept of the board", "made on the train", "L-a3f2"] {
+        assert!(!pushed.contains(kept), "{kept}");
+    }
+    for name in [
+        DEVICES_FILE,
+        HOME_FILE,
+        "mirror.json",
+        "outbox.jsonl",
+        "aliases.json",
+    ] {
         assert!(state.join(name).exists() && !pushed.contains(name));
     }
 }

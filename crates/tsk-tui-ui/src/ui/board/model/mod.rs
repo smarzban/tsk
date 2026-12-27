@@ -52,11 +52,11 @@ pub use self::cards::{
 };
 pub(super) use self::chrome_state::{PendingDelete, StatusChrome, DELETE_NOTICE_TTL};
 pub(crate) use self::envs::{LaunchAnswer, RUNS_ON};
+pub use self::filter_pickers::{AfterKey, ListPickerKind, ListPickerOption, ListPickerValue};
 pub(super) use self::filter_pickers::{
     AfterPickerTarget, AssigneePickerTarget, BasePickerTarget, EnvPickerTarget, ListPickerState,
     OnPickerTarget, TYPE_A_NAME,
 };
-pub use self::filter_pickers::{ListPickerKind, ListPickerOption, ListPickerValue};
 use self::form::PreviewForm;
 pub(super) use self::form::{BoardForm, TaskEditSave};
 pub(super) use self::gesture::MouseGestureState;

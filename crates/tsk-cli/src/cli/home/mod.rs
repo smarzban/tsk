@@ -1,23 +1,26 @@
 //! A machine that was joined to a Home works on the board there. What it sees comes over a link,
-//! what it changes goes back as typed changes ([`translate`]), and nothing of it is ever written
-//! to a store here.
+//! and what it changes goes back as typed changes ([`translate`]). Nothing of it is ever a store
+//! here: what is kept for while Home is out of reach ([`offline`]) is a copy, and changes to send.
 
 use std::path::Path;
 use std::time::Duration;
 
 use serde_json::{json, Value};
 
-use crate::cli::join::{enter, open, Opened, Route};
+use crate::cli::join::{enter, open, open_with, upgrade, Opened, Route, CONNECT_TIMEOUT};
 use crate::cli::serve::rpc::change::Changes;
 use crate::cli::serve::rpc::view::PresentView;
 use crate::cli::serve::rpc::Changed;
 pub use crate::cli::serve::HomeError;
 use crate::devices::{read_home, HomeCredentials};
 use crate::domain::Present;
-use crate::transport::{connect, CallError, Connection, Handler, Hello, LinkUrl};
+use crate::transport::{
+    connect, race, CallError, ConnectError, Connection, Handler, Hello, LinkUrl,
+};
 
 mod copy;
 pub mod link;
+mod offline;
 pub mod place;
 pub(crate) mod run;
 mod session;
@@ -117,19 +120,43 @@ const UNREACHABLE: &str = "unreachable";
 pub(crate) struct Client(Connection);
 
 impl Client {
-    /// Go to Home by the first way that leads there. `handler` answers what it sends.
+    /// Go to Home by the first way that leads there: its addresses in their order, which have one
+    /// short time to connect between them, and ssh last. `handler` answers what it sends.
+    ///
+    /// Each way proves to be the Home of `credentials`, with the same history of its board, before
+    /// it is told anything.
     pub(crate) fn open(
         credentials: &HomeCredentials,
         handler: impl Handler + Clone,
     ) -> Result<Self, HomeError> {
-        let mut failed = None;
-        for route in routes(credentials) {
-            match Self::by(&route, credentials, handler.clone(), open) {
+        let (urls, unusable) = addresses(credentials);
+        let connected = race(&urls, CONNECT_TIMEOUT).map(|(at, reached)| {
+            let route = Route::Https(urls[at].clone());
+            let opened = open_with(&route, |_, tls| upgrade(reached, tls));
+            (route, opened)
+        });
+        let ssh = credentials.ssh.clone().map(Route::Ssh).into_iter();
+        let ways = connected.chain(ssh.map(|route| {
+            let opened = open(&route);
+            (route, opened)
+        }));
+        Self::by_first(ways, unusable, credentials, handler)
+    }
+
+    /// Go in by the first of `ways` that leads to Home. `failed` is why an earlier one does not.
+    fn by_first(
+        ways: impl Iterator<Item = (Route, Result<Opened, HomeError>)>,
+        mut failed: Option<HomeError>,
+        credentials: &HomeCredentials,
+        handler: impl Handler + Clone,
+    ) -> Result<Self, HomeError> {
+        for (route, opened) in ways {
+            match Self::by(&route, credentials, handler.clone(), |_| opened) {
                 Ok(client) => return Ok(client),
-                // Another way may lead there yet. What Home itself said is told first.
+                // Another way may lead there yet.
                 Err(error) => {
-                    let away = |error: &HomeError| matches!(error, HomeError::Refused { code, .. } if *code == UNREACHABLE);
-                    if failed.as_ref().is_none_or(away) {
+                    let known = failed.as_ref().map(says);
+                    if known.is_none_or(|known| says(&error) > known) {
                         failed = Some(error);
                     }
                 }
@@ -153,7 +180,7 @@ impl Client {
         let hello = Hello::new(credentials.machine(), &[]);
         connect(streams, &hello, Some(&home.id), handler, HELLO_TIMEOUT)
             .map(Self)
-            .map_err(|error| HomeError::refused(UNREACHABLE, error.to_string()))
+            .map_err(|error| not_connected(&error))
     }
 
     pub(crate) fn connection(&self) -> &Connection {
@@ -177,11 +204,6 @@ impl Client {
         }
     }
 
-    pub(crate) fn board(&self, timeout: Duration) -> Result<HomeBoard, Failure> {
-        let answer = self.call("board", json!({}), timeout)?;
-        Ok(copy::read(answer)?)
-    }
-
     pub(crate) fn change(&self, changes: &Changes, timeout: Duration) -> Result<Changed, Failure> {
         let answer = self.call("change", json!(changes), timeout)?;
         // It is saved, whatever this tsk makes of the answer.
@@ -202,10 +224,49 @@ impl Client {
     }
 }
 
-/// The ways to the Home of `credentials`, the first one first.
-fn routes(credentials: &HomeCredentials) -> Vec<Route> {
-    let urls = credentials.urls.iter();
-    let urls = urls.filter_map(|url| LinkUrl::parse(url).ok().map(Route::Https));
-    let ssh = credentials.ssh.clone().map(Route::Ssh);
-    urls.chain(ssh).collect()
+/// How much `error`, the end of one way, says of Home. Of several ways the one that says most is
+/// told, and of these the first.
+fn says(error: &HomeError) -> u8 {
+    match error {
+        // Nobody was there.
+        HomeError::Refused { code, .. } if *code == UNREACHABLE => 0,
+        // Home lets this device in no more, on whatever way. That is noted, and must not be lost
+        // behind a way that leads elsewhere.
+        HomeError::Refused { code, .. } if offline::ENDED.contains(code) => 2,
+        // Something is there, on this way. A Home that said no is not out of reach.
+        _ => 1,
+    }
 }
+
+/// Why there is no link to a Home that let this device in. One that is another machine or speaks
+/// another protocol is there: what is kept here would hide that.
+fn not_connected(error: &ConnectError) -> HomeError {
+    let code = match error {
+        ConnectError::Protocol { .. } => "protocol-mismatch",
+        ConnectError::WrongMachine { .. } => "wrong-home",
+        ConnectError::Closed(_) | ConnectError::NotTsk(_) | ConnectError::TimedOut(_) => {
+            UNREACHABLE
+        }
+    };
+    HomeError::refused(code, error.to_string())
+}
+
+/// The addresses of the Home of `credentials`, the first one first, and what is wrong with one that
+/// is not `https://`. Nothing is ever sent there.
+fn addresses(credentials: &HomeCredentials) -> (Vec<LinkUrl>, Option<HomeError>) {
+    let mut wrong = None;
+    let mut urls = Vec::new();
+    for url in &credentials.urls {
+        match LinkUrl::parse(url) {
+            Ok(url) => urls.push(url),
+            Err(error) => {
+                let why = format!("{}: {error}", crate::text::terminal_text(url));
+                wrong.get_or_insert(HomeError::refused("not-secure", why));
+            }
+        }
+    }
+    (urls, wrong)
+}
+
+#[cfg(test)]
+mod tests;

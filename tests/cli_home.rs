@@ -91,7 +91,7 @@ impl Joined {
         noted.collect()
     }
 
-    /// Nothing of the board is kept on the laptop.
+    /// No store is kept on the laptop, and nothing else but what it needs without its Home.
     fn no_store_here(&self) {
         let state = self.homes.0.state("laptop");
         let files = std::fs::read_dir(state).expect("state");
@@ -104,8 +104,11 @@ impl Joined {
             })
             .filter(|name| !name.ends_with(".lock"))
             .collect();
-        files.sort();
-        assert_eq!(files, ["home.json"]);
+        assert!(files.contains(&"home.json".to_string()), "{files:?}");
+        files.retain(|name| {
+            !["home.json", "mirror.json", "outbox.jsonl", "aliases.json"].contains(&&**name)
+        });
+        assert_eq!(files, [""; 0]);
     }
 }
 
@@ -318,9 +321,9 @@ fn a_worker_changes_only_what_is_its_own() {
     assert_eq!(joined.home().tasks().len(), 3);
 }
 
-/// Nothing is kept for later, and nothing is made up from an older copy.
+/// A machine that never saw the board has nothing to show, and nothing to make a change on.
 #[test]
-fn a_home_out_of_reach_is_said_and_nothing_is_saved() {
+fn a_home_that_was_never_reached_is_said_and_nothing_is_saved() {
     let joined = Joined::new("editor");
     joined.homes.0.reachable(false);
     for args in [
@@ -563,9 +566,9 @@ fn a_command_given_again_succeeds_and_changes_nothing() {
     }
 }
 
-/// The popup keeps what was typed while Home is away, and saves it once.
+/// The popup takes what is typed while Home is away, and Home gets it once.
 #[test]
-fn a_capture_on_a_joined_machine_waits_for_its_home() {
+fn a_capture_on_a_joined_machine_does_not_wait_for_its_home() {
     let joined = Joined::new("editor");
     let titles = || -> Vec<String> {
         let home = joined.home();
@@ -591,19 +594,15 @@ fn a_capture_on_a_joined_machine_waits_for_its_home() {
     joined.homes.0.cut();
     capture.output_until("offline");
     capture.send(save);
-    std::thread::sleep(Duration::from_millis(300));
-    assert!(capture.is_running(), "it stays open");
+    assert!(capture.wait_exit(WAIT).success());
     assert_eq!(titles().len(), 3);
+    let listed = joined.ok(&["list"]);
+    assert!(listed.contains("a long thought"), "{listed}");
     joined.no_store_here();
 
     joined.homes.0.reachable(true);
-    // It looks for Home by itself, and leaves the saving to whoever typed it.
-    capture.output_until("editing…");
-    std::thread::sleep(Duration::from_millis(300));
-    assert!(capture.is_running(), "it stays open");
-    assert_eq!(titles().len(), 3, "nothing is saved by itself");
-    capture.send(save);
-    assert!(capture.wait_exit(WAIT).success());
+    joined.ok(&["list"]);
+    joined.ok(&["list"]);
     assert_eq!(titles().last().map(String::as_str), Some("a long thought"));
     assert_eq!(titles().len(), 4, "once");
     joined.no_store_here();
@@ -865,4 +864,378 @@ fn a_home_that_is_not_at_its_address_is_reached_over_ssh() {
     );
     let listed = said(&listed, &["list"]);
     assert!(listed.contains("first"), "{listed}");
+}
+
+impl Joined {
+    /// [`Self::json`], with what is said beside it.
+    fn told(&self, args: &[&str]) -> (Value, String) {
+        let args = [args, &["--json"]].concat();
+        let output = self.at(&self.worktree, &args);
+        let said = said(&output, &args);
+        let json = serde_json::from_str(&said).expect("one JSON value");
+        (json, text(&output.stderr))
+    }
+
+    /// Add a task while Home is away, and give back what it is called.
+    fn add_offline(&self, args: &[&str]) -> String {
+        let (added, beside) = self.told(&[&["add"], args].concat());
+        assert!(beside.contains("cannot be reached"), "{beside}");
+        assert_eq!(added["number"], Value::Null, "{added}");
+        added["handle"].as_str().expect("a handle").to_string()
+    }
+
+    fn kept(&self, name: &str) -> String {
+        std::fs::read_to_string(self.homes.0.state("laptop").join(name)).expect(name)
+    }
+}
+
+/// An agent's whole piece of work without its Home: new tasks, one after the other, each changed
+/// in every way there is. Home then has all of it, and what the tasks were called here still leads
+/// to them.
+#[test]
+fn work_without_home_gets_there_and_keeps_its_names() {
+    let joined = Joined::new("editor");
+    joined.ok(&["list"]);
+    joined.homes.0.reachable(false);
+
+    let first = joined.add_offline(&["-t", "dig", "--step", "one", "--step", "two"]);
+    let second = joined.add_offline(&["-t", "plant", "--after", &first]);
+    assert!(first.starts_with("L-") && first.len() >= 6, "{first}");
+    assert_ne!(first, second);
+    // Another command reads what the first ones kept.
+    let shown = joined.json(&["list", &second]);
+    let waits = serde_json::json!([
+        {"task": null, "handle": first, "done": false, "pending": true}
+    ]);
+    assert_eq!(shown[0]["after"], waits, "{shown}");
+    assert_eq!(shown[0]["status"], "open", "{shown}");
+    joined.ok(&["edit", &second, "--clear-after"]);
+    let shown = joined.json(&["list", &second]);
+    assert_eq!(shown[0]["after"], serde_json::json!([]), "{shown}");
+    joined.ok(&["edit", &second, "--after", &first]);
+    // Said by name, everywhere that a number is taken.
+    joined.ok(&["edit", &first, "-n", "deep", "--thread", "garden"]);
+    joined.ok(&["status", &first, "started"]);
+    let shown = joined.json(&["list", &first]);
+    let step = shown[0]["steps"][0]["id"].as_str().expect("a step")[..8].to_string();
+    joined.ok(&["steps", &first, "check", &step]);
+    joined.ok(&["steps", &first, "add", "three"]);
+    joined.ok(&[
+        "artifacts",
+        &first,
+        "add",
+        "https://github.com/acme/app/pull/42",
+    ]);
+    joined.ok(&[
+        "status", &first, "review", "--done", "dug", "--check", "look",
+    ]);
+    joined.ok(&["checks", &first, "set", "1", "passed"]);
+    joined.ok(&["reply", &first, "and wide"]);
+    joined.ok(&["status", &second, "ready"]);
+    let listed = joined.ok(&["list"]);
+    assert!(
+        listed.contains(&format!("after {first} (pending)")),
+        "why {second} is not started: {listed}"
+    );
+    // A task of Home's is changed as well, and is there under its number.
+    joined.ok(&["edit", "T1", "-t", "the very first"]);
+    // The last thing the second waited for: it starts here, as it will at Home.
+    joined.ok(&["status", &first, "done"]);
+    let shown = joined.json(&["list", &second]);
+    assert_eq!(shown[0]["status"], "started", "{shown}");
+    joined.ok(&["edit", &second, "-n", "in rows"]);
+    joined.ok(&["archive", &first]);
+    assert_eq!(joined.home().tasks().len(), 2, "Home heard nothing yet");
+
+    joined.homes.0.reachable(true);
+    let (_, beside) = joined.told(&["list"]);
+    assert!(beside.contains(&format!("{first} is T3")), "{beside}");
+    assert!(beside.contains(&format!("{second} is T4")), "{beside}");
+    let [dig, plant] = [3, 4].map(|number| joined.task(number));
+    assert_eq!((&*dig.title, dig.notes.as_deref()), ("dig", Some("deep")));
+    assert_eq!(dig.thread.as_deref(), Some("garden"));
+    assert_eq!((dig.status, dig.archived), (HumanStatus::Done, true));
+    assert_eq!(dig.scope, project(&joined.atlas), "its clone's project");
+    let steps = dig.steps.iter().map(|step| (&*step.text, step.done));
+    let steps: Vec<_> = steps.collect();
+    assert_eq!(steps, [("one", true), ("two", false), ("three", false)]);
+    assert_eq!(dig.artifacts.len(), 1);
+    assert_eq!(dig.past_blocks[0].replies[0].text, "and wide");
+    assert_eq!((plant.after, plant.after_ids), (vec![3], vec![]));
+    assert_eq!(plant.status, HumanStatus::Started);
+    assert_eq!(plant.notes.as_deref(), Some("in rows"));
+    assert_eq!(joined.task(1).title, "the very first");
+
+    // Someone wrote the old name down. With Home and without, it is that task's.
+    joined.ok(&["edit", &second, "-t", "plant it"]);
+    assert_eq!(joined.task(4).title, "plant it");
+    joined.homes.0.reachable(false);
+    let shown = joined.json(&["list", &second]);
+    assert_eq!(shown[0]["number"], 4, "{shown}");
+    assert_eq!(shown[0]["title"], "plant it");
+    joined.no_store_here();
+}
+
+/// What someone changed at Home meanwhile is not written over, and what was made here is not lost.
+#[test]
+fn a_change_that_home_does_not_take_waits_and_is_told() {
+    let joined = Joined::new("editor");
+    joined.ok(&["list"]);
+    joined.homes.0.reachable(false);
+    joined.ok(&["edit", "T1", "-t", "from here"]);
+    let later = joined.add_offline(&["-t", "behind it"]);
+    joined.homes.0.ok(&["edit", "T1", "-t", "from Home"]);
+
+    joined.homes.0.reachable(true);
+    for _ in 0..2 {
+        let (_, beside) = joined.told(&["list"]);
+        assert!(
+            beside.contains("2 changes made here still to be sent"),
+            "{beside}"
+        );
+        assert!(
+            beside.contains("changed on the board meanwhile"),
+            "{beside}"
+        );
+    }
+    assert_eq!(joined.task(1).title, "from Home");
+    assert_eq!(joined.home().tasks().len(), 2);
+    // With Home there, its board is the one that is worked on.
+    joined.ok(&["add", "-t", "with Home"]);
+    assert_eq!(joined.task(3).title, "with Home");
+    joined.homes.0.reachable(false);
+    let shown = joined.json(&["list", "--all"]);
+    let titles = shown.as_array().expect("a list").iter();
+    let titles: Vec<_> = titles.filter_map(|task| task["title"].as_str()).collect();
+    for title in ["from here", "behind it", "with Home"] {
+        assert!(titles.contains(&title), "{later}: {titles:?}");
+    }
+}
+
+/// The addresses are tried, then ssh, and then it is the board that is kept here.
+#[test]
+fn a_laptop_on_a_train_has_its_board() {
+    let joined = Joined::new("editor");
+    joined.ok(&["list"]);
+    let path = joined.homes.0.state("laptop").join("home.json");
+    let mut home: Value = serde_json::from_str(&joined.kept("home.json")).expect("json");
+    // Names that are never given to anyone.
+    home["urls"] = serde_json::json!(["https://one.invalid", "https://two.invalid"]);
+    std::fs::write(&path, home.to_string()).expect("write");
+    joined.homes.0.reachable(false);
+    let made = joined.add_offline(&["-t", "from the train"]);
+    let shown = joined.json(&["list", "--all"]);
+    let titles = shown.as_array().expect("a list").iter();
+    let titles: Vec<_> = titles.filter_map(|task| task["title"].as_str()).collect();
+    assert_eq!(titles.len(), 3, "{titles:?}");
+    assert!(titles.contains(&"from the train"), "{made}: {titles:?}");
+}
+
+/// Its number at Home is not known here, whether the task itself is or not.
+#[test]
+fn what_waits_for_a_task_without_a_number_says_that_it_is_pending() {
+    let joined = Joined::new("editor");
+    let unarrived = uuid::Uuid::parse_str("a3f20000-0000-4000-8000-000000000001").expect("id");
+    joined.homes.0.change("board", |state| {
+        let first = state.task_by_number(1).expect("T1").id;
+        state.add_after_id(first, unarrived).expect("link");
+    });
+    let of = |shown: &Value| shown[0]["after"][0].clone();
+    let expected = |handle: &str| serde_json::json!({"task": null, "handle": handle, "done": false, "pending": true});
+    // At Home, on the device, and on the device without Home.
+    let far = of(&joined.homes.0.json(&["list", "T1"]));
+    let handle = far["handle"].as_str().expect("a handle").to_string();
+    assert!(handle.starts_with("L-a3f2"), "{handle}");
+    assert_eq!(far, expected(&handle));
+    let told = format!("after {handle} (pending)");
+    let listed = joined.homes.0.ok(&["list", "--all"]);
+    assert!(listed.contains(&told), "{listed}");
+    for reachable in [true, false] {
+        if !reachable {
+            joined.homes.0.reachable(false);
+        }
+        assert_eq!(of(&joined.json(&["list", "T1"])), expected(&handle));
+        let listed = joined.ok(&["list", "--all"]);
+        assert!(listed.contains(&told), "{listed}");
+    }
+
+    let first = joined.add_offline(&["-t", "dig"]);
+    let second = joined.add_offline(&["-t", "plant", "--after", &first]);
+    assert_eq!(of(&joined.json(&["list", &second])), expected(&first));
+    let listed = joined.ok(&["list"]);
+    let told = format!("after {first} (pending)");
+    assert!(listed.contains(&told), "{listed}");
+}
+
+/// What is waited for is named as it was here, also once it is done and numbered at Home.
+#[test]
+fn a_done_prerequisite_keeps_its_place_when_another_one_joins_it() {
+    let joined = Joined::new("editor");
+    joined.ok(&["list"]);
+    joined.homes.0.reachable(false);
+    let first = joined.add_offline(&["-t", "dig"]);
+    let second = joined.add_offline(&["-t", "plant", "--after", &first]);
+    joined.ok(&["status", &first, "done"]);
+    joined.ok(&["edit", &second, "--after", &first, "--after", "T1"]);
+    joined.homes.0.reachable(true);
+    let (_, beside) = joined.told(&["list"]);
+    assert!(!beside.contains("still to be sent"), "{beside}");
+    let mut after = joined.task(4).after;
+    after.sort();
+    assert_eq!(after, [1, 3]);
+}
+
+/// Someone gave a worker's task to another machine while the worker was away. What it made on the
+/// task still waits, and the task itself is no longer its to see.
+#[test]
+fn a_worker_sees_no_task_again_that_went_to_another_machine() {
+    let joined = Joined::new("worker");
+    let machine = joined.homes.credentials().machine();
+    let own = joined.homes.0.change("board", |state| {
+        let own = add(state, "for the laptop", project("/HOME/app"));
+        let named = state.register_environment(&machine, "laptop");
+        named.expect("name");
+        state.set_task_env(own, Some(machine)).expect("env");
+        own
+    });
+    joined.ok(&["list", "--all"]);
+    joined.homes.0.reachable(false);
+    joined.ok(&["status", "T3", "review", "--done", "all of it"]);
+    let shown = joined.json(&["list", "--all"]);
+    assert_eq!(shown[0]["status"], "review", "{shown}");
+
+    joined.homes.0.change("board", |state| {
+        state.set_task_env(own, None).expect("env");
+    });
+    joined.homes.0.reachable(true);
+    let (shown, beside) = joined.told(&["list", "--all"]);
+    assert_eq!(shown, serde_json::json!([]), "{shown}");
+    assert!(
+        beside.contains("1 change made here still to be sent"),
+        "{beside}"
+    );
+    joined.homes.0.reachable(false);
+    let (shown, beside) = joined.told(&["list", "--all"]);
+    assert_eq!(shown, serde_json::json!([]), "{shown}");
+    assert!(beside.contains("1 change to be sent"), "{beside}");
+    let output = joined.at(&joined.worktree, &["reply", "T3", "more"]);
+    assert_eq!(output.status.code(), Some(1));
+}
+
+/// The machine at Home's address has another key than the one that `ssh` knows. The kept board would
+/// hide that.
+#[test]
+fn a_changed_host_key_never_opens_the_board_that_is_kept() {
+    let joined = Joined::new("editor");
+    joined.ok(&["list"]);
+    let ssh = joined.homes.0 .0.join("bin/ssh");
+    let changed = "#!/bin/sh\necho '@ WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! @' >&2\n\
+                   echo 'Host key verification failed.' >&2\nexit 255\n";
+    crate::stub::write_stub(&ssh, changed, 0o755);
+    let why = joined.refused(&["list"], "not-secure");
+    assert!(why.contains("Host key verification failed"), "{why}");
+}
+
+/// The rules are Home's here too, and what needs Home says so.
+#[test]
+fn what_cannot_wait_for_home_is_refused_without_it() {
+    let joined = Joined::new("editor");
+    joined.ok(&["list"]);
+    let new = joined.homes.0.repository("laptop", "unheard-of", None);
+    joined.homes.0.reachable(false);
+    for args in [
+        &["project", "title", "atlas", "new"][..],
+        &["project", "archive", "atlas"],
+        &["watch", "--once", "--timeout", "1"],
+    ] {
+        joined.refused(args, "home-unreachable");
+    }
+    let output = joined.at(&new, &["add", "-t", "its first"]);
+    refused(&output, "home-unreachable");
+    for args in [
+        &["edit", "L-beef", "-t", "x"][..],
+        &["edit", "T9", "-t", "x"],
+        &["edit", "T1", "--after", "L-beef"],
+    ] {
+        let output = joined.at(&joined.worktree, args);
+        assert_eq!(output.status.code(), Some(1), "{args:?}");
+    }
+    joined.homes.0.reachable(true);
+    let (_, beside) = joined.told(&["list"]);
+    assert_eq!(beside, "", "nothing waited");
+}
+
+/// Two commands at once make two changes, and Home gets both, once each.
+#[test]
+fn many_at_once_without_home_lose_nothing() {
+    let joined = Joined::new("editor");
+    joined.ok(&["list"]);
+    joined.homes.0.reachable(false);
+    let started: Vec<_> = (0..6)
+        .map(|at| {
+            let mut add = joined
+                .homes
+                .0
+                .ready("laptop", &["add", "-t", &format!("n{at}")]);
+            add.current_dir(&joined.worktree).stdout(Stdio::null());
+            add.stderr(Stdio::null()).spawn().expect("start")
+        })
+        .collect();
+    for mut add in started {
+        assert!(add.wait().expect("end").success());
+    }
+    joined.homes.0.reachable(true);
+    let both: Vec<_> = (0..2)
+        .map(|_| {
+            let mut list = joined.homes.0.ready("laptop", &["list"]);
+            list.current_dir(&joined.worktree).stdout(Stdio::null());
+            list.stderr(Stdio::null()).spawn().expect("start")
+        })
+        .collect();
+    for mut list in both {
+        assert!(list.wait().expect("end").success());
+    }
+    let home = joined.home();
+    let mut titles: Vec<_> = home.tasks().iter().map(|it| it.title.clone()).collect();
+    titles.sort();
+    let new = ["n0", "n1", "n2", "n3", "n4", "n5"];
+    assert_eq!(titles, [&["first"][..], &new, &["on the desk"]].concat());
+}
+
+/// What a worker may not see is not on its disk either, whatever its commands show.
+#[test]
+fn a_worker_keeps_only_its_own_tasks_and_what_they_wait_for() {
+    let joined = Joined::new("worker");
+    let machine = joined.homes.credentials().machine();
+    let secret = "/HOME/secret";
+    joined.homes.0.change("board", |state| {
+        let own = add(state, "for the laptop", project("/HOME/app"));
+        add(state, "what it waits for", project("/HOME/app"));
+        add(state, "a hidden plan", project(secret));
+        state
+            .register_environment(&machine, "laptop")
+            .expect("name");
+        state.set_task_env(own, Some(machine)).expect("env");
+        state.set_after(own, &[4]).expect("after");
+    });
+    joined.ok(&["list", "--all"]);
+    let mirror = joined.kept("mirror.json");
+    for seen in ["for the laptop", "what it waits for"] {
+        assert!(mirror.contains(seen), "{seen}: {mirror}");
+    }
+    for hidden in ["first", "on the desk", "a hidden plan", secret] {
+        assert!(!mirror.contains(hidden), "{hidden}: {mirror}");
+    }
+    // Without Home it is told no more, and may do no more.
+    joined.homes.0.reachable(false);
+    joined.ok(&["status", "T3", "review", "--done", "all of it"]);
+    for args in [&["add", "-t", "mine"][..], &["edit", "T4", "-t", "theirs"]] {
+        let output = joined.at(&joined.worktree, args);
+        assert_eq!(output.status.code(), Some(1), "{args:?}");
+    }
+    let kept = [joined.kept("mirror.json"), joined.kept("outbox.jsonl")].concat();
+    assert!(!kept.contains("a hidden plan"), "{kept}");
+    joined.homes.0.reachable(true);
+    joined.ok(&["list"]);
+    assert_eq!(joined.task(3).status, HumanStatus::Review);
 }
