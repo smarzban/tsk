@@ -401,16 +401,30 @@ fn a_project_added_on_another_machine_shows_before_its_first_task() {
     assert!(board.text(80, 30).contains("fresh"));
 }
 
+/// `t`, then the machine `name` on the tab that is one step back from the first.
+fn look_at(board: &mut Board, key: &str, name: &str) {
+    board.keys(key);
+    board.key(KeyCode::Left, KeyModifiers::NONE);
+    board.keys(name);
+    board.enter();
+}
+
+fn shown(board: &Board) -> Vec<&'static str> {
+    let text = board.text(80, 30);
+    ["local work", "remote work", "far work", "desk work"]
+        .into_iter()
+        .filter(|title| text.contains(title))
+        .collect()
+}
+
 #[test]
-fn the_environments_tab_filters_the_desk_and_a_project_board() {
+fn a_machine_view_shows_the_desk_and_the_projects_checked_out_there() {
     let (mut board, _) = linked();
-    let titles = |board: &Board| -> Vec<&'static str> {
-        let text = board.text(80, 30);
-        ["local work", "remote work", "far work"]
-            .into_iter()
-            .filter(|title| text.contains(title))
-            .collect()
-    };
+    let desk = add(&mut board.domain, "desk work", TaskScope::Global);
+    let started = board.domain.set_status(desk, HumanStatus::Started);
+    started.expect("start");
+    board.model.sync_from_domain(&board.domain);
+    let before = board.domain.clone();
     board.keys("t");
     for width in WIDTHS {
         let text = board.text(width, 30);
@@ -418,52 +432,87 @@ fn the_environments_tab_filters_the_desk_and_a_project_board() {
             assert!(text.contains(tab), "{width}: {text}");
         }
     }
-    // The last tab, one step back from the first.
     board.key(KeyCode::Left, KeyModifiers::NONE);
     let text = board.text(80, 30);
-    for row in ["all 3 ✓", "local 1", "gpu 1", "vps 1"] {
+    for row in ["all 4 ✓", "local 3", "gpu 2", "vps 3"] {
         assert!(text.contains(row), "{row}: {text}");
     }
     board.keys("vps");
     board.enter();
-    assert_eq!(titles(&board), ["remote work"]);
+    assert_eq!(shown(&board), ["local work", "remote work", "desk work"]);
     let text = board.text(80, 30);
     assert!(text.contains("vps ▾"), "the header says it: {text}");
-    assert!(text.contains("remote work app"), "{text}");
-    assert!(!text.contains("app · vps"), "so the row does not: {text}");
+    // Its project has work on two machines, so the rows still say where.
+    assert!(text.contains("remote work app · vps"), "{text}");
+    assert!(!text.contains("local work app ·"), "{text}");
 
-    board.keys("t");
-    board.key(KeyCode::Left, KeyModifiers::NONE);
-    board.keys("local");
-    board.enter();
-    assert_eq!(titles(&board), ["local work"]);
-    // Unlinked: a filter nobody could change any more goes with its tab.
+    // It is the view of the whole board, not of one of its surfaces.
+    let projects = BoardIntent::SelectNavTab(tsk_tui::ui::queue::NavTab::Projects);
+    board.intent(projects.clone());
+    let text = board.text(120, 30);
+    assert!(text.contains("Overview vps ▾"), "{text}");
+    assert!(text.contains("/w/app") && !text.contains("train"), "{text}");
+    look_at(&mut board, "v", "gpu");
+    let text = board.text(120, 30);
+    assert!(text.contains("Overview gpu ▾"), "{text}");
+    assert!(text.contains("train") && !text.contains("/w/app"), "{text}");
+    board.keys("p");
+    let text = board.text(80, 30);
+    assert!(text.contains("train") && !text.contains(" app "), "{text}");
+    board.key(KeyCode::Esc, KeyModifiers::NONE);
+
+    let app = Some(PathBuf::from("/w/app"));
+    board.model.set_selected_project(app);
+    assert_eq!(shown(&board), <[&str; 0]>::default(), "it is not on gpu");
+    assert!(board.text(80, 30).contains("gpu ▾"));
+    look_at(&mut board, "t", "vps");
+    assert_eq!(shown(&board), ["local work", "remote work"]);
+    look_at(&mut board, "t", "all");
+    assert_eq!(shown(&board), ["local work", "remote work"]);
+    assert_eq!(
+        board.domain.tasks(),
+        before.tasks(),
+        "nothing was sent anywhere"
+    );
+
+    // Unlinked: a view nobody could leave any more goes with its tab.
+    look_at(&mut board, "t", "gpu");
     board.domain.unregister_environment(&env("vps-1"));
     board.domain.unregister_environment(&env("gpu-2"));
     board.model.sync_from_domain(&board.domain);
-    assert_eq!(titles(&board).len(), 3);
+    assert_eq!(shown(&board), ["local work", "remote work"]);
+}
 
-    let (mut board, _) = linked();
-    board
-        .model
-        .set_selected_project(Some(PathBuf::from("/w/app")));
-    board.keys("t");
-    board.key(KeyCode::Right, KeyModifiers::NONE);
-    assert!(board.text(80, 30).contains("unassigned 2"));
-    board.key(KeyCode::Right, KeyModifiers::NONE);
-    let text = board.text(80, 30);
-    assert!(text.contains("all 2 ✓") && text.contains("gpu 0"), "{text}");
-    board.key(KeyCode::Right, KeyModifiers::NONE);
-    assert!(board.text(80, 30).contains("Without a thread 2"), "round");
-    board.key(KeyCode::Left, KeyModifiers::NONE);
-    board.keys("vps");
-    board.enter();
-    assert_eq!(titles(&board), ["remote work"]);
-    let text = board.text(80, 30);
-    assert!(
-        text.contains("vps ▾") && text.contains("app · vps"),
-        "{text}"
-    );
+/// What is made while the board is looked at for a machine is sent to none, and neither is what
+/// is changed there.
+#[test]
+fn work_under_a_machine_view_goes_where_it_went_before() {
+    let (mut board, [here, there, _]) = linked();
+    look_at(&mut board, "t", "vps");
+    board.select(here);
+    board.intent(BoardIntent::SetStatus(HumanStatus::Ready));
+    let task = |board: &Board, id| board.domain.get(id).expect("task").clone();
+    assert_eq!(task(&board, here).status, HumanStatus::Ready);
+    assert_eq!(task(&board, here).env, None);
+    look_at(&mut board, "t", "local");
+    assert_eq!(task(&board, there).env, Some(env("vps-1")));
+    for scope in [TaskScope::Global, project("/w/app")] {
+        let snapshot = tsk_tui::context::InvocationSnapshot {
+            default_scope: scope.clone(),
+            this_repo: None,
+            title_prefill: None,
+            provenance: ProvenanceOrigin::Manual,
+        };
+        let open = BoardIntent::OpenCapture;
+        let opened = apply_intent(&mut board.domain, &mut board.model, open, Some(&snapshot));
+        opened.expect("quick add");
+        board.keys("made here");
+        board.enter();
+        let made = board.domain.tasks().last().expect("a task").clone();
+        assert_eq!((made.title.as_str(), &made.scope), ("made here", &scope));
+        assert_eq!(made.env, None);
+        board.model.sync_from_domain(&board.domain);
+    }
 }
 
 /// The links go while the picker is open, or one of them does.
@@ -478,7 +527,7 @@ fn an_open_filter_picker_follows_the_links() {
             }
             board.keys("t");
             board.key(KeyCode::Left, KeyModifiers::NONE);
-            assert!(board.text(80, 30).contains("local 1"));
+            assert!(board.text(80, 30).contains("local 2"));
             board
         };
         // One is left: its row stays under the cursor, and the other one is gone.
@@ -521,7 +570,7 @@ fn an_open_filter_picker_follows_the_links() {
 
 /// `train` is on `gpu`, which owns its key, and on `vps`. Nothing says where its task runs.
 #[test]
-fn a_task_that_may_go_to_two_machines_is_under_neither_name_alone() {
+fn a_task_that_may_go_to_two_machines_shows_under_both() {
     let mut state = DomainState::new();
     let (vps, gpu) = (env("vps-1"), env("gpu-2"));
     state.register_environment(&vps, "vps").expect("env");
@@ -542,21 +591,22 @@ fn a_task_that_may_go_to_two_machines_is_under_neither_name_alone() {
     assert!(board.text(80, 30).contains("runs on gpu or vps"));
     board.intent(BoardIntent::CloseLayer);
 
-    for name in ["gpu", "vps", "local"] {
-        board.keys("t");
-        board.key(KeyCode::Left, KeyModifiers::NONE);
+    board.keys("t");
+    board.key(KeyCode::Left, KeyModifiers::NONE);
+    let text = board.text(80, 30);
+    for row in ["all 1", "local 0", "gpu 1", "vps 1"] {
+        assert!(text.contains(row), "{row}: {text}");
+    }
+    board.key(KeyCode::Esc, KeyModifiers::NONE);
+    for (name, shows) in [
+        ("gpu", true),
+        ("local", false),
+        ("vps", true),
+        ("all", true),
+    ] {
+        look_at(&mut board, "t", name);
         let text = board.text(80, 30);
-        for row in ["all 1", "local 0", "gpu 0", "vps 0"] {
-            assert!(text.contains(row), "{row}: {text}");
-        }
-        board.keys(name);
-        board.enter();
-        assert!(!board.text(80, 30).contains("train it"), "{name}");
-        board.keys("t");
-        board.key(KeyCode::Left, KeyModifiers::NONE);
-        board.keys("all");
-        board.enter();
-        assert!(board.text(80, 30).contains("train it"));
+        assert_eq!(text.contains("train · gpu or vps"), shows, "{name}: {text}");
     }
     board.keys("/vps");
     assert!(board.text(80, 30).contains("train it"), "as its row says");

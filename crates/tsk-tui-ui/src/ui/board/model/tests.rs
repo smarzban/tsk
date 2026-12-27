@@ -2224,8 +2224,7 @@ fn a_filter_the_board_no_longer_has_is_not_applied() {
         assert_eq!(option.value, ListPickerValue::EnvFilterOn(vps.clone()));
         model.snapshot = Arc::new(BoardSnapshot::from_domain(&without));
         assert_eq!(model.confirm_list_picker(), None);
-        assert_eq!(model.filter.env, EnvFilter::All);
-        assert_eq!(model.desk_filter.env, EnvFilter::All);
+        assert_eq!(model.viewed, EnvFilter::All);
         assert_eq!(model.list_picker_tab(), Some(FilterTab::Threads));
     }
 }
@@ -2311,6 +2310,6 @@ fn the_desk_filter_groups_the_spellings_of_a_project_without_comparing_every_pai
     }
     assert_eq!(measured(&mut model, &refresh), (0, 0));
     assert_eq!(measured(&mut model, &confirm), (0, 0));
-    assert_eq!(model.desk_filter.env, EnvFilter::Env(vps));
+    assert_eq!(model.viewed, EnvFilter::Env(vps));
     std::fs::remove_dir_all(&root).expect("clean up");
 }

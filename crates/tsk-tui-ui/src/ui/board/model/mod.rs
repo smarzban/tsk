@@ -36,7 +36,7 @@ use crate::ui::envs::SharedEnvLinks;
 use crate::ui::input::BoardIntent;
 use crate::ui::mouse::BoardPopup;
 pub use crate::ui::queue::BoardTab;
-use crate::ui::queue::{BoardFilter, DeskFilter, ProjectSort};
+use crate::ui::queue::{BoardFilter, DeskFilter, EnvFilter, ProjectSort};
 use crate::ui::tier::{FocusedSurface, WideStage};
 use crate::worker_hub::WorkerWaker;
 
@@ -221,6 +221,9 @@ pub struct BoardModel {
     pub(super) filter: BoardFilter,
     /// The desk's session project + thread filter (bare `t` on the desk).
     pub(super) desk_filter: DeskFilter,
+    /// The machine this board is looked at for, on every surface. Session-only: it is no task's
+    /// own, and nothing that is made or started takes it.
+    pub(super) viewed: EnvFilter,
     /// Session group / sort / fold state of the desk, project boards, and thread View.
     pub(super) desk_layout: BoardLayout,
     pub(super) project_layout: BoardLayout,
@@ -387,6 +390,7 @@ impl BoardModel {
             stage_origin: None,
             filter: BoardFilter::default(),
             desk_filter: DeskFilter::default(),
+            viewed: EnvFilter::default(),
             desk_layout: BoardLayout::default(),
             project_layout: BoardLayout::default(),
             thread_view_layout: BoardLayout::default(),
@@ -521,7 +525,7 @@ impl BoardModel {
             }
         }
         self.snapshot = Arc::new(BoardSnapshot::from_domain(state));
-        self.drop_stale_env_filters();
+        self.drop_stale_view();
         self.hidden_assignees = state.hidden_assignees().clone();
         if self
             .chrome

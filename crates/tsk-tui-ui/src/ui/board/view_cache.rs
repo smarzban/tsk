@@ -15,7 +15,9 @@ use std::rc::Rc;
 
 use uuid::Uuid;
 
-use crate::ui::queue::{BoardFilter, DeskFilter, GroupBy, ProjectSort, QueueView, SortBy};
+use crate::ui::queue::{
+    BoardFilter, DeskFilter, EnvFilter, GroupBy, ProjectSort, QueueView, SortBy,
+};
 
 use super::model::{BoardLocation, ProjectsView};
 
@@ -29,6 +31,7 @@ pub(super) struct ViewInputs {
     pub drawer_open: bool,
     pub filter: BoardFilter,
     pub desk_filter: DeskFilter,
+    pub viewed: EnvFilter,
     pub search_query: String,
     pub group: GroupBy,
     pub sort: SortBy,
@@ -45,6 +48,7 @@ pub(super) struct ViewInputsRef<'a> {
     pub drawer_open: bool,
     pub filter: &'a BoardFilter,
     pub desk_filter: &'a DeskFilter,
+    pub viewed: &'a EnvFilter,
     pub search_query: &'a str,
     pub group: GroupBy,
     pub sort: SortBy,
@@ -60,6 +64,7 @@ impl ViewInputsRef<'_> {
             && self.drawer_open == key.drawer_open
             && *self.filter == key.filter
             && *self.desk_filter == key.desk_filter
+            && *self.viewed == key.viewed
             && self.search_query == key.search_query
             && self.group == key.group
             && self.sort == key.sort
@@ -75,6 +80,7 @@ impl ViewInputsRef<'_> {
             drawer_open: self.drawer_open,
             filter: self.filter.clone(),
             desk_filter: self.desk_filter.clone(),
+            viewed: self.viewed.clone(),
             search_query: self.search_query.to_string(),
             group: self.group,
             sort: self.sort,

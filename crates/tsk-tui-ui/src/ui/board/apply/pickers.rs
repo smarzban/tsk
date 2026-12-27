@@ -737,7 +737,14 @@ pub(super) fn apply_list_pickers(
                     ListPickerValue::ProjectsOverview
                         | ListPickerValue::ProjectsThread(_)
                         | ListPickerValue::ProjectsAssignee(_)
-                ) {
+                ) || (model.projects_overview()
+                    && matches!(
+                        value,
+                        ListPickerValue::EnvFilterAll
+                            | ListPickerValue::EnvFilterLocal
+                            | ListPickerValue::EnvFilterOn(_)
+                    ))
+                {
                     model.wide_stage = WideStage::FullBoard;
                     model.stage_origin = None;
                     model.drop_project_preview();

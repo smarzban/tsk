@@ -100,6 +100,14 @@ impl BoardModel {
         for path in from_tasks {
             push(path, &mut paths);
         }
+        // The one the board is on stays, whatever machine it is looked at for.
+        let placement = self.snapshot.placement();
+        paths.retain(|path| {
+            current == Some(path.as_path())
+                || self
+                    .viewed
+                    .shows_project(&path.to_string_lossy(), placement)
+        });
 
         let mut options = Vec::with_capacity(paths.len() + 1);
         options.push(ProjectScopeOption::Home);

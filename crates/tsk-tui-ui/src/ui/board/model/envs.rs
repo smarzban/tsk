@@ -7,7 +7,7 @@ use uuid::Uuid;
 
 use crate::domain::{EnvId, TargetEnv, Task, TaskScope};
 use crate::ui::envs::EnvPaint;
-use crate::ui::queue::{BoardLens, EnvFilter};
+use crate::ui::queue::EnvFilter;
 
 use super::*;
 
@@ -34,15 +34,9 @@ fn env_option(label: String, env: Option<EnvId>) -> ListPickerOption {
 impl BoardModel {
     /// What this board says about machines right now.
     pub(in crate::ui::board) fn env_paint(&self) -> EnvPaint<'_> {
-        let filter = match self.effective_lens() {
-            BoardLens::Desk => &self.desk_filter.env,
-            BoardLens::Project(_) => &self.filter.env,
-            _ => &EnvFilter::All,
-        };
         let mut paint = EnvPaint {
             placement: Some(self.snapshot.placement()),
             links: self.env_links.now(),
-            row_labels: !matches!(filter, EnvFilter::Env(_)),
             picked: None,
         };
         paint.picked = self.picked_project(&paint);
@@ -79,12 +73,31 @@ impl BoardModel {
         Some((text((*paths.get(selected)?)?), longest))
     }
 
-    /// The project board's filter, for its chip and the idle status row.
-    pub(in crate::ui::board) fn board_filter_label(&self) -> String {
-        self.filter.label_in(self.snapshot.placement())
+    /// The machine this board is looked at for.
+    pub fn viewed(&self) -> &EnvFilter {
+        &self.viewed
     }
 
-    /// The environments the hub or bridge of this board is connected to; `None` while none runs.
+    /// Look at the board for `machine`, on every surface. No task is changed by it.
+    pub(super) fn view_machine(&mut self, machine: EnvFilter) {
+        if let Some(right) = self.right_seat.as_deref_mut() {
+            right.viewed = machine.clone();
+        }
+        self.viewed = machine;
+    }
+
+    /// What people call the machine this board is looked at for, unless that is all of them.
+    pub(in crate::ui::board) fn viewed_label(&self) -> Option<String> {
+        let viewed = Some(&self.viewed).filter(|viewed| **viewed != EnvFilter::All);
+        viewed.map(|viewed| viewed.label(self.snapshot.placement()))
+    }
+
+    /// The project board's filter, for its chip and the idle status row.
+    pub(in crate::ui::board) fn board_filter_label(&self) -> String {
+        self.filter.label_on(self.viewed_label())
+    }
+
+    /// The machines that are connected to the board's own; `None` while nobody can say.
     pub fn set_hub_status(&mut self, hub: Option<BTreeSet<EnvId>>) {
         if self.env_links.set_hub(hub) {
             self.request_repaint();
@@ -252,21 +265,17 @@ impl BoardModel {
         }
     }
 
-    /// A filter on a machine that is gone from the board would show nothing, and its tab is gone
-    /// with the last one.
-    pub(super) fn drop_stale_env_filters(&mut self) {
+    /// A view of a machine that is gone from the board would show no project, and the tab to
+    /// leave it by is gone with the last one.
+    pub(super) fn drop_stale_view(&mut self) {
         let known = self.filter_envs();
-        let stale = |filter: &EnvFilter| match filter {
+        let stale = match &self.viewed {
             EnvFilter::All => false,
             EnvFilter::Local => known.is_empty(),
-            EnvFilter::Env(env) => !known.contains(&env),
+            EnvFilter::Env(env) => !known.iter().any(|known| *known == env),
         };
-        let (board, desk) = (stale(&self.filter.env), stale(&self.desk_filter.env));
-        if board {
-            self.filter.env = EnvFilter::All;
-        }
-        if desk {
-            self.desk_filter.env = EnvFilter::All;
+        if stale {
+            self.view_machine(EnvFilter::All);
         }
     }
 }

@@ -73,8 +73,6 @@ pub struct EnvPaint<'a> {
     /// `None` on a board built without a store.
     pub placement: Option<&'a Placement>,
     pub links: EnvLinks,
-    /// Task rows name their machine: the filter does not already say it.
-    pub row_labels: bool,
     /// Where the project under an open picker's cursor is, for the idle status row, and the
     /// longest such text of its list.
     pub picked: Option<(String, String)>,
@@ -119,13 +117,10 @@ impl EnvPaint<'_> {
     }
 
     /// `label` with where the task `id` is at its end, for one that is not on the board's own
-    /// machine.
+    /// machine. Also where the board is looked at for one machine: its projects have tasks on
+    /// others.
     pub(crate) fn on_row(&self, id: Uuid, label: String) -> String {
-        let Some(target) = self
-            .placed()
-            .filter(|_| self.row_labels)
-            .and_then(|on| on.task_target(id))
-        else {
+        let Some(target) = self.placed().and_then(|on| on.task_target(id)) else {
             return label;
         };
         // A bare `· vps` never reads as a last word of the title.
@@ -240,7 +235,6 @@ mod tests {
         EnvPaint {
             placement: Some(placement),
             links,
-            row_labels: true,
             picked: None,
         }
     }

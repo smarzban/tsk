@@ -230,6 +230,7 @@ impl BoardModel {
         right.agent_names = self.agent_names.clone();
         right.set_layout_defaults(self.layout_defaults);
         right.messages_hidden = self.messages_hidden;
+        right.viewed = self.viewed.clone();
         right.board_location = BoardLocation::Project(path.clone());
         right.selected_project = Some(path);
         right.preview_seat = true;
@@ -599,12 +600,13 @@ impl BoardModel {
         self.reanchor_selection(previous, &previous_visible);
     }
 
-    /// Follow what the preview seat found out on its own: a `z` pressed there, and whether the
-    /// store could be read. The outer board and the next seat then say the same, and one read
+    /// Follow what the preview seat found out on its own: a `z` pressed there, a machine chosen
+    /// there, and whether the store could be read. The outer board and the next seat then say the same, and one read
     /// that succeeds clears every copy. The outer board's own changes already reached the seat.
     pub fn adopt_seat_messages(&mut self) {
         if let Some(right) = self.right_seat.as_deref() {
             self.messages_hidden = right.messages_hidden;
+            self.viewed.clone_from(&right.viewed);
             self.chrome
                 .store_trouble
                 .clone_from(&right.chrome.store_trouble);
