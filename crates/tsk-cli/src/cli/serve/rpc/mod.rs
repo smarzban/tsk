@@ -8,6 +8,7 @@
 
 use std::collections::HashSet;
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::io;
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -36,7 +37,7 @@ mod live;
 mod view;
 
 use apply::{Maker, Target};
-use change::{Change, Changes, TaskRef, MAX_CHANGES};
+use change::{Change, Changes, TaskRef, MAX_CHANGES, MAX_ITEMS};
 pub(super) use live::Live;
 use view::{Beside, ReleasedView, Seen, TaskView, Viewer};
 
@@ -49,8 +50,9 @@ const REGISTRY_WAIT: Duration = Duration::from_secs(10);
 /// How often a link looks for a save that no one here made.
 const LOOK_EVERY: Duration = Duration::from_millis(250);
 
-/// The most that the tasks in the answer to a change may take. An answer that does not fit into a
-/// frame would say no to what is saved, so there is room for what a save adds.
+/// The most that the board may take in an answer, and the tasks in the answer to a change. What does
+/// not fit into a frame is never received: a board like that is lost to every device, and a change
+/// would seem to have failed that is saved. There is room for what a save adds.
 const ANSWER_MAX: usize = MAX_FRAME / 2;
 
 /// The requests that are answered.
@@ -233,8 +235,10 @@ impl Board {
             Operation::Task { task } => {
                 let (state, device) = self.look(caller)?;
                 let viewer = Viewer::of(&device);
-                let id = apply::find(&state, &viewer.sees(&state), task)?;
-                let task = state.get(id).map(|task| TaskView::of(task, &viewer));
+                let seen = viewer.sees(&state);
+                let id = apply::find(&state, &seen, task)?;
+                let task = state.get(id);
+                let task = task.map(|task| TaskView::of(task, &viewer, &state, &seen));
                 Ok(json!(task))
             }
             Operation::Projects {} => {
@@ -304,6 +308,7 @@ impl Board {
             }
             judge::judge(board, &next, &viewer)?;
             fits(&touched(&targets, &next, &viewer.sees(&next), &viewer))?;
+            stays_readable(board, &next, device)?;
             next.as_one_change_since(board);
             Ok(Some((next, actor)))
         })?;
@@ -451,8 +456,19 @@ fn may_make(device: &Device, changes: &Changes) -> Result<(), RpcError> {
     if count > 1 && changes.changes.iter().any(undoes) {
         return Err(RpcError::new("invalid-params", "an undo goes alone"));
     }
-    let mut changes = changes.changes.iter();
-    changes.try_for_each(|change| change.allowed(device.role))
+    if changes.expect.len() > MAX_CHANGES {
+        let why = format!("{MAX_CHANGES} tasks can be expected at most");
+        return Err(RpcError::new("invalid-params", why));
+    }
+    changes.changes.iter().try_for_each(|change| {
+        change.allowed(device.role)?;
+        change.is_bounded()
+    })?;
+    if changes.changes.iter().map(Change::ticks).sum::<usize>() > MAX_ITEMS {
+        let why = format!("{MAX_ITEMS} checks and steps can be ticked at once");
+        return Err(RpcError::new("invalid-params", why));
+    }
+    Ok(())
 }
 
 /// The tasks among `targets`, each once, as they are in `state`.
@@ -462,20 +478,66 @@ fn touched(targets: &[Target], state: &DomainState, seen: &Seen, viewer: &Viewer
         Target::Task(id) if once.insert(*id) => state.get(*id).filter(|task| seen.has(task)),
         _ => None,
     });
-    tasks.map(|task| TaskView::of(task, viewer)).collect()
+    let views = tasks.map(|task| TaskView::of(task, viewer, state, seen));
+    views.collect()
 }
 
 /// Whether an answer with `tasks` can be sent. Asked while nothing is saved yet.
 fn fits(tasks: &[TaskView]) -> Result<(), RpcError> {
-    let mut size = 0;
-    for task in tasks {
-        size += json!(task).to_string().len();
-        if size > ANSWER_MAX {
-            let why = "these tasks are too long for one answer; change fewer of them at once";
-            return Err(RpcError::new("answer-too-long", why));
-        }
+    if size_of(tasks) > ANSWER_MAX {
+        let why = "these tasks are too long for one answer; change fewer of them at once";
+        return Err(RpcError::new("answer-too-long", why));
     }
     Ok(())
+}
+
+/// Whether `next` can still be shown to every device: no one of them may take the board from the
+/// others. One that is too long already may only get shorter.
+fn stays_readable(
+    board: &DomainState,
+    next: &DomainState,
+    device: &Device,
+) -> Result<(), RpcError> {
+    // The owner is shown the most. What is beside the tasks is short.
+    let owner = Viewer {
+        role: Role::Owner,
+        ..Viewer::of(device)
+    };
+    let size = |state: &DomainState| {
+        let beside = Beside {
+            version: String::new(),
+            generation: Uuid::nil(),
+            owner: None,
+            agents: Vec::new(),
+            device,
+        };
+        size_of(&view::board(state, &owner, beside))
+    };
+    let now = size(next);
+    if now > ANSWER_MAX && now >= size(board) {
+        let why = "the board would be too long to be shown to a device; nothing was changed";
+        return Err(RpcError::new("answer-too-long", why));
+    }
+    Ok(())
+}
+
+/// How many bytes `answer` takes on the way.
+fn size_of(answer: &(impl Serialize + ?Sized)) -> usize {
+    struct Counted(usize);
+    impl io::Write for Counted {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0 += bytes.len();
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut counted = Counted(0);
+    // What cannot be written cannot be sent either.
+    let written = serde_json::to_writer(&mut counted, answer);
+    written.map_or(usize::MAX, |()| counted.0)
 }
 
 /// Make each of `changes` on `state`. Together they are one thing that the owner can undo. Those of
@@ -519,6 +581,7 @@ fn signs(device: &Device, agent: Option<&str>, settings: &Settings) -> String {
     let agent = agent.and_then(|name| normalize_thread(name).ok());
     let is_owner = |name: &str| {
         name.eq_ignore_ascii_case(OWNER)
+            || name.eq_ignore_ascii_case("me")
             || owner.is_some_and(|owner| owner.eq_ignore_ascii_case(name))
     };
     if device.role == Role::Owner {

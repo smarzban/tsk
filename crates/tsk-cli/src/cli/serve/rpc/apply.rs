@@ -145,9 +145,16 @@ impl Maker<'_> {
     /// [`Self::find`] for a change. What a worker's tasks wait for is there to be read only.
     fn to_change(&self, state: &DomainState, named: TaskRef) -> Result<Uuid, RpcError> {
         let id = self.find(state, named)?;
-        if self.viewer.role == Role::Worker && !self.viewer.works_on(found(state, id)?) {
-            let why = "a worker device changes only the tasks that are its own";
-            return Err(refused("role-refused", why));
+        if self.viewer.role == Role::Worker {
+            let task = found(state, id)?;
+            if !self.viewer.works_on(task) {
+                let why = "a worker device changes only the tasks that are its own";
+                return Err(refused("role-refused", why));
+            }
+            if task.status == HumanStatus::Done {
+                let why = "a worker device changes nothing on a task that is done";
+                return Err(refused("role-refused", why));
+            }
         }
         Ok(id)
     }

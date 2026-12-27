@@ -3,7 +3,7 @@
 //!
 //! Nothing here launches an agent, prompts one or cleans up after one, whoever asks.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use serde::{Deserialize, Deserializer, Serialize};
 use uuid::Uuid;
@@ -14,6 +14,9 @@ use crate::transport::RpcError;
 
 /// The most changes that are made at once, while the store waits for them.
 pub(crate) const MAX_CHANGES: usize = 256;
+
+/// The most entries of one list in a change, and the most checks and steps that are ticked at once.
+pub(crate) const MAX_ITEMS: usize = 256;
 
 /// Changes to make together: all of them in one save, or none.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -428,6 +431,55 @@ impl Change {
         }
     }
 
+    /// Whether its lists are of a length that people and agents need, and name each thing once.
+    /// Every entry is an event on the task, which stays there.
+    pub(super) fn is_bounded(&self) -> Result<(), RpcError> {
+        let (longest, repeats) = match self {
+            Self::Add(new) => (new.after.len().max(new.steps.len()), false),
+            Self::Edit(edit) => (edit.after.as_ref().map_or(0, Vec::len), false),
+            Self::Status(set) => {
+                let words = set.words.as_ref();
+                let longest = words.map_or(0, |words| {
+                    let said = [&words.options, &words.checks].into_iter().flatten();
+                    let said = said.map(Vec::len).max().unwrap_or_default();
+                    said.max(words.artifacts.len())
+                });
+                (longest, false)
+            }
+            Self::Steps(ChangeSteps {
+                step: StepChange::Check { steps, .. },
+                ..
+            }) => (steps.len(), repeats(steps)),
+            Self::Checks(checks) => {
+                let places = checks.set.iter().map(|(place, _)| place);
+                (checks.set.len(), repeats(places))
+            }
+            _ => (0, false),
+        };
+        let refused = |why: String| Err(RpcError::new("invalid-params", why));
+        if longest > MAX_ITEMS {
+            let name = self.name();
+            return refused(format!("{name}: a list has {MAX_ITEMS} entries at most"));
+        }
+        if repeats {
+            return refused(format!("{}: each one is named once", self.name()));
+        }
+        Ok(())
+    }
+
+    /// How many checks and steps it ticks. Each is an event, and costs next to nothing to ask for.
+    pub(super) fn ticks(&self) -> usize {
+        match self {
+            Self::Checks(checks) => checks.set.len(),
+            Self::Steps(change) => match &change.step {
+                StepChange::Check { steps, .. } => steps.len(),
+                StepChange::Toggle { .. } => 1,
+                _ => 0,
+            },
+            _ => 0,
+        }
+    }
+
     /// Whether a device with `role` may make it on a task it sees.
     pub(super) fn allowed(&self, role: Role) -> Result<(), RpcError> {
         let refused = |why: String| Err(RpcError::new("role-refused", why));
@@ -459,6 +511,11 @@ impl Change {
             _ => format!("change this ({})", self.name()),
         }
     }
+}
+
+fn repeats<T: std::hash::Hash + Eq>(entries: impl IntoIterator<Item = T>) -> bool {
+    let mut seen = HashSet::new();
+    !entries.into_iter().all(|entry| seen.insert(entry))
 }
 
 /// Whether `target` is an `https://` address. Nothing else will do: `http://` can be read and

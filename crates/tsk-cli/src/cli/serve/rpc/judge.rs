@@ -49,9 +49,24 @@ pub(super) fn judge(
             ));
         }
         if viewer.role == Role::Worker {
-            let own = stored.filter(|stored| viewer.works_on(stored));
+            // What is done stays as it is until someone else opens it again.
+            let own = stored
+                .filter(|stored| viewer.works_on(stored) && stored.status != HumanStatus::Done);
             if !own.is_some_and(|stored| is_work_on(stored, task)) {
                 return Err(refused("a worker device does not change that"));
+            }
+        }
+    }
+    // Where a project is decides where its tasks run.
+    if before.projects() != after.projects() {
+        for task in after.tasks().iter().filter(|task| is_armed(task)) {
+            let stored = old.get(&task.id).filter(|stored| is_armed(stored));
+            let was = stored.map(|stored| before.resolve_target_env(stored));
+            if was.is_some_and(|was| was != after.resolve_target_env(task)) {
+                return Err(RpcError::new(
+                    "armed-task",
+                    "a ready task whose agent starts by itself would run on another machine",
+                ));
             }
         }
     }
@@ -78,9 +93,7 @@ fn is_work_on(stored: &Task, task: &Task) -> bool {
     for (step, done) in expected.steps.iter_mut().zip(ticks) {
         step.done = done;
     }
-    // What is done stays done until someone else says otherwise.
-    let hands_back = matches!(task.status, HumanStatus::Blocked | HumanStatus::Review)
-        && stored.status != HumanStatus::Done;
+    let hands_back = matches!(task.status, HumanStatus::Blocked | HumanStatus::Review);
     expected == *task
         && (hands_back || task.status == stored.status)
         && task.artifacts.starts_with(&stored.artifacts)
@@ -88,8 +101,8 @@ fn is_work_on(stored: &Task, task: &Task) -> bool {
         && task.past_blocks.starts_with(&stored.past_blocks)
 }
 
-/// Whether the record that was open on `stored` still says to the owner what they answered, and
-/// still says what they wrote on it themselves.
+/// Whether the record that was open on `stored` still says what the owner answered, and is as they
+/// left it when it is their own. Also what they left empty: whatever stands there is read as theirs.
 fn keeps_the_owners_words(stored: &Task, task: &Task) -> bool {
     let Some(known) = &stored.block else {
         return true;
@@ -98,17 +111,12 @@ fn keeps_the_owners_words(stored: &Task, task: &Task) -> bool {
     let Some(now) = now.into_iter().find(|record| record.key() == known.key()) else {
         return false;
     };
+    let own = known.by == OWNER;
     let answered = known.replies.iter().any(Reply::is_owner);
-    let kept = match (answered, known.by == OWNER) {
-        (true, _) => texts(known) == texts(now),
-        // They may have set the status and written nothing.
-        (false, true) => texts(known)
-            .into_iter()
-            .zip(texts(now))
-            .all(|(known, now)| known.is_empty() || known == now),
-        (false, false) => true,
-    };
-    kept && now.replies.starts_with(&known.replies)
+    let unedited = texts(known) == texts(now) && known.edited_at == now.edited_at;
+    now.replies.starts_with(&known.replies)
+        && (unedited || !(own || answered))
+        && (known.on == now.on || !own)
 }
 
 /// What a record says. How its checks went is no part of that.
@@ -128,11 +136,15 @@ fn texts(record: &Block) -> [Vec<&str>; 6] {
 /// machine than the one that asks. Whoever finishes them, it would work by these words.
 fn starts_by_itself(state: &DomainState, task: &Task, viewer: &Viewer) -> bool {
     let on = || state.resolve_target_env(task);
+    is_armed(task) && !matches!(on(), TargetEnv::Remote(on) if on == viewer.machine)
+}
+
+/// The same, on whichever machine.
+fn is_armed(task: &Task) -> bool {
     task.status == HumanStatus::Ready
         && !(task.after.is_empty() && task.after_ids.is_empty())
         && task.agent_assignee().is_some()
         && task.dispatch.is_none()
-        && !matches!(on(), TargetEnv::Remote(on) if on == viewer.machine)
 }
 
 /// Whether nothing that decides if, where and with which words an agent starts is different.

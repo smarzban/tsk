@@ -14,8 +14,9 @@ use crate::device::Role;
 use crate::devices::Device;
 use crate::dispatch::{released_message, Released, ReleasedStart};
 use crate::domain::{
-    AgentHost, Artifact, AssigneeKind, Block, Checkout, Dispatch, DomainState, EnvId, EnvRecord,
-    HumanStatus, ProjectRecord, ProvenanceOrigin, Step, Task, TaskEvent, TaskScope, UndoEntry,
+    AgentHost, Artifact, AssigneeKind, Block, BlockOn, Checkout, Dispatch, DomainState, EnvId,
+    EnvRecord, HumanStatus, ProjectRecord, ProvenanceOrigin, Step, Task, TaskEvent, TaskScope,
+    UndoEntry,
 };
 
 /// Who looks: what they may see depends on nothing they say.
@@ -79,6 +80,18 @@ impl Seen {
                 Self::Board { notices } => *notices || !task.is_notice(),
                 Self::Only(seen) => seen.contains(&task.id),
             }
+    }
+
+    /// Whether the task `number` may be named. One that is not on the board says nothing.
+    fn has_number(&self, state: &DomainState, number: u64) -> bool {
+        self.is_whole_board()
+            || state
+                .task_by_number(number)
+                .is_some_and(|task| self.has(task))
+    }
+
+    fn has_id(&self, state: &DomainState, id: Uuid) -> bool {
+        self.is_whole_board() || state.get(id).is_some_and(|task| self.has(task))
     }
 
     pub(super) fn is_whole_board(&self) -> bool {
@@ -198,7 +211,39 @@ pub(crate) struct TaskView {
 }
 
 impl TaskView {
-    pub(super) fn of(task: &Task, viewer: &Viewer) -> Self {
+    /// `task` of `state` as `viewer` sees it, who sees `seen` of the board.
+    pub(super) fn of(task: &Task, viewer: &Viewer, state: &DomainState, seen: &Seen) -> Self {
+        let mut view = Self::whole(task, viewer);
+        view.leave_out_hidden(state, seen);
+        view
+    }
+
+    /// Name no task that is hidden: neither what it runs after nor whom it waits on, now or before.
+    fn leave_out_hidden(&mut self, state: &DomainState, seen: &Seen) {
+        if seen.is_whole_board() {
+            return;
+        }
+        self.after.retain(|number| seen.has_number(state, *number));
+        self.after_ids.retain(|id| seen.has_id(state, *id));
+        let details = self.history.iter_mut();
+        let details = details.filter_map(|event| event.detail.as_mut());
+        let mut on: Vec<&mut BlockOn> = Vec::new();
+        for detail in details {
+            detail.after = detail
+                .after
+                .filter(|number| seen.has_number(state, *number));
+            on.extend(detail.on_from.iter_mut().chain(&mut detail.on_to));
+        }
+        let records = self.past_blocks.iter_mut().chain(&mut self.block);
+        on.extend(records.map(|record| &mut record.on));
+        for on in on {
+            if matches!(on, BlockOn::Task(number) if !seen.has_number(state, *number)) {
+                *on = BlockOn::Other("another task".into());
+            }
+        }
+    }
+
+    fn whole(task: &Task, viewer: &Viewer) -> Self {
         let Task {
             id,
             number,
@@ -461,7 +506,7 @@ pub(super) fn board(state: &DomainState, viewer: &Viewer, beside: Beside<'_>) ->
             .tasks()
             .iter()
             .filter(|task| seen.has(task))
-            .map(|task| TaskView::of(task, viewer))
+            .map(|task| TaskView::of(task, viewer, state, &seen))
             .collect(),
         projects: projects(state, viewer),
         machines: machines

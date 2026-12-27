@@ -480,18 +480,25 @@ migration or design work they imply. What the behaviour *is* lives in the docs
   read.
 - An answer to a change is measured before the save (`fits`), and has each task once. One that is too
   long for a frame would tell the device of a failure after its change is saved.
+- No device makes the board too long for a frame (`stays_readable`): it would be lost to all of
+  them. The owner's view of it is measured before each save. One that is too long already may only get
+  shorter. The lists in a change have 256 entries at most (`Change::is_bounded`), and name a check or
+  a step once. A request ticks 256 of those at most: each stays on the task as an event.
 - A device's machine on the board is `Device::machine`, made from the id that Home gave it. The
   `machine_id` of its hello is its own word and decides nothing. `tsk env` skips these ids, and
   `tsk env unlink` refuses them: only `tsk serve revoke` ends a device.
 - A worker has the tasks that Home wrote down as its own: a live dispatch on its machine, else the
   task's own `env`. A project that is only there makes nothing its own. Only those does it change
-  (`Viewer::works_on`), and one that is done it does not open again. The tasks right before them it
-  reads. Any other task answers `unknown-task`, like one that never was.
+  (`Viewer::works_on`), and nothing on one that is done. The tasks right before them it
+  reads. Any other task answers `unknown-task`, like one that never was, and what it reads does not
+  name one either (`TaskView::leave_out_hidden`).
 - Nothing in `serve/rpc/` reaches an agent, a terminal host or git, for the owner's role too. A
   start is a plain status change, and a released task with an agent stays ready
   (`save_releasing_elsewhere`).
 - `rpc/judge.rs` looks at what came of a worker's or an editor's change, not at what was asked: no
-  dispatch record, no owner's words, and no ready task whose agent starts by itself is different.
+  dispatch record, no owner's words, and no ready task whose agent starts by itself is different. Such
+  a task also stays on its machine when a checkout is noted. A record that the owner opened stays as
+  they left it, what is empty in it too: it is signed with their name.
 - The views in `rpc/view.rs` take each record apart field by field, so a new field is shown or left
   out on purpose. Never send a `Task`, a `Dispatch`, an `UndoEntry` or the document itself.
 - A worker's or an editor's change is signed `<device>` or `<device>/<agent>`, never with a name of
