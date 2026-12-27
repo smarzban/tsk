@@ -39,7 +39,7 @@ pub(super) struct Patience {
 }
 
 /// The board that is served, and who is let in.
-pub(super) struct Board {
+pub(in crate::cli) struct Board {
     id: EnvId,
     pub(super) store: TaskStore,
     pub(super) devices: Devices,
@@ -74,7 +74,7 @@ pub(super) enum Point {
 }
 
 impl Board {
-    pub(super) fn open(state_dir: &Path, log: Log) -> Result<Arc<Self>, HomeError> {
+    pub(in crate::cli) fn open(state_dir: &Path, log: Log) -> Result<Arc<Self>, HomeError> {
         let patience = Patience {
             auth: AUTH_TIMEOUT,
             beat: HEARTBEAT,
@@ -327,7 +327,7 @@ impl Drop for Counted<'_> {
 }
 
 /// What happened to someone who came.
-pub(super) enum News<'a> {
+pub(in crate::cli) enum News<'a> {
     Paired(&'a Welcome),
     Connected(&'a Welcome),
     Gone(&'a Welcome),
@@ -362,7 +362,7 @@ pub(super) fn receive(
 /// serve them for as long as they are one. `authority` is the `https://` address they came to,
 /// `None` over ssh. `held` is given back once they did, or once nothing is
 /// done for them any more.
-pub(super) fn serve(
+pub(in crate::cli) fn serve(
     board: &Arc<Board>,
     streams: Streams,
     authority: Option<&str>,

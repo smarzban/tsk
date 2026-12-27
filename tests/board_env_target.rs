@@ -30,7 +30,7 @@ use tsk_tui::ui::render::QueueHitTarget;
 use tsk_tui::worker_hub::{WorkerEvent, WorkerHub};
 
 const WIDTHS: [u16; 3] = [40, 80, 120];
-const NO_ENVIRONMENTS: &str = "no environments linked; tsk env link adds one";
+const NO_ENVIRONMENTS: &str = "no other machine has joined this board";
 const ACTIVE: &str = "clean up the active dispatch before changing where this task runs";
 
 fn project(path: &str) -> TaskScope {
@@ -94,7 +94,7 @@ fn record(env: Option<EnvId>) -> Dispatch {
 #[test]
 fn e_sends_the_selected_task_to_a_machine_and_ctrl_u_takes_it_back() {
     let (mut board, [here, _, far]) = linked();
-    board.hub(Some(&["vps-1"]));
+    board.present(Some(&["vps-1"]));
     board.select(here);
     board.keys("e");
     assert_eq!(board.model.list_picker_kind(), Some(ListPickerKind::Env));
@@ -278,7 +278,7 @@ fn a_dispatched_task_stays_where_its_agent_is() {
 #[test]
 fn the_page_footer_says_where_the_task_runs_and_changes_it() {
     let (mut board, [here, there, far]) = linked();
-    board.hub(Some(&["vps-1"]));
+    board.present(Some(&["vps-1"]));
     for (id, said) in [
         (here, "runs on local ·"),
         (there, "runs on vps ·"),

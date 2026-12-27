@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
-use crate::cli::join::{enter, open, Route};
+use crate::cli::join::{enter, open, Opened, Route};
 use crate::cli::serve::rpc::change::Changes;
 use crate::cli::serve::rpc::view::PresenceView;
 use crate::cli::serve::rpc::Changed;
@@ -18,9 +18,11 @@ use crate::transport::{connect, CallError, Connection, Handler, Hello, LinkUrl};
 
 mod copy;
 pub mod link;
-pub(crate) mod place;
+pub mod place;
 pub(crate) mod run;
 mod session;
+#[cfg(any(test, feature = "test-support"))]
+pub mod testing;
 pub(crate) mod translate;
 
 pub use copy::HomeBoard;
@@ -122,7 +124,7 @@ impl Client {
     ) -> Result<Self, HomeError> {
         let mut failed = None;
         for route in routes(credentials) {
-            match Self::by(&route, credentials, handler.clone()) {
+            match Self::by(&route, credentials, handler.clone(), open) {
                 Ok(client) => return Ok(client),
                 // Another way may lead there yet. What Home itself said is told first.
                 Err(error) => {
@@ -145,6 +147,7 @@ impl Client {
         route: &Route,
         credentials: &HomeCredentials,
         handler: impl Handler,
+        open: impl FnOnce(&Route) -> Result<Opened, HomeError>,
     ) -> Result<Self, HomeError> {
         let (streams, home, _) = enter(route, credentials, open)?;
         let hello = Hello::new(credentials.machine(), &[]);

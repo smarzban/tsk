@@ -14,16 +14,17 @@ use crate::ui::display_width;
 /// How the environments of a board are doing, as far as this session knows. Never in a store.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct EnvLinks {
-    /// What the running hub or bridge is connected to. `None` while none runs: nothing is known
-    /// then, and nothing reads as offline for it.
-    hub: Option<BTreeSet<EnvId>>,
+    /// The machines that are connected to the board's own. `None` while nobody can say: nothing
+    /// reads as offline for it then.
+    present: Option<BTreeSet<EnvId>>,
     /// Machines something was asked of in vain, until one of them answers again.
     unreachable: BTreeSet<EnvId>,
 }
 
 impl EnvLinks {
     pub fn offline(&self, env: &EnvId) -> bool {
-        self.unreachable.contains(env) || self.hub.as_ref().is_some_and(|hub| !hub.contains(env))
+        let away = |present: &BTreeSet<EnvId>| !present.contains(env);
+        self.unreachable.contains(env) || self.present.as_ref().is_some_and(away)
     }
 }
 
@@ -40,19 +41,20 @@ impl SharedEnvLinks {
         self.lock().clone()
     }
 
-    /// Take what the hub says, and whether that is news.
-    pub(crate) fn set_hub(&self, hub: Option<BTreeSet<EnvId>>) -> bool {
+    /// Take which machines are there, and whether that is news.
+    pub(crate) fn set_present(&self, present: Option<BTreeSet<EnvId>>) -> bool {
         let mut links = self.lock();
-        if links.hub == hub {
+        if links.present == present {
             return false;
         }
-        // A machine the hub got back to answers again. One it was connected to all along may
-        // still have failed at something.
-        let before = links.hub.take().unwrap_or_default();
-        for env in hub.iter().flatten().filter(|env| !before.contains(env)) {
+        // A machine that came back answers again. One that was there all along may still have
+        // failed at something.
+        let before = links.present.take().unwrap_or_default();
+        let came = present.iter().flatten();
+        for env in came.filter(|env| !before.contains(env)) {
             links.unreachable.remove(env);
         }
-        links.hub = hub;
+        links.present = present;
         true
     }
 
@@ -128,11 +130,11 @@ impl EnvPaint<'_> {
         format!("{label}{separator}{}", self.target(target))
     }
 
-    /// `2/3 connected`, while a hub runs for a board with links.
+    /// `2/3 connected`, on a board that knows other machines, while anybody can say.
     fn connected(&self) -> Option<String> {
         let linked = self.placed()?.linked();
-        let hub = self.links.hub.as_ref()?;
-        let up = linked.iter().filter(|env| hub.contains(env)).count();
+        let present = self.links.present.as_ref()?;
+        let up = linked.iter().filter(|env| present.contains(env)).count();
         (!linked.is_empty()).then(|| format!("{up}/{} connected", linked.len()))
     }
 
@@ -244,24 +246,24 @@ mod tests {
         let (vps, gpu) = (env("vps-1"), env("gpu-2"));
         let shared = SharedEnvLinks::default();
         let offline = || [&vps, &gpu].map(|env| shared.now().offline(env));
-        assert_eq!(offline(), [false, false], "no hub, nothing failed");
-        assert!(shared.set_hub(Some([vps.clone()].into())));
-        assert!(!shared.set_hub(Some([vps.clone()].into())), "no news");
+        assert_eq!(offline(), [false, false], "nobody can say, nothing failed");
+        assert!(shared.set_present(Some([vps.clone()].into())));
+        assert!(!shared.set_present(Some([vps.clone()].into())), "no news");
         assert_eq!(offline(), [false, true]);
 
-        // It failed under a hub that is connected to it, until it answers.
+        // It failed while it was there, until it answers.
         assert!(shared.reached(&vps, false));
         assert_eq!(offline(), [true, true]);
-        shared.set_hub(Some([vps.clone(), gpu.clone()].into()));
-        assert_eq!(offline(), [true, false], "the hub never lost it");
+        shared.set_present(Some([vps.clone(), gpu.clone()].into()));
+        assert_eq!(offline(), [true, false], "it was there all along");
         assert!(shared.reached(&vps, true));
         assert_eq!(offline(), [false, false]);
 
-        // The hub coming back to it is an answer too, and the hub ending is none.
+        // Coming back is an answer too, and nobody being able to say is none.
         shared.reached(&vps, false);
-        shared.set_hub(None);
+        shared.set_present(None);
         assert_eq!(offline(), [true, false]);
-        shared.set_hub(Some([vps.clone()].into()));
+        shared.set_present(Some([vps.clone()].into()));
         assert_eq!(offline(), [false, true]);
     }
 
@@ -308,7 +310,7 @@ mod tests {
     }
 
     #[test]
-    fn the_count_shows_only_while_a_hub_runs() {
+    fn the_count_shows_only_while_somebody_can_say() {
         let vps = env("vps-1");
         let mut state = DomainState::new();
         state.register_environment(&vps, "vps").expect("env");
@@ -319,14 +321,14 @@ mod tests {
         let shared = SharedEnvLinks::default();
         assert_eq!(paint(&placement, shared.now()).connected(), None);
         // One that is no longer linked counts for nothing.
-        shared.set_hub(Some([vps, env("old-3")].into()));
+        shared.set_present(Some([vps, env("old-3")].into()));
         let said = paint(&placement, shared.now());
         assert_eq!(said.connected().as_deref(), Some("1/2 connected"));
         let status = said.links_status();
         assert_eq!(status.as_deref(), Some("1/2 connected · gpu offline"));
 
-        // Without a hub only what failed is known.
-        shared.set_hub(None);
+        // While nobody can say, only what failed is known.
+        shared.set_present(None);
         assert_eq!(paint(&placement, shared.now()).links_status(), None);
         shared.reached(&env("gpu-2"), false);
         let status = paint(&placement, shared.now()).links_status();

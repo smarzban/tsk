@@ -131,11 +131,7 @@ pub(in crate::app) fn record_notice_dismissals_without_blocking_persist(
 /// The view-model of a board on another machine. Nothing is seeded, backed up or written: all
 /// that belongs to the machine with the store.
 pub(in crate::app) fn model_elsewhere(board: &BoardElsewhere, full_board_open: bool) -> BoardModel {
-    let BoardElsewhere {
-        backend,
-        domain,
-        read_only,
-    } = board;
+    let BoardElsewhere { backend, domain } = board;
     let snapshot = backend.snapshot(domain);
     let mut model = BoardModel::from_domain_for_snapshot(domain, &snapshot);
     backend.adopt_settings(&mut model);
@@ -144,7 +140,6 @@ pub(in crate::app) fn model_elsewhere(board: &BoardElsewhere, full_board_open: b
         Ok(defaults) => model.set_layout_defaults(defaults),
         Err(error) => model.set_message(error.to_string()),
     }
-    model.set_store_trouble(read_only.clone());
     if full_board_open {
         model.offer_launch_card(domain, &snapshot);
         let check = crate::update::UpdateCheck::new(backend.state_dir(), env!("CARGO_PKG_VERSION"));

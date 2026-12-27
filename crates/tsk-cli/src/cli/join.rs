@@ -33,7 +33,7 @@ pub enum Route {
 
 impl Route {
     /// What both sides bind their proofs to ([`prove`]). ssh has checked the host itself.
-    fn authority(&self) -> Option<String> {
+    pub(super) fn authority(&self) -> Option<String> {
         match self {
             Self::Https(url) => Some(url.authority()),
             Self::Ssh(_) => None,

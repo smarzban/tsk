@@ -88,6 +88,29 @@ impl BoardModel {
     }
 
     /// Resolved invocation repository used for scope-changing task edits.
+    /// The directory this board was opened in was the project `from` and is `to` now: follow it
+    /// wherever the session stands on it.
+    pub fn project_became(&mut self, from: &str, to: &str) {
+        let moved = |path: &mut PathBuf| {
+            if path.as_os_str() == from {
+                *path = PathBuf::from(to);
+            }
+        };
+        self.this_repo.iter_mut().for_each(moved);
+        self.selected_project.iter_mut().for_each(moved);
+        if let BoardLocation::Project(path) = &mut self.board_location {
+            moved(path);
+        }
+        if let Some(TaskScope::Project { path }) = &mut self.session_default_scope {
+            if path == from {
+                *path = to.to_string();
+            }
+        }
+        if let Some(right) = self.right_seat.as_deref_mut() {
+            right.project_became(from, to);
+        }
+    }
+
     pub fn this_repo(&self) -> Option<&Path> {
         self.this_repo.as_deref()
     }

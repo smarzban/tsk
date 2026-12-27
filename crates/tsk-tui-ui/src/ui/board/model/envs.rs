@@ -98,8 +98,8 @@ impl BoardModel {
     }
 
     /// The machines that are connected to the board's own; `None` while nobody can say.
-    pub fn set_hub_status(&mut self, hub: Option<BTreeSet<EnvId>>) {
-        if self.env_links.set_hub(hub) {
+    pub fn set_present(&mut self, present: Option<BTreeSet<EnvId>>) {
+        if self.env_links.set_present(present) {
             self.request_repaint();
         }
     }

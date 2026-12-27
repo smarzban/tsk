@@ -180,7 +180,7 @@ impl<S: BoardBackend> BoardSession<S> {
         env.waker = hub.waker();
         model.attach_worker_waker(hub.waker());
         store.wake_through(hub.waker());
-        model.set_hub_status(store.hub_status());
+        model.set_present(store.present());
         let store_watch = if let Some(store) = store.local_store() {
             env.router = ExecutionRouter::linked(store.path());
             model.attach_linked_branches(LinkedBranches::new(env.router.clone(), hub.waker()));

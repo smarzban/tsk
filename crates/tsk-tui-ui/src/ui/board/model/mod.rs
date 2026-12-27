@@ -170,6 +170,8 @@ pub enum IntentOutcome {
     Persist,
     /// Persistence already succeeded through the save-recovery boundary.
     Persisted,
+    /// The change to take back is in the history of the machine that has this board's store.
+    UndoElsewhere,
     /// Leave the board UI.
     Quit,
 }

@@ -17,8 +17,8 @@ use crate::store::TaskStore;
 use crate::transport::{AuthError, PairingCode};
 
 mod https;
-mod link;
-mod log;
+pub(in crate::cli) mod link;
+pub(in crate::cli) mod log;
 mod origins;
 pub(in crate::cli) mod rpc;
 mod tailscale;

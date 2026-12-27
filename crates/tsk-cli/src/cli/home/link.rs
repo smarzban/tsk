@@ -12,13 +12,15 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
+use super::place::{Known, Place};
 use super::translate::{is_there, translate, Untranslated};
 use super::{copy, Client, Failure, HomeBoard};
-use crate::cli::serve::rpc::change::{Change, Changes, Undo};
+use crate::cli::serve::rpc::change::{Change, Changes, NewCheckout, Undo};
 use crate::cli::serve::rpc::{BoardState, Changed, BOARD_CHANGED};
 use crate::device::Role;
 use crate::devices::HomeCredentials;
-use crate::domain::{EnvId, Made, OWNER};
+use crate::domain::{EnvId, Made, Task, TaskScope, OWNER};
+use crate::scope::remote_project_key;
 use crate::transport::{Handler, Peer, RpcError};
 use crate::worker_hub::{WorkerEvent, WorkerWaker};
 
@@ -40,7 +42,7 @@ pub trait Dial: Send + Sync + 'static {
 }
 
 /// An open link.
-pub struct Dialed(Client);
+pub struct Dialed(pub(super) Client);
 
 impl Dialed {
     /// Go in as the device of `credentials`.
@@ -226,8 +228,67 @@ impl HomeLink {
         self.shared.change(&changes)
     }
 
+    /// Have the tasks of `made` that are of the directory `place` go to its project at Home, and
+    /// have Home know that this device has it. It finds the project by where it is, then by what it
+    /// is a clone of, and makes one of it last. Only what is saved there makes it one.
+    pub fn settle(&self, place: &Place, made: &mut Made) -> Result<(), Failure> {
+        let copy = self.shared.lock().copy.clone();
+        let copy = copy.ok_or_else(|| self.shared.lock().away())?;
+        let known = place.known(&copy.state, copy.machine());
+        let of = |task: &Task, project: Option<&str>| match &task.scope {
+            TaskScope::Project { path } => Some(path.as_str()) == project,
+            TaskScope::Global => false,
+        };
+        // What a board calls it that has no project of it.
+        let unknown = remote_project_key(copy.machine(), &place.path);
+        let unknown = unknown.as_deref();
+        let clone = match &known {
+            Known::Clone(project) => Some(project.as_str()),
+            _ => None,
+        };
+        let new = made.new.iter();
+        let concerned = new
+            .clone()
+            .chain(&made.changed)
+            .any(|task| of(task, unknown))
+            || clone.is_some() && new.clone().any(|task| of(task, clone));
+        if !concerned {
+            return Ok(());
+        }
+        let project = match known {
+            Known::Here(project) => project,
+            _ if copy.you.role < Role::Editor => return Ok(()),
+            _ => self.check_out(place)?,
+        };
+        for task in made.new.iter_mut().chain(&mut made.changed) {
+            if of(task, unknown) {
+                task.scope = TaskScope::Project {
+                    path: project.clone(),
+                };
+            }
+        }
+        Ok(())
+    }
+
+    fn check_out(&self, place: &Place) -> Result<String, Failure> {
+        let checkout = Change::Checkout(NewCheckout {
+            path: place.path.clone(),
+            project: None,
+            origin: place.origin.as_ref().map(ToString::to_string),
+            title: Some(place.name().to_string()),
+        });
+        let (board, _) = self.shared.change(&Changes {
+            agent: None,
+            expect: Default::default(),
+            changes: vec![checkout],
+        })?;
+        // Known there by now, whether the board that says so came or not.
+        let project = board.state.project_at(board.machine(), &place.path);
+        project.ok_or_else(|| Failure::Unanswered("the board is slow to come".into()))
+    }
+
     /// Take back what was done last. Only for a device of the owner's.
-    pub fn undo(&self) -> Result<(Arc<HomeBoard>, Option<String>), Failure> {
+    pub fn undo(&self) -> Result<(Arc<HomeBoard>, String), Failure> {
         let board = self.fresh()?;
         if board.you.role != Role::Owner {
             return Err(Failure::Refused {
@@ -256,7 +317,7 @@ impl HomeLink {
             changes: vec![Change::Undo(Undo {})],
         };
         let (board, _) = self.shared.change(&undo)?;
-        Ok((board, Some(note)))
+        Ok((board, note))
     }
 }
 

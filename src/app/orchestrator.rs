@@ -688,6 +688,10 @@ pub(in crate::app) fn handle_board_intent_with_host(
         },
     );
     if outcome == IntentOutcome::Persisted {
+        if here.is_none() {
+            store.adopt_settings(model);
+            model.sync_from_domain(domain);
+        }
         if let Some(note) = report_released(&released, name_agent).or(started_there) {
             model.set_message(note);
         }
@@ -822,10 +826,20 @@ pub(in crate::app) fn handle_board_intent_with_host(
             );
         }
     }
+    if outcome == IntentOutcome::UndoElsewhere {
+        match store.undo(domain) {
+            Ok(note) => {
+                model.sync_from_domain(domain);
+                model.set_message(note);
+            }
+            Err(refusal) => model.set_message(refusal.to_string()),
+        }
+    }
     match outcome {
         IntentOutcome::Quit => Ok(true),
-        IntentOutcome::Persist | IntentOutcome::Persisted | IntentOutcome::None => {
-            Ok(quick_capture && quick_capture_finished(model))
-        }
+        IntentOutcome::Persist
+        | IntentOutcome::Persisted
+        | IntentOutcome::UndoElsewhere
+        | IntentOutcome::None => Ok(quick_capture && quick_capture_finished(model)),
     }
 }

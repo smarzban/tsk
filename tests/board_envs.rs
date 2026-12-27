@@ -33,9 +33,9 @@ impl Board {
         Self { domain, model }
     }
 
-    pub(crate) fn hub(&mut self, connected: Option<&[&str]>) {
+    pub(crate) fn present(&mut self, connected: Option<&[&str]>) {
         let connected = connected.map(|ids| ids.iter().map(|id| env(id)).collect::<BTreeSet<_>>());
-        self.model.set_hub_status(connected);
+        self.model.set_present(connected);
     }
 
     pub(crate) fn intent(&mut self, intent: BoardIntent) -> IntentOutcome {
@@ -164,7 +164,7 @@ fn rows_name_the_machine_a_task_is_on_and_when_it_is_away() {
         assert!(text.contains("far work train · gpu"), "{width}: {text}");
         assert!(!text.contains("offline"), "nothing is known: {text}");
     }
-    board.hub(Some(&["vps-1"]));
+    board.present(Some(&["vps-1"]));
     for width in WIDTHS {
         let text = board.text(width, 30);
         assert!(text.contains("app · vps "), "{width}: {text}");
@@ -173,8 +173,8 @@ fn rows_name_the_machine_a_task_is_on_and_when_it_is_away() {
     }
     assert!(board.is_dim(80, "gpu offline"));
 
-    // The hub ends: what it said goes with it.
-    board.hub(None);
+    // Nobody can say any more: what was said goes.
+    board.present(None);
     assert!(!board.text(80, 30).contains("offline"));
     // Something asked of it in vain is word enough, until it answers.
     board.model.note_env(Some(&env("gpu-2")), false);
@@ -197,7 +197,7 @@ fn a_long_label_wraps_with_the_title_and_is_never_cut() {
     state.set_task_env(id, Some(far)).expect("env");
     state.set_status(id, HumanStatus::Started).expect("start");
     let mut board = Board::new(state);
-    board.hub(Some(&[]));
+    board.present(Some(&[]));
     for width in WIDTHS {
         for peek in [false, true] {
             if peek {
@@ -260,13 +260,16 @@ fn an_agent_at_work_says_where_it_is_not_where_the_task_goes_next() {
 }
 
 #[test]
-fn the_status_row_counts_the_links_a_hub_has_open() {
+fn the_status_row_counts_the_machines_that_are_there() {
     let (mut board, _) = linked();
     let shown = |board: &Board, width| board.text(width, 30);
     for width in WIDTHS {
-        assert!(!shown(&board, width).contains("connected"), "no hub");
+        assert!(
+            !shown(&board, width).contains("connected"),
+            "nobody can say"
+        );
     }
-    board.hub(Some(&["vps-1"]));
+    board.present(Some(&["vps-1"]));
     for width in WIDTHS {
         let text = shown(&board, width);
         let status = "desk · 1/2 connected · gpu offline";
@@ -281,13 +284,13 @@ fn the_status_row_counts_the_links_a_hub_has_open() {
     board.model.set_message("saved");
     assert!(!shown(&board, 80).contains("connected"));
     board.model.clear_message();
-    board.hub(Some(&["vps-1", "gpu-2"]));
+    board.present(Some(&["vps-1", "gpu-2"]));
     let text = shown(&board, 80);
     assert!(text.contains("2/2 connected"), "{text}");
     assert!(!text.contains("offline"), "{text}");
 
-    // Without a hub, what failed is said, and says nothing of the others.
-    board.hub(None);
+    // While nobody can say, what failed is said, and nothing of the others.
+    board.present(None);
     board.model.note_env(Some(&env("vps-1")), false);
     for width in WIDTHS {
         let text = shown(&board, width);
@@ -305,7 +308,7 @@ fn the_projects_view_has_one_row_for_a_project_and_says_where_it_is() {
     board.intent(BoardIntent::SelectNavTab(
         tsk_tui::ui::queue::NavTab::Projects,
     ));
-    board.hub(Some(&["vps-1"]));
+    board.present(Some(&["vps-1"]));
     let rows = board.rows(120, 30);
     let named = |name: &str| -> Vec<&String> {
         let named = |row: &&String| row.split_whitespace().any(|word| word == name);
@@ -626,13 +629,13 @@ fn search_finds_the_tasks_of_a_machine() {
 #[test]
 fn a_board_of_one_machine_says_nothing_about_machines() {
     let mut board = alone();
-    // Whatever a hub or a failed call says, there is nothing to say it about.
-    board.hub(Some(&["vps-1"]));
+    // Whoever is there and whatever failed, there is nothing to say it about.
+    board.present(Some(&["vps-1"]));
     let frame =
         |board: &Board| -> Vec<Vec<String>> { WIDTHS.map(|width| board.rows(width, 30)).to_vec() };
-    let with_hub = frame(&board);
-    board.hub(None);
-    assert_eq!(with_hub, frame(&board));
+    let with_present = frame(&board);
+    board.present(None);
+    assert_eq!(with_present, frame(&board));
     board.keys("t");
     assert!(!board.text(80, 30).contains("environments"));
     board.key(KeyCode::Esc, KeyModifiers::NONE);
