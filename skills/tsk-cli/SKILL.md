@@ -42,9 +42,8 @@ agent). `tsk checks T12 set 1=passed 2=failed` only on a review that is on you.
 5. Never pass `--state-dir` unless asked. Ignore `N1`… notice rows.
 6. A value starting with `-` needs `=`: `--title="-x"`. Before `reply` or `steps` text, put `--`.
 7. `--assignee`: a `config.toml` profile, `me`, or a person. `--base`: an existing branch.
-   `--env`: a linked machine to run on.
-   `--due`: `YYYY-MM-DD`. `tsk edit T205 --after T12` holds T205 until T12 is done; it replaces
-   the list, so repeat `--after` for more.
+   `--env`: a machine to run on. `--due`: `YYYY-MM-DD`. `tsk edit T205 --after T12` holds T205
+   until T12 is done. It replaces the list: repeat `--after`.
 8. Add steps only when the user asks. One call: `tsk add -t "…" --step "…" --after T12 --status ready`.
 9. **Many tasks:** `cat plan.json | tsk add`, a JSON array:
    `[{"title":"…","notes":"…","ref":"a","status":"ready"},{"title":"…","after":["@a"]}]`, plus
@@ -78,15 +77,15 @@ Many rows: `--format tsv` (no `--json`), `--limit`, `--offset`. Wait with these 
 
 A refusal starts with a stable code (`tsk status: unknown-task: …`): branch on it.
 
-On a linked machine `tsk` works on another machine's board. `relay-refused`: only the board may do
-that (`started`, `watch`, `add`, `edit`); go on without it. `"queued":true`: kept for the board, so
-never repeat it. `primary-unreachable`: tell the user.
+On a paired device `tsk` uses its Home's board. `home-only`, `role-refused`: go on without
+it. `1 change to be sent`: saved, never repeat it. `L-a3f2`: a task with no number yet.
+`no-answer`: read before retry. `home-unreachable`, `revoked`, a conflict: tell the user.
 
 ## Dispatch and cleanup
 
 Only when asked, and run `tsk guide dispatch` first. Never clean your own worktree. Merge only
 when asked. `already-dispatched` can be a launch still under way: wait and read the task again;
-`--again` only if asked. `no_launch` in a receipt: tell the user; no retry.
+`--again` only if asked. `no_launch`, `not-approved`: tell the user. Never run `tsk approve`.
 
 ## Refine a task
 

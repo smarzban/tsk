@@ -24,12 +24,12 @@ From the top: the title and status, a BLOCKED or REVIEW section while the task h
 
 Click the task's `T` number to copy it.
 
-The footer reads `@assignee · ⎇ <base> · due 2026-03-15 · after T202 · before T205 · #thread · project`. A linked board adds `runs on devbox` before the base:
+The footer reads `@assignee · ⎇ <base> · due 2026-03-15 · after T202 · before T205 · #thread · project`. When other machines have joined, it adds `runs on devbox` before the base:
 
 | Slot | Shows |
 | --- | --- |
 | `@assignee` | The [assignee](/docs/dispatch/#assign): an agent profile, you, or a person. An unassigned task shows `+ assign` when at least one [agent profile](/docs/storage/#configuration) exists. Click to pick |
-| `runs on devbox` | Where the task runs, on a board [linked to other machines](/docs/environments/). `(default)` means the project says so, not the task. Click to pick |
+| `runs on devbox` | Where the task runs, when [other machines have joined](/docs/environments/). `(default)` means the project says so, not the task. `needs approval` or `approved` follows when its agent is to [launch there](/docs/dispatch/#approve-a-launch). Click to pick |
 | `⎇ <base>` | The base branch. Unset, it shows the repository default, such as `⎇ main (default)`, or `⎇ default` on the desk. Click to pick |
 | `due 2026-03-15` | The day the task is due. Shown only when set, or during an edit. During an edit, click to select it |
 | `after T202` | The tasks this one [runs after](/docs/board/#after). Shown only when set, or during an edit. Click to pick |
@@ -44,7 +44,7 @@ The page opens in view mode. `ctrl+e` starts an edit at the title, or at the sel
 
 Title → Notes → steps → **+ step** → Assignee → Base → Due → After → Thread → Scope → Title
 
-On a linked board, **runs on** comes between Assignee and Base.
+When other machines have joined, **runs on** comes between Assignee and Base.
 
 The footer shows the same fields in the same order. Clicking a field during an edit moves there and keeps what you changed. A click does not start an edit.
 
@@ -279,7 +279,7 @@ Below the steps, the paper trail lists who did what to the task, newest first. I
 | Created | `created · you 3d` |
 | Status change | `open → started · @claude 2m`, `started · after T202` (its last prerequisite was done) |
 | Assignee, base | `assigned @claude`, `unassigned`, `base ⎇ origin/dev`, `base cleared` |
-| Environment | `environment devbox-664a1c4a`, `environment cleared` |
+| Environment | `environment device-664a1c4a…`, the id of that machine, `environment cleared` |
 | Due | `due edited` |
 | Waiting on | `on: you → @pi` |
 | Dispatch | `dispatched tsk/t12-fix from origin/main @ 3333b79`, or `relaunched …` |

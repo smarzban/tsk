@@ -18,7 +18,7 @@ first added in the same Unreleased section is not an entry: edit that entry inst
 
 ### Added
 
-- One board for all your machines: pair each one with the machine that has the board, and `tsk` there, its commands and its board alike, works on it.
+- One board for all your machines: pair each one with the machine that has the board, and `tsk` there works on it ([environments](https://gettsk.sh/docs/environments/)).
 - In a worktree, wherever it is, `tsk` works on the project of the main checkout.
 - `tsk project link` says which project a directory is, and `tsk project add` makes a project of it.
 - Choose where a task runs with `e`, `!e devbox`, the task page's **runs on**, or `--env` and `--clear-env`.
@@ -27,13 +27,18 @@ first added in the same Unreleased section is not an entry: edit that entry inst
 - `--env` on `tsk list` and `tsk watch` picks the tasks of one machine, and `--json` rows carry `env` ([list](https://gettsk.sh/docs/cli/#list)).
 - `tsk serve --tailscale-serve` offers this machine's board on your tailnet, to paired devices only. It leaves other routes alone and stops when Tailscale Funnel is on.
 - `tsk serve pair` shows a one-time code for a new device and its role, and `tsk join` uses it there, over https or `--ssh`.
-- `tsk serve devices` lists the paired devices, and `tsk serve revoke` ends one at once.
+- `tsk serve devices` lists the paired devices, and `tsk serve revoke` ends one at once ([serve](https://gettsk.sh/docs/cli/#serve)).
 - A paired device that is not read-only is a machine of the board: `--env` and `e` name it.
 - A paired machine keeps working while its Home is out of reach: `tsk` shows the last board, takes changes, and sends them once Home is back.
 - `tsk sync` sends what a paired machine changed offline. Changes to different fields come together, and what both sides changed is never written over.
-- `tsk sync resolve`, or `settle sync conflict…` on the board, shows both versions of a conflict and keeps yours or Home's.
+- `tsk sync resolve`, or `settle sync conflict…` on the board, shows both versions of a conflict and keeps yours or Home's ([conflicts](https://gettsk.sh/docs/environments/#settle-a-conflict)).
 - A task added without Home is called `L-a3f2` until Home numbers it. Every command takes that name, also afterwards.
 - `tsk` tries the addresses of a Home in order, then ssh. All addresses together have three seconds to connect.
+- `tsk runner` runs agents on a paired machine, by that machine's own profiles. It is off until its `config.toml` turns it on ([on another machine](https://gettsk.sh/docs/dispatch/#on-another-machine)).
+- `tsk approve`, or `approve launch` on the board, signs one launch on another machine. Nothing runs there without your signature; changing what the agent launches with ends it.
+- On a paired machine, `tsk approve` shows all that you sign and asks first. `--confirm <digest>` signs only the text you read ([approve](https://gettsk.sh/docs/cli/#approve)).
+- A runner asks at its own terminal before each launch, message, cleanup, and merge, unless you turn that off.
+- `tsk list` and the task page say which tasks need your approval.
 - `tsk help add` shows the shape of a JSON plan.
 - `--fields` on `tsk list` and `tsk watch` picks one key inside an object, such as `block.why` or `review.done` ([short output](https://gettsk.sh/docs/cli/#short-output)).
 - A command in a terminal says once when an installed agent skill is older than your `tsk`, and how to update it ([agent skill](https://gettsk.sh/docs/install/#agent-skill)).

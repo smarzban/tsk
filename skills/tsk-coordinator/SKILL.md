@@ -21,11 +21,12 @@ load the tsk-cli skill or run `tsk guide`.
    only when their files barely overlap, and tell each builder what the other owns. With tsk, one
    `tsk add` plan links them by `"ref"`.
 3. **Brief** into the task ([below](#the-brief)). Notes are the user's: ask "append or replace?".
-4. **Start a builder**, one fresh session per task in its own worktree and branch. With tsk in
-   Herdr or Rex, set the assignee and base, then start the task: dispatch makes the worktree,
-   its workspace or tab, and the agent with its prompt. Else start it yourself, in Rex in
-   your session (`rex window new -s "${REX_BLOCK:-$REX_SESSION}" … --focus=false`), with
-   "T12: read `tsk list T12 --json`." Then read its pane: a dialog can swallow a prompt.
+4. **Start a builder**, one fresh session, worktree and branch per task. With tsk in Herdr or
+   Rex, set the assignee and base, then start: dispatch makes the worktree, its workspace or
+   tab, and the agent. For `--env` the user signs the final notes: `tsk approve T12`.
+   Else start it yourself, in Rex in your session
+   (`rex window new -s "${REX_BLOCK:-$REX_SESSION}" … --focus=false`), with
+   "T12: read `tsk list T12 --json`." Read its pane: a dialog can swallow a prompt.
 5. **Wait on a signal:** `review` or `blocked`. With tsk:
    `tsk watch T12 --once --json --compact --needs-you --immediate`, again on `timeout`. If
    `review_on` or your brief hands back `--on coordinator`, swap `--needs-you` for that.
@@ -73,12 +74,12 @@ irreversible or outward-facing, and keep `HANDOFF.md` current.
 
 ## Talking to the user
 
-- Short, with tables; lead with what changed and what you need.
-- Say what was tested, what was not, and what you dropped and why.
+- Short, with tables. Lead with what changed and what you need.
+- Say what was tested, what not, what you dropped and why.
 - A decision: the state, the problem, one recommendation, then the question.
-- Put their steps last. Blocked by a permission: stop and explain.
+- Put their steps last. No permission: stop and explain.
 
 ## Durable state
 
-Refresh `HANDOFF.md` after every state change. Close your finished sessions, never
-others'. Write each correction as a general rule in `AGENTS.local.md`, memory, or `HANDOFF.md`.
+Refresh `HANDOFF.md` after every state change. Close only your own finished
+sessions. Write each correction as a general rule in `AGENTS.local.md`, memory, or `HANDOFF.md`.

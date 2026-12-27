@@ -111,21 +111,39 @@ const jsonLd = {
   <p>tsk sends no telemetry or usage data beyond the optional daily GitHub release check.</p>
   <p>
     Other network use comes only from features you run: git and the GitHub CLI when you dispatch,
-    clean up, or back up, and ssh when you use tsk on several machines. The installers and
+    clean up, or back up, and Tailscale or ssh when you use tsk on several machines. The installers and
     <code>tsk update</code> download releases from GitHub.
   </p>
 
   <h3 id="other-machines">Your other machines</h3>
   <p>
-    Your tasks go to another machine in two cases, both over your own ssh login: when you
-    <a href="/docs/environments/">link it to your board</a>, and when you open your board from it
-    with <a href="/docs/environments/#from-any-machine-over-ssh"><code>[master]</code></a>, which
-    needs no link.
+    Your tasks go to another machine only when you
+    <a href="/docs/environments/#pair-a-device">pair it with your board</a>. They travel end-to-end
+    encrypted between your machines, over your own tailnet or your own ssh login. When there is no
+    direct path, Tailscale may pass the encrypted packets through its relay servers, which cannot
+    read them. tsk runs no server of its own.
   </p>
   <p>
-    Either way, that machine keeps a copy on its own disk, to read while the board is out of reach.
-    A linked machine keeps the tasks that run on it and the ones they wait on. A machine with
-    <code>[master]</code> keeps the whole board.
+    Tailscale's HTTPS certificates are listed in public Certificate Transparency logs. Turning them
+    on publishes the machine's tailnet name, such as <code>studio.example.ts.net</code>. If that
+    matters, give the machine a neutral name or pair over ssh.
+  </p>
+  <p>
+    A paired machine keeps a copy on its own disk, to work on while the board is out of reach. A
+    machine with the <code>worker</code> role keeps only the tasks that run on it and the ones they
+    wait on. Any other role keeps the whole board.
+  </p>
+  <p>
+    Removing a machine cuts it off from the board at once. Its own copy closes the next time it
+    reaches the board and learns that it was removed. A machine that stays offline can still read
+    that copy, and closing it does not erase it.
+  </p>
+  <p>
+    A machine that <a href="/docs/dispatch/#on-another-machine">runs agents for your board</a> keeps
+    the text of every task and message whose approval it used, in
+    <code>runner-approvals.jsonl</code>. That record never expires. It stays when the task is deleted
+    and purged from the board. An approval that never reached the machine, or was declined at its
+    prompt, is not in it.
   </p>
 
   <h3 id="backups">Backups</h3>

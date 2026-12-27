@@ -1,6 +1,6 @@
 ---
 title: Environments
-description: "Link a laptop and your servers to one tsk board over ssh: share projects, run agents on any machine, and keep working while the board is out of reach."
+description: "Pair a laptop and your servers with one tsk board over your tailnet or ssh: share projects, keep working offline, and run agents on any machine."
 head:
   - tag: title
     content: "tsk environments: one board for several machines"
@@ -10,73 +10,229 @@ head:
       content: "tsk environments: one board for several machines"
 ---
 
-Link your other machines to one board, so you and your agents share the same tasks on all of them. This page is for anyone who works on more than one computer.
+Pair your other machines with one board, so you and your agents share the same tasks on all of them. This page is for anyone who works on more than one computer.
 
-An **environment** is another machine with its own tsk, linked to your board over ssh. The board's tasks live on one machine, the **master**. On a linked machine, `tsk` works on the master's board. A machine that shows the board keeps a copy on its own disk, to read while the master is away.
+The machine that has the board is its **Home**. A machine paired with it is a **device**. On a device, `tsk` works on Home's board, both the board itself and the commands. An **environment** is any machine that tasks can run on: Home, or a device that is not read-only.
 
-## Pick a setup
+## Pick a Home
 
-| Your board is on | Keep running on it | Good for |
-| --- | --- | --- |
-| A laptop | [`tsk env bridge`](#keep-the-links-open) | Agents on servers, with the board where you are |
-| A machine that is always on | [`tsk env hub`](#keep-the-links-open) | Agents that need the board day and night |
+| Home | Good for |
+| --- | --- |
+| A machine that is always on | Agents and devices that need the board day and night |
+| Your laptop | One person. Devices work from a [copy](#while-home-is-out-of-reach) while it sleeps |
 
-The master opens every link, so a linked machine never has to reach it. To see an always-on machine's board from a laptop that is not linked, use [`[master]`](#from-any-machine-over-ssh).
+Two rules keep your board and your approvals yours:
 
-## Link a machine
+- **Keep agents away from Home's files.** An agent that runs as your user on Home can read and change the whole board. Run agents on another machine, or as another user of the operating system, and pair that one as a `worker`.
+- **Keep your key where no agent runs.** Agents on a device launch only with [your signature](/docs/dispatch/#approve-a-launch). Any program that runs as your user can read the key that makes it.
 
-You need:
+## Pair a device
 
-- tsk on both machines, at the same version.
-- An ssh login from the master that asks for nothing: a key, and a host you connected to before.
-- To run agents there: Herdr or Rex on that machine, and the agent's profile in `config.toml` on both.
+You need tsk on both machines, at versions that fit together. For the tailnet way you also need [Tailscale](https://tailscale.com) on both, with HTTPS certificates turned on. For the other way, use [ssh](#over-ssh).
 
-Then:
+Those certificates are public. The machine's tailnet name, such as `studio.example.ts.net`, then stands in certificate logs that anyone can search. If that matters, give the machine a neutral name first, or use ssh.
 
-1. On the other machine, list the folders your board may work in, in [`config.toml`](/docs/storage/#environments):
-
-   ```toml
-   [serve]
-   allowed_roots = ["~/code"]
-   ```
-
-2. On the master, link it under a name you choose:
+1. On Home, offer the board to your devices. Leave this running, in a spare pane or as a service:
 
    ```sh
-   tsk env link devbox --ssh sam@devbox
+   tsk serve --tailscale-serve
    ```
 
    ```text
-   linked devbox (devbox-664a1c4a), tsk <version>
-   same repository (github.com/me/app): tsk project link /Users/sam/code/app --env devbox --path /home/sam/code/app
+   serving https://studio.example.ts.net:18443
    ```
 
-3. Run each `tsk project link` line it prints for a repository that is on both machines.
-4. If that machine has tasks of its own, copy them over with `tsk env import devbox`. The copies get new numbers, and the originals stay where they are.
-5. [Keep the links open](#keep-the-links-open).
+2. In another terminal on Home, make a code for the device, and choose its [role](#roles):
 
-`tsk env list` shows every environment without connecting. `tsk env inspect devbox` asks the machine for its version, hosts, and projects. Every action: [`tsk env`](/docs/cli/#env).
+   ```sh
+   tsk serve pair --name laptop --role owner
+   ```
 
-### Unlink
+3. On the device, join with the address from step 1. `tsk join` asks for the code:
 
-`tsk env unlink devbox` takes in the changes that wait there, then forgets the machine. Its tasks stay on the board and belong to it again once you link it again. A worktree that is not cleaned up refuses with `live-dispatch`.
+   ```sh
+   tsk join https://studio.example.ts.net:18443
+   ```
 
-If the machine is out of reach, or its changes cannot be brought in, tsk still unlinks it and prints a warning. Two things then stay in the [state directory](/docs/storage/) there:
+4. Run `tsk` there. It opens Home's board.
 
-- **`primary.json`:** `tsk` on that machine keeps looking for the board. Delete the file to use the machine alone, or link it again.
-- **`outbox.jsonl`:** the changes that waited. The board does not take them any more, and linking again drops them. Before that, compare them with the board, and repeat on the master only the ones it is missing. The file can still hold a change the board took, until a fresh copy arrives.
+- A code works once, for 10 minutes, and stops after five wrong tries.
+- The code is never an argument, where others on the machine could read it. A script pipes it in instead.
+- Being on your tailnet lets nobody in. Only a paired device gets an answer.
+- `tsk serve` leaves your other Tailscale routes alone, and takes its own away when it stops. It refuses to run while Tailscale Funnel is on.
+- A device keeps no board of its own. `tsk join` refuses with `has-a-board` on a machine that has tasks: [move them away first](#a-machine-that-has-tasks).
 
-To lose nothing, run `tsk env sync devbox` before you unlink, and unlink once it succeeds.
+Every flag: [`tsk serve`](/docs/cli/#serve) and [`tsk join`](/docs/cli/#join).
+
+### Roles
+
+You choose a device's role when you make its code. Each role may make every change the one before it may; a `worker` sees only its own tasks and the ones they wait on.
+
+| Role | Sees | May |
+| --- | --- | --- |
+| `read-only` | The board | Change nothing |
+| `worker` | Tasks that run on it, and the ones those wait on | Block its tasks or put them up for review, tick steps, mark checks, reply, and attach `https://` links |
+| `editor` | The board | Add, edit, start, finish, and archive tasks, change steps, and add projects |
+| `owner` | The board, with notices | Delete, undo, change or delete replies, title and archive projects, and approve what agents on other machines do |
+
+- Give a machine that only runs agents the `worker` role, and your own laptop `owner`.
+- A worker changes nothing on a task that is done.
+- An editor cannot change what you wrote in a block or review, nor what you answered there. That refuses with `owners-words`.
+- An editor cannot set up a ready task whose agent starts by itself on another machine. That refuses with `armed-task`.
+- Anything else a device may not do refuses with `role-refused`. [Every code](/docs/cli/#codes-on-a-device).
+- Changes carry the name of the device, or of the device and the agent, such as `laptop/claude`. Only an `owner` device writes as you.
+
+To change a role, [revoke](#remove-a-device) the device and pair it again.
+
+### Over ssh
+
+A device can also reach Home over your own ssh login. Home then needs no `tsk serve` running and no Tailscale:
+
+```sh
+tsk join --ssh sam@studio
+```
+
+- The login must ask for nothing: use a key, and a host you connected to before.
+- If ssh does not find `tsk` there, name it: `--tsk '~/.local/bin/tsk'`. The quotes keep your own shell from turning `~` into your home directory on this machine.
+- The code and the role work the same way. `tsk` on Home answers only a paired device.
+
+**Do not give a machine that runs agents an open ssh login to Home.** An agent there can use the same login to read `tsk.json` itself, past the `worker` role. Pair such a machine over Tailscale, or let its key run one command only. That is a line in `~/.ssh/authorized_keys` on Home:
+
+```text
+restrict,command="tsk serve --stdio" ssh-ed25519 AAAA… devbox
+```
+
+Write the full path of `tsk` there when the login does not find it.
+
+### More than one way
+
+Run `tsk join` again with another address, or with `--ssh`, to add a way to the same Home. It asks for no code. tsk tries the addresses in order, then ssh, so a dead address costs seconds at most.
+
+### Remove a device
+
+On Home, `tsk serve devices` lists the devices. This ends one:
+
+```sh
+tsk serve revoke laptop
+```
+
+- Home stops answering the device at once, open boards included.
+- The device closes its own copy of the board the next time it reaches Home and is told `revoked`. While it stays offline before that, the copy can still be read.
+- Once told, it refuses with `revoked`, also while Home is out of reach. Pair it again with `tsk join <address> --replace` and a new code.
+- Its tasks stay on the board. Tasks that ran there keep saying so.
+- After [`tsk restore`](/docs/storage/#restore) on Home, every device refuses with `board-restored`. Revoke and pair each one again.
+
+### A machine that has tasks
+
+A machine with its own board must give it up before it joins:
+
+1. Quit any open board there.
+2. Move `tsk.json`, and `tsk.json.1` when it is there, out of its [state directory](/docs/storage/#location) into a private directory outside any repository:
+
+   ```sh
+   mkdir -m 700 ~/tsk-before && mv ~/.tsk/tsk.json ~/tsk-before/ && if [ -e ~/.tsk/tsk.json.1 ]; then mv ~/.tsk/tsk.json.1 ~/tsk-before/; fi
+   ```
+
+   These files are the complete backup: every task that is not in the [trash](/docs/storage/#deleted-tasks), with its notes, steps, and history.
+
+3. [Join](#pair-a-device).
+4. Read the old board, and add the tasks you still want:
+
+   ```sh
+   tsk list --all --state-dir ~/tsk-before
+   tsk list T12 T202 --json --state-dir ~/tsk-before
+   ```
+
+`--all` is a summary of the active tasks. `--done` and `--archived` show the others, and a task number shows one in full. If you save such output to a file, keep it in the private directory and delete it when you are done.
 
 ## Projects on several machines
 
-| The project is | Tell the board with | Its tasks run on |
-| --- | --- | --- |
-| On the master and on `devbox` | `tsk project link app --env devbox --path /home/sam/code/app` | The master, unless a task says otherwise |
-| Only on `devbox` | `tsk project add Tools --env devbox --path /home/sam/code/tools` | `devbox` |
+A project is one project on the board, wherever its clones are. In a repository on a device, tsk looks for the project it belongs to:
 
-- A shared project is one project on the board, with one list of tasks.
-- The path is the one on that machine. tsk takes it as you type it.
+| tsk finds | Your task goes to |
+| --- | --- |
+| A project that has this directory | That project |
+| One project with the same `origin` remote | That project. tsk notes the directory as its place on this machine |
+| Neither | A new project, named after the folder. When a project has that title, it is `api-2`, then `api-3` |
+
+- A worktree counts as its main checkout, wherever it is.
+- When several projects have the same `origin`, the command refuses with `ambiguous-project`.
+
+Say it yourself when tsk cannot know. Run these in the repository, or give its path:
+
+```sh
+tsk project link app      # this directory is the project app
+tsk project add Tools     # make a new project of it
+```
+
+`add` refuses with `checkout-taken` when the directory has a project already. On a device it also refuses a clone of a project the board has. More: [`tsk project`](/docs/cli/#on-this-machine).
+
+## Work on a device
+
+The commands and the board work as they do on Home. Every machine sees each change as it lands. These belong to Home and refuse with `home-only`:
+
+| Command | Why |
+| --- | --- |
+| `tsk dispatch`, `tsk clean` | Home starts agents and cleans up after them |
+| `--again`, `--clean`, `--merge`, and `--send` on `tsk status`, and `--send` on `tsk reply` | They reach an agent or a pull request |
+| `tsk backup`, `tsk restore`, `tsk trash`, `tsk list --deleted` | They work on Home's own files |
+
+On the board:
+
+- Starting a task that would launch an agent refuses and says why. `tsk status T12 started` sets the status, launches nothing, and prints `no launch: …`.
+- A reply or a send-back is saved, and the status row says its agent is not told. Send it from Home.
+- `ctrl+d` marks a task done without the cleanup card.
+- A file artifact opens only on the machine it is on.
+- A [base branch](/docs/dispatch/#base-branch) you type is checked by the [runner](/docs/dispatch/#on-another-machine) of the task's machine. When none is connected, it is checked at the launch.
+
+An open board stays with the Home it was opened on. After `tsk join --replace`, open it again.
+
+## While Home is out of reach
+
+When Home sleeps or the network drops, a device keeps working on the last board it saw. Commands say how old that is:
+
+```text
+added L-a3f2 Fix login timeout
+tsk: Home studio cannot be reached; this is the board from 2h ago, 1 change to be sent
+```
+
+- You can add and edit tasks, set a status, tick steps, mark checks, reply, attach, and archive. The changes wait on the device and go to Home by themselves with the next command or open board.
+- A new task has a name such as `L-a3f2` until Home numbers it. Every command takes that name, also afterwards.
+- A task that waits on one shows `after L-a3f2 (pending)`.
+- A device keeps only what its role may see. A `worker` keeps its own tasks and the ones they wait on.
+- The status row of an open board says `Home studio offline · 1 change to send`. The board goes live again by itself.
+
+These need Home and refuse with `home-unreachable`: an undo, a delete, changing or adding a project, hiding a name from the assignee picker, an approval, and `tsk watch`.
+
+### Settle a conflict
+
+Home puts changes to different fields of a task together. When you and someone else changed the same field, nothing is written over: the change stops, and the ones behind it wait.
+
+1. See what waits: `tsk sync`, or palette **settle sync conflict…** on the board.
+
+   ```text
+   1 change for studio:
+   #5 conflict: T12 was changed on both sides: title
+     T12 Fix the login timeout
+       title
+         mine: Fix the login timeout
+         Home: Fix login on slow networks
+     settle it: tsk sync resolve 5 --keep-mine or --keep-home
+   ```
+
+2. Keep one of the two:
+
+   | Choice | Command | On the board |
+   | --- | --- | --- |
+   | Make your change on what Home has now | `tsk sync resolve 5 --keep-mine` | `m` |
+   | Drop your change, and print its text once more | `tsk sync resolve 5 --keep-home` | `h` |
+   | Decide later | Do nothing | `c` or `Esc` |
+
+- Assignee, base, project, and environment count as one field, so an agent never starts with half of each.
+- A task that was deleted at Home stays deleted. Copy what you need, then drop the change with `--drop`.
+- Changes from before a machine was paired again are never sent. `tsk sync status` still shows them.
+
+Codes and JSON: [`tsk sync`](/docs/cli/#sync).
 
 ## Choose where a task runs
 
@@ -87,105 +243,22 @@ To lose nothing, run `tsk env sync devbox` before you unlink, and unlink once it
 | Task page | [**runs on**](/docs/task-page/#what-the-page-shows) in the footer |
 | CLI | `tsk add -t "Fix login timeout" --env devbox`, `tsk edit T12 --env devbox`, `tsk edit T12 --clear-env` |
 
-A task with a dispatch that is not cleaned up stays where its agent is. Clean it up before you move it.
+- Without a choice, a task runs where its project is. A project on Home and on `devbox` runs on Home.
+- The board knows a new device by name once `tsk list` or the board has run there. A `read-only` device runs nothing, so it has no name to choose.
+- A task with a dispatch that is not cleaned up stays where its agent is. Clean it up before you move it.
 
-Starting the task launches its agent on that machine: [dispatch on another machine](/docs/dispatch/#on-another-machine).
+Starting the task launches its agent on that machine, once you set up a runner there and approve the launch: [on another machine](/docs/dispatch/#on-another-machine).
 
-## Work on a linked machine
-
-While the link is open, these commands run on the board and print the same receipts:
-
-| Command | On a linked machine |
-| --- | --- |
-| `tsk list` | Every filter |
-| `tsk status` | `blocked` and `review`, one task at a time |
-| `tsk steps` | `check`, `uncheck`, and `toggle` |
-| `tsk checks` | `set` |
-| `tsk artifacts` | `add` |
-| `tsk reply` | Without `--send` |
-
-- Any other board command refuses with `relay-refused` and changes nothing. Starting, finishing, dispatching, cleaning up, adding, and editing belong to the board.
-- Commands also refuse with `relay-refused` on a ready task that waits to launch an agent automatically on another machine.
-- Commands that need no board, such as `tsk guide` and `tsk help`, run on the machine itself.
-- A change carries the agent's name, or the machine's name when no agent made it. It never carries yours.
-- Tasks the machine had before the link stay in its own task file. You see them there again after you [unlink](#unlink) it.
-
-## While the board is out of reach
-
-When the laptop sleeps or the network drops, agents keep working from a copy of the board on their own machine. `tsk env link` does not send one. These do:
-
-- `tsk env hub` or `tsk env bridge`, on every change while it runs
-- `tsk env sync`, once each time you run it
-
-Without a copy, every board command there refuses, and `tsk status T12 review` says `primary-unreachable`. With one:
-
-- **Reading:** `tsk list` shows the last copy, says how old it is, and includes the changes that wait. The copy holds the tasks that run on this machine and the ones they wait on.
-- **Handing back:** the changes in the table above are checked against the copy and kept. With `--json` the receipt says `"queued":true`.
-- **Anything else:** refuses with `primary-unreachable` or `relay-refused`, and nothing is kept.
-
-The board takes the changes that wait in order, each one once, when the link is back. To bring them in without a hub or bridge, run `tsk env sync` on the master:
-
-```text
-devbox: 1 change applied
-```
-
-If someone changed the task's status meanwhile, theirs stays. The hand-back is kept in the task's [paper trail](/docs/task-page/#paper-trail). `tsk env sync` names every change the board did not take.
-
-## Open the board on another machine
-
-### On a linked machine
-
-Run `tsk` there while the master runs a hub or bridge. The board and [quick capture](/docs/capture/) open live: every machine sees each change.
-
-### From any machine, over ssh
-
-Name the machine that has the board in `config.toml`, then run `tsk`:
-
-```toml
-[master]
-ssh = "sam@studio"
-```
-
-`[master]` is for the board and quick capture. Commands such as `tsk list` still use this machine's own tasks. To run commands for that board, link this machine instead.
-
-### What it leaves out
-
-You can add, edit, assign, block, review, and finish tasks. These happen only on the master:
-
-- launching, relaunching, or cleaning up an agent, launching a [reviewer](/docs/task-page/#launch-a-reviewer), and merging
-- sending a reply to an agent: the reply is saved, and the status row says its agent is not told
-- choosing a task's environment or base
-- opening an artifact that is a file on the master
-
-A task that waits on others and has an agent stays ready when you finish them here. Start it on the master.
-
-A linked machine's board also refuses to set up or edit a ready task whose agent would start by itself on another machine. That is a task that waits on others, has an agent, and was never dispatched. Do it on the master. A board opened with `[master]` has no such limit.
-
-### While the master is away
-
-The board shows its last copy and takes no change: `read-only · master studio offline`. Your drafts stay open, and the board goes live again by itself. Open it on a linked machine meanwhile, and it holds only the tasks that run there and the ones they wait on.
-
-## Keep the links open
-
-```sh
-tsk env bridge   # a board on a laptop
-tsk env hub      # a board on a machine that is always on
-```
-
-Both do the same: they hold a link to every environment until you stop them with `ctrl+c`. A link that ends opens again by itself, and machines you link or unlink meanwhile come and go.
-
-- Run one per board, in a spare pane or as a service. A second one refuses with `already-running`.
-- With one running, the board shows [which machines are connected](/docs/board/#environments).
-- Dispatch, replies, and cleanup work without it: the board connects when it needs to. For the agent to hand back, that machine needs a [copy of the task](#while-the-board-is-out-of-reach): run `tsk env sync` after the dispatch.
-
-## When a link fails
+## When a machine does not answer
 
 | You see | Do |
 | --- | --- |
-| `unreachable` | Run the same `ssh` yourself: it must log in without asking. If tsk is not on the `PATH` ssh gets there, link again with `--tsk <path>` |
-| `protocol-mismatch`, or `different versions of tsk` | Update the older tsk |
-| `machine-mismatch` | Another machine answers at that address. Unlink the name first, or pick another |
-| `already-linked` | The machine has another name on this board. Unlink that one first |
-| `unlink it there first` | The machine belongs to another board. Unlink it on that board's machine |
-| `primary-unreachable` on the linked machine | Start `tsk env hub` or `tsk env bridge` on the master |
-| `not-allowed` | Add the project's folder to `allowed_roots` on that machine |
+| `tailscale-failed` | Check `tailscale status` on Home, and that HTTPS certificates are on for your tailnet |
+| `funnel-on` | Turn Tailscale Funnel off on Home. It opens the machine to the internet |
+| `port-in-use` | Choose another port: `tsk serve --tailscale-serve --https-port 18444` |
+| `no-pairing`, `wrong-code` | Make a new code with `tsk serve pair` |
+| `unreachable` | Check that `tsk serve` runs on Home. Over ssh, run the same `ssh` yourself: it must log in without asking |
+| `not-secure`, `redirected` | Something else answers at that address. tsk sends it nothing |
+| `wrong-home` | Another Home answers there. `--replace` leaves the first one for it |
+| `revoked`, `board-restored` | Pair the device again with `--replace` |
+| `protocol-mismatch` | Update the older tsk |

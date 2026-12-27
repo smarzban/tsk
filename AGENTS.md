@@ -45,8 +45,9 @@ Docs pages live in `site/src/content/docs/docs/`.
 | CLI verbs, exit codes, error codes | `cli.md`, code in `crates/tsk-cli/src/cli/` |
 | Terms | `CONTEXT.md` |
 | Storage, env vars, update check, `config.toml` profiles, backups | `storage.md` |
-| Home and paired devices: `tsk serve`, `tsk join`, the board on a device | `environments.md`, code in `crates/tsk-cli/src/cli/serve/` and `crates/tsk-cli/src/cli/home/` |
+| Home and paired devices: roles, `tsk serve`, `tsk join`, the board on a device, offline work, `tsk sync` | `environments.md`, code in `crates/tsk-cli/src/cli/serve/` and `crates/tsk-cli/src/cli/home/` |
 | Assignee, dispatch, cleanup | `dispatch.md`, code in `crates/tsk-dispatch/src/dispatch/` |
+| Runners and approvals | `dispatch.md`, code in `crates/tsk-dispatch/src/dispatch/exec/` and `runner.rs` and `approve.rs` in `crates/tsk-cli/src/cli/` |
 | Install, Homebrew, `tsk setup herdr` | `install.md` |
 | Packaging, release steps, installer contracts | `packaging/README.md` |
 | Agent skill | `skills/tsk-cli/SKILL.md` and its `topics/` (`tsk guide`, `/docs/agents/`) |
@@ -284,7 +285,7 @@ Every page, notice, and changelog line is written for its reader, in this shape.
   locking, retry timings.
 - Examples use the canonical tasks (T12, T202, T205) and `PR #42`. Never real task, PR, or
   review-finding numbers; issue numbers only in changelog credits.
-- Words: maintainer, not owner. No brief, coordinator, golden, fixture, or invariant in
+- Words: maintainer, not owner, except for the `owner` role of a device. No brief, coordinator, golden, fixture, or invariant in
   user-facing text.
 
 ### One owner per fact
@@ -297,7 +298,7 @@ pages link to it instead of repeating it.
 - Keys: `ctrl+d`, `alt+←`, `shift+M`, `Enter`, `Esc`, `Tab`, `Space` (lowercase
   modifiers, named keys capitalised).
 - One name per thing: desk, project, thread, assignee, agent profile, environment, Home, device,
-  dispatch, worktree, workspace, block, review, check, round, paper trail, Projects view.
+  role, runner, approval, dispatch, worktree, workspace, block, review, check, round, paper trail, Projects view.
 
 ### Per surface
 
