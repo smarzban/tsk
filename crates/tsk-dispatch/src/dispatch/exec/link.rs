@@ -11,8 +11,10 @@ use serde::de::DeserializeOwned;
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::domain::{AgentHost, EnvId};
+use crate::domain::EnvId;
 use crate::transport::{CallError, Connection, RpcError};
+
+use super::wire::Asked;
 
 /// How often the link is tried while a long call waits, and how long that try has. A machine
 /// that lost its network says nothing.
@@ -52,8 +54,8 @@ impl LinkError {
 pub struct Linked {
     /// What the board calls the machine.
     pub name: String,
-    /// The terminal host for new launches there, when it has more than one.
-    pub host: Option<AgentHost>,
+    /// Which connection of the machine this is. It takes nothing meant for another one.
+    pub link: u64,
     pub connection: Connection,
 }
 
@@ -190,7 +192,7 @@ impl Links {
         env: &EnvId,
         waits: bool,
         method: &str,
-        params: impl FnOnce(&Linked) -> Value,
+        ask: Value,
         timeout: Duration,
     ) -> Result<(T, Arc<Linked>), CallFailure> {
         let (linked, timeout) = match waits {
@@ -207,10 +209,10 @@ impl Links {
             .any(|m| m == method)
         {
             return Err(CallFailure::NotSent(LinkError::NotSetUp(format!(
-                "{name} has a tsk that does not run dispatches for a board; update it there"
+                "{name} does not run agents for a board; update tsk there"
             ))));
         }
-        let answer = call_watched(&linked.connection, method, params(&linked), timeout);
+        let answer = call_watched(&linked.connection, method, asked(linked.link, ask), timeout);
         match &answer {
             Ok(_) | Err(CallError::Refused(_)) => self.note(env, true),
             Err(CallError::TimedOut | CallError::Closed(_)) => self.note(env, false),
@@ -283,6 +285,11 @@ fn call_watched(
         drop(done);
         answer
     })
+}
+
+/// `ask` for the connection `link`.
+pub(super) fn asked(link: u64, ask: Value) -> Value {
+    json(Asked { link, ask })
 }
 
 pub(super) fn json(value: impl Serialize) -> Value {

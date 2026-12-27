@@ -6,7 +6,7 @@ use std::time::Duration;
 use uuid::Uuid;
 
 use crate::agents::AgentProfiles;
-use crate::domain::{DomainState, Task};
+use crate::domain::{DomainState, TargetEnv, Task};
 use crate::store::{StoreError, TaskStore};
 
 use super::{
@@ -33,6 +33,9 @@ pub enum ReleasedStart {
     AgentGone(String),
     /// Not started: a launch cannot run now (a marked-set dispatch is landing). Still ready.
     Waits(&'static str),
+    /// Not started: its agent runs on the machine named, and the owner has not approved the task as
+    /// it is now. Still ready. The approval starts it.
+    NeedsApproval(String),
     /// Started with the done, then its launch refused or failed: back to ready. The done stands.
     BackToReady(String),
     /// The launch refused or failed, and the save putting the task back to ready failed too: it
@@ -63,6 +66,15 @@ pub struct Released {
 /// batch, and a second launch would leave an agent without a record.
 pub const NO_LAUNCH_DISPATCH_RUNNING: &str = "a dispatch is running";
 
+/// Which released launches do not run now, and why.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LaunchBlock {
+    Every(&'static str),
+    /// Only those on this machine. One on another machine has its approval, and needs no terminal
+    /// host here.
+    Here(&'static str),
+}
+
 /// Start what the completions recorded in `state` since the last take released, through the
 /// same route as any start by `actor`. Run it on the state that gets saved, after any merge with
 /// other writers and under the store lock, so a release never misses a prerequisite another
@@ -72,18 +84,31 @@ pub const NO_LAUNCH_DISPATCH_RUNNING: &str = "a dispatch is running";
 /// start's to dispatch. `launch_blocked` (a running marked-set dispatch) leaves such a task
 /// ready instead, with the reason.
 ///
+/// A task whose agent runs on another machine needs an approval of the task as it is right now,
+/// whoever made the done. Without one it stays ready and is noted as paused, and giving the approval
+/// starts it here. That the owner signed it is for the machine to check that runs the agent.
+///
 /// It asks no host, which may take seconds to answer while every other tsk process waits on the
 /// lock: [`PlannedRelease::ask_host`] does, once the save landed.
 pub fn plan_released(
     state: &mut DomainState,
     actor: &str,
     host_kind: HostKind,
-    launch_blocked: Option<&'static str>,
+    launch_blocked: Option<LaunchBlock>,
 ) -> PlannedRelease {
     let done = state.take_completed();
+    let approved = state.take_approved();
+    let mut ready = state.released_by(&done);
+    ready.extend(approved.into_iter().filter(|(id, _)| {
+        // It may be released by the same save.
+        !state
+            .released_ids(&done)
+            .iter()
+            .any(|(by_done, _)| by_done == id)
+    }));
     let mut released = Vec::new();
     let mut dispatched_before = Vec::new();
-    for (id, after) in state.released_by(&done) {
+    for (id, after) in ready {
         let Some(task) = state.get(id) else {
             continue;
         };
@@ -97,8 +122,31 @@ pub fn plan_released(
                 StartRoute::Plain
             }
         };
+        let elsewhere = match state.resolve_target_env(task) {
+            TargetEnv::Remote(env) => Some(env),
+            TargetEnv::Local | TargetEnv::Ambiguous(_) => None,
+        };
+        if let (StartRoute::Dispatch, Some(env)) = (&route, &elsewhere) {
+            if state.approval_of(id).is_none() {
+                let start = match state.pause_released(id, after) {
+                    Ok(()) => ReleasedStart::NeedsApproval(state.environment_name(env).to_string()),
+                    Err(error) => ReleasedStart::Failed(error.to_string()),
+                };
+                released.push(Released {
+                    number,
+                    after,
+                    start,
+                });
+                continue;
+            }
+        }
+        let blocked = match launch_blocked {
+            Some(LaunchBlock::Every(reason)) => Some(reason),
+            Some(LaunchBlock::Here(reason)) => elsewhere.is_none().then_some(reason),
+            None => None,
+        };
         let (start, launch) = match route {
-            StartRoute::Dispatch => match launch_blocked {
+            StartRoute::Dispatch => match blocked {
                 Some(reason) => {
                     released.push(Released {
                         number,
@@ -403,7 +451,8 @@ pub fn save_releasing_planned(
 ) -> Result<Vec<Released>, StoreError> {
     let completed = local.completed_ids();
     match store.reload_merge_save_then(local, |merged| {
-        plan_released(merged, actor, host_kind, launch_blocked)
+        let blocked = launch_blocked.map(LaunchBlock::Every);
+        plan_released(merged, actor, host_kind, blocked)
     }) {
         Ok(planned) => Ok(planned.ask_host(host_kind, host)),
         Err(error) => {
@@ -541,6 +590,9 @@ pub fn released_message(released: &[Released]) -> Option<String> {
                     format!("T{number} started · dispatching to @{assignee}…")
                 }
                 ReleasedStart::LaunchFailed(reason) => format!("T{number} not launched: {reason}"),
+                ReleasedStart::NeedsApproval(machine) => format!(
+                    "T{number} left ready: it runs on {machine} and needs your approval, tsk approve T{number}"
+                ),
             }
         })
         .collect();

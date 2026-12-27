@@ -258,6 +258,32 @@ pub struct ReplyRun {
 #[derive(Debug, Clone, Default)]
 pub struct SharedReplies(Rc<std::cell::RefCell<Vec<ReplyRun>>>);
 
+/// The workspaces of worktrees that were gone already, closing after a done was saved.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkspaceCloseRun {
+    pub job: crate::dispatch::CloseJob,
+    /// The status row's line, without what became of the workspaces.
+    pub line: ConvergedLine,
+}
+
+/// The parts of the status row's line for a done whose worktrees were gone already.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ConvergedLine {
+    /// Said before the workspaces, and after.
+    pub before: Vec<String>,
+    pub after: Vec<String>,
+    /// `workspace`, or what the agent's host calls it.
+    pub noun: &'static str,
+    /// A marked set's says how many were closed.
+    pub counted: bool,
+    /// What the done started.
+    pub released: Option<String>,
+}
+
+/// The closes in flight, shared between a board and its project preview.
+#[derive(Debug, Clone, Default)]
+pub struct SharedWorkspaceCloses(Rc<std::cell::RefCell<Vec<WorkspaceCloseRun>>>);
+
 /// One reviewer launch in flight off the event loop (`ctrl+w`).
 #[derive(Debug, Clone)]
 pub struct ReviewLaunchRun {
@@ -413,6 +439,8 @@ pub struct CleanupRun {
     /// A marked set's tasks whose worktree was already gone and whose workspace was still
     /// open: closed once the completion saved, or why it stayed open.
     pub workspaces: Vec<(String, Result<(), String>)>,
+    /// Those that are still being closed, by identifier.
+    pub closing: Option<(Vec<String>, crate::dispatch::CloseJob)>,
 }
 
 /// One pull request a cleanup card's `m` merged.
@@ -439,7 +467,24 @@ impl MergedPr {
 
 impl CleanupRun {
     pub fn finished(&self) -> bool {
-        self.started && self.settled && self.rows.iter().all(|row| row.state.landed())
+        self.started
+            && self.settled
+            && self.closing.is_none()
+            && self.rows.iter().all(|row| row.state.landed())
+    }
+
+    /// Note what became of the workspaces that were being closed, once it is known.
+    pub fn poll_closing(&mut self) {
+        let landed = self.closing.as_ref().and_then(|(_, job)| job.take());
+        let Some(landed) = landed else {
+            return;
+        };
+        let (identifiers, _) = self.closing.take().expect("they were being closed");
+        let closed = landed.into_iter().map(|(_, warning)| match warning {
+            Some(warning) => Err(warning),
+            None => Ok(()),
+        });
+        self.workspaces.extend(identifiers.into_iter().zip(closed));
     }
 
     /// Apply landed merged checks to the rows still waiting. True when the worker may start:
@@ -828,6 +873,7 @@ impl BoardModel {
             ((!self.cleanup_running() && !self.merge_running()) || Instant::now() >= deadline)
                 && !self.bulk_dispatch_running()
                 && !self.replies_running()
+                && !self.workspace_closes_running()
                 && !self.review_launch_running()
         })
     }
@@ -915,6 +961,31 @@ impl BoardModel {
     /// A reply or closing message is still being sent.
     pub fn replies_running(&self) -> bool {
         !self.replies.0.borrow().is_empty()
+    }
+
+    /// Track workspaces being closed off the event loop until they are; quit waits for them.
+    pub fn begin_workspace_closes(&mut self, run: WorkspaceCloseRun) {
+        self.workspace_closes.0.borrow_mut().push(run);
+    }
+
+    /// A workspace of a worktree that was gone is still being closed.
+    pub fn workspace_closes_running(&self) -> bool {
+        !self.workspace_closes.0.borrow().is_empty()
+    }
+
+    /// The closes that landed since the last call, with the line that each belongs to.
+    pub fn take_landed_closes(
+        &mut self,
+    ) -> Vec<(ConvergedLine, Vec<crate::dispatch::ClosedWorkspace>)> {
+        let mut landed = Vec::new();
+        self.workspace_closes.0.borrow_mut().retain_mut(|run| {
+            let Some(closed) = run.job.take() else {
+                return true;
+            };
+            landed.push((std::mem::take(&mut run.line), closed));
+            false
+        });
+        landed
     }
 
     /// Track a reviewer launch running off the event loop until it settles; quit waits for it.

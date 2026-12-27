@@ -180,7 +180,7 @@ pub fn run(
         after: fields.after,
         on: fields.on.zip(profiles),
     };
-    let mut bases = context.base_checks();
+    let mut bases = context.base_checks(&state_dir);
     let store = context.store(Some(state_dir));
     // Before the lock; the transaction below refuses in its own order, from what this finds.
     if let Some(Some(base)) = edit.base.as_ref() {
@@ -527,7 +527,7 @@ pub fn run_many(
         .on
         .as_ref()
         .map(|_| context.profiles(&state_dir).unwrap_or_default());
-    let mut bases = context.base_checks();
+    let mut bases = context.base_checks(&state_dir);
     let store = context.store(Some(state_dir));
     // Before the lock; the transaction below refuses in its own order, from what this finds.
     if let Some(Some(base)) = fields.base.as_ref() {

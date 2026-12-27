@@ -791,6 +791,10 @@ url = "https://sam:s3cret-10@mac.example/board?token=s3cret-11#s3cret-12"
 allowed_roots = ["/home/sam/code", "~/work", 'D:\a@b#c']
 secret = ["s3cret-14"]
 
+[runner]
+enabled = true
+token = "s3cret-15"
+
 [agent.pi]
 command = ["pi"]
 "#;
@@ -806,6 +810,8 @@ command = ["pi"]
         roots.get(2).and_then(|root| root.as_str()),
         Some(r"D:\a@b#c")
     );
+    assert_eq!(after["runner"]["enabled"].as_bool(), Some(true));
+    assert_eq!(after["runner"]["token"].as_str(), Some(ENV_PLACEHOLDER));
     assert!(crate::agents::AgentProfiles::parse_for_tests(&pushed));
 
     // Every other shape TOML allows for the same tables.
@@ -1162,6 +1168,16 @@ fn paired_devices_and_credentials_never_leave_the_machine() {
     let queued = crate::spool::enqueue(&state, &link, |_| Ok::<_, ()>(((), Some(waits))));
     assert_eq!(queued.expect("queued"), Some(Ok(())));
 
+    // Nor what it signs with, and what it keeps as a runner or as the Home of one.
+    let private = crate::runner::tests::every_private_file(&state, "only on the runner");
+    let private: Vec<(String, String)> = private
+        .into_iter()
+        .map(|name| {
+            let holds = fs::read_to_string(state.join(&name)).expect("made");
+            (name, holds)
+        })
+        .collect();
+
     run(&state, RunMode::Now, at(1_000)).expect("run");
     let tree = git_in(&remote, &["ls-tree", "-r", "--name-only", "HEAD"]);
     let names: Vec<&str> = tree
@@ -1176,9 +1192,27 @@ fn paired_devices_and_credentials_never_leave_the_machine() {
         assert!(!pushed.contains(&secret.to_hex()));
     }
     assert!(!pushed.contains(&device.id.to_string()));
-    for kept in ["kept of the board", "made on the train", "L-a3f2"] {
+    for kept in [
+        "kept of the board",
+        "made on the train",
+        "L-a3f2",
+        "only on the runner",
+    ] {
         assert!(!pushed.contains(kept), "{kept}");
     }
+    for (name, holds) in &private {
+        assert!(!pushed.contains(name.as_str()), "{name}");
+        // Every key, token and signature is 64 hex digits or more.
+        let hex = holds.split(|c: char| !c.is_ascii_hexdigit());
+        for secret in hex.filter(|word| word.len() >= 64) {
+            assert!(!pushed.contains(secret), "{name}");
+        }
+    }
+    let secrets = private.iter().filter(|(_, holds)| {
+        let mut hex = holds.split(|c: char| !c.is_ascii_hexdigit());
+        hex.any(|word| word.len() >= 64)
+    });
+    assert_eq!(secrets.count(), 3, "the key, the token and the door");
     for name in [
         DEVICES_FILE,
         HOME_FILE,

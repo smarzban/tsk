@@ -10,9 +10,13 @@ use crate::dispatch::{
 };
 use crate::domain::{DomainError, DomainState, HumanStatus};
 use crate::store::TaskStore;
-use crate::ui::board::{BoardModel, BulkCleanup, CleanupCheckFor, CleanupPrompt, CleanupRow};
+use crate::ui::board::{
+    BoardModel, BulkCleanup, CleanupCheckFor, CleanupPrompt, CleanupRow, ConvergedLine,
+    WorkspaceCloseRun,
+};
 
 use crate::app::cleanup::checks::{card_inspections, CLEANUP_CHECK_STALE};
+use crate::app::dispatch_flow::with_released;
 
 pub use crate::ui::board::CLEANUP_BUSY;
 
@@ -129,47 +133,88 @@ pub(in crate::app) fn offer_cleanup_prompt_for(
     Ok(CleanupOffer::Prompted)
 }
 
-/// After a converged completion is saved, close the workspace its gone worktree left open,
-/// and say what happened for the status row.
+/// Say that a converged completion is saved, and close the workspace its gone worktree left
+/// open. `released` is what the completion started.
 pub(in crate::app) fn close_converged_workspace(
+    model: &mut BoardModel,
     result: &CleanupResult,
     close_workspace: Option<crate::domain::Dispatch>,
+    released: Option<String>,
     host: &mut impl DispatchHost,
-) -> String {
-    let (workspace, warning) = match close_workspace {
-        Some(record) => dispatch::close_orphaned_workspace(host, &record, result.number),
-        None => (result.workspace, None),
+) {
+    let line = ConvergedLine {
+        before: vec![
+            format!("done T{}", result.number),
+            "worktree already gone".to_string(),
+        ],
+        after: vec!["branch kept".into()],
+        noun: crate::domain::AgentHost::noun_of(&result.workspace_id),
+        counted: false,
+        released,
     };
-    let mut parts = vec![
-        format!("done T{}", result.number),
-        "worktree already gone".to_string(),
-    ];
-    if workspace == dispatch::WorkspaceCleanup::Removed {
-        parts.push(format!(
-            "{} closed",
-            crate::domain::AgentHost::noun_of(&result.workspace_id)
-        ));
-    }
-    parts.push("branch kept".into());
-    parts.extend(warning);
-    parts.join(" · ")
+    let workspaces = close_workspace.map(|record| (record, result.number));
+    close_workspaces(model, line, workspaces.into_iter().collect(), host);
 }
 
-/// Close each workspace a marked set's gone worktrees left open, once its completion is
-/// saved: how many closed, and why each other one stayed open.
+/// [`close_converged_workspace`] for a marked set of `done` tasks, `missing` of whose worktrees
+/// were gone: how many workspaces closed, and why each other one stayed open.
 pub(in crate::app) fn close_converged_workspaces(
-    workspaces: &[(crate::domain::Dispatch, u64)],
+    model: &mut BoardModel,
+    (done, missing): (usize, usize),
+    workspaces: Vec<(crate::domain::Dispatch, u64)>,
+    released: Option<String>,
     host: &mut impl DispatchHost,
-) -> (usize, Vec<String>) {
-    let mut closed = 0;
-    let mut warnings = Vec::new();
-    for (record, number) in workspaces {
-        match dispatch::close_orphaned_workspace(host, record, *number) {
-            (dispatch::WorkspaceCleanup::Removed, _) => closed += 1,
-            (_, warning) => warnings.extend(warning),
-        }
+) {
+    let line = ConvergedLine {
+        before: vec![
+            format!("done {done}"),
+            format!("{} already gone", plural(missing, "worktree")),
+        ],
+        after: Vec::new(),
+        noun: workspaces.first().map_or("workspace", |(record, _)| {
+            crate::domain::AgentHost::noun_of(&record.session)
+        }),
+        counted: true,
+        released,
+    };
+    close_workspaces(model, line, workspaces, host);
+}
+
+fn close_workspaces(
+    model: &mut BoardModel,
+    line: ConvergedLine,
+    workspaces: Vec<(crate::domain::Dispatch, u64)>,
+    host: &mut impl DispatchHost,
+) {
+    let closes = !workspaces.is_empty();
+    let job = closes.then(|| host.begin_workspace_closes(workspaces));
+    let closed = job.as_ref().and_then(dispatch::CloseJob::take);
+    model.set_message(converged_message(&line, closed.as_deref().unwrap_or(&[])));
+    if let Some(job) = job.filter(|_| closed.is_none()) {
+        model.begin_workspace_closes(WorkspaceCloseRun { job, line });
     }
-    (closed, warnings)
+}
+
+fn converged_message(line: &ConvergedLine, closed: &[dispatch::ClosedWorkspace]) -> String {
+    let is_closed =
+        |(did, _): &&dispatch::ClosedWorkspace| *did == dispatch::WorkspaceCleanup::Removed;
+    let mut parts = line.before.clone();
+    match closed.iter().filter(is_closed).count() {
+        0 => {}
+        count if line.counted => parts.push(format!("{} closed", plural(count, line.noun))),
+        _ => parts.push(format!("{} closed", line.noun)),
+    }
+    parts.extend(line.after.iter().cloned());
+    parts.extend(closed.iter().filter_map(|(_, warning)| warning.clone()));
+    with_released(parts.join(" · "), line.released.clone())
+}
+
+/// Post the line of each done whose workspaces were closed off the event loop.
+pub(in crate::app) fn land_workspace_closes(model: &mut BoardModel) {
+    for (line, closed) in model.take_landed_closes() {
+        let message = converged_message(&line, &closed);
+        model.input_target_mut().set_message(message);
+    }
 }
 
 /// Name the configured merge method on a card that just opened, for its `m` line. A broken

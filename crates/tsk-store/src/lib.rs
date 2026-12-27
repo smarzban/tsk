@@ -15,6 +15,8 @@ pub(crate) mod git_fixture;
 pub mod net;
 pub mod process;
 pub mod repository;
+pub mod runner;
+pub mod signing;
 pub mod spool;
 pub mod store;
 #[cfg(all(test, unix))]

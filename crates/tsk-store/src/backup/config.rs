@@ -5,7 +5,7 @@ use std::path::Path;
 
 use toml_edit::{DocumentMut, Item, Table, TableLike, Value};
 
-use crate::agents::SERVE_KEYS;
+use crate::agents::{RUNNER_KEYS, SERVE_KEYS};
 
 use super::fnv1a;
 use super::redact::{redacted, shown_location, without_credentials};
@@ -453,6 +453,9 @@ pub fn sanitized_config(content: &str) -> Option<String> {
     if let Some(item) = document.get_mut("serve") {
         clean_table(item, SERVE_KEYS);
     }
+    if let Some(item) = document.get_mut("runner") {
+        clean_table(item, RUNNER_KEYS);
+    }
     // Tables of a development build that said how to log in elsewhere. No tsk reads them.
     for name in ["env", "master"] {
         if let Some(item) = document.get_mut(name) {
@@ -481,9 +484,12 @@ fn clean_table(item: &mut Item, keys: &[&str]) {
     }
 }
 
-/// The value of a `[serve]` key, or `None` when it has another shape than the loader reads there:
-/// a list of strings.
+/// The value of a `[serve]` or `[runner]` key, or `None` when it has another shape than the loader
+/// reads there: a list of strings, or a boolean.
 fn clean_value(value: &Value) -> Option<Value> {
+    if let Some(flag) = value.as_bool() {
+        return Some(flag.into());
+    }
     let texts = value.as_array()?.iter().map(Value::as_str);
     texts.collect::<Option<toml_edit::Array>>().map(Value::from)
 }

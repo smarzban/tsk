@@ -7,11 +7,12 @@
 //! recorded, never started again.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use uuid::Uuid;
 
-use crate::domain::{AgentHost, Dispatch, EnvId, Task};
+use crate::domain::{AgentHost, ApprovedAction, Brief, Dispatch, EnvId};
 use crate::transport::Peer;
 
 use super::super::{
@@ -21,44 +22,85 @@ use super::super::{
     naming::{agent_name, workspace_label},
     DispatchError, DispatchHost, HostKind, Launched, LeftBehind,
 };
-use super::link::{json, CallFailure};
+use super::link::{asked, json, CallFailure, Linked};
 use super::local::undo_without_agent;
-use super::wire::{LaunchAnswer, LaunchRequest, ACK_LAUNCH, LAUNCH};
+use super::remote::{approved_request, dispatch_of};
+use super::wire::{LaunchAnswer, ACK_LAUNCH, LAUNCH};
 use super::{ClaimedLaunch, EnvironmentExecutor, FoundLaunch, LaunchQuery, RemoteExecutor};
 
-/// Set on a launch another machine's board asked for: the number of its request, and this
-/// machine's id there. Both go on the record.
+/// Set on a launch that another machine's board asked for: the number of its request and this
+/// machine's id there, which both go on the record, and what the owner approved.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::dispatch) struct AskedLaunch {
     pub(in crate::dispatch) operation_id: Uuid,
     pub(in crate::dispatch) env: EnvId,
+    /// The commit the base has to be at, when the owner approved one.
+    pub(in crate::dispatch) base_commit: Option<String>,
+    /// Goes into the prompt as it is.
+    pub(in crate::dispatch) brief: Brief,
+    pub(in crate::dispatch) starting: Starting,
 }
+
+/// Told right before the host is to run the launcher, with the record as far as it is known. Nothing
+/// is launched when it fails.
+#[derive(Clone)]
+pub(in crate::dispatch) struct Starting(pub(super) Arc<StartingNote>);
+
+type StartingNote = dyn Fn(&Dispatch) -> Result<(), String> + Send + Sync;
+
+impl Starting {
+    pub(in crate::dispatch) fn note(&self, record: &Dispatch) -> Result<(), String> {
+        (self.0)(record)
+    }
+}
+
+impl std::fmt::Debug for Starting {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("Starting")
+    }
+}
+
+/// It is part of how a launch is asked for, and says nothing about what is launched.
+impl PartialEq for Starting {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for Starting {}
 
 /// Tells the machine that launched an agent that its record is saved.
 #[derive(Clone)]
 pub(in crate::dispatch) struct LaunchAck {
     peer: Peer,
-    query: LaunchQuery,
+    link: u64,
+    operation: Uuid,
 }
 
 impl std::fmt::Debug for LaunchAck {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_tuple("LaunchAck")
-            .field(&self.query)
+            .field(&self.operation)
             .finish()
     }
 }
 
 impl LaunchAck {
-    pub(super) fn new(peer: Peer, query: LaunchQuery) -> Self {
-        Self { peer, query }
+    pub(super) fn new(linked: &Linked, operation: Uuid) -> Self {
+        Self {
+            peer: linked.connection.peer().clone(),
+            link: linked.link,
+            operation,
+        }
     }
 
     /// Hand it to the link, waiting for no answer. When it is lost the machine keeps a note
     /// that no later launch goes by: the task then holds the record the note was to replace.
     pub(in crate::dispatch) fn send(&self) {
-        let _ = self.peer.notify(ACK_LAUNCH, json(&self.query));
+        let _ = self
+            .peer
+            .notify(ACK_LAUNCH, asked(self.link, json(self.operation)));
     }
 }
 
@@ -220,7 +262,12 @@ pub(in crate::dispatch) fn look_up(
         number,
         title: title.to_string(),
     };
-    let found = host.router().remote(env).lookup_launch(&query);
+    let mut there = host.router().remote(env);
+    let found = there.lookup_launch(&query);
+    // From now on the machine takes no request under that number.
+    if matches!(found, Ok(FoundLaunch::Nothing | FoundLaunch::Worktree(_))) {
+        there.request_is_over(task, operation_id);
+    }
     found.map_err(|error| match error {
         DispatchError::AlreadyLaunching => error,
         error => error.noting("an earlier launch there was cut off and may have started the agent"),
@@ -241,8 +288,27 @@ pub(super) fn launch_remotely(
         ..
     } = launch;
     let host = terminal.ok_or(DispatchError::NoHost)?;
+    let brief = Brief::of(&eligible.task);
+    let action = match eligible.relaunches() {
+        Some(record) => ApprovedAction::Relaunch {
+            dispatch: dispatch_of(record).map_err(DispatchError::OtherEnvironment)?,
+            brief,
+        },
+        None => {
+            let base = base.or(eligible.base());
+            // Fetched there, so it is what the launch will find. When it cannot be told, the
+            // launch says why.
+            let at = executor.resolve_base(&eligible.project, base);
+            ApprovedAction::Launch {
+                base: base.map(str::to_string),
+                base_commit: at.ok().and_then(|at| at.commit),
+                brief,
+            }
+        }
+    };
+    let approved = executor.approve(Some(eligible.id), action, eligible.released.is_none())?;
     let query = LaunchQuery {
-        operation_id: Uuid::new_v4(),
+        operation_id: approved.manifest.operation_id,
         task: eligible.id,
         number: eligible.number,
         title: eligible.task.title.clone(),
@@ -250,21 +316,7 @@ pub(super) fn launch_remotely(
     claim
         .note(&request_note(executor, eligible, host, &query))
         .map_err(DispatchError::Host)?;
-    let answer = executor.call::<LaunchAnswer>(
-        LAUNCH,
-        |linked| {
-            json(LaunchRequest {
-                query: query.clone(),
-                task: brief(eligible),
-                assignee: eligible.assignee.clone(),
-                project: eligible.project.clone(),
-                base: base.map(str::to_string),
-                again: eligible.relaunches().is_some(),
-                host: linked.host,
-            })
-        },
-        timeout,
-    );
+    let answer = executor.call::<LaunchAnswer>(LAUNCH, approved_request(&approved), timeout);
     match answer {
         Ok((answer, linked)) => {
             let launched = executor.launched(&query, answer, &linked);
@@ -279,6 +331,7 @@ pub(super) fn launch_remotely(
         ))),
         Err(failure) => {
             claim.clear();
+            executor.give_up(&approved, &failure);
             Err(RemoteExecutor::dispatch_error(failure))
         }
     }
@@ -315,19 +368,6 @@ fn request_note(
         naming: None,
         tabs_before: None,
         undo: None,
-    }
-}
-
-/// The task as a launch needs it: what to do, and the dispatch it relaunches.
-fn brief(eligible: &EligibleDispatch) -> Task {
-    Task {
-        dispatch: eligible.relaunches().cloned(),
-        block: None,
-        past_blocks: Vec::new(),
-        history: Vec::new(),
-        after: Vec::new(),
-        after_ids: Vec::new(),
-        ..eligible.task.clone()
     }
 }
 

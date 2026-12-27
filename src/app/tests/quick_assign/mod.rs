@@ -219,6 +219,7 @@ impl DispatchHost for FakeHost {
         Ok((self.ran > 0).then(|| dispatch::ListedWorktree {
             path: by.path.to_path_buf(),
             locked: false,
+            head: None,
         }))
     }
     fn begin_cleanup_inspections(

@@ -10,7 +10,7 @@ use uuid::Uuid;
 
 use super::merge::TaskBase;
 use crate::device::Role;
-use crate::domain::{CheckState, EnvId, HumanStatus};
+use crate::domain::{CheckState, EnvId, HumanStatus, SignedManifest};
 use crate::transport::RpcError;
 
 /// The most changes that are made at once, while the store waits for them.
@@ -75,6 +75,8 @@ pub(crate) enum Change {
     ProjectTitle(ProjectTitle),
     ProjectArchive(ProjectArchive),
     HideAssignee(HideAssignee),
+    /// The owner signed what may be done for a task on another machine.
+    Approve(Approve),
     Undo(Undo),
 }
 
@@ -407,6 +409,15 @@ pub(crate) struct HideAssignee {
     pub(crate) name: String,
 }
 
+/// Home keeps it and passes it on. Whether it is the owner's is for the machine that acts on it.
+/// `None` takes back the one that is there.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Approve {
+    pub(crate) task: TaskRef,
+    pub(crate) approval: Option<SignedManifest>,
+}
+
 /// Take back the last thing that can be. It goes alone.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -435,6 +446,7 @@ impl Change {
             Self::ProjectTitle(_) => "project-title",
             Self::ProjectArchive(_) => "project-archive",
             Self::HideAssignee(_) => "hide-assignee",
+            Self::Approve(_) => "approve",
             Self::Undo(_) => "undo",
         }
     }
@@ -457,6 +469,7 @@ impl Change {
             Self::Delete(_) => "a delete",
             Self::ProjectTitle(_) | Self::ProjectArchive(_) => "a change to a project",
             Self::HideAssignee(_) => "hiding a name",
+            Self::Approve(_) => "an approval",
             Self::Undo(_) => "an undo",
         })
     }
@@ -491,6 +504,7 @@ impl Change {
             | Self::ProjectTitle(_)
             | Self::ProjectArchive(_)
             | Self::HideAssignee(_)
+            | Self::Approve(_)
             | Self::Undo(_) => Role::Owner,
         }
     }

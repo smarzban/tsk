@@ -23,7 +23,7 @@ use crate::transport::{
 };
 
 /// How long a device that got in has for its hello.
-const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
+pub(super) const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// How soon a link notices that its device was revoked, in another process as a rule.
 const LOOK_EVERY: Duration = Duration::from_millis(250);
@@ -40,7 +40,7 @@ pub(super) struct Patience {
 
 /// The board that is served, and who is let in.
 pub(in crate::cli) struct Board {
-    id: EnvId,
+    pub(super) id: EnvId,
     pub(super) store: TaskStore,
     pub(super) devices: Devices,
     /// Who is connected.
@@ -52,8 +52,10 @@ pub(in crate::cli) struct Board {
     generation: Mutex<Option<(StoreSignature, Uuid)>>,
     ending: AtomicBool,
     links: AtomicUsize,
-    patience: Patience,
-    pub(super) log: Log,
+    pub(super) patience: Patience,
+    pub(super) log: Arc<Log>,
+    /// The launches on runners that are under way.
+    pub(super) launching: Mutex<Vec<thread::JoinHandle<()>>>,
     /// What comes in between, for a test.
     #[cfg(test)]
     pub(super) meanwhile: Mutex<Option<Meanwhile>>,
@@ -111,7 +113,8 @@ impl Board {
             ending: AtomicBool::new(false),
             links: AtomicUsize::new(0),
             patience,
-            log,
+            log: Arc::new(log),
+            launching: Mutex::default(),
             #[cfg(test)]
             meanwhile: Mutex::default(),
         };
@@ -213,6 +216,8 @@ pub(super) struct Entry {
     board: Arc<Board>,
     /// The pairing that this caller makes an attempt at.
     pairing: Option<Uuid>,
+    /// The digest that a runner had to prove its token against.
+    runner: Option<Secret>,
 }
 
 impl Entry {
@@ -220,6 +225,7 @@ impl Entry {
         Self {
             board: Arc::clone(board),
             pairing: None,
+            runner: None,
         }
     }
 }
@@ -246,6 +252,12 @@ impl Door for Entry {
                 Ok(pairing.digest)
             }
             Claim::Device { id, .. } => board.device(*id, home).map(|device| device.digest),
+            Claim::Runner { id, .. } => {
+                let device = board.device(*id, home)?;
+                let digest = device.runner_digest.filter(|_| device.runner);
+                self.runner = digest.clone();
+                digest.ok_or_else(no_runner)
+            }
         }
     }
 
@@ -271,13 +283,20 @@ impl Door for Entry {
                 let seen = devices.seen(*id, home.generation, unix_now, commit);
                 (seen, None, revoked())
             }
+            Claim::Runner { id, .. } => {
+                let digest = self.runner.as_ref().ok_or_else(no_runner)?;
+                let seen = devices.seen_runner(*id, digest, home.generation, unix_now, commit);
+                (seen, None, no_runner())
+            }
         };
         let device = match entered.map_err(|error| board.unreadable(error))? {
             Entered::Device(device) => device,
             Entered::Unknown => return Err(unknown),
             Entered::Restored => return Err(restored()),
         };
+        let link = matches!(claim, Claim::Runner { .. }).then_some(device.runner_link);
         Ok(Welcome {
+            link,
             device: device.id,
             name: device.name,
             role: device.role,
@@ -292,6 +311,11 @@ fn no_pairing() -> RpcError {
         "no-pairing",
         "no pairing code is open, or it is used up; make one with tsk serve pair",
     )
+}
+
+fn no_runner() -> RpcError {
+    let why = "this device runs no agents for the board; tsk serve pair --runner lets it";
+    RpcError::new("no-runner", why)
 }
 
 fn revoked() -> RpcError {
@@ -349,10 +373,15 @@ impl News<'_> {
     pub(super) fn line(&self) -> String {
         match self {
             Self::Paired(device) => format!("paired {} as {}", device.name, device.role.key()),
-            Self::Connected(device) => format!("connected {}", device.name),
-            Self::Gone(device) => format!("disconnected {}", device.name),
+            Self::Connected(device) => format!("connected {}", who(device)),
+            Self::Gone(device) => format!("disconnected {}", who(device)),
         }
     }
+}
+
+fn who(device: &Welcome) -> String {
+    let as_runner = device.link.map_or("", |_| " as a runner");
+    format!("{}{as_runner}", device.name)
 }
 
 /// [`serve`] one who came to a server that runs for many, and leave word of it in its log.
@@ -386,11 +415,17 @@ pub(in crate::cli) fn serve(
     let refused = |error: AuthError| HomeError::refused("not-let-in", error.to_string());
     let (streams, claim, device) =
         admit(streams, entry, authority, board.patience.auth, held).map_err(refused)?;
-    let Claim::Device { home, .. } = claim else {
-        news(News::Paired(&device));
-        // It comes back with its token.
-        streams.end();
-        return Ok(());
+    let home = match claim {
+        Claim::Device { home, .. } => home,
+        Claim::Runner { home, .. } => {
+            return super::runner::serve(board, streams, &device, &home, news)
+        }
+        Claim::Pairing => {
+            news(News::Paired(&device));
+            // It comes back with its token.
+            streams.end();
+            return Ok(());
+        }
     };
     let caller = Caller {
         device: device.device,
@@ -444,6 +479,7 @@ pub(super) fn over_stdio(state_dir: &Path) -> Result<(), HomeError> {
     // Nothing else may print to stdout meanwhile.
     let board = Board::open_alone(state_dir, Log::to_stderr())?;
     let served = serve(&board, Streams::stdio(), None, (), |_| {});
+    board.finish_launches();
     board.log.finish();
     served
 }

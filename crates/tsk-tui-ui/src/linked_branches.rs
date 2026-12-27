@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use crate::dispatch::exec::{BaseAt, Branches, EnvironmentExecutor, ExecutionRouter};
+use crate::dispatch::exec::{BaseAt, Branches, ExecutionRouter, NotListed};
 use crate::domain::{DomainState, EnvId, TaskScope};
 use crate::worker_hub::{WorkerEvent, WorkerWaker};
 
@@ -25,7 +25,7 @@ struct Lists {
     known: BTreeMap<BaseAt, Branches>,
     asking: BTreeSet<BaseAt>,
     /// Why the last list asked for did not come.
-    failed: BTreeMap<BaseAt, String>,
+    failed: BTreeMap<BaseAt, NotListed>,
 }
 
 impl LinkedBranches {
@@ -56,11 +56,11 @@ impl LinkedBranches {
                 lists.failed.remove(at);
                 lists.known.insert(at.clone(), branches.clone());
             }
-            Err(reason) => {
-                lists.failed.insert(at.clone(), reason.clone());
+            Err(why) => {
+                lists.failed.insert(at.clone(), why.clone());
             }
         }
-        listed
+        listed.map_err(|why| why.reason().to_string())
     }
 
     fn ask(&self, at: &BaseAt) {
@@ -77,7 +77,7 @@ impl LinkedBranches {
 
     /// Whether `base` is a branch of the repository of a task in `scope`, sent to `env` itself.
     /// One on another machine goes by its last list. Without one, this asks for it and refuses
-    /// for now.
+    /// for now. A machine that is not there to say is no reason to refuse.
     pub fn check(
         &self,
         state: &DomainState,
@@ -100,7 +100,9 @@ impl LinkedBranches {
         let name = state.environment_name(&at.env);
         let mut lists = self.lists();
         Err(match (lists.failed.remove(&at), lists.known.get(&at)) {
-            (Some(reason), _) => reason,
+            // The launch looks at it again.
+            (Some(NotListed::Nobody(_)), _) => return Ok(()),
+            (Some(NotListed::Refused(reason)), _) => reason,
             (None, Some(_)) => format!("unknown base branch {base} on {name}"),
             (None, None) => format!("asking {name} for its branches; try again in a moment"),
         })

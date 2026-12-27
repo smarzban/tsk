@@ -2,10 +2,12 @@
 
 use std::path::PathBuf;
 
+use serde::{Deserialize, Serialize};
+
 use crate::domain::{DomainState, EnvId, TaskScope};
 
-use super::super::check::checkout_there;
-use super::{EnvironmentExecutor, ExecutionRouter};
+use super::super::check::project_there;
+use super::ExecutionRouter;
 
 /// The repository of a task on a joined machine.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -28,24 +30,58 @@ impl BaseAt {
         let Some(env) = state.env_for(scope, env) else {
             return Ok(None);
         };
-        let project = checkout_there(state, scope, &env)?;
+        let project = project_there(state, scope, &env)?;
         Ok(Some(Self { env, project }))
     }
 }
 
+/// What is known of a base in a repository on another machine.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum BaseWord {
+    /// It is a branch there.
+    Known,
+    /// It is none, as that machine says it.
+    Unknown(String),
+    /// Nobody there could say. The base is taken: a launch looks at it again.
+    Nobody,
+}
+
+/// Why there is no list of the branches on another machine.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NotListed {
+    /// The machine says so.
+    Refused(String),
+    /// It is not there to say.
+    Nobody(String),
+}
+
+impl NotListed {
+    pub fn reason(&self) -> &str {
+        match self {
+            Self::Refused(reason) | Self::Nobody(reason) => reason,
+        }
+    }
+}
+
+/// Asks the Home of a board that is there about a base of a task in a scope, sent to a machine.
+type AskHome = dyn Fn(&TaskScope, Option<&EnvId>, &str) -> BaseWord;
+
 /// Bases checked before the store's lock is taken, since a fetch or another machine takes long.
 /// Under the lock [`Self::check`] goes by what they said.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct BaseChecks {
     router: ExecutionRouter,
     /// The bases whose refs on this machine's disk were refreshed.
     refreshed: Vec<(TaskScope, String)>,
-    answers: Vec<(BaseAt, String, Result<(), String>)>,
-    /// Nothing here can tell: the board is on another machine.
-    unchecked: bool,
+    answers: Vec<(BaseAt, String, BaseWord)>,
+    /// For a board on another machine. Its projects are not looked for on this one.
+    home: Option<Box<AskHome>>,
+    told: Vec<(TaskScope, Option<EnvId>, String, BaseWord)>,
 }
 
 impl BaseChecks {
+    /// For the board of this machine.
     pub fn through(router: ExecutionRouter) -> Self {
         Self {
             router,
@@ -53,10 +89,10 @@ impl BaseChecks {
         }
     }
 
-    /// Takes every base, for a board on another machine, which looks at it there.
-    pub fn unchecked() -> Self {
+    /// For a board on another machine.
+    pub fn at_home(ask: impl Fn(&TaskScope, Option<&EnvId>, &str) -> BaseWord + 'static) -> Self {
         Self {
-            unchecked: true,
+            home: Some(Box::new(ask)),
             ..Self::default()
         }
     }
@@ -70,7 +106,12 @@ impl BaseChecks {
         env: Option<&EnvId>,
         base: &str,
     ) {
-        if self.unchecked {
+        if let Some(ask) = &self.home {
+            if self.told(scope, env, base).is_none() {
+                let word = ask(scope, env, base);
+                let asked = (scope.clone(), env.cloned(), base.to_string(), word);
+                self.told.push(asked);
+            }
             return;
         }
         match BaseAt::of(state, scope, env) {
@@ -83,9 +124,8 @@ impl BaseChecks {
             }
             Ok(Some(at)) => {
                 if self.answer(&at, base).is_none() {
-                    let mut machine = self.router.remote(&at.env);
-                    let answer = machine.validate_base(&at.project, base);
-                    self.answers.push((at, base.to_string(), answer));
+                    let word = self.router.remote(&at.env).knows_base(&at.project, base);
+                    self.answers.push((at, base.to_string(), word));
                 }
             }
             // Said again under the lock.
@@ -93,14 +133,22 @@ impl BaseChecks {
         }
     }
 
-    fn answer(&self, at: &BaseAt, base: &str) -> Option<&Result<(), String>> {
+    fn answer(&self, at: &BaseAt, base: &str) -> Option<&BaseWord> {
         self.answers
             .iter()
             .find(|(asked, name, _)| asked == at && name == base)
-            .map(|(_, _, answer)| answer)
+            .map(|(_, _, word)| word)
     }
 
-    /// Whether `base` is a branch of the task's repository. Asks no other machine.
+    fn told(&self, scope: &TaskScope, env: Option<&EnvId>, base: &str) -> Option<&BaseWord> {
+        self.told
+            .iter()
+            .find(|(of, on, name, _)| (of, on.as_ref(), name.as_str()) == (scope, env, base))
+            .map(|(_, _, _, word)| word)
+    }
+
+    /// Whether a task in `scope` may have `base`: only what its machine says is no branch is
+    /// refused. Asks no other machine.
     pub fn check(
         &self,
         state: &DomainState,
@@ -108,14 +156,18 @@ impl BaseChecks {
         env: Option<&EnvId>,
         base: &str,
     ) -> Result<(), String> {
-        if self.unchecked {
-            return Ok(());
-        }
-        match BaseAt::of(state, scope, env)? {
-            None => crate::git_base::validate_task_base(state, scope, base),
-            Some(at) => self.answer(&at, base).cloned().unwrap_or_else(|| {
-                Err("the task moved to another machine meanwhile; try again".into())
-            }),
+        let word = if self.home.is_some() {
+            self.told(scope, env, base)
+        } else {
+            match BaseAt::of(state, scope, env)? {
+                None => return crate::git_base::validate_task_base(state, scope, base),
+                Some(at) => self.answer(&at, base),
+            }
+        };
+        match word {
+            Some(BaseWord::Unknown(why)) => Err(why.clone()),
+            // The task may have moved to another machine meanwhile, which nobody asked.
+            Some(BaseWord::Known | BaseWord::Nobody) | None => Ok(()),
         }
     }
 }

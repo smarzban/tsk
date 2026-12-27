@@ -2,9 +2,13 @@
 
 use super::bulk_dispatch::{deferred, marked};
 use super::*;
-use crate::dispatch::exec::{Connector, ExecutionRouter, LinkError, Linked, METHODS};
+use crate::dispatch::exec::{
+    Connector, ExecutionRouter, LinkError, Linked, OwnerApprovals, METHODS,
+};
 use crate::dispatch::{FoundAgent, PaneAgent, RootPaneError};
-use crate::domain::{CleanupOutcome, Dispatch, DomainError, EnvId};
+use crate::domain::{
+    ApprovedAction, Brief, CleanupOutcome, Dispatch, DomainError, EnvId, SignedManifest,
+};
 use crate::transport::{connect, Handler, Hello, Peer, RefuseAll, RpcError, Streams};
 
 fn env(id: &str) -> EnvId {
@@ -101,7 +105,12 @@ fn a_start_that_could_go_to_two_machines_asks_and_goes_on_with_the_answer() {
     assert_eq!(jobs.len(), 1);
     assert_eq!(jobs[0].id, ids[0]);
     assert_eq!(jobs[0].env(), Some(&env("vps-1")));
-    assert_eq!(jobs[0].project(), Path::new("/srv/train"));
+    let key = "tsk-env://gpu-2/mnt/train";
+    assert_eq!(
+        jobs[0].project(),
+        Path::new(key),
+        "by its name, not by a place"
+    );
     let saved = temp.store.load().expect("load");
     let task = saved.get(ids[0]).expect("task");
     assert_eq!(task.env, Some(env("vps-1")), "saved before the launch");
@@ -284,26 +293,120 @@ impl Handler for NobodyRuns {
 
 impl Connector for NobodyRuns {
     fn connect(&self, machine: &EnvId) -> Result<Linked, LinkError> {
-        const WAIT: std::time::Duration = std::time::Duration::from_secs(20);
         assert_eq!(machine, &env("vps-1"), "where its agent was");
+        Ok(linked_to(machine, NobodyRuns))
+    }
+}
+
+/// A link to `machine`, which answers as `served` does.
+fn linked_to(machine: &EnvId, served: impl Handler) -> Linked {
+    const WAIT: std::time::Duration = std::time::Duration::from_secs(20);
+    {
         let (board_reads, there_writes) = std::io::pipe().expect("pipe");
         let (there_reads, board_writes) = std::io::pipe().expect("pipe");
         let hello = Hello::new(machine.clone(), &METHODS);
         std::thread::spawn(move || {
             let streams = Streams::new(there_reads, there_writes, || {});
-            if let Ok(connection) = connect(streams, &hello, None, NobodyRuns, WAIT) {
+            if let Ok(connection) = connect(streams, &hello, None, served, WAIT) {
                 connection.wait();
             }
         });
         let streams = Streams::new(board_reads, board_writes, || {});
         let hello = Hello::new(env("board-9"), &[]);
         let connection = connect(streams, &hello, Some(machine), RefuseAll, WAIT);
-        Ok(Linked {
+        Linked {
             name: "vps".into(),
-            host: None,
+            link: 1,
             connection: connection.expect("connect"),
-        })
+        }
     }
+}
+
+/// A runner whose branch is at another commit than was approved.
+struct BaseMoved;
+
+impl Handler for BaseMoved {
+    fn request(
+        &self,
+        _: &Peer,
+        method: &str,
+        _: serde_json::Value,
+    ) -> Result<serde_json::Value, RpcError> {
+        match method {
+            "launch-ready" => Ok(serde_json::json!("herdr")),
+            "launch" => Err(RpcError::new("base-moved", "main moved on")),
+            other => Err(RpcError::unknown_method(other)),
+        }
+    }
+}
+
+impl Connector for BaseMoved {
+    fn connect(&self, machine: &EnvId) -> Result<Linked, LinkError> {
+        Ok(linked_to(machine, BaseMoved))
+    }
+}
+
+/// The approval is used up by a launch that failed. The board says so at once, and offers to approve
+/// another, with no look at the store in between.
+#[test]
+fn a_launch_that_failed_elsewhere_asks_for_another_approval_at_once() {
+    let temp = Temp::new("env-spent", &["builder"]);
+    let (mut domain, mut model, ids) = everywhere(&temp, &["train it"]);
+    let runner = EnvId::of_device(uuid::Uuid::new_v4());
+    temp.store.ensure_board_generation().expect("generation");
+    domain.register_environment(&runner, "mini").expect("env");
+    domain.set_task_env(ids[0], Some(runner)).expect("env");
+    temp.store.reload_merge_save(&mut domain).expect("save");
+    let launch = ApprovedAction::Launch {
+        base: None,
+        base_commit: None,
+        brief: Brief::of(domain.get(ids[0]).expect("task")),
+    };
+    let manifest = domain.manifest_to_keep(ids[0], launch).expect("manifest");
+    let signed = SignedManifest {
+        manifest: manifest.canonical(),
+        signature: "00".repeat(64),
+    };
+    domain.set_approval(ids[0], Some(signed)).expect("approve");
+    temp.store.reload_merge_save(&mut domain).expect("save");
+    model.sync_from_domain(&domain);
+    select(&mut domain, &mut model, ids[0]);
+    let offered = |model: &BoardModel| {
+        let mut commands = model.available_commands().into_iter();
+        commands.any(|command| command.label == "approve launch")
+    };
+    assert_eq!(domain.launch_approved(ids[0]), Some(true));
+    assert!(!offered(&model));
+
+    let mut host = deferred(&temp);
+    host.router = ExecutionRouter::through(BaseMoved, OwnerApprovals::new(&temp.dir, true));
+    let mut recovery = SaveRecovery::new();
+    let state = (&mut domain, &mut model);
+    act(
+        &temp,
+        state,
+        &mut recovery,
+        &mut host,
+        BoardIntent::PrimaryVerb,
+    );
+    let (batch, mut jobs) = host.batch.take().expect("launching");
+    let job = jobs.pop().expect("the task");
+    let failed = crate::dispatch::launch_with_host(&job, None, &mut host);
+    assert_eq!(failed.as_ref().expect_err("moved").code(), "base-moved");
+    batch.land(job, failed);
+    let land = land_bulk_dispatch_with_host;
+    land(
+        &temp.store,
+        &mut domain,
+        &mut model,
+        &mut recovery,
+        &mut |_| {},
+    )
+    .expect("land");
+    assert_eq!(domain.launch_approved(ids[0]), Some(false));
+    assert!(offered(&model));
+    let message = model.message().expect("it says why");
+    assert!(message.contains("main moved on"), "{message}");
 }
 
 /// The task names no machine: only its dispatch says where the agent was, and the relaunch goes
@@ -314,6 +417,7 @@ fn a_start_whose_agent_is_gone_on_another_machine_asks_with_its_name() {
     let (mut domain, mut model, ids) = everywhere(&temp, &["train it"]);
     let run = Dispatch {
         env: Some(env("vps-1")),
+        operation_id: Some(uuid::Uuid::new_v4()),
         ..super::bulk_dispatch::earlier_dispatch()
     };
     domain.record_dispatch(ids[0], run).expect("dispatch");
@@ -326,7 +430,7 @@ fn a_start_whose_agent_is_gone_on_another_machine_asks_with_its_name() {
     model.sync_from_domain(&domain);
     select(&mut domain, &mut model, ids[0]);
     let mut host = deferred(&temp);
-    host.router = ExecutionRouter::through(NobodyRuns);
+    host.router = ExecutionRouter::through(NobodyRuns, OwnerApprovals::new(&temp.dir, true));
     let mut recovery = SaveRecovery::new();
     let mut act = |domain: &mut DomainState, model: &mut BoardModel, host: &mut _, intent| {
         act(&temp, (domain, model), &mut recovery, host, intent);

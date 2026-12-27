@@ -133,6 +133,11 @@ pub(super) const DISPATCH_USAGE: &[&str] = &[
     "tsk dispatch <task> [--again] [--base <branch>] [--json] [--compact] [--state-dir <dir>]",
     "tsk dispatch <task> --show-prompt [--base <branch>] [--state-dir <dir>]",
 ];
+pub(super) const APPROVE_USAGE: &[&str] = &[
+    "tsk approve <task> [--again | --clean | --withdraw] [--confirm <digest>] [--state-dir <dir>]",
+    "tsk approve <task> --merge --pr <number> --head <commit> [--method merge|squash|rebase] [--confirm <digest>] [--state-dir <dir>]",
+    "tsk approve --key [--state-dir <dir>]",
+];
 pub(super) const CLEAN_USAGE: &[&str] =
     &["tsk clean <task> [--merge] [--json] [--compact] [--state-dir <dir>]"];
 pub(super) const PROJECT_USAGE: &[&str] = &[
@@ -147,8 +152,17 @@ pub(super) const SERVE_USAGE: &[&str] = &[
     "tsk serve --tailscale-serve [--https-port <n>] [--port <n>] [--state-dir <dir>]",
     "tsk serve --stdio [--state-dir <dir>]",
     "tsk serve pair --name <name> --role read-only|worker|editor|owner [--state-dir <dir>]",
+    "tsk serve pair --name <name> --runner [--state-dir <dir>]",
     "tsk serve devices [--json] [--compact] [--state-dir <dir>]",
-    "tsk serve revoke <name> [--state-dir <dir>]",
+    "tsk serve revoke <name> [--runner] [--state-dir <dir>]",
+];
+pub(super) const RUNNER_USAGE: &[&str] = &[
+    "tsk runner enroll [--state-dir <dir>]",
+    "tsk runner trust <owner-key> [--remove] [--state-dir <dir>]",
+    "tsk runner project <project> [<path>] [--state-dir <dir>]",
+    "tsk runner project <project> --remove [--state-dir <dir>]",
+    "tsk runner start [--host herdr|rex] [--state-dir <dir>]",
+    "tsk runner status [--json] [--compact] [--state-dir <dir>]",
 ];
 pub(super) const JOIN_USAGE: &[&str] = &[
     "tsk join <https-url> [--replace] [--state-dir <dir>]",
@@ -213,6 +227,7 @@ pub fn top_level_help() -> String {
         "  artifacts attach URLs or file paths to a task\n",
         "  reply     answer a block, or give feedback on a review\n",
         "  dispatch  launch a task's assigned agent in its own worktree\n",
+        "  approve   sign what an agent on another machine may do\n",
         "  clean     remove a dispatched task's worktree and merged branch\n\n",
         "Board\n",
         "  archive    hide a task from the working views\n",
@@ -220,6 +235,7 @@ pub fn top_level_help() -> String {
         "  project    archive or unarchive a project\n",
         "  serve      serve the board to the devices you paired with it\n",
         "  join       pair this machine with a board served elsewhere\n",
+        "  runner     run agents on this machine for the board it joined\n",
         "  sync       send what a paired machine changed offline, and settle conflicts\n",
         "  trash      restore a deleted task\n",
         "  backup     back the store up to one or more git repositories\n",

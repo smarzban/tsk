@@ -108,6 +108,12 @@ impl BoardModel {
             if self.env_choice(&targets) {
                 commands.push(command("set environment", BoardIntent::OpenEnvPicker));
             }
+            // Only while its agent is to run on another machine and may not yet.
+            let unapproved =
+                |id: Uuid| self.snapshot.placement().launch_approved(id) == Some(false);
+            if self.marks_under_palette() == 0 && self.selected_id().is_some_and(unapproved) {
+                commands.push(command("approve launch", BoardIntent::ApproveLaunch));
+            }
             // Who an open block or review waits on: offered while a target has one. A marked
             // set with a task that has none still refuses as a whole.
             if self

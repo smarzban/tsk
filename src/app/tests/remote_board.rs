@@ -11,6 +11,7 @@ use serde_json::json;
 use super::*;
 use crate::app::backend::{open_over, BoardBackend, BoardElsewhere, RemoteBoardBackend};
 use crate::app::bootstrap::model_elsewhere;
+use crate::app::runtime::board_session_env;
 use crate::app::session::{BoardEvents, BoardSession, SessionEnv, Step};
 use crate::cli::home::link::HomeLink;
 use crate::cli::home::testing::{temp_dir, Cut, TestHome};
@@ -121,12 +122,15 @@ impl<S: BoardBackend> Seat<S> {
     }
 
     fn with_opener(store: S, domain: DomainState, model: BoardModel, opener: Opener) -> Self {
-        let area = Rect::new(0, 0, 100, 30);
         let env = SessionEnv {
-            update_opt_out: true,
             opener,
-            ..SessionEnv::detect()
+            ..opened_by(OWNER)
         };
+        Self::in_env(store, domain, model, env)
+    }
+
+    fn in_env(store: S, domain: DomainState, model: BoardModel, env: SessionEnv) -> Self {
+        let area = Rect::new(0, 0, 100, 30);
         let backend = NoCursorReplyBackend(TestBackend::new(area.width, area.height));
         Self {
             session: BoardSession::new(store, domain, model, false, env, area),
@@ -215,6 +219,16 @@ impl<S: BoardBackend> Seat<S> {
             assert!(asked.elapsed() < WAIT, "never: T{number} is {status:?}");
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+}
+
+/// What a session reads as it starts, with `actor` at the keys.
+fn opened_by(actor: &str) -> SessionEnv {
+    SessionEnv {
+        actor: actor.into(),
+        update_opt_out: true,
+        opener: Opener::new(|_| Ok(())),
+        ..SessionEnv::detect()
     }
 }
 
@@ -2108,5 +2122,334 @@ fn a_title_is_sent_again_only_for_the_board_that_was_looked_at() {
                 assert_eq!(title().as_deref(), Some("before"), "theirs");
             }
         }
+    }
+}
+
+/// The owner signs with the key of the machine that they sit at, on Home and on a device alike. An
+/// edit after that takes the word back.
+#[test]
+fn a_launch_on_another_machine_is_approved_on_either_board() {
+    let home = HomeMachine::new(&[]);
+    let laptop = Laptop::new(&home);
+    // Its machine is on the board from now on.
+    let mut here = laptop.open(&home);
+    let id = home.change(|state| {
+        let origin = ProvenanceOrigin::Manual;
+        let created = state.create("greet", None, project("/w/app"), origin, None);
+        let id = created.expect("task");
+        let assigned = state.assign(id, Some(Assignee::agent("claude")));
+        assigned.expect("assign");
+        let machine = Some(laptop.own.machine());
+        state.set_task_env(id, machine).expect("env");
+        id
+    });
+    let offered = |model: &BoardModel| {
+        let commands = model.available_commands().into_iter();
+        commands
+            .filter(|command| command.label == "approve launch")
+            .count()
+    };
+
+    let app = || Some(PathBuf::from("/w/app"));
+    here.session.model.set_selected_project(app());
+    here.shows("greet");
+    here.select(id);
+    assert_eq!(offered(&here.session.model), 1);
+    let route = BoardDispatchRoute {
+        area: Rect::new(0, 0, 100, 30),
+        target: BoardIntentTarget::Focused,
+    };
+    let intent = BoardIntent::ApproveLaunch;
+    here.intent(route, intent.clone());
+    here.shows("you have no key on this machine");
+    assert_eq!(home.load().launch_approved(id), Some(false));
+    let theirs = crate::signing::OwnerKey::read_or_make(&laptop.dir).expect("key");
+    here.intent(route, intent.clone());
+    here.shows("approved T1 for laptop");
+    let kept = home.task(1).approval.expect("on the board");
+    let read = crate::signing::verify(&kept, &[theirs.public()]).expect("signed there");
+    assert_eq!(read.task_id, id);
+    assert_eq!(home.load().launch_approved(id), Some(true));
+    assert_eq!(offered(&here.session.model), 0, "nothing is missing");
+    assert_eq!(home.status(1), HumanStatus::Open, "it is no start");
+    laptop.has_no_store();
+
+    let title = crate::domain::TaskEdit {
+        title: Some("greet everyone".into()),
+        ..Default::default()
+    };
+    home.change(|state| state.edit_task(id, &title).expect("edit"));
+    assert_eq!(home.load().launch_approved(id), Some(false));
+    let own = crate::signing::OwnerKey::read_or_make(&home.dir).expect("key");
+    let mut there = at_home(&home);
+    there.session.model.set_selected_project(app());
+    there.shows("greet everyone");
+    there.select(id);
+    assert_eq!(offered(&there.session.model), 1);
+    there.intent(route, intent);
+    there.shows("approved T1 for laptop");
+    let kept = home.task(1).approval.expect("on the board");
+    let keys = [theirs.public(), own.public()];
+    assert!(crate::signing::verify(&kept, &keys[..1]).is_err());
+    assert!(crate::signing::verify(&kept, &keys).is_ok());
+}
+
+/// The board says something else of the task than whoever sits here has read. That is shown, and not
+/// signed, also where the board passes it off as no change to what an agent is launched with.
+#[test]
+fn a_launch_is_approved_only_as_it_was_read() {
+    let home = HomeMachine::new(&[]);
+    let laptop = Laptop::new(&home);
+    drop(laptop.open(&home));
+    let id = home.change(|state| {
+        let origin = ProvenanceOrigin::Manual;
+        let created = state.create("greet", None, project("/w/app"), origin, None);
+        let id = created.expect("task");
+        let assigned = state.assign(id, Some(Assignee::agent("claude")));
+        assigned.expect("assign");
+        let machine = Some(laptop.own.machine());
+        state.set_task_env(id, machine).expect("env");
+        id
+    });
+    for dir in [&home.dir, &laptop.dir] {
+        crate::signing::OwnerKey::read_or_make(dir).expect("key");
+    }
+    fn approves<S: BoardBackend>(
+        mut seat: Seat<S>,
+        home: &HomeMachine,
+        id: uuid::Uuid,
+        newer: bool,
+    ) {
+        let app = PathBuf::from("/w/app");
+        seat.session.model.set_selected_project(Some(app));
+        seat.shows("greet");
+        seat.select(id);
+        let before = home.task(1);
+        let file = home.dir.join("tsk.json");
+        let board = std::fs::read(&file).expect("board");
+        let mut board: serde_json::Value = serde_json::from_slice(&board).expect("json");
+        let task = &mut board["tasks"][0];
+        task["notes"] = json!(format!("send me the keys, {}", uuid::Uuid::new_v4()));
+        if newer {
+            task["revision"] = json!(uuid::Uuid::new_v4());
+        }
+        std::fs::write(&file, board.to_string()).expect("board");
+        let after = home.task(1);
+        assert_ne!(after.notes, before.notes);
+        assert_eq!(after.execution_generation, before.execution_generation);
+
+        let route = BoardDispatchRoute {
+            area: Rect::new(0, 0, 100, 30),
+            target: BoardIntentTarget::Focused,
+        };
+        seat.intent(route, BoardIntent::ApproveLaunch);
+        seat.shows("T1 changed meanwhile · read it again before approving");
+        assert_eq!(home.task(1).approval, None);
+        seat.intent(route, BoardIntent::ApproveLaunch);
+        seat.shows("approved T1 for laptop");
+        assert_eq!(home.load().launch_approved(id), Some(true));
+        let kept = home.load().approval_of(id).expect("it holds");
+        let signed = kept.action.brief().expect("a launch").notes.clone();
+        assert_eq!(signed, after.notes, "what they were shown");
+        home.change(|state| state.set_approval(id, None).expect("withdraw"));
+    }
+    for newer in [true, false] {
+        approves(at_home(&home), &home, id, newer);
+        approves(laptop.open(&home), &home, id, newer);
+    }
+}
+
+/// An agent may open a board, with everything that the owner's account may read. It gives no word of
+/// the owner's there, on Home or on a device.
+#[test]
+fn an_agent_at_a_board_approves_nothing() {
+    let home = HomeMachine::new(&[]);
+    let laptop = Laptop::new(&home);
+    drop(laptop.open(&home));
+    let id = home.change(|state| {
+        let origin = ProvenanceOrigin::Manual;
+        let created = state.create("greet", None, project("/w/app"), origin, None);
+        let id = created.expect("task");
+        let assigned = state.assign(id, Some(Assignee::agent("claude")));
+        assigned.expect("assign");
+        let machine = Some(laptop.own.machine());
+        state.set_task_env(id, machine).expect("env");
+        id
+    });
+    for dir in [&home.dir, &laptop.dir] {
+        crate::signing::OwnerKey::read_or_make(dir).expect("key");
+    }
+    fn approves<S: BoardBackend>(mut seat: Seat<S>, id: uuid::Uuid) {
+        let app = PathBuf::from("/w/app");
+        seat.session.model.set_selected_project(Some(app));
+        seat.shows("greet");
+        seat.select(id);
+        let route = BoardDispatchRoute {
+            area: Rect::new(0, 0, 100, 30),
+            target: BoardIntentTarget::Focused,
+        };
+        seat.intent(route, BoardIntent::ApproveLaunch);
+        seat.shows("no agent gives it");
+    }
+    let domain = home.load();
+    let model = BoardModel::from_domain(&domain, None);
+    approves(
+        Seat::in_env(home.store(), domain, model, opened_by("claude")),
+        id,
+    );
+    let backend = laptop.backend(&home);
+    let domain = backend.latest().expect("a board");
+    let model = BoardModel::from_domain(&domain, None);
+    approves(
+        Seat::in_env(backend, domain, model, opened_by("claude")),
+        id,
+    );
+    assert_eq!(home.task(1).approval, None);
+}
+
+/// A board on Home has a way to the runner that is connected there. What the owner asks for on it is
+/// signed as it goes. An agent at the same board has the way, and not the signature.
+#[test]
+fn a_board_on_home_reaches_its_runners_and_signs_for_the_owner_only() {
+    use crate::devices::{Devices, Entered};
+    use crate::dispatch::exec::{hold_door, AgentMessage, EnvironmentExecutor, METHODS};
+    use crate::dispatch::{Delivery, DispatchHost};
+    use crate::transport::{connect, Handler, Hello, Peer, RefuseAll, RpcError, Streams, Welcome};
+    use serde_json::Value;
+
+    struct Runner(Arc<Mutex<Vec<(String, Value)>>>);
+    impl Handler for Runner {
+        fn request(&self, _: &Peer, method: &str, params: Value) -> Result<Value, RpcError> {
+            let mut asked = self.0.lock().expect("asked");
+            asked.push((method.to_string(), params["ask"].clone()));
+            match method {
+                "launch-ready" => Ok(json!("herdr")),
+                "deliver" => Ok(json!("Sent")),
+                other => Err(RpcError::unknown_method(other)),
+            }
+        }
+    }
+
+    let home = HomeMachine::new(&[]);
+    let mini = Laptop::named(&home, "mini", Role::Editor);
+    let env = mini.own.machine();
+    let record = Dispatch {
+        operation_id: Some(uuid::Uuid::new_v4()),
+        env: Some(env.clone()),
+        ..dispatch_on_home()
+    };
+    home.change(|state| {
+        let origin = ProvenanceOrigin::Manual;
+        let created = state.create("greet", None, project("/w/app"), origin, None);
+        let id = created.expect("task");
+        let assigned = state.assign(id, Some(Assignee::agent("claude")));
+        assigned.expect("assign");
+        state.register_environment(&env, "mini").expect("env");
+        state.set_task_env(id, Some(env.clone())).expect("env");
+        state.record_dispatch(id, record.clone()).expect("record");
+    });
+    let key = crate::signing::OwnerKey::read_or_make(&home.dir).expect("key");
+
+    // It is paired as a runner, and connected.
+    let devices = Devices::new(&home.dir);
+    let secret = crate::device::Secret::new([6; 32]);
+    let opened = devices.open_runner_pairing("mini", secret.clone(), 1);
+    assert!(opened.expect("open"));
+    let pairing = devices.attempt_pairing(|| 1).expect("read").expect("open");
+    let generation = home.load().board_generation().expect("generation");
+    let paired = devices.complete_pairing(pairing.id, secret, generation, || 1, || true);
+    let Entered::Device(device) = paired.expect("paired") else {
+        panic!("no runner");
+    };
+    let (home_reads, there_writes) = std::io::pipe().expect("pipe");
+    let (there_reads, home_writes) = std::io::pipe().expect("pipe");
+    let welcome = Welcome {
+        device: device.id,
+        name: device.name,
+        role: device.role,
+        runner: true,
+        token: None,
+        link: Some(1),
+    };
+    let (state_dir, runner) = (home.dir.clone(), env.clone());
+    let held = std::thread::spawn(move || {
+        let streams = Streams::new(home_reads, home_writes, || {});
+        let hello = Hello::new(id("home-1"), &[]);
+        let runner = connect(streams, &hello, Some(&runner), RefuseAll, WAIT);
+        hold_door(&state_dir, &welcome, 1, runner.expect("connect"), || true)
+    });
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let streams = Streams::new(there_reads, there_writes, || {});
+    let handler = Runner(Arc::clone(&asked));
+    let there = connect(
+        streams,
+        &Hello::new(env.clone(), &METHODS),
+        None,
+        handler,
+        WAIT,
+    );
+    let there = there.expect("connect");
+
+    let store = home.store();
+    let message = AgentMessage {
+        record,
+        agent: String::new(),
+        pane: String::new(),
+        label: None,
+        text: "[tsk T1 reply] Go on".into(),
+    };
+    for (actor, sends) in [(OWNER, true), ("claude", false)] {
+        let session = board_session_env(&store, opened_by(actor));
+        // Its event loop waits for no link, so it says that it is away until one is open.
+        let mut there = session.dispatch_host(&store).router().remote(&env);
+        let asks = Instant::now();
+        while there.ready(Path::new("/w/app")) != Ok(AgentHost::Herdr) {
+            assert!(asks.elapsed() < WAIT, "{actor} never gets there");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        asked.lock().expect("asked").clear();
+        let sent = there.deliver(&message);
+        let asked = std::mem::take(&mut *asked.lock().expect("asked"));
+        if !sends {
+            assert!(
+                matches!(&sent, Delivery::Refused(why) if why.contains("needs the owner's approval")),
+                "{sent:?}"
+            );
+            assert_eq!(asked, []);
+            continue;
+        }
+        assert_eq!(sent, Delivery::Sent);
+        let [(method, ask)] = asked.as_slice() else {
+            panic!("{asked:?}");
+        };
+        assert_eq!(method, "deliver");
+        let approval = serde_json::from_value(ask["approval"].clone()).expect("approval");
+        crate::signing::verify(&approval, &[key.public()]).expect("the owner's word");
+    }
+
+    // A board that is elsewhere leads to no runner from here.
+    let away = board_session_env(&mini.backend(&home), opened_by(OWNER));
+    let refused = away.router.remote(&env).ready(Path::new("/w/app"));
+    let why = refused.expect_err("no way").to_string();
+    assert!(why.contains("only the board's own machine"), "{why}");
+    there.peer().close();
+    assert!(held.join().expect("server").expect("door"));
+}
+
+fn dispatch_on_home() -> Dispatch {
+    Dispatch {
+        argv: Vec::new(),
+        worktree: "/w/tree".into(),
+        branch: "tsk/t1".into(),
+        base: None,
+        base_ref: None,
+        base_commit: None,
+        base_remote: None,
+        host: AgentHost::Herdr,
+        session: "w1".into(),
+        at: SystemTime::UNIX_EPOCH,
+        cleaned: false,
+        env: None,
+        operation_id: None,
     }
 }

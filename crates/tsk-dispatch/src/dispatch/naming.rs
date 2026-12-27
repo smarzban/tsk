@@ -4,7 +4,7 @@ use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use crate::domain::Task;
+use crate::domain::{Artifact, Brief, Step, Task};
 
 #[cfg(windows)]
 use super::UNSUPPORTED_PLATFORM;
@@ -180,7 +180,11 @@ pub fn agent_name(number: u64, assignee: &str) -> String {
 /// The `{artifacts}` value: one line per artifact, `- <label>: <target>`, or `- <target>`
 /// without a label. Empty when the task has none.
 pub(super) fn rendered_artifacts(task: &Task) -> String {
-    task.artifacts
+    artifacts_text(&task.artifacts)
+}
+
+fn artifacts_text(artifacts: &[Artifact]) -> String {
+    artifacts
         .iter()
         .map(|artifact| match artifact.distinct_label() {
             Some(label) => format!("- {label}: {}", artifact.target),
@@ -191,11 +195,36 @@ pub(super) fn rendered_artifacts(task: &Task) -> String {
 }
 
 pub(super) fn rendered_steps(task: &Task) -> String {
-    task.steps
+    steps_text(&task.steps)
+}
+
+fn steps_text(steps: &[Step]) -> String {
+    steps
         .iter()
         .map(|step| format!("[{}] {}", if step.done { 'x' } else { ' ' }, step.text))
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// What the owner approved, for the end of the prompt of an agent on another machine. The board may
+/// say something else by the time the agent reads it there.
+pub fn approved_brief(number: u64, brief: &Brief) -> String {
+    let mut text = format!(
+        "The owner approved T{number} as it is written here, and this is your brief. Where the \
+         board says something else, go by this text.\n\nTitle: {}",
+        brief.title
+    );
+    let mut add = |name: &str, what: String| {
+        if !what.trim().is_empty() {
+            text.push_str(&format!("\n\n{name}:\n{what}"));
+        }
+    };
+    add("Notes", brief.notes.clone().unwrap_or_default());
+    add("Steps", steps_text(&brief.steps));
+    add("Artifacts", artifacts_text(&brief.artifacts));
+    let after = brief.after.iter().map(|number| format!("T{number}"));
+    add("Runs after", after.collect::<Vec<_>>().join(", "));
+    text
 }
 
 /// Longest slug a dispatch name carries, before any `-2` collision suffix.

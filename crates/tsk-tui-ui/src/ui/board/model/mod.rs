@@ -68,9 +68,10 @@ pub(super) use self::quick_add::{QuickAddSave, QuickAddState};
 pub use self::recovery::SaveResolution;
 pub use self::runs::{
     nothing_to_dispatch, BulkDispatchRun, CleanupCheck, CleanupCheckFor, CleanupRowState,
-    CleanupRun, CleanupRunRow, Inspection, LandedInspections, MergedPr, PendingLaunch, ReplyRun,
-    ReviewLaunchRun, SharedBulkDispatch, SharedCleanupRun, SharedReplies, SharedReviewLaunch,
-    SingleDispatch, CLEANUP_BUSY, FINISHING_CLEANUP,
+    CleanupRun, CleanupRunRow, ConvergedLine, Inspection, LandedInspections, MergedPr,
+    PendingLaunch, ReplyRun, ReviewLaunchRun, SharedBulkDispatch, SharedCleanupRun, SharedReplies,
+    SharedReviewLaunch, SharedWorkspaceCloses, SingleDispatch, WorkspaceCloseRun, CLEANUP_BUSY,
+    FINISHING_CLEANUP,
 };
 pub(super) use self::state::{
     ActiveModal, ActiveSurface, FieldState, InlineInput, PageFocus, PickerReturn,
@@ -209,6 +210,8 @@ pub struct BoardModel {
     pub(in crate::ui::board) linked_branches: LinkedBranches,
     /// How the machines that joined this board are doing, shared with the project preview.
     pub(super) env_links: SharedEnvLinks,
+    /// The owner opened it, and no agent.
+    pub(super) of_the_owner: bool,
     /// Set while an intent is applied, and taken right after it.
     pub(in crate::ui::board) launch_answer: Option<LaunchAnswer>,
     /// Session board location (active surface). Not durable.
@@ -320,6 +323,7 @@ pub struct BoardModel {
     /// Replies and closing messages still being sent to running agents, shared with the
     /// project preview.
     pub(super) replies: SharedReplies,
+    pub(super) workspace_closes: SharedWorkspaceCloses,
     /// A reviewer launch (`ctrl+w`) still running off the event loop, shared with the
     /// project preview.
     pub(super) review_launch: SharedReviewLaunch,
@@ -387,6 +391,7 @@ impl BoardModel {
             default_branches: DefaultBranchCache::default(),
             linked_branches: LinkedBranches::default(),
             env_links: SharedEnvLinks::default(),
+            of_the_owner: true,
             launch_answer: None,
             board_location: BoardLocation::Desk,
             selected_project: this_repo,
@@ -437,6 +442,7 @@ impl BoardModel {
             mark_order: Vec::new(),
             bulk_dispatch: SharedBulkDispatch::default(),
             replies: SharedReplies::default(),
+            workspace_closes: SharedWorkspaceCloses::default(),
             review_launch: SharedReviewLaunch::default(),
             cleanup_check: None,
             landed_inspections: None,

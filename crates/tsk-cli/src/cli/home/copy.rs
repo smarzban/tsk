@@ -3,8 +3,6 @@
 
 use std::collections::BTreeMap;
 
-use uuid::Uuid;
-
 use super::HomeError;
 use crate::cli::serve::rpc::view::{
     BoardView, CheckoutView, DeviceView, DispatchView, MachineView, ProjectView, TaskView, UndoView,
@@ -60,6 +58,7 @@ impl HomeBoard {
             environments: machines.into_iter().map(named).collect(),
             hidden_assignees: hidden_assignees.into_iter().collect(),
             generation,
+            told_approvals: you.role == crate::device::Role::Owner,
         });
         Self {
             state,
@@ -121,6 +120,9 @@ fn task(view: TaskView) -> Task {
         steps,
         artifacts,
         archived,
+        execution_generation,
+        paused_after,
+        approval,
         created_at,
         updated_at,
     } = view;
@@ -157,6 +159,9 @@ fn task(view: TaskView) -> Task {
         artifacts,
         soft_deleted: false,
         archived,
+        execution_generation,
+        paused_after,
+        approval,
         created_at,
         updated_at,
     }
@@ -173,6 +178,7 @@ fn record(view: DispatchView) -> Dispatch {
         cleaned,
         machine,
         worktree,
+        operation_id,
     } = view;
     Dispatch {
         argv: Vec::new(),
@@ -187,7 +193,7 @@ fn record(view: DispatchView) -> Dispatch {
         at,
         cleaned,
         env: machine,
-        operation_id: None::<Uuid>,
+        operation_id,
     }
 }
 

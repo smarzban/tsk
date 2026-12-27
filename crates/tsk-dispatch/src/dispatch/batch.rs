@@ -7,7 +7,7 @@ use crate::worker_hub::{WorkerEvent, WorkerWaker};
 
 use super::{
     check::EligibleDispatch,
-    cleanup::{CleanupError, CleanupPreview},
+    cleanup::{CleanupError, CleanupPreview, WorkspaceCleanup},
     launch::{launch_bulk_job, Launched},
     reply::ReplyOutcome,
     DispatchError, DispatchHost,
@@ -94,6 +94,39 @@ impl ReplyBatch {
     pub fn take_landed(&self) -> (Vec<ReplyOutcome>, bool) {
         let mut state = self.state();
         (std::mem::take(&mut state.landed), state.running == 0)
+    }
+}
+
+/// The workspaces that gone worktrees left open, closing off the event loop. What became of each
+/// lands at once, in the order they were given.
+#[derive(Debug, Clone, Default)]
+pub struct CloseJob(std::sync::Arc<std::sync::Mutex<Option<Vec<ClosedWorkspace>>>>);
+
+/// What became of a workspace, and why it stayed open.
+pub type ClosedWorkspace = (WorkspaceCleanup, Option<String>);
+
+impl PartialEq for CloseJob {
+    fn eq(&self, other: &Self) -> bool {
+        std::sync::Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for CloseJob {}
+
+impl CloseJob {
+    fn landed(&self) -> std::sync::MutexGuard<'_, Option<Vec<ClosedWorkspace>>> {
+        self.0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    pub fn finish(&self, closed: Vec<ClosedWorkspace>) {
+        *self.landed() = Some(closed);
+    }
+
+    /// What became of them, once.
+    pub fn take(&self) -> Option<Vec<ClosedWorkspace>> {
+        self.landed().take()
     }
 }
 

@@ -7,6 +7,7 @@ use crate::domain::{HumanStatus, TaskName};
 /// The keys a filtered `--json` row can carry, for `--fields`.
 pub(super) const ROW_FIELDS: &[&str] = &[
     "after",
+    "approval",
     "archived",
     "assignee",
     "assignee_kind",
@@ -34,6 +35,7 @@ pub(super) const DIRECT_FIELDS: &[&str] = &[
     "activity",
     "activity_count",
     "after",
+    "approval",
     "artifacts",
     "assignee",
     "assignee_kind",
@@ -484,6 +486,8 @@ struct DirectRow<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     env: &'a Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    approval: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     due: &'a Option<String>,
     thread: &'a Option<String>,
     after: &'a [crate::cli::list::AfterLink],
@@ -528,6 +532,7 @@ fn direct_row(result: &ListResult) -> DirectRow<'_> {
         assignee_kind: row.assignee_kind,
         base: &row.base,
         env: &row.env,
+        approval: row.approval,
         due: &row.due,
         thread: &row.thread,
         after: &row.after,

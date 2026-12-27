@@ -7,7 +7,7 @@ use uuid::Uuid;
 use crate::domain::{AgentHost, Dispatch, DomainState, TaskScope};
 
 use super::super::{
-    check::checkout_there, pr, rex, route::owned_elsewhere, DispatchHost, HostKind, HostPlatform,
+    check::project_there, pr, rex, route::owned_elsewhere, DispatchHost, HostKind, HostPlatform,
 };
 use super::{
     removal::{
@@ -58,7 +58,7 @@ pub fn cleanup_plan(
     }
     // Where the dispatch ran, wherever the task was sent since.
     let project = match (&record.env, &task.scope) {
-        (Some(env), scope) => checkout_there(state, scope, env).map_err(CleanupError::Host)?,
+        (Some(env), scope) => project_there(state, scope, env).map_err(CleanupError::Host)?,
         (None, scope) => state
             .checkout_for(scope, None)
             .map(PathBuf::from)

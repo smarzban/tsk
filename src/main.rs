@@ -50,6 +50,8 @@ fn main() -> ExitCode {
         | Surface::Project
         | Surface::Serve
         | Surface::Join
+        | Surface::Runner
+        | Surface::Approve
         | Surface::Sync
             if tsk_tui::cli::verb_help_requested(&args) =>
         {
@@ -75,6 +77,8 @@ fn main() -> ExitCode {
         | Surface::Project
         | Surface::Serve
         | Surface::Join
+        | Surface::Runner
+        | Surface::Approve
         | Surface::Sync => match tsk_tui::store::require_home_or_override(&args) {
             Ok(()) => {
                 let code = headless_main(args.clone());

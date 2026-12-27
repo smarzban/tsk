@@ -89,6 +89,7 @@ pub fn poll_cleanup_runs(
         let Some(mut run) = model.cleanup_run_mut() else {
             return;
         };
+        run.poll_closing();
         if run.started {
             if let Some((slots, settled)) = run.job.snapshot() {
                 let job = run.job.clone();

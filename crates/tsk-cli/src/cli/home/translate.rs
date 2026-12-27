@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use uuid::Uuid;
 
 use crate::cli::serve::rpc::change::{
-    ArtifactChange, Change, ChangeArtifact, ChangeSteps, Changes, EditReply, EditTask,
+    Approve, ArtifactChange, Change, ChangeArtifact, ChangeSteps, Changes, EditReply, EditTask,
     HideAssignee, NewReply, NewTask, OldReply, OneTask, ProjectArchive, ProjectTitle, SetArchived,
     SetChecks, SetStatus, StepChange, TaskRef, Words,
 };
@@ -250,6 +250,11 @@ impl<'a> Differences<'a> {
             artifacts,
             soft_deleted,
             archived,
+            // Home counts for itself.
+            execution_generation: _,
+            // Only a save at Home pauses.
+            paused_after: _,
+            approval,
         } = after;
         if *dispatch != before.dispatch {
             return unsayable("a dispatch");
@@ -259,6 +264,12 @@ impl<'a> Differences<'a> {
         }
         if assignee_kind != &before.assignee_kind && *assignee == before.assignee {
             return unsayable("who an assignee is");
+        }
+        if *approval != before.approval {
+            self.changes.push(Change::Approve(Approve {
+                task: self.task,
+                approval: approval.clone(),
+            }));
         }
         let waits_for_others = (runs_after, after_ids) != (&before.after, &before.after_ids);
         let record = self.record(before, after)?;

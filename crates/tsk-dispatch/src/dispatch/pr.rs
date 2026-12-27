@@ -279,17 +279,22 @@ pub fn merge_row(
         .merge_pr(row, method)
 }
 
-/// [`merge_row`] for a dispatch on this machine.
+/// [`merge_row`] for a dispatch on this machine. `only` is the number of the one pull request, and
+/// the one commit of it, that may be merged.
 pub(super) fn merge_here(
     host: &mut impl DispatchHost,
     row: &MergeRow,
     method: MergeMethod,
+    only: Option<(u64, &str)>,
 ) -> Result<MergeOutcome, MergeError> {
     let (project, record) = (row.project.as_path(), &row.record);
     let lookup = host.pull_request(project, &record.branch);
     let pr = mergeable(&lookup, record)
         .map_err(MergeError::Refused)?
         .clone();
+    if only.is_some_and(|only| only != (pr.number, &pr.head_oid)) {
+        return Err(MergeError::HeadMismatch);
+    }
     let tip = match host.branch_tip(project, &record.branch) {
         Ok(Some(tip)) => tip,
         Ok(None) => return Err(MergeError::BranchUnavailable),
@@ -298,12 +303,15 @@ pub(super) fn merge_here(
     if tip != pr.head_oid {
         return Err(MergeError::HeadMismatch);
     }
-    host.merge_pull_request(project, &record.branch, method, &tip)
+    // By its number when that was approved: the branch may have another pull request by now.
+    let which = only.map(|(number, _)| number.to_string());
+    let which = which.as_deref().unwrap_or(&record.branch);
+    host.merge_pull_request(project, which, method, &tip)
         .map_err(MergeError::Failed)?;
     // A successful gh is not proof: a merge queue or auto-merge accepts the request and
     // merges later, or never. Only a PR GitHub shows merged goes on to done and cleanup.
     let pr = match host.pull_request(project, &record.branch) {
-        Ok(Some(merged)) if merged.state == PrState::Merged => merged,
+        Ok(Some(merged)) if merged.state == PrState::Merged && merged.number == pr.number => merged,
         Ok(Some(other)) => return Err(MergeError::NotMergedYet(other.state.name().into())),
         Ok(None) => return Err(MergeError::NotMergedYet("no pull request".into())),
         Err(error) => return Err(MergeError::NotMergedYet(error.message())),

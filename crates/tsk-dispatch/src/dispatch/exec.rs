@@ -3,13 +3,17 @@
 //! [`super::DispatchHost`] is a machine's own git and terminal host, call by call. An
 //! [`EnvironmentExecutor`] is one step up: whole operations (launch, reply, clean) that a
 //! machine carries out by itself. [`LocalExecutor`] runs them here, [`RemoteExecutor`] asks
-//! another machine, which runs them there through a [`LocalExecutor`] of its own ([`ExecServer`]). The [`ExecutionRouter`] picks one.
+//! another machine, which runs them there through a [`LocalExecutor`] of its own ([`ExecServer`]).
+//! The [`ExecutionRouter`] picks one. Whatever changes something there goes with the owner's
+//! signature ([`Approver`]).
 //!
 //! An operation on a dispatch goes to the machine its record names, wherever the task was sent
 //! since. A machine that cannot be reached is never taken for one whose agent or worktree is
 //! gone.
 
+mod approve;
 mod bases;
+mod door;
 mod link;
 mod local;
 mod remote;
@@ -19,13 +23,13 @@ mod there;
 mod wire;
 
 use std::path::Path;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::agents::MergeMethod;
 use crate::domain::{AgentHost, Dispatch};
-use crate::git_base::ResolvedBase;
 
 use super::{
     check::EligibleDispatch,
@@ -35,12 +39,14 @@ use super::{
     FoundAgent, Launched, LeftBehind, MergeError, MergeOutcome, MergeRow, RootPaneError,
 };
 
-pub use bases::{BaseAt, BaseChecks};
+pub use approve::{Approved, Approver, NotApproved, OwnerApprovals};
+pub use bases::{BaseAt, BaseChecks, BaseWord, NotListed};
+pub use door::{hold_door, home_router, RunnerDoors};
 pub use link::{Connector, LinkError, Linked};
 pub use local::LocalExecutor;
-pub use remote::RemoteExecutor;
+pub use remote::{way_of, RemoteExecutor};
 pub use router::ExecutionRouter;
-pub use server::{is_under, ExecServer, ServedMachine};
+pub use server::{is_under, Confirm, ExecServer, RunnerLinks, ServedMachine};
 pub(super) use there::{look_up, reconcile, AskedLaunch, LaunchAck, Reconciled};
 pub use wire::METHODS;
 
@@ -72,14 +78,17 @@ pub enum FoundLaunch {
     Launched(Box<Launched>),
     /// It stopped before its agent started, and its worktree is there. The request is over. The
     /// machine keeps its note of the worktree for the next launch, until the board says that it
-    /// has the worktree on record ([`EnvironmentExecutor::ack_launch`]) or takes it back.
+    /// has the worktree on record ([`LaunchClaim::clear`]) or takes it back.
     Worktree(Box<Launched>),
     /// It launched nothing and never will.
     Nothing,
 }
 
+/// How long whoever sits at a runner has to say that something may be done.
+pub const CONFIRM_TIMEOUT: Duration = Duration::from_secs(120);
+
 /// A message for the agent a start route found running.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentMessage {
     pub record: Dispatch,
     /// The agent's name in its host.
@@ -100,27 +109,13 @@ pub struct Branches {
     pub warning: Option<String>,
 }
 
-/// Whole operations on one machine. Each error is that operation's own, so callers treat every
+/// Whole operations on one machine. The project is its directory there, or for another machine what
+/// the board calls it: only that machine knows the directory. Each error is that operation's own, so callers treat every
 /// machine alike.
 pub trait EnvironmentExecutor {
-    /// The terminal host a launch in `project` would run in, `wanted` when that names one.
-    /// Refuses what a launch would: no host, or a project it may not work in.
-    fn ready(
-        &mut self,
-        project: &Path,
-        wanted: Option<AgentHost>,
-    ) -> Result<AgentHost, DispatchError>;
-
-    /// The branches of `project`, its remote fetched first.
-    fn branches(&mut self, project: &Path) -> Result<Branches, String>;
-    /// The branch a dispatch of `project` would start from, from the refs already there.
-    fn resolve_base(
-        &mut self,
-        project: &Path,
-        explicit: Option<&str>,
-    ) -> Result<ResolvedBase, String>;
-    /// Whether `base` is a branch of `project`, refreshing the remote it names first.
-    fn validate_base(&mut self, project: &Path, base: &str) -> Result<(), String>;
+    /// The terminal host a launch in `project` would run in. Refuses what a launch would: no host,
+    /// or a project it may not work in.
+    fn ready(&mut self, project: &Path) -> Result<AgentHost, DispatchError>;
 
     /// The agent of the dispatch `record`, and what runs in its pane.
     fn find_agent(
@@ -130,14 +125,13 @@ pub trait EnvironmentExecutor {
     ) -> Result<FoundAgent, RootPaneError>;
     fn deliver(&mut self, message: &AgentMessage) -> Delivery;
 
-    /// Launch the agent. It stays claimed where it runs until [`Self::ack_launch`] or
+    /// Launch the agent. It stays claimed where it runs until its record is saved, or
     /// [`Self::undo_launch`].
     fn launch(&mut self, launch: ClaimedLaunch<'_>) -> Result<Launched, DispatchError>;
     /// What became of a launch whose answer was lost. Fails while that is not certain.
     fn lookup_launch(&mut self, query: &LaunchQuery) -> Result<FoundLaunch, DispatchError>;
-    /// The launch's record is saved.
-    fn ack_launch(&mut self, query: &LaunchQuery) -> Result<(), DispatchError>;
-    /// Take the launch back, and say what had to stay.
+    /// Take back a launch that never started its agent, and say what had to stay. One that did stays
+    /// as it is: nobody approved an end to it.
     fn undo_launch(&mut self, query: &LaunchQuery) -> Result<Option<LeftBehind>, DispatchError>;
 
     fn inspect_cleanup(&mut self, plan: &CleanupPlanRow) -> Result<CleanupPreview, CleanupError>;

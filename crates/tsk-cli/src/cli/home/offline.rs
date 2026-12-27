@@ -647,6 +647,7 @@ fn queue_on(
             number: number(id)?,
             after: number(by)?,
             started: true,
+            needs_approval: false,
         })
     });
     let released = released.collect();

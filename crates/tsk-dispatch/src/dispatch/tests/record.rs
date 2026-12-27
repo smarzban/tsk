@@ -397,9 +397,9 @@ fn a_failed_released_launch_never_takes_a_task_someone_moved_back_to_ready() {
     }
 }
 
-/// The done stands, and the task it released waits for a person: that machine has no checkout.
+/// The done stands, and the task it released waits for the owner's approval.
 #[test]
-fn a_released_task_of_another_machine_goes_back_to_ready() {
+fn a_released_task_of_another_machine_waits_for_an_approval() {
     let board = Board::releasing(2);
     write(&board.dir, |state| {
         let env = crate::domain::EnvId::parse("devbox-664a1c4a").expect("id");
@@ -408,11 +408,9 @@ fn a_released_task_of_another_machine_goes_back_to_ready() {
     });
     let mut host = git_host();
     let released = board.done(&mut host, |_, _| {});
-    assert!(
-        matches!(&released[0].start, ReleasedStart::BackToReady(reason)
-            if reason.contains("devbox, where its project has no checkout")),
-        "{released:?}"
-    );
+    let waits = ReleasedStart::NeedsApproval("devbox".into());
+    assert_eq!(released[0].start, waits);
+    assert_eq!(board.saved(1).paused_after, Some(1));
     assert_eq!(board.saved(0).status, HumanStatus::Done);
     assert_eq!(board.saved(1).status, HumanStatus::Ready);
     assert_eq!((host.creates, host.runs.len()), (0, 0));

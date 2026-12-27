@@ -12,9 +12,11 @@ use uuid::Uuid;
 
 use super::board_envs::{add, env, linked, Board};
 use tsk_tui::context::InvocationSnapshot;
-use tsk_tui::dispatch::exec::{Connector, ExecutionRouter, LinkError, Linked, METHODS};
+use tsk_tui::dispatch::exec::{
+    Connector, ExecutionRouter, LinkError, Linked, OwnerApprovals, METHODS,
+};
 use tsk_tui::domain::{
-    AgentHost, CleanupOutcome, Dispatch, DomainError, DomainState, EnvId, HumanStatus,
+    AgentHost, Assignee, CleanupOutcome, Dispatch, DomainError, DomainState, EnvId, HumanStatus,
     ProvenanceOrigin, TargetEnv, TaskScope, UndoEntry,
 };
 use tsk_tui::linked_branches::LinkedBranches;
@@ -313,6 +315,37 @@ fn the_page_footer_says_where_the_task_runs_and_changes_it() {
     assert_eq!(env_of(&board, here), None);
 }
 
+/// Only where an agent is about to run on a machine that takes nothing without the owner's word.
+#[test]
+fn a_launch_that_the_owner_did_not_approve_says_so() {
+    let mut state = DomainState::new();
+    let mini = EnvId::of_device(Uuid::from_u128(7));
+    state.register_environment(&mini, "mini").expect("env");
+    let id = add(&mut state, "greet", project("/w/app"));
+    state.set_task_env(id, Some(mini)).expect("env");
+    let mut board = Board::new(state);
+    let app = Some(PathBuf::from("/w/app"));
+    board.model.set_selected_project(app);
+    board.select(id);
+    let offers = |board: &Board| commands(&board.model).contains(&"approve launch".to_string());
+    assert!(!offers(&board), "nobody is assigned");
+    let claude = Assignee::agent("claude");
+    board.domain.assign(id, Some(claude)).expect("assign");
+    board.model.sync_from_domain(&board.domain);
+    assert!(offers(&board));
+    act(&mut board, BoardIntent::OpenTaskPage);
+    for width in WIDTHS {
+        let text = board.text(width, 30);
+        assert!(text.contains("needs approval"), "{width}: {text}");
+    }
+    act(&mut board, BoardIntent::CloseLayer);
+    // Its agent runs already.
+    let run = record(Some(EnvId::of_device(Uuid::from_u128(7))));
+    board.domain.record_dispatch(id, run).expect("record");
+    board.model.sync_from_domain(&board.domain);
+    assert!(!offers(&board));
+}
+
 #[test]
 fn an_edit_session_stops_at_the_field_and_keeps_its_other_drafts() {
     let (mut board, [here, ..]) = linked();
@@ -474,7 +507,9 @@ struct HasRelease;
 impl Handler for HasRelease {
     fn request(&self, _: &Peer, method: &str, params: Value) -> Result<Value, RpcError> {
         assert_eq!(method, "branches");
-        assert_eq!(params["project"], "/srv/app");
+        // Called what the board calls it: where it is there is not the board's to say.
+        let project = params["ask"]["project"].as_str().expect("project");
+        assert!(project.contains("tsk-no-repository-"), "{project}");
         Ok(json!({"names": ["main", "release"], "default": "main", "warning": null}))
     }
 }
@@ -497,7 +532,7 @@ impl Connector for HasRelease {
         let connection = connect(streams, &hello, Some(machine), RefuseAll, WAIT);
         Ok(Linked {
             name: "vps".into(),
-            host: None,
+            link: 1,
             connection: connection.expect("connect"),
         })
     }
@@ -517,7 +552,7 @@ fn a_base_is_looked_up_on_the_machine_the_line_names() {
     checkout.expect("checkout");
     let mut board = Board::new(state);
     let hub = WorkerHub::new();
-    let router = ExecutionRouter::through(HasRelease);
+    let router = ExecutionRouter::through(HasRelease, OwnerApprovals::new("/nonexistent", true));
     let branches = LinkedBranches::new(router, hub.waker());
     board.model.attach_linked_branches(branches);
     let line = "ship it !e vps !b release";

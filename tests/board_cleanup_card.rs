@@ -547,6 +547,7 @@ fn finished_run(rows: Vec<CleanupRunRow>, bulk: Option<(usize, usize)>) -> Clean
         merged: Vec::new(),
         unmerged: Vec::new(),
         workspaces: Vec::new(),
+        closing: None,
     }
 }
 

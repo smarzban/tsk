@@ -23,6 +23,7 @@ pub(in crate::app) const DISPATCH_RUNNING: &str = "a dispatch is still running";
 
 /// Quit waits while a reply or closing message is still on its way to an agent.
 pub(in crate::app) const REPLY_RUNNING: &str = "a reply is still being sent";
+pub(in crate::app) const CLOSE_RUNNING: &str = "a workspace is still being closed";
 
 /// Why a marked task is skipped: the single-task refusal, in the card's short words.
 fn bulk_dispatch_skip_reason(error: &DispatchError) -> String {
@@ -399,6 +400,20 @@ fn record_landed(
     });
 }
 
+/// A launch on another machine that fails uses up the owner's approval, and its worker takes that off
+/// the task in the store. Show it now, so that whoever sits here is offered to approve another one.
+/// A store that cannot be read says so at the next look.
+pub(in crate::app) fn see_what_failing_changed(
+    store: &TaskStore,
+    domain: &mut DomainState,
+    model: &mut BoardModel,
+) {
+    if let Ok(saved) = store.load() {
+        domain.merge_tasks_from_disk(&saved);
+        model.sync_from_domain(domain);
+    }
+}
+
 /// Record the bulk launches that landed, one save per poll, like a single dispatch: the record
 /// and `started`. Polled every board-loop iteration, wherever the batch was started: the outer
 /// board and its project preview share it, so navigation never drops it.
@@ -442,6 +457,7 @@ pub fn land_bulk_dispatch_with_host(
         }
     }
     let mut launched = Vec::new();
+    let failed_before = run.failed.len();
     for (job, outcome) in run.batch.take_landed() {
         match outcome {
             Ok(launch) => launched.push((job, launch)),
@@ -454,6 +470,9 @@ pub fn land_bulk_dispatch_with_host(
                 run.failed.push((format!("T{}", job.number), reason));
             }
         }
+    }
+    if run.failed.len() > failed_before {
+        see_what_failing_changed(store, domain, model);
     }
     if !launched.is_empty() {
         let mut baseline = domain.clone();

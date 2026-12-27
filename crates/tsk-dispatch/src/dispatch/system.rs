@@ -16,7 +16,7 @@ use crate::worker_hub::WorkerWaker;
 use uuid::Uuid;
 
 use super::{
-    batch::{GitChecks, InspectionBatch, LaunchBatch, ReplyBatch, RepoProbeCache},
+    batch::{CloseJob, GitChecks, InspectionBatch, LaunchBatch, ReplyBatch, RepoProbeCache},
     check::EligibleDispatch,
     claim::{self, ClaimError, LaunchClaim, LaunchNote, ListedWorktree, StoredTask, WorktreeBy},
     cleanup::{
@@ -208,6 +208,14 @@ impl SystemDispatchHost {
     pub fn with_rex(mut self, program: impl Into<PathBuf>) -> Self {
         self.rex = program.into();
         self
+    }
+
+    /// The command of `kind`'s host.
+    fn cli_of(&self, kind: HostKind) -> &Path {
+        match kind {
+            HostKind::Rex => &self.rex,
+            HostKind::Herdr | HostKind::Standalone => &self.herdr,
+        }
     }
 
     fn rex(&self) -> bool {
@@ -696,6 +704,10 @@ impl DispatchHost for SystemDispatchHost {
         host_kind: HostKind,
     ) -> InspectionBatch {
         self.begin_cleanup_inspections_impl(plans, host_kind)
+    }
+
+    fn begin_workspace_closes(&mut self, workspaces: Vec<(Dispatch, u64)>) -> CloseJob {
+        self.begin_workspace_closes_impl(workspaces)
     }
 
     fn begin_replies(&mut self, jobs: Vec<ReplyJob>) -> ReplyBatch {

@@ -6,6 +6,7 @@ use crate::agents::AgentProfiles;
 use crate::cli::common;
 use crate::cli::context::InvocationContext;
 use crate::cli::parser::TaskAddress;
+use crate::dispatch::exec::home_router;
 use crate::dispatch::{
     self, DispatchError, DispatchHost, DispatchResult, HostKind, PromptPreview, SystemDispatchHost,
 };
@@ -55,15 +56,19 @@ pub fn show_prompt(
 
 /// The board store the command works on, and a real host whose launchers live beside it.
 ///
-/// For a command that may not dispatch it knows no other machine, behind the gate that refuses
-/// such a command already: a task sent to one launches whatever [`HostKind`] tsk runs in.
+/// It reaches the runners that are connected to this Home. For a command that may not dispatch it
+/// knows no other machine, behind the gate that refuses such a command already: a task sent to one
+/// launches whatever [`HostKind`] tsk runs in.
 pub(crate) fn system_host(
     state_dir: Option<PathBuf>,
     context: &InvocationContext,
 ) -> (PathBuf, SystemDispatchHost) {
     let state_dir = common::state_dir_or_default(state_dir);
     let host = match context.allow_dispatch {
-        true => SystemDispatchHost::detected(&state_dir),
+        true => {
+            let is_owner = context.actor == crate::domain::OWNER;
+            SystemDispatchHost::detected(&state_dir).routing(home_router(&state_dir, is_owner))
+        }
         false => SystemDispatchHost::in_state_dir(&state_dir),
     };
     (state_dir, host)

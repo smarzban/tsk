@@ -21,10 +21,11 @@ use crate::app::cleanup::confirm::{
 };
 use crate::app::cleanup::{
     adopt_merge_method, close_converged_workspace, close_converged_workspaces,
-    offer_bulk_cleanup_prompt_with_host, offer_cleanup_prompt_with_host, plural, BulkCleanupOffer,
+    offer_bulk_cleanup_prompt_with_host, offer_cleanup_prompt_with_host, BulkCleanupOffer,
     CleanupOffer, CLEANUP_BUSY,
 };
-use crate::app::dispatch_flow::bulk::{start_bulk_dispatch, REPLY_RUNNING};
+use crate::app::dispatch_flow::approve::approve_launch;
+use crate::app::dispatch_flow::bulk::{start_bulk_dispatch, CLOSE_RUNNING, REPLY_RUNNING};
 use crate::app::dispatch_flow::elsewhere;
 use crate::app::dispatch_flow::replies::{
     closing_candidates, deliver_closed_records, deliver_reply_after_start, reply_unblock_route,
@@ -34,7 +35,7 @@ use crate::app::dispatch_flow::start::{
 };
 use crate::app::dispatch_flow::{
     dispatch_running, launch_reviewer_from_board, report_released, run_board_dispatch,
-    save_releasing, start_plain_and_save, with_released, REVIEW_LAUNCH_RUNNING,
+    save_releasing, start_plain_and_save, REVIEW_LAUNCH_RUNNING,
 };
 use crate::app::persistence::{
     apply_board_intent_presenting_rejection, board_rejection_message, fail_board_save,
@@ -259,6 +260,10 @@ pub(in crate::app) fn handle_board_intent_with_host(
         model.set_message(format!("{REPLY_RUNNING} · quit when it finishes"));
         return Ok(false);
     }
+    if quit_requested && model.workspace_closes_running() {
+        model.set_message(format!("{CLOSE_RUNNING} · quit when it finishes"));
+        return Ok(false);
+    }
     // Quitting mid-run would leave launched agents without their records.
     if quit_requested && model.bulk_dispatch_running() {
         model.set_message(format!(
@@ -381,22 +386,8 @@ pub(in crate::app) fn handle_board_intent_with_host(
                     }
                 };
                 model.sync_from_domain(domain);
-                let (closed, warnings) = close_converged_workspaces(&workspaces, host);
-                let mut parts = vec![
-                    format!("done {done}"),
-                    format!("{} already gone", plural(missing, "worktree")),
-                ];
-                if closed > 0 {
-                    let noun = workspaces.first().map_or("workspace", |(record, _)| {
-                        crate::domain::AgentHost::noun_of(&record.session)
-                    });
-                    parts.push(format!("{} closed", plural(closed, noun)));
-                }
-                parts.extend(warnings);
-                model.set_message(with_released(
-                    parts.join(" · "),
-                    report_released(&released, name_agent),
-                ));
+                let started = report_released(&released, name_agent);
+                close_converged_workspaces(model, (done, missing), workspaces, started, host);
                 record_notice_dismissals_without_blocking_persist(store, domain);
                 return Ok(false);
             }
@@ -440,11 +431,8 @@ pub(in crate::app) fn handle_board_intent_with_host(
                         }
                     };
                     model.sync_from_domain(domain);
-                    let message = close_converged_workspace(&result, close_workspace, host);
-                    model.set_message(with_released(
-                        message,
-                        report_released(&released, name_agent),
-                    ));
+                    let started = report_released(&released, name_agent);
+                    close_converged_workspace(model, &result, close_workspace, started, host);
                     record_notice_dismissals_without_blocking_persist(store, domain);
                     return Ok(false);
                 }
@@ -575,6 +563,20 @@ pub(in crate::app) fn handle_board_intent_with_host(
                 name_agent,
             );
         }
+        return Ok(false);
+    }
+
+    if intent == BoardIntent::ApproveLaunch && !save_recovery.is_pending() {
+        approve_launch(
+            store,
+            domain,
+            model,
+            save_recovery,
+            baseline,
+            host_kind,
+            host,
+            name_agent,
+        );
         return Ok(false);
     }
 

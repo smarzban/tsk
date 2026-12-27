@@ -112,6 +112,16 @@ impl Write for Socket {
     }
 }
 
+impl crate::Streams {
+    /// A connected socket.
+    pub fn tcp(socket: TcpStream) -> Self {
+        let _ = socket.set_nodelay(true);
+        let socket = Socket::new(socket);
+        let closer = socket.clone();
+        Self::new(socket.clone(), socket, move || closer.end())
+    }
+}
+
 /// Winsock's `shutdown` refuses later calls, but leaves one that waits already waiting.
 #[cfg(windows)]
 fn cancel_waiting(socket: &TcpStream) {

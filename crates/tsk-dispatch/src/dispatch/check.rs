@@ -29,7 +29,7 @@ pub struct EligibleDispatch {
     pub(super) task: Task,
     /// How to run the agent here. Another machine goes by its own.
     pub(super) profile: crate::agents::AgentProfile,
-    /// The repository, on the machine the launch runs on.
+    /// The repository: its directory on this machine, or for another one what the board calls it.
     pub(super) project: PathBuf,
     /// The `[project."<path>"]` settings for `project`, if `config.toml` has them.
     pub(super) settings: Option<crate::agents::ProjectSettings>,
@@ -70,7 +70,7 @@ impl EligibleDispatch {
         self.task.base.as_deref()
     }
 
-    /// The task's repository, on the machine it launches on.
+    /// The task's repository: its directory here, or what the board calls it for another machine.
     pub fn project(&self) -> &Path {
         &self.project
     }
@@ -227,8 +227,9 @@ pub(super) fn checkouts_here(state: &DomainState, scope: &TaskScope) -> Vec<Path
     here.map(PathBuf::from).collect()
 }
 
-/// Where the repository of `scope` is on the joined machine `env`.
-pub(super) fn checkout_there(
+/// What the joined machine `env` is told of the repository of `scope`: what the board calls it. Where
+/// that is there, only a person on that machine says.
+pub(super) fn project_there(
     state: &DomainState,
     scope: &TaskScope,
     env: &EnvId,
@@ -239,15 +240,10 @@ pub(super) fn checkout_there(
             "the task runs on {name}, which has not joined this board"
         ));
     }
-    state
-        .checkout_for(scope, Some(env))
-        .map(PathBuf::from)
-        .ok_or_else(|| {
-            format!(
-                "the task runs on {name}, where its project has no checkout; tsk project link \
-                 <project> adds one, in its directory there"
-            )
-        })
+    match scope {
+        TaskScope::Project { path } => Ok(PathBuf::from(path)),
+        TaskScope::Global => Err("a desk task has no repository".into()),
+    }
 }
 
 fn check_inner(
@@ -296,7 +292,7 @@ fn check_inner(
     // The other machine has the repository, the profiles and the host to check.
     if let Some(env) = env {
         let project =
-            checkout_there(state, &task.scope, &env).map_err(DispatchError::OtherEnvironment)?;
+            project_there(state, &task.scope, &env).map_err(DispatchError::OtherEnvironment)?;
         let checkouts_here = checkouts_here(state, &task.scope);
         return Ok(EligibleDispatch {
             id,

@@ -7,6 +7,7 @@ use super::{
     Task, TaskAddress,
 };
 use crate::cli::home::HomeSession;
+use crate::cli::serve::rpc::view::ANOTHER_MACHINE;
 use crate::dispatch::{Released, ReleasedStart, LAUNCHES_ELSEWHERE};
 
 fn load(context: &InvocationContext) -> Result<DomainState, StatusError> {
@@ -20,9 +21,10 @@ fn released(home: &HomeSession) -> Vec<Released> {
     let released = home.take_released().into_iter().map(|released| Released {
         number: released.number,
         after: released.after,
-        start: match released.started {
-            true => ReleasedStart::Started,
-            false => ReleasedStart::Waits(LAUNCHES_ELSEWHERE),
+        start: match (released.started, released.needs_approval) {
+            (true, _) => ReleasedStart::Started,
+            (false, true) => ReleasedStart::NeedsApproval(ANOTHER_MACHINE.into()),
+            (false, false) => ReleasedStart::Waits(LAUNCHES_ELSEWHERE),
         },
     });
     released.collect()

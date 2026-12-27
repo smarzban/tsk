@@ -21,7 +21,7 @@ use crate::fsperm;
 use crate::store::{StoreError, TaskStore};
 
 use super::{
-    check::{checkout_there, checkouts_here, status_touched, EligibleDispatch},
+    check::{checkouts_here, project_there, status_touched, EligibleDispatch},
     cleanup::CleanupError,
     exec::{look_up, FoundLaunch, LaunchAck},
     launch::LaunchUndo,
@@ -42,6 +42,10 @@ const OVER_DIR: &str = "over";
 /// How long a request that is over is remembered. One that comes later than this was sent over a
 /// connection that ended long ago.
 const REMEMBERED: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+
+/// How many requests that launched nothing are remembered at most. Whoever is at the other end may name
+/// any number of them, and hears from then on that no more can be ended.
+pub(super) const REMEMBERED_NOTHING: usize = 256;
 
 /// How long after its note the commands of an interrupted launch may go on unseen. They run in
 /// their own process group, so what stopped tsk did not stop them. Twice the time tsk itself
@@ -321,6 +325,9 @@ pub(super) fn operation_over(
 
 /// Remember that the launch request `operation` is over, and forget the ones long past. Asked
 /// again, however late, it launches nothing. Call it under the claim on its task.
+///
+/// Fails when too many that launched nothing are remembered already. None of those is ever let go for
+/// another one: its request may still be on its way.
 pub(super) fn end_operation(
     state_dir: &Path,
     operation: Uuid,
@@ -329,8 +336,31 @@ pub(super) fn end_operation(
     let write = || -> io::Result<()> {
         let path = over_file(state_dir, operation);
         let directory = path.parent().expect("the file has a directory");
-        fsperm::ensure_private_dir(&state_dir.join(LAUNCHING_DIR))?;
+        let launching = state_dir.join(LAUNCHING_DIR);
+        fsperm::ensure_private_dir(&launching)?;
         fsperm::ensure_private_dir(directory)?;
+        // One at a time, or together they would be too many.
+        let _gate = open_gate(&launching)?;
+        let mut nothing = 0;
+        for entry in std::fs::read_dir(directory)?.flatten() {
+            let Ok(file) = entry.metadata() else { continue };
+            let age = file.modified().ok().and_then(|at| at.elapsed().ok());
+            if age.is_some_and(|age| age > REMEMBERED) {
+                let _ = std::fs::remove_file(entry.path());
+            } else if file.len() == NOTHING.len() as u64 {
+                nothing += 1;
+            }
+        }
+        if launched.is_none() {
+            if path.exists() {
+                return Ok(());
+            }
+            if nothing >= REMEMBERED_NOTHING {
+                return Err(io::Error::other(
+                    "too many unanswered launch lookups remembered",
+                ));
+            }
+        }
         // Written whole or not at all: half a file would read as no answer for good.
         let part = path.with_extension("part");
         let mut file = fsperm::open_lock_file(&part)?;
@@ -338,18 +368,13 @@ pub(super) fn end_operation(
         file.write_all(&serde_json::to_vec(&launched)?)?;
         file.sync_all()?;
         drop(file);
-        std::fs::rename(&part, &path)?;
-        for entry in std::fs::read_dir(directory)?.flatten() {
-            let age = entry.metadata().and_then(|file| file.modified());
-            let age = age.ok().and_then(|at| at.elapsed().ok());
-            if age.is_some_and(|age| age > REMEMBERED) {
-                let _ = std::fs::remove_file(entry.path());
-            }
-        }
-        Ok(())
+        std::fs::rename(&part, &path)
     };
     write().map_err(|error| format!("could not note what became of the launch: {error}"))
 }
+
+/// What the file of a request says that launched nothing.
+const NOTHING: &str = "null";
 
 fn over_file(state_dir: &Path, operation: Uuid) -> PathBuf {
     let directory = state_dir.join(LAUNCHING_DIR).join(OVER_DIR);
@@ -371,6 +396,8 @@ pub struct ListedWorktree {
     pub path: PathBuf,
     /// Git keeps a worktree locked while it creates it.
     pub locked: bool,
+    /// The commit that is checked out there.
+    pub head: Option<String>,
 }
 
 /// A task as the store holds it now.
@@ -663,7 +690,7 @@ pub fn record_interrupted(
                 return Ok(());
             }
         };
-        if !checkout_there(local, &task.scope, env).is_ok_and(|now| now == note.project) {
+        if !project_there(local, &task.scope, env).is_ok_and(|now| now == note.project) {
             return Err(CleanupError::Host(format!(
                 "an interrupted launch left {} in {}, the task's project then; stop any agent \
                  there and remove it with git worktree remove on that machine",

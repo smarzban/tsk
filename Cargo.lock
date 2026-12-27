@@ -1204,6 +1204,7 @@ name = "tsk-store"
 version = "0.15.0"
 dependencies = [
  "base64 0.22.1",
+ "graviola",
  "libc",
  "serde",
  "serde_json",

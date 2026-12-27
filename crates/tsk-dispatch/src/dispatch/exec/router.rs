@@ -6,6 +6,7 @@ use std::sync::Arc;
 use crate::domain::EnvId;
 
 use super::super::{DispatchHost, HostKind};
+use super::approve::Approver;
 use super::link::{Connector, Links};
 use super::{EnvironmentExecutor, LocalExecutor, RemoteExecutor};
 
@@ -14,6 +15,7 @@ use super::{EnvironmentExecutor, LocalExecutor, RemoteExecutor};
 #[derive(Clone, Default)]
 pub struct ExecutionRouter {
     links: Option<Arc<Links>>,
+    approver: Option<Arc<dyn Approver>>,
     /// Never wait for a link to open, nor long for an answer.
     at_once: bool,
 }
@@ -29,9 +31,11 @@ impl std::fmt::Debug for ExecutionRouter {
 }
 
 impl ExecutionRouter {
-    pub fn through(connector: impl Connector) -> Self {
+    /// Reach other machines through `connector`, with what `approver` has the owner's word for.
+    pub fn through(connector: impl Connector, approver: impl Approver) -> Self {
         Self {
             links: Some(Arc::new(Links::new(connector))),
+            approver: Some(Arc::new(approver)),
             at_once: false,
         }
     }
@@ -55,6 +59,10 @@ impl ExecutionRouter {
 
     pub(super) fn links(&self) -> Option<(&Arc<Links>, bool)> {
         self.links.as_ref().map(|links| (links, !self.at_once))
+    }
+
+    pub(super) fn approver(&self) -> Option<&dyn Approver> {
+        self.approver.as_deref()
     }
 
     /// Which machines something was asked of since the last call, and whether they answered. One

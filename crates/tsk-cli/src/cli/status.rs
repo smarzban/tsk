@@ -228,13 +228,9 @@ pub fn run_done_with_host(
     let result = result?;
     let mut released = released.ask_host(host_kind, host);
     if !launches.is_empty() {
-        released.extend(launch_released_after_done(
-            &store,
-            host_kind,
-            host,
-            launches,
-            token.as_deref(),
-        )?);
+        let token = token.as_deref();
+        let launched = launch_released_after_done(&store, host_kind, host, launches, token);
+        released.extend(launched.map_err(StatusError::Store)?);
         released.sort_by_key(|released| released.number);
     }
     Ok((result, released))
@@ -243,21 +239,19 @@ pub fn run_done_with_host(
 /// Launch what a durable done released, outside the lock, recording each as it lands. `token` is
 /// the restore token the done's transition loaded with: a restore since then replaced the
 /// store, so what the done released may not be there and nothing launches.
-fn launch_released_after_done(
+pub(crate) fn launch_released_after_done(
     store: &TaskStore,
     host_kind: HostKind,
     host: &mut impl DispatchHost,
     launches: Vec<dispatch::ReleasedLaunch>,
     token: Option<&str>,
-) -> Result<Vec<dispatch::Released>, StatusError> {
-    let mut state = store
-        .load()
-        .map_err(|error| StatusError::Store(error.to_string()))?;
+) -> Result<Vec<dispatch::Released>, String> {
+    let mut state = store.load().map_err(|error| error.to_string())?;
     if state.restore_token() != token {
-        return Err(StatusError::Store(format!(
+        return Err(format!(
             "{}; nothing launched: check the task, then run it again",
             crate::store::StoreError::Restored
-        )));
+        ));
     }
     Ok(dispatch::launch_released_with_host(
         store, &mut state, launches, host_kind, host,
@@ -660,7 +654,7 @@ pub fn run_many_with_host(
     if !launches.is_empty() {
         released.extend(
             launch_released_after_done(&store, host_kind, host, launches, token.as_deref())
-                .map_err(|error| (error, first))?,
+                .map_err(|error| (StatusError::Store(error), first))?,
         );
         released.sort_by_key(|released| released.number);
     }
@@ -1935,7 +1929,7 @@ mod start_tests {
         let restored = std::fs::read(temp.0.join("tsk.json")).expect("restored");
 
         let mut host = Host::default();
-        let error = launch_released_after_done(
+        let detail = launch_released_after_done(
             &store,
             HostKind::Herdr,
             &mut host,
@@ -1943,9 +1937,6 @@ mod start_tests {
             token.as_deref(),
         )
         .expect_err("the store was restored since the done");
-        let StatusError::Store(detail) = error else {
-            panic!("a store error, exit 3: {error:?}");
-        };
         assert!(
             detail.starts_with("the store was restored from a backup while this command ran")
                 && detail.ends_with("; nothing launched: check the task, then run it again"),

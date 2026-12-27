@@ -26,6 +26,7 @@ use crate::transport::{
 const WAIT: Duration = Duration::from_secs(20);
 
 mod rpc;
+mod runner;
 mod translated;
 
 struct Dir(PathBuf);

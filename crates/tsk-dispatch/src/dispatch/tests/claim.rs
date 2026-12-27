@@ -30,6 +30,7 @@ fn listed(locked: bool) -> Option<ListedWorktree> {
     Some(ListedWorktree {
         path: WORKTREE.into(),
         locked,
+        head: None,
     })
 }
 

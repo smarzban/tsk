@@ -8,13 +8,13 @@ use crate::worker_hub::WorkerEvent;
 
 use super::super::{
     batch::{
-        check_git_projects, per_machine, per_repository, GitChecks, InspectionBatch, LaunchBatch,
-        ReplyBatch, Repository,
+        check_git_projects, per_machine, per_repository, CloseJob, GitChecks, InspectionBatch,
+        LaunchBatch, ReplyBatch, Repository,
     },
     check::EligibleDispatch,
     cleanup::{
-        inspect_planned, run_cleanup_row, CleanupError, CleanupJob, CleanupPlanRow, MergeCheck,
-        MergeVerdict,
+        close_orphaned_workspace, inspect_planned, run_cleanup_row, CleanupError, CleanupJob,
+        CleanupPlanRow, MergeCheck, MergeVerdict, WorkspaceCleanup,
     },
     launch::launch_bulk_job,
     pr,
@@ -190,6 +190,31 @@ impl SystemDispatchHost {
             );
         });
         batch
+    }
+
+    pub(super) fn begin_workspace_closes_impl(
+        &mut self,
+        workspaces: Vec<(Dispatch, u64)>,
+    ) -> CloseJob {
+        let job = CloseJob::default();
+        let finishing = job.clone();
+        let mut host = self.for_worker();
+        std::thread::spawn(move || {
+            let mut closed = Vec::new();
+            for (record, number) in &workspaces {
+                // A panicking close still lands, or quit would wait on it.
+                let one = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    close_orphaned_workspace(&mut host, record, *number)
+                }));
+                closed.push(one.unwrap_or_else(|_| {
+                    let why = format!("could not close {}", record.session);
+                    (WorkspaceCleanup::Kept, Some(why))
+                }));
+            }
+            finishing.finish(closed);
+            host.waker.wake(WorkerEvent::CleanupRow);
+        });
+        job
     }
 
     pub(super) fn begin_replies_impl(&mut self, jobs: Vec<ReplyJob>) -> ReplyBatch {

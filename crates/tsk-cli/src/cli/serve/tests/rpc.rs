@@ -351,6 +351,8 @@ fn kinds_of(what: impl Fn(Value) -> String) -> BTreeSet<String> {
 fn matrix(four: &Four) -> Vec<(Value, [&'static str; 4])> {
     const NO: &str = "role-refused";
     const HOME: &str = "home-only";
+    /// No approval of the task as it is. Only the owner gets as far as that.
+    const STALE: [&str; 4] = [NO, NO, NO, "approval-stale"];
     const WORK: [&str; 4] = [NO, "", "", ""];
     const EDIT: [&str; 4] = [NO, NO, "", ""];
     const OWNER_ONLY: [&str; 4] = [NO, NO, NO, ""];
@@ -488,6 +490,10 @@ fn matrix(four: &Four) -> Vec<(Value, [&'static str; 4])> {
             OWNER_ONLY,
         ),
         (json!({"hide-assignee": {"name": "sam"}}), OWNER_ONLY),
+        (
+            json!({"approve": {"task": T1, "approval": {"manifest": "{}", "signature": ""}}}),
+            STALE,
+        ),
         (json!({"undo": {"entry": four.last_undo()}}), OWNER_ONLY),
     ]
 }
@@ -548,6 +554,16 @@ fn each_role_reads_and_none_reaches_what_is_not_served() {
         }
         let task = client.ask("task", json!({ "task": T1 }));
         assert_eq!(task.expect("own")["title"], "own", "{role:?}");
+        // The editor's machine runs no agents, and no git runs here instead.
+        let machine = four.client(Role::Editor).device.machine();
+        for env in [None, Some(machine)] {
+            let asked = json!({"project": "/w/app", "env": env, "base": "main"});
+            let expected = match role {
+                Role::ReadOnly | Role::Worker => Err("role-refused".to_string()),
+                Role::Editor | Role::Owner => Ok(json!("nobody")),
+            };
+            assert_eq!(client.ask("check-base", asked), expected, "{role:?}");
+        }
         for method in [
             "pair",
             "revoke",
@@ -1045,8 +1061,9 @@ fn a_dispatch_and_an_undo_show_these_fields_only() {
     for role in [Role::ReadOnly, Role::Editor] {
         assert_eq!(shown(role), common, "{role:?}");
     }
-    let owner: Vec<&str> = common.into_iter().chain(["worktree"]).collect();
-    assert_eq!(shown(Role::Owner), owner);
+    // The owner approves what is done to it by the request that made it.
+    let owner = common.into_iter().chain(["operation_id", "worktree"]);
+    assert_eq!(shown(Role::Owner), owner.collect::<Vec<_>>());
     let board = four.client(Role::Owner).read("board");
     let undo = board["undo"].as_array().expect("undo").last().cloned();
     let undo = undo.expect("one");

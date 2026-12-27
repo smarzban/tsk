@@ -25,6 +25,9 @@ pub struct Placement {
     /// Where a task of a project runs when it names no machine itself, by the path a task or a
     /// record has for it. A path that is not here runs on the board's own.
     targets: HashMap<String, TargetEnv>,
+    /// The tasks whose agent is still to be launched on another machine, and whether the owner
+    /// approved that.
+    approved: HashMap<Uuid, bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -115,9 +118,18 @@ impl Placement {
             }
             if target != TargetEnv::Local {
                 placement.tasks.insert(task.id, target);
+                if let Some(approved) = state.launch_approved(task.id) {
+                    placement.approved.insert(task.id, approved);
+                }
             }
         }
         placement
+    }
+
+    /// Whether the owner approved the launch of `task` on another machine as it is now. `None` where
+    /// none is ahead.
+    pub fn launch_approved(&self, task: Uuid) -> Option<bool> {
+        self.approved.get(&task).copied()
     }
 
     /// Note where the project `key` is, when that is on another machine at all: on each, the

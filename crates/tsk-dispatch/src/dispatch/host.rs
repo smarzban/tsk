@@ -118,12 +118,12 @@ impl HostKind {
     /// host's records.
     ///
     /// Rex tabs never change checkout, so the recorded tab is open while Rex lists it.
-    /// A Rex that cannot answer leaves it open, for the close to fail and say why. `rex` is the
-    /// Rex CLI to ask.
-    pub(super) fn workspace_open_on(self, rex: &Path, workspace_id: &str, worktree: &Path) -> bool {
+    /// A Rex that cannot answer leaves it open, for the close to fail and say why. `cli` is this
+    /// host's own command.
+    pub(super) fn workspace_open_on(self, cli: &Path, workspace_id: &str, worktree: &Path) -> bool {
         match self {
-            Self::Herdr => herdr_workspace_open_on(workspace_id, worktree),
-            Self::Rex => super::rex::workspace_exists(rex, workspace_id).unwrap_or(true),
+            Self::Herdr => herdr_workspace_open_on(cli, workspace_id, worktree),
+            Self::Rex => super::rex::workspace_exists(cli, workspace_id).unwrap_or(true),
             Self::Standalone => false,
         }
     }
@@ -160,15 +160,15 @@ impl HostKind {
     /// `branch`, `<root>/<repo>/<directory>`, whether or not the session is still open.
     pub(super) fn worktree_workspace(
         self,
-        rex: &Path,
+        cli: &Path,
         project: &Path,
         (workspace_id, branch): (&str, &str),
         worktree: &Path,
     ) -> Result<(bool, bool), String> {
         match self {
-            Self::Herdr => herdr_worktree_workspace(project, workspace_id, worktree),
+            Self::Herdr => herdr_worktree_workspace(cli, project, workspace_id, worktree),
             Self::Rex => Ok((
-                super::rex::workspace_exists(rex, workspace_id)?,
+                super::rex::workspace_exists(cli, workspace_id)?,
                 follows_path_rule(project, branch, worktree),
             )),
             Self::Standalone => Ok((false, true)),
@@ -226,8 +226,8 @@ fn follows_path_rule_on(project: &Path, branch: &str, worktree: &Path, windows: 
 /// worktree prune`), so only a workspace that still names this checkout reads as open: an id
 /// that now names another checkout, or none, is never closed. A Herdr that cannot answer
 /// leaves it open, for the close to fail and say why.
-fn herdr_workspace_open_on(workspace_id: &str, worktree: &Path) -> bool {
-    match herdr_workspace_checkout(Path::new("herdr"), workspace_id) {
+fn herdr_workspace_open_on(herdr: &Path, workspace_id: &str, worktree: &Path) -> bool {
+    match herdr_workspace_checkout(herdr, workspace_id) {
         Ok(Some(open)) => open.is_some_and(|open| same_path(&open, worktree)),
         Ok(None) => false,
         Err(_) => true,
@@ -261,13 +261,14 @@ fn herdr_workspace_checkout(
 }
 
 fn herdr_worktree_workspace(
+    herdr: &Path,
     project: &Path,
     workspace_id: &str,
     worktree: &Path,
 ) -> Result<(bool, bool), String> {
     // Herdr refuses `worktree list` outside a Git work tree, whatever `--cwd` says.
     let listed = crate::process::output(
-        Command::new("herdr")
+        Command::new(herdr)
             .args(["worktree", "list", "--cwd"])
             .arg(project)
             .current_dir(project),

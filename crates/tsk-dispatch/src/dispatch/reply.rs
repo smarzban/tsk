@@ -79,6 +79,8 @@ pub enum Delivery {
     NoHost,
     /// The dispatch belongs to another host; nothing was sent.
     OtherHost(AgentHost),
+    /// The owner did not approve it, or the machine of the agent refused, and why; nothing was sent.
+    Refused(String),
 }
 
 /// The message a reply delivery submits: `[tsk T<n> <label>]`, then the reply this action
@@ -267,6 +269,7 @@ pub fn delivery_message(status: &str, assignee: &str, noun: &str, delivery: &Del
         Delivery::OtherHost(host) => {
             format!("{status} · {noun} not sent: {}", other_host(*host, "reply"))
         }
+        Delivery::Refused(why) => format!("{status} · {noun} kept on the task, not sent: {why}"),
     }
 }
 

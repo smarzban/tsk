@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use crate::app::backend::{BoardBackend, BoardStamp};
 use crate::app::cleanup::checks::land_cleanup_checks_with_host;
 use crate::app::cleanup::confirm::land_cleanup_merges_with_host;
+use crate::app::cleanup::land_workspace_closes;
 use crate::app::cleanup::runs::finish_queued_cleanup_with_host;
 use crate::app::dispatch_flow::bulk::land_bulk_dispatch_with_host;
 use crate::app::dispatch_flow::dispatch_running;
@@ -121,6 +122,14 @@ pub fn board_idle_tick(
     Ok(poll)
 }
 
+/// `env` as a board of `store` runs in it: with a way to the runners that are connected to it.
+pub(in crate::app) fn board_session_env(
+    store: &dyn BoardBackend,
+    env: session::SessionEnv,
+) -> session::SessionEnv {
+    env.reaching_runners(store)
+}
+
 pub(in crate::app) fn run_board_loop(
     store: impl BoardBackend,
     domain: DomainState,
@@ -140,14 +149,8 @@ pub(in crate::app) fn run_board_loop(
     let mut terminal_session = TerminalSession::enter_live()?;
     let mut input = enable_terminal_input(keyboard_enhancement)?;
     let area = terminal_area(terminal_session.terminal_mut())?;
-    let mut session = session::BoardSession::new(
-        store,
-        domain,
-        model,
-        quick_capture,
-        session::SessionEnv::detect(),
-        area,
-    );
+    let env = board_session_env(&store, session::SessionEnv::detect());
+    let mut session = session::BoardSession::new(store, domain, model, quick_capture, env, area);
     let mut events = session::TerminalEvents;
     while session.step(terminal_session.terminal_mut(), &mut input, &mut events)?
         == session::Step::Continue
@@ -401,6 +404,7 @@ pub(in crate::app) fn board_background_step(
     model.poll_base_picker_results();
     model.poll_dispatch_checks();
     land_replies(model);
+    land_workspace_closes(model);
     land_review_launch(model, name_agent);
     land_cleanup_checks_with_host(
         store,

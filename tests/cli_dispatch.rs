@@ -4168,6 +4168,7 @@ fn a_worktree_is_found_by_the_path_it_was_made_at() {
         Some(ListedWorktree {
             path: path.clone(),
             locked,
+            head: Some(repo.git(&["rev-parse", "tsk/t1-clean"]).trim().to_string()),
         })
     };
     let branch = Some("tsk/t1-clean");

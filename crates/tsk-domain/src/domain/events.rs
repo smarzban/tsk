@@ -112,7 +112,8 @@ pub struct EventDetail {
     pub from: Option<super::HumanStatus>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub to: Option<super::HumanStatus>,
-    /// The assignee an `assigned` event set; absent on an `assigned` event means unassigned.
+    /// The assignee an `assigned` event set, or the agent a dispatch launched; absent on an
+    /// `assigned` event means unassigned.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assignee: Option<String>,
     /// The base a `base_set` event set (absent: cleared to the default), or the ref a dispatch

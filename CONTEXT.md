@@ -129,6 +129,17 @@ this file names things.
   tries.
 - **launch request**: one dispatch the board asks of another machine, under an operation id that
   both sides keep until the board has the record. It launches once, even when its answer is lost.
+- **runner**: a device that runs agents for the board while `tsk runner start` is connected. It has a token
+  of its own for that, and is off until its `config.toml` says `[runner] enabled = true`.
+- **owner key**: the key the owner signs with, on Home or on a device of theirs. Its public half is
+  trusted on each runner by hand (`tsk runner trust`).
+- **approval**: the owner's signature on one thing that one runner may do once: launch, launch again,
+  deliver a message, clean up, or merge a pull request. It holds for the task as it was then.
+- **execution generation**: a task's count of the changes to what its launch goes by, and of the approvals
+  that were taken off it. It never goes down.
+- **brief**: the title, notes, steps, artifacts and prerequisites that an approval was given for. The agent
+  gets these.
+- **door**: the loopback port on Home that leads to one connected runner, for the owner's own processes.
 - **feedback**: a reply in a review round. A send-back sends the unsent feedback and the
   failed checks to the running agent.
 - **paper trail**: a task's history, newest first: who did what and when, including its

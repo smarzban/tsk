@@ -23,11 +23,13 @@ use crate::agents::{AgentProfiles, ConfigDocument};
 use crate::delivery::record_dismissed_notices;
 use crate::device::Role;
 use crate::devices::Device;
+use crate::dispatch::exec::{home_router, BaseAt, BaseWord};
 use crate::dispatch::{release_on_a_copy, save_releasing_elsewhere, SavedElsewhere};
 use crate::domain::{
     acting_as, normalize_thread, with_owner_name, Admission, AppliedChange, DomainState, EnvId,
-    OperationId, StoreSignature, OWNER,
+    OperationId, StoreSignature, TaskScope, OWNER,
 };
+use crate::git_base::is_valid_branch_ref;
 use crate::spool::number_copy;
 use crate::store::StoreError;
 use crate::transport::{Connection, Home, RpcError, MAX_FRAME};
@@ -60,8 +62,16 @@ const LOOK_EVERY: Duration = Duration::from_millis(250);
 const ANSWER_MAX: usize = MAX_FRAME / 2;
 
 /// The requests that are answered.
-pub(super) const METHODS: [&str; 8] = [
-    "ping", "board", "task", "projects", "presence", "watch", "change", "replay",
+pub(super) const METHODS: [&str; 9] = [
+    "ping",
+    "board",
+    "task",
+    "projects",
+    "presence",
+    "watch",
+    "check-base",
+    "change",
+    "replay",
 ];
 
 /// One request, by its method, with its params.
@@ -81,6 +91,8 @@ pub(crate) enum Operation {
     Presence {},
     /// From now on tell this device when the board changes. Answers with where it is now.
     Watch {},
+    /// Whether a base is a branch where a task would run.
+    CheckBase(CheckBase),
     Change(Changes),
     /// A change that waited on the device.
     Replay(Replay),
@@ -98,6 +110,16 @@ impl Operation {
         serde_json::from_value(json!({ method: params }))
             .map_err(|error| RpcError::new("invalid-params", format!("{method}: {error}")))
     }
+}
+
+/// A base of a task in `project`, sent to `env` itself.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CheckBase {
+    pub(crate) project: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) env: Option<EnvId>,
+    pub(crate) base: String,
 }
 
 /// Which state of which board, for whoever keeps a copy.
@@ -284,9 +306,31 @@ impl Board {
                     generation: caller.home.generation,
                 }))
             }
+            Operation::CheckBase(asked) => self.check_base(caller, asked).map(|word| json!(word)),
             Operation::Change(changes) => self.change(caller, &changes).map(|done| json!(done)),
             Operation::Replay(replay) => self.replay(caller, &replay).map(|done| json!(done)),
         }
+    }
+
+    /// What the machine of a task says of its base, when that is a runner which is connected here.
+    /// It only looks at its branches. No git runs on this machine for whoever asks.
+    fn check_base(&self, caller: &Caller, asked: CheckBase) -> Result<BaseWord, RpcError> {
+        let (state, device) = self.look(caller)?;
+        if device.role < Role::Editor {
+            let why = format!("a {} device may not set a base", device.role.key());
+            return Err(RpcError::new("role-refused", why));
+        }
+        if !is_valid_branch_ref(&asked.base) {
+            return Ok(BaseWord::Unknown("that is no branch name".into()));
+        }
+        let scope = TaskScope::Project {
+            path: asked.project,
+        };
+        let Ok(Some(at)) = BaseAt::of(&state, &scope, asked.env.as_ref()) else {
+            return Ok(BaseWord::Nobody);
+        };
+        let router = home_router(self.store.path(), false);
+        Ok(router.remote(&at.env).knows_base(&at.project, &asked.base))
     }
 
     /// The board as `caller` sees it, with its place among the copies that were made for them. No
@@ -586,7 +630,8 @@ impl Board {
     /// under the locks that a revoke and a restore wait for, so neither comes between that and the
     /// save. Always the registry first: nothing that holds the store may wait for it.
     ///
-    /// Nothing is launched, now or later: a task that would need an agent stays ready.
+    /// Nothing is launched on this machine, now or later: a task that would need an agent here stays
+    /// ready. One that the owner approved for a runner is launched there once all is saved.
     fn save(
         &self,
         caller: &Caller,
@@ -608,10 +653,16 @@ impl Board {
             Ok(saved)
         });
         let saved = saved.map_err(|error| self.unreadable(error))?;
-        saved.map_err(|failure| match failure {
+        let mut saved = saved.map_err(|failure| match failure {
             Failure::Refused(error) => error,
             Failure::Store(error) => self.unreadable(error),
-        })
+        })?;
+        let launching = self.launch_approved(&saved.state);
+        if let Some(released) = saved.released.as_mut() {
+            released.extend(launching);
+            released.sort_by_key(|released| released.number);
+        }
+        Ok(saved)
     }
 
     /// The board, and `caller` as Home has them once it was read. In this order: one who was

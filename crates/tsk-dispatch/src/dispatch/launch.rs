@@ -14,7 +14,10 @@ use super::batch::thread_probe;
 use super::{
     caps,
     check::{check_with_host, EligibleDispatch, LaunchOn},
-    claim::{check_stored, claim_job, leftover, LaunchClaim, LaunchNote, LaunchStage, Leftover},
+    claim::{
+        check_stored, claim_job, leftover, LaunchClaim, LaunchNote, LaunchStage, Leftover,
+        WorktreeBy,
+    },
     cleanup::{
         join_warnings, remove_windows_worktree, BranchDeletion, CleanupError, CleanupInspection,
         CleanupPreview,
@@ -23,7 +26,8 @@ use super::{
     host::worktree_path,
     launcher::{own_launcher, powershell_launch_line, sh_launch_line},
     naming::{
-        agent_name, free_branch, rendered_artifacts, rendered_steps, workspace_label, DispatchNames,
+        agent_name, approved_brief, free_branch, rendered_artifacts, rendered_steps,
+        workspace_label, DispatchNames,
     },
     AgentNaming, DispatchError, DispatchHost, DispatchResult, HostKind, HostPlatform,
     OpenSessionError, Reuse, RootPaneError, LONG_PATHS_OFF,
@@ -345,7 +349,7 @@ pub fn launch_with_host(
     let (kind, terminal) = match &eligible.on {
         LaunchOn::Here(host) => (HostKind::of(*host), None),
         LaunchOn::There { env, here, .. } => {
-            let terminal = router.remote(env).ready(&eligible.project, None)?;
+            let terminal = router.remote(env).ready(&eligible.project)?;
             // Reaching that machine may have taken half a minute.
             check_stored(eligible, host)?;
             (*here, Some(terminal))
@@ -478,6 +482,23 @@ pub(super) fn launch_here(
                     let _ = host.delete_branch_at_tip(&note.project, &note.record.branch, tip);
                 }
             }
+        }
+    }
+    if let (Some(left), Some(approved)) = (&resumed, approved_commit(eligible)) {
+        let by = WorktreeBy {
+            path: Path::new(&left.worktree),
+            branch: None,
+        };
+        let there = host
+            .find_worktree(project, by)
+            .map_err(DispatchError::Host)?;
+        let there = there.and_then(|worktree| worktree.head);
+        if left.base_commit.as_ref() != Some(approved) || there.as_ref() != Some(approved) {
+            return Err(base_moved(format!(
+                "an interrupted launch left {} at another commit than the owner approved; remove \
+                 it with tsk clean and approve the launch again",
+                left.worktree
+            )));
         }
     }
     // What a note says of this launch: complete but for what the step it names still makes.
@@ -628,6 +649,13 @@ pub(super) fn launch_here(
                         DispatchError::NoDefaultBase(reason)
                     }
                 })?;
+            let approved = approved_commit(eligible);
+            if approved.is_some() && approved != choice.commit.as_ref() {
+                return Err(base_moved(format!(
+                    "{} moved on since the owner approved the launch; it has to be approved again",
+                    choice.reference
+                )));
+            }
             let base = choice.reference;
             warning = join_warnings(warning, choice.warning);
             let root = host
@@ -681,7 +709,7 @@ pub(super) fn launch_here(
         .as_deref()
         .map(|base| crate::git_base::short_name_for_remote(base, base_remote.as_deref()))
         .unwrap_or_default();
-    let rendered = profile.render(
+    let mut rendered = profile.render(
         &RenderContext {
             number,
             title: &task.title,
@@ -695,6 +723,10 @@ pub(super) fn launch_here(
         settings.as_ref(),
         Some(&dispatch_settings),
     );
+    if let (Some(asked), Some(prompt)) = (&eligible.asked, rendered.argv.last_mut()) {
+        prompt.push_str("\n\n");
+        prompt.push_str(&approved_brief(number, &asked.brief));
+    }
     // Before the launch's time is taken: listing every tab may be slow, and an interrupted launch
     // is given its time from then on.
     let tabs_before = match made {
@@ -759,7 +791,11 @@ pub(super) fn launch_here(
         (&agent, Path::new(&record.worktree)),
         // A relaunch's new tab goes back to the recorded tab's session while it is open.
         relaunched.map(|record| record.session.as_str()),
-        &|| claim.note(&note),
+        &|| {
+            claim.note(&note)?;
+            let asked = eligible.asked.as_ref();
+            asked.map_or(Ok(()), |asked| asked.starting.note(&note.record))
+        },
     );
     match launch {
         // Rex opens the tab with the launch: it replaces the provisional id. A replaced or
@@ -829,6 +865,18 @@ type LaunchBase = (
 
 /// A worktree create that failed. When git lists none for its branch, nothing is left to pick
 /// up. A create that timed out may still finish, so its note stays.
+/// The commit that the owner approved the launch at.
+fn approved_commit(eligible: &EligibleDispatch) -> Option<&String> {
+    eligible.asked.as_ref()?.base_commit.as_ref()
+}
+
+fn base_moved(message: String) -> DispatchError {
+    DispatchError::Elsewhere {
+        code: "base-moved",
+        message,
+    }
+}
+
 fn create_failed(
     host: &mut impl DispatchHost,
     claim: &LaunchClaim,

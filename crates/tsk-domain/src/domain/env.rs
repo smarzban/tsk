@@ -6,6 +6,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+/// How the id of every paired device's machine begins.
+const DEVICE: &str = "device-";
+
 /// The longest environment id, in bytes.
 const ENV_ID_MAX: usize = 64;
 
@@ -33,6 +36,18 @@ impl EnvId {
 
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+
+    /// The machine of the paired device `id`. Made from the id that Home gave it, so no device can
+    /// say that it is another one, or Home.
+    pub fn of_device(id: Uuid) -> Self {
+        Self(format!("{DEVICE}{}", id.simple()))
+    }
+
+    /// The paired device that is this machine. `None` for one that was never paired.
+    pub fn device(&self) -> Option<Uuid> {
+        let id = Uuid::try_parse(self.0.strip_prefix(DEVICE)?).ok()?;
+        (Self::of_device(id) == *self).then_some(id)
     }
 }
 

@@ -30,6 +30,15 @@ fn env_option(label: String, env: Option<EnvId>) -> ListPickerOption {
 }
 
 impl BoardModel {
+    /// Say whether the owner opened this board. An agent may too, and gives no approval on it.
+    pub fn opened_by_the_owner(&mut self, is_owner: bool) {
+        self.of_the_owner = is_owner;
+    }
+
+    pub fn is_the_owners(&self) -> bool {
+        self.of_the_owner
+    }
+
     /// What this board says about machines right now.
     pub(in crate::ui::board) fn env_paint(&self) -> EnvPaint<'_> {
         let mut paint = EnvPaint {
@@ -151,7 +160,16 @@ impl BoardModel {
         };
         let inherited = own.is_none() && matches!(target, TargetEnv::Remote(_));
         let default = if inherited { " (default)" } else { "" };
-        Some(format!("{RUNS_ON}{}{default}", paint.target(&target)))
+        let approved = task.and_then(|task| placement.launch_approved(task.id));
+        let approved = match approved {
+            Some(true) => " · approved",
+            Some(false) => " · needs approval",
+            None => "",
+        };
+        Some(format!(
+            "{RUNS_ON}{}{default}{approved}",
+            paint.target(&target)
+        ))
     }
 
     /// Whether the open page's footer has that field, for `Tab` to stop at.

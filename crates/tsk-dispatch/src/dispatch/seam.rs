@@ -10,12 +10,12 @@ use crate::domain::Dispatch;
 use uuid::Uuid;
 
 use super::{
-    batch::{check_git_projects, GitChecks, InspectionBatch, LaunchBatch, ReplyBatch},
+    batch::{check_git_projects, CloseJob, GitChecks, InspectionBatch, LaunchBatch, ReplyBatch},
     check::EligibleDispatch,
     claim::{ClaimError, LaunchClaim, LaunchNote, ListedWorktree, StoredTask, WorktreeBy},
     cleanup::{
-        inspect_planned, run_cleanup_job, BranchDeletion, CleanupInspection, CleanupJob,
-        CleanupPlanRow, MergeCheck, RemovalBlock, RemovalState,
+        close_orphaned_workspace, inspect_planned, run_cleanup_job, BranchDeletion,
+        CleanupInspection, CleanupJob, CleanupPlanRow, MergeCheck, RemovalBlock, RemovalState,
     },
     exec::ExecutionRouter,
     launch::launch_bulk_job,
@@ -718,6 +718,18 @@ pub trait DispatchHost {
             batch.land(index, inspect_planned(plan, host_kind, self));
         }
         batch
+    }
+    /// Close the workspace of each dispatch whose worktree is gone, off the event loop where the
+    /// host can: one on another machine takes as long as that machine. The default closes them
+    /// before returning (test hosts).
+    fn begin_workspace_closes(&mut self, workspaces: Vec<(Dispatch, u64)>) -> CloseJob
+    where
+        Self: Sized,
+    {
+        let job = CloseJob::default();
+        let close = |(record, number)| close_orphaned_workspace(self, &record, number);
+        job.finish(workspaces.into_iter().map(close).collect());
+        job
     }
     /// Send each reply or closing message to its running agent, off the event loop where the
     /// host can. Each lands by itself, so an agent on a machine that is slow to answer holds up
