@@ -52,6 +52,7 @@ first added in the same Unreleased section is not an entry: edit that entry inst
 
 ### Fixed
 
+- A double-click on an option of a decision card, such as cleanup or relaunch, runs it.
 - Backups, dispatch, and cleanup act on their own repository when `tsk` runs from a git hook, never on the hook's.
 - When `tsk.json` is missing but `tsk.json.1` is there, tsk exits 3 instead of starting an empty board over it ([recover it](https://gettsk.sh/docs/storage/#a-missing-tskjson)).
 - `tsk restore` reads stores larger than 8 MB and backup histories of any length.

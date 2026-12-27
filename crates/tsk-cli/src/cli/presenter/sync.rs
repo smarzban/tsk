@@ -55,12 +55,11 @@ fn change(waiting: &Waiting) -> String {
     };
     let mut told = format!("#{} {how}\n", waiting.seq);
     told.extend(waiting.about.iter().map(about));
-    let gone = waiting.about.iter().any(|task| task.gone);
     let choices = match &waiting.standing {
         Standing::Waiting => return told,
-        Standing::Conflict(_) if !gone => "--keep-mine or --keep-home",
+        Standing::Conflict(_) if waiting.can_keep_mine => "--keep-mine or --keep-home",
         Standing::Conflict(_) => "--drop",
-        Standing::Refused(..) => "--keep-mine to try again, or --drop",
+        Standing::Refused(..) => "--drop, or let tsk sync try again",
     };
     told.push_str(&format!(
         "  settle it: tsk sync resolve {} {choices}\n",

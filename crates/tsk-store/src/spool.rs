@@ -11,6 +11,7 @@
 //! The board numbers the copies it sends here too ([`number_copy`]).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::convert::Infallible;
 use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io;
@@ -30,6 +31,8 @@ pub(crate) const OUTBOX_FILE: &str = "outbox.jsonl";
 pub(crate) const MIRROR_FILE: &str = "mirror.json";
 pub(crate) const ALIASES_FILE: &str = "aliases.json";
 pub(crate) const REFUSAL_FILE: &str = "refusal.json";
+/// Not among those of [`spool_stamp`]: that a change is asked for again is no news.
+const RETRY_FILE: &str = "retry.json";
 /// Begins the name of an outbox that an earlier link left with changes in it.
 const SET_ASIDE_PREFIX: &str = "outbox-";
 /// Held while these files are read or changed together. Never held while waiting for the board.
@@ -47,6 +50,7 @@ pub(crate) fn is_private_state_name(name: &str) -> bool {
         MIRROR_FILE,
         ALIASES_FILE,
         REFUSAL_FILE,
+        RETRY_FILE,
         SPOOL_LOCK_FILE,
         SEND_LOCK_FILE,
         REVISIONS_FILE,
@@ -446,9 +450,43 @@ pub struct Spool {
     /// Why some of the names may be missing.
     pub aliases_broken: Option<String>,
     pub refusal: Option<Refusal>,
+    /// The change that was sent again after a no, and has no answer yet.
+    pub retried: Option<Uuid>,
+}
+
+/// The change that goes to Home once more, after Home said no to it. Noted before it is sent, and gone
+/// once Home answered: while it is there, that change may be on the board by now, whatever was said
+/// before. Beside the outbox, whose files say by a change that there is something to send.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Retry {
+    link: Link,
+    operation_id: Uuid,
+}
+
+impl Retry {
+    /// The change that was noted for `link`. When that cannot be read it is the first of `outbox`,
+    /// as no other one is ever sent.
+    fn read(state_dir: &Path, link: &Link, outbox: &Outbox) -> io::Result<Option<Uuid>> {
+        let content = match fs::read(state_dir.join(RETRY_FILE)) {
+            Ok(content) => content,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        Ok(match serde_json::from_slice::<Self>(&content) {
+            Ok(retry) => Some(retry.operation_id).filter(|_| retry.link == *link),
+            Err(_) => outbox.undelivered().next().map(|first| first.operation_id),
+        })
+    }
 }
 
 impl Spool {
+    /// Why Home did not take `entry`. `None` as well while it may have taken it since.
+    pub fn stopped<'a>(&self, entry: &'a QueuedChange) -> Option<&'a Stopped> {
+        let is_open = self.retried == Some(entry.operation_id);
+        entry.stopped.as_ref().filter(|_| !is_open)
+    }
+
     fn read(state_dir: &Path) -> io::Result<Option<Self>> {
         let Some(link) = link_of(state_dir)? else {
             return Ok(None);
@@ -463,13 +501,14 @@ impl Spool {
         let (aliases, aliases_broken) =
             Aliases::read_or_again(state_dir, &link, &outbox, mirror.as_ref())?;
         Ok(Some(Self {
-            outbox,
             mirror_of_another: kept && mirror.is_none(),
             mirror_broken,
             mirror,
             aliases: aliases.names,
             aliases_broken,
             refusal: Refusal::read(state_dir, &link)?,
+            retried: Retry::read(state_dir, &link, &outbox)?,
+            outbox,
             link,
         }))
     }
@@ -600,6 +639,29 @@ pub fn note_entry(state_dir: &Path, link: &Link, refused: Option<(&str, &str)>) 
     })
 }
 
+/// Note that the change `operation` of `link` is about to be sent again after a no, or with `None`
+/// that Home answered.
+pub fn note_retry(state_dir: &Path, link: &Link, operation: Option<Uuid>) -> io::Result<()> {
+    let path = state_dir.join(RETRY_FILE);
+    if operation.is_none() && !path.try_exists()? {
+        return Ok(());
+    }
+    with_spool_lock(state_dir, || {
+        if link_of(state_dir)?.as_ref() != Some(link) {
+            return Ok(());
+        }
+        let Some(operation_id) = operation else {
+            return match fs::remove_file(&path) {
+                Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+                _ => Ok(()),
+            };
+        };
+        let link = link.clone();
+        let retry = Retry { link, operation_id };
+        write_secret_file(state_dir, RETRY_FILE, &serde_json::to_string(&retry)?)
+    })
+}
+
 /// Make a change for the link `link` on what is kept here, and keep it with the next number,
 /// durably. No other process reads or changes any of it meanwhile, so two changes are never made
 /// on the same state. `make` gives no change when nothing is different. `None` when `link` is no
@@ -649,13 +711,14 @@ pub fn enqueue<T, E>(
 }
 
 /// Change what waits in the outbox of `link` by `change`, which gets the changes the board has not
-/// answered, oldest first. Nothing is written when they are the same after it: whoever watches the
-/// files would take that for news. `None` when `link` is no longer the link of this machine.
-pub fn change_waiting<T>(
+/// answered, oldest first. Nothing is written when it fails, however far it got, nor when they are
+/// the same after it: whoever watches the files would take that for news. `None` when `link` is no
+/// longer the link of this machine.
+pub fn change_waiting<T, E>(
     state_dir: &Path,
     link: &Link,
-    change: impl FnOnce(&mut Vec<QueuedChange>) -> T,
-) -> io::Result<Option<T>> {
+    change: impl FnOnce(&mut Vec<QueuedChange>) -> Result<T, E>,
+) -> io::Result<Option<Result<T, E>>> {
     with_spool_lock(state_dir, || {
         let Some(mut spool) = Spool::read(state_dir)?.filter(|spool| spool.link == *link) else {
             return Ok(None);
@@ -666,7 +729,7 @@ pub fn change_waiting<T>(
         let before = entries.split_off(from);
         let mut waiting = before.clone();
         let made = change(&mut waiting);
-        if waiting != before {
+        if made.is_ok() && waiting != before {
             entries.append(&mut waiting);
             spool.outbox.write(state_dir)?;
         }
@@ -680,6 +743,7 @@ pub fn note_stopped(state_dir: &Path, link: &Link, seq: u64, stopped: Stopped) -
         if let Some(entry) = waiting.iter_mut().find(|entry| entry.seq == seq) {
             entry.stopped = Some(stopped);
         }
+        Ok::<_, Infallible>(())
     });
     noted.map(drop)
 }

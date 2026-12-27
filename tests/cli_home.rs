@@ -1076,6 +1076,32 @@ fn a_conflict_is_settled_by_hand() {
     joined.no_store_here();
 }
 
+/// A new task after one that is done by now: that is said, and only what works is offered.
+#[test]
+fn a_new_task_that_home_cannot_add_is_only_dropped() {
+    let joined = Joined::new("editor");
+    joined.ok(&["list"]);
+    joined.homes.0.reachable(false);
+    joined.add_offline(&["-t", "then this", "--after", "T1"]);
+    joined.homes.0.ok(&["status", "T1", "done"]);
+    joined.homes.0.reachable(true);
+    let stuck = joined.at(&joined.worktree, &["sync"]);
+    assert_eq!(stuck.status.code(), Some(1), "{}", text(&stuck.stderr));
+    let shown = text(&stuck.stdout);
+    assert!(shown.contains("#1 conflict: "), "{shown}");
+    assert!(shown.contains("after: T1"), "{shown}");
+    assert!(shown.contains("tsk sync resolve 1 --drop\n"), "{shown}");
+    assert!(!shown.contains("--keep-mine"), "{shown}");
+    let status = joined.json(&["sync", "status"]);
+    let first = &status["waiting"][0];
+    assert_eq!(first["can_keep_mine"], false, "{status}");
+    let about = &first["tasks"][0]["conflicts"][0];
+    assert_eq!(about["field"], "after", "{status}");
+    joined.refused(&["sync", "resolve", "1", "--keep-mine"], "cannot-keep-mine");
+    joined.ok(&["sync", "resolve", "1", "--drop"]);
+    assert_eq!(joined.home().tasks().len(), 2);
+}
+
 /// What another role was given for is not sent in the new one, and is still there to read.
 #[test]
 fn what_waited_before_a_new_pairing_is_shown_and_never_sent() {

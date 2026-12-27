@@ -74,7 +74,7 @@ Do not add `crates/*/tests/` directories (`tests/cli_discovery.rs` keeps root ta
 | `src/open.rs` | the shell-free system opener for artifacts, behind the `Opener` seam in `SessionEnv` so tests never launch a browser |
 | `src/guides.rs`, `src/announcements.rs`, `src/announcements/catalog.toml` | seeded notice tasks (kept in root so only full board open seeds them, and `parity-pty-smoke.py` reads them directly) |
 | `crates/tsk-domain/src/` | pure core: `domain/` (`after`, `artifact`, `block`, `due`, `env`, `events`, `handle`, `index`, `made`, `origin`, `project`, `task`, `thread`, `time_serde`, `undo`), `scope`, `context`, `device` (a paired device's role, and the secret type that never shows), `text` (escaping, width, base64), `wrap` (the one wrap engine), `age`, `activity`, `queue` |
-| `crates/tsk-store/src/` | `store` (`tsk.json` format, migrations, trash), `fsperm`, `process`, `repository` (a worktree's main checkout, and `origin`), `delivery`, `devices` (Home's `devices.json` and `pairing.json`, a device's `home.json`), `backup/`, `agents` (`config.toml` profiles), `spool` (a device's `mirror.json`, `outbox.jsonl`, `aliases.json` and `refusal.json`), `update` (release check), `net` (shared HTTPS/PowerShell helpers), `worker_hub` |
+| `crates/tsk-store/src/` | `store` (`tsk.json` format, migrations, trash), `fsperm`, `process`, `repository` (a worktree's main checkout, and `origin`), `delivery`, `devices` (Home's `devices.json` and `pairing.json`, a device's `home.json`), `backup/`, `agents` (`config.toml` profiles), `spool` (a device's `mirror.json`, `outbox.jsonl`, `aliases.json`, `refusal.json` and `retry.json`), `update` (release check), `net` (shared HTTPS/PowerShell helpers), `worker_hub` |
 | `crates/tsk-transport/src/` | the link to tsk on another machine: `frame` (JSON lines), `message` (hello, requests), `connection` (both ways at once, `heartbeat`), `child`, `ssh` (the one command line), `auth` (a device and its Home prove themselves), `upgrade/` (the link over HTTPS: `dial`, `listen`, `tls`, `head`) |
 | `crates/tsk-dispatch/src/` | `dispatch.rs` + `dispatch/` (host seam, `claim`, launch, `record`, launcher, naming, cleanup, `pr`, `review`, `rex`, `batch`, `released`, `reply`, `route`, `system/`, `exec/` for the machine an operation runs on), `git_base` |
 | `crates/tsk-cli/src/` | `cli/` (headless verbs, `context` for who runs one and where, `serve/` and `join` for paired devices, with `serve/rpc/` for what each role may ask, change and see, `home/` for the verbs on a device that has joined, with and without a link (`offline`), `parser`, `router`, `presenter/`), `setup.rs` + `setup/` (`tsk setup herdr`, `tsk setup rex`, `rex.lua`), `setup_agent/` (skill install for `tsk-cli` and `tsk-coordinator`) |
@@ -449,8 +449,20 @@ migration or design work they imply. What the behaviour *is* lives in the docs
 - A task that is not on the board, or not for this device, is a conflict in the same words
   (`Field::Task`). Nothing makes it again, `--keep-mine` included.
 - `--keep-mine` (`home/sync.rs`) only puts what Home had in the conflict in the place of the base. Home
-  compares again, so what is changed there after that is another conflict. It refuses for ticks and replies
-  on a block or review that is another one by now: they go by their place.
+  compares again, so what is changed there after that is another conflict. It writes nothing unless all of
+  the change can be kept. What is offered to a person comes from `keep_mine` itself, tried on a copy.
+- Ticks and replies go by their place on the open record, and new words by the record that is open. A base
+  gets another record only through `merge::on_record_of`, which finds the reply again by its id, or says
+  that it is about something else there. Without that a change from here lands on someone else's reply.
+- A conflict that nobody settled stays the one that was told first (`offline::still_shown`), also when Home
+  went on since or refused for something else in between. `--keep-mine` names no conflict, so a newer one
+  would be written over by someone who never saw it.
+- A change that was stopped is noted in `retry.json` before it is sent again, and the note goes once the
+  answer is written down (`Keeper::answered`). While it is there nobody may drop the change: Home may have
+  it. `spool_stamp` leaves that file out, or each retry would be news and be followed by another at once.
+- `rpc::is_bounded` looks at a replay before any lock is taken. The lists in a base are bounded together
+  (`MAX_BASE_ITEMS`) and not one by one: a task gathers more steps and replies than a change may name, and
+  its title could not be changed offline then. `rehearse` has the same bound, so nothing waits for good.
 - Only a change that Home said no to can be settled. Any other may be there already. The card gives back
   what it showed, and nothing is decided when that is another conflict by then.
 - `settle` puts what Home has of a change in the base of those that were made right on top of it, only for

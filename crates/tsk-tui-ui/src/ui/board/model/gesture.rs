@@ -69,11 +69,16 @@ impl BoardModel {
     }
 
     /// Disarm every pending double-click except the one `intent` itself continues: a
-    /// press on an index row or a group header is that target's own second click.
+    /// press on an index row, a group header or a card's option is that target's own second click.
     pub(crate) fn cancel_other_double_clicks(&mut self, intent: Option<&BoardIntent>) {
         match intent {
             Some(BoardIntent::SelectProjectRow(_)) => self.gesture.last_group_header_click = None,
             Some(BoardIntent::ClickHeader(_)) => self.gesture.last_project_row_click = None,
+            // The card tells one option from another itself.
+            Some(BoardIntent::CleanupClickOption(_)) => {
+                self.gesture.last_group_header_click = None;
+                self.gesture.last_project_row_click = None;
+            }
             _ => self.cancel_project_header_double_click(),
         }
     }

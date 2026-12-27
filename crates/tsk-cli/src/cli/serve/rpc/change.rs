@@ -19,6 +19,10 @@ pub(crate) const MAX_CHANGES: usize = 256;
 /// The most entries of one list in a change, and the most checks and steps that are ticked at once.
 pub(crate) const MAX_ITEMS: usize = 256;
 
+/// The most entries of all lists together in the tasks that a change was made on. A task may have more
+/// of one than a change may name at once: its steps and replies come one by one, over months.
+pub(crate) const MAX_BASE_ITEMS: usize = 64 * MAX_CHANGES;
+
 /// Changes to make together: all of them in one save, or none.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -602,7 +606,7 @@ impl Change {
     }
 }
 
-fn repeats<T: std::hash::Hash + Eq>(entries: impl IntoIterator<Item = T>) -> bool {
+pub(super) fn repeats<T: std::hash::Hash + Eq>(entries: impl IntoIterator<Item = T>) -> bool {
     let mut seen = HashSet::new();
     !entries.into_iter().all(|entry| seen.insert(entry))
 }

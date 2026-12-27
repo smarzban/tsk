@@ -19,14 +19,14 @@ use super::copy::{other_version, HomeBoard};
 use super::{Client, Failure};
 use crate::age::format_age;
 use crate::cli::serve::rpc::change::{Change, Changes, Replay, TaskRef};
-use crate::cli::serve::rpc::merge::{added, touches, Conflict, Field, TaskBase};
+use crate::cli::serve::rpc::merge::{added, on_record_of, touches, Conflict, Field, TaskBase};
 use crate::cli::serve::rpc::view::{as_seen_by, BoardView, ReleasedView, TaskView};
 use crate::cli::serve::rpc::{rehearse, Applied, Replayed};
 use crate::devices::HomeCredentials;
 use crate::domain::{Block, Handle, HandleNames, TaskEvent};
 use crate::spool::{
-    delivered, enqueue, note_entry, note_stopped, number_past, read_spool, set_mirror, spool_stamp,
-    with_send_lock, Link, Mirror, NewChange, QueuedChange, Refusal, Spool, Stopped,
+    delivered, enqueue, note_entry, note_retry, note_stopped, number_past, read_spool, set_mirror,
+    spool_stamp, with_send_lock, Link, Mirror, NewChange, QueuedChange, Refusal, Spool, Stopped,
 };
 
 /// What a change is stopped with that someone else overtook.
@@ -325,9 +325,15 @@ impl Keeper {
                 let Some(next) = waiting.next() else {
                     return Ok(sent);
                 };
+                if next.stopped.is_some() {
+                    // Home may take it this time, and the answer be lost. Nobody may then be told
+                    // that it was dropped.
+                    note_retry(&self.state_dir, &self.link, Some(next.operation_id))?;
+                }
                 let stopped = match self.send(client, next, timeout) {
                     Ok(Replayed::Applied(applied)) => {
                         sent.named.extend(self.settle(&spool, next, &applied)?);
+                        self.answered(next);
                         sent.count += 1;
                         continue;
                     }
@@ -343,7 +349,12 @@ impl Keeper {
                     },
                     Err(Failure::Refused { code, message }) => {
                         if PASSING.contains(&code.as_str()) {
-                            sent.stopped = next.stopped.is_some();
+                            // A store may fail right after it was written.
+                            let is_known = code != "store-error";
+                            if is_known {
+                                self.answered(next);
+                            }
+                            sent.stopped = is_known && next.stopped.is_some();
                             sent.stuck = Some((1 + waiting.count(), message));
                             return Ok(sent);
                         }
@@ -355,12 +366,22 @@ impl Keeper {
                     }
                     Err(gone) => return Err(gone),
                 };
+                let stopped = still_shown(next.stopped.as_ref(), stopped);
                 sent.stopped = true;
                 sent.stuck = Some((1 + waiting.count(), stopped.message.clone()));
                 note_stopped(&self.state_dir, &self.link, next.seq, stopped)?;
+                self.answered(next);
                 return Ok(sent);
             }
         })
+    }
+
+    /// Home said what became of `queued`, and that is written down. A note that stays only leaves it
+    /// to be asked for once more before anyone settles it.
+    fn answered(&self, queued: &QueuedChange) {
+        if queued.stopped.is_some() {
+            let _ = note_retry(&self.state_dir, &self.link, None);
+        }
     }
 
     /// Run `body` while no other process of this machine sends or settles what waits.
@@ -421,6 +442,28 @@ impl Keeper {
     }
 }
 
+/// What a change is stopped with once Home said `now` to it, when it was stopped with `before`. A
+/// conflict stays the one that somebody may have read, until they act on it: what they decide is
+/// about that, and Home tells them of anything newer then. A refusal is told, and keeps it as well.
+fn still_shown(before: Option<&Stopped>, now: Stopped) -> Stopped {
+    let Some(seen) = before.and_then(|before| before.conflict.clone()) else {
+        return now;
+    };
+    let why = serde_json::from_value::<Conflict>(seen.clone()).map(|seen| seen.why);
+    match why {
+        Ok(message) if now.code == CONFLICT => Stopped {
+            message,
+            conflict: Some(seen),
+            ..now
+        },
+        Ok(_) => Stopped {
+            conflict: Some(seen),
+            ..now
+        },
+        Err(_) => now,
+    }
+}
+
 /// `entries` begins with the one that Home has.
 fn settle(entries: &mut [QueuedChange], applied: &Applied) {
     let Some((own, later)) = entries.split_first_mut() else {
@@ -449,19 +492,35 @@ fn settle(entries: &mut [QueuedChange], applied: &Applied) {
         let (Some(here), Some(fields)) = (here.get(&now.id), touched.get(&now.id)) else {
             continue;
         };
-        for base in later.iter_mut().flat_map(|entry| &mut entry.base) {
-            let Ok(mut before) = serde_json::from_value::<TaskBase>(base.clone()) else {
+        for entry in later.iter_mut() {
+            let Ok(mut changes) = serde_json::from_value::<Changes>(entry.change.clone()) else {
                 continue;
             };
-            if before.id != now.id {
-                continue;
-            }
-            for field in fields {
-                if before.same(*field, here, |_| None) {
+            let is_it = is_about(entry, now.id);
+            for base in &mut entry.base {
+                let Ok(mut before) = serde_json::from_value::<TaskBase>(base.clone()) else {
+                    continue;
+                };
+                if before.id != now.id {
+                    continue;
+                }
+                for field in fields {
+                    if !before.same(*field, here, |_| None) {
+                        continue;
+                    }
+                    if *field == Field::Block {
+                        // Someone else's reply may have the place of one from here by now. Where
+                        // this cannot be told it stays as it was, and is a conflict.
+                        let Some(moved) = on_record_of(&changes, &is_it, &before, now) else {
+                            continue;
+                        };
+                        changes = moved;
+                    }
                     before.take(*field, now);
                 }
+                *base = json!(before);
             }
-            *base = json!(before);
+            entry.change = json!(changes);
         }
     }
 }
@@ -481,13 +540,29 @@ pub(super) fn touched_by(queued: &QueuedChange) -> BTreeMap<Uuid, BTreeSet<Field
     changes.map_or_else(|_| BTreeMap::new(), |changes| touches(&changes, named))
 }
 
+/// Tells whether a task that `queued` names is `id`.
+pub(super) fn is_about(queued: &QueuedChange, id: Uuid) -> impl Fn(TaskRef) -> bool {
+    let mut tasks = queued.tasks.iter();
+    let number = tasks
+        .find(|task| id_of(task) == Some(id))
+        .and_then(|task| task["number"].as_u64());
+    move |of| match of {
+        TaskRef::Id(named) => named == id,
+        TaskRef::Number(named) => Some(named) == number,
+    }
+}
+
 pub(super) fn view_of(task: &Value) -> Option<TaskView> {
     serde_json::from_value(task.clone()).ok()
 }
 
 /// What a change is in conflict about, when it is.
 pub(super) fn conflict_of(queued: &QueuedChange) -> Option<Conflict> {
-    let conflict = queued.stopped.as_ref()?.conflict.clone()?;
+    let stopped = queued.stopped.as_ref()?;
+    let conflict = stopped
+        .conflict
+        .clone()
+        .filter(|_| stopped.code == CONFLICT)?;
     serde_json::from_value(conflict).ok()
 }
 
@@ -706,48 +781,15 @@ fn follow_fields(
 ) {
     let now = TaskBase::of(before);
     let mut moved = false;
-    for field in [
-        Field::Title,
-        Field::Status,
-        Field::Block,
-        Field::Notes,
-        Field::Steps,
-        Field::After,
-        Field::Assignee,
-        Field::Base,
-        Field::Env,
-        Field::Project,
-        Field::Thread,
-        Field::Due,
-        Field::Archived,
-    ] {
+    for field in Field::ALL {
         if fields.contains(&field) || now.same(field, base, |_| None) {
             continue;
         }
         moved = true;
-        match field {
-            Field::Task => {}
-            Field::Title => task.title.clone_from(&before.title),
-            Field::Status => task.status = before.status,
-            Field::Block => {
-                task.block.clone_from(&before.block);
-                task.past_blocks.clone_from(&before.past_blocks);
-            }
-            Field::Notes => task.notes.clone_from(&before.notes),
-            Field::Steps => task.steps.clone_from(&before.steps),
-            // Taken below, with what goes with it.
-            Field::After => {}
-            Field::Assignee => {
-                task.assignee.clone_from(&before.assignee);
-                task.assignee_kind = before.assignee_kind;
-            }
-            Field::Base => task.base.clone_from(&before.base),
-            Field::Env => task.machine.clone_from(&before.machine),
-            Field::Project => task.scope.clone_from(&before.scope),
-            Field::Thread => task.thread.clone_from(&before.thread),
-            Field::Due => task.due.clone_from(&before.due),
-            Field::Archived => task.archived = before.archived,
-        }
+        now.put(field, task);
+    }
+    if !fields.contains(&Field::Block) && now.same(Field::Block, &TaskBase::of(task), |_| None) {
+        task.past_blocks.clone_from(&before.past_blocks);
     }
     if moved {
         let known = before.history.iter().cloned();

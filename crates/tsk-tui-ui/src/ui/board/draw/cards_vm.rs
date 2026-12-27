@@ -506,6 +506,12 @@ pub(super) fn sync_overlay<'a>(prompt: &SyncPrompt) -> QueueOverlay<'a> {
         lines.push(CleanupCardLine::Text(
             "The task is not brought back. Copy what you need from here first.".into(),
         ));
+    } else if !trouble.can_keep_mine {
+        lines.push(CleanupCardLine::Blank);
+        lines.push(CleanupCardLine::Text(crate::ui::terminal_text(&format!(
+            "It cannot be made on what {} has now. Copy what you need from here first.",
+            trouble.home
+        ))));
     }
     if trouble.behind > 0 {
         lines.push(CleanupCardLine::Blank);

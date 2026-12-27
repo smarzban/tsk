@@ -42,6 +42,25 @@ pub(crate) enum Field {
     Archived,
 }
 
+impl Field {
+    /// Every part of a task, but not the task itself.
+    pub(crate) const ALL: [Self; 13] = [
+        Self::Title,
+        Self::Status,
+        Self::Block,
+        Self::Notes,
+        Self::Steps,
+        Self::After,
+        Self::Assignee,
+        Self::Base,
+        Self::Env,
+        Self::Project,
+        Self::Thread,
+        Self::Due,
+        Self::Archived,
+    ];
+}
+
 /// What decides where and with which agent a task is launched. Two sides that each changed one of
 /// these would together launch what neither of them chose, so they are one thing.
 const SETTINGS: [Field; 4] = [Field::Assignee, Field::Base, Field::Env, Field::Project];
@@ -131,6 +150,45 @@ impl TaskBase {
             Field::Due => self.due.clone_from(&other.due),
             Field::Archived => self.archived = other.archived,
         }
+    }
+
+    /// Have `task` say what this does about `field`.
+    pub(crate) fn put(&self, field: Field, task: &mut TaskView) {
+        match field {
+            Field::Task => {}
+            Field::Title => task.title.clone_from(&self.title),
+            Field::Status => task.status = self.status,
+            Field::Block => task.block.clone_from(&self.block),
+            Field::Notes => task.notes.clone_from(&self.notes),
+            Field::Steps => task.steps.clone_from(&self.steps),
+            Field::After => {
+                task.after.clone_from(&self.after);
+                task.after_ids.clone_from(&self.after_ids);
+            }
+            Field::Assignee => {
+                task.assignee.clone_from(&self.assignee);
+                task.assignee_kind = self.assignee_kind;
+            }
+            Field::Base => task.base.clone_from(&self.base),
+            Field::Env => task.machine.clone_from(&self.machine),
+            Field::Project => {
+                task.scope = match &self.project {
+                    Some(path) => TaskScope::Project { path: path.clone() },
+                    None => TaskScope::Global,
+                }
+            }
+            Field::Thread => task.thread.clone_from(&self.thread),
+            Field::Due => task.due.clone_from(&self.due),
+            Field::Archived => task.archived = self.archived,
+        }
+    }
+
+    /// How many entries its lists have together.
+    pub(crate) fn items(&self) -> usize {
+        let record = self.block.as_ref().map_or(0, |record| {
+            record.options.len() + record.checks.len() + record.replies.len()
+        });
+        self.after.len() + self.after_ids.len() + self.steps.len() + record
     }
 
     /// Whether `field` says the same in both. `ids` tells which task a number is, where that is
@@ -223,6 +281,77 @@ pub(crate) fn is_record(one: &Block, two: &Block) -> bool {
         _ => false,
     };
     known && (one.kind, one.round) == (two.kind, two.round)
+}
+
+/// `changes`, made on the task `was`, so that they say the same of the task `now`: checks and replies
+/// go by their place on the open record. `is_it` tells which changes are about the task. `None` when
+/// they would be about something else there.
+pub(crate) fn on_record_of(
+    changes: &Changes,
+    is_it: impl Fn(TaskRef) -> bool,
+    was: &TaskBase,
+    now: &TaskBase,
+) -> Option<Changes> {
+    let records = was.block.as_ref().zip(now.block.as_ref());
+    let records = records.filter(|(was, now)| is_record(was, now));
+    let mut moved = changes.clone();
+    let mut has_new_checks = false;
+    for change in &mut moved.changes {
+        match change {
+            Change::Status(set) if is_it(set.task) => {
+                let kind = BlockKind::for_status(set.status);
+                let open = was.block.as_ref().map(|record| record.kind);
+                if open.is_none() || open != kind {
+                    // What comes after it is said of the record that it opens.
+                    break;
+                }
+                if let Some(words) = &set.words {
+                    records?;
+                    has_new_checks |= words.checks.is_some();
+                }
+            }
+            Change::Checks(checks) if is_it(checks.task) => {
+                let (was, now) = records?;
+                let texts = |of: &Block| -> Vec<String> {
+                    of.checks.iter().map(|check| check.text.clone()).collect()
+                };
+                if !has_new_checks && texts(was) != texts(now) {
+                    return None;
+                }
+            }
+            Change::EditReply(edit) if is_it(edit.task) => {
+                edit.reply = place_of(edit.reply, records?)?;
+            }
+            Change::DeleteReply(old) if is_it(old.task) => {
+                old.reply = place_of(old.reply, records?)?;
+            }
+            Change::Reply(reply) if is_it(reply.task) => {
+                records?;
+            }
+            Change::Edit(edit) if is_it(edit.task) && edit.on.is_some() => {
+                records?;
+            }
+            _ => {}
+        }
+    }
+    Some(moved)
+}
+
+/// Where the reply is on the second record that is at `place` on the first.
+fn place_of(place: usize, (was, now): (&Block, &Block)) -> Option<usize> {
+    let Some(reply) = was.replies.get(place) else {
+        // One that the same changes write first, below all that are there.
+        return Some(now.replies.len() + (place - was.replies.len()));
+    };
+    let is_it = |it: &Reply| match reply.id {
+        Some(id) => it.id == Some(id),
+        // One of an older store. It is never moved.
+        None => it.id.is_none() && (&it.by, it.at) == (&reply.by, reply.at),
+    };
+    match reply.id {
+        Some(_) => now.replies.iter().position(is_it),
+        None => now.replies.get(place).filter(|it| is_it(it)).map(|_| place),
+    }
 }
 
 fn same_replies(one: &Block, two: &Block) -> bool {
@@ -526,14 +655,7 @@ pub(super) fn merge(
     changes: &Changes,
 ) -> Result<Vec<Change>, Stop> {
     let invalid = |why: &str| Stop::Refused(RpcError::new("invalid-params", why));
-    let bases: BTreeMap<Uuid, &TaskBase> = {
-        let named = bases.iter().map(|base| (base.id, base));
-        let named: BTreeMap<_, _> = named.collect();
-        if named.len() != bases.len() {
-            return Err(invalid("a task is given twice as it was"));
-        }
-        named
-    };
+    let bases: BTreeMap<Uuid, &TaskBase> = bases.iter().map(|base| (base.id, base)).collect();
     let unnamed = |change: &Change| matches!(change, Change::Add(NewTask { id: None, .. }));
     if changes.changes.iter().any(unnamed) {
         return Err(invalid("a new task has no id"));
@@ -633,7 +755,13 @@ fn in_conflict(
     made: &[&Change],
 ) -> Vec<Field> {
     let ids = |number| board.state.task_by_number(number).map(|task| task.id);
-    let has_moved = |field: Field| !home.same(field, base, ids);
+    // Once for all of `made`: the lists of a task may be long.
+    let moved = Field::ALL.into_iter();
+    let moved: BTreeSet<Field> = moved
+        .filter(|field| !home.same(*field, base, ids))
+        .collect();
+    let has_moved = |field: Field| moved.contains(&field);
+    let may_reply = may_reply(base, home);
     let mut mine = BTreeSet::new();
     let mut both = BTreeSet::new();
     for change in made {
@@ -643,7 +771,7 @@ fn in_conflict(
                 continue;
             }
             mine.insert(field);
-            let fits = matches!(change, Change::Reply(_)) && may_reply(base, home);
+            let fits = matches!(change, Change::Reply(_)) && may_reply;
             if has_moved(field) && !fits {
                 both.insert(field);
             }

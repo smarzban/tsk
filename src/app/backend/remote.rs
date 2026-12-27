@@ -79,7 +79,8 @@ impl RemoteBoardBackend {
         StoreError::Away(match failure {
             Failure::Refused { message, .. } => match self.link.waiting() {
                 0 => format!("read-only · {message}"),
-                waiting => format!("read-only · {message} · {}", still_here(waiting)),
+                // First, as a long reason leaves no room behind it.
+                waiting => format!("read-only · {} · {message}", still_here(waiting)),
             },
             Failure::Away(_) => format!("read-only · Home {} offline", self.link.name()),
             Failure::Unanswered(_) => format!("read-only · Home {} is slow", self.link.name()),
@@ -249,6 +250,8 @@ fn trouble_of(first: &Waiting, home: &str, behind: usize) -> SyncTrouble {
         is_conflict,
         why,
         tasks: first.about.iter().map(task).collect(),
+        // The card gives back what it showed, so trying again is never about anything else.
+        can_keep_mine: first.can_keep_mine || !is_conflict,
         gone: first.about.iter().any(|about| about.gone),
         behind,
     }

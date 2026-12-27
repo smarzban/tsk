@@ -831,7 +831,17 @@ impl Shared {
             Some(client) => self.send_waiting(&client),
             None => self.lock().to_settle = keeper.to_settle(),
         }
-        self.told(told);
+        let again = {
+            let state = self.lock();
+            let first = state.to_settle.as_ref().map(|first| first.seq);
+            let why = state.stuck.as_ref().map(|(_, why)| why.clone());
+            why.filter(|_| choice == Choice::KeepMine && first == Some(seq))
+        };
+        // Someone may have changed it once more since the card was opened.
+        self.told(match again {
+            Some(why) => format!("{} still says {why} · : settles it", self.name),
+            None => told,
+        });
     }
 
     fn told(&self, settled: String) {
@@ -1271,40 +1281,49 @@ mod tests {
         assert_eq!(laptop.way.dialled(), 1);
     }
 
+    impl Laptop {
+        fn retitle(&self, title: &str) {
+            let edit = TaskEdit {
+                title: Some(title.into()),
+                ..TaskEdit::default()
+            };
+            let changed = TaskStore::new(&self.home).locked_transition(|state| {
+                let id = state.tasks()[0].id;
+                let edited = state.edit_task(id, &edit);
+                edited.map_err(|error| error.to_string())
+            });
+            changed.map(drop).expect("save");
+        }
+
+        /// Both sides gave the first task another title while there was no link.
+        fn both_retitled() -> Self {
+            let laptop = Self::new();
+            drop(laptop.link());
+            let kept = laptop.keeper().queue(|board| {
+                let mut state = board.state.clone();
+                let id = state.tasks()[0].id;
+                let edit = TaskEdit {
+                    title: Some("mine".into()),
+                    ..TaskEdit::default()
+                };
+                state.edit_task(id, &edit).expect("edit");
+                let made = translate(&board.state, &state.made(), OWNER, board.machine());
+                let made = made.map_err(not_said)?;
+                Ok::<_, Failure>(((), Some((made, Default::default()))))
+            });
+            kept.map(drop).expect("kept");
+            laptop.retitle("theirs");
+            laptop
+        }
+    }
+
     /// Home does not take the first change, and never will as it is. It is asked again now and then,
     /// and not each time the link looks around: what it said is written once, so nothing here looks
     /// like news.
     #[test]
     fn a_change_that_stays_refused_is_not_sent_at_every_look() {
-        let laptop = Laptop::new();
-        drop(laptop.link());
+        let laptop = Laptop::both_retitled();
         let keeper = laptop.keeper();
-        let kept = keeper.queue(|board| {
-            let mut state = board.state.clone();
-            let id = state.tasks()[0].id;
-            let edit = TaskEdit {
-                title: Some("mine".into()),
-                ..TaskEdit::default()
-            };
-            state.edit_task(id, &edit).expect("edit");
-            let made = translate(&board.state, &state.made(), OWNER, board.machine());
-            let made = made.map_err(not_said)?;
-            Ok::<_, Failure>(((), Some((made, Default::default()))))
-        });
-        kept.map(drop).expect("kept");
-        let store = TaskStore::new(&laptop.home);
-        let theirs = store.locked_transition(|state| {
-            let id = state.tasks()[0].id;
-            let edit = TaskEdit {
-                title: Some("theirs".into()),
-                ..TaskEdit::default()
-            };
-            state
-                .edit_task(id, &edit)
-                .map_err(|error| error.to_string())
-        });
-        theirs.map(drop).expect("save");
-
         let link = laptop.link();
         eventually("it is told", || link.to_settle().is_some());
         let standing = link.standing().expect("told");
@@ -1313,16 +1332,45 @@ mod tests {
             "{standing}"
         );
         // The first look after it was noted sends it once more, as the files are other ones.
-        let sent = || laptop.way.changes().len();
+        let sent = || laptop.way.changed_at().len();
         let first = sent();
         eventually("it settles", || sent() > first);
-        let (before, stamp, asked) = (sent(), keeper.stamp(), Instant::now());
-        eventually("it is asked again", || sent() >= before + 3);
-        assert!(
-            asked.elapsed() >= HURRY.send_again * 2,
-            "{:?}",
-            asked.elapsed()
-        );
+        let (from, stamp) = (sent(), keeper.stamp());
+        eventually("it is asked again", || sent() >= from + 4);
+        // As the requests themselves tell it: this thread may have slept meanwhile.
+        for pair in laptop.way.changed_at()[from..].windows(2) {
+            let between = pair[1] - pair[0];
+            assert!(between >= HURRY.send_again, "{between:?}");
+        }
         assert_eq!(keeper.stamp(), stamp, "nothing is written");
+    }
+
+    /// An open board asks Home again by itself. A person who read of the conflict before that, in
+    /// another terminal, is told of what is newer before anything is written over it.
+    #[test]
+    fn an_open_board_moves_no_conflict_under_whoever_settles_it() {
+        let laptop = Laptop::both_retitled();
+        let keeper = laptop.keeper();
+        let link = laptop.link();
+        eventually("it is told", || link.to_settle().is_some());
+        let (read, _) = link.to_settle().expect("told");
+        let home_has = |shown: &Waiting| shown.about[0].said[0].home_told.clone();
+        assert_eq!(home_has(&read).as_deref(), Some("theirs"));
+        laptop.retitle("newer");
+        let sent = || laptop.way.changed_at().len();
+        let before = sent();
+        eventually("Home is asked again", || sent() >= before + 2);
+
+        // `tsk sync resolve 1 --keep-mine`, which was shown nothing since.
+        let settled = keeper.resolve(read.seq, Choice::KeepMine, None);
+        assert_eq!(settled, Ok(None));
+        eventually("what is newer is told", || {
+            let now = link.to_settle();
+            now.is_some_and(|(now, _)| home_has(&now).as_deref() == Some("newer"))
+        });
+        assert_eq!(laptop.at_home(), ["newer"]);
+        let settled = keeper.resolve(read.seq, Choice::KeepMine, None);
+        assert_eq!(settled, Ok(None));
+        eventually("it is there", || laptop.at_home() == ["mine"]);
     }
 }

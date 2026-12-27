@@ -4,7 +4,7 @@ use super::replay::{edit, status, text};
 use super::*;
 use crate::cli::home::sync::{parse, Asked, Choice, FlagSync, Report, Standing, Waiting};
 use crate::cli::serve::rpc::change::SetChecks;
-use crate::domain::{CheckState, ReviewDraft};
+use crate::domain::{BlockPatch, CheckState, ReviewDraft, ReviewPatch};
 
 impl World {
     fn settle(&self, choice: Choice) -> Result<Option<Waiting>, Failure> {
@@ -215,7 +215,11 @@ fn keep_mine_takes_nothing_past_home() {
     at(&world, |state| state.set_after(ids[1], &[1]));
     for _ in 0..2 {
         assert!(world.send().stopped);
-        assert_eq!(world.settle(Choice::KeepMine), Ok(None));
+        assert!(
+            !world.report().waiting[0].can_keep_mine,
+            "it is not offered"
+        );
+        assert_eq!(world.refuses(Choice::KeepMine), "cannot-keep-mine");
     }
     assert_eq!(world.task(ids[0]).after, [0; 0], "no circle");
     world.set_role("read-only");
@@ -246,6 +250,319 @@ fn a_change_that_has_its_turn_is_nobodys_to_settle() {
     assert_eq!(report.waiting.len(), 1);
     assert_eq!(world.refuses(Choice::KeepMine), "not-stopped");
     assert!(world.settle(Choice::Drop).expect("settled").is_some());
+}
+
+/// New words for the review or block that is open here, as an edit of it sends them.
+fn words(id: Uuid, is_review: bool, said: &str) -> Change {
+    let said = text(said);
+    let (why, done) = match is_review {
+        true => (None, said),
+        false => (said, None),
+    };
+    let words = Words {
+        why,
+        done,
+        ..Words::default()
+    };
+    let to = match is_review {
+        true => HumanStatus::Review,
+        false => HumanStatus::Blocked,
+    };
+    match status(id, to) {
+        Change::Status(set) => Change::Status(SetStatus {
+            words: Some(words),
+            ..set
+        }),
+        other => other,
+    }
+}
+
+/// Words for a round that is over are not put on the one after it. On the round they were written
+/// for, a person may put them over what Home has.
+#[test]
+fn new_words_never_move_to_another_round() {
+    for is_review in [true, false] {
+        for is_over in [true, false] {
+            let what = format!("review {is_review}, over {is_over}");
+            let world = World::new(&["one"]);
+            let id = world.id(0);
+            let open = |said: &'static str| {
+                move |state: &mut DomainState| match is_review {
+                    true => {
+                        let checks = [format!("{said} works")];
+                        let draft =
+                            ReviewDraft::from_input(Some(said), &checks, None, BlockOn::You);
+                        state.review(id, draft.expect("draft"), OWNER).map(|_| true)
+                    }
+                    false => {
+                        let draft = BlockDraft::from_input(Some(said), None, &[], BlockOn::You);
+                        state.block(id, draft.expect("draft"), OWNER).map(|_| true)
+                    }
+                }
+            };
+            at(&world, open("first"));
+            world.keep_the_board();
+            world.make(id, words(id, is_review, "mine"));
+            match is_over {
+                true => {
+                    at(&world, |state| {
+                        state.set_status(id, HumanStatus::Started).map(|_| true)
+                    });
+                    at(&world, open("second"));
+                }
+                false => at(&world, |state| match is_review {
+                    true => {
+                        let done = Some(text("theirs"));
+                        state.edit_review(
+                            id,
+                            ReviewPatch {
+                                done,
+                                ..Default::default()
+                            },
+                        )
+                    }
+                    false => {
+                        let why = Some(text("theirs"));
+                        state.edit_block(
+                            id,
+                            BlockPatch {
+                                why,
+                                ..Default::default()
+                            },
+                        )
+                    }
+                }),
+            }
+            assert!(world.send().stopped, "{what}");
+            assert_eq!(world.report().waiting[0].can_keep_mine, !is_over, "{what}");
+            let before = world.task(id).block;
+            if is_over {
+                assert_eq!(
+                    world.refuses(Choice::KeepMine),
+                    "cannot-keep-mine",
+                    "{what}"
+                );
+                assert!(world.send().stopped);
+                assert_eq!(world.task(id).block, before, "{what}");
+            } else {
+                assert_eq!(world.settle(Choice::KeepMine), Ok(None), "{what}");
+                assert_eq!(world.send().count, 1, "{what}");
+                let now = world.task(id).block.expect("open");
+                assert_eq!(now.done.or(now.why).as_deref(), Some("mine"), "{what}");
+            }
+        }
+    }
+}
+
+/// Home said no, was asked again, took it, and the answer was lost. Nobody is told that it was
+/// dropped, with Home there or without, until Home says what became of it.
+#[test]
+fn what_may_be_there_by_now_is_not_dropped() {
+    let conflict = || {
+        let (world, id) = World::both_retitled();
+        // It is as it was, so the change fits again.
+        (world, id, "one")
+    };
+    let role = || {
+        let world = World::of(&["one"], Role::Editor);
+        world.keep_the_board();
+        let id = world.id(0);
+        world.make(id, title(id, "mine"));
+        world.set_role("read-only");
+        assert!(world.send().stopped);
+        world.set_role("editor");
+        (world, id, "one")
+    };
+    for ((world, id, before), what) in [(conflict(), "conflict"), (role(), "role")] {
+        retitle(&world, id, before);
+        world.way.cut(Cut::BeforeTheAnswer);
+        let lost = world.keeper().send_waiting(&world.client(), WAIT);
+        lost.expect_err("cut");
+        landed(&world, |home| home.get(id).expect("task").title == "mine");
+        for is_away in [false, true] {
+            if is_away {
+                world.way.go_away();
+            }
+            for choice in [Choice::Drop, Choice::KeepHome, Choice::KeepMine] {
+                assert_eq!(world.refuses(choice), "not-stopped", "{what}");
+            }
+            let first = world.report().waiting.remove(0);
+            assert_eq!(first.standing, Standing::Waiting, "{what}");
+            assert_eq!(world.keeper().to_settle(), None, "{what}");
+        }
+        world.way.come_back();
+        let sent = world.send();
+        assert_eq!((sent.count, sent.stuck), (1, None), "{what}");
+        assert_eq!(world.keeper().waiting(), 0, "{what}");
+        assert_eq!(world.task(id).title, "mine", "{what}");
+        assert!(!world.device.join("retry.json").exists(), "{what}");
+    }
+}
+
+/// The retry did not come through, or the store failed under it. It is for Home to say so, and then
+/// it can be settled again. A note that cannot be read counts as one.
+#[test]
+fn a_retry_that_came_to_nothing_can_be_settled_again() {
+    let (world, id) = World::both_retitled();
+    let note = world.device.join("retry.json");
+    assert!(!note.exists());
+    let retries: [fn(&World); 3] = [
+        |world| {
+            world.way.cut(Cut::BeforeTheSave);
+            let lost = world.keeper().send_waiting(&world.client(), WAIT);
+            lost.expect_err("cut");
+        },
+        |world| {
+            world.way.refuse_changes(1);
+            let sent = world.send();
+            assert!(!sent.stopped && sent.stuck.is_some());
+        },
+        |world| std::fs::write(world.device.join("retry.json"), "{").expect("write"),
+    ];
+    for retry in retries {
+        retry(&world);
+        assert!(note.exists());
+        assert_eq!(world.refuses(Choice::Drop), "not-stopped");
+        assert!(world.send().stopped, "Home says no once more");
+        assert!(!note.exists());
+        assert!(world.report().waiting[0].can_keep_mine);
+    }
+    assert!(world.settle(Choice::Drop).expect("settled").is_some());
+    assert_eq!(world.task(id).title, "theirs");
+}
+
+/// Home went on while nobody looked, and the change was sent again meanwhile. What is settled is the
+/// conflict that a person may have read, and what is newer is told before it is written over.
+#[test]
+fn keep_mine_never_covers_what_nobody_was_shown() {
+    let (world, id) = World::both_retitled();
+    let home_has = |report: Report| report.waiting[0].about[0].said[0].home_told.clone();
+    assert_eq!(home_has(world.report()), text("theirs"));
+    let outbox = || std::fs::read(world.device.join("outbox.jsonl")).expect("read");
+    let kept = outbox();
+    retitle(&world, id, "newer");
+    assert!(world.send().stopped);
+    assert_eq!(outbox(), kept, "nothing is written for it");
+    // Nor when Home refused it for something else in between.
+    world.set_role("read-only");
+    assert!(world.send().stopped);
+    let first = world.report().waiting.remove(0);
+    assert!(matches!(&first.standing, Standing::Refused(code, _) if code == "role-refused"));
+    // It is asked for again by itself. A choice would be about whatever came of it by then.
+    assert!(!first.can_keep_mine);
+    let told = crate::cli::presenter::synced(&world.report(), false, false).stdout;
+    assert!(
+        told.contains("resolve 1 --drop, or let tsk sync try again"),
+        "{told}"
+    );
+    world.set_role("owner");
+    assert!(world.send().stopped);
+    assert_eq!(home_has(world.report()), text("theirs"));
+
+    assert_eq!(world.settle(Choice::KeepMine), Ok(None));
+    assert!(world.send().stopped);
+    assert_eq!(world.task(id).title, "newer");
+    assert_eq!(home_has(world.report()), text("newer"));
+    assert_eq!(world.settle(Choice::KeepMine), Ok(None));
+    assert_eq!(world.send().count, 1);
+    assert_eq!(world.task(id).title, "mine");
+}
+
+/// One of its tasks could be settled and the other one is gone. Nothing of it is.
+#[test]
+fn what_cannot_be_settled_as_a_whole_is_left_as_it_was() {
+    let world = World::new(&["one", "two"]);
+    world.keep_the_board();
+    let mut ids = [world.id(0), world.id(1)];
+    // They are looked at in this order.
+    ids.sort();
+    let mut both = on(&world.kept(), ids[0], title(ids[0], "mine"));
+    both.changes.push(title(ids[1], "mine too"));
+    make(&world.keeper(), both);
+    retitle(&world, ids[0], "theirs");
+    at(&world, |state| state.soft_delete(ids[1]).map(|()| true));
+    assert!(world.send().stopped);
+    let outbox = || std::fs::read(world.device.join("outbox.jsonl")).expect("read");
+    let before = outbox();
+    assert_eq!(world.refuses(Choice::KeepMine), "task-deleted");
+    assert_eq!(outbox(), before);
+    assert!(!world.report().waiting[0].can_keep_mine);
+}
+
+/// What can only be dropped is not offered to be kept, and says why it is stuck.
+#[test]
+fn only_a_choice_that_does_something_is_offered() {
+    let world = World::new(&["one", "two"]);
+    world.keep_the_board();
+    let two = world.id(1);
+    let mut new = add(7, "after two");
+    if let Change::Add(new) = &mut new.changes[0] {
+        new.after = vec![2];
+    }
+    make(&world.keeper(), new);
+    at(&world, |state| {
+        state.set_status(two, HumanStatus::Done).map(|_| true)
+    });
+    assert!(world.send().stopped);
+    let first = world.report().waiting.remove(0);
+    assert!(!first.can_keep_mine);
+    let told = first.json();
+    assert_eq!(told["state"], "conflict");
+    assert_eq!(told["can_keep_mine"], false);
+    let expected = serde_json::json!([
+        {"field": "after", "base": null, "mine": [2], "home": null}
+    ]);
+    assert_eq!(told["tasks"][0]["conflicts"], expected, "{told}");
+    assert_eq!(world.refuses(Choice::KeepMine), "cannot-keep-mine");
+    assert!(world.settle(Choice::Drop).expect("settled").is_some());
+    assert_eq!(world.at_home().tasks().len(), 2);
+}
+
+/// Home changed the notes as well, and nobody here did. Mine is kept without Home: the board here
+/// shows Home's notes still, and what is made on it next is made on those.
+#[test]
+fn keep_mine_shows_the_rest_as_home_has_it() {
+    let world = World::new(&["one"]);
+    let id = world.id(0);
+    let notes = |to: &str| {
+        let notes = Some(text(to));
+        at(&world, |state| {
+            let edit = TaskEdit {
+                notes,
+                ..TaskEdit::default()
+            };
+            state.edit_task(id, &edit).map(|_| true)
+        });
+    };
+    notes("old");
+    world.keep_the_board();
+    world.make(id, title(id, "mine"));
+    retitle(&world, id, "theirs");
+    notes("new");
+    assert!(world.send().stopped);
+    world.keep_the_board();
+    world.way.go_away();
+    let shown = |world: &World| {
+        let task = world.kept().state.get(id).expect("task").clone();
+        (task.title, task.notes.unwrap_or_default(), task.revision)
+    };
+    let before = shown(&world);
+    assert_eq!((&*before.0, &*before.1), ("mine", "new"));
+    assert_eq!(world.settle(Choice::KeepMine), Ok(None));
+    let after = shown(&world);
+    assert_eq!((&*after.0, &*after.1), ("mine", "new"));
+    world.make(id, edit(id, |it| it.append_notes = text("and more")));
+    assert!(shown(&world).1.starts_with("new"), "{:?}", shown(&world));
+    world.way.come_back();
+    let sent = world.send();
+    assert_eq!((sent.count, sent.stuck), (2, None));
+    let task = world.task(id);
+    assert_eq!(task.title, "mine");
+    let notes = task.notes.expect("notes");
+    assert!(
+        notes.starts_with("new") && notes.ends_with("and more"),
+        "{notes}"
+    );
 }
 
 #[test]

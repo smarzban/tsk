@@ -3,8 +3,11 @@
 
 use super::*;
 use crate::cli::home::offline::{conflict_of, CONFLICT};
-use crate::cli::serve::rpc::change::{NewReply, SetChecks};
-use crate::cli::serve::rpc::merge::{Conflicting, Field};
+use crate::cli::home::sync::Choice;
+use crate::cli::serve::rpc::change::{
+    EditReply, NewReply, OldReply, OneTask, SetChecks, Undo, MAX_BASE_ITEMS, MAX_CHANGES,
+};
+use crate::cli::serve::rpc::merge::{Conflicting, Field, TaskBase};
 use crate::domain::{Assignee, CheckState, ReviewDraft};
 use crate::spool::{read_all_waiting, QueuedChange};
 
@@ -61,7 +64,7 @@ impl World {
         assert_eq!(tasks[0].home.is_none(), gone, "{what}");
     }
 
-    fn document(&self) -> Vec<u8> {
+    pub(super) fn document(&self) -> Vec<u8> {
         std::fs::read(self.home.join("tsk.json")).expect("read")
     }
 
@@ -409,6 +412,17 @@ fn a_merge_is_judged_like_any_change() {
     });
     let sent = world.send();
     assert_eq!((sent.count, sent.stopped), (1, true));
+    let (code, tasks) = world.stopped();
+    assert_eq!(code, CONFLICT);
+    assert_eq!(tasks[0].fields, [Field::Status, Field::Assignee]);
+    // A person may put the two together, and then it is the judge who says no.
+    let seq = world.first().seq;
+    let kept = world.keeper().resolve(seq, Choice::KeepMine, None);
+    assert_eq!(kept, Ok(None));
+    let before = world.document();
+    assert!(world.send().stopped);
+    assert_eq!(world.stopped(), ("armed-task".into(), Vec::new()));
+    assert_eq!(world.document(), before);
     let task = world.task(ids[1]);
     assert_eq!(
         (task.status, task.thread.as_deref()),
@@ -746,8 +760,342 @@ fn a_conflict_tells_nothing_of_a_hidden_task() {
         let link = crate::spool::Link::of(&world.own);
         let dropped = crate::spool::change_waiting(&world.device, &link, |waiting| {
             waiting.remove(0);
+            Ok::<_, Failure>(())
         });
-        dropped.expect("write");
+        dropped.map(drop).expect("write");
     }
     assert_eq!(told[0], told[1]);
+}
+
+/// Give the task `id` at Home an open block, or a review.
+fn open_record(world: &World, id: Uuid, is_review: bool) {
+    at(world, |state| match is_review {
+        true => {
+            let draft = ReviewDraft::from_input(None, &["it works".into()], None, BlockOn::You);
+            state.review(id, draft.expect("draft"), OWNER).map(|_| true)
+        }
+        false => state.block(id, BlockDraft::default(), OWNER).map(|_| true),
+    });
+}
+
+/// A reply that was written here and then changed or taken back here, while someone at Home wrote
+/// one before it came. Theirs has its place there by then, and is never touched.
+#[test]
+fn a_reply_from_here_is_still_the_one_that_is_changed() {
+    let theirs = |world: &World, id| {
+        at(world, |state| {
+            state.reply(id, "theirs", OWNER).map(|_| true)
+        })
+    };
+    let better = |id| {
+        Change::EditReply(EditReply {
+            task: TaskRef::Id(id),
+            reply: 0,
+            text: "mine, better".into(),
+        })
+    };
+    let gone = |id| {
+        Change::DeleteReply(OldReply {
+            task: TaskRef::Id(id),
+            reply: 0,
+        })
+    };
+    for is_review in [false, true] {
+        for deletes in [false, true] {
+            for is_lost in [false, true] {
+                let what = format!("review {is_review}, delete {deletes}, lost {is_lost}");
+                let world = World::new(&["one"]);
+                let id = world.id(0);
+                open_record(&world, id, is_review);
+                world.keep_the_board();
+                world.make(id, reply(id, "mine"));
+                world.make(id, if deletes { gone(id) } else { better(id) });
+                theirs(&world, id);
+                if is_lost {
+                    // Known by its name then, without the task as it became.
+                    world.way.cut(Cut::BeforeTheAnswer);
+                    let lost = world.keeper().send_waiting(&world.client(), WAIT);
+                    lost.expect_err("cut");
+                    landed(&world, |home| {
+                        let block = home.get(id).expect("task").block.as_ref();
+                        block.is_some_and(|block| block.replies.len() == 2)
+                    });
+                    assert!(world.send().stopped, "{what}");
+                    let seq = world.first().seq;
+                    let kept = world.keeper().resolve(seq, Choice::KeepMine, None);
+                    assert_eq!(kept, Ok(None), "{what}");
+                }
+                let sent = world.send();
+                assert_eq!(sent.stuck, None, "{what}");
+                assert_eq!(world.keeper().waiting(), 0, "{what}");
+                let replies = world.task(id).block.expect("open").replies;
+                let said: Vec<_> = replies.iter().map(|it| (&*it.text, it.deleted)).collect();
+                assert_eq!(said[0], ("theirs", false), "{what}");
+                assert!(!replies[0].edited, "{what}");
+                assert_eq!(said.len(), 2, "{what}");
+                match deletes {
+                    true => assert!(said[1].1, "{what}"),
+                    false => assert_eq!(said[1], ("mine, better", false), "{what}"),
+                }
+            }
+        }
+    }
+}
+
+/// One change that is about the replies of two tasks finds them on both.
+#[test]
+fn replies_on_two_tasks_are_found_on_both() {
+    let world = World::new(&["one", "two"]);
+    let ids = [world.id(0), world.id(1)];
+    for id in ids {
+        open_record(&world, id, false);
+    }
+    world.keep_the_board();
+    let better = |id| {
+        Change::EditReply(EditReply {
+            task: TaskRef::Id(id),
+            reply: 0,
+            text: "mine, better".into(),
+        })
+    };
+    let written = |at: usize| {
+        let Change::Reply(new) = reply(ids[at], "mine") else {
+            unreachable!()
+        };
+        let id = Some(Uuid::from_u128(700 + at as u128));
+        Change::Reply(NewReply { id, ..new })
+    };
+    make(&world.keeper(), many([written(0), written(1)]));
+    make(&world.keeper(), many(ids.map(better)));
+    for id in ids {
+        at(&world, |state| {
+            state.reply(id, "theirs", OWNER).map(|_| true)
+        });
+    }
+    let sent = world.send();
+    assert_eq!((sent.count, sent.stuck), (2, None));
+    for id in ids {
+        let replies = world.task(id).block.expect("open").replies;
+        let said: Vec<_> = replies.iter().map(|it| &*it.text).collect();
+        assert_eq!(said, ["theirs", "mine, better"]);
+    }
+}
+
+// 4. What Home takes no part of.
+
+impl World {
+    /// What Home says to `changes`, made on `base`, sent the way a device sends what waited.
+    fn replays(&self, base: Vec<TaskBase>, changes: Changes) -> Result<Replayed, String> {
+        let replay = Replay {
+            operation_id: Uuid::new_v4(),
+            seq: 1,
+            home_id: self.own.home_id.clone(),
+            board_generation: self.own.board_generation,
+            device_id: self.own.device_id,
+            base,
+            changes,
+        };
+        self.client()
+            .replay(&replay, WAIT)
+            .map_err(|failure| match failure {
+                Failure::Refused { code, .. } => code,
+                other => panic!("{other:?}"),
+            })
+    }
+
+    /// The task `id` as a device has it.
+    fn base(&self, id: Uuid) -> TaskBase {
+        let client = self.client();
+        let task = client.call("task", serde_json::json!({ "task": id }), WAIT);
+        let task = serde_json::from_value(task.expect("a task"));
+        TaskBase::of(&task.expect("a view"))
+    }
+}
+
+fn many(changes: impl IntoIterator<Item = Change>) -> Changes {
+    Changes {
+        agent: None,
+        expect: Default::default(),
+        changes: changes.into_iter().collect(),
+    }
+}
+
+/// However it is made, one request keeps nobody waiting for long, and an answer is never longer than
+/// what is on the board.
+#[test]
+fn what_is_too_long_or_named_twice_is_refused_as_a_whole() {
+    let world = World::new(&["one"]);
+    let id = world.id(0);
+    let base = world.base(id);
+    let mine = || many([title(id, "mine")]);
+    let with = |change: fn(&mut TaskBase, usize), count: usize| {
+        let mut base = base.clone();
+        change(&mut base, count);
+        vec![base]
+    };
+    let numbered = |count: usize| -> Vec<TaskBase> {
+        let ids = (0..count).map(|at| Uuid::from_u128(1000 + at as u128));
+        let first = std::iter::once(base.id).chain(ids).take(count);
+        first.map(|id| TaskBase { id, ..base.clone() }).collect()
+    };
+    let new = |id: u128| add(id, "again").changes.remove(0);
+    let before = world.document();
+    let lists: [fn(&mut TaskBase, usize); 3] = [
+        |base, count| base.after = (0..count as u64).collect(),
+        |base, count| base.after_ids = (0..count as u128).map(Uuid::from_u128).collect(),
+        |base, count| {
+            let step = |at: usize| crate::domain::Step {
+                id: Uuid::from_u128(at as u128),
+                text: String::new(),
+                done: false,
+            };
+            base.steps = (0..count).map(step).collect();
+        },
+    ];
+    let mut refused = vec![
+        ("a new task twice", vec![], many([new(7), new(7)])),
+        ("one of the board twice", vec![], {
+            let again = || add(id.as_u128(), "again").changes.remove(0);
+            many((0..MAX_CHANGES).map(|_| again()))
+        }),
+        ("a base twice", vec![base.clone(), base.clone()], mine()),
+        ("too many bases", numbered(MAX_CHANGES + 1), mine()),
+        (
+            "too many changes",
+            vec![base.clone()],
+            many((0..=MAX_CHANGES).map(|_| title(id, "mine"))),
+        ),
+        (
+            "a delete",
+            vec![base.clone()],
+            many([Change::Delete(OneTask {
+                task: TaskRef::Id(id),
+            })]),
+        ),
+        (
+            "an undo",
+            vec![],
+            many([Change::Undo(Undo { entry: "x".into() })]),
+        ),
+    ];
+    for list in lists {
+        refused.push(("a long list", with(list, MAX_BASE_ITEMS + 1), mine()));
+    }
+    // The lists of many tasks are one bound.
+    let mut together = numbered(2);
+    for base in &mut together {
+        base.after = (0..=MAX_BASE_ITEMS as u64 / 2).collect();
+    }
+    refused.push(("long together", together, mine()));
+    for (what, base, changes) in refused {
+        let said = world.replays(base, changes);
+        assert_eq!(said, Err("invalid-params".into()), "{what}");
+        assert_eq!(world.document(), before, "{what}");
+    }
+
+    // As much as is allowed is taken.
+    let long = with(lists[0], MAX_BASE_ITEMS);
+    let taken = world.replays(long, mine());
+    assert!(matches!(taken, Ok(Replayed::Applied(_))), "{taken:?}");
+    assert_eq!(world.task(id).title, "mine");
+}
+
+/// The same is said here, to whoever makes it: once it waits, it would wait for good.
+#[test]
+fn a_change_too_long_to_be_sent_is_not_kept() {
+    let world = World::new(&["one", "two"]);
+    let ids = [world.id(0), world.id(1)];
+    // What it was and what it says are each short enough, and are not together.
+    let half = || "x".repeat(crate::transport::MAX_FRAME / 10 * 3);
+    at(&world, |state| {
+        let edit = TaskEdit {
+            notes: Some(Some(half())),
+            ..TaskEdit::default()
+        };
+        state.edit_task(ids[0], &edit).map(|_| true)
+    });
+    let path = world.home.join("tsk.json");
+    let mut file: Value = serde_json::from_slice(&world.document()).expect("json");
+    let step = |at: usize| serde_json::json!({"id": Uuid::from_u128(at as u128 + 1), "text": "s", "done": false});
+    let tasks = file["tasks"].as_array_mut().expect("tasks");
+    let two = tasks
+        .iter_mut()
+        .find(|task| task["id"] == ids[1].to_string());
+    two.expect("two")["steps"] = (0..=MAX_BASE_ITEMS).map(step).collect();
+    std::fs::write(&path, file.to_string()).expect("write");
+    world.keep_the_board();
+
+    let notes = half().replace('x', "y");
+    for change in [
+        edit(ids[0], |it| it.notes = Some(Some(notes))),
+        title(ids[1], "mine"),
+    ] {
+        let board = world.kept();
+        let id = match &change {
+            Change::Edit(edit) if edit.title.is_some() => ids[1],
+            _ => ids[0],
+        };
+        let kept = world
+            .keeper()
+            .queue(|_| Ok::<_, Failure>(((), Some((on(&board, id, change), Default::default())))));
+        let refused = kept.map(drop).expect_err("too long");
+        assert!(
+            matches!(&refused, Failure::Refused { code, .. } if code == "change-too-long"),
+            "{refused:?}"
+        );
+        assert_eq!(world.keeper().waiting(), 0);
+    }
+}
+
+/// A new task whose id Home knows, although Home never counted the change. Deleted there it stays
+/// so, and where it says something else nothing is written over.
+#[test]
+fn a_new_task_that_home_knows_is_never_made_again() {
+    for purged in [false, true] {
+        let world = World::new(&["one"]);
+        // The board notes the machine of a device that comes for the first time.
+        world.keep_the_board();
+        let id = world.id(0);
+        at(&world, |state| state.soft_delete(id).map(|()| true));
+        if purged {
+            for _ in 0..crate::domain::UNDO_CAP + 1 {
+                at(&world, |state| {
+                    let origin = ProvenanceOrigin::Manual;
+                    let one = state.create("x", None, TaskScope::Global, origin, None)?;
+                    state.soft_delete(one).map(|()| true)
+                });
+            }
+            assert!(world.at_home().get(id).is_none(), "it is in the trash");
+        }
+        let before = world.document();
+        let said = world.replays(vec![], add(id.as_u128(), "one"));
+        let Ok(Replayed::Conflict(conflict)) = said else {
+            panic!("{said:?}");
+        };
+        assert_eq!(conflict.tasks.len(), 1);
+        assert_eq!(conflict.tasks[0].fields, [Field::Task]);
+        assert_eq!(conflict.tasks[0].home, None);
+        assert_eq!(world.document(), before, "purged {purged}");
+    }
+
+    let world = World::new(&["one"]);
+    world.keep_the_board();
+    let id = world.id(0);
+    let before = world.document();
+    let mut other = add(id.as_u128(), "another");
+    if let Change::Add(new) = &mut other.changes[0] {
+        new.notes = text("mine");
+    }
+    let said = world.replays(vec![], other);
+    let Ok(Replayed::Conflict(conflict)) = said else {
+        panic!("{said:?}");
+    };
+    assert_eq!(conflict.tasks[0].fields, [Field::Title, Field::Notes]);
+    let home = conflict.tasks[0].home.as_ref().expect("it is there");
+    assert_eq!(home.title, "one");
+    assert_eq!(world.document(), before);
+    // The very same is there already, and is counted.
+    let said = world.replays(vec![], add(id.as_u128(), "one"));
+    assert!(matches!(said, Ok(Replayed::Applied(_))), "{said:?}");
+    assert_eq!(world.at_home().tasks().len(), 1);
 }

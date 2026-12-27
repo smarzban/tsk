@@ -62,6 +62,8 @@ pub struct SyncTrouble {
     pub is_conflict: bool,
     pub why: String,
     pub tasks: Vec<SyncTask>,
+    /// Whether it can be made on what Home has now, or tried again.
+    pub can_keep_mine: bool,
     /// Its task is on the board no more. It is not brought back.
     pub gone: bool,
     /// The changes that wait behind it.
@@ -96,7 +98,7 @@ impl OptionCard for SyncPrompt {
         let SyncTrouble {
             home,
             is_conflict,
-            gone,
+            can_keep_mine,
             ..
         } = &self.trouble;
         let option = |choice, text: String| CardOption {
@@ -105,7 +107,7 @@ impl OptionCard for SyncPrompt {
             bold: choice == SyncChoice::Close,
         };
         let mut options = Vec::new();
-        if !gone {
+        if *can_keep_mine {
             options.push(match is_conflict {
                 true => option(
                     SyncChoice::KeepMine,
@@ -114,7 +116,7 @@ impl OptionCard for SyncPrompt {
                 false => option(SyncChoice::KeepMine, "try again".into()),
             });
         }
-        options.push(match *is_conflict && !gone {
+        options.push(match *is_conflict && *can_keep_mine {
             true => option(
                 SyncChoice::KeepHome,
                 format!("keep {home} · drop the change and its text"),

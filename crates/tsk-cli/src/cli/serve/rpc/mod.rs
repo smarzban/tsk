@@ -40,7 +40,7 @@ pub(in crate::cli) mod merge;
 pub(in crate::cli) mod view;
 
 use apply::{Maker, Target};
-use change::{Change, Changes, Replay, TaskRef, MAX_CHANGES, MAX_ITEMS};
+use change::{repeats, Change, Changes, Replay, TaskRef, MAX_BASE_ITEMS, MAX_CHANGES, MAX_ITEMS};
 pub(super) use live::Live;
 use merge::{added, merge, touches, Conflict, Stop, TaskBase};
 use view::{Beside, BoardView, DeviceView, PresentView, ReleasedView, Seen, TaskView, Viewer};
@@ -459,7 +459,8 @@ impl Board {
         if let Admission::Applied(before) = self.load(caller)?.admission(&operation) {
             return Ok(Replayed::Applied(before.into()));
         }
-        may_replay(device.role, base, changes)?;
+        may_make(device.role, changes)?;
+        is_bounded(base, changes)?;
         let in_trash = self.in_trash(changes)?;
         let settings = self.settings();
         #[cfg(test)]
@@ -484,7 +485,7 @@ impl Board {
                 }
                 Admission::New => {}
             }
-            may_replay(device.role, base, changes)?;
+            may_make(device.role, changes)?;
             viewer = Viewer::of(device);
             let seen = viewer.sees(board);
             let is_agent = |name: &str| {
@@ -502,6 +503,7 @@ impl Board {
                 Ok(left) => left,
                 Err(Stop::Refused(error)) => return Err(error),
                 Err(Stop::Conflict(conflict)) => {
+                    fits(&conflict)?;
                     answer = Some(Replayed::Conflict(conflict));
                     return Ok(None);
                 }
@@ -515,6 +517,7 @@ impl Board {
                     if conflict.tasks.is_empty() {
                         return Err(error);
                     }
+                    fits(&conflict)?;
                     answer = Some(Replayed::Conflict(conflict));
                     return Ok(None);
                 }
@@ -698,16 +701,31 @@ impl From<AppliedChange> for Applied {
     }
 }
 
-/// [`may_make`], for changes that waited and were made on `base`.
-fn may_replay(role: Role, base: &[TaskBase], changes: &Changes) -> Result<(), RpcError> {
-    may_make(role, changes)?;
+/// Whether changes that waited, and were made on `base`, are of a size that people and agents need.
+/// Asked before any lock is taken, so that nobody waits for what is too long. How many bytes they are
+/// is bounded by their frame.
+fn is_bounded(base: &[TaskBase], changes: &Changes) -> Result<(), RpcError> {
+    let refused = |why: String| Err(RpcError::new("invalid-params", why));
     if let Some(what) = changes.changes.iter().find_map(Change::cannot_wait) {
-        let why = format!("{what} is only made while Home is there");
-        return Err(RpcError::new("invalid-params", why));
+        return refused(format!("{what} is only made while Home is there"));
+    }
+    let new = changes.changes.iter().filter_map(|change| match change {
+        Change::Add(new) => new.id,
+        _ => None,
+    });
+    if repeats(new) {
+        return refused("a task is added once".into());
     }
     if base.len() > MAX_CHANGES {
-        let why = format!("{MAX_CHANGES} tasks can be changed at most");
-        return Err(RpcError::new("invalid-params", why));
+        return refused(format!("{MAX_CHANGES} tasks can be changed at most"));
+    }
+    if repeats(base.iter().map(|task| task.id)) {
+        return refused("a task is given once as it was".into());
+    }
+    if base.iter().map(TaskBase::items).sum::<usize>() > MAX_BASE_ITEMS {
+        return refused(format!(
+            "the lists of the tasks have {MAX_BASE_ITEMS} entries at most"
+        ));
     }
     Ok(())
 }
@@ -795,7 +813,8 @@ pub(in crate::cli) fn rehearse(
     let named: Vec<Target> = named.into_keys().map(Target::Task).collect();
     let base = touched(&named, board, &seen, &viewer);
     let base: Vec<TaskBase> = base.iter().map(TaskBase::of).collect();
-    if size_of(&base) + size_of(changes) > ANSWER_MAX {
+    let items: usize = base.iter().map(TaskBase::items).sum();
+    if items > MAX_BASE_ITEMS || size_of(&base) + size_of(changes) > ANSWER_MAX {
         let why = "these changes are too long to be sent later; make fewer of them at once";
         return Err(RpcError::new("change-too-long", why));
     }
@@ -818,9 +837,9 @@ fn touched(targets: &[Target], state: &DomainState, seen: &Seen, viewer: &Viewer
     views.collect()
 }
 
-/// Whether an answer with `tasks` can be sent. Asked while nothing is saved yet.
-fn fits(tasks: &[TaskView]) -> Result<(), RpcError> {
-    if size_of(tasks) > ANSWER_MAX {
+/// Whether `answer`, some tasks or what is in conflict about them, can be sent. Asked while nothing is saved yet.
+fn fits(answer: &(impl Serialize + ?Sized)) -> Result<(), RpcError> {
+    if size_of(answer) > ANSWER_MAX {
         let why = "these tasks are too long for one answer; change fewer of them at once";
         return Err(RpcError::new("answer-too-long", why));
     }

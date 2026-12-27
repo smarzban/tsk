@@ -5,20 +5,22 @@
 //! only says on what a change is made, or that it goes: whether it may be made is Home's to say,
 //! each time it comes.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
-use super::offline::{conflict_of, touched_by, view_of, Keeper, Sent};
+use super::offline::{conflict_of, is_about, touched_by, view_of, Keeper, Sent};
 use super::{joined, name_of, Client, Failure, ANSWER};
 use crate::cli::args::ArgCursor;
 use crate::cli::common;
 use crate::cli::serve::rpc::change::{ArtifactChange, Change, Changes, TaskRef};
-use crate::cli::serve::rpc::merge::{added, is_record, told, Field, TaskBase};
-use crate::spool::{change_waiting, read_all_waiting, Link, QueuedChange, SetAside, Spool};
+use crate::cli::serve::rpc::merge::{added, on_record_of, told, Field, TaskBase};
+use crate::spool::{
+    change_waiting, note_retry, read_all_waiting, Link, QueuedChange, SetAside, Spool,
+};
 use crate::transport::{Handler, Peer, RpcError};
 
 /// What is to become of a change that Home did not take.
@@ -117,7 +119,8 @@ pub struct Said {
     pub(crate) mine: Value,
     /// The same, for people.
     pub mine_told: String,
-    /// What Home has there, when both sides changed it.
+    pub is_in_conflict: bool,
+    /// What Home has there, when it is in conflict and Home has the task.
     pub(crate) home: Option<Value>,
     pub home_told: Option<String>,
 }
@@ -125,11 +128,6 @@ pub struct Said {
 impl Said {
     pub fn field(&self) -> &'static str {
         self.field.word()
-    }
-
-    /// Whether both sides changed it, or Home has nothing to compare it with any more.
-    pub fn is_in_conflict(&self) -> bool {
-        self.home_told.is_some()
     }
 }
 
@@ -165,6 +163,9 @@ pub struct Waiting {
     pub operation_id: Uuid,
     pub at: SystemTime,
     pub standing: Standing,
+    /// Whether it is in a conflict that [`Choice::KeepMine`] settles. One that was refused is sent
+    /// again by itself: it may be in a conflict by then that nobody was shown.
+    pub can_keep_mine: bool,
     pub about: Vec<About>,
 }
 
@@ -275,7 +276,8 @@ fn report(state_dir: &Path, name: &str) -> Result<Report, Failure> {
     let (spool, aside) = read_all_waiting(state_dir)?
         .ok_or_else(|| refused("not-joined", "this machine left its Home meanwhile"))?;
     let names = names(&spool);
-    let waiting = spool.outbox.undelivered().map(|it| waiting(it, &names));
+    let kept = spool.outbox.undelivered();
+    let waiting = kept.map(|it| waiting(&as_known(&spool, it), &names));
     let refusal = spool.refusal.as_ref();
     Ok(Report {
         home: name.to_string(),
@@ -297,6 +299,14 @@ fn set_aside(aside: SetAside) -> Aside {
     Aside {
         file: aside.file,
         changes,
+    }
+}
+
+/// `entry` as it is told: what Home said to it before says nothing while it may be there by now.
+fn as_known(spool: &Spool, entry: &QueuedChange) -> QueuedChange {
+    QueuedChange {
+        stopped: spool.stopped(entry).cloned(),
+        ..entry.clone()
     }
 }
 
@@ -361,6 +371,7 @@ fn waiting(queued: &QueuedChange, names: &BTreeMap<Uuid, String>) -> Waiting {
                 base: base.map(|base| base.value(field)),
                 mine: mine.value(field),
                 mine_told: told(&mine, field, name),
+                is_in_conflict: both.is_some(),
                 home: home.map(|home| home.value(field)),
                 home_told: home.map(|home| told(home, field, name)),
             }
@@ -386,6 +397,7 @@ fn waiting(queued: &QueuedChange, names: &BTreeMap<Uuid, String>) -> Waiting {
         seq: queued.seq,
         operation_id: queued.operation_id,
         at: queued.at,
+        can_keep_mine: conflict.is_some() && keep_mine(&mut queued.clone()).is_ok(),
         standing,
         about: about.collect(),
     }
@@ -437,7 +449,7 @@ impl Keeper {
     pub(super) fn to_settle(&self) -> Option<Waiting> {
         let spool = self.spool().ok()?;
         let first = spool.outbox.undelivered().next()?;
-        first.stopped.as_ref()?;
+        spool.stopped(first)?;
         Some(waiting(first, &names(&spool)))
     }
 
@@ -460,12 +472,23 @@ impl Keeper {
                     let why = format!("no change #{seq} waits; tsk sync status lists them");
                     refused("unknown-change", why)
                 })?;
-                if entries[at].stopped.is_none() && !(ended && choice != Choice::KeepMine) {
-                    let why =
-                        format!("change #{seq} still has its turn; there is nothing to decide");
-                    return Err(refused("not-stopped", why));
+                let is_stopped = spool.stopped(&entries[at]).is_some();
+                let may_go = ended && choice != Choice::KeepMine;
+                if !(is_stopped || may_go) {
+                    return Err(refused(
+                        "not-stopped",
+                        match entries[at].stopped {
+                            None => format!(
+                                "change #{seq} still has its turn; there is nothing to decide"
+                            ),
+                            Some(_) => format!(
+                                "change #{seq} was sent again and may be on the board by now; tsk sync asks for it"
+                            ),
+                        },
+                    ));
                 }
-                if shown.is_some_and(|shown| *shown != waiting(&entries[at], &names)) {
+                let now = || waiting(&as_known(&spool, &entries[at]), &names);
+                if shown.is_some_and(|shown| *shown != now()) {
                     let why = format!("change #{seq} is in another conflict by now; look again");
                     return Err(refused("sync-changed", why));
                 }
@@ -476,12 +499,16 @@ impl Keeper {
                     }
                 }
             });
-            resolved?.unwrap_or_else(|| {
+            let resolved = resolved?.unwrap_or_else(|| {
                 Err(refused(
                     "not-joined",
                     "this machine joined another Home meanwhile",
                 ))
-            })
+            })?;
+            // The one it was about may be gone. What is left of a note only holds up more than it
+            // has to.
+            let _ = note_retry(self.state_dir(), self.link(), None);
+            Ok(resolved)
         })
     }
 }
@@ -496,7 +523,7 @@ fn keep_mine(queued: &mut QueuedChange) -> Result<(), Failure> {
         return Ok(());
     };
     let unreadable = |_| refused("protocol-mismatch", "another tsk kept this change");
-    let changes: Changes = serde_json::from_value(queued.change.clone()).map_err(unreadable)?;
+    let mut changes: Changes = serde_json::from_value(queued.change.clone()).map_err(unreadable)?;
     let new = added(&changes);
     for theirs in &conflict.tasks {
         if theirs.fields.contains(&Field::Task) {
@@ -512,6 +539,8 @@ fn keep_mine(queued: &mut QueuedChange) -> Result<(), Failure> {
             });
         }
         let Some(home) = &theirs.home else { continue };
+        let is_it = is_about(queued, home.id);
+        let touched = touched_by(queued).remove(&home.id).unwrap_or_default();
         let mut found = false;
         for base in &mut queued.base {
             let Ok(before) = serde_json::from_value::<TaskBase>(base.clone()) else {
@@ -520,11 +549,20 @@ fn keep_mine(queued: &mut QueuedChange) -> Result<(), Failure> {
             if before.id != home.id {
                 continue;
             }
-            if !is_about_the_same_record(&changes, &before, home) {
+            let mut fields = theirs.fields.iter();
+            if fields.all(|field| home.same(*field, &before, |_| None)) {
+                // Not for what someone changed on this task: it would be the very same again.
+                return cannot(format!("Home cannot make it: {}", conflict.why));
+            }
+            let Some(moved) = on_record_of(&changes, &is_it, &before, home) else {
                 return cannot(
                     "it is about a block or review that is another one by now; copy what you need, then --drop"
                         .into(),
                 );
+            };
+            changes = moved;
+            for task in &mut queued.tasks {
+                show_the_rest(task, &touched, &before, home);
             }
             *base = json!(home);
             found = true;
@@ -533,45 +571,32 @@ fn keep_mine(queued: &mut QueuedChange) -> Result<(), Failure> {
             return cannot("nothing says what it was made on".into());
         }
     }
+    queued.change = json!(changes);
     queued.stopped = None;
     Ok(())
 }
 
-/// Whether what `changes` say of the open record of the task `before` says the same of the one that
-/// `home` has open: ticks and replies go by their place on it.
-fn is_about_the_same_record(changes: &Changes, before: &TaskBase, home: &TaskBase) -> bool {
-    let is_it = |of: TaskRef| match of {
-        TaskRef::Id(id) => id == before.id,
-        TaskRef::Number(_) => true,
+/// Have `task`, which was made of `before`, show what `home` has of all that it says nothing about:
+/// it is made on that now, and the board that is kept here would show the old text again.
+fn show_the_rest(task: &mut Value, touched: &BTreeSet<Field>, before: &TaskBase, home: &TaskBase) {
+    let Some(mut view) = view_of(task).filter(|view| view.id == home.id) else {
+        return;
     };
-    for change in &changes.changes {
-        let (ticks, replies) = match change {
-            // What comes after it is said of the record that it opens.
-            Change::Status(set) if is_it(set.task) => return true,
-            Change::Checks(checks) if is_it(checks.task) => (true, false),
-            Change::EditReply(edit) if is_it(edit.task) => (false, true),
-            Change::DeleteReply(old) if is_it(old.task) => (false, true),
-            Change::Reply(reply) if is_it(reply.task) => (false, false),
-            Change::Edit(edit) if is_it(edit.task) && edit.on.is_some() => (false, false),
-            _ => continue,
-        };
-        let (Some(was), Some(now)) = (&before.block, &home.block) else {
-            return false;
-        };
-        let texts = |of: &crate::domain::Block| -> Vec<String> {
-            of.checks.iter().map(|check| check.text.clone()).collect()
-        };
-        let ids = |of: &crate::domain::Block| -> Vec<Option<Uuid>> {
-            of.replies.iter().map(|reply| reply.id).collect()
-        };
-        if !is_record(was, now)
-            || ticks && texts(was) != texts(now)
-            || replies && !ids(now).starts_with(&ids(was))
-        {
-            return false;
+    let here = TaskBase::of(&view);
+    let mut moved = false;
+    for field in Field::ALL {
+        let same = |one: &TaskBase| one.same(field, before, |_| None);
+        // What is another one here without a word of it came with something else that was said.
+        if !touched.contains(&field) && same(&here) && !same(home) {
+            home.put(field, &mut view);
+            moved = true;
         }
     }
-    true
+    if moved {
+        // An open board would take it for the task that it has.
+        view.revision = Uuid::new_v4();
+        *task = json!(view);
+    }
 }
 
 impl Waiting {
@@ -590,6 +615,7 @@ impl Waiting {
             "state": state,
             "code": code,
             "message": message,
+            "can_keep_mine": self.can_keep_mine,
             "tasks": self.about.iter().map(About::json).collect::<Vec<_>>(),
         })
     }
@@ -601,7 +627,7 @@ impl About {
         let mine: Map<String, Value> = mine
             .map(|said| (said.field().to_string(), said.mine.clone()))
             .collect();
-        let both = self.said.iter().filter(|said| said.is_in_conflict());
+        let both = self.said.iter().filter(|said| said.is_in_conflict);
         let both = both.map(|said| {
             json!({
                 "field": said.field(),
