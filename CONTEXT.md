@@ -109,6 +109,13 @@ this file names things.
 - **outbox**: the changes made on a linked machine that the board has not confirmed, in order.
 - **master**: the machine that has the board, as seen from one that only shows it. A linked
   machine reaches it over the link its hub holds, any other over ssh with `[master]`.
+- **Home**: the machine whose `tsk serve` offers its board to paired devices.
+- **device**: a machine paired with a Home. Home knows it by an id, a name and a role, and keeps only
+  the digest of its token.
+- **role**: what a device may do on the board: `read-only`, `worker`, `editor` or `owner`. Home sets it
+  when it makes the pairing code.
+- **pairing code**: 28 letters and digits that let in one new device, once, within ten minutes and five
+  tries.
 - **hub**, **bridge**: `tsk env hub` and `tsk env bridge`, one program under two names. It runs on
   the master and holds a link to every environment. Bridge is the name for a master that comes and
   goes, like a laptop.

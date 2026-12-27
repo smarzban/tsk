@@ -73,11 +73,11 @@ Do not add `crates/*/tests/` directories (`tests/cli_discovery.rs` keeps root ta
 | `src/board_pane.rs` | board pane lookup, and the installed plugin's launchers (`tsk --open-board`, `tsk --open-capture`) |
 | `src/open.rs` | the shell-free system opener for artifacts, behind the `Opener` seam in `SessionEnv` so tests never launch a browser |
 | `src/guides.rs`, `src/announcements.rs`, `src/announcements/catalog.toml` | seeded notice tasks (kept in root so only full board open seeds them, and `parity-pty-smoke.py` reads them directly) |
-| `crates/tsk-domain/src/` | pure core: `domain/` (`after`, `artifact`, `block`, `due`, `env`, `events`, `handle`, `import`, `index`, `origin`, `project`, `task`, `thread`, `time_serde`, `undo`), `scope`, `context`, `text` (escaping, width, base64), `wrap` (the one wrap engine), `age`, `activity`, `queue` |
-| `crates/tsk-store/src/` | `store` (`tsk.json` format, migrations, trash), `fsperm`, `process`, `repository` (a worktree's main checkout, and `origin`), `delivery`, `backup/`, `agents` (`config.toml` profiles), `environments` (`[env.<name>]` edits, `primary.json`), `spool` (a linked machine's `mirror.json` and `outbox.jsonl`), `update` (release check), `net` (shared HTTPS/PowerShell helpers), `worker_hub` |
-| `crates/tsk-transport/src/` | the link to tsk on another machine: `frame` (JSON lines), `message` (hello, requests), `connection` (both ways at once, `heartbeat`), `child`, `ssh` (the one command line), `upgrade/` (the link over HTTPS: `dial`, `listen`, `tls`, `head`) |
+| `crates/tsk-domain/src/` | pure core: `domain/` (`after`, `artifact`, `block`, `due`, `env`, `events`, `handle`, `import`, `index`, `origin`, `project`, `task`, `thread`, `time_serde`, `undo`), `scope`, `context`, `device` (a paired device's role, and the secret type that never shows), `text` (escaping, width, base64), `wrap` (the one wrap engine), `age`, `activity`, `queue` |
+| `crates/tsk-store/src/` | `store` (`tsk.json` format, migrations, trash), `fsperm`, `process`, `repository` (a worktree's main checkout, and `origin`), `delivery`, `devices` (Home's `devices.json` and `pairing.json`, a device's `home.json`), `backup/`, `agents` (`config.toml` profiles), `environments` (`[env.<name>]` edits, `primary.json`), `spool` (a linked machine's `mirror.json` and `outbox.jsonl`), `update` (release check), `net` (shared HTTPS/PowerShell helpers), `worker_hub` |
+| `crates/tsk-transport/src/` | the link to tsk on another machine: `frame` (JSON lines), `message` (hello, requests), `connection` (both ways at once, `heartbeat`), `child`, `ssh` (the two command lines), `auth` (a device and its Home prove themselves), `upgrade/` (the link over HTTPS: `dial`, `listen`, `tls`, `head`) |
 | `crates/tsk-dispatch/src/` | `dispatch.rs` + `dispatch/` (host seam, `claim`, launch, `record`, launcher, naming, cleanup, `pr`, `review`, `rex`, `batch`, `released`, `reply`, `route`, `system/`, `exec/` for the machine an operation runs on), `git_base` |
-| `crates/tsk-cli/src/` | `cli/` (headless verbs, `context` for who runs one and where, `env/` for other machines with `env/relay/` for commands given on them and `env/remote_board/` for the board shown on them, `parser`, `router`, `presenter/`), `setup.rs` + `setup/` (`tsk setup herdr`, `tsk setup rex`, `rex.lua`), `setup_agent/` (skill install for `tsk-cli` and `tsk-coordinator`) |
+| `crates/tsk-cli/src/` | `cli/` (headless verbs, `context` for who runs one and where, `env/` for other machines with `env/relay/` for commands given on them and `env/remote_board/` for the board shown on them, `serve/` and `join` for paired devices, `parser`, `router`, `presenter/`), `setup.rs` + `setup/` (`tsk setup herdr`, `tsk setup rex`, `rex.lua`), `setup_agent/` (skill install for `tsk-cli` and `tsk-coordinator`) |
 | `crates/tsk-tui-ui/src/` | `ui/` (`input/`, `mouse`, `render/`, `edit` re-exporting `tsk_domain::wrap`, `markdown`, `tier`, `board/` with `model/`, `apply/`, `draw/`, cards, commands, selector), `capture`, `linked_branches` (branches of linked machines), `save_recovery` |
 | `scripts/open-board.sh`, `scripts/open-capture.sh`, `scripts/*.ps1` | Herdr launchers for a source checkout's `herdr plugin link .`; `tsk setup herdr` registers the native flags instead |
 | `scripts/release.py`, `.github/workflows/release.yml`, `packaging/` | native packaging |
@@ -361,8 +361,8 @@ migration or design work they imply. What the behaviour *is* lives in the docs
 - `env` is absent for the board's own machine, so a one-machine store carries no environment
   key. Reading the environment id (`backup::known_env_id`) never creates one; only a backup and
   the `tsk env` verbs that connect or serve do.
-- `ssh` gets one fixed command line (`tsk_transport::ssh_command`): the destination after `--`,
-  and a checked, quoted path of `tsk`. Task text and every other value travel in messages.
+- `ssh` gets one of two fixed command lines (`tsk_transport::ssh_command` for a linked machine,
+  `ssh_home_command` for Home): the destination after `--`, and a checked, quoted path of `tsk`. Task text and every other value travel in messages.
 - A connection sends and serves nothing before the other side's hello passed the version and
   machine-id check. An unlinked machine's id stays on its tasks and checkouts: clearing it
   would run them here.
@@ -435,6 +435,24 @@ migration or design work they imply. What the behaviour *is* lives in the docs
   socket, and only its writer sends.
 - A socket of `upgrade/` ends through `Socket::end`. Winsock's `shutdown` leaves a call that
   already waits waiting, so a plain `shutdown` leaks its thread on Windows, and only there.
+- A device gets in through `tsk_transport::admit` alone, over HTTPS and `tsk serve --stdio` alike,
+  before the hellos and before a frame longer than 4 KiB is read. Loopback, an ssh login and a
+  `Tailscale-User-*` header prove nothing.
+- In that exchange Home proves first that it has the digest of the secret, and only then the device
+  sends the secret, under a mask that takes the digest to make. The other way round, whoever got
+  the port of a stopped server would learn something.
+- `devices.json` has the digest of a token and never the token. It is written, like `pairing.json`
+  and `home.json`, through `write_secret_file`, which gives it an access list of its own on Windows.
+  A secret is a `device::Secret`, and no error quotes one of these files.
+- A pairing attempt counts when it starts, not when it fails, or many at once would get past the
+  limit. A code is used up before its device is written.
+- Making a code, listing and revoking devices have no RPC method and are refused by the relay gate.
+  A running server learns of a revoke from the file, and each request asks it again.
+- `tsk serve` holds its route by a `tailscale serve` in the foreground: tailscaled keeps that apart
+  from every other route and drops it with the command. Never `--bg`, `off` or `reset`. The route
+  goes before the loopback port does.
+- Raw TCP Funnel puts no header on what it passes on, so only `AllowFunnel` in the serve status
+  tells of it, at the start and every 15 seconds.
 - An open board stays with the machine it was opened on (`Master::Linked`), also when this one is
   linked to another board: what was written for the first is none of the second's.
 - A board on another machine takes no change while its master is away, and never writes a
