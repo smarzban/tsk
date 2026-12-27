@@ -74,7 +74,7 @@ Do not add `crates/*/tests/` directories (`tests/cli_discovery.rs` keeps root ta
 | `src/open.rs` | the shell-free system opener for artifacts, behind the `Opener` seam in `SessionEnv` so tests never launch a browser |
 | `src/guides.rs`, `src/announcements.rs`, `src/announcements/catalog.toml` | seeded notice tasks (kept in root so only full board open seeds them, and `parity-pty-smoke.py` reads them directly) |
 | `crates/tsk-domain/src/` | pure core: `domain/` (`after`, `artifact`, `block`, `due`, `env`, `events`, `handle`, `index`, `made`, `origin`, `project`, `task`, `thread`, `time_serde`, `undo`), `scope`, `context`, `device` (a paired device's role, and the secret type that never shows), `text` (escaping, width, base64), `wrap` (the one wrap engine), `age`, `activity`, `queue` |
-| `crates/tsk-store/src/` | `store` (`tsk.json` format, migrations, trash), `fsperm`, `process`, `repository` (a worktree's main checkout, and `origin`), `delivery`, `devices` (Home's `devices.json` and `pairing.json`, a device's `home.json`), `backup/`, `agents` (`config.toml` profiles), `spool` (a device's `mirror.json`, `outbox.jsonl` and `aliases.json`), `update` (release check), `net` (shared HTTPS/PowerShell helpers), `worker_hub` |
+| `crates/tsk-store/src/` | `store` (`tsk.json` format, migrations, trash), `fsperm`, `process`, `repository` (a worktree's main checkout, and `origin`), `delivery`, `devices` (Home's `devices.json` and `pairing.json`, a device's `home.json`), `backup/`, `agents` (`config.toml` profiles), `spool` (a device's `mirror.json`, `outbox.jsonl`, `aliases.json` and `refusal.json`), `update` (release check), `net` (shared HTTPS/PowerShell helpers), `worker_hub` |
 | `crates/tsk-transport/src/` | the link to tsk on another machine: `frame` (JSON lines), `message` (hello, requests), `connection` (both ways at once, `heartbeat`), `child`, `ssh` (the one command line), `auth` (a device and its Home prove themselves), `upgrade/` (the link over HTTPS: `dial`, `listen`, `tls`, `head`) |
 | `crates/tsk-dispatch/src/` | `dispatch.rs` + `dispatch/` (host seam, `claim`, launch, `record`, launcher, naming, cleanup, `pr`, `review`, `rex`, `batch`, `released`, `reply`, `route`, `system/`, `exec/` for the machine an operation runs on), `git_base` |
 | `crates/tsk-cli/src/` | `cli/` (headless verbs, `context` for who runs one and where, `serve/` and `join` for paired devices, with `serve/rpc/` for what each role may ask, change and see, `home/` for the verbs on a device that has joined, with and without a link (`offline`), `parser`, `router`, `presenter/`), `setup.rs` + `setup/` (`tsk setup herdr`, `tsk setup rex`, `rex.lua`), `setup_agent/` (skill install for `tsk-cli` and `tsk-coordinator`) |
@@ -408,7 +408,12 @@ migration or design work they imply. What the behaviour *is* lives in the docs
   is another one or a minute went by: nothing in the store says that a remote was added.
 - A device works without its Home only when every way there is out of reach (`Failure::may_pass`). A
   Home that said no (`revoked`, `wrong-home`, `board-restored`) and a way that is not safe
-  (`redirected`, `not-secure`) end the command: the kept board would hide that.
+  (`redirected`, `not-secure`) end the command: the kept board would hide that. So do another host
+  key at `ssh`, and a hello of another machine or protocol.
+- A Home that let this device in no more (`revoked`, `board-restored`) is noted in `refusal.json`,
+  and the kept board stays closed until Home lets it in again (`Keeper::heard`, `Keeper::entered`):
+  leaving the network would open it otherwise. Nothing proves who refused, so the outbox stays. What
+  a network in between can answer (`redirected`, `not-secure`) is not noted.
 - The ways to Home are its `https://` addresses, which share `CONNECT_TIMEOUT` between them
   (`tsk_transport::race`), then ssh. That time is for getting there only, never for what was sent.
   The first address that works is taken, also when a later one is quicker. A later one starts once
@@ -423,17 +428,23 @@ migration or design work they imply. What the behaviour *is* lives in the docs
 - The oldest change goes first (`with_send_lock`). One that Home refuses stays first and stops the
   others. It is told each time, never dropped, forced or sent past.
 - Nothing is applied twice: a new task is known by its id (`id-taken`), and an edit names the revision
-  it was made on. `settle` turns revisions from here into Home's, and after a lost answer only for a
-  task that still says the same there. Home does not count changes yet (`DomainState::admit` has no
-  caller).
+  it was made on. `settle` turns revisions from here into Home's for the tasks that the change named
+  in `expect` or added. For any other, such as a released one, and for all of them after a lost
+  answer, the task there has to be as it was made here (`offline::is_as_made`). Home does not count
+  changes yet (`DomainState::admit` has no caller).
 - A kept edit whose answer was lost comes back as `task-changed`. It is there when Home's task says
-  all that it made of it, record and step ids included, and has its events by the same hand
-  (`offline::is_there`). That is only looked for after a try without an answer
+  all that it made of it, record and step ids included, and has its events by the same hand and no
+  more (`offline::is_there`): what was changed and changed back was changed. That is only looked for after a try without an answer
   (`Sending::Asked`), never once Home refused it (`Sending::Refused`).
 - The kept board has a numbered task only while Home's last copy has it (`lay_over`): one that is
   gone from there was deleted, or is another machine's by now. The change made on it still waits. An
   open board drops it too (`DomainState::is_copy`), as a worker is not told how far the numbers got.
-- A copy without a number (`revision` 0) is shown and never kept.
+- A kept change takes whom its task waits for, its dispatch and whom its record waits on from Home's
+  last copy, unless it set them (`offline::follow`), and shows no more than the role in that copy may
+  see (`view::as_seen_by`): it may have been made in another role.
+- A copy without a number (`revision` 0) is shown and never kept. The names given here go on it too.
+- A damaged `aliases.json` holds nothing up: the names of tasks that wait are made again. No error
+  quotes a file of the spool.
 - `HomeLink` reads `Keeper::stamp` before what it stands for: before a change is kept, and before
   the waiting ones are sent. Read after it, what another command keeps in between stays unseen.
 - A board opens on what is kept once its patience is over, and the link goes on opening

@@ -215,7 +215,9 @@ pub(in crate::app) fn open_over(
         link.wait_no_longer();
     }
     let directory = launch_snapshot().this_repo;
-    let failed = link.failed();
+    // What Home said last counts, also when nobody answers now.
+    let said = link.latest().err().filter(|failure| !failure.may_pass());
+    let failed = said.or_else(|| link.failed());
     let backend = RemoteBoardBackend::new(link, state_dir, here, directory.as_deref());
     match backend.latest() {
         Ok(domain) => Ok(BoardElsewhere { backend, domain }),

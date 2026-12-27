@@ -105,6 +105,8 @@ this file names things.
   **revision**, the order Home made them in.
 - **outbox**: the changes made on a device that Home has not confirmed, in order. One that Home does
   not take stays the first, and the others wait behind it.
+- **refusal**: what a device notes when Home lets it in no more. The mirror stays closed until Home
+  does again.
 - **Home**: the machine that has the board and offers it to paired devices with `tsk serve`.
 - **device**: a machine paired with a Home. `tsk` there works on Home's board and keeps no store of its
   own. Home knows it by an id, a name and a role, and keeps only the digest of its token. One that is

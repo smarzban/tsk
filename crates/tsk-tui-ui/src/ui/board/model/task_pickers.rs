@@ -399,7 +399,13 @@ impl BoardModel {
                     None => match prerequisite {
                         AfterKey::Number(number) => format!("T{number} · deleted"),
                         AfterKey::Id(id) => {
-                            format!("{} · pending", crate::domain::local_handle(id, []))
+                            let here = self.snapshot.tasks().iter().map(|task| task.id);
+                            let named = current.iter().filter_map(|key| match key {
+                                AfterKey::Id(id) => Some(*id),
+                                AfterKey::Number(_) => None,
+                            });
+                            let name = crate::domain::local_handle(id, here.chain(named));
+                            format!("{name} · pending")
                         }
                     },
                 };

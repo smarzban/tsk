@@ -139,6 +139,10 @@ impl HomeSession {
         let name = name_of(credentials);
         let mut notes = Vec::new();
         let opened = dial(credentials, bell.clone()).and_then(|client| {
+            keeper.entered();
+            if let Some(why) = keeper.names_broken() {
+                notes.push(format!("some names that tasks got here may be lost: {why}"));
+            }
             // First: the board then has what was made here before.
             notes.extend(keeper.send_waiting(&client, ANSWER)?.told(&name));
             let (board, not_kept) = keeper.board(&client, ANSWER)?;
@@ -148,7 +152,7 @@ impl HomeSession {
             }
             Ok((Some(client), board))
         });
-        let (client, board) = match opened {
+        let (client, board) = match opened.map_err(|failure| keeper.heard(failure)) {
             Ok(opened) => opened,
             // Nothing was asked for yet, so it does not matter whether Home heard any of it.
             Err(away) if away.may_pass() => {
@@ -318,7 +322,7 @@ impl HomeSession {
             {
                 Setback::Overtaken
             }
-            failure => Setback::Failed(failure),
+            failure => Setback::Failed(self.keeper.heard(failure)),
         })?;
         // With the whole board what was changed is also there once Home is out of reach.
         let next = match self.keeper.board(client, KEEP) {
@@ -491,7 +495,9 @@ impl HomeSession {
             let Some(left) = left_until(deadline) else {
                 return Ok(false);
             };
-            let client = open_within(Arc::clone(&self.dial), credentials, self.bell.clone(), left)?;
+            let opened = open_within(Arc::clone(&self.dial), credentials, self.bell.clone(), left);
+            let client = opened.map_err(|failure| self.keeper.heard(failure))?;
+            self.keeper.entered();
             self.client.replace(Some(client));
         }
         let Some(answer) = self.ask("watch", deadline)? else {

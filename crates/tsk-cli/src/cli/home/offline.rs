@@ -16,14 +16,14 @@ use uuid::Uuid;
 use super::copy::{other_version, HomeBoard};
 use super::{Client, Failure};
 use crate::age::format_age;
-use crate::cli::serve::rpc::change::{Change, Changes};
+use crate::cli::serve::rpc::change::{Change, Changes, TaskRef};
 use crate::cli::serve::rpc::rehearse;
-use crate::cli::serve::rpc::view::{BoardView, ReleasedView, TaskView};
+use crate::cli::serve::rpc::view::{as_seen_by, BoardView, ReleasedView, TaskView};
 use crate::devices::HomeCredentials;
-use crate::domain::{Handle, HandleNames};
+use crate::domain::{Block, Handle, HandleNames, TaskEvent};
 use crate::spool::{
-    delivered, enqueue, note_sending, read_spool, set_mirror, spool_stamp, with_send_lock, Link,
-    Mirror, NewChange, QueuedChange, Sending, Spool,
+    delivered, enqueue, note_entry, note_sending, read_spool, set_mirror, spool_stamp,
+    with_send_lock, Link, Mirror, NewChange, QueuedChange, Refusal, Sending, Spool,
 };
 
 /// What Home refuses a change with that was made on another state of its task.
@@ -125,6 +125,13 @@ fn refused(code: &str, message: impl Into<String>) -> Failure {
     }
 }
 
+/// What Home refuses a device with that it lets in no more.
+const ENDED: [&str; 2] = ["revoked", "board-restored"];
+
+fn refused_as(refusal: &Refusal) -> Failure {
+    refused(&refusal.code, refusal.message.as_str())
+}
+
 /// This machine is no longer the device it was as the command began.
 fn joined_another() -> Failure {
     refused("not-joined", "this machine joined another Home meanwhile")
@@ -177,8 +184,10 @@ impl Keeper {
     ) -> Result<(HomeBoard, Option<Failure>), Failure> {
         let document = answer.to_string();
         let view: BoardView = serde_json::from_value(answer).map_err(|_| other_version())?;
+        let same = view.generation == self.link.board_generation;
+        let named = spool.as_ref().ok().filter(|_| same).map(names);
         let kept = spool.and_then(|spool| {
-            if view.generation != self.link.board_generation {
+            if !same {
                 return Err(refused("board-restored", "the board is another one by now"));
             }
             let mirror = Mirror {
@@ -189,24 +198,50 @@ impl Keeper {
                 document,
             };
             match set_mirror(&self.state_dir, &mirror)? {
-                true => Ok(spool),
+                true => Ok(()),
                 false => Err(joined_another()),
             }
         });
         let mut board = HomeBoard::of(view);
-        Ok(match kept {
-            Ok(spool) => {
-                board.state.set_handles(names(&spool));
-                (board, None)
-            }
-            Err(failure) => (board, Some(failure)),
-        })
+        // Whether it can be kept or not, somebody may have written down what a task was called.
+        board.state.set_handles(named.unwrap_or_default());
+        Ok((board, kept.err()))
     }
 
     /// The board that is kept here, for a Home that `away` says is out of reach.
     pub(crate) fn kept(&self, away: &Failure) -> Result<Kept, Failure> {
         let spool = self.spool()?;
         lay_over(&spool)?.ok_or_else(|| away.clone())
+    }
+
+    /// Home let this device in: an earlier refusal is over.
+    pub(crate) fn entered(&self) {
+        // What it leaves behind only refuses more than it has to, until the next time.
+        let _ = note_entry(&self.state_dir, &self.link, None);
+    }
+
+    /// What `failure`, the end of a try to reach Home, comes to. That Home no longer lets this
+    /// device in is noted, and stays so while Home is out of reach: nobody opens what is kept by
+    /// leaving the network.
+    pub(crate) fn heard(&self, failure: Failure) -> Failure {
+        match &failure {
+            Failure::Refused { code, message } if ENDED.contains(&code.as_str()) => {
+                let refused = Some((code.as_str(), message.as_str()));
+                let _ = note_entry(&self.state_dir, &self.link, refused);
+                failure
+            }
+            Failure::Refused { .. } => failure,
+            Failure::Away(_) | Failure::Unanswered(_) => {
+                let spool = self.spool().ok();
+                let refused = spool.and_then(|spool| spool.refusal);
+                refused.map_or(failure, |refusal| refused_as(&refusal))
+            }
+        }
+    }
+
+    /// Why some of the names that tasks were given here may be missing.
+    pub(crate) fn names_broken(&self) -> Option<String> {
+        self.spool().ok()?.aliases_broken
     }
 
     /// Moves whenever [`Self::kept`] may answer differently.
@@ -369,6 +404,17 @@ fn settle(entries: &mut [QueuedChange], there: &There, numbers: &BTreeMap<Uuid, 
     let Some((own, later)) = entries.split_first_mut() else {
         return;
     };
+    // Home took the change on these as they were here, or they are new. The others it moved on as
+    // well, such as a task that waited for a done one: nobody said what those had to be.
+    let made_on = |id: Uuid| {
+        let changes = serde_json::from_value::<Changes>(own.change.clone());
+        changes
+            .is_ok_and(|changes| changes.expect.contains_key(&id) || adds(&changes).contains(&id))
+    };
+    let made_on: BTreeSet<Uuid> = {
+        let ids = own.tasks.iter().filter_map(id_of);
+        ids.filter(|id| made_on(*id)).collect()
+    };
     let mut revisions: BTreeMap<Uuid, Uuid> = BTreeMap::new();
     for task in &mut own.tasks {
         let Ok(here) = serde_json::from_value::<TaskView>(task.clone()) else {
@@ -378,11 +424,8 @@ fn settle(entries: &mut [QueuedChange], there: &There, numbers: &BTreeMap<Uuid, 
             continue;
         };
         // Someone may have changed it there since: what waits was not made on that.
-        let still = match there {
-            There::Now(_) => true,
-            There::Before(_) => said(&here, numbers) == said(now, numbers),
-        };
-        if still {
+        let as_sent = matches!(there, There::Now(_)) && made_on.contains(&here.id);
+        if as_sent || is_as_made(&here, now, numbers) {
             revisions.insert(here.revision, now.revision);
         }
         *task = json!(now);
@@ -397,17 +440,46 @@ fn settle(entries: &mut [QueuedChange], there: &There, numbers: &BTreeMap<Uuid, 
             entry.change = json!(changes);
         }
         for task in &mut entry.tasks {
-            let id = task["id"].as_str().and_then(|id| Uuid::parse_str(id).ok());
-            if let Some(number) = id.and_then(|id| numbers.get(&id)) {
+            if let Some(number) = id_of(task).and_then(|id| numbers.get(&id)) {
                 task["number"] = json!(number);
             }
+            name_by_number(task, numbers);
         }
     }
 }
 
+/// What `task` waits for by an id that is among `numbers` it waits for by that number, as at Home.
+fn name_by_number(task: &mut Value, numbers: &BTreeMap<Uuid, u64>) {
+    let Ok(ids) = serde_json::from_value::<Vec<Uuid>>(task["after_ids"].clone()) else {
+        return;
+    };
+    let (known, unknown): (Vec<Uuid>, Vec<Uuid>) =
+        ids.into_iter().partition(|id| numbers.contains_key(id));
+    if let Some(after) = task["after"].as_array_mut() {
+        for number in known.iter().map(|id| json!(numbers[id])) {
+            if !after.contains(&number) {
+                after.push(number);
+            }
+        }
+        task["after_ids"] = json!(unknown);
+    }
+}
+
+fn id_of(task: &Value) -> Option<Uuid> {
+    Uuid::parse_str(task["id"].as_str()?).ok()
+}
+
+/// The tasks that `changes` add.
+fn adds(changes: &Changes) -> BTreeSet<Uuid> {
+    let new = changes.changes.iter().filter_map(|change| match change {
+        Change::Add(new) => new.id,
+        _ => None,
+    });
+    new.collect()
+}
+
 /// Whether Home has the change `queued`, which was sent before, among its `tasks`: each task that it
-/// touched says what it made of it here, and its paper trail has all that it left there, by the same
-/// hand. The same words of anyone else are theirs.
+/// touched is as it was made here.
 fn is_there(queued: &QueuedChange, tasks: &[TaskView]) -> bool {
     let numbers = numbers(tasks);
     let has = |task: &Value| {
@@ -415,16 +487,30 @@ fn is_there(queued: &QueuedChange, tasks: &[TaskView]) -> bool {
             return false;
         };
         let there = tasks.iter().find(|there| there.id == here.id);
-        there.is_some_and(|there| {
-            let trails = there.history.iter().zip(&here.history);
-            said(&here, &numbers) == said(there, &numbers)
-                && there.history.len() >= here.history.len()
-                && trails.into_iter().all(|(there, here)| {
-                    (there.kind, &there.by, &there.detail) == (here.kind, &here.by, &here.detail)
-                })
-        })
+        there.is_some_and(|there| is_as_made(&here, there, &numbers))
     };
     !queued.tasks.is_empty() && queued.tasks.iter().all(has)
+}
+
+/// Whether nothing happened to the task `there` at Home but what happened to it `here`: it says the
+/// same, and its paper trail has the same, by the same hands, and no more. The same words of anyone
+/// else are theirs, and what was changed and changed back was changed.
+fn is_as_made(here: &TaskView, there: &TaskView, numbers: &BTreeMap<Uuid, u64>) -> bool {
+    let same = |here: &TaskEvent, there: &TaskEvent| {
+        let mut detail = here.detail.clone();
+        // What started it may have had no number here.
+        if let (Some(here), Some(there)) = (&mut detail, &there.detail) {
+            here.after = here.after.or(there.after);
+        }
+        (here.kind, &here.by, detail) == (there.kind, &there.by, there.detail.clone())
+    };
+    here.history.len() == there.history.len()
+        && here
+            .history
+            .iter()
+            .zip(&there.history)
+            .all(|(here, there)| same(here, there))
+        && said(here, numbers) == said(there, numbers)
 }
 
 /// All that is said in `task`. When it was said, and what Home calls it, is Home's own. `numbers`
@@ -553,6 +639,9 @@ fn names(spool: &Spool) -> HandleNames {
 
 /// The board of `spool` with every change that it does not show yet. `None` when there is none.
 fn lay_over(spool: &Spool) -> Result<Option<Kept>, Failure> {
+    if let Some(refusal) = &spool.refusal {
+        return Err(refused_as(refusal));
+    }
     if let Some(broken) = &spool.mirror_broken {
         return Err(refused("home-unreachable", broken.as_str()));
     }
@@ -567,24 +656,34 @@ fn lay_over(spool: &Spool) -> Result<Option<Kept>, Failure> {
     };
     let unreadable = |_| refused("home-unreachable", "another tsk kept the board here");
     let view: BoardView = serde_json::from_str(&mirror.document).map_err(unreadable)?;
-    let mut known: BTreeSet<Uuid> = view.tasks.iter().map(|task| task.id).collect();
-    let mut later = Vec::new();
+    let mut latest: BTreeMap<Uuid, TaskView> = {
+        let tasks = view.tasks.iter().cloned();
+        tasks.map(|task| (task.id, task)).collect()
+    };
+    let mut changed: Vec<Uuid> = Vec::new();
     for entry in spool.outbox.after(spool.shown()) {
         let changes: Changes = serde_json::from_value(entry.change.clone()).map_err(unreadable)?;
-        known.extend(changes.changes.iter().filter_map(|change| match change {
-            Change::Add(new) => new.id,
-            _ => None,
-        }));
+        let new = adds(&changes);
         for task in &entry.tasks {
-            let task: TaskView = serde_json::from_value(task.clone()).map_err(unreadable)?;
-            // One that Home shows no more is deleted, or no longer this device's to see. What was
-            // made on it still waits, and Home says what comes of it.
-            if known.contains(&task.id) {
-                later.push(task);
+            let mut task: TaskView = serde_json::from_value(task.clone()).map_err(unreadable)?;
+            match latest.get(&task.id) {
+                Some(before) => follow(&mut task, before, &changes),
+                None if new.contains(&task.id) => {}
+                // One that Home shows no more is deleted, or no longer this device's to see. What
+                // was made on it still waits, and Home says what comes of it.
+                None => continue,
             }
+            if !changed.contains(&task.id) {
+                changed.push(task.id);
+            }
+            latest.insert(task.id, task);
         }
     }
-    let mut board = HomeBoard::of(view).with_tasks(later);
+    let you = view.you.clone();
+    let mut board = HomeBoard::of(view);
+    let changed = changed.iter().filter_map(|id| latest.remove(id));
+    let changed = changed.map(|task| as_seen_by(&you, &board.state, task));
+    board = board.with_tasks(changed.collect());
     board.state.set_handles(names(spool));
     board.state.leave_numbers_to_home();
     // As a save does it: what waits for a task by its id waits for its number once it has one.
@@ -594,4 +693,42 @@ fn lay_over(spool: &Spool) -> Result<Option<Kept>, Failure> {
         at: mirror.at,
         waiting: spool.outbox.undelivered().count(),
     }))
+}
+
+/// Have `task`, as `changes` left it here, take from `before`, which is what Home shows of it now,
+/// what they did not say: whom it waits for, and its dispatch. Home may show less of that by now than
+/// it did as they were made.
+fn follow(task: &mut TaskView, before: &TaskView, changes: &Changes) {
+    let is_it = |of: &TaskRef| match of {
+        TaskRef::Id(id) => *id == task.id,
+        TaskRef::Number(number) => Some(*number) == before.number,
+    };
+    let (mut sets_after, mut sets_on) = (false, false);
+    for change in &changes.changes {
+        match change {
+            Change::Edit(edit) if is_it(&edit.task) => {
+                sets_after |= edit.after.is_some() || edit.after_ids.is_some();
+                sets_on |= edit.on.is_some();
+            }
+            Change::Status(set) if is_it(&set.task) => {
+                sets_on |= set.words.as_ref().is_some_and(|words| words.on.is_some());
+            }
+            _ => {}
+        }
+    }
+    if !sets_after {
+        task.after.clone_from(&before.after);
+        task.after_ids.clone_from(&before.after_ids);
+    }
+    task.dispatch.clone_from(&before.dispatch);
+    let known = |record: &Block| {
+        let mut there = before.past_blocks.iter().chain(&before.block);
+        there.find(|it| (it.id, it.at, it.round) == (record.id, record.at, record.round))
+    };
+    let open = task.block.as_mut().filter(|_| !sets_on);
+    for record in task.past_blocks.iter_mut().chain(open) {
+        if let Some(there) = known(record) {
+            record.on.clone_from(&there.on);
+        }
+    }
 }

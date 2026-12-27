@@ -1758,6 +1758,31 @@ fn quick_add_w_survives_expanding_and_saves_from_the_page() {
         .all(|task| task.title != "Late"));
 }
 
+/// Two that did not come yet and start alike are told apart, in the picker as on the row.
+#[test]
+fn two_missing_prerequisites_never_share_a_name() {
+    let temp = Temp::new("after-alike", &["builder"]);
+    let (mut domain, mut model, ids) = board(&temp, &["first", "second"]);
+    let alike = [
+        "a3f20000-0000-4000-8000-000000000001",
+        "a3f2c000-0000-4000-8000-000000000001",
+    ];
+    for id in alike {
+        let id = uuid::Uuid::parse_str(id).expect("id");
+        domain.add_after_id(ids[1], id).expect("link");
+    }
+    domain
+        .set_status(ids[1], HumanStatus::Ready)
+        .expect("ready");
+    model.sync_from_domain(&domain);
+    let (screen, _) = board_screen(&model, 80, 24);
+    assert!(screen.contains("after L-a3f20, L-a3f2c"), "{screen}");
+    select(&mut domain, &mut model, ids[1]);
+    apply_intent(&mut domain, &mut model, BoardIntent::OpenAfterPicker, None).expect("open");
+    let labels = picker_labels(&model);
+    assert_eq!(labels, ["✓ L-a3f20 · pending", "✓ L-a3f2c · pending"]);
+}
+
 /// Whether the task is here without a number, or did not even come yet.
 #[test]
 fn a_prerequisite_without_a_number_is_pending_wherever_it_shows() {

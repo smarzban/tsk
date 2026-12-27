@@ -1,6 +1,7 @@
 //! What a joined device keeps so its agents can work while Home is out of reach: a copy of what it
 //! may see of the board (`mirror.json`), the changes made on it in order (`outbox.jsonl`), and the
-//! names that tasks got here before Home numbered them (`aliases.json`).
+//! names that tasks got here before Home numbered them (`aliases.json`). `refusal.json` is there
+//! while the last word of Home was that it no longer lets this device in.
 //!
 //! A change made while Home is away is written here first and sent later, the oldest first. Numbers
 //! only grow, also across links. The copy and the changes belong to one [`Link`]: a Home, a
@@ -9,7 +10,7 @@
 //!
 //! The board numbers the copies it sends here too ([`number_copy`]).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io;
@@ -23,11 +24,12 @@ use uuid::Uuid;
 use crate::agents::{write_secret_file, write_state_file};
 use crate::backup::with_lock_file;
 use crate::devices::{read_home, HomeCredentials};
-use crate::domain::EnvId;
+use crate::domain::{local_handle, EnvId};
 
 pub(crate) const OUTBOX_FILE: &str = "outbox.jsonl";
 pub(crate) const MIRROR_FILE: &str = "mirror.json";
 pub(crate) const ALIASES_FILE: &str = "aliases.json";
+pub(crate) const REFUSAL_FILE: &str = "refusal.json";
 /// Begins the name of an outbox that an earlier link left with changes in it.
 const SET_ASIDE_PREFIX: &str = "outbox-";
 /// Held while these files are read or changed together. Never held while waiting for the board.
@@ -44,6 +46,7 @@ pub(crate) fn is_private_state_name(name: &str) -> bool {
         OUTBOX_FILE,
         MIRROR_FILE,
         ALIASES_FILE,
+        REFUSAL_FILE,
         SPOOL_LOCK_FILE,
         SEND_LOCK_FILE,
         REVISIONS_FILE,
@@ -164,14 +167,13 @@ impl Outbox {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error),
         };
-        let malformed = |error| io::Error::other(format!("{OUTBOX_FILE} is malformed: {error}"));
-        let mut lines = content.lines();
-        let header: Header =
-            serde_json::from_str(lines.next().unwrap_or_default()).map_err(malformed)?;
+        let malformed = |at| move |error| malformed(OUTBOX_FILE, at, &error);
+        let mut lines = content.lines().zip(1..);
+        let (header, _) = lines.next().unwrap_or_default();
+        let header: Header = serde_json::from_str(header).map_err(malformed(1))?;
         let entries = lines
-            .map(serde_json::from_str)
-            .collect::<Result<_, _>>()
-            .map_err(malformed)?;
+            .map(|(line, at)| serde_json::from_str(line).map_err(malformed(at)))
+            .collect::<Result<_, _>>()?;
         Ok(Some(Self { header, entries }))
     }
 
@@ -227,14 +229,17 @@ impl Mirror {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error),
         };
-        // Only where: serde's own words may quote the board.
-        serde_json::from_slice(&content).map(Some).map_err(|error| {
-            let (line, column) = (error.line(), error.column());
-            io::Error::other(format!(
-                "{MIRROR_FILE} is malformed at line {line}, column {column}"
-            ))
-        })
+        let mirror = serde_json::from_slice(&content).map(Some);
+        mirror.map_err(|error| malformed(MIRROR_FILE, error.line(), &error))
     }
+}
+
+/// Only where `file` is broken: serde's own words may quote what is in it.
+fn malformed(file: &str, line: usize, error: &serde_json::Error) -> io::Error {
+    let column = error.column();
+    io::Error::other(format!(
+        "{file} is malformed at line {line}, column {column}"
+    ))
 }
 
 /// A name that a task got here before Home numbered it.
@@ -258,19 +263,58 @@ struct Aliases {
 }
 
 impl Aliases {
-    fn read(state_dir: &Path, link: &Link) -> io::Result<Self> {
-        let none = || Self {
+    fn none(link: &Link) -> Self {
+        Self {
             home_id: link.home_id.clone(),
             board_generation: link.board_generation,
             names: BTreeMap::new(),
+        }
+    }
+
+    /// The names in `outbox`, made anew as they were given: of the tasks that wait to be added.
+    fn again(link: &Link, outbox: &Outbox) -> Self {
+        let tasks = outbox.entries.iter().flat_map(|entry| &entry.tasks);
+        let new = tasks.filter(|task| task["number"].is_null());
+        let ids = new.filter_map(|task| Uuid::parse_str(task["id"].as_str()?).ok());
+        let ids: BTreeSet<Uuid> = ids.collect();
+        let named = |id: &Uuid| {
+            let name = local_handle(*id, ids.iter().copied()).to_string();
+            let number = None;
+            (name, Alias { id: *id, number })
         };
+        Self {
+            names: ids.iter().map(named).collect(),
+            ..Self::none(link)
+        }
+    }
+
+    /// The ones on the disk. When they are damaged, those that can still be told, and why: the next
+    /// write takes their place. Nothing that is sent or shown needs more of them.
+    fn read_or_again(
+        state_dir: &Path,
+        link: &Link,
+        outbox: &Outbox,
+    ) -> io::Result<(Self, Option<String>)> {
+        match Self::read(state_dir, link) {
+            Ok(aliases) => Ok((aliases, None)),
+            Err(error) if error.kind() == io::ErrorKind::InvalidData => {
+                Ok((Self::again(link, outbox), Some(error.to_string())))
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    fn read(state_dir: &Path, link: &Link) -> io::Result<Self> {
+        let none = || Self::none(link);
         let content = match fs::read(state_dir.join(ALIASES_FILE)) {
             Ok(content) => content,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(none()),
             Err(error) => return Err(error),
         };
-        let aliases: Self = serde_json::from_slice(&content)
-            .map_err(|error| io::Error::other(format!("{ALIASES_FILE} is malformed: {error}")))?;
+        let aliases: Self = serde_json::from_slice(&content).map_err(|error| {
+            let error = malformed(ALIASES_FILE, error.line(), &error);
+            io::Error::new(io::ErrorKind::InvalidData, error.to_string())
+        })?;
         Ok(
             match link.is_board_of(&aliases.home_id, aliases.board_generation) {
                 true => aliases,
@@ -281,6 +325,34 @@ impl Aliases {
 
     fn write(&self, state_dir: &Path) -> io::Result<()> {
         write_secret_file(state_dir, ALIASES_FILE, &serde_json::to_string(self)?)
+    }
+}
+
+/// That Home no longer lets the device of `link` in. While it is the last that was heard of Home,
+/// what is kept here is not shown: it would hide that.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Refusal {
+    link: Link,
+    pub code: String,
+    pub message: String,
+}
+
+impl Refusal {
+    /// The one that was noted for `link`. One that cannot be read still says that there was one.
+    fn read(state_dir: &Path, link: &Link) -> io::Result<Option<Self>> {
+        let content = match fs::read(state_dir.join(REFUSAL_FILE)) {
+            Ok(content) => content,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let refusal = serde_json::from_slice(&content).unwrap_or_else(|_| Self {
+            link: link.clone(),
+            code: "revoked".into(),
+            message: "Home did not let this machine in the last time, and is out of reach now"
+                .into(),
+        });
+        Ok(Some(refusal).filter(|refusal| refusal.link == *link))
     }
 }
 
@@ -296,6 +368,9 @@ pub struct Spool {
     pub mirror_broken: Option<String>,
     /// What tasks are called here, by name.
     pub aliases: BTreeMap<String, Alias>,
+    /// Why some of the names may be missing.
+    pub aliases_broken: Option<String>,
+    pub refusal: Option<Refusal>,
 }
 
 impl Spool {
@@ -309,12 +384,16 @@ impl Spool {
         };
         let kept = stored.is_some();
         let mirror = stored.filter(|mirror| mirror.link == link);
+        let outbox = Outbox::read(state_dir, &link)?;
+        let (aliases, aliases_broken) = Aliases::read_or_again(state_dir, &link, &outbox)?;
         Ok(Some(Self {
-            outbox: Outbox::read(state_dir, &link)?,
+            outbox,
             mirror_of_another: kept && mirror.is_none(),
             mirror_broken,
             mirror,
-            aliases: Aliases::read(state_dir, &link)?.names,
+            aliases: aliases.names,
+            aliases_broken,
+            refusal: Refusal::read(state_dir, &link)?,
             link,
         }))
     }
@@ -381,7 +460,7 @@ pub fn read_spool(state_dir: &Path) -> io::Result<Option<Spool>> {
 /// again.
 pub fn spool_stamp(state_dir: &Path) -> u64 {
     let mut digest = DefaultHasher::new();
-    for name in [OUTBOX_FILE, MIRROR_FILE, ALIASES_FILE] {
+    for name in [OUTBOX_FILE, MIRROR_FILE, ALIASES_FILE, REFUSAL_FILE] {
         let file = fs::metadata(state_dir.join(name)).ok();
         let file = file.map(|file| (file.len(), file.modified().ok(), of_disk(&file)));
         file.hash(&mut digest);
@@ -398,6 +477,36 @@ fn of_disk(file: &fs::Metadata) -> u64 {
 #[cfg(not(unix))]
 fn of_disk(_: &fs::Metadata) -> u64 {
     0
+}
+
+/// Note that Home let the device of `link` in, or that it did not: the code and the words of that
+/// refusal. What waits to be sent stays, as nothing proves who refused.
+pub fn note_entry(state_dir: &Path, link: &Link, refused: Option<(&str, &str)>) -> io::Result<()> {
+    let path = state_dir.join(REFUSAL_FILE);
+    // It is asked for by every command, and nearly never there.
+    if refused.is_none() && !path.try_exists()? {
+        return Ok(());
+    }
+    with_spool_lock(state_dir, || {
+        if link_of(state_dir)?.as_ref() != Some(link) {
+            return Ok(());
+        }
+        let Some((code, message)) = refused else {
+            return match fs::remove_file(&path) {
+                Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+                _ => Ok(()),
+            };
+        };
+        let refusal = Refusal {
+            link: link.clone(),
+            code: code.into(),
+            message: message.into(),
+        };
+        if Refusal::read(state_dir, link)?.as_ref() == Some(&refusal) {
+            return Ok(());
+        }
+        write_secret_file(state_dir, REFUSAL_FILE, &serde_json::to_string(&refusal)?)
+    })
 }
 
 /// Make a change for the link `link` on what is kept here, and keep it with the next number,
@@ -421,7 +530,7 @@ pub fn enqueue<T, E>(
         // First: a name without its task does no harm, and a task without its name would be lost
         // to whoever was told of it.
         if !change.names.is_empty() {
-            let mut aliases = Aliases::read(state_dir, link)?;
+            let (mut aliases, _) = Aliases::read_or_again(state_dir, link, &spool.outbox)?;
             let names = change.names.into_iter();
             aliases
                 .names
@@ -473,8 +582,8 @@ pub fn delivered(
         let Some(mut spool) = Spool::read(state_dir)?.filter(|spool| spool.link == *link) else {
             return Ok(());
         };
-        let mut aliases = Aliases::read(state_dir, link)?;
-        let mut named = false;
+        let (mut aliases, broken) = Aliases::read_or_again(state_dir, link, &spool.outbox)?;
+        let mut named = broken.is_some();
         for alias in aliases.names.values_mut() {
             if let Some(number) = numbers.get(&alias.id).filter(|_| alias.number.is_none()) {
                 alias.number = Some(*number);

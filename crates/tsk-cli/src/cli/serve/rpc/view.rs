@@ -325,6 +325,26 @@ impl TaskView {
     }
 }
 
+/// `task`, which the device `you` keeps, with no more than Home shows it now. `board` is the last one
+/// that came from there: the role of the device may have been another one when the task was kept.
+pub(in crate::cli) fn as_seen_by(
+    you: &DeviceView,
+    board: &DomainState,
+    mut task: TaskView,
+) -> TaskView {
+    let viewer = Viewer {
+        role: you.role,
+        machine: you.machine.clone(),
+    };
+    task.leave_out_hidden(board, &viewer.sees(board));
+    if let Some(run) = &mut task.dispatch {
+        if !viewer.may_know(run.machine.as_ref()) {
+            run.worktree = None;
+        }
+    }
+    task
+}
+
 /// That an agent was launched, and what it works on. Not how.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

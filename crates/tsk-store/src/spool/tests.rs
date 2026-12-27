@@ -425,3 +425,66 @@ fn a_lost_outbox_never_gives_out_a_number_the_copy_shows() {
     assert!(enqueue(&dir.0, &link, |_| Ok::<_, ()>(((), None))).is_err());
     assert_eq!(fs::read(dir.0.join(OUTBOX_FILE)).expect("kept"), b"{");
 }
+
+/// What is kept is the board's, and an error goes to a terminal or into a report.
+#[test]
+fn no_error_quotes_what_is_kept() {
+    let dir = Dir::new();
+    let link = dir.link();
+    dir.add_named(&link, "one", vec![("L-a3f2".into(), Uuid::new_v4())]);
+    let path = |name: &str| dir.0.join(name);
+    let outbox = fs::read_to_string(path(OUTBOX_FILE)).expect("read");
+    let header = outbox.lines().next().expect("a header");
+    // serde quotes each of these: a wrong type, and a field that it does not know.
+    let broken = [
+        format!("{header}\n\"a-secret\"\n"),
+        format!("{header}\n{{\"seq\": \"a-secret\"}}\n"),
+        "\"a-secret\"\n".to_string(),
+    ];
+    for (content, line) in broken.iter().zip([2, 2, 1]) {
+        fs::write(path(OUTBOX_FILE), content).expect("write");
+        let error = read_spool(&dir.0).expect_err("malformed").to_string();
+        assert!(!error.contains("a-secret"), "{error}");
+        let place = format!("outbox.jsonl is malformed at line {line}, column ");
+        assert!(error.starts_with(&place), "{error}");
+    }
+    fs::write(path(OUTBOX_FILE), outbox).expect("write");
+    for content in ["{\"a-secret\": 1}", "\"a-secret\""] {
+        fs::write(path(ALIASES_FILE), content).expect("write");
+        let spool = dir.spool();
+        let error = spool.aliases_broken.expect("malformed");
+        assert!(!error.contains("a-secret"), "{error}");
+        let place = "aliases.json is malformed at line 1, column ";
+        assert!(error.starts_with(place), "{error}");
+        assert_eq!(spool.outbox.undelivered().count(), 1, "it can be sent");
+    }
+    delivered(&dir.0, &link, 1, &BTreeMap::new(), |_| {}).expect("sent");
+    assert_eq!(dir.spool().aliases_broken, None, "whole again");
+}
+
+/// It is of one device of one Home, and one that cannot be read refuses as well.
+#[test]
+fn a_refusal_is_of_one_link_and_stays_until_it_is_let_in() {
+    let dir = Dir::new();
+    let link = dir.link();
+    let refused = |dir: &Dir| dir.spool().refusal.map(|it| (it.code, it.message));
+    assert_eq!(refused(&dir), None);
+    let before = spool_stamp(&dir.0);
+    note_entry(&dir.0, &link, Some(("revoked", "out"))).expect("write");
+    assert_ne!(spool_stamp(&dir.0), before);
+    assert_eq!(refused(&dir), Some(("revoked".into(), "out".into())));
+    let other = Link {
+        device_id: Uuid::new_v4(),
+        ..link.clone()
+    };
+    note_entry(&dir.0, &other, None).expect("not its own");
+    assert!(refused(&dir).is_some());
+    dir.join(&other);
+    assert_eq!(refused(&dir), None, "another device");
+    dir.join(&link);
+    fs::write(dir.0.join(REFUSAL_FILE), "{").expect("write");
+    assert_eq!(refused(&dir).expect("refused").0, "revoked");
+    note_entry(&dir.0, &link, None).expect("let in");
+    assert_eq!(refused(&dir), None);
+    assert!(is_private_state_name(REFUSAL_FILE));
+}

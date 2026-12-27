@@ -517,7 +517,8 @@ pub fn prerequisites(after: &[u64], after_ids: &[Uuid], tasks: &[Arc<Task>]) -> 
         }
         let name = known.and_then(|known| known.name());
         let name = name.unwrap_or_else(|| {
-            let beside = after_ids.iter().copied();
+            let here = tasks.iter().map(|task| task.id);
+            let beside = here.chain(after_ids.iter().copied());
             TaskName::Local(crate::domain::local_handle(*id, beside))
         });
         let status = known.map(|known| known.status);

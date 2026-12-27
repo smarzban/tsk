@@ -933,6 +933,45 @@ fn a_board_opens_while_its_home_says_nothing() {
     laptop.has_no_store();
 }
 
+/// A revoked device shows nothing more, and gets nothing back by leaving the network: neither the
+/// board that is open nor one that is opened then.
+#[test]
+fn a_revoked_device_shows_no_board_without_a_network() {
+    let home = HomeMachine::new(&["the first"]);
+    let laptop = Laptop::new(&home);
+    let backend = laptop.backend(&home);
+    live_again(&backend);
+    crate::cli::serve::revoke(&home.dir, "laptop").expect("revoked");
+    let refused = |backend: &RemoteBoardBackend| {
+        let asked = Instant::now();
+        loop {
+            if let Err(why) = backend.latest() {
+                if why.to_string().contains("no longer lets this machine in") {
+                    return;
+                }
+            }
+            assert!(asked.elapsed() < WAIT, "it is still shown");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    refused(&backend);
+    home.way.go_away();
+    let dialled = Instant::now();
+    // Long enough for a try that finds nobody.
+    while dialled.elapsed() < Duration::from_secs(2) {
+        let shown = backend.latest().expect_err("not shown").to_string();
+        assert!(shown.contains("no longer lets this machine in"), "{shown}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    drop(backend);
+
+    let way = home.way.way(laptop.own.clone());
+    let link = HomeLink::keeping(way, "box", &laptop.dir, &laptop.own);
+    let opened = open_over(link, laptop.own.machine(), laptop.dir.clone(), WAIT);
+    let why = opened.map(drop).expect_err("no board").to_string();
+    assert!(why.contains("no longer lets this machine in"), "{why}");
+}
+
 /// Someone gave a worker's task to another machine. What the worker made on it without Home still
 /// waits, and the board shows the task no more, also without Home.
 #[test]

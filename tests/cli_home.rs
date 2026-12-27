@@ -1121,6 +1121,20 @@ fn a_worker_sees_no_task_again_that_went_to_another_machine() {
     assert_eq!(output.status.code(), Some(1));
 }
 
+/// The machine at Home's address has another key than the one that `ssh` knows. The kept board would
+/// hide that.
+#[test]
+fn a_changed_host_key_never_opens_the_board_that_is_kept() {
+    let joined = Joined::new("editor");
+    joined.ok(&["list"]);
+    let ssh = joined.homes.0 .0.join("bin/ssh");
+    let changed = "#!/bin/sh\necho '@ WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! @' >&2\n\
+                   echo 'Host key verification failed.' >&2\nexit 255\n";
+    crate::stub::write_stub(&ssh, changed, 0o755);
+    let why = joined.refused(&["list"], "not-secure");
+    assert!(why.contains("Host key verification failed"), "{why}");
+}
+
 /// The rules are Home's here too, and what needs Home says so.
 #[test]
 fn what_cannot_wait_for_home_is_refused_without_it() {

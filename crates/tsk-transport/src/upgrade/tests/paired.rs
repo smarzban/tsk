@@ -249,19 +249,51 @@ fn all_ways_together_are_given_up_after_the_time_of_one() {
     assert!(took >= limit && took < limit * 4, "{took:?}");
 }
 
-/// A way that works is not raced by the ones after it.
+/// A way that works is not raced by the ones after it. No clock decides here: the spare one would
+/// start in hours, and when it is over is known by who still holds on to `alive`.
 #[test]
 fn a_way_that_is_not_needed_is_never_tried() {
-    static TRIED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    let ways = urls(&["alive.test", "spare.test"]);
-    // The spare one starts when this moment is over, or never.
-    let mut race = dial::race_by(&ways, WAIT * 4, WAIT / 2, |url: &LinkUrl, _| {
-        TRIED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let tried = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let (alive, all_ended) = channel::<()>();
+    let (release, gate) = channel::<()>();
+    let gate = Arc::new(Mutex::new(gate));
+    let counts = Arc::clone(&tried);
+    let connect = move |url: &LinkUrl, _| {
+        // Held until this way, and whoever may still start one, is through.
+        let _alive = &alive;
+        counts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if url.authority() == "spare.test" {
+            let _ = gate.lock().unwrap().recv();
+        }
         Ok(url.authority())
-    });
+    };
+    let ways = urls(&["alive.test", "spare.test"]);
+    let mut race = dial::race_by(&ways, NEVER * 8, NEVER, connect);
     assert_eq!(race.next(), Some((0, Ok("alive.test".to_string()))));
-    race.end();
-    assert_eq!(TRIED.load(std::sync::atomic::Ordering::SeqCst), 1);
+    // On a thread of its own: a spare one that did start is held at the gate, and would hold it.
+    let ends = thread::spawn(move || race.end());
+    drop(release);
+    ends.join().expect("ends");
+    assert!(all_ended.recv().is_err(), "nothing is ever sent");
+    assert_eq!(tried.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
+/// The time to upgrade is over with that. A link that is quiet for longer is still a link.
+#[test]
+fn no_time_of_the_upgrade_is_left_on_the_link() {
+    let limit = Duration::from_millis(700);
+    let quiet = secure_front(move |mut streams| {
+        Head::read(&mut streams.reader).expect("request");
+        let _ = streams.writer.write_all(ACCEPTED.as_bytes());
+        thread::sleep(limit * 2);
+        let _ = streams.writer.write_all(b"late");
+        let _ = io::copy(&mut streams.reader, &mut io::sink());
+    });
+    let reached = reach(&quiet.url(), WAIT).expect("there");
+    let mut streams = reached.upgrade(&Tls::for_tests(), limit).expect("a link");
+    let mut late = [0; 4];
+    streams.reader.read_exact(&mut late).expect("still there");
+    assert_eq!(&late, b"late");
 }
 
 /// A Home that is there and slow to answer is not one that is out of reach.

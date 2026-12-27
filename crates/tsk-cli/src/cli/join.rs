@@ -9,6 +9,7 @@ use crate::cli::common;
 use crate::cli::serve::HomeError;
 use crate::devices::{read_home, with_join_lock, write_home, HomeCredentials, SshRoute};
 use crate::domain::EnvId;
+use crate::spool::{note_entry, Link};
 use crate::store::TaskStore;
 use crate::transport::{
     check_destination, check_remote_tsk, open_command, prove, reach, ssh_home_command, AuthError,
@@ -271,6 +272,8 @@ fn add_route(
     if !keep(state_dir, &credentials).map_err(HomeError::store)? {
         return Err(has_a_board(state_dir, ""));
     }
+    // It was let in just now, whatever it was told before.
+    note_entry(state_dir, &Link::of(&credentials), None).map_err(HomeError::store)?;
     Ok(Joined {
         device,
         home: home.id,
@@ -399,11 +402,30 @@ fn refusal(error: &AuthError, pairing: bool, said: Option<&Said>) -> HomeError {
         AuthError::UnsupportedCpu => HomeError::crypto(error.clone()),
         _ => {
             let said = said.map(Said::after_the_end).unwrap_or_default();
-            let last = said.lines().map(str::trim).rfind(|line| !line.is_empty());
-            let reason = last.map(|line| format!(": {line}")).unwrap_or_default();
-            HomeError::refused("unreachable", format!("{error}{reason}"))
+            unanswered(error, &said)
         }
     }
+}
+
+/// What `ssh` says when the machine there is not proven to be the one it knows. Each is in its
+/// message in one language only.
+const NOT_THAT_HOST: [&str; 4] = [
+    "host key verification failed",
+    "remote host identification has changed",
+    "possible dns spoofing detected",
+    "host key is known for",
+];
+
+/// Why nobody answered, where `said` is the end of what `ssh` printed.
+pub(super) fn unanswered(error: &AuthError, said: &str) -> HomeError {
+    let lower = said.to_lowercase();
+    let code = match NOT_THAT_HOST.iter().any(|words| lower.contains(words)) {
+        true => "not-secure",
+        false => "unreachable",
+    };
+    let last = said.lines().map(str::trim).rfind(|line| !line.is_empty());
+    let reason = last.map(|line| format!(": {line}")).unwrap_or_default();
+    HomeError::refused(code, format!("{error}{reason}"))
 }
 
 /// One line of `stdin`, as a code. A mistake is noticed here when it can be, where it costs none

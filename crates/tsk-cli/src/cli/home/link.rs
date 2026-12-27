@@ -671,6 +671,9 @@ impl Shared {
                 return false;
             }
         };
+        if let Some(keeper) = &self.keeper {
+            keeper.entered();
+        }
         // Before the board is asked for, which then has them.
         self.send_waiting(&client);
         // Told of changes first: one between that and the board is then heard of. Open means that
@@ -781,6 +784,10 @@ impl Shared {
 
     /// The link did not open, or brings no board, and why.
     fn failed(&self, failure: Failure) {
+        let failure = match &self.keeper {
+            Some(keeper) => keeper.heard(failure),
+            None => failure,
+        };
         let mut state = self.lock();
         if state.failed.as_ref() != Some(&failure) {
             state.failed = Some(failure);

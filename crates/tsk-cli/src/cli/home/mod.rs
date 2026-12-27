@@ -14,7 +14,9 @@ use crate::cli::serve::rpc::Changed;
 pub use crate::cli::serve::HomeError;
 use crate::devices::{read_home, HomeCredentials};
 use crate::domain::Present;
-use crate::transport::{connect, race, CallError, Connection, Handler, Hello, LinkUrl};
+use crate::transport::{
+    connect, race, CallError, ConnectError, Connection, Handler, Hello, LinkUrl,
+};
 
 mod copy;
 pub mod link;
@@ -179,7 +181,7 @@ impl Client {
         let hello = Hello::new(credentials.machine(), &[]);
         connect(streams, &hello, Some(&home.id), handler, HELLO_TIMEOUT)
             .map(Self)
-            .map_err(|error| HomeError::refused(UNREACHABLE, error.to_string()))
+            .map_err(|error| not_connected(&error))
     }
 
     pub(crate) fn connection(&self) -> &Connection {
@@ -221,6 +223,19 @@ impl Client {
             complete,
         })
     }
+}
+
+/// Why there is no link to a Home that let this device in. One that is another machine or speaks
+/// another protocol is there: what is kept here would hide that.
+fn not_connected(error: &ConnectError) -> HomeError {
+    let code = match error {
+        ConnectError::Protocol { .. } => "protocol-mismatch",
+        ConnectError::WrongMachine { .. } => "wrong-home",
+        ConnectError::Closed(_) | ConnectError::NotTsk(_) | ConnectError::TimedOut(_) => {
+            UNREACHABLE
+        }
+    };
+    HomeError::refused(code, error.to_string())
 }
 
 /// The addresses of the Home of `credentials`, the first one first, and what is wrong with one that
