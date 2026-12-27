@@ -17,7 +17,7 @@ use super::super::{
     DispatchHost, FoundAgent, HostKind, Launched, LeftBehind, MergeError, MergeOutcome, MergeRow,
     RootPaneError,
 };
-use super::{AgentMessage, Branches, ClaimedLaunch, EnvironmentExecutor, FoundLaunch, LaunchQuery};
+use super::{AgentMessage, ClaimedLaunch, EnvironmentExecutor, FoundLaunch, LaunchQuery};
 
 pub struct LocalExecutor<'h, H> {
     host: &'h mut H,
@@ -145,25 +145,12 @@ impl<H: DispatchHost> EnvironmentExecutor for LocalExecutor<'_, H> {
         }
     }
 
-    fn branches(&mut self, project: &Path) -> Result<Branches, String> {
-        let (names, warning) = crate::git_base::list_branches_with_warning(project)?;
-        Ok(Branches {
-            names,
-            default: crate::git_base::default_branch_name(project),
-            warning,
-        })
-    }
-
     fn resolve_base(
         &mut self,
         project: &Path,
         explicit: Option<&str>,
     ) -> Result<ResolvedBase, String> {
         self.host.resolve_base_choice(project, explicit)
-    }
-
-    fn validate_base(&mut self, project: &Path, base: &str) -> Result<(), String> {
-        crate::git_base::validate_branch_fresh(project, base)
     }
 
     fn find_agent(

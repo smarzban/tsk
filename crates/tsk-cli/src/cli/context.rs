@@ -8,7 +8,7 @@ use crate::agents::{AgentLoadError, AgentProfiles};
 use crate::cli::common;
 use crate::cli::home::HomeSession;
 use crate::context::{snapshot_from_env, InvocationSnapshot};
-use crate::dispatch::exec::BaseChecks;
+use crate::dispatch::exec::{home_router, BaseChecks};
 use crate::dispatch::HostKind;
 use crate::domain::{
     ArtifactDraft, ArtifactError, Assignee, DomainState, ProvenanceOrigin, TaskScope,
@@ -86,12 +86,15 @@ impl InvocationContext {
         profiles.resolve_assignee(name)
     }
 
-    /// What tells whether a base is a branch. Home takes any name that could be one: it runs no
-    /// git for another machine.
-    pub(crate) fn base_checks(&self) -> BaseChecks {
-        match self.home() {
-            Some(_) => BaseChecks::unchecked(),
-            None => BaseChecks::default(),
+    /// What tells whether a base is a branch: git here, or the runner that the task goes to. Of
+    /// one that nobody could tell, any name that could be a branch is taken.
+    pub(crate) fn base_checks(&self, state_dir: &Path) -> BaseChecks {
+        match self.home_session() {
+            Some(home) => {
+                BaseChecks::at_home(move |scope, env, base| home.knows_base(scope, env, base))
+            }
+            // It only looks, which takes no approval.
+            None => BaseChecks::through(home_router(state_dir, false)),
         }
     }
 

@@ -31,6 +31,9 @@ pub(super) const LOOKUP_LAUNCH: &str = "lookup-launch";
 pub(super) const ACK_LAUNCH: &str = "ack-launch";
 pub(super) const UNDO_LAUNCH: &str = "undo-launch";
 
+/// The code for a base that is no branch there.
+pub(super) const UNKNOWN_BASE: &str = "unknown-base";
+
 /// Everything [`super::ExecServer`] answers.
 pub const METHODS: [&str; 14] = [
     READY,
@@ -121,7 +124,7 @@ const CODES: [&str; 21] = [
     "stale-link",
     "store-error",
     "unknown-agent",
-    "unknown-base",
+    UNKNOWN_BASE,
     "unknown-project",
     "unsafe-state-dir",
     "unsupported-platform",

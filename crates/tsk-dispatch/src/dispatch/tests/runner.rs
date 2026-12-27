@@ -15,8 +15,8 @@ use super::kit::{git_ok, one_commit_repo};
 use crate::agents::AgentProfiles;
 use crate::dispatch::claim::{LaunchClaim, LaunchNote, LaunchStage};
 use crate::dispatch::exec::{
-    AgentMessage, Connector, EnvironmentExecutor, ExecServer, ExecutionRouter, FoundLaunch,
-    LaunchQuery, LinkError, Linked, OwnerApprovals, ServedMachine, METHODS,
+    AgentMessage, BaseWord, Connector, EnvironmentExecutor, ExecServer, ExecutionRouter,
+    FoundLaunch, LaunchQuery, LinkError, Linked, OwnerApprovals, ServedMachine, METHODS,
 };
 use crate::dispatch::launch::{Created, LaunchUndo};
 use crate::dispatch::pr::merge_row;
@@ -1169,9 +1169,14 @@ fn branches_and_bases_are_those_of_the_repository_there() {
     let branches = there.branches(app).expect("branches");
     assert_eq!(branches.names, ["main", "release"]);
     assert_eq!(branches.default, None, "it has no origin");
-    assert_eq!(there.validate_base(app, "release"), Ok(()));
-    let unknown = there.validate_base(app, "nope").expect_err("unknown");
-    assert!(unknown.contains("unknown base branch nope"), "{unknown}");
+    assert_eq!(there.knows_base(app, "release"), BaseWord::Known);
+    let BaseWord::Unknown(why) = there.knows_base(app, "nope") else {
+        panic!("taken");
+    };
+    assert!(why.contains("unknown base branch nope"), "{why}");
+    // It has no such project, which says nothing about the base.
+    let word = there.knows_base(Path::new("/w/other"), "nope");
+    assert_eq!(word, BaseWord::Nobody);
     let base = there.resolve_base(app, Some("release")).expect("resolve");
     let release = git_ok(&rig.repo, &["rev-parse", "release"]);
     assert_eq!(base.commit, Some(release));

@@ -47,6 +47,8 @@ mod cli_places;
 mod cli_receipts;
 mod cli_router_process;
 #[cfg(unix)]
+mod cli_runner;
+#[cfg(unix)]
 mod cli_serve;
 mod cli_status;
 mod cli_steps;

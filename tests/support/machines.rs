@@ -109,12 +109,24 @@ if [ -e "$root/$machine-is-heard" ]; then
   done | /bin/sh -c "echo \$\$ >>'$root/$machine-serves'; exec $*"
   exit
 fi
+if [ -e "$root/$machine-outlives-ssh" ]; then
+  exec 3<&0
+  /bin/sh -c "exec $*" <&3 3<&- &
+  wait $!
+  exit
+fi
 exec /bin/sh -c "exec $*"
 "#,
             root = world.0.display()
         );
         crate::stub::write_stub(&bin.join("ssh"), script, 0o755);
         world
+    }
+
+    /// Have what runs on the board's machine go on when the `ssh` that started it is killed, as it
+    /// does with a real one.
+    pub(crate) fn outlives_ssh(&self) {
+        std::fs::write(self.flag("outlives-ssh"), "").expect("flag");
     }
 
     fn flag(&self, name: &str) -> PathBuf {

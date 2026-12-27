@@ -18,6 +18,7 @@ use crate::agents::{AgentProfiles, ConfigDocument, MergeMethod};
 use crate::domain::{
     AgentHost, ApprovedAction, Dispatch, EnvId, LaunchManifest, MergeWay, AGENT_ENV,
 };
+use crate::git_base::{default_branch_name, list_branches_with_warning, validate_branch_fresh};
 use crate::repository::{git_directory, repository_root};
 use crate::runner::{
     forget_run, keep_run, known_use, note_answer, read_runner, run_of, use_approval, used_by, Run,
@@ -38,7 +39,8 @@ use super::link::json;
 use super::there::{local, AskedLaunch};
 use super::wire::{self, refuse, ApprovedRequest, DispatchRequest, LaunchAnswer, LookupAnswer};
 use super::{
-    AgentMessage, EnvironmentExecutor, FoundLaunch, LaunchQuery, LocalExecutor, CONFIRM_TIMEOUT,
+    AgentMessage, Branches, EnvironmentExecutor, FoundLaunch, LaunchQuery, LocalExecutor,
+    CONFIRM_TIMEOUT,
 };
 
 /// Asks whoever sits here whether it may be done, until the time given. Says why not.
@@ -265,17 +267,15 @@ impl<H: DispatchHost + Send + 'static> ExecServer<H> {
 
     fn base(&self, method: &str, request: &wire::ProjectRequest) -> Answer {
         let project = self.project(&request.project).map_err(refuse)?;
-        let mut host = (self.host)(HostKind::Standalone);
-        let mut machine = LocalExecutor::new(&mut host, HostKind::Standalone);
         let base = request.base.as_deref();
         let answer = match method {
-            wire::BRANCHES => machine.branches(&project).map(json),
-            wire::RESOLVE_BASE => machine.resolve_base(&project, base).map(json),
-            _ => machine
-                .validate_base(&project, base.unwrap_or_default())
+            wire::BRANCHES => branches(&project).map(json),
+            wire::RESOLVE_BASE => (self.host)(HostKind::Standalone)
+                .resolve_base_choice(&project, base)
                 .map(json),
+            _ => validate_branch_fresh(&project, base.unwrap_or_default()).map(json),
         };
-        answer.map_err(|reason| RpcError::new("unknown-base", reason))
+        answer.map_err(|reason| RpcError::new(wire::UNKNOWN_BASE, reason))
     }
 
     fn find(&self, run: &Run) -> Result<FoundAgent, RootPaneError> {
@@ -806,5 +806,15 @@ pub fn is_under(path: &Path, roots: &[PathBuf]) -> bool {
             .iter()
             .filter_map(|root| root.canonicalize().ok())
             .any(|root| path.starts_with(root))
+    })
+}
+
+/// The branches of the repository at `project`, its remote fetched first.
+fn branches(project: &Path) -> Result<Branches, String> {
+    let (names, warning) = list_branches_with_warning(project)?;
+    Ok(Branches {
+        names,
+        default: default_branch_name(project),
+        warning,
     })
 }

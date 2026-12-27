@@ -296,7 +296,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::dispatch::exec::EnvironmentExecutor;
+    use crate::dispatch::exec::{BaseWord, EnvironmentExecutor};
 
     const WAIT: Duration = Duration::from_secs(20);
 
@@ -430,8 +430,8 @@ mod tests {
         let router = home_router(&rig.state, true);
         let mut there = router.remote(&rig.env());
         assert_eq!(there.ready(app), Ok(crate::domain::AgentHost::Herdr));
-        let refused = there.validate_base(app, "nope").expect_err("refused");
-        assert_eq!(refused, "mini: no such branch");
+        let refused = there.knows_base(app, "nope");
+        assert_eq!(refused, BaseWord::Unknown("mini: no such branch".into()));
         let asked = std::mem::take(&mut *rig.asked.lock().unwrap());
         let params = json!({"link": 1, "ask": {"project": "/w/app", "base": null}});
         assert_eq!(asked[0], json!(["launch-ready", params]));

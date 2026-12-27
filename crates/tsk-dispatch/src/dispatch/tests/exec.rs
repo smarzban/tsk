@@ -117,13 +117,13 @@ fn the_event_loop_never_waits_for_a_link_to_open() {
     let machine = OneOfTwo::connector();
     let connected = Arc::clone(&machine.connected);
     let router = ExecutionRouter::through(machine, Signs).at_once();
-    let mut there = router.remote(&id("box-22222222"));
+    let there = router.remote(&id("box-22222222"));
     let app = Path::new("/w/app");
     assert!(there.branches(app).is_err());
     eventually("the link opens", || {
         there
             .branches(app)
-            .is_err_and(|reason| reason.contains("nobody said where"))
+            .is_err_and(|why| why.reason().contains("nobody said where"))
     });
     assert_eq!(connected.load(Ordering::SeqCst), 1);
     // A refusal is an answer.
@@ -196,6 +196,7 @@ fn a_machine_whose_tsk_cannot_dispatch_says_to_update_it() {
     let router = ExecutionRouter::through(machine, Signs);
     let mut there = router.remote(&id("box-22222222"));
     let reason = there.branches(Path::new("/w/app")).expect_err("too old");
+    let reason = reason.reason();
     assert!(reason.contains("does not run agents"), "{reason}");
     let found = there.find_agent(&elsewhere(), None).expect_err("unknown");
     assert!(matches!(found, RootPaneError::Failed(_)), "{found:?}");

@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::sync::{mpsc, Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use super::offline::{needs_home, Keeper, Kept};
 use super::place::{is_path, Known, Place};
@@ -15,10 +15,11 @@ use super::translate::{translate, Untranslated};
 use super::{joined, name_of, Client, Failure, HomeBoard, HomeError, ANSWER};
 use crate::cli::serve::rpc::change::{Change, Changes, NewCheckout};
 use crate::cli::serve::rpc::view::ReleasedView;
-use crate::cli::serve::rpc::{BoardState, BOARD_CHANGED};
+use crate::cli::serve::rpc::{BoardState, CheckBase, BOARD_CHANGED};
 use crate::context::snapshot_from_env;
 use crate::device::Role;
 use crate::devices::HomeCredentials;
+use crate::dispatch::exec::BaseWord;
 use crate::domain::{DomainState, EnvId, TaskScope, OWNER};
 use crate::scope::{remote_project_key, resolve_permissive_project_path, ProjectResolveError};
 use crate::transport::{Handler, Peer, RpcError};
@@ -182,6 +183,26 @@ impl HomeSession {
             dial,
             patience: ANSWER,
         })
+    }
+
+    /// What Home can say of a base, which it asks the machine of the task about.
+    pub(crate) fn knows_base(
+        &self,
+        scope: &TaskScope,
+        env: Option<&EnvId>,
+        base: &str,
+    ) -> BaseWord {
+        let (Some(client), TaskScope::Project { path }) = (&*self.client.borrow(), scope) else {
+            return BaseWord::Nobody;
+        };
+        let asked = CheckBase {
+            project: path.clone(),
+            env: env.cloned(),
+            base: base.to_string(),
+        };
+        let word = client.call("check-base", json!(asked), ANSWER).ok();
+        word.and_then(|word| serde_json::from_value(word).ok())
+            .unwrap_or(BaseWord::Nobody)
     }
 
     /// Whether the command works on the board that is kept here.

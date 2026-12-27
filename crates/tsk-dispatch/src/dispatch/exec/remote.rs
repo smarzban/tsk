@@ -21,14 +21,16 @@ use super::link::{json, CallFailure, LinkError, Linked};
 use super::there::LaunchAck;
 use super::wire::{self, refused_there, LaunchAnswer, LookupAnswer};
 use super::{
-    AgentMessage, Approved, Branches, ClaimedLaunch, EnvironmentExecutor, ExecutionRouter,
-    FoundLaunch, LaunchQuery, CONFIRM_TIMEOUT,
+    AgentMessage, Approved, BaseWord, Branches, ClaimedLaunch, EnvironmentExecutor,
+    ExecutionRouter, FoundLaunch, LaunchQuery, NotListed, CONFIRM_TIMEOUT,
 };
 
 /// For one git or terminal host query there.
 const QUERY: Duration = Duration::from_secs(60);
 /// For a fetch, and gh.
 const NETWORK: Duration = Duration::from_secs(180);
+/// For a base that someone names, which the launch looks at again.
+const BASE: Duration = Duration::from_secs(30);
 /// A worktree to make, and as long again twice to take it back: the machine gives up first, so
 /// silence means the link.
 const LAUNCH: Duration = Duration::from_secs(4 * HERDR_WORKTREE_TIMEOUT.as_secs());
@@ -61,6 +63,27 @@ impl RemoteExecutor {
 
     pub(super) fn env(&self) -> &EnvId {
         &self.env
+    }
+
+    /// The branches of `project` there, its remote fetched first.
+    pub fn branches(&self, project: &Path) -> Result<Branches, NotListed> {
+        self.ask(wire::BRANCHES, named(project, None), NETWORK)
+            .map_err(|failure| match failure {
+                CallFailure::Refused { .. } => NotListed::Refused(failure.message()),
+                _ => NotListed::Nobody(failure.message()),
+            })
+    }
+
+    /// Whether `base` is a branch of `project` there, with the remote that it names fetched first.
+    /// It holds up whoever types, so it gives up on a machine that takes long.
+    pub fn knows_base(&self, project: &Path, base: &str) -> BaseWord {
+        match self.ask(wire::VALIDATE_BASE, named(project, Some(base)), BASE) {
+            Ok(()) => BaseWord::Known,
+            Err(CallFailure::Refused { name, error }) if error.code == wire::UNKNOWN_BASE => {
+                BaseWord::Unknown(format!("{name}: {}", error.message))
+            }
+            Err(_) => BaseWord::Nobody,
+        }
     }
 
     pub(super) fn call<T: DeserializeOwned>(
@@ -173,22 +196,12 @@ impl EnvironmentExecutor for RemoteExecutor {
             .map_err(Self::dispatch_error)
     }
 
-    fn branches(&mut self, project: &Path) -> Result<Branches, String> {
-        self.ask(wire::BRANCHES, named(project, None), NETWORK)
-            .map_err(|failure| failure.message())
-    }
-
     fn resolve_base(
         &mut self,
         project: &Path,
         explicit: Option<&str>,
     ) -> Result<ResolvedBase, String> {
         self.ask(wire::RESOLVE_BASE, named(project, explicit), NETWORK)
-            .map_err(|failure| failure.message())
-    }
-
-    fn validate_base(&mut self, project: &Path, base: &str) -> Result<(), String> {
-        self.ask(wire::VALIDATE_BASE, named(project, Some(base)), NETWORK)
             .map_err(|failure| failure.message())
     }
 

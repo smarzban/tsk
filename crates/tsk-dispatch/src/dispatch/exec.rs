@@ -41,7 +41,7 @@ use super::{
 };
 
 pub use approve::{Approved, Approver, NotApproved, OwnerApprovals};
-pub use bases::{BaseAt, BaseChecks};
+pub use bases::{BaseAt, BaseChecks, BaseWord, NotListed};
 pub use door::{hold_door, home_router, RunnerDoors};
 pub use link::{Connector, LinkError, Linked};
 pub use local::LocalExecutor;
@@ -118,16 +118,12 @@ pub trait EnvironmentExecutor {
     /// or a project it may not work in.
     fn ready(&mut self, project: &Path) -> Result<AgentHost, DispatchError>;
 
-    /// The branches of `project`, its remote fetched first.
-    fn branches(&mut self, project: &Path) -> Result<Branches, String>;
     /// The branch a dispatch of `project` would start from, its remote fetched first.
     fn resolve_base(
         &mut self,
         project: &Path,
         explicit: Option<&str>,
     ) -> Result<ResolvedBase, String>;
-    /// Whether `base` is a branch of `project`, refreshing the remote it names first.
-    fn validate_base(&mut self, project: &Path, base: &str) -> Result<(), String>;
 
     /// The agent of the dispatch `record`, and what runs in its pane.
     fn find_agent(
