@@ -141,9 +141,16 @@ impl HomeSession {
         let (result, changed) = change(&mut next)?;
         if changed {
             let made = translate(&before, &next.made_since(&before), actor, &self.machine());
-            let sent = made
-                .map_err(Setback::from)
-                .and_then(|made| self.send(&made));
+            // The verb is about to say that it is done, so there has to be something to do.
+            let sent = made.map_err(Setback::from).and_then(|made| {
+                if made.changes.is_empty() {
+                    return Err(Setback::Failed(Failure::Refused {
+                        code: "home-only".into(),
+                        message: "Home takes no such change from another machine".into(),
+                    }));
+                }
+                self.send(&made)
+            });
             sent.map_err(|setback| self.set_back(setback))?;
         }
         Ok(result)
@@ -165,9 +172,6 @@ impl HomeSession {
     }
 
     fn send(&self, changes: &Changes) -> Result<(), Setback> {
-        if changes.changes.is_empty() {
-            return Ok(());
-        }
         let done = self.client.borrow().change(changes, ANSWER);
         let done = done.map_err(|failure| match failure {
             // A task may be gone by now, too. The verb says so itself on the board as it is.

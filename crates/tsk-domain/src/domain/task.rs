@@ -1534,12 +1534,6 @@ impl DomainState {
             .map_or(id.as_str(), |record| &record.name)
     }
 
-    /// The environment `task` runs on: its own, else its project's. `None` is the board's own
-    /// machine.
-    pub fn env_of(&self, task: &Task) -> Option<EnvId> {
-        self.env_for(&task.scope, task.env.as_ref())
-    }
-
     /// The environment a task in `scope` runs on when its own is `env`.
     pub fn env_for(&self, scope: &TaskScope, env: Option<&EnvId>) -> Option<EnvId> {
         if env.is_some() {
@@ -1576,7 +1570,7 @@ impl DomainState {
     }
 
     /// The environment `task` is on now: where its dispatch is until that is cleaned up, else
-    /// where it is sent ([`Self::env_of`]), or the machines to choose from when nothing says
+    /// where it is sent ([`Self::env_for`]), or the machines to choose from when nothing says
     /// which one.
     pub fn resolve_target_env(&self, task: &Task) -> TargetEnv {
         match &task.dispatch {
@@ -5050,9 +5044,14 @@ mod tests {
             let painted = placement.task_target(id).cloned();
             assert_eq!(painted.unwrap_or(TargetEnv::Local), target);
             match &target {
-                TargetEnv::Local => assert_eq!(state.env_of(task), None),
-                TargetEnv::Remote(on) => assert_eq!(state.env_of(task).as_ref(), Some(on)),
-                TargetEnv::Ambiguous(on) => assert!(on.contains(&state.env_of(task).expect("one"))),
+                TargetEnv::Local => assert_eq!(state.env_for(&task.scope, task.env.as_ref()), None),
+                TargetEnv::Remote(on) => assert_eq!(
+                    state.env_for(&task.scope, task.env.as_ref()).as_ref(),
+                    Some(on)
+                ),
+                TargetEnv::Ambiguous(on) => assert!(
+                    on.contains(&state.env_for(&task.scope, task.env.as_ref()).expect("one"))
+                ),
             }
             target
         };
@@ -5186,7 +5185,10 @@ mod tests {
         let origin = ProvenanceOrigin::Manual;
         let id = state.create("there", None, scope, origin, None);
         let id = id.expect("create");
-        let env_of = |state: &DomainState, id| state.env_of(state.get(id).expect("task"));
+        let env_of = |state: &DomainState, id| {
+            let task = state.get(id).expect("task");
+            state.env_for(&task.scope, task.env.as_ref())
+        };
         assert_eq!(env_of(&state, id), Some(linux.clone()));
         let taken = state.add_checkout(&local, Some(&linux), "/srv/api");
         assert!(matches!(taken, Err(DomainError::CheckoutTaken { .. })));
