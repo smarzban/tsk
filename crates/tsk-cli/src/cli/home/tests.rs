@@ -1,7 +1,7 @@
 //! Which way leads to Home, what a device does when none does, and what it keeps for that.
 
 use std::cell::Cell;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Instant;
 
 use uuid::Uuid;
@@ -414,7 +414,7 @@ fn what_is_kept_is_private() {
     world.keep_the_board();
     make(&world.keeper(), add(7, "made here"));
     let mode = |name: &str| {
-        let file = Path::new(&world.device).join(name).metadata();
+        let file = world.device.join(name).metadata();
         file.expect(name).permissions().mode() & 0o777
     };
     for name in ["mirror.json", "outbox.jsonl", "aliases.json"] {
