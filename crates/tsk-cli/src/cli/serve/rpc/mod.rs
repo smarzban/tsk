@@ -730,6 +730,12 @@ fn is_bounded(base: &[TaskBase], changes: &Changes) -> Result<(), RpcError> {
     Ok(())
 }
 
+/// Whether Home would look at `changes`, made on `base`, when they are sent later. There is room for
+/// what goes with them.
+pub(in crate::cli) fn can_be_sent(base: &[TaskBase], changes: &Changes) -> bool {
+    is_bounded(base, changes).is_ok() && size_of(base) + size_of(changes) <= ANSWER_MAX
+}
+
 /// Whether a device may make each of `changes`, as far as that shows without the board.
 fn may_make(role: Role, changes: &Changes) -> Result<(), RpcError> {
     let count = changes.changes.len();
@@ -813,8 +819,7 @@ pub(in crate::cli) fn rehearse(
     let named: Vec<Target> = named.into_keys().map(Target::Task).collect();
     let base = touched(&named, board, &seen, &viewer);
     let base: Vec<TaskBase> = base.iter().map(TaskBase::of).collect();
-    let items: usize = base.iter().map(TaskBase::items).sum();
-    if items > MAX_BASE_ITEMS || size_of(&base) + size_of(changes) > ANSWER_MAX {
+    if !can_be_sent(&base, changes) {
         let why = "these changes are too long to be sent later; make fewer of them at once";
         return Err(RpcError::new("change-too-long", why));
     }

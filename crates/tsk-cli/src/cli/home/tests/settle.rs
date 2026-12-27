@@ -1,9 +1,9 @@
 //! What a person decides about a change that Home did not take, and what is said of it.
 
-use super::replay::{edit, status, text};
+use super::replay::{edit, status, step, text};
 use super::*;
 use crate::cli::home::sync::{parse, Asked, Choice, FlagSync, Report, Standing, Waiting};
-use crate::cli::serve::rpc::change::SetChecks;
+use crate::cli::serve::rpc::change::{SetChecks, MAX_BASE_ITEMS};
 use crate::domain::{BlockPatch, CheckState, ReviewDraft, ReviewPatch};
 
 impl World {
@@ -466,6 +466,145 @@ fn keep_mine_never_covers_what_nobody_was_shown() {
     assert_eq!(world.settle(Choice::KeepMine), Ok(None));
     assert_eq!(world.send().count, 1);
     assert_eq!(world.task(id).title, "mine");
+}
+
+/// The task was deleted when Home was asked first, and somebody there brought it back since. What is
+/// told is what can be settled by now. The same for one that could not run after a task that was done.
+#[test]
+fn a_conflict_that_left_no_choice_goes_with_its_reason() {
+    type Mine = fn(Uuid) -> Change;
+    type AtHome = fn(&mut DomainState, [Uuid; 3]) -> Result<bool, DomainError>;
+    let retitled = |state: &mut DomainState, id: Uuid| {
+        let edit = TaskEdit {
+            title: text("theirs"),
+            ..TaskEdit::default()
+        };
+        state.edit_task(id, &edit).map(|_| true)
+    };
+    let mine: [Mine; 2] = [
+        |id| title(id, "mine"),
+        |id| edit(id, |it| it.after = Some(vec![2])),
+    ];
+    let cases: [(&str, Mine, AtHome, AtHome); 2] = [
+        (
+            "title",
+            mine[0],
+            |state, [one, ..]| state.soft_delete(one).map(|()| true),
+            |state, [one, ..]| state.restore(one).map(|()| true),
+        ),
+        (
+            "after",
+            mine[1],
+            |state, [_, two, _]| state.set_status(two, HumanStatus::Done).map(|_| true),
+            |state, [one, two, _]| {
+                state.set_status(two, HumanStatus::Open)?;
+                state.set_after(one, &[3])
+            },
+        ),
+    ];
+    for (field, mine, before, since) in cases {
+        let world = World::new(&["one", "two", "three"]);
+        world.keep_the_board();
+        let ids = [world.id(0), world.id(1), world.id(2)];
+        world.make(ids[0], mine(ids[0]));
+        at(&world, |state| before(state, ids));
+        assert!(world.send().stopped, "{field}");
+        assert!(!world.report().waiting[0].can_keep_mine, "{field}");
+        // The very same again is written once.
+        let outbox = || std::fs::read(world.device.join("outbox.jsonl")).expect("read");
+        let kept = outbox();
+        assert!(world.send().stopped, "{field}");
+        assert_eq!(outbox(), kept, "{field}");
+
+        at(&world, |state| since(state, ids));
+        at(&world, |state| retitled(state, ids[0]));
+        assert!(world.send().stopped, "{field}");
+        let first = world.report().waiting.remove(0);
+        assert!(first.can_keep_mine, "{field}: {first:?}");
+        assert!(!first.about[0].gone, "{field}");
+        let both = first.about[0]
+            .said
+            .iter()
+            .filter(|said| said.is_in_conflict);
+        let both: Vec<_> = both.map(|said| said.field()).collect();
+        assert_eq!(both, [field]);
+        assert_eq!(world.settle(Choice::KeepMine), Ok(None), "{field}");
+        assert_eq!(world.send().count, 1, "{field}");
+        let task = world.task(ids[0]);
+        match field {
+            "title" => assert_eq!(task.title, "mine"),
+            _ => assert_eq!(task.after, [2]),
+        }
+    }
+}
+
+/// Others may add to a long task as they like. What nobody here said anything about does not make a
+/// title too long to be settled.
+#[test]
+fn what_others_add_is_in_the_way_of_no_other_part() {
+    let world = World::new(&["one"]);
+    let id = world.id(0);
+    world.give_steps(id, MAX_BASE_ITEMS);
+    world.keep_the_board();
+    world.make(id, title(id, "mine"));
+    world.give_steps(id, MAX_BASE_ITEMS + 1);
+    retitle(&world, id, "theirs");
+    assert!(world.send().stopped);
+    assert!(world.report().waiting[0].can_keep_mine);
+    assert_eq!(world.settle(Choice::KeepMine), Ok(None));
+    let sent = world.send();
+    assert_eq!((sent.count, sent.stuck), (1, None));
+    let task = world.task(id);
+    assert_eq!(task.title, "mine");
+    assert_eq!(task.steps.len(), MAX_BASE_ITEMS + 1);
+}
+
+/// Made on what Home has now it would be too long to be sent, and be stuck for good. It is not
+/// offered, and is left as it was.
+#[test]
+fn mine_is_not_kept_where_it_would_be_too_long() {
+    let by_entries = |world: &World, id| {
+        world.make(id, step(id, "mine", u128::MAX));
+        world.give_steps(id, MAX_BASE_ITEMS + 1);
+    };
+    let by_bytes = |world: &World, id| {
+        world.make(id, edit(id, |it| it.notes = Some(text("MINE"))));
+        at(world, |state| {
+            let edit = TaskEdit {
+                notes: Some(text("HOME")),
+                ..TaskEdit::default()
+            };
+            state.edit_task(id, &edit).map(|_| true)
+        });
+    };
+    type BothChange<'a> = &'a dyn Fn(&World, Uuid);
+    let cases: [(&str, BothChange<'_>); 2] = [("steps", &by_entries), ("notes", &by_bytes)];
+    for (field, both_change) in cases {
+        let world = World::new(&["one"]);
+        world.keep_the_board();
+        let id = world.id(0);
+        both_change(&world, id);
+        assert!(world.send().stopped, "{field}");
+        // Each more than half of what one change may be. They need not come over the link for that.
+        let path = world.device.join("outbox.jsonl");
+        let mut kept = std::fs::read_to_string(&path).expect("read");
+        for word in ["MINE", "HOME"] {
+            let long = "x".repeat(crate::transport::MAX_FRAME / 10 * 3);
+            kept = kept.replace(&format!("\"{word}\""), &format!("\"{long}\""));
+        }
+        std::fs::write(&path, kept).expect("write");
+        let report = world.report();
+        assert!(!report.waiting[0].can_keep_mine, "{field}");
+        assert_eq!(report.waiting[0].json()["state"], "conflict", "{field}");
+        let told = crate::cli::presenter::synced(&report, false, false).stdout;
+        assert!(told.contains("tsk sync resolve 1 --drop\n"), "{field}");
+        assert!(!told.contains("--keep-mine"), "{field}");
+        let outbox = || std::fs::read(world.device.join("outbox.jsonl")).expect("read");
+        let before = outbox();
+        assert_eq!(world.refuses(Choice::KeepMine), "cannot-keep-mine");
+        assert!(outbox() == before, "{field}: it was written");
+        assert!(world.settle(Choice::Drop).expect("settled").is_some());
+    }
 }
 
 /// One of its tasks could be settled and the other one is gone. Nothing of it is.

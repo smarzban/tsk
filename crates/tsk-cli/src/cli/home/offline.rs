@@ -16,6 +16,7 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 use super::copy::{other_version, HomeBoard};
+use super::sync::can_keep_mine;
 use super::{Client, Failure};
 use crate::age::format_age;
 use crate::cli::serve::rpc::change::{Change, Changes, Replay, TaskRef};
@@ -366,7 +367,7 @@ impl Keeper {
                     }
                     Err(gone) => return Err(gone),
                 };
-                let stopped = still_shown(next.stopped.as_ref(), stopped);
+                let stopped = still_shown(next, stopped);
                 sent.stopped = true;
                 sent.stuck = Some((1 + waiting.count(), stopped.message.clone()));
                 note_stopped(&self.state_dir, &self.link, next.seq, stopped)?;
@@ -442,11 +443,16 @@ impl Keeper {
     }
 }
 
-/// What a change is stopped with once Home said `now` to it, when it was stopped with `before`. A
-/// conflict stays the one that somebody may have read, until they act on it: what they decide is
-/// about that, and Home tells them of anything newer then. A refusal is told, and keeps it as well.
-fn still_shown(before: Option<&Stopped>, now: Stopped) -> Stopped {
-    let Some(seen) = before.and_then(|before| before.conflict.clone()) else {
+/// What `queued` is stopped with once Home said `now` to it. A conflict stays the one that somebody
+/// may have read, until they act on it: what they decide is about that, and Home tells them of
+/// anything newer then. A refusal is told, and keeps it as well.
+///
+/// One that nobody could keep theirs in goes, whatever comes: there was nothing to decide on it but
+/// to drop the change, and Home may have brought back by now what it was about.
+fn still_shown(queued: &QueuedChange, now: Stopped) -> Stopped {
+    let before = queued.stopped.as_ref();
+    let seen = before.and_then(|before| before.conflict.clone());
+    let Some(seen) = seen.filter(|_| can_keep_mine(queued)) else {
         return now;
     };
     let why = serde_json::from_value::<Conflict>(seen.clone()).map(|seen| seen.why);

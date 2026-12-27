@@ -449,14 +449,16 @@ migration or design work they imply. What the behaviour *is* lives in the docs
 - A task that is not on the board, or not for this device, is a conflict in the same words
   (`Field::Task`). Nothing makes it again, `--keep-mine` included.
 - `--keep-mine` (`home/sync.rs`) only puts what Home had in the conflict in the place of the base. Home
-  compares again, so what is changed there after that is another conflict. It writes nothing unless all of
-  the change can be kept. What is offered to a person comes from `keep_mine` itself, tried on a copy.
+  compares again, so what is changed there after that is another conflict. Only the parts in conflict are
+  taken, and what an agent starts by: the rest may have grown past what can be sent (`rpc::can_be_sent`,
+  which is asked at the end). It writes nothing unless all of the change can be kept. What is offered to a person comes from `keep_mine` itself, tried on a copy.
 - Ticks and replies go by their place on the open record, and new words by the record that is open. A base
   gets another record only through `merge::on_record_of`, which finds the reply again by its id, or says
   that it is about something else there. Without that a change from here lands on someone else's reply.
 - A conflict that nobody settled stays the one that was told first (`offline::still_shown`), also when Home
   went on since or refused for something else in between. `--keep-mine` names no conflict, so a newer one
-  would be written over by someone who never saw it.
+  would be written over by someone who never saw it. One that left no choice but to drop the change is
+  replaced: a task that was deleted may be back, and `--keep-mine` was never offered for it.
 - A change that was stopped is noted in `retry.json` before it is sent again, and the note goes once the
   answer is written down (`Keeper::answered`). While it is there nobody may drop the change: Home may have
   it. `spool_stamp` leaves that file out, or each retry would be news and be followed by another at once.

@@ -12,10 +12,11 @@ use std::time::SystemTime;
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
-use super::offline::{conflict_of, is_about, touched_by, view_of, Keeper, Sent};
+use super::offline::{conflict_of, is_about, touched_by, view_of, Keeper, Sent, CONFLICT};
 use super::{joined, name_of, Client, Failure, ANSWER};
 use crate::cli::args::ArgCursor;
 use crate::cli::common;
+use crate::cli::serve::rpc::can_be_sent;
 use crate::cli::serve::rpc::change::{ArtifactChange, Change, Changes, TaskRef};
 use crate::cli::serve::rpc::merge::{added, on_record_of, told, Field, TaskBase};
 use crate::spool::{
@@ -397,7 +398,7 @@ fn waiting(queued: &QueuedChange, names: &BTreeMap<Uuid, String>) -> Waiting {
         seq: queued.seq,
         operation_id: queued.operation_id,
         at: queued.at,
-        can_keep_mine: conflict.is_some() && keep_mine(&mut queued.clone()).is_ok(),
+        can_keep_mine: conflict.is_some() && can_keep_mine(queued),
         standing,
         about: about.collect(),
     }
@@ -513,8 +514,26 @@ impl Keeper {
     }
 }
 
-/// Have `queued` made on its tasks as Home has them now, or refuse where that says something else
-/// than it was meant to. Home compares again: what is changed there after this is another conflict.
+/// Whether [`Choice::KeepMine`] settles the conflict that `queued` was in last, also when Home has
+/// refused it for something else since.
+pub(super) fn can_keep_mine(queued: &QueuedChange) -> bool {
+    let mut tried = queued.clone();
+    if let Some(stopped) = &mut tried.stopped {
+        stopped.code = CONFLICT.into();
+    }
+    keep_mine(&mut tried).is_ok()
+}
+
+/// What is taken from Home beside the parts in conflict. An agent starts by these, and two halves of
+/// them would look like a task whose agent does.
+const STARTS: [Field; 3] = [Field::Status, Field::After, Field::Assignee];
+
+/// Have `queued` made on what Home has now of the parts in conflict, or refuse where that says
+/// something else than it was meant to. Home compares again: what is changed there after this is
+/// another conflict.
+///
+/// The other parts stay as they were. Nobody was asked about them, and what others add to a long
+/// task there would make this change too long to be sent.
 fn keep_mine(queued: &mut QueuedChange) -> Result<(), Failure> {
     let cannot = |why: String| Err(refused("cannot-keep-mine", why));
     let Some(conflict) = conflict_of(queued) else {
@@ -543,7 +562,7 @@ fn keep_mine(queued: &mut QueuedChange) -> Result<(), Failure> {
         let touched = touched_by(queued).remove(&home.id).unwrap_or_default();
         let mut found = false;
         for base in &mut queued.base {
-            let Ok(before) = serde_json::from_value::<TaskBase>(base.clone()) else {
+            let Ok(mut before) = serde_json::from_value::<TaskBase>(base.clone()) else {
                 continue;
             };
             if before.id != home.id {
@@ -554,40 +573,59 @@ fn keep_mine(queued: &mut QueuedChange) -> Result<(), Failure> {
                 // Not for what someone changed on this task: it would be the very same again.
                 return cannot(format!("Home cannot make it: {}", conflict.why));
             }
-            let Some(moved) = on_record_of(&changes, &is_it, &before, home) else {
-                return cannot(
-                    "it is about a block or review that is another one by now; copy what you need, then --drop"
-                        .into(),
-                );
-            };
-            changes = moved;
-            for task in &mut queued.tasks {
-                show_the_rest(task, &touched, &before, home);
+            if theirs.fields.contains(&Field::Block) {
+                let Some(moved) = on_record_of(&changes, &is_it, &before, home) else {
+                    return cannot(
+                        "it is about a block or review that is another one by now; copy what you need, then --drop"
+                            .into(),
+                    );
+                };
+                changes = moved;
             }
-            *base = json!(home);
+            let taken: BTreeSet<Field> = theirs.fields.iter().copied().chain(STARTS).collect();
+            for task in &mut queued.tasks {
+                show_the_rest(task, taken.difference(&touched), &before, home);
+            }
+            for field in taken {
+                before.take(field, home);
+            }
+            *base = json!(before);
             found = true;
         }
         if !found {
             return cannot("nothing says what it was made on".into());
         }
     }
+    let bases = queued.base.iter().cloned().map(serde_json::from_value);
+    let bases: Vec<TaskBase> = bases.collect::<Result<_, _>>().map_err(unreadable)?;
+    if !can_be_sent(&bases, &changes) {
+        return cannot(
+            "it is too long to be sent with what Home has now; copy what you need, then --drop"
+                .into(),
+        );
+    }
     queued.change = json!(changes);
     queued.stopped = None;
     Ok(())
 }
 
-/// Have `task`, which was made of `before`, show what `home` has of all that it says nothing about:
-/// it is made on that now, and the board that is kept here would show the old text again.
-fn show_the_rest(task: &mut Value, touched: &BTreeSet<Field>, before: &TaskBase, home: &TaskBase) {
+/// Have `task`, which was made of `before`, show what `home` has of `fields`, which it says nothing
+/// about: it is made on that now, and the board that is kept here would show the old text again.
+fn show_the_rest<'a>(
+    task: &mut Value,
+    fields: impl Iterator<Item = &'a Field>,
+    before: &TaskBase,
+    home: &TaskBase,
+) {
     let Some(mut view) = view_of(task).filter(|view| view.id == home.id) else {
         return;
     };
     let here = TaskBase::of(&view);
     let mut moved = false;
-    for field in Field::ALL {
+    for field in fields.copied() {
         let same = |one: &TaskBase| one.same(field, before, |_| None);
         // What is another one here without a word of it came with something else that was said.
-        if !touched.contains(&field) && same(&here) && !same(home) {
+        if same(&here) && !same(home) {
             home.put(field, &mut view);
             moved = true;
         }
@@ -603,7 +641,7 @@ impl Waiting {
     pub(crate) fn json(&self) -> Value {
         let (state, code, message) = match &self.standing {
             Standing::Waiting => ("waiting", None, None),
-            Standing::Conflict(why) => ("conflict", Some(super::offline::CONFLICT), Some(why)),
+            Standing::Conflict(why) => ("conflict", Some(CONFLICT), Some(why)),
             Standing::Refused(code, why) => ("refused", Some(code.as_str()), Some(why)),
         };
         let at = self.at.duration_since(SystemTime::UNIX_EPOCH);

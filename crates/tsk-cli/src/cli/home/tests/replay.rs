@@ -68,6 +68,19 @@ impl World {
         std::fs::read(self.home.join("tsk.json")).expect("read")
     }
 
+    /// Have the task `id` at Home have `count` steps, as if they had come over the years.
+    pub(super) fn give_steps(&self, id: Uuid, count: usize) {
+        let mut file: Value = serde_json::from_slice(&self.document()).expect("json");
+        let step = |at: usize| {
+            let id = Uuid::from_u128(at as u128 + 1);
+            serde_json::json!({"id": id, "text": "s", "done": false})
+        };
+        let mut tasks = file["tasks"].as_array_mut().expect("tasks").iter_mut();
+        let task = tasks.find(|task| task["id"] == id.to_string());
+        task.expect("task")["steps"] = (0..count).map(step).collect();
+        std::fs::write(self.home.join("tsk.json"), file.to_string()).expect("write");
+    }
+
     pub(super) fn set_role(&self, role: &str) {
         let path = self.home.join("devices.json");
         let mut file: Value =
@@ -96,7 +109,7 @@ pub(super) fn edit(id: Uuid, edit: impl FnOnce(&mut EditTask)) -> Change {
     Change::Edit(made)
 }
 
-fn step(id: Uuid, text: &str, step: u128) -> Change {
+pub(super) fn step(id: Uuid, text: &str, step: u128) -> Change {
     Change::Steps(ChangeSteps {
         task: TaskRef::Id(id),
         step: StepChange::Add {
@@ -1014,15 +1027,7 @@ fn a_change_too_long_to_be_sent_is_not_kept() {
         };
         state.edit_task(ids[0], &edit).map(|_| true)
     });
-    let path = world.home.join("tsk.json");
-    let mut file: Value = serde_json::from_slice(&world.document()).expect("json");
-    let step = |at: usize| serde_json::json!({"id": Uuid::from_u128(at as u128 + 1), "text": "s", "done": false});
-    let tasks = file["tasks"].as_array_mut().expect("tasks");
-    let two = tasks
-        .iter_mut()
-        .find(|task| task["id"] == ids[1].to_string());
-    two.expect("two")["steps"] = (0..=MAX_BASE_ITEMS).map(step).collect();
-    std::fs::write(&path, file.to_string()).expect("write");
+    world.give_steps(ids[1], MAX_BASE_ITEMS + 1);
     world.keep_the_board();
 
     let notes = half().replace('x', "y");

@@ -462,6 +462,31 @@ fn in_conflict(home: &HomeMachine, here: &mut Seat<RemoteBoardBackend>, there: i
     here.shows("settles it");
 }
 
+impl Laptop {
+    /// Whether Home had an answer to each change from here, or it was dropped. The board says less:
+    /// it tells of no change any more as soon as one is on its way.
+    fn is_settled(&self) -> bool {
+        // It may be replaced right now.
+        let Ok(outbox) = std::fs::read_to_string(self.dir.join("outbox.jsonl")) else {
+            return false;
+        };
+        let mut lines = outbox.lines().map(|line| {
+            let line: serde_json::Value = serde_json::from_str(line).expect("json");
+            line
+        });
+        let header = lines.next().expect("a header");
+        let answered = header["delivered"].as_u64().expect("a number");
+        lines.all(|entry| entry["seq"].as_u64().expect("a number") <= answered)
+    }
+}
+
+/// Wait until nothing from `laptop` waits any more, neither by its board nor by what it keeps.
+fn until_settled(laptop: &Laptop, here: &mut Seat<RemoteBoardBackend>) {
+    here.until("nothing waits", |screen| {
+        laptop.is_settled() && !screen.contains("to send")
+    });
+}
+
 fn open_card(here: &mut Seat<RemoteBoardBackend>) {
     here.press(KeyCode::Char(':'));
     here.write("settle sync");
@@ -494,7 +519,7 @@ fn a_conflict_is_settled_on_the_board() {
         assert_eq!(home.titles(), ["theirs"]);
         open_card(&mut here);
         here.press(KeyCode::Char(key));
-        here.until("nothing waits", |screen| !screen.contains("to send"));
+        until_settled(&laptop, &mut here);
         here.shows(title);
         assert_eq!(home.titles(), [title]);
         // With nothing to settle there is no command for it.
@@ -529,7 +554,7 @@ fn a_deleted_task_cannot_be_kept_on_the_board() {
     here.press(KeyCode::Char('m'));
     here.shows("esc decide later");
     here.press(KeyCode::Char('h'));
-    here.until("nothing waits", |screen| !screen.contains("to send"));
+    until_settled(&laptop, &mut here);
     let state = home.load();
     let shown = state.tasks().iter().filter(|task| !task.soft_deleted);
     let shown: Vec<_> = shown.map(|task| &*task.title).collect();
@@ -552,13 +577,15 @@ fn a_choice_on_an_old_card_decides_nothing() {
         outbox().contains("theirs again")
     });
     assert_eq!(home.titles(), ["theirs again"]);
-    here.until("the newer one is told", |screen| {
-        screen.contains("settles it")
-    });
+    // The row for the old one says "settles it" as well.
+    here.shows("box still says");
     open_card(&mut here);
-    here.shows("theirs again");
+    here.until("the newer one is on the card", |screen| {
+        let mut lines = screen.lines();
+        lines.any(|line| line.contains("title box") && line.contains("theirs again"))
+    });
     here.press(KeyCode::Char('m'));
-    here.until("nothing waits", |screen| !screen.contains("to send"));
+    until_settled(&laptop, &mut here);
     assert_eq!(home.titles(), ["the first, mine"]);
 }
 
@@ -629,7 +656,7 @@ fn the_sync_card_goes_by_arrows_and_by_mouse() {
             std::thread::sleep(guard);
             here.press(KeyCode::Enter);
         }
-        here.until("nothing waits", |screen| !screen.contains("to send"));
+        until_settled(&laptop, &mut here);
         assert_eq!(home.titles(), [title], "{option}, mouse {by_mouse}");
     }
 
@@ -679,7 +706,7 @@ fn a_new_task_that_cannot_be_kept_is_not_offered_to_be() {
     here.press(KeyCode::Char('m'));
     here.shows("esc decide later");
     here.press(KeyCode::Char('h'));
-    here.until("nothing waits", |screen| !screen.contains("to send"));
+    until_settled(&laptop, &mut here);
     assert_eq!(home.titles().len(), 2);
 }
 
