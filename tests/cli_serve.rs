@@ -454,6 +454,16 @@ fn a_revoke_in_another_process_ends_the_open_link() {
     assert!(listed[0]["revoked"].is_u64(), "{listed}");
 }
 
+/// Whether a caller is turned away before it said anything. One that did speak may lose the answer:
+/// closing on something unread takes it back.
+fn is_full(port: u16) -> bool {
+    let mut socket = TcpStream::connect(("127.0.0.1", port)).expect("connect");
+    let patience = Some(Duration::from_millis(500));
+    socket.set_read_timeout(patience).expect("timeout");
+    let mut told = [0; 12];
+    socket.read_exact(&mut told).is_ok() && &told == b"HTTP/1.1 503"
+}
+
 /// The link is made, but nobody has proven anything: such callers have 32 places in all, and
 /// give them back within the time the proof may take.
 #[test]
@@ -472,13 +482,13 @@ fn callers_that_only_got_a_link_have_few_places() {
             socket
         })
         .collect();
-    assert_eq!(ask(port, &hello).0, "503");
+    assert!(is_full(port));
     assert_eq!(link.call("ping", Value::Null, WAIT), Ok(Value::Null));
     // Hung up on, without a word from them.
     let first = &mut silent[0];
     first.set_read_timeout(Some(WAIT)).expect("timeout");
     assert_eq!(first.read(&mut [0]).expect("the end"), 0);
-    eventually("a place is free", || ask(port, &hello).0 == "101");
+    eventually("a place is free", || !is_full(port));
 }
 
 #[test]
