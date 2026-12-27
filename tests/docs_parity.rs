@@ -737,36 +737,195 @@ fn cli_md_usage_of_the_machine_commands_matches_help() {
     }
 }
 
+/// Each flag of a `usage` line, with a value of each kind that the line says it takes.
+fn flags_of(usage: &str) -> Vec<Vec<String>> {
+    let words: Vec<&str> = usage.split_whitespace().collect();
+    let mut flags = Vec::new();
+    for (at, word) in words.iter().enumerate() {
+        let flag = word.trim_matches(['[', ']']);
+        if !flag.starts_with("--") {
+            continue;
+        }
+        // `[--json]` is closed before what comes next, and `|` begins another flag.
+        let next = words.get(at + 1).filter(|_| !word.ends_with(']'));
+        let value = next.filter(|next| !next.starts_with(['[', '|', '-']));
+        match value.map(|value| value.trim_end_matches(']')) {
+            None => flags.push(vec![flag.to_string()]),
+            Some("<digest>") => flags.push(vec![flag.to_string(), "0".repeat(64)]),
+            Some(value) if value.starts_with('<') => {
+                flags.push(vec![flag.to_string(), "1".to_string()]);
+            }
+            Some(kinds) => {
+                let kinds = kinds.split('|');
+                flags.extend(kinds.map(|kind| vec![flag.to_string(), kind.to_string()]));
+            }
+        }
+    }
+    flags
+}
+
+/// The parser itself takes each flag that cli.md gives these commands, with a value where it says
+/// so. `--help` at the end has it read all of them, and do nothing.
+#[test]
+fn cli_md_flags_of_the_machine_commands_are_known_to_the_parser() {
+    let doc = read_doc("cli.md");
+    let is_taken = |verb: &str, flag: &[String]| {
+        let mut args = vec!["tsk".to_string(), verb.to_string()];
+        args.extend_from_slice(flag);
+        args.push("--help".into());
+        tsk_tui::cli::verb_help_requested(&args)
+    };
+    for (verb, at_least) in [
+        ("serve", 10),
+        ("join", 4),
+        ("sync", 5),
+        ("runner", 5),
+        ("approve", 10),
+    ] {
+        let section = section(&doc, &format!("## {verb}"));
+        let block = section.split("```text\n").nth(1).expect("a usage block");
+        let block = block.split("\n```").next().expect("its end");
+        let flags: Vec<_> = block.lines().flat_map(flags_of).collect();
+        let names: std::collections::BTreeSet<_> = flags.iter().map(|flag| &flag[0]).collect();
+        assert!(names.len() >= at_least, "tsk {verb}: only {names:?}");
+        for flag in &flags {
+            assert!(is_taken(verb, flag), "tsk {verb} does not take {flag:?}");
+        }
+        assert!(!is_taken(verb, &["--no-such-flag".to_string()]), "{verb}");
+    }
+}
+
 /// What stands between single backticks in `text`, outside its code blocks.
 fn backticked(text: &str) -> impl Iterator<Item = &str> {
     let prose = text.split("```").step_by(2);
     prose.flat_map(|part| part.split('`').skip(1).step_by(2))
 }
 
-/// The shipped Rust source: no test file, and of each other file what is before its tests.
+/// Whether `line` says that what comes after it is built for tests alone.
+fn is_for_tests(line: &str) -> bool {
+    let line = line.trim();
+    line == "#[cfg(test)]"
+        || line.starts_with("#[cfg(all(test,")
+        || line == r#"#[cfg(any(test, feature = "test-support"))]"#
+}
+
+/// `text` without each item that is built for tests alone, and the names of the modules among
+/// those that are in files of their own. rustfmt puts the end of an item at the indent of its start.
+fn without_tests(text: &str) -> (String, Vec<String>) {
+    let (mut shipped, mut modules) = (String::new(), Vec::new());
+    let mut lines = text.lines();
+    while let Some(line) = lines.next() {
+        if !is_for_tests(line) {
+            shipped.push_str(line);
+            shipped.push('\n');
+            continue;
+        }
+        let indent = line.len() - line.trim_start().len();
+        let mut has_body = false;
+        for line in lines.by_ref() {
+            let item = line.trim();
+            let is_at_start = line.len() - line.trim_start().len() == indent;
+            if item.is_empty() || !is_at_start || item.starts_with("//") || item.starts_with("#[") {
+                continue;
+            }
+            let module = item.split_once("mod ").map(|(_, name)| name);
+            modules.extend(
+                module
+                    .and_then(|name| name.strip_suffix(';'))
+                    .map(str::to_string),
+            );
+            // Within a body only its brace counts: a raw string there may begin at the margin.
+            if item.ends_with([';', ',', '}']) && (!has_body || item.starts_with('}')) {
+                break;
+            }
+            has_body |= item.ends_with('{');
+        }
+    }
+    (shipped, modules)
+}
+
+/// The Rust source that ships, without anything that is built for tests alone.
 fn shipped_source() -> String {
-    fn read(dir: &Path, into: &mut String) {
+    fn rust_files(dir: &Path, into: &mut Vec<PathBuf>) {
         let entries = std::fs::read_dir(dir).unwrap_or_else(|error| panic!("{dir:?}: {error}"));
         for path in entries.map(|entry| entry.expect("entry").path()) {
-            let name = path.file_name().and_then(|name| name.to_str());
-            let name = name.expect("a name");
             if path.is_dir() {
-                if name != "tests" {
-                    read(&path, into);
-                }
-            } else if name.ends_with(".rs") && !name.ends_with("tests.rs") {
-                let text = std::fs::read_to_string(&path).expect("read");
-                into.push_str(text.split("\nmod tests {").next().expect("a part"));
+                rust_files(&path, into);
+            } else if path.extension().is_some_and(|extension| extension == "rs") {
+                into.push(path);
             }
         }
     }
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let mut source = String::new();
-    read(&root.join("src"), &mut source);
+    let mut files = Vec::new();
+    rust_files(&root.join("src"), &mut files);
     for entry in std::fs::read_dir(root.join("crates")).expect("crates") {
-        read(&entry.expect("entry").path().join("src"), &mut source);
+        rust_files(&entry.expect("entry").path().join("src"), &mut files);
     }
+    let (mut shipped, mut for_tests) = (Vec::new(), Vec::new());
+    for file in files {
+        let text = std::fs::read_to_string(&file).expect("read");
+        let (text, modules) = without_tests(&text);
+        // `a/b.rs` and `a/b/mod.rs` are both the module `a/b`, and what they declare is below it.
+        let module = match file.file_stem().and_then(|stem| stem.to_str()) {
+            Some("mod" | "lib" | "main") => file.parent().expect("a directory").to_path_buf(),
+            _ => file.with_extension(""),
+        };
+        for_tests.extend(modules.iter().map(|name| module.join(name)));
+        shipped.push((module, text));
+    }
+    shipped.retain(|(module, _)| !for_tests.iter().any(|test| module.starts_with(test)));
+    let source: String = shipped.into_iter().map(|(_, text)| text).collect();
+    assert!(
+        !source.contains("#[test]"),
+        "a test is taken for code that ships"
+    );
     source
+}
+
+/// A literal that only a test has never stands in for one that ships.
+#[test]
+fn shipped_source_has_nothing_that_is_built_for_tests_alone() {
+    let (shipped, modules) = without_tests(
+        r#"
+const SHIPS: &str = "ships";
+#[cfg(test)]
+#[path = "elsewhere.rs"]
+mod testing;
+#[cfg(test)]
+mod named_tests {
+    const TEXT: &str = r"
+at the margin,
+";
+    const CODE: &str = "in-a-module";
+}
+impl Thing {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn probe(
+        &self,
+    ) -> &str {
+        "in-a-function"
+    }
+
+    fn also(&self) -> &str {
+        "ships too"
+    }
+}
+#[cfg(all(test, unix))]
+mod unix {
+    const CODE: &str = "on-unix";
+}
+#[cfg(any(windows, test))]
+const EITHER: &str = "either";
+"#,
+    );
+    assert_eq!(modules, ["testing"]);
+    for ships in ["\"ships\"", "\"ships too\"", "\"either\""] {
+        assert!(shipped.contains(ships), "{ships}: {shipped}");
+    }
+    for test in ["in-a-module", "in-a-function", "on-unix"] {
+        assert!(!shipped.contains(test), "{test}: {shipped}");
+    }
 }
 
 /// Scripts branch on refusal codes, so each one that cli.md lists for the commands about other
@@ -777,6 +936,7 @@ fn cli_md_codes_about_other_machines_exist_in_the_source() {
     let source = shipped_source();
     for (heading, at_least) in [
         ("## approve", 10),
+        ("### Title", 3),
         ("### On this machine", 5),
         ("## serve", 11),
         ("## join", 15),

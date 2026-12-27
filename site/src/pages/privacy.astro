@@ -140,8 +140,10 @@ const jsonLd = {
   </p>
   <p>
     A machine that <a href="/docs/dispatch/#on-another-machine">runs agents for your board</a> keeps
-    the text of every task and message you approved for it, in <code>runner-approvals.jsonl</code>.
-    That record never expires. It stays when the task is deleted and purged from the board.
+    the text of every task and message whose approval it used, in
+    <code>runner-approvals.jsonl</code>. That record never expires. It stays when the task is deleted
+    and purged from the board. An approval that never reached the machine, or was declined at its
+    prompt, is not in it.
   </p>
 
   <h3 id="backups">Backups</h3>
