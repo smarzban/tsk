@@ -29,6 +29,11 @@ const BEAT: Duration = Duration::from_millis(300);
 const ACCEPTED: &str =
     "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: tsk-link\r\n\r\n";
 
+/// Both parts of getting to `url`, each with `timeout`.
+fn dial(url: &LinkUrl, tls: &Tls, timeout: Duration) -> Result<Streams, DialError> {
+    reach(url, timeout)?.upgrade(tls, timeout)
+}
+
 fn hello(machine: &str) -> Hello {
     Hello::new(EnvId::parse(machine).expect("id"), &["echo"])
 }

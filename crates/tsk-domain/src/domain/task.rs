@@ -17,8 +17,8 @@ use super::project::ProjectIntent;
 use super::{
     block_text, current_actor, Artifact, ArtifactError, Block, BlockDraft, BlockField, BlockKey,
     BlockKind, BlockOn, BlockPatch, CheckState, CleanupOutcome, EditedField, EnvId, EnvRecord,
-    EventDetail, ProjectOrigin, ProjectRecord, ProvenanceOrigin, Reply, RepositoryOrigin,
-    Resolution, ReviewDraft, ReviewPatch, TaskEvent, TaskEventKind, UndoEntry, UNDO_CAP,
+    EventDetail, Handle, ProjectOrigin, ProjectRecord, ProvenanceOrigin, Reply, RepositoryOrigin,
+    Resolution, ReviewDraft, ReviewPatch, TaskEvent, TaskEventKind, TaskName, UndoEntry, UNDO_CAP,
 };
 use crate::scope::{
     is_local_project_path, is_neutral_project_key, neutral_project_key, parse_remote_project_key,
@@ -239,6 +239,10 @@ pub struct Task {
     /// Store-global human task number. Absent until the locked persistence boundary assigns it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub number: Option<u64>,
+    /// What it is called on a device until Home numbers it. Never part of a document: whoever has
+    /// the task makes it of the id.
+    #[serde(skip)]
+    pub handle: Option<Handle>,
     /// Present on notice rows only; such a task has no `number`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notice: Option<Notice>,
@@ -476,6 +480,10 @@ pub enum DomainError {
     AfterLoop { waiting: u64, prerequisite: u64 },
     /// The same between two tasks named by id: `prerequisite` runs after `id`, or is it.
     AfterIdLoop { id: Uuid, prerequisite: Uuid },
+    /// No live task has this id (unknown, deleted, or a notice).
+    AfterIdUnknown(Uuid),
+    /// The prerequisite named by id is already done.
+    AfterIdDone(Uuid),
     /// Another project already carries this title.
     ProjectTitleTaken { title: String, path: String },
     /// A project title holds a control character or a path separator, reads as the desk,
@@ -538,9 +546,17 @@ impl std::fmt::Display for DomainError {
                 waiting,
                 prerequisite,
             } => write!(f, "T{waiting} already runs after T{prerequisite}"),
-            DomainError::AfterIdLoop { id, prerequisite } => {
-                write!(f, "task {prerequisite} already runs after {id}")
+            DomainError::AfterIdLoop { id, prerequisite } if id == prerequisite => {
+                write!(f, "{} cannot run after itself", handle_alone(*id))
             }
+            DomainError::AfterIdLoop { id, prerequisite } => {
+                let (id, prerequisite) = (handle_alone(*id), handle_alone(*prerequisite));
+                write!(f, "{prerequisite} already runs after {id}")
+            }
+            DomainError::AfterIdUnknown(id) => {
+                write!(f, "{} is not on the board", handle_alone(*id))
+            }
+            DomainError::AfterIdDone(id) => write!(f, "{} is already done", handle_alone(*id)),
             DomainError::ProjectTitleTaken { title, path } => {
                 write!(f, "title {title} is used by {path}")
             }
@@ -877,19 +893,33 @@ pub fn normalize_project_title(title: &str) -> Option<String> {
 /// even while its undo entry is still the top of the stack.
 const TRASH_AFTER: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
+/// What `id` is called where nothing is known of other tasks.
+fn handle_alone(id: Uuid) -> Handle {
+    super::local_handle(id, [])
+}
+
 impl Task {
     pub fn is_notice(&self) -> bool {
         self.notice.is_some()
     }
 
     /// The painted public id: `N{n}` for a numbered notice, `T{n}` for a numbered
-    /// task, none until the persistence boundary assigns one.
+    /// task, `L-<hex>` for one that Home has yet to number, none until the persistence
+    /// boundary assigns one.
     pub fn board_identifier(&self) -> Option<String> {
-        match (&self.notice, self.number) {
-            (Some(notice), _) => notice.number.map(|number| format!("N{number}")),
-            (None, Some(number)) => Some(format!("T{number}")),
-            (None, None) => None,
+        match &self.notice {
+            Some(notice) => notice.number.map(|number| format!("N{number}")),
+            None => self.name().map(|name| name.to_string()),
         }
+    }
+
+    /// What people call it. `None` for a notice, and before it was saved anywhere.
+    pub fn name(&self) -> Option<TaskName> {
+        if self.is_notice() {
+            return None;
+        }
+        let number = self.number.map(TaskName::Number);
+        number.or(self.handle.map(TaskName::Local))
     }
 
     /// The `at` of the last `soft_deleted` history event, if any.
@@ -1022,6 +1052,14 @@ pub struct DomainState {
     /// that finds it on disk is looking at this state's own write. Transient.
     #[serde(skip)]
     merge_saved: Option<StoreSignature>,
+    /// The names that tasks were given here before Home numbered them. A task that is in it keeps
+    /// that name, also where a shorter or a longer one would do by now. Transient.
+    #[serde(skip)]
+    handles: Arc<BTreeMap<Handle, Uuid>>,
+    /// This is a copy of a board whose machine is out of reach, which alone gives out numbers: a
+    /// new task gets a handle. Transient.
+    #[serde(skip)]
+    unnumbered: bool,
     /// Whether a saved document held this state: it was read from one, merged with one, or
     /// written as one. Transient.
     #[serde(skip)]
@@ -1073,9 +1111,65 @@ impl DomainState {
             pending_launches: Vec::new(),
             restore_token: None,
             merge_saved: None,
+            handles: Arc::default(),
+            unnumbered: false,
             was_saved: false,
             index: std::sync::OnceLock::new(),
             version: 0,
+        }
+    }
+
+    /// Have the tasks that `handles` names go by those names.
+    pub fn set_handles(&mut self, handles: BTreeMap<Handle, Uuid>) {
+        self.handles = Arc::new(handles);
+        self.name_unnumbered();
+    }
+
+    /// From now on this is a copy that gives out no numbers ([`Task::handle`]).
+    pub fn leave_numbers_to_home(&mut self) {
+        self.unnumbered = true;
+        self.name_unnumbered();
+    }
+
+    /// The task that `handle` names: the one it was given to here, else the only one whose id
+    /// starts that way.
+    pub fn task_by_handle(&self, handle: Handle) -> Option<&Task> {
+        if let Some(id) = self.handles.get(&handle) {
+            return self.get(*id);
+        }
+        let mut tasks = self.tasks.iter().filter(|task| handle.begins(task.id));
+        let found = tasks.next().filter(|_| tasks.next().is_none());
+        found.map(|task| &**task)
+    }
+
+    /// What the task `id` is called as long as it has no number: the name it was given here, else
+    /// as many letters as tell it from every other task and from every name that was given.
+    pub fn handle_of(&self, id: Uuid) -> Handle {
+        let given = self.handles.iter().find(|(_, named)| **named == id);
+        given.map(|(handle, _)| *handle).unwrap_or_else(|| {
+            let tasks = self.tasks.iter().map(|task| task.id);
+            super::local_handle(id, tasks.chain(self.handles.values().copied()))
+        })
+    }
+
+    /// The names of the tasks that got theirs since [`Self::set_handles`].
+    pub fn new_handles(&self) -> Vec<(Handle, Uuid)> {
+        let named = self.tasks.iter().filter(|task| task.number.is_none());
+        let named = named.filter_map(|task| Some((task.handle?, task.id)));
+        named
+            .filter(|(handle, _)| !self.handles.contains_key(handle))
+            .collect()
+    }
+
+    fn name_unnumbered(&mut self) {
+        let unnamed = |task: &&Arc<Task>| task.number.is_none() && !task.is_notice();
+        let unnamed: Vec<Uuid> = self.tasks.iter().filter(unnamed).map(|it| it.id).collect();
+        for id in unnamed {
+            let handle = self.handle_of(id);
+            let position = self.position(id).expect("a task listed just now");
+            if self.tasks[position].handle != Some(handle) {
+                self.task_at_mut(position).handle = Some(handle);
+            }
         }
     }
 
@@ -2066,6 +2160,7 @@ impl DomainState {
         self.tasks_mut().push(Arc::new(Task {
             id,
             number: None,
+            handle: None,
             notice: None,
             revision: Uuid::new_v4(),
             merge_base_revision: None,
@@ -3849,6 +3944,8 @@ impl DomainState {
     pub fn merge_tasks_from_disk(&mut self, other: &DomainState) {
         self.was_saved |= other.was_saved;
         self.board_generation = other.board_generation;
+        self.handles = Arc::clone(&other.handles);
+        self.unnumbered = other.unnumbered;
         let mut positions = self.positions();
         let tasks = self.tasks_mut();
         for incoming in &other.tasks {
@@ -3856,7 +3953,8 @@ impl DomainState {
                 // Settling a prerequisite named by id takes no revision.
                 Some(&position)
                     if tasks[position].revision != incoming.revision
-                        || tasks[position].after_ids != incoming.after_ids =>
+                        || tasks[position].after_ids != incoming.after_ids
+                        || tasks[position].name() != incoming.name() =>
                 {
                     tasks[position] = Arc::clone(incoming);
                 }
@@ -3986,7 +4084,14 @@ impl DomainState {
     /// Assign missing `T` and `N` numbers in deterministic creation order. The store
     /// calls this only under its exclusive lock, immediately before the durable
     /// replacement. Notice rows never receive a `T` number.
+    ///
+    /// A copy of a board that is out of reach gives each new task a handle instead.
     pub fn assign_numbers_for_persistence(&mut self) {
+        if self.unnumbered {
+            self.name_unnumbered();
+            self.settle_after_ids();
+            return;
+        }
         let next_after_existing = self
             .tasks
             .iter()

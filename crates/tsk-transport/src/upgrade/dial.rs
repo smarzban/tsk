@@ -1,8 +1,13 @@
 //! The client's side: from a URL to the two directions of an upgraded stream.
+//!
+//! Getting there ([`reach`], [`race`]) has a short time of its own. Nothing is said on a socket
+//! before [`Reached::upgrade`], which has another: a slow answer is not taken for a Home that is
+//! out of reach.
 
 use std::io::{self, Cursor, Read, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
-use std::sync::mpsc::{channel, sync_channel};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{channel, sync_channel, Receiver};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -20,6 +25,9 @@ const HTTPS_PORT: u16 = 443;
 
 /// How long one address of a name has before the next is tried beside it (RFC 8305).
 const NEXT_ADDRESS: Duration = Duration::from_millis(250);
+
+/// The same for one URL of several.
+const NEXT_URL: Duration = Duration::from_millis(250);
 
 /// Where a board is served: `https://`, a name, and a port when it is not 443.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -114,46 +122,123 @@ impl std::fmt::Display for DialError {
 
 impl std::error::Error for DialError {}
 
-/// Connect to `url` and upgrade, all within `timeout`. Goes straight to the host it names: no
-/// proxy setting is looked at, and no redirect followed.
-pub fn dial(url: &LinkUrl, tls: &Tls, timeout: Duration) -> Result<Streams, DialError> {
+/// A connection to the host of a URL, on which nothing was said yet.
+pub struct Reached {
+    url: LinkUrl,
+    socket: TcpStream,
+}
+
+/// Connect to `url` within `timeout`, finding its addresses included. Goes straight to the host it
+/// names: no proxy setting is looked at.
+pub fn reach(url: &LinkUrl, timeout: Duration) -> Result<Reached, DialError> {
+    reach_until(url, Instant::now() + timeout).map_err(|error| failed(error, timeout))
+}
+
+fn reach_until(url: &LinkUrl, deadline: Instant) -> io::Result<Reached> {
+    let socket = connect(url, deadline)?;
+    Ok(Reached {
+        url: url.clone(),
+        socket,
+    })
+}
+
+/// Connect to every one of `urls` within `timeout`, all of them together. They start in their
+/// order, a moment apart, so one that nobody answers at takes nothing from those after it.
+pub fn race(urls: &[LinkUrl], timeout: Duration) -> Race<Reached> {
+    race_by(urls, timeout, reach_until)
+}
+
+pub(super) fn race_by<T: Send + 'static>(
+    urls: &[LinkUrl],
+    timeout: Duration,
+    connect: fn(&LinkUrl, Instant) -> io::Result<T>,
+) -> Race<T> {
     let deadline = Instant::now() + timeout;
-    let failed = |error: io::Error| match error.kind() {
+    let over = Arc::new(AtomicBool::new(false));
+    let (send, came) = channel();
+    for (at, url) in urls.iter().enumerate() {
+        let (report, over, own) = (send.clone(), Arc::clone(&over), url.clone());
+        let run = move || {
+            thread::sleep(NEXT_URL * at as u32);
+            if !over.load(Ordering::SeqCst) {
+                let reached = connect(&own, deadline).map_err(|error| failed(error, timeout));
+                let _ = report.send((at, reached));
+            }
+        };
+        let thread = thread::Builder::new().name("tsk-link-race".into());
+        if let Err(error) = thread.spawn(run) {
+            let _ = send.send((at, Err(DialError::Unreachable(error.to_string()))));
+        }
+    }
+    Race { came, over }
+}
+
+/// What comes of each URL of a [`race`], by its place, as it becomes known. Whoever drops it has
+/// what they wanted: those that did not start yet never do.
+pub struct Race<T> {
+    came: Receiver<(usize, Result<T, DialError>)>,
+    over: Arc<AtomicBool>,
+}
+
+impl<T> Iterator for Race<T> {
+    type Item = (usize, Result<T, DialError>);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        // Ends once each has reported: none of them waits past the time they have.
+        self.came.recv().ok()
+    }
+}
+
+impl<T> Drop for Race<T> {
+    fn drop(&mut self) {
+        self.over.store(true, Ordering::SeqCst);
+    }
+}
+
+fn failed(error: io::Error, timeout: Duration) -> DialError {
+    match error.kind() {
         io::ErrorKind::TimedOut => DialError::TimedOut(timeout),
         // rustls puts its own reason inside.
         io::ErrorKind::InvalidData => DialError::Tls(error.to_string()),
         _ => DialError::Unreachable(error.to_string()),
-    };
-    let socket = connect(url, deadline).map_err(failed)?;
-    socket.set_nodelay(true).map_err(failed)?;
-    let server = ServerName::DnsName(url.host.clone());
-    let mut session = ClientConnection::new(Arc::clone(&tls.0), server)
-        .map_err(|error| DialError::Tls(error.to_string()))?;
-    let mut until = Until {
-        socket: &socket,
-        deadline,
-    };
-    let mut stream = rustls::Stream::new(&mut session, &mut until);
-    let request = format!(
-        "GET {LINK_PATH} HTTP/1.1\r\nHost: {}\r\nConnection: Upgrade\r\nUpgrade: {LINK_PROTOCOL}\r\n\r\n",
-        url.authority()
-    );
-    let sent = stream.write_all(request.as_bytes());
-    sent.and_then(|()| stream.flush()).map_err(failed)?;
-    let (head, rest) = Head::read(&mut stream).map_err(|error| match error {
-        HeadError::Io(error) => failed(error),
-        HeadError::TooLong | HeadError::Malformed => DialError::NotTsk,
-    })?;
-    match status(&head.start).ok_or(DialError::NotTsk)? {
-        101 if head.upgrades_to(LINK_PROTOCOL) => {}
-        101 => return Err(DialError::NotTsk),
-        status @ 300..=399 => return Err(DialError::Redirected(status)),
-        status => return Err(DialError::Refused(status)),
     }
-    until.lift().map_err(failed)?;
-    let mut streams = split(session.into(), socket);
-    streams.reader = Box::new(Cursor::new(rest).chain(streams.reader));
-    Ok(streams)
+}
+
+impl Reached {
+    /// Prove who is there and upgrade, within `timeout`. No redirect is followed.
+    pub fn upgrade(self, tls: &Tls, timeout: Duration) -> Result<Streams, DialError> {
+        let Self { url, socket } = self;
+        let failed = |error| failed(error, timeout);
+        socket.set_nodelay(true).map_err(failed)?;
+        let server = ServerName::DnsName(url.host.clone());
+        let mut session = ClientConnection::new(Arc::clone(&tls.0), server)
+            .map_err(|error| DialError::Tls(error.to_string()))?;
+        let mut until = Until {
+            socket: &socket,
+            deadline: Instant::now() + timeout,
+        };
+        let mut stream = rustls::Stream::new(&mut session, &mut until);
+        let request = format!(
+            "GET {LINK_PATH} HTTP/1.1\r\nHost: {}\r\nConnection: Upgrade\r\nUpgrade: {LINK_PROTOCOL}\r\n\r\n",
+            url.authority()
+        );
+        let sent = stream.write_all(request.as_bytes());
+        sent.and_then(|()| stream.flush()).map_err(failed)?;
+        let (head, rest) = Head::read(&mut stream).map_err(|error| match error {
+            HeadError::Io(error) => failed(error),
+            HeadError::TooLong | HeadError::Malformed => DialError::NotTsk,
+        })?;
+        match status(&head.start).ok_or(DialError::NotTsk)? {
+            101 if head.upgrades_to(LINK_PROTOCOL) => {}
+            101 => return Err(DialError::NotTsk),
+            status @ 300..=399 => return Err(DialError::Redirected(status)),
+            status => return Err(DialError::Refused(status)),
+        }
+        until.lift().map_err(failed)?;
+        let mut streams = split(session.into(), socket);
+        streams.reader = Box::new(Cursor::new(rest).chain(streams.reader));
+        Ok(streams)
+    }
 }
 
 /// The status of an HTTP/1.1 answer.

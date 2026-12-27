@@ -28,5 +28,6 @@ pub use frame::{MAX_FRAME, MAX_HELLO};
 pub use message::{Hello, ProtocolRange, RpcError, PROTOCOL};
 pub use ssh::{check_destination, check_remote_tsk, ssh_home_command, DEFAULT_REMOTE_TSK};
 pub use upgrade::{
-    dial, Arrival, DialError, LinkUrl, Listener, Slot, Stopper, Tls, HANDSHAKE_TIMEOUT, MAX_PENDING,
+    race, reach, Arrival, DialError, LinkUrl, Listener, Race, Reached, Slot, Stopper, Tls,
+    HANDSHAKE_TIMEOUT, MAX_PENDING,
 };

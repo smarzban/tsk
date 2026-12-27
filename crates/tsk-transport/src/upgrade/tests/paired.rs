@@ -164,3 +164,77 @@ fn a_name_that_leads_nowhere_says_why() {
         io::ErrorKind::NotFound
     );
 }
+
+fn urls(hosts: &[&str]) -> Vec<LinkUrl> {
+    let urls = hosts.iter().map(|host| format!("https://{host}"));
+    urls.map(|url| LinkUrl::parse(&url).expect("url")).collect()
+}
+
+/// Nobody answers there, for as long as there is time.
+fn silence<T>(deadline: Instant) -> io::Result<T> {
+    thread::sleep(deadline.saturating_duration_since(Instant::now()));
+    Err(io::ErrorKind::TimedOut.into())
+}
+
+/// The first way is dead, and the second is tried while it still is.
+#[test]
+fn a_dead_way_takes_no_time_from_the_next() {
+    static OTHER_CAME: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+    let connect = |url: &LinkUrl, deadline| {
+        if url.authority() == "dead.test" {
+            // Never on its own: without the other it would hold everything up for good.
+            OTHER_CAME.wait();
+            return silence(deadline);
+        }
+        OTHER_CAME.get_or_init(|| ());
+        Ok(url.authority())
+    };
+    let ways = urls(&["dead.test", "alive.test"]);
+    let mut race = dial::race_by(&ways, WAIT, connect);
+    assert_eq!(race.next(), Some((1, Ok("alive.test".to_string()))));
+}
+
+/// However many ways there are, all of them together have the time of one.
+#[test]
+fn all_ways_together_are_given_up_after_the_time_of_one() {
+    let limit = Duration::from_millis(1500);
+    let ways = urls(&["a.test", "b.test", "c.test", "d.test"]);
+    let asked = Instant::now();
+    let race = dial::race_by(&ways, limit, |_, deadline| silence::<()>(deadline));
+    let mut came: Vec<_> = race.collect();
+    let took = asked.elapsed();
+    came.sort_by_key(|(at, _)| *at);
+    let gone = |at| (at, Err(DialError::TimedOut(limit)));
+    assert_eq!(came, [gone(0), gone(1), gone(2), gone(3)]);
+    assert!(took >= limit && took < limit * 2, "{took:?}");
+}
+
+/// A way that works is not raced by the ones after it.
+#[test]
+fn a_way_that_is_not_needed_is_never_tried() {
+    static TRIED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let ways = urls(&["alive.test", "spare.test"]);
+    let mut race = dial::race_by(&ways, WAIT, |url, _| {
+        TRIED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(url.authority())
+    });
+    assert_eq!(race.next(), Some((0, Ok("alive.test".to_string()))));
+    drop(race);
+    // Past the moment that the second one would have started at.
+    thread::sleep(Duration::from_millis(600));
+    assert_eq!(TRIED.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
+/// A Home that is there and slow to answer is not one that is out of reach.
+#[test]
+fn an_answer_may_take_longer_than_getting_there() {
+    let slow = secure_front(|mut streams| {
+        Head::read(&mut streams.reader).expect("request");
+        thread::sleep(Duration::from_millis(900));
+        let _ = streams.writer.write_all(ACCEPTED.as_bytes());
+        let _ = io::copy(&mut streams.reader, &mut io::sink());
+    });
+    let reached = reach(&slow.url(), Duration::from_millis(500)).expect("there");
+    let upgraded = reached.upgrade(&Tls::for_tests(), WAIT);
+    assert!(upgraded.is_ok(), "{:?}", upgraded.err());
+}
