@@ -230,7 +230,7 @@ impl RepoProbeCache {
 /// A repository, on the machine it is on.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(in crate::dispatch) struct Repository {
-    /// The linked machine, `None` for this one.
+    /// The joined machine, `None` for this one.
     pub(in crate::dispatch) env: Option<EnvId>,
     pub(in crate::dispatch) path: PathBuf,
 }

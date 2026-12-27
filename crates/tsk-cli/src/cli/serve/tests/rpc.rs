@@ -886,7 +886,7 @@ fn a_task_is_the_workers_by_what_home_wrote_down() {
     // Only that machine has the project.
     let project_only = with(&|state| {
         state
-            .register_checkout("/w/other", &machine, "/src/other")
+            .add_checkout("/w/other", Some(&machine), "/src/other")
             .expect("checkout");
     });
     assert_eq!(project_only, BTreeSet::from([T1, T2]));
@@ -1994,7 +1994,7 @@ fn a_device_is_a_machine_of_the_board_while_it_is_paired() {
     );
 }
 
-/// A name that a linked machine has keeps meaning that one.
+/// A name that another machine has keeps meaning that one.
 #[test]
 fn a_device_takes_no_machines_name() {
     let mut world = World::new();
@@ -2008,51 +2008,6 @@ fn a_device_takes_no_machines_name() {
     let state = world.state();
     assert_eq!(state.find_environment("laptop"), Ok(linked));
     assert_eq!(state.find_environment(short), Ok(machine));
-}
-
-/// `tsk env` is about the machines linked over ssh. It says the same with a device as without.
-#[test]
-fn tsk_env_takes_no_device_for_a_linked_machine() {
-    let mut world = World::new();
-    world.at_home(|state| add(state, "one", TaskScope::Global));
-    let run = |home: &Path, verb: &str| {
-        let home = home.to_string_lossy().into_owned();
-        let args = ["tsk", "env", verb, "--state-dir", &home].map(str::to_string);
-        let context = crate::cli::context::InvocationContext::of(OWNER);
-        let output = crate::cli::run_in(args.to_vec(), &mut io::empty(), false, None, &context);
-        (output.code, output.stdout, output.stderr)
-    };
-    let verbs = ["list", "sync"];
-    let before = verbs.map(|verb| run(&world.home.0, verb));
-    let laptop = world.client("laptop", Role::Editor);
-    let machine = laptop.device.machine();
-    assert!(world.state().environments().contains_key(&machine));
-    assert_eq!(verbs.map(|verb| run(&world.home.0, verb)), before);
-    // Beside one that is linked, which is there.
-    let linked = EnvId::parse("devbox-11111111").expect("id");
-    world.at_home(|state| state.register_environment(&linked, "devbox").expect("name"));
-    let board = crate::cli::env::Board::open(Some(world.home.0.clone())).expect("board");
-    let links: Vec<EnvId> = board.links().into_iter().map(|(id, _)| id).collect();
-    assert_eq!(links, [linked]);
-    // It is ended where it was paired.
-    let document = world.document();
-    for force in [false, true] {
-        let refused = crate::cli::env::link::unlink("laptop", force, Some(world.home.0.clone()));
-        match refused {
-            Err(crate::cli::env::EnvError::Refused { code, message }) => {
-                assert_eq!(code, "paired-device");
-                assert!(message.contains("tsk serve revoke"), "{message}");
-            }
-            other => panic!("{other:?}"),
-        }
-    }
-    assert!(
-        world.document() == document,
-        "it is a machine of the board yet"
-    );
-    for other in ["laptop-11111111", "device-1a2b3c4d", "device-"] {
-        assert!(EnvId::parse(other).map_or(true, |id| !Device::is_machine(&id)));
-    }
 }
 
 /// Wait until `client` is told of a change, and give back what it was told.

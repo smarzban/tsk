@@ -1,4 +1,4 @@
-//! What a board says about the other machines it is linked to. Every surface takes its words from
+//! What a board says about the other machines that joined it. Every surface takes its words from
 //! [`EnvPaint`], and a board of one machine gets none from it.
 
 use std::collections::BTreeSet;
@@ -98,11 +98,6 @@ impl EnvPaint<'_> {
         } else {
             name.to_string()
         }
-    }
-
-    /// [`Self::label`] for `Some`, and `local` for the board's own machine.
-    pub fn label_or_local(&self, env: Option<&EnvId>) -> String {
-        env.map_or_else(|| LOCAL.to_string(), |env| self.label(env))
     }
 
     /// Where a task runs: `local`, `vps offline`, or `gpu or vps` while nothing says which.
@@ -274,11 +269,11 @@ mod tests {
         state.register_environment(&vps, "vps").expect("env");
         state.register_environment(&gpu, "gpu").expect("env");
         for (id, path) in [(&vps, "/srv/app"), (&gpu, "/mnt/app")] {
-            state.register_checkout("/w/app", id, path).expect("path");
+            state.add_checkout("/w/app", Some(id), path).expect("path");
         }
-        let (key, _) = state
-            .register_remote_project(&gpu, "/srv/train", "")
-            .expect("project");
+        let key = state.add_neutral_project("Train").expect("project");
+        let added = state.add_checkout(&key, Some(&gpu), "/srv/train");
+        added.expect("checkout");
         let placement = Placement::of(&state);
         let shared = SharedEnvLinks::default();
         shared.reached(&gpu, false);

@@ -19,7 +19,7 @@ use super::super::launcher::is_own_launcher;
 use super::super::*;
 use super::kit::*;
 
-/// On a board that is linked to no other machine.
+/// On a board that no other machine has joined.
 fn start_route_checked(
     task: &crate::domain::Task,
     actor: &str,

@@ -106,7 +106,6 @@ fn greet(beat: Duration, streams: Streams, handler: Echo) -> Connection {
     let expected = EnvId::parse("board").expect("id");
     let patience = Patience {
         hello: WAIT,
-        given_up: &|| false,
         stall: WAIT,
         beat,
     };

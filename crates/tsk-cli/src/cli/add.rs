@@ -239,7 +239,7 @@ pub fn run(input: FlagAdd, context: &InvocationContext) -> Result<FlagAddResult,
         ),
         None => None,
     };
-    let mut bases = context.base_checks(&state_dir);
+    let mut bases = context.base_checks();
     let store = context.store(Some(state_dir));
     let project = input.project;
     let global = input.global;
@@ -434,7 +434,7 @@ pub fn run_plan(
     } else {
         AgentProfiles::default()
     };
-    let mut bases = context.base_checks(&state_dir);
+    let mut bases = context.base_checks();
     let store = context.store(Some(state_dir));
     if let Some(home) = context.home() {
         let named = valid.iter().filter_map(|item| match &item.project {

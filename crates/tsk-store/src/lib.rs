@@ -8,7 +8,6 @@ pub mod agents;
 pub mod backup;
 pub mod delivery;
 pub mod devices;
-pub mod environments;
 pub mod fsperm;
 #[cfg(test)]
 #[path = "../../../tests/support/git_fixture.rs"]

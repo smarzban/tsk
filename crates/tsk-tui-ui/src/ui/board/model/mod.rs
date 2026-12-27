@@ -205,7 +205,7 @@ pub struct BoardModel {
     pub(super) this_repo: Option<PathBuf>,
     default_branches: DefaultBranchCache,
     pub(in crate::ui::board) linked_branches: LinkedBranches,
-    /// How the machines this board is linked to are doing, shared with the project preview.
+    /// How the machines that joined this board are doing, shared with the project preview.
     pub(super) env_links: SharedEnvLinks,
     /// Set while an intent is applied, and taken right after it.
     pub(in crate::ui::board) launch_answer: Option<LaunchAnswer>,

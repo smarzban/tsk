@@ -46,7 +46,7 @@ pub fn owned_elsewhere(record: &Dispatch, host_kind: HostKind) -> bool {
 /// refusal: tsk is outside any host, or the task is on the desk. Every other launch refusal
 /// (profile, base, git, Herdr failures) still leaves the task unstarted.
 ///
-/// A task sent to a linked machine launches there, wherever tsk runs. Whether that machine can,
+/// A task sent to a joined machine launches there, wherever tsk runs. Whether that machine can,
 /// and which one it is when nothing says so, is for the launch to find out.
 pub fn launch_unavailable(
     state: &DomainState,

@@ -494,7 +494,7 @@ pub enum PickerTabsPaint {
         sort: &'static str,
     },
     /// A filter or View picker: `threads · @assignees`, the desk's `threads · projects ·
-    /// @assignees`, and `environments` last where the board is linked to any.
+    /// @assignees`, and `environments` last where the board has any.
     Filter {
         tabs: &'static [crate::ui::board::FilterTab],
         active: crate::ui::board::FilterTab,

@@ -659,21 +659,8 @@ pub fn connect(
     handler: impl Handler,
     timeout: Duration,
 ) -> Result<Connection, ConnectError> {
-    connect_unless(streams, hello, expected, handler, timeout, &|| false)
-}
-
-/// [`connect`], ending early once `given_up` says that nobody waits for it any more.
-pub fn connect_unless(
-    streams: Streams,
-    hello: &Hello,
-    expected: Option<&EnvId>,
-    handler: impl Handler,
-    timeout: Duration,
-    given_up: &dyn Fn() -> bool,
-) -> Result<Connection, ConnectError> {
     let patience = Patience {
         hello: timeout,
-        given_up,
         stall: WRITE_STALL,
         beat: HEARTBEAT,
     };
@@ -681,24 +668,20 @@ pub fn connect_unless(
 }
 
 /// How long the other side is waited for.
-pub(crate) struct Patience<'a> {
+pub(crate) struct Patience {
     pub(crate) hello: Duration,
-    pub(crate) given_up: &'a dyn Fn() -> bool,
     /// For it to read a chunk.
     pub(crate) stall: Duration,
     /// Between two signs of life, once [`Connection::keep_alive`] asks for them.
     pub(crate) beat: Duration,
 }
 
-/// How often a wait for a hello looks whether it was given up.
-const GIVE_UP_CHECK: Duration = Duration::from_millis(100);
-
 pub(crate) fn connect_with(
     streams: Streams,
     hello: &Hello,
     expected: Option<&EnvId>,
     handler: impl Handler,
-    patience: Patience<'_>,
+    patience: Patience,
 ) -> Result<Connection, ConnectError> {
     let peer = Peer {
         shared: Arc::new(Shared {
@@ -738,7 +721,7 @@ fn greet(
     hello: &Hello,
     expected: Option<&EnvId>,
     handler: impl Handler,
-    patience: &Patience<'_>,
+    patience: &Patience,
 ) -> Result<(Hello, u32), ConnectError> {
     let (heard, hearing) = sync_channel(1);
     let (accept, accepted) = sync_channel::<()>(1);
@@ -764,18 +747,9 @@ fn greet(
     .expect("a hello is serializable");
     // A failed write means the other side is gone. What it said first tells more.
     let _ = peer.enqueue(frame, None, None);
-    let asked = Instant::now();
-    let theirs = loop {
-        let left = patience.hello.saturating_sub(asked.elapsed());
-        match hearing.recv_timeout(left.min(GIVE_UP_CHECK)) {
-            Ok(theirs) => break theirs?,
-            Err(_) if (patience.given_up)() => {
-                return Err(ConnectError::Closed("nobody waits for it any more".into()))
-            }
-            Err(RecvTimeoutError::Timeout) if left > GIVE_UP_CHECK => {}
-            Err(_) => return Err(ConnectError::TimedOut(patience.hello)),
-        }
-    };
+    let theirs = hearing
+        .recv_timeout(patience.hello)
+        .map_err(|_| ConnectError::TimedOut(patience.hello))??;
     let ours = hello.protocol;
     let protocol = ours
         .common(theirs.protocol)

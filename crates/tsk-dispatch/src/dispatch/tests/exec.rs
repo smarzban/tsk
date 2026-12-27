@@ -19,7 +19,6 @@ use crate::dispatch::{
     RootPaneError, StartRoute, SystemDispatchHost,
 };
 use crate::domain::{AgentHost, Dispatch, DomainState, EnvId, ProvenanceOrigin, Task, TaskScope};
-use crate::environments::{set_primary, Primary};
 #[cfg(unix)]
 use crate::transport::CallError;
 use crate::transport::{connect, Handler, Hello, Peer, RefuseAll, RpcError, Streams};
@@ -82,7 +81,6 @@ impl Connector for Machine {
         let (herdr, made) = (self.herdr.clone(), Arc::clone(&self.hosts_made));
         let served = Served(ExecServer::new(
             ServedMachine {
-                endpoint: state.join("relay.sock"),
                 env: env.clone(),
                 hosts: herdr.iter().map(|_| AgentHost::Herdr).collect(),
                 state_dir: state.clone(),
@@ -142,12 +140,22 @@ impl Connector for Away {
     }
 }
 
-/// Make the machine whose state is in `state` the one of `board`, or of none.
+/// Make the machine whose state is in `state` one that joined `board`, or none.
 fn link_to(state: &Path, board: Option<&str>) {
-    let _ = std::fs::remove_file(state.join("primary.json"));
+    let _ = std::fs::remove_file(state.join(crate::devices::HOME_FILE));
     if let Some(board) = board {
-        let primary = Primary::new(id(board), "mac".into(), "box".into());
-        assert_eq!(set_primary(state, &primary).expect("marker"), Ok(None));
+        let home = json!({
+            "version": crate::devices::HomeCredentials::VERSION,
+            "home_id": board,
+            "board_generation": uuid::Uuid::nil(),
+            "device_id": uuid::Uuid::new_v4(),
+            "name": "box",
+            "urls": [],
+            "ssh": null,
+            "token": "ab".repeat(32),
+        });
+        let home = serde_json::from_value(home).expect("credentials");
+        crate::devices::write_home(state, &home).expect("write");
     }
 }
 
@@ -395,7 +403,7 @@ fn a_launch_request_the_board_gave_up_is_refused_when_it_arrives() {
     std::fs::remove_dir_all(root).expect("cleanup");
 }
 
-/// Two linked machines: `slow` says nothing before it is let go, `quick` answers at once.
+/// Two joined machines: `slow` says nothing before it is let go, `quick` answers at once.
 struct Two {
     let_go: Arc<(Mutex<bool>, Condvar)>,
     /// What each was told to hand its agents, in the order it was told.
@@ -460,7 +468,7 @@ impl Connector for Two {
     }
 }
 
-/// Each linked machine has a lane of its own: one that is slow holds up its own replies, which
+/// Each joined machine has a lane of its own: one that is slow holds up its own replies, which
 /// then arrive in order, and none of another's.
 #[test]
 fn replies_to_two_machines_wait_only_for_their_own() {
@@ -755,7 +763,7 @@ mod served {
                 // Saying that it is the right one helps nobody.
                 params["board"] = json!(board);
                 let answer = ask(method, params);
-                assert_eq!(code(&answer), Some("not-linked"), "{method}: {answer:?}");
+                assert_eq!(code(&answer), Some("other-home"), "{method}: {answer:?}");
             }
             let made_since = rig.machine.hosts_made.load(Ordering::SeqCst) - made;
             assert_eq!(

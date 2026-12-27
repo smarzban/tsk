@@ -13,13 +13,12 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::env::{Admission, OperationId};
-use super::project::{CheckoutChange, ProjectIntent};
+use super::project::ProjectIntent;
 use super::{
     block_text, current_actor, Artifact, ArtifactError, Block, BlockDraft, BlockField, BlockKey,
-    BlockKind, BlockOn, BlockPatch, CheckState, Checkout, CleanupOutcome, EditedField, EnvId,
-    EnvRecord, EventDetail, ProjectOrigin, ProjectRecord, ProvenanceOrigin, Reply,
-    RepositoryOrigin, Resolution, ReviewDraft, ReviewPatch, TaskEvent, TaskEventKind, UndoEntry,
-    UNDO_CAP,
+    BlockKind, BlockOn, BlockPatch, CheckState, CleanupOutcome, EditedField, EnvId, EnvRecord,
+    EventDetail, ProjectOrigin, ProjectRecord, ProvenanceOrigin, Reply, RepositoryOrigin,
+    Resolution, ReviewDraft, ReviewPatch, TaskEvent, TaskEventKind, UndoEntry, UNDO_CAP,
 };
 use crate::scope::{
     is_local_project_path, is_neutral_project_key, neutral_project_key, parse_remote_project_key,
@@ -648,13 +647,6 @@ fn close_record(task: &mut Task, at: SystemTime, by: &str) {
         }
         task.past_blocks.push(block);
     }
-}
-
-/// What an agent said as it handed a task back.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum HandBack {
-    Blocked(BlockDraft),
-    Review(ReviewDraft),
 }
 
 /// The number of the next review round: one past the last closed round.
@@ -1584,15 +1576,8 @@ impl DomainState {
     }
 
     /// The environment `task` is on now: where its dispatch is until that is cleaned up, else
-    /// where it is sent ([`Self::env_of`]). `None` is the board's own machine.
-    pub fn effective_env(&self, task: &Task) -> Option<EnvId> {
-        match &task.dispatch {
-            Some(run) if !run.cleaned => run.env.clone(),
-            _ => self.env_of(task),
-        }
-    }
-
-    /// [`Self::effective_env`], or the machines to choose from when nothing says which one.
+    /// where it is sent ([`Self::env_of`]), or the machines to choose from when nothing says
+    /// which one.
     pub fn resolve_target_env(&self, task: &Task) -> TargetEnv {
         match &task.dispatch {
             Some(run) if !run.cleaned => run.env.clone().into(),
@@ -1664,40 +1649,6 @@ impl DomainState {
         }
     }
 
-    /// Whether `id` is registered or still referenced by any task, dispatch, artifact, or project
-    /// on the board (including an unlinked machine whose tasks stay behind).
-    pub fn references_environment(&self, id: &EnvId) -> bool {
-        if self.environments.contains_key(id) {
-            return true;
-        }
-        let remote_key =
-            |path: &str| parse_remote_project_key(path).is_some_and(|(owner, _)| owner == *id);
-        self.projects.iter().any(|(key, record)| {
-            remote_key(key)
-                || record.default_env.as_ref() == Some(id)
-                || record.checkouts.contains_key(id)
-        }) || self.tasks.iter().any(|task| {
-            task.env.as_ref() == Some(id)
-                || task
-                    .dispatch
-                    .as_ref()
-                    .is_some_and(|run| run.env.as_ref() == Some(id))
-                || task
-                    .artifacts
-                    .iter()
-                    .any(|artifact| artifact.env.as_ref() == Some(id))
-                || matches!(&task.scope, TaskScope::Project { path } if remote_key(path))
-        }) || self.undo_stack.iter().any(|entry| {
-            entry.leaf_entries().into_iter().any(|leaf| match leaf {
-                UndoEntry::SetEnv { previous, .. } => previous.as_ref() == Some(id),
-                UndoEntry::Artifacts { previous, .. } => previous
-                    .iter()
-                    .any(|artifact| artifact.env.as_ref() == Some(id)),
-                _ => false,
-            })
-        })
-    }
-
     /// The registered environment `word` names: by its name, in any case, or by its id.
     pub fn find_environment(&self, word: &str) -> Result<EnvId, EnvironmentWordError> {
         let mut matches: BTreeSet<EnvId> = self
@@ -1716,15 +1667,6 @@ impl DomainState {
             1 => Ok(matches.into_iter().next().expect("one match")),
             _ => Err(EnvironmentWordError::Ambiguous),
         }
-    }
-
-    /// Tasks whose dispatch was not cleaned up yet, deleted ones too: each has a worktree, and
-    /// maybe a running agent, on the machine its record names.
-    pub fn uncleaned_dispatches(&self) -> impl Iterator<Item = &Task> {
-        self.tasks
-            .iter()
-            .map(|task| &**task)
-            .filter(|task| task.dispatch.as_ref().is_some_and(|run| !run.cleaned))
     }
 
     fn name_environment(&mut self, id: &EnvId, name: &str) {
@@ -1771,125 +1713,12 @@ impl DomainState {
         }
     }
 
-    /// What `env` needs to work while this board is out of reach: the live tasks that run there
-    /// or have a worktree there, every task those wait on, and their projects. Nothing else of
-    /// the board is in it, and it has nothing to undo.
-    pub fn mirror_for(&self, env: &EnvId) -> DomainState {
-        let live = |task: &Task| !task.soft_deleted && !task.is_notice();
-        let there = |task: &Task| matches!(self.resolve_target_env(task), TargetEnv::Remote(on) if &on == env);
-        let mut wanted: Vec<&Task> = self
-            .tasks
-            .iter()
-            .map(|task| &**task)
-            .filter(|task| live(task) && there(task))
-            .collect();
-        let mut kept: BTreeSet<Uuid> = wanted.iter().map(|task| task.id).collect();
-        while let Some(task) = wanted.pop() {
-            for number in &task.after {
-                let waited_on = self.task_by_number(*number).filter(|task| live(task));
-                wanted.extend(waited_on.filter(|task| kept.insert(task.id)));
-            }
-            for id in &task.after_ids {
-                let waited_on = self.get(*id).filter(|task| live(task));
-                wanted.extend(waited_on.filter(|task| kept.insert(task.id)));
-            }
-        }
-        let mut mirror = self.clone();
-        mirror.tasks_mut().retain(|task| kept.contains(&task.id));
-        let scopes: BTreeSet<String> = mirror
-            .tasks
-            .iter()
-            .filter_map(|task| match &task.scope {
-                TaskScope::Project { path } => Some(path.clone()),
-                TaskScope::Global => None,
-            })
-            .collect();
-        mirror.projects.retain(|key, record| {
-            let keep = record.checkouts.contains_key(env)
-                || record.default_env.as_ref() == Some(env)
-                || scopes.iter().any(|path| paths_equivalent(key, path));
-            if keep {
-                Self::hide_other_checkouts(key, record, env);
-            }
-            keep
-        });
-        mirror.environments.retain(|id, _| id == env);
-        mirror.hidden_assignees.clear();
-        // It gives out no numbers, and what it holds must not move with every task added.
-        let numbers = mirror.tasks.iter().filter_map(|task| task.number);
-        mirror.next_task_number = numbers.max().unwrap_or(0) + 1;
-        mirror.next_notice_number = 1;
-        mirror.undo_stack.clear();
-        mirror.completed.clear();
-        mirror.pending_launches.clear();
-        mirror.clear_merge_bases();
-        mirror
-    }
-
-    /// Leave in `record`, the project `key`'s, where it is on `env`. Of the other machines stays
-    /// only as much as says the same about where its tasks run, and never a path.
-    fn hide_other_checkouts(key: &str, record: &mut ProjectRecord, env: &EnvId) {
-        let was = Self::project_target(key, Some(record));
-        let says_so = |record: &ProjectRecord| {
-            let now = Self::project_target(key, Some(record));
-            now == was
-                || matches!(
-                    (&now, &was),
-                    (TargetEnv::Ambiguous(_), TargetEnv::Ambiguous(_))
-                )
-        };
-        let owner = parse_remote_project_key(key).map(|(owner, _)| owner);
-        let others: Vec<EnvId> = record
-            .checkouts
-            .keys()
-            .filter(|on| *on != env && Some(*on) != owner.as_ref())
-            .cloned()
-            .collect();
-        record.checkouts.retain(|on, _| on == env);
-        let here = !record.local_checkouts.is_empty() && !is_local_project_path(key);
-        record.local_checkouts = here.then(Checkout::default).into_iter().collect();
-        for other in others {
-            if says_so(record) {
-                break;
-            }
-            record.checkouts.insert(other, vec![Checkout::default()]);
-        }
-    }
-
     fn check_environment(&self, env: &EnvId) -> Result<(), DomainError> {
         if self.environments.contains_key(env) {
             Ok(())
         } else {
             Err(DomainError::UnknownEnvironment(env.clone()))
         }
-    }
-
-    /// Record where the project at `project` is checked out on `env`: an absolute path there,
-    /// never looked up here. The project needs no task yet. Its tasks run there from now on, in
-    /// place of the checkout they used on `env`; [`Self::add_checkout`] keeps both. `Ok(false)`
-    /// when they do already.
-    pub fn register_checkout(
-        &mut self,
-        project: &str,
-        env: &EnvId,
-        path: &str,
-    ) -> Result<bool, DomainError> {
-        let (key, known) = self.check_checkout(project, Some(env), path)?;
-        let first = self
-            .projects
-            .get(&key)
-            .and_then(|record| record.checkouts.get(env)?.first())
-            .map(|first| first.path.clone());
-        if known && first.as_deref() == Some(path) {
-            return Ok(false);
-        }
-        let change = CheckoutChange::Set {
-            env: env.clone(),
-            path: path.to_string(),
-            replaces: first,
-        };
-        self.change_checkouts(key, change);
-        Ok(true)
     }
 
     /// Record one more directory `project` is checked out in on `env`, `None` being the board's
@@ -1903,7 +1732,9 @@ impl DomainState {
     ) -> Result<bool, DomainError> {
         let (key, known) = self.check_checkout(project, env, path)?;
         if !known {
-            self.change_checkouts(key, CheckoutChange::Add(env.cloned(), path.to_string()));
+            self.update_project_record(&key, |record| record.add_checkout(env, path));
+            let intent = self.project_intents.entry(key).or_default();
+            intent.checkouts.push((env.cloned(), path.to_string()));
         }
         Ok(!known)
     }
@@ -1941,12 +1772,6 @@ impl DomainState {
             }),
             there => Ok((key, there.is_some())),
         }
-    }
-
-    fn change_checkouts(&mut self, key: String, change: CheckoutChange) {
-        self.update_project_record(&key, |record| change.apply(record));
-        let intent = self.project_intents.entry(key).or_default();
-        intent.checkouts.push(change);
     }
 
     /// How the board spells the project `project`, when it has a record or a task of it.
@@ -2031,45 +1856,10 @@ impl DomainState {
             .collect()
     }
 
-    /// Add the project at `path` on `env` that is on no other machine this board knows, so its
-    /// tasks run there, under `title`. Returns its key, and false when it was already added
-    /// under that title.
-    pub fn register_remote_project(
-        &mut self,
-        env: &EnvId,
-        path: &str,
-        title: &str,
-    ) -> Result<(String, bool), DomainError> {
-        self.check_environment(env)?;
-        let key = remote_project_key(env, path).ok_or(DomainError::InvalidCheckout)?;
-        let title = normalize_project_title(title);
-        if let Some(there) = self.project_at(env, path) {
-            return if there == key && self.project_title(&key) == title.as_deref() {
-                Ok((key, false))
-            } else {
-                Err(DomainError::CheckoutTaken {
-                    path: path.to_string(),
-                    project: self.project_name(&there),
-                })
-            };
-        }
-        if let Some(title) = &title {
-            self.check_project_title(title, None)?;
-        }
-        self.settle_remote_project(&key, env, title);
-        Ok((key, true))
-    }
-
-    /// Make the project under the remote `key` run on `env`, titled `title` when it has one.
-    pub(crate) fn settle_remote_project(&mut self, key: &str, env: &EnvId, title: Option<String>) {
+    /// What a store may say of a project: its tasks run on `env`.
+    #[cfg(test)]
+    pub(crate) fn run_project_on(&mut self, key: &str, env: &EnvId) {
         self.update_project_record(key, |record| record.default_env = Some(env.clone()));
-        self.project_intents
-            .entry(key.to_string())
-            .or_default()
-            .default_env = Some(env.clone());
-        if title.is_some() {
-            self.write_project_title(key, title);
-        }
     }
 
     /// Where tasks of the project of `scope` run on `env`, `None` being the board's own machine:
@@ -2216,30 +2006,9 @@ impl DomainState {
             .collect()
     }
 
-    pub(super) fn put_project_change(&mut self, key: &str, change: super::ProjectChange) {
-        if let Some(archived) = change.archived {
-            self.update_project_record(key, |record| record.archived = archived);
-            let intent = self.project_intents.entry(key.to_string()).or_default();
-            intent.archived = Some(archived);
-        }
-        if let Some(title) = change.title {
-            self.write_project_title(key, normalize_project_title(&title));
-        }
-    }
-
     /// This process's unsaved hides (true) and shows of assignee names.
     pub(super) fn hidden_changes(&self) -> &BTreeMap<String, bool> {
         &self.hidden_intents
-    }
-
-    pub(super) fn put_hidden_change(&mut self, name: String, hidden: bool) {
-        if hidden {
-            self.hidden_assignees.insert(name.clone());
-        } else {
-            self.hidden_assignees.remove(&name);
-        }
-        self.hidden_intents.insert(name, hidden);
-        self.note_change();
     }
 
     /// `task` in place of the one with its id, or as a new one.
@@ -2560,42 +2329,6 @@ impl DomainState {
         task.block = Some(Block::open_review(draft, by, at, next_round(task)));
         record_event(task, kind, at, Some(by), detail);
         Ok(opened_record_undo(task, from, &artifacts, by, at))
-    }
-
-    /// Keep what an agent handed back for a task a person moved on meanwhile: the record goes
-    /// to the paper trail closed, and the status and any open record stay the person's. No undo
-    /// entry, like the hand-back it stands for.
-    pub fn record_overtaken(
-        &mut self,
-        id: Uuid,
-        handed_back: HandBack,
-        by: &str,
-    ) -> Result<(), DomainError> {
-        let artifacts = match &handed_back {
-            HandBack::Blocked(draft) => draft.artifacts.clone(),
-            HandBack::Review(draft) => draft.artifacts.clone(),
-        };
-        if !artifacts.is_empty() {
-            self.check_takes_artifacts(id)?;
-        }
-        let at = SystemTime::now();
-        let task = self.task_mut(id)?;
-        let open_round = u32::from(task.block.as_ref().is_some_and(Block::is_review));
-        let (mut record, kind) = match handed_back {
-            HandBack::Blocked(draft) => (Block::open(draft, by, at), TaskEventKind::BlockEdited),
-            HandBack::Review(draft) => (
-                Block::open_review(draft, by, at, next_round(task) + open_round),
-                TaskEventKind::ReviewEdited,
-            ),
-        };
-        record.closed_at = Some(at);
-        record.closed_by = Some(by.to_string());
-        let round = record.round;
-        task.past_blocks.push(record);
-        record_event(task, kind, at, Some(by), None);
-        let events = attach(task, &artifacts, round, by, at);
-        task.history.extend(events);
-        Ok(())
     }
 
     /// Put an ordered set up for review with one draft as one atomic, undoable action. Tasks
@@ -5056,14 +4789,7 @@ mod tests {
         );
         let target = |state: &DomainState, id| {
             let task = state.get(id).expect("task");
-            let target = state.resolve_target_env(task);
-            // Whatever launches goes by the same rule.
-            match &target {
-                TargetEnv::Local => assert_eq!(state.effective_env(task), None),
-                TargetEnv::Remote(env) => assert_eq!(state.effective_env(task).as_ref(), Some(env)),
-                TargetEnv::Ambiguous(_) => {}
-            }
-            target
+            state.resolve_target_env(task)
         };
         let remote = |env: &EnvId| TargetEnv::Remote(env.clone());
         assert_eq!(target(&state, desk), TargetEnv::Local);
@@ -5072,7 +4798,7 @@ mod tests {
 
         // A second checkout makes a remote-only project ask. One that is here too stays here.
         for (project, path) in [("/w/app", "/c/here"), (key.as_str(), "/c/app")] {
-            state.register_checkout(project, &win, path).expect("path");
+            state.add_checkout(project, Some(&win), path).expect("path");
         }
         assert_eq!(target(&state, here), TargetEnv::Local);
         let both = TargetEnv::Ambiguous(vec![linux.clone(), win.clone()]);
@@ -5080,7 +4806,7 @@ mod tests {
 
         // The project's default answers, the task's own choice wins over it, and an agent that
         // is still out there over both.
-        state.settle_remote_project(&key, &win, None);
+        state.run_project_on(&key, &win);
         assert_eq!(target(&state, there), remote(&win));
         state.set_task_env(there, Some(linux.clone())).expect("set");
         assert_eq!(target(&state, there), remote(&linux));
@@ -5175,116 +4901,6 @@ mod tests {
             .expect("shadow");
         assert_eq!(shadowed.find_environment("gpu-12345678"), ambiguous);
         assert_eq!(shadowed.find_environment("other-99999999"), Ok(other));
-
-        // An unlinked machine id held only in the undo stack is still treated as referenced.
-        let mut undone = DomainState::new();
-        let old = env("old-12345678");
-        undone.register_environment(&old, "old").expect("old");
-        let task = create_sample(&mut undone);
-        undone.set_task_env(task, Some(old.clone())).expect("set");
-        undone.set_task_env(task, None).expect("clear");
-        undone.unregister_environment(&old);
-        assert!(undone.references_environment(&old));
-    }
-
-    #[test]
-    fn mirror_follows_resolved_target_and_skips_ambiguous_tasks() {
-        let mut state = DomainState::new();
-        let (box_env, gpu) = (env("box-1"), env("gpu-2"));
-        state.register_environment(&box_env, "box").expect("box");
-        state.register_environment(&gpu, "gpu").expect("gpu");
-
-        // Task with an active remote dispatch on `box` after its own `env` was cleared.
-        let dispatched = state
-            .create(
-                "running on box",
-                None,
-                TaskScope::Project {
-                    path: "/w/app".into(),
-                },
-                ProvenanceOrigin::Manual,
-                None,
-            )
-            .expect("task");
-        state
-            .record_dispatch(
-                dispatched,
-                Dispatch {
-                    argv: vec!["claude".into()],
-                    worktree: "/wt".into(),
-                    branch: "tsk/t1".into(),
-                    base: None,
-                    base_ref: None,
-                    base_commit: None,
-                    base_remote: None,
-                    host: AgentHost::Herdr,
-                    session: "w1".into(),
-                    at: SystemTime::now(),
-                    cleaned: false,
-                    env: Some(box_env.clone()),
-                    operation_id: None,
-                },
-            )
-            .expect("dispatch");
-
-        // Ambiguous remote project present on both `gpu` and `box` without a default.
-        let key = "tsk-env://gpu-2/mnt/train";
-        state
-            .register_checkout(key, &box_env, "/srv/train")
-            .expect("checkout");
-        let ambiguous = state
-            .create(
-                "ambiguous train",
-                None,
-                TaskScope::Project { path: key.into() },
-                ProvenanceOrigin::Manual,
-                None,
-            )
-            .expect("task");
-        state.assign_numbers_for_persistence();
-
-        let box_mirror = state.mirror_for(&box_env);
-        assert!(box_mirror.get(dispatched).is_some());
-        assert!(box_mirror.get(ambiguous).is_none());
-
-        let gpu_mirror = state.mirror_for(&gpu);
-        assert!(gpu_mirror.get(dispatched).is_none());
-        assert!(gpu_mirror.get(ambiguous).is_none());
-
-        // An ambiguous prerequisite owned by `box` (with a second checkout on `gpu`) stays
-        // ambiguous in `box`'s mirror when retained via `after`, without leaking `gpu`'s path.
-        let box_owned_key = "tsk-env://box-1/mnt/shared";
-        state
-            .register_checkout(box_owned_key, &gpu, "/gpu/secret/shared")
-            .expect("gpu checkout");
-        let prereq = state
-            .create(
-                "ambiguous prereq",
-                None,
-                TaskScope::Project {
-                    path: box_owned_key.into(),
-                },
-                ProvenanceOrigin::Manual,
-                None,
-            )
-            .expect("prereq");
-        state.assign_numbers_for_persistence();
-        let prereq_num = state.get(prereq).expect("prereq").number.expect("num");
-        state
-            .set_after_on_create(dispatched, &[prereq_num])
-            .expect("after");
-
-        let box_mirror = state.mirror_for(&box_env);
-        let kept_prereq = box_mirror.get(prereq).expect("prerequisite retained");
-        assert_eq!(
-            box_mirror.resolve_target_env(kept_prereq),
-            TargetEnv::Ambiguous(vec![box_env.clone(), gpu.clone()])
-        );
-        assert_eq!(
-            box_mirror.projects()[box_owned_key].checkouts.get(&gpu),
-            Some(&vec![Checkout::at("")]),
-            "foreign checkout path is redacted"
-        );
     }
 
     #[test]
@@ -5310,7 +4926,7 @@ mod tests {
             panic!("a project task");
         };
         assert_eq!(
-            state.register_checkout(&shared_path, &linux, "/srv/a"),
+            state.add_checkout(&shared_path, Some(&linux), "/srv/a"),
             Err(DomainError::UnknownEnvironment(linux.clone()))
         );
         for id in [&linux, &win] {
@@ -5318,17 +4934,17 @@ mod tests {
         }
         for path in ["", "srv/a", "~/a", "/srv/a\nb"] {
             assert_eq!(
-                state.register_checkout(&shared_path, &linux, path),
+                state.add_checkout(&shared_path, Some(&linux), path),
                 Err(DomainError::InvalidCheckout),
                 "{path:?}"
             );
         }
         assert_eq!(
-            state.register_checkout(&shared_path, &linux, "/srv/a"),
+            state.add_checkout(&shared_path, Some(&linux), "/srv/a"),
             Ok(true)
         );
         assert_eq!(
-            state.register_checkout(&shared_path, &linux, "/srv/a"),
+            state.add_checkout(&shared_path, Some(&linux), "/srv/a"),
             Ok(false)
         );
         let before = crate::scope::disk_lookups();
@@ -5356,7 +4972,7 @@ mod tests {
     }
 
     #[test]
-    fn a_machine_can_have_several_checkouts_and_one_of_them_runs_the_tasks() {
+    fn a_machine_can_have_several_checkouts_and_the_first_runs_the_tasks() {
         let mut state = two_projects();
         let (linux, win) = (env("linux"), env("win"));
         for id in [&linux, &win] {
@@ -5378,13 +4994,7 @@ mod tests {
             Ok(false)
         );
         assert_eq!(there(&state), ["/srv/a", "/srv/b"]);
-
-        // Saying where its tasks run picks a known one, or replaces the one they ran in.
-        assert_eq!(state.register_checkout(first, &linux, "/srv/b"), Ok(true));
-        assert_eq!(state.register_checkout(first, &linux, "/srv/b"), Ok(false));
-        assert_eq!(there(&state), ["/srv/b", "/srv/a"]);
-        assert_eq!(state.register_checkout(first, &linux, "/srv/c"), Ok(true));
-        assert_eq!(there(&state), ["/srv/c", "/srv/a"]);
+        assert_eq!(state.checkout_for(&scopes[0], Some(&linux)), Some("/srv/a"));
 
         // Any of them is taken, on that machine alone.
         let taken = |path: &str| DomainError::CheckoutTaken {
@@ -5460,24 +5070,11 @@ mod tests {
         assert_eq!(state.checkout_for(&scope, None), None);
         assert_eq!(crate::scope::disk_lookups(), before, "no key asks the disk");
 
-        // A copy for one machine says as much, without the other's path.
-        state.set_task_env(id, Some(linux.clone())).expect("set");
-        let mut mirror = state.mirror_for(&linux);
-        mirror.task_mut(id).expect("task").env = None;
-        assert_eq!(at(&mirror), both);
-        assert_eq!(mirror.checkouts_for(&scope, Some(&win)), [""; 0]);
-        state.set_task_env(id, None).expect("clear");
-
         state
             .add_checkout(&key, None, "/nowhere/app")
             .expect("path");
         assert_eq!(at(&state), TargetEnv::Local);
         assert_eq!(state.checkout_for(&scope, None), Some("/nowhere/app"));
-        state.set_task_env(id, Some(linux.clone())).expect("set");
-        let mut mirror = state.mirror_for(&linux);
-        mirror.task_mut(id).expect("task").env = None;
-        assert_eq!(at(&mirror), TargetEnv::Local, "on the board's own machine");
-        assert_eq!(mirror.checkout_for(&scope, None), None);
     }
 
     #[test]
@@ -5576,164 +5173,30 @@ mod tests {
     }
 
     #[test]
-    fn a_mirror_holds_the_environments_tasks_what_they_wait_on_and_nothing_else() {
-        let mut state = DomainState::new();
-        let (linux, win) = (env("linux"), env("win"));
-        state.register_environment(&linux, "devbox").expect("env");
-        state.register_environment(&win, "pc").expect("env");
-        let mut add = |title: &str, scope: TaskScope| {
-            let id = state
-                .create(title, None, scope, ProvenanceOrigin::Manual, None)
-                .expect("create");
-            state.assign_numbers_for_persistence();
-            (id, state.get(id).expect("task").number.expect("number"))
-        };
-        let project = |path: &str| TaskScope::Project { path: path.into() };
-        let (deep, deep_number) = add("deep", project("/mac/secret"));
-        let (near, near_number) = add("near", TaskScope::Global);
-        let (work, _) = add("work", project("/mac/app"));
-        let (gone, _) = add("gone", TaskScope::Global);
-        add("private", project("/mac/private"));
-        state.set_after(near, &[deep_number]).expect("after");
-        state.set_after(work, &[near_number]).expect("after");
-        for id in [work, gone] {
-            state.set_task_env(id, Some(linux.clone())).expect("env");
-        }
-        state.soft_delete(gone).expect("delete");
-        for (on, path) in [(&linux, "/srv/app"), (&win, "/pc/app")] {
-            state
-                .register_checkout("/mac/app", on, path)
-                .expect("checkout");
-        }
-        state
-            .set_project_title("/mac/private", "Private")
-            .expect("title");
-        state.hide_assignee("dana");
-
-        let mirror = state.mirror_for(&linux);
-        let mut ids: Vec<Uuid> = mirror.tasks().iter().map(|task| task.id).collect();
-        let mut expected = vec![deep, near, work];
-        ids.sort();
-        expected.sort();
-        assert_eq!(ids, expected);
-        assert_eq!(mirror.environments().keys().collect::<Vec<_>>(), [&linux]);
-        assert_eq!(
-            mirror.projects().keys().collect::<Vec<_>>(),
-            ["/mac/app"],
-            "no other project, by name or by checkout"
-        );
-        assert_eq!(
-            mirror.projects()["/mac/app"].checkouts,
-            BTreeMap::from([(linux.clone(), vec![Checkout::at("/srv/app")])])
-        );
-        assert!(mirror.hidden_assignees().is_empty());
-        assert_eq!(mirror.undo_len(), 0);
-
-        // The same for one that is only named by id, and what that waits on.
-        state.set_after(work, &[]).expect("after");
-        assert_eq!(state.mirror_for(&linux).tasks().len(), 1);
-        state.task_mut(work).expect("task").after_ids = vec![near];
-        let mirror = state.mirror_for(&linux);
-        let mut ids: Vec<Uuid> = mirror.tasks().iter().map(|task| task.id).collect();
-        ids.sort();
-        assert_eq!(ids, expected);
-        assert_eq!(mirror.get(work).expect("work").after_ids, [near]);
-    }
-
-    #[test]
-    fn a_hand_back_a_person_overtook_is_kept_closed_and_changes_nothing_else() {
-        let mut state = DomainState::new();
-        let id = create_sample(&mut state);
-        state.set_status(id, HumanStatus::Done).expect("done");
-        let undo = state.undo_len();
-        let done = ReviewDraft::from_input(Some("built it"), &[], None, BlockOn::default());
-        let done = done.expect("draft");
-        state
-            .record_overtaken(id, HandBack::Review(done), "claude")
-            .expect("keep");
-        let why = BlockDraft::from_input(Some("which db?"), None, &[], BlockOn::default());
-        let why = why.expect("draft");
-        state
-            .record_overtaken(id, HandBack::Blocked(why), "claude")
-            .expect("keep");
-        let task = state.get(id).expect("task");
-        assert_eq!(task.status, HumanStatus::Done);
-        assert_eq!(task.block, None);
-        assert_eq!(state.undo_len(), undo);
-        let [review, block] = task.past_blocks.as_slice() else {
-            panic!("two records: {:?}", task.past_blocks);
-        };
-        assert_eq!(review.done.as_deref(), Some("built it"));
-        assert_eq!((review.round, review.resolution), (1, None));
-        assert_eq!(block.why.as_deref(), Some("which db?"));
-        assert!(task.past_blocks.iter().all(|record| {
-            record.closed_at.is_some() && record.closed_by.as_deref() == Some("claude")
-        }));
-    }
-
-    #[test]
-    fn a_remote_project_runs_its_tasks_there_and_no_two_projects_share_a_checkout() {
+    fn a_project_of_another_machine_runs_its_tasks_there_and_shares_no_checkout() {
         let mut state = two_projects();
         let linux = env("linux");
+        state.register_environment(&linux, "devbox").expect("env");
         let TaskScope::Project { path: local } = state.tasks()[0].scope.clone() else {
             panic!("a project task");
         };
-        assert_eq!(
-            state.register_remote_project(&linux, "/srv/api", "Api"),
-            Err(DomainError::UnknownEnvironment(linux.clone()))
-        );
-        state.register_environment(&linux, "devbox").expect("env");
-        assert_eq!(
-            state.register_remote_project(&linux, "srv/api", "Api"),
-            Err(DomainError::InvalidCheckout)
-        );
-        let key = "tsk-env://linux/srv/api".to_string();
-        assert_eq!(
-            state.register_remote_project(&linux, "/srv/api/", "Api"),
-            Ok((key.clone(), true))
-        );
-        assert_eq!(state.undo_len(), 0);
-        assert_eq!(
-            state.register_remote_project(&linux, "/srv/api", " Api "),
-            Ok((key.clone(), false))
-        );
-        for refused in [
-            state
-                .register_remote_project(&linux, "/srv/api", "Other")
-                .map(drop),
-            state
-                .register_checkout(&local, &linux, "/srv/api")
-                .map(drop),
-        ] {
-            assert!(matches!(refused, Err(DomainError::CheckoutTaken { .. })));
-        }
-        assert!(matches!(
-            state.register_remote_project(&linux, "/srv/other", "api"),
-            Err(DomainError::ProjectTitleTaken { .. })
-        ));
-
-        let id = state
-            .create(
-                "there",
-                None,
-                TaskScope::Project { path: key.clone() },
-                ProvenanceOrigin::Manual,
-                None,
-            )
-            .expect("create");
+        let key = remote_project_key(&linux, "/srv/api/").expect("key");
+        assert_eq!(key, "tsk-env://linux/srv/api");
+        let scope = TaskScope::Project { path: key.clone() };
+        let origin = ProvenanceOrigin::Manual;
+        let id = state.create("there", None, scope, origin, None);
+        let id = id.expect("create");
         let env_of = |state: &DomainState, id| state.env_of(state.get(id).expect("task"));
         assert_eq!(env_of(&state, id), Some(linux.clone()));
+        let taken = state.add_checkout(&local, Some(&linux), "/srv/api");
+        assert!(matches!(taken, Err(DomainError::CheckoutTaken { .. })));
+
         let local_id = state.tasks()[0].id;
         assert_eq!(env_of(&state, local_id), None);
         state
             .set_env_on_create(local_id, Some(linux.clone()))
             .expect("env");
         assert_eq!(env_of(&state, local_id), Some(linux));
-
-        // Another process's save in between keeps this one's unsaved project.
-        state.merge_tasks_from_disk(&two_projects());
-        assert!(state.projects()[&key].default_env.is_some());
-        assert_eq!(state.project_title(&key), Some("Api"));
     }
 
     fn two_projects() -> DomainState {

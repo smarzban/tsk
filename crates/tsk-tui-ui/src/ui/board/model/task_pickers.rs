@@ -127,7 +127,7 @@ impl BoardModel {
     /// origin was fetched inside the fetch window, a background worker fetches and refreshes
     /// the list in place behind a disabled `refreshing…` row.
     ///
-    /// A linked machine's list is the one it last gave, refreshed the same way.
+    /// A joined machine's list is the one it last gave, refreshed the same way.
     pub(in crate::ui::board) fn open_base_picker(
         &mut self,
         ids: Vec<Uuid>,

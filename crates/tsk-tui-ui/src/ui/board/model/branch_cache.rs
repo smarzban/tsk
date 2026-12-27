@@ -107,7 +107,7 @@ impl DefaultBranchCache {
 pub(in crate::ui::board) enum Repository {
     /// On this machine's disk.
     Here(PathBuf),
-    /// On a linked machine, which lists its branches.
+    /// On a joined machine, which lists its branches.
     There(BaseAt),
 }
 

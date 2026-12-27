@@ -97,24 +97,8 @@ impl ProjectRecord {
             && self.default_env.is_none()
     }
 
-    /// Make `path` the checkout its tasks use on `env`. A known one only moves to the front. A new
-    /// one takes the place of `replaces`, the first one its writer saw: any other that is there by
-    /// now is another writer's.
-    fn set_checkout(&mut self, env: &EnvId, path: &str, replaces: Option<&str>) {
-        let there = self.checkouts.entry(env.clone()).or_default();
-        let at = |wanted: &str| {
-            there
-                .iter()
-                .position(|known| same_place(Some(env), &known.path, wanted))
-        };
-        if let Some(old) = at(path).or_else(|| at(replaces?)) {
-            there.remove(old);
-        }
-        there.insert(0, Checkout::at(path));
-    }
-
     /// Note another checkout on `env`, `None` being the board's own machine.
-    fn add_checkout(&mut self, env: Option<&EnvId>, path: &str) {
+    pub(super) fn add_checkout(&mut self, env: Option<&EnvId>, path: &str) {
         let there = match env {
             Some(env) => self.checkouts.entry(env.clone()).or_default(),
             None => &mut self.local_checkouts,
@@ -160,34 +144,8 @@ pub(super) struct ProjectIntent {
     pub(super) archived: Option<bool>,
     pub(super) title: Option<Option<String>>,
     /// In the order they were made, so two writers registering checkouts both keep theirs.
-    pub(super) checkouts: Vec<CheckoutChange>,
+    pub(super) checkouts: Vec<(Option<EnvId>, String)>,
     pub(super) origin: Option<ProjectOrigin>,
-    pub(super) default_env: Option<EnvId>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum CheckoutChange {
-    /// [`ProjectRecord::set_checkout`].
-    Set {
-        env: EnvId,
-        path: String,
-        replaces: Option<String>,
-    },
-    /// [`ProjectRecord::add_checkout`].
-    Add(Option<EnvId>, String),
-}
-
-impl CheckoutChange {
-    pub(super) fn apply(&self, record: &mut ProjectRecord) {
-        match self {
-            Self::Set {
-                env,
-                path,
-                replaces,
-            } => record.set_checkout(env, path, replaces.as_deref()),
-            Self::Add(env, path) => record.add_checkout(env.as_ref(), path),
-        }
-    }
 }
 
 impl ProjectIntent {
@@ -199,14 +157,11 @@ impl ProjectIntent {
         if let Some(title) = &self.title {
             record.title.clone_from(title);
         }
-        for change in &self.checkouts {
-            change.apply(record);
+        for (env, path) in &self.checkouts {
+            record.add_checkout(env.as_ref(), path);
         }
         if let Some(origin) = &self.origin {
             record.set_origin(origin);
-        }
-        if self.default_env.is_some() {
-            record.default_env.clone_from(&self.default_env);
         }
     }
 }

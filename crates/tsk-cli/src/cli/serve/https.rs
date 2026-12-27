@@ -10,9 +10,9 @@ use std::time::Duration;
 
 use super::link::{receive, Board};
 use super::log::Log;
+use super::stop;
 use super::tailscale::{own_name, Route, Served, FUNNEL_ON};
 use super::HomeError;
-use crate::cli::env::stop;
 use crate::transport::{LinkUrl, Listener};
 
 /// How often it is asked whether Funnel was turned on meanwhile.

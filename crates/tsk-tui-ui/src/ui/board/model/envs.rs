@@ -1,4 +1,4 @@
-//! Board model submodule: `envs`. How the machines the board is linked to are doing, and what
+//! Board model submodule: `envs`. How the machines that joined the board are doing, and what
 //! its surfaces say about them.
 
 use std::collections::BTreeSet;
@@ -173,7 +173,7 @@ impl BoardModel {
         (linked || *target != TargetEnv::Local).then(|| self.env_paint().target(target))
     }
 
-    /// Whether there is a machine to choose for a task: the board is linked to one, or a target
+    /// Whether there is a machine to choose for a task: one joined the board, or a target
     /// is still sent to one.
     pub(in crate::ui::board) fn env_choice(&self, ids: &[Uuid]) -> bool {
         let sent = |id: &Uuid| {
@@ -183,7 +183,7 @@ impl BoardModel {
         !self.snapshot.placement().linked().is_empty() || ids.iter().any(sent)
     }
 
-    /// Open the environment picker: what clears the choice first, then every linked machine.
+    /// Open the environment picker: what clears the choice first, then every joined machine.
     /// `current` is under the cursor.
     pub(in crate::ui::board) fn open_env_picker(
         &mut self,
@@ -208,7 +208,7 @@ impl BoardModel {
         self.show_env_picker(target, options, selected);
     }
 
-    /// Ask which of `on` a launch of `id` is for. Only what the board is linked to is a choice;
+    /// Ask which of `on` a launch of `id` is for. Only what joined the board is a choice;
     /// `false` when that is none of them.
     pub fn ask_where_to_launch(&mut self, id: Uuid, again: bool, on: &[EnvId]) -> bool {
         let paint = self.env_paint();
@@ -254,7 +254,7 @@ impl BoardModel {
         );
     }
 
-    /// The machines a filter offers beside the board's own: those it is linked to, and any
+    /// The machines a filter offers beside the board's own: those that joined it, and any
     /// other a task is still on. None on a board without links.
     pub(super) fn filter_envs(&self) -> Vec<&EnvId> {
         let placement = self.snapshot.placement();

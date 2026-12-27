@@ -24,7 +24,6 @@ pub enum Surface {
     Archive,
     Unarchive,
     Project,
-    Env,
     Serve,
     Join,
     Setup,
@@ -139,7 +138,6 @@ pub fn route<S: AsRef<str>>(
             "archive" => Surface::Archive,
             "unarchive" => Surface::Unarchive,
             "project" => Surface::Project,
-            "env" => Surface::Env,
             "serve" => Surface::Serve,
             "join" => Surface::Join,
             "setup" => Surface::Setup,
@@ -330,14 +328,6 @@ mod tests {
         assert_eq!(
             route(["tsk", "edit", "T3", "--title", "new"], None),
             Surface::Edit
-        );
-    }
-
-    #[test]
-    fn env_positional_selects_env_surface() {
-        assert_eq!(
-            route(["tsk", "env", "serve", "--stdio"], None),
-            Surface::Env
         );
     }
 

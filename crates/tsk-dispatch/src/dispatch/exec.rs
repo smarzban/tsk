@@ -1,10 +1,9 @@
-//! Where a task's host work runs: on this machine, or on one it is linked to.
+//! Where a task's host work runs: on this machine, or on another one.
 //!
 //! [`super::DispatchHost`] is a machine's own git and terminal host, call by call. An
 //! [`EnvironmentExecutor`] is one step up: whole operations (launch, reply, clean) that a
 //! machine carries out by itself. [`LocalExecutor`] runs them here, [`RemoteExecutor`] asks
-//! `tsk env serve` on another machine, which runs them there through a [`LocalExecutor`] of its
-//! own ([`ExecServer`]). The [`ExecutionRouter`] picks one.
+//! another machine, which runs them there through a [`LocalExecutor`] of its own ([`ExecServer`]). The [`ExecutionRouter`] picks one.
 //!
 //! An operation on a dispatch goes to the machine its record names, wherever the task was sent
 //! since. A machine that cannot be reached is never taken for one whose agent or worktree is
@@ -37,13 +36,11 @@ use super::{
 };
 
 pub use bases::{BaseAt, BaseChecks};
-pub use link::{
-    connect_environment, connect_environment_unless, Connector, LinkError, Linked, Unconnected,
-};
+pub use link::{Connector, LinkError, Linked};
 pub use local::LocalExecutor;
 pub use remote::RemoteExecutor;
 pub use router::ExecutionRouter;
-pub use server::{is_under, ExecServer, ServedMachine, ENDPOINT_ENV};
+pub use server::{is_under, ExecServer, ServedMachine};
 pub(super) use there::{look_up, reconcile, AskedLaunch, LaunchAck, Reconciled};
 pub use wire::METHODS;
 

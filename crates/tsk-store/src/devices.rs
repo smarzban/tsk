@@ -83,13 +83,6 @@ impl Device {
     pub fn machine(&self) -> EnvId {
         machine_of(self.id)
     }
-
-    /// Whether `id` is a [`Self::machine`]. A linked machine makes its own id and is reached over
-    /// ssh, which no device is.
-    pub fn is_machine(id: &EnvId) -> bool {
-        let id = id.as_str().strip_prefix(MACHINE);
-        id.is_some_and(|id| id.len() == 32 && Uuid::try_parse(id).is_ok())
-    }
 }
 
 fn machine_of(device: Uuid) -> EnvId {

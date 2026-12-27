@@ -427,7 +427,7 @@ fn quick_add_keeps_a_line_that_names_no_machine() {
     quick_add(&mut board, line);
     for intent in [BoardIntent::QuickAddSave, BoardIntent::ExpandQuickAdd] {
         act(&mut board, intent);
-        let refusal = "no environment nas is linked; tsk env list shows them";
+        let refusal = "the board knows no environment nas";
         assert_eq!(board.model.message(), Some(refusal));
         assert_eq!(board.model.quick_add_title_value(), line);
         assert_eq!(board.model.input_mode(), BoardInputMode::QuickAdd);
@@ -513,7 +513,7 @@ fn a_base_is_looked_up_on_the_machine_the_line_names() {
     let mut state = DomainState::new();
     let vps = env("vps-1");
     state.register_environment(&vps, "vps").expect("env");
-    let checkout = state.register_checkout(&path, &vps, "/srv/app");
+    let checkout = state.add_checkout(&path, Some(&vps), "/srv/app");
     checkout.expect("checkout");
     let mut board = Board::new(state);
     let hub = WorkerHub::new();

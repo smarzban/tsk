@@ -98,7 +98,7 @@ pub(crate) fn env_name(state: &DomainState, task: &Task) -> Option<String> {
 }
 
 pub(crate) fn unknown_environment(word: &str) -> String {
-    format!("no environment {word} is linked; tsk env list shows them")
+    format!("the board knows no environment {word}")
 }
 
 pub(crate) fn ambiguous_environment(word: &str) -> String {

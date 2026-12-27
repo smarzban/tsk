@@ -83,7 +83,6 @@ where
     writeln!(raw_writes, "{frame}").expect("send hello");
     let patience = Patience {
         hello: WAIT,
-        given_up: &|| false,
         stall,
         beat,
     };
@@ -548,25 +547,6 @@ fn a_handler_knows_the_machine_a_request_came_from() {
     assert_eq!(board.call("who", json!("devbox"), WAIT), Ok(json!("board")));
     assert_eq!(env.call("who", Value::Null, WAIT), Ok(json!("devbox")));
     assert_eq!(board.peer().machine_id(), &board.hello().machine_id);
-}
-
-/// Whoever waited is gone: a machine that never answers must not hold up the end of the process.
-#[test]
-fn a_wait_that_is_given_up_ends_at_once() {
-    let (reads, _silent) = pipe().expect("pipe");
-    let (_ignored, writes) = pipe().expect("pipe");
-    let asked = Instant::now();
-    let given_up = move || asked.elapsed() > Duration::from_millis(50);
-    let refused = connect_unless(
-        Streams::new(reads, writes, || {}),
-        &hello("board"),
-        None,
-        RefuseAll,
-        WAIT,
-        &given_up,
-    );
-    assert!(matches!(refused, Err(ConnectError::Closed(_))));
-    assert!(asked.elapsed() < WAIT / 2);
 }
 
 /// Two missed in a row must mean silence on a busy machine too.

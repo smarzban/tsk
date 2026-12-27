@@ -7,7 +7,7 @@ use crate::domain::{DomainState, EnvId, TaskScope};
 use super::super::check::checkout_there;
 use super::{EnvironmentExecutor, ExecutionRouter};
 
-/// The repository of a task on a linked machine.
+/// The repository of a task on a joined machine.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct BaseAt {
     pub env: EnvId,

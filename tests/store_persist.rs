@@ -682,19 +682,17 @@ fn a_project_on_two_other_machines_is_one_with_every_checkout() {
     assert_eq!(state.resolve_target_env(task), both);
 }
 
-/// Saying where the tasks run on a machine replaces the checkout the writer saw there, never one
-/// that another writer added meanwhile.
+/// Two writers that each note a checkout on one machine both keep theirs, after the one that was
+/// there: its tasks run where they did.
 #[test]
-fn a_checkout_set_beside_one_added_elsewhere_keeps_both_in_either_order() {
+fn checkouts_two_writers_add_are_both_kept_behind_the_first() {
     let project = "/tmp/example-project";
     let env = EnvId::parse("devbox-664a1c4a").expect("id");
     let new = EnvId::parse("laptop-1").expect("id");
     let was = "/home/sam/example-project";
-    for (env, set_first, expected) in [
-        (&new, true, &["/set", "/added"][..]),
-        (&new, false, &["/set", "/added"][..]),
-        (&env, true, &["/set", "/added"][..]),
-        (&env, false, &["/set", "/added"][..]),
+    for (env, expected) in [
+        (&new, &["/one", "/two"][..]),
+        (&env, &[was, "/one", "/two"][..]),
     ] {
         let dir = temp_state_dir();
         let _guard = TempDirGuard(dir.clone());
@@ -704,26 +702,19 @@ fn a_checkout_set_beside_one_added_elsewhere_keeps_both_in_either_order() {
         let mut seed = store.load().expect("load");
         seed.register_environment(&new, "laptop").expect("env");
         store.reload_merge_save(&mut seed).expect("seed");
-        let mut setter = store.load().expect("load");
-        let mut adder = store.load().expect("load");
-        setter.register_checkout(project, env, "/set").expect("set");
-        adder
-            .add_checkout(project, Some(env), "/added")
-            .expect("add");
-        let mut writers = [&mut setter, &mut adder];
-        if !set_first {
-            writers.reverse();
+        let mut writers = ["/one", "/two"].map(|path| (store.load().expect("load"), path));
+        for (writer, path) in &mut writers {
+            let added = writer.add_checkout(project, Some(env), path);
+            assert_eq!(added, Ok(true));
         }
-        for writer in writers {
-            store.reload_merge_save(writer).expect("save");
+        for (mut writer, _) in writers {
+            store.reload_merge_save(&mut writer).expect("save");
         }
         let state = store.load().expect("reload");
         let scope = TaskScope::Project {
             path: project.into(),
         };
-        let there = state.checkouts_for(&scope, Some(env));
-        assert_eq!(there, expected, "{env}, set first: {set_first}");
-        assert!(!there.contains(&was));
+        assert_eq!(state.checkouts_for(&scope, Some(env)), expected, "{env}");
     }
 }
 
@@ -881,7 +872,7 @@ fn concurrent_environment_and_checkout_registrations_all_survive() {
 
     ours.register_environment(&id("linux"), "linux")
         .expect("env");
-    ours.register_checkout(project, &id("linux"), "/srv/example")
+    ours.add_checkout(project, Some(&id("linux")), "/srv/example")
         .expect("checkout");
     first.reload_merge_save(&mut ours).expect("first save");
 
@@ -892,7 +883,7 @@ fn concurrent_environment_and_checkout_registrations_all_survive() {
         .register_environment(&id("devbox-664a1c4a"), "renamed")
         .expect("rename");
     theirs
-        .register_checkout(project, &id("winbox"), r"C:\work\example")
+        .add_checkout(project, Some(&id("winbox")), r"C:\work\example")
         .expect("checkout");
     theirs.set_project_title(project, "Example").expect("title");
     second.reload_merge_save(&mut theirs).expect("second save");

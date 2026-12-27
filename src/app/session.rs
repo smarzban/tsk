@@ -74,7 +74,7 @@ pub(crate) struct SessionEnv {
     pub(crate) waker: WorkerWaker,
     /// Opens an artifact in the system's own app.
     pub(crate) opener: Opener,
-    /// The way to the machines the board is linked to, kept for the session with its open links.
+    /// The way to the machines that joined the board, kept for the session with its open links.
     pub(crate) router: ExecutionRouter,
 }
 
@@ -182,14 +182,12 @@ impl<S: BoardBackend> BoardSession<S> {
         store.wake_through(hub.waker());
         model.set_present(store.present());
         let store_watch = if let Some(store) = store.local_store() {
-            env.router = ExecutionRouter::linked(store.path());
             model.attach_linked_branches(LinkedBranches::new(env.router.clone(), hub.waker()));
             // `load_board` just read the store, so seed the watch from that snapshot: the first
             // idle tick must not immediately re-merge what is already loaded.
             StoreWatch::seeded(store)
         } else {
-            // The terminal host here, and the machines this one is linked to, are none of the
-            // board's.
+            // The terminal host here is none of the board's.
             env.host_kind = HostKind::Standalone;
             // A copy may have come since the board was opened.
             StoreWatch::new()

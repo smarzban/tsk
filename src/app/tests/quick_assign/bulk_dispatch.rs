@@ -114,7 +114,7 @@ pub(super) struct DeferredHost {
     pub(super) batch: Option<(LaunchBatch, Vec<EligibleDispatch>)>,
     checks: Option<(GitChecks, Vec<std::path::PathBuf>)>,
     git_calls: usize,
-    /// The way to the linked machines, none unless the test sets one.
+    /// The way to the joined machines, none unless the test sets one.
     pub(super) router: crate::dispatch::exec::ExecutionRouter,
 }
 

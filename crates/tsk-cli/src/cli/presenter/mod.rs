@@ -1,6 +1,5 @@
 //! Text and JSON output for headless command results.
 
-mod env;
 mod error;
 mod help;
 mod help_board;
@@ -9,17 +8,13 @@ mod human;
 mod json;
 mod list_human;
 mod list_json;
+mod project;
 mod serve;
 mod setup;
 
 #[cfg(test)]
 mod tests;
 
-pub use env::{
-    env_help, env_imported, env_inspected, env_linked, env_listed, env_rejected, env_synced,
-    env_unlinked, env_usage, project_added, project_checkout_rejected, project_linked, quiet,
-    EnvShape,
-};
 pub use error::{
     archive_rejected, archive_usage, artifacts_rejected, artifacts_usage, backup_usage,
     capture_usage, checks_rejected, checks_usage, clean_rejected, clean_usage, dispatch_rejected,
@@ -52,6 +47,7 @@ pub use json::{
 };
 pub use list_human::list;
 pub(crate) use list_json::{check_watch_fields, list_row_value};
+pub use project::{project_added, project_checkout_rejected, project_linked, quiet};
 pub use serve::{
     device_revoked, devices_listed, home_failed, home_rejected, join_help, join_usage, joined,
     pairing_opened, serve_help, serve_usage,

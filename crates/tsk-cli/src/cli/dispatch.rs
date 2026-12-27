@@ -125,37 +125,4 @@ mod tests {
             .expect("launcher path")
             .starts_with(std::path::absolute(default).expect("absolute")));
     }
-
-    /// The gate refuses it first. Were it ever let through, it would still launch nothing.
-    #[test]
-    fn a_command_from_a_linked_machine_reaches_no_other_machine() {
-        let dir = std::env::temp_dir().join(format!("tsk-cli-relayed-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("state");
-        std::fs::write(
-            dir.join("config.toml"),
-            "[agent.pi]\ncommand = [\"pi\"]\n[env.box]\nssh = \"box\"\n",
-        )
-        .expect("config");
-        let env = crate::domain::EnvId::parse("box-22222222").expect("id");
-        TaskStore::new(&dir)
-            .locked_transition(|state| {
-                state.register_environment(&env, "box").expect("env");
-                let scope = crate::domain::TaskScope::Project {
-                    path: "tsk-env://box-22222222/srv/app".into(),
-                };
-                let origin = crate::domain::ProvenanceOrigin::Manual;
-                state
-                    .create_assigned("Ship it", None, scope, origin, None, Some("pi".into()))
-                    .expect("task");
-                Ok(())
-            })
-            .expect("save");
-        let context = InvocationContext::relayed(env, "pi".into(), Vec::new(), dir.clone());
-        let refused = run(TaskAddress::Number(1), false, None, None, &context);
-        assert!(
-            matches!(&refused, Err(DispatchError::OtherEnvironment(reason)) if reason.contains("not linked here")),
-            "{refused:?}"
-        );
-        std::fs::remove_dir_all(dir).expect("cleanup");
-    }
 }

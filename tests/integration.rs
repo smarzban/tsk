@@ -37,13 +37,6 @@ mod cli_discovery;
 mod cli_dispatch;
 mod cli_due;
 mod cli_edit;
-mod cli_env;
-#[cfg(unix)]
-mod cli_env_board;
-#[cfg(unix)]
-mod cli_env_dispatch;
-#[cfg(unix)]
-mod cli_env_relay;
 mod cli_guide;
 mod cli_help;
 #[cfg(unix)]

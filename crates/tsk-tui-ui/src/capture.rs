@@ -142,7 +142,7 @@ pub struct QuickAddTokens {
     pub scope: Option<TaskScope>,
     pub thread: Option<String>,
     pub assignee: Option<Assignee>,
-    /// `!e vps`: the linked machine the new task runs on.
+    /// `!e vps`: the joined machine the new task runs on.
     pub env: Option<EnvId>,
     pub base: Option<String>,
     /// `!d 2026-11-30`: the new task's due day, already checked to be a real day.

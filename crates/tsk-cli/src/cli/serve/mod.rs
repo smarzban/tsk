@@ -7,8 +7,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::cli::args::ArgCursor;
 use crate::cli::common;
-use crate::cli::env::own_id;
-use crate::cli::env::relay::client::configured;
 use crate::cli::home::joined;
 use crate::device::Role;
 use crate::devices::{Device, Devices, Revoked};
@@ -21,6 +19,7 @@ pub(in crate::cli) mod link;
 pub(in crate::cli) mod log;
 mod origins;
 pub(in crate::cli) mod rpc;
+mod stop;
 mod tailscale;
 
 /// The port of this machine's tailnet name when none is asked for. Not 443: another service is
@@ -202,11 +201,11 @@ pub(super) fn unix_now() -> u64 {
     since.unwrap_or_default().as_secs()
 }
 
-/// The state directory of the board on this machine, for the `tsk serve` in `args`. A machine
-/// that works for another one's board has none, and its files must not make one.
-pub fn own_board(args: &[String], state_dir: Option<PathBuf>) -> Result<PathBuf, HomeError> {
+/// The state directory of the board on this machine. One that works on the board of its Home has
+/// none, and its files must not make one.
+pub fn own_board(state_dir: Option<PathBuf>) -> Result<PathBuf, HomeError> {
     let state_dir = common::state_dir_or_default(state_dir);
-    if configured(args).is_some() || joined(&state_dir)?.is_some() {
+    if joined(&state_dir)?.is_some() {
         return Err(HomeError::refused(
             "not-the-home",
             "this machine works on another machine's board; run it there",
@@ -216,7 +215,9 @@ pub fn own_board(args: &[String], state_dir: Option<PathBuf>) -> Result<PathBuf,
 }
 
 fn home_id(state_dir: &Path) -> Result<EnvId, HomeError> {
-    own_id(state_dir).map_err(|error| HomeError::store(error.message()))
+    let id = crate::backup::machine_id(state_dir)
+        .map_err(|error| HomeError::store(format!("could not read machine-id: {error}")))?;
+    EnvId::parse(&id).map_err(|error| HomeError::store(format!("machine-id: {error}")))
 }
 
 /// Answer devices behind `tailscale serve` until stopped.

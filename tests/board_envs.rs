@@ -129,11 +129,11 @@ pub(crate) fn linked() -> (Board, [Uuid; 3]) {
     let (vps, gpu) = (env("vps-1"), env("gpu-2"));
     state.register_environment(&vps, "vps").expect("env");
     state.register_environment(&gpu, "gpu").expect("env");
-    let checkout = state.register_checkout("/w/app", &vps, "/srv/app");
+    let checkout = state.add_checkout("/w/app", Some(&vps), "/srv/app");
     checkout.expect("checkout");
-    let (key, _) = state
-        .register_remote_project(&gpu, "/mnt/train", "")
-        .expect("project");
+    let key = state.add_neutral_project("train").expect("project");
+    let added = state.add_checkout(&key, Some(&gpu), "/mnt/train");
+    added.expect("checkout");
     let here = add(&mut state, "local work", project("/w/app"));
     let there = add(&mut state, "remote work", project("/w/app"));
     state.set_task_env(there, Some(vps)).expect("env");
@@ -348,7 +348,7 @@ fn a_wide_footer_makes_room_for_every_checkout() {
         let env = env(id);
         state.register_environment(&env, id).expect("env");
         let path = format!("/home/somebody/code/checkouts/{id}/application");
-        let checkout = state.register_checkout("/w/app", &env, &path);
+        let checkout = state.add_checkout("/w/app", Some(&env), &path);
         checkout.expect("checkout");
     }
     add(&mut state, "work", project("/w/app"));
@@ -390,10 +390,11 @@ fn the_project_picker_says_where_the_highlighted_project_is() {
 #[test]
 fn a_project_added_on_another_machine_shows_before_its_first_task() {
     let (mut board, _) = linked();
+    let key = board.domain.add_neutral_project("fresh").expect("project");
     let added = board
         .domain
-        .register_remote_project(&env("gpu-2"), "/mnt/fresh", "");
-    added.expect("project");
+        .add_checkout(&key, Some(&env("gpu-2")), "/mnt/fresh");
+    added.expect("checkout");
     board.model.sync_from_domain(&board.domain);
     board.keys("p");
     assert!(board.text(80, 30).contains("fresh"));
@@ -581,7 +582,7 @@ fn a_task_that_may_go_to_two_machines_shows_under_both() {
     let key = tsk_tui::scope::remote_project_key(&gpu, "/mnt/train").expect("key");
     let id = add(&mut state, "train it", project(&key));
     state.set_status(id, HumanStatus::Started).expect("start");
-    let checkout = state.register_checkout(&key, &vps, "/srv/train");
+    let checkout = state.add_checkout(&key, Some(&vps), "/srv/train");
     checkout.expect("checkout");
     let mut board = Board::new(state);
     board.select(id);

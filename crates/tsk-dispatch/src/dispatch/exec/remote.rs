@@ -1,4 +1,4 @@
-//! A linked machine, through the `tsk env serve` it runs for this board.
+//! Another machine, through the [`super::ExecServer`] it runs for this board.
 
 use std::path::Path;
 use std::time::Duration;
@@ -34,6 +34,9 @@ const LAUNCH: Duration = Duration::from_secs(4 * HERDR_WORKTREE_TIMEOUT.as_secs(
 /// A removal and its one retry.
 const CLEAN: Duration = Duration::from_secs(3 * REMOVAL_TIMEOUT.as_secs());
 
+/// What there is to say of any other machine without a way to it.
+const NO_LINKS: &str = "that is on another machine, and tsk works with agents only on its own";
+
 #[derive(Clone)]
 pub struct RemoteExecutor {
     router: ExecutionRouter,
@@ -56,10 +59,7 @@ impl RemoteExecutor {
         timeout: Duration,
     ) -> Result<(T, std::sync::Arc<Linked>), CallFailure> {
         let Some((links, waits)) = self.router.links() else {
-            return Err(CallFailure::NotSent(LinkError::NotSetUp(format!(
-                "{} is not linked here",
-                self.env
-            ))));
+            return Err(CallFailure::NotSent(LinkError::NotSetUp(NO_LINKS.into())));
         };
         links.call(&self.env, waits, method, params, timeout)
     }

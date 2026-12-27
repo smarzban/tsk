@@ -48,7 +48,6 @@ fn main() -> ExitCode {
         | Surface::Archive
         | Surface::Unarchive
         | Surface::Project
-        | Surface::Env
         | Surface::Serve
         | Surface::Join
             if tsk_tui::cli::verb_help_requested(&args) =>
@@ -73,7 +72,6 @@ fn main() -> ExitCode {
         | Surface::Archive
         | Surface::Unarchive
         | Surface::Project
-        | Surface::Env
         | Surface::Serve
         | Surface::Join => match tsk_tui::store::require_home_or_override(&args) {
             Ok(()) => {

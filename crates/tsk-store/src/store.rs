@@ -1420,10 +1420,6 @@ fn is_private_state_name(name: &str) -> bool {
         || crate::backup::is_private_state_name(name)
         || name == "update.json"
         || name == crate::delivery::DELIVERY_FILE
-        || name == crate::environments::PRIMARY_FILE
-        || name == crate::environments::LINK_LOCK_FILE
-        || name == crate::environments::HUB_LOCK_FILE
-        || name == crate::environments::HUB_STATUS_FILE
         || crate::devices::is_private_state_name(name)
         || crate::spool::is_private_state_name(name)
         || name.starts_with(&format!("{STATE_FILE}.v"))
@@ -1445,7 +1441,7 @@ pub fn check_document(document: &[u8]) -> Result<(), RestoreError> {
 
 /// The state `document` holds, migrated when an older tsk wrote it. Refuses what
 /// [`check_document`] refuses.
-pub fn parse_document(document: &[u8]) -> Result<DomainState, RestoreError> {
+fn parse_document(document: &[u8]) -> Result<DomainState, RestoreError> {
     let text = std::str::from_utf8(document)
         .map_err(|_| RestoreError::Invalid("not UTF-8 text".into()))?;
     let found = peek_format_version(text)

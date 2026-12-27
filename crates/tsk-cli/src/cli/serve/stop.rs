@@ -1,5 +1,5 @@
-//! The signals that end a hub. It leaves in order: every link is closed, and with it the way to
-//! the board that a server keeps on the other machine.
+//! The signals that end `tsk serve`. It leaves in order: its route is taken away, and every link
+//! is closed.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 

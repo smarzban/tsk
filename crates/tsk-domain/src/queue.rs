@@ -3780,7 +3780,7 @@ mod tests {
         let vps = EnvId::parse("vps-1").expect("id");
         state.register_environment(&vps, "vps").expect("env");
         state
-            .register_checkout("/w/app", &vps, "/srv/app")
+            .add_checkout("/w/app", Some(&vps), "/srv/app")
             .expect("checkout");
         let ids = ["here", "there"].map(|title| {
             let scope = TaskScope::Project {
@@ -3924,7 +3924,7 @@ mod tests {
         let origin = crate::domain::ProvenanceOrigin::Manual;
         let task = state.create("train it", None, scope, origin, None);
         let task = task.expect("task");
-        let checkout = state.register_checkout(&path, &vps, "/srv/train");
+        let checkout = state.add_checkout(&path, Some(&vps), "/srv/train");
         checkout.expect("checkout");
         let placement = Placement::of(&state);
         let row = state.get(task).expect("task");
@@ -3950,9 +3950,9 @@ mod tests {
     #[test]
     fn a_project_on_another_machine_is_listed_once_and_before_its_first_task() {
         let (mut state, vps, _) = placed();
-        let (key, _) = state
-            .register_remote_project(&vps, "/srv/train", "")
-            .expect("project");
+        let key = state.add_neutral_project("Train").expect("project");
+        let added = state.add_checkout(&key, Some(&vps), "/srv/train");
+        added.expect("checkout");
         let rows = |state: &crate::domain::DomainState, placement: &Placement| -> Vec<String> {
             let view = query_projects_index(
                 state.tasks(),

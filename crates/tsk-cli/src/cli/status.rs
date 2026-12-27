@@ -9,7 +9,7 @@ use crate::cli::parser::{BlockFlags, TaskAddress};
 use crate::dispatch::{self, DispatchError, DispatchHost, DispatchResult, HostKind, StartRoute};
 use crate::domain::{
     ArtifactError, BlockDraft, BlockField, BlockKind, BlockOn, BlockPatch, DomainError,
-    DomainState, HandBack, HumanStatus, ReviewDraft, ReviewPatch, Task, OWNER,
+    DomainState, HumanStatus, ReviewDraft, ReviewPatch, Task, OWNER,
 };
 use crate::store::TaskStore;
 use uuid::Uuid;
@@ -953,14 +953,10 @@ fn apply(
         Ok(artifacts) => artifacts,
         Err(error) => return (Err(StatusError::Artifact(error)), false),
     };
-    // A change that waited on another machine never takes back what a person did meanwhile:
-    // what it says is kept, and the task stays where it is now.
-    let seen = context.seen.as_ref().and_then(|seen| seen.status);
-    let overtaken = seen.is_some_and(|seen| seen != found.current);
     let result = StatusResult {
         number,
         title: found.title,
-        status: if overtaken { found.current } else { status },
+        status,
         previous: found.current,
     };
     let outcome = if status == HumanStatus::Blocked && !flags.is_empty() {
@@ -968,11 +964,7 @@ fn apply(
             Ok(draft) => BlockDraft { artifacts, ..draft },
             Err(error) => return (Err(error), false),
         };
-        if overtaken {
-            state
-                .record_overtaken(found.id, HandBack::Blocked(draft), actor)
-                .map(|()| true)
-        } else if found.open == Some(BlockKind::Blocked) {
+        if found.open == Some(BlockKind::Blocked) {
             state.edit_block(found.id, patch_from(flags, draft))
         } else {
             state.block(found.id, draft, actor).map(|()| true)
@@ -987,25 +979,13 @@ fn apply(
             Ok(draft) => ReviewDraft { artifacts, ..draft },
             Err(field) => return (Err(StatusError::TextTooLong(field)), false),
         };
-        if overtaken {
-            state
-                .record_overtaken(found.id, HandBack::Review(draft), actor)
-                .map(|()| true)
-        } else if found.open == Some(BlockKind::Review) {
+        if found.open == Some(BlockKind::Review) {
             state.edit_review(found.id, review_patch_from(flags, draft))
         } else {
             state.review(found.id, draft, actor).map(|()| true)
         }
     } else if found.current == status {
         Ok(false)
-    } else if overtaken {
-        let handed_back = match status {
-            HumanStatus::Review => HandBack::Review(ReviewDraft::default()),
-            _ => HandBack::Blocked(BlockDraft::default()),
-        };
-        state
-            .record_overtaken(found.id, handed_back, actor)
-            .map(|()| true)
     } else {
         state.set_status_by(found.id, status, actor).map(|()| true)
     };

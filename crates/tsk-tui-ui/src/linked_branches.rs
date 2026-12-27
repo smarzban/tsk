@@ -1,4 +1,4 @@
-//! The branches of repositories on linked machines, as each machine last listed them. The board
+//! The branches of repositories on joined machines, as each machine last listed them. The board
 //! never asks for them on its event loop.
 
 use std::collections::{BTreeMap, BTreeSet};

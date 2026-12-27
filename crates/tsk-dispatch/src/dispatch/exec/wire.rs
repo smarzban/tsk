@@ -1,4 +1,4 @@
-//! What a board asks of `tsk env serve` for its dispatches there.
+//! What a board asks of the [`super::ExecServer`] on another machine for its dispatches there.
 
 use std::path::PathBuf;
 
@@ -76,7 +76,7 @@ pub(super) struct LaunchRequest {
     pub(super) project: PathBuf,
     pub(super) base: Option<String>,
     pub(super) again: bool,
-    /// The host `[env.<name>]` names.
+    /// The host the board wants it on.
     pub(super) host: Option<AgentHost>,
 }
 
@@ -162,7 +162,7 @@ const CODES: [&str; 13] = [
     "no-default-base",
     "no-host",
     "not-allowed",
-    "not-linked",
+    "other-home",
     "other-host",
     "store-error",
     "unknown-agent",
