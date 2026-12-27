@@ -23,6 +23,7 @@ const ROUTE_TIMEOUT: Duration = Duration::from_secs(20);
 const ROUTE_CHECK: Duration = Duration::from_millis(100);
 
 /// For the command that holds the route to take it back.
+#[cfg(unix)]
 const END_GRACE: Duration = Duration::from_secs(3);
 
 /// How many of the last lines of that command are kept.
