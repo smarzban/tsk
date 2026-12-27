@@ -410,6 +410,27 @@ fn a_task_without_a_number_is_worked_on_by_its_name() {
     laptop.has_no_store();
 }
 
+/// Someone at Home was first. Theirs stays, and the board says what waits and why.
+#[test]
+fn a_change_that_home_does_not_take_is_told_on_the_board() {
+    let home = HomeMachine::new(&["the first"]);
+    let laptop = Laptop::new(&home);
+    let mut here = laptop.open(&home);
+    here.shows("the first");
+    home.way.go_away();
+    here.shows(OFFLINE);
+    here.select(home.task(1).id);
+    here.ctrl('s');
+    home.change(|state| {
+        let id = state.task_by_number(1).expect("T1").id;
+        state.set_status(id, HumanStatus::Ready).expect("ready");
+    });
+    home.way.come_back();
+    here.shows("1 change to send: box says");
+    here.until_status(1, HumanStatus::Ready);
+    assert_eq!(home.status(1), HumanStatus::Ready);
+}
+
 /// Whether the board took the save before the link ended or not, nobody here can tell.
 #[test]
 fn a_save_whose_answer_is_lost_is_tried_again_and_applies_once() {

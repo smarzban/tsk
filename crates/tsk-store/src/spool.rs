@@ -277,6 +277,8 @@ pub struct Spool {
     pub mirror: Option<Mirror>,
     /// There is a copy, and it is not of this link.
     pub mirror_of_another: bool,
+    /// Why the copy that is there cannot be read. The next one takes its place.
+    pub mirror_broken: Option<String>,
     /// What tasks are called here, by name.
     pub aliases: BTreeMap<String, Alias>,
 }
@@ -286,12 +288,16 @@ impl Spool {
         let Some(link) = link_of(state_dir)? else {
             return Ok(None);
         };
-        let stored = Mirror::stored(state_dir)?;
+        let (stored, mirror_broken) = match Mirror::stored(state_dir) {
+            Ok(stored) => (stored, None),
+            Err(error) => (None, Some(error.to_string())),
+        };
         let kept = stored.is_some();
         let mirror = stored.filter(|mirror| mirror.link == link);
         Ok(Some(Self {
             outbox: Outbox::read(state_dir, &link)?,
             mirror_of_another: kept && mirror.is_none(),
+            mirror_broken,
             mirror,
             aliases: Aliases::read(state_dir, &link)?.names,
             link,

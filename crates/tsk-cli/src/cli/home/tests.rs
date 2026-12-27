@@ -287,6 +287,26 @@ fn a_board_that_was_kept_for_another_link_is_not_shown() {
     assert_eq!(kept(&world.own).expect("its own").tasks().len(), 2);
 }
 
+/// The copy can be had again, so a broken one is in nobody's way while Home is there. Without it
+/// that is said, and not that there is no board.
+#[test]
+fn a_broken_copy_is_replaced_by_the_next_board() {
+    let world = World::new(&["one"]);
+    world.keep_the_board();
+    make(&world.keeper(), add(7, "made here"));
+    let path = world.device.join("mirror.json");
+    std::fs::write(&path, "{\"link\":").expect("write");
+    let away = Failure::Away("no route".into());
+    let broken = world.keeper().kept(&away).expect_err("broken");
+    assert!(broken.message().contains("mirror.json"), "{broken:?}");
+
+    let sent = world.keeper().send_waiting(&world.client(), WAIT);
+    assert_eq!(sent.expect("sent").count, 1);
+    world.keep_the_board();
+    let kept = world.keeper().kept(&away).expect("whole again");
+    assert_eq!(kept.board.state.tasks().len(), 2);
+}
+
 /// The name grows only where four letters no longer tell which, and the one that was given first
 /// stays the first one's.
 #[test]

@@ -477,6 +477,9 @@ fn names(spool: &Spool) -> HandleNames {
 
 /// The board of `spool` with every change that it does not show yet. `None` when there is none.
 fn lay_over(spool: &Spool) -> Result<Option<Kept>, Failure> {
+    if let Some(broken) = &spool.mirror_broken {
+        return Err(refused("home-unreachable", broken.as_str()));
+    }
     let Some(mirror) = &spool.mirror else {
         return match spool.mirror_of_another {
             true => Err(refused(
