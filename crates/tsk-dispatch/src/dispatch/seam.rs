@@ -178,8 +178,8 @@ pub trait DispatchHost {
     ) -> Result<(LaunchClaim, Option<LaunchNote>), ClaimError> {
         Ok((LaunchClaim::default(), None))
     }
-    /// Whether the launch request `_operation` of a linked board is over, with the record of what
-    /// it launched.
+    /// Whether the launch request `_operation` of a board on another machine is over, with the
+    /// record of what it launched.
     fn operation_over(&mut self, _operation: Uuid) -> Result<Option<Option<Dispatch>>, String> {
         Ok(None)
     }

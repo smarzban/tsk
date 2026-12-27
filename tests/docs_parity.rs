@@ -9,7 +9,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use tsk_tui::domain::{
     BlockDraft, Dispatch, DomainState, EnvId, HumanStatus, ProvenanceOrigin, TaskScope,
 };
-use tsk_tui::ui::board::{apply_intent, BoardInputMode, BoardModel};
+use tsk_tui::ui::board::{apply_intent, BoardInputMode, BoardModel, SyncTrouble};
 use tsk_tui::ui::input::{map_key, BoardIntent};
 
 fn docs_dir() -> PathBuf {
@@ -67,6 +67,7 @@ fn promised_labels(cell: &str) -> Vec<String> {
                 | "set environment"
                 | "set after (wait for)…"
                 | "set project title…"
+                | "settle sync conflict…"
         ) {
             labels.push(part);
         } else if let Some(rest) = part.strip_prefix("set ") {
@@ -140,8 +141,8 @@ fn blocked_model() -> BoardModel {
     model
 }
 
-/// One task, selected on a board that is linked to another machine.
-fn linked_model() -> BoardModel {
+/// One task, selected on a board that another machine has joined.
+fn joined_model() -> BoardModel {
     let mut domain = DomainState::new();
     domain
         .create(
@@ -156,6 +157,44 @@ fn linked_model() -> BoardModel {
     domain.register_environment(&env, "devbox").expect("link");
     let model = BoardModel::from_domain(&domain, None);
     assert!(model.selected_id().is_some(), "a task must be selected");
+    model
+}
+
+/// One task, selected, whose agent is to launch on another machine without an approval so far.
+fn unapproved_model() -> BoardModel {
+    let mut domain = DomainState::new();
+    let env = EnvId::of_device(uuid::Uuid::from_u128(1));
+    domain.register_environment(&env, "devbox").expect("join");
+    let path = "/w/app".to_string();
+    let id = domain
+        .create_assigned(
+            "unapproved witness",
+            None,
+            TaskScope::Project { path },
+            ProvenanceOrigin::Manual,
+            None,
+            Some("name".into()),
+        )
+        .expect("seed task");
+    domain.set_task_env(id, Some(env)).expect("send it there");
+    let model = BoardModel::from_domain(&domain, Some(PathBuf::from("/w/app")));
+    assert!(model.selected_id().is_some(), "a task must be selected");
+    model
+}
+
+/// An empty board on a device, with a change that its Home did not take.
+fn conflict_model() -> BoardModel {
+    let mut model = BoardModel::from_tasks(Vec::new(), None);
+    model.set_sync_trouble(Some(SyncTrouble {
+        seq: 1,
+        home: "studio".into(),
+        is_conflict: true,
+        why: "T12 was changed on both sides: title".into(),
+        tasks: Vec::new(),
+        can_keep_mine: true,
+        gone: false,
+        behind: 0,
+    }));
     model
 }
 
@@ -230,7 +269,9 @@ fn board_md_palette_table_matches_the_palette_catalog() {
     let with_dispatch = labels(&selected_model(true));
     let with_block = labels(&blocked_model());
     let with_marks = labels(&marked_model());
-    let on_linked_board = labels(&linked_model());
+    let on_joined_board = labels(&joined_model());
+    let with_unapproved = labels(&unapproved_model());
+    let with_conflict = labels(&conflict_model());
 
     model.begin_save_recovery("disk full");
     let recovery = labels(&model);
@@ -277,7 +318,9 @@ fn board_md_palette_table_matches_the_palette_catalog() {
             "A task with a dispatch record is selected" => &with_dispatch,
             "A task with an open block or review is selected or marked" => &with_block,
             "Two or more tasks are marked" => &with_marks,
-            "A task is selected on a linked board" => &on_linked_board,
+            "A task is selected and other machines have joined" => &on_joined_board,
+            "The selected task needs your approval to launch" => &with_unapproved,
+            "A change waits for you to settle it" => &with_conflict,
             "A save has failed" => &recovery,
             "A task-page step is selected" => &with_step,
             "The Projects view has focus" => &on_projects,
@@ -308,9 +351,17 @@ fn board_md_palette_table_matches_the_palette_catalog() {
                 !with_selection.contains(label),
                 "{label:?} is documented for an open block or review but a plain selection offers it"
             ),
-            "A task is selected on a linked board" => assert!(
+            "A task is selected and other machines have joined" => assert!(
                 !with_selection.contains(label),
-                "{label:?} is documented for a linked board but a board of one machine offers it"
+                "{label:?} is documented for several machines but a board of one machine offers it"
+            ),
+            "The selected task needs your approval to launch" => assert!(
+                !on_joined_board.contains(label),
+                "{label:?} is documented for an unapproved launch but any task on a board with other machines offers it"
+            ),
+            "A change waits for you to settle it" => assert!(
+                !always.contains(label),
+                "{label:?} is documented for a stopped change but a board without one offers it"
             ),
             "Always" => {
                 assert!(
@@ -399,7 +450,7 @@ fn board_md_palette_table_matches_the_palette_catalog() {
             "a blocked board offers {label:?} but board.md's table does not list it"
         );
     }
-    for label in &on_linked_board {
+    for label in &on_joined_board {
         assert!(
             covers(
                 label,
@@ -407,10 +458,39 @@ fn board_md_palette_table_matches_the_palette_catalog() {
                     "Always",
                     "A task list has focus",
                     "A task is selected",
-                    "A task is selected on a linked board"
+                    "A task is selected and other machines have joined"
                 ]
             ),
-            "a linked board offers {label:?} but board.md's table does not list it"
+            "a board with joined machines offers {label:?} but board.md's table does not list it"
+        );
+    }
+    for label in &with_unapproved {
+        assert!(
+            covers(
+                label,
+                &[
+                    "Always",
+                    "A task list has focus",
+                    "A task is selected",
+                    "A task is selected and other machines have joined",
+                    "The selected task needs your approval to launch",
+                    "A project tab or a Projects view row has focus"
+                ]
+            ),
+            "an unapproved launch offers {label:?} but board.md's table does not list it"
+        );
+    }
+    for label in &with_conflict {
+        assert!(
+            covers(
+                label,
+                &[
+                    "Always",
+                    "A task list has focus",
+                    "A change waits for you to settle it"
+                ]
+            ),
+            "a stopped change offers {label:?} but board.md's table does not list it"
         );
     }
     for label in &with_marks {

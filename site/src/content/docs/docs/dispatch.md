@@ -105,7 +105,7 @@ When tsk stops in the middle of a launch, such as when its terminal closes, the 
 | Dispatched, agent still running | Sets started |
 | Dispatched, agent gone | Asks first: [relaunch](#relaunch) |
 | Assigned, outside Herdr or Rex, or on the desk | Sets started; the status row says why nothing launched |
-| Assigned, on a linked machine | Dispatches [there](#on-another-machine) |
+| Assigned, sent to another machine | Dispatches [there](#on-another-machine), once you approved it |
 | Done or archived | Sets started; never launches |
 
 When the host cannot say whether the agent still runs, the start is plain and launches nothing. Outside Herdr or Rex the status row reads `started · no launch: outside Herdr or Rex`. Other refusals leave the task unstarted: an unknown agent, a base that cannot be resolved, or a Git, Herdr, or Rex failure.
@@ -163,20 +163,105 @@ When you send a review round back, tsk forwards every unsent entry from you and 
 
 ## On another machine
 
-A task that [runs on a linked machine](/docs/environments/#choose-where-a-task-runs) is dispatched there. The board can be in any terminal: only the other machine needs Herdr or Rex.
+A task that [runs on another machine](/docs/environments/#choose-where-a-task-runs) is dispatched there. That machine is a [paired device](/docs/environments/#pair-a-device) with a **runner**: a `tsk` that connects to Home and launches agents for it. It launches only what you signed. Your board can be in any terminal: only the runner needs Herdr or Rex.
+
+### Set up a runner
+
+Pair the machine first, as a `worker` or more. In these steps it is `devbox`.
+
+1. On Home, make a code for the runner:
+
+   ```sh
+   tsk serve pair --name devbox --runner
+   ```
+
+2. On `devbox`, run `tsk runner enroll` and type the code.
+3. On the machine where you approve launches, print your public key. This is Home, or a device with the `owner` role:
+
+   ```sh
+   tsk approve --key
+   ```
+
+4. On `devbox`, trust that key:
+
+   ```sh
+   tsk runner trust <owner-key>
+   ```
+
+5. On `devbox`, run this in each repository that agents may work in:
+
+   ```sh
+   tsk runner project app
+   ```
+
+6. On `devbox`, turn the runner on in [`config.toml`](/docs/storage/#runner-settings), and add the agent's profile:
+
+   ```toml
+   [runner]
+   enabled = true
+
+   [serve]
+   allowed_roots = ["~/code"]
+
+   [agent.claude]
+   command = ["claude"]
+   ```
+
+7. Start it in Herdr or Rex, and leave it running:
+
+   ```sh
+   tsk runner start
+   ```
+
+`tsk runner status` shows what the machine goes by and what is still missing. To end the runner, run `tsk serve revoke devbox --runner` on Home: the machine stays a device. Every flag: [`tsk runner`](/docs/cli/#runner).
+
+### Approve a launch
+
+An approval is your signature on one thing, for one machine, once. An agent cannot give it.
+
+| Your key is | To launch a task |
+| --- | --- |
+| On Home | Start it on Home. That signs it. For a task that starts by itself later, run `tsk approve T12` |
+| On an `owner` device | Run `tsk approve T12` on that device, then start the task on Home |
+
+On the board, palette **approve launch** does the same as `tsk approve T12`. The task page's footer says `needs approval` or `approved` after the machine's name.
+
+- An approval is for the task as it is. Changing what the agent goes by, such as the notes or the base, ends it. So does undoing that change.
+- A failed launch uses the approval up. The task then needs another one.
+- A ready task whose last [prerequisite](/docs/board/#after) is done starts only when it is approved. Otherwise it waits: `T205 left ready: it runs on devbox and needs your approval, tsk approve T205`. It starts as soon as you approve it.
+- `tsk approve T12 --withdraw` takes an approval back, and needs no key.
+
+On a device, `tsk approve` first shows all that you sign: the machine, the project, the agent, the base, and the full text the agent gets. Then it asks `Sign it? [y/N]`. Without a terminal, [confirm the digest](/docs/cli/#approve) of what you read.
+
+### The runner asks too
+
+Before each launch, message, cleanup, and merge, the runner shows the same text in its own terminal and waits for `y`. No answer counts as no.
+
+For a machine nobody sits at, set `confirm = false` under [`[runner]`](/docs/storage/#runner-settings). It then acts on your signature alone. Keep the question on where you sit. Whoever controls Home can hide that you withdrew an approval, and only this question stops that launch.
+
+### After the launch
 
 | What | Comes from |
 | --- | --- |
 | Command, `env`, prompts, and worktree location | That machine's own `config.toml` |
-| Herdr or Rex | `host` in the board's [`[env.<name>]`](/docs/storage/#environments), else the only one installed there |
+| Herdr or Rex | The one the runner runs in, or `tsk runner start --host` |
 | Base branch | The repository on that machine |
+| The task's title, notes, steps, artifacts, and prerequisites | What you approved, at the end of the prompt |
 
-- The agent's profile must be in `config.toml` on both machines, under the same name. Nothing from the board's profile is sent.
-- The repository must be under [`allowed_roots`](/docs/storage/#environments) there, or the dispatch refuses with `not-allowed`.
-- Replies, send backs, relaunch, cleanup, and `--merge` work as they do here. Each one goes to the machine the agent was launched on. `--merge` needs `gh` logged in there.
-- For the agent to hand back, [keep the links open](/docs/environments/#keep-the-links-open), or run `tsk env sync` after the dispatch.
-- When a prerequisite is done, a waiting task on a linked machine starts there. If that machine is out of reach, the task goes back to ready.
-- tsk launches no [reviewer](/docs/task-page/#launch-a-reviewer) for such a task, from any machine. Start one by hand on that machine, in the task's worktree.
+- The agent's profile must be in `config.toml` on both machines, under the same name. Nothing from Home's profile is sent.
+- The agent hands back with `tsk` on its machine, also [while Home is out of reach](/docs/environments/#while-home-is-out-of-reach).
+- Replies and send-backs go to that agent when your key is on Home. Otherwise they stay on the task: `started · reply kept on the task, not sent: …`.
+- With your key on another device, approve each later step there, then run it on Home:
+
+| Step | Approve | Then on Home |
+| --- | --- | --- |
+| Relaunch | `tsk approve T12 --again` | `tsk dispatch T12 --again` |
+| Merge | `tsk approve T12 --merge --pr 42 --head <commit>` | `tsk clean T12 --merge` |
+| Clean up | `tsk approve T12 --clean` | `tsk clean T12` |
+
+- A merge and the cleanup after it take one approval each. When `--merge` stops after the merge, approve the cleanup and run `tsk clean T12`.
+- `--merge` needs `gh` logged in on that machine.
+- tsk launches no [reviewer](/docs/task-page/#launch-a-reviewer) for such a task. Start one by hand on that machine, in the task's worktree.
 - `--show-prompt` refuses for such a task.
 
 ### Which machine
@@ -196,7 +281,7 @@ You cannot move a task while its dispatch is live. Clean it up first.
 | Was never dispatched | A start or dispatch refuses with `unreachable`, and the task stays as it was |
 | Has a dispatch there that is not cleaned up | A start only sets the status. Your replies stay on the task, and the status row says why they were not sent. It is never relaunched or cleaned up on a guess |
 
-If the link broke during a launch, the agent may run. Dispatch again: tsk asks that machine first and never starts a second agent.
+If the connection broke during a launch, the agent may run. Dispatch again: tsk asks that machine first and never starts a second agent.
 
 ## Base branch
 

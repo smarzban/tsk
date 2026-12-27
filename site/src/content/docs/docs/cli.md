@@ -33,10 +33,14 @@ tsk list
 | [`tsk artifacts`](#artifacts) | List, attach, or remove a task's URLs and file paths |
 | [`tsk reply`](#reply) | Answer a block, or give feedback on a review |
 | [`tsk dispatch`](#dispatch) | Launch a task's assigned agent in its own worktree |
+| [`tsk approve`](#approve) | Sign what an agent on another machine may do |
 | [`tsk clean`](#clean) | Remove a dispatched task's worktree and merged branch |
 | [`tsk archive`](#archive) / [`unarchive`](#unarchive) | Hide a task, or put it back |
-| [`tsk project`](#project) | Archive, unarchive, or title a project, or say where it is on another machine |
-| [`tsk env`](#env) | Link other machines to the board |
+| [`tsk project`](#project) | Archive, unarchive, or title a project, or say which directory is one |
+| [`tsk serve`](#serve) | Serve the board to the devices you paired with it |
+| [`tsk join`](#join) | Pair this machine with a board served elsewhere |
+| [`tsk sync`](#sync) | Send what a device changed offline, and settle conflicts |
+| [`tsk runner`](#runner) | Run agents on this machine for the board it joined |
 | [`tsk trash`](#trash) | Restore a deleted task |
 | [`tsk backup`](#backup) | Back the store up to git repositories |
 | [`tsk restore`](#restore) | Put a backed-up version of the store back |
@@ -48,9 +52,9 @@ tsk list
 - `-h` is the same as `--help`, for `tsk` and every command.
 - An unknown flag prints a `hint:` line above the usage, such as `hint: use -n or --notes for the notes` or `hint: did you mean --thread?`.
 - `add`, `status`, `edit`, `steps`, `checks`, `artifacts`, `reply`, `dispatch`, `clean`, `archive`, and `unarchive` take `--json` for a [receipt](#receipts) of the change.
-- On a [linked machine](/docs/environments/#work-on-a-linked-machine), commands about tasks run on the board. The ones it may not run refuse with `relay-refused`.
+- On a [paired device](/docs/environments/#work-on-a-device), commands about tasks work on Home's board. The ones that belong to Home refuse with `home-only`.
 - `tsk --version` (or `-V`) prints `tsk <version>`. It takes no command.
-- Every command that reads or writes tasks takes `--state-dir <dir>` to use another store. `setup`, `update`, and `guide` do not.
+- Every command that reads or writes tasks or pairs machines takes `--state-dir <dir>` to use another [state directory](/docs/storage/#location). `setup`, `update`, and `guide` do not.
 - A flag value starting with `-` needs the `=` form (`--title="-fix parser"`, `--notes="-5 degrees"`). [`tsk reply`](#reply) and [`tsk steps`](#steps) take `--` before such text instead.
 - Human output escapes terminal control characters stored in tasks. JSON keeps the text as stored.
 
@@ -70,6 +74,8 @@ New tasks start `open`. Nothing sets `done` automatically.
 ## Addresses
 
 `T12`, `t12`, `12`, and the task's UUID all name the same task, in any project.
+
+A task added on a device [without Home](/docs/environments/#while-home-is-out-of-reach) has a name such as `L-a3f2` until Home numbers it. Every command on that device takes it, also afterwards.
 
 Rows the board paints as `N1`, `N2`… are notices: starter tasks and release notes. No command addresses them and `tsk list` leaves them out.
 
@@ -108,7 +114,7 @@ tsk add [--file <path|->] [--state-dir <dir>]
 | `--unassign` | No assignee |
 | `--base <branch>` | Dispatch from this existing branch of the project ([base branch](/docs/dispatch/#base-branch)) |
 | `--clear-base` | Dispatch from the project's default branch |
-| `--env <name>` | Run on this linked machine ([environments](/docs/environments/#choose-where-a-task-runs)) |
+| `--env <name>` | Run on this [other machine](/docs/environments/#choose-where-a-task-runs), by its name on the board |
 | `--clear-env` | Run where the project does |
 | `--due <date>` | The day it is due, as `YYYY-MM-DD`. No time of day (`invalid-due`) |
 | `--step <text>` | A step, in order; repeat for more. Empty or control characters refuse (`empty-step-text`, `invalid-step-text`) |
@@ -138,7 +144,7 @@ Output is `added <title>`, or `task already exists`. An assignee that is not a p
 | `project_title` | The project's title. Absent when it has none |
 | `assignee`, `assignee_kind` | As in [list](#json-fields) |
 | `status` | The task's status. Absent when it is `open` |
-| `env` | The linked machine it runs on. Absent on the board's own machine |
+| `env` | The other machine it runs on. Absent on Home |
 | `after` | Task numbers it runs after. Absent when there are none |
 | `steps` | Each step's `short_id`, `text`, and `done`. Absent when there are none |
 
@@ -207,11 +213,11 @@ tsk list <task>... [--json] [--compact] [--include <parts>] [--fields <keys>] [-
 | `--thread <name>` | Tasks on that thread. With `--all`, across every project and the desk |
 | `--no-thread` | Tasks without a thread |
 | `--assignee <name>` | Tasks assigned to that name. `me`, `you`, or your [`[board] me`](/docs/storage/#board-defaults) name lists yours |
-| `--env <name>` | Tasks that run on that [linked machine](/docs/environments/), by its name or id. After you unlink it, only the id works, while a task still runs there |
+| `--env <name>` | Tasks that run on that [other machine](/docs/environments/), by its name or id. After you revoke it, only the id works, while a task still names it |
 | `--open`, `--ready` | Only that status. `--on-deck` is the same as `--ready` |
 | `--done` | Done tasks |
 | `--archived` | Archived tasks, and tasks in archived projects, in any status |
-| `--deleted` | Deleted tasks, newest first, kept for 30 days ([deleted tasks](/docs/storage/#deleted-tasks)) |
+| `--deleted` | Deleted tasks, newest first, kept for 30 days ([deleted tasks](/docs/storage/#deleted-tasks)). A device refuses it with `home-only` |
 | `--status <list>` | Only these statuses, comma-separated, such as `started,review` |
 | `--needs-you` | Blocked and review tasks waiting on you: the board's Needs you section |
 | `--in-motion` | Started tasks, and blocked or review tasks waiting on someone else: the board's In motion section |
@@ -234,7 +240,7 @@ These are usage errors (exit 2):
 - `--count` with `--summary`, or either with a task, `--limit`, `--offset`, `--compact`, `--fields`, or `--format tsv`
 - a value flag given twice, or a word that is not a task address
 
-**Refusals:** `unknown-task` when a task is not on the board. `unknown-project` when `-p <name>` is ambiguous. `unknown-environment` when `--env` names no linked machine (nor the id of one a task still runs on), or matches more than one. All exit 1. Bad flags are usage errors, exit 2 ([exit contract](#exit-contract)).
+**Refusals:** `unknown-task` when a task is not on the board. `unknown-project` when `-p <name>` is ambiguous. `unknown-environment` when `--env` names no machine of the board, or more than one. All exit 1. Bad flags are usage errors, exit 2 ([exit contract](#exit-contract)).
 
 ```sh
 tsk list --all --thread release --json
@@ -285,7 +291,7 @@ tsk list --all --needs-you --json --fields number,block.why,review.done
 ### Text output
 
 - Tasks group by status in the order `STARTED`, `READY`, `OPEN`, `BLOCKED`, `REVIEW`, and keep the board's order inside each status.
-- A row reads `- 12 Fix login timeout @claude ⎇ main due 2026-03-15 #auth`. A task on a linked machine adds `env devbox`. A blocked row adds `blocked: <why>` beneath.
+- A row reads `- 12 Fix login timeout @claude ⎇ main due 2026-03-15 #auth`. A task on another machine adds `env devbox`, then `needs your approval` or `approved` when its agent is still to launch. A blocked row adds `blocked: <why>` beneath.
 - A started, blocked, or review task with steps adds its count: `- 12 Fix login timeout #auth · steps 2/5`.
 - With `--all`, each status groups its rows by project and desk. A sort other than `recent` lists the rows flat instead, each ending with its scope.
 - With `--group`, sub-headings name each group as the board paints it. A titled project reads as its title. Projects that share a name read as their shortest distinct path, such as `site-a/wordpress/wp-content`.
@@ -299,15 +305,17 @@ tsk list --all --needs-you --json --fields number,block.why,review.done
 | Field | Value |
 | --- | --- |
 | `id` | Task UUID |
-| `number` | Task number: `12` for T12 |
+| `number` | Task number: `12` for T12. `null` until Home has numbered the task |
+| `handle` | A name such as `L-a3f2`, only while `number` is `null` |
 | `title`, `status` | Title and status |
 | `project` | Project path, or `null` on the desk |
 | `project_title` | The project's [title](/docs/board/#project-titles). Absent when it has none |
 | `thread`, `assignee`, `base` | Thread, assignee name, and explicit base branch, each `null` when unset. An assignee of `you` is you |
 | `due` | The due day as `YYYY-MM-DD`. The key is absent when the task has none |
-| `env` | The linked machine it runs on. The key is absent on the board's own machine |
+| `env` | The other machine it runs on. The key is absent on Home |
+| `approval` | `needed` or `approved`, for a task whose agent is still to launch on another machine. Absent otherwise, and on a device that is not an `owner` |
 | `assignee_kind` | `agent` for an agent profile, `person` for you or a named person, `null` when unassigned |
-| `after` | Tasks this one runs after, in order, each `{"task": 202, "done": false}`. A task gone from the board reads as done |
+| `after` | Tasks this one runs after, in order, each `{"task": 202, "done": false}`. A task gone from the board reads as done. One without a number has `"task": null` and its `handle` |
 | `before` | Numbers of the tasks that run after this one |
 | `steps_done`, `steps_total` | Checked steps and all steps, `0` for a task without steps |
 | `block` | The open block, below. Absent when there is none |
@@ -324,7 +332,7 @@ A task waits while any `after` entry has `done: false`.
 | `notes` | Notes, or `null` |
 | `steps` | Each step's `id`, `done`, `short_id` (for [`tsk steps`](#steps)), and `text` |
 | `artifacts` | Each artifact's `target`, `label` (or `null`), `by`, `round` (the review round it came with, `0` for none), and `at` |
-| `dispatch` | Present once dispatched: `argv`, `worktree`, `branch`, `host` (`herdr` or `rex`), `session` (Herdr workspace, or Rex `<session>/<window>` where the tab opened), `at`, and `cleaned: true` once cleaned. Includes `base`, `base_ref`, `base_commit`, `base_remote` when set, `herdr_workspace_id` on Herdr, and `env`, the id of the linked machine it ran on |
+| `dispatch` | Present once dispatched: `argv`, `worktree`, `branch`, `host` (`herdr` or `rex`), `session` (Herdr workspace, or Rex `<session>/<window>` where the tab opened), `at`, and `cleaned: true` once cleaned. Includes `base`, `base_ref`, `base_commit`, `base_remote` when set, `herdr_workspace_id` on Herdr, and `env`, the id of the other machine it ran on |
 | `past_blocks`, `past_reviews` | Closed blocks and rounds, oldest first. Each adds `closed_at` and `closed_by`. Absent when empty |
 | `activity` | Every event on the task, newest first, below |
 
@@ -368,7 +376,7 @@ Times such as `at` are `[seconds, nanoseconds]` since the Unix epoch.
 | `assigned` | `assignee`; absent when unassigned |
 | `base_set` | `base`; absent when cleared |
 | `env_set` | `env`, the machine's id; absent when cleared |
-| `dispatched` | `branch`, `base`, `sha`, `relaunch: true` on a relaunch, `env` on a linked machine, and `after` as above |
+| `dispatched` | `branch`, `base`, `sha`, `relaunch: true` on a relaunch, `env` on another machine, and `after` as above |
 | `cleaned` | `outcome`: `removed`, `branch_kept`, or `missing` |
 | `on_set` | `on_from` and `on_to`, shaped like a block's `on` |
 | `artifact_added`, `artifact_labeled`, `artifact_removed` | `artifact` (the target), and `label` when it has one |
@@ -486,7 +494,8 @@ tsk status T12 T205 T202 done
 | Unassigned, already started, done, or archived | Sets the status |
 | Assigned, never dispatched | [Dispatches](#dispatch) it and prints `dispatched T12 to @claude in <worktree>` |
 | Assigned, never dispatched, but outside Herdr or Rex, or on the desk | Sets the status and prints `no launch: <reason>` |
-| Assigned, on a [linked machine](/docs/dispatch/#on-another-machine) | Dispatches it there, from any terminal |
+| Assigned, sent to [another machine](/docs/dispatch/#on-another-machine) | Dispatches it there, from any terminal. Without your approval it refuses with `not-approved` |
+| Assigned, on a [device](/docs/environments/#work-on-a-device) | Sets the status and prints `no launch: <reason>`. Only Home launches agents |
 | Assigned, in a project on several other machines and none chosen | Refuses with `ambiguous-environment` |
 | Dispatched, agent still running, the host cannot tell, or outside Herdr or Rex | Sets the status. Starting from `blocked` or `review` also tries to send your replies or feedback, with a second line saying whether they went |
 | Dispatched in the other host (Herdr or Rex) | Sets the status. Replies and feedback are not sent: only that host reaches the agent |
@@ -609,7 +618,7 @@ tsk edit <task>... [--title <title>] [--notes <notes> | --append-notes <text>] [
 | `--clear-thread` | Take the task off its thread |
 | `--base <branch>` | Dispatch from this existing branch, not a tag or commit (`unknown-base`) |
 | `--clear-base` | Dispatch from the project's default branch |
-| `--env <name>` | Run on this linked machine ([environments](/docs/environments/#choose-where-a-task-runs)) |
+| `--env <name>` | Run on this [other machine](/docs/environments/#choose-where-a-task-runs), by its name on the board |
 | `--clear-env` | Run where the project does |
 | `--due <date>` | Set the day it is due, as `YYYY-MM-DD`. No time of day (`invalid-due`) |
 | `--clear-due` | Remove the due date |
@@ -760,7 +769,7 @@ tsk dispatch <task> --show-prompt [--base <branch>] [--state-dir <dir>]
 | `--again` | Relaunch a dispatched task. Keeps the recorded base and recreates a cleaned worktree |
 | `--show-prompt` | Print the command and [prompt](/docs/storage/#prompt-and-placeholders) a dispatch would send. Launches nothing and saves nothing |
 
-- A task that runs on a linked machine is dispatched there: [on another machine](/docs/dispatch/#on-another-machine).
+- A task that runs on another machine is dispatched there, once you [approve](#approve) it: [on another machine](/docs/dispatch/#on-another-machine).
 - Dispatch needs Herdr or Rex, a task in a project that is a Git repository, and an assignee with a profile in [`config.toml`](/docs/storage/#configuration).
 - The base is `--base`, else the task's base, else the repository's default branch. Never the branch you run the command in. [Base branch](/docs/dispatch/#base-branch).
 - A dispatched task refuses with `already-dispatched`. Use `--again` to relaunch on purpose. A task whose agent is launching right now refuses with the same code.
@@ -780,7 +789,7 @@ tsk dispatch T12 --base main
 
 ### Preview the prompt
 
-`--show-prompt` works for any status, on the desk, and outside Herdr or Rex. It still needs an assignee with a profile: otherwise it refuses with `no-assignee`, `assignee-not-agent`, or `unknown-agent`. A task on a linked machine refuses with `other-environment`: that machine builds the prompt from its own `config.toml`.
+`--show-prompt` works for any status, on the desk, and outside Herdr or Rex. It still needs an assignee with a profile: otherwise it refuses with `no-assignee`, `assignee-not-agent`, or `unknown-agent`. A task sent to another machine refuses with `other-environment`: that machine builds the prompt from its own `config.toml`.
 
 - A dispatched task with a live worktree shows its recorded worktree, branch, and base. `--base` does not change them.
 - A cleaned dispatch keeps its recorded branch and base, and predicts its worktree from the current [worktree location](/docs/storage/#worktree-location).
@@ -798,6 +807,49 @@ not dispatched yet: worktree and branch are what a dispatch would pick
 prompt:
 You were dispatched to T12 (Fix the parser) in worktree …
 ```
+
+## approve
+
+Signs what an agent on another machine may do for a task, as the task is now. [Approve a launch](/docs/dispatch/#approve-a-launch) explains when you need it. An agent cannot approve anything.
+
+```text
+tsk approve <task> [--again | --clean | --withdraw] [--confirm <digest>] [--state-dir <dir>]
+tsk approve <task> --merge --pr <number> --head <commit> [--method merge|squash|rebase] [--confirm <digest>] [--state-dir <dir>]
+tsk approve --key [--state-dir <dir>]
+```
+
+| Flag | Approves |
+| --- | --- |
+| none | The first launch |
+| `--again` | Another launch of a task that was dispatched |
+| `--clean` | Removing its worktree there |
+| `--merge` | Merging pull request `--pr` at commit `--head`, all of its digits. `--method` is `merge` by default |
+
+| Flag | Meaning |
+| --- | --- |
+| `--withdraw` | Take back an approval that was not used. Needs no key |
+| `--key` | Print your public key for [`tsk runner trust`](#runner). Makes a key when there is none |
+| `--confirm <digest>` | Sign without a question, and only what has this digest |
+
+On Home it signs at once. On a device it first shows, on stderr, all that you sign, then a `Digest:` line and `Sign it? [y/N]`. Where nobody can answer, it refuses with `needs-terminal`. Read the text, then sign exactly that:
+
+```sh
+tsk approve T12 --confirm <digest>
+```
+
+When the task says anything else by then, it refuses with `task-changed` and shows the new text. No flag says yes to whatever is there.
+
+Output is `approved T12 for devbox: launch, once, as it is now`, or `T12 is not approved any more`. A ready task that waited only for the approval starts, and a second line says so.
+
+| Code | Cause |
+| --- | --- |
+| `owner-only` | An agent asked |
+| `no-key` | Your key is not on this machine |
+| `nothing-to-approve` | The task runs on no paired machine, or no agent is assigned |
+| `unknown-task`, `already-dispatched`, `not-dispatched` | The task is not on the board, needs `--again`, or has no dispatch there |
+| `task-changed` | The task is not what you looked at any more. Nothing was signed |
+| `not-confirmed`, `needs-terminal` | You did not say yes, or nobody could answer |
+| `home-unreachable` | An approval cannot wait for Home |
 
 ## clean
 
@@ -818,7 +870,7 @@ tsk clean <task> [--merge] [--json] [--compact] [--state-dir <dir>]
 - The branch is deleted only when it is merged into the recorded base. With `gh`, a pull request merged at the branch tip counts too. Otherwise the branch stays and the output says why.
 - A worktree already gone counts as cleaned.
 - What an [interrupted launch](/docs/dispatch/#interrupted-launches) left is cleaned like any dispatch.
-- A dispatch on a linked machine is cleaned there. A machine out of reach refuses with `host-failed`, and nothing changes.
+- A dispatch on another machine is cleaned there, once you [approve](#approve) it. Without approval, or with that machine out of reach, it refuses with `host-failed` and nothing changes.
 - The task keeps its dispatch record, marked `cleaned`.
 - What counts as merged, and what stays: [complete and clean up](/docs/dispatch/#complete-and-clean-up).
 
@@ -876,15 +928,15 @@ tsk unarchive T12
 
 ## project
 
-Archives, unarchives, or titles a whole project, by title, basename, or path, or says where it is on a linked machine. Its tasks keep their statuses, and tasks archived on their own stay archived.
+Archives, unarchives, or titles a whole project, by title, basename, or path, or says which directory of this machine is one. Its tasks keep their statuses, and tasks archived on their own stay archived.
 
 ```text
 tsk project archive <name> [--state-dir <dir>]
 tsk project unarchive <name> [--state-dir <dir>]
 tsk project title <name> <title> [--state-dir <dir>]
 tsk project title <name> --clear [--state-dir <dir>]
-tsk project link <name> --env <env> --path <path> [--state-dir <dir>]
-tsk project add <title> --env <env> --path <path> [--state-dir <dir>]
+tsk project link <name> [<path>] [--state-dir <dir>]
+tsk project add <title> [<path>] [--state-dir <dir>]
 ```
 
 Output is `archived project <name>` or `unarchived project <name>`. Repeating it is safe. A name with no tasks refuses: `no project named <name> has tasks`. A name that two or more projects share refuses with `project <name> is ambiguous: <paths>`: pass one of the paths.
@@ -909,79 +961,208 @@ tsk project archive atlas
 tsk project title ~/sites/a/wp-content "Site A"
 ```
 
-### On another machine
+### On this machine
 
-`link` says where a project of this board is on a [linked machine](/docs/environments/#projects-on-several-machines). `add` adds a project that is only there, under `<title>`. `--path` is the absolute path on that machine, taken as you type it. Repeating either is safe.
+`link` says that a directory of this machine is a project the board has already. `add` makes a new project of it, under `<title>`. Without `<path>`, both take the repository you are in. A worktree counts as its main checkout. tsk finds most projects [by itself](/docs/environments/#projects-on-several-machines).
 
-Output is `linked project app (/home/sam/code/app on devbox)` or `added project Tools (/home/sam/code/tools on devbox)`.
+Output is `linked project app (/home/sam/code/app)` or `added project Tools (/home/sam/code/tools)`. Repeating `link` is safe.
 
 | Code | Cause |
 | --- | --- |
-| `unknown-environment` | No machine is linked under that name, or more than one matches it |
-| `invalid-path` | The path is not absolute |
-| `checkout-taken` | Another project is at that path there, or the project is already only there |
+| `invalid-path` | No directory is at that path |
+| `checkout-taken` | The directory has a project already. With `add`, also a clone of a project the board has |
 | `unknown-project` | With `link`: no such project, or the name is ambiguous |
 | `title-taken`, `invalid-title` | With `add`: as for [title](#title) |
 
 ```sh
-tsk project add Tools --env devbox --path /home/sam/code/tools
+tsk project link app ~/code/app
 ```
 
-## env
+## serve
 
-Links other machines to this board over ssh. [Environments](/docs/environments/) explains the setups and what works on each machine.
+Serves this machine's board to the devices paired with it, and pairs them. [Pair a device](/docs/environments/#pair-a-device) has the steps.
 
 ```text
-tsk env link <name> --ssh <target> [--tsk <path>] [--host herdr|rex] [--json] [--compact] [--state-dir <dir>]
-tsk env list [--json] [--compact] [--state-dir <dir>]
-tsk env inspect <name> [--json] [--compact] [--state-dir <dir>]
-tsk env unlink <name> [--force] [--json] [--compact] [--state-dir <dir>]
-tsk env import <name> [--json] [--compact] [--state-dir <dir>]
-tsk env sync [<name>] [--json] [--compact] [--state-dir <dir>]
-tsk env hub [--state-dir <dir>]
-tsk env bridge [--state-dir <dir>]
-tsk env serve --stdio [--state-dir <dir>]
+tsk serve --tailscale-serve [--https-port <n>] [--port <n>] [--state-dir <dir>]
+tsk serve --stdio [--state-dir <dir>]
+tsk serve pair --name <name> --role read-only|worker|editor|owner [--state-dir <dir>]
+tsk serve pair --name <name> --runner [--state-dir <dir>]
+tsk serve devices [--json] [--compact] [--state-dir <dir>]
+tsk serve revoke <name> [--runner] [--state-dir <dir>]
 ```
 
 | Action | Does |
 | --- | --- |
-| `link <name>` | Connects, checks the machine, and adds it. Run it again to change how it is reached |
-| `list` | Shows every environment, without connecting |
-| `inspect <name>` | Asks the machine for its version, hosts, and projects |
-| `unlink <name>` | Takes in what waits there, then forgets the machine. Its tasks stay. A machine out of reach is unlinked with a warning, and [something stays there](/docs/environments/#unlink) |
-| `import <name>` | Copies the tasks of the machine's own store here, with new numbers. Repeating it adds only new tasks |
-| `sync [<name>]` | Brings in the changes that wait on one machine, or on every one |
-| `hub`, `bridge` | Holds a link open to every machine until stopped ([keep the links open](/docs/environments/#keep-the-links-open)) |
-| `serve --stdio` | Answers a board. The master runs it over ssh: you never do |
+| `--tailscale-serve` | Serves the board on this machine's tailnet name until you stop it with `ctrl+c` |
+| `--stdio` | Answers one device over ssh. [`tsk join --ssh`](#join) runs it: you never do |
+| `pair` | Shows a one-time code for a new device. Only in a terminal on this machine |
+| `devices` | Lists the devices, revoked ones too |
+| `revoke <name>` | Ends a device, or an open code for that name. Its open links close at once |
 
 | Flag | Meaning |
 | --- | --- |
-| `--ssh <target>` | With `link`: where to log in, such as `devbox`, `sam@devbox`, or a `Host` of your ssh config |
-| `--tsk <path>` | With `link`: `tsk` on that machine, when ssh does not find it on the `PATH` |
-| `--host herdr\|rex` | With `link`: where its agents run. Found by itself when only one is installed |
-| `--force` | With `unlink`: leave worktrees that are not cleaned up |
+| `--https-port <n>` | The port on the tailnet name. Default `18443` |
+| `--port <n>` | The local port behind it. By default a free one |
+| `--name <name>` | What the device is called, by the [thread name](/docs/capture/#thread-names) rules |
+| `--role <role>` | What the device may do: its [role](/docs/environments/#roles) |
+| `--runner` | With `pair`: a code that lets a paired device [run agents](/docs/dispatch/#set-up-a-runner). With `revoke`: end only that |
 
-A name follows the [thread name](/docs/capture/#thread-names) rules.
+`devices --json` prints one object per device: `id`, `name`, `role`, `runner`, `created`, `last_seen`, and `revoked`. Times are seconds since the Unix epoch, or `null`.
 
 | Code | Cause |
 | --- | --- |
-| `unknown-environment` | No machine is linked under that name, or `hub` and `bridge` have none to hold |
-| `not-configured` | `config.toml` does not say how to reach it. Link it again |
-| `unreachable` | ssh could not log in, or the connection ended |
-| `protocol-mismatch` | The two machines run versions of tsk that do not fit |
-| `machine-mismatch` | Another machine answered than the one linked |
-| `remote-refused` | The other machine said no, and the message says why |
-| `outbox-not-drained` | Changes keep coming from it. Try again |
-| `same-machine`, `already-linked` | `link`: the address leads back here, or the machine has another name on this board |
-| `live-dispatch` | `unlink`, `import`: a dispatch there is not cleaned up |
-| `unsupported-format`, `invalid-project` | `import`: its store is from a newer tsk, or a project path does not fit |
-| `unsupported-outbox` | `sync`: its tsk sent a change this one does not know. Update tsk here |
-| `already-running` | `hub`, `bridge`: another one holds the links of this board |
-
-`sync` goes on past a machine that fails and exits 1 at the end.
+| `not-the-home` | This machine works on another machine's board |
+| `needs-terminal` | `pair` runs only in a terminal |
+| `device-exists` | A device has that name. Revoke it first |
+| `unknown-device` | No device has that name, or with `--runner` it runs no agents |
+| `read-only` | `pair --runner`: the device only reads the board |
+| `funnel-on` | Tailscale Funnel opens this machine to the internet |
+| `port-in-use` | Something is served on that port already |
+| `tailscale-failed` | Tailscale is missing, not connected, or refused |
+| `unsupported` | This processor lacks instructions the encryption needs |
+| `not-let-in`, `no-link` | `--stdio`: the caller is no device, or it left |
 
 ```sh
-tsk env link devbox --ssh sam@devbox
+tsk serve pair --name laptop --role editor
+```
+
+## join
+
+Pairs this machine with the board another one serves. It asks for the code, or reads it from stdin. On a paired machine it checks the address and keeps it as [one more way](/docs/environments/#more-than-one-way) to the same Home.
+
+```text
+tsk join <https-url> [--replace] [--state-dir <dir>]
+tsk join --ssh <target> [--tsk <path>] [--replace] [--state-dir <dir>]
+```
+
+| Flag | Meaning |
+| --- | --- |
+| `--ssh <target>` | Go over ssh: `studio`, `sam@studio`, or a `Host` of your ssh config |
+| `--tsk <path>` | With `--ssh`: `tsk` on that machine, when ssh does not find it on the `PATH` |
+| `--replace` | Pair again with a new code, and forget the Home this machine had |
+
+Output is `joined <home> as laptop (editor) over <address>`.
+
+| Code | Cause |
+| --- | --- |
+| `has-a-board` | This machine has tasks of its own. [Move them away first](/docs/environments/#a-machine-that-has-tasks) |
+| `invalid-code` | What you typed is no pairing code. It costs no try |
+| `wrong-code` | It is not the code that is open there |
+| `no-pairing` | No code is open there: it was used, ran out, or was tried too often |
+| `runner-code` | The code is for [`tsk runner enroll`](#runner), and is used up now |
+| `unreachable` | Nobody answers at that address |
+| `not-secure`, `redirected` | The address does not prove to be Home, or sends you elsewhere |
+| `revoked` | That Home lets this machine in no more |
+| `wrong-home` | Another Home answers than the one this machine is paired with |
+| `board-restored` | The board there was restored since. Pair again |
+| `protocol-mismatch` | One of the two tsk needs an update |
+| `not-let-in`, `busy`, `unsupported` | Home could not let it in, another `tsk join` runs here, or the processor lacks instructions |
+
+```sh
+tsk join https://studio.example.ts.net:18443
+```
+
+## sync
+
+Sends what this device changed while its Home was out of reach, and settles what Home did not take. [While Home is out of reach](/docs/environments/#while-home-is-out-of-reach) explains what waits and why.
+
+```text
+tsk sync [--json] [--state-dir <dir>]
+tsk sync status [--json] [--state-dir <dir>]
+tsk sync resolve <number> --keep-mine | --keep-home | --drop [--json] [--state-dir <dir>]
+```
+
+| Action | Does |
+| --- | --- |
+| none | Sends what waits, oldest first, and shows what is left |
+| `status` | Only shows what waits, without asking Home |
+| `resolve <number>` | Settles the change with that number, then sends the rest |
+
+| Flag | Meaning |
+| --- | --- |
+| `--keep-mine` | Make your change on what Home has now |
+| `--keep-home`, `--drop` | Drop your change, and print its text once more |
+
+| Exit | Means |
+| --- | --- |
+| `0` | Nothing is left to settle. `status` exits 0 also when something is |
+| `1` | A change is stopped, Home is out of reach, or `resolve` refused |
+| `2` | Invalid arguments |
+| `3` | A file could not be read or written |
+
+`--json` prints one object:
+
+| Field | Value |
+| --- | --- |
+| `home` | What Home is called |
+| `sent` | How many changes Home took |
+| `named` | Tasks that got a number, each `{"name": "L-a3f2", "number": 205}` |
+| `dropped` | The change that `resolve` dropped, or `null` |
+| `error` | Why nothing more was sent: `code` and `message`, or `null` |
+| `waiting` | The changes that wait, oldest first, below |
+| `set_aside` | Changes from before this machine was paired again: `file`, `error`, and `changes`. Never sent |
+
+Each entry of `waiting` has `seq` (its number), `state` (`waiting`, `conflict`, or `refused`), `code`, `message`, `can_keep_mine`, `at`, `operation_id`, and `tasks`. A task's `conflicts` give the `field`, and its value as `base`, `mine`, and `home`.
+
+| Code | Cause |
+| --- | --- |
+| `not-joined` | This machine works on a board of its own |
+| `unknown-change` | No change with that number waits |
+| `not-stopped` | Home has not refused that change, so there is nothing to settle |
+| `task-deleted` | The task is gone, and `--keep-mine` does not bring it back |
+| `cannot-keep-mine` | Your change would mean something else by now. Copy what you need, then `--drop` |
+| `home-unreachable`, `no-answer` | Home is away, or did not say whether it took a change. It is sent again later |
+| `not-taken` | Home cannot take a change right now. It is sent again later |
+| `sync-conflict` | In `waiting`: both sides changed the same field |
+| `revoked`, `board-restored` | Home lets this device in no more. What waits stays here to read |
+
+```sh
+tsk sync resolve 5 --keep-mine
+```
+
+## runner
+
+Runs agents on this machine for the board it joined. [Set up a runner](/docs/dispatch/#set-up-a-runner) has the steps.
+
+```text
+tsk runner enroll [--state-dir <dir>]
+tsk runner trust <owner-key> [--remove] [--state-dir <dir>]
+tsk runner project <project> [<path>] [--state-dir <dir>]
+tsk runner project <project> --remove [--state-dir <dir>]
+tsk runner start [--host herdr|rex] [--state-dir <dir>]
+tsk runner status [--json] [--compact] [--state-dir <dir>]
+```
+
+| Action | Does |
+| --- | --- |
+| `enroll` | Takes the code that `tsk serve pair --runner` shows on Home. Asks for it, or reads it from stdin |
+| `trust <owner-key>` | Goes by approvals made with this key, which [`tsk approve --key`](#approve) prints |
+| `project <project> [<path>]` | Says where a project of the board is here. Without a path, the repository you are in |
+| `start` | Connects to Home and runs agents until you stop it with `ctrl+c` |
+| `status` | Shows what this machine goes by, and what is missing |
+
+| Flag | Meaning |
+| --- | --- |
+| `--remove` | With `trust` and `project`: take it back. Name a project as `status` shows it |
+| `--host herdr\|rex` | With `start`: where agents launch. By default the one it runs in, else the one installed |
+
+`status --json` prints `home`, `name`, `enrolled`, `enabled`, `confirm`, `keys`, `projects`, and `allowed_roots`.
+
+| Code | Cause |
+| --- | --- |
+| `not-joined` | This machine has not [joined](#join) a board |
+| `not-enrolled`, `no-runner` | It runs no agents for that board yet, or no more. Run `enroll` with a new code |
+| `runner-off` | [`[runner]` `enabled`](/docs/storage/#runner-settings) is not `true` |
+| `needs-terminal` | It asks before each launch, and nobody can answer here |
+| `busy` | A runner runs here already |
+| `invalid-code`, `wrong-code`, `no-pairing` | As for [`tsk join`](#join) |
+| `other-code` | The code was for something else, and is used up now |
+| `unknown-project`, `needs-git-project` | No one project has that name, or the directory is in no Git repository |
+| `home-unreachable`, `unreachable` | Home does not answer |
+| `revoked`, `board-restored`, `wrong-home`, `not-secure`, `protocol-mismatch`, `unsupported`, `not-let-in` | As for [`tsk join`](#join) |
+
+```sh
+tsk runner start --host herdr
 ```
 
 ## trash
@@ -1187,7 +1368,7 @@ tsk status T12 ready --json
 {"number":12,"previous":"open","status":"ready"}
 ```
 
-A change made on a [linked machine](/docs/environments/#while-the-board-is-out-of-reach) while the board is out of reach adds `"queued":true`: it is kept, and the board takes it later.
+On a device [without Home](/docs/environments/#while-home-is-out-of-reach), a receipt is the same and the exit is 0. A line on stderr adds that the change waits: `1 change to be sent`. A task without a number has `"number": null` and its `handle`, such as `L-a3f2`.
 
 ## Exit contract
 
@@ -1205,7 +1386,7 @@ A refusal prints `tsk <command>: <code>: <message>` on stderr, such as `tsk stat
 | `add` | `empty-title`, `invalid-title`, `unknown-project`, `project-archived`, `unknown-base`, `unknown-environment`, `invalid-due`, `invalid-after`, `empty-step-text`, `invalid-step-text`; in a plan also `invalid-item`, `invalid-ref`, `invalid-thread`, `invalid-assignee` |
 | `list`, `watch` | `unknown-task`, `unknown-project`, `unknown-environment` |
 | `status` | `unknown-task`, `soft-deleted-task`, `text-too-long`, `invalid-blocker`; with `--artifact` also `invalid-artifact`, `artifact-too-long` |
-| `status … started` | `after-not-done`, `agent-gone`, `would-dispatch` (several tasks, or `--reply`); with `--reply` also `not-blocked`, `empty-reply`; and the `dispatch` codes `already-dispatched`, `other-host`, `other-environment`, `ambiguous-environment`, `needs-git-project`, `unknown-agent`, `agent-config`, `unknown-base`, `no-default-base`, `host-failed`, `unsafe-state-dir`; for a linked machine `no-host`, `unreachable`, `not-linked`, `not-allowed`; on Windows `unsupported-platform` |
+| `status … started` | `after-not-done`, `agent-gone`, `would-dispatch` (several tasks, or `--reply`); with `--reply` also `not-blocked`, `empty-reply`; and the `dispatch` codes `already-dispatched`, `other-host`, `other-environment`, `ambiguous-environment`, `needs-git-project`, `unknown-agent`, `agent-config`, `unknown-base`, `no-default-base`, `host-failed`, `unsafe-state-dir`; on Windows `unsupported-platform`; for another machine the codes [below](#codes-about-other-machines) |
 | `status … done --clean` | The `clean` codes except `not-dispatched` and `already-cleaned` |
 | `status … done --merge` | Every `clean` code, with `--merge` |
 | `edit` | `unknown-task`, `soft-deleted-task`, `empty-title`, `invalid-title`, `unknown-base`, `unknown-environment`, `active-dispatch`, `invalid-due`, `invalid-after`, `after-loop`; with `--on` also `not-blocked`, `invalid-blocker`, `text-too-long` |
@@ -1213,33 +1394,51 @@ A refusal prints `tsk <command>: <code>: <message>` on stderr, such as `tsk stat
 | `checks` | `unknown-task`, `soft-deleted-task`, `not-in-review`, `unknown-check` |
 | `artifacts` | `unknown-task`, `soft-deleted-task`, `unknown-artifact`, `invalid-artifact`, `artifact-too-long`, `empty-artifact-label`, `artifact-label-too-long` |
 | `reply` | `unknown-task`, `soft-deleted-task`, `not-blocked`, `empty-reply`, `text-too-long` |
-| `dispatch` | `unknown-task`, `soft-deleted-task`, `done-task`, `archived-task`, `no-assignee`, `assignee-not-agent`, `unknown-agent`, `agent-config`, `already-dispatched`, `other-host`, `no-host`, `other-environment`, `ambiguous-environment`, `needs-git-project`, `unknown-base`, `no-default-base`, `host-failed`, `unsafe-state-dir`; for a linked machine `unreachable`, `not-linked`, `not-allowed`; on Windows `unsupported-platform` |
+| `dispatch` | `unknown-task`, `soft-deleted-task`, `done-task`, `archived-task`, `no-assignee`, `assignee-not-agent`, `unknown-agent`, `agent-config`, `already-dispatched`, `other-host`, `no-host`, `other-environment`, `ambiguous-environment`, `needs-git-project`, `unknown-base`, `no-default-base`, `host-failed`, `unsafe-state-dir`; on Windows `unsupported-platform`; for another machine the codes [below](#codes-about-other-machines) |
 | `clean` | `unknown-task`, `not-dispatched`, `already-cleaned`, `dirty-worktree`, `worktree-mismatch`, `other-host`, `host-failed`, `removal-timed-out`, `partly-removed`. Windows: `files-in-use`, `path-too-long`. With `--merge`: `gh-unavailable`, `no-pr`, `pr-not-open`, `pr-base-mismatch`, `merge-failed`, `merge-config` |
 | `archive`, `unarchive` | `unknown-task`, `soft-deleted-task` |
 | `project title` | `unknown-project`, `title-taken`, `invalid-title` |
-| `project link`, `project add` | [On another machine](#on-another-machine) |
-| `env` | [Its own table](#env) |
+| `project link`, `project add` | [On this machine](#on-this-machine) |
+| `approve`, `serve`, `join`, `sync`, `runner` | Their own tables: [approve](#approve), [serve](#serve), [join](#join), [sync](#sync), [runner](#runner) |
 
-What the codes about linked machines mean:
+### Codes about other machines
+
+These come from a dispatch, a start, or an edit of a task that runs [on another machine](/docs/dispatch/#on-another-machine):
 
 | Code | Cause |
 | --- | --- |
-| `other-environment` | The task runs on a machine that is not linked, not in `config.toml`, or without this project |
+| `other-environment` | The task runs on a machine that has not joined, or that does not have this project |
 | `ambiguous-environment` | The project is on several other machines and nothing says which one runs the task. Choose with `tsk edit T12 --env <name>` |
 | `active-dispatch` | The task's dispatch is not cleaned up, so where it runs stays |
-| `no-host` | The machine has neither Herdr nor Rex, or both and its [`host`](/docs/storage/#environments) is not set |
-| `unreachable` | The machine did not answer. After a launch it may still have started the agent: dispatch again, and tsk finds it |
-| `not-linked` | That machine works for another board now. Link it again |
-| `not-allowed` | The project is not under [`allowed_roots`](/docs/storage/#environments) there |
+| `unreachable` | No runner of that machine is connected, or it did not answer. After a launch it may still have started the agent: dispatch again, and tsk finds it |
+| `not-approved` | The task needs [your approval](#approve), or the approval is for something else |
+| `approval-stale`, `approval-used` | The task changed since you approved it, or the approval was used before. Approve it again |
+| `base-moved` | The base branch is at another commit than the one you approved. Approve it again |
+| `not-confirmed` | Whoever sits at the runner said no, or nobody answered |
+| `runner-off`, `other-home` | That machine runs no agents, or runs them for another board |
+| `not-allowed` | The project is not under [`allowed_roots`](/docs/storage/#runner-settings) there, or not where it was |
+| `unknown-project` | Nobody said on that machine where the project is: [`tsk runner project`](#runner) |
+| `no-host` | The machine has neither Herdr nor Rex, or both and `--host` does not say which |
+| `stale-link` | The runner connected again meanwhile. Repeat the command |
 
-These come from any command about tasks on a [linked machine](/docs/environments/#work-on-a-linked-machine):
+`unknown-agent`, `agent-config`, `host-failed`, and the codes about a base are then about that machine.
 
-| Code | Cause |
-| --- | --- |
-| `relay-refused` | A linked machine may not run this. Run it on the master |
-| `primary-unreachable` | The board is out of reach, and this command cannot wait for it |
-| `stale-link` | The machine was linked again meanwhile. Read the task, then repeat the command |
-| `review-changed` | `checks`: the review is not the one these checks were set for |
+### Codes on a device
+
+Any command about tasks can end with one of these on a [paired device](/docs/environments/#work-on-a-device):
+
+| Code | Exit | Cause |
+| --- | --- | --- |
+| `home-only` | 1 | Only Home does this. Run it there |
+| `role-refused` | 1 | The device's [role](/docs/environments/#roles) may not do this |
+| `owners-words` | 1 | The change would alter your words, or what you answered |
+| `armed-task` | 1 | The change is about a ready task whose agent starts by itself. Only an `owner` device sets one up |
+| `home-unreachable` | 1 | This cannot wait for Home, or the device has no copy of the board yet |
+| `task-changed` | 1 | The task kept changing meanwhile. Nothing was saved |
+| `ambiguous-project` | 1 | Several projects are clones of this repository. Pass `-p`, or use `tsk project link` |
+| `change-too-long`, `answer-too-long` | 1 | Too much at once. Change fewer tasks |
+| `revoked`, `board-restored`, `wrong-home`, `not-secure`, `redirected`, `protocol-mismatch` | 1 | As for [`tsk join`](#join) |
+| `no-answer` | 3 | Home did not answer, so the change may be saved. Read the task before you retry |
 
 `project archive`, `project unarchive`, `trash`, `backup`, and `restore` refuse with a message only: `tsk <command>: <message>`, exit 1. A store that cannot be read or written exits 3 from `project`, `trash`, and `restore`. `dispatch` and `clean` print `store-error` as the code of an exit 3.
 

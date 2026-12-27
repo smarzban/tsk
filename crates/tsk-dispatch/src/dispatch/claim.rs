@@ -36,7 +36,8 @@ const LAUNCHING_DIR: &str = "launching";
 /// process could lock a file another one just removed, and a third could claim the same task.
 const GATE_FILE: &str = "gate.lock";
 
-/// Under [`LAUNCHING_DIR`]: one file for each launch request of a linked board that is over.
+/// Under [`LAUNCHING_DIR`]: one file for each launch request that is over, of a board on another
+/// machine.
 const OVER_DIR: &str = "over";
 
 /// How long a request that is over is remembered. One that comes later than this was sent over a

@@ -83,18 +83,18 @@ Titles are unique, ignoring case. A taken title refuses on the status row (for e
 
 ## Environments
 
-On a board [linked to other machines](/docs/environments/), each surface says where work is. A board of one machine shows none of this.
+On a board that [other machines have joined](/docs/environments/), each surface says where work is. A board of one machine shows none of this.
 
 | Where | Shows |
 | --- | --- |
-| Rows and the peek | The machine at the end of the label, such as `#auth · app · devbox`. A task on the board's own machine names none |
-| Status row | `1/2 connected · gpu offline`, while [`tsk env hub` or `tsk env bridge`](/docs/environments/#keep-the-links-open) runs |
+| Rows and the peek | The machine at the end of the label, such as `#auth · app · devbox`. A task on Home names none |
+| Status row | `1/2 connected · gpu offline`, on a board opened on a [device](/docs/environments/#work-on-a-device) |
 | Projects view | One row per project. At 100 columns or wider, **ENVIRONMENTS** lists its machines, such as `local · devbox` |
 | Projects view and project picker | The selected project's path on every machine: `local: ~/code/app · devbox: /home/sam/code/app` |
 | Start and relaunch cards | `runs on devbox` |
 
-- `local` is the board's own machine.
-- `devbox offline` replaces `devbox` when it is known to be out of reach. Without a hub or bridge, tsk knows it only after something failed there.
+- `local` is Home, the machine that has the board. A board opened on a device shows Home's name instead.
+- `devbox offline` replaces `devbox` when it is known to be out of reach. On Home, tsk knows it only after something failed there.
 - `gpu or devbox` means that nothing says which of the two runs the task.
 
 Press `e` to choose where the selected task or the marked set runs. The first choice, such as **default (local)**, leaves it to the project. One `ctrl+u` undoes the choice. A task with a live dispatch refuses: `clean up the active dispatch before changing where this task runs`.
@@ -124,7 +124,7 @@ A **thread** groups related tasks, such as `release` or `login-fix`, and can spa
 
 - On a project board, the threads tab lists `all`, the threads, then **Without a thread**.
 - The `@assignees` tab lists `all`, then `@you` when a task is yours, and each profile as `@name`. Other names on tasks (people, or removed profiles) follow, then `unassigned`.
-- On a linked board, both have one more tab, `environments`: `all`, `local`, then each machine. A task that could run on several machines shows under `all` only.
+- When other machines have joined, both have one more tab, `environments`: `all`, `local`, then each machine. A machine shows the desk and the projects checked out there, and moves no task.
 - Choices from different tabs combine: `#release @claude` shows release tasks assigned to claude. `all` clears its own tab.
 
 The desk's tabs work the same way, and its projects tab also offers `desk`. The desk filter lasts for the session. A project board's filter clears when you leave that board. A thread or `@name` view lists matching tasks from every project and the desk, grouped by status. There is no `unassigned` view.
@@ -399,7 +399,9 @@ Press `:` on the board or a task page and type to find an action. Matching takes
 | Set project title… | A project tab or a Projects view row has focus |
 | Set open/ready/started/blocked/review, edit notes, move to project / desk, delete task | A task is selected |
 | Set assignee, set base, set after (wait for)… | A task is selected |
-| Set environment | A task is selected on a linked board |
+| Set environment | A task is selected and other machines have joined |
+| Approve launch | The selected task needs your approval to launch |
+| Settle sync conflict… | A change waits for you to settle it |
 | Set waiting on… | A task with an open block or review is selected or marked |
 | Dispatch again | A task with a dispatch record is selected |
 | Chain marked tasks in order | Two or more tasks are marked |
@@ -413,6 +415,8 @@ A task list has focus unless the Projects view or a task page does:
 - **Set assignee**, **set environment**, **set waiting on…**, **set base**, and **set after** act on the marked set when there is one. **Set waiting on…** needs an open block or review on every targeted task.
 - **Set status: started** dispatches an assigned task and also moves `review` and `done` tasks to `started` (reopening `done` without launching).
 - **Set status: blocked** and **set status: review** always set that status rather than toggling back to `ready`.
+- **Approve launch** signs the launch of a task on [another machine](/docs/dispatch/#approve-a-launch).
+- **Settle sync conflict…** opens the [sync card](/docs/keys/#decision-cards) on a [change Home did not take](/docs/environments/#settle-a-conflict).
 - **Dispatch again** clears the marks and [relaunches](/docs/dispatch/#relaunch) the cursor task. It is not offered for a task assigned to you or a person.
 
 ## Help
@@ -427,6 +431,6 @@ If a save fails, your change stays open and the status row says why. Press `r` o
 
 The board stays open and keeps your drafts, but saves nothing. The status row says why, such as `can't read the task store: Permission denied`, until the file reads again. Then the same key saves.
 
-A board shown on another machine says `read-only · master studio offline` while its master is away ([open the board on another machine](/docs/environments/#while-the-master-is-away)).
+A board opened on a device works on its last copy [while Home is out of reach](/docs/environments/#while-home-is-out-of-reach). It says `read-only` and why when Home lets the device in no more, or when there is no copy.
 
 `the task store was written by a newer tsk` means `tsk` was updated while this board was open. Copy any draft you need, then quit and open the board again.

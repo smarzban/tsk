@@ -1,5 +1,5 @@
-//! Choosing where a task runs on a linked board: `e`, the page's `runs on`, the palette, `!e` in
-//! quick-add, and what the start cards say.
+//! Choosing where a task runs on a board with joined machines: `e`, the page's `runs on`, the
+//! palette, `!e` in quick-add, and what the start cards say.
 
 use std::io::pipe;
 use std::path::PathBuf;

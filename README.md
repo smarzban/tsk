@@ -45,7 +45,8 @@ Rex; on Windows it is a preview. [Dispatch](https://gettsk.sh/docs/dispatch/).
 ### One board, several machines
 
 Pair your laptop with the machine that has the board. `tsk` there, its commands and its board
-alike, then works on the same tasks, over your tailnet or ssh.
+alike, then works on the same tasks, over your tailnet or ssh. It keeps working offline and
+syncs later. Agents can run on any of your machines, once you sign each launch.
 [Environments](https://gettsk.sh/docs/environments/).
 
 ## Quickstart

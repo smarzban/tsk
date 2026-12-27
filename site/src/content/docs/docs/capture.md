@@ -24,7 +24,7 @@ Add a task without leaving your work: quick-add on the board, the Herdr or Rex p
 
 ## Details
 
-Press `Tab` on the line to open the full draft in Notes. It holds the task page's fields in the same [order](/docs/task-page/#edit): notes, steps, assignee, environment on a linked board, base, due, after, thread, and scope.
+Press `Tab` on the line to open the full draft in Notes. It holds the task page's fields in the same [order](/docs/task-page/#edit): notes, steps, assignee, environment when other machines have joined, base, due, after, thread, and scope.
 
 - `shift+Enter` saves.
 - `Esc` returns to the line. `Tab` brings your details back while the line is unchanged.
@@ -60,7 +60,7 @@ Buy coffee !p !a
 | `!a` | Unassigned |
 | `!a name` | That agent profile, you (`!a me`), or a person, by the [assignee name](/docs/dispatch/#assignee-names) rules |
 | `!e` | Wherever the project runs |
-| `!e devbox` | That [linked machine](/docs/environments/), by name or id |
+| `!e devbox` | That [other machine](/docs/environments/), by name or id |
 | `!b branch` | The dispatch base: an existing local or remote branch in the task's repository |
 | `!d 2026-11-30` | The due day, written `YYYY-MM-DD`, or `2026-8-8` with a one-digit month or day |
 | `!w T202` | Run after T202 ("wait for"). Repeat for several. `!w 202` works too |
@@ -69,8 +69,8 @@ Buy coffee !p !a
 - Tokens leave the saved title, and the remaining words join with single spaces. A title is required.
 - `!p name` must match one project the board knows: one with tasks, or the launch repository. Otherwise the draft stays open and says so, such as `project atlss is not on the board`. An archived project refuses with `project atlas is archived`.
 - `!p` creates a project only from an existing absolute directory, `/…` or `~/…`. A relative path or a file keeps the draft open.
-- `!e` must name a linked machine. Otherwise the draft stays open and says so: `no environment nas is linked; tsk env list shows them`.
-- `!b` is checked against the branches on disk, without fetching. An unknown branch refuses on save and keeps the draft open. For a task on a linked machine, tsk asks that machine: the first save may say `asking devbox for its branches`, then press `Enter` again. [Base branch](/docs/dispatch/#base-branch).
+- `!e` must name a machine that has joined the board. Otherwise the draft stays open and says so: `the board knows no environment nas`.
+- `!b` is checked against the branches on disk, without fetching. An unknown branch refuses on save and keeps the draft open. For a task on another machine, tsk asks that machine's [runner](/docs/dispatch/#on-another-machine): the first save may say `asking devbox for its branches`, then press `Enter` again. [Base branch](/docs/dispatch/#base-branch).
 - `!d` needs a real calendar day. A missing value, wrong format, or nonexistent date keeps the draft open (`due 2026-02-30: that day does not exist in the calendar`).
 - `!w` takes any task number on the board, in any project. A missing or done task refuses and keeps the draft open. [After](/docs/board/#after).
 

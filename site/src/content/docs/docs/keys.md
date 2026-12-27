@@ -33,7 +33,7 @@ Status, edit, delete, and archive keys take `ctrl`. Bare letters move, open, and
 | Undo the last change ([what undoes](/docs/board/#delete-and-undo)) | `ctrl+u` |
 | Archive / restore | `ctrl+f` |
 | Assign to an agent, you, or a person, or **none** | `@` |
-| Choose where the task runs, on a board [linked to other machines](/docs/board/#environments) | `e` |
+| Choose where the task runs, when [other machines have joined](/docs/board/#environments) | `e` |
 | Reply to a blocked row, or give feedback on a review row | `r` |
 | Open / close the done drawer | `d` |
 | Group by none, project, thread, or assignee | `g` |
@@ -49,7 +49,7 @@ Status, edit, delete, and archive keys take `ctrl`. Bare letters move, open, and
 | Command palette | `:` |
 | All keys | `?` |
 
-- On the desk, `t` filters by thread, project, or assignee. On a project board it filters by thread or assignee. A linked board adds environments to both.
+- On the desk, `t` filters by thread, project, or assignee. On a project board it filters by thread or assignee. When other machines have joined, both add environments.
 - Bare `d`, `s`, and `f` open the drawer, sort, and fold. With `ctrl` they mark done, start, and archive.
 
 ### Group headers
@@ -104,6 +104,7 @@ A decision card asks before a start or a cleanup. [What each card does](/docs/di
 | Start a marked set | `y` start and launch every listed task |
 | Cleanup: done with a live dispatch | `m` merge and tidy up · `y` tidy up · `n` complete only |
 | Archived project at launch | `y` restore · `n` keep archived |
+| Sync: a change Home did not take, from the palette | `m` keep mine or try again · `h` drop the change · `c` decide later |
 
 | Action | Key |
 | --- | --- |
