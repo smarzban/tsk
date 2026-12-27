@@ -77,7 +77,7 @@ Do not add `crates/*/tests/` directories (`tests/cli_discovery.rs` keeps root ta
 | `crates/tsk-store/src/` | `store` (`tsk.json` format, migrations, trash), `fsperm`, `process`, `repository` (a worktree's main checkout, and `origin`), `delivery`, `devices` (Home's `devices.json` and `pairing.json`, a device's `home.json`), `backup/`, `agents` (`config.toml` profiles), `environments` (`[env.<name>]` edits, `primary.json`), `spool` (a linked machine's `mirror.json` and `outbox.jsonl`), `update` (release check), `net` (shared HTTPS/PowerShell helpers), `worker_hub` |
 | `crates/tsk-transport/src/` | the link to tsk on another machine: `frame` (JSON lines), `message` (hello, requests), `connection` (both ways at once, `heartbeat`), `child`, `ssh` (the two command lines), `auth` (a device and its Home prove themselves), `upgrade/` (the link over HTTPS: `dial`, `listen`, `tls`, `head`) |
 | `crates/tsk-dispatch/src/` | `dispatch.rs` + `dispatch/` (host seam, `claim`, launch, `record`, launcher, naming, cleanup, `pr`, `review`, `rex`, `batch`, `released`, `reply`, `route`, `system/`, `exec/` for the machine an operation runs on), `git_base` |
-| `crates/tsk-cli/src/` | `cli/` (headless verbs, `context` for who runs one and where, `env/` for other machines with `env/relay/` for commands given on them and `env/remote_board/` for the board shown on them, `serve/` and `join` for paired devices, `parser`, `router`, `presenter/`), `setup.rs` + `setup/` (`tsk setup herdr`, `tsk setup rex`, `rex.lua`), `setup_agent/` (skill install for `tsk-cli` and `tsk-coordinator`) |
+| `crates/tsk-cli/src/` | `cli/` (headless verbs, `context` for who runs one and where, `env/` for other machines with `env/relay/` for commands given on them and `env/remote_board/` for the board shown on them, `serve/` and `join` for paired devices, with `serve/rpc/` for what each role may ask, change and see, `parser`, `router`, `presenter/`), `setup.rs` + `setup/` (`tsk setup herdr`, `tsk setup rex`, `rex.lua`), `setup_agent/` (skill install for `tsk-cli` and `tsk-coordinator`) |
 | `crates/tsk-tui-ui/src/` | `ui/` (`input/`, `mouse`, `render/`, `edit` re-exporting `tsk_domain::wrap`, `markdown`, `tier`, `board/` with `model/`, `apply/`, `draw/`, cards, commands, selector), `capture`, `linked_branches` (branches of linked machines), `save_recovery` |
 | `scripts/open-board.sh`, `scripts/open-capture.sh`, `scripts/*.ps1` | Herdr launchers for a source checkout's `herdr plugin link .`; `tsk setup herdr` registers the native flags instead |
 | `scripts/release.py`, `.github/workflows/release.yml`, `packaging/` | native packaging |
@@ -466,6 +466,30 @@ migration or design work they imply. What the behaviour *is* lives in the docs
   limit. A code is used up before its device is written.
 - Making a code, listing and revoking devices have no RPC method and are refused by the relay gate.
   A running server learns of a revoke from the file, and each request asks it again.
+- `serve/rpc/` is the one place where a paired device's request is decided, over HTTPS, over ssh and
+  for a change that waited. `Operation` and `Change` name what there is, with `deny_unknown_fields`
+  on every part. `Change::needs` names the least role for each, so a new one is decided on there.
+- It takes a `Caller`: the device that proved itself and the board it proved itself to. The role is
+  read from `devices.json` before anything is done, and again under the locks of the save.
+- A change holds `devices.lock` and then the store's lock until it is saved (`Board::save`). A revoke
+  that has returned is then never followed by a change of that device, and a restore never comes
+  between the look at `board_generation` and the save.
+- A device's machine on the board is `Device::machine`, made from the id that Home gave it. The
+  `machine_id` of its hello is its own word and decides nothing. `tsk env` skips these ids.
+- A worker has the tasks that Home wrote down as its own: a live dispatch on its machine, else the
+  task's own `env`. A project that is only there makes nothing its own. It also has the tasks right
+  before those. Any other task answers `unknown-task`, like one that never was.
+- Nothing in `serve/rpc/` reaches an agent, a terminal host or git, for the owner's role too. A
+  start is a plain status change, and a released task with an agent stays ready
+  (`save_releasing_elsewhere`).
+- `rpc/judge.rs` looks at what came of a worker's or an editor's change, not at what was asked: no
+  dispatch record, no owner's words, and no ready task whose agent starts by itself is different.
+- The views in `rpc/view.rs` take each record apart field by field, so a new field is shown or left
+  out on purpose. Never send a `Task`, a `Dispatch`, an `UndoEntry` or the document itself.
+- A worker's or an editor's change is signed `<device>` or `<device>/<agent>`, never with a name of
+  the owner's, and leaves no undo entry: `ctrl+u` at Home stays the owner's.
+- Whoever saves only wakes the links (`Live::wake`). Each link tells its own device on a thread of its
+  own: `Peer::notify` waits for a device that stopped reading.
 - `tsk serve` holds its route by a `tailscale serve` in the foreground: tailscaled keeps that apart
   from every other route and drops it with the command. Never `--bg`, `off` or `reset`. The route
   goes before the loopback port does. A `process::Leash` ends the command when tsk is killed.

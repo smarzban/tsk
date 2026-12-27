@@ -112,10 +112,7 @@ impl World {
 
     /// Put the store back to `document`, as another process would replace it.
     fn put_back(&self, document: &[u8]) {
-        let file = self.store().state_file();
-        let beside = file.with_extension("back");
-        fs::write(&beside, document).expect("write");
-        fs::rename(&beside, &file).expect("replace");
+        replace(&self.store().state_file(), document);
     }
 
     /// Change the board as someone at Home does.
@@ -169,10 +166,16 @@ impl World {
         let devices = file["devices"].as_array_mut().expect("devices");
         let device = devices.iter_mut().find(|it| it["id"] == json!(id));
         device.expect("device")["role"] = json!(role);
-        let beside = path.with_extension("new");
-        fs::write(&beside, file.to_string()).expect("write");
-        fs::rename(&beside, &path).expect("replace");
+        replace(&path, file.to_string().as_bytes());
     }
+}
+
+/// Put `content` in the place of `file` in one step: the server looks at it all the time.
+fn replace(file: &Path, content: &[u8]) {
+    let beside = file.with_extension("beside");
+    fs::write(&beside, content).expect("write");
+    // Windows may refuse while someone reads it.
+    eventually("replaced", || fs::rename(&beside, file).is_ok());
 }
 
 fn project(path: &str) -> TaskScope {
@@ -1120,11 +1123,14 @@ fn a_change_is_judged_again_under_the_locks() {
         assert!(ran, "it got that far");
         assert_eq!(title(), "own", "{code}: nothing was saved");
     };
-    let at = home.clone();
-    meanwhile(
-        Box::new(move || World::set_role(&at, id, Role::Worker)),
-        "role-refused",
-    );
+    for role in [Role::ReadOnly, Role::Worker] {
+        World::set_role(&home, id, Role::Editor);
+        let at = home.clone();
+        meanwhile(
+            Box::new(move || World::set_role(&at, id, role)),
+            "role-refused",
+        );
+    }
     World::set_role(&home, id, Role::Editor);
     // It works again, so what was refused was the role.
     editor.change(edit.clone()).expect("an editor's");
@@ -1159,11 +1165,11 @@ fn a_revoke_waits_for_a_change_that_has_the_locks() {
         .write(true)
         .open(store.path().join("tsk.json.lock"))
         .expect("the lock of the store");
+    // Home reads the store again after a change, and must not wait for it here.
+    editor.read("ping");
     lock.lock().expect("lock");
     let done = AtomicBool::new(false);
     let link = &editor.link;
-    // Home reads the store again after a change, and must not wait for it here.
-    editor.read("ping");
     thread::scope(|scope| {
         let edit = json!({"changes": [{"edit": {"task": T1, "title": "other"}}]});
         let change = scope.spawn(|| link.call("change", edit, WAIT));
@@ -1358,6 +1364,29 @@ fn a_device_is_a_machine_of_the_board_while_it_is_paired() {
     );
 }
 
+/// `tsk env` is about the machines linked over ssh. It says the same with a device as without.
+#[test]
+fn tsk_env_takes_no_device_for_a_linked_machine() {
+    let mut world = World::new();
+    world.at_home(|state| add(state, "one", TaskScope::Global));
+    let run = |home: &Path, verb: &str| {
+        let home = home.to_string_lossy().into_owned();
+        let args = ["tsk", "env", verb, "--state-dir", &home].map(str::to_string);
+        let context = crate::cli::context::InvocationContext::of(OWNER);
+        let output = crate::cli::run_in(args.to_vec(), &mut io::empty(), false, None, &context);
+        (output.code, output.stdout, output.stderr)
+    };
+    let verbs = ["list", "sync"];
+    let before = verbs.map(|verb| run(&world.home.0, verb));
+    let laptop = world.client("laptop", Role::Editor);
+    let machine = laptop.device.machine();
+    assert!(world.state().environments().contains_key(&machine));
+    assert_eq!(verbs.map(|verb| run(&world.home.0, verb)), before);
+    for other in ["laptop-11111111", "device-1a2b3c4d", "device-"] {
+        assert!(EnvId::parse(other).map_or(true, |id| !Device::is_machine(&id)));
+    }
+}
+
 /// Wait until `client` is told of a change, and give back what it was told.
 fn told(client: &Client) -> Value {
     let (method, params) = client.told.recv_timeout(WAIT).expect("told");
@@ -1395,11 +1424,8 @@ fn a_save_is_told_to_every_device_that_watches() {
     assert_eq!(first.read("board")["version"], state["version"]);
     assert!(first.numbers().contains(&2));
     // By a change of the settings, which name the agents.
-    fs::write(
-        world.home.0.join("config.toml"),
-        "[agent.pi]\ncommand = [\"pi\"]\n",
-    )
-    .expect("config");
+    let pi = b"[agent.pi]\ncommand = [\"pi\"]\n";
+    replace(&world.home.0.join("config.toml"), pi);
     told(&first);
     assert_eq!(first.read("board")["agents"], json!(["pi"]));
     // One that never asked hears nothing, and no one hears of nothing.

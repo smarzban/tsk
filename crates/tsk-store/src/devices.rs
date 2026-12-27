@@ -44,6 +44,9 @@ pub const PAIRING_ATTEMPTS: u32 = 5;
 
 const VERSION: u32 = 1;
 
+/// How the id of every device's machine begins.
+const MACHINE: &str = "device-";
+
 pub(crate) fn is_private_state_name(name: &str) -> bool {
     [
         DEVICES_FILE,
@@ -78,8 +81,15 @@ impl Device {
     /// The machine it is on the board: in tasks, checkouts and dispatch records. Made from the id
     /// that Home gave it, so no device can say that it is another one, or Home.
     pub fn machine(&self) -> EnvId {
-        let id = format!("device-{}", self.id.simple());
+        let id = format!("{MACHINE}{}", self.id.simple());
         EnvId::parse(&id).expect("letters, digits and one hyphen")
+    }
+
+    /// Whether `id` is a [`Self::machine`]. A linked machine makes its own id and is reached over
+    /// ssh, which no device is.
+    pub fn is_machine(id: &EnvId) -> bool {
+        let id = id.as_str().strip_prefix(MACHINE);
+        id.is_some_and(|id| id.len() == 32 && Uuid::try_parse(id).is_ok())
     }
 }
 

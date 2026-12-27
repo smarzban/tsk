@@ -26,6 +26,9 @@ pub(super) fn judge(
         if stored.is_some_and(|stored| Arc::ptr_eq(stored, task) || stored == task) {
             continue;
         }
+        if viewer.role < Role::Worker {
+            return Err(refused("this device changes nothing"));
+        }
         let stored = stored.map(|stored| &**stored);
         if stored.and_then(|stored| stored.dispatch.as_ref()) != task.dispatch.as_ref() {
             return Err(refused("a dispatch changes only on the board's machine"));
