@@ -851,8 +851,11 @@ The mechanism is in the doc comments of `crates/tsk-dispatch/src/dispatch/exec/`
 - The owner signs only what they were shown. `Draft` is compared word for word with the board as it is
   right before it is signed (`says_the_same`), never by generation or revision alone: those are Home's
   word too. The CLI says `task-changed`, and the board shows what is there now and signs nothing.
-- On a joined device `tsk approve` shows all that is signed and asks. `--yes` leaves out the question and
-  never the text. Taking an approval back signs nothing and needs no key.
+- On a joined device `tsk approve` shows all that is signed and asks. In place of a yes it takes
+  `--confirm` with the digest of what was shown. Nothing may sign what comes in the place of that: there
+  is no flag that says yes to anything, and `approve` never runs again by itself (`home/run.rs`).
+- The digest is all of a SHA-256. Home writes both texts, and finds two that agree in 16 digits in seconds.
+- Taking an approval back signs nothing and needs no key.
 - An approval that is good for nothing any more leaves the task (`Approver::is_over`), and the owner is
   asked for another: one that the runner refuses for good (`wire::NEVER_TAKEN`), one that was used up by
   what then failed (`wire::refuse_spent`, `RemoteExecutor::ask_done`), or one whose request was given up.
@@ -891,7 +894,8 @@ The mechanism is in the doc comments of `crates/tsk-dispatch/src/dispatch/exec/`
   arrives late launches nothing. Never answer "nothing" without ending it, nor for a worktree
   without an agent: `tsk clean` needs `FoundLaunch::Worktree` to be rid of it.
 - Whoever is at the other end may ask after any number of requests. At most `REMEMBERED_NOTHING` of those
-  that launched nothing are kept there, and an approval has one answer in `runner-approvals.jsonl`.
+  that launched nothing are remembered there, for a month each. One more is refused, and never takes the
+  place of another: that one may still arrive. An approval has one answer in `runner-approvals.jsonl`.
 - A launch goes on in the worktree of an interrupted one only while that is at the commit that was
   approved. Any other is `base-moved`, and `tsk clean` takes it away.
 - Once an agent was started, no failure after that may read as a refusal. It is `internal`, which keeps the

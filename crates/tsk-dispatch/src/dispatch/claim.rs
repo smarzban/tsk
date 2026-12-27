@@ -43,8 +43,8 @@ const OVER_DIR: &str = "over";
 /// connection that ended long ago.
 const REMEMBERED: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
-/// How many requests that launched nothing are remembered. Whoever is at the other end may name any
-/// number of them, and an approval that was used is over by the list of those as well.
+/// How many requests that launched nothing are remembered at most. Whoever is at the other end may name
+/// any number of them, and hears from then on that no more can be ended.
 pub(super) const REMEMBERED_NOTHING: usize = 256;
 
 /// How long after its note the commands of an interrupted launch may go on unseen. They run in
@@ -325,6 +325,9 @@ pub(super) fn operation_over(
 
 /// Remember that the launch request `operation` is over, and forget the ones long past. Asked
 /// again, however late, it launches nothing. Call it under the claim on its task.
+///
+/// Fails when too many that launched nothing are remembered already. None of those is ever let go for
+/// another one: its request may still be on its way.
 pub(super) fn end_operation(
     state_dir: &Path,
     operation: Uuid,
@@ -333,8 +336,31 @@ pub(super) fn end_operation(
     let write = || -> io::Result<()> {
         let path = over_file(state_dir, operation);
         let directory = path.parent().expect("the file has a directory");
-        fsperm::ensure_private_dir(&state_dir.join(LAUNCHING_DIR))?;
+        let launching = state_dir.join(LAUNCHING_DIR);
+        fsperm::ensure_private_dir(&launching)?;
         fsperm::ensure_private_dir(directory)?;
+        // One at a time, or together they would be too many.
+        let _gate = open_gate(&launching)?;
+        let mut nothing = 0;
+        for entry in std::fs::read_dir(directory)?.flatten() {
+            let Ok(file) = entry.metadata() else { continue };
+            let age = file.modified().ok().and_then(|at| at.elapsed().ok());
+            if age.is_some_and(|age| age > REMEMBERED) {
+                let _ = std::fs::remove_file(entry.path());
+            } else if file.len() == NOTHING.len() as u64 {
+                nothing += 1;
+            }
+        }
+        if launched.is_none() {
+            if path.exists() {
+                return Ok(());
+            }
+            if nothing >= REMEMBERED_NOTHING {
+                return Err(io::Error::other(
+                    "too many unanswered launch lookups remembered",
+                ));
+            }
+        }
         // Written whole or not at all: half a file would read as no answer for good.
         let part = path.with_extension("part");
         let mut file = fsperm::open_lock_file(&part)?;
@@ -342,24 +368,7 @@ pub(super) fn end_operation(
         file.write_all(&serde_json::to_vec(&launched)?)?;
         file.sync_all()?;
         drop(file);
-        std::fs::rename(&part, &path)?;
-        let mut nothing = Vec::new();
-        for entry in std::fs::read_dir(directory)?.flatten() {
-            let Ok(file) = entry.metadata() else { continue };
-            let Ok(at) = file.modified() else { continue };
-            if at.elapsed().is_ok_and(|age| age > REMEMBERED) {
-                let _ = std::fs::remove_file(entry.path());
-            } else if file.len() == NOTHING.len() as u64 && entry.path() != path {
-                nothing.push((at, entry.path()));
-            }
-        }
-        // This one is remembered in any case.
-        let too_many = (nothing.len() + 1).saturating_sub(REMEMBERED_NOTHING);
-        nothing.sort();
-        for (_, old) in nothing.into_iter().take(too_many) {
-            let _ = std::fs::remove_file(old);
-        }
-        Ok(())
+        std::fs::rename(&part, &path)
     };
     write().map_err(|error| format!("could not note what became of the launch: {error}"))
 }

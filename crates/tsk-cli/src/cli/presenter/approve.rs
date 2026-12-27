@@ -81,8 +81,8 @@ pub fn approve_help() -> CliOutput {
                 "Options",
                 &[
                     (
-                        "--yes, -y",
-                        "sign without the question that a joined device asks",
+                        "--confirm <digest>",
+                        "in place of the question on a joined device: sign only what this is the digest of, as approve showed it",
                     ),
                     ("--state-dir <dir>", "use another board store"),
                 ],
@@ -95,7 +95,7 @@ pub fn approve_help() -> CliOutput {
             "nothing-to-approve: it runs on no paired machine, or has no agent".into(),
             "unknown-task, already-dispatched, not-dispatched".into(),
             "task-changed: it is not what was looked at any more; look at it again".into(),
-            "not-confirmed, needs-terminal: nobody said yes; --yes signs without asking".into(),
+            "not-confirmed, needs-terminal: nobody said yes; --confirm takes the digest of what you read".into(),
         ],
         exit: exit_line("approved", Some("refused"), true),
     })

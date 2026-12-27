@@ -16,8 +16,9 @@ use crate::dispatch::{self, Released};
 use crate::domain::{
     ApprovedAction, Brief, DomainState, EnvId, LaunchManifest, TargetEnv, Task, TaskScope, OWNER,
 };
-use crate::signing::{OwnerKey, OwnerPublicKey};
+use crate::signing::{digest_of, OwnerKey, OwnerPublicKey};
 use crate::text::terminal_text;
+use uuid::Uuid;
 
 /// No answer is longer.
 const ANSWER_MAX: usize = 64;
@@ -45,8 +46,8 @@ pub struct FlagApprove {
     pub what: What,
     /// `--key`: print the public key, and make one if there is none.
     pub key: bool,
-    /// `--yes`: sign what is shown without asking.
-    pub yes: bool,
+    /// `--confirm`: the digest of what the owner read before.
+    pub confirm: Option<String>,
     pub state_dir: Option<PathBuf>,
     pub help: bool,
 }
@@ -62,6 +63,15 @@ pub fn parse(args: &[String]) -> Result<FlagApprove, String> {
             parsed.state_dir = Some(dir);
             continue;
         }
+        if let Some(digest) = cursor.take_value_flag("--confirm")? {
+            if digest.len() != 64 || !digest.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                return Err("--confirm takes the digest that approve showed, all 64 digits".into());
+            }
+            if parsed.confirm.replace(digest).is_some() {
+                return Err("--confirm given more than once".into());
+            }
+            continue;
+        }
         for name in ["--pr", "--head", "--method"] {
             if let Some(value) = cursor.take_value_flag(name)? {
                 if values.iter().any(|(known, _)| *known == name) {
@@ -74,7 +84,6 @@ pub fn parse(args: &[String]) -> Result<FlagApprove, String> {
         match word {
             "--again" | "--clean" | "--merge" | "--withdraw" => what.push(word),
             "--key" => parsed.key = true,
-            "--yes" | "-y" => parsed.yes = true,
             "--help" => parsed.help = true,
             flag if flag.starts_with('-') => {
                 return Err(format!("unknown approve argument {flag}"));
@@ -91,7 +100,11 @@ pub fn parse(args: &[String]) -> Result<FlagApprove, String> {
         return Ok(parsed);
     }
     if parsed.key {
-        if parsed.task.is_some() || !what.is_empty() || !values.is_empty() || parsed.yes {
+        if parsed.task.is_some()
+            || !what.is_empty()
+            || !values.is_empty()
+            || parsed.confirm.is_some()
+        {
             return Err("--key goes with nothing else".into());
         }
         return Ok(parsed);
@@ -101,6 +114,9 @@ pub fn parse(args: &[String]) -> Result<FlagApprove, String> {
     }
     if let [one, other, ..] = what.as_slice() {
         return Err(format!("{one} and {other} cannot be combined"));
+    }
+    if what == ["--withdraw"] && parsed.confirm.is_some() {
+        return Err("--withdraw signs nothing, so there is nothing to --confirm".into());
     }
     let merges = what == ["--merge"];
     if let Some((flag, _)) = values.first().filter(|_| !merges) {
@@ -170,22 +186,35 @@ fn is_the_owner(context: &InvocationContext) -> Result<(), ApproveError> {
     }
 }
 
-/// Show `text` and take the answer from `stdin`, where only a yes is one.
-pub fn ask(text: &str, yes: bool, stdin: &mut impl Read) -> Result<(), ApproveError> {
-    let show = |text: &str| {
-        let mut shown = std::io::stderr().lock();
-        shown
-            .write_all(text.as_bytes())
-            .and_then(|()| shown.flush())
+/// What the owner reads before they sign it, and what stands for all of it.
+struct Shown {
+    text: String,
+    /// SHA-256, in hex and all of it: whoever writes the text could find two that agree in a part.
+    digest: String,
+}
+
+/// Show what is to be signed, and see that the owner agrees to that: by a yes on `stdin`, or by the
+/// digest of it that they were shown before (`confirm`), which is no yes to anything else.
+fn ask(shown: &Shown, confirm: Option<&str>, stdin: &mut dyn Read) -> Result<(), ApproveError> {
+    let Shown { text, digest } = shown;
+    let question = match confirm {
+        Some(_) => "",
+        None => "Sign it? [y/N] ",
     };
-    let shown = match yes {
-        true => show(&format!("{text}\n")),
-        false => show(&format!("{text}\nSign it? [y/N] ")),
-    };
-    // Nobody signs what they could not read.
-    shown.map_err(|error| refused("not-confirmed", format!("could not show it: {error}")))?;
-    if yes {
-        return Ok(());
+    let mut stderr = std::io::stderr().lock();
+    write!(stderr, "{text}\nDigest: {digest}\n{question}")
+        .and_then(|()| stderr.flush())
+        // Nobody signs what they could not read.
+        .map_err(|error| refused("not-confirmed", format!("could not show it: {error}")))?;
+    drop(stderr);
+    if let Some(confirmed) = confirm {
+        return match confirmed.eq_ignore_ascii_case(digest) {
+            true => Ok(()),
+            false => Err(refused(
+                "task-changed",
+                "that digest is of something else; nothing was signed, so read what is shown now",
+            )),
+        };
     }
     // One byte at a time: what follows is for whoever reads next.
     let (mut typed, mut byte) = (Vec::new(), [0]);
@@ -197,7 +226,7 @@ pub fn ask(text: &str, yes: bool, stdin: &mut impl Read) -> Result<(), ApproveEr
         "y" | "yes" => Ok(()),
         "" if byte != *b"\n" => Err(refused(
             "needs-terminal",
-            "nobody is here to say yes; read what is shown and pass --yes",
+            format!("nobody is here to say yes; read what is shown and run again with --confirm {digest}"),
         )),
         _ => Err(refused("not-confirmed", "nothing was signed")),
     }
@@ -224,19 +253,17 @@ pub struct Approved {
     pub released: Vec<Released>,
 }
 
-/// Shows a person what they are about to sign, and says why not when they do not agree.
-pub type Agrees<'a> = &'a mut dyn FnMut(&str) -> Result<(), ApproveError>;
-
 /// Approve `what` for the task as it was looked at. A task that waited for this alone starts.
 ///
 /// On a device it is Home that says what the task is, and Home may be in someone else's hands. So
-/// there the owner reads all of it before it is signed (`agrees`).
+/// there the owner reads all of it before it is signed, and agrees on `stdin` or with `confirm`.
 pub fn run(
     target: TaskAddress,
     what: &What,
     state_dir: Option<PathBuf>,
     context: &InvocationContext,
-    agrees: Agrees<'_>,
+    confirm: Option<&str>,
+    stdin: &mut dyn Read,
 ) -> Result<Approved, ApproveError> {
     is_the_owner(context)?;
     let state_dir = context.state_dir(state_dir);
@@ -259,12 +286,20 @@ pub fn run(
         Some(key) => Some((Draft::of(&board, target, what, at.clone())?, key)),
     };
     // Without Home nothing is approved at all, which the change itself says.
-    let home = context.home().filter(|home| !home.is_offline());
-    if let (Some(home), Some((draft, _))) = (home, &to_sign) {
-        agrees(&draft.shown(&board))?;
-        // They may have taken their time.
-        home.refresh()
-            .map_err(|failure| ApproveError::Store(home.fail(failure)))?;
+    let home = context.home();
+    if let Some((draft, _)) = to_sign
+        .as_ref()
+        .filter(|_| home.is_none_or(|home| !home.is_offline()))
+    {
+        // Nobody is asked on Home. A digest that is given there still has to be the right one.
+        if home.is_some() || confirm.is_some() {
+            ask(&draft.shown(&board), confirm, stdin)?;
+        }
+        if let Some(home) = home {
+            // They may have taken their time.
+            home.refresh()
+                .map_err(|failure| ApproveError::Store(home.fail(failure)))?;
+        }
     }
     let host_kind = context.host_kind();
     let actor = &context.actor;
@@ -464,7 +499,7 @@ impl Draft {
 
     /// All that is signed, for the owner to read. What `board` calls the project and the machine
     /// stands beside what the approval names them by.
-    fn shown(&self, board: &DomainState) -> String {
+    fn shown(&self, board: &DomainState) -> Shown {
         let manifest = &self.manifest;
         let project = &manifest.project_id;
         let mut lines = vec![format!("This is what you sign for {}:", self.name)];
@@ -479,7 +514,15 @@ impl Draft {
             lines.push(format!("Dispatch: {dispatch}"));
         }
         let lines: Vec<_> = lines.iter().map(|line| terminal_text(line)).collect();
-        format!("{}\n{}", lines.join("\n"), what_is_approved(manifest))
+        let text = format!("{}\n{}", lines.join("\n"), what_is_approved(manifest));
+        // Its own ids are made anew each time that it is looked at.
+        let said = LaunchManifest {
+            approval_id: Uuid::nil(),
+            operation_id: Uuid::nil(),
+            ..manifest.clone()
+        };
+        let digest = digest_of(&format!("{}\n{text}", said.canonical()));
+        Shown { text, digest }
     }
 }
 
@@ -512,16 +555,29 @@ mod tests {
         let squash = format!("{line} --method squash");
         assert_eq!(what(&squash), merge(MergeMethod::Squash));
         assert!(parse(&args("--key")).expect("key").key);
-        assert!(!parse(&args("T5")).expect("asks").yes);
-        for yes in ["T5 --yes", "-y T5 --clean"] {
-            assert!(parse(&args(yes)).expect(yes).yes, "{yes}");
+        assert_eq!(parse(&args("T5")).expect("asks").confirm, None);
+        let digest = "0aF1".repeat(16);
+        let confirms = parse(&args(&format!("T5 --clean --confirm {digest}")));
+        assert_eq!(confirms.expect("a digest").confirm, Some(digest.clone()));
+        for wrong in [
+            "T5 --confirm".to_string(),
+            "T5 --confirm=".to_string(),
+            format!("T5 --confirm {}", &digest[1..]),
+            format!("T5 --confirm {}g", &digest[1..]),
+            format!("T5 --confirm {digest}0"),
+            format!("T5 --confirm {digest} --confirm {digest}"),
+            format!("T5 --withdraw --confirm {digest}"),
+            format!("--key --confirm {digest}"),
+        ] {
+            assert!(parse(&args(&wrong)).is_err(), "{wrong}");
         }
         for wrong in [
             "",
             "T5 T6",
             "T5 --again --clean",
             "T5 --key",
-            "--key --yes",
+            "T5 --yes",
+            "T5 -y",
             "T5 --pr 42",
             "T5 --merge",
             "T5 --merge --pr 42",
@@ -532,25 +588,43 @@ mod tests {
         }
     }
 
-    /// Only a yes is one, and whoever is not there gave none.
+    /// Only a yes is one, or the digest of this very text. Whoever is not there gave none.
     #[test]
     fn nothing_is_signed_without_a_yes() {
-        let answer = |yes: bool, typed: &str| match ask("the text", yes, &mut typed.as_bytes()) {
+        let shown = Shown {
+            text: "the text".into(),
+            digest: "0a".repeat(32),
+        };
+        let answer = |confirm: Option<&str>, typed: &str| match ask(
+            &shown,
+            confirm,
+            &mut typed.as_bytes(),
+        ) {
             Ok(()) => "signed",
-            Err(ApproveError::Refused { code, .. }) => code,
+            Err(ApproveError::Refused { code, message }) => {
+                let names_it = message.contains(&format!("--confirm {}", shown.digest));
+                assert_eq!(names_it, code == "needs-terminal", "{message}");
+                code
+            }
             Err(ApproveError::Store(error)) => panic!("{error}"),
         };
         for typed in ["y\n", " YES \r\n", "y"] {
-            assert_eq!(answer(false, typed), "signed", "{typed:?}");
+            assert_eq!(answer(None, typed), "signed", "{typed:?}");
         }
         for typed in ["n\n", "\n", "yep\n", "no\ny\n", &"y".repeat(200)] {
-            assert_eq!(answer(false, typed), "not-confirmed", "{typed:?}");
+            assert_eq!(answer(None, typed), "not-confirmed", "{typed:?}");
         }
-        assert_eq!(answer(false, ""), "needs-terminal");
-        assert_eq!(answer(true, "n\n"), "signed");
+        assert_eq!(answer(None, ""), "needs-terminal");
+        for digest in [shown.digest.clone(), shown.digest.to_uppercase()] {
+            assert_eq!(answer(Some(&digest), ""), "signed");
+        }
+        // No yes makes up for a digest that is of something else, nor does a part of it.
+        for digest in [&"0b".repeat(32), &shown.digest[..16], ""] {
+            assert_eq!(answer(Some(digest), "y\n"), "task-changed", "{digest}");
+        }
         let mut typed = "n\ny\n".as_bytes();
-        assert!(ask("one", false, &mut typed).is_err());
-        assert_eq!(ask("another", false, &mut typed), Ok(()), "a line each");
+        assert!(ask(&shown, None, &mut typed).is_err());
+        assert_eq!(ask(&shown, None, &mut typed), Ok(()), "a line each");
     }
 
     #[test]
@@ -567,7 +641,8 @@ mod tests {
             &What::Launch,
             Some(dir.clone()),
             &context,
-            &mut |_| Ok(()),
+            None,
+            &mut std::io::empty(),
         );
         assert!(owner_only(refused.expect_err("approval")));
         assert!(!dir.exists(), "no key was made either");

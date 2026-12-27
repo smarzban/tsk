@@ -139,6 +139,13 @@ pub fn verify(
     }
 }
 
+/// The SHA-256 of `text`, in hex.
+pub fn digest_of(text: &str) -> String {
+    let digest = Sha256::hash(text.as_bytes());
+    let bytes = digest.as_ref().iter();
+    bytes.map(|byte| format!("{byte:02x}")).collect()
+}
+
 /// What is signed for `manifest`: its digest, and what for.
 fn message(manifest: &str) -> Vec<u8> {
     let digest = Sha256::hash(manifest.as_bytes());

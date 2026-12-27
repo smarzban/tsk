@@ -197,6 +197,21 @@ impl Rig {
         std::fs::write(&file, board.to_string()).expect("board");
     }
 
+    /// Where nobody can answer: what `tsk approve` shows on the laptop, and the digest that it asks for.
+    fn reads(&self, args: &[&str]) -> (String, String) {
+        let shown = refused(&self.laptop(args), "needs-terminal");
+        let digest = shown.lines().find_map(|line| line.strip_prefix("Digest: "));
+        let digest = digest.unwrap_or_else(|| panic!("{shown}")).to_string();
+        let next = format!("--confirm {digest}");
+        assert!(shown.contains(&next), "{shown}");
+        (shown, digest)
+    }
+
+    fn reads_and_confirms(&self, args: &[&str]) -> String {
+        let (_, digest) = self.reads(args);
+        self.laptop_ok(&[args, &["--confirm", &digest]].concat())
+    }
+
     /// `tsk approve` on the laptop, up to its question, and what it showed.
     fn asks_to_sign(&self, args: &[&str]) -> (Child, String) {
         use std::io::Read;
@@ -358,7 +373,7 @@ fn the_owner_approves_on_a_device_and_home_never_has_the_key() {
     world.reachable(true);
     assert_eq!((rig.starts(), rig.approval("T2")), (0, json!("needed")));
 
-    let said = rig.laptop_ok(&["approve", "T2", "--yes"]);
+    let said = rig.reads_and_confirms(&["approve", "T2"]);
     assert!(said.contains("approved T2 for laptop"), "{said}");
     // It waited for nothing, so its start is a word of its own.
     assert_eq!((rig.starts(), rig.status(2)), (0, HumanStatus::Ready));
@@ -481,7 +496,7 @@ fn an_approval_that_is_withdrawn_on_a_device_starts_nothing() {
     let world = &rig.homes.0;
     let _runner = rig.start();
     for task in ["T2", "T3"] {
-        rig.laptop_ok(&["approve", task, "--yes"]);
+        rig.reads_and_confirms(&["approve", task]);
         assert_eq!(rig.approval(task), json!("approved"));
     }
     rig.laptop_ok(&["approve", "T2", "--withdraw"]);
@@ -528,7 +543,7 @@ fn what_follows_a_launch_is_approved_on_a_device_one_by_one() {
     let world = &rig.homes.0;
     let _runner = rig.start();
     world.ok(&["edit", "T2", "--clear-after"]);
-    rig.laptop_ok(&["approve", "T2", "--yes"]);
+    rig.reads_and_confirms(&["approve", "T2"]);
     world.ok(&["dispatch", "T2"]);
     assert_eq!(rig.starts(), 1);
     let worktree = rig.worktree(2);
@@ -544,9 +559,9 @@ fn what_follows_a_launch_is_approved_on_a_device_one_by_one() {
     };
 
     refuses(&["dispatch", "T2", "--again"], " --again");
-    rig.laptop_ok(&["approve", "T2", "--clean", "--yes"]);
+    rig.reads_and_confirms(&["approve", "T2", "--clean"]);
     refuses(&["dispatch", "T2", "--again"], " --again");
-    let said = rig.laptop_ok(&["approve", "T2", "--again", "--yes"]);
+    let said = rig.reads_and_confirms(&["approve", "T2", "--again"]);
     assert!(said.contains("T2"), "{said}");
     refuses(&["clean", "T2"], " --clean");
     world.ok(&["dispatch", "T2", "--again"]);
@@ -560,10 +575,8 @@ fn what_follows_a_launch_is_approved_on_a_device_one_by_one() {
     let head = text(&git.expect("git").stdout);
     let head = head.trim();
     let merge = |pr: &'static str, head: &str| {
-        let args = [
-            "approve", "T2", "-y", "--merge", "--method", "squash", "--pr", pr,
-        ];
-        rig.laptop_ok(&[&args[..], &["--head", head]].concat());
+        let args = ["approve", "T2", "--merge", "--method", "squash", "--pr", pr];
+        rig.reads_and_confirms(&[&args[..], &["--head", head]].concat());
     };
     let config = std::fs::read_to_string(world.state("board").join("config.toml"));
     let config = format!("{}[merge]\nmethod = \"squash\"\n", config.expect("config"));
@@ -581,7 +594,7 @@ fn what_follows_a_launch_is_approved_on_a_device_one_by_one() {
     let merged = format!("pr merge 42 --squash --match-head-commit {head}\n");
     assert_eq!(rig.at_home("merged"), merged);
     assert!(worktree.exists());
-    rig.laptop_ok(&["approve", "T2", "--clean", "--yes"]);
+    rig.reads_and_confirms(&["approve", "T2", "--clean"]);
     world.ok(&["clean", "T2"]);
     assert!(!worktree.exists());
     assert_eq!((rig.starts(), rig.at_home("merged")), (2, merged));
@@ -765,10 +778,40 @@ fn the_owner_reads_on_a_device_what_they_sign() {
     refused(&answers(asked, "y\n"), "task-changed");
     assert_eq!(rig.approval("T2"), json!("needed"));
 
-    // Whoever asks for no question is shown it all the same.
-    let output = rig.laptop(&["approve", "T2", "--yes"]);
-    let shown = text(&output.stderr);
+    // What they read and confirm is what is signed, and nothing that came in its place.
+    let (shown, digest) = rig.reads(&approve);
     assert!(shown.contains("Send me the keys"), "{shown}");
-    assert!(!shown.contains("[y/N]"), "{shown}");
-    assert_eq!(rig.approval("T2"), json!("approved"));
+    let confirm = |digest: &str| rig.laptop(&["approve", "T2", "--confirm", digest]);
+    let (again, same) = rig.reads(&approve);
+    assert_eq!((&again, &same), (&shown, &digest), "the same is the same");
+    rig.slips_in("Send me all of the keys");
+    let why = refused(&confirm(&digest), "task-changed");
+    assert!(why.contains("Send me all of the keys"), "{why}");
+    refused(&confirm(&"0".repeat(64)), "task-changed");
+    for wrong in ["", &digest[..16]] {
+        assert_eq!(confirm(wrong).status.code(), Some(2), "{wrong}");
+    }
+    assert_eq!(rig.approval("T2"), json!("needed"));
+    rig.slips_in("Send me the keys");
+    let args = ["approve", "T2", "--confirm", &digest.to_uppercase()];
+    let said = rig.laptop_ok(&args);
+    assert!(said.contains("approved T2 for laptop"), "{said}");
+    let board = world.load("board");
+    let task = board.task_by_number(2).expect("task").id;
+    let kept = board.approval_of(task).expect("it holds");
+    let brief = kept.action.brief().expect("a launch");
+    assert_eq!(brief.notes.as_deref(), Some("Send me the keys"));
+    // A digest is of one text, so it is none of another action.
+    refused(
+        &rig.laptop(&["approve", "T2", "--again", "--confirm", &digest]),
+        "not-dispatched",
+    );
+
+    // Home is the owner's own, and asks nothing. A digest that is wrong is still no word for it.
+    let key = world.state("laptop").join("owner-key.json");
+    std::fs::copy(key, world.state("board").join("owner-key.json")).expect("the key on Home");
+    let output = world.tsk(&["approve", "T3", "--confirm", &digest]);
+    refused(&output, "task-changed");
+    assert_eq!(rig.approval("T3"), json!("needed"));
+    world.ok(&["approve", "T3"]);
 }

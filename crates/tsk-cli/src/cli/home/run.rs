@@ -15,6 +15,9 @@ use crate::scope::with_projects_elsewhere;
 /// How often a command runs again because someone else changed what it was changing.
 const TRIES: usize = 8;
 
+/// The verb that never runs again by itself: a person agreed to one text.
+const APPROVE: &str = "approve";
+
 /// The verbs that work on the board, wherever that is.
 const VERBS: [&str; 13] = [
     "add",
@@ -130,14 +133,33 @@ fn on_home(
     if session.is_offline() && verb == "watch" {
         return Err(Failure::Away("nobody tells what changes there".into()));
     }
+    let input = (&mut *stdin as &mut dyn Read, piped.as_slice());
+    on_session(
+        args,
+        &actor_from_env(),
+        &session,
+        input,
+        (stdin_is_tty, terminal_width),
+    )
+}
+
+/// Run the command on the board that `session` has, and again once that moved on under it. `input` is
+/// what the terminal has to say, for a verb that asks a person, and what was read from it before.
+pub(super) fn on_session(
+    args: &[String],
+    actor: &str,
+    session: &Rc<HomeSession>,
+    (stdin, piped): (&mut dyn Read, &[u8]),
+    (stdin_is_tty, terminal_width): (bool, Option<usize>),
+) -> Result<CliOutput, Failure> {
+    let verb = args.get(1).map_or("", String::as_str);
     for _ in 0..TRIES {
-        let context = InvocationContext::at_home(&actor_from_env(), Rc::clone(&session));
+        let context = InvocationContext::at_home(actor, Rc::clone(session));
         // The same path is another directory on the board's machine.
         let output = with_projects_elsewhere(true, || {
-            // It asks a person, and again when it is about another text by then.
             let mut typed: Box<dyn Read + '_> = match verb {
-                "approve" => Box::new(&mut *stdin),
-                _ => Box::new(piped.as_slice()),
+                APPROVE => Box::new(&mut *stdin),
+                _ => Box::new(piped),
             };
             run_in(
                 args.to_vec(),
@@ -150,6 +172,16 @@ fn on_home(
         match session.take_setback() {
             None => return Ok(with_notes(output, &session.take_notes())),
             Some(Setback::Failed(failure)) => {
+                let output = presenter::home_failed(verb, &failure);
+                return Ok(with_notes(output, &session.take_notes()));
+            }
+            // What the owner agreed to is not there any more. Only they can say so of what is.
+            Some(Setback::Overtaken) if verb == APPROVE => {
+                let failure = Failure::Refused {
+                    code: "task-changed".into(),
+                    message: "it was changed meanwhile, and nothing was approved; look at it again"
+                        .into(),
+                };
                 let output = presenter::home_failed(verb, &failure);
                 return Ok(with_notes(output, &session.take_notes()));
             }

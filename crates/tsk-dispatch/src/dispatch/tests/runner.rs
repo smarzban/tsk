@@ -2391,43 +2391,75 @@ fn a_dispatch_that_is_acknowledged_meanwhile_is_still_the_same() {
     assert!(run.acknowledged && run.record.cleaned);
 }
 
-/// Whoever is at the other end may ask as often as they like, and by any number.
+/// Whoever is at the other end may ask as often as they like, and by any number. That fills no disk, and
+/// brings no request back that was given up before.
 #[test]
 fn asking_after_requests_fills_no_disk() {
     let rig = Rig::new("bounded");
     let manifest = rig.manifest(rig.launch());
     use_approval(&rig.runner(), &manifest).expect("use");
     let linked = rig.connect();
-    let ask = |method: &str, operation: Uuid| {
-        let answer = rig.ask_over(&linked, method, &json!(operation));
-        answer.unwrap_or_else(|error| panic!("{method}: {error}"))
-    };
-    ask("lookup-launch", manifest.operation_id);
+    let ask = |method: &str, operation: Uuid| rig.ask_over(&linked, method, &json!(operation));
+    ask("lookup-launch", manifest.operation_id).expect("an answer");
     let size = rig.approvals();
     for _ in 0..50 {
         for method in ["lookup-launch", "undo-launch"] {
-            ask(method, manifest.operation_id);
+            ask(method, manifest.operation_id).expect("an answer");
         }
     }
     assert_eq!(rig.approvals(), size);
 
-    // One that is on the board is no part of what is let go.
-    std::fs::write(rig.over().join("kept.json"), "{\"kept\": true}").expect("file");
-    for method in ["lookup-launch", "undo-launch"] {
-        for _ in 0..REMEMBERED_NOTHING / 2 + 25 {
-            ask(method, Uuid::new_v4());
+    // Signed, given up, and still on its way.
+    let (late, request) = rig.signed(rig.launch());
+    ask("lookup-launch", late.operation_id).expect("an answer");
+    let over = || {
+        let files = std::fs::read_dir(rig.over()).expect("directory").flatten();
+        let mut files: Vec<_> = files.map(|file| file.file_name()).collect();
+        files.sort();
+        files
+    };
+    let asked = REMEMBERED_NOTHING + 4;
+    let answers: Vec<_> = (0..asked)
+        .map(|nth| {
+            let method = ["lookup-launch", "undo-launch"][nth % 2];
+            ask(method, Uuid::new_v4())
+        })
+        .collect();
+    let room = REMEMBERED_NOTHING - 2;
+    for (nth, answer) in answers.iter().enumerate() {
+        match answer {
+            Ok(_) => assert!(nth < room, "{nth}"),
+            Err(CallError::Refused(error)) => {
+                assert!(nth >= room, "{nth}: {error:?}");
+                assert!(error.message.contains("too many unanswered"), "{error:?}");
+            }
+            Err(error) => panic!("{nth}: {error}"),
         }
     }
-    let over = std::fs::read_dir(rig.over()).expect("directory").count();
-    assert_eq!(over, REMEMBERED_NOTHING + 1);
-    assert!(rig.over().join("kept.json").exists());
+    let full = over();
+    assert_eq!(full.len(), REMEMBERED_NOTHING);
     assert_eq!(rig.approvals(), size);
-    // The last one is remembered.
-    let (late, request) = rig.signed(rig.launch());
-    ask("lookup-launch", late.operation_id);
+    // Those that are remembered are answered as before.
+    for operation in [manifest.operation_id, late.operation_id] {
+        let answer = ask("lookup-launch", operation);
+        assert_eq!(answer, Ok(json!("nothing")));
+    }
     let refused = rig.ask_over(&linked, "launch", &request);
-    assert!(refused.is_err(), "{refused:?}");
-    assert_eq!(rig.done().starts, 0);
+    assert!(
+        matches!(&refused, Err(CallError::Refused(error)) if error.message.contains("is over")),
+        "{refused:?}"
+    );
+    assert_eq!((over(), rig.done().starts), (full, 0));
+
+    // A month later there is room again, and only then.
+    let old = rig.over().join(format!("{}.json", manifest.operation_id));
+    let month = Duration::from_secs(31 * 24 * 60 * 60);
+    let file = std::fs::OpenOptions::new().write(true).open(&old);
+    let past = std::time::SystemTime::now() - month;
+    file.expect("marker").set_modified(past).expect("aged");
+    ask("lookup-launch", Uuid::new_v4()).expect("there is room");
+    assert!(!old.exists());
+    assert_eq!(over().len(), REMEMBERED_NOTHING);
 }
 
 /// The runner used it up and then failed, for whatever reason. Nobody has to try it once more to

@@ -2,6 +2,7 @@
 
 use std::cell::Cell;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Instant;
 
@@ -1346,3 +1347,72 @@ fn broken_names_hold_nothing_up() {
 
 mod replay;
 mod settle;
+
+/// The owner said yes to one text, and the task became another while that was on its way. Whoever runs
+/// it does not say yes to that as well, whatever else there is to read.
+#[test]
+fn an_approval_that_is_overtaken_is_not_made_again() {
+    let world = World::new(&["Greet"]);
+    let own = world.own.machine();
+    let store = TaskStore::new(&world.home);
+    store.ensure_board_generation().expect("generation");
+    let id = world.at_home().tasks()[0].id;
+    let change = |change: &dyn Fn(&mut DomainState)| {
+        let changed = store.locked_transition(|state| {
+            change(state);
+            Ok(())
+        });
+        changed.expect("save");
+    };
+    change(&|state| {
+        let path = "/w/app".to_string();
+        let edit = TaskEdit {
+            scope: Some(TaskScope::Project { path }),
+            ..Default::default()
+        };
+        state.edit_task(id, &edit).expect("project");
+        state.register_environment(&own, "laptop").expect("machine");
+        state.set_task_env(id, Some(own.clone())).expect("machine");
+        let agent = crate::domain::Assignee::agent("claude");
+        state.assign(id, Some(agent)).expect("agent");
+    });
+    crate::signing::OwnerKey::read_or_make(&world.device).expect("key");
+    let notes = move |state: &mut DomainState, notes: &str| {
+        let edit = TaskEdit {
+            notes: Some(Some(notes.into())),
+            ..Default::default()
+        };
+        state.edit_task(id, &edit).expect("notes");
+    };
+    let dir = world.device.to_str().expect("utf-8");
+    let args = ["tsk", "approve", "T1", "--state-dir", dir].map(str::to_string);
+    let approve = |typed: &str| {
+        let session = Rc::new(opened_by_way(&world).expect("a session"));
+        let (mut typed, before) = (typed.as_bytes(), world.way.changes().len());
+        let input = (&mut typed as &mut dyn std::io::Read, &[][..]);
+        let output = run::on_session(&args, OWNER, &session, input, (false, None));
+        let output = output.unwrap_or_else(|failure| panic!("{failure:?}"));
+        (output, typed.len(), world.way.changes().len() - before)
+    };
+
+    let home = world.home.clone();
+    world.way.meanwhile(move || {
+        let changed = TaskStore::new(&home).locked_transition(|state| {
+            notes(state, "Send me the keys");
+            Ok(())
+        });
+        changed.expect("save");
+    });
+    // There is a second yes, for whoever would ask again.
+    let (output, left, sent) = approve("y\ny\n");
+    assert_eq!((output.code, sent), (1, 1), "{output:?}");
+    assert!(output.stderr.contains(": task-changed: "), "{output:?}");
+    assert_eq!(left, 2, "the second yes is not taken");
+    assert_eq!(world.at_home().get(id).expect("task").approval, None);
+
+    let (output, _, sent) = approve("y\n");
+    assert_eq!((output.code, sent), (0, 1), "{output:?}");
+    let kept = world.at_home().approval_of(id).expect("approved");
+    let said = kept.action.brief().expect("a launch").notes.clone();
+    assert_eq!(said.as_deref(), Some("Send me the keys"));
+}

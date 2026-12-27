@@ -1014,8 +1014,9 @@ fn run_approve<R: Read>(
         None => approve::key(input.state_dir, context).map(|key| presenter::owner_key(&key)),
         Some(task) => {
             share_fetch_window(&input.state_dir);
-            let mut agrees = |shown: &str| approve::ask(shown, input.yes, stdin);
-            let done = approve::run(task, &input.what, input.state_dir, context, &mut agrees);
+            let confirm = input.confirm.as_deref();
+            let dir = input.state_dir;
+            let done = approve::run(task, &input.what, dir, context, confirm, stdin);
             done.map(|approved| {
                 status::name_released(&approved.released);
                 presenter::approved(&approved)
