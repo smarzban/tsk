@@ -65,7 +65,7 @@ this file names things.
 - **base token**: the `!b branch` capture directive, sibling of `!p` / `!t` / `!a`. Sets
   the task's dispatch base branch. Stripped from the saved title.
 - **environment token**: the `!e name` capture directive, sibling of `!b`; bare `!e` leaves it to the
-  project. Names a linked environment. Stripped from the saved title.
+  project. Names an environment. Stripped from the saved title.
 - **after token**: the `!w T12` capture directive ("wait for"), sibling of `!p` / `!t` /
   `!a` / `!b`. Adds a prerequisite by task number (`!w 12` works too). Repeatable.
   Stripped from the saved title.
@@ -101,28 +101,23 @@ this file names things.
 - **remote-only project**: a project that is on other environments and not on the board's machine.
 - **target environment**: where a task's next launch goes: the one it names, else its project's.
   Ambiguous when the project is on several others and nothing says which. A live dispatch pins it.
-- **linked machine**: an environment as seen from itself: its `primary.json` names the board its
-  tasks are on, and `tsk` there works on that board.
-- **relay**: running a command given on a linked machine on the board, over the link a hub holds.
-- **mirror**: a linked machine's copy of the tasks that run on it and what they wait on, read
-  while the board is out of reach. Each has a **revision**, the order the board made them in.
-- **outbox**: the changes made on a linked machine that the board has not confirmed, in order.
-- **master**: the machine that has the board, as seen from one that only shows it. A linked
-  machine reaches it over the link its hub holds, any other over ssh with `[master]`.
-- **Home**: the machine whose `tsk serve` offers its board to paired devices.
-- **device**: a machine paired with a Home. Home knows it by an id, a name and a role, and keeps only
-  the digest of its token.
+- **mirror**: a device's copy of the tasks it may see, for when Home is out of reach. Each has a
+  **revision**, the order Home made them in.
+- **outbox**: the changes made on a device that Home has not confirmed, in order.
+- **Home**: the machine that has the board and offers it to paired devices with `tsk serve`.
+- **device**: a machine paired with a Home. `tsk` there works on Home's board and keeps no store of its
+  own. Home knows it by an id, a name and a role, and keeps only the digest of its token. One that is
+  not read-only is an environment of the board, too.
 - **role**: what a device may do on the board: `read-only`, `worker`, `editor` or `owner`. Home sets it
   when it makes the pairing code. A worker changes only its own tasks,
   and reads those and the ones right before them.
 - **presence**: which paired devices are connected to one `tsk serve` now. It is in that server's
   memory only.
+- **viewed machine**: the machine a board is looked at for: the desk and the projects checked out
+  there. It is of one open board, and says nothing of where a task runs.
 - **pairing code**: 28 letters and digits that let in one new device, once, within ten minutes and five
   tries.
-- **hub**, **bridge**: `tsk env hub` and `tsk env bridge`, one program under two names. It runs on
-  the master and holds a link to every environment. Bridge is the name for a master that comes and
-  goes, like a laptop.
-- **launch request**: one dispatch the board asks of a linked machine, under an operation id that
+- **launch request**: one dispatch the board asks of another machine, under an operation id that
   both sides keep until the board has the record. It launches once, even when its answer is lost.
 - **feedback**: a reply in a review round. A send-back sends the unsent feedback and the
   failed checks to the running agent.

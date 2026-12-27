@@ -18,20 +18,17 @@ first added in the same Unreleased section is not an entry: edit that entry inst
 
 ### Added
 
-- Environments: link other machines to one board over ssh with `tsk env link`, and share its tasks on all of them ([environments](https://gettsk.sh/docs/environments/)).
-- `tsk env hub` and `tsk env bridge` keep the links open, so `tsk` on a linked machine works on the master's board ([keep the links open](https://gettsk.sh/docs/environments/#keep-the-links-open)).
-- Agents on a linked machine keep working while the board is out of reach: hand-backs wait and apply once when it is back ([offline](https://gettsk.sh/docs/environments/#while-the-board-is-out-of-reach)).
-- `[master]` in `config.toml` opens another machine's board over ssh ([from any machine](https://gettsk.sh/docs/environments/#from-any-machine-over-ssh)).
-- `tsk project link` and `tsk project add --env` say where a project is on another machine ([projects](https://gettsk.sh/docs/cli/#on-another-machine)).
-- Choose where a task runs with `e`, `!e devbox`, the task page's **runs on**, or `--env` and `--clear-env` ([choose](https://gettsk.sh/docs/environments/#choose-where-a-task-runs)).
-- Dispatch, relaunch, replies, cleanup, and merge work for tasks on linked machines ([dispatch](https://gettsk.sh/docs/dispatch/#on-another-machine)).
-- A linked board shows each task's machine, which links are open, and an `environments` filter ([board](https://gettsk.sh/docs/board/#environments)).
+- One board for all your machines: pair each one with the machine that has the board, and `tsk` there, its commands and its board alike, works on it.
+- In a worktree, wherever it is, `tsk` works on the project of the main checkout.
+- `tsk project link` says which project a directory is, and `tsk project add` makes a project of it.
+- Choose where a task runs with `e`, `!e devbox`, the task page's **runs on**, or `--env` and `--clear-env`.
+- With other machines on the board, rows show where each task runs and which machine is offline.
+- The `environments` filter looks at the board for one machine: the desk and the projects checked out there.
 - `--env` on `tsk list` and `tsk watch` picks the tasks of one machine, and `--json` rows carry `env` ([list](https://gettsk.sh/docs/cli/#list)).
-
 - `tsk serve --tailscale-serve` offers this machine's board on your tailnet, to paired devices only. It leaves other routes alone and stops when Tailscale Funnel is on.
 - `tsk serve pair` shows a one-time code for a new device and its role, and `tsk join` uses it there, over https or `--ssh`.
 - `tsk serve devices` lists the paired devices, and `tsk serve revoke` ends one at once.
-- A paired device that is not read-only is a machine of the board: `--env` and `e` send tasks to it by its name.
+- A paired device that is not read-only is a machine of the board: `--env` and `e` name it.
 - `tsk help add` shows the shape of a JSON plan.
 - `--fields` on `tsk list` and `tsk watch` picks one key inside an object, such as `block.why` or `review.done` ([short output](https://gettsk.sh/docs/cli/#short-output)).
 - A command in a terminal says once when an installed agent skill is older than your `tsk`, and how to update it ([agent skill](https://gettsk.sh/docs/install/#agent-skill)).
