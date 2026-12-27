@@ -18,6 +18,7 @@ use crate::transport::{AuthError, PairingCode};
 mod https;
 mod link;
 mod log;
+mod rpc;
 mod tailscale;
 
 /// The port of this machine's tailnet name when none is asked for. Not 443: another service is
@@ -273,6 +274,14 @@ pub fn revoke(state_dir: &Path, name: &str) -> Result<Revoked, HomeError> {
             "unknown-device",
             format!("no device {name} is paired; tsk serve devices shows them"),
         ));
+    }
+    if let Some(device) = &revoked.device {
+        // Nothing is sent to its machine any more, and another may have its name. What names it
+        // keeps doing so. The device is out already, whatever becomes of this.
+        let _ = TaskStore::new(state_dir).locked_transition_if_changed(|state| {
+            let changed = state.unregister_environment(&device.machine());
+            Ok(((), changed))
+        });
     }
     Ok(revoked)
 }

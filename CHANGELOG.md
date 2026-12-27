@@ -31,6 +31,7 @@ first added in the same Unreleased section is not an entry: edit that entry inst
 - `tsk serve --tailscale-serve` offers this machine's board on your tailnet, to paired devices only. It leaves other routes alone and stops when Tailscale Funnel is on.
 - `tsk serve pair` shows a one-time code for a new device and its role, and `tsk join` uses it there, over https or `--ssh`.
 - `tsk serve devices` lists the paired devices, and `tsk serve revoke` ends one at once.
+- A paired device that is not read-only is a machine of the board: `--env` and `e` send tasks to it by its name.
 - `tsk help add` shows the shape of a JSON plan.
 - `--fields` on `tsk list` and `tsk watch` picks one key inside an object, such as `block.why` or `review.done` ([short output](https://gettsk.sh/docs/cli/#short-output)).
 - A command in a terminal says once when an installed agent skill is older than your `tsk`, and how to update it ([agent skill](https://gettsk.sh/docs/install/#agent-skill)).

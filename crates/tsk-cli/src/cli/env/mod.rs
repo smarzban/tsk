@@ -6,8 +6,9 @@ use std::path::{Path, PathBuf};
 use crate::agents::{ConfigDocument, EnvironmentSettings, EnvironmentTables};
 use crate::cli::args::ArgCursor;
 use crate::cli::common;
+use crate::devices::Device;
 use crate::domain::{
-    normalize_thread, thread_refusal_message, AgentHost, DomainState, EnvId, TargetEnv,
+    normalize_thread, thread_refusal_message, AgentHost, DomainState, EnvId, EnvRecord, TargetEnv,
 };
 use crate::environments::with_link_lock;
 use crate::store::TaskStore;
@@ -229,7 +230,7 @@ pub(crate) struct Board {
 }
 
 impl Board {
-    fn open(state_dir: Option<PathBuf>) -> Result<Self, EnvError> {
+    pub(in crate::cli) fn open(state_dir: Option<PathBuf>) -> Result<Self, EnvError> {
         let state_dir = common::state_dir_or_default(state_dir);
         let store = TaskStore::new(&state_dir);
         let domain = store
@@ -305,10 +306,15 @@ impl Board {
         })
     }
 
+    /// The machines that `tsk env link` added. A paired device comes to `tsk serve` by itself.
+    fn linkable(&self) -> impl Iterator<Item = (&EnvId, &EnvRecord)> {
+        let machines = self.domain.environments().iter();
+        machines.filter(|(id, _)| !Device::is_machine(id))
+    }
+
     /// [`Self::all_linked`], by the machine's id.
-    fn links(&self) -> Vec<(EnvId, Target)> {
-        let records = self.domain.environments().iter();
-        records
+    pub(in crate::cli) fn links(&self) -> Vec<(EnvId, Target)> {
+        self.linkable()
             .map(|(id, record)| {
                 let linked = self.linked(&record.name);
                 (id.clone(), (record.name.clone(), linked))
@@ -318,10 +324,8 @@ impl Board {
 
     fn all_linked(&self) -> Vec<Target> {
         let mut all: Vec<_> = self
-            .domain
-            .environments()
-            .values()
-            .map(|record| (record.name.clone(), self.linked(&record.name)))
+            .linkable()
+            .map(|(_, record)| (record.name.clone(), self.linked(&record.name)))
             .collect();
         all.sort_by(|a, b| a.0.cmp(&b.0));
         all

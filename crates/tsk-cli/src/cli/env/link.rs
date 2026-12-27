@@ -13,6 +13,7 @@ use super::remote::{
 };
 use super::{own_id, repos, Board, EnvError, LinkInput};
 use crate::agents::EnvironmentSettings;
+use crate::devices::Device;
 use crate::domain::{AgentHost, DomainState, EnvId, TaskScope};
 use crate::environments::{remove_environment, set_environment, Primary};
 use crate::scope::{is_local_project_path, parse_remote_project_key};
@@ -384,6 +385,14 @@ pub fn unlink(name: &str, force: bool, state_dir: Option<PathBuf>) -> Result<Unl
         .domain
         .environment_named(name)
         .ok_or_else(|| EnvError::unknown(name))?;
+    if Device::is_machine(id) {
+        return Err(EnvError::refused(
+            "paired-device",
+            format!(
+                "{name} is a paired device, not a linked machine; tsk serve revoke <name> ends one, and tsk serve devices shows them"
+            ),
+        ));
+    }
     // Before anything is asked there. Checked again as it is unlinked.
     left_behind(&board.domain, id, force)?;
     // Broken settings must not keep a machine linked.

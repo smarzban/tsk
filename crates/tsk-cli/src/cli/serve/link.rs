@@ -10,6 +10,7 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use super::log::Log;
+use super::rpc::{Caller, Live, Watch, METHODS};
 use super::{home_id, unix_now, HomeError};
 use crate::device::Secret;
 use crate::devices::{Device, Devices, Entered};
@@ -19,9 +20,6 @@ use crate::transport::{
     admit, connect, new_token, AuthError, Claim, Door, ExchangeGate, Handler, Hello, Home, Peer,
     RpcError, Streams, Welcome, AUTH_TIMEOUT, HEARTBEAT,
 };
-
-/// Whether the other side is there. What a device may do with the board comes on top of this.
-const PING: &str = "ping";
 
 /// How long a device that got in has for its hello.
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
@@ -42,14 +40,35 @@ pub(super) struct Patience {
 /// The board that is served, and who is let in.
 pub(super) struct Board {
     id: EnvId,
-    store: TaskStore,
-    devices: Devices,
+    pub(super) store: TaskStore,
+    pub(super) devices: Devices,
+    /// Who is connected.
+    pub(super) live: Live,
     /// The board's generation, and the store it was read from.
     generation: Mutex<Option<(StoreSignature, Uuid)>>,
     ending: AtomicBool,
     links: AtomicUsize,
     patience: Patience,
     pub(super) log: Log,
+    /// What comes in between, for a test.
+    #[cfg(test)]
+    pub(super) meanwhile: Mutex<Option<Meanwhile>>,
+}
+
+/// What is done once the server gets there.
+#[cfg(test)]
+pub(super) type Meanwhile = (Point, Box<dyn FnOnce() + Send>);
+
+/// Where something may come in between.
+#[cfg(test)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Point {
+    /// Between the first look at a change and the locks of its save.
+    Change,
+    /// Between the first look at who asks and the board that they are shown.
+    Look,
+    /// Between the hello of a device and its place among those that are here.
+    Arrival,
 }
 
 impl Board {
@@ -72,15 +91,28 @@ impl Board {
             id: home_id(state_dir)?,
             store: TaskStore::new(state_dir),
             devices: Devices::new(state_dir),
+            live: Live::default(),
             generation: Mutex::default(),
             ending: AtomicBool::new(false),
             links: AtomicUsize::new(0),
             patience,
             log,
+            #[cfg(test)]
+            meanwhile: Mutex::default(),
         };
         board.devices.all().map_err(HomeError::store)?;
         board.home().map_err(HomeError::Store)?;
         Ok(Arc::new(board))
+    }
+
+    #[cfg(test)]
+    pub(super) fn reached(&self, point: Point) {
+        let mut waiting = self.meanwhile.lock().unwrap();
+        let then = waiting.take_if(|(at, _)| *at == point);
+        drop(waiting);
+        if let Some((_, then)) = then {
+            then();
+        }
     }
 
     /// Which board this is now. A restore makes it another one. The store is read again only when
@@ -108,7 +140,7 @@ impl Board {
 
     /// The device `id`, as long as it is one of the board as `home` has it. A registry that cannot
     /// be read lets nobody in.
-    fn device(&self, id: Uuid, home: &Home) -> Result<Device, RpcError> {
+    pub(super) fn device(&self, id: Uuid, home: &Home) -> Result<Device, RpcError> {
         let known = self
             .devices
             .get(id)
@@ -126,7 +158,7 @@ impl Board {
     }
 
     /// Whether this is the board `home` yet.
-    fn is_still(&self, home: &Home) -> Result<(), RpcError> {
+    pub(super) fn is_still(&self, home: &Home) -> Result<(), RpcError> {
         match self.home() {
             Ok(now) if now == *home => Ok(()),
             Ok(_) => Err(restored()),
@@ -134,7 +166,7 @@ impl Board {
         }
     }
 
-    fn may_stay(&self, id: Uuid, home: &Home) -> bool {
+    pub(super) fn may_stay(&self, id: Uuid, home: &Home) -> bool {
         if self.ending.load(Ordering::SeqCst) || self.device(id, home).is_err() {
             return false;
         }
@@ -146,7 +178,7 @@ impl Board {
     }
 
     /// The reason is for whoever sits at Home. A stranger may be asking.
-    fn unreadable(&self, error: impl std::fmt::Display) -> RpcError {
+    pub(super) fn unreadable(&self, error: impl std::fmt::Display) -> RpcError {
         self.log.warn(&error.to_string());
         RpcError::new("store-error", "the board could not be read there")
     }
@@ -251,29 +283,27 @@ fn revoked() -> RpcError {
     RpcError::new("revoked", "this device was revoked")
 }
 
-fn restored() -> RpcError {
+pub(super) fn restored() -> RpcError {
     RpcError::new(
         "board-restored",
         "the board was restored since this machine was paired; pair it again",
     )
 }
 
-/// What a device that got in may ask for.
+/// What a device that got in asks for goes to the one place where that is decided.
 struct Session {
     board: Arc<Board>,
-    device: Uuid,
-    home: Home,
+    caller: Caller,
+    watch: Arc<Watch>,
+    /// Held until the device is among those that are here.
+    arriving: Arc<Mutex<()>>,
 }
 
 impl Handler for Session {
-    fn request(&self, _: &Peer, method: &str, _: Value) -> Result<Value, RpcError> {
-        // Each time: a link lives on for a moment after its device was revoked.
-        self.board.device(self.device, &self.home)?;
-        self.board.is_still(&self.home)?;
-        match method {
-            PING => Ok(Value::Null),
-            _ => Err(RpcError::unknown_method(method)),
-        }
+    fn request(&self, _: &Peer, method: &str, params: Value) -> Result<Value, RpcError> {
+        // It may ask at once who is here, and is one of them.
+        drop(self.arriving.lock());
+        self.board.answer(&self.caller, &self.watch, method, params)
     }
 }
 
@@ -347,23 +377,45 @@ pub(super) fn serve(
         streams.end();
         return Ok(());
     };
+    let caller = Caller {
+        device: device.device,
+        home,
+    };
+    let watch = Arc::new(Watch::default());
+    let arriving = Arc::new(Mutex::new(()));
     let session = Session {
         board: Arc::clone(board),
-        device: device.device,
-        home: home.clone(),
+        caller: caller.clone(),
+        watch: Arc::clone(&watch),
+        arriving: Arc::clone(&arriving),
     };
-    let hello = Hello::new(board.id.clone(), &[PING]);
+    // Tasks can be sent to its machine from now on. It can look at the board without that.
+    if let Err(error) = board.enroll(&caller) {
+        board.log.warn(&error.message);
+    }
+    let hello = Hello::new(board.id.clone(), &METHODS);
+    let entering = arriving.lock();
     let link = connect(streams, &hello, None, session, HELLO_TIMEOUT)
         .map_err(|error| HomeError::refused("no-link", error.to_string()))?;
+    #[cfg(test)]
+    board.reached(Point::Arrival);
+    let here = board.live.enter(caller.device, link.hello(), link.peer());
+    drop(entering);
     news(News::Connected(&device));
     // Without it a device that went away without a word would stay for ever. It still works.
     let _ = link.keep_alive_every(board.patience.beat);
-    while link.ended_within(LOOK_EVERY).is_none() {
-        if !board.may_stay(device.device, &home) {
-            break;
+    thread::scope(|scope| {
+        let teller = thread::Builder::new().name("tsk-serve-tell".into());
+        let told = teller.spawn_scoped(scope, || board.tell(&link, &caller, &watch));
+        while told.is_ok() && link.ended_within(LOOK_EVERY).is_none() {
+            if !board.may_stay(caller.device, &caller.home) {
+                break;
+            }
         }
-    }
-    drop(link);
+        link.peer().close();
+        board.live.wake();
+    });
+    drop((here, link));
     news(News::Gone(&device));
     Ok(())
 }

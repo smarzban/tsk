@@ -1,6 +1,6 @@
 //! What a board changed and has not saved, on its way to the machine that holds the store.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -83,6 +83,30 @@ impl DomainState {
         }
         self.undo_stack = changes.undo;
         self.completed = changes.completed;
+    }
+
+    /// Make all that was done to each task since `saved` one change of it. A merge-save takes a
+    /// task that changed several times only as a change of the revision the store has.
+    pub fn as_one_change_since(&mut self, saved: &DomainState) {
+        // Each board is gone through once, however many tasks it has: few of them changed.
+        let changed = self.tasks().iter().filter_map(|task| {
+            let base = task.merge_base_revision?;
+            Some((task.id, (task.revision, base)))
+        });
+        let changed: HashMap<Uuid, (Uuid, Uuid)> = changed.collect();
+        if changed.is_empty() {
+            return;
+        }
+        let several = saved.tasks().iter().filter_map(|task| {
+            let (now, base) = changed.get(&task.id)?;
+            let before = task.revision;
+            (*now != before && *base != before).then_some((task.id, before))
+        });
+        let several: HashMap<Uuid, Uuid> = several.collect();
+        self.update_tasks_where(
+            |task| several.contains_key(&task.id),
+            |task| task.merge_base_revision = several.get(&task.id).copied(),
+        );
     }
 }
 
@@ -176,6 +200,27 @@ mod tests {
         let there = sent(&state, &store);
         assert_eq!(there.get(id).expect("task").status, HumanStatus::Open);
         assert_eq!(there.undo_len(), 0);
+    }
+
+    #[test]
+    fn several_changes_of_one_task_are_saved_as_one() {
+        let mut state = DomainState::new();
+        let (id, other) = (add(&mut state, "one"), add(&mut state, "two"));
+        let store = saved(&mut state);
+        for _ in 0..2 {
+            state.add_step(id, "a step").expect("step");
+        }
+        let mut twice = state.clone();
+        twice.merge_for_save(&store).expect_err("two changes");
+        state.as_one_change_since(&store);
+        state.merge_for_save(&store).expect("one change");
+        assert_eq!(state.get(id).expect("task").steps.len(), 2);
+        assert_eq!(state.get(other), store.get(other));
+        // It is still refused where the task moved on.
+        let mut moved = store.clone();
+        moved.archive_task(id).expect("archive");
+        moved.clear_merge_bases();
+        state.merge_for_save(&moved).expect_err("changed meanwhile");
     }
 
     #[test]

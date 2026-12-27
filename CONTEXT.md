@@ -113,7 +113,10 @@ this file names things.
 - **device**: a machine paired with a Home. Home knows it by an id, a name and a role, and keeps only
   the digest of its token.
 - **role**: what a device may do on the board: `read-only`, `worker`, `editor` or `owner`. Home sets it
-  when it makes the pairing code.
+  when it makes the pairing code. A worker changes only its own tasks,
+  and reads those and the ones right before them.
+- **presence**: which paired devices are connected to one `tsk serve` now. It is in that server's
+  memory only.
 - **pairing code**: 28 letters and digits that let in one new device, once, within ten minutes and five
   tries.
 - **hub**, **bridge**: `tsk env hub` and `tsk env bridge`, one program under two names. It runs on

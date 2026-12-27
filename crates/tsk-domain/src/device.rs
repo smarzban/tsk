@@ -2,8 +2,9 @@
 
 use serde::{de, Deserialize, Deserializer, Serialize, Serializer};
 
-/// What a device may do on the board. Home decides it when it makes the pairing code.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// What a device may do on the board, from least to most: each may do what the one before it may.
+/// Home decides it when it makes the pairing code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Role {
     ReadOnly,
