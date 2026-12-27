@@ -64,6 +64,11 @@ impl Bell {
         *self.0 .0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    fn ring(&self) {
+        *self.0 .0.lock().unwrap_or_else(PoisonError::into_inner) += 1;
+        self.0 .1.notify_all();
+    }
+
     /// Wait until it rang after `last`, up to `timeout`, and say whether it did.
     fn wait_after(&self, last: u64, timeout: Duration) -> bool {
         let rung = self.0 .0.lock().unwrap_or_else(PoisonError::into_inner);
@@ -84,8 +89,7 @@ impl Handler for Bell {
 
     fn notification(&self, _: &Peer, method: &str, _: Value) {
         if method == BOARD_CHANGED {
-            *self.0 .0.lock().unwrap_or_else(PoisonError::into_inner) += 1;
-            self.0 .1.notify_all();
+            self.ring();
         }
     }
 }
@@ -449,22 +453,25 @@ impl HomeSession {
         if !self.watches.get() && !self.watch(deadline)? {
             return Ok(Waited::CutShort);
         }
-        // Home said that nothing changed, and nothing since that it did.
-        let mut quiet = false;
+        // How often it had rung when Home was last asked and said that nothing changed. While that
+        // is all, nothing changed since.
+        let mut unchanged_at = None;
+        let up = |unchanged_at: Option<u64>| match unchanged_at == Some(self.bell.rung()) {
+            true => Waited::Quiet,
+            false => Waited::CutShort,
+        };
         loop {
             let rung = self.bell.rung();
             // Asked for each time it rings: what it rang for may be in the copy already.
             let Some(board) = self.ask_for_board(deadline)? else {
-                // The time was up before this answer was late. The one before still holds.
-                return Ok(match quiet {
-                    true => Waited::Quiet,
-                    false => Waited::CutShort,
-                });
+                // The time was up before this answer was late. The one before may still hold.
+                return Ok(up(unchanged_at));
             };
             let before = self.board.replace(board);
             if self.board.borrow().version != before.version {
                 return Ok(Waited::Changed);
             }
+            unchanged_at = Some(rung);
             // And now and then without: a link may go dead and look open.
             let ask_again = Instant::now() + self.patience;
             loop {
@@ -472,12 +479,11 @@ impl HomeSession {
                     return Err(Failure::Away(why));
                 }
                 let Some(left) = left_until(deadline) else {
-                    return Ok(Waited::Quiet);
+                    return Ok(up(unchanged_at));
                 };
                 // It does not ring for a link that ended.
                 let rang = self.bell.wait_after(rung, left.min(LOOK));
                 if rang || Instant::now() >= ask_again {
-                    quiet = !rang;
                     break;
                 }
             }
@@ -731,11 +737,29 @@ mod tests {
             while way.boards_to_pass() > 0 {
                 std::thread::sleep(Duration::from_millis(5));
             }
-            *bell.0 .0.lock().unwrap() += 1;
-            bell.0 .1.notify_all();
+            bell.ring();
         });
         assert_eq!(watching.wait(Duration::from_secs(2)), Ok(Waited::CutShort));
         rings.join().expect("rings");
+    }
+
+    /// Home says that something changed while the wait asks again, and its answer does not come in
+    /// time: what it said before holds no more.
+    #[test]
+    fn a_change_during_the_last_question_of_a_wait_is_not_quiet() {
+        let watching = Watching::new(Duration::from_secs(3));
+        watching.way.hold_boards_after(1);
+        let (way, bell) = (watching.way.clone(), watching.session.bell.clone());
+        let until = Instant::now() + WAIT;
+        let rings = std::thread::spawn(move || {
+            while way.held_boards() == 0 && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            bell.ring();
+            way.held_boards()
+        });
+        assert_eq!(watching.wait(Duration::from_secs(5)), Ok(Waited::CutShort));
+        assert_eq!(rings.join().expect("rings"), 1, "while it was asked again");
     }
 
     /// Too little time for an answer says nothing against Home.

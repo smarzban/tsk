@@ -314,6 +314,9 @@ impl Keeper {
                         // The very same change of someone else, later, is not this one.
                         if code == TASK_CHANGED && next.sent != Sending::Refused {
                             note(Sending::Refused)?;
+                        } else if next.sent == Sending::Never {
+                            // Home took nothing of it, and no try before was left unanswered.
+                            note(Sending::Never)?;
                         }
                         sent.stuck = Some((1 + waiting.count(), message));
                         return Ok(sent);

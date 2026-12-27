@@ -19,6 +19,7 @@ use crate::domain::{
     AgentHost, BlockDraft, BlockOn, Dispatch, DomainError, DomainState, Handle, HumanStatus,
     ProvenanceOrigin, TaskEdit, TaskScope, OWNER,
 };
+use crate::spool::Sending;
 use crate::store::TaskStore;
 use crate::transport::{trusting_fronts, HttpsFront};
 
@@ -627,6 +628,67 @@ fn a_change_that_home_refused_is_never_found_there_later() {
         let sent = sent.expect("answered");
         assert_eq!((sent.count, sent.stuck.is_some()), (0, true));
     }
+}
+
+/// A Home whose store is busy took nothing. What someone else then does there is theirs, also when
+/// it is the very same change, and what waits behind this one never goes over it.
+#[test]
+fn a_change_that_a_busy_home_refused_is_not_there() {
+    let world = World::new(&["A"]);
+    world.keep_the_board();
+    let keeper = world.keeper();
+    let id = world.at_home().tasks()[0].id;
+    let away = Failure::Away(String::new());
+    let board = keeper.kept(&away).expect("kept").board;
+    let board = make(&keeper, on(&board, id, title(id, "B")));
+    make(&keeper, on(&board, id, title(id, "C")));
+    let send = || {
+        let sent = keeper.send_waiting(&world.client(), WAIT);
+        let sent = sent.expect("answered");
+        (sent.count, sent.stuck.map(|(waiting, _)| waiting))
+    };
+    world.way.refuse_changes(2);
+    for _ in 0..2 {
+        assert_eq!(send(), (0, Some(2)));
+    }
+    at(&world, |state| {
+        let edit = TaskEdit {
+            title: Some("B".into()),
+            ..TaskEdit::default()
+        };
+        state.edit_task(id, &edit).map(|_| true)
+    });
+    for _ in 0..2 {
+        let sent = send();
+        assert_eq!(world.at_home().get(id).expect("task").title, "B");
+        assert_eq!(sent, (0, Some(2)));
+        let spool = keeper.spool().expect("kept");
+        let first = spool.outbox.undelivered().next().expect("it waits");
+        assert_eq!(first.sent, Sending::Refused);
+    }
+}
+
+/// The answer to it was lost, and then Home was busy. It may still be there, and it is.
+#[test]
+fn a_busy_home_does_not_hide_that_an_answer_was_lost() {
+    let world = World::new(&["A"]);
+    world.keep_the_board();
+    let keeper = world.keeper();
+    let id = world.at_home().tasks()[0].id;
+    let away = Failure::Away(String::new());
+    let board = keeper.kept(&away).expect("kept").board;
+    let board = make(&keeper, on(&board, id, title(id, "B")));
+    make(&keeper, on(&board, id, title(id, "C")));
+    world.way.cut(Cut::BeforeTheAnswer);
+    keeper.send_waiting(&world.client(), WAIT).expect_err("cut");
+    landed(&world, |home| home.get(id).expect("task").title == "B");
+    world.way.refuse_changes(1);
+    let sent = keeper.send_waiting(&world.client(), WAIT);
+    let sent = sent.expect("answered");
+    assert_eq!((sent.count, sent.stuck.is_some()), (0, true));
+    let sent = keeper.send_waiting(&world.client(), WAIT).expect("sent");
+    assert_eq!((sent.count, sent.stuck), (2, None));
+    assert_eq!(world.at_home().get(id).expect("task").title, "C");
 }
 
 /// It never got to Home, and someone else did the very same there. Theirs is not taken for it, nor
