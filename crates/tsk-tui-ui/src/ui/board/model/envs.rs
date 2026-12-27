@@ -151,7 +151,16 @@ impl BoardModel {
         };
         let inherited = own.is_none() && matches!(target, TargetEnv::Remote(_));
         let default = if inherited { " (default)" } else { "" };
-        Some(format!("{RUNS_ON}{}{default}", paint.target(&target)))
+        let approved = task.and_then(|task| placement.launch_approved(task.id));
+        let approved = match approved {
+            Some(true) => " · approved",
+            Some(false) => " · needs approval",
+            None => "",
+        };
+        Some(format!(
+            "{RUNS_ON}{}{default}{approved}",
+            paint.target(&target)
+        ))
     }
 
     /// Whether the open page's footer has that field, for `Tab` to stop at.

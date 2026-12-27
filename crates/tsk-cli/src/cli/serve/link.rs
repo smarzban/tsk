@@ -23,7 +23,7 @@ use crate::transport::{
 };
 
 /// How long a device that got in has for its hello.
-const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
+pub(super) const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// How soon a link notices that its device was revoked, in another process as a rule.
 const LOOK_EVERY: Duration = Duration::from_millis(250);
@@ -40,7 +40,7 @@ pub(super) struct Patience {
 
 /// The board that is served, and who is let in.
 pub(in crate::cli) struct Board {
-    id: EnvId,
+    pub(super) id: EnvId,
     pub(super) store: TaskStore,
     pub(super) devices: Devices,
     /// Who is connected.
@@ -52,8 +52,10 @@ pub(in crate::cli) struct Board {
     generation: Mutex<Option<(StoreSignature, Uuid)>>,
     ending: AtomicBool,
     links: AtomicUsize,
-    patience: Patience,
-    pub(super) log: Log,
+    pub(super) patience: Patience,
+    pub(super) log: Arc<Log>,
+    /// The launches on runners that are under way.
+    pub(super) launching: Mutex<Vec<thread::JoinHandle<()>>>,
     /// What comes in between, for a test.
     #[cfg(test)]
     pub(super) meanwhile: Mutex<Option<Meanwhile>>,
@@ -111,7 +113,8 @@ impl Board {
             ending: AtomicBool::new(false),
             links: AtomicUsize::new(0),
             patience,
-            log,
+            log: Arc::new(log),
+            launching: Mutex::default(),
             #[cfg(test)]
             meanwhile: Mutex::default(),
         };
@@ -365,10 +368,15 @@ impl News<'_> {
     pub(super) fn line(&self) -> String {
         match self {
             Self::Paired(device) => format!("paired {} as {}", device.name, device.role.key()),
-            Self::Connected(device) => format!("connected {}", device.name),
-            Self::Gone(device) => format!("disconnected {}", device.name),
+            Self::Connected(device) => format!("connected {}", who(device)),
+            Self::Gone(device) => format!("disconnected {}", who(device)),
         }
     }
+}
+
+fn who(device: &Welcome) -> String {
+    let as_runner = device.link.map_or("", |_| " as a runner");
+    format!("{}{as_runner}", device.name)
 }
 
 /// [`serve`] one who came to a server that runs for many, and leave word of it in its log.
@@ -402,11 +410,17 @@ pub(in crate::cli) fn serve(
     let refused = |error: AuthError| HomeError::refused("not-let-in", error.to_string());
     let (streams, claim, device) =
         admit(streams, entry, authority, board.patience.auth, held).map_err(refused)?;
-    let Claim::Device { home, .. } = claim else {
-        news(News::Paired(&device));
-        // It comes back with its token.
-        streams.end();
-        return Ok(());
+    let home = match claim {
+        Claim::Device { home, .. } => home,
+        Claim::Runner { home, .. } => {
+            return super::runner::serve(board, streams, &device, &home, news)
+        }
+        Claim::Pairing => {
+            news(News::Paired(&device));
+            // It comes back with its token.
+            streams.end();
+            return Ok(());
+        }
     };
     let caller = Caller {
         device: device.device,
@@ -460,6 +474,7 @@ pub(super) fn over_stdio(state_dir: &Path) -> Result<(), HomeError> {
     // Nothing else may print to stdout meanwhile.
     let board = Board::open_alone(state_dir, Log::to_stderr())?;
     let served = serve(&board, Streams::stdio(), None, (), |_| {});
+    board.finish_launches();
     board.log.finish();
     served
 }

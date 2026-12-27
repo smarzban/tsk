@@ -7,6 +7,7 @@ use std::time::Duration;
 use crate::cli::args::ArgCursor;
 use crate::cli::common;
 use crate::cli::serve::HomeError;
+use crate::device::Secret;
 use crate::devices::{read_home, with_join_lock, write_home, HomeCredentials, SshRoute};
 use crate::domain::EnvId;
 use crate::spool::{note_entry, Link};
@@ -216,12 +217,15 @@ fn pair(
     open: impl FnOnce(&Route) -> Result<Opened, HomeError>,
 ) -> Result<Joined, HomeError> {
     let secret = code()?.secret().map_err(HomeError::crypto)?;
-    let opened = open(route)?;
-    let (at, claim) = (route.authority(), Claim::Pairing);
-    let proven = prove(opened.streams, claim, secret, at.as_deref(), opened.timeout);
-    let (streams, home, mut device) =
-        proven.map_err(|error| refusal(&error, true, opened.said.as_ref()))?;
+    let (streams, home, mut device) = enter_as(route, Claim::Pairing, secret, open(route)?)?;
     streams.end();
+    // Its token opens no board.
+    if device.runner {
+        return Err(HomeError::refused(
+            "runner-code",
+            "that code has a machine that is joined already run agents, and it is used up now; make another one, and give it to tsk runner enroll there",
+        ));
+    }
     let Some(token) = device.token.take() else {
         return Err(HomeError::refused(
             "not-let-in",
@@ -288,17 +292,31 @@ pub(super) fn enter(
     credentials: &HomeCredentials,
     open: impl FnOnce(&Route) -> Result<Opened, HomeError>,
 ) -> Result<(Streams, Home, Welcome), HomeError> {
-    let opened = open(route)?;
     let claim = Claim::Device {
         id: credentials.device_id,
-        home: Home {
-            id: credentials.home_id.clone(),
-            generation: credentials.board_generation,
-        },
+        home: home_of(credentials),
     };
-    let (at, token) = (route.authority(), credentials.token.clone());
-    let proven = prove(opened.streams, claim, token, at.as_deref(), opened.timeout);
-    proven.map_err(|error| refusal(&error, false, opened.said.as_ref()))
+    enter_as(route, claim, credentials.token.clone(), open(route)?)
+}
+
+/// The Home of `credentials`, as a claim names it.
+pub(super) fn home_of(credentials: &HomeCredentials) -> Home {
+    Home {
+        id: credentials.home_id.clone(),
+        generation: credentials.board_generation,
+    }
+}
+
+/// Prove over `opened`, which leads there by `route`, to be what `claim` says.
+pub(super) fn enter_as(
+    route: &Route,
+    claim: Claim,
+    secret: Secret,
+    opened: Opened,
+) -> Result<(Streams, Home, Welcome), HomeError> {
+    let (at, pairing) = (route.authority(), claim == Claim::Pairing);
+    let proven = prove(opened.streams, claim, secret, at.as_deref(), opened.timeout);
+    proven.map_err(|error| refusal(&error, pairing, opened.said.as_ref()))
 }
 
 fn remember(credentials: &mut HomeCredentials, route: &Route) {
@@ -384,6 +402,10 @@ fn refusal(error: &AuthError, pairing: bool, said: Option<&Said>) -> HomeError {
             "board-restored" => refused(
                 "board-restored",
                 "the board was restored from a backup since this machine was paired; pair it again with --replace",
+            ),
+            "no-runner" => refused(
+                "no-runner",
+                "that Home does not have this machine run agents; make a code there with tsk serve pair --name <name> --runner, and use it here with tsk runner enroll",
             ),
             "protocol-mismatch" => refused(
                 "protocol-mismatch",

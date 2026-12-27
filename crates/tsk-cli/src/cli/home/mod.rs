@@ -33,7 +33,7 @@ pub use copy::HomeBoard;
 pub(crate) use session::{HomeSession, Waited};
 
 /// How long Home has for its hello once it let this device in.
-const HELLO_TIMEOUT: Duration = Duration::from_secs(15);
+pub(super) const HELLO_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// How long a command waits for an answer.
 const ANSWER: Duration = Duration::from_secs(60);
@@ -115,7 +115,7 @@ impl From<HomeError> for Failure {
     }
 }
 
-const UNREACHABLE: &str = "unreachable";
+pub(super) const UNREACHABLE: &str = "unreachable";
 
 /// A link to Home, as the device this machine is there.
 pub(crate) struct Client(Connection);
@@ -130,18 +130,9 @@ impl Client {
         credentials: &HomeCredentials,
         handler: impl Handler + Clone,
     ) -> Result<Self, HomeError> {
-        let (urls, unusable) = addresses(credentials);
-        let connected = race(&urls, CONNECT_TIMEOUT).map(|(at, reached)| {
-            let route = Route::Https(urls[at].clone());
-            let opened = open_with(&route, |_, tls| upgrade(reached, tls));
-            (route, opened)
-        });
-        let ssh = credentials.ssh.clone().map(Route::Ssh).into_iter();
-        let ways = connected.chain(ssh.map(|route| {
-            let opened = open(&route);
-            (route, opened)
-        }));
-        Self::by_first(ways, unusable, credentials, handler)
+        first_way(credentials, |ways, unusable| {
+            Self::by_first(ways, unusable, credentials, handler)
+        })
     }
 
     /// Go in by the first of `ways` that leads to Home. `failed` is why an earlier one does not.
@@ -163,12 +154,7 @@ impl Client {
                 }
             }
         }
-        Err(failed.unwrap_or_else(|| {
-            HomeError::refused(
-                UNREACHABLE,
-                "this machine knows no way to its Home; tsk join adds one",
-            )
-        }))
+        Err(failed.unwrap_or_else(no_way))
     }
 
     fn by(
@@ -233,9 +219,40 @@ impl Client {
     }
 }
 
+/// Have `go` try the ways to the Home of `credentials`, in their order and each opened once it is
+/// its turn. It is told what is wrong with an address that is never tried.
+pub(super) fn first_way<T>(
+    credentials: &HomeCredentials,
+    go: impl FnOnce(
+        &mut dyn Iterator<Item = (Route, Result<Opened, HomeError>)>,
+        Option<HomeError>,
+    ) -> Result<T, HomeError>,
+) -> Result<T, HomeError> {
+    let (urls, unusable) = addresses(credentials);
+    let connected = race(&urls, CONNECT_TIMEOUT).map(|(at, reached)| {
+        let route = Route::Https(urls[at].clone());
+        let opened = open_with(&route, |_, tls| upgrade(reached, tls));
+        (route, opened)
+    });
+    let ssh = credentials.ssh.clone().map(Route::Ssh).into_iter();
+    let mut ways = connected.chain(ssh.map(|route| {
+        let opened = open(&route);
+        (route, opened)
+    }));
+    go(&mut ways, unusable)
+}
+
+/// No way led there, and none was tried.
+pub(super) fn no_way() -> HomeError {
+    HomeError::refused(
+        UNREACHABLE,
+        "this machine knows no way to its Home; tsk join adds one",
+    )
+}
+
 /// How much `error`, the end of one way, says of Home. Of several ways the one that says most is
 /// told, and of these the first.
-fn says(error: &HomeError) -> u8 {
+pub(super) fn says(error: &HomeError) -> u8 {
     match error {
         // Nobody was there.
         HomeError::Refused { code, .. } if *code == UNREACHABLE => 0,
@@ -249,7 +266,7 @@ fn says(error: &HomeError) -> u8 {
 
 /// Why there is no link to a Home that let this device in. One that is another machine or speaks
 /// another protocol is there: what is kept here would hide that.
-fn not_connected(error: &ConnectError) -> HomeError {
+pub(super) fn not_connected(error: &ConnectError) -> HomeError {
     let code = match error {
         ConnectError::Protocol { .. } => "protocol-mismatch",
         ConnectError::WrongMachine { .. } => "wrong-home",

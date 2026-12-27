@@ -16,6 +16,7 @@ pub enum Surface {
     Status,
     Reply,
     Dispatch,
+    Approve,
     Clean,
     Edit,
     Trash,
@@ -26,6 +27,7 @@ pub enum Surface {
     Project,
     Serve,
     Join,
+    Runner,
     Sync,
     Setup,
     Update,
@@ -131,6 +133,7 @@ pub fn route<S: AsRef<str>>(
             "status" => Surface::Status,
             "reply" => Surface::Reply,
             "dispatch" => Surface::Dispatch,
+            "approve" => Surface::Approve,
             "clean" => Surface::Clean,
             "edit" => Surface::Edit,
             "trash" => Surface::Trash,
@@ -141,6 +144,7 @@ pub fn route<S: AsRef<str>>(
             "project" => Surface::Project,
             "serve" => Surface::Serve,
             "join" => Surface::Join,
+            "runner" => Surface::Runner,
             "sync" => Surface::Sync,
             "setup" => Surface::Setup,
             "update" => Surface::Update,
@@ -341,6 +345,8 @@ mod tests {
             route(["tsk", "join", "https://box.ts.net"], None),
             Surface::Join
         );
+        assert_eq!(route(["tsk", "runner", "start"], None), Surface::Runner);
+        assert_eq!(route(["tsk", "approve", "T5"], None), Surface::Approve);
         assert_eq!(route(["tsk", "sync", "status"], None), Surface::Sync);
     }
 

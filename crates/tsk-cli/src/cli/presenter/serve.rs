@@ -59,13 +59,19 @@ pub fn home_failed(verb: &str, failure: &Failure) -> CliOutput {
     }
 }
 
-fn printed(stdout: String) -> CliOutput {
+pub(super) fn printed(stdout: String) -> CliOutput {
     CliOutput { stdout, ..quiet() }
 }
 
 pub fn pairing_opened(pairing: &NewPairing) -> CliOutput {
     let (name, role) = (&pairing.name, pairing.role.key());
     let minutes = PAIRING_LIFETIME.as_secs() / 60;
+    if pairing.runner {
+        return printed(format!(
+            "code that has {name} run agents for this board, for one use within {minutes} minutes:\n\n  {}\n\nOn {name}, run tsk runner enroll and type it there.\n",
+            pairing.code.shown()
+        ));
+    }
     printed(format!(
         "pairing code for {name} ({role}), for one use within {minutes} minutes:\n\n  {}\n\nOn {name}, run tsk join with the address that tsk serve shows, and type it there.\n",
         pairing.code.shown()
@@ -117,6 +123,10 @@ pub fn device_revoked(name: &str, revoked: &Revoked) -> CliOutput {
     printed(said)
 }
 
+pub fn runner_revoked(name: &str) -> CliOutput {
+    printed(format!("{name} runs no agents for this board any more\n"))
+}
+
 pub fn joined(joined: &Joined) -> CliOutput {
     let (home, route) = (&joined.home, &joined.route);
     let device = format!("{} ({})", joined.device.name, joined.device.role.key());
@@ -144,6 +154,10 @@ pub fn serve_help() -> CliOutput {
                     (
                         "revoke",
                         "end a device: its open links close, and it cannot come back",
+                    ),
+                    (
+                        "--runner",
+                        "with pair: a code that has a paired device run agents, for tsk runner enroll; with revoke: end only that",
                     ),
                 ],
             ),
@@ -187,6 +201,7 @@ pub fn serve_help() -> CliOutput {
         examples: vec![
             "tsk serve --tailscale-serve".into(),
             "tsk serve pair --name laptop --role editor".into(),
+            "tsk serve pair --name laptop --runner".into(),
             "tsk serve devices --json".into(),
             "tsk serve revoke laptop".into(),
         ],
@@ -195,6 +210,7 @@ pub fn serve_help() -> CliOutput {
             "needs-terminal: a pairing code is only made in a terminal here".into(),
             "device-exists: a device has that name; revoke it first".into(),
             "unknown-device: no device has that name".into(),
+            "read-only: with --runner, a device that only reads the board".into(),
             "funnel-on: Tailscale Funnel opens this machine to the internet".into(),
             "port-in-use: something is served on that port already".into(),
             "tailscale-failed: tailscale is not there, not connected, or refused".into(),
@@ -244,6 +260,7 @@ pub fn join_help() -> CliOutput {
             "revoked: that Home no longer lets this machine in".into(),
             "wrong-home: not the Home this machine is paired with".into(),
             "board-restored: the board there was restored; pair again".into(),
+            "runner-code: the code is for tsk runner enroll, on a joined machine".into(),
             "redirected, not-secure, unreachable: no safe way to the address".into(),
             "protocol-mismatch: one of the two tsk needs an update".into(),
             "not-let-in, busy, unsupported".into(),

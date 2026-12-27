@@ -95,6 +95,16 @@ impl SessionEnv {
         }
     }
 
+    /// The same, with the runners that are connected to the board `store` within reach.
+    pub(crate) fn reaching_runners(mut self, store: &dyn BoardBackend) -> Self {
+        if let Some(here) = store.local_store() {
+            // An agent that opens a board is still no owner.
+            let is_owner = crate::domain::actor_from_env() == crate::domain::OWNER;
+            self.router = dispatch::exec::home_router(here.path(), is_owner);
+        }
+        self
+    }
+
     /// The real dispatch host for a board: launchers live beside the board's own store.
     pub(crate) fn dispatch_host(&self, store: &TaskStore) -> SystemDispatchHost {
         SystemDispatchHost::in_state_dir(store.path())

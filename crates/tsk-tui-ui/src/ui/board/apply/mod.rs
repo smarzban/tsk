@@ -473,6 +473,7 @@ pub fn board_intent_may_persist(model: &BoardModel, intent: &BoardIntent) -> boo
                 | BoardIntent::LaunchUnarchive
                 | BoardIntent::PrimaryVerb
                 | BoardIntent::DispatchAgain
+                | BoardIntent::ApproveLaunch
                 | BoardIntent::ConfirmDispatch
                 | BoardIntent::StartWithoutRelaunch
                 | BoardIntent::ConfirmCleanup

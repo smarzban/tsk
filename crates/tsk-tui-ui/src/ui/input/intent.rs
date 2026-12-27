@@ -340,6 +340,8 @@ pub enum BoardIntent {
     PrimaryVerb,
     /// Palette-only explicit relaunch of an existing dispatch.
     DispatchAgain,
+    /// Palette-only: sign the launch of the selected task on another machine, as it is now.
+    ApproveLaunch,
     /// Task page `ctrl+w` on an open review round: launch the waiting-on agent profile as an
     /// independent reviewer in the task's worktree.
     LaunchReviewer,

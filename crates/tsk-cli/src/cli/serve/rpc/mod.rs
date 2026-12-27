@@ -586,7 +586,8 @@ impl Board {
     /// under the locks that a revoke and a restore wait for, so neither comes between that and the
     /// save. Always the registry first: nothing that holds the store may wait for it.
     ///
-    /// Nothing is launched, now or later: a task that would need an agent stays ready.
+    /// Nothing is launched on this machine, now or later: a task that would need an agent here stays
+    /// ready. One that the owner approved for a runner is launched there once all is saved.
     fn save(
         &self,
         caller: &Caller,
@@ -608,10 +609,16 @@ impl Board {
             Ok(saved)
         });
         let saved = saved.map_err(|error| self.unreadable(error))?;
-        saved.map_err(|failure| match failure {
+        let mut saved = saved.map_err(|failure| match failure {
             Failure::Refused(error) => error,
             Failure::Store(error) => self.unreadable(error),
-        })
+        })?;
+        let launching = self.launch_approved(&saved.state);
+        if let Some(released) = saved.released.as_mut() {
+            released.extend(launching);
+            released.sort_by_key(|released| released.number);
+        }
+        Ok(saved)
     }
 
     /// The board, and `caller` as Home has them once it was read. In this order: one who was

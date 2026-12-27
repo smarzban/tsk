@@ -164,6 +164,10 @@ pub(super) fn apply_cards_and_steps(
             // Host work and its one durable save are owned by the application boundary.
             return Ok(ArmResult::Handled(IntentOutcome::None));
         }
+        BoardIntent::ApproveLaunch => {
+            // The key and the save are the application boundary's.
+            return Ok(ArmResult::Handled(IntentOutcome::None));
+        }
         BoardIntent::LaunchReviewer => {
             // Host work (zero store mutation) is owned by the application boundary.
             return Ok(ArmResult::Handled(IntentOutcome::None));

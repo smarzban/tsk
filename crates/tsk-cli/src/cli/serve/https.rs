@@ -75,6 +75,7 @@ fn run_board(board: &Arc<Board>, https: u16, port: u16) -> Result<(), HomeError>
     let result = keep(route);
     stopper.stop();
     board.end();
+    board.finish_launches();
     let _ = accepting.join();
     result
 }

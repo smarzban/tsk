@@ -9,8 +9,8 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::{
-    Artifact, Dispatch, DomainError, DomainState, EnvId, ProvenanceOrigin, Step, TargetEnv, Task,
-    TaskScope,
+    Artifact, Dispatch, DomainError, DomainState, EnvId, HumanStatus, ProvenanceOrigin, Step,
+    TargetEnv, Task, TaskScope,
 };
 
 /// Raised for a manifest that an older runner would misread.
@@ -281,6 +281,26 @@ impl DomainState {
         holds.then_some(manifest)
     }
 
+    /// Whether the owner approved the launch of task `id` on another machine as the task is now.
+    /// `None` where no such launch is ahead: its agent runs here, or was launched already. Also on a
+    /// copy of the board that says nothing about approvals.
+    pub fn launch_approved(&self, id: Uuid) -> Option<bool> {
+        let task = self.get(id)?;
+        let ahead = task.dispatch.is_none()
+            && task.agent_assignee().is_some()
+            && task.status != HumanStatus::Done
+            && !task.soft_deleted
+            && project_id(task).is_some();
+        if !ahead || self.approvals_untold {
+            return None;
+        }
+        let TargetEnv::Remote(env) = self.resolve_target_env(task) else {
+            return None;
+        };
+        env.device()?;
+        Some(self.approval_of(id).is_some())
+    }
+
     /// Keep `approval` on task `id`, in place of any other. It is no change to the task that could
     /// be undone: what the owner did last stays theirs to undo.
     pub fn set_approval(
@@ -305,9 +325,7 @@ impl DomainState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::{
-        ArtifactDraft, Assignee, Dispatch, HumanStatus, ProvenanceOrigin, TaskEdit,
-    };
+    use crate::domain::{ArtifactDraft, Assignee, TaskEdit};
 
     const APP: &str = "/w/app";
 
@@ -479,6 +497,7 @@ mod tests {
             let approved = rig.approve(action);
             let before = Brief::of(rig.task());
             let undoable = rig.state.undo_len();
+            assert_eq!(rig.state.launch_approved(rig.id), Some(true), "{what}");
             change(&mut rig.state, rig.id);
             assert!(
                 rig.task().execution_generation > approved.execution_generation,
@@ -493,6 +512,7 @@ mod tests {
             assert_eq!(Brief::of(rig.task()), before, "{what}: as it was approved");
             assert_eq!(rig.task().env, Some(rig.runner.clone()), "{what}");
             assert_eq!(rig.state.approval_of(rig.id), None, "{what}, undone");
+            assert_eq!(rig.state.launch_approved(rig.id), Some(false), "{what}");
         }
     }
 
@@ -556,6 +576,7 @@ mod tests {
             .record_dispatch(rig.id, run.clone())
             .expect("dispatch");
         assert_eq!(rig.task().approval, None, "it is used up");
+        assert_eq!(rig.state.launch_approved(rig.id), None, "nor needed");
         rig.approve(ApprovedAction::Clean {
             dispatch: operation,
         });

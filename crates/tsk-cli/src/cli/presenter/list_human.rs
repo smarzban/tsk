@@ -337,6 +337,7 @@ fn append_row(
         if let Some(env) = row.env.as_deref() {
             content.push_str(" env ");
             content.push_str(&terminal_text(env));
+            content.push_str(approval_note(row));
         }
     }
     if include_thread || include_assignee {
@@ -471,7 +472,7 @@ fn append_direct_details(
         if has_prior {
             output.push('\n');
         }
-        let env = format!("env {}", terminal_text(env));
+        let env = format!("env {}{}", terminal_text(env), approval_note(row));
         append_wrapped(output, &detail_prefix, &detail_prefix, &env, output_width);
         has_prior = true;
     }
@@ -623,4 +624,12 @@ fn scope_labels(rows: &[ListRow]) -> BTreeMap<Option<String>, String> {
             .find(|row| row.project.as_deref() == Some(path))
             .and_then(|row| row.project_title.clone())
     })
+}
+/// What stands between a task and its launch on another machine.
+fn approval_note(row: &ListRow) -> &'static str {
+    match row.approval {
+        Some("needed") => " · needs your approval",
+        Some(_) => " · approved",
+        None => "",
+    }
 }

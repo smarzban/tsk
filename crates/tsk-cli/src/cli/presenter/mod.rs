@@ -1,5 +1,6 @@
 //! Text and JSON output for headless command results.
 
+mod approve;
 mod error;
 mod help;
 mod help_board;
@@ -9,6 +10,7 @@ mod json;
 mod list_human;
 mod list_json;
 mod project;
+mod runner;
 mod serve;
 mod setup;
 mod sync;
@@ -16,6 +18,7 @@ mod sync;
 #[cfg(test)]
 mod tests;
 
+pub use approve::{approve_help, approve_rejected, approve_usage, approved, owner_key};
 pub use error::{
     archive_rejected, archive_usage, artifacts_rejected, artifacts_usage, backup_usage,
     capture_usage, checks_rejected, checks_usage, clean_rejected, clean_usage, dispatch_rejected,
@@ -49,9 +52,13 @@ pub use json::{
 pub use list_human::list;
 pub(crate) use list_json::{check_watch_fields, list_row_value};
 pub use project::{project_added, project_checkout_rejected, project_linked, quiet};
+pub use runner::{
+    runner_enrolled, runner_forgot, runner_help, runner_placed, runner_standing, runner_trusts,
+    runner_usage,
+};
 pub use serve::{
     device_revoked, devices_listed, home_failed, home_rejected, join_help, join_usage, joined,
-    pairing_opened, serve_help, serve_usage,
+    pairing_opened, runner_revoked, serve_help, serve_usage,
 };
 pub use setup::{
     setup, setup_agent_batch, setup_agent_detected_ids, setup_agent_exists, setup_agent_listed,

@@ -252,6 +252,10 @@ pub(crate) struct ListRow {
     /// The name of the environment it runs on; the key is absent for this machine.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) env: Option<String>,
+    /// Whether its launch there is `approved`, or that is `needed`; the key is absent where none is
+    /// ahead.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) approval: Option<&'static str>,
     /// The due day, `YYYY-MM-DD`; the key is absent when the task has none.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) due: Option<String>,
@@ -1359,6 +1363,9 @@ pub(crate) fn row_for(
         assignee_kind: task.assignee.as_ref().map(|_| task.assignee_kind.name()),
         base: task.base.clone(),
         env: common::env_name(domain, task),
+        approval: domain
+            .launch_approved(task.id)
+            .map(|approved| if approved { "approved" } else { "needed" }),
         due: task.due.clone(),
         after: task
             .after

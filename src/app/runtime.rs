@@ -140,14 +140,8 @@ pub(in crate::app) fn run_board_loop(
     let mut terminal_session = TerminalSession::enter_live()?;
     let mut input = enable_terminal_input(keyboard_enhancement)?;
     let area = terminal_area(terminal_session.terminal_mut())?;
-    let mut session = session::BoardSession::new(
-        store,
-        domain,
-        model,
-        quick_capture,
-        session::SessionEnv::detect(),
-        area,
-    );
+    let env = session::SessionEnv::detect().reaching_runners(&store);
+    let mut session = session::BoardSession::new(store, domain, model, quick_capture, env, area);
     let mut events = session::TerminalEvents;
     while session.step(terminal_session.terminal_mut(), &mut input, &mut events)?
         == session::Step::Continue

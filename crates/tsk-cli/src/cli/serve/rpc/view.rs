@@ -664,7 +664,13 @@ pub(crate) struct ReleasedView {
     pub(crate) after: u64,
     /// False when it stays ready: its agent starts only from Home, by the owner.
     pub(crate) started: bool,
+    /// It stays ready until the owner approves it for the machine its agent runs on.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) needs_approval: bool,
 }
+
+/// Where a released task runs, for who is not told which one that is.
+pub(crate) const ANOTHER_MACHINE: &str = "another machine";
 
 /// What a completion moved on, and one line that says so.
 pub(super) fn released(all: &[Released]) -> (Vec<ReleasedView>, Option<String>) {
@@ -673,8 +679,20 @@ pub(super) fn released(all: &[Released]) -> (Vec<ReleasedView>, Option<String>) 
         after: released.after,
         started: matches!(
             released.start,
-            ReleasedStart::Started | ReleasedStart::NoLaunch(_) | ReleasedStart::AgentGone(_)
+            ReleasedStart::Started
+                | ReleasedStart::NoLaunch(_)
+                | ReleasedStart::AgentGone(_)
+                | ReleasedStart::Launching(_)
         ),
+        needs_approval: matches!(released.start, ReleasedStart::NeedsApproval(_)),
     });
-    (views.collect(), released_message(all))
+    // Which machine a task goes to is told with the task, to who may see that.
+    let told = all.iter().cloned().map(|released| match released.start {
+        ReleasedStart::NeedsApproval(_) => Released {
+            start: ReleasedStart::NeedsApproval(ANOTHER_MACHINE.into()),
+            ..released
+        },
+        _ => released,
+    });
+    (views.collect(), released_message(&told.collect::<Vec<_>>()))
 }

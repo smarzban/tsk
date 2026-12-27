@@ -13,6 +13,7 @@
 
 mod approve;
 mod bases;
+mod door;
 mod link;
 mod local;
 mod remote;
@@ -41,6 +42,7 @@ use super::{
 
 pub use approve::{Approved, Approver, NotApproved, OwnerApprovals};
 pub use bases::{BaseAt, BaseChecks};
+pub use door::{hold_door, home_router, RunnerDoors};
 pub use link::{Connector, LinkError, Linked};
 pub use local::LocalExecutor;
 pub use remote::{way_of, RemoteExecutor};

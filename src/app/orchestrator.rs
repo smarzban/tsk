@@ -24,6 +24,7 @@ use crate::app::cleanup::{
     offer_bulk_cleanup_prompt_with_host, offer_cleanup_prompt_with_host, plural, BulkCleanupOffer,
     CleanupOffer, CLEANUP_BUSY,
 };
+use crate::app::dispatch_flow::approve::approve_launch;
 use crate::app::dispatch_flow::bulk::{start_bulk_dispatch, REPLY_RUNNING};
 use crate::app::dispatch_flow::elsewhere;
 use crate::app::dispatch_flow::replies::{
@@ -575,6 +576,20 @@ pub(in crate::app) fn handle_board_intent_with_host(
                 name_agent,
             );
         }
+        return Ok(false);
+    }
+
+    if intent == BoardIntent::ApproveLaunch && !save_recovery.is_pending() {
+        approve_launch(
+            store,
+            domain,
+            model,
+            save_recovery,
+            baseline,
+            host_kind,
+            host,
+            name_agent,
+        );
         return Ok(false);
     }
 

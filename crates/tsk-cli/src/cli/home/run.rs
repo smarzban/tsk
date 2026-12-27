@@ -16,8 +16,9 @@ use crate::scope::with_projects_elsewhere;
 const TRIES: usize = 8;
 
 /// The verbs that work on the board, wherever that is.
-const VERBS: [&str; 12] = [
+const VERBS: [&str; 13] = [
     "add",
+    "approve",
     "archive",
     "artifacts",
     "checks",

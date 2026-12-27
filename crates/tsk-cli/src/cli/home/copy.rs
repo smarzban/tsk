@@ -58,6 +58,7 @@ impl HomeBoard {
             environments: machines.into_iter().map(named).collect(),
             hidden_assignees: hidden_assignees.into_iter().collect(),
             generation,
+            told_approvals: you.role == crate::device::Role::Owner,
         });
         Self {
             state,

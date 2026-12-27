@@ -35,6 +35,16 @@ const LAUNCH: Duration = Duration::from_secs(4 * HERDR_WORKTREE_TIMEOUT.as_secs(
 /// A removal and its one retry.
 const CLEAN: Duration = Duration::from_secs(3 * REMOVAL_TIMEOUT.as_secs());
 
+/// The longest that anything takes there, with a person who is asked first.
+pub(super) const LONGEST: Duration = {
+    let work = if LAUNCH.as_secs() > CLEAN.as_secs() {
+        LAUNCH
+    } else {
+        CLEAN
+    };
+    Duration::from_secs(CONFIRM_TIMEOUT.as_secs() + work.as_secs())
+};
+
 /// What there is to say of any other machine without a way to it.
 const NO_LINKS: &str = "that is on another machine, and tsk works with agents only on its own";
 

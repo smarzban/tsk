@@ -1159,6 +1159,9 @@ pub struct DomainState {
     /// is not in it is not the device's to see any more. Transient.
     #[serde(skip)]
     is_copy: bool,
+    /// Such a copy for someone whom the board does not tell what was approved.
+    #[serde(skip)]
+    pub(super) approvals_untold: bool,
     /// Whether a saved document held this state: it was read from one, merged with one, or
     /// written as one. Transient.
     #[serde(skip)]
@@ -1183,6 +1186,8 @@ pub struct BoardParts {
     pub environments: BTreeMap<EnvId, String>,
     pub hidden_assignees: BTreeSet<String>,
     pub generation: Uuid,
+    /// Whether the tasks say what the owner approved.
+    pub told_approvals: bool,
 }
 
 impl Default for DomainState {
@@ -1215,6 +1220,7 @@ impl DomainState {
             handles: Arc::default(),
             unnumbered: false,
             is_copy: false,
+            approvals_untold: false,
             was_saved: false,
             index: std::sync::OnceLock::new(),
             version: 0,
@@ -1290,6 +1296,7 @@ impl DomainState {
             environments,
             hidden_assignees,
             generation,
+            told_approvals,
         } = parts;
         let record = |name| EnvRecord {
             name,
@@ -1309,6 +1316,7 @@ impl DomainState {
             board_generation: Some(generation),
             was_saved: true,
             is_copy: true,
+            approvals_untold: !told_approvals,
             ..Self::new()
         }
     }
@@ -4644,6 +4652,7 @@ mod tests {
                 environments: Default::default(),
                 hidden_assignees: Default::default(),
                 generation: Uuid::nil(),
+                told_approvals: true,
             })
         };
         let mut shown = copy(&[own, other]);

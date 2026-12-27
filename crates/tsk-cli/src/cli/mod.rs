@@ -9,6 +9,7 @@ use self::context::InvocationContext;
 use crate::dispatch::{CleanupError, HostKind};
 
 pub mod add;
+pub mod approve;
 pub mod archive;
 mod args;
 pub mod artifacts;
@@ -27,6 +28,7 @@ pub mod parser;
 pub mod presenter;
 pub mod reply;
 pub mod router;
+pub mod runner;
 pub mod serve;
 pub mod status;
 pub mod steps;
@@ -155,6 +157,8 @@ pub fn verb_help_requested(args: &[String]) -> bool {
         Some("project") => parser::parse_flag_project(args).is_ok_and(|input| input.help),
         Some("serve") => serve::parse(args).is_ok_and(|input| input.help),
         Some("join") => join::parse(args).is_ok_and(|input| input.help),
+        Some("runner") => runner::parse(args).is_ok_and(|input| input.help),
+        Some("approve") => approve::parse(args).is_ok_and(|input| input.help),
         Some("sync") => home::sync::parse(args).is_ok_and(|input| input.help),
         _ => false,
     }
@@ -202,6 +206,8 @@ fn run_verb<R: Read>(
         Some("project") => run_project(args, context),
         Some("serve") => run_serve(args, stdin_is_tty),
         Some("join") => run_join(args, &mut stdin, stdin_is_tty),
+        Some("runner") => run_runner(args, &mut stdin, stdin_is_tty),
+        Some("approve") => run_approve(args, context),
         Some("sync") => run_sync(args),
         verb @ (Some("archive") | Some("unarchive")) => {
             let (verb, archive) = if verb == Some("archive") {
@@ -212,7 +218,7 @@ fn run_verb<R: Read>(
             run_archive(args, verb, archive, context)
         }
         _ => presenter::usage(
-            "expected add, steps, checks, artifacts, list, watch, status, reply, dispatch, clean, edit, trash, backup, restore, archive, unarchive, project, serve, join, or sync command",
+            "expected add, steps, checks, artifacts, list, watch, status, reply, dispatch, approve, clean, edit, trash, backup, restore, archive, unarchive, project, serve, join, runner, or sync command",
         ),
     }
 }
@@ -256,6 +262,8 @@ fn run_help(args: Vec<String>) -> CliOutput {
             "project" => presenter::project_help(),
             "serve" => presenter::serve_help(),
             "join" => presenter::join_help(),
+            "runner" => presenter::runner_help(),
+            "approve" => presenter::approve_help(),
             "sync" => presenter::sync_help(),
             "setup" => presenter::setup_help(),
             "update" => presenter::update_help(),
@@ -975,12 +983,80 @@ fn run_serve(args: Vec<String>, stdin_is_tty: bool) -> CliOutput {
             serve::pair(&state_dir, &name, role, stdin_is_tty)
                 .map(|pairing| presenter::pairing_opened(&pairing))
         }
+        serve::ServeAction::PairRunner { name } => {
+            serve::pair_runner(&state_dir, &name, stdin_is_tty)
+                .map(|pairing| presenter::pairing_opened(&pairing))
+        }
+        serve::ServeAction::RevokeRunner { name } => {
+            serve::revoke_runner(&state_dir, &name).map(|()| presenter::runner_revoked(&name))
+        }
         serve::ServeAction::Devices => serve::devices(&state_dir)
             .map(|devices| presenter::devices_listed(&devices, input.json, input.compact)),
         serve::ServeAction::Revoke { name } => serve::revoke(&state_dir, &name)
             .map(|revoked| presenter::device_revoked(&name, &revoked)),
     });
     done.unwrap_or_else(|error| presenter::home_rejected("serve", &error))
+}
+
+fn run_approve(args: Vec<String>, context: &InvocationContext) -> CliOutput {
+    let input = match approve::parse(&args) {
+        Ok(input) => input,
+        Err(reason) => return presenter::approve_usage(&reason),
+    };
+    if input.help {
+        return presenter::approve_help();
+    }
+    let done = match input.task {
+        None => approve::key(input.state_dir, context).map(|key| presenter::owner_key(&key)),
+        Some(task) => {
+            share_fetch_window(&input.state_dir);
+            approve::run(task, &input.what, input.state_dir, context).map(|approved| {
+                status::name_released(&approved.released);
+                presenter::approved(&approved)
+            })
+        }
+    };
+    done.unwrap_or_else(|error| presenter::approve_rejected(&error))
+}
+
+fn run_runner<R: Read>(args: Vec<String>, stdin: &mut R, stdin_is_tty: bool) -> CliOutput {
+    use runner::RunnerAction;
+    let input = match runner::parse(&args) {
+        Ok(input) => input,
+        Err(reason) => return presenter::runner_usage(&reason),
+    };
+    if input.help {
+        return presenter::runner_help();
+    }
+    let Some(action) = input.action else {
+        return presenter::runner_usage("runner action is required");
+    };
+    let state_dir = runner::state_dir(input.state_dir);
+    let done = match action {
+        RunnerAction::Enroll => runner::enroll(&state_dir, stdin, stdin_is_tty).and_then(|home| {
+            Ok(presenter::runner_enrolled(
+                &home,
+                &runner::status(&state_dir)?,
+            ))
+        }),
+        RunnerAction::Trust { key, remove } => runner::trust(&state_dir, key.clone(), remove)
+            .map(|changed| presenter::runner_trusts(&key, remove, changed)),
+        RunnerAction::Project {
+            project,
+            remove: true,
+            ..
+        } => runner::forget(&state_dir, &project).map(|()| presenter::runner_forgot(&project)),
+        RunnerAction::Project { project, path, .. } => {
+            runner::place(&state_dir, &project, path.as_deref())
+                .map(|placed| presenter::runner_placed(&placed))
+        }
+        RunnerAction::Status => runner::status(&state_dir)
+            .map(|standing| presenter::runner_standing(&standing, input.json, input.compact)),
+        RunnerAction::Start { host } => {
+            runner::start(&state_dir, host, stdin_is_tty).map(|()| presenter::quiet())
+        }
+    };
+    done.unwrap_or_else(|error| presenter::home_rejected("runner", &error))
 }
 
 fn run_join<R: Read>(args: Vec<String>, stdin: &mut R, stdin_is_tty: bool) -> CliOutput {
