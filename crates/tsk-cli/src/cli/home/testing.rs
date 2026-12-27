@@ -318,7 +318,8 @@ impl Write for Writes {
         }
         lock(&self.home.0.heard).extend_from_slice(bytes);
         let text = String::from_utf8_lossy(bytes);
-        if text.contains("\"method\":\"change\"") {
+        let changes = ["change", "replay"].map(|method| format!("\"method\":\"{method}\""));
+        if changes.iter().any(|method| text.contains(method)) {
             lock(&self.home.0.changes).push(text.to_string());
             let meanwhile = lock(&self.home.0.meanwhile).take();
             if let Some(then) = meanwhile {

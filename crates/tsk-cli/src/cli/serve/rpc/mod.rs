@@ -6,7 +6,7 @@
 //! role is read from the registry each time, before anything is done and again under the locks of
 //! the save. What it says of itself decides nothing.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io;
 use std::sync::{Mutex, PoisonError};
@@ -25,7 +25,8 @@ use crate::device::Role;
 use crate::devices::Device;
 use crate::dispatch::{release_on_a_copy, save_releasing_elsewhere, SavedElsewhere};
 use crate::domain::{
-    acting_as, normalize_thread, with_owner_name, DomainState, EnvId, StoreSignature, OWNER,
+    acting_as, normalize_thread, with_owner_name, Admission, AppliedChange, DomainState, EnvId,
+    OperationId, StoreSignature, OWNER,
 };
 use crate::spool::number_copy;
 use crate::store::StoreError;
@@ -35,11 +36,13 @@ mod apply;
 pub(in crate::cli) mod change;
 mod judge;
 mod live;
+pub(in crate::cli) mod merge;
 pub(in crate::cli) mod view;
 
 use apply::{Maker, Target};
-use change::{Change, Changes, TaskRef, MAX_CHANGES, MAX_ITEMS};
+use change::{Change, Changes, Replay, TaskRef, MAX_CHANGES, MAX_ITEMS};
 pub(super) use live::Live;
+use merge::{added, merge, touches, Conflict, Stop, TaskBase};
 use view::{Beside, BoardView, DeviceView, PresentView, ReleasedView, Seen, TaskView, Viewer};
 
 /// Told to a device that watches: the board is another one than it was told of last.
@@ -57,8 +60,8 @@ const LOOK_EVERY: Duration = Duration::from_millis(250);
 const ANSWER_MAX: usize = MAX_FRAME / 2;
 
 /// The requests that are answered.
-pub(super) const METHODS: [&str; 7] = [
-    "ping", "board", "task", "projects", "presence", "watch", "change",
+pub(super) const METHODS: [&str; 8] = [
+    "ping", "board", "task", "projects", "presence", "watch", "change", "replay",
 ];
 
 /// One request, by its method, with its params.
@@ -79,6 +82,8 @@ pub(crate) enum Operation {
     /// From now on tell this device when the board changes. Answers with where it is now.
     Watch {},
     Change(Changes),
+    /// A change that waited on the device.
+    Replay(Replay),
 }
 
 impl Operation {
@@ -120,6 +125,30 @@ pub(crate) struct Changed {
     pub(crate) released: Vec<ReleasedView>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) note: Option<String>,
+}
+
+/// What came of a [`Replay`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum Replayed {
+    /// It is on the board, since now or since it came before.
+    Applied(Applied),
+    /// Someone else changed the same meanwhile. Nothing was made of it.
+    Conflict(Conflict),
+    /// Another change has its number, or a later one. Nothing was made of it: with a number past
+    /// this one it is taken.
+    Behind(u64),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Applied {
+    /// The numbers that its new tasks got.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) numbers: BTreeMap<Uuid, u64>,
+    /// The tasks that it changed, right after it. None when it came before.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) tasks: Vec<TaskBase>,
 }
 
 /// A device that proved itself, and the board that it proved itself to.
@@ -256,6 +285,7 @@ impl Board {
                 }))
             }
             Operation::Change(changes) => self.change(caller, &changes).map(|done| json!(done)),
+            Operation::Replay(replay) => self.replay(caller, &replay).map(|done| json!(done)),
         }
     }
 
@@ -314,36 +344,17 @@ impl Board {
         let saved = self.save(caller, |board, device| {
             may_make(device.role, changes)?;
             viewer = Viewer::of(device);
-            let actor = signs(device, changes.agent.as_deref(), &settings);
-            let maker = Maker {
-                viewer: &viewer,
-                device: &device.name,
-                actor: &actor,
-                version: self.version(),
-                profiles: settings.profiles.as_ref(),
-            };
             for (id, revision) in &changes.expect {
-                let id = maker.find(board, TaskRef::Id(*id))?;
+                let id = apply::find(board, &viewer.sees(board), TaskRef::Id(*id))?;
                 if board.get(id).map(|task| task.revision) != Some(*revision) {
                     let why = "a task changed on the board meanwhile; look again";
                     return Err(RpcError::new("task-changed", why));
                 }
             }
-            let mut next = board.clone();
-            let owner = settings.owner.clone();
-            let made = acting_as(&actor, || {
-                with_owner_name(owner, || make_all(&maker, &mut next, &changes.changes))
-            });
-            let (made, changed) = made?;
-            targets = made;
-            if !changed {
-                return Ok(None);
-            }
-            judge::judge(board, &next, &viewer)?;
-            fits(&touched(&targets, &next, &viewer.sees(&next), &viewer))?;
-            stays_readable(board, &next, device)?;
-            next.as_one_change_since(board);
-            Ok(Some((next, actor)))
+            let agent = changes.agent.as_deref();
+            let made = self.make(board, device, agent, &changes.changes, &settings)?;
+            targets = made.targets;
+            Ok(made.changed.then_some((made.next, made.actor)))
         })?;
         if saved.released.is_some() {
             // As after any board's save. The tasks are saved, whatever becomes of this.
@@ -374,23 +385,184 @@ impl Board {
         })
     }
 
+    /// Make `changes` on a copy of `board` as `device`, by the rules for whoever asks from another
+    /// machine.
+    fn make(
+        &self,
+        board: &DomainState,
+        device: &Device,
+        agent: Option<&str>,
+        changes: &[Change],
+        settings: &Settings,
+    ) -> Result<MadeHere, RpcError> {
+        let viewer = Viewer::of(device);
+        let actor = signs(device, agent, settings);
+        let maker = Maker {
+            viewer: &viewer,
+            device: &device.name,
+            actor: &actor,
+            version: self.version(),
+            profiles: settings.profiles.as_ref(),
+        };
+        let mut next = board.clone();
+        let owner = settings.owner.clone();
+        let made = acting_as(&actor, || {
+            with_owner_name(owner, || make_all(&maker, &mut next, changes))
+        });
+        let (targets, changed) = made?;
+        if changed {
+            judge::judge(board, &next, &viewer)?;
+            fits(&touched(&targets, &next, &viewer.sees(&next), &viewer))?;
+            stays_readable(board, &next, device)?;
+            next.as_one_change_since(board);
+        }
+        Ok(MadeHere {
+            next,
+            actor,
+            targets,
+            changed,
+        })
+    }
+
+    /// Make a change of `caller` that waited, once: the board counts it in the save that makes it,
+    /// and knows it again by its id. What nobody could know as it was made is looked at now: the
+    /// role that the device has today, and what others made of the same tasks since ([`merge`]).
+    ///
+    /// Only what is on the board is counted. One that is refused, or in conflict, may come again.
+    pub(super) fn replay(&self, caller: &Caller, replay: &Replay) -> Result<Replayed, RpcError> {
+        let Replay {
+            operation_id,
+            seq,
+            home_id,
+            board_generation,
+            device_id,
+            base,
+            changes,
+        } = replay;
+        let device = self.device(caller.device, &caller.home)?;
+        if *board_generation != caller.home.generation || *home_id != caller.home.id {
+            let why = "this change was made on another board, or on this one before a restore";
+            return Err(RpcError::new("board-generation-mismatch", why));
+        }
+        if *device_id != device.id {
+            let why = "this change is one of another device";
+            return Err(RpcError::new("other-device", why));
+        }
+        let operation = OperationId {
+            env: device.machine(),
+            link: device.id,
+            seq: *seq,
+            id: *operation_id,
+        };
+        // Before its role is looked at: what is on the board already was allowed then, and to refuse
+        // it now would tell the device that it is not there.
+        if let Admission::Applied(before) = self.load(caller)?.admission(&operation) {
+            return Ok(Replayed::Applied(before.into()));
+        }
+        may_replay(device.role, base, changes)?;
+        let in_trash = self.in_trash(changes)?;
+        let settings = self.settings();
+        #[cfg(test)]
+        self.reached(Point::Change);
+        let mut answer = None;
+        let mut targets = Vec::new();
+        let mut viewer = Viewer::of(&device);
+        let saved = self.save(caller, |board, device| {
+            let mut known = board.clone();
+            match known.admission(&operation) {
+                Admission::Applied(before) => {
+                    answer = Some(Replayed::Applied(before.into()));
+                    return Ok(None);
+                }
+                Admission::Behind(last) => {
+                    answer = Some(Replayed::Behind(last));
+                    return Ok(None);
+                }
+                Admission::OtherLink => {
+                    apply::know_machine(&mut known, &operation.env, &device.name)?;
+                    known.begin_link(&operation.env, operation.link);
+                }
+                Admission::New => {}
+            }
+            may_replay(device.role, base, changes)?;
+            viewer = Viewer::of(device);
+            let seen = viewer.sees(board);
+            let is_agent = |name: &str| {
+                let mut agents = settings.profiles.iter().flat_map(AgentProfiles::names);
+                agents.any(|agent| agent == name)
+            };
+            let shown = merge::Board {
+                state: board,
+                viewer: &viewer,
+                seen: &seen,
+                in_trash: &in_trash,
+                is_agent: &is_agent,
+            };
+            let left = match merge(&shown, base, changes) {
+                Ok(left) => left,
+                Err(Stop::Refused(error)) => return Err(error),
+                Err(Stop::Conflict(conflict)) => {
+                    answer = Some(Replayed::Conflict(conflict));
+                    return Ok(None);
+                }
+            };
+            let made = self.make(&known, device, changes.agent.as_deref(), &left, &settings);
+            let made = match made {
+                // It was right where it was made. Since then a task was done or deleted, or runs
+                // after this one by now.
+                Err(error) if ["invalid-after", "after-loop"].contains(&error.code.as_str()) => {
+                    let conflict = shown.about_after(&left, &error.message);
+                    if conflict.tasks.is_empty() {
+                        return Err(error);
+                    }
+                    answer = Some(Replayed::Conflict(conflict));
+                    return Ok(None);
+                }
+                made => made?,
+            };
+            let mut next = made.next;
+            let numbers = added(changes).into_iter();
+            let numbers = numbers.filter_map(|id| Some((id, next.get(id)?.number?)));
+            // Also when it left nothing to make: made anew later, it might.
+            next.admit(&operation, numbers.collect());
+            targets = made.targets;
+            Ok(Some((next, made.actor)))
+        })?;
+        if let Some(answer) = answer {
+            return Ok(answer);
+        }
+        // As after any board's save. The tasks are saved, whatever becomes of this.
+        let _ = record_dismissed_notices(&self.store, saved.state.tasks());
+        let seen = viewer.sees(&saved.state);
+        let tasks = touched(&targets, &saved.state, &seen, &viewer);
+        let mut applied = match saved.state.admission(&operation) {
+            Admission::Applied(now) => Applied::from(now),
+            _ => return Err(self.unreadable("a change was saved and not counted")),
+        };
+        applied.tasks = tasks.iter().map(TaskBase::of).collect();
+        Ok(Replayed::Applied(applied))
+    }
+
     /// Whether no task that `changes` adds has the id of one in the trash. Two with one id there
     /// would read as one, and the other would be lost.
     fn are_new(&self, changes: &Changes) -> Result<(), RpcError> {
-        let ids = changes.changes.iter().filter_map(|change| match change {
-            Change::Add(new) => new.id,
-            _ => None,
-        });
-        let ids: HashSet<Uuid> = ids.collect();
+        match self.in_trash(changes)?.is_empty() {
+            true => Ok(()),
+            false => Err(apply::id_taken()),
+        }
+    }
+
+    /// The tasks among those that `changes` add that are in the trash. Never asked while the store
+    /// is locked, which this waits for.
+    fn in_trash(&self, changes: &Changes) -> Result<HashSet<Uuid>, RpcError> {
+        let ids = added(changes);
         if ids.is_empty() {
-            return Ok(());
+            return Ok(HashSet::new());
         }
         let trash = self.store.load_trash();
         let trash = trash.map_err(|error| self.unreadable(error))?;
-        match trash.iter().any(|line| ids.contains(&line.task.id)) {
-            true => Err(apply::id_taken()),
-            false => Ok(()),
-        }
+        let there = trash.iter().map(|line| line.task.id);
+        Ok(there.filter(|id| ids.contains(id)).collect())
     }
 
     /// Have the board know the machine of a device that may work on it, so that tasks can be sent
@@ -508,6 +680,38 @@ impl Board {
     }
 }
 
+/// What was made of the board for a device, and not saved yet.
+struct MadeHere {
+    next: DomainState,
+    actor: String,
+    targets: Vec<Target>,
+    /// Whether anything is different.
+    changed: bool,
+}
+
+impl From<AppliedChange> for Applied {
+    fn from(applied: AppliedChange) -> Self {
+        Self {
+            numbers: applied.numbers,
+            tasks: Vec::new(),
+        }
+    }
+}
+
+/// [`may_make`], for changes that waited and were made on `base`.
+fn may_replay(role: Role, base: &[TaskBase], changes: &Changes) -> Result<(), RpcError> {
+    may_make(role, changes)?;
+    if let Some(what) = changes.changes.iter().find_map(Change::cannot_wait) {
+        let why = format!("{what} is only made while Home is there");
+        return Err(RpcError::new("invalid-params", why));
+    }
+    if base.len() > MAX_CHANGES {
+        let why = format!("{MAX_CHANGES} tasks can be changed at most");
+        return Err(RpcError::new("invalid-params", why));
+    }
+    Ok(())
+}
+
 /// Whether a device may make each of `changes`, as far as that shows without the board.
 fn may_make(role: Role, changes: &Changes) -> Result<(), RpcError> {
     let count = changes.changes.len();
@@ -541,6 +745,8 @@ pub(in crate::cli) struct Rehearsed {
     pub(in crate::cli) tasks: Vec<TaskView>,
     /// Those of them that a completion started, each with the one that was completed.
     pub(in crate::cli) started: Vec<(Uuid, Uuid)>,
+    /// The tasks that the changes name, as they were before.
+    pub(in crate::cli) base: Vec<TaskBase>,
 }
 
 /// Make `changes` on `board`, a copy of it on the device `you` while Home is out of reach. By the
@@ -584,10 +790,20 @@ pub(in crate::cli) fn rehearse(
     next.as_one_change_since(board);
     let tasks = touched(&targets, &next, &viewer.sees(&next), &viewer);
     fits(&tasks)?;
+    let seen = viewer.sees(board);
+    let named = touches(changes, |of| apply::find(board, &seen, of).ok());
+    let named: Vec<Target> = named.into_keys().map(Target::Task).collect();
+    let base = touched(&named, board, &seen, &viewer);
+    let base: Vec<TaskBase> = base.iter().map(TaskBase::of).collect();
+    if size_of(&base) + size_of(changes) > ANSWER_MAX {
+        let why = "these changes are too long to be sent later; make fewer of them at once";
+        return Err(RpcError::new("change-too-long", why));
+    }
     Ok(Rehearsed {
         state: next,
         tasks,
         started,
+        base,
     })
 }
 

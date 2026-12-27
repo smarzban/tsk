@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -84,32 +84,37 @@ impl Link {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QueuedChange {
     pub seq: u64,
+    /// Names it for good. Home knows it again by this when its answer was lost.
+    #[serde(default)]
+    pub operation_id: Uuid,
     pub at: SystemTime,
     /// What Home is asked for, as it is sent.
     pub change: Value,
+    /// The tasks it changes, as they were before.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub base: Vec<Value>,
     /// The tasks it touches, as they are here once it is made.
     pub tasks: Vec<Value>,
-    #[serde(default)]
-    pub sent: Sending,
+    /// Why Home did not take it, when that is for a person to settle.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopped: Option<Stopped>,
 }
 
-/// What became of the tries to send a change that still waits.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Sending {
-    #[default]
-    Never,
-    /// It went, or was about to. Without an answer to that, Home may have it.
-    Asked,
-    /// Home said that it does not have it, and that the task is another one by now. It never takes
-    /// it after that.
-    Refused,
+/// What Home said to a change that it did not take.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Stopped {
+    pub code: String,
+    pub message: String,
+    /// What both sides changed, as Home told it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conflict: Option<Value>,
 }
 
 /// A change on its way into the outbox.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewChange {
     pub change: Value,
+    pub base: Vec<Value>,
     pub tasks: Vec<Value>,
     /// What the tasks that it adds are called here.
     pub names: Vec<(String, Uuid)>,
@@ -162,18 +167,27 @@ impl Outbox {
 
     /// The one on the disk, whatever link it is of.
     fn stored(state_dir: &Path) -> io::Result<Option<Self>> {
-        let content = match fs::read_to_string(state_dir.join(OUTBOX_FILE)) {
+        Self::read_file(state_dir, OUTBOX_FILE)
+    }
+
+    fn read_file(state_dir: &Path, file: &str) -> io::Result<Option<Self>> {
+        let content = match fs::read_to_string(state_dir.join(file)) {
             Ok(content) => content,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error),
         };
-        let malformed = |at| move |error| malformed(OUTBOX_FILE, at, &error);
+        let malformed = |at| move |error| malformed(file, at, &error);
         let mut lines = content.lines().zip(1..);
         let (header, _) = lines.next().unwrap_or_default();
         let header: Header = serde_json::from_str(header).map_err(malformed(1))?;
-        let entries = lines
+        let mut entries = lines
             .map(|(line, at)| serde_json::from_str(line).map_err(malformed(at)))
-            .collect::<Result<_, _>>()?;
+            .collect::<Result<Vec<QueuedChange>, _>>()?;
+        for entry in entries.iter_mut().filter(|it| it.operation_id.is_nil()) {
+            // One from before changes had a name. It gets the same one each time it is read.
+            let device = header.link.device_id.as_u128();
+            entry.operation_id = Uuid::from_u128(device ^ u128::from(entry.seq));
+        }
         Ok(Some(Self { header, entries }))
     }
 
@@ -192,8 +206,8 @@ impl Outbox {
     fn write(&self, state_dir: &Path) -> io::Result<()> {
         let before = Self::stored(state_dir)?.filter(|old| old.header.link != self.header.link);
         if let Some(old) = before.filter(|old| old.undelivered().next().is_some()) {
-            let name = format!("{SET_ASIDE_PREFIX}{}.jsonl", old.header.link.device_id);
-            fs::rename(state_dir.join(OUTBOX_FILE), state_dir.join(name))?;
+            let aside = free_name(state_dir, old.header.link.device_id)?;
+            fs::rename(state_dir.join(OUTBOX_FILE), aside)?;
         }
         let mut content = serde_json::to_string(&self.header)?;
         content.push('\n');
@@ -203,6 +217,61 @@ impl Outbox {
         }
         write_secret_file(state_dir, OUTBOX_FILE, &content)
     }
+}
+
+/// Where to set aside the outbox of `device`: one that was set aside before stays as it is.
+fn free_name(state_dir: &Path, device: Uuid) -> io::Result<PathBuf> {
+    let mut again = 1;
+    loop {
+        let more = match again {
+            1 => String::new(),
+            _ => format!("-{again}"),
+        };
+        let path = state_dir.join(format!("{SET_ASIDE_PREFIX}{device}{more}.jsonl"));
+        if !path.try_exists()? {
+            return Ok(path);
+        }
+        again += 1;
+    }
+}
+
+/// Changes that were made for a link this machine no longer has. They are never sent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SetAside {
+    pub file: String,
+    /// The changes and what they were for, or why that cannot be read.
+    pub changes: Result<(Link, Vec<QueuedChange>), String>,
+}
+
+/// Every outbox in `state_dir` that is not of `link` and still has changes.
+fn set_aside(state_dir: &Path, link: &Link) -> io::Result<Vec<SetAside>> {
+    let mut files = Vec::new();
+    for file in fs::read_dir(state_dir)? {
+        let name = file?.file_name().to_string_lossy().into_owned();
+        if name == OUTBOX_FILE || name.starts_with(SET_ASIDE_PREFIX) && name.ends_with(".jsonl") {
+            files.push(name);
+        }
+    }
+    files.sort();
+    let mut aside = Vec::new();
+    for file in files {
+        let changes = match Outbox::read_file(state_dir, &file) {
+            Ok(None) => continue,
+            // The one in use says so itself, to whoever reads it.
+            Err(_) if file == OUTBOX_FILE => continue,
+            Err(error) => Err(error.to_string()),
+            Ok(Some(outbox)) if file == OUTBOX_FILE && outbox.header.link == *link => continue,
+            Ok(Some(outbox)) => {
+                let waiting: Vec<_> = outbox.undelivered().cloned().collect();
+                if waiting.is_empty() {
+                    continue;
+                }
+                Ok((outbox.header.link, waiting))
+            }
+        };
+        aside.push(SetAside { file, changes });
+    }
+    Ok(aside)
 }
 
 /// A copy of the part of the board this machine works with.
@@ -463,6 +532,21 @@ pub fn read_spool(state_dir: &Path) -> io::Result<Option<Spool>> {
     with_spool_lock(state_dir, || Spool::read(state_dir))
 }
 
+/// What `state_dir` holds, with every change that was made there for another link. `None` when it
+/// belongs to no board.
+pub fn read_all_waiting(state_dir: &Path) -> io::Result<Option<(Spool, Vec<SetAside>)>> {
+    if link_of(state_dir)?.is_none() {
+        return Ok(None);
+    }
+    with_spool_lock(state_dir, || {
+        let Some(spool) = Spool::read(state_dir)? else {
+            return Ok(None);
+        };
+        let aside = set_aside(state_dir, &spool.link)?;
+        Ok(Some((spool, aside)))
+    })
+}
+
 /// Names what `state_dir` holds, cheap to read: while it stays the same there is nothing to read
 /// again.
 pub fn spool_stamp(state_dir: &Path) -> u64 {
@@ -552,27 +636,73 @@ pub fn enqueue<T, E>(
         header.last = header.last.max(shown) + 1;
         spool.outbox.entries.push(QueuedChange {
             seq: header.last,
+            operation_id: Uuid::new_v4(),
             at: SystemTime::now(),
             change: change.change,
+            base: change.base,
             tasks: change.tasks,
-            sent: Sending::Never,
+            stopped: None,
         });
         spool.outbox.write(state_dir)?;
         Ok(Some(Ok(made)))
     })
 }
 
-/// Note what became of sending the change `seq` of `link`, or that it is about to be sent.
-pub fn note_sending(state_dir: &Path, link: &Link, seq: u64, sent: Sending) -> io::Result<()> {
+/// Change what waits in the outbox of `link` by `change`, which gets the changes the board has not
+/// answered, oldest first. Nothing is written when they are the same after it: whoever watches the
+/// files would take that for news. `None` when `link` is no longer the link of this machine.
+pub fn change_waiting<T>(
+    state_dir: &Path,
+    link: &Link,
+    change: impl FnOnce(&mut Vec<QueuedChange>) -> T,
+) -> io::Result<Option<T>> {
+    with_spool_lock(state_dir, || {
+        let Some(mut spool) = Spool::read(state_dir)?.filter(|spool| spool.link == *link) else {
+            return Ok(None);
+        };
+        let answered = spool.outbox.answered();
+        let entries = &mut spool.outbox.entries;
+        let from = entries.partition_point(|entry| entry.seq <= answered);
+        let before = entries.split_off(from);
+        let mut waiting = before.clone();
+        let made = change(&mut waiting);
+        if waiting != before {
+            entries.append(&mut waiting);
+            spool.outbox.write(state_dir)?;
+        }
+        Ok(Some(made))
+    })
+}
+
+/// Note why Home did not take the change `seq` of `link`.
+pub fn note_stopped(state_dir: &Path, link: &Link, seq: u64, stopped: Stopped) -> io::Result<()> {
+    let noted = change_waiting(state_dir, link, |waiting| {
+        if let Some(entry) = waiting.iter_mut().find(|entry| entry.seq == seq) {
+            entry.stopped = Some(stopped);
+        }
+    });
+    noted.map(drop)
+}
+
+/// Give every change of `link` that waits a number past `last`, in the order they have: the board
+/// counted that far. So it is when the outbox was lost here, and began anew.
+pub fn number_past(state_dir: &Path, link: &Link, last: u64) -> io::Result<()> {
     with_spool_lock(state_dir, || {
         let Some(mut spool) = Spool::read(state_dir)?.filter(|spool| spool.link == *link) else {
             return Ok(());
         };
-        let mut entries = spool.outbox.entries.iter_mut();
-        if let Some(entry) = entries.find(|entry| entry.seq == seq) {
-            entry.sent = sent;
+        let outbox = &mut spool.outbox;
+        let answered = outbox.answered();
+        // What was answered is on the board, and nothing else has to be known of it.
+        outbox.entries.retain(|entry| entry.seq > answered);
+        outbox.header.delivered = answered.max(last);
+        let mut next = outbox.header.delivered;
+        for entry in &mut outbox.entries {
+            next += 1;
+            entry.seq = next;
         }
-        spool.outbox.write(state_dir)
+        outbox.header.last = outbox.header.last.max(next);
+        outbox.write(state_dir)
     })
 }
 

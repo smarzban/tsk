@@ -12,7 +12,7 @@ use std::time::{Duration, SystemTime};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use super::env::{Admission, OperationId};
+use super::env::{Admission, AppliedChange, OperationId};
 use super::project::ProjectIntent;
 use super::{
     block_text, current_actor, Artifact, ArtifactError, Block, BlockDraft, BlockField, BlockKey,
@@ -1036,6 +1036,10 @@ pub struct DomainState {
     /// one), re-applied after every disk merge the way `project_intents` are.
     #[serde(skip)]
     env_intents: BTreeMap<EnvId, Option<String>>,
+    /// The environments whose changes this process counted and has not saved yet, as they count
+    /// then: re-applied after a disk merge, and gone once saved.
+    #[serde(skip)]
+    env_counts: BTreeMap<EnvId, EnvRecord>,
     /// LIFO undo records for soft-delete and complete.
     pub(super) undo_stack: Vec<UndoEntry>,
     /// Tasks this process moved to `done` since the caller last took them, oldest first.
@@ -1113,6 +1117,7 @@ impl DomainState {
             environments: BTreeMap::new(),
             board_generation: None,
             env_intents: BTreeMap::new(),
+            env_counts: BTreeMap::new(),
             undo_stack: Vec::new(),
             completed: Vec::new(),
             pending_launches: Vec::new(),
@@ -1201,6 +1206,7 @@ impl DomainState {
             name,
             applied_seq: 0,
             link: None,
+            last: None,
         };
         Self {
             next_task_number: next_number,
@@ -1783,6 +1789,7 @@ impl DomainState {
                 name: String::new(),
                 applied_seq: 0,
                 link: None,
+                last: None,
             })
             .name = name.to_string();
     }
@@ -1795,6 +1802,8 @@ impl DomainState {
             Some(record) if record.link != Some(link) => {
                 record.link = Some(link);
                 record.applied_seq = 0;
+                record.last = None;
+                self.env_counts.insert(id.clone(), record.clone());
                 self.note_change();
                 true
             }
@@ -1802,22 +1811,37 @@ impl DomainState {
         }
     }
 
-    /// Whether to apply the change `operation`, counting it as applied when so. Like
-    /// [`Self::begin_link`], for the state a locked save loaded: the count and the change must
-    /// land in one save. A machine sends its oldest change first, so everything up to the count
-    /// is done with.
-    pub fn admit(&mut self, operation: &OperationId) -> Admission {
-        match self.environments.get_mut(&operation.env) {
-            Some(record) if record.link == Some(operation.link) => {
-                if operation.seq <= record.applied_seq {
-                    return Admission::Applied;
-                }
-                record.applied_seq = operation.seq;
-                self.note_change();
-                Admission::New
-            }
-            _ => Admission::OtherLink,
+    /// Whether the board takes the change `operation`, without counting it.
+    pub fn admission(&self, operation: &OperationId) -> Admission {
+        let record = self.environments.get(&operation.env);
+        let Some(record) = record.filter(|record| record.link == Some(operation.link)) else {
+            return Admission::OtherLink;
+        };
+        match &record.last {
+            Some(last) if last.id == operation.id => Admission::Applied(last.clone()),
+            _ if operation.seq <= record.applied_seq => Admission::Behind(record.applied_seq),
+            _ => Admission::New,
         }
+    }
+
+    /// Count the change `operation` as applied when [`Self::admission`] takes it, with the numbers
+    /// that its new tasks have by now. Like [`Self::begin_link`], for the state a locked save
+    /// loaded: the count and the change must land in one save.
+    pub fn admit(&mut self, operation: &OperationId, numbers: BTreeMap<Uuid, u64>) -> Admission {
+        let admission = self.admission(operation);
+        if let (Admission::New, Some(record)) =
+            (&admission, self.environments.get_mut(&operation.env))
+        {
+            record.applied_seq = operation.seq;
+            record.last = Some(AppliedChange {
+                id: operation.id,
+                numbers,
+            });
+            self.env_counts
+                .insert(operation.env.clone(), record.clone());
+            self.note_change();
+        }
+        admission
     }
 
     fn check_environment(&self, env: &EnvId) -> Result<(), DomainError> {
@@ -4065,6 +4089,18 @@ impl DomainState {
             }
             self.env_intents.insert(id, name);
         }
+        for (id, ours) in &self.env_counts {
+            let Some(record) = self.environments.get_mut(id) else {
+                continue;
+            };
+            // Another process counted on meanwhile.
+            if record.link == ours.link && record.applied_seq >= ours.applied_seq {
+                continue;
+            }
+            record.link = ours.link;
+            record.applied_seq = ours.applied_seq;
+            record.last.clone_from(&ours.last);
+        }
     }
 
     /// Drop each local task another process (or an earlier save of this one) moved to trash,
@@ -4221,6 +4257,7 @@ impl DomainState {
         self.project_intents.clear();
         self.hidden_intents.clear();
         self.env_intents.clear();
+        self.env_counts.clear();
     }
 
     fn merge_undo_entries(&mut self, other: &DomainState) {
@@ -5348,39 +5385,64 @@ mod tests {
     fn a_change_from_elsewhere_applies_once_and_only_under_the_current_link() {
         let mut state = DomainState::new();
         let linux = env("linux");
-        let (first, second) = (Uuid::new_v4(), Uuid::new_v4());
-        let change = |link, seq| OperationId {
+        let (first, second) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        let change = |link: Uuid, seq: u64| OperationId {
             env: env("linux"),
             link,
             seq,
+            id: Uuid::from_u128(link.as_u128() << 64 | u128::from(seq)),
         };
-        assert_eq!(state.admit(&change(first, 1)), Admission::OtherLink);
+        let admit = |state: &mut DomainState, operation: &OperationId| {
+            let task = Uuid::from_u128(u128::from(operation.seq));
+            state.admit(operation, BTreeMap::from([(task, operation.seq * 10)]))
+        };
+        let applied = |operation: &OperationId| {
+            let task = Uuid::from_u128(u128::from(operation.seq));
+            Admission::Applied(AppliedChange {
+                id: operation.id,
+                numbers: BTreeMap::from([(task, operation.seq * 10)]),
+            })
+        };
+        assert_eq!(admit(&mut state, &change(first, 1)), Admission::OtherLink);
         assert!(!state.begin_link(&linux, first), "nothing is registered");
         state.register_environment(&linux, "devbox").expect("env");
-        assert_eq!(state.admit(&change(first, 1)), Admission::OtherLink);
+        assert_eq!(admit(&mut state, &change(first, 1)), Admission::OtherLink);
         assert!(state.begin_link(&linux, first));
-        assert_eq!(state.admit(&change(first, 1)), Admission::New);
+        assert_eq!(admit(&mut state, &change(first, 1)), Admission::New);
         // A number the other machine gave to a change it never sent.
-        assert_eq!(state.admit(&change(first, 3)), Admission::New);
+        assert_eq!(state.admission(&change(first, 3)), Admission::New);
+        assert_eq!(admit(&mut state, &change(first, 3)), Admission::New);
+        let third = change(first, 3);
+        assert_eq!(admit(&mut state, &third), applied(&third));
+        // The same number, or an earlier one, says nothing about another change.
         for seq in [1, 2, 3] {
-            assert_eq!(state.admit(&change(first, seq)), Admission::Applied);
+            let other = OperationId {
+                id: Uuid::new_v4(),
+                ..change(first, seq)
+            };
+            assert_eq!(admit(&mut state, &other), Admission::Behind(3));
         }
 
         assert!(!state.begin_link(&linux, first), "the same link counts on");
         assert_eq!(state.environments()[&linux].applied_seq, 3);
         assert!(state.begin_link(&linux, second));
-        assert_eq!(state.admit(&change(first, 4)), Admission::OtherLink);
-        assert_eq!(state.admit(&change(second, 1)), Admission::New);
+        assert_eq!(admit(&mut state, &change(first, 4)), Admission::OtherLink);
+        assert_eq!(admit(&mut state, &change(second, 1)), Admission::New);
 
         // A board that was open all along saves without taking the count back.
         let mut open = state.clone();
-        let disk = {
-            let mut disk = state.clone();
-            disk.admit(&change(second, 2));
-            disk
-        };
+        let mut disk = state.clone();
+        admit(&mut disk, &change(second, 2));
         open.merge_for_save(&disk).expect("merge");
-        assert_eq!(open.admit(&change(second, 2)), Admission::Applied);
+        let latest = change(second, 2);
+        assert_eq!(open.admission(&latest), applied(&latest));
+
+        // What this process counted is in the document that it saves over the one it read.
+        let read = disk.clone();
+        admit(&mut disk, &change(second, 3));
+        disk.merge_for_save(&read).expect("merge");
+        let latest = change(second, 3);
+        assert_eq!(disk.admission(&latest), applied(&latest));
     }
 
     #[test]
