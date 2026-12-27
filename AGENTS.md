@@ -73,11 +73,11 @@ Do not add `crates/*/tests/` directories (`tests/cli_discovery.rs` keeps root ta
 | `src/board_pane.rs` | board pane lookup, and the installed plugin's launchers (`tsk --open-board`, `tsk --open-capture`) |
 | `src/open.rs` | the shell-free system opener for artifacts, behind the `Opener` seam in `SessionEnv` so tests never launch a browser |
 | `src/guides.rs`, `src/announcements.rs`, `src/announcements/catalog.toml` | seeded notice tasks (kept in root so only full board open seeds them, and `parity-pty-smoke.py` reads them directly) |
-| `crates/tsk-domain/src/` | pure core: `domain/` (`after`, `artifact`, `block`, `due`, `env`, `events`, `handle`, `index`, `made`, `origin`, `project`, `task`, `thread`, `time_serde`, `undo`), `scope`, `context`, `device` (a paired device's role, and the secret type that never shows), `text` (escaping, width, base64), `wrap` (the one wrap engine), `age`, `activity`, `queue` |
-| `crates/tsk-store/src/` | `store` (`tsk.json` format, migrations, trash), `fsperm`, `process`, `repository` (a worktree's main checkout, and `origin`), `delivery`, `devices` (Home's `devices.json` and `pairing.json`, a device's `home.json`), `backup/`, `agents` (`config.toml` profiles), `spool` (a device's `mirror.json`, `outbox.jsonl`, `aliases.json`, `refusal.json` and `retry.json`), `update` (release check), `net` (shared HTTPS/PowerShell helpers), `worker_hub` |
+| `crates/tsk-domain/src/` | pure core: `domain/` (`after`, `approval` (what the owner signs), `artifact`, `block`, `due`, `env`, `events`, `handle`, `index`, `made`, `origin`, `project`, `task`, `thread`, `time_serde`, `undo`), `scope`, `context`, `device` (a paired device's role, and the secret type that never shows), `text` (escaping, width, base64), `wrap` (the one wrap engine), `age`, `activity`, `queue` |
+| `crates/tsk-store/src/` | `store` (`tsk.json` format, migrations, trash), `fsperm`, `process`, `repository` (a worktree's main checkout, and `origin`), `delivery`, `devices` (Home's `devices.json` and `pairing.json`, a device's `home.json`), `signing` (the owner's key), `runner` (what a machine that runs agents keeps, and the doors on Home), `backup/`, `agents` (`config.toml` profiles), `spool` (a device's `mirror.json`, `outbox.jsonl`, `aliases.json`, `refusal.json` and `retry.json`), `update` (release check), `net` (shared HTTPS/PowerShell helpers), `worker_hub` |
 | `crates/tsk-transport/src/` | the link to tsk on another machine: `frame` (JSON lines), `message` (hello, requests), `connection` (both ways at once, `heartbeat`), `child`, `ssh` (the one command line), `auth` (a device and its Home prove themselves), `upgrade/` (the link over HTTPS: `dial`, `listen`, `tls`, `head`) |
-| `crates/tsk-dispatch/src/` | `dispatch.rs` + `dispatch/` (host seam, `claim`, launch, `record`, launcher, naming, cleanup, `pr`, `review`, `rex`, `batch`, `released`, `reply`, `route`, `system/`, `exec/` for the machine an operation runs on), `git_base` |
-| `crates/tsk-cli/src/` | `cli/` (headless verbs, `context` for who runs one and where, `serve/` and `join` for paired devices, with `serve/rpc/` for what each role may ask, change and see, `home/` for the verbs on a device that has joined, with and without a link (`offline`), `parser`, `router`, `presenter/`), `setup.rs` + `setup/` (`tsk setup herdr`, `tsk setup rex`, `rex.lua`), `setup_agent/` (skill install for `tsk-cli` and `tsk-coordinator`) |
+| `crates/tsk-dispatch/src/` | `dispatch.rs` + `dispatch/` (host seam, `claim`, launch, `record`, launcher, naming, cleanup, `pr`, `review`, `rex`, `batch`, `released`, `reply`, `route`, `system/`, `exec/` for the machine an operation runs on, with the runner in `exec/server.rs` and the way to it in `exec/door.rs`), `git_base` |
+| `crates/tsk-cli/src/` | `cli/` (headless verbs, `context` for who runs one and where, `serve/` and `join` for paired devices, with `serve/rpc/` for what each role may ask, change and see and `serve/runner.rs` for a runner that is connected, `runner` and `approve` for agents on other machines, `home/` for the verbs on a device that has joined, with and without a link (`offline`), `parser`, `router`, `presenter/`), `setup.rs` + `setup/` (`tsk setup herdr`, `tsk setup rex`, `rex.lua`), `setup_agent/` (skill install for `tsk-cli` and `tsk-coordinator`) |
 | `crates/tsk-tui-ui/src/` | `ui/` (`input/`, `mouse`, `render/`, `edit` re-exporting `tsk_domain::wrap`, `markdown`, `tier`, `board/` with `model/`, `apply/`, `draw/`, cards, commands, selector), `capture`, `linked_branches` (branches of joined machines), `save_recovery` |
 | `scripts/open-board.sh`, `scripts/open-capture.sh`, `scripts/*.ps1` | Herdr launchers for a source checkout's `herdr plugin link .`; `tsk setup herdr` registers the native flags instead |
 | `scripts/release.py`, `.github/workflows/release.yml`, `packaging/` | native packaging |
@@ -531,7 +531,7 @@ migration or design work they imply. What the behaviour *is* lives in the docs
   written, and the timeout has to pass it before it hangs up. Only one of them can: a caller that is
   gone uses up no code, and one that is let in still gets its token.
 - `devices.json` has the digest of a token and never the token. It is written, like `pairing.json`
-  and `home.json`, through `write_secret_file`, which gives it an access list of its own on Windows
+  `home.json` and every file of `signing.rs` and `runner.rs`, through `write_secret_file`, which gives it an access list of its own on Windows
   and refuses a volume that keeps none.
   A secret is a `device::Secret`, and no error quotes one of these files.
 - A pairing attempt counts when it starts, not when it fails, or many at once would get past the
@@ -565,9 +565,11 @@ migration or design work they imply. What the behaviour *is* lives in the docs
   (`Viewer::works_on`), and nothing on one that is done. The tasks right before them it
   reads. Any other task answers `unknown-task`, like one that never was, and what it reads does not
   name one either (`TaskView::leave_out_hidden`).
-- Nothing in `serve/rpc/` reaches an agent, a terminal host or git, for the owner's role too. A
+- Nothing in `serve/rpc/` reaches an agent, a terminal host or git on Home, for the owner's role too. A
   start is a plain status change, and a released task with an agent stays ready
-  (`save_releasing_elsewhere`).
+  (`save_releasing_elsewhere`). Two things go on to a runner. A released task that the owner approved
+  for one launches there after the save (`Board::launch_approved`), and `check-base` asks one for its
+  branches. Neither has a word from whoever asked in it but the name of a base.
 - `rpc/judge.rs` looks at what came of a worker's or an editor's change, not at what was asked: no
   dispatch record, no owner's words, and no ready task whose agent starts by itself is different. Such
   a task also stays on its machine when a checkout is noted. A record that the owner opened stays as
@@ -724,8 +726,8 @@ migration or design work they imply. What the behaviour *is* lives in the docs
 
   Outside Herdr or Rex (neither `HERDR_ENV=1` nor a non-empty `REX_BLOCK` or `REX_SESSION`),
   local `tsk dispatch` refuses and a local start, or a desk task, is plain and says why
-  (`dispatch::launch_unavailable`); a task sent to another machine is refused, since no board
-  starts agents there yet.
+  (`dispatch::launch_unavailable`). A task sent to another machine needs no terminal host here:
+  its runner has one.
 - A Rex record keeps the session its tab opened in, never rewritten on a read (launcher and
   removal-mark files key on it). Every recorded-tab lookup goes through `rex::locate_window`,
   which follows a moved tab by window id; only a readable "no session holds it" reads as gone.
@@ -783,9 +785,47 @@ migration or design work they imply. What the behaviour *is* lives in the docs
 
 ### Dispatch on another machine
 
-The mechanism is in the doc comments of `crates/tsk-dispatch/src/dispatch/exec/`. Nothing opens a
-link for it at the moment (`ExecutionRouter::default` has none), so a launch elsewhere refuses. What
-is there holds for whatever connects it.
+The mechanism is in the doc comments of `crates/tsk-dispatch/src/dispatch/exec/`. A runner
+(`tsk runner start`) dials Home and does there what the owner signed. Nothing dials a runner.
+
+**Who may what**
+
+- A runner goes by its own files and by the owner's signature, never by what Home says. Home may be in
+  someone else's hands: it can hold a launch back and never make one.
+- `launch`, `relaunch`, `deliver`, `clean` and `merge-pr` each need a `LaunchManifest` signed by a key in
+  the runner's `runner-trust.json` (`signing::verify`). Whatever else changes something there needs one
+  too. A new field that decides what is done goes into the manifest.
+- What is signed is text, and what is verified is that same text. It is read only after that. Never
+  verify one that was written again from its fields.
+- The owner's private key is in `owner-key.json` of the machine that they sign on. It is never sent, never
+  in a backup, and never in an error or a log.
+- An approval is used once. `runner::use_approval` writes it to `runner-approvals.jsonl`, and syncs that,
+  before anything is done. The same request for the same approval gets the answer it got before, and any
+  other is `approval-used`. Never act first and note it later.
+- Of one task, an approval of an earlier `execution_generation` than one that was seen is out of date.
+- Whoever sits at the runner is asked for each one, unless its own `config.toml` has `confirm = false`.
+  Nobody there to ask is a no. The answer has a deadline (`CONFIRM_TIMEOUT`), so none is acted on late.
+- A device has two tokens. The one for the board opens no session as a runner, and the other way round
+  (`Claim::Device`, `Claim::Runner`). A runner's session answers nothing about the board.
+- Home counts the connections of a runner (`Device::runner_link`), also when it gets a new token. Every
+  request names the one it is meant for, and only the last one has a door. A session that slept never
+  gets what is meant for the next.
+
+**What an approval is about**
+
+- `Task::execution_generation` goes up with every change to what a launch goes by, an undo and a restore
+  included, and never down. A new field that a launch goes by has to move it, and belongs in `Brief`.
+- An approval holds only for the generation that it names (`DomainState::approval_of`). Ask that and never
+  `Task::approval`, which may be about an earlier one.
+- A released task for another machine launches only with an approval that holds under the lock of that
+  save. Any other stays ready and says so (`ReleasedStart::NeedsApproval`), whoever finished the last
+  prerequisite. It starts with the approval, not before (`paused_after`).
+- An agent gets the brief that was approved, out of the manifest, and is told which one it is. Never the
+  task as Home shows it.
+- `OwnerApprovals` signs on the spot only for the owner in person on a machine with the key. A launch
+  that nobody asks for right then, and any by an agent, needs the approval on the task.
+
+**Where it goes**
 
 - `DispatchHost::router` picks the machine: whole operations (launch, reply, clean, merge) go
   there, never single git or herdr calls. A launch goes where `resolve_target_env` says. Everything about an
@@ -795,15 +835,22 @@ is there holds for whatever connects it.
   one of them. Only the board asks a person, and goes on only with the answer it saved.
 - A path of another machine never reaches this machine's disk or git. Group work by
   `batch::Repository`, not by path alone, and check a base with `BaseChecks` (CLI) or
-  `LinkedBranches` (board).
-- The other machine launches with its own `[agent.<name>]`, worktree root and host. Never send it
-  a command, a prompt or an `env` value, and never take one from it.
-- It acts only for the Home in its `home.json`, read again for every request. That board is the
-  machine the connection's hello named (`Peer::machine_id`), never one a request names.
-- It acts only under its `[serve] allowed_roots`, on records that name it. A relaunch uses the
-  record's worktree and workspace only after `confirm_dispatch` found both to be the project's.
+  `LinkedBranches` (board). Only what the machine itself says is no branch is refused. One that is away
+  says nothing, and the launch looks again.
+- No path, command, prompt or `env` value goes to a runner. What comes back is the record of a launch
+  without its command (`answer_of`). A project is named by its key and a dispatch by its `operation_id`. The runner
+  has the place of each project in `runner-trust.json`, and its dispatches in `runner-dispatches.json`.
+- A runner works only in a repository whose own directory, main checkout and git directory are all under
+  its `[serve] allowed_roots`, with every link followed (`ExecServer::project`). It looks each time.
+- It launches with its own `[agent.<name>]`, worktree root and host.
+- The board and the CLI reach a runner through its door, a loopback port that `tsk serve` keeps
+  for as long as the runner is connected. The port proves nothing: both sides prove the secret in
+  `runner-door-<device>.json`. The door passes on what it gets and decides nothing.
+
+**When an answer is lost**
+
 - Silence is not an answer. A machine out of reach reads as `AgentCheck::Unreachable`: never
-  gone, never relaunched, never cleaned.
+  gone, never relaunched, never cleaned. Nothing is kept to be sent once it is back.
 - A launch request is noted with its `operation_id` before it is sent, and the note goes only when
   the answer is known. The next dispatch or cleanup asks `lookup_launch` first. Skipping that
   starts a second agent.

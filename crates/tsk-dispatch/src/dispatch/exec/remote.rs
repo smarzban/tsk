@@ -47,8 +47,8 @@ pub(super) const LONGEST: Duration = {
     Duration::from_secs(CONFIRM_TIMEOUT.as_secs() + work.as_secs())
 };
 
-/// What there is to say of any other machine without a way to it.
-const NO_LINKS: &str = "that is on another machine, and tsk works with agents only on its own";
+/// What there is to say of another machine where nothing leads to one: Home reaches its runners.
+const NO_WAY: &str = "that is on another machine, which only the board's own machine can reach";
 
 #[derive(Clone)]
 pub struct RemoteExecutor {
@@ -93,7 +93,7 @@ impl RemoteExecutor {
         timeout: Duration,
     ) -> Result<(T, std::sync::Arc<Linked>), CallFailure> {
         let Some((links, waits)) = self.router.links() else {
-            return Err(CallFailure::NotSent(LinkError::NotSetUp(NO_LINKS.into())));
+            return Err(CallFailure::NotSent(LinkError::NotSetUp(NO_WAY.into())));
         };
         links.call(&self.env, waits, method, json(ask), timeout)
     }
@@ -115,7 +115,7 @@ impl RemoteExecutor {
         in_person: bool,
     ) -> Result<Approved, DispatchError> {
         let approver = self.router.approver();
-        let approver = approver.ok_or_else(|| DispatchError::OtherEnvironment(NO_LINKS.into()))?;
+        let approver = approver.ok_or_else(|| DispatchError::OtherEnvironment(NO_WAY.into()))?;
         Ok(approver.approve(task, action, in_person)?)
     }
 

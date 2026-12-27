@@ -728,7 +728,7 @@ fn a_task_on_another_machine_never_launches_here() {
         let env = state.environment_named("devbox").cloned();
         state.set_task_env(id, env).map(drop).expect("send");
     };
-    let no_way = "that is on another machine, and tsk works with agents only on its own";
+    let no_way = "that is on another machine, which only the board's own machine can reach";
     for (label, change, again) in [
         ("sent", sent, false),
         ("moved", moved, false),

@@ -1,16 +1,12 @@
 #!/bin/sh
-# A stand-in `herdr` for a machine of tests/cli_env_dispatch.rs. It keeps its workspaces under
-# $HOME/herdr, makes real git worktrees, and runs what is typed into a pane, so a launcher and
-# the agent it starts are the real ones. After the event `name` it runs $HOME/on-name, if a test
-# left one, whose parent process is still the `tsk` that asked.
+# A stand-in `herdr` for a machine that runs agents: tests/cli_runner.rs, and the runner tests of
+# tsk-dispatch. It keeps its workspaces under $HOME/herdr, makes real git worktrees, and runs what
+# is typed into a pane, so a launcher and the agent it starts are the real ones.
 set -eu
 h="$HOME/herdr"
 mkdir -p "$h"
 echo "$*" >>"$h/calls"
 
-after() {
-  if [ -e "$HOME/on-$1" ]; then . "$HOME/on-$1"; fi
-}
 gone() {
   printf '{"error":{"code":"%s","message":"%s"}}\n' "$1" "$1" >&2
   exit 1
@@ -60,7 +56,6 @@ case "$verb" in
     fi
   fi
   w=$(open_workspace "$path")
-  after worktree
   opened "$w"
   ;;
 "worktree list")
@@ -105,7 +100,6 @@ case "$verb" in
   w=${1%%:*}
   (cd "$(cat "$h/$w/path")" && IN_PANE=1 sh -c "$2") </dev/null >"$h/$w/screen" 2>&1
   touch "$h/$w/agent"
-  after agent
   echo '{"result":{}}'
   ;;
 "agent get")
@@ -121,7 +115,6 @@ case "$verb" in
   ;;
 "agent prompt")
   [ -e "$h/${1%%:*}/agent" ] || gone agent_not_found
-  after prompt
   echo "$2" >>"$h/prompts"
   echo '{"result":{}}'
   ;;
