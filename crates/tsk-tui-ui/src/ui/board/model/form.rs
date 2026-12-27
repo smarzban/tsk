@@ -54,6 +54,7 @@ impl TaskEditSave {
             && holds(&edit.base, &task.base)
             && holds(&edit.due, &task.due)
             && holds(&edit.after, &task.after)
+            && holds(&edit.after_ids, &task.after_ids)
             && edit
                 .step_renames
                 .iter()
@@ -88,7 +89,10 @@ fn copy_field(field: CaptureField, from: &Task, to: &mut Task) {
         CaptureField::Base => to.base.clone_from(&from.base),
         CaptureField::Env => {}
         CaptureField::Due => to.due.clone_from(&from.due),
-        CaptureField::After => to.after.clone_from(&from.after),
+        CaptureField::After => {
+            to.after.clone_from(&from.after);
+            to.after_ids.clone_from(&from.after_ids);
+        }
     }
 }
 
@@ -122,8 +126,7 @@ pub(in crate::ui::board) struct BoardForm {
     pub(in crate::ui::board) due_refusal: Option<String>,
     /// The tasks this one runs after, by number, as the task picker last set them.
     pub(in crate::ui::board) after: Vec<u64>,
-    /// The tasks a new one runs after that have no number, as its `!w` words said. No picker sets
-    /// them, and a stored task keeps its own beside the numbers.
+    /// Those of them that have no number yet.
     pub(in crate::ui::board) after_ids: Vec<Uuid>,
     pub(in crate::ui::board) assignee_options: Vec<Option<Assignee>>,
     pub(in crate::ui::board) assignee_selected: usize,
@@ -259,6 +262,7 @@ impl BoardForm {
         form.base = task.base.clone();
         form.due = seeded_draft(task.due.as_deref().unwrap_or_default());
         form.after = task.after.clone();
+        form.after_ids = task.after_ids.clone();
         form.set_agent_names(agent_names);
         form.block.fold = super::super::block::CheckFold::fresh(task);
         form.block.target = super::super::block::initial_target(task, form.block.fold.as_ref());
@@ -418,7 +422,10 @@ impl BoardForm {
                 self.due = seeded_draft(task.due.as_deref().unwrap_or_default());
                 self.due_refusal = None;
             }
-            CaptureField::After => self.after = task.after.clone(),
+            CaptureField::After => {
+                self.after = task.after.clone();
+                self.after_ids = task.after_ids.clone();
+            }
         }
     }
 
@@ -436,7 +443,7 @@ impl BoardForm {
             CaptureField::Base => self.base != task.base,
             CaptureField::Env => false,
             CaptureField::Due => self.due.value() != task.due.as_deref().unwrap_or_default(),
-            CaptureField::After => self.after != task.after,
+            CaptureField::After => self.after != task.after || self.after_ids != task.after_ids,
         }
     }
 

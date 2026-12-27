@@ -31,7 +31,7 @@ first added in the same Unreleased section is not an entry: edit that entry inst
 - A paired device that is not read-only is a machine of the board: `--env` and `e` name it.
 - A paired machine keeps working while its Home is out of reach: `tsk` shows the last board, takes changes, and sends them once Home is back.
 - A task added without Home is called `L-a3f2` until Home numbers it. Every command takes that name, also afterwards.
-- `tsk` tries every address of a Home at once, then ssh, and gives up after about three seconds.
+- `tsk` tries the addresses of a Home in order, then ssh. All addresses together have three seconds to connect.
 - `tsk help add` shows the shape of a JSON plan.
 - `--fields` on `tsk list` and `tsk watch` picks one key inside an object, such as `block.why` or `review.done` ([short output](https://gettsk.sh/docs/cli/#short-output)).
 - A command in a terminal says once when an installed agent skill is older than your `tsk`, and how to update it ([agent skill](https://gettsk.sh/docs/install/#agent-skill)).

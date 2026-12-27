@@ -19,6 +19,10 @@ pub struct Tls(pub(super) Arc<ClientConfig>);
 impl Tls {
     /// Trust the certificate authorities that browsers trust, as built into this tsk.
     pub fn new() -> Result<Self, DialError> {
+        #[cfg(any(test, feature = "test-support"))]
+        if let Some(tls) = super::front::trusted() {
+            return Ok(tls);
+        }
         Self::trusting(webpki_roots::TLS_SERVER_ROOTS.iter().cloned().collect())
     }
 

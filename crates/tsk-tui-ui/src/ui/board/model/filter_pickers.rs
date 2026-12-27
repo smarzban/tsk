@@ -77,10 +77,10 @@ pub enum ListPickerValue {
     Base(Option<String>),
     /// Run on this machine, or wherever the project does with `None`.
     Env(Option<EnvId>),
-    /// A task-picker match the target may run after, by number.
-    After(u64),
+    /// A task-picker match the target may run after.
+    After(AfterKey),
     /// A task the target runs after, pinned on top of the task picker.
-    AfterPinned(u64),
+    AfterPinned(AfterKey),
     /// Informational row, never a selectable or confirmable value.
     Unavailable,
     DeskProjectAll,
@@ -91,13 +91,49 @@ pub enum ListPickerValue {
     ProjectSort(ProjectSort),
 }
 
-/// Whether a task-picker query term names `number` (`202`, `T202`, a prefix of either) or
-/// appears in the task's `text` (its title and project).
-pub(super) fn after_term_matches(term: &str, number: u64, text: &str) -> bool {
+/// A task that another runs after, as a task keeps it: by its number, or by its id while it has
+/// none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AfterKey {
+    Number(u64),
+    Id(Uuid),
+}
+
+impl AfterKey {
+    pub(in crate::ui::board) fn of(task: &Task) -> Self {
+        task.number.map_or(Self::Id(task.id), Self::Number)
+    }
+
+    /// All of `after` and `after_ids`.
+    pub(in crate::ui::board) fn all(after: &[u64], after_ids: &[Uuid]) -> Vec<Self> {
+        let numbers = after.iter().copied().map(Self::Number);
+        let ids = after_ids.iter().copied().map(Self::Id);
+        numbers.chain(ids).collect()
+    }
+
+    /// The numbers among `all`, and the ids.
+    pub(in crate::ui::board) fn apart(all: &[Self]) -> (Vec<u64>, Vec<Uuid>) {
+        let (mut numbers, mut ids) = (Vec::new(), Vec::new());
+        for prerequisite in all {
+            match prerequisite {
+                Self::Number(number) => numbers.push(*number),
+                Self::Id(id) => ids.push(*id),
+            }
+        }
+        (numbers, ids)
+    }
+}
+
+/// Whether a task-picker query term names the task called `name` (`202`, `T202`, `L-a3f2`, a
+/// prefix of either) or appears in its `text` (its title and project).
+pub(super) fn after_term_matches(term: &str, name: &str, text: &str) -> bool {
+    let name = name.to_lowercase();
+    if name.starts_with("l-") {
+        return (term.len() > 1 && name.starts_with(term)) || text.contains(term);
+    }
+    let number = name.trim_start_matches('t');
     let digits = term.strip_prefix('t').unwrap_or(term);
-    (!digits.is_empty()
-        && digits.chars().all(|c| c.is_ascii_digit())
-        && number.to_string().starts_with(digits))
+    (!digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()) && number.starts_with(digits))
         || text.contains(term)
 }
 
@@ -186,18 +222,18 @@ pub(in crate::ui::board) struct AfterPickerTarget {
     /// The card title: `T5 runs after`, `3 tasks run after`, `new task runs after`.
     pub title: String,
     /// The list as it was when the picker opened: what `pinned` is a change to.
-    pub opened_with: Vec<u64>,
-    /// The chosen numbers, in display order.
-    pub pinned: Vec<u64>,
+    pub opened_with: Vec<AfterKey>,
+    /// The chosen tasks, in display order.
+    pub pinned: Vec<AfterKey>,
     /// Labels for current links the search never offers (a done or archived prerequisite),
     /// so they still show pinned and can be removed.
-    pub unlisted: Vec<(u64, String)>,
+    pub unlisted: Vec<(AfterKey, String)>,
 }
 
 impl AfterPickerTarget {
     /// `current` with what the user pinned added and what they unpinned left out. Another
     /// writer may have changed the list under the open picker, which does not show it.
-    pub fn applied_to(&self, current: &[u64]) -> Vec<u64> {
+    pub fn applied_to(&self, current: &[AfterKey]) -> Vec<AfterKey> {
         let kept = current
             .iter()
             .filter(|number| self.pinned.contains(number) || !self.opened_with.contains(number));

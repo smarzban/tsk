@@ -286,7 +286,7 @@ pub(crate) struct ListRow {
 pub(crate) struct AfterLink {
     pub(crate) name: TaskName,
     pub(crate) done: bool,
-    /// It was made on a device, and has not come to the board yet.
+    /// It was made on a device, and Home has not numbered it yet.
     pub(crate) pending: bool,
 }
 
@@ -1375,7 +1375,7 @@ pub(crate) fn row_for(
                     .map(|(id, name, waits)| AfterLink {
                         name,
                         done: !waits,
-                        pending: domain.get(id).is_none(),
+                        pending: domain.is_pending(id),
                     }),
             )
             .collect(),

@@ -772,6 +772,9 @@ pub struct TaskEdit {
     pub base: Option<Option<String>>,
     pub due: Option<Option<String>>,
     pub after: Option<Vec<u64>>,
+    /// The prerequisites without a number that go with `after`. `None` leaves those there are,
+    /// unless every number is taken away.
+    pub after_ids: Option<Vec<Uuid>>,
     /// New text for existing steps.
     pub step_renames: Vec<(Uuid, String)>,
     pub step_removals: Vec<Uuid>,
@@ -1060,6 +1063,10 @@ pub struct DomainState {
     /// new task gets a handle. Transient.
     #[serde(skip)]
     unnumbered: bool,
+    /// It came from the board's own machine, as far as a device may see that. A numbered task that
+    /// is not in it is not the device's to see any more. Transient.
+    #[serde(skip)]
+    is_copy: bool,
     /// Whether a saved document held this state: it was read from one, merged with one, or
     /// written as one. Transient.
     #[serde(skip)]
@@ -1113,6 +1120,7 @@ impl DomainState {
             merge_saved: None,
             handles: Arc::default(),
             unnumbered: false,
+            is_copy: false,
             was_saved: false,
             index: std::sync::OnceLock::new(),
             version: 0,
@@ -1205,6 +1213,7 @@ impl DomainState {
             hidden_assignees,
             board_generation: Some(generation),
             was_saved: true,
+            is_copy: true,
             ..Self::new()
         }
     }
@@ -3644,6 +3653,10 @@ impl DomainState {
         if let Some(after) = after.as_ref().filter(|after| **after != current.after) {
             self.check_after(id, after)?;
         }
+        let after_ids = edit.after_ids.as_ref();
+        if let Some(ids) = after_ids.filter(|ids| **ids != current.after_ids) {
+            self.check_after_ids(Some(id), ids)?;
+        }
         let task = self.task_mut(id)?;
         let removals = edit.step_removals.iter().copied().collect::<BTreeSet<_>>();
         let renames = edit
@@ -3698,6 +3711,9 @@ impl DomainState {
         if let Some(after) = after {
             task.after_ids = super::after::ids_beside(&after, task);
             task.after = after;
+        }
+        if let Some(ids) = after_ids {
+            task.after_ids.clone_from(ids);
         }
         task.steps.retain(|step| !removals.contains(&step.id));
         for (step_id, text) in &actual_renames {
@@ -4079,8 +4095,12 @@ impl DomainState {
 
     /// Whether a save of this document gave `task` its number. Counters only grow, so one below
     /// the counter was handed out, while an empty document standing in for a lost one vouches
-    /// for nothing.
+    /// for nothing. Nobody but Home gives out the numbers in a copy, which may not say how far
+    /// it got.
     fn has_numbered(&self, task: &Task) -> bool {
+        if self.is_copy && task.number.is_some() {
+            return true;
+        }
         let notice = task.notice.as_ref().and_then(|notice| notice.number);
         task.number.is_some_and(|n| n < self.next_task_number)
             || notice.is_some_and(|n| n < self.next_notice_number)
@@ -4471,6 +4491,37 @@ mod tests {
             "an undo that hides it again is a change"
         );
     }
+    /// A worker is not told how far the numbers got. A task that its next copy leaves out went to
+    /// another machine.
+    #[test]
+    fn a_task_that_a_copy_leaves_out_is_gone() {
+        let mut home = DomainState::new();
+        let [own, other] = ["own", "other"].map(|title| {
+            let origin = ProvenanceOrigin::Manual;
+            let made = home.create(title, None, TaskScope::Global, origin, None);
+            made.expect("task")
+        });
+        home.assign_numbers_for_persistence();
+        let copy = |ids: &[Uuid]| {
+            let seen = ids.iter().map(|id| home.get(*id).expect("task").clone());
+            DomainState::of_parts(BoardParts {
+                next_number: 1,
+                tasks: seen.collect(),
+                projects: Default::default(),
+                environments: Default::default(),
+                hidden_assignees: Default::default(),
+                generation: Uuid::nil(),
+            })
+        };
+        let mut shown = copy(&[own, other]);
+        let origin = ProvenanceOrigin::Manual;
+        let new = shown.create("a draft", None, TaskScope::Global, origin, None);
+        let new = new.expect("task");
+        shown.merge_tasks_from_disk(&copy(&[own]));
+        let left: Vec<Uuid> = shown.tasks().iter().map(|task| task.id).collect();
+        assert_eq!(left, [own, new], "what was made here is not lost");
+    }
+
     #[test]
     fn a_plain_start_after_a_delete_sends_the_delete_to_trash() {
         for dispatched_before in [false, true] {

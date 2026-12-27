@@ -157,4 +157,32 @@ mod tests {
         assert!(super::super::take_launches(&mut done.state).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    /// The copy on a device goes the way that the board itself will.
+    #[test]
+    fn a_release_on_a_copy_starts_plain_tasks_and_leaves_agent_tasks_ready() {
+        let mut state = DomainState::new();
+        let scope = TaskScope::Project {
+            path: "/w/app".into(),
+        };
+        let [first, plain, agents] = ["first", "plain", "agents"].map(|title| {
+            let origin = ProvenanceOrigin::Manual;
+            let made = state.create(title, None, scope.clone(), origin, None);
+            made.expect("create")
+        });
+        state.assign_numbers_for_persistence();
+        for id in [plain, agents] {
+            state.set_status(id, HumanStatus::Ready).expect("ready");
+            state.set_after_on_create(id, &[1]).expect("after");
+        }
+        let agent = Some(Assignee::agent("claude"));
+        state.assign(agents, agent).expect("assign");
+        assert_eq!(release_on_a_copy(&mut state, "laptop"), []);
+
+        state.complete(first).expect("done");
+        assert_eq!(release_on_a_copy(&mut state, "laptop"), [(plain, first)]);
+        let status = |id| state.get(id).expect("task").status;
+        assert_eq!(status(plain), HumanStatus::Started);
+        assert_eq!(status(agents), HumanStatus::Ready);
+    }
 }

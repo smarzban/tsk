@@ -303,7 +303,7 @@ fn append_rows(
     }
 }
 
-/// `T2`, `T2 (done)`, or `L-a3f2 (pending)` for one that is not on the board yet.
+/// `T2`, `T2 (done)`, or `L-a3f2 (pending)` for one that Home has not numbered yet.
 fn after_text(link: &AfterLink) -> String {
     match (link.done, link.pending) {
         (true, _) => format!("{} (done)", link.name),

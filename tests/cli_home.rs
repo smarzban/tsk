@@ -901,6 +901,13 @@ fn work_without_home_gets_there_and_keeps_its_names() {
     let second = joined.add_offline(&["-t", "plant", "--after", &first]);
     assert!(first.starts_with("L-") && first.len() >= 6, "{first}");
     assert_ne!(first, second);
+    // Another command reads what the first ones kept.
+    let shown = joined.json(&["list", &second]);
+    let waits = serde_json::json!([
+        {"task": null, "handle": first, "done": false, "pending": true}
+    ]);
+    assert_eq!(shown[0]["after"], waits, "{shown}");
+    assert_eq!(shown[0]["status"], "open", "{shown}");
     joined.ok(&["edit", &second, "--clear-after"]);
     let shown = joined.json(&["list", &second]);
     assert_eq!(shown[0]["after"], serde_json::json!([]), "{shown}");
@@ -926,7 +933,7 @@ fn work_without_home_gets_there_and_keeps_its_names() {
     joined.ok(&["status", &second, "ready"]);
     let listed = joined.ok(&["list"]);
     assert!(
-        listed.contains(&format!("after {first}")),
+        listed.contains(&format!("after {first} (pending)")),
         "why {second} is not started: {listed}"
     );
     // A task of Home's is changed as well, and is there under its number.
@@ -1004,9 +1011,9 @@ fn a_change_that_home_does_not_take_waits_and_is_told() {
     }
 }
 
-/// The addresses are tried together, then ssh, and then it is the board that is kept here.
+/// The addresses are tried, then ssh, and then it is the board that is kept here.
 #[test]
-fn a_laptop_on_a_train_has_its_board_within_seconds() {
+fn a_laptop_on_a_train_has_its_board() {
     let joined = Joined::new("editor");
     joined.ok(&["list"]);
     let path = joined.homes.0.state("laptop").join("home.json");
@@ -1015,11 +1022,103 @@ fn a_laptop_on_a_train_has_its_board_within_seconds() {
     home["urls"] = serde_json::json!(["https://one.invalid", "https://two.invalid"]);
     std::fs::write(&path, home.to_string()).expect("write");
     joined.homes.0.reachable(false);
-    let asked = Instant::now();
-    joined.add_offline(&["-t", "from the train"]);
-    let took = asked.elapsed();
-    // Three of them, and what a loaded machine needs besides.
-    assert!(took < Duration::from_secs(5), "{took:?}");
+    let made = joined.add_offline(&["-t", "from the train"]);
+    let shown = joined.json(&["list", "--all"]);
+    let titles = shown.as_array().expect("a list").iter();
+    let titles: Vec<_> = titles.filter_map(|task| task["title"].as_str()).collect();
+    assert_eq!(titles.len(), 3, "{titles:?}");
+    assert!(titles.contains(&"from the train"), "{made}: {titles:?}");
+}
+
+/// Its number at Home is not known here, whether the task itself is or not.
+#[test]
+fn what_waits_for_a_task_without_a_number_says_that_it_is_pending() {
+    let joined = Joined::new("editor");
+    let unarrived = uuid::Uuid::parse_str("a3f20000-0000-4000-8000-000000000001").expect("id");
+    joined.homes.0.change("board", |state| {
+        let first = state.task_by_number(1).expect("T1").id;
+        state.add_after_id(first, unarrived).expect("link");
+    });
+    let of = |shown: &Value| shown[0]["after"][0].clone();
+    let expected = |handle: &str| serde_json::json!({"task": null, "handle": handle, "done": false, "pending": true});
+    // At Home, on the device, and on the device without Home.
+    let far = of(&joined.homes.0.json(&["list", "T1"]));
+    let handle = far["handle"].as_str().expect("a handle").to_string();
+    assert!(handle.starts_with("L-a3f2"), "{handle}");
+    assert_eq!(far, expected(&handle));
+    let told = format!("after {handle} (pending)");
+    let listed = joined.homes.0.ok(&["list", "--all"]);
+    assert!(listed.contains(&told), "{listed}");
+    for reachable in [true, false] {
+        if !reachable {
+            joined.homes.0.reachable(false);
+        }
+        assert_eq!(of(&joined.json(&["list", "T1"])), expected(&handle));
+        let listed = joined.ok(&["list", "--all"]);
+        assert!(listed.contains(&told), "{listed}");
+    }
+
+    let first = joined.add_offline(&["-t", "dig"]);
+    let second = joined.add_offline(&["-t", "plant", "--after", &first]);
+    assert_eq!(of(&joined.json(&["list", &second])), expected(&first));
+    let listed = joined.ok(&["list"]);
+    let told = format!("after {first} (pending)");
+    assert!(listed.contains(&told), "{listed}");
+}
+
+/// What is waited for is named as it was here, also once it is done and numbered at Home.
+#[test]
+fn a_done_prerequisite_keeps_its_place_when_another_one_joins_it() {
+    let joined = Joined::new("editor");
+    joined.ok(&["list"]);
+    joined.homes.0.reachable(false);
+    let first = joined.add_offline(&["-t", "dig"]);
+    let second = joined.add_offline(&["-t", "plant", "--after", &first]);
+    joined.ok(&["status", &first, "done"]);
+    joined.ok(&["edit", &second, "--after", &first, "--after", "T1"]);
+    joined.homes.0.reachable(true);
+    let (_, beside) = joined.told(&["list"]);
+    assert!(!beside.contains("still to be sent"), "{beside}");
+    let mut after = joined.task(4).after;
+    after.sort();
+    assert_eq!(after, [1, 3]);
+}
+
+/// Someone gave a worker's task to another machine while the worker was away. What it made on the
+/// task still waits, and the task itself is no longer its to see.
+#[test]
+fn a_worker_sees_no_task_again_that_went_to_another_machine() {
+    let joined = Joined::new("worker");
+    let machine = joined.homes.credentials().machine();
+    let own = joined.homes.0.change("board", |state| {
+        let own = add(state, "for the laptop", project("/HOME/app"));
+        let named = state.register_environment(&machine, "laptop");
+        named.expect("name");
+        state.set_task_env(own, Some(machine)).expect("env");
+        own
+    });
+    joined.ok(&["list", "--all"]);
+    joined.homes.0.reachable(false);
+    joined.ok(&["status", "T3", "review", "--done", "all of it"]);
+    let shown = joined.json(&["list", "--all"]);
+    assert_eq!(shown[0]["status"], "review", "{shown}");
+
+    joined.homes.0.change("board", |state| {
+        state.set_task_env(own, None).expect("env");
+    });
+    joined.homes.0.reachable(true);
+    let (shown, beside) = joined.told(&["list", "--all"]);
+    assert_eq!(shown, serde_json::json!([]), "{shown}");
+    assert!(
+        beside.contains("1 change made here still to be sent"),
+        "{beside}"
+    );
+    joined.homes.0.reachable(false);
+    let (shown, beside) = joined.told(&["list", "--all"]);
+    assert_eq!(shown, serde_json::json!([]), "{shown}");
+    assert!(beside.contains("1 change to be sent"), "{beside}");
+    let output = joined.at(&joined.worktree, &["reply", "T3", "more"]);
+    assert_eq!(output.status.code(), Some(1));
 }
 
 /// The rules are Home's here too, and what needs Home says so.

@@ -1758,6 +1758,47 @@ fn quick_add_w_survives_expanding_and_saves_from_the_page() {
         .all(|task| task.title != "Late"));
 }
 
+/// Whether the task is here without a number, or did not even come yet.
+#[test]
+fn a_prerequisite_without_a_number_is_pending_wherever_it_shows() {
+    let temp = Temp::new("after-pending", &["builder"]);
+    let (mut domain, mut model, ids) = board(&temp, &["first", "second"]);
+    let unarrived = uuid::Uuid::parse_str("a3f20000-0000-4000-8000-000000000001").expect("id");
+    domain.leave_numbers_to_home();
+    let origin = crate::domain::ProvenanceOrigin::Manual;
+    let made = domain.create("made here", None, TaskScope::Global, origin, None);
+    let here = made.expect("task");
+    domain.assign_numbers_for_persistence();
+    for id in [unarrived, here] {
+        domain.add_after_id(ids[1], id).expect("link");
+    }
+    let ready = domain.set_status(ids[1], HumanStatus::Ready);
+    ready.expect("ready");
+    let names: Vec<String> = [unarrived, here]
+        .map(|id| {
+            let known = domain.get(id).and_then(|task| task.name());
+            let all = domain.tasks().iter().map(|task| task.id);
+            let name = known.map(|name| name.to_string());
+            name.unwrap_or_else(|| crate::domain::local_handle(id, all).to_string())
+        })
+        .into();
+    let task = domain.get(ids[1]).expect("task");
+    let now = std::time::SystemTime::now();
+    let line = crate::ui::render::status_line(task, domain.tasks(), now);
+    let expected = format!("after {} (pending), {} (pending)", names[0], names[1]);
+    assert_eq!(line, Some(expected.clone()));
+
+    model.sync_from_domain(&domain);
+    let (screen, _) = board_screen(&model, 80, 24);
+    let row = format!("after {}, {}", names[0], names[1]);
+    assert!(screen.contains(&row), "{screen}");
+    select(&mut domain, &mut model, ids[1]);
+    apply_intent(&mut domain, &mut model, BoardIntent::PeekDetail, None).expect("peek");
+    let (screen, _) = board_screen(&model, 80, 24);
+    let peek = format!("after {} · pending, {} · pending", names[0], names[1]);
+    assert!(screen.contains(&peek), "{screen}");
+}
+
 #[test]
 fn a_waiting_row_shows_after_and_its_peek_shows_status_and_before() {
     let temp = Temp::new("after-row", &["builder"]);

@@ -87,7 +87,7 @@ impl Dir {
 
     /// Bring the first copy that shows the changes up to `applied_seq`.
     fn mirror(&self, link: &Link, applied_seq: u64) -> bool {
-        self.copy(link, applied_seq * 10, applied_seq, "{}")
+        self.copy(link, applied_seq * 10 + 1, applied_seq, "{}")
     }
 
     fn copy(&self, link: &Link, revision: u64, applied_seq: u64, document: &str) -> bool {
@@ -183,7 +183,7 @@ fn a_copy_is_of_one_home_one_history_and_one_device() {
     let dir = Dir::new();
     let link = dir.link();
     assert!(!dir.spool().mirror_of_another, "there is none at all");
-    assert!(dir.copy(&link, 1, 0, "{}"));
+    assert!(dir.copy(&link, 9, 0, "{}"));
     assert!(dir.spool().mirror.is_some());
     let others = [
         Link {
@@ -203,12 +203,12 @@ fn a_copy_is_of_one_home_one_history_and_one_device() {
         dir.join(&other);
         let spool = dir.spool();
         assert_eq!((spool.mirror, spool.mirror_of_another), (None, true));
-        assert!(!dir.copy(&link, 2, 0, "{}"), "{other:?}");
+        assert!(!dir.copy(&link, 10, 0, "{}"), "{other:?}");
         // One of this link takes its place, whatever number that one had.
-        assert!(dir.copy(&other, 0, 0, "{}"));
+        assert!(dir.copy(&other, 1, 0, "{}"));
         assert_eq!(dir.spool().mirror.expect("a copy").link, other);
         dir.join(&link);
-        assert!(dir.copy(&link, 1, 0, "{}"));
+        assert!(dir.copy(&link, 9, 0, "{}"));
     }
 }
 
@@ -233,11 +233,56 @@ fn names_last_for_one_history_of_a_board_and_get_their_numbers() {
         ..link.clone()
     });
     assert_eq!(names(&dir), expected.into());
-    dir.join(&Link {
+    // One thing alone is enough to make it another board.
+    let restored = Link {
         board_generation: Uuid::new_v4(),
-        ..link
-    });
-    assert_eq!(names(&dir), BTreeMap::new());
+        ..link.clone()
+    };
+    let elsewhere = Link {
+        home_id: EnvId::parse("another-home").expect("id"),
+        ..link.clone()
+    };
+    for other in [restored, elsewhere] {
+        dir.join(&other);
+        assert_eq!(names(&dir), BTreeMap::new(), "{other:?}");
+    }
+    dir.join(&link);
+    assert_eq!(names(&dir).len(), 2, "back at the first");
+}
+
+/// Nobody can say whether it is the newer one, so what is kept stays, and nothing is kept of it
+/// where there was no copy.
+#[test]
+fn a_copy_without_a_number_is_never_kept() {
+    let dir = Dir::new();
+    let link = dir.link();
+    let unnumbered = Mirror {
+        link: link.clone(),
+        revision: 0,
+        applied_seq: 0,
+        at: None,
+        document: "unnumbered".into(),
+    };
+    set_mirror(&dir.0, &unnumbered).expect_err("without a number");
+    assert_eq!(dir.spool().mirror, None);
+    assert!(dir.copy(&link, 7, 0, "numbered"));
+    set_mirror(&dir.0, &unnumbered).expect_err("without a number");
+    let kept = dir.spool().mirror.expect("a copy");
+    assert_eq!((kept.revision, &*kept.document), (7, "numbered"));
+}
+
+/// Whoever sends it again has to know that Home may have it.
+#[test]
+fn a_change_that_was_sent_says_so() {
+    let dir = Dir::new();
+    let link = dir.link();
+    for text in ["one", "two"] {
+        dir.add(&link, text);
+    }
+    note_sending(&dir.0, &link, 1, Sending::Asked).expect("write");
+    let spool = dir.spool();
+    let sent: Vec<_> = spool.outbox.undelivered().map(|it| it.sent).collect();
+    assert_eq!(sent, [Sending::Asked, Sending::Never]);
 }
 
 /// What Home called a task and which revision it has is known only once it answered.

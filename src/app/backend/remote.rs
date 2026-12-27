@@ -197,9 +197,22 @@ pub(in crate::app) fn open_elsewhere(
     let here = credentials.machine();
     let name = name_of(&credentials);
     let link = HomeLink::keeping(credentials.clone(), &name, &state_dir, &credentials);
-    if !link.opened_within(QUIET) && !link.tried() {
+    open_over(link, here, state_dir, OPEN_PATIENCE)
+}
+
+/// [`open_elsewhere`] over `link`, on the device `here`. Past `patience` it opens without it.
+pub(in crate::app) fn open_over(
+    link: HomeLink,
+    here: EnvId,
+    state_dir: PathBuf,
+    patience: Duration,
+) -> Result<BoardElsewhere, Box<dyn Error>> {
+    let name = link.name().to_string();
+    if !link.opened_within(QUIET.min(patience)) && !link.tried() {
         eprintln!("tsk: opening the board on {name}…");
-        link.opened_within(OPEN_PATIENCE);
+        link.opened_within(patience);
+        // It goes on being opened, and the board follows once it is.
+        link.wait_no_longer();
     }
     let directory = launch_snapshot().this_repo;
     let failed = link.failed();

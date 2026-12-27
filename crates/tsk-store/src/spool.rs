@@ -86,6 +86,21 @@ pub struct QueuedChange {
     pub change: Value,
     /// The tasks it touches, as they are here once it is made.
     pub tasks: Vec<Value>,
+    #[serde(default)]
+    pub sent: Sending,
+}
+
+/// What became of the tries to send a change that still waits.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Sending {
+    #[default]
+    Never,
+    /// It went, or was about to. Without an answer to that, Home may have it.
+    Asked,
+    /// Home said that it does not have it, and that the task is another one by now. It never takes
+    /// it after that.
+    Refused,
 }
 
 /// A change on its way into the outbox.
@@ -423,9 +438,24 @@ pub fn enqueue<T, E>(
             at: SystemTime::now(),
             change: change.change,
             tasks: change.tasks,
+            sent: Sending::Never,
         });
         spool.outbox.write(state_dir)?;
         Ok(Some(Ok(made)))
+    })
+}
+
+/// Note what became of sending the change `seq` of `link`, or that it is about to be sent.
+pub fn note_sending(state_dir: &Path, link: &Link, seq: u64, sent: Sending) -> io::Result<()> {
+    with_spool_lock(state_dir, || {
+        let Some(mut spool) = Spool::read(state_dir)?.filter(|spool| spool.link == *link) else {
+            return Ok(());
+        };
+        let mut entries = spool.outbox.entries.iter_mut();
+        if let Some(entry) = entries.find(|entry| entry.seq == seq) {
+            entry.sent = sent;
+        }
+        spool.outbox.write(state_dir)
     })
 }
 
@@ -465,8 +495,11 @@ pub fn delivered(
 }
 
 /// Take a newer copy of the board. The changes that it shows are done with. False when it is of
-/// another link.
+/// another link. One without a number is not taken: nobody can say that it is the newer one.
 pub fn set_mirror(state_dir: &Path, mirror: &Mirror) -> io::Result<bool> {
+    if mirror.revision == 0 {
+        return Err(io::Error::other("the board came without its number"));
+    }
     with_spool_lock(state_dir, || {
         if link_of(state_dir)?.as_ref() != Some(&mirror.link) {
             return Ok(false);

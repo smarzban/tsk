@@ -5,7 +5,7 @@
 //! A change that Home does not take stays the first in the queue, and those behind it wait too.
 //! None is dropped, made anew on another task than it was made on, or sent past another.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
@@ -22,9 +22,12 @@ use crate::cli::serve::rpc::view::{BoardView, ReleasedView, TaskView};
 use crate::devices::HomeCredentials;
 use crate::domain::{Handle, HandleNames};
 use crate::spool::{
-    delivered, enqueue, read_spool, set_mirror, spool_stamp, with_send_lock, Link, Mirror,
-    NewChange, QueuedChange, Spool,
+    delivered, enqueue, note_sending, read_spool, set_mirror, spool_stamp, with_send_lock, Link,
+    Mirror, NewChange, QueuedChange, Sending, Spool,
 };
+
+/// What Home refuses a change with that was made on another state of its task.
+const TASK_CHANGED: &str = "task-changed";
 
 /// Keeps the board of one Home on this machine, and the changes for it.
 #[derive(Debug, Clone)]
@@ -135,7 +138,7 @@ impl Keeper {
         }
     }
 
-    fn spool(&self) -> Result<Spool, Failure> {
+    pub(super) fn spool(&self) -> Result<Spool, Failure> {
         let spool = read_spool(&self.state_dir)?;
         spool
             .filter(|spool| spool.link == self.link)
@@ -167,7 +170,7 @@ impl Keeper {
     }
 
     /// Keep the board in `answer`. `spool` is from before it was asked for.
-    fn take(
+    pub(super) fn take(
         &self,
         answer: Value,
         spool: Result<Spool, Failure>,
@@ -265,9 +268,18 @@ impl Keeper {
                 let Some(next) = waiting.next() else {
                     return Ok(sent);
                 };
+                let note = |sent| note_sending(&self.state_dir, &self.link, next.seq, sent);
+                if next.sent == Sending::Never {
+                    // Before it goes: whoever sends it again then knows that it may be there.
+                    note(Sending::Asked)?;
+                }
                 match self.send(client, next, timeout) {
                     Ok(there) => sent.named.extend(self.settle(&spool, next, &there)?),
-                    Err(Failure::Refused { message, .. }) => {
+                    Err(Failure::Refused { code, message }) => {
+                        // The very same change of someone else, later, is not this one.
+                        if code == TASK_CHANGED && next.sent != Sending::Refused {
+                            note(Sending::Refused)?;
+                        }
                         sent.stuck = Some((1 + waiting.count(), message));
                         return Ok(sent);
                     }
@@ -278,40 +290,47 @@ impl Keeper {
         })?
     }
 
-    /// Send one, and give back its tasks as Home has them.
+    /// Send one, and say what Home has with it.
     fn send(
         &self,
         client: &Client,
         queued: &QueuedChange,
         timeout: Duration,
-    ) -> Result<Vec<TaskView>, Failure> {
+    ) -> Result<There, Failure> {
         let changes: Changes =
             serde_json::from_value(queued.change.clone()).map_err(|_| other_version())?;
-        match client.change(&changes, timeout) {
-            Ok(done) => Ok(done.tasks),
-            // It came through before, and only the answer was lost: nobody else has these ids.
-            Err(Failure::Refused { code, .. }) if code == "id-taken" => {
-                let answer = client.call("board", json!({}), timeout)?;
-                let view: BoardView =
-                    serde_json::from_value(answer).map_err(|_| other_version())?;
-                Ok(view.tasks)
-            }
-            Err(failure) => Err(failure),
+        let refused = match client.change(&changes, timeout) {
+            Ok(done) => return Ok(There::Now(done.tasks)),
+            Err(failure) => failure,
+        };
+        let code = match &refused {
+            Failure::Refused { code, .. } => code.as_str(),
+            Failure::Away(_) | Failure::Unanswered(_) => return Err(refused),
+        };
+        // Whether it came through before, and only the answer was lost. Nobody else has the id of a
+        // new task. A task that changed was changed by this, or by someone else.
+        let new = code == "id-taken";
+        let unanswered = code == TASK_CHANGED && queued.sent == Sending::Asked;
+        if !new && !unanswered {
+            return Err(refused);
+        }
+        let answer = client.call("board", json!({}), timeout)?;
+        let view: BoardView = serde_json::from_value(answer).map_err(|_| other_version())?;
+        match new || is_there(queued, &view.tasks) {
+            true => Ok(There::Before(view.tasks)),
+            false => Err(refused),
         }
     }
 
-    /// Home took `queued`, whose tasks are among `there`. What waits behind it was made on them as
+    /// Home has `queued`, whose tasks are among `there`. What waits behind it was made on them as
     /// they were here, and goes on to be made on what they are there.
     fn settle(
         &self,
         spool: &Spool,
         queued: &QueuedChange,
-        there: &[TaskView],
+        there: &There,
     ) -> Result<Vec<(String, u64)>, Failure> {
-        let numbers = there
-            .iter()
-            .filter_map(|task| Some((task.id, task.number?)));
-        let numbers: BTreeMap<Uuid, u64> = numbers.collect();
+        let numbers = numbers(there.tasks());
         let settled = |entries: &mut [QueuedChange]| settle(entries, there, &numbers);
         delivered(&self.state_dir, &self.link, queued.seq, &numbers, settled)?;
         let new = spool
@@ -323,8 +342,30 @@ impl Keeper {
     }
 }
 
-/// `entries` begins with the one that Home took.
-fn settle(entries: &mut [QueuedChange], there: &[TaskView], numbers: &BTreeMap<Uuid, u64>) {
+/// The tasks at Home that a change is in.
+enum There {
+    /// The ones it touched, right after its save.
+    Now(Vec<TaskView>),
+    /// All of them, some time after it. Others may have changed them since.
+    Before(Vec<TaskView>),
+}
+
+impl There {
+    fn tasks(&self) -> &[TaskView] {
+        match self {
+            Self::Now(tasks) | Self::Before(tasks) => tasks,
+        }
+    }
+}
+
+fn numbers(tasks: &[TaskView]) -> BTreeMap<Uuid, u64> {
+    let numbered = tasks.iter();
+    let numbered = numbered.filter_map(|task| Some((task.id, task.number?)));
+    numbered.collect()
+}
+
+/// `entries` begins with the one that Home has.
+fn settle(entries: &mut [QueuedChange], there: &There, numbers: &BTreeMap<Uuid, u64>) {
     let Some((own, later)) = entries.split_first_mut() else {
         return;
     };
@@ -333,14 +374,18 @@ fn settle(entries: &mut [QueuedChange], there: &[TaskView], numbers: &BTreeMap<U
         let Ok(here) = serde_json::from_value::<TaskView>(task.clone()) else {
             continue;
         };
-        let Some(there) = there.iter().find(|there| there.id == here.id) else {
+        let Some(now) = there.tasks().iter().find(|there| there.id == here.id) else {
             continue;
         };
         // Someone may have changed it there since: what waits was not made on that.
-        if says_the_same(&here, there) {
-            revisions.insert(here.revision, there.revision);
+        let still = match there {
+            There::Now(_) => true,
+            There::Before(_) => said(&here, numbers) == said(now, numbers),
+        };
+        if still {
+            revisions.insert(here.revision, now.revision);
         }
-        *task = json!(there);
+        *task = json!(now);
     }
     for entry in later {
         if let Ok(mut changes) = serde_json::from_value::<Changes>(entry.change.clone()) {
@@ -360,35 +405,66 @@ fn settle(entries: &mut [QueuedChange], there: &[TaskView], numbers: &BTreeMap<U
     }
 }
 
-/// Whether a person reads the same in both. When and by whom it was made is Home's to say.
-fn says_the_same(here: &TaskView, there: &TaskView) -> bool {
-    let words = |task: &TaskView| {
-        let block = task.block.as_ref();
-        let block = block.map(|it| (it.id, it.why.clone(), it.done.clone(), it.replies.len()));
-        let steps = task.steps.iter().map(|step| (step.id, step.done));
-        json!([
-            [
-                task.title,
-                task.notes,
-                task.thread,
-                task.assignee,
-                task.base,
-                task.due
-            ],
-            [
-                json!(task.status),
-                json!(task.scope),
-                json!(task.machine),
-                json!(task.archived)
-            ],
-            [
-                json!(block),
-                json!(steps.collect::<Vec<_>>()),
-                json!(task.artifacts.len())
-            ],
-        ])
+/// Whether Home has the change `queued`, which was sent before, among its `tasks`: each task that it
+/// touched says what it made of it here, and its paper trail has all that it left there, by the same
+/// hand. The same words of anyone else are theirs.
+fn is_there(queued: &QueuedChange, tasks: &[TaskView]) -> bool {
+    let numbers = numbers(tasks);
+    let has = |task: &Value| {
+        let Ok(here) = serde_json::from_value::<TaskView>(task.clone()) else {
+            return false;
+        };
+        let there = tasks.iter().find(|there| there.id == here.id);
+        there.is_some_and(|there| {
+            let trails = there.history.iter().zip(&here.history);
+            said(&here, &numbers) == said(there, &numbers)
+                && there.history.len() >= here.history.len()
+                && trails.into_iter().all(|(there, here)| {
+                    (there.kind, &there.by, &there.detail) == (here.kind, &here.by, &here.detail)
+                })
+        })
     };
-    words(here) == words(there)
+    !queued.tasks.is_empty() && queued.tasks.iter().all(has)
+}
+
+/// All that is said in `task`. When it was said, and what Home calls it, is Home's own. `numbers`
+/// are the tasks that have one by now: what waits for one of them by its id waits for that number.
+fn said(task: &TaskView, numbers: &BTreeMap<Uuid, u64>) -> Value {
+    let (known, unknown): (Vec<Uuid>, Vec<Uuid>) = {
+        let ids = task.after_ids.iter().copied();
+        ids.partition(|id| numbers.contains_key(id))
+    };
+    let after = task.after.iter().copied();
+    let after: BTreeSet<u64> = after.chain(known.iter().map(|id| numbers[id])).collect();
+    let after_ids: BTreeSet<Uuid> = unknown.into_iter().collect();
+    let mut said = json!(task);
+    let fields = said.as_object_mut().expect("a task has fields");
+    for of_home in [
+        "number",
+        "revision",
+        "provenance",
+        "history",
+        "created_at",
+        "updated_at",
+    ] {
+        fields.remove(of_home);
+    }
+    fields.insert("after".into(), json!(after));
+    fields.insert("after_ids".into(), json!(after_ids));
+    without_times(&mut said);
+    said
+}
+
+/// Leave out when a record, a reply or an artifact was made, changed or closed.
+fn without_times(value: &mut Value) {
+    match value {
+        Value::Object(fields) => {
+            fields.retain(|name, _| !["at", "edited_at", "closed_at"].contains(&name.as_str()));
+            fields.values_mut().for_each(without_times);
+        }
+        Value::Array(items) => items.iter_mut().for_each(without_times),
+        _ => {}
+    }
 }
 
 /// Whether a change can wait for Home: what it is made on is then still the same thing.
@@ -491,10 +567,24 @@ fn lay_over(spool: &Spool) -> Result<Option<Kept>, Failure> {
     };
     let unreadable = |_| refused("home-unreachable", "another tsk kept the board here");
     let view: BoardView = serde_json::from_str(&mirror.document).map_err(unreadable)?;
-    let later = spool.outbox.after(spool.shown());
-    let later = later.flat_map(|entry| entry.tasks.iter().cloned());
-    let later: Result<Vec<TaskView>, _> = later.map(serde_json::from_value::<TaskView>).collect();
-    let mut board = HomeBoard::of(view).with_tasks(later.map_err(unreadable)?);
+    let mut known: BTreeSet<Uuid> = view.tasks.iter().map(|task| task.id).collect();
+    let mut later = Vec::new();
+    for entry in spool.outbox.after(spool.shown()) {
+        let changes: Changes = serde_json::from_value(entry.change.clone()).map_err(unreadable)?;
+        known.extend(changes.changes.iter().filter_map(|change| match change {
+            Change::Add(new) => new.id,
+            _ => None,
+        }));
+        for task in &entry.tasks {
+            let task: TaskView = serde_json::from_value(task.clone()).map_err(unreadable)?;
+            // One that Home shows no more is deleted, or no longer this device's to see. What was
+            // made on it still waits, and Home says what comes of it.
+            if known.contains(&task.id) {
+                later.push(task);
+            }
+        }
+    }
+    let mut board = HomeBoard::of(view).with_tasks(later);
     board.state.set_handles(names(spool));
     board.state.leave_numbers_to_home();
     // As a save does it: what waits for a task by its id waits for its number once it has one.

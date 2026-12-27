@@ -11,11 +11,12 @@ use crate::ui::capture::CaptureField;
 use crate::ui::edit::flatten_line_breaks;
 use crate::ui::input::BoardIntent;
 use crate::ui::queue::NavTab;
+use crate::ui::render;
 use crate::ui::tier::WideStage;
 
 use super::super::model::{ActiveModal, FieldState, PageFocus};
 use super::super::model::{
-    BoardForm, BoardInputMode, BoardLocation, BoardModel, IntentOutcome, ListPickerValue,
+    AfterKey, BoardForm, BoardInputMode, BoardLocation, BoardModel, IntentOutcome, ListPickerValue,
     OnPickerTarget, PickerTab, ProjectPickerState, ProjectScopeOption, DIRTY_TASK_SWITCH_REFUSAL,
 };
 use super::*;
@@ -389,18 +390,19 @@ pub(super) fn apply_list_pickers(
             let first = ids.first().and_then(|id| domain.get(*id));
             let (current, scope) = if edit_draft {
                 let form = model.form.as_ref().expect("edit draft has a form");
-                (form.after.clone(), form.scope.clone())
+                let current = AfterKey::all(&form.after, &form.after_ids);
+                (current, form.scope.clone())
             } else {
                 (
                     first
                         .filter(|_| ids.len() == 1)
-                        .map(|task| task.after.clone())
+                        .map(|task| AfterKey::all(&task.after, &task.after_ids))
                         .unwrap_or_default(),
                     first.map_or(TaskScope::Global, |task| task.scope.clone()),
                 )
             };
             let own = first
-                .and_then(|task| task.number)
+                .and_then(|task| task.name())
                 .filter(|_| ids.len() == 1);
             model.clear_message();
             model.open_after_picker(ids, current, &scope, edit_draft, own);
@@ -460,23 +462,29 @@ pub(super) fn apply_list_pickers(
             let after = match target.ids.as_slice() {
                 [id] if !target.edit_draft => domain
                     .get(*id)
-                    .map(|task| target.applied_to(&task.after))
+                    .map(|task| target.applied_to(&AfterKey::all(&task.after, &task.after_ids)))
                     .unwrap_or_default(),
                 // Several tasks take one list, whatever each had.
                 [_, _, ..] => target.pinned.clone(),
                 _ => model
                     .form
                     .as_ref()
-                    .map(|form| target.applied_to(&form.after))
+                    .map(|form| target.applied_to(&AfterKey::all(&form.after, &form.after_ids)))
                     .unwrap_or_else(|| target.pinned.clone()),
             };
+            let (after, after_ids) = AfterKey::apart(&after);
             // A refusal (a loop, or a task done meanwhile) keeps the picker open.
             let checked = match target.ids.as_slice() {
-                [] => domain.check_new_after(&after),
-                ids if target.edit_draft => domain.check_after(ids[0], &after),
+                [] => domain
+                    .check_new_after(&after)
+                    .and_then(|()| domain.check_after_ids(None, &after_ids)),
+                ids if target.edit_draft => domain
+                    .check_after(ids[0], &after)
+                    .and_then(|()| domain.check_after_ids(Some(ids[0]), &after_ids)),
                 ids => {
                     let mut work = domain.clone();
-                    work.set_after_batch(ids, &after).map(|_| ())
+                    let set = work.set_after_named(ids, &after, Some(&after_ids));
+                    set.map(|_| ())
                 }
             };
             if let Err(error) = checked {
@@ -486,17 +494,15 @@ pub(super) fn apply_list_pickers(
             model.close_after_picker();
             if target.edit_draft {
                 if let Some(form) = model.form.as_mut() {
-                    if after.is_empty() && !form.after.is_empty() {
-                        form.after_ids.clear();
-                    }
                     form.after = after;
+                    form.after_ids = after_ids;
                     form.focus = CaptureField::After;
                     form.editing = true;
                     model.set_page(PageFocus::Field(CaptureField::After, FieldState::Select));
                 }
                 return Ok(ArmResult::Handled(IntentOutcome::None));
             }
-            let changed = domain.set_after_batch(&target.ids, &after)?;
+            let changed = domain.set_after_named(&target.ids, &after, Some(&after_ids))?;
             model.clear_marks();
             if !changed {
                 return Ok(ArmResult::Handled(IntentOutcome::None));
@@ -504,14 +510,17 @@ pub(super) fn apply_list_pickers(
             let subject = match target.ids.as_slice() {
                 [id] => domain
                     .get(*id)
-                    .and_then(|task| task.number)
-                    .map_or_else(|| "task".to_string(), |number| format!("T{number}")),
+                    .and_then(|task| task.board_identifier())
+                    .unwrap_or_else(|| "task".to_string()),
                 ids => format!("{} tasks", ids.len()),
             };
-            model.set_message(if after.is_empty() {
-                format!("{subject} runs after nothing")
-            } else {
-                format!("{subject} runs after {}", after_list(&after))
+            let named = render::prerequisites(&[], &after_ids, domain.tasks()).into_iter();
+            let numbered = after.iter().map(|number| format!("T{number}"));
+            let named = numbered.chain(named.map(|it| it.name.to_string()));
+            let named: Vec<String> = named.collect();
+            model.set_message(match named.is_empty() {
+                true => format!("{subject} runs after nothing"),
+                false => format!("{subject} runs after {}", named.join(", ")),
             });
             Ok(ArmResult::Handled(IntentOutcome::Persist))
         }
@@ -533,8 +542,7 @@ pub(super) fn apply_list_pickers(
             model.clear_marks();
             let chain = ids
                 .iter()
-                .filter_map(|id| domain.get(*id).and_then(|task| task.number))
-                .map(|number| format!("T{number}"))
+                .filter_map(|id| domain.get(*id).and_then(|task| task.board_identifier()))
                 .collect::<Vec<_>>()
                 .join(" → ");
             model.sync_from_domain(domain);

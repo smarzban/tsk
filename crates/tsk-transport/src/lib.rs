@@ -31,3 +31,5 @@ pub use upgrade::{
     race, reach, Arrival, DialError, LinkUrl, Listener, Race, Reached, Slot, Stopper, Tls,
     HANDSHAKE_TIMEOUT, MAX_PENDING,
 };
+#[cfg(any(test, feature = "test-support"))]
+pub use upgrade::{trusting_fronts, HttpsFront};

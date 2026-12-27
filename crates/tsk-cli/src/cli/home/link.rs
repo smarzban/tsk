@@ -39,6 +39,8 @@ const LOOK_TIMEOUT: Duration = Duration::from_secs(10);
 /// The waits between two tries to open the link: twice as long each time.
 const RETRY_FIRST: Duration = Duration::from_millis(500);
 const RETRY_MAX: Duration = Duration::from_secs(15);
+/// How often what Home did not take is sent again over a link that stays open.
+const SEND_AGAIN: Duration = Duration::from_secs(15);
 
 /// What Home refuses an undo with when something else is the last by then.
 const UNDO_CHANGED: &str = "undo-changed";
@@ -70,15 +72,44 @@ pub struct HomeLink {
     shared: Arc<Shared>,
 }
 
+/// How long things take. Tests hurry.
+#[derive(Clone, Copy)]
+struct Pace {
+    at_once: Duration,
+    look_every: Duration,
+    send_again: Duration,
+}
+
+const PACE: Pace = Pace {
+    at_once: AT_ONCE,
+    look_every: LOOK_EVERY,
+    send_again: SEND_AGAIN,
+};
+
 struct Shared {
     dial: Box<dyn Dial>,
-    /// [`AT_ONCE`], but for tests.
-    at_once: Duration,
+    pace: Pace,
     name: String,
     /// Keeps the board for while there is no link. Without one it is only read then.
     keeper: Option<Keeper>,
     state: Mutex<State>,
     changed: Condvar,
+    #[cfg(test)]
+    then: Mutex<Option<Then>>,
+}
+
+/// What a test has happen, and where.
+#[cfg(test)]
+type Then = (Point, Box<dyn FnOnce() + Send>);
+
+/// Where a test may have something else happen.
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Point {
+    /// A change is kept here, and its board is not the one to show yet.
+    Kept,
+    /// All that waited was sent.
+    Sent,
 }
 
 #[derive(Default)]
@@ -156,7 +187,7 @@ impl Handler for News {
 impl HomeLink {
     /// Start opening a link through `dial` to a Home people call `name`.
     pub fn through(dial: impl Dial, name: &str) -> Self {
-        Self::with(dial, name, AT_ONCE, None)
+        Self::with(dial, name, PACE, None)
     }
 
     /// [`Self::through`], for a device that goes on working while there is no link: its state is in
@@ -168,17 +199,19 @@ impl HomeLink {
         credentials: &HomeCredentials,
     ) -> Self {
         let keeper = Keeper::new(state_dir, credentials);
-        Self::with(dial, name, AT_ONCE, Some(keeper))
+        Self::with(dial, name, PACE, Some(keeper))
     }
 
-    fn with(dial: impl Dial, name: &str, at_once: Duration, keeper: Option<Keeper>) -> Self {
+    fn with(dial: impl Dial, name: &str, pace: Pace, keeper: Option<Keeper>) -> Self {
         let shared = Arc::new(Shared {
-            at_once,
+            pace,
             dial: Box::new(dial),
             name: name.to_string(),
             keeper,
             state: Mutex::default(),
             changed: Condvar::new(),
+            #[cfg(test)]
+            then: Mutex::default(),
         });
         let keeping = Arc::clone(&shared);
         let started = thread::Builder::new()
@@ -193,7 +226,7 @@ impl HomeLink {
     /// [`Self::through`], with an event loop that waits for an answer up to `at_once`.
     #[cfg(test)]
     fn hurried(dial: impl Dial, at_once: Duration) -> Self {
-        Self::with(dial, "box", at_once, None)
+        Self::with(dial, "box", Pace { at_once, ..PACE }, None)
     }
 
     /// What people call Home.
@@ -216,7 +249,17 @@ impl HomeLink {
         state.open.is_some()
     }
 
-    /// How the first try to open the link went is known.
+    /// Go on without a link for now. The first try to open one may take as long as it likes: until
+    /// it has come to something the board is the one that is kept here.
+    pub fn wait_no_longer(&self) {
+        let mut state = self.shared.lock();
+        if !state.tried {
+            state.tried = true;
+            state.moved(WorkerEvent::EnvLink);
+        }
+    }
+
+    /// How the first try to open the link went is known, or nobody waits for that.
     pub fn tried(&self) -> bool {
         self.shared.lock().tried
     }
@@ -285,8 +328,8 @@ impl HomeLink {
             return self.shared.kept(&away);
         }
         let client = self.shared.open()?;
-        let now = self.shared.look(&client, self.shared.at_once)?;
-        self.shared.fetch(Some(now), self.shared.at_once)
+        let now = self.shared.look(&client, self.shared.pace.at_once)?;
+        self.shared.fetch(Some(now), self.shared.pace.at_once)
     }
 
     /// Save what was `made` on the copy. The board with it, and what it moved on. For the event
@@ -362,6 +405,9 @@ impl HomeLink {
             // It may be there, and only Home can say. A new task it knows again by its id.
             return Err(Failure::Unanswered("Home never answered".into()));
         }
+        // From before the change: the files are other ones after it, so what is kept is read again
+        // by whoever looks next. Another command may have added to it by then.
+        let stamp = keeper.stamp();
         let queued = keeper.queue(|board| {
             let changes = translate(&board.state, made, OWNER, board.machine());
             let changes = changes.map_err(not_said)?;
@@ -369,7 +415,9 @@ impl HomeLink {
             Ok::<_, Failure>(((), something.then(|| (changes, Default::default()))))
         })?;
         self.answered(made);
-        Ok(self.shared.keep(keeper.stamp(), queued.kept))
+        #[cfg(test)]
+        self.shared.reached(Point::Kept);
+        Ok(self.shared.keep(stamp, queued.kept))
     }
 
     /// Whether all the tasks of `made` were sent as they are, and nobody said what came of it.
@@ -582,6 +630,16 @@ impl Drop for HomeLink {
 }
 
 impl Shared {
+    #[cfg(test)]
+    fn reached(&self, point: Point) {
+        let mut then = self.then.lock().unwrap_or_else(PoisonError::into_inner);
+        if then.as_ref().is_some_and(|(at, _)| *at == point) {
+            let (_, then_do) = then.take().expect("just seen");
+            drop(then);
+            then_do();
+        }
+    }
+
     fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -637,18 +695,29 @@ impl Shared {
             state.moved(WorkerEvent::EnvLink);
         }
         self.changed.notify_all();
-        let mut sent = None;
+        let mut sent: Option<(u64, Instant)> = None;
         loop {
-            // What was made here while the link opened, and by commands that found none.
-            let kept = self.keeper.as_ref().map(Keeper::stamp);
-            if kept != sent {
+            // What was made here while the link opened, and by commands that found none. The files
+            // are looked at before it is sent: one that is made meanwhile has its turn next.
+            let stamp = self.keeper.as_ref().map_or(0, Keeper::stamp);
+            let again = |(before, at): (u64, Instant)| {
+                let late = at.elapsed() >= self.pace.send_again;
+                before != stamp || late && self.lock().stuck.is_some()
+            };
+            if sent.is_none_or(again) {
                 self.send_waiting(&client);
-                sent = self.keeper.as_ref().map(Keeper::stamp);
+                #[cfg(test)]
+                self.reached(Point::Sent);
+                sent = Some((stamp, Instant::now()));
             }
             if let Ok(present) = client.present(LOOK_TIMEOUT) {
                 self.present(present);
             }
-            if client.connection().ended_within(LOOK_EVERY).is_some() {
+            if client
+                .connection()
+                .ended_within(self.pace.look_every)
+                .is_some()
+            {
                 break;
             }
             // Makes good for news whose board could not be had, or that never came.
@@ -811,7 +880,7 @@ impl Shared {
         let asked = Instant::now();
         let client = self.open()?;
         let done: Changed = client
-            .change(changes, self.at_once)
+            .change(changes, self.pace.at_once)
             .inspect_err(|failure| {
                 if failure.may_pass() {
                     self.let_go(&client);
@@ -825,7 +894,7 @@ impl Shared {
             note,
         } = done;
         // It is saved. Whether the whole board comes as well only says how much of it shows now.
-        let left = self.at_once.saturating_sub(asked.elapsed());
+        let left = self.pace.at_once.saturating_sub(asked.elapsed());
         let board = match self.fetch(Some(board.version), left) {
             Ok(board) => board,
             Err(_) => {
@@ -900,9 +969,11 @@ impl Drop for Turn<'_> {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use super::super::testing::{temp_dir, TestHome};
     use super::*;
-    use crate::domain::ProvenanceOrigin;
+    use crate::domain::{DomainState, ProvenanceOrigin};
     use crate::store::TaskStore;
 
     const WAIT: Duration = Duration::from_secs(20);
@@ -953,5 +1024,155 @@ mod tests {
         for dir in [home, device] {
             let _ = std::fs::remove_dir_all(dir);
         }
+    }
+    /// A device that joined a Home with one task, `the first`, and has its board.
+    struct Laptop {
+        home: PathBuf,
+        dir: PathBuf,
+        way: TestHome,
+        own: HomeCredentials,
+    }
+
+    impl Drop for Laptop {
+        fn drop(&mut self) {
+            for dir in [&self.home, &self.dir] {
+                let _ = std::fs::remove_dir_all(dir);
+            }
+        }
+    }
+
+    /// An open link looks around often, and tries again soon.
+    const HURRY: Pace = Pace {
+        look_every: Duration::from_millis(50),
+        send_again: Duration::from_millis(200),
+        ..PACE
+    };
+
+    impl Laptop {
+        fn new() -> Self {
+            let (home, dir) = (temp_dir("home"), temp_dir("laptop"));
+            let mut state = DomainState::new();
+            create(&mut state, "the first");
+            TaskStore::new(&home).save(&state).expect("save");
+            let way = TestHome::open(&home);
+            let own = way.join(&home, "laptop", Role::Owner, &dir);
+            Self {
+                home,
+                dir,
+                way,
+                own,
+            }
+        }
+
+        fn keeper(&self) -> Keeper {
+            Keeper::new(&self.dir, &self.own)
+        }
+
+        fn link(&self) -> HomeLink {
+            let way = self.way.way(self.own.clone());
+            let link = HomeLink::with(way, "box", HURRY, Some(self.keeper()));
+            link.opened_within(WAIT);
+            link
+        }
+
+        fn at_home(&self) -> Vec<String> {
+            let state = TaskStore::new(&self.home).load().expect("load");
+            titles(&state)
+        }
+    }
+
+    fn create(state: &mut DomainState, title: &str) -> Uuid {
+        let origin = ProvenanceOrigin::Manual;
+        let made = state.create(title, None, TaskScope::Global, origin, None);
+        made.expect("task")
+    }
+
+    fn titles(state: &DomainState) -> Vec<String> {
+        let tasks = state.tasks().iter();
+        tasks.map(|task| task.title.clone()).collect()
+    }
+
+    /// What another command does here without a link.
+    fn add_beside(keeper: &Keeper, title: &str) {
+        let title = title.to_string();
+        let queued = keeper.queue(|board| {
+            let mut state = board.state.clone();
+            create(&mut state, &title);
+            let made = state.made();
+            let changes = translate(&board.state, &made, OWNER, board.machine());
+            let changes = changes.map_err(not_said)?;
+            Ok::<_, Failure>(((), Some((changes, Default::default()))))
+        });
+        queued.map(drop).expect("kept");
+    }
+
+    fn add(link: &HomeLink, title: &str) {
+        let mut state = link.latest().expect("a board").state.clone();
+        create(&mut state, title);
+        link.save(&state.made()).map(drop).expect("kept");
+    }
+
+    /// Another command keeps a change right after the board did. The board shows it, although
+    /// nothing changes here any more.
+    #[test]
+    fn what_another_command_keeps_meanwhile_shows() {
+        let laptop = Laptop::new();
+        drop(laptop.link());
+        laptop.way.go_away();
+        let link = laptop.link();
+        assert_eq!(titles(&link.latest().expect("kept").state), ["the first"]);
+        let keeper = laptop.keeper();
+        let beside = Box::new(move || add_beside(&keeper, "from beside"));
+        *link.shared.then.lock().unwrap() = Some((Point::Kept, beside));
+        add(&link, "from the board");
+        let shown = titles(&link.latest().expect("kept").state);
+        assert_eq!(shown, ["the first", "from the board", "from beside"]);
+        assert_eq!(
+            link.standing().expect("offline"),
+            "Home box offline · 2 changes to send"
+        );
+    }
+
+    /// A command that found no link keeps its change right after the open link sent the others. It
+    /// goes to Home all the same, although nothing changes here any more.
+    #[test]
+    fn what_is_kept_right_after_the_rest_was_sent_is_sent_too() {
+        let laptop = Laptop::new();
+        let link = laptop.link();
+        // It has sent what there was by then, which is nothing.
+        eventually("it is settled", || link.present().is_some());
+        let keeper = laptop.keeper();
+        let beside = Box::new(move || {
+            // The new board is kept by then. Nothing else would make the link look again.
+            eventually("the board comes", || {
+                let mirror = keeper.spool().expect("kept").mirror;
+                mirror.is_some_and(|mirror| mirror.document.contains("the one before"))
+            });
+            add_beside(&keeper, "a late one");
+        });
+        *link.shared.then.lock().unwrap() = Some((Point::Sent, beside));
+        add_beside(&laptop.keeper(), "the one before");
+        eventually("it is sent", || laptop.at_home().len() == 3);
+        assert_eq!(
+            laptop.at_home(),
+            ["the first", "the one before", "a late one"]
+        );
+        eventually("nothing waits", || laptop.keeper().waiting() == 0);
+        drop(link);
+    }
+
+    /// A Home that is busy says no now and yes later. It is asked again over the same link.
+    #[test]
+    fn what_home_did_not_take_is_sent_again() {
+        let laptop = Laptop::new();
+        let link = laptop.link();
+        laptop.way.refuse_changes(4);
+        add_beside(&laptop.keeper(), "in the end");
+        eventually("it is told", || {
+            link.standing().is_some_and(|told| told.contains("busy"))
+        });
+        eventually("it is sent", || laptop.at_home().len() == 2);
+        eventually("nothing is told", || link.standing().is_none());
+        assert_eq!(laptop.way.dialled(), 1);
     }
 }

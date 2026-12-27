@@ -5,6 +5,8 @@
 //! `tailscale serve`, ends TLS and passes the upgraded stream through.
 
 mod dial;
+#[cfg(any(test, feature = "test-support"))]
+mod front;
 mod head;
 mod listen;
 mod tls;
@@ -13,6 +15,9 @@ use std::io::{self, Read, Write};
 use std::net::{Shutdown, TcpStream};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+#[cfg(any(test, feature = "test-support"))]
+pub use front::{trusting_fronts, HttpsFront};
 
 pub use dial::{race, reach, DialError, LinkUrl, Race, Reached};
 pub use listen::{Arrival, Listener, Slot, Stopper, HANDSHAKE_TIMEOUT, MAX_PENDING};

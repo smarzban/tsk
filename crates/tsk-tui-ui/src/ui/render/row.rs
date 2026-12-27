@@ -328,7 +328,7 @@ pub(super) fn row_wait_label_linked(
     let after = (!waiting.is_empty()
         && matches!(task.status, HumanStatus::Ready | HumanStatus::Open))
     .then(|| {
-        let names = waiting.iter().map(|(name, _)| *name);
+        let names = waiting.iter().map(|prerequisite| prerequisite.name);
         format!("after {}", task_list(names))
     });
     let waiting_before: Vec<u64> = before_numbers()
@@ -423,7 +423,7 @@ pub fn status_line(task: &Task, tasks: &[Arc<Task>], now: SystemTime) -> Option<
         }
         let list = waiting
             .into_iter()
-            .map(|(name, status)| format!("{name} ({})", prerequisite_word(status)))
+            .map(|it| format!("{} ({})", it.name, it.word()))
             .collect::<Vec<_>>()
             .join(", ");
         return Some(format!("after {list}"));
@@ -479,37 +479,57 @@ pub(super) fn live_task(tasks: &[Arc<Task>], number: u64) -> Option<&Task> {
         .find(|task| task.number == Some(number) && !task.soft_deleted && !task.is_notice())
 }
 
-/// The tasks `task` runs after, each by what it is called and its status. One that is not on the
-/// board yet has none. A deleted one is no prerequisite any more.
-pub fn prerequisites(task: &Task, tasks: &[Arc<Task>]) -> Vec<(TaskName, Option<HumanStatus>)> {
-    let numbered = task.after.iter().filter_map(|number| {
-        let status = live_task(tasks, *number)?.status;
-        Some((TaskName::Number(*number), Some(status)))
+/// A task that another runs after, for people.
+pub struct Prerequisite {
+    pub name: TaskName,
+    /// `None` for one that is not here.
+    status: Option<HumanStatus>,
+}
+
+impl Prerequisite {
+    fn is_done(&self) -> bool {
+        self.status == Some(HumanStatus::Done)
+    }
+
+    /// `started`, or `pending` for one that Home has not numbered yet.
+    fn word(&self) -> &'static str {
+        match self.status {
+            Some(status) if self.name.number().is_some() || self.is_done() => {
+                crate::domain::status_word(status)
+            }
+            _ => "pending",
+        }
+    }
+}
+
+/// The tasks named by `after` and `after_ids`. A deleted one is no prerequisite any more.
+pub fn prerequisites(after: &[u64], after_ids: &[Uuid], tasks: &[Arc<Task>]) -> Vec<Prerequisite> {
+    let numbered = after.iter().filter_map(|number| {
+        Some(Prerequisite {
+            name: TaskName::Number(*number),
+            status: Some(live_task(tasks, *number)?.status),
+        })
     });
-    let named = task.after_ids.iter().filter_map(|id| {
+    let named = after_ids.iter().filter_map(|id| {
         let known = tasks.iter().find(|other| other.id == *id);
         if known.is_some_and(|known| known.soft_deleted) {
             return None;
         }
         let name = known.and_then(|known| known.name());
         let name = name.unwrap_or_else(|| {
-            let beside = task.after_ids.iter().copied();
+            let beside = after_ids.iter().copied();
             TaskName::Local(crate::domain::local_handle(*id, beside))
         });
-        Some((name, known.map(|known| known.status)))
+        let status = known.map(|known| known.status);
+        Some(Prerequisite { name, status })
     });
     numbered.chain(named).collect()
 }
 
-/// `started`, or `pending` for a task that is not on the board yet.
-fn prerequisite_word(status: Option<HumanStatus>) -> &'static str {
-    status.map_or("pending", crate::domain::status_word)
-}
-
-/// The [`prerequisites`] that `task` still waits on: not done, or not on the board yet.
-fn waiting_after(task: &Task, tasks: &[Arc<Task>]) -> Vec<(TaskName, Option<HumanStatus>)> {
-    let mut waiting = prerequisites(task, tasks);
-    waiting.retain(|(_, status)| *status != Some(HumanStatus::Done));
+/// The [`prerequisites`] that `task` still waits on.
+fn waiting_after(task: &Task, tasks: &[Arc<Task>]) -> Vec<Prerequisite> {
+    let mut waiting = prerequisites(&task.after, &task.after_ids, tasks);
+    waiting.retain(|prerequisite| !prerequisite.is_done());
     waiting
 }
 
@@ -525,10 +545,10 @@ pub(super) fn task_list(names: impl IntoIterator<Item = impl Into<TaskName>>) ->
 /// The peek's links: `after T202 · started, L-a3f2 · pending` and the read-only `before T203`.
 pub fn after_peek_lines(task: &Task, tasks: &[Arc<Task>]) -> Vec<String> {
     let mut lines = Vec::new();
-    let after = prerequisites(task, tasks);
+    let after = prerequisites(&task.after, &task.after_ids, tasks);
     let after = after
         .into_iter()
-        .map(|(name, status)| format!("{name} · {}", prerequisite_word(status)))
+        .map(|it| format!("{} · {}", it.name, it.word()))
         .collect::<Vec<_>>();
     if !after.is_empty() {
         lines.push(format!("after {}", after.join(", ")));

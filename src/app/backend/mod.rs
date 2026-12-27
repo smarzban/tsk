@@ -14,6 +14,8 @@ use crate::worker_hub::WorkerWaker;
 
 /// The board of this machine is its store.
 pub use crate::store::TaskStore as LocalBoardBackend;
+#[cfg(test)]
+pub(in crate::app) use remote::open_over;
 pub use remote::RemoteBoardBackend;
 pub(in crate::app) use remote::{open_elsewhere, BoardElsewhere};
 

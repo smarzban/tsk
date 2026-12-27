@@ -411,6 +411,8 @@ migration or design work they imply. What the behaviour *is* lives in the docs
   (`redirected`, `not-secure`) end the command: the kept board would hide that.
 - The ways to Home are its `https://` addresses, which share `CONNECT_TIMEOUT` between them
   (`tsk_transport::race`), then ssh. That time is for getting there only, never for what was sent.
+  The first address that works is taken, also when a later one is quicker. A later one starts once
+  the one before failed or took its share of the time, so the last still has its turn.
   An `http://` address is never dialled, and no address comes from what a server says.
 - What a device keeps belongs to one `spool::Link`: Home, history of its board, and device. A copy of
   another link is never shown. An outbox of another one that still has changes is set aside.
@@ -421,8 +423,21 @@ migration or design work they imply. What the behaviour *is* lives in the docs
 - The oldest change goes first (`with_send_lock`). One that Home refuses stays first and stops the
   others. It is told each time, never dropped, forced or sent past.
 - Nothing is applied twice: a new task is known by its id (`id-taken`), and an edit names the revision
-  it was made on. `settle` turns revisions from here into Home's, and only for a task that still says
-  the same there. Home does not count changes yet (`DomainState::admit` has no caller).
+  it was made on. `settle` turns revisions from here into Home's, and after a lost answer only for a
+  task that still says the same there. Home does not count changes yet (`DomainState::admit` has no
+  caller).
+- A kept edit whose answer was lost comes back as `task-changed`. It is there when Home's task says
+  all that it made of it, record and step ids included, and has its events by the same hand
+  (`offline::is_there`). That is only looked for after a try without an answer
+  (`Sending::Asked`), never once Home refused it (`Sending::Refused`).
+- The kept board has a numbered task only while Home's last copy has it (`lay_over`): one that is
+  gone from there was deleted, or is another machine's by now. The change made on it still waits. An
+  open board drops it too (`DomainState::is_copy`), as a worker is not told how far the numbers got.
+- A copy without a number (`revision` 0) is shown and never kept.
+- `HomeLink` reads `Keeper::stamp` before what it stands for: before a change is kept, and before
+  the waiting ones are sent. Read after it, what another command keeps in between stays unseen.
+- A board opens on what is kept once its patience is over, and the link goes on opening
+  (`HomeLink::wait_no_longer`).
 - A change leaves the outbox once a board shows it that was asked for after its answer
   (`Mirror::applied_seq`, read before the request).
 - Outbox numbers only grow, also when a device is paired again.

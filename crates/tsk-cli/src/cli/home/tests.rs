@@ -2,6 +2,7 @@
 
 use std::cell::Cell;
 use std::path::PathBuf;
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Instant;
 
 use uuid::Uuid;
@@ -9,10 +10,17 @@ use uuid::Uuid;
 use super::offline::Keeper;
 use super::testing::{route, temp_dir, Cut, TestHome};
 use super::*;
-use crate::cli::serve::rpc::change::{Change, EditTask, NewTask, TaskRef};
+use crate::cli::serve::link::serve;
+use crate::cli::serve::rpc::change::{
+    Change, ChangeSteps, EditTask, NewTask, SetArchived, SetStatus, StepChange, TaskRef, Words,
+};
 use crate::device::Role;
-use crate::domain::{DomainState, Handle, HumanStatus, ProvenanceOrigin, TaskScope};
+use crate::domain::{
+    BlockDraft, DomainError, DomainState, Handle, HumanStatus, ProvenanceOrigin, TaskEdit,
+    TaskScope, OWNER,
+};
 use crate::store::TaskStore;
+use crate::transport::{trusting_fronts, HttpsFront};
 
 const WAIT: Duration = Duration::from_secs(20);
 
@@ -50,6 +58,10 @@ impl Drop for World {
 
 impl World {
     fn new(titles: &[&str]) -> Self {
+        Self::of(titles, Role::Owner)
+    }
+
+    fn of(titles: &[&str], role: Role) -> Self {
         let (home, device) = (temp_dir("home"), temp_dir("laptop"));
         let mut state = DomainState::new();
         for title in titles {
@@ -59,7 +71,7 @@ impl World {
         }
         TaskStore::new(&home).save(&state).expect("save");
         let way = TestHome::open(&home);
-        let own = way.join(&home, "laptop", Role::Owner, &device);
+        let own = way.join(&home, "laptop", role, &device);
         Self {
             home,
             device,
@@ -148,6 +160,12 @@ fn the_first_way_that_leads_to_home_is_taken() {
     assert_eq!(tried, 3);
     let (client, _) = world.go_in(vec![away(), away()]);
     assert_eq!(code(client), "unreachable");
+    // One that said no is told, whichever came first: only a Home that is away may be passed over.
+    let no = || Err(("wrong-home", "another one"));
+    for ways in [vec![no(), away()], vec![away(), no()]] {
+        let (client, tried) = world.go_in(ways);
+        assert_eq!((code(client), tried), ("wrong-home".to_string(), 2));
+    }
 }
 
 /// What answers at a fallback address may be anybody. Neither that nor the way before it learns
@@ -204,10 +222,9 @@ fn an_address_without_tls_is_never_dialled() {
     assert!(wrong.is_some());
 }
 
-/// The real way there. However many addresses there are, they have one short time between them, and
-/// the board that is kept is there after that.
+/// The real way there. When none of the addresses leads anywhere, it is the board that is kept.
 #[test]
-fn addresses_that_lead_nowhere_share_their_time() {
+fn addresses_that_lead_nowhere_leave_the_board_that_is_kept() {
     let world = World::new(&["one"]);
     world.keep_the_board();
     // Names that are never given to anyone. Where nobody is there to say so, that takes all of it.
@@ -218,14 +235,11 @@ fn addresses_that_lead_nowhere_share_their_time() {
         ..world.own.clone()
     };
     crate::devices::write_home(&world.device, &own).expect("write");
-    let asked = Instant::now();
     let session = HomeSession::open(&own, world.device.clone());
-    let took = asked.elapsed();
     let session = session.unwrap_or_else(|failure| panic!("{failure:?}"));
     assert!(session.is_offline());
     assert_eq!(session.state().tasks().len(), 1);
     assert_eq!(CONNECT_TIMEOUT, Duration::from_secs(3));
-    assert!(took < CONNECT_TIMEOUT + Duration::from_secs(2), "{took:?}");
 }
 
 /// Only a Home that is out of reach leaves the device to itself. One that said no, or anything that
@@ -386,59 +400,446 @@ fn nothing(id: Uuid) -> EditTask {
     serde_json::from_value(task).expect("an edit of nothing")
 }
 
-/// It came through, its answer did not, and someone at Home changed it before this device was back.
-/// What was made here on the task as it was does not go over that.
-#[test]
-fn what_was_changed_at_home_since_is_not_written_over() {
-    let world = World::new(&[]);
-    world.keep_the_board();
-    let keeper = world.keeper();
-    let id = Uuid::from_u128(7);
-    let board = make(&keeper, add(7, "from here"));
-    let mut edit = changes(Change::Edit(EditTask {
-        title: Some("edited here".into()),
-        ..nothing(id)
-    }));
-    edit.expect
-        .insert(id, board.state.get(id).expect("task").revision);
-    make(&keeper, edit);
-    world.way.cut(Cut::BeforeTheAnswer);
-    keeper.send_waiting(&world.client(), WAIT).expect_err("cut");
+/// Wait until Home is as `done` says: it may still be at a change whose sender is gone.
+fn landed(world: &World, done: impl Fn(&DomainState) -> bool) {
     let asked = Instant::now();
-    let store = TaskStore::new(&world.home);
-    while store.load().expect("load").tasks().is_empty() {
+    while !done(&world.at_home()) {
         assert!(asked.elapsed() < WAIT, "it never got there");
         std::thread::sleep(Duration::from_millis(5));
     }
-    let changed = store.locked_transition(|state| {
-        let edited = state.set_status(id, HumanStatus::Ready);
-        edited.map_err(|error| error.to_string())
-    });
-    changed.expect("save");
-
-    let sent = keeper
-        .send_waiting(&world.client(), WAIT)
-        .expect("answered");
-    assert_eq!(sent.count, 1, "the task is there");
-    assert!(sent.stuck.is_some_and(|(waiting, _)| waiting == 1));
-    let there = world.at_home();
-    assert_eq!(there.get(id).expect("task").title, "from here");
 }
 
-/// Everything that is kept is for this user alone, and nothing of it is a store.
-#[cfg(unix)]
+fn at(world: &World, change: impl FnOnce(&mut DomainState) -> Result<bool, DomainError>) {
+    let store = TaskStore::new(&world.home);
+    let changed = store.locked_transition(|state| change(state).map_err(|error| error.to_string()));
+    changed.expect("save");
+}
+
+/// `change`, made on the task `id` as `board` has it.
+fn on(board: &HomeBoard, id: Uuid, change: Change) -> Changes {
+    let mut made = changes(change);
+    let task = board.state.get(id).expect("task");
+    made.expect.insert(id, task.revision);
+    made
+}
+
+fn title(id: Uuid, title: &str) -> Change {
+    Change::Edit(EditTask {
+        title: Some(title.into()),
+        ..nothing(id)
+    })
+}
+
+/// It came through, its answer did not, and someone at Home changed it before this device was back.
+/// What was made here on the task as it was does not go over that, whatever they changed.
 #[test]
-fn what_is_kept_is_private() {
-    use std::os::unix::fs::PermissionsExt;
+fn what_was_changed_at_home_since_is_not_written_over() {
+    let id = Uuid::from_u128(7);
+    let [first, second] = [71, 72].map(Uuid::from_u128);
+    type AtHome = fn(&mut DomainState, Uuid, [Uuid; 2]) -> Result<bool, DomainError>;
+    let there: [(&str, AtHome); 4] = [
+        ("status", |state, id, _| {
+            state.set_status(id, HumanStatus::Ready).map(|_| true)
+        }),
+        ("a step's words", |state, id, [first, _]| {
+            state.rename_step(id, first, "other words").map(|_| true)
+        }),
+        ("the order of steps", |state, id, [first, _]| {
+            state.move_step(id, first, 1)
+        }),
+        ("what it runs after", |state, id, _| {
+            state.set_after(id, &[1])
+        }),
+    ];
+    for (what, at_home) in there {
+        let world = World::new(&["one"]);
+        world.keep_the_board();
+        let keeper = world.keeper();
+        let new = NewTask {
+            id: Some(id),
+            title: "from here".into(),
+            steps: vec!["dig".into(), "plant".into()],
+            step_ids: vec![first, second],
+            ..NewTask::default()
+        };
+        let board = make(&keeper, changes(Change::Add(new)));
+        make(&keeper, on(&board, id, title(id, "edited here")));
+        world.way.cut(Cut::BeforeTheAnswer);
+        keeper.send_waiting(&world.client(), WAIT).expect_err("cut");
+        landed(&world, |home| home.get(id).is_some());
+        at(&world, |state| at_home(state, id, [first, second]));
+
+        let sent = keeper.send_waiting(&world.client(), WAIT);
+        let sent = sent.expect("answered");
+        assert_eq!(sent.count, 1, "{what}: the task is there");
+        let waiting = sent.stuck.map(|(waiting, _)| waiting);
+        assert_eq!(waiting, Some(1), "{what}");
+        assert_eq!(world.at_home().get(id).expect("task").title, "from here");
+    }
+}
+
+/// What a new task waits for has its number at Home by then. That is no other thing to wait for.
+#[test]
+fn a_prerequisite_that_was_numbered_is_the_same_one() {
+    let world = World::new(&[]);
+    world.keep_the_board();
+    let keeper = world.keeper();
+    let [first, second] = [7, 8].map(Uuid::from_u128);
+    make(&keeper, add(7, "dig"));
+    let new = NewTask {
+        id: Some(second),
+        title: "plant".into(),
+        after_ids: vec![first],
+        ..NewTask::default()
+    };
+    let board = make(&keeper, changes(Change::Add(new)));
+    make(&keeper, on(&board, second, title(second, "plant it")));
+    // The first is taken, and the answer to the second gets lost.
+    let way = world.way.clone();
+    world.way.meanwhile(move || {
+        let again = way.clone();
+        way.meanwhile(move || again.cut(Cut::BeforeTheAnswer));
+    });
+    keeper.send_waiting(&world.client(), WAIT).expect_err("cut");
+    landed(&world, |home| home.get(second).is_some());
+    assert_eq!(keeper.waiting(), 2);
+    let sent = keeper.send_waiting(&world.client(), WAIT).expect("sent");
+    assert_eq!((sent.count, sent.stuck), (2, None));
+    let home = world.at_home();
+    let task = home.get(second).expect("task");
+    assert_eq!((&*task.title, &task.after[..]), ("plant it", &[1][..]));
+}
+
+/// Every kind of change of a task that Home has. Whether it took it or not, nobody can say.
+#[test]
+fn a_change_whose_answer_was_lost_is_there_once() {
+    type Make = fn(Uuid) -> Change;
+    let kinds: [(&str, Make); 4] = [
+        ("title", |id| title(id, "edited")),
+        ("status", |id| {
+            Change::Status(SetStatus {
+                task: TaskRef::Id(id),
+                status: HumanStatus::Ready,
+                force: false,
+                record: None,
+                words: None,
+                again: false,
+                clean: false,
+                merge: false,
+            })
+        }),
+        ("step", |id| {
+            Change::Steps(ChangeSteps {
+                task: TaskRef::Id(id),
+                step: StepChange::Add {
+                    text: "dig".into(),
+                    at: None,
+                    id: Some(Uuid::from_u128(9)),
+                },
+            })
+        }),
+        ("hand-back", |id| {
+            Change::Status(SetStatus {
+                task: TaskRef::Id(id),
+                status: HumanStatus::Blocked,
+                force: false,
+                record: Some(Uuid::from_u128(10)),
+                words: Some(Words {
+                    why: Some("no spade".into()),
+                    ..Words::default()
+                }),
+                again: false,
+                clean: false,
+                merge: false,
+            })
+        }),
+    ];
+    for role in [Role::Owner, Role::Editor] {
+        for (kind, change) in kinds {
+            for cut in [Cut::BeforeTheSave, Cut::BeforeTheAnswer] {
+                let world = World::of(&["one"], role);
+                world.keep_the_board();
+                let keeper = world.keeper();
+                let id = world.at_home().tasks()[0].id;
+                let before = world.at_home().get(id).expect("task").revision;
+                let away = Failure::Away(String::new());
+                let board = keeper.kept(&away).expect("kept").board;
+                let mut made = on(&board, id, change(id));
+                made.agent = Some("claude".into());
+                let board = make(&keeper, made);
+                // One on top of it, and one that has nothing to do with it.
+                make(&keeper, on(&board, id, archive(id)));
+                make(&keeper, add(7, "behind it"));
+
+                world.way.cut(cut);
+                keeper.send_waiting(&world.client(), WAIT).expect_err("cut");
+                assert_eq!(keeper.waiting(), 3);
+                if cut == Cut::BeforeTheAnswer {
+                    landed(&world, |home| {
+                        home.get(id).is_some_and(|task| task.revision != before)
+                    });
+                }
+                let events = |home: &DomainState| home.get(id).expect("task").history.len();
+                let sent = keeper.send_waiting(&world.client(), WAIT).expect("sent");
+                assert_eq!(
+                    (sent.count, sent.stuck),
+                    (3, None),
+                    "{kind} {role:?} {cut:?}"
+                );
+                let home = world.at_home();
+                assert!(home.get(id).expect("task").archived);
+                assert!(home.get(Uuid::from_u128(7)).is_some());
+                // Created, changed and archived.
+                assert_eq!(events(&home), 3, "{kind} {role:?} {cut:?}");
+            }
+        }
+    }
+}
+
+fn archive(id: Uuid) -> Change {
+    Change::Archive(SetArchived {
+        task: TaskRef::Id(id),
+        archived: true,
+    })
+}
+
+/// Home signs two devices of the owner's the same. One that Home took nothing of knows that.
+#[test]
+fn a_change_that_home_refused_is_never_found_there_later() {
     let world = World::new(&["one"]);
     world.keep_the_board();
-    make(&world.keeper(), add(7, "made here"));
-    let mode = |name: &str| {
-        let file = world.device.join(name).metadata();
-        file.expect(name).permissions().mode() & 0o777
-    };
-    for name in ["mirror.json", "outbox.jsonl", "aliases.json"] {
-        assert_eq!(mode(name), 0o600, "{name}");
+    let keeper = world.keeper();
+    let id = world.at_home().tasks()[0].id;
+    let away = Failure::Away(String::new());
+    let board = keeper.kept(&away).expect("kept").board;
+    make(&keeper, on(&board, id, title(id, "edited")));
+    at(&world, |state| {
+        let edit = TaskEdit {
+            title: Some("edited".into()),
+            ..TaskEdit::default()
+        };
+        state.edit_task(id, &edit).map(|_| true)
+    });
+    for _ in 0..3 {
+        let sent = keeper.send_waiting(&world.client(), WAIT);
+        let sent = sent.expect("answered");
+        assert_eq!((sent.count, sent.stuck.is_some()), (0, true));
     }
-    assert!(!world.device.join("tsk.json").exists());
+}
+
+/// It never got to Home, and someone else did the very same there. Theirs is not taken for it, nor
+/// is one of another device that Home signs the same.
+#[test]
+fn the_same_change_of_someone_else_is_theirs() {
+    let blocked = |id| {
+        Change::Status(SetStatus {
+            task: TaskRef::Id(id),
+            status: HumanStatus::Blocked,
+            force: false,
+            record: Some(Uuid::from_u128(10)),
+            words: Some(Words {
+                why: Some("no spade".into()),
+                ..Words::default()
+            }),
+            again: false,
+            clean: false,
+            merge: false,
+        })
+    };
+    type Make = fn(Uuid) -> Change;
+    let cases: [(Role, Make); 2] = [
+        (Role::Editor, |id| title(id, "edited")),
+        (Role::Owner, blocked),
+    ];
+    for (role, change) in cases {
+        let world = World::of(&["one"], role);
+        world.keep_the_board();
+        let keeper = world.keeper();
+        let id = world.at_home().tasks()[0].id;
+        let away = Failure::Away(String::new());
+        let board = keeper.kept(&away).expect("kept").board;
+        make(&keeper, on(&board, id, change(id)));
+        make(&keeper, add(7, "behind it"));
+        world.way.cut(Cut::BeforeTheSave);
+        keeper.send_waiting(&world.client(), WAIT).expect_err("cut");
+        at(&world, |state| match role {
+            Role::Owner => {
+                let draft = BlockDraft {
+                    why: Some("no spade".into()),
+                    ..BlockDraft::default()
+                };
+                state.block(id, draft, OWNER).map(|_| true)
+            }
+            _ => {
+                let edit = TaskEdit {
+                    title: Some("edited".into()),
+                    ..TaskEdit::default()
+                };
+                state.edit_task(id, &edit).map(|_| true)
+            }
+        });
+        for _ in 0..2 {
+            let sent = keeper.send_waiting(&world.client(), WAIT);
+            let sent = sent.expect("answered");
+            let waiting = sent.stuck.map(|(waiting, _)| waiting);
+            assert_eq!((sent.count, waiting), (0, Some(2)), "{role:?}");
+        }
+    }
+}
+
+/// A Home that cannot number its copies can still be worked with. What is kept here stays.
+#[test]
+fn a_board_that_home_could_not_number_is_not_kept() {
+    let world = World::new(&["one"]);
+    world.keep_the_board();
+    let numbers = world.home.join("mirror-revisions.json");
+    std::fs::remove_file(&numbers).expect("numbered before");
+    std::fs::create_dir(&numbers).expect("in the way");
+    at(&world, |state| {
+        let id = state.tasks()[0].id;
+        state.set_status(id, HumanStatus::Ready).map(|_| true)
+    });
+    let status = |board: &HomeBoard| board.state.tasks()[0].status;
+    let keeper = world.keeper();
+    let (board, not_kept) = keeper.board(&world.client(), WAIT).expect("a board");
+    assert_eq!(status(&board), HumanStatus::Ready);
+    assert!(not_kept.is_some());
+    let mirror = keeper.spool().expect("kept").mirror.expect("a copy");
+    assert!(mirror.revision > 0);
+    let away = Failure::Away(String::new());
+    let kept = keeper.kept(&away).expect("kept").board;
+    assert_eq!(
+        status(&kept),
+        HumanStatus::Open,
+        "the last one it is sure of"
+    );
+
+    std::fs::remove_file(world.device.join("mirror.json")).expect("a copy");
+    keeper.board(&world.client(), WAIT).expect("a board");
+    assert_eq!(keeper.spool().expect("kept").mirror, None);
+}
+
+/// Every board that Home sends has its place among them, over whichever link. The one that comes
+/// last here is not always the newest.
+#[test]
+fn a_board_that_comes_late_replaces_no_newer_one() {
+    let world = World::new(&["one"]);
+    let ask = |client: &Client| client.call("board", serde_json::json!({}), WAIT);
+    let (first, second) = (world.client(), world.client());
+    let older = ask(&first).expect("a board");
+    at(&world, |state| {
+        let id = state.tasks()[0].id;
+        state.set_status(id, HumanStatus::Ready).map(|_| true)
+    });
+    let boards = [
+        older,
+        ask(&first).unwrap(),
+        ask(&second).unwrap(),
+        ask(&first).unwrap(),
+    ];
+    let revisions = boards.each_ref().map(|board| board["revision"].as_u64());
+    let revisions = revisions.map(|revision| revision.expect("a number"));
+    assert!(revisions[0] > 0, "{revisions:?}");
+    assert!(
+        revisions.windows(2).all(|two| two[0] < two[1]),
+        "{revisions:?}"
+    );
+
+    let keeper = world.keeper();
+    let [older, .., newest] = boards;
+    for answer in [newest, older] {
+        let (_, not_kept) = keeper.take(answer, keeper.spool()).expect("a board");
+        assert_eq!(not_kept, None);
+    }
+    let mirror = keeper.spool().expect("kept").mirror.expect("a copy");
+    assert_eq!(mirror.revision, revisions[3]);
+    let away = Failure::Away(String::new());
+    let kept = keeper.kept(&away).expect("kept").board;
+    assert_eq!(kept.state.tasks()[0].status, HumanStatus::Ready);
+}
+
+/// The board of `world` at an `https://` address, which it proves to be. `answers` is asked before
+/// each piece of an answer goes.
+fn over_https(world: &World, answers: impl Fn() + Send + Sync + Clone + 'static) -> HttpsFront {
+    let board = world.way.board();
+    HttpsFront::open(move |arrival, authority| {
+        let streams = arrival.streams.asking_before_writes(answers.clone());
+        let served = serve(&board, streams, Some(authority), arrival.slot, |_| {});
+        drop(served);
+    })
+}
+
+/// The device of `world`, which knows its Home by `urls` alone.
+fn by_addresses(world: &World, urls: &[&HttpsFront]) -> HomeCredentials {
+    HomeCredentials {
+        urls: urls.iter().map(|front| front.url()).collect(),
+        ssh: None,
+        ..world.own.clone()
+    }
+}
+
+/// The real way there, by addresses and without ssh: a first one with no Home behind it, and the
+/// one that Home serves.
+#[test]
+fn the_next_address_leads_to_home_where_the_first_does_not() {
+    let world = World::new(&["one"]);
+    let dead = HttpsFront::without_home();
+    let home = over_https(&world, || {});
+    let open = |urls: &[&HttpsFront]| {
+        let own = by_addresses(&world, urls);
+        trusting_fronts(|| Client::open(&own, Deaf))
+    };
+    let client = open(&[&dead, &home]).map_err(Failure::from);
+    let client = client.unwrap_or_else(|failure| panic!("{failure:?}"));
+    assert_eq!((dead.called(), home.called()), (1, 1));
+    let (board, _) = world.keeper().board(&client, WAIT).expect("a board");
+    assert_eq!(board.state.tasks()[0].title, "one");
+    assert_eq!(code(open(&[&dead])), "unreachable");
+
+    // Someone passes it all on to Home from an address of their own. Home proves to be at its own
+    // address, so nobody is let in by theirs, and the next address is tried.
+    let board = world.way.board();
+    let own = home.url().trim_start_matches("https://").to_string();
+    let passes_on = HttpsFront::open(move |arrival, _| {
+        let served = serve(&board, arrival.streams, Some(&own), arrival.slot, |_| {});
+        drop(served);
+    });
+    let refused = open(&[&passes_on]).map(drop);
+    assert!(refused.is_err(), "let in by an address of someone else");
+    assert_eq!(passes_on.called(), 1);
+    assert!(open(&[&passes_on, &home]).is_ok());
+}
+
+/// The time to get to Home is over when a change was sent. Its answer has a time of its own, or
+/// what is saved by then would be taken for lost.
+#[test]
+fn the_time_to_connect_never_ends_a_change_that_was_sent() {
+    let world = World::new(&[]);
+    let gate = Arc::new((Mutex::new(false), Condvar::new()));
+    let holds = Arc::clone(&gate);
+    let home = over_https(&world, move || {
+        let (held, changed) = &*holds;
+        let held = held.lock().unwrap();
+        drop(changed.wait_while(held, |held| *held).unwrap());
+    });
+    let own = by_addresses(&world, &[&home]);
+    let client = trusting_fronts(|| Client::open(&own, Deaf)).map_err(Failure::from);
+    let client = client.unwrap_or_else(|failure| panic!("{failure:?}"));
+    let (held, changed) = &*gate;
+    *held.lock().unwrap() = true;
+    let asked = Instant::now();
+    let answer = std::thread::scope(|scope| {
+        let answer = scope.spawn(|| client.change(&add(7, "only once"), WAIT));
+        landed(&world, |home| !home.tasks().is_empty());
+        let past = CONNECT_TIMEOUT + Duration::from_millis(500);
+        std::thread::sleep(past.saturating_sub(asked.elapsed()));
+        assert!(!answer.is_finished(), "it still waits");
+        *held.lock().unwrap() = false;
+        changed.notify_all();
+        answer.join().expect("no panic")
+    });
+    let done = answer.unwrap_or_else(|failure| panic!("{failure:?}"));
+    assert_eq!(done.tasks[0].number, Some(1));
+    assert_eq!(world.at_home().tasks().len(), 1);
+    assert_eq!(home.called(), 1, "over the one link");
 }

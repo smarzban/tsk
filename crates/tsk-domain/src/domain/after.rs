@@ -165,7 +165,7 @@ impl DomainState {
     }
 
     /// `T3 runs after T2 (started), L-a3f2 (pending)`: what `task` still waits on, or `None` when
-    /// it waits on nothing. One that is not on the board yet is pending.
+    /// it waits on nothing. One that Home has not numbered yet is pending.
     pub fn waiting_text(&self, task: &Task) -> Option<String> {
         let numbered = self.waiting_on(task).into_iter().map(|number| {
             let status = self
@@ -177,7 +177,8 @@ impl DomainState {
             let known = self.get(id);
             let number = known.and_then(|task| task.number).map(TaskName::Number);
             let name = number.unwrap_or_else(|| self.name_beside(id, task));
-            let status = known.map_or("pending", |task| status_word(task.status));
+            let status = known.filter(|task| task.number.is_some());
+            let status = status.map_or("pending", |task| status_word(task.status));
             format!("{name} ({status})")
         });
         let list = numbered.chain(named).collect::<Vec<_>>().join(", ");
@@ -200,6 +201,12 @@ impl DomainState {
         })
     }
 
+    /// Whether Home has not numbered the task `id` yet: it was made on a device, and may not even
+    /// be here.
+    pub fn is_pending(&self, id: Uuid) -> bool {
+        self.get(id).is_none_or(|task| task.number.is_none())
+    }
+
     /// The prerequisites of `task` that it names by id, each with what it is called and whether it
     /// still waits on it.
     pub fn named_prerequisites(&self, task: &Task) -> Vec<(Uuid, TaskName, bool)> {
@@ -216,7 +223,12 @@ impl DomainState {
         for &prerequisite in ids {
             let task = self.get(prerequisite);
             let task = task.filter(|task| !task.soft_deleted && !task.is_notice());
-            let there = known.is_some_and(|known| known.after_ids.contains(&prerequisite));
+            // By its number as well: it may have got one since it was named here.
+            let there = known.is_some_and(|known| {
+                let number = task.and_then(|task| task.number);
+                known.after_ids.contains(&prerequisite)
+                    || number.is_some_and(|number| known.after.contains(&number))
+            });
             match task {
                 None if there => continue,
                 None => return Err(DomainError::AfterIdUnknown(prerequisite)),
@@ -372,16 +384,16 @@ impl DomainState {
         let ids = self.prevalidate_batch_ids(ids)?;
         let mut changes = Vec::new();
         for pair in ids.windows(2) {
-            let previous = self
-                .get(pair[0])
-                .and_then(|task| task.number)
-                .ok_or(DomainError::UnknownId(pair[0]))?;
+            let previous = self.get(pair[0]).ok_or(DomainError::UnknownId(pair[0]))?;
             let task = self.get(pair[1]).ok_or(DomainError::UnknownId(pair[1]))?;
-            let mut after = task.after.clone();
-            if !after.contains(&previous) {
-                after.push(previous);
+            let (mut after, mut ids) = (task.after.clone(), task.after_ids.clone());
+            match previous.number {
+                Some(number) if after.contains(&number) => {}
+                Some(number) => after.push(number),
+                None if ids.contains(&previous.id) => {}
+                None => ids.push(previous.id),
             }
-            changes.push((pair[1], after, task.after_ids.clone()));
+            changes.push((pair[1], after, ids));
         }
         self.apply_after_changes(changes)
     }
@@ -404,6 +416,7 @@ impl DomainState {
                 continue;
             }
             work.check_after(id, &after)?;
+            work.check_after_ids(Some(id), &after_ids)?;
             let task = work.task_mut(id)?;
             task.after.clone_from(&after);
             task.after_ids.clone_from(&after_ids);
@@ -1174,7 +1187,7 @@ mod tests {
         assert_eq!(
             text(&state),
             Some(format!(
-                "T2 runs after T1 (open), {far} (pending), {near} (pending), {known} (open), \
+                "T2 runs after T1 (open), {far} (pending), {near} (pending), {known} (pending), \
                  T1 (open)"
             ))
         );
@@ -1330,6 +1343,51 @@ mod tests {
         assert_eq!(task.board_identifier().as_deref(), Some("T7"));
     }
 
+    /// Said by its id on a device, while Home already knows it by the number that it got since.
+    #[test]
+    fn a_done_prerequisite_that_got_its_number_since_is_still_there() {
+        let (mut state, ids) = board(3);
+        let [other, first, second] = [ids[0], ids[1], ids[2]];
+        state.set_after(second, &[2]).expect("after");
+        state.complete(first).expect("done");
+        assert_eq!(state.check_after_ids(Some(second), &[first]), Ok(()));
+        let edited = state.edit_after_named(second, &[1], Some(&[first]));
+        assert_eq!(edited, Ok(true));
+        let task = state.get(second).expect("task");
+        assert_eq!(
+            (&task.after[..], &task.after_ids[..]),
+            (&[1, 2][..], &[][..])
+        );
+        // Nobody else waits for what is done already.
+        let done = Err(DomainError::AfterIdDone(first));
+        assert_eq!(state.check_after_ids(Some(other), &[first]), done);
+    }
+
+    #[test]
+    fn a_chain_goes_through_tasks_without_a_number() {
+        let (mut state, ids) = board(1);
+        away(&mut state);
+        let [x, y] = ["x", "y"].map(|title| create(&mut state, title));
+        state.assign_numbers_for_persistence();
+        let chain = [ids[0], x, y];
+        assert_eq!(state.chain_after(&chain), Ok(true));
+        let links = |state: &DomainState, id| {
+            let task = state.get(id).expect("task");
+            (task.after.clone(), task.after_ids.clone())
+        };
+        assert_eq!(links(&state, x), (vec![1], vec![]));
+        assert_eq!(links(&state, y), (vec![], vec![x]));
+        assert_eq!(state.chain_after(&chain), Ok(false), "it is there");
+        let looped = Err(DomainError::AfterIdLoop {
+            id: x,
+            prerequisite: y,
+        });
+        assert_eq!(state.chain_after(&[y, x]), looped);
+        state.undo().expect("undo");
+        assert_eq!(links(&state, x), (vec![], vec![]));
+        assert_eq!(links(&state, y), (vec![], vec![]));
+    }
+
     #[test]
     fn a_task_without_a_number_can_be_waited_for_by_name() {
         let (mut state, ids) = board(2);
@@ -1342,7 +1400,7 @@ mod tests {
         let task = state.get(y).expect("task");
         assert_eq!((&task.after[..], &task.after_ids[..]), (&[1][..], &[x][..]));
         let [x_name, y_name] = [x, y].map(|id| state.get(id).unwrap().name().unwrap());
-        let waits = format!("{y_name} runs after T1 (open), {x_name} (open)");
+        let waits = format!("{y_name} runs after T1 (open), {x_name} (pending)");
         assert_eq!(state.waiting_text(task), Some(waits));
         assert_eq!(state.named_prerequisites(task), [(x, x_name, true)]);
 

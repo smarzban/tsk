@@ -14,7 +14,6 @@ use crate::message::{Hello, RpcError};
 use head::Head;
 use listen::Limits;
 
-mod front;
 mod live;
 mod paired;
 mod refusals;

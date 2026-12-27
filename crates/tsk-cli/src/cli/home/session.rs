@@ -445,11 +445,17 @@ impl HomeSession {
         if !self.watches.get() && !self.watch(deadline)? {
             return Ok(Waited::CutShort);
         }
+        // Home said that nothing changed, and nothing since that it did.
+        let mut quiet = false;
         loop {
             let rung = self.bell.rung();
             // Asked for each time it rings: what it rang for may be in the copy already.
             let Some(board) = self.ask_for_board(deadline)? else {
-                return Ok(Waited::CutShort);
+                // The time was up before this answer was late. The one before still holds.
+                return Ok(match quiet {
+                    true => Waited::Quiet,
+                    false => Waited::CutShort,
+                });
             };
             let before = self.board.replace(board);
             if self.board.borrow().version != before.version {
@@ -467,6 +473,7 @@ impl HomeSession {
                 // It does not ring for a link that ended.
                 let rang = self.bell.wait_after(rung, left.min(LOOK));
                 if rang || Instant::now() >= ask_again {
+                    quiet = !rang;
                     break;
                 }
             }
@@ -683,15 +690,46 @@ mod tests {
     /// The link still looks open, and nothing will ever come over it again.
     #[test]
     fn a_wait_leaves_a_link_that_went_dead_for_a_new_one() {
-        let watching = Watching::new(Duration::from_secs(1));
-        assert_eq!(watching.wait(Duration::from_secs(2)), Ok(Waited::Quiet));
+        let mut watching = Watching::new(WAIT);
+        // However long the first answer takes here, there is one in the end.
+        let asked = Instant::now();
+        while watching.wait(Duration::from_millis(500)) != Ok(Waited::Quiet) {
+            assert!(asked.elapsed() < WAIT, "Home never said anything");
+        }
         watching.way.sleep_on_open_links();
         watching.change_the_board();
+        // Only silence is waited for, which takes no luck.
+        watching.session.patience = Duration::from_secs(1);
         let silent = watching.wait(WAIT);
         assert!(matches!(silent, Err(Failure::Unanswered(_))), "{silent:?}");
+        watching.session.patience = WAIT;
         assert_eq!(watching.wait(WAIT), Ok(Waited::Changed));
         assert_eq!(watching.session.state().tasks().len(), 1);
         assert_eq!(watching.way.dialled(), 2);
+    }
+
+    /// A wait asks again now and then. When its time is up in the middle of that, what Home said
+    /// before still holds, unless it said since that something changed.
+    #[test]
+    fn a_wait_whose_last_question_is_cut_short_was_quiet() {
+        let mut watching = Watching::new(Duration::from_secs(3));
+        watching.way.hold_boards_after(1);
+        assert_eq!(watching.wait(Duration::from_secs(4)), Ok(Waited::Quiet));
+        assert_eq!(watching.way.held_boards(), 1, "it was asked again");
+
+        watching.session.patience = WAIT;
+        let (way, bell) = (watching.way.clone(), watching.session.bell.clone());
+        way.let_boards_go();
+        way.hold_boards_after(1);
+        let rings = std::thread::spawn(move || {
+            while way.boards_to_pass() > 0 {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            *bell.0 .0.lock().unwrap() += 1;
+            bell.0 .1.notify_all();
+        });
+        assert_eq!(watching.wait(Duration::from_secs(2)), Ok(Waited::CutShort));
+        rings.join().expect("rings");
     }
 
     /// Too little time for an answer says nothing against Home.
