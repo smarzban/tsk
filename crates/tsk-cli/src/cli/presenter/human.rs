@@ -1,6 +1,6 @@
 //! Human-readable output formatters for mutating CLI commands and `tsk watch`.
 
-use super::json::{added_json, merge_json, receipt, status_value, StatusExtras};
+use super::json::{added_json, merge_json, named, receipt, status_value, StatusExtras};
 use super::list_json::{compact_row, keep_fields};
 use crate::cli::add::FlagAddResult;
 use crate::cli::archive::{ArchiveResult, ProjectResult, ProjectTitleResult};
@@ -16,7 +16,7 @@ use crate::dispatch::{
     BranchCleanup, CleanupResult, DispatchResult, PromptPreview, WorkspaceCleanup, WorktreeCleanup,
     WorktreeSource,
 };
-use crate::domain::HumanStatus;
+use crate::domain::{HumanStatus, TaskName};
 use crate::text::terminal_text;
 
 pub fn added(result: FlagAddResult, json: bool) -> CliOutput {
@@ -30,15 +30,17 @@ pub fn added(result: FlagAddResult, json: bool) -> CliOutput {
             assignee,
             shape,
         } if json => added_json(
-            serde_json::json!({
-                "outcome": "created",
-                "id": id,
-                "number": number,
-                "title": title,
-                "project": project,
-                "assignee": assignee.as_ref().map(|assignee| &assignee.name),
-                "assignee_kind": assignee.as_ref().map(|assignee| assignee.kind.name()),
-            }),
+            named(
+                number,
+                serde_json::json!({
+                    "outcome": "created",
+                    "id": id,
+                    "title": title,
+                    "project": project,
+                    "assignee": assignee.as_ref().map(|assignee| &assignee.name),
+                    "assignee_kind": assignee.as_ref().map(|assignee| assignee.kind.name()),
+                }),
+            ),
             project_title,
             &shape,
         ),
@@ -51,15 +53,17 @@ pub fn added(result: FlagAddResult, json: bool) -> CliOutput {
             assignee,
             shape,
         } if json => added_json(
-            serde_json::json!({
-                "outcome": "existing",
-                "id": id,
-                "number": number,
-                "title": title,
-                "project": project,
-                "assignee": assignee.as_ref().map(|assignee| &assignee.name),
-                "assignee_kind": assignee.as_ref().map(|assignee| assignee.kind.name()),
-            }),
+            named(
+                number,
+                serde_json::json!({
+                    "outcome": "existing",
+                    "id": id,
+                    "title": title,
+                    "project": project,
+                    "assignee": assignee.as_ref().map(|assignee| &assignee.name),
+                    "assignee_kind": assignee.as_ref().map(|assignee| assignee.kind.name()),
+                }),
+            ),
             project_title,
             &shape,
         ),
@@ -68,11 +72,18 @@ pub fn added(result: FlagAddResult, json: bool) -> CliOutput {
             title,
             assignee,
             ..
-        } => format!(
-            "added {}\n{}",
-            terminal_text(&title),
-            person_line(number, assignee.as_ref())
-        ),
+        } => {
+            // Nothing else tells what to call it until Home numbers it.
+            let handle = match number {
+                TaskName::Number(_) => String::new(),
+                TaskName::Local(handle) => format!("{handle} "),
+            };
+            format!(
+                "added {handle}{}\n{}",
+                terminal_text(&title),
+                person_line(number, assignee.as_ref())
+            )
+        }
         FlagAddResult::Existing { .. } => "task already exists\n".into(),
     };
     CliOutput {
@@ -187,7 +198,7 @@ fn artifact_line(position: usize, artifact: &crate::domain::Artifact) -> String 
 pub fn artifacts(done: &ArtifactsDone) -> CliOutput {
     let stdout = match &done.result {
         ArtifactsResult::Listed(artifacts) if artifacts.is_empty() => {
-            format!("T{} has no artifacts\n", done.number)
+            format!("{} has no artifacts\n", done.number)
         }
         ArtifactsResult::Listed(artifacts) => artifacts
             .iter()
@@ -405,7 +416,7 @@ pub fn replied_and_sent(
 pub fn replied(result: crate::cli::reply::ReplyResult) -> CliOutput {
     CliOutput {
         stdout: format!(
-            "replied T{} as {} {}\n",
+            "replied {} as {} {}\n",
             result.number,
             terminal_text(&crate::domain::display_name(&result.by)),
             terminal_text(&result.title)
@@ -483,7 +494,7 @@ pub fn status_replied(
         };
     }
     let mut stdout = format!(
-        "replied T{} as {} {}\n",
+        "replied {} as {} {}\n",
         result.number,
         terminal_text(&crate::domain::display_name(&reply.by)),
         terminal_text(&result.title)
@@ -513,7 +524,7 @@ pub fn status_replied(
 pub fn status(result: StatusResult) -> CliOutput {
     CliOutput {
         stdout: format!(
-            "status T{} {} {}\n",
+            "status {} {} {}\n",
             result.number,
             status_name(result.status),
             terminal_text(&result.title)
@@ -540,11 +551,11 @@ pub fn status_dispatched(result: StatusResult, dispatched: DispatchResult) -> Cl
 
 /// The line that makes a typed person visible, so a mistyped profile is caught:
 /// `assigned T12 to @dana (not an agent profile)`. Empty for an agent, you, or no assignee.
-fn person_line(number: u64, assignee: Option<&crate::domain::Assignee>) -> String {
+fn person_line(task: TaskName, assignee: Option<&crate::domain::Assignee>) -> String {
     match assignee {
         Some(assignee) if assignee.is_person() && assignee.name != crate::domain::OWNER => {
             format!(
-                "assigned T{number} to @{} (not an agent profile)\n",
+                "assigned {task} to @{} (not an agent profile)\n",
                 terminal_text(&assignee.name)
             )
         }
@@ -560,7 +571,7 @@ pub fn edited_many(results: Vec<EditResult>) -> CliOutput {
 pub fn edited(result: EditResult) -> CliOutput {
     CliOutput {
         stdout: format!(
-            "edited T{} {}\n{}",
+            "edited {} {}\n{}",
             result.number,
             terminal_text(&result.title),
             person_line(result.number, result.assignee.as_ref())
@@ -608,7 +619,7 @@ pub fn watch_event(event: &crate::cli::watch::WatchEvent, output: &ListOutput) -
             .iter()
             .map(|change| {
                 format!(
-                    "{} T{} {} {}\n",
+                    "{} {} {} {}\n",
                     change.kind.name(),
                     change.number,
                     status_name(change.status),
@@ -705,7 +716,7 @@ pub fn archived(result: ArchiveResult, verb: &str) -> CliOutput {
     };
     CliOutput {
         stdout: format!(
-            "{past} T{} {}\n",
+            "{past} {} {}\n",
             result.number,
             terminal_text(&result.title)
         ),

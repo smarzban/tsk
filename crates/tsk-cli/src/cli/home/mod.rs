@@ -7,14 +7,14 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
-use crate::cli::join::{enter, open, Opened, Route};
+use crate::cli::join::{enter, open, open_with, upgrade, Opened, Route, CONNECT_TIMEOUT};
 use crate::cli::serve::rpc::change::Changes;
 use crate::cli::serve::rpc::view::PresentView;
 use crate::cli::serve::rpc::Changed;
 pub use crate::cli::serve::HomeError;
 use crate::devices::{read_home, HomeCredentials};
 use crate::domain::Present;
-use crate::transport::{connect, CallError, Connection, Handler, Hello, LinkUrl};
+use crate::transport::{connect, race, CallError, Connection, Handler, Hello, LinkUrl};
 
 mod copy;
 pub mod link;
@@ -117,16 +117,41 @@ const UNREACHABLE: &str = "unreachable";
 pub(crate) struct Client(Connection);
 
 impl Client {
-    /// Go to Home by the first way that leads there. `handler` answers what it sends.
+    /// Go to Home by the first way that leads there: its addresses in their order, which have one
+    /// short time to connect between them, and ssh last. `handler` answers what it sends.
+    ///
+    /// Each way proves to be the Home of `credentials`, with the same history of its board, before
+    /// it is told anything.
     pub(crate) fn open(
         credentials: &HomeCredentials,
         handler: impl Handler + Clone,
     ) -> Result<Self, HomeError> {
-        let mut failed = None;
-        for route in routes(credentials) {
-            match Self::by(&route, credentials, handler.clone(), open) {
+        let (urls, unusable) = addresses(credentials);
+        let connected = race(&urls, CONNECT_TIMEOUT).map(|(at, reached)| {
+            let route = Route::Https(urls[at].clone());
+            let opened = open_with(&route, |_, tls| upgrade(reached, tls));
+            (route, opened)
+        });
+        let ssh = credentials.ssh.clone().map(Route::Ssh).into_iter();
+        let ways = connected.chain(ssh.map(|route| {
+            let opened = open(&route);
+            (route, opened)
+        }));
+        Self::by_first(ways, unusable, credentials, handler)
+    }
+
+    /// Go in by the first of `ways` that leads to Home. `failed` is why an earlier one does not.
+    fn by_first(
+        ways: impl Iterator<Item = (Route, Result<Opened, HomeError>)>,
+        mut failed: Option<HomeError>,
+        credentials: &HomeCredentials,
+        handler: impl Handler + Clone,
+    ) -> Result<Self, HomeError> {
+        for (route, opened) in ways {
+            match Self::by(&route, credentials, handler.clone(), |_| opened) {
                 Ok(client) => return Ok(client),
-                // Another way may lead there yet. What Home itself said is told first.
+                // Another way may lead there yet. What was answered there is told first: a Home
+                // that said no is not out of reach.
                 Err(error) => {
                     let away = |error: &HomeError| matches!(error, HomeError::Refused { code, .. } if *code == UNREACHABLE);
                     if failed.as_ref().is_none_or(away) {
@@ -202,10 +227,19 @@ impl Client {
     }
 }
 
-/// The ways to the Home of `credentials`, the first one first.
-fn routes(credentials: &HomeCredentials) -> Vec<Route> {
-    let urls = credentials.urls.iter();
-    let urls = urls.filter_map(|url| LinkUrl::parse(url).ok().map(Route::Https));
-    let ssh = credentials.ssh.clone().map(Route::Ssh);
-    urls.chain(ssh).collect()
+/// The addresses of the Home of `credentials`, the first one first, and what is wrong with one that
+/// is not `https://`. Nothing is ever sent there.
+fn addresses(credentials: &HomeCredentials) -> (Vec<LinkUrl>, Option<HomeError>) {
+    let mut wrong = None;
+    let mut urls = Vec::new();
+    for url in &credentials.urls {
+        match LinkUrl::parse(url) {
+            Ok(url) => urls.push(url),
+            Err(error) => {
+                let why = format!("{}: {error}", crate::text::terminal_text(url));
+                wrong.get_or_insert(HomeError::refused("not-secure", why));
+            }
+        }
+    }
+    (urls, wrong)
 }

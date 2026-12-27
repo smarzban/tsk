@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use tsk_tui::cli::context::InvocationContext;
 use tsk_tui::cli::watch::{self, ChangeKind, WatchEvent, Watcher};
 use tsk_tui::cli::{run_with, CliOutput};
+use tsk_tui::domain::TaskName;
 
 static SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -69,7 +70,10 @@ fn changed(event: WatchEvent) -> Vec<(ChangeKind, u64, String)> {
         .into_iter()
         .map(|change| {
             let status = change.row["status"].as_str().expect("status").to_string();
-            (change.kind, change.number, status)
+            let TaskName::Number(number) = change.number else {
+                panic!("{:?} has no number", change.number);
+            };
+            (change.kind, number, status)
         })
         .collect()
 }

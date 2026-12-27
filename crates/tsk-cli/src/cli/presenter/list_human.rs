@@ -8,7 +8,7 @@ use super::list_json::list_agent_json;
 use crate::cli::list::{ListFormat, ListOutput, ListResult, ListRow, ListView};
 use crate::cli::steps::StepLine;
 use crate::cli::CliOutput;
-use crate::domain::HumanStatus;
+use crate::domain::{HumanStatus, TaskName};
 use crate::queue::{GroupBy, SortBy};
 use crate::scope::distinct_scope_labels;
 use crate::text::terminal_text;
@@ -118,7 +118,7 @@ fn list_tsv(results: &[ListResult]) -> String {
             .map(String::as_str)
             .unwrap_or("desk");
         out.push_str(&format!(
-            "T{}\t{}\t{}\t{}\t{}\t{}\n",
+            "{}\t{}\t{}\t{}\t{}\t{}\n",
             row.number,
             status_name(row.status),
             field(scope),
@@ -358,7 +358,10 @@ fn append_row(
         content.push_str(" · ");
         content.push_str(mark);
     }
-    let first_prefix = format!("{indent}- {} ", row.number);
+    let first_prefix = match row.number {
+        TaskName::Number(number) => format!("{indent}- {number} "),
+        TaskName::Local(handle) => format!("{indent}- {handle} "),
+    };
     let continuation_prefix = " ".repeat(first_prefix.len());
     append_wrapped(
         output,
@@ -467,12 +470,10 @@ fn append_direct_details(
             "after",
             row.after
                 .iter()
-                .map(|link| {
-                    if link.done {
-                        format!("T{} (done)", link.task)
-                    } else {
-                        format!("T{}", link.task)
-                    }
+                .map(|link| match (link.done, link.pending) {
+                    (true, _) => format!("{} (done)", link.name),
+                    (_, true) => format!("{} (pending)", link.name),
+                    _ => link.name.to_string(),
                 })
                 .collect::<Vec<_>>(),
         ),

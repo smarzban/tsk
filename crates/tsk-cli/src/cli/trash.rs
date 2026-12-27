@@ -37,6 +37,9 @@ pub fn run_restore(
     let (target, display) = match target {
         TaskAddress::Number(number) => (TrashTarget::Number(number), format!("T{number}")),
         TaskAddress::Id(id) => (TrashTarget::Id(id), id.to_string()),
+        TaskAddress::Handle(handle) => {
+            return Err(TrashCliError::NotInTrash(format!("{handle} is not in trash")))
+        }
     };
     match store.restore_from_trash(target) {
         Ok(restored) => {

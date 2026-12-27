@@ -6,6 +6,8 @@
 use std::collections::BTreeSet;
 use std::fmt;
 
+use serde::ser::SerializeMap;
+use serde::{Serialize, Serializer};
 use uuid::Uuid;
 
 const PREFIX: &str = "L-";
@@ -73,6 +75,31 @@ impl TaskName {
             Self::Number(number) => Some(number),
             Self::Local(_) => None,
         }
+    }
+}
+
+impl From<u64> for TaskName {
+    fn from(number: u64) -> Self {
+        Self::Number(number)
+    }
+}
+
+impl PartialEq<u64> for TaskName {
+    fn eq(&self, number: &u64) -> bool {
+        self.number() == Some(*number)
+    }
+}
+
+/// `number`, and `handle` beside it while that is `null`: whoever reads numbers finds nothing else
+/// in their place. Made to be flattened into what is said of the task.
+impl Serialize for TaskName {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(None)?;
+        map.serialize_entry("number", &self.number())?;
+        if let Self::Local(handle) = self {
+            map.serialize_entry("handle", &handle.to_string())?;
+        }
+        map.end()
     }
 }
 

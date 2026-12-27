@@ -209,6 +209,7 @@ impl Maker<'_> {
             machine: on,
             due,
             after,
+            after_ids,
             steps,
             step_ids,
             ready,
@@ -271,7 +272,8 @@ impl Maker<'_> {
             let why = "another task was added meanwhile; look again";
             return Err(refused("task-changed", why));
         }
-        shape_new_task(state, id, after, &steps, status).map_err(why_not)?;
+        let after = (after.clone(), after_ids.clone());
+        shape_new_task(state, id, &after, &steps, status).map_err(why_not)?;
         let added: Vec<Uuid> = found(state, id)?.steps.iter().map(|step| step.id).collect();
         for (step, known_as) in added.into_iter().zip(step_ids) {
             identify_step(state, id, step, *known_as)?;
@@ -292,6 +294,7 @@ impl Maker<'_> {
             machine: on,
             due,
             after,
+            after_ids,
             on: waits_on,
         } = edit;
         let id = self.to_change(state, *task)?;
@@ -345,8 +348,10 @@ impl Maker<'_> {
             let on = word.as_deref().map(|word| machine(state, word));
             changed |= state.set_task_env(id, on.transpose()?).map_err(why_not)?;
         }
-        if let Some(after) = after {
-            changed |= state.set_after(id, after).map_err(why_not)?;
+        if after.is_some() || after_ids.is_some() {
+            let numbers = after.as_ref().unwrap_or(&now.after);
+            let set = state.set_after_named(&[id], numbers, after_ids.as_deref());
+            changed |= set.map_err(why_not)?;
         }
         if let Some(waits_on) = waits_on {
             let record = now.block.as_ref().map(|record| record.kind);
@@ -801,9 +806,11 @@ fn why_not(error: DomainError) -> RpcError {
         DomainError::EmptyReply => "empty-reply",
         DomainError::NotInReview(_) => "not-in-review",
         DomainError::UnknownCheck(_) => "unknown-check",
-        DomainError::AfterSelf(_) | DomainError::AfterUnknown(_) | DomainError::AfterDone(_) => {
-            "invalid-after"
-        }
+        DomainError::AfterSelf(_)
+        | DomainError::AfterUnknown(_)
+        | DomainError::AfterDone(_)
+        | DomainError::AfterIdUnknown(_)
+        | DomainError::AfterIdDone(_) => "invalid-after",
         DomainError::AfterLoop { .. } | DomainError::AfterIdLoop { .. } => "after-loop",
         DomainError::ProjectTitleTaken { .. } => "title-taken",
         DomainError::ProjectTitleInvalid(_) => "invalid-title",

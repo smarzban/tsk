@@ -13,7 +13,7 @@ use crate::cli::context::InvocationContext;
 use crate::cli::home::{HomeSession, Waited};
 use crate::cli::list::{self, ListError, ListInput};
 use crate::cli::{args, common};
-use crate::domain::{DomainState, HumanStatus, Task, TaskScope};
+use crate::domain::{DomainState, HumanStatus, Task, TaskName, TaskScope};
 use crate::scope::parse_remote_project_key;
 use crate::store::{StoreSignature, TaskStore};
 
@@ -170,7 +170,7 @@ impl ChangeKind {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Change {
     pub kind: ChangeKind,
-    pub number: u64,
+    pub number: TaskName,
     pub status: HumanStatus,
     pub title: String,
     /// The full row; output flags shape it when printed.
@@ -433,7 +433,7 @@ fn diff(
         let current = domain
             .tasks()
             .iter()
-            .find(|task| task.id == *id && task.number.is_some())
+            .find(|task| task.id == *id && task.name().is_some())
             .map(|task| {
                 seen(
                     task,

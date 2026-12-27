@@ -786,7 +786,7 @@ fn a_way_that_is_not_safe_is_not_taken() {
             false,
             &laptop.0,
             || typed,
-            |there| open_with(there, |_, _, _| Err(error)),
+            |there| open_with(there, |_, _| Err(error)),
         );
         assert_eq!(code_of(refused), code);
         assert!(!laptop.0.join(HOME_FILE).exists());

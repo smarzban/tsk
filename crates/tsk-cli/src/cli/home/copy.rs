@@ -38,6 +38,7 @@ impl HomeBoard {
     pub(in crate::cli) fn of(view: BoardView) -> Self {
         let BoardView {
             version,
+            revision: _,
             generation,
             you,
             signs,
@@ -126,6 +127,8 @@ fn task(view: TaskView) -> Task {
     Task {
         id,
         number,
+        // Of the device's own making, once it has all the tasks.
+        handle: None,
         // Which one of the catalog it is matters only where it was seeded.
         notice: notice.map(|number| Notice {
             catalog_id: String::new(),

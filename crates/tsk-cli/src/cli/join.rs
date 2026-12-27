@@ -11,12 +11,17 @@ use crate::devices::{read_home, with_join_lock, write_home, HomeCredentials, Ssh
 use crate::domain::EnvId;
 use crate::store::TaskStore;
 use crate::transport::{
-    check_destination, check_remote_tsk, dial, open_command, prove, ssh_home_command, AuthError,
-    Claim, DialError, Home, LinkUrl, PairingCode, Said, Streams, Tls, Welcome, AUTH_TIMEOUT,
+    check_destination, check_remote_tsk, open_command, prove, reach, ssh_home_command, AuthError,
+    Claim, DialError, Home, LinkUrl, PairingCode, Reached, Said, Streams, Tls, Welcome,
+    AUTH_TIMEOUT,
 };
 
-/// How long a Home has to answer at its address.
-const DIAL_TIMEOUT: Duration = Duration::from_secs(15);
+/// How long it may take to get to the addresses of a Home, all of them together. Short, so that a
+/// machine that is offline finds out soon. Nothing was said there by then.
+pub(super) const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// How long a Home has to answer once someone got there.
+const UPGRADE_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// How long it has over ssh, which has to log in first.
 const SSH_TIMEOUT: Duration = Duration::from_secs(30);
@@ -306,19 +311,29 @@ fn remember(credentials: &mut HomeCredentials, route: &Route) {
 }
 
 pub(super) fn open(route: &Route) -> Result<Opened, HomeError> {
-    open_with(route, dial)
+    open_with(route, |url, tls| {
+        upgrade(reach(url, CONNECT_TIMEOUT), tls)
+    })
+}
+
+/// What becomes of a connection to an address of a Home.
+pub(super) fn upgrade(
+    reached: Result<Reached, DialError>,
+    tls: &Tls,
+) -> Result<Streams, DialError> {
+    reached?.upgrade(tls, UPGRADE_TIMEOUT)
 }
 
 /// [`open`], by `dial` when it is an address.
 pub(super) fn open_with(
     route: &Route,
-    dial: impl FnOnce(&LinkUrl, &Tls, Duration) -> Result<Streams, DialError>,
+    dial: impl FnOnce(&LinkUrl, &Tls) -> Result<Streams, DialError>,
 ) -> Result<Opened, HomeError> {
     let unreachable = |reason: String| HomeError::refused("unreachable", reason);
     match route {
         Route::Https(url) => {
             let tls = Tls::new().map_err(|error| undialled(&error))?;
-            let streams = dial(url, &tls, DIAL_TIMEOUT).map_err(|error| undialled(&error))?;
+            let streams = dial(url, &tls).map_err(|error| undialled(&error))?;
             Ok(Opened {
                 streams,
                 said: None,

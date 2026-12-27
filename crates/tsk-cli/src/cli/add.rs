@@ -7,11 +7,11 @@ use uuid::Uuid;
 use crate::agents::AgentProfiles;
 use crate::cli::common;
 use crate::cli::context::InvocationContext;
-use crate::cli::parser::FlagAdd;
+use crate::cli::parser::{FlagAdd, TaskAddress};
 use crate::dispatch::exec::BaseChecks;
 use crate::domain::{
     normalize_thread, thread_refusal_message, Assignee, DomainState, HumanStatus, ProvenanceOrigin,
-    TaskScope,
+    TaskName, TaskScope,
 };
 
 /// A flag-add failure after parsing and before presenting an output.
@@ -77,7 +77,8 @@ struct Created {
     #[serde(rename = "ref", skip_serializing_if = "Option::is_none")]
     plan_ref: Option<String>,
     id: Uuid,
-    number: u64,
+    #[serde(flatten)]
+    number: TaskName,
     title: String,
 }
 
@@ -88,7 +89,8 @@ struct Existing {
     #[serde(rename = "ref", skip_serializing_if = "Option::is_none")]
     plan_ref: Option<String>,
     id: Uuid,
-    number: u64,
+    #[serde(flatten)]
+    number: TaskName,
     title: String,
 }
 
@@ -130,7 +132,7 @@ struct PlanItem {
 /// One `after` entry of a plan item.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum AfterRef {
-    Number(u64),
+    Task(TaskAddress),
     Ref(String),
 }
 
@@ -153,7 +155,7 @@ struct ResolvedPlanItem {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AddedShape {
     pub status: HumanStatus,
-    pub after: Vec<u64>,
+    pub after: Vec<TaskName>,
     /// The environment it runs on, by name; `None` is this machine.
     pub env: Option<String>,
     /// Each step as `(short_id, text, done)`.
@@ -164,7 +166,7 @@ impl AddedShape {
     fn of(domain: &DomainState, task: &crate::domain::Task) -> Self {
         Self {
             status: task.status,
-            after: task.after.clone(),
+            after: common::after_names(domain, task),
             env: common::env_name(domain, task),
             steps: crate::cli::steps::step_lines(&task.steps)
                 .into_iter()
@@ -179,7 +181,7 @@ impl AddedShape {
 pub enum FlagAddResult {
     Created {
         id: Uuid,
-        number: u64,
+        number: TaskName,
         title: String,
         project: Option<String>,
         project_title: Option<String>,
@@ -188,7 +190,7 @@ pub enum FlagAddResult {
     },
     Existing {
         id: Uuid,
-        number: u64,
+        number: TaskName,
         title: String,
         project: Option<String>,
         project_title: Option<String>,
@@ -307,8 +309,8 @@ pub fn run(input: FlagAdd, context: &InvocationContext) -> Result<FlagAddResult,
                 Ok(FlagAddResult::Existing {
                     id: task.id,
                     number: task
-                        .number
-                        .expect("loaded tasks receive a number before CLI presentation"),
+                        .name()
+                        .expect("loaded tasks receive a name before CLI presentation"),
                     title: task.title.clone(),
                     project: scope_project(&task.scope),
                     project_title: scope_title(domain, &task.scope),
@@ -316,9 +318,10 @@ pub fn run(input: FlagAdd, context: &InvocationContext) -> Result<FlagAddResult,
                     shape: AddedShape::of(domain, task),
                 })
             } else {
-                if let Err(error) = domain.check_new_after(&after) {
-                    return Ok((Err(AddError::InvalidAfter(error.to_string())), false));
-                }
+                let after = match new_after(domain, &after) {
+                    Ok(after) => after,
+                    Err(error) => return Ok((Err(AddError::InvalidAfter(error)), false)),
+                };
                 let project = scope_project(&scope);
                 let project_title = scope_title(domain, &scope);
                 let id = match domain.create_configured(
@@ -347,8 +350,8 @@ pub fn run(input: FlagAdd, context: &InvocationContext) -> Result<FlagAddResult,
                 }
                 let task = domain.get(id).expect("the new task exists");
                 let number = task
-                    .number
-                    .expect("new tasks receive a number while the store lock is held");
+                    .name()
+                    .expect("new tasks receive a name while the store lock is held");
                 Ok(FlagAddResult::Created {
                     id,
                     number,
@@ -466,7 +469,7 @@ pub fn run_plan(
                 .iter()
                 .filter_map(|failure| failure.plan_ref.clone())
                 .collect();
-            let mut numbers: Vec<(String, u64)> = Vec::new();
+            let mut made: Vec<(String, Uuid)> = Vec::new();
             let mut created = Vec::with_capacity(resolved.len());
             let mut existing = Vec::new();
             let mut pending = resolved;
@@ -479,7 +482,7 @@ pub fn run_plan(
                         .iter()
                         .filter_map(|after| match after {
                             AfterRef::Ref(name) => Some(name),
-                            AfterRef::Number(_) => None,
+                            AfterRef::Task(_) => None,
                         })
                         .collect();
                     let refused = refs.iter().find_map(|name| {
@@ -503,34 +506,34 @@ pub fn run_plan(
                     }
                     if !refs
                         .iter()
-                        .all(|name| numbers.iter().any(|(known, _)| known == *name))
+                        .all(|name| made.iter().any(|(known, _)| known == *name))
                     {
                         waiting.push(item);
                         continue;
                     }
                     progressed = true;
-                    let after: Vec<u64> = item
+                    let after: Vec<TaskAddress> = item
                         .after
                         .iter()
                         .map(|after| match after {
-                            AfterRef::Number(number) => *number,
-                            AfterRef::Ref(name) => numbers
+                            AfterRef::Task(address) => *address,
+                            AfterRef::Ref(name) => made
                                 .iter()
                                 .find(|(known, _)| known == name)
-                                .map(|(_, number)| *number)
+                                .map(|(_, id)| TaskAddress::Id(*id))
                                 .expect("every ref resolved above"),
                         })
                         .collect();
                     match create_plan_item(domain, item, &after, &bases) {
                         Ok(PlanOutcome::Created(entry)) => {
                             if let Some(plan_ref) = &entry.plan_ref {
-                                numbers.push((plan_ref.clone(), entry.number));
+                                made.push((plan_ref.clone(), entry.id));
                             }
                             created.push(entry);
                         }
                         Ok(PlanOutcome::Existing(entry)) => {
                             if let Some(plan_ref) = &entry.plan_ref {
-                                numbers.push((plan_ref.clone(), entry.number));
+                                made.push((plan_ref.clone(), entry.id));
                             }
                             existing.push(entry);
                         }
@@ -580,7 +583,7 @@ enum PlanOutcome {
 fn create_plan_item(
     domain: &mut DomainState,
     item: ResolvedPlanItem,
-    after: &[u64],
+    after: &[TaskAddress],
     bases: &BaseChecks,
 ) -> Result<PlanOutcome, Failed> {
     if let TaskScope::Project { path } = &item.scope {
@@ -612,15 +615,16 @@ fn create_plan_item(
             plan_ref: item.plan_ref,
             id: task.id,
             number: task
-                .number
-                .expect("loaded tasks receive a number before CLI presentation"),
+                .name()
+                .expect("loaded tasks receive a name before CLI presentation"),
             title: item.title,
         }));
     }
     // A matched task keeps its links, so only a new task checks its prerequisites, as in `run`.
-    if let Err(error) = domain.check_new_after(after) {
-        return Err(fail_ref_item(&item, "invalid-after", error.to_string()));
-    }
+    let after = match new_after(domain, after) {
+        Ok(after) => after,
+        Err(error) => return Err(fail_ref_item(&item, "invalid-after", error)),
+    };
     let id = domain
         .create_configured(
             &item.title,
@@ -636,12 +640,12 @@ fn create_plan_item(
         .set_due_on_create(id, item.due)
         .expect("plan item due dates are validated before domain creation");
     domain.assign_numbers_for_persistence();
-    shape_new_task(domain, id, after, &item.steps, item.status)
+    shape_new_task(domain, id, &after, &item.steps, item.status)
         .expect("plan item after links, steps and status are validated before domain creation");
     let number = domain
         .get(id)
-        .and_then(|task| task.number)
-        .expect("new tasks receive a number while the store lock is held");
+        .and_then(|task| task.name())
+        .expect("new tasks receive a name while the store lock is held");
     Ok(PlanOutcome::Created(Created {
         i: item.i,
         plan_ref: item.plan_ref,
@@ -661,16 +665,31 @@ fn fail_ref_item(item: &ResolvedPlanItem, code: &'static str, error: impl Into<S
     }
 }
 
-/// Give a task created in this same mutation its prerequisites, its steps in order, and a
-/// `ready` status.
+/// What a new task runs after, by number and by id. The error is the refusal message.
+fn new_after(
+    domain: &DomainState,
+    after: &[TaskAddress],
+) -> Result<(Vec<u64>, Vec<Uuid>), String> {
+    let (numbers, ids) = common::find_after(domain, after)?;
+    let checked = domain.check_new_after(&numbers);
+    let checked = checked.and_then(|()| domain.check_after_ids(None, &ids));
+    checked.map_err(|error| error.to_string())?;
+    Ok((numbers, ids))
+}
+
+/// Give a task created in this same mutation its prerequisites, by number and by id, its steps in
+/// order, and a `ready` status.
 pub(super) fn shape_new_task(
     domain: &mut DomainState,
     id: Uuid,
-    after: &[u64],
+    (numbers, ids): &(Vec<u64>, Vec<Uuid>),
     steps: &[String],
     status: HumanStatus,
 ) -> Result<(), crate::domain::DomainError> {
-    domain.set_after_on_create(id, after)?;
+    domain.set_after_on_create(id, numbers)?;
+    if !ids.is_empty() {
+        domain.set_after_ids_on_create(id, ids)?;
+    }
     for step in steps {
         domain.add_step(id, step)?;
     }
@@ -997,13 +1016,13 @@ fn parse_plan_fields(i: usize, value: &Value) -> Result<PlanItem, Failed> {
                     Value::Number(number) => number
                         .as_u64()
                         .filter(|number| *number > 0)
-                        .map(AfterRef::Number),
+                        .map(|number| AfterRef::Task(TaskAddress::Number(number))),
                     Value::String(text) => match text.strip_prefix('@') {
                         Some(name) if valid_ref(name) => Some(AfterRef::Ref(name.to_string())),
                         Some(_) => None,
-                        None => crate::cli::parser::parse_after_number(text)
+                        None => crate::cli::parser::parse_after(text)
                             .ok()
-                            .map(AfterRef::Number),
+                            .map(AfterRef::Task),
                     },
                     _ => None,
                 };
