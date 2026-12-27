@@ -339,6 +339,29 @@ fn a_way_that_is_not_safe_is_not_taken() {
     }
 }
 
+/// The real dial: what answers has no certificate for the name.
+#[test]
+fn a_server_without_a_certificate_hears_no_claim() {
+    let laptop = Dir::new();
+    let listener = std::net::TcpListener::bind("localhost:0").expect("bind");
+    let port = listener.local_addr().expect("address").port();
+    let heard = thread::spawn(move || {
+        let (mut socket, _) = listener.accept().expect("caller");
+        let mut heard = vec![0; 4096];
+        let read = std::io::Read::read(&mut socket, &mut heard).expect("hello");
+        let _ = std::io::Write::write_all(&mut socket, b"HTTP/1.1 101 Switching Protocols\r\n\r\n");
+        heard.truncate(read);
+        heard
+    });
+    let code = PairingCode::random().map_err(HomeError::crypto);
+    let there = route(&format!("https://localhost:{port}"));
+    let refused = join(&there, false, &laptop.0, || code, join::open);
+    assert_eq!(code_of(refused), "not-secure");
+    let heard = heard.join().expect("server");
+    assert_eq!(heard[0], 0x16, "a TLS handshake, not a request");
+    assert!(!String::from_utf8_lossy(&heard).contains("tsk_auth"));
+}
+
 #[test]
 fn join_takes_a_safe_address_and_never_a_code() {
     let parse = |line: &str| join::parse(&words(line));

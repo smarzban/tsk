@@ -256,7 +256,7 @@ fn remember(credentials: &mut HomeCredentials, route: &Route) {
     }
 }
 
-fn open(route: &Route) -> Result<Opened, HomeError> {
+pub(super) fn open(route: &Route) -> Result<Opened, HomeError> {
     let unreachable = |reason: String| HomeError::refused("unreachable", reason);
     match route {
         Route::Https(url) => {
