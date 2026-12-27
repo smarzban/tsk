@@ -3542,7 +3542,6 @@ mod tests {
             project: ProjectFilter::Named("/r/a".into()),
             thread: ThreadFilter::Named("ship".into()),
             assignee: AssigneeFilter::All,
-            ..DeskFilter::default()
         };
         assert_eq!(filter.label(&ProjectNames::untitled()), "a #ship");
         let view = desk_view(&shared_tasks(&tasks), &filter);
@@ -3555,7 +3554,6 @@ mod tests {
             project: ProjectFilter::Desk,
             thread: ThreadFilter::All,
             assignee: AssigneeFilter::All,
-            ..DeskFilter::default()
         };
         assert_eq!(
             all_listed_ids(&desk_view(&shared_tasks(&tasks), &desk_only)),

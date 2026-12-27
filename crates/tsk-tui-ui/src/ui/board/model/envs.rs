@@ -272,7 +272,7 @@ impl BoardModel {
         let stale = match &self.viewed {
             EnvFilter::All => false,
             EnvFilter::Local => known.is_empty(),
-            EnvFilter::Env(env) => !known.iter().any(|known| *known == env),
+            EnvFilter::Env(env) => !known.contains(&env),
         };
         if stale {
             self.view_machine(EnvFilter::All);

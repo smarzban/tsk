@@ -365,3 +365,51 @@ fn a_machine_with_a_board_of_its_own_does_not_join() {
     assert!(!Path::new(&homes.0.state("laptop").join("home.json")).exists());
     assert_eq!(homes.0.load("laptop").tasks().len(), 1);
 }
+
+/// The board itself, as a person has it: the real binary in a terminal of the laptop.
+#[test]
+fn the_board_in_a_terminal_of_a_joined_machine_is_the_one_of_home() {
+    use crate::pty::{scratch_root, Session};
+    let joined = Joined::new("editor");
+    let there = joined.homes.0 .0.join("laptop");
+    let (home, state) = (there.join("home"), there.join("state"));
+    let path = format!("{}:/usr/bin:/bin", joined.homes.0 .0.join("bin").display());
+    let envs = [
+        ("HOME", home.as_os_str()),
+        ("TSK_STATE_DIR", state.as_os_str()),
+        ("PATH", path.as_ref()),
+    ];
+    let mut board = Session::spawn(
+        scratch_root("joined"),
+        Path::new(&joined.worktree),
+        &[],
+        &envs,
+        30,
+        100,
+    );
+    board.output_until("first");
+    // Made at Home by another process, and here without a key.
+    joined
+        .homes
+        .0
+        .ok(&["add", "-t", "straight from home", "-p", &joined.atlas]);
+    board.output_until("straight from home");
+
+    // One more, from here.
+    board.send(b"+");
+    board.output_until("add to");
+    board.send(b"typed on the laptop\r");
+    let made = |home: &DomainState| {
+        let task = home.tasks().iter();
+        let task = task
+            .clone()
+            .find(|task| task.title == "typed on the laptop");
+        task.map(|task| (task.scope.clone(), task.env.clone()))
+    };
+    crate::machines::eventually("saved at Home", || made(&joined.home()).is_some());
+    let atlas = Some((project(&joined.atlas), None));
+    assert_eq!(made(&joined.home()), atlas, "in the project of the clone");
+    board.send(b"\x11");
+    assert!(board.wait_exit(WAIT).success());
+    joined.no_store_here();
+}
