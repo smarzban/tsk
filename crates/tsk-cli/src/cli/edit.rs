@@ -311,10 +311,10 @@ fn apply(
     let changed_due = next_due != found.due;
     let after = after.filter(|after| {
         after.numbers != found.after
-            || match &after.ids {
-                Some(ids) => *ids != found.after_ids,
-                None => after.numbers.is_empty() && !found.after_ids.is_empty(),
-            }
+            || after
+                .ids
+                .as_ref()
+                .is_some_and(|ids| *ids != found.after_ids)
     });
     if let Some(after) = &after {
         let checked = state.check_after(found.id, &after.numbers);
@@ -428,8 +428,8 @@ fn apply(
     }
 }
 
-/// What `--after` names. Without a handle among it nothing is said of the prerequisites that have
-/// no number: whoever gives numbers may not know of them.
+/// What `--after` names. With numbers alone nothing is said of the prerequisites that have none:
+/// whoever gives numbers may not know of them. Nothing at all takes every one away.
 struct Prerequisites {
     numbers: Vec<u64>,
     ids: Option<Vec<Uuid>>,
@@ -440,7 +440,7 @@ impl Prerequisites {
         let (numbers, ids) = common::find_after(state, after).map_err(EditError::InvalidAfter)?;
         Ok(Self {
             numbers,
-            ids: (!ids.is_empty()).then_some(ids),
+            ids: (after.is_empty() || !ids.is_empty()).then_some(ids),
         })
     }
 }

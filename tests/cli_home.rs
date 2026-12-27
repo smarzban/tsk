@@ -901,6 +901,10 @@ fn work_without_home_gets_there_and_keeps_its_names() {
     let second = joined.add_offline(&["-t", "plant", "--after", &first]);
     assert!(first.starts_with("L-") && first.len() >= 6, "{first}");
     assert_ne!(first, second);
+    joined.ok(&["edit", &second, "--clear-after"]);
+    let shown = joined.json(&["list", &second]);
+    assert_eq!(shown[0]["after"], serde_json::json!([]), "{shown}");
+    joined.ok(&["edit", &second, "--after", &first]);
     // Said by name, everywhere that a number is taken.
     joined.ok(&["edit", &first, "-n", "deep", "--thread", "garden"]);
     joined.ok(&["status", &first, "started"]);
