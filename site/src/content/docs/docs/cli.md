@@ -1405,6 +1405,12 @@ A refusal prints `tsk <command>: <code>: <message>` on stderr, such as `tsk stat
 | `project link`, `project add` | [On this machine](#on-this-machine) |
 | `approve`, `serve`, `join`, `sync`, `runner` | Their own tables: [approve](#approve), [serve](#serve), [join](#join), [sync](#sync), [runner](#runner) |
 
+On Home, `project archive`, `project unarchive`, `trash`, `backup`, and `restore` refuse with a message only: `tsk <command>: <message>`, exit 1. A store that cannot be read or written exits 3 from `project`, `trash`, and `restore`. `dispatch` and `clean` print `store-error` as the code of an exit 3.
+
+Every command that reads tasks exits 3 when `tsk.json` is missing but its last copy is there. [Recover it](/docs/storage/#a-missing-tskjson) before retrying.
+
+After an uncertain `add`, check `tsk list --all --json`, and `--done` or `--archived` when a match could be there. With a task number, read the task directly.
+
 ### Codes about other machines
 
 These come from a dispatch, a start, or an edit of a task that runs [on another machine](/docs/dispatch/#on-another-machine):
@@ -1443,9 +1449,3 @@ Any command about tasks can end with one of these on a [paired device](/docs/env
 | `change-too-long`, `answer-too-long` | 1 | Too much at once. Change fewer tasks |
 | `revoked`, `board-restored`, `wrong-home`, `not-secure`, `redirected`, `protocol-mismatch` | 1 | As for [`tsk join`](#join) |
 | `no-answer` | 3 | Home did not answer, so the change may be saved. Read the task before you retry |
-
-`project archive`, `project unarchive`, `trash`, `backup`, and `restore` refuse with a message only: `tsk <command>: <message>`, exit 1. A store that cannot be read or written exits 3 from `project`, `trash`, and `restore`. `dispatch` and `clean` print `store-error` as the code of an exit 3.
-
-Every command that reads tasks exits 3 when `tsk.json` is missing but its last copy is there. [Recover it](/docs/storage/#a-missing-tskjson) before retrying.
-
-After an uncertain `add`, check `tsk list --all --json`, and `--done` or `--archived` when a match could be there. With a task number, read the task directly.
