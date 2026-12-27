@@ -765,14 +765,18 @@ fn a_project_is_where_a_person_on_the_runner_said_and_nowhere_else() {
     std::os::unix::fs::symlink(&rig.repo, other.join("link")).expect("link");
     place(other.join("link"));
     assert_eq!(ask(APP), "not-allowed", "a link out of them");
-    let inside = other.join("inside");
-    std::fs::create_dir(&inside).expect("directory");
-    let apart = format!("--separate-git-dir={}", rig.root.join("apart").display());
-    git_ok(&inside, &["init", "-q", &apart]);
-    let checkout = ["config", "core.worktree", inside.to_str().expect("utf-8")];
-    git_ok(&inside, &checkout);
-    place(inside);
+    let split = |checkout: PathBuf, git: PathBuf| {
+        std::fs::create_dir(&checkout).expect("directory");
+        let apart = format!("--separate-git-dir={}", git.display());
+        git_ok(&checkout, &["init", "-q", &apart]);
+        let names = ["config", "core.worktree", checkout.to_str().expect("utf-8")];
+        git_ok(&checkout, &names);
+        place(checkout);
+    };
+    split(other.join("inside"), rig.root.join("apart"));
     assert_eq!(ask(APP), "not-allowed", "its Git directory is outside");
+    split(rig.root.join("outside"), other.join("git"));
+    assert_eq!(ask(APP), "not-allowed", "only its Git directory is inside");
     std::fs::create_dir(rig.repo.join("below")).expect("directory");
     rig.settings("enabled = true\nconfirm = false", &rig.root);
     place(rig.repo.join("below"));
