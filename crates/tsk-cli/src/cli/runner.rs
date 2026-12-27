@@ -2,7 +2,7 @@
 //! is said here and nowhere else: whose signature it goes by, where each project is, and whether it
 //! runs at all.
 
-use std::io::{BufRead, Read};
+use std::io::{BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -21,9 +21,9 @@ use crate::cli::join::{enter_as, home_of, read_code, Opened, Route};
 use crate::cli::serve::{stop, HomeError};
 use crate::device::Secret;
 use crate::devices::HomeCredentials;
-use crate::dispatch::exec::{is_under, Confirm, ExecServer, ServedMachine, METHODS};
-use crate::dispatch::{spawn_agent_naming, HostKind, SystemDispatchHost};
-use crate::domain::{AgentHost, ApprovedAction, DomainState, LaunchManifest, TaskScope};
+use crate::dispatch::exec::{is_under, Confirm, ExecServer, RunnerLinks, ServedMachine, METHODS};
+use crate::dispatch::{approved_brief, spawn_agent_naming, HostKind, SystemDispatchHost};
+use crate::domain::{AgentHost, ApprovedAction, DomainState, LaunchManifest, MergeWay, TaskScope};
 use crate::repository::repository_root;
 use crate::runner::{read_runner, while_running, write_runner, RunnerCredentials, Trust};
 use crate::signing::OwnerPublicKey;
@@ -338,12 +338,8 @@ pub fn status(state_dir: &Path) -> Result<Standing, HomeError> {
     let config = ConfigDocument::read(state_dir);
     let settings = config.runner_settings().map_err(HomeError::store)?;
     let serve = config.serve_settings().map_err(HomeError::store)?;
-    let is_of_this = |home: &HomeCredentials| {
-        let runner = runner.as_ref();
-        runner.is_some_and(|runner| {
-            (&runner.home_id, runner.device_id) == (&home.home_id, home.device_id)
-        })
-    };
+    let is_of_this =
+        |home: &HomeCredentials| runner.as_ref().is_some_and(|runner| runner.is_of(home));
     Ok(Standing {
         enrolled: home.as_ref().is_some_and(is_of_this),
         home,
@@ -362,8 +358,7 @@ pub fn start(
 ) -> Result<(), HomeError> {
     let config = ConfigDocument::read(state_dir);
     let settings = config.runner_settings().map_err(HomeError::store)?;
-    home(state_dir)?;
-    credentials(state_dir)?;
+    credentials(state_dir, &home(state_dir)?)?;
     if !settings.enabled {
         return Err(HomeError::refused(
             "runner-off",
@@ -391,9 +386,11 @@ pub fn start(
     })?
 }
 
-fn credentials(state_dir: &Path) -> Result<RunnerCredentials, HomeError> {
+/// What this machine is a runner by, as the device that `home` says it is. One that it was before it
+/// joined another board is none any more.
+fn credentials(state_dir: &Path, home: &HomeCredentials) -> Result<RunnerCredentials, HomeError> {
     let runner = read_runner(state_dir).map_err(HomeError::store)?;
-    runner.ok_or_else(|| {
+    runner.filter(|runner| runner.is_of(home)).ok_or_else(|| {
         HomeError::refused(
             "not-enrolled",
             "this machine runs no agents for the board yet; tsk runner enroll takes the code that tsk serve pair --runner shows on Home",
@@ -430,11 +427,13 @@ fn say_wrong(line: &str) {
 
 /// Keep a link to Home up. It is this machine that connects: Home has no way here.
 fn run(state_dir: &Path, hosts: &[AgentHost], person: &Arc<Person>) -> Result<(), HomeError> {
+    let links = RunnerLinks::default();
     let mut wait = AGAIN;
     let mut told = None;
     while !stop::asked() {
         let began = Instant::now();
-        let ended = run_once(state_dir, hosts, person);
+        let ended = run_once(state_dir, hosts, person, &links);
+        links.ended();
         let Err(error) = ended else {
             // It was there, so it may be back at once.
             (wait, told) = (AGAIN, None);
@@ -466,19 +465,25 @@ struct Served(ExecServer<SystemDispatchHost>);
 
 impl Handler for Served {
     fn request(&self, home: &Peer, method: &str, params: Value) -> Result<Value, RpcError> {
-        let answer = self.0.request(home.machine_id(), method, params);
+        let answer = self.0.request(home, method, params);
         answer.unwrap_or_else(|| Err(RpcError::unknown_method(method)))
     }
 
     fn notification(&self, home: &Peer, method: &str, params: Value) {
-        let _ = self.0.request(home.machine_id(), method, params);
+        let _ = self.0.request(home, method, params);
     }
 }
 
 /// Connect, and work for Home until that ends.
-fn run_once(state_dir: &Path, hosts: &[AgentHost], person: &Arc<Person>) -> Result<(), HomeError> {
+fn run_once(
+    state_dir: &Path,
+    hosts: &[AgentHost],
+    person: &Arc<Person>,
+    links: &RunnerLinks,
+) -> Result<(), HomeError> {
     // Read each time: this machine may have been paired anew meanwhile.
-    let (home, runner) = (home(state_dir)?, credentials(state_dir)?);
+    let home = home(state_dir)?;
+    let runner = credentials(state_dir, &home)?;
     let claim = Claim::Runner {
         id: runner.device_id,
         home: Home {
@@ -496,7 +501,7 @@ fn run_once(state_dir: &Path, hosts: &[AgentHost], person: &Arc<Person>) -> Resu
             "that Home gave this connection no number",
         )
     })?;
-    let server = Served(server(state_dir, hosts, link, person));
+    let server = Served(server(state_dir, hosts, (link, links), person));
     let hello = Hello::new(home.machine(), &METHODS);
     let link = connect(streams, &hello, Some(&there.id), server, HELLO_TIMEOUT);
     let link = link.map_err(|error| not_connected(&error))?;
@@ -518,13 +523,14 @@ fn run_once(state_dir: &Path, hosts: &[AgentHost], person: &Arc<Person>) -> Resu
 fn server(
     state_dir: &Path,
     hosts: &[AgentHost],
-    link: u64,
+    (link, links): (u64, &RunnerLinks),
     person: &Arc<Person>,
 ) -> ExecServer<SystemDispatchHost> {
     let machine = ServedMachine {
         state_dir: state_dir.to_path_buf(),
         hosts: hosts.to_vec(),
         link,
+        links: links.clone(),
         confirm: confirm(person),
     };
     let state_dir = state_dir.to_path_buf();
@@ -538,6 +544,8 @@ fn server(
 /// Whoever sits at this terminal, when it is one.
 struct Person {
     lines: Option<Mutex<Receiver<String>>>,
+    /// Where they read what they are asked.
+    shown: Mutex<Box<dyn Write + Send>>,
 }
 
 impl Person {
@@ -557,19 +565,39 @@ impl Person {
                 });
             Mutex::new(lines)
         });
-        Self { lines }
+        Self {
+            lines,
+            shown: Mutex::new(Box::new(std::io::stderr())),
+        }
     }
 
-    /// Ask, and wait for an answer until `until`. Only a yes to this very question is one.
-    fn agrees(&self, question: &str, until: Instant) -> Result<(), String> {
+    fn show(&self, text: &str) {
+        let mut shown = self.shown.lock().unwrap_or_else(PoisonError::into_inner);
+        let _ = shown
+            .write_all(text.as_bytes())
+            .and_then(|()| shown.flush());
+    }
+
+    /// Ask, and wait for an answer until `until`, or until nobody on Home waits for it (`live`). Only
+    /// a yes to this very question is one.
+    fn agrees(
+        &self,
+        question: &str,
+        until: Instant,
+        live: &dyn Fn() -> bool,
+    ) -> Result<(), String> {
         let Some(lines) = &self.lines else {
             return Err("nobody sits at the machine to say yes; it asks before each launch".into());
         };
         let lines = lines.lock().unwrap_or_else(PoisonError::into_inner);
         // Typed before the question was there.
         while lines.try_recv().is_ok() {}
-        eprint!("\n{question}\n[y/N] ");
+        self.show(&format!("\n{question}\n[y/N] "));
         while Instant::now() < until && !stop::asked() {
+            if !live() {
+                self.show("\nthe connection ended; nothing is done\n");
+                return Err("the connection ended before anybody answered".into());
+            }
             match lines.recv_timeout(LOOK_EVERY) {
                 Ok(line) if ["y", "yes"].contains(&line.trim().to_lowercase().as_str()) => {
                     return Ok(())
@@ -579,14 +607,14 @@ impl Person {
                 Err(RecvTimeoutError::Disconnected) => break,
             }
         }
-        eprintln!("\nno answer");
+        self.show("\nno answer\n");
         Err("nobody at the machine answered in time".into())
     }
 }
 
 fn confirm(person: &Arc<Person>) -> Confirm {
     let person = Arc::clone(person);
-    Box::new(move |manifest, until| person.agrees(&question(manifest), until))
+    Box::new(move |manifest, until, live| person.agrees(&question(manifest), until, live))
 }
 
 /// All that is approved, as it is, so that whoever says yes has read it.
@@ -602,17 +630,19 @@ fn question(manifest: &LaunchManifest) -> String {
             format!("Send @{agent} of T{number} this message?\n{text}")
         }
         ApprovedAction::Clean { .. } => format!("Remove the worktree of T{number}?"),
-        ApprovedAction::MergePr { pr, head, .. } => {
-            format!("Merge pull request #{pr} of T{number} at {head}?")
+        ApprovedAction::MergePr { pr, head, way, .. } => {
+            let how = match way {
+                MergeWay::Merge => "with a merge commit",
+                MergeWay::Squash => "squashed into one commit",
+                MergeWay::Rebase => "rebased",
+            };
+            format!("Merge pull request #{pr} of T{number} at {head}, {how}?")
         }
     }];
     lines.push(format!("Project: {}", manifest.project_id));
     if let Some(brief) = manifest.action.brief() {
-        lines.push(format!("Title: {}", brief.title));
-        lines.extend(brief.notes.iter().map(|notes| format!("Notes:\n{notes}")));
-        lines.extend(brief.steps.iter().map(|step| format!("- {}", step.text)));
-        let artifacts = brief.artifacts.iter();
-        lines.extend(artifacts.map(|artifact| format!("- {}", artifact.target)));
+        // Word for word what the agent reads.
+        lines.push(format!("\n{}\n", approved_brief(number, brief)));
     }
     let text = lines.join("\n");
     // Line by line: only the breaks between them are the text's own.
@@ -627,6 +657,9 @@ pub fn state_dir(asked: Option<PathBuf>) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::mpsc::Sender;
+
+    use serde_json::json;
     use uuid::Uuid;
 
     use super::*;
@@ -730,26 +763,181 @@ mod tests {
         assert!(deliver.contains("Go on"), "{deliver}");
     }
 
+    /// The very words, and all of them: what an artifact is called and what is done before too.
     #[test]
-    fn only_a_yes_after_the_question_is_one() {
-        let (typed, lines) = channel();
+    fn whoever_is_asked_reads_the_brief_that_the_agent_gets() {
+        let mut state = DomainState::new();
+        let scope = TaskScope::Project {
+            path: "/w/app".into(),
+        };
+        let origin = crate::domain::ProvenanceOrigin::Manual;
+        let id = state.create("Greet", Some("Say hello.".into()), scope, origin, None);
+        let id = id.expect("task");
+        state.assign_numbers_for_persistence();
+        state.add_step(id, "Look up the name").expect("step");
+        let mut brief = Brief::of(state.get(id).expect("task"));
+        brief.after = vec![7];
+        let artifact = json!({
+            "target": "https://example.com/plan", "label": "The plan", "by": "you", "at": [1, 0],
+        });
+        brief.artifacts = vec![serde_json::from_value(artifact).expect("artifact")];
+        for action in [
+            ApprovedAction::Launch {
+                base: Some("main".into()),
+                base_commit: Some("ab".repeat(20)),
+                brief: brief.clone(),
+            },
+            ApprovedAction::Relaunch {
+                dispatch: Uuid::nil(),
+                brief: brief.clone(),
+            },
+        ] {
+            let asked = question(&manifest(action));
+            let words = approved_brief(12, &brief);
+            assert!(asked.contains(words.trim()), "{asked}");
+            for part in [
+                "Greet",
+                "Say hello.",
+                "Look up the name",
+                "The plan",
+                "https://example.com/plan",
+                "T7",
+            ] {
+                assert!(asked.contains(part), "{part}: {asked}");
+            }
+        }
+        for (way, says) in [
+            (MergeWay::Merge, "with a merge commit"),
+            (MergeWay::Squash, "squashed into one commit"),
+            (MergeWay::Rebase, "rebased"),
+        ] {
+            let merge = question(&manifest(ApprovedAction::MergePr {
+                dispatch: Uuid::nil(),
+                pr: 42,
+                head: "c".repeat(40),
+                way,
+            }));
+            assert!(merge.contains(says), "{merge}");
+        }
+    }
+
+    /// Where a question is shown, told as it is.
+    struct Screen(Sender<String>);
+
+    impl Write for Screen {
+        fn write(&mut self, text: &[u8]) -> std::io::Result<usize> {
+            let shown = String::from_utf8_lossy(text).into_owned();
+            let _ = self.0.send(shown);
+            Ok(text.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    const WAIT: Duration = Duration::from_secs(20);
+
+    fn at_a_terminal() -> (Person, Sender<String>, Receiver<String>) {
+        let ((typed, lines), (screen, shown)) = (channel(), channel());
         let person = Person {
             lines: Some(Mutex::new(lines)),
+            shown: Mutex::new(Box::new(Screen(screen))),
         };
-        let soon = || Instant::now() + Duration::from_millis(30);
-        typed.send("y".into()).expect("typed too early");
-        assert!(person.agrees("?", soon()).is_err());
+        (person, typed, shown)
+    }
+
+    #[test]
+    fn only_a_yes_after_the_question_is_one() {
+        let (person, typed, shown) = at_a_terminal();
+        let until = || Instant::now() + WAIT;
         for (answer, agrees) in [("y", true), ("YES ", true), ("", false), ("yep", false)] {
-            let typed = typed.clone();
-            let later = thread::spawn(move || {
-                thread::sleep(Duration::from_millis(50));
-                typed.send(answer.to_string()).expect("typed");
+            // Typed too early: this one is about nothing.
+            let early = if agrees { "n" } else { "y" };
+            typed.send(early.into()).expect("typed");
+            thread::scope(|scope| {
+                let asked = scope.spawn(|| person.agrees("Really?", until(), &|| true));
+                let question = shown.recv_timeout(WAIT).expect("the question");
+                assert!(question.contains("Really?"), "{question}");
+                typed.send(answer.into()).expect("typed");
+                let agreed = asked.join().expect("asked");
+                assert_eq!(agreed.is_ok(), agrees, "{answer}: {agreed:?}");
             });
-            let until = Instant::now() + Duration::from_secs(20);
-            assert_eq!(person.agrees("?", until).is_ok(), agrees, "{answer}");
-            later.join().expect("typist");
         }
-        let nobody = Person { lines: None };
-        assert!(nobody.agrees("?", soon()).is_err());
+        let nobody = Person {
+            lines: None,
+            shown: Mutex::new(Box::new(std::io::sink())),
+        };
+        assert!(nobody.agrees("?", until(), &|| true).is_err());
+        let past = Instant::now();
+        assert!(person.agrees("?", past, &|| true).is_err(), "too late");
+    }
+
+    /// Home waits no longer, so an answer would be to nobody. One that comes after that is no answer to
+    /// the next question either.
+    #[test]
+    fn a_question_ends_with_the_connection() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let (person, typed, shown) = at_a_terminal();
+        let is_there = AtomicBool::new(true);
+        let live = || is_there.load(Ordering::SeqCst);
+        thread::scope(|scope| {
+            let asked = scope.spawn(|| person.agrees("Launch?", Instant::now() + WAIT, &live));
+            shown.recv_timeout(WAIT).expect("the question");
+            is_there.store(false, Ordering::SeqCst);
+            let why = asked.join().expect("asked").expect_err("nobody waits");
+            assert!(why.contains("connection ended"), "{why}");
+        });
+        let told = shown.recv_timeout(WAIT).expect("told");
+        assert!(told.contains("nothing is done"), "{told}");
+        typed.send("y".into()).expect("late");
+        thread::scope(|scope| {
+            let next = || person.agrees("Another?", Instant::now() + WAIT, &|| true);
+            let asked = scope.spawn(next);
+            shown.recv_timeout(WAIT).expect("the question");
+            typed.send("n".into()).expect("typed");
+            assert!(
+                asked.join().expect("asked").is_err(),
+                "the late yes is none"
+            );
+        });
+    }
+
+    /// It went over to another Home, and what it was a runner by is still there.
+    #[test]
+    fn a_machine_that_joined_another_board_is_no_runner_of_the_first() {
+        let dir = std::env::temp_dir().join(format!("tsk-rejoined-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("directory");
+        let home = HomeCredentials {
+            version: HomeCredentials::VERSION,
+            home_id: crate::domain::EnvId::parse("home-1").expect("id"),
+            board_generation: Uuid::from_u128(1),
+            device_id: Uuid::from_u128(2),
+            name: "laptop".into(),
+            urls: Vec::new(),
+            ssh: None,
+            token: Secret::new([8; 32]),
+        };
+        let runner = RunnerCredentials {
+            version: RunnerCredentials::VERSION,
+            home_id: home.home_id.clone(),
+            board_generation: home.board_generation,
+            device_id: home.device_id,
+            token: Secret::new([7; 32]),
+        };
+        write_runner(&dir, &runner).expect("credential");
+        let is_runner = |home: &HomeCredentials| credentials(&dir, home).is_ok();
+        assert!(is_runner(&home));
+        let changes: [fn(&mut HomeCredentials); 3] = [
+            |home| home.home_id = crate::domain::EnvId::parse("home-2").expect("id"),
+            |home| home.board_generation = Uuid::from_u128(9),
+            |home| home.device_id = Uuid::from_u128(9),
+        ];
+        for change in changes {
+            let mut other = home.clone();
+            change(&mut other);
+            assert!(!is_runner(&other), "{other:?}");
+        }
+        std::fs::remove_dir_all(&dir).expect("remove");
     }
 }

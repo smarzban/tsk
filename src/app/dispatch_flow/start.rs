@@ -14,7 +14,7 @@ use crate::app::cleanup::{
 use crate::app::dispatch_flow::bulk::open_bulk_start_card;
 use crate::app::dispatch_flow::elsewhere;
 use crate::app::dispatch_flow::{
-    report_released, run_board_dispatch, save_releasing, start_plain_and_save, with_released,
+    report_released, run_board_dispatch, save_releasing, start_plain_and_save,
 };
 use crate::app::orchestrator::handle_board_intent_with_host;
 use crate::app::persistence::fail_board_save;
@@ -395,11 +395,8 @@ pub(in crate::app) fn finish_approval(
                     }
                 };
                 model.sync_from_domain(domain);
-                let message = close_converged_workspace(&result, close_workspace, host);
-                model.set_message(with_released(
-                    message,
-                    report_released(&released, name_agent),
-                ));
+                let started = report_released(&released, name_agent);
+                close_converged_workspace(model, &result, close_workspace, started, host);
                 record_notice_dismissals_without_blocking_persist(store, domain);
                 return Ok(());
             }

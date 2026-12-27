@@ -14,7 +14,7 @@ use uuid::Uuid;
 use crate::agents::write_secret_file;
 use crate::backup::with_lock_file;
 use crate::device::Secret;
-use crate::devices::{check_version, read, write, VERSION};
+use crate::devices::{check_version, read, write, HomeCredentials, VERSION};
 use crate::domain::{Dispatch, EnvId, LaunchManifest};
 use crate::signing::OwnerPublicKey;
 
@@ -65,6 +65,12 @@ pub struct RunnerCredentials {
 
 impl RunnerCredentials {
     pub const VERSION: u32 = VERSION;
+
+    /// Whether they are those of the very device that this machine is by `home`, on the same board.
+    pub fn is_of(&self, home: &HomeCredentials) -> bool {
+        (&self.home_id, self.board_generation, self.device_id)
+            == (&home.home_id, home.board_generation, home.device_id)
+    }
 }
 
 pub fn read_runner(state_dir: &Path) -> io::Result<Option<RunnerCredentials>> {
@@ -496,32 +502,97 @@ pub(crate) mod tests {
         assert_eq!(there(device), None);
     }
 
-    #[cfg(unix)]
-    #[test]
-    fn nobody_else_can_read_what_a_runner_keeps() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = TempDir::new("modes");
-        let approved = manifest(every_action()[0].clone());
-        use_approval(&dir.0, &approved).expect("use");
-        Trust::change(&dir.0, |_| ()).expect("trust");
-        forget_run(&dir.0, Uuid::new_v4()).expect("runs");
+    /// Every file with a secret, or that decides what is done here, made by what makes it, with
+    /// `mark` in each: the owner's key, and what a runner and its Home keep. Gives their names.
+    pub(crate) fn every_private_file(state_dir: &Path, mark: &str) -> Vec<String> {
+        crate::signing::OwnerKey::read_or_make(state_dir).expect("key");
+        let mut approved = manifest(every_action()[0].clone());
+        approved.project_id = mark.into();
+        use_approval(state_dir, &approved).expect("use");
+        note_answer(state_dir, &approved, &json!(mark)).expect("note");
+        let place = |trust: &mut Trust| trust.projects.insert(mark.into(), "/src/app".into());
+        Trust::change(state_dir, place).expect("trust");
+        let record = json!({
+            "argv": [], "worktree": "/src/tree", "branch": "tsk/t12", "session": "w1",
+            "at": [1, 0], "host": "herdr", "cleaned": false,
+        });
+        let run = Run {
+            operation_id: approved.operation_id,
+            task_id: approved.task_id,
+            number: 12,
+            title: mark.into(),
+            project_id: mark.into(),
+            project: "/src/app".into(),
+            profile_name: "claude".into(),
+            record: serde_json::from_value(record).expect("record"),
+        };
+        keep_run(state_dir, run).expect("run");
+        let token = Secret::new([0xb7; 32]);
         let runner = RunnerCredentials {
             version: RunnerCredentials::VERSION,
             home_id: EnvId::parse("home-1").expect("id"),
             board_generation: Uuid::nil(),
             device_id: Uuid::nil(),
-            token: Secret::new([7; 32]),
+            token: token.clone(),
         };
-        write_runner(&dir.0, &runner).expect("credential");
-        assert_eq!(read_runner(&dir.0).expect("read"), Some(runner));
-        let mut seen = 0;
+        write_runner(state_dir, &runner).expect("credential");
+        assert_eq!(read_runner(state_dir).expect("read"), Some(runner));
+        let device = Uuid::new_v4();
+        let door = RunnerDoor {
+            version: RunnerDoor::VERSION,
+            link: 1,
+            port: 7,
+            secret: token,
+        };
+        assert!(door.open(state_dir, device).expect("door"));
+        [
+            crate::signing::OWNER_KEY_FILE,
+            RUNNER_FILE,
+            TRUST_FILE,
+            APPROVALS_FILE,
+            RUNS_FILE,
+            &format!("{DOOR_PREFIX}{}.json", device.simple()),
+        ]
+        .map(str::to_string)
+        .into()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn nobody_else_can_read_what_a_runner_keeps() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = TempDir::new("modes");
+        let files = every_private_file(&dir.0, "app");
+        let mode = |name: &str| {
+            let file = fs::metadata(dir.0.join(name)).expect("file");
+            file.permissions().mode() & 0o777
+        };
+        for name in &files {
+            assert_eq!(mode(name), 0o600, "{name}");
+        }
+        // Nor is there anything beside them, as what a write goes through would be.
         for entry in fs::read_dir(&dir.0).expect("directory").flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
-            assert!(is_private_state_name(&name), "{name}");
-            let mode = entry.metadata().expect("file").permissions().mode();
-            assert_eq!(mode & 0o777, 0o600, "{name}");
-            seen += 1;
+            let is_known =
+                is_private_state_name(&name) || crate::signing::is_private_state_name(&name);
+            assert!(is_known, "{name}");
+            assert!(files.contains(&name) || name.ends_with(".lock"), "{name}");
+            assert_eq!(mode(&name), 0o600, "{name}");
         }
-        assert_eq!(seen, 5, "four files and the lock");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn nobody_else_can_read_what_a_runner_keeps() {
+        let dir = TempDir::new("access");
+        for name in every_private_file(&dir.0, "app") {
+            let who = crate::fsperm::owner_only::who_may_open(&dir.0.join(&name));
+            // Nothing from the directory, owned by this user, and this user alone is let in.
+            assert_eq!(
+                who.expect("access list"),
+                (true, true, vec![true]),
+                "{name}"
+            );
+        }
     }
 }

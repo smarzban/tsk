@@ -266,12 +266,10 @@ impl<'a> Differences<'a> {
             return unsayable("who an assignee is");
         }
         if *approval != before.approval {
-            let Some(approval) = approval.clone() else {
-                return unsayable("an approval that is gone");
-            };
-            let task = self.task;
-            self.changes
-                .push(Change::Approve(Approve { task, approval }));
+            self.changes.push(Change::Approve(Approve {
+                task: self.task,
+                approval: approval.clone(),
+            }));
         }
         let waits_for_others = (runs_after, after_ids) != (&before.after, &before.after_ids);
         let record = self.record(before, after)?;

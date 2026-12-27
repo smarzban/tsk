@@ -197,7 +197,8 @@ pub(super) fn find_listed_worktree(
         if on_branch && canonical_cleanup_path(by.path).is_ok_and(|by| same_path(&by, &path)) {
             // `locked`, with the reason when git or a person gave one.
             let locked = field("locked").is_some();
-            return Ok(Some(ListedWorktree { path, locked }));
+            let head = field("HEAD ").map(str::to_owned);
+            return Ok(Some(ListedWorktree { path, locked, head }));
         }
     }
     Ok(None)
@@ -257,7 +258,7 @@ pub(in crate::dispatch) fn delete_exact_tip(
 pub(in crate::dispatch) fn system_inspect_cleanup(
     project: &Path,
     dispatch: &Dispatch,
-    (host_kind, rex): (HostKind, &Path),
+    (host_kind, cli): (HostKind, &Path),
     fetch: bool,
     probes: Option<&RepoProbeCache>,
 ) -> Result<CleanupInspection, String> {
@@ -282,7 +283,7 @@ pub(in crate::dispatch) fn system_inspect_cleanup(
         // Nothing to remove, but the workspace it ran in may still be open: cleanup closes it.
         return Ok(CleanupInspection {
             target_matches: true,
-            workspace_exists: host_kind.workspace_open_on(rex, &dispatch.session, &worktree_path),
+            workspace_exists: host_kind.workspace_open_on(cli, &dispatch.session, &worktree_path),
             ..CleanupInspection::default()
         });
     }
@@ -334,7 +335,7 @@ pub(in crate::dispatch) fn system_inspect_cleanup(
         ..
     } = merge_verdict(project, dispatch, fetch_failure, probes)?;
     let (workspace_exists, workspace_matches) = host_kind.worktree_workspace(
-        rex,
+        cli,
         project,
         (&dispatch.session, &dispatch.branch),
         &worktree_path,
@@ -641,7 +642,13 @@ impl SystemDispatchHost {
         // that PR's head ([`pr::pr_merged_deletion`]), which needs no fresh remote refs.
         let fetch = !self.merge_noted_impl(project, &dispatch.branch);
         let probes = self.probes.as_ref();
-        system_inspect_cleanup(project, dispatch, (host_kind, &self.rex), fetch, probes)
+        system_inspect_cleanup(
+            project,
+            dispatch,
+            (host_kind, self.cli_of(host_kind)),
+            fetch,
+            probes,
+        )
     }
 
     pub(super) fn inspect_cleanup_cached_impl(
@@ -651,7 +658,13 @@ impl SystemDispatchHost {
         host_kind: HostKind,
     ) -> Result<CleanupInspection, String> {
         let probes = self.probes.as_ref();
-        system_inspect_cleanup(project, dispatch, (host_kind, &self.rex), false, probes)
+        system_inspect_cleanup(
+            project,
+            dispatch,
+            (host_kind, self.cli_of(host_kind)),
+            false,
+            probes,
+        )
     }
 
     pub(super) fn remove_git_worktree_impl(

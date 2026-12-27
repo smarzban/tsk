@@ -186,6 +186,39 @@ fn a_reply_to_a_machine_that_is_away_holds_up_no_other() {
     });
 }
 
+/// The workspace of a worktree that is gone is on that machine. The board hears of it once somebody
+/// there answered, and goes on meanwhile.
+#[test]
+fn closing_a_workspace_on_a_machine_that_is_away_holds_up_nobody() {
+    let hub = WorkerHub::new();
+    let (away, asked, answer) = Away::new();
+    let mut host = SystemDispatchHost::in_state_dir("/nonexistent")
+        .on(HostKind::Herdr)
+        .waking(hub.waker())
+        .routing(ExecutionRouter::through(away, Signs).at_once());
+    let task = dispatched(1, Some(id("box-22222222")));
+    let record = task.dispatch.expect("record");
+    let closing = host.begin_workspace_closes(vec![(record, 1)]);
+    // It waits for the machine there, as nothing on the event loop does.
+    asked.recv_timeout(WAIT).expect("under way");
+    assert_eq!(closing.take(), None);
+    drop(answer);
+    let mut closed = None;
+    eventually("it lands", || {
+        closed = closing.take();
+        closed.is_some()
+    });
+    let closed = closed.expect("landed");
+    let [(what, Some(why))] = closed.as_slice() else {
+        panic!("{closed:?}");
+    };
+    assert_eq!(*what, crate::dispatch::WorkspaceCleanup::Kept);
+    assert!(why.contains("no route to host"), "{why}");
+    eventually("the board is woken", || {
+        hub.drain().contains(&WorkerEvent::CleanupRow)
+    });
+}
+
 /// What a machine does not say is never taken for an answer.
 #[test]
 fn a_machine_whose_tsk_cannot_dispatch_says_to_update_it() {
@@ -255,8 +288,14 @@ impl Approver for Signs {
             manifest: manifest.canonical(),
             signature: String::new(),
         };
-        Ok(Approved { manifest, signed })
+        Ok(Approved {
+            manifest,
+            signed,
+            execution_generation: 0,
+        })
     }
+
+    fn is_over(&self, _: Uuid, _: Uuid) {}
 }
 
 impl Handler for OneOfTwo {

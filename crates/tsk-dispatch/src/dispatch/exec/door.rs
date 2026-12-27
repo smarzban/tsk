@@ -303,9 +303,14 @@ mod tests {
     struct Runner(Arc<Mutex<Vec<Value>>>);
 
     impl Handler for Runner {
-        fn request(&self, _: &Peer, method: &str, params: Value) -> Result<Value, RpcError> {
+        fn request(&self, home: &Peer, method: &str, params: Value) -> Result<Value, RpcError> {
             self.0.lock().unwrap().push(json!([method, params]));
             match method {
+                // Its link ends in the middle of these.
+                "launch" | "undo-launch" => {
+                    home.close();
+                    Err(RpcError::new("host-failed", "nobody hears this"))
+                }
                 "launch-ready" => Ok(json!("herdr")),
                 _ => Err(RpcError::new("unknown-base", "no such branch")),
             }
@@ -493,6 +498,50 @@ mod tests {
         let heard = heard.join().expect("impostor");
         assert!(!heard.contains(&door.secret.to_hex()), "{heard}");
         assert!(rig.asked.lock().unwrap().is_empty());
+    }
+
+    /// The runner may have launched by then. So nobody hears that it did not.
+    #[test]
+    fn a_runner_that_goes_in_the_middle_of_a_launch_leaves_it_uncertain() {
+        let rig = Rig::new("mid-launch");
+        let (there_reads, home_writes) = std::io::pipe().expect("pipe");
+        let (home_reads, there_writes) = std::io::pipe().expect("pipe");
+        let (hello, asked) = (Hello::new(rig.env(), &METHODS), Arc::clone(&rig.asked));
+        let there = thread::spawn(move || {
+            let streams = Streams::new(there_reads, there_writes, || {});
+            let there = connect(streams, &hello, None, Runner(asked), WAIT);
+            there.expect("connect").wait()
+        });
+        let hello = Hello::new(EnvId::parse("home-1").expect("id"), &[]);
+        let streams = Streams::new(home_reads, home_writes, || {});
+        let runner = connect(streams, &hello, Some(&rig.env()), RefuseAll, WAIT);
+        let hall = Hall {
+            device: rig.welcome(1),
+            link: 1,
+            digest: new_token().expect("token").1,
+            runner: runner.expect("connect"),
+            inside: AtomicUsize::new(0),
+        };
+        let guest = hall.runner.peer().clone();
+        let answer = Passes(Arc::new(hall)).request(&guest, "launch", json!({"link": 1}));
+        assert_eq!(answer.expect_err("no answer").code, "internal");
+        there.join().expect("runner");
+        assert_eq!(rig.asked.lock().unwrap().len(), 1);
+
+        // And so it reads for the board at the other end of the door.
+        let (_runner, held) = rig.runner(1);
+        rig.wait_for_door(1);
+        let router = home_router(&rig.state, true);
+        let query = crate::dispatch::exec::LaunchQuery {
+            operation_id: Uuid::new_v4(),
+            task: Uuid::new_v4(),
+            number: 12,
+            title: "Greet".into(),
+        };
+        let taken_back = router.remote(&rig.env()).undo_launch(&query);
+        let why = taken_back.expect_err("nobody can say");
+        assert_eq!(why.code(), "unreachable", "{why}");
+        assert!(held.join().expect("server"));
     }
 
     #[test]

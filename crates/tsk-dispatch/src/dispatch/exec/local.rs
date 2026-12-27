@@ -66,38 +66,16 @@ impl<'h, H: DispatchHost> LocalExecutor<'h, H> {
         Ok(())
     }
 
-    /// [`EnvironmentExecutor::undo_launch`] for a launch whose claim this process holds. Its
-    /// agent `may_run`, unless the launch is known to have stopped before that.
-    pub(super) fn take_back(
+    /// Take back `launched`, whose agent never started.
+    fn take_back(
         &mut self,
         query: &LaunchQuery,
         launched: &Launched,
-        may_run: bool,
     ) -> Result<Option<LeftBehind>, DispatchError> {
-        let Launched {
-            record,
-            undo,
-            claim,
-            ..
-        } = launched;
-        let left = match undo.created {
-            // Typed into a pane that was there before: there is nothing to close it with.
-            Created::Nothing if may_run => Some(LeftBehind {
-                what: format!(
-                    "the agent relaunched in {} {}",
-                    AgentHost::noun_of(&record.session),
-                    record.session
-                ),
-                worktree: false,
-                workspace_open: true,
-            }),
-            _ => undo_here(self.host, record, undo),
-        };
-        // An agent that may still run stays findable by its request.
-        if !(may_run && left.as_ref().is_some_and(|left| left.workspace_open)) {
-            self.close_operation(query, None)?;
-        }
-        leave_for_next(claim, undo, left.as_ref(), may_run).map_err(DispatchError::Host)?;
+        let left = undo_here(self.host, &launched.record, &launched.undo);
+        self.close_operation(query, None)?;
+        leave_for_next(&launched.claim, &launched.undo, left.as_ref(), false)
+            .map_err(DispatchError::Host)?;
         Ok(left)
     }
 }
@@ -108,6 +86,16 @@ enum Journal {
     Recorded(Box<Dispatch>),
     Nothing(LaunchClaim),
     Interrupted(LaunchClaim, Box<LaunchNote>),
+}
+
+/// The agent of `record` was started, so nothing of it is taken back.
+pub(super) fn still_runs(record: &Dispatch) -> LeftBehind {
+    let noun = AgentHost::noun_of(&record.session);
+    LeftBehind {
+        what: format!("the agent launched in {noun} {}", record.session),
+        worktree: true,
+        workspace_open: true,
+    }
 }
 
 /// How to take back what `note`'s launch made.
@@ -227,9 +215,10 @@ impl<H: DispatchHost> EnvironmentExecutor for LocalExecutor<'_, H> {
             Journal::Interrupted(claim, note) => (claim, note),
         };
         let label = workspace_label(query.number, &query.title);
-        let (record, may_run) = match leftover(&claim, &note, &label, self.host)? {
-            Leftover::Agent(record) => (record, true),
-            Leftover::Worktree(record) => (record, false),
+        let record = match leftover(&claim, &note, &label, self.host)? {
+            // It stays findable by its request.
+            Leftover::Agent(record) => return Ok(Some(still_runs(&record))),
+            Leftover::Worktree(record) => record,
             Leftover::Nothing => {
                 self.close_operation(query, None)?;
                 claim.clear();
@@ -240,15 +229,12 @@ impl<H: DispatchHost> EnvironmentExecutor for LocalExecutor<'_, H> {
             .adopt_launch(&record.session, &note.project, Path::new(&record.worktree));
         let launched = Launched {
             record,
-            undo: match may_run {
-                true => undo_of(&note),
-                false => undo_without_agent(&note),
-            },
+            undo: undo_without_agent(&note),
             naming: None,
             warning: None,
             claim,
         };
-        self.take_back(query, &launched, may_run)
+        self.take_back(query, &launched)
     }
 
     fn inspect_cleanup(&mut self, plan: &CleanupPlanRow) -> Result<CleanupPreview, CleanupError> {
@@ -272,6 +258,6 @@ impl<H: DispatchHost> EnvironmentExecutor for LocalExecutor<'_, H> {
         row: &MergeRow,
         method: MergeMethod,
     ) -> Result<MergeOutcome, MergeError> {
-        merge_here(self.host, row, method)
+        merge_here(self.host, row, method, None)
     }
 }

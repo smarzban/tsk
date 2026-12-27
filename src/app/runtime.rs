@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use crate::app::backend::{BoardBackend, BoardStamp};
 use crate::app::cleanup::checks::land_cleanup_checks_with_host;
 use crate::app::cleanup::confirm::land_cleanup_merges_with_host;
+use crate::app::cleanup::land_workspace_closes;
 use crate::app::cleanup::runs::finish_queued_cleanup_with_host;
 use crate::app::dispatch_flow::bulk::land_bulk_dispatch_with_host;
 use crate::app::dispatch_flow::dispatch_running;
@@ -395,6 +396,7 @@ pub(in crate::app) fn board_background_step(
     model.poll_base_picker_results();
     model.poll_dispatch_checks();
     land_replies(model);
+    land_workspace_closes(model);
     land_review_launch(model, name_agent);
     land_cleanup_checks_with_host(
         store,

@@ -308,18 +308,20 @@ impl Devices {
         self.entered(id, generation, now, commit, |_| true)
     }
 
-    /// [`Self::seen`] for one that came in as a runner. Its connection is the last one from now on,
-    /// with a number that no earlier one had: whatever still comes over those is out of date.
+    /// [`Self::seen`] for one that came in as a runner, with the token behind `digest`. Its
+    /// connection is the last one from now on, with a number that no earlier one had: whatever
+    /// still comes over those is out of date. [`Entered::Unknown`] when it has another token by now.
     pub fn seen_runner(
         &self,
         id: Uuid,
+        digest: &Secret,
         generation: Uuid,
         now: impl FnOnce() -> u64,
         commit: impl FnOnce() -> bool,
     ) -> io::Result<Entered> {
         self.entered(id, generation, now, commit, |device| {
             device.runner_link += 1;
-            device.runner && device.runner_digest.is_some()
+            device.runner && device.runner_digest.as_ref() == Some(digest)
         })
     }
 
@@ -373,17 +375,23 @@ impl Devices {
         })
     }
 
-    /// Have the device `name` run no agents any more. It stays a device of the board. False when it
-    /// is no runner.
+    /// Have the device `name` run no agents any more, and end the code that is open to make it a
+    /// runner. It stays a device of the board. False when there was neither.
     pub fn end_runner(&self, name: &str) -> io::Result<bool> {
         self.locked(|| {
             let mut devices = self.all()?;
-            let is_it = |device: &&mut Device| {
-                device.name == name && device.revoked.is_none() && device.runner
-            };
+            let is_it = |device: &&mut Device| device.name == name && device.revoked.is_none();
             let Some(device) = devices.iter_mut().find(is_it) else {
                 return Ok(false);
             };
+            let waiting: Option<Pairing> = read(&self.state_dir, PAIRING_FILE)?;
+            let code = waiting.is_some_and(|open| open.runner_for == Some(device.id));
+            if code {
+                self.close_pairing()?;
+            }
+            if !device.runner {
+                return Ok(code);
+            }
             device.runner = false;
             device.runner_digest = None;
             self.write_devices(devices)?;

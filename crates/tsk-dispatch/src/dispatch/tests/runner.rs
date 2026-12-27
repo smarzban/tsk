@@ -13,23 +13,27 @@ use uuid::Uuid;
 
 use super::kit::{git_ok, one_commit_repo};
 use crate::agents::AgentProfiles;
+use crate::devices::{write_home, HomeCredentials};
 use crate::dispatch::claim::{LaunchClaim, LaunchNote, LaunchStage};
 use crate::dispatch::exec::{
-    AgentMessage, BaseWord, Connector, EnvironmentExecutor, ExecServer, ExecutionRouter,
-    FoundLaunch, LaunchQuery, LinkError, Linked, OwnerApprovals, ServedMachine, METHODS,
+    AgentMessage, Approved, Approver, BaseWord, Connector, EnvironmentExecutor, ExecServer,
+    ExecutionRouter, FoundLaunch, LaunchQuery, LinkError, Linked, NotApproved, OwnerApprovals,
+    RunnerLinks, ServedMachine, METHODS,
 };
 use crate::dispatch::launch::{Created, LaunchUndo};
 use crate::dispatch::pr::merge_row;
 use crate::dispatch::{
-    ask_after_agent, clean_with_host, run_with_host, AgentCheck, CleanupError, Delivery,
-    DispatchError, DispatchResult, HostKind, MergeRow, StartRoute, SystemDispatchHost,
+    ask_after_agent, check_with_host, clean_with_host, launch_with_host, run_with_host, AgentCheck,
+    CleanupError, Delivery, DispatchError, DispatchResult, HostKind, MergeRow, StartRoute,
+    SystemDispatchHost,
 };
 use crate::domain::{
     AgentHost, ApprovedAction, Assignee, Brief, Dispatch, DomainState, EnvId, HumanStatus,
     LaunchManifest, MergeWay, ProvenanceOrigin, SignedManifest, Task, TaskEdit, TaskScope,
 };
 use crate::runner::{
-    keep_run, read_runner, run_of, use_approval, write_runner, RunnerCredentials, Trust, Use,
+    keep_run, known_use, read_runner, run_of, use_approval, write_runner, RunnerCredentials, Trust,
+    Use,
 };
 use crate::signing::OwnerKey;
 use crate::store::TaskStore;
@@ -49,10 +53,20 @@ fn eventually(what: &str, mut done: impl FnMut() -> bool) {
     }
 }
 
+/// What happens while whoever sits at the runner thinks about it. It is given a look at whether
+/// somebody still waits for the answer.
+type Meanwhile = Box<dyn FnOnce(&dyn Fn() -> bool) + Send>;
+
 /// The runner, in this process.
 #[derive(Clone)]
 struct Machine {
     root: PathBuf,
+    links: RunnerLinks,
+    meanwhile: Arc<Mutex<Option<Meanwhile>>>,
+    /// How many requests came.
+    arrived: Arc<AtomicUsize>,
+    /// The method whose next request never arrives.
+    drops: Arc<Mutex<Option<&'static str>>>,
     /// Which connection it is on.
     link: Arc<AtomicU64>,
     /// How many hosts it made. Whatever it does to git, gh or a terminal goes through one.
@@ -67,12 +81,22 @@ struct Machine {
 
 struct Served {
     server: ExecServer<SystemDispatchHost>,
+    arrived: Arc<AtomicUsize>,
+    drops: Arc<Mutex<Option<&'static str>>>,
     loses: Arc<Mutex<Option<&'static str>>>,
 }
 
 impl Handler for Served {
     fn request(&self, board: &Peer, method: &str, params: Value) -> Result<Value, RpcError> {
-        let answer = self.server.request(board.machine_id(), method, params);
+        let mut drops = self.drops.lock().expect("drops");
+        if *drops == Some(method) {
+            *drops = None;
+            board.close();
+            return Err(RpcError::new("internal", "it never came"));
+        }
+        drop(drops);
+        self.arrived.fetch_add(1, Ordering::SeqCst);
+        let answer = self.server.request(board, method, params);
         let mut loses = self.loses.lock().expect("loses");
         if *loses == Some(method) {
             *loses = None;
@@ -82,7 +106,7 @@ impl Handler for Served {
     }
 
     fn notification(&self, board: &Peer, method: &str, params: Value) {
-        let _ = self.server.request(board.machine_id(), method, params);
+        let _ = self.server.request(board, method, params);
     }
 }
 
@@ -96,16 +120,21 @@ impl Connector for Machine {
         let (state, herdr) = (self.root.join("runner"), self.root.join("herdr"));
         let (gh, names) = (self.root.join("gh"), herdr.clone());
         let (made, asked) = (Arc::clone(&self.hosts_made), Arc::clone(&self.asked));
-        let says = Arc::clone(&self.says);
+        let (says, meanwhile) = (Arc::clone(&self.says), Arc::clone(&self.meanwhile));
         let link = self.link.load(Ordering::SeqCst);
         let server = ExecServer::new(
             ServedMachine {
                 hosts: vec![AgentHost::Herdr],
                 state_dir: state.clone(),
                 link,
-                confirm: Box::new(move |manifest, _| {
+                links: self.links.clone(),
+                confirm: Box::new(move |manifest, _, live| {
                     let what = format!("{} T{}", manifest.action.name(), manifest.number);
                     asked.lock().expect("asked").push(what);
+                    let happens = meanwhile.lock().expect("meanwhile").take();
+                    if let Some(happens) = happens {
+                        happens(live);
+                    }
                     says.lock().expect("says").clone()
                 }),
             },
@@ -125,6 +154,8 @@ impl Connector for Machine {
         );
         let served = Served {
             server,
+            arrived: Arc::clone(&self.arrived),
+            drops: Arc::clone(&self.drops),
             loses: Arc::clone(&self.loses),
         };
         let hello = Hello::new(env.clone(), &METHODS);
@@ -145,6 +176,29 @@ impl Connector for Machine {
         })
     }
 }
+
+/// A stand-in `gh` for one pull request. A test may script its nth look with `view-<n>`, which
+/// sets `number`, `head` or `state`, fails, or moves the branch. A merge waits while there is a
+/// `gate`.
+const GH: &str = r#"case "$1 $2" in
+'pr view')
+  n=$(($(cat "$d/views" 2>/dev/null || echo 0) + 1))
+  echo "$n" >"$d/views"
+  number=42 state=OPEN
+  if [ -e "$d/merged" ]; then state=MERGED; fi
+  head=$(git -C "$d/repo" rev-parse "$3")
+  if [ -e "$d/view-$n" ]; then . "$d/view-$n"; fi
+  printf '{"number":%s,"url":"","state":"%s","headRefOid":"%s","baseRefName":"main"}' \
+    "$number" "$state" "$head"
+  ;;
+'pr merge')
+  echo "$*" >>"$d/merging"
+  while [ -e "$d/gate" ]; do sleep 0.01; done
+  echo "$*" >>"$d/merged"
+  ;;
+*) echo '{}' ;;
+esac
+"#;
 
 struct Rig {
     root: PathBuf,
@@ -192,14 +246,7 @@ impl Rig {
             root.join("home").display()
         );
         crate::test_stub::write_stub(&root.join("herdr"), at_home, 0o755);
-        let gh = format!(
-            "#!/bin/sh\nd='{}'\ncase \"$1 $2\" in\n'pr view')\n  state=OPEN\n  \
-             if [ -e \"$d/merged\" ]; then state=MERGED; fi\n  \
-             printf '{{\"number\":42,\"url\":\"\",\"state\":\"%s\",\"headRefOid\":\"%s\",\
-             \"baseRefName\":\"main\"}}' \"$state\" \"$(git -C \"$d/repo\" rev-parse \"$3\")\" ;;\n\
-             'pr merge') echo \"$*\" >\"$d/merged\" ;;\n*) echo '{{}}' ;;\nesac\n",
-            root.display()
-        );
+        let gh = format!("#!/bin/sh\nd='{}'\n{}", root.display(), GH);
         crate::test_stub::write_stub(&root.join("gh"), gh, 0o755);
         let agent = "echo >>\"$HOME/starts\"\nfor last; do :; done\n\
                      printf '%s' \"$last\" >\"$HOME/prompt\"\nenv >\"$HOME/env\"\n";
@@ -228,6 +275,10 @@ impl Rig {
 
         let machine = Machine {
             root: root.clone(),
+            links: RunnerLinks::default(),
+            meanwhile: Arc::default(),
+            arrived: Arc::default(),
+            drops: Arc::default(),
             link: Arc::new(AtomicU64::new(1)),
             hosts_made: Arc::default(),
             asked: Arc::default(),
@@ -278,6 +329,60 @@ impl Rig {
             token: Secret::new([7; 32]),
         };
         write_runner(&self.runner(), &runner).expect("credential");
+        self.is_device_of(board, device);
+    }
+
+    /// Have the runner be the device `device` of `board`, whatever its credential as a runner is.
+    fn is_device_of(&self, board: &str, device: Uuid) {
+        let home = HomeCredentials {
+            version: HomeCredentials::VERSION,
+            home_id: EnvId::parse(board).expect("id"),
+            board_generation: self.state().board_generation().expect("generation"),
+            device_id: device,
+            name: "mini".into(),
+            urls: Vec::new(),
+            ssh: None,
+            token: Secret::new([8; 32]),
+        };
+        write_home(&self.runner(), &home).expect("credential");
+    }
+
+    fn place(&self, directory: PathBuf) {
+        let change = |trust: &mut Trust| trust.projects.insert(APP.into(), directory);
+        Trust::change(&self.runner(), change).expect("trust");
+    }
+
+    /// Have `happens` go on while the next question is open.
+    fn meanwhile(&self, happens: impl FnOnce(&dyn Fn() -> bool) + Send + 'static) {
+        *self.machine.meanwhile.lock().expect("meanwhile") = Some(Box::new(happens));
+    }
+
+    /// Whether the runner took the approval of `manifest` for used.
+    fn is_used(&self, manifest: &LaunchManifest) -> bool {
+        known_use(&self.runner(), manifest).expect("read") != Use::First
+    }
+
+    /// Keep the owner's word for `action` on the task, as `tsk approve` does.
+    fn approve(&self, action: ApprovedAction) -> LaunchManifest {
+        let manifest = self.manifest(action);
+        let signed = Some(self.key.sign(&manifest));
+        self.change(|state| {
+            state.set_approval(self.task, signed).expect("approve");
+        });
+        manifest
+    }
+
+    fn main_is_at(&self) -> String {
+        git_ok(&self.repo, &["rev-parse", "main"])
+    }
+
+    /// The launch of the task from the commit that its base is at now.
+    fn launch_from_here(&self) -> ApprovedAction {
+        ApprovedAction::Launch {
+            base: Some("main".into()),
+            base_commit: Some(self.main_is_at()),
+            brief: Brief::of(&self.task()),
+        }
     }
 
     fn state(&self) -> DomainState {
@@ -352,6 +457,19 @@ impl Rig {
             !matches!(&answer, Err(CallError::Refused(error)) if error.code == "already-launching")
         });
         answer.unwrap_or_else(|error| panic!("{method}: {error}"))
+    }
+
+    /// Send `request` as it was meant for the connection before this one, and for one to come.
+    fn refuses_earlier(&self, method: &str, request: &Value) {
+        let before = self.done();
+        let earlier = self.machine.link.fetch_add(1, Ordering::SeqCst);
+        let linked = self.connect();
+        for link in [earlier, linked.link + 1] {
+            let params = json!({"link": link, "ask": request});
+            let answer = linked.connection.call(method, params, WAIT);
+            assert_eq!(code(&answer), Some("stale-link"), "{method}: {answer:?}");
+        }
+        assert_eq!(self.done(), before, "{method}");
     }
 
     fn launch(&self) -> ApprovedAction {
@@ -562,6 +680,21 @@ fn a_manifest_that_the_owner_did_not_sign_as_it_is_does_nothing() {
 /// Over the same connection and over others, and also with the approval as part of another request.
 #[test]
 fn an_approval_is_used_up_by_the_first_request_with_it() {
+    let first = Rig::new("replayed-launch");
+    let (manifest, request) = first.signed(first.launch());
+    first.ask("launch", request.clone()).expect("launched");
+    first.ask_next("ack-launch", json!(manifest.operation_id));
+    let before = first.done();
+    assert_eq!((before.starts, before.worktrees), (1, 1));
+    let mut other = manifest;
+    other.operation_id = Uuid::new_v4();
+    let other = first.request(&first.key.sign(&other));
+    for (what, request) in [("again", request), ("as another request", other)] {
+        let answer = first.ask("launch", request);
+        assert_eq!(code(&answer), Some("approval-used"), "{what}: {answer:?}");
+        assert_eq!(first.done(), before, "{what}");
+    }
+
     let rig = Rig::new("replayed");
     let record = rig.dispatched();
     for (method, action) in rig.actions(&record).into_iter().skip(1) {
@@ -647,6 +780,24 @@ fn an_approval_from_before_an_edit_does_nothing_also_once_that_is_undone() {
         }
     }
     assert_eq!((rig.done(), Brief::of(&rig.task())), before);
+    // The same through what every board uses, before the runner knows of any later approval: the
+    // request says which generation the board has now.
+    for (_, signed, manifest) in &approved {
+        let name = manifest.action.name();
+        let given = Given {
+            manifest: manifest.clone(),
+            signed: signed.clone(),
+            store: rig.store.path().to_path_buf(),
+        };
+        let router = ExecutionRouter::through(rig.machine.clone(), given);
+        let refused = rig.do_through(&router, &record, &manifest.action);
+        assert!(
+            refused.contains("was changed since the owner approved it"),
+            "{name}: {refused}"
+        );
+        assert!(!rig.is_used(manifest), "{name}");
+        assert_eq!(rig.done(), before.0, "{name}");
+    }
 
     // A Home that keeps quiet about the edit is caught once the runner knows of a later approval.
     let [_, _, (_, deliver), ..] = rig.actions(&record);
@@ -721,7 +872,11 @@ fn a_launch_goes_by_the_profile_there_and_the_approved_brief() {
     let merged = merge_row(&mut rig.board(), &row, method).expect("merge");
     assert_eq!(merged.pr.number, 42);
     let asked = std::fs::read_to_string(rig.root.join("merged")).expect("gh");
-    assert!(asked.contains("--squash --match-head-commit"), "{asked}");
+    let head = git_ok(&rig.repo, &["rev-parse", &record.branch]);
+    assert_eq!(
+        asked,
+        format!("pr merge 42 --squash --match-head-commit {head}\n")
+    );
     let mut state = rig.state();
     let kind = HostKind::Standalone;
     clean_with_host(&mut state, rig.task, kind, &mut rig.board()).expect("clean");
@@ -754,10 +909,7 @@ fn a_project_is_where_a_person_on_the_runner_said_and_nowhere_else() {
         Some("invalid-params")
     );
 
-    let place = |directory: PathBuf| {
-        let change = |trust: &mut Trust| trust.projects.insert(APP.into(), directory);
-        Trust::change(&rig.runner(), change).expect("trust");
-    };
+    let place = |directory: PathBuf| rig.place(directory);
     let other = rig.root.join("allowed");
     std::fs::create_dir(&other).expect("directory");
     rig.settings("enabled = true\nconfirm = false", &other);
@@ -796,25 +948,33 @@ fn a_project_is_where_a_person_on_the_runner_said_and_nowhere_else() {
 /// this one, and an approval is not used up by it.
 #[test]
 fn what_was_meant_for_an_earlier_connection_does_nothing() {
+    let fresh = Rig::new("fenced-launch");
+    let (_, request) = fresh.signed(fresh.launch());
+    fresh.refuses_earlier("launch", &request);
+    let launched = fresh.ask("launch", request);
+    assert!(launched.is_ok(), "{launched:?}");
+    assert_eq!(fresh.done().starts, 1);
+
     let rig = Rig::new("fenced");
     let record = rig.dispatched();
-    let earlier = rig.machine.link.fetch_add(1, Ordering::SeqCst);
-    let before = rig.done();
-    let linked = rig.connect();
-    for (method, action) in rig.actions(&record).into_iter().skip(2) {
-        let (_, request) = rig.signed(action);
-        for link in [earlier, linked.link + 1] {
-            let params = json!({"link": link, "ask": request});
-            let answer = linked.connection.call(method, params, WAIT);
-            assert_eq!(code(&answer), Some("stale-link"), "{method}: {answer:?}");
+    for (method, action) in rig.actions(&record).into_iter().skip(1) {
+        let (manifest, request) = rig.signed(action);
+        let name = manifest.action.name();
+        rig.refuses_earlier(method, &request);
+        // The very same request, now for the connection that there is.
+        let done = rig.ask(method, request);
+        assert!(done.is_ok(), "{name}: {done:?}");
+        if method == "launch" {
+            rig.ask_next("ack-launch", json!(manifest.operation_id));
         }
-        assert_eq!(rig.done(), before, "{method}");
     }
-    let [_, _, (method, deliver), ..] = rig.actions(&record);
-    let (_, request) = rig.signed(deliver);
-    let params = json!({"link": linked.link, "ask": request});
-    let sent = linked.connection.call(method, params, WAIT);
-    assert_eq!(sent, Ok(json!("Sent")));
+    let done = Done {
+        starts: 2,
+        prompts: 1,
+        worktrees: 0,
+        merged: true,
+    };
+    assert_eq!(rig.done(), done, "each of them once");
 }
 
 /// Read for each request: also one over a connection that is open already.
@@ -848,6 +1008,15 @@ fn a_runner_that_is_off_or_works_for_another_board_does_nothing() {
     refused("other-home");
     std::fs::remove_file(rig.runner().join(crate::runner::RUNNER_FILE)).expect("remove");
     refused("other-home");
+    // It joined another Home, or the same one as another device, and kept what it had as a runner.
+    rig.works_for("board-11111111", device);
+    for (board, device) in [
+        ("other-33333333", device),
+        ("board-11111111", Uuid::new_v4()),
+    ] {
+        rig.is_device_of(board, device);
+        refused("other-home");
+    }
     rig.works_for("board-11111111", device);
     let ready = ask("launch-ready", json!({"project": APP, "base": null}));
     assert_eq!(ready, Ok(json!("herdr")));
@@ -1001,15 +1170,19 @@ fn a_launch_that_the_owner_did_not_ask_for_needs_an_approval_on_the_task() {
 #[test]
 fn a_launch_is_from_the_commit_that_was_approved() {
     let rig = Rig::new("moved");
-    let mut action = rig.launch();
-    if let ApprovedAction::Launch { base_commit, .. } = &mut action {
-        *base_commit = Some(git_ok(&rig.repo, &["rev-parse", "main"]));
-    }
-    let (_, request) = rig.signed(action.clone());
+    let approved = rig.main_is_at();
+    let (_, request) = rig.signed(rig.launch_from_here());
     git_ok(&rig.repo, &["commit", "-q", "--allow-empty", "-m", "more"]);
-    let answer = rig.ask("launch", request);
+    let answer = rig.ask("launch", request.clone());
     assert_eq!(code(&answer), Some("base-moved"), "{answer:?}");
     assert_eq!((rig.done().starts, rig.done().worktrees), (0, 0));
+    // It was refused for good, and does not come back to life once the branch is back there.
+    let moved = rig.main_is_at();
+    git_ok(&rig.repo, &["reset", "-q", "--hard", &approved]);
+    let again = rig.ask("launch", request);
+    assert_eq!(code(&again), Some("approval-used"), "{again:?}");
+    assert_eq!((rig.done().starts, rig.done().worktrees), (0, 0));
+    git_ok(&rig.repo, &["reset", "-q", "--hard", &moved]);
     // A board signs for the commit that the runner has at the time.
     rig.dispatched();
 }
@@ -1078,7 +1251,7 @@ fn a_relaunch_that_cannot_be_taken_back_is_said_to_run() {
     let later = rig.ask_next("undo-launch", operation.clone());
     for left in [held, later] {
         assert_eq!(left["workspace_open"], true, "{left}");
-        assert_eq!(left["what"], "the agent relaunched in workspace w1");
+        assert_eq!(left["what"], "the agent launched in workspace w1");
     }
     let found = rig.ask_next("lookup-launch", operation.clone());
     assert_eq!(found["launched"]["record"]["session"], "w1", "{found}");
@@ -1186,4 +1359,684 @@ fn branches_and_bases_are_those_of_the_repository_there() {
     assert_eq!(base.commit, Some(release));
     let runner = read_runner(&rig.runner()).expect("read").expect("runner");
     assert_eq!(EnvId::of_device(runner.device_id), rig.env);
+}
+
+/// Hands out one approval, whatever became of the task since.
+struct Given {
+    manifest: LaunchManifest,
+    signed: SignedManifest,
+    store: PathBuf,
+}
+
+impl Approver for Given {
+    fn approve(
+        &self,
+        _: Option<Uuid>,
+        _: ApprovedAction,
+        _: bool,
+    ) -> Result<Approved, NotApproved> {
+        let board = TaskStore::new(&self.store).load().expect("load");
+        let task = board.get(self.manifest.task_id).expect("task");
+        Ok(Approved {
+            manifest: self.manifest.clone(),
+            signed: self.signed.clone(),
+            execution_generation: task.execution_generation,
+        })
+    }
+
+    fn is_over(&self, _: Uuid, _: Uuid) {}
+}
+
+impl Rig {
+    /// Have what `action` names done through `router`, as a board does. Says why it was not.
+    fn do_through(
+        &self,
+        router: &ExecutionRouter,
+        record: &Dispatch,
+        action: &ApprovedAction,
+    ) -> String {
+        let mut host = SystemDispatchHost::in_state_dir(self.store.path())
+            .on(HostKind::Standalone)
+            .routing(router.clone());
+        let mut there = router.remote(&self.env);
+        let message = |text: &str| AgentMessage {
+            record: record.clone(),
+            agent: String::new(),
+            pane: String::new(),
+            label: None,
+            text: text.into(),
+        };
+        let kind = HostKind::Standalone;
+        match action {
+            ApprovedAction::Launch { .. } | ApprovedAction::Relaunch { .. } => {
+                let again = matches!(action, ApprovedAction::Relaunch { .. });
+                let file = self.store.path().join("tsk.json");
+                let board = std::fs::read(&file).expect("board");
+                if !again {
+                    // Never dispatched, as far as this board knows.
+                    let mut document: Value = serde_json::from_slice(&board).expect("document");
+                    document["tasks"][0]["dispatch"] = Value::Null;
+                    std::fs::write(&file, document.to_string()).expect("board");
+                }
+                let mut state = self.state();
+                let profiles = AgentProfiles::load(self.store.path()).expect("profiles");
+                let done = run_with_host(&mut state, self.task, &profiles, again, kind, &mut host);
+                std::fs::write(&file, board).expect("board");
+                done.err().map(|error| error.to_string())
+            }
+            ApprovedAction::Deliver { text, .. } => match there.deliver(&message(text)) {
+                Delivery::Refused(why) => Some(why),
+                _ => None,
+            },
+            ApprovedAction::Clean { .. } => {
+                let mut state = self.state();
+                let done = clean_with_host(&mut state, self.task, kind, &mut host);
+                done.err().map(|error| error.to_string())
+            }
+            ApprovedAction::MergePr { .. } => {
+                let row = self.row(record);
+                let done = there.merge_pr(&row, crate::agents::MergeMethod::Squash);
+                done.err().map(|error| error.message())
+            }
+        }
+        .unwrap_or_else(|| panic!("{} was done", action.name()))
+    }
+
+    fn row(&self, record: &Dispatch) -> MergeRow {
+        MergeRow {
+            task_id: self.task,
+            number: 1,
+            project: APP.into(),
+            record: record.clone(),
+        }
+    }
+
+    fn script_gh(&self, look: usize, does: &str) {
+        std::fs::write(self.root.join(format!("view-{look}")), does).expect("script");
+    }
+}
+
+/// Only the pull request and the commit that the owner signed are merged. A look that fails, that
+/// finds something else, or that is out of date a moment later merges nothing.
+#[test]
+fn a_merge_is_of_the_signed_commit_or_not_at_all() {
+    let looks: [(&str, &str); 5] = [
+        ("the look fails", "exit 1"),
+        (
+            "there is no pull request",
+            "echo 'no pull requests found' >&2; exit 1",
+        ),
+        ("it is another pull request", "number=43"),
+        (
+            "it is at another commit",
+            "head=0000000000000000000000000000000000000000",
+        ),
+        // What it says was true, and is not any more by the time it is read.
+        ("the branch moves on right after", MOVES),
+    ];
+    const MOVES: &str = "new=$(git -C \"$d/repo\" commit-tree -p \"$3\" -m more \"$3^{tree}\")\n\
+                         git -C \"$d/repo\" update-ref \"refs/heads/$3\" \"$new\"";
+    for (what, does) in looks {
+        let rig = Rig::new("merge-looks");
+        let record = rig.dispatched();
+        let [.., (_, merge), _] = rig.actions(&record);
+        let (manifest, request) = rig.signed(merge);
+        rig.script_gh(1, does);
+        let answer = rig.ask("merge-pr", request.clone()).expect("an answer");
+        assert!(answer.get("Err").is_some(), "{what}: {answer}");
+        assert!(!rig.root.join("merging").exists(), "{what}");
+        // And with that the approval is over, also once a look would find what was signed.
+        let again = rig.ask("merge-pr", request);
+        assert_eq!(code(&again), Some("approval-used"), "{what}: {again:?}");
+        assert!(rig.is_used(&manifest) && !rig.root.join("merging").exists());
+    }
+
+    // The board looks first, and signs for what it found. The branch goes on before the runner
+    // looks.
+    let rig = Rig::new("merge-moves");
+    let record = rig.dispatched();
+    rig.script_gh(2, &format!("{MOVES}\nhead=$new"));
+    let router = crate::dispatch::DispatchHost::router(&rig.board());
+    let squash = crate::agents::MergeMethod::Squash;
+    let merged = router.remote(&rig.env).merge_pr(&rig.row(&record), squash);
+    assert!(merged.is_err(), "{merged:?}");
+    assert!(!rig.root.join("merging").exists());
+}
+
+/// The answer to the first is on its way when it comes again, over another connection.
+#[test]
+fn a_request_that_comes_twice_at_once_is_done_once() {
+    let rig = Rig::new("twice");
+    let record = rig.dispatched();
+    let [.., (_, merge), _] = rig.actions(&record);
+    let (_, request) = rig.signed(merge);
+    std::fs::write(rig.root.join("gate"), "").expect("gate");
+    let arrived = rig.machine.arrived.load(Ordering::SeqCst);
+    std::thread::scope(|scope| {
+        let ask = || rig.ask("merge-pr", request.clone());
+        let first = scope.spawn(ask);
+        eventually("gh merges", || rig.root.join("merging").exists());
+        let second = scope.spawn(ask);
+        eventually("it came again", || {
+            rig.machine.arrived.load(Ordering::SeqCst) == arrived + 2
+        });
+        // Long enough for a second gh to say that it merges.
+        std::thread::sleep(Duration::from_millis(200));
+        std::fs::remove_file(rig.root.join("gate")).expect("gate");
+        let first = first.join().expect("first").expect("merged");
+        assert!(first.get("Ok").is_some(), "{first}");
+        assert_eq!(second.join().expect("second"), Ok(first));
+    });
+    let merging = std::fs::read_to_string(rig.root.join("merging")).expect("gh");
+    assert_eq!(merging.lines().count(), 1, "{merging}");
+}
+
+/// Cut off between the approval and the launch: nobody can tell from that whether an agent runs, so
+/// nothing is launched, and the board is not told that nothing was.
+#[test]
+fn a_launch_that_was_cut_off_is_asked_after_and_never_made_again() {
+    let rig = Rig::new("cut-off-launch");
+    let (manifest, request) = rig.signed(rig.launch());
+    use_approval(&rig.runner(), &manifest).expect("use");
+    let answer = rig.ask("launch", request);
+    assert_eq!(code(&answer), Some("internal"), "{answer:?}");
+    assert_eq!((rig.done().starts, rig.done().worktrees), (0, 0));
+}
+
+/// The question was open when the connection ended. Nobody waits for the answer any more, and Home
+/// may have asked for something else since.
+#[test]
+fn an_answer_that_comes_after_the_connection_is_gone_does_nothing() {
+    let rig = Rig::new("late-yes");
+    let record = rig.dispatched();
+    rig.settings("enabled = true", &rig.root);
+    for (method, action) in rig.actions(&record).into_iter().skip(1) {
+        let (manifest, request) = rig.signed(action);
+        let (name, before) = (manifest.action.name(), rig.done());
+        // The runner connected again.
+        let (links, last) = (rig.machine.links.clone(), rig.machine.clone());
+        rig.meanwhile(move |live| {
+            assert!(live());
+            links.ended();
+            last.link.fetch_add(1, Ordering::SeqCst);
+            last.connect(&EnvId::parse("mini-22222222").expect("id"))
+                .expect("connect");
+            assert!(!live(), "the question is over");
+        });
+        let answer = rig.ask(method, request.clone());
+        assert_eq!(code(&answer), Some("stale-link"), "{name}: {answer:?}");
+        assert!(!rig.is_used(&manifest), "{name}");
+        // Home is gone, and the runner has not connected again.
+        let linked = Arc::new(rig.connect());
+        let (gone, (noticed, notices)) = (Arc::clone(&linked), std::sync::mpsc::channel());
+        rig.meanwhile(move |live| {
+            gone.connection.peer().close();
+            eventually("it is noticed", || !live());
+            noticed.send(()).expect("test");
+        });
+        let params = json!({"link": linked.link, "ask": request});
+        let answer = linked.connection.call(method, params, WAIT);
+        assert!(answer.is_err(), "{name}: {answer:?}");
+        notices.recv_timeout(WAIT).expect("noticed");
+        // It has given up on the first by the time that it answers another.
+        eventually("the approval is free", || {
+            let answer = rig.ask("launch-ready", json!({"project": APP, "base": null}));
+            answer.is_ok()
+        });
+        assert!(!rig.is_used(&manifest), "{name}");
+        assert_eq!(rig.done(), before, "{name}");
+        // None of that used it up.
+        let answer = rig.ask(method, request);
+        assert!(answer.is_ok(), "{name}: {answer:?}");
+        if method == "launch" {
+            rig.ask_next("ack-launch", json!(manifest.operation_id));
+        }
+    }
+}
+
+/// A person may take their time, and change what this machine allows while they think.
+#[test]
+fn what_allowed_it_is_looked_at_again_after_the_question() {
+    let rig = Rig::new("second-look");
+    let record = rig.dispatched();
+    let asks = "enabled = true";
+    let elsewhere = rig.root.join("elsewhere");
+    git_ok(&rig.root, &["clone", "-q", "repo", "elsewhere"]);
+    let (dir, device) = (rig.runner(), rig.env.device().expect("device"));
+    let untrust = |dir: &Path| {
+        Trust::change(dir, |trust| trust.keys.clear()).expect("trust");
+    };
+    type Undo<'r> = Box<dyn Fn() + 'r>;
+    let key = rig.key.public();
+    let config = std::fs::read_to_string(dir.join("config.toml")).expect("config");
+    let off = config.replace("enabled = true\nconfirm = false", "enabled = false");
+    let outside = config.replace("allowed_roots = [\"", "allowed_roots = [\"/nonexistent");
+    let place = |to: PathBuf| {
+        move |dir: &Path| {
+            let change = |trust: &mut Trust| trust.projects.insert(APP.into(), to.clone());
+            Trust::change(dir, change).expect("trust");
+        }
+    };
+    type Happens = Arc<dyn Fn(&Path) + Send + Sync>;
+    let write = |config: String| -> Happens {
+        Arc::new(move |dir: &Path| {
+            std::fs::write(dir.join("config.toml"), &config).expect("config");
+        })
+    };
+    let left: Happens = Arc::new(|dir: &Path| {
+        std::fs::remove_file(dir.join(crate::runner::RUNNER_FILE)).expect("remove");
+    });
+    let cases: [(&str, &str, Happens, Undo); 5] = [
+        (
+            "the key is not trusted any more",
+            "not-approved",
+            Arc::new(untrust),
+            Box::new(|| {
+                let change = |trust: &mut Trust| trust.keys.push(key.clone());
+                Trust::change(&rig.runner(), change).expect("trust");
+            }),
+        ),
+        (
+            "it runs no agents",
+            "runner-off",
+            write(off),
+            Box::new(|| {}),
+        ),
+        (
+            "the folder is not allowed",
+            "not-allowed",
+            write(outside),
+            Box::new(|| {}),
+        ),
+        (
+            "the project is elsewhere",
+            "not-allowed",
+            Arc::new(place(elsewhere)),
+            Box::new(|| rig.place(rig.repo.clone())),
+        ),
+        (
+            "it is no runner of that board",
+            "other-home",
+            left,
+            Box::new(|| rig.works_for("board-11111111", device)),
+        ),
+    ];
+    for (what, expected, happens, undo) in cases {
+        for (method, action) in rig.actions(&record) {
+            rig.settings(asks, &rig.root);
+            let (manifest, request) = rig.signed(action);
+            let (name, before) = (manifest.action.name(), rig.done());
+            let (happens, there) = (Arc::clone(&happens), dir.clone());
+            rig.meanwhile(move |_| happens(&there));
+            let answer = rig.ask(method, request);
+            assert_eq!(code(&answer), Some(expected), "{what}, {name}: {answer:?}");
+            assert!(!rig.is_used(&manifest), "{what}, {name}");
+            assert_eq!(rig.done(), before, "{what}, {name}");
+            undo();
+        }
+    }
+}
+
+/// The board counts on the commit that the owner looked at, also where an earlier launch left its
+/// worktree.
+#[test]
+fn a_cut_off_launch_is_continued_at_the_approved_commit_only() {
+    let commit = |at: &Path| {
+        git_ok(at, &["commit", "-q", "--allow-empty", "-m", "more"]);
+    };
+    type Moves = fn(&Rig, &Path, &dyn Fn(&Path));
+    let moves: [(&str, Moves); 2] = [
+        (
+            "its base moved on, and was approved there",
+            |rig, _, commit| {
+                commit(&rig.repo);
+            },
+        ),
+        ("something was committed in it", |_, worktree, commit| {
+            commit(worktree);
+        }),
+    ];
+    for (what, moves) in moves {
+        let rig = Rig::new("continued-elsewhere");
+        let (_, worktree) = rig.cut_off(LaunchStage::Created, None);
+        moves(&rig, &worktree, &commit);
+        let at = git_ok(&worktree, &["rev-parse", "HEAD"]);
+        let (_, request) = rig.signed(rig.launch_from_here());
+        let answer = rig.ask("launch", request);
+        assert_eq!(code(&answer), Some("base-moved"), "{what}: {answer:?}");
+        assert_eq!(rig.done().starts, 0, "{what}");
+        assert_eq!(git_ok(&worktree, &["rev-parse", "HEAD"]), at, "{what}");
+    }
+    let rig = Rig::new("continued");
+    let (_, worktree) = rig.cut_off(LaunchStage::Created, None);
+    let (_, request) = rig.signed(rig.launch_from_here());
+    let launched = rig.ask("launch", request).expect("launched");
+    let at = worktree.to_str().expect("utf-8");
+    assert_eq!(launched["record"]["worktree"], at, "{launched}");
+    assert_eq!((rig.done().starts, rig.done().worktrees), (1, 1));
+}
+
+/// Allowed when it was dispatched, and not any more: nothing is done there, and nothing is told of it.
+#[test]
+fn a_dispatch_whose_project_is_not_allowed_any_more_is_left_alone() {
+    let rig = Rig::new("revoked-place");
+    let record = rig.dispatched();
+    let elsewhere = rig.root.join("elsewhere");
+    git_ok(&rig.root, &["clone", "-q", "repo", "elsewhere"]);
+    let dispatch = json!({"dispatch": record.operation_id, "fetch": false});
+    let refused = |what: &str| {
+        let before = rig.done();
+        for (method, action) in rig.actions(&record).into_iter().skip(1) {
+            let (manifest, request) = rig.signed(action);
+            let answer = rig.ask(method, request);
+            let name = manifest.action.name();
+            assert_eq!(
+                code(&answer),
+                Some("not-allowed"),
+                "{what}, {name}: {answer:?}"
+            );
+        }
+        for method in ["inspect-cleanup", "probe-pr"] {
+            let answer = rig.ask(method, dispatch.clone());
+            assert_eq!(
+                code(&answer),
+                Some("not-allowed"),
+                "{what}, {method}: {answer:?}"
+            );
+        }
+        assert_eq!(rig.done(), before, "{what}");
+        assert!(Path::new(&record.worktree).exists(), "{what}");
+    };
+    let nowhere = rig.root.join("home");
+    rig.settings("enabled = true\nconfirm = false", &nowhere);
+    refused("its folder is not allowed");
+    for method in ["branches", "resolve-base", "validate-base"] {
+        let answer = rig.ask(method, json!({"project": APP, "base": "main"}));
+        assert_eq!(code(&answer), Some("not-allowed"), "{method}: {answer:?}");
+    }
+    rig.settings("enabled = true\nconfirm = false", &rig.root);
+    rig.place(elsewhere);
+    refused("its name is another directory's");
+    rig.place(rig.repo.clone());
+    let answer = rig.ask("inspect-cleanup", dispatch);
+    assert!(answer.is_ok(), "{answer:?}");
+}
+
+/// Nobody signed that. So a launch whose answer was lost keeps its agent and its worktree, whoever
+/// asks to take it back, and stays to be found.
+#[test]
+fn a_launch_that_started_its_agent_is_not_taken_back() {
+    let rig = Rig::new("not-taken-back");
+    let (manifest, request) = rig.signed(rig.launch());
+    let operation = json!(manifest.operation_id);
+    *rig.machine.loses.lock().expect("loses") = Some("launch");
+    assert!(rig.ask("launch", request).is_err(), "its answer is lost");
+    let before = rig.done();
+    assert_eq!((before.starts, before.worktrees), (1, 1));
+    let agent = |rig: &Rig| rig.root.join("home/herdr/w1/agent").exists();
+    for _ in 0..2 {
+        let left = rig.ask_next("undo-launch", operation.clone());
+        assert_eq!(left["what"], "the agent launched in workspace w1", "{left}");
+        assert_eq!(left["worktree"], true, "{left}");
+        assert_eq!(rig.done(), before);
+        assert!(agent(&rig));
+    }
+    let found = rig.ask_next("lookup-launch", operation.clone());
+    assert_eq!(found["launched"]["record"]["session"], "w1", "{found}");
+    rig.ask_next("ack-launch", operation.clone());
+    let after = rig.ask("undo-launch", operation);
+    assert!(after.is_err(), "it is on record: {after:?}");
+    assert_eq!(rig.done(), before);
+    assert!(agent(&rig));
+}
+
+/// The agent runs, and noting that failed. The board hears that nothing is certain, asks again, and
+/// has the launch on record then.
+#[test]
+fn an_agent_that_could_not_be_noted_is_never_told_as_not_launched() {
+    let rig = Rig::new("not-noted");
+    let runs = rig.runner().join("runner-dispatches.json");
+    std::fs::create_dir(&runs).expect("in the way");
+    let mut board = rig.board();
+    let answer = rig.dispatch(&mut board, false);
+    assert_eq!(refusal(answer), "unreachable");
+    assert_eq!((rig.task().dispatch, rig.done().starts), (None, 1));
+    std::fs::remove_dir(&runs).expect("out of the way");
+    let mut found = None;
+    eventually("the server that launched lets go", || {
+        found = rig.dispatch(&mut board, false).ok();
+        found.is_some()
+    });
+    assert_eq!(rig.done().starts, 1);
+    assert_eq!(rig.task().dispatch, Some(found.expect("found").record));
+}
+
+/// A person takes the folder away as the agent starts. What was launched is on record all the same.
+#[test]
+fn a_launch_is_on_record_where_it_was_made() {
+    let rig = Rig::new("moved-under");
+    let config = rig.runner().join("config.toml");
+    let script = std::fs::read_to_string(rig.root.join("agent")).expect("agent");
+    let closes = format!(
+        "sed -i.old 's#allowed_roots = .*#allowed_roots = []#' '{}'\n{script}",
+        config.display()
+    );
+    std::fs::write(rig.root.join("agent"), closes).expect("agent");
+    let record = rig.dispatched();
+    let ready = rig.ask("launch-ready", json!({"project": APP, "base": null}));
+    assert_eq!(code(&ready), Some("not-allowed"));
+    let run = run_of(&rig.runner(), record.operation_id.expect("id")).expect("read");
+    assert_eq!(run.expect("kept").project, rig.repo);
+}
+
+/// The word on the task is no good any more once the runner said so, and the owner is asked for
+/// another. One that was never looked at stays.
+#[test]
+fn an_approval_that_is_refused_for_good_leaves_the_task() {
+    let rig = Rig::new("refused-for-good");
+    let agent = |rig: &Rig| refusal(rig.dispatch(&mut rig.board_of(false), false));
+    let approved = |rig: &Rig| rig.task().approval.is_some();
+    // The runner is away, and then nobody there agrees.
+    rig.approve(rig.launch_from_here());
+    *rig.machine.away.lock().expect("away") = true;
+    assert_eq!((agent(&rig), approved(&rig)), ("unreachable", true));
+    *rig.machine.away.lock().expect("away") = false;
+    rig.settings("enabled = true", &rig.root);
+    *rig.machine.says.lock().expect("says") = Err("not now".into());
+    assert_eq!((agent(&rig), approved(&rig)), ("not-confirmed", true));
+    rig.settings("enabled = true\nconfirm = false", &rig.root);
+    // The base moved on.
+    git_ok(&rig.repo, &["commit", "-q", "--allow-empty", "-m", "more"]);
+    assert_eq!((agent(&rig), approved(&rig)), ("base-moved", false));
+    assert_eq!(agent(&rig), "not-approved");
+    // It was used before.
+    let used = rig.approve(rig.launch_from_here());
+    use_approval(&rig.runner(), &used).expect("use");
+    crate::runner::note_answer(&rig.runner(), &used, &json!("over")).expect("note");
+    assert_eq!((agent(&rig), approved(&rig)), ("approval-used", false));
+    // The runner trusts another key by now.
+    rig.approve(rig.launch_from_here());
+    Trust::change(&rig.runner(), |trust| trust.keys.clear()).expect("trust");
+    assert_eq!((agent(&rig), approved(&rig)), ("not-approved", false));
+    assert_eq!(rig.done().starts, 0);
+}
+
+/// The request never arrived, and the board asked after it: from then on the runner takes no such
+/// request, so the approval that it names is gone from the task as well.
+#[test]
+fn an_approval_goes_with_the_request_that_was_given_up() {
+    let rig = Rig::new("given-up");
+    let approved = rig.approve(rig.launch_from_here());
+    *rig.machine.drops.lock().expect("drops") = Some("launch");
+    let mut board = rig.board_of(false);
+    assert_eq!(refusal(rig.dispatch(&mut board, false)), "unreachable");
+    assert!(rig.task().approval.is_some(), "it may be on its way");
+    let next = rig.dispatch(&mut board, false);
+    assert_eq!(refusal(next), "not-approved");
+    assert_eq!(rig.task().approval, None);
+    let late = rig.ask("launch", rig.request(&rig.key.sign(&approved)));
+    assert!(late.is_err(), "{late:?}");
+    // The owner's next word is for a request of its own.
+    rig.approve(rig.launch_from_here());
+    rig.dispatch(&mut board, false).expect("dispatch");
+    assert_eq!(rig.done().starts, 1);
+}
+
+/// It was there and said no, which is another thing than a machine that is away.
+#[test]
+fn a_message_that_is_refused_says_why() {
+    let rig = Rig::new("refused-message");
+    let record = rig.dispatched();
+    rig.settings("enabled = true", &rig.root);
+    *rig.machine.says.lock().expect("says") = Err("the person there said no".into());
+    let message = AgentMessage {
+        record,
+        agent: String::new(),
+        pane: String::new(),
+        label: None,
+        text: "[tsk T1 reply] Go on".into(),
+    };
+    let router = crate::dispatch::DispatchHost::router(&rig.board());
+    let sent = router.remote(&rig.env).deliver(&message);
+    assert!(
+        matches!(&sent, Delivery::Refused(why) if why.contains("the person there said no")),
+        "{sent:?}"
+    );
+    let line = crate::dispatch::delivery_message("started", "implementer", "reply", &sent);
+    assert!(
+        line.starts_with("started · reply kept on the task, not sent: "),
+        "{line}"
+    );
+    assert!(line.contains("the person there said no"), "{line}");
+    *rig.machine.away.lock().expect("away") = true;
+    let router = crate::dispatch::DispatchHost::router(&rig.board());
+    let sent = router.remote(&rig.env).deliver(&message);
+    assert!(matches!(sent, Delivery::Unreachable(_)), "{sent:?}");
+    assert_eq!(rig.done().prompts, 0);
+}
+
+/// Without the key Home has only what is on the task, and that is for one dispatch, one pull request
+/// and one commit. Nothing goes to the runner for any other.
+#[test]
+fn a_home_without_the_key_asks_only_for_what_was_approved() {
+    let rig = Rig::new("keyless");
+    let record = rig.dispatched();
+    let dispatch = record.operation_id.expect("id");
+    let head = git_ok(&rig.repo, &["rev-parse", &record.branch]);
+    let brief = Brief::of(&rig.task());
+    let kind = HostKind::Standalone;
+    let squash = crate::agents::MergeMethod::Squash;
+    // As Home has it on the task, whoever put it there.
+    let approve = |action: ApprovedAction| {
+        let mut manifest = rig.manifest(ApprovedAction::Clean { dispatch });
+        manifest.action = action;
+        let signed = Some(rig.key.sign(&manifest));
+        rig.change(|state| {
+            state.set_approval(rig.task, signed).expect("approve");
+        });
+        manifest
+    };
+    let relaunches = || {
+        let done = rig.dispatch(&mut rig.board_of(false), true);
+        done.err().map(|error| error.to_string())
+    };
+    let merges = || {
+        let router = crate::dispatch::DispatchHost::router(&rig.board_of(false));
+        let mut there = router.remote(&rig.env);
+        let done = there.merge_pr(&rig.row(&record), squash);
+        done.err().map(|error| error.message())
+    };
+    let cleans = || {
+        let mut state = rig.state();
+        let done = clean_with_host(&mut state, rig.task, kind, &mut rig.board_of(false));
+        done.err().map(|error| error.to_string())
+    };
+    let other = Uuid::new_v4();
+    let merge = |dispatch, pr, head: &str| ApprovedAction::MergePr {
+        dispatch,
+        pr,
+        head: head.into(),
+        way: MergeWay::Squash,
+    };
+    let relaunch = |dispatch| ApprovedAction::Relaunch {
+        dispatch,
+        brief: brief.clone(),
+    };
+    type Does<'a> = &'a dyn Fn() -> Option<String>;
+    let cases: [(&str, Does, Vec<ApprovedAction>); 3] = [
+        (
+            "--again",
+            &relaunches,
+            vec![relaunch(other), merge(dispatch, 42, &head)],
+        ),
+        (
+            "--merge",
+            &merges,
+            vec![
+                merge(other, 42, &head),
+                merge(dispatch, 43, &head),
+                merge(dispatch, 42, &"0".repeat(40)),
+                ApprovedAction::Clean { dispatch },
+            ],
+        ),
+        (
+            "--clean",
+            &cleans,
+            vec![
+                ApprovedAction::Clean { dispatch: other },
+                relaunch(dispatch),
+            ],
+        ),
+    ];
+    let before = rig.done();
+    for (flag, does, wrong) in &cases {
+        for action in wrong {
+            let manifest = approve(action.clone());
+            let why = does().unwrap_or_else(|| panic!("{flag} with {action:?}"));
+            assert!(
+                why.contains(&format!("tsk approve T1 {flag}")),
+                "{flag}: {why}"
+            );
+            assert!(!rig.is_used(&manifest), "{flag}");
+        }
+    }
+    assert_eq!(rig.done(), before);
+    // And each with its own, the merge before what takes the worktree away.
+    approve(merge(dispatch, 42, &head));
+    assert_eq!(merges(), None);
+    approve(ApprovedAction::Clean { dispatch });
+    assert_eq!(cleans(), None);
+    let done = Done {
+        worktrees: 0,
+        merged: true,
+        ..before
+    };
+    assert_eq!(rig.done(), done);
+}
+
+/// The board could not save what was launched. The agent stays, and the next dispatch has it on record.
+#[test]
+fn a_launch_that_the_board_could_not_save_is_found_by_the_next() {
+    let rig = Rig::new("unsaved");
+    let (state, mut board) = (rig.state(), rig.board());
+    let profiles = AgentProfiles::load(rig.store.path()).expect("profiles");
+    let kind = HostKind::Standalone;
+    let job = check_with_host(&state, rig.task, &profiles, false, kind, &mut board);
+    let launch = launch_with_host(&job.expect("ready"), None, &mut board).expect("launched");
+    let record = launch.record.clone();
+    let full = crate::store::StoreError::Restored;
+    let said = crate::dispatch::unrecorded_save(&mut board, &launch, &full).to_string();
+    assert!(
+        said.contains("the agent launched in workspace w1"),
+        "{said}"
+    );
+    assert!(said.contains("the agent may still run"), "{said}");
+    drop(launch);
+    assert_eq!((rig.done().starts, rig.done().worktrees), (1, 1));
+    let found = rig.dispatch(&mut board, false).expect("found");
+    assert!(found
+        .warning
+        .is_some_and(|it| it.contains("had started the agent")));
+    assert_eq!(rig.done().starts, 1);
+    assert_eq!(rig.task().dispatch, Some(record));
 }

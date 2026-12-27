@@ -149,9 +149,10 @@ impl Maker<'_> {
             }
             Change::Approve(approve) => {
                 let id = self.to_change(state, approve.task)?;
-                let approval = Some(approve.approval.clone());
+                let approval = approve.approval.clone();
+                let given = approval.is_some();
                 let changed = state.set_approval(id, approval).map_err(why_not)?;
-                if state.approval_of(id).is_none() {
+                if given && state.approval_of(id).is_none() {
                     let why = "the task is not what was approved any more; look again";
                     return Err(refused("approval-stale", why));
                 }

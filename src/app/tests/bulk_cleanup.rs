@@ -43,6 +43,9 @@ struct BulkHost {
     close_error: Option<String>,
     /// A slow host: card inspections wait until the test lands them.
     hold_inspections: bool,
+    /// A slow host: workspaces are closed when the test says so.
+    hold_closes: bool,
+    held_closes: Vec<(Vec<(Dispatch, u64)>, crate::dispatch::CloseJob)>,
     held_inspections: Vec<(Vec<CleanupPlanRow>, crate::dispatch::InspectionBatch)>,
 }
 
@@ -64,6 +67,17 @@ impl DispatchHost for BulkHost {
             }
         }
         batch
+    }
+    fn begin_workspace_closes(
+        &mut self,
+        workspaces: Vec<(Dispatch, u64)>,
+    ) -> crate::dispatch::CloseJob {
+        let job = crate::dispatch::CloseJob::default();
+        match self.hold_closes {
+            true => self.held_closes.push((workspaces, job.clone())),
+            false => self.close_all(&workspaces, &job),
+        }
+        job
     }
     fn is_git_repo(&mut self, _: &Path) -> Result<bool, String> {
         Ok(true)
@@ -152,6 +166,20 @@ impl DispatchHost for BulkHost {
 }
 
 impl BulkHost {
+    fn close_all(&mut self, workspaces: &[(Dispatch, u64)], job: &crate::dispatch::CloseJob) {
+        let close = |(record, number): &(Dispatch, u64)| {
+            crate::dispatch::close_orphaned_workspace(self, record, *number)
+        };
+        job.finish(workspaces.iter().map(close).collect());
+    }
+
+    /// The machines of every held close answer.
+    fn land_closes(&mut self) {
+        for (workspaces, job) in std::mem::take(&mut self.held_closes) {
+            self.close_all(&workspaces, &job);
+        }
+    }
+
     /// Every held card inspection lands.
     fn land_inspections(&mut self) {
         for (plans, batch) in std::mem::take(&mut self.held_inspections) {
@@ -1461,4 +1489,109 @@ fn a_marked_set_changed_while_its_worktrees_are_checked_opens_nothing() {
         Some("cleanup check dropped · ctrl+d again")
     );
     assert_eq!(statuses(&board), vec![HumanStatus::Started; 3]);
+}
+
+/// The workspace may be on a machine that takes minutes to answer. The task is done at once, the board
+/// goes on, and only leaving it waits. The line is said again once it is known what became of it.
+#[test]
+fn a_workspace_that_is_slow_to_close_never_holds_up_the_board() {
+    let gone = || HashSet::from(["/tmp/tsk-bulk-clean".to_string()]);
+    let approve = |board: &mut Board, host: &mut BulkHost| {
+        crate::app::dispatch_flow::start::finish_approval(
+            &board.store,
+            &mut board.domain,
+            &mut board.model,
+            &mut SaveRecovery::new(),
+            board.ids[0],
+            false,
+            HostKind::Herdr,
+            host,
+            &mut |_| {},
+        )
+        .expect("approved");
+    };
+    let complete = |board: &mut Board, host: &mut BulkHost| {
+        press(board, BoardIntent::Complete, host);
+    };
+    type Does<'a> = &'a dyn Fn(&mut Board, &mut BulkHost);
+    let ways: [(&str, bool, Does, &str, &str); 3] = [
+        (
+            "done",
+            true,
+            &complete,
+            "done T1 · worktree already gone · branch kept",
+            "done T1 · worktree already gone · workspace closed · branch kept",
+        ),
+        (
+            "approved",
+            true,
+            &approve,
+            "done T1 · worktree already gone · branch kept",
+            "done T1 · worktree already gone · workspace closed · branch kept",
+        ),
+        (
+            "a marked set",
+            false,
+            &complete,
+            "done 3 · 2 worktrees already gone",
+            "done 3 · 2 worktrees already gone · 2 workspaces closed",
+        ),
+    ];
+    for (what, single, does, before, after) in ways {
+        let mut board = marked_board("slow-close");
+        let mut host = host();
+        host.missing = gone();
+        if single {
+            cursor_on_clean(&mut board);
+        } else {
+            host.missing.insert("/tmp/tsk-bulk-dirty".into());
+        }
+        host.hold_closes = true;
+        does(&mut board, &mut host);
+        assert!(host.closed.is_empty(), "{what}: not on the board's thread");
+        assert_eq!(board.model.message(), Some(before), "{what}");
+        let disk = board.store.load().expect("load");
+        let first = disk.get(board.ids[0]).expect("task");
+        assert_eq!(first.status, HumanStatus::Done, "{what}");
+        background(&mut board, &mut host);
+        assert_eq!(board.model.message(), Some(before), "{what}");
+        press(&mut board, BoardIntent::Quit, &mut host);
+        assert_eq!(
+            board.model.message(),
+            Some("a workspace is still being closed · quit when it finishes"),
+            "{what}"
+        );
+        host.land_closes();
+        background(&mut board, &mut host);
+        assert_eq!(board.model.message(), Some(after), "{what}");
+        assert!(!board.model.workspace_closes_running(), "{what}");
+    }
+}
+
+/// The same for a card, whose run is over only then.
+#[test]
+fn a_card_waits_for_the_workspaces_of_its_gone_worktrees() {
+    let mut board = marked_board("slow-card");
+    let mut host = BulkHost {
+        missing: HashSet::from(["/tmp/tsk-bulk-clean".to_string()]),
+        hold_closes: true,
+        ..BulkHost::default()
+    };
+    press(&mut board, BoardIntent::Complete, &mut host);
+    host.land_all(true);
+    tick(&mut board, &mut host);
+    press(&mut board, BoardIntent::ConfirmCleanup, &mut host);
+    tick(&mut board, &mut host);
+    assert!(host.closed.is_empty(), "not on the board's thread");
+    assert_eq!(host.removed, ["w-dirty"], "the other row goes on");
+    let run = board.model.cleanup_run().expect("run");
+    assert!(!run.finished() && run.workspaces.is_empty());
+    drop(run);
+    host.close_error = Some("nobody answers".into());
+    host.land_closes();
+    tick(&mut board, &mut host);
+    let run = board.model.cleanup_run().expect("run");
+    assert!(run.finished());
+    let why = "could not close workspace w-clean: nobody answers".to_string();
+    assert_eq!(run.workspaces, vec![("T1".to_string(), Err(why))]);
 }

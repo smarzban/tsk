@@ -410,11 +410,12 @@ pub(crate) struct HideAssignee {
 }
 
 /// Home keeps it and passes it on. Whether it is the owner's is for the machine that acts on it.
+/// `None` takes back the one that is there.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Approve {
     pub(crate) task: TaskRef,
-    pub(crate) approval: SignedManifest,
+    pub(crate) approval: Option<SignedManifest>,
 }
 
 /// Take back the last thing that can be. It goes alone.

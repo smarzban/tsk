@@ -23,6 +23,7 @@ pub(in crate::app) const DISPATCH_RUNNING: &str = "a dispatch is still running";
 
 /// Quit waits while a reply or closing message is still on its way to an agent.
 pub(in crate::app) const REPLY_RUNNING: &str = "a reply is still being sent";
+pub(in crate::app) const CLOSE_RUNNING: &str = "a workspace is still being closed";
 
 /// Why a marked task is skipped: the single-task refusal, in the card's short words.
 fn bulk_dispatch_skip_reason(error: &DispatchError) -> String {

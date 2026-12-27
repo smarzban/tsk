@@ -190,29 +190,42 @@ pub fn run(
     is_the_owner(context)?;
     let state_dir = context.state_dir(state_dir);
     let store = context.store(Some(state_dir.clone()));
-    let key = OwnerKey::read(&state_dir);
-    let key = key.map_err(|error| ApproveError::Store(error.to_string()))?;
-    let key = key.ok_or_else(|| {
-        refused(
-            "no-key",
-            "you have no key on this machine; tsk approve --key makes one, for tsk runner trust on each runner",
-        )
-    })?;
+    // Whoever takes an approval back signs nothing.
+    let key = match what {
+        What::Withdraw => None,
+        _ => Some(owner_key(&state_dir)?),
+    };
     let board = context.load(&store).map_err(ApproveError::Store)?;
-    let at = match (what, common::find_task(&board, target)) {
-        // Asked before the lock is taken: it fetches.
+    let looked_at = common::find_task(&board, target);
+    // Asked before the lock is taken: it fetches.
+    let at = match (what, looked_at) {
         (What::Launch, Some(task)) if context.home().is_none() => {
             base_commit(&board, task, &state_dir)
         }
         _ => None,
     };
+    let looked_at = looked_at.map(|task| (task.id, task.execution_generation));
     let host_kind = context.host_kind();
     let actor = &context.actor;
     let is_home = context.home().is_none();
     let (approved, released, launches, token) = context
         .transition(&store, |state| {
-            let approved = approve(state, target, what, at.clone(), &key);
-            let changed = approved.is_ok();
+            // Without one there is nothing to take back.
+            let had_one =
+                common::find_task(state, target).is_some_and(|task| task.approval.is_some());
+            let approved = match (looked_at, &key) {
+                (Some((id, generation)), Some(_)) if !is_still(state, id, generation) => {
+                    Err(refused(
+                        "task-changed",
+                        format!(
+                            "{} was changed meanwhile; look at it again",
+                            target.display()
+                        ),
+                    ))
+                }
+                (_, key) => approve(state, target, what, at.clone(), key.as_ref()),
+            };
+            let changed = approved.is_ok() && (key.is_some() || had_one);
             // On a device Home does this itself, once it has the approval.
             let released = match changed && is_home {
                 true => dispatch::plan_released(state, actor, host_kind, None),
@@ -235,6 +248,25 @@ pub fn run(
     Ok(approved)
 }
 
+fn owner_key(state_dir: &Path) -> Result<OwnerKey, ApproveError> {
+    let key = OwnerKey::read(state_dir);
+    let key = key.map_err(|error| ApproveError::Store(error.to_string()))?;
+    key.ok_or_else(no_key)
+}
+
+fn no_key() -> ApproveError {
+    refused(
+        "no-key",
+        "you have no key on this machine; tsk approve --key makes one, for tsk runner trust on each runner",
+    )
+}
+
+/// Whether a launch of the task `id` would still go by what it went by at `generation`.
+fn is_still(state: &DomainState, id: uuid::Uuid, generation: u64) -> bool {
+    let task = state.get(id);
+    task.is_none_or(|task| task.execution_generation == generation)
+}
+
 /// The commit that the base of `task` is at on its runner. `None` when the runner cannot say, and
 /// for a task that waits: its base will have moved on by the time it starts.
 fn base_commit(board: &DomainState, task: &Task, state_dir: &Path) -> Option<String> {
@@ -254,13 +286,14 @@ fn base_commit(board: &DomainState, task: &Task, state_dir: &Path) -> Option<Str
     at.ok()?.commit
 }
 
-/// Put the approval of `what` on the task as `state` has it. Nothing is saved, nor started.
+/// Put the approval of `what` on the task as `state` has it, signed with `key`. Only
+/// [`What::Withdraw`] needs none. Nothing is saved, nor started.
 pub fn approve(
     state: &mut DomainState,
     target: TaskAddress,
     what: &What,
     base_commit: Option<String>,
-    key: &OwnerKey,
+    key: Option<&OwnerKey>,
 ) -> Result<Approved, ApproveError> {
     let task = common::find_task(state, target).filter(|task| !task.soft_deleted);
     let task = task.ok_or_else(|| {
@@ -323,6 +356,7 @@ pub fn approve(
     let machine = crate::domain::EnvId::of_device(manifest.runner_device_id);
     let machine = state.environment_name(&machine).to_string();
     let action = Some(manifest.action.name());
+    let key = key.ok_or_else(no_key)?;
     let kept = state.set_approval(id, Some(key.sign(&manifest)));
     kept.map_err(|error| ApproveError::Store(error.to_string()))?;
     Ok(Approved {

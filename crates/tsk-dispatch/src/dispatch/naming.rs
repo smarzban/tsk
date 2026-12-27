@@ -208,7 +208,7 @@ fn steps_text(steps: &[Step]) -> String {
 
 /// What the owner approved, for the end of the prompt of an agent on another machine. The board may
 /// say something else by the time the agent reads it there.
-pub(super) fn approved_brief(number: u64, brief: &Brief) -> String {
+pub fn approved_brief(number: u64, brief: &Brief) -> String {
     let mut text = format!(
         "The owner approved T{number} as it is written here, and this is your brief. Where the \
          board says something else, go by this text.\n\nTitle: {}",

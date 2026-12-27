@@ -66,6 +66,8 @@ impl BoardEvents for TerminalEvents {
 /// What a board session reads from its environment once, at the start.
 #[derive(Debug, Clone)]
 pub(crate) struct SessionEnv {
+    /// Who opened the board: the owner, or the agent that `TSK_AGENT` names.
+    pub(crate) actor: String,
     pub(crate) host_kind: HostKind,
     pub(crate) rex_here: dispatch::rex::RexHere,
     /// `TSK_NO_UPDATE_CHECK`: the session never polls the release check.
@@ -81,6 +83,7 @@ pub(crate) struct SessionEnv {
 impl SessionEnv {
     pub(crate) fn detect() -> Self {
         Self {
+            actor: crate::domain::actor_from_env(),
             host_kind: HostKind::detect(),
             rex_here: HostKind::rex_here(),
             update_opt_out: crate::update::opt_out(),
@@ -98,11 +101,14 @@ impl SessionEnv {
     /// The same, with the runners that are connected to the board `store` within reach.
     pub(crate) fn reaching_runners(mut self, store: &dyn BoardBackend) -> Self {
         if let Some(here) = store.local_store() {
-            // An agent that opens a board is still no owner.
-            let is_owner = crate::domain::actor_from_env() == crate::domain::OWNER;
-            self.router = dispatch::exec::home_router(here.path(), is_owner);
+            self.router = dispatch::exec::home_router(here.path(), self.is_owner());
         }
         self
+    }
+
+    /// An agent that opens a board is still no owner.
+    fn is_owner(&self) -> bool {
+        self.actor == crate::domain::OWNER
     }
 
     /// The real dispatch host for a board: launchers live beside the board's own store.
@@ -186,6 +192,7 @@ impl<S: BoardBackend> BoardSession<S> {
         if env.update_opt_out {
             model.set_update_check(None);
         }
+        model.opened_by_the_owner(env.is_owner());
         let hub = WorkerHub::new();
         env.waker = hub.waker();
         model.attach_worker_waker(hub.waker());

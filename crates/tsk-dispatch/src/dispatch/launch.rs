@@ -14,7 +14,10 @@ use super::batch::thread_probe;
 use super::{
     caps,
     check::{check_with_host, EligibleDispatch, LaunchOn},
-    claim::{check_stored, claim_job, leftover, LaunchClaim, LaunchNote, LaunchStage, Leftover},
+    claim::{
+        check_stored, claim_job, leftover, LaunchClaim, LaunchNote, LaunchStage, Leftover,
+        WorktreeBy,
+    },
     cleanup::{
         join_warnings, remove_windows_worktree, BranchDeletion, CleanupError, CleanupInspection,
         CleanupPreview,
@@ -481,6 +484,23 @@ pub(super) fn launch_here(
             }
         }
     }
+    if let (Some(left), Some(approved)) = (&resumed, approved_commit(eligible)) {
+        let by = WorktreeBy {
+            path: Path::new(&left.worktree),
+            branch: None,
+        };
+        let there = host
+            .find_worktree(project, by)
+            .map_err(DispatchError::Host)?;
+        let there = there.and_then(|worktree| worktree.head);
+        if left.base_commit.as_ref() != Some(approved) || there.as_ref() != Some(approved) {
+            return Err(base_moved(format!(
+                "an interrupted launch left {} at another commit than the owner approved; remove \
+                 it with tsk clean and approve the launch again",
+                left.worktree
+            )));
+        }
+    }
     // What a note says of this launch: complete but for what the step it names still makes.
     let creating = |root: Option<PathBuf>, branch: &str, base: LaunchBase| LaunchNote {
         stage: LaunchStage::Creating,
@@ -629,18 +649,12 @@ pub(super) fn launch_here(
                         DispatchError::NoDefaultBase(reason)
                     }
                 })?;
-            let approved = eligible
-                .asked
-                .as_ref()
-                .and_then(|it| it.base_commit.as_ref());
+            let approved = approved_commit(eligible);
             if approved.is_some() && approved != choice.commit.as_ref() {
-                return Err(DispatchError::Elsewhere {
-                    code: "base-moved",
-                    message: format!(
-                        "{} moved on since the owner approved the launch; it has to be approved again",
-                        choice.reference
-                    ),
-                });
+                return Err(base_moved(format!(
+                    "{} moved on since the owner approved the launch; it has to be approved again",
+                    choice.reference
+                )));
             }
             let base = choice.reference;
             warning = join_warnings(warning, choice.warning);
@@ -847,6 +861,18 @@ type LaunchBase = (
 
 /// A worktree create that failed. When git lists none for its branch, nothing is left to pick
 /// up. A create that timed out may still finish, so its note stays.
+/// The commit that the owner approved the launch at.
+fn approved_commit(eligible: &EligibleDispatch) -> Option<&String> {
+    eligible.asked.as_ref()?.base_commit.as_ref()
+}
+
+fn base_moved(message: String) -> DispatchError {
+    DispatchError::Elsewhere {
+        code: "base-moved",
+        message,
+    }
+}
+
 fn create_failed(
     host: &mut impl DispatchHost,
     claim: &LaunchClaim,

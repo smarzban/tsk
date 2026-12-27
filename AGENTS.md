@@ -332,7 +332,7 @@ migration or design work they imply. What the behaviour *is* lives in the docs
 - A released assigned task's agent launches after that save; a failed launch puts the task
   back to ready unless its status changed meanwhile. Quit waits for the launches. The
   mechanism is in the doc comments of `crates/tsk-dispatch/src/dispatch/released.rs`.
-- Board host work (dispatch launches, released launches, replies, cleanup card inspections,
+- Board host work (dispatch launches, released launches, replies, workspace closes, cleanup card inspections,
   merged checks, the update check's mark) runs off the event loop through the
   `DispatchHost::begin_*` seam and wakes the board through `tsk_store::worker_hub`. An inline
   host must land the work before `begin_*` returns, which the tests rely on.
@@ -801,15 +801,29 @@ The mechanism is in the doc comments of `crates/tsk-dispatch/src/dispatch/exec/`
   in a backup, and never in an error or a log.
 - An approval is used once. `runner::use_approval` writes it to `runner-approvals.jsonl`, and syncs that,
   before anything is done. The same request for the same approval gets the answer it got before, and any
-  other is `approval-used`. Never act first and note it later.
+  other is `approval-used`. Never act first and note it later. One that failed is used up as well: what
+  was in its way may be gone by the time it comes again.
+- Two requests for one approval take turns (`ExecServer::turn`), over all connections of the runner
+  (`RunnerLinks`). The second gets the answer that the first noted.
 - Of one task, an approval of an earlier `execution_generation` than one that was seen is out of date.
 - Whoever sits at the runner is asked for each one, unless its own `config.toml` has `confirm = false`.
   Nobody there to ask is a no. The answer has a deadline (`CONFIRM_TIMEOUT`), so none is acted on late.
+  The question ends with the connection that asked it.
+- A person may take minutes. `ExecServer::use_up` looks at everything that allowed the request again
+  right before the approval is used: the settings, the board, the key, the place and the connection.
+- A machine is a runner only as the device that its `home.json` says it is (`RunnerCredentials::is_of`).
+  After `tsk join --replace` what is left in `runner.json` is for nothing.
 - A device has two tokens. The one for the board opens no session as a runner, and the other way round
   (`Claim::Device`, `Claim::Runner`). A runner's session answers nothing about the board.
 - Home counts the connections of a runner (`Device::runner_link`), also when it gets a new token. Every
   request names the one it is meant for, and only the last one has a door. A session that slept never
-  gets what is meant for the next.
+  gets what is meant for the next. `Devices::seen_runner` compares the digest that was proven once more
+  under the lock, and `end_runner` ends the open code of that device too.
+- Home sends the generation that the board has now (`Approved::execution_generation`), never the one in the
+  manifest. A Home in the wrong hands can still keep a withdrawal to itself: what stops that launch is the
+  question on the runner.
+- A merge is of the signed number and the signed commit (`pr::merge_here`). A look at GitHub that fails or
+  says something else merges nothing.
 
 **What an approval is about**
 
@@ -823,7 +837,12 @@ The mechanism is in the doc comments of `crates/tsk-dispatch/src/dispatch/exec/`
 - An agent gets the brief that was approved, out of the manifest, at the end of its prompt (`approved_brief`), and is
   told to go by that where the board says something else. Nothing else in the prompt is Home's word.
 - `OwnerApprovals` signs on the spot only for the owner in person on a machine with the key. A launch
-  that nobody asks for right then, and any by an agent, needs the approval on the task.
+  that nobody asks for right then, and any by an agent, needs the approval on the task. On a board
+  `SessionEnv::actor` says who that is.
+- `tsk approve` signs only what it looked at: a task that moved on while its base was looked up is
+  `task-changed`. Taking an approval back signs nothing and needs no key.
+- An approval that the runner refuses for good (`wire::NEVER_TAKEN`), or whose request was given up, leaves
+  the task (`Approver::is_over`). The owner is asked for another then.
 
 **Where it goes**
 
@@ -857,17 +876,24 @@ The mechanism is in the doc comments of `crates/tsk-dispatch/src/dispatch/exec/`
 - `lookup_launch` that finds nothing ends the request there (`launching/over/`), so one that
   arrives late launches nothing. Never answer "nothing" without ending it, nor for a worktree
   without an agent: `tsk clean` needs `FoundLaunch::Worktree` to be rid of it.
+- A launch goes on in the worktree of an interrupted one only while that is at the commit that was
+  approved. Any other is `base-moved`, and `tsk clean` takes it away.
+- Once an agent was started, no failure after that may read as a refusal. It is `internal`, which keeps the
+  board's note, and the next look finds the launch.
 - What an interrupted launch left on one machine is settled before the task launches on another
   (`reconcile`): an agent is recorded, a worktree without one is removed, or the launch refuses.
 - A launch asks the store for the task again once the other machine is ready: connecting may take
   half a minute.
-- A relaunch in a pane that was there before cannot be taken back. Say that its agent may run, and
-  keep its request open.
-- The other machine holds its claim until `ack-launch` or `undo-launch`. A lost ack is harmless:
-  its note names a dispatch the task has moved on from.
+- `undo-launch` takes back only what never started its agent. It has no signature, so it ends no agent and
+  removes no worktree of one. The board says that the agent may run, and the request stays open.
+- The other machine holds its claim until `ack-launch`, or `undo-launch` of a launch without an agent. A
+  lost ack is harmless: its note names a dispatch the task has moved on from.
 - Never open a link on the event loop or under the store lock. The board's host has an
   `at_once` router there, and a `waiting` one in its workers.
-- Replies land one by one, in a lane for each machine, so a slow one holds up no other.
+- Replies land one by one, in a lane for each machine, so a slow one holds up no other. One that was refused
+  (`Delivery::Refused`) says why, and is not told as a machine that is away.
+- Closing the workspace of a worktree that is gone is a cleanup on that machine, with a question to whoever
+  sits there. It goes through `DispatchHost::begin_workspace_closes`, and quit waits for it.
 
 ### Host integration
 

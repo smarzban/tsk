@@ -130,6 +130,14 @@ const CODES: [&str; 21] = [
     "unsupported-platform",
 ];
 
+/// The codes for an approval that this machine never takes, whatever changes here.
+pub(super) const NEVER_TAKEN: [&str; 4] = [
+    "approval-stale",
+    "approval-used",
+    "base-moved",
+    "not-approved",
+];
+
 pub(super) fn refuse(error: DispatchError) -> RpcError {
     match error {
         DispatchError::AlreadyLaunching => RpcError::new(ALREADY_LAUNCHING, error.to_string()),

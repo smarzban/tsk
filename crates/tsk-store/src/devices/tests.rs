@@ -530,7 +530,7 @@ fn a_paired_device_becomes_a_runner_and_its_connections_are_numbered() {
     assert!(!laptop.runner);
     let come = |id| {
         devices
-            .seen_runner(id, BOARD, || NOW, || true)
+            .seen_runner(id, &secret(6), BOARD, || NOW, || true)
             .expect("seen")
     };
     assert_eq!(come(laptop.id), Entered::Unknown, "it is no runner");
@@ -572,4 +572,77 @@ fn a_paired_device_becomes_a_runner_and_its_connections_are_numbered() {
     assert_eq!((device.runner, device.runner_digest), (false, None));
     // Numbers go on where they were.
     assert_eq!(device.runner_link, 3);
+}
+
+/// Make the device `name` a runner with the token behind `digest`.
+fn runs_agents(devices: &Devices, name: &str, digest: Secret) {
+    let opened = devices.open_runner_pairing(name, secret(1), NOW);
+    assert!(opened.expect("open"));
+    let pairing = devices.attempt_pairing(|| NOW).expect("attempt");
+    let id = pairing.expect("open").id;
+    let made = devices.complete_pairing(id, digest, BOARD, || NOW, || true);
+    assert!(matches!(made, Ok(Entered::Device(_))), "{made:?}");
+}
+
+/// It proved the token of before, and another took its place before it was let in.
+#[test]
+fn a_token_that_was_replaced_while_its_runner_came_in_lets_nobody_in() {
+    let dir = Dir::new();
+    let devices = dir.devices();
+    let laptop = paired(&devices, "laptop");
+    runs_agents(&devices, "laptop", secret(6));
+    let challenged = devices.get(laptop.id).expect("read").expect("there");
+    let proven = challenged.runner_digest.expect("a runner");
+    runs_agents(&devices, "laptop", secret(7));
+    let before = devices.all().expect("read");
+    let come = |digest| devices.seen_runner(laptop.id, digest, BOARD, || NOW, || true);
+    assert_eq!(come(&proven).expect("seen"), Entered::Unknown);
+    assert_eq!(
+        devices.all().expect("read"),
+        before,
+        "no connection of it counts"
+    );
+    let Entered::Device(device) = come(&secret(7)).expect("seen") else {
+        panic!("not let in");
+    };
+    assert_eq!(device.runner_link, before[0].runner_link + 1);
+}
+
+/// Whoever ends a runner means the code for it too, which would make it one again.
+#[test]
+fn ending_a_runner_ends_the_code_that_is_open_for_it() {
+    let dir = Dir::new();
+    let devices = dir.devices();
+    paired(&devices, "laptop");
+    let phone = paired(&devices, "phone");
+    let open = |name| {
+        let opened = devices.open_runner_pairing(name, secret(5), NOW);
+        assert!(opened.expect("open"));
+    };
+    let is_open = || devices.attempt_pairing(|| NOW).expect("attempt");
+    // A device that is none yet, and then one that is.
+    open("phone");
+    let pairing = is_open().expect("open").id;
+    assert!(devices.end_runner("phone").expect("end"), "it had a code");
+    assert_eq!(is_open(), None);
+    let late = devices.complete_pairing(pairing, secret(6), BOARD, || NOW, || true);
+    assert_eq!(late.expect("late"), Entered::Unknown);
+    assert!(
+        !devices.end_runner("phone").expect("end"),
+        "nothing is left"
+    );
+    runs_agents(&devices, "phone", secret(6));
+    open("phone");
+    assert!(devices.end_runner("phone").expect("end"));
+    assert_eq!(is_open(), None);
+    let device = devices.get(phone.id).expect("read").expect("there");
+    assert!(!device.runner && device.revoked.is_none());
+    // The code of another device, and one for a new device, stay.
+    open("laptop");
+    assert!(!devices.end_runner("phone").expect("end"));
+    assert!(is_open().is_some());
+    let opened = devices.open_pairing("tablet", Role::Editor, secret(5), NOW);
+    assert!(opened.expect("open"));
+    assert!(!devices.end_runner("laptop").expect("end"));
+    assert!(is_open().is_some());
 }

@@ -46,7 +46,7 @@ pub use link::{Connector, LinkError, Linked};
 pub use local::LocalExecutor;
 pub use remote::{way_of, RemoteExecutor};
 pub use router::ExecutionRouter;
-pub use server::{is_under, Confirm, ExecServer, ServedMachine};
+pub use server::{is_under, Confirm, ExecServer, RunnerLinks, ServedMachine};
 pub(super) use there::{look_up, reconcile, AskedLaunch, LaunchAck, Reconciled};
 pub use wire::METHODS;
 
@@ -130,7 +130,8 @@ pub trait EnvironmentExecutor {
     fn launch(&mut self, launch: ClaimedLaunch<'_>) -> Result<Launched, DispatchError>;
     /// What became of a launch whose answer was lost. Fails while that is not certain.
     fn lookup_launch(&mut self, query: &LaunchQuery) -> Result<FoundLaunch, DispatchError>;
-    /// Take the launch back, and say what had to stay.
+    /// Take back a launch that never started its agent, and say what had to stay. One that did stays
+    /// as it is: nobody approved an end to it.
     fn undo_launch(&mut self, query: &LaunchQuery) -> Result<Option<LeftBehind>, DispatchError>;
 
     fn inspect_cleanup(&mut self, plan: &CleanupPlanRow) -> Result<CleanupPreview, CleanupError>;

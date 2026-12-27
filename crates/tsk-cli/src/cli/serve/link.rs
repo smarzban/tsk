@@ -216,6 +216,8 @@ pub(super) struct Entry {
     board: Arc<Board>,
     /// The pairing that this caller makes an attempt at.
     pairing: Option<Uuid>,
+    /// The digest that a runner had to prove its token against.
+    runner: Option<Secret>,
 }
 
 impl Entry {
@@ -223,6 +225,7 @@ impl Entry {
         Self {
             board: Arc::clone(board),
             pairing: None,
+            runner: None,
         }
     }
 }
@@ -252,6 +255,7 @@ impl Door for Entry {
             Claim::Runner { id, .. } => {
                 let device = board.device(*id, home)?;
                 let digest = device.runner_digest.filter(|_| device.runner);
+                self.runner = digest.clone();
                 digest.ok_or_else(no_runner)
             }
         }
@@ -280,7 +284,8 @@ impl Door for Entry {
                 (seen, None, revoked())
             }
             Claim::Runner { id, .. } => {
-                let seen = devices.seen_runner(*id, home.generation, unix_now, commit);
+                let digest = self.runner.as_ref().ok_or_else(no_runner)?;
+                let seen = devices.seen_runner(*id, digest, home.generation, unix_now, commit);
                 (seen, None, no_runner())
             }
         };

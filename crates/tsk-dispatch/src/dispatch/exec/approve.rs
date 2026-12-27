@@ -35,6 +35,8 @@ impl From<NotApproved> for DispatchError {
 pub struct Approved {
     pub manifest: LaunchManifest,
     pub signed: SignedManifest,
+    /// The generation that the task is of on the board now, whatever the approval names.
+    pub execution_generation: u64,
 }
 
 /// Has the owner's signature, or gets it.
@@ -48,6 +50,10 @@ pub trait Approver: Send + Sync + 'static {
         action: ApprovedAction,
         in_person: bool,
     ) -> Result<Approved, NotApproved>;
+
+    /// The approval of `task` for the request `operation` does nothing any more. When it is the one
+    /// on the task it goes, so that the owner is asked for another.
+    fn is_over(&self, task: Uuid, operation: Uuid);
 }
 
 /// The approvals on the tasks of the store, and the key beside it when the owner keeps it there.
@@ -106,6 +112,7 @@ impl Approver for OwnerApprovals {
                 return Ok(Approved {
                     signed: key.sign(&manifest),
                     manifest,
+                    execution_generation: stored.execution_generation,
                 });
             }
         }
@@ -113,7 +120,11 @@ impl Approver for OwnerApprovals {
         let given = state.approval_of(stored.id).zip(stored.approval.clone());
         if let Some((manifest, signed)) = given {
             if allows(&manifest.action, &action) {
-                return Ok(Approved { manifest, signed });
+                return Ok(Approved {
+                    manifest,
+                    signed,
+                    execution_generation: stored.execution_generation,
+                });
             }
         }
         let number = stored.number.unwrap_or_default();
@@ -127,6 +138,17 @@ impl Approver for OwnerApprovals {
             }
             None => format!("a message to an agent on another machine {why}"),
         }))
+    }
+
+    fn is_over(&self, task: Uuid, operation: Uuid) {
+        // It is refused again next time when this could not be saved.
+        let _ = TaskStore::new(&self.state_dir).locked_transition_if_changed(|state| {
+            let stored = state.get(task).and_then(|task| task.approval.as_ref());
+            let approved = stored.and_then(|stored| LaunchManifest::parse(&stored.manifest).ok());
+            let is_it = approved.is_some_and(|approved| approved.operation_id == operation);
+            let changed = is_it && state.set_approval(task, None).is_ok();
+            Ok(((), changed))
+        });
     }
 }
 

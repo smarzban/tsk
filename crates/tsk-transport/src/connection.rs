@@ -304,6 +304,11 @@ impl Peer {
         self.send(notification, None)
     }
 
+    /// Whether the connection is still there.
+    pub fn is_open(&self) -> bool {
+        lock(&self.shared.state).closed.is_none()
+    }
+
     /// End the connection. Calls waiting on it fail.
     pub fn close(&self) {
         self.close_because("the connection was closed");

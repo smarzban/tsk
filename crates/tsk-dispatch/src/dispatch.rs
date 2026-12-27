@@ -31,7 +31,9 @@ pub use crate::agents::WorktreeSource;
 pub use batch::spawn_launches;
 #[cfg(any(test, feature = "test-support"))]
 pub use batch::thread_probe;
-pub use batch::{GitChecks, InspectionBatch, LaunchBatch, ReplyBatch, RepoProbeCache};
+pub use batch::{
+    CloseJob, ClosedWorkspace, GitChecks, InspectionBatch, LaunchBatch, ReplyBatch, RepoProbeCache,
+};
 pub use check::{
     check_task, check_task_again, check_with_host, preview_prompt, EligibleDispatch, PromptPreview,
 };
@@ -64,8 +66,9 @@ pub use launch::{
 pub use launcher::test_launcher_path;
 pub use launcher::{powershell_launch_line, sh_launch_line};
 pub use naming::{
-    agent_name, agent_naming_command, ensure_platform_supported, name_agent, spawn_agent_naming,
-    spawn_agent_naming_process, workspace_label, DispatchNames, NAME_AGENT_FLAG,
+    agent_name, agent_naming_command, approved_brief, ensure_platform_supported, name_agent,
+    spawn_agent_naming, spawn_agent_naming_process, workspace_label, DispatchNames,
+    NAME_AGENT_FLAG,
 };
 pub use pr::{MergeError, MergeOutcome, MergeRow, PrLookup, PrLookupError, PrProbe, PullRequest};
 pub use record::{

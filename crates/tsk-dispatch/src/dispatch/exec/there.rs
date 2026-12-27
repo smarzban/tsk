@@ -232,7 +232,12 @@ pub(in crate::dispatch) fn look_up(
         number,
         title: title.to_string(),
     };
-    let found = host.router().remote(env).lookup_launch(&query);
+    let mut there = host.router().remote(env);
+    let found = there.lookup_launch(&query);
+    // From now on the machine takes no request under that number.
+    if matches!(found, Ok(FoundLaunch::Nothing | FoundLaunch::Worktree(_))) {
+        there.request_is_over(task, operation_id);
+    }
     found.map_err(|error| match error {
         DispatchError::AlreadyLaunching => error,
         error => error.noting("an earlier launch there was cut off and may have started the agent"),
@@ -296,6 +301,7 @@ pub(super) fn launch_remotely(
         ))),
         Err(failure) => {
             claim.clear();
+            executor.give_up(&approved, &failure);
             Err(RemoteExecutor::dispatch_error(failure))
         }
     }

@@ -4,10 +4,11 @@
 //! here, how to run an agent is in its own `config.toml`, and what it launched is in a list of its
 //! own. Home passes on what the owner signed, and nothing it says beside that changes what is done.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard, PoisonError};
-use std::time::Instant;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -15,6 +16,7 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use crate::agents::{AgentProfiles, ConfigDocument, MergeMethod};
+use crate::devices::read_home;
 use crate::domain::{
     AgentHost, ApprovedAction, Dispatch, EnvId, LaunchManifest, MergeWay, AGENT_ENV,
 };
@@ -22,20 +24,22 @@ use crate::git_base::{default_branch_name, list_branches_with_warning, validate_
 use crate::repository::{git_directory, repository_root};
 use crate::runner::{
     forget_run, keep_run, known_use, note_answer, read_runner, run_of, use_approval, used_by, Run,
-    Trust, Use,
+    RunnerCredentials, Trust, Use,
 };
 use crate::signing::verify;
 use crate::store::STATE_DIR_ENV;
-use crate::transport::RpcError;
+use crate::transport::{Peer, RpcError};
 
 use super::super::{
     check::{EligibleDispatch, LaunchOn},
     launch::launch_with_host,
     naming::{agent_name, ensure_platform_supported},
+    pr::merge_here,
     AgentNaming, CleanupPlanRow, CleanupRefs, Delivery, DispatchError, DispatchHost, FoundAgent,
-    HostKind, Launched, MergeError, MergeRow, PaneAgent, RootPaneError,
+    HostKind, Launched, MergeRow, PaneAgent, RootPaneError,
 };
 use super::link::json;
+use super::local::still_runs;
 use super::there::{local, AskedLaunch};
 use super::wire::{self, refuse, ApprovedRequest, DispatchRequest, LaunchAnswer, LookupAnswer};
 use super::{
@@ -43,8 +47,56 @@ use super::{
     CONFIRM_TIMEOUT,
 };
 
-/// Asks whoever sits here whether it may be done, until the time given. Says why not.
-pub type Confirm = Box<dyn Fn(&LaunchManifest, Instant) -> Result<(), String> + Send + Sync>;
+/// Asks whoever sits here whether it may be done, until the time given and only while the last
+/// argument says that somebody still waits for the answer. Says why not.
+pub type Confirm =
+    Box<dyn Fn(&LaunchManifest, Instant, &dyn Fn() -> bool) -> Result<(), String> + Send + Sync>;
+
+/// How soon someone who waits for another request notices that their own connection ended.
+const LOOK_EVERY: Duration = Duration::from_millis(100);
+
+/// What all connections of one runner share. The last one alone does anything.
+#[derive(Clone, Default)]
+pub struct RunnerLinks(Arc<Shared>);
+
+#[derive(Default)]
+struct Shared {
+    /// The number of the last one. 0 while there is none.
+    last: AtomicU64,
+    /// The approvals that something is done for right now.
+    at_work: Mutex<HashSet<Uuid>>,
+    /// Told when one of them is done with.
+    done: Condvar,
+    /// Held while a person is asked: one question at a time.
+    asking: Mutex<()>,
+}
+
+impl RunnerLinks {
+    /// The last connection ended. Nothing that came over it is begun any more.
+    pub fn ended(&self) {
+        self.0.last.store(0, Ordering::SeqCst);
+    }
+
+    fn at_work(&self) -> MutexGuard<'_, HashSet<Uuid>> {
+        self.0
+            .at_work
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Held by the one request that works for an approval.
+struct Turn<'l> {
+    links: &'l RunnerLinks,
+    approval: Uuid,
+}
+
+impl Drop for Turn<'_> {
+    fn drop(&mut self) {
+        self.links.at_work().remove(&self.approval);
+        self.links.0.done.notify_all();
+    }
+}
 
 /// What a server needs to know of the machine it runs on.
 pub struct ServedMachine {
@@ -53,6 +105,7 @@ pub struct ServedMachine {
     pub hosts: Vec<AgentHost>,
     /// Which connection to Home this is.
     pub link: u64,
+    pub links: RunnerLinks,
     /// Asked unless `[runner] confirm` is off.
     pub confirm: Confirm,
 }
@@ -67,9 +120,6 @@ pub struct ExecServer<H> {
     /// The launches the board has not answered for yet, by task. Each keeps its claim, so no
     /// other launch of that task starts, and the host that can take it back.
     held: Mutex<HashMap<Uuid, Held<H>>>,
-    /// Held while an approval is looked at and used up, so that a request that comes twice at once
-    /// is asked about once.
-    deciding: Mutex<()>,
 }
 
 struct Held<H> {
@@ -96,33 +146,51 @@ impl<H: DispatchHost + Send + 'static> ExecServer<H> {
         host: impl Fn(HostKind) -> H + Send + Sync + 'static,
         name_agent: impl Fn(&AgentNaming) + Send + Sync + 'static,
     ) -> Self {
+        machine.links.0.last.store(machine.link, Ordering::SeqCst);
         Self {
             machine,
             host: Box::new(host),
             name_agent: Box::new(name_agent),
             held: Mutex::default(),
-            deciding: Mutex::default(),
         }
     }
 
-    /// Answer `method` for the machine `board`, as the connection's hello named it and never as
+    /// Answer `method` for `board`, the machine that the connection's hello named and never one that
     /// `params` does. `None` when it is not one of [`super::METHODS`].
-    pub fn request(&self, board: &EnvId, method: &str, params: Value) -> Option<Answer> {
+    pub fn request(&self, board: &Peer, method: &str, params: Value) -> Option<Answer> {
         super::METHODS.contains(&method).then(|| {
             let wire::Asked { link, ask } = read(method, params)?;
             if link != self.machine.link {
-                return Err(refuse(elsewhere(
-                    "stale-link",
-                    "that was meant for an earlier connection of this machine",
-                )));
+                return Err(refuse(stale_link()));
             }
             // Each time: this machine may have joined another board since it connected.
-            self.works_for(board).map_err(refuse)?;
-            self.answer(method, ask)
+            self.works_for(board.machine_id()).map_err(refuse)?;
+            self.answer(board, method, ask)
         })
     }
 
-    fn answer(&self, method: &str, ask: Value) -> Answer {
+    /// Whether this is still the connection that the runner has, with `board` at the other end.
+    fn is_live(&self, board: &Peer) -> bool {
+        board.is_open() && self.machine.links.0.last.load(Ordering::SeqCst) == self.machine.link
+    }
+
+    /// Be the only one who works for `approval`, once whoever does so now is done. That may be a
+    /// request over an earlier connection.
+    fn turn(&self, board: &Peer, approval: Uuid) -> Result<Turn<'_>, DispatchError> {
+        let links = &self.machine.links;
+        let mut at_work = links.at_work();
+        while at_work.contains(&approval) {
+            if !self.is_live(board) {
+                return Err(stale_link());
+            }
+            let waited = links.0.done.wait_timeout(at_work, LOOK_EVERY);
+            at_work = waited.unwrap_or_else(PoisonError::into_inner).0;
+        }
+        at_work.insert(approval);
+        Ok(Turn { links, approval })
+    }
+
+    fn answer(&self, board: &Peer, method: &str, ask: Value) -> Answer {
         match method {
             wire::READY => said(self.ready(&read::<wire::ProjectRequest>(method, ask)?.project)),
             wire::BRANCHES | wire::RESOLVE_BASE | wire::VALIDATE_BASE => {
@@ -140,13 +208,13 @@ impl<H: DispatchHost + Send + 'static> ExecServer<H> {
                     LocalExecutor::new(&mut host, kind).probe_pr(&project, &run.record)
                 }))
             }
-            wire::LAUNCH => said(self.launch(&read(method, ask)?)),
-            wire::DELIVER => self.deliver(&read(method, ask)?),
-            wire::CLEAN => self.clean(&read(method, ask)?),
-            wire::MERGE_PR => self.merge(&read(method, ask)?),
-            wire::LOOKUP_LAUNCH => said(self.lookup(read(method, ask)?)),
+            wire::LAUNCH => self.launch(board, &read(method, ask)?),
+            wire::DELIVER => self.deliver(board, &read(method, ask)?),
+            wire::CLEAN => self.clean(board, &read(method, ask)?),
+            wire::MERGE_PR => self.merge(board, &read(method, ask)?),
+            wire::LOOKUP_LAUNCH => self.lookup(read(method, ask)?).map(json),
             wire::ACK_LAUNCH => said(self.ack(read(method, ask)?)),
-            wire::UNDO_LAUNCH => said(self.undo(read(method, ask)?)),
+            wire::UNDO_LAUNCH => self.undo(read(method, ask)?),
             _ => Err(RpcError::unknown_method(method)),
         }
     }
@@ -155,7 +223,7 @@ impl<H: DispatchHost + Send + 'static> ExecServer<H> {
         self.held.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Take the launch of `query` this connection still holds.
+    /// Take the launch of `query` that this connection still holds.
     fn take_held(&self, query: &LaunchQuery) -> Option<Held<H>> {
         let mut held = self.held();
         let same = |held: &Held<H>| held.query.operation_id == query.operation_id;
@@ -175,8 +243,13 @@ impl<H: DispatchHost + Send + 'static> ExecServer<H> {
                 "this machine runs no agents for a board: [runner] enabled is not true there",
             ));
         }
-        let runner = read_runner(&self.machine.state_dir).map_err(store)?;
-        match runner.is_some_and(|runner| runner.home_id == *board) {
+        let state_dir = &self.machine.state_dir;
+        let runner = read_runner(state_dir).map_err(store)?;
+        let home = read_home(state_dir).map_err(store)?;
+        // The board that this machine is a device of now, as the same device.
+        let is_of =
+            |runner: &RunnerCredentials| home.as_ref().is_some_and(|home| runner.is_of(home));
+        match runner.is_some_and(|runner| runner.home_id == *board && is_of(&runner)) {
             true => Ok(()),
             false => Err(elsewhere(
                 "other-home",
@@ -326,22 +399,46 @@ impl<H: DispatchHost + Send + 'static> ExecServer<H> {
 
     /// Use up the approval of `allowed`, once whoever sits here agrees. Gives the answer when this
     /// very request got as far as one before, and whether it is the first time that it came.
-    fn use_up(&self, allowed: &Allowed) -> Result<Used, DispatchError> {
+    ///
+    /// That may take minutes. So all that allowed it is looked at once more right before.
+    fn use_up(
+        &self,
+        board: &Peer,
+        request: &ApprovedRequest,
+        allowed: &Allowed,
+    ) -> Result<Used, DispatchError> {
         let (state_dir, manifest) = (&self.machine.state_dir, &allowed.manifest);
         let until = Instant::now() + CONFIRM_TIMEOUT;
-        let _deciding = self.deciding.lock().unwrap_or_else(PoisonError::into_inner);
+        let links = &self.machine.links;
+        let _asking = links
+            .0
+            .asking
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let used = match known_use(state_dir, manifest).map_err(store)? {
             Use::First => {
                 let settings = self.config().runner_settings();
                 let settings =
                     settings.map_err(|error| DispatchError::AgentConfig(error.to_string()))?;
+                let live = || self.is_live(board);
                 if settings.confirm {
                     // Home has stopped waiting by then, and would not hear what was done.
                     let asked = match Instant::now() < until {
-                        true => (self.machine.confirm)(manifest, until),
+                        true => (self.machine.confirm)(manifest, until, &live),
                         false => Err("nobody at the machine answered in time".into()),
                     };
                     asked.map_err(|why| elsewhere("not-confirmed", &why))?;
+                }
+                self.works_for(board.machine_id())?;
+                let now = self.allowed(request)?;
+                if (&now.project, &now.run) != (&allowed.project, &allowed.run) {
+                    return Err(elsewhere(
+                        "not-allowed",
+                        "where the project is there was changed just now; try again",
+                    ));
+                }
+                if !live() {
+                    return Err(stale_link());
                 }
                 // On the disk before anything is done.
                 use_approval(state_dir, manifest).map_err(store)?
@@ -360,12 +457,16 @@ impl<H: DispatchHost + Send + 'static> ExecServer<H> {
     /// what it was for. `may_repeat` says that it does no harm to go on with one that was cut off.
     fn once<T: Serialize>(
         &self,
+        (board, request): (&Peer, &ApprovedRequest),
         allowed: &Allowed,
         may_repeat: bool,
         act: impl FnOnce() -> T,
         done: impl FnOnce(&T) -> bool,
     ) -> Answer {
-        match self.use_up(allowed).map_err(refuse)? {
+        // Whoever sends it a second time waits, and gets the answer that is noted by then.
+        let turn = self.turn(board, allowed.manifest.approval_id);
+        let _turn = turn.map_err(refuse)?;
+        match self.use_up(board, request, allowed).map_err(refuse)? {
             Used::Before(Some(answer)) if answer == OVER => return Err(refuse(used_up())),
             Used::Before(Some(answer)) => return Ok(answer),
             Used::Before(None) if !may_repeat => {
@@ -386,8 +487,49 @@ impl<H: DispatchHost + Send + 'static> ExecServer<H> {
         Ok(json(answer))
     }
 
-    fn launch(&self, request: &ApprovedRequest) -> Result<LaunchAnswer, DispatchError> {
-        let allowed = self.allowed(request)?;
+    fn launch(&self, board: &Peer, request: &ApprovedRequest) -> Answer {
+        let allowed = self.allowed(request).map_err(refuse)?;
+        let turn = self.turn(board, allowed.manifest.approval_id);
+        let _turn = turn.map_err(refuse)?;
+        let (query, project) = (query_of(&allowed.manifest), allowed.project.clone());
+        // Asked twice over one connection.
+        if let Some(held) = self.held().get(&query.task) {
+            if held.query.operation_id == query.operation_id {
+                return Ok(json(answer_of(&held.launched)));
+            }
+        }
+        let ready = self.prepared(&allowed, &query).map_err(refuse)?;
+        // One the board never answered for. It moved on; the note there says what is left.
+        self.held().remove(&query.task);
+        match self.use_up(board, request, &allowed).map_err(refuse)? {
+            Used::Now => {}
+            // One that launched before is found by asking after it, and never launched again.
+            Used::Before(Some(_)) => return Err(refuse(used_up())),
+            Used::Before(None) => {
+                let why = "that launch was cut off, and may have started the agent; ask what became of it";
+                return Err(uncertain(why));
+            }
+        }
+        let Ready {
+            eligible,
+            base,
+            mut host,
+        } = ready;
+        match launch_with_host(&eligible, base.as_deref(), &mut host) {
+            Ok(launched) => {
+                let held = self.hold(&allowed.manifest, project, query, launched, host);
+                held.map(json)
+            }
+            Err(error) => {
+                // It does not come back to life when what was in its way is gone.
+                let _ = self.is_over(&allowed.manifest);
+                Err(refuse(error))
+            }
+        }
+    }
+
+    /// Everything a launch needs, before its approval is used up.
+    fn prepared(&self, allowed: &Allowed, query: &LaunchQuery) -> Result<Ready<H>, DispatchError> {
         let (brief, base, base_commit, again) = match &allowed.manifest.action {
             ApprovedAction::Launch {
                 base,
@@ -397,13 +539,6 @@ impl<H: DispatchHost + Send + 'static> ExecServer<H> {
             ApprovedAction::Relaunch { brief, .. } => (brief, None, None, true),
             _ => return Err(other_action()),
         };
-        let query = query_of(&allowed.manifest);
-        // Asked twice over one connection.
-        if let Some(held) = self.held().get(&query.task) {
-            if held.query.operation_id == query.operation_id {
-                return Ok(answer_of(&held.launched));
-            }
-        }
         ensure_platform_supported()?;
         let record = allowed.run.as_ref().map(|run| run.record.clone());
         let kind = match &record {
@@ -412,7 +547,7 @@ impl<H: DispatchHost + Send + 'static> ExecServer<H> {
         };
         let Allowed {
             manifest, project, ..
-        } = &allowed;
+        } = allowed;
         let assignee = manifest.profile_name.clone();
         let profiles = AgentProfiles::load(&self.machine.state_dir)
             .map_err(|error| DispatchError::AgentConfig(error.to_string()))?;
@@ -440,12 +575,6 @@ impl<H: DispatchHost + Send + 'static> ExecServer<H> {
             host.confirm_dispatch(project, record)
                 .map_err(DispatchError::Host)?;
         }
-        // One the board never answered for. It moved on; the note there says what is left.
-        self.held().remove(&query.task);
-        // One that launched before is found by asking after it, and never launched again.
-        if let Used::Before(Some(_)) = self.use_up(&allowed)? {
-            return Err(used_up());
-        }
         let eligible = EligibleDispatch {
             id: query.task,
             number: query.number,
@@ -464,31 +593,32 @@ impl<H: DispatchHost + Send + 'static> ExecServer<H> {
             released: None,
             task: manifest.task(record),
         };
-        let launched = launch_with_host(&eligible, base.as_deref(), &mut host)?;
-        self.hold(&allowed.manifest, query, launched, host)
+        Ok(Ready {
+            eligible,
+            base,
+            host,
+        })
     }
 
-    /// Keep `launched` claimed until the board answers for it.
+    /// Keep `launched` claimed until the board answers for it. The agent runs by now: when that
+    /// cannot be noted the board hears that nothing is certain, and asks again.
     fn hold(
         &self,
         manifest: &LaunchManifest,
+        project: PathBuf,
         query: LaunchQuery,
         launched: Launched,
         host: H,
-    ) -> Result<LaunchAnswer, DispatchError> {
+    ) -> Result<LaunchAnswer, RpcError> {
         // Now, not once the board saved it: that word may be lost, and an agent without its name
         // never gets a reply.
         if let Some(naming) = &launched.naming {
             (self.name_agent)(naming);
         }
-        let project = self.project(&manifest.project_id)?;
-        // Before the answer, or nothing could be done about an agent that runs.
-        let kept = keep_run(
-            &self.machine.state_dir,
-            run_with(manifest, project, &launched),
-        );
-        kept.map_err(store)?;
-        self.is_over(manifest)?;
+        let run = run_with(manifest, project, &launched);
+        let kept = keep_run(&self.machine.state_dir, run).map_err(store);
+        kept.and_then(|()| self.is_over(manifest))
+            .map_err(|error| uncertain(&format!("the agent was launched, and then: {error}")))?;
         let answer = answer_of(&launched);
         let held = Held {
             launched,
@@ -512,12 +642,12 @@ impl<H: DispatchHost + Send + 'static> ExecServer<H> {
         Ok(used.filter(|manifest| manifest.action.brief().is_some()))
     }
 
-    fn lookup(&self, operation: Uuid) -> Result<LookupAnswer, DispatchError> {
-        let Some(manifest) = self.asked(operation)? else {
+    fn lookup(&self, operation: Uuid) -> Result<LookupAnswer, RpcError> {
+        let Some(manifest) = self.asked(operation).map_err(refuse)? else {
             // It may be on its way still. From now on it launches nothing.
             let mut host = (self.host)(HostKind::Standalone);
-            host.end_operation(operation, None)
-                .map_err(DispatchError::Host)?;
+            let ended = host.end_operation(operation, None);
+            ended.map_err(|reason| refuse(DispatchError::Host(reason)))?;
             return Ok(LookupAnswer::Nothing);
         };
         let query = query_of(&manifest);
@@ -527,21 +657,29 @@ impl<H: DispatchHost + Send + 'static> ExecServer<H> {
             }
         }
         self.held().remove(&query.task);
-        let (mut host, kind) = self.noted(&query)?;
-        let found = LocalExecutor::new(&mut host, kind).lookup_launch(&query)?;
-        Ok(match found {
+        let (mut host, kind) = self.noted(&query).map_err(refuse)?;
+        let found = LocalExecutor::new(&mut host, kind).lookup_launch(&query);
+        // Where it was launched from, whatever is said of the project by now.
+        let known =
+            run_of(&self.machine.state_dir, operation).map_err(|error| refuse(store(error)))?;
+        let from = |launched: &Launched| match known {
+            Some(run) => run.project,
+            None => launched.undo.project.clone(),
+        };
+        Ok(match found.map_err(refuse)? {
             FoundLaunch::Launched(launched) => {
-                LookupAnswer::Launched(self.hold(&manifest, query, *launched, host)?)
+                let project = from(&launched);
+                LookupAnswer::Launched(self.hold(&manifest, project, query, *launched, host)?)
             }
             FoundLaunch::Worktree(launched) => {
-                let project = self.project(&manifest.project_id)?;
-                let run = run_with(&manifest, project, &launched);
-                keep_run(&self.machine.state_dir, run).map_err(store)?;
-                self.is_over(&manifest)?;
+                let run = run_with(&manifest, from(&launched), &launched);
+                let kept = keep_run(&self.machine.state_dir, run).map_err(store);
+                kept.and_then(|()| self.is_over(&manifest))
+                    .map_err(refuse)?;
                 LookupAnswer::Worktree(answer_of(&launched))
             }
             FoundLaunch::Nothing => {
-                self.is_over(&manifest)?;
+                self.is_over(&manifest).map_err(refuse)?;
                 LookupAnswer::Nothing
             }
         })
@@ -564,23 +702,26 @@ impl<H: DispatchHost + Send + 'static> ExecServer<H> {
         LocalExecutor::new(&mut host, kind).ack_launch(&query)
     }
 
-    fn undo(&self, operation: Uuid) -> Result<Option<super::super::LeftBehind>, DispatchError> {
-        let Some(manifest) = self.asked(operation)? else {
-            return self.lookup(operation).map(|_| None);
+    /// Take back what a launch left that never started its agent. One that did takes the owner's
+    /// word for a cleanup: nobody signed this.
+    fn undo(&self, operation: Uuid) -> Answer {
+        let Some(manifest) = self.asked(operation).map_err(refuse)? else {
+            return self.lookup(operation).map(|_| Value::Null);
         };
         let query = query_of(&manifest);
-        let left = if let Some(mut held) = self.take_held(&query) {
-            let kind = HostKind::of(held.launched.record.host);
-            LocalExecutor::new(&mut held.host, kind).take_back(&query, &held.launched, true)?
-        } else {
-            let (mut host, kind) = self.noted(&query)?;
-            LocalExecutor::new(&mut host, kind).undo_launch(&query)?
-        };
-        if left.is_none() {
-            self.is_over(&manifest)?;
-            forget_run(&self.machine.state_dir, operation).map_err(store)?;
+        if let Some(held) = self.held().get(&query.task) {
+            if held.query.operation_id == query.operation_id {
+                return Ok(json(still_runs(&held.launched.record)));
+            }
         }
-        Ok(left)
+        said(self.noted(&query).and_then(|(mut host, kind)| {
+            let left = LocalExecutor::new(&mut host, kind).undo_launch(&query)?;
+            if left.is_none() {
+                self.is_over(&manifest)?;
+                forget_run(&self.machine.state_dir, operation).map_err(store)?;
+            }
+            Ok(left)
+        }))
     }
 
     /// The host the launch noted for `query`'s task was made in.
@@ -591,7 +732,7 @@ impl<H: DispatchHost + Send + 'static> ExecServer<H> {
         Ok(((self.host)(kind), kind))
     }
 
-    fn deliver(&self, request: &ApprovedRequest) -> Answer {
+    fn deliver(&self, board: &Peer, request: &ApprovedRequest) -> Answer {
         let allowed = self.allowed(request).map_err(refuse)?;
         let (ApprovedAction::Deliver { text, .. }, Some(run)) =
             (&allowed.manifest.action, &allowed.run)
@@ -599,6 +740,7 @@ impl<H: DispatchHost + Send + 'static> ExecServer<H> {
             return Err(refuse(other_action()));
         };
         self.once(
+            (board, request),
             &allowed,
             false,
             || {
@@ -642,7 +784,7 @@ impl<H: DispatchHost + Send + 'static> ExecServer<H> {
         Ok(inspected.map(|preview| preview.inspection))
     }
 
-    fn clean(&self, request: &ApprovedRequest) -> Answer {
+    fn clean(&self, board: &Peer, request: &ApprovedRequest) -> Answer {
         let allowed = self.allowed(request).map_err(refuse)?;
         let (ApprovedAction::Clean { .. }, Some(run)) = (&allowed.manifest.action, &allowed.run)
         else {
@@ -650,6 +792,7 @@ impl<H: DispatchHost + Send + 'static> ExecServer<H> {
         };
         // What is cleaned already is found to be.
         self.once(
+            (board, request),
             &allowed,
             true,
             || {
@@ -667,7 +810,7 @@ impl<H: DispatchHost + Send + 'static> ExecServer<H> {
         )
     }
 
-    fn merge(&self, request: &ApprovedRequest) -> Answer {
+    fn merge(&self, board: &Peer, request: &ApprovedRequest) -> Answer {
         let allowed = self.allowed(request).map_err(refuse)?;
         let (ApprovedAction::MergePr { pr, head, way, .. }, Some(run)) =
             (&allowed.manifest.action, &allowed.run)
@@ -676,30 +819,29 @@ impl<H: DispatchHost + Send + 'static> ExecServer<H> {
         };
         // GitHub merges a commit once.
         self.once(
+            (board, request),
             &allowed,
             true,
             || {
-                let (mut host, kind) = self.host_of(run);
-                let mut machine = LocalExecutor::new(&mut host, kind);
-                let found = machine.probe_pr(&allowed.project, &run.record);
-                let is_it =
-                    |it: &super::super::PullRequest| it.number == *pr && it.head_oid == *head;
-                if let Ok(Some(found)) = &found.lookup {
-                    if !is_it(found) {
-                        return Err(MergeError::HeadMismatch);
-                    }
-                }
                 let row = MergeRow {
                     task_id: run.task_id,
                     number: run.number,
                     project: allowed.project.clone(),
                     record: run.record.clone(),
                 };
-                machine.merge_pr(&row, method_of(*way))
+                let only = Some((*pr, head.as_str()));
+                merge_here(&mut self.host_of(run).0, &row, method_of(*way), only)
             },
             Result::is_ok,
         )
     }
+}
+
+/// A launch that is ready to go.
+struct Ready<H> {
+    eligible: EligibleDispatch,
+    base: Option<String>,
+    host: H,
 }
 
 /// What became of an approval as it was used.
@@ -714,6 +856,16 @@ fn elsewhere(code: &'static str, message: &str) -> DispatchError {
         code,
         message: message.into(),
     }
+}
+
+/// Something may have been done, and nobody can say so for certain. The board keeps its note of it.
+fn uncertain(why: &str) -> RpcError {
+    RpcError::new("internal", why)
+}
+
+fn stale_link() -> DispatchError {
+    let why = "that was meant for an earlier connection of this machine";
+    elsewhere("stale-link", why)
 }
 
 fn used_up() -> DispatchError {

@@ -208,6 +208,7 @@ pub fn confirm_cleanup_with_host(
             .map(|(_, identifier, reason)| (identifier, reason))
             .collect(),
         workspaces: Vec::new(),
+        closing: None,
     };
     Ok(Some(CleanupConfirmed {
         run: Some(run),
@@ -270,12 +271,10 @@ pub(in crate::app) fn confirm_cleanup_and_save(
             workspaces,
             ..
         }) => {
-            for (identifier, record, number) in workspaces {
-                let closed = match dispatch::close_orphaned_workspace(host, &record, number) {
-                    (_, Some(warning)) => Err(warning),
-                    _ => Ok(()),
-                };
-                run.workspaces.push((identifier, closed));
+            if !workspaces.is_empty() {
+                let split = |(identifier, record, number)| (identifier, (record, number));
+                let (identifiers, workspaces) = workspaces.into_iter().map(split).unzip();
+                run.closing = Some((identifiers, host.begin_workspace_closes(workspaces)));
             }
             run.merged = choice.merges.merged;
             run.unmerged.splice(0..0, choice.merges.unmerged);

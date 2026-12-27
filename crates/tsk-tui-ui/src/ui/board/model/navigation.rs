@@ -265,10 +265,12 @@ impl BoardModel {
         right.chrome.sync_trouble = self.chrome.sync_trouble.clone();
         right.bulk_dispatch = self.bulk_dispatch.clone();
         right.replies = self.replies.clone();
+        right.workspace_closes = self.workspace_closes.clone();
         right.review_launch = self.review_launch.clone();
         right.cleanup_run = self.cleanup_run.clone();
         right.linked_branches = self.linked_branches.clone();
         right.env_links = self.env_links.clone();
+        right.of_the_owner = self.of_the_owner;
         right.attach_worker_waker(self.worker_waker.clone());
         right.seed_selection();
         self.right_seat = Some(Box::new(right));

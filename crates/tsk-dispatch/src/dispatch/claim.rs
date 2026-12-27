@@ -371,6 +371,8 @@ pub struct ListedWorktree {
     pub path: PathBuf,
     /// Git keeps a worktree locked while it creates it.
     pub locked: bool,
+    /// The commit that is checked out there.
+    pub head: Option<String>,
 }
 
 /// A task as the store holds it now.

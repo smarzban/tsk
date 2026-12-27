@@ -9,7 +9,7 @@ use tsk_tui::domain::HumanStatus;
 
 use crate::cli_serve::Homes;
 use crate::machines::{eventually, refused, said, text};
-use crate::pty::run_with_tty_stdin_and_piped_output;
+use crate::pty::{run_with_tty_stdin_and_piped_output, Session};
 
 /// Home is `board`. `laptop` is an editor's machine that runs agents for it.
 struct Rig {
@@ -37,9 +37,17 @@ impl Rig {
         let homes = Homes::new();
         let world = &homes.0;
         // A test may have it take its time.
-        let slow = "#!/bin/sh\nwhile [ -e \"$HOME/holds\" ]; do sleep 0.02; done\n";
+        let slow = "#!/bin/sh\nwhile [ -e \"$HOME/holds\" ]; do\n  \
+                    : >\"$HOME/holding\"\n  sleep 0.02\ndone\n";
         let herdr = [slow, include_str!("support/herdr-machine.sh")].concat();
         crate::stub::write_stub(&world.0.join("bin").join("herdr"), &herdr, 0o755);
+        // One pull request, of the branch that is asked for.
+        let gh = "#!/bin/sh\ncase \"$1 $2\" in\n'pr view')\n  state=OPEN\n  \
+                  if [ -e \"$HOME/merged\" ]; then state=MERGED; fi\n  \
+                  printf '{\"number\":42,\"url\":\"\",\"state\":\"%s\",\"headRefOid\":\"%s\",\
+                  \"baseRefName\":\"trunk\"}' \"$state\" \"$(git rev-parse \"$3\")\" ;;\n\
+                  'pr merge') echo \"$*\" >>\"$HOME/merged\" ;;\n*) echo '{}' ;;\nesac\n";
+        crate::stub::write_stub(&world.0.join("bin").join("gh"), gh, 0o755);
         let agent = "echo \"$TSK_AGENT\" >>\"$HOME/starts\"\nfor last; do :; done\n\
                      printf '%s' \"$last\" >\"$HOME/prompt\"\n";
         std::fs::write(world.0.join("agent"), agent).expect("agent");
@@ -126,19 +134,56 @@ impl Rig {
             .stdout(Stdio::null())
             .stderr(Stdio::null());
         let runner = Runner(command.spawn().expect("start"));
-        let state = self.homes.0.state("board");
-        eventually("the runner is connected", || {
-            std::fs::read_dir(&state)
-                .expect("state")
-                .flatten()
-                .any(|entry| {
-                    entry
-                        .file_name()
-                        .to_string_lossy()
-                        .starts_with("runner-door-")
-                })
-        });
+        self.is_connected();
         runner
+    }
+
+    fn is_connected(&self) {
+        eventually("the runner is connected", || self.link().is_some());
+    }
+
+    /// The number of the connection that Home has a door to.
+    fn link(&self) -> Option<u64> {
+        let state = std::fs::read_dir(self.homes.0.state("board")).expect("state");
+        let door = state.flatten().find(|entry| {
+            let name = entry.file_name();
+            name.to_string_lossy().starts_with("runner-door-")
+        })?;
+        // It may be gone, or on its way.
+        let door = std::fs::read(door.path()).ok()?;
+        let door: serde_json::Value = serde_json::from_slice(&door).ok()?;
+        door["link"].as_u64()
+    }
+
+    /// `tsk runner start` in a terminal, with a person in front of it.
+    fn start_at_a_terminal(&self) -> Session {
+        let args = ["runner", "start", "--host", "herdr"];
+        let command = self.homes.0.ready("laptop", &args);
+        let mut envs: Vec<_> = command
+            .get_envs()
+            .filter_map(|(name, value)| Some((name.to_str().expect("utf-8"), value?)))
+            .collect();
+        envs.push(("SHELL", std::ffi::OsStr::new("/bin/sh")));
+        let home = self.homes.0 .0.join("laptop/home");
+        let scratch = crate::pty::scratch_root("runner");
+        let session = Session::spawn(scratch, &home, &args, &envs, 60, 120);
+        self.is_connected();
+        session
+    }
+
+    fn worktree(&self, number: u64) -> std::path::PathBuf {
+        let board = self.homes.0.load("board");
+        let task = board.task_by_number(number).expect("task");
+        let run = task.dispatch.clone().expect("dispatched");
+        run.worktree.into()
+    }
+
+    /// The owner's machine is the laptop, and only it has the key.
+    fn signs_on_the_laptop(&self) {
+        let key = self.laptop_ok(&["approve", "--key"]);
+        self.laptop_ok(&["runner", "trust", key.trim()]);
+        let key = self.homes.0.state("board").join("owner-key.json");
+        std::fs::remove_file(key).expect("no key on Home");
     }
 
     fn at_home(&self, file: &str) -> String {
@@ -235,15 +280,20 @@ fn a_launch_that_home_did_not_see_the_end_of_is_picked_up_once() {
     let world = &rig.homes.0;
     world.ok(&["approve", "T2"]);
     let holds = world.0.join("laptop/home/holds");
+    // What launches on Home goes on without the command, so that it ends in the middle of the launch
+    // and not before.
+    world.outlives_ssh();
     std::fs::write(&holds, "").expect("hold");
     rig.laptop_ok(&["status", "T1", "done"]);
-    // It ended with the `ssh` of that command. Whatever is left of it ends here.
-    let server = std::fs::read_to_string(world.0.join("board-serves")).expect("a server");
-    let mut kill = std::process::Command::new("/bin/kill");
-    let _ = kill
-        .args(["-KILL", server.trim()])
-        .stderr(Stdio::null())
-        .status();
+    crate::machines::appears(&world.0.join("laptop/home/holding"));
+    let kill = |args: [&str; 2]| {
+        let mut kill = std::process::Command::new("/bin/kill");
+        let kill = kill.args(args).stderr(Stdio::null());
+        kill.status().expect("kill").success()
+    };
+    let server = std::fs::read_to_string(world.0.join("board-outlived")).expect("a server");
+    assert!(kill(["-KILL", server.trim()]), "it was still at it");
+    eventually("it is gone", || !kill(["-0", server.trim()]));
     std::fs::remove_file(holds).expect("go on");
     let record = || {
         let board = world.load("board");
@@ -269,9 +319,7 @@ fn the_owner_approves_on_a_device_and_home_never_has_the_key() {
     let world = &rig.homes.0;
     // One that was made here, in place of the one on Home.
     refused(&rig.laptop(&["approve", "T2"]), "no-key");
-    let key = rig.laptop_ok(&["approve", "--key"]);
-    rig.laptop_ok(&["runner", "trust", key.trim()]);
-    std::fs::remove_file(world.state("board").join("owner-key.json")).expect("no key on Home");
+    rig.signs_on_the_laptop();
     world.ok(&["edit", "T2", "--clear-after"]);
     let _runner = rig.start();
     // Nobody can sign it on Home, and an approval does not wait for Home.
@@ -393,4 +441,233 @@ fn a_dispatch_to_a_runner_that_is_away_is_refused_and_forgotten() {
         text(&again.stderr).contains("unreachable")
     });
     assert_eq!(rig.starts(), 1);
+}
+
+/// What the owner takes back on their device is gone from the board, also when the key is not there:
+/// nothing is signed for that. Whoever finishes what the task waits for then starts no agent.
+#[test]
+fn an_approval_that_is_withdrawn_on_a_device_starts_nothing() {
+    let rig = Rig::with("owner");
+    rig.set_up();
+    rig.signs_on_the_laptop();
+    let world = &rig.homes.0;
+    let _runner = rig.start();
+    for task in ["T2", "T3"] {
+        rig.laptop_ok(&["approve", task]);
+        assert_eq!(rig.approval(task), json!("approved"));
+    }
+    rig.laptop_ok(&["approve", "T2", "--withdraw"]);
+    std::fs::remove_file(world.state("laptop").join("owner-key.json")).expect("no key at all");
+    let said = rig.laptop_ok(&["approve", "T3", "--withdraw"]);
+    assert!(said.contains("T3"), "{said}");
+    // One more time, with nothing there to take back.
+    rig.laptop_ok(&["approve", "T3", "--withdraw"]);
+    let board = world.load("board");
+    for number in [2, 3] {
+        let task = board.task_by_number(number).expect("task");
+        assert_eq!(task.approval, None, "T{number}");
+    }
+    let done = world.ok(&["status", "T1", "done"]);
+    for task in ["T2 left ready", "T3 left ready"] {
+        assert!(done.contains(task), "{done}");
+    }
+    let statuses = (rig.status(2), rig.status(3));
+    assert_eq!(statuses, (HumanStatus::Ready, HumanStatus::Ready));
+    assert_eq!(rig.starts(), 0);
+
+    // On Home itself it takes no key either.
+    let approval = json!({"manifest": "anything", "signature": "00"});
+    let task = board.task_by_number(2).expect("task").id;
+    world.change("board", |state| {
+        let approval = serde_json::from_value(approval).expect("approval");
+        state.set_approval(task, Some(approval)).expect("kept");
+    });
+    world.ok(&["approve", "T2", "--withdraw"]);
+    let board = world.load("board");
+    assert_eq!(board.task_by_number(2).expect("task").approval, None);
+    // An agent takes back nothing.
+    let mut agent = world.ready("board", &["approve", "T2", "--withdraw"]);
+    let output = agent.env("TSK_AGENT", "claude").output().expect("run");
+    refused(&output, "owner-only");
+}
+
+/// Everything after the first launch is approved on the device too, each for itself.
+#[test]
+fn what_follows_a_launch_is_approved_on_a_device_one_by_one() {
+    let rig = Rig::with("owner");
+    rig.set_up();
+    rig.signs_on_the_laptop();
+    let world = &rig.homes.0;
+    let _runner = rig.start();
+    world.ok(&["edit", "T2", "--clear-after"]);
+    rig.laptop_ok(&["approve", "T2"]);
+    world.ok(&["dispatch", "T2"]);
+    assert_eq!(rig.starts(), 1);
+    let worktree = rig.worktree(2);
+    // What Home says when nothing was approved, or something else was.
+    let refuses = |args: &[&str], flag: &str| {
+        let output = world.tsk(args);
+        assert_ne!(output.status.code(), Some(0), "{args:?}");
+        let why = text(&output.stderr);
+        assert!(
+            why.contains(&format!("tsk approve T2{flag}")),
+            "{args:?}: {why}"
+        );
+    };
+
+    refuses(&["dispatch", "T2", "--again"], " --again");
+    rig.laptop_ok(&["approve", "T2", "--clean"]);
+    refuses(&["dispatch", "T2", "--again"], " --again");
+    let said = rig.laptop_ok(&["approve", "T2", "--again"]);
+    assert!(said.contains("T2"), "{said}");
+    refuses(&["clean", "T2"], " --clean");
+    world.ok(&["dispatch", "T2", "--again"]);
+    assert_eq!((rig.starts(), rig.worktree(2)), (2, worktree.clone()));
+
+    let git = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&worktree)
+        .args(["rev-parse", "HEAD"])
+        .output();
+    let head = text(&git.expect("git").stdout);
+    let head = head.trim();
+    let merge = |pr: &'static str, head: &str| {
+        let args = ["approve", "T2", "--merge", "--method", "squash", "--pr", pr];
+        rig.laptop_ok(&[&args[..], &["--head", head]].concat());
+    };
+    let config = std::fs::read_to_string(world.state("board").join("config.toml"));
+    let config = format!("{}[merge]\nmethod = \"squash\"\n", config.expect("config"));
+    std::fs::write(world.state("board").join("config.toml"), config).expect("config");
+    let merges = ["clean", "T2", "--merge"];
+    refuses(&merges, " --merge");
+    merge("42", &"0".repeat(40));
+    refuses(&merges, " --merge");
+    merge("43", head);
+    refuses(&merges, " --merge");
+    assert_eq!(rig.at_home("merged"), "");
+    merge("42", head);
+    // The merge is one thing, and the cleanup after it another.
+    refuses(&merges, " --clean");
+    let merged = format!("pr merge 42 --squash --match-head-commit {head}\n");
+    assert_eq!(rig.at_home("merged"), merged);
+    assert!(worktree.exists());
+    rig.laptop_ok(&["approve", "T2", "--clean"]);
+    world.ok(&["clean", "T2"]);
+    assert!(!worktree.exists());
+    assert_eq!((rig.starts(), rig.at_home("merged")), (2, merged));
+}
+
+/// As it is set up by default: a person at the runner reads what was approved, and says yes or no.
+#[test]
+fn a_person_at_the_runner_says_whether_it_launches() {
+    let rig = Rig::new();
+    rig.set_up();
+    rig.settings("enabled = true");
+    let world = &rig.homes.0;
+    world.ok(&["edit", "T2", "--clear-after", "--notes", "Greet everyone"]);
+    let mut person = rig.start_at_a_terminal();
+    let mut answers = |answer: &[u8]| {
+        let home = world.start_on("board", &["dispatch", "T2"]);
+        let asked = person.output_until("[y/N]");
+        for part in ["Launch @claude for T2", "Greet everyone"] {
+            assert!(asked.contains(part), "{part}: {asked}");
+        }
+        assert_eq!(rig.starts(), 0, "not before the answer");
+        person.send(answer);
+        home.wait_with_output().expect("end")
+    };
+    refused(&answers(b"n\n"), "not-confirmed");
+    assert_eq!((rig.starts(), rig.status(2)), (0, HumanStatus::Ready));
+    said(&answers(b"y\n"), &["dispatch", "T2"]);
+    assert_eq!((rig.starts(), rig.status(2)), (1, HumanStatus::Started));
+}
+
+/// The key is right there on Home, and an agent there has the owner's rights to its files. The word is
+/// still not its to give.
+#[test]
+fn an_agent_on_home_launches_nothing_with_the_key_that_is_there() {
+    let rig = Rig::new();
+    rig.set_up();
+    let world = &rig.homes.0;
+    world.ok(&["edit", "T2", "--clear-after"]);
+    let _runner = rig.start();
+    assert!(world.state("board").join("owner-key.json").exists());
+    let agent = |args: &[&str]| {
+        let mut agent = world.ready("board", args);
+        agent.env("TSK_AGENT", "claude").output().expect("run")
+    };
+    refused(&agent(&["dispatch", "T2"]), "not-approved");
+    assert_eq!((rig.starts(), rig.status(2)), (0, HumanStatus::Ready));
+    assert_eq!(rig.approval("T2"), json!("needed"));
+    // The owner's word on the task is another thing.
+    world.ok(&["approve", "T2"]);
+    said(&agent(&["dispatch", "T2"]), &["dispatch", "T2"]);
+    assert_eq!(rig.starts(), 1);
+}
+
+/// It connects again by itself, as another connection, and what it does goes over that one.
+#[test]
+fn a_runner_whose_link_is_cut_connects_again_and_launches() {
+    let rig = Rig::new();
+    rig.set_up();
+    let world = &rig.homes.0;
+    world.ok(&["edit", "T2", "--clear-after"]);
+    let mut runner = rig.start();
+    let before = rig.link().expect("a door");
+    world.cut();
+    eventually("it is connected again", || {
+        rig.link().is_some_and(|link| link > before)
+    });
+    assert!(runner.0.try_wait().expect("runner").is_none());
+    world.ok(&["dispatch", "T2"]);
+    assert_eq!((rig.starts(), rig.status(2)), (1, HumanStatus::Started));
+}
+
+/// `tsk join --replace` made the laptop another device. What it had as a runner is of the one before,
+/// and nothing runs by that any more, over the connection that is open or over another.
+#[test]
+fn a_machine_that_joined_anew_runs_no_agents_by_what_it_had() {
+    let rig = Rig::new();
+    rig.set_up();
+    let world = &rig.homes.0;
+    world.ok(&["edit", "T2", "--clear-after"]);
+    let _runner = rig.start();
+    let code = rig.homes.code("laptop-anew", "editor");
+    let args = ["--ssh", "board", "--replace"];
+    said(&rig.homes.join(&args, &code), &args);
+    refused(&world.tsk(&["dispatch", "T2"]), "other-home");
+    let standing = rig.laptop_ok(&["runner", "status", "--json"]);
+    let standing: serde_json::Value = serde_json::from_str(&standing).expect("json");
+    assert_eq!(standing["enrolled"], false);
+    refused(&rig.laptop(&["runner", "start"]), "not-enrolled");
+    assert_eq!((rig.starts(), rig.status(2)), (0, HumanStatus::Ready));
+}
+
+/// Home asks the laptop where the base is before it signs, and that takes a while. What was changed
+/// meanwhile was never looked at, so nothing is signed for it.
+#[test]
+fn a_task_that_changes_while_its_base_is_looked_up_is_not_approved() {
+    let rig = Rig::new();
+    rig.set_up();
+    let world = &rig.homes.0;
+    world.ok(&["edit", "T2", "--clear-after"]);
+    let _runner = rig.start();
+    let git = world.0.join("bin/git");
+    let real = std::fs::read_to_string(&git).expect("git");
+    let slow = "#!/bin/sh\nwhile [ -e \"$HOME/git-holds\" ]; do\n  \
+                : >\"$HOME/git-holding\"\n  sleep 0.02\ndone\n";
+    let slow = real.replacen("#!/bin/sh\n", slow, 1);
+    crate::stub::write_stub(&git, slow, 0o755);
+    let home = world.0.join("laptop/home");
+    std::fs::write(home.join("git-holds"), "").expect("hold");
+    let approves = world.start_on("board", &["approve", "T2"]);
+    crate::machines::appears(&home.join("git-holding"));
+    world.ok(&["edit", "T2", "--notes", "Something else"]);
+    std::fs::remove_file(home.join("git-holds")).expect("go on");
+    let output = approves.wait_with_output().expect("end");
+    let why = refused(&output, "task-changed");
+    assert!(why.contains("T2 was changed meanwhile"), "{why}");
+    assert_eq!(rig.approval("T2"), json!("needed"));
+    world.ok(&["approve", "T2"]);
+    assert_eq!(rig.approval("T2"), json!("approved"));
 }

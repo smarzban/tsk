@@ -135,15 +135,33 @@ impl RemoteExecutor {
         method: &str,
         action: ApprovedAction,
         timeout: Duration,
-    ) -> Result<T, String> {
-        let approved = self.approve(None, action, true);
-        let approved = approved.map_err(|error| error.to_string())?;
-        self.ask(
-            method,
-            approved_request(&approved),
-            CONFIRM_TIMEOUT + timeout,
-        )
-        .map_err(|failure| failure.message())
+    ) -> Result<T, DispatchError> {
+        let approved = self.approve(None, action, true)?;
+        let request = approved_request(&approved);
+        let answer = self.ask(method, request, CONFIRM_TIMEOUT + timeout);
+        answer.map_err(|failure| {
+            self.give_up(&approved, &failure);
+            Self::dispatch_error(failure)
+        })
+    }
+
+    /// Forget `approved` when the machine will never take it.
+    pub(super) fn give_up(&self, approved: &Approved, failure: &CallFailure) {
+        let CallFailure::Refused { error, .. } = failure else {
+            return;
+        };
+        if let Some(approver) = self.router.approver() {
+            if wire::NEVER_TAKEN.contains(&error.code.as_str()) {
+                approver.is_over(approved.manifest.task_id, approved.manifest.operation_id);
+            }
+        }
+    }
+
+    /// The request `operation` is over. An approval that was for it is no good any more.
+    pub(in crate::dispatch) fn request_is_over(&self, task: Uuid, operation: Uuid) {
+        if let Some(approver) = self.router.approver() {
+            approver.is_over(task, operation);
+        }
     }
 
     /// Nothing certain is known of what the machine did.
@@ -184,7 +202,7 @@ impl RemoteExecutor {
 pub(super) fn approved_request(approved: &Approved) -> wire::ApprovedRequest {
     wire::ApprovedRequest {
         approval: approved.signed.clone(),
-        execution_generation: approved.manifest.execution_generation,
+        execution_generation: approved.execution_generation,
     }
 }
 
@@ -218,12 +236,17 @@ impl EnvironmentExecutor for RemoteExecutor {
     }
 
     fn deliver(&mut self, message: &AgentMessage) -> Delivery {
-        let sent = dispatch_of(&message.record).and_then(|dispatch| {
-            let text = message.text.clone();
-            let action = ApprovedAction::Deliver { dispatch, text };
-            self.ask_approved(wire::DELIVER, action, QUERY)
-        });
-        sent.unwrap_or_else(Delivery::Unreachable)
+        let dispatch = match dispatch_of(&message.record) {
+            Ok(dispatch) => dispatch,
+            Err(reason) => return Delivery::Refused(reason),
+        };
+        let text = message.text.clone();
+        let action = ApprovedAction::Deliver { dispatch, text };
+        match self.ask_approved(wire::DELIVER, action, QUERY) {
+            Ok(delivery) => delivery,
+            Err(DispatchError::Unreachable(reason)) => Delivery::Unreachable(reason),
+            Err(refused) => Delivery::Refused(refused.to_string()),
+        }
     }
 
     fn launch(&mut self, launch: ClaimedLaunch<'_>) -> Result<Launched, DispatchError> {
@@ -268,7 +291,7 @@ impl EnvironmentExecutor for RemoteExecutor {
         let dispatch = dispatch_of(&plan.record).map_err(CleanupError::Host)?;
         let action = ApprovedAction::Clean { dispatch };
         self.ask_approved::<Result<_, _>>(wire::CLEAN, action, CLEAN)
-            .map_err(CleanupError::Host)?
+            .map_err(|error| CleanupError::Host(error.to_string()))?
     }
 
     /// A cleanup there, which finds that the worktree is gone and closes what it left open.
@@ -276,8 +299,9 @@ impl EnvironmentExecutor for RemoteExecutor {
         let action = ApprovedAction::Clean {
             dispatch: dispatch_of(record)?,
         };
-        let cleaned: Result<CleanupResult, CleanupError> =
-            self.ask_approved(wire::CLEAN, action, CLEAN)?;
+        let cleaned: Result<CleanupResult, CleanupError> = self
+            .ask_approved(wire::CLEAN, action, CLEAN)
+            .map_err(|error| error.to_string())?;
         let cleaned = cleaned.map_err(|error| error.to_string())?;
         match cleaned.workspace_warning {
             Some(warning) => Err(warning),
@@ -312,7 +336,7 @@ impl EnvironmentExecutor for RemoteExecutor {
             way: way_of(method),
         };
         self.ask_approved::<Result<_, _>>(wire::MERGE_PR, action, NETWORK)
-            .map_err(MergeError::Failed)?
+            .map_err(|error| MergeError::Failed(error.to_string()))?
     }
 }
 

@@ -112,6 +112,7 @@ fi
 if [ -e "$root/$machine-outlives-ssh" ]; then
   exec 3<&0
   /bin/sh -c "exec $*" <&3 3<&- &
+  echo $! >"$root/$machine-outlived"
   wait $!
   exit
 fi

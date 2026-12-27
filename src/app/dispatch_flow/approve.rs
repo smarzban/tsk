@@ -15,6 +15,9 @@ use crate::ui::board::BoardModel;
 pub(in crate::app) const NO_KEY: &str =
     "you have no key on this machine · tsk approve --key makes one";
 
+/// Said to an agent that opened the board.
+const OWNER_ONLY: &str = "an approval is the owner's own word, and no agent gives it";
+
 /// Approve the launch of the selected task as the board has it now. One that waited for this alone
 /// starts, wherever the board is: on this machine with the save, elsewhere once Home has it.
 #[allow(clippy::too_many_arguments)]
@@ -31,6 +34,9 @@ pub(in crate::app) fn approve_launch(
     let Some(id) = model.selected_id() else {
         return;
     };
+    if !model.is_the_owners() {
+        return model.set_message(OWNER_ONLY);
+    }
     let key = match OwnerKey::read(store.state_dir()) {
         Ok(Some(key)) => key,
         Ok(None) => return model.set_message(NO_KEY),
@@ -39,7 +45,7 @@ pub(in crate::app) fn approve_launch(
     // What is signed is what the board has, and never an older look at it.
     domain.merge_tasks_from_disk(&baseline);
     model.sync_from_domain(domain);
-    let approved = match approve(domain, TaskAddress::Id(id), &What::Launch, None, &key) {
+    let approved = match approve(domain, TaskAddress::Id(id), &What::Launch, None, Some(&key)) {
         Ok(approved) => approved,
         Err(error) => return model.set_message(crate::ui::terminal_text(error.message())),
     };
