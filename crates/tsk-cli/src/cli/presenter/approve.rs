@@ -58,7 +58,7 @@ pub fn approved(approved: &Approved) -> CliOutput {
 pub fn approve_help() -> CliOutput {
     help(HelpDoc {
         usage: lines(APPROVE_USAGE),
-        purpose: "Sign what an agent on another machine may do for a task as it is now. It holds once, for one machine, and an edit of the task takes it back. Only you approve, never an agent. A ready task that waited for this alone starts. On a joined device it shows all that is signed and asks first.".into(),
+        purpose: "Sign what an agent on another machine may do for a task as it is now. It holds once, for one machine, and changing what the agent launches with takes it back. Only you approve, never an agent. A ready task that waited for this alone starts. On a joined device it shows all that is signed and asks first.".into(),
         groups: vec![
             group("Arguments", &[("<task>", "a task number, L- name or UUID")]),
             group(
