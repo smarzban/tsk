@@ -24,6 +24,7 @@ mod offline;
 pub mod place;
 pub(crate) mod run;
 mod session;
+pub mod sync;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;
 pub(crate) mod translate;

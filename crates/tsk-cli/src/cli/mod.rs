@@ -155,6 +155,7 @@ pub fn verb_help_requested(args: &[String]) -> bool {
         Some("project") => parser::parse_flag_project(args).is_ok_and(|input| input.help),
         Some("serve") => serve::parse(args).is_ok_and(|input| input.help),
         Some("join") => join::parse(args).is_ok_and(|input| input.help),
+        Some("sync") => home::sync::parse(args).is_ok_and(|input| input.help),
         _ => false,
     }
 }
@@ -201,6 +202,7 @@ fn run_verb<R: Read>(
         Some("project") => run_project(args, context),
         Some("serve") => run_serve(args, stdin_is_tty),
         Some("join") => run_join(args, &mut stdin, stdin_is_tty),
+        Some("sync") => run_sync(args),
         verb @ (Some("archive") | Some("unarchive")) => {
             let (verb, archive) = if verb == Some("archive") {
                 ("archive", true)
@@ -210,7 +212,7 @@ fn run_verb<R: Read>(
             run_archive(args, verb, archive, context)
         }
         _ => presenter::usage(
-            "expected add, steps, checks, artifacts, list, watch, status, reply, dispatch, clean, edit, trash, backup, restore, archive, unarchive, project, serve, or join command",
+            "expected add, steps, checks, artifacts, list, watch, status, reply, dispatch, clean, edit, trash, backup, restore, archive, unarchive, project, serve, join, or sync command",
         ),
     }
 }
@@ -254,6 +256,7 @@ fn run_help(args: Vec<String>) -> CliOutput {
             "project" => presenter::project_help(),
             "serve" => presenter::serve_help(),
             "join" => presenter::join_help(),
+            "sync" => presenter::sync_help(),
             "setup" => presenter::setup_help(),
             "update" => presenter::update_help(),
             "guide" => presenter::guide_help(),
@@ -994,6 +997,23 @@ fn run_join<R: Read>(args: Vec<String>, stdin: &mut R, stdin_is_tty: bool) -> Cl
     match join::run(&route, input.replace, input.state_dir, stdin, stdin_is_tty) {
         Ok(joined) => presenter::joined(&joined),
         Err(error) => presenter::home_rejected("join", &error),
+    }
+}
+
+fn run_sync(args: Vec<String>) -> CliOutput {
+    let input = match home::sync::parse(&args) {
+        Ok(input) => input,
+        Err(reason) => return presenter::sync_usage(&reason),
+    };
+    if input.help {
+        return presenter::sync_help();
+    }
+    match home::sync::run(&input) {
+        Ok(report) => {
+            let asked = input.asked != home::sync::Asked::Status;
+            presenter::synced(&report, input.json, asked)
+        }
+        Err(failure) => presenter::home_failed("sync", &failure),
     }
 }
 

@@ -431,6 +431,157 @@ fn a_change_that_home_does_not_take_is_told_on_the_board() {
     assert_eq!(home.status(1), HumanStatus::Ready);
 }
 
+impl HomeMachine {
+    /// Someone at Home gives T1 this title.
+    fn retitle(&self, title: &str) {
+        self.change(|state| {
+            let id = state.task_by_number(1).expect("T1").id;
+            let edit = crate::domain::TaskEdit {
+                title: Some(title.into()),
+                ..Default::default()
+            };
+            state.edit_task(id, &edit).expect("edit");
+        });
+    }
+}
+
+/// Give T1 a title here while Home is away, have `there` happen at Home, and wait for the word that
+/// both changed it.
+fn in_conflict(home: &HomeMachine, here: &mut Seat<RemoteBoardBackend>, there: impl FnOnce()) {
+    here.shows("the first");
+    home.way.go_away();
+    here.shows(OFFLINE);
+    here.select(home.task(1).id);
+    here.ctrl('e');
+    here.write(", mine");
+    here.key(KeyCode::Enter, KeyModifiers::SHIFT);
+    here.press(KeyCode::Esc);
+    here.shows("1 change to send");
+    there();
+    home.way.come_back();
+    here.shows("settles it");
+}
+
+fn open_card(here: &mut Seat<RemoteBoardBackend>) {
+    here.press(KeyCode::Char(':'));
+    here.write("settle sync");
+    here.shows("settle sync conflict");
+    here.press(KeyCode::Enter);
+    here.shows("esc decide later");
+}
+
+/// Both titles are on the card. Closed, nothing is decided. What is chosen then is what Home has.
+#[test]
+fn a_conflict_is_settled_on_the_board() {
+    for (key, title) in [('m', "the first, mine"), ('h', "theirs")] {
+        let home = HomeMachine::new(&["the first"]);
+        let laptop = Laptop::new(&home);
+        let mut here = laptop.open(&home);
+        in_conflict(&home, &mut here, || home.retitle("theirs"));
+        open_card(&mut here);
+        let card = here.screen();
+        for told in [
+            "Changed on both sides",
+            "title mine",
+            "the first, mine",
+            "title box",
+            "theirs",
+        ] {
+            assert!(card.contains(told), "{told}: {card}");
+        }
+        here.press(KeyCode::Esc);
+        here.shows("settles it");
+        assert_eq!(home.titles(), ["theirs"]);
+        open_card(&mut here);
+        here.press(KeyCode::Char(key));
+        here.until("nothing waits", |screen| !screen.contains("to send"));
+        here.shows(title);
+        assert_eq!(home.titles(), [title]);
+        // With nothing to settle there is no command for it.
+        let labels = here.session.model.available_commands();
+        assert!(labels.iter().all(|it| !it.label.contains("sync")));
+        laptop.has_no_store();
+    }
+}
+
+/// The card has no way to bring a deleted task back, whichever key is pressed. The text is on it.
+#[test]
+fn a_deleted_task_cannot_be_kept_on_the_board() {
+    let home = HomeMachine::new(&["the first", "the second"]);
+    let laptop = Laptop::new(&home);
+    let mut here = laptop.open(&home);
+    in_conflict(&home, &mut here, || {
+        home.change(|state| {
+            let id = state.task_by_number(1).expect("T1").id;
+            state.soft_delete(id).expect("delete");
+        });
+    });
+    open_card(&mut here);
+    let card = here.screen();
+    assert!(
+        card.contains("the first, mine") && card.contains("not brought back"),
+        "{card}"
+    );
+    assert!(
+        !card.contains("keep mine") && !card.contains("try again"),
+        "{card}"
+    );
+    here.press(KeyCode::Char('m'));
+    here.shows("esc decide later");
+    here.press(KeyCode::Char('h'));
+    here.until("nothing waits", |screen| !screen.contains("to send"));
+    let state = home.load();
+    let shown = state.tasks().iter().filter(|task| !task.soft_deleted);
+    let shown: Vec<_> = shown.map(|task| &*task.title).collect();
+    assert_eq!(shown, ["the second"]);
+}
+
+/// Someone changes the task once more while the card is up. A choice made on the old card decides
+/// nothing.
+#[test]
+fn a_choice_on_an_old_card_decides_nothing() {
+    let home = HomeMachine::new(&["the first"]);
+    let laptop = Laptop::new(&home);
+    let mut here = laptop.open(&home);
+    in_conflict(&home, &mut here, || home.retitle("theirs"));
+    open_card(&mut here);
+    home.retitle("theirs again");
+    let keeper = || std::fs::read_to_string(laptop.dir.join("outbox.jsonl")).expect("read");
+    here.until("Home was asked again", |_| {
+        keeper().contains("theirs again")
+    });
+    here.until("the board knows", |_| true);
+    here.press(KeyCode::Char('m'));
+    here.shows("look");
+    assert_eq!(home.titles(), ["theirs again"]);
+    here.until("it still waits", |_| keeper().contains("mine"));
+}
+
+/// What a device may no longer do is refused by name, and stays here until somebody drops it.
+#[test]
+fn a_change_past_its_role_is_told_on_the_board() {
+    let home = HomeMachine::new(&["the first"]);
+    let laptop = Laptop::named(&home, "laptop", Role::Editor);
+    let mut here = laptop.open(&home);
+    in_conflict(&home, &mut here, || {
+        let path = home.dir.join("devices.json");
+        let devices = std::fs::read_to_string(&path).expect("read");
+        std::fs::write(&path, devices.replace("\"editor\"", "\"read-only\"")).expect("write");
+    });
+    here.shows("read-only device may not");
+    open_card(&mut here);
+    let card = here.screen();
+    for told in [
+        "Not taken",
+        "the first, mine",
+        "try again",
+        "drop the change",
+    ] {
+        assert!(card.contains(told), "{told}: {card}");
+    }
+    assert_eq!(home.titles(), ["the first"]);
+}
+
 /// Whether the board took the save before the link ended or not, nobody here can tell.
 #[test]
 fn a_save_whose_answer_is_lost_is_tried_again_and_applies_once() {

@@ -11,29 +11,29 @@ use crate::spool::{read_all_waiting, QueuedChange};
 const AWAY: fn() -> Failure = || Failure::Away(String::new());
 
 impl World {
-    fn id(&self, at: usize) -> Uuid {
+    pub(super) fn id(&self, at: usize) -> Uuid {
         self.at_home().tasks()[at].id
     }
 
-    fn task(&self, id: Uuid) -> Task {
+    pub(super) fn task(&self, id: Uuid) -> Task {
         self.at_home().get(id).expect("task").clone()
     }
 
-    fn kept(&self) -> HomeBoard {
+    pub(super) fn kept(&self) -> HomeBoard {
         self.keeper().kept(&AWAY()).expect("kept").board
     }
 
     /// Make `change` here while Home is away.
-    fn make(&self, id: Uuid, change: Change) {
+    pub(super) fn make(&self, id: Uuid, change: Change) {
         make(&self.keeper(), on(&self.kept(), id, change));
     }
 
-    fn send(&self) -> super::super::offline::Sent {
+    pub(super) fn send(&self) -> crate::cli::home::offline::Sent {
         let sent = self.keeper().send_waiting(&self.client(), WAIT);
         sent.expect("answered")
     }
 
-    fn first(&self) -> QueuedChange {
+    pub(super) fn first(&self) -> QueuedChange {
         let spool = self.keeper().spool().expect("kept");
         let first = spool.outbox.undelivered().next().cloned();
         first.expect("it waits")
@@ -65,7 +65,7 @@ impl World {
         std::fs::read(self.home.join("tsk.json")).expect("read")
     }
 
-    fn set_role(&self, role: &str) {
+    pub(super) fn set_role(&self, role: &str) {
         let path = self.home.join("devices.json");
         let mut file: Value =
             serde_json::from_slice(&std::fs::read(&path).expect("read")).expect("json");
@@ -74,7 +74,7 @@ impl World {
     }
 }
 
-fn status(id: Uuid, status: HumanStatus) -> Change {
+pub(super) fn status(id: Uuid, status: HumanStatus) -> Change {
     Change::Status(SetStatus {
         task: TaskRef::Id(id),
         status,
@@ -87,7 +87,7 @@ fn status(id: Uuid, status: HumanStatus) -> Change {
     })
 }
 
-fn edit(id: Uuid, edit: impl FnOnce(&mut EditTask)) -> Change {
+pub(super) fn edit(id: Uuid, edit: impl FnOnce(&mut EditTask)) -> Change {
     let mut made = nothing(id);
     edit(&mut made);
     Change::Edit(made)
@@ -113,11 +113,7 @@ fn reply(id: Uuid, text: &str) -> Change {
     })
 }
 
-fn set(id: Uuid, field: TaskEdit) -> impl FnOnce(&mut DomainState) -> Result<bool, DomainError> {
-    move |state| state.edit_task(id, &field).map(|_| true)
-}
-
-fn text(text: &str) -> Option<String> {
+pub(super) fn text(text: &str) -> Option<String> {
     Some(text.to_string())
 }
 

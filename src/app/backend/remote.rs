@@ -10,6 +10,7 @@ use super::{BoardBackend, BoardStamp, LocalBoardBackend};
 use crate::app::bootstrap::launch_snapshot;
 use crate::cli::home::link::HomeLink;
 use crate::cli::home::place::{Known, Place};
+use crate::cli::home::sync::{About, Choice, Standing, Waiting};
 use crate::cli::home::{name_of, Failure};
 use crate::context::InvocationSnapshot;
 use crate::devices::HomeCredentials;
@@ -17,7 +18,7 @@ use crate::domain::{DomainState, EnvId, Present, TaskScope};
 use crate::scope::remote_project_key;
 use crate::store::StoreError;
 use crate::text::terminal_text;
-use crate::ui::board::BoardModel;
+use crate::ui::board::{BoardModel, SyncPart, SyncTask, SyncTrouble};
 use crate::worker_hub::WorkerWaker;
 
 /// How long an opening board waits for Home.
@@ -76,7 +77,10 @@ impl RemoteBoardBackend {
 
     fn read_only(&self, failure: Failure) -> StoreError {
         StoreError::Away(match failure {
-            Failure::Refused { message, .. } => format!("read-only · {message}"),
+            Failure::Refused { message, .. } => match self.link.waiting() {
+                0 => format!("read-only · {message}"),
+                waiting => format!("read-only · {message} · {}", still_here(waiting)),
+            },
             Failure::Away(_) => format!("read-only · Home {} offline", self.link.name()),
             Failure::Unanswered(_) => format!("read-only · Home {} is slow", self.link.name()),
         })
@@ -148,6 +152,24 @@ impl BoardBackend for RemoteBoardBackend {
         self.link.present()
     }
 
+    fn settle_sync(&self, trouble: SyncTrouble, keep_mine: bool) {
+        // By now it may be another one than the card showed. The link compares it once more.
+        let Some((shown, _)) = self.link.to_settle() else {
+            return;
+        };
+        let now = trouble_of(&shown, self.link.name(), trouble.behind);
+        if now != trouble {
+            self.link
+                .say("it changed meanwhile; look at the conflict again");
+            return;
+        }
+        let choice = match keep_mine {
+            true => Choice::KeepMine,
+            false => Choice::KeepHome,
+        };
+        self.link.settle_change(shown, choice);
+    }
+
     fn snapshot(&self, state: &DomainState) -> InvocationSnapshot {
         let mut snapshot = launch_snapshot();
         let launch = self.place.as_ref();
@@ -167,6 +189,12 @@ impl BoardBackend for RemoteBoardBackend {
     fn adopt_settings(&self, model: &mut BoardModel) {
         model.set_home(self.link.name());
         model.set_home_standing(self.link.standing());
+        let trouble = self.link.to_settle();
+        let trouble = trouble.map(|(first, behind)| trouble_of(&first, self.link.name(), behind));
+        model.set_sync_trouble(trouble);
+        if let Some(settled) = self.link.take_settled() {
+            model.set_message(terminal_text(&settled));
+        }
         let Ok(copy) = self.link.latest() else {
             return;
         };
@@ -179,6 +207,50 @@ impl BoardBackend for RemoteBoardBackend {
         if let (Some(before), Some(Known::Here(now) | Known::Clone(now))) = (before, now) {
             model.project_became(&before, &now);
         }
+    }
+}
+
+/// What waits on this machine when its Home lets it in no more.
+fn still_here(waiting: usize) -> String {
+    let changes = match waiting {
+        1 => "1 change waits".to_string(),
+        waiting => format!("{waiting} changes wait"),
+    };
+    format!("{changes}: tsk sync status")
+}
+
+/// `first`, which Home did not take, for the card. `behind` it more changes wait.
+fn trouble_of(first: &Waiting, home: &str, behind: usize) -> SyncTrouble {
+    let (is_conflict, why) = match &first.standing {
+        Standing::Conflict(why) => (true, why.clone()),
+        Standing::Refused(_, why) => (false, why.clone()),
+        Standing::Waiting => (false, String::new()),
+    };
+    let task = |about: &About| {
+        let parts = about.said.iter().map(|said| SyncPart {
+            field: said.field().to_string(),
+            mine: said.mine_told.clone(),
+            home: said.home_told.clone(),
+        });
+        let artifacts = about.artifacts.iter().map(|artifact| SyncPart {
+            field: "artifacts".into(),
+            mine: artifact.clone(),
+            home: None,
+        });
+        SyncTask {
+            name: about.name.clone(),
+            title: about.title.clone(),
+            parts: parts.chain(artifacts).collect(),
+        }
+    };
+    SyncTrouble {
+        seq: first.seq,
+        home: home.to_string(),
+        is_conflict,
+        why,
+        tasks: first.about.iter().map(task).collect(),
+        gone: first.about.iter().any(|about| about.gone),
+        behind,
     }
 }
 
@@ -221,7 +293,13 @@ pub(in crate::app) fn open_over(
     let backend = RemoteBoardBackend::new(link, state_dir, here, directory.as_deref());
     match backend.latest() {
         Ok(domain) => Ok(BoardElsewhere { backend, domain }),
-        Err(_) => Err(unreachable(&name, failed.as_ref()).into()),
+        Err(_) => {
+            let why = unreachable(&name, failed.as_ref());
+            Err(match backend.link.waiting() {
+                0 => why.into(),
+                waiting => format!("{why} · {}", still_here(waiting)).into(),
+            })
+        }
     }
 }
 

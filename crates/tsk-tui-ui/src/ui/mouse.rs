@@ -37,6 +37,8 @@ pub enum BoardPopup {
     SaveRecovery,
     /// Two-choice card raised at launch when the cwd default is an archived project.
     LaunchCard,
+    /// A change that Home did not take awaits a choice.
+    SyncCard,
     /// Cleanup confirmation for one cursor-pinned dispatch.
     CleanupConfirm,
     /// Bulk dispatch confirmation for a marked set.
@@ -791,6 +793,7 @@ fn wheel_board_intent(model: &BoardModel, kind: MouseEventKind) -> Option<BoardI
         },
         BoardInputMode::CleanupConfirm
         | BoardInputMode::CleanupDirtyConfirm
+        | BoardInputMode::SyncCard
         | BoardInputMode::DispatchConfirm => match kind {
             MouseEventKind::ScrollUp => Some(BoardIntent::CleanupScrollUp),
             MouseEventKind::ScrollDown => Some(BoardIntent::CleanupScrollDown),
@@ -1091,6 +1094,14 @@ pub fn map_board_mouse(
         // keeps the project archived, as `Esc` does.
         BoardInputMode::LaunchCard => match hit_at(hits, pos) {
             Some(QueueHitTarget::ModalClose) => Some(BoardIntent::LaunchKeepArchived),
+            Some(QueueHitTarget::CleanupOption(index)) => {
+                Some(BoardIntent::CleanupClickOption(index))
+            }
+            _ => None,
+        },
+        // The sync card: an option line selects and a double click runs it; the `esc` line closes.
+        BoardInputMode::SyncCard => match hit_at(hits, pos) {
+            Some(QueueHitTarget::ModalClose) => Some(BoardIntent::CloseSyncCard),
             Some(QueueHitTarget::CleanupOption(index)) => {
                 Some(BoardIntent::CleanupClickOption(index))
             }

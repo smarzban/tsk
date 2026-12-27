@@ -39,6 +39,7 @@ pub fn map_key(mode: BoardInputMode, key: KeyEvent) -> Option<BoardIntent> {
                 | BoardInputMode::EditAssignee
                 | BoardInputMode::FormDropdown
                 | BoardInputMode::LaunchCard
+                | BoardInputMode::SyncCard
                 | BoardInputMode::CleanupConfirm
                 | BoardInputMode::CleanupDirtyConfirm
                 | BoardInputMode::DispatchConfirm
@@ -59,6 +60,7 @@ pub fn map_key(mode: BoardInputMode, key: KeyEvent) -> Option<BoardIntent> {
         BoardInputMode::Search => map_search(key),
         BoardInputMode::SaveRecovery => map_save_recovery(key),
         BoardInputMode::LaunchCard => map_launch_card(key),
+        BoardInputMode::SyncCard => map_sync_card(key),
         BoardInputMode::CleanupConfirm => map_cleanup_confirm(key),
         // Nothing on the card can be cleaned or merged: `n` and the cursor only.
         BoardInputMode::CleanupDirtyConfirm => map_cleanup_confirm(key).filter(|intent| {
@@ -376,6 +378,28 @@ fn map_dispatch_confirm(key: KeyEvent) -> Option<BoardIntent> {
         KeyCode::Char('y') => Some(BoardIntent::ConfirmDispatch),
         KeyCode::Char('n') => Some(BoardIntent::StartWithoutRelaunch),
         KeyCode::Esc => Some(BoardIntent::CancelDispatch),
+        KeyCode::Up => Some(BoardIntent::CleanupSelectUp),
+        KeyCode::Down => Some(BoardIntent::CleanupSelectDown),
+        KeyCode::Enter => Some(BoardIntent::CleanupRunSelected),
+        KeyCode::PageUp => Some(BoardIntent::CleanupScrollUp),
+        KeyCode::PageDown => Some(BoardIntent::CleanupScrollDown),
+        _ => None,
+    }
+}
+
+/// The sync card: `m` keeps what was made here, `h` what Home has, `↑`/`↓` move the option cursor
+/// and `Enter` runs it, page keys scroll, `c` and `Esc` close. Which keys act is the card's to say.
+fn map_sync_card(key: KeyEvent) -> Option<BoardIntent> {
+    if key
+        .modifiers
+        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER)
+    {
+        return None;
+    }
+    match key.code {
+        KeyCode::Char('m') => Some(BoardIntent::SyncKeepMine),
+        KeyCode::Char('h') => Some(BoardIntent::SyncKeepHome),
+        KeyCode::Char('c') | KeyCode::Esc => Some(BoardIntent::CloseSyncCard),
         KeyCode::Up => Some(BoardIntent::CleanupSelectUp),
         KeyCode::Down => Some(BoardIntent::CleanupSelectDown),
         KeyCode::Enter => Some(BoardIntent::CleanupRunSelected),

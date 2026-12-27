@@ -154,6 +154,11 @@ pub(super) const JOIN_USAGE: &[&str] = &[
     "tsk join <https-url> [--replace] [--state-dir <dir>]",
     "tsk join --ssh <target> [--tsk <path>] [--replace] [--state-dir <dir>]",
 ];
+pub(super) const SYNC_USAGE: &[&str] = &[
+    "tsk sync [--json] [--state-dir <dir>]",
+    "tsk sync status [--json] [--state-dir <dir>]",
+    "tsk sync resolve <number> --keep-mine | --keep-home | --drop [--json] [--state-dir <dir>]",
+];
 pub(super) const TRASH_USAGE: &[&str] = &["tsk trash restore <task> [--state-dir <dir>]"];
 pub(super) const WATCH_USAGE: &[&str] = &[
     "tsk watch --once [-p <project> | --desk | --all] [--thread <name> | --no-thread] [--assignee <name>] [--env <name>] [--open | --ready | --done | --archived] [--status <list>] [--needs-you | --in-motion] [--on <who>] [-q <words>] [--immediate] [--timeout <secs>] [--interval-ms <ms>] [--json] [--compact] [--fields <keys>] [--state-dir <dir>]",
@@ -215,6 +220,7 @@ pub fn top_level_help() -> String {
         "  project    archive or unarchive a project\n",
         "  serve      serve the board to the devices you paired with it\n",
         "  join       pair this machine with a board served elsewhere\n",
+        "  sync       send what a paired machine changed offline, and settle conflicts\n",
         "  trash      restore a deleted task\n",
         "  backup     back the store up to one or more git repositories\n",
         "  restore    put a backed-up version of the store back\n\n",

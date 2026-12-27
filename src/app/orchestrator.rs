@@ -192,6 +192,27 @@ pub(in crate::app) fn handle_board_intent_with_host(
         copy_task_number(domain, model, id);
         return Ok(false);
     }
+    match intent {
+        BoardIntent::OpenSyncCard => {
+            if !save_recovery.is_pending() && !model.open_sync_card() {
+                model.set_message("nothing to settle");
+            }
+            return Ok(false);
+        }
+        BoardIntent::SyncKeepMine | BoardIntent::SyncKeepHome => {
+            // Nothing of the board changes here: the change is on its way, or gone, and the board
+            // that Home sends next shows what came of it.
+            if let Some(trouble) = model.take_sync_card() {
+                store.settle_sync(trouble, intent == BoardIntent::SyncKeepMine);
+            }
+            return Ok(false);
+        }
+        BoardIntent::CloseSyncCard => {
+            model.take_sync_card();
+            return Ok(false);
+        }
+        _ => {}
+    }
     // `ctrl+s` on a page showing its BLOCKED or REVIEW section is the reply box's `ctrl+s` on an
     // empty box: open the box, then save it the same way (a refusal stays in the box).
     let intent = if intent == BoardIntent::PageReplyUnblock {

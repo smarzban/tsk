@@ -533,6 +533,7 @@ pub fn map_edit_paste(mode: BoardInputMode, text: &str) -> Option<BoardIntent> {
         | BoardInputMode::EditAssignee
         | BoardInputMode::FormDropdown
         | BoardInputMode::LaunchCard
+        | BoardInputMode::SyncCard
         | BoardInputMode::CleanupConfirm
         | BoardInputMode::CleanupDirtyConfirm
         | BoardInputMode::DispatchConfirm

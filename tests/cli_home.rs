@@ -994,7 +994,7 @@ fn a_change_that_home_does_not_take_waits_and_is_told() {
             "{beside}"
         );
         assert!(
-            beside.contains("changed on the board meanwhile"),
+            beside.contains("T1 was changed on both sides: title; tsk sync status shows it"),
             "{beside}"
         );
     }
@@ -1010,6 +1010,122 @@ fn a_change_that_home_does_not_take_waits_and_is_told() {
     for title in ["from here", "behind it", "with Home"] {
         assert!(titles.contains(&title), "{later}: {titles:?}");
     }
+}
+
+/// The whole of it with the real commands: what both sides changed is shown with both texts, a
+/// person decides, and what waited behind goes on.
+#[test]
+fn a_conflict_is_settled_by_hand() {
+    let joined = Joined::new("editor");
+    joined.ok(&["list"]);
+    joined.homes.0.reachable(false);
+    joined.ok(&[
+        "edit",
+        "T1",
+        "-t",
+        "from here",
+        "-n",
+        "a thought\nof two lines",
+    ]);
+    joined.ok(&["edit", "T2", "--due", "2027-01-31"]);
+    joined.add_offline(&["-t", "behind it"]);
+    let unsent = joined.at(&joined.worktree, &["sync"]);
+    let beside = text(&unsent.stderr);
+    assert_eq!(unsent.status.code(), Some(1), "{beside}");
+    assert!(beside.contains("home-unreachable"), "{beside}");
+    assert!(text(&unsent.stdout).contains("3 changes for"));
+    joined.homes.0.ok(&["edit", "T1", "-t", "from Home"]);
+    joined.homes.0.ok(&["edit", "T2", "-t", "on the desk too"]);
+
+    joined.homes.0.reachable(true);
+    let stuck = joined.at(&joined.worktree, &["sync"]);
+    assert_eq!(stuck.status.code(), Some(1), "{}", text(&stuck.stderr));
+    let shown = joined.ok(&["sync", "status"]);
+    for line in [
+        "#1 conflict: T1 was changed on both sides: title",
+        "mine: from here",
+        "Home: from Home",
+        "notes: a thought",
+        "of two lines",
+        "tsk sync resolve 1 --keep-mine or --keep-home",
+        "#3 waits",
+    ] {
+        assert!(shown.contains(line), "{line}: {shown}");
+    }
+    let status = joined.json(&["sync", "status"]);
+    let states = status["waiting"].as_array().expect("a list").iter();
+    let states: Vec<_> = states.filter_map(|it| it["state"].as_str()).collect();
+    assert_eq!(states, ["conflict", "waiting", "waiting"], "{status}");
+    joined.refused(&["sync", "resolve", "2", "--drop"], "not-stopped");
+    joined.refused(&["sync", "resolve", "9", "--drop"], "unknown-change");
+
+    let sent = joined.json(&["sync", "resolve", "1", "--keep-mine"]);
+    assert_eq!(sent["sent"], 3, "{sent}");
+    assert_eq!(sent["waiting"], serde_json::json!([]), "{sent}");
+    assert_eq!(sent["named"][0]["number"], 3, "{sent}");
+    let task = joined.task(1);
+    assert_eq!(task.title, "from here");
+    assert_eq!(task.notes.as_deref(), Some("a thought\nof two lines"));
+    // Each side changed another part of this one, and nobody was asked.
+    let task = joined.task(2);
+    assert_eq!(
+        (&*task.title, task.due.as_deref()),
+        ("on the desk too", Some("2027-01-31"))
+    );
+    assert!(joined.ok(&["sync"]).starts_with("nothing waits for "));
+    joined.no_store_here();
+}
+
+/// Deleted at Home, it stays deleted, and the text is printed as it goes.
+#[test]
+fn a_task_that_was_deleted_at_home_stays_deleted() {
+    let joined = Joined::new("editor");
+    joined.ok(&["list"]);
+    joined.homes.0.reachable(false);
+    joined.ok(&["edit", "T1", "-n", "do not lose this"]);
+    joined.homes.0.change("board", |state| {
+        let id = state.task_by_number(1).expect("T1").id;
+        state.soft_delete(id).expect("delete");
+    });
+    joined.homes.0.reachable(true);
+    let stuck = joined.at(&joined.worktree, &["sync"]);
+    let shown = text(&stuck.stdout);
+    assert_eq!(stuck.status.code(), Some(1), "{shown}");
+    assert!(
+        shown.contains("do not lose this") && !shown.contains("--keep-mine"),
+        "{shown}"
+    );
+    joined.refused(&["sync", "resolve", "1", "--keep-mine"], "task-deleted");
+    let dropped = joined.ok(&["sync", "resolve", "1", "--drop"]);
+    assert!(dropped.contains("do not lose this"), "{dropped}");
+    let home = joined.home();
+    let task = home.tasks().iter().find(|task| task.title == "first");
+    assert!(task.is_none_or(|task| task.soft_deleted));
+}
+
+/// Paired as an editor, it worked without Home, and is revoked before it is back. Nothing of it gets
+/// there, all of it can still be read, and a machine with a board of its own has nothing to sync.
+#[test]
+fn a_revoked_machine_can_read_what_it_never_got_to_send() {
+    let joined = Joined::new("editor");
+    joined.ok(&["list"]);
+    joined.homes.0.reachable(false);
+    joined.ok(&["edit", "T1", "-t", "from here"]);
+    joined.homes.0.ok(&["serve", "revoke", "laptop"]);
+    joined.homes.0.reachable(true);
+    joined.refused(&["list"], "revoked");
+    let refused = joined.at(&joined.worktree, &["sync"]);
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(text(&refused.stderr).contains("revoked"));
+    let status = joined.json(&["sync", "status"]);
+    assert_eq!(status["error"]["code"], "revoked", "{status}");
+    assert_eq!(
+        status["waiting"][0]["tasks"][0]["mine"]["title"],
+        "from here"
+    );
+    assert_eq!(joined.task(1).title, "first");
+    let own = joined.homes.0.tsk(&["sync"]);
+    crate::machines::refused(&own, "not-joined");
 }
 
 /// The addresses are tried, then ssh, and then it is the board that is kept here.

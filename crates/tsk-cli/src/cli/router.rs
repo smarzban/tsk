@@ -26,6 +26,7 @@ pub enum Surface {
     Project,
     Serve,
     Join,
+    Sync,
     Setup,
     Update,
     Guide,
@@ -140,6 +141,7 @@ pub fn route<S: AsRef<str>>(
             "project" => Surface::Project,
             "serve" => Surface::Serve,
             "join" => Surface::Join,
+            "sync" => Surface::Sync,
             "setup" => Surface::Setup,
             "update" => Surface::Update,
             "guide" => Surface::Guide,
@@ -339,6 +341,7 @@ mod tests {
             route(["tsk", "join", "https://box.ts.net"], None),
             Surface::Join
         );
+        assert_eq!(route(["tsk", "sync", "status"], None), Surface::Sync);
     }
 
     #[test]

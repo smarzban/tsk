@@ -59,6 +59,9 @@ impl BoardModel {
         } {
             prompt.selector.option_click = None;
         }
+        if let Some(ActiveModal::Sync(prompt)) = self.ui.modal.as_mut() {
+            prompt.selector.option_click = None;
+        }
         // The project preview's card takes clicks through the same boundary.
         if let Some(seat) = self.right_seat.as_deref_mut() {
             seat.cancel_project_header_double_click();
