@@ -488,3 +488,35 @@ fn a_refusal_is_of_one_link_and_stays_until_it_is_let_in() {
     assert_eq!(refused(&dir), None);
     assert!(is_private_state_name(REFUSAL_FILE));
 }
+
+/// The short name was given to a task that has its number by now, and somebody may have written it
+/// down. Names that are made again leave it alone, wherever that task is still known from.
+#[test]
+fn names_made_again_never_take_the_one_of_another_task() {
+    let id = |text: &str| Uuid::parse_str(text).expect("id");
+    let first = id("a3f20000-0000-4000-8000-000000000001");
+    let later = id("a3f2c000-0000-4000-8000-000000000001");
+    let numbered = json!({"id": first, "number": 1});
+    let board = json!({ "tasks": [numbered] }).to_string();
+    for (document, in_outbox) in [(&*board, vec![]), ("{}", vec![numbered.clone()])] {
+        let dir = Dir::new();
+        let link = dir.link();
+        assert!(dir.copy(&link, 1, 0, document));
+        let made = enqueue(&dir.0, &link, |_| {
+            let change = NewChange {
+                change: json!("a new one"),
+                tasks: [in_outbox, vec![json!({"id": later, "number": null})]].concat(),
+                names: vec![("L-a3f2c".into(), later)],
+            };
+            Ok::<_, ()>(((), Some(change)))
+        });
+        made.expect("write").expect("its link").expect("made");
+        let given = dir.spool().aliases;
+        fs::write(dir.0.join(ALIASES_FILE), "{").expect("write");
+        let spool = dir.spool();
+        assert!(spool.aliases_broken.is_some());
+        assert_eq!(spool.aliases, given);
+        assert_eq!(spool.aliases.get("L-a3f2c").map(|it| it.id), Some(later));
+        assert!(!spool.aliases.contains_key("L-a3f2"));
+    }
+}

@@ -412,7 +412,8 @@ migration or design work they imply. What the behaviour *is* lives in the docs
   key at `ssh`, and a hello of another machine or protocol.
 - A Home that let this device in no more (`revoked`, `board-restored`) is noted in `refusal.json`,
   and the kept board stays closed until Home lets it in again (`Keeper::heard`, `Keeper::entered`):
-  leaving the network would open it otherwise. Nothing proves who refused, so the outbox stays. What
+  leaving the network would open it otherwise. Of several ways it is told before any other failure
+  (`home::says`), or it would not be noted. Nothing proves who refused, so the outbox stays. What
   a network in between can answer (`redirected`, `not-secure`) is not noted.
 - The ways to Home are its `https://` addresses, which share `CONNECT_TIMEOUT` between them
   (`tsk_transport::race`), then ssh. That time is for getting there only, never for what was sent.
@@ -443,8 +444,8 @@ migration or design work they imply. What the behaviour *is* lives in the docs
   last copy, unless it set them (`offline::follow`), and shows no more than the role in that copy may
   see (`view::as_seen_by`): it may have been made in another role.
 - A copy without a number (`revision` 0) is shown and never kept. The names given here go on it too.
-- A damaged `aliases.json` holds nothing up: the names of tasks that wait are made again. No error
-  quotes a file of the spool.
+- A damaged `aliases.json` holds nothing up: the names of tasks that wait are made again, never as
+  one that another task in the mirror or the outbox may have. No error quotes a file of the spool.
 - `HomeLink` reads `Keeper::stamp` before what it stands for: before a change is kept, and before
   the waiting ones are sent. Read after it, what another command keeps in between stays unseen.
 - A board opens on what is kept once its patience is over, and the link goes on opening

@@ -126,7 +126,7 @@ fn refused(code: &str, message: impl Into<String>) -> Failure {
 }
 
 /// What Home refuses a device with that it lets in no more.
-const ENDED: [&str; 2] = ["revoked", "board-restored"];
+pub(super) const ENDED: [&str; 2] = ["revoked", "board-restored"];
 
 fn refused_as(refusal: &Refusal) -> Failure {
     refused(&refusal.code, refusal.message.as_str())

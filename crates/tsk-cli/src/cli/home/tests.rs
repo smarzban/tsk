@@ -924,6 +924,40 @@ fn a_device_that_was_revoked_stays_out_without_a_network() {
     assert!(again.kept(&away).is_ok());
 }
 
+/// One address leads somewhere else by now, and by the other one Home says that this device is out.
+/// That is what counts, and what lasts, in whichever order they come.
+#[test]
+fn a_way_that_leads_elsewhere_hides_no_revoke() {
+    let elsewhere = |code| Err(HomeError::refused(code, "another one"));
+    for (code, home_first) in [
+        ("wrong-home", false),
+        ("not-secure", false),
+        ("redirected", false),
+        ("wrong-home", true),
+    ] {
+        let world = World::new(&["one"]);
+        world.keep_the_board();
+        crate::cli::serve::revoke(&world.home, "laptop").expect("revoked");
+        let way = world.way.clone();
+        let dial = move |own: &HomeCredentials, bell| {
+            let mut ways = vec![(route(), elsewhere(code)), (route(), Ok(way.opened()))];
+            if home_first {
+                ways.reverse();
+            }
+            Ok(Client::by_first(ways.into_iter(), None, own, bell)?)
+        };
+        let opened = HomeSession::open_by(Arc::new(dial), &world.own, world.device.clone());
+        assert_eq!(refusal(opened), "revoked", "{code}");
+        assert!(world.device.join("refusal.json").exists(), "{code}");
+        assert_eq!(refusal(opened_away(&world)), "revoked", "{code}");
+    }
+    let world = World::new(&["one"]);
+    for (first, then) in [("not-secure", "board-restored"), ("wrong-home", "revoked")] {
+        let (client, tried) = world.go_in(vec![Err((first, "no")), Err((then, "no"))]);
+        assert_eq!((code(client), tried), (then.to_string(), 2));
+    }
+}
+
 /// Whoever refused was not Home, or Home thought better of it. Being let in ends the refusal, and
 /// nothing else does.
 #[test]

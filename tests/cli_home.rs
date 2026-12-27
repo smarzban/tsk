@@ -104,6 +104,7 @@ impl Joined {
             })
             .filter(|name| !name.ends_with(".lock"))
             .collect();
+        assert!(files.contains(&"home.json".to_string()), "{files:?}");
         files.retain(|name| {
             !["home.json", "mirror.json", "outbox.jsonl", "aliases.json"].contains(&&**name)
         });

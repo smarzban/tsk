@@ -271,19 +271,24 @@ impl Aliases {
         }
     }
 
-    /// The names in `outbox`, made anew as they were given: of the tasks that wait to be added.
-    fn again(link: &Link, outbox: &Outbox) -> Self {
-        let tasks = outbox.entries.iter().flat_map(|entry| &entry.tasks);
-        let new = tasks.filter(|task| task["number"].is_null());
-        let ids = new.filter_map(|task| Uuid::parse_str(task["id"].as_str()?).ok());
-        let ids: BTreeSet<Uuid> = ids.collect();
+    /// The names in `outbox`, made anew: of the tasks that wait to be added. None of them is one
+    /// that another task here may have been given, in `mirror` or in the outbox, numbered since or
+    /// not.
+    fn again(link: &Link, outbox: &Outbox, mirror: Option<&Mirror>) -> Self {
+        let id = |task: &Value| Uuid::parse_str(task["id"].as_str()?).ok();
+        let tasks = || outbox.entries.iter().flat_map(|entry| &entry.tasks);
+        let board = mirror.and_then(|mirror| serde_json::from_str::<Value>(&mirror.document).ok());
+        let shown = board.iter().filter_map(|board| board["tasks"].as_array());
+        let known: BTreeSet<Uuid> = tasks().chain(shown.flatten()).filter_map(id).collect();
+        let new = tasks().filter(|task| task["number"].is_null());
+        let new: BTreeSet<Uuid> = new.filter_map(id).collect();
         let named = |id: &Uuid| {
-            let name = local_handle(*id, ids.iter().copied()).to_string();
+            let name = local_handle(*id, known.iter().copied()).to_string();
             let number = None;
             (name, Alias { id: *id, number })
         };
         Self {
-            names: ids.iter().map(named).collect(),
+            names: new.iter().map(named).collect(),
             ..Self::none(link)
         }
     }
@@ -294,11 +299,12 @@ impl Aliases {
         state_dir: &Path,
         link: &Link,
         outbox: &Outbox,
+        mirror: Option<&Mirror>,
     ) -> io::Result<(Self, Option<String>)> {
         match Self::read(state_dir, link) {
             Ok(aliases) => Ok((aliases, None)),
             Err(error) if error.kind() == io::ErrorKind::InvalidData => {
-                Ok((Self::again(link, outbox), Some(error.to_string())))
+                Ok((Self::again(link, outbox, mirror), Some(error.to_string())))
             }
             Err(error) => Err(error),
         }
@@ -385,7 +391,8 @@ impl Spool {
         let kept = stored.is_some();
         let mirror = stored.filter(|mirror| mirror.link == link);
         let outbox = Outbox::read(state_dir, &link)?;
-        let (aliases, aliases_broken) = Aliases::read_or_again(state_dir, &link, &outbox)?;
+        let (aliases, aliases_broken) =
+            Aliases::read_or_again(state_dir, &link, &outbox, mirror.as_ref())?;
         Ok(Some(Self {
             outbox,
             mirror_of_another: kept && mirror.is_none(),
@@ -530,7 +537,8 @@ pub fn enqueue<T, E>(
         // First: a name without its task does no harm, and a task without its name would be lost
         // to whoever was told of it.
         if !change.names.is_empty() {
-            let (mut aliases, _) = Aliases::read_or_again(state_dir, link, &spool.outbox)?;
+            let (outbox, mirror) = (&spool.outbox, spool.mirror.as_ref());
+            let (mut aliases, _) = Aliases::read_or_again(state_dir, link, outbox, mirror)?;
             let names = change.names.into_iter();
             aliases
                 .names
@@ -582,7 +590,8 @@ pub fn delivered(
         let Some(mut spool) = Spool::read(state_dir)?.filter(|spool| spool.link == *link) else {
             return Ok(());
         };
-        let (mut aliases, broken) = Aliases::read_or_again(state_dir, link, &spool.outbox)?;
+        let (outbox, mirror) = (&spool.outbox, spool.mirror.as_ref());
+        let (mut aliases, broken) = Aliases::read_or_again(state_dir, link, outbox, mirror)?;
         let mut named = broken.is_some();
         for alias in aliases.names.values_mut() {
             if let Some(number) = numbers.get(&alias.id).filter(|_| alias.number.is_none()) {

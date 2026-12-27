@@ -153,11 +153,10 @@ impl Client {
         for (route, opened) in ways {
             match Self::by(&route, credentials, handler.clone(), |_| opened) {
                 Ok(client) => return Ok(client),
-                // Another way may lead there yet. What was answered there is told first: a Home
-                // that said no is not out of reach.
+                // Another way may lead there yet.
                 Err(error) => {
-                    let away = |error: &HomeError| matches!(error, HomeError::Refused { code, .. } if *code == UNREACHABLE);
-                    if failed.as_ref().is_none_or(away) {
+                    let known = failed.as_ref().map(says);
+                    if known.is_none_or(|known| says(&error) > known) {
                         failed = Some(error);
                     }
                 }
@@ -222,6 +221,20 @@ impl Client {
             machines: machines.collect(),
             complete,
         })
+    }
+}
+
+/// How much `error`, the end of one way, says of Home. Of several ways the one that says most is
+/// told, and of these the first.
+fn says(error: &HomeError) -> u8 {
+    match error {
+        // Nobody was there.
+        HomeError::Refused { code, .. } if *code == UNREACHABLE => 0,
+        // Home lets this device in no more, on whatever way. That is noted, and must not be lost
+        // behind a way that leads elsewhere.
+        HomeError::Refused { code, .. } if offline::ENDED.contains(code) => 2,
+        // Something is there, on this way. A Home that said no is not out of reach.
+        _ => 1,
     }
 }
 
