@@ -1343,3 +1343,5 @@ fn broken_names_hold_nothing_up() {
     let session = opened_by_way(&world).unwrap_or_else(|failure| panic!("{failure:?}"));
     assert_eq!(session.take_notes(), [""; 0], "it is whole again");
 }
+
+mod replay;
