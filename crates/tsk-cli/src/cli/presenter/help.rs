@@ -154,6 +154,17 @@ pub(super) const ENV_USAGE: &[&str] = &[
     "tsk env bridge [--state-dir <dir>]",
     "tsk env serve --stdio [--state-dir <dir>]",
 ];
+pub(super) const SERVE_USAGE: &[&str] = &[
+    "tsk serve --tailscale-serve [--https-port <n>] [--port <n>] [--state-dir <dir>]",
+    "tsk serve --stdio [--state-dir <dir>]",
+    "tsk serve pair --name <name> --role read-only|worker|editor|owner [--state-dir <dir>]",
+    "tsk serve devices [--json] [--compact] [--state-dir <dir>]",
+    "tsk serve revoke <name> [--state-dir <dir>]",
+];
+pub(super) const JOIN_USAGE: &[&str] = &[
+    "tsk join <https-url> [--replace] [--state-dir <dir>]",
+    "tsk join --ssh <target> [--tsk <path>] [--replace] [--state-dir <dir>]",
+];
 pub(super) const TRASH_USAGE: &[&str] = &["tsk trash restore <task> [--state-dir <dir>]"];
 pub(super) const WATCH_USAGE: &[&str] = &[
     "tsk watch --once [-p <project> | --desk | --all] [--thread <name> | --no-thread] [--assignee <name>] [--env <name>] [--open | --ready | --done | --archived] [--status <list>] [--needs-you | --in-motion] [--on <who>] [-q <words>] [--immediate] [--timeout <secs>] [--interval-ms <ms>] [--json] [--compact] [--fields <keys>] [--state-dir <dir>]",
@@ -214,6 +225,8 @@ pub fn top_level_help() -> String {
         "  unarchive  put an archived task back\n",
         "  project    archive or unarchive a project\n",
         "  env        link another machine to the board\n",
+        "  serve      serve the board to the devices you paired with it\n",
+        "  join       pair this machine with a board served elsewhere\n",
         "  trash      restore a deleted task\n",
         "  backup     back the store up to one or more git repositories\n",
         "  restore    put a backed-up version of the store back\n\n",

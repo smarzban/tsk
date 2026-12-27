@@ -2,7 +2,7 @@
 
 use std::io::{self, Cursor, Read, Write};
 use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -30,6 +30,23 @@ pub struct Listener {
     /// The `Host` values that are this server, port included when it is not the scheme's own.
     hosts: Vec<String>,
     limits: Limits,
+    stopped: Arc<AtomicBool>,
+}
+
+/// Ends a [`Listener`] from another thread.
+#[derive(Clone)]
+pub struct Stopper {
+    stopped: Arc<AtomicBool>,
+    address: SocketAddr,
+}
+
+impl Stopper {
+    /// Take no more links. Those that were given away already are for whoever has them to end.
+    pub fn stop(&self) {
+        self.stopped.store(true, Ordering::SeqCst);
+        // Accepting has no other end than someone who comes.
+        let _ = TcpStream::connect_timeout(&self.address, REFUSAL_GRACE);
+    }
 }
 
 /// [`HANDSHAKE_TIMEOUT`] and [`MAX_PENDING`], but for tests.
@@ -84,6 +101,14 @@ impl Listener {
             socket: TcpListener::bind((Ipv4Addr::LOCALHOST, port))?,
             hosts: hosts.into_iter().collect(),
             limits,
+            stopped: Arc::default(),
+        })
+    }
+
+    pub fn stopper(&self) -> io::Result<Stopper> {
+        Ok(Stopper {
+            stopped: Arc::clone(&self.stopped),
+            address: self.local_addr()?,
         })
     }
 
@@ -91,13 +116,16 @@ impl Listener {
         self.socket.local_addr()
     }
 
-    /// Give every link to `arrived`, each on a thread of its own, for as long as the process
-    /// runs.
+    /// Give every link to `arrived`, each on a thread of its own, until a [`Stopper`] ends it.
     pub fn run(self, arrived: impl Fn(Arrival) + Send + Sync + 'static) {
         let taken = Arc::new(AtomicUsize::new(0));
-        let shared = Arc::new((self.hosts, arrived));
+        let shared = Arc::new((self.hosts, arrived, Arc::clone(&self.stopped)));
         loop {
-            let Ok((socket, _)) = self.socket.accept() else {
+            let accepted = self.socket.accept();
+            if self.stopped.load(Ordering::SeqCst) {
+                return;
+            }
+            let Ok((socket, _)) = accepted else {
                 thread::sleep(ACCEPT_REST);
                 continue;
             };
@@ -113,8 +141,11 @@ impl Listener {
             let _ = thread::Builder::new()
                 .name("tsk-link-accept".into())
                 .spawn(move || {
-                    let (hosts, arrived) = &*shared;
+                    let (hosts, arrived, stopped) = &*shared;
                     if let Ok(Some(streams)) = answer(socket, hosts, deadline) {
+                        if stopped.load(Ordering::SeqCst) {
+                            return (streams.close)();
+                        }
                         arrived(Arrival { streams, slot });
                     }
                 });

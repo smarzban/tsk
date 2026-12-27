@@ -10,9 +10,13 @@
 //! The call returns once the child exits, never waiting for end-of-file: a descendant that
 //! inherited stdout (Git's background auto-gc, an ssh control master) cannot hold it open.
 
+mod leash;
+
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::time::{Duration, Instant};
+
+pub use leash::Leash;
 
 /// Most bytes kept from each of stdout and stderr. A child writing more is stopped and the
 /// call fails, so a runaway process cannot exhaust memory.

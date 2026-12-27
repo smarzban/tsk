@@ -25,6 +25,8 @@ pub enum Surface {
     Unarchive,
     Project,
     Env,
+    Serve,
+    Join,
     Setup,
     Update,
     Guide,
@@ -138,6 +140,8 @@ pub fn route<S: AsRef<str>>(
             "unarchive" => Surface::Unarchive,
             "project" => Surface::Project,
             "env" => Surface::Env,
+            "serve" => Surface::Serve,
+            "join" => Surface::Join,
             "setup" => Surface::Setup,
             "update" => Surface::Update,
             "guide" => Surface::Guide,
@@ -334,6 +338,16 @@ mod tests {
         assert_eq!(
             route(["tsk", "env", "serve", "--stdio"], None),
             Surface::Env
+        );
+    }
+
+    #[test]
+    fn serve_and_join_positionals_select_their_surfaces() {
+        assert_eq!(route(["tsk", "serve", "--stdio"], None), Surface::Serve);
+        assert_eq!(route(["tsk", "serve", "pair"], None), Surface::Serve);
+        assert_eq!(
+            route(["tsk", "join", "https://box.ts.net"], None),
+            Surface::Join
         );
     }
 

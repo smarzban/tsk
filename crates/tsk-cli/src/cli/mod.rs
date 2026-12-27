@@ -21,11 +21,13 @@ pub mod dispatch;
 pub mod edit;
 pub mod env;
 pub mod guide;
+pub mod join;
 pub mod list;
 pub mod parser;
 pub mod presenter;
 pub mod reply;
 pub mod router;
+pub mod serve;
 pub mod status;
 pub mod steps;
 pub mod trash;
@@ -161,6 +163,8 @@ pub fn verb_help_requested(args: &[String]) -> bool {
         }
         Some("project") => parser::parse_flag_project(args).is_ok_and(|input| input.help),
         Some("env") => env::parse(args).is_ok_and(|input| input.help),
+        Some("serve") => serve::parse(args).is_ok_and(|input| input.help),
+        Some("join") => join::parse(args).is_ok_and(|input| input.help),
         _ => false,
     }
 }
@@ -206,6 +210,8 @@ fn run_verb<R: Read>(
         Some("restore") => backup::run_restore(args, &mut stdin, stdin_is_tty),
         Some("project") => run_project(args, context),
         Some("env") => run_env(args),
+        Some("serve") => run_serve(args, stdin_is_tty),
+        Some("join") => run_join(args, &mut stdin, stdin_is_tty),
         verb @ (Some("archive") | Some("unarchive")) => {
             let (verb, archive) = if verb == Some("archive") {
                 ("archive", true)
@@ -215,7 +221,7 @@ fn run_verb<R: Read>(
             run_archive(args, verb, archive, context)
         }
         _ => presenter::usage(
-            "expected add, steps, checks, artifacts, list, watch, status, reply, dispatch, clean, edit, trash, backup, restore, archive, unarchive, project, or env command",
+            "expected add, steps, checks, artifacts, list, watch, status, reply, dispatch, clean, edit, trash, backup, restore, archive, unarchive, project, env, serve, or join command",
         ),
     }
 }
@@ -258,6 +264,8 @@ fn run_help(args: Vec<String>) -> CliOutput {
             "unarchive" => presenter::archive_help("unarchive"),
             "project" => presenter::project_help(),
             "env" => presenter::env_help(),
+            "serve" => presenter::serve_help(),
+            "join" => presenter::join_help(),
             "setup" => presenter::setup_help(),
             "update" => presenter::update_help(),
             "guide" => presenter::guide_help(),
@@ -997,6 +1005,55 @@ fn run_env(args: Vec<String>) -> CliOutput {
         }
     };
     output.unwrap_or_else(|error| presenter::env_rejected(&error))
+}
+
+fn run_serve(args: Vec<String>, stdin_is_tty: bool) -> CliOutput {
+    let input = match serve::parse(&args) {
+        Ok(input) => input,
+        Err(reason) => return presenter::serve_usage(&reason),
+    };
+    if input.help {
+        return presenter::serve_help();
+    }
+    if input.compact && !input.json {
+        return presenter::serve_usage("--compact needs --json");
+    }
+    let Some(action) = input.action else {
+        return presenter::serve_usage("serve action is required");
+    };
+    let done = serve::own_board(&args, input.state_dir).and_then(|state_dir| match action {
+        // These two talk on this process's own streams while they run.
+        serve::ServeAction::Tailscale { https, port } => {
+            serve::over_tailscale(&state_dir, https, port).map(|()| presenter::quiet())
+        }
+        serve::ServeAction::Stdio => serve::over_stdio(&state_dir).map(|()| presenter::quiet()),
+        serve::ServeAction::Pair { name, role } => {
+            serve::pair(&state_dir, &name, role, stdin_is_tty)
+                .map(|pairing| presenter::pairing_opened(&pairing))
+        }
+        serve::ServeAction::Devices => serve::devices(&state_dir)
+            .map(|devices| presenter::devices_listed(&devices, input.json, input.compact)),
+        serve::ServeAction::Revoke { name } => serve::revoke(&state_dir, &name)
+            .map(|revoked| presenter::device_revoked(&name, &revoked)),
+    });
+    done.unwrap_or_else(|error| presenter::home_rejected("serve", &error))
+}
+
+fn run_join<R: Read>(args: Vec<String>, stdin: &mut R, stdin_is_tty: bool) -> CliOutput {
+    let input = match join::parse(&args) {
+        Ok(input) => input,
+        Err(reason) => return presenter::join_usage(&reason),
+    };
+    if input.help {
+        return presenter::join_help();
+    }
+    let Some(route) = input.route else {
+        return presenter::join_usage("a Home is required");
+    };
+    match join::run(&route, input.replace, input.state_dir, stdin, stdin_is_tty) {
+        Ok(joined) => presenter::joined(&joined),
+        Err(error) => presenter::home_rejected("join", &error),
+    }
 }
 
 fn run_list(

@@ -60,6 +60,12 @@ impl Streams {
         }
     }
 
+    /// End both directions. What was written before still goes out.
+    pub fn end(self) {
+        drop(self.writer);
+        (self.close)();
+    }
+
     /// This process's stdin and stdout. Nothing else may print to stdout after this.
     pub fn stdio() -> Self {
         Self::new(std::io::stdin(), std::io::stdout(), || {})

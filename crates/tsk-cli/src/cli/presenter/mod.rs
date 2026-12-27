@@ -9,6 +9,7 @@ mod human;
 mod json;
 mod list_human;
 mod list_json;
+mod serve;
 mod setup;
 
 #[cfg(test)]
@@ -51,6 +52,10 @@ pub use json::{
 };
 pub use list_human::list;
 pub(crate) use list_json::{check_watch_fields, list_row_value};
+pub use serve::{
+    device_revoked, devices_listed, home_rejected, join_help, join_usage, joined, pairing_opened,
+    serve_help, serve_usage,
+};
 pub use setup::{
     setup, setup_agent_batch, setup_agent_detected_ids, setup_agent_exists, setup_agent_listed,
     setup_agent_written, setup_probe, setup_rex,

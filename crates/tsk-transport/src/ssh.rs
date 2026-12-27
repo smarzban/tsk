@@ -1,4 +1,5 @@
-//! The one command tsk runs over ssh: `<tsk> env serve --stdio` on the other machine.
+//! The two commands tsk runs over ssh: `<tsk> env serve --stdio` on a linked machine, and
+//! `<tsk> serve --stdio` on Home.
 //!
 //! `ssh` joins its command words with spaces and hands them to the login shell there, so the
 //! only word that varies, the path of `tsk`, is checked and quoted here. Everything else tsk
@@ -41,13 +42,27 @@ pub fn check_remote_tsk(tsk: &str) -> Result<(), &'static str> {
 /// `ssh -T -o BatchMode=yes -- <destination> '<tsk> env serve --stdio'`: no terminal, and never
 /// a prompt, since its stdin and stdout carry the messages.
 pub fn ssh_command(destination: &str, tsk: Option<&str>) -> Result<Command, &'static str> {
+    over_ssh(destination, tsk, "env serve --stdio")
+}
+
+/// The same for `<tsk> serve --stdio`, where a board answers its paired devices. Logging in
+/// proves nothing to it: [`crate::prove`] comes next, as over HTTPS.
+pub fn ssh_home_command(destination: &str, tsk: Option<&str>) -> Result<Command, &'static str> {
+    over_ssh(destination, tsk, "serve --stdio")
+}
+
+fn over_ssh(
+    destination: &str,
+    tsk: Option<&str>,
+    verb: &'static str,
+) -> Result<Command, &'static str> {
     check_destination(destination)?;
     let program = remote_program(tsk.unwrap_or(DEFAULT_REMOTE_TSK))?;
     let mut command = Command::new("ssh");
     command
         .args(["-T", "-o", "BatchMode=yes", "--"])
         .arg(destination)
-        .arg(format!("{program} env serve --stdio"));
+        .arg(format!("{program} {verb}"));
     Ok(command)
 }
 
@@ -132,6 +147,16 @@ mod tests {
                 &format!("{word} env serve --stdio")
             );
         }
+    }
+
+    #[test]
+    fn home_is_asked_for_with_the_same_checks() {
+        let command = ssh_home_command("sam@box", Some("~/my bin/tsk")).expect("command");
+        let words: Vec<_> = command.get_args().collect();
+        let line = "~/'my bin/tsk' serve --stdio";
+        assert_eq!(words, ["-T", "-o", "BatchMode=yes", "--", "sam@box", line]);
+        assert!(ssh_home_command("-oProxyCommand=id", None).is_err());
+        assert!(ssh_home_command("box", Some("tsk; reboot")).is_err());
     }
 
     #[test]

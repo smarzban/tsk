@@ -336,6 +336,8 @@ fn verb_help_needs_no_home() {
         "archive",
         "unarchive",
         "project",
+        "serve",
+        "join",
     ] {
         let output = run(&[verb, "--help"]);
         assert_eq!(output.status.code(), Some(0), "{verb}: {output:?}");

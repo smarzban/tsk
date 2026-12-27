@@ -1,0 +1,378 @@
+//! One device on its way in and while it is there. The same for HTTPS and for stdio.
+
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use serde_json::Value;
+use uuid::Uuid;
+
+use super::log::Log;
+use super::{home_id, unix_now, HomeError};
+use crate::device::Secret;
+use crate::devices::{Device, Devices, Entered};
+use crate::domain::EnvId;
+use crate::store::{StoreSignature, TaskStore};
+use crate::transport::{
+    admit, connect, new_token, AuthError, Claim, Door, ExchangeGate, Handler, Hello, Home, Peer,
+    RpcError, Streams, Welcome, AUTH_TIMEOUT, HEARTBEAT,
+};
+
+/// Whether the other side is there. What a device may do with the board comes on top of this.
+const PING: &str = "ping";
+
+/// How long a device that got in has for its hello.
+const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How soon a link notices that its device was revoked, in another process as a rule.
+const LOOK_EVERY: Duration = Duration::from_millis(250);
+
+/// How long the links get to end when the server does.
+const END_GRACE: Duration = Duration::from_secs(2);
+
+/// [`AUTH_TIMEOUT`] and [`HEARTBEAT`], but for tests.
+#[derive(Clone, Copy)]
+pub(super) struct Patience {
+    pub(super) auth: Duration,
+    pub(super) beat: Duration,
+}
+
+/// The board that is served, and who is let in.
+pub(super) struct Board {
+    id: EnvId,
+    store: TaskStore,
+    devices: Devices,
+    /// The board's generation, and the store it was read from.
+    generation: Mutex<Option<(StoreSignature, Uuid)>>,
+    ending: AtomicBool,
+    links: AtomicUsize,
+    patience: Patience,
+    pub(super) log: Log,
+}
+
+impl Board {
+    pub(super) fn open(state_dir: &Path, log: Log) -> Result<Arc<Self>, HomeError> {
+        let patience = Patience {
+            auth: AUTH_TIMEOUT,
+            beat: HEARTBEAT,
+        };
+        Self::open_with(state_dir, log, patience)
+    }
+
+    pub(super) fn open_with(
+        state_dir: &Path,
+        log: Log,
+        patience: Patience,
+    ) -> Result<Arc<Self>, HomeError> {
+        // Before anyone comes, so that what is wrong with this machine shows here.
+        new_token().map_err(HomeError::crypto)?;
+        let board = Self {
+            id: home_id(state_dir)?,
+            store: TaskStore::new(state_dir),
+            devices: Devices::new(state_dir),
+            generation: Mutex::default(),
+            ending: AtomicBool::new(false),
+            links: AtomicUsize::new(0),
+            patience,
+            log,
+        };
+        board.devices.all().map_err(HomeError::store)?;
+        board.home().map_err(HomeError::Store)?;
+        Ok(Arc::new(board))
+    }
+
+    /// Which board this is now. A restore makes it another one. The store is read again only when
+    /// it changed: strangers ask for this too.
+    fn home(&self) -> Result<Home, String> {
+        let mut known = self
+            .generation
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        // Before it is read: a save in between is then looked at once more, never missed.
+        let now = self.store.state_signature();
+        let generation = match (&*known, &now) {
+            (Some((then, generation)), Some(now)) if then == now => *generation,
+            _ => {
+                let generation = self.store.ensure_board_generation()?;
+                *known = now.map(|now| (now, generation));
+                generation
+            }
+        };
+        Ok(Home {
+            id: self.id.clone(),
+            generation,
+        })
+    }
+
+    /// The device `id`, as long as it is one of the board as `home` has it. A registry that cannot
+    /// be read lets nobody in.
+    fn device(&self, id: Uuid, home: &Home) -> Result<Device, RpcError> {
+        let known = self
+            .devices
+            .get(id)
+            .map_err(|error| self.unreadable(error))?;
+        let device = known
+            .ok_or_else(|| RpcError::new("unknown-device", "this Home does not know the device"))?;
+        if device.revoked.is_some() {
+            return Err(revoked());
+        }
+        // Said of the device by Home alone. The caller only says which board it would like.
+        if device.generation != home.generation {
+            return Err(restored());
+        }
+        Ok(device)
+    }
+
+    /// Whether this is the board `home` yet.
+    fn is_still(&self, home: &Home) -> Result<(), RpcError> {
+        match self.home() {
+            Ok(now) if now == *home => Ok(()),
+            Ok(_) => Err(restored()),
+            Err(error) => Err(self.unreadable(error)),
+        }
+    }
+
+    fn may_stay(&self, id: Uuid, home: &Home) -> bool {
+        if self.ending.load(Ordering::SeqCst) || self.device(id, home).is_err() {
+            return false;
+        }
+        match self.home() {
+            Ok(now) => now == *home,
+            // A store that cannot be read right now is no other board.
+            Err(_) => true,
+        }
+    }
+
+    /// The reason is for whoever sits at Home. A stranger may be asking.
+    fn unreadable(&self, error: impl std::fmt::Display) -> RpcError {
+        self.log.warn(&error.to_string());
+        RpcError::new("store-error", "the board could not be read there")
+    }
+
+    /// Have every link end, and give them a moment to.
+    pub(super) fn end(&self) {
+        self.ending.store(true, Ordering::SeqCst);
+        let asked = Instant::now();
+        while self.links.load(Ordering::SeqCst) > 0 && asked.elapsed() < END_GRACE {
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+/// [`Board`] as one caller finds it.
+pub(super) struct Entry {
+    board: Arc<Board>,
+    /// The pairing that this caller makes an attempt at.
+    pairing: Option<Uuid>,
+}
+
+impl Entry {
+    pub(super) fn new(board: &Arc<Board>) -> Self {
+        Self {
+            board: Arc::clone(board),
+            pairing: None,
+        }
+    }
+}
+
+impl Door for Entry {
+    fn home(&self) -> Result<Home, RpcError> {
+        let home = self.board.home();
+        home.map_err(|error| self.board.unreadable(error))
+    }
+
+    fn digest(
+        &mut self,
+        claim: &Claim,
+        home: &Home,
+        deadline: Instant,
+    ) -> Result<Secret, RpcError> {
+        let board = &self.board;
+        match claim {
+            Claim::Pairing => {
+                let attempt = board.devices.until(deadline).attempt_pairing(unix_now);
+                let attempt = attempt.map_err(|error| board.unreadable(error))?;
+                let pairing = attempt.ok_or_else(no_pairing)?;
+                self.pairing = Some(pairing.id);
+                Ok(pairing.digest)
+            }
+            Claim::Device { id, .. } => board.device(*id, home).map(|device| device.digest),
+        }
+    }
+
+    fn admit(
+        &mut self,
+        claim: &Claim,
+        home: &Home,
+        gate: &ExchangeGate,
+    ) -> Result<Welcome, RpcError> {
+        let board = &self.board;
+        let devices = board.devices.until(gate.deadline());
+        let commit = || gate.commit();
+        // The proof was for `home`. Whether that is still the board is settled by the change itself.
+        let (entered, token, unknown) = match claim {
+            Claim::Pairing => {
+                let pairing = self.pairing.ok_or_else(no_pairing)?;
+                let (token, digest) = new_token().map_err(|error| board.unreadable(error))?;
+                let generation = home.generation;
+                let made = devices.complete_pairing(pairing, digest, generation, unix_now, commit);
+                (made, Some(token), no_pairing())
+            }
+            Claim::Device { id, .. } => {
+                let seen = devices.seen(*id, home.generation, unix_now, commit);
+                (seen, None, revoked())
+            }
+        };
+        let device = match entered.map_err(|error| board.unreadable(error))? {
+            Entered::Device(device) => device,
+            Entered::Unknown => return Err(unknown),
+            Entered::Restored => return Err(restored()),
+        };
+        Ok(Welcome {
+            device: device.id,
+            name: device.name,
+            role: device.role,
+            runner: device.runner,
+            token,
+        })
+    }
+}
+
+fn no_pairing() -> RpcError {
+    RpcError::new(
+        "no-pairing",
+        "no pairing code is open, or it is used up; make one with tsk serve pair",
+    )
+}
+
+fn revoked() -> RpcError {
+    RpcError::new("revoked", "this device was revoked")
+}
+
+fn restored() -> RpcError {
+    RpcError::new(
+        "board-restored",
+        "the board was restored since this machine was paired; pair it again",
+    )
+}
+
+/// What a device that got in may ask for.
+struct Session {
+    board: Arc<Board>,
+    device: Uuid,
+    home: Home,
+}
+
+impl Handler for Session {
+    fn request(&self, _: &Peer, method: &str, _: Value) -> Result<Value, RpcError> {
+        // Each time: a link lives on for a moment after its device was revoked.
+        self.board.device(self.device, &self.home)?;
+        self.board.is_still(&self.home)?;
+        match method {
+            PING => Ok(Value::Null),
+            _ => Err(RpcError::unknown_method(method)),
+        }
+    }
+}
+
+/// Counts a link while it lasts.
+struct Counted<'a>(&'a AtomicUsize);
+
+impl<'a> Counted<'a> {
+    fn new(links: &'a AtomicUsize) -> Self {
+        links.fetch_add(1, Ordering::SeqCst);
+        Self(links)
+    }
+}
+
+impl Drop for Counted<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// What happened to someone who came.
+pub(super) enum News<'a> {
+    Paired(&'a Welcome),
+    Connected(&'a Welcome),
+    Gone(&'a Welcome),
+}
+
+impl News<'_> {
+    pub(super) fn line(&self) -> String {
+        match self {
+            Self::Paired(device) => format!("paired {} as {}", device.name, device.role.key()),
+            Self::Connected(device) => format!("connected {}", device.name),
+            Self::Gone(device) => format!("disconnected {}", device.name),
+        }
+    }
+}
+
+/// [`serve`] one who came to a server that runs for many, and leave word of it in its log.
+pub(super) fn receive(
+    board: &Arc<Board>,
+    streams: Streams,
+    authority: &str,
+    held: impl Send + 'static,
+) {
+    let say = |news: News<'_>| board.log.say(news.line());
+    let came = serve(board, streams, Some(authority), held, say);
+    if let Err(HomeError::Refused { message, .. }) = came {
+        let line = format!("turned a caller away: {message}");
+        board.log.warn(&line);
+    }
+}
+
+/// Let in whoever is at the other end of `streams`, if they prove to be a device of `board`, and
+/// serve them for as long as they are one. `authority` is the `https://` address they came to,
+/// `None` over ssh. `held` is given back once they did, or once nothing is
+/// done for them any more.
+pub(super) fn serve(
+    board: &Arc<Board>,
+    streams: Streams,
+    authority: Option<&str>,
+    held: impl Send + 'static,
+    news: impl Fn(News<'_>),
+) -> Result<(), HomeError> {
+    let _counted = Counted::new(&board.links);
+    let entry = Entry::new(board);
+    let refused = |error: AuthError| HomeError::refused("not-let-in", error.to_string());
+    let (streams, claim, device) =
+        admit(streams, entry, authority, board.patience.auth, held).map_err(refused)?;
+    let Claim::Device { home, .. } = claim else {
+        news(News::Paired(&device));
+        // It comes back with its token.
+        streams.end();
+        return Ok(());
+    };
+    let session = Session {
+        board: Arc::clone(board),
+        device: device.device,
+        home: home.clone(),
+    };
+    let hello = Hello::new(board.id.clone(), &[PING]);
+    let link = connect(streams, &hello, None, session, HELLO_TIMEOUT)
+        .map_err(|error| HomeError::refused("no-link", error.to_string()))?;
+    news(News::Connected(&device));
+    // Without it a device that went away without a word would stay for ever. It still works.
+    let _ = link.keep_alive_every(board.patience.beat);
+    while link.ended_within(LOOK_EVERY).is_none() {
+        if !board.may_stay(device.device, &home) {
+            break;
+        }
+    }
+    drop(link);
+    news(News::Gone(&device));
+    Ok(())
+}
+
+/// Whoever logged in over ssh is let in like anyone else: by proving to be a device.
+pub(super) fn over_stdio(state_dir: &Path) -> Result<(), HomeError> {
+    // Nothing else may print to stdout meanwhile.
+    let board = Board::open(state_dir, Log::to_stderr())?;
+    let served = serve(&board, Streams::stdio(), None, (), |_| {});
+    board.log.finish();
+    served
+}

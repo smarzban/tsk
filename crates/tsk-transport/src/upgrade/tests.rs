@@ -16,6 +16,7 @@ use listen::Limits;
 
 mod front;
 mod live;
+mod paired;
 mod refusals;
 
 use front::{pass_on, secure_front, server_config, Front, LOCALHOST};

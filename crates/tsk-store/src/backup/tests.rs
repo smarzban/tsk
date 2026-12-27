@@ -1228,6 +1228,63 @@ fn a_backup_carries_config_toml() {
         .is_some_and(|hint| hint.contains(&format!("machines/{machine}/config.toml"))));
 }
 
+/// Whoever has the backups must not get in as a device, or pass as Home.
+#[test]
+fn paired_devices_and_credentials_never_leave_the_machine() {
+    use crate::device::{Role, Secret};
+    use crate::devices::{write_home, Devices, Entered, HomeCredentials, DEVICES_FILE, HOME_FILE};
+    use uuid::Uuid;
+
+    let root = TempDir::new("devices");
+    let remote = bare_repo(&root.0);
+    let state = state_with_target(&root.0, &remote, "");
+    write_store(&state, "a task");
+    let secret = |byte| Secret::new([byte; 32]);
+    let devices = Devices::new(&state);
+    let open = |name| {
+        let opened = devices.open_pairing(name, Role::Editor, secret(0xa1), 1);
+        assert!(opened.expect("open"));
+    };
+    open("laptop");
+    let pairing = devices.attempt_pairing(|| 1).expect("read").expect("open");
+    let generation = crate::store::TaskStore::new(&state).ensure_board_generation();
+    let generation = generation.expect("a generation");
+    let device = devices.complete_pairing(pairing.id, secret(0xa2), generation, || 1, || true);
+    let Entered::Device(device) = device.expect("write") else {
+        panic!("not paired");
+    };
+    open("phone");
+    let home = HomeCredentials {
+        version: HomeCredentials::VERSION,
+        home_id: crate::domain::EnvId::parse("mac-664a1c4a").expect("id"),
+        board_generation: Uuid::from_u128(1),
+        device_id: device.id,
+        name: "laptop".into(),
+        urls: vec!["https://mac.example.ts.net".into()],
+        ssh: None,
+        token: secret(0xa3),
+    };
+    write_home(&state, &home).expect("write");
+
+    run(&state, RunMode::Now, at(1_000)).expect("run");
+    let tree = git_in(&remote, &["ls-tree", "-r", "--name-only", "HEAD"]);
+    let names: Vec<&str> = tree
+        .lines()
+        .map(|path| path.rsplit('/').next().expect("a name"))
+        .collect();
+    assert_eq!(names, ["config.toml", "machine.toml", "tsk.json"]);
+    // Every version of every file that was ever pushed.
+    let pushed = git_in(&remote, &["log", "--all", "-p"]);
+    assert!(pushed.contains("a task"));
+    for secret in [secret(0xa1), secret(0xa2), secret(0xa3)] {
+        assert!(!pushed.contains(&secret.to_hex()));
+    }
+    assert!(!pushed.contains(&device.id.to_string()));
+    for name in [DEVICES_FILE, HOME_FILE] {
+        assert!(state.join(name).exists() && !pushed.contains(name));
+    }
+}
+
 #[test]
 fn the_first_backup_nudge_shows_once_past_ten_tasks_and_never_with_a_target() {
     let state = TempDir::new("nudge");

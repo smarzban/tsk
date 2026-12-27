@@ -232,7 +232,7 @@ pub(crate) fn endpoint(args: &[String]) -> Option<Endpoint> {
     configured(args)
 }
 
-pub(in crate::cli::env) fn configured(args: &[String]) -> Option<Endpoint> {
+pub(in crate::cli) fn configured(args: &[String]) -> Option<Endpoint> {
     if let Some(path) = std::env::var_os(ENDPOINT_ENV).filter(|path| !path.is_empty()) {
         let path = PathBuf::from(path);
         let state_dir = path.parent().map(Path::to_path_buf).unwrap_or_default();

@@ -46,6 +46,8 @@ mod cli_help;
 mod cli_list_agent;
 mod cli_receipts;
 mod cli_router_process;
+#[cfg(unix)]
+mod cli_serve;
 mod cli_status;
 mod cli_steps;
 mod cli_terminal_escape;

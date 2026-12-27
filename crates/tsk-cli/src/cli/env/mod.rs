@@ -329,7 +329,7 @@ impl Board {
 }
 
 /// This state directory's environment id. Linking and serving need one, so they may make it.
-fn own_id(state_dir: &Path) -> Result<EnvId, EnvError> {
+pub(in crate::cli) fn own_id(state_dir: &Path) -> Result<EnvId, EnvError> {
     let id = crate::backup::machine_id(state_dir)
         .map_err(|error| EnvError::Store(format!("could not read machine-id: {error}")))?;
     EnvId::parse(&id).map_err(|error| EnvError::Store(format!("machine-id: {error}")))
