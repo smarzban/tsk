@@ -1,6 +1,7 @@
 //! Task Domain: lifecycle invariants and commands.
 
 mod after;
+mod approval;
 mod artifact;
 mod block;
 mod due;
@@ -18,6 +19,9 @@ mod undo;
 
 pub use after::dedupe as dedupe_after;
 pub use after::{parse_task_number, status_word};
+pub use approval::{
+    ApprovedAction, Brief, LaunchManifest, MergeWay, SignedManifest, MANIFEST_VERSION,
+};
 pub use artifact::{
     is_http_url, validate_label, validate_target, Artifact, ArtifactDraft, ArtifactError,
 };

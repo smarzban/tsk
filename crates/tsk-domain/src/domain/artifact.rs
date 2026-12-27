@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::env::{is_absolute_somewhere, is_windows_absolute};
-use super::task::record_event;
+use super::task::{journal, record_event};
 use super::{
     DomainError, DomainState, EnvId, EventDetail, Task, TaskEvent, TaskEventKind, UndoEntry,
     BLOCK_TEXT_MAX,
@@ -434,7 +434,7 @@ fn record_all(task: &mut Task, at: SystemTime, events: Vec<TaskEvent>) {
         return;
     };
     record_event(task, first.kind, at, first.by.as_deref(), first.detail);
-    task.history.extend(events);
+    journal(task, events);
 }
 
 impl DomainState {

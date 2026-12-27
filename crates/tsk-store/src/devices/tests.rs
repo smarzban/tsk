@@ -514,3 +514,62 @@ fn only_the_owner_can_read_what_holds_a_secret() {
     let (own_list, ..) = who_may_open(&usual).expect("access list");
     assert!(!own_list);
 }
+
+/// A runner is the device it was, with a second secret that opens no board.
+#[test]
+fn a_paired_device_becomes_a_runner_and_its_connections_are_numbered() {
+    let dir = Dir::new();
+    let devices = dir.devices();
+    let open = |digest| {
+        devices
+            .open_runner_pairing("laptop", digest, NOW)
+            .expect("open")
+    };
+    assert!(!open(secret(5)), "no such device yet");
+    let laptop = paired(&devices, "laptop");
+    assert!(!laptop.runner);
+    let come = |id| {
+        devices
+            .seen_runner(id, BOARD, || NOW, || true)
+            .expect("seen")
+    };
+    assert_eq!(come(laptop.id), Entered::Unknown, "it is no runner");
+
+    assert!(open(secret(5)));
+    let pairing = devices
+        .attempt_pairing(|| NOW)
+        .expect("attempt")
+        .expect("open");
+    let made = devices.complete_pairing(pairing.id, secret(6), BOARD, || NOW, || true);
+    let Entered::Device(runner) = made.expect("complete") else {
+        panic!("not made a runner");
+    };
+    assert_eq!((runner.id, runner.runner), (laptop.id, true));
+    assert_eq!(
+        runner.digest, laptop.digest,
+        "its way to the board is the same"
+    );
+    assert_eq!(runner.runner_digest, Some(secret(6)));
+    assert_eq!(devices.all().expect("all").len(), 1);
+
+    let link = |entered| match entered {
+        Entered::Device(device) => device.runner_link,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!([link(come(laptop.id)), link(come(laptop.id))], [1, 2]);
+    let seen = devices
+        .seen(laptop.id, BOARD, || NOW, || true)
+        .expect("seen");
+    assert_eq!(link(seen), 2, "the board's own link is another thing");
+
+    assert!(devices.end_runner("laptop").expect("end"));
+    assert!(!devices.end_runner("laptop").expect("ended"));
+    assert_eq!(come(laptop.id), Entered::Unknown);
+    let device = devices
+        .get(laptop.id)
+        .expect("read")
+        .expect("still a device");
+    assert_eq!((device.runner, device.runner_digest), (false, None));
+    // Numbers go on where they were.
+    assert_eq!(device.runner_link, 2);
+}

@@ -791,6 +791,10 @@ url = "https://sam:s3cret-10@mac.example/board?token=s3cret-11#s3cret-12"
 allowed_roots = ["/home/sam/code", "~/work", 'D:\a@b#c']
 secret = ["s3cret-14"]
 
+[runner]
+enabled = true
+token = "s3cret-15"
+
 [agent.pi]
 command = ["pi"]
 "#;
@@ -806,6 +810,8 @@ command = ["pi"]
         roots.get(2).and_then(|root| root.as_str()),
         Some(r"D:\a@b#c")
     );
+    assert_eq!(after["runner"]["enabled"].as_bool(), Some(true));
+    assert_eq!(after["runner"]["token"].as_str(), Some(ENV_PLACEHOLDER));
     assert!(crate::agents::AgentProfiles::parse_for_tests(&pushed));
 
     // Every other shape TOML allows for the same tables.

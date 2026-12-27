@@ -32,6 +32,9 @@ pub(super) fn judge(
         if stored.and_then(|stored| stored.dispatch.as_ref()) != task.dispatch.as_ref() {
             return Err(refused("a dispatch changes only on the board's machine"));
         }
+        if stored.and_then(|stored| stored.approval.as_ref()) != task.approval.as_ref() {
+            return Err(refused("only the owner approves what runs elsewhere"));
+        }
         if let Some(stored) = stored {
             if !keeps_the_owners_words(stored, task) {
                 return Err(RpcError::new(
@@ -89,6 +92,9 @@ fn is_work_on(stored: &Task, task: &Task) -> bool {
     expected.block.clone_from(&task.block);
     expected.past_blocks.clone_from(&task.past_blocks);
     expected.artifacts.clone_from(&task.artifacts);
+    // Ticks and artifacts end an approval, whoever makes them.
+    expected.execution_generation = task.execution_generation;
+    expected.paused_after = task.paused_after;
     let ticks = task.steps.iter().map(|step| step.done);
     for (step, done) in expected.steps.iter_mut().zip(ticks) {
         step.done = done;

@@ -147,6 +147,16 @@ impl Maker<'_> {
                 let changed = state.hide_assignee(&name);
                 Ok((Target::Assignee(name), changed))
             }
+            Change::Approve(approve) => {
+                let id = self.to_change(state, approve.task)?;
+                let approval = Some(approve.approval.clone());
+                let changed = state.set_approval(id, approval).map_err(why_not)?;
+                if state.approval_of(id).is_none() {
+                    let why = "the task is not what was approved any more; look again";
+                    return Err(refused("approval-stale", why));
+                }
+                Ok((Target::Task(id), changed))
+            }
             Change::Undo(Undo { entry }) => {
                 let undoable = UndoView::all(state);
                 let Some(last) = undoable.last() else {

@@ -65,8 +65,21 @@ pub struct Home {
 pub enum Claim {
     /// It has the pairing code, and learns which Home it belongs to.
     Pairing,
-    /// It was paired before, with this Home.
+    /// It was paired before, with this Home, and wants to work on the board.
     Device { id: Uuid, home: Home },
+    /// The same device, and it wants to run agents. It proves that with another secret: neither
+    /// opens what the other one does.
+    Runner { id: Uuid, home: Home },
+}
+
+impl Claim {
+    /// The board it says it was paired with.
+    fn home(&self) -> Option<&Home> {
+        match self {
+            Self::Pairing => None,
+            Self::Device { home, .. } | Self::Runner { home, .. } => Some(home),
+        }
+    }
 }
 
 /// What Home tells a device it lets in. Home alone decides all of it.
@@ -79,6 +92,9 @@ pub struct Welcome {
     /// The secret for every later link. Only a pairing has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token: Option<Secret>,
+    /// Which connection of a runner this is. Only a [`Claim::Runner`] has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<u64>,
 }
 
 /// What Home knows of its devices.
@@ -347,6 +363,7 @@ impl Transcript<'_> {
         let device = match self.claim {
             Claim::Pairing => Vec::new(),
             Claim::Device { id, .. } => id.as_bytes().to_vec(),
+            Claim::Runner { id, .. } => [b"runner", id.as_bytes().as_slice()].concat(),
         };
         let mut mac = Hmac::<Sha256>::new(key.bytes());
         let fields = [
@@ -387,14 +404,17 @@ impl Transcript<'_> {
     /// Of a welcome as it is sent. `secret` is the caller's.
     fn welcome_proof(&self, secret: &Secret, welcome: &Welcome) -> Secret {
         let token = welcome.token.as_ref();
-        let fields: [&[u8]; 6] = [
+        let link = welcome.link.map(u64::to_be_bytes);
+        let (runner, has_token) = ([u8::from(welcome.runner)], [u8::from(token.is_some())]);
+        let mut fields: Vec<&[u8]> = vec![
             welcome.device.as_bytes(),
             welcome.name.as_bytes(),
             welcome.role.key().as_bytes(),
-            &[u8::from(welcome.runner)],
-            &[u8::from(token.is_some())],
+            &runner,
+            &has_token,
             token.map_or(&[], |token| token.bytes()),
         ];
+        fields.extend(link.as_ref().map(|link| link.as_slice()));
         self.mac(secret, "welcome", &fields)
     }
 }
@@ -428,9 +448,9 @@ pub fn prove(
             Challenge::Refused(error) => return Err(AuthError::Refused(error)),
         };
         // A device goes by the Home it knows, whatever this one says it is.
-        let home = match &claim {
-            Claim::Device { home, .. } => home.clone(),
-            Claim::Pairing => told.ok_or(AuthError::NotTsk)?,
+        let home = match claim.home() {
+            Some(home) => home.clone(),
+            None => told.ok_or(AuthError::NotTsk)?,
         };
         let transcript = Transcript {
             authority: authority.as_deref(),
@@ -497,7 +517,7 @@ pub fn admit(
             ..
         } = decode(&opening)?;
         let asked = door.home().and_then(|home| {
-            if let Claim::Device { home: theirs, .. } = &claim {
+            if let Some(theirs) = claim.home() {
                 check_home(&home, theirs)?;
             }
             Ok((door.digest(&claim, &home, gate.deadline())?, home))

@@ -249,6 +249,15 @@ pub const STARTER_CONFIG: &str = r##"# tsk configuration
 # [serve]
 # allowed_roots = ["~/code"]
 
+# Whether that board may start agents here at all, while `tsk runner start`
+# runs. Each needs an approval that you signed.
+#   enabled  true or false (the default)
+#   confirm  true (the default): ask here before each one; false: do not ask,
+#            for a machine nobody sits at
+# [runner]
+# enabled = true
+# confirm = true
+
 # =============================================================================
 # Backups
 # =============================================================================
@@ -579,6 +588,12 @@ impl ConfigDocument {
     pub fn serve_settings(&self) -> Result<ServeSettings, AgentLoadError> {
         self.table()?
             .map_or_else(|| Ok(ServeSettings::default()), ServeSettings::from_table)
+    }
+
+    /// `[runner]` settings.
+    pub fn runner_settings(&self) -> Result<RunnerSettings, AgentLoadError> {
+        self.table()?
+            .map_or_else(|| Ok(RunnerSettings::default()), RunnerSettings::from_table)
     }
 }
 
@@ -1392,6 +1407,47 @@ impl ServeSettings {
             })
             .collect::<Result<_, _>>()?;
         Ok(Self { allowed_roots })
+    }
+}
+
+/// The keys of `[runner]`.
+pub(crate) const RUNNER_KEYS: &[&str] = &["enabled", "confirm"];
+
+/// `[runner]` in `config.toml`: whether this machine runs agents for the board it joined.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunnerSettings {
+    pub enabled: bool,
+    /// Ask whoever sits here before each launch, prompt, cleanup and merge.
+    pub confirm: bool,
+}
+
+impl Default for RunnerSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            confirm: true,
+        }
+    }
+}
+
+impl RunnerSettings {
+    fn from_table(document: &toml_edit::Table) -> Result<Self, AgentLoadError> {
+        let Some(item) = document.get("runner") else {
+            return Ok(Self::default());
+        };
+        let label = "[runner]";
+        let table = checked_table(label, item, RUNNER_KEYS)?;
+        let flag = |key: &str, default: bool| match table.get(key) {
+            None => Ok(default),
+            Some(item) => item
+                .as_bool()
+                .ok_or_else(|| refused_table(label, format!("{key} must be true or false"))),
+        };
+        let default = Self::default();
+        Ok(Self {
+            enabled: flag("enabled", default.enabled)?,
+            confirm: flag("confirm", default.confirm)?,
+        })
     }
 }
 
@@ -3100,6 +3156,8 @@ These commands are all you need; `tsk guide worker` has the rest. Exit 1 is a re
             "url ",
             "every ",
             "allowed_roots ",
+            "enabled ",
+            "confirm ",
         ] {
             assert!(
                 STARTER_CONFIG.contains(&format!("#   {key}")),
@@ -3140,6 +3198,38 @@ These commands are all you need; `tsk guide worker` has the rest. Exit 1 is a re
         }
         let settings = ConfigDocument::parse(&example).serve_settings();
         assert_eq!(settings.expect("serve").allowed_roots.len(), 1);
+    }
+
+    #[test]
+    fn a_runner_is_off_and_asks_unless_its_own_config_says_otherwise() {
+        let read = |text: &str| ConfigDocument::parse(text).runner_settings();
+        let off = RunnerSettings {
+            enabled: false,
+            confirm: true,
+        };
+        for text in ["", "[runner]\n", "[serve]\nallowed_roots = []\n"] {
+            assert_eq!(read(text).expect(text), off);
+        }
+        let on = read("[runner]\nenabled = true\n").expect("on");
+        assert!(on.enabled && on.confirm, "a person is still asked");
+        let headless = read("runner = { enabled = true, confirm = false }\n").expect("both");
+        assert!(headless.enabled && !headless.confirm);
+        for text in [
+            "[runner]\nenabled = \"s3cret\"\n",
+            "[runner]\nconfirm = 0\n",
+            "[runner]\ntoken = \"s3cret\"\n",
+            "runner = true\n",
+        ] {
+            let error = read(text).expect_err(text).to_string();
+            assert!(!error.contains("s3cret"), "{error}");
+        }
+        let mut example = STARTER_CONFIG.to_string();
+        for line in ["[runner]", "enabled = true", "confirm = true"] {
+            let commented = format!("\n# {line}\n");
+            assert_eq!(example.matches(&commented).count(), 1, "{line}");
+            example = example.replace(&commented, &format!("\n{line}\n"));
+        }
+        assert!(read(&example).expect("the starter's example").enabled);
     }
 
     #[test]

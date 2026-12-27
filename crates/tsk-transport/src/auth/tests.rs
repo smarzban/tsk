@@ -20,6 +20,8 @@ pub(crate) struct OneDevice {
     pub(crate) home: Home,
     pub(crate) digest: Secret,
     pub(crate) token: Option<Secret>,
+    /// Of the secret that the same device runs agents with.
+    pub(crate) runner_digest: Option<Secret>,
     /// What it answers once the claim was proven.
     pub(crate) last_word: Result<(), RpcError>,
 }
@@ -30,6 +32,7 @@ impl OneDevice {
             home: home("board-11111111"),
             digest,
             token: None,
+            runner_digest: None,
             last_word: Ok(()),
         }
     }
@@ -54,12 +57,18 @@ impl Door for OneDevice {
             Claim::Device { id, .. } if *id != DEVICE => {
                 Err(RpcError::new("unknown-device", "not paired"))
             }
+            Claim::Runner { .. } => self
+                .runner_digest
+                .clone()
+                .ok_or_else(|| RpcError::new("no-runner", "it runs no agents")),
             _ => Ok(self.digest.clone()),
         }
     }
 
-    fn admit(&mut self, _: &Claim, _: &Home, _: &ExchangeGate) -> Result<Welcome, RpcError> {
+    fn admit(&mut self, claim: &Claim, _: &Home, _: &ExchangeGate) -> Result<Welcome, RpcError> {
+        let link = matches!(claim, Claim::Runner { .. }).then_some(7);
         self.last_word.clone().map(|()| Welcome {
+            link,
             device: DEVICE,
             name: "laptop".into(),
             role: Role::Editor,
@@ -771,5 +780,37 @@ fn a_caller_keeps_its_place_until_nothing_works_for_it() {
     while !gone.load(Ordering::SeqCst) {
         assert!(asked.elapsed() < WAIT, "it never went");
         thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// One device, two secrets: each opens its own way in, and is worth nothing at the other.
+#[test]
+fn a_board_token_runs_no_agents_and_a_runner_token_opens_no_board() {
+    let (board, board_digest) = new_token().expect("token");
+    let (runner, runner_digest) = new_token().expect("token");
+    let mut door = OneDevice::new(board_digest);
+    let as_runner = Claim::Runner {
+        id: DEVICE,
+        home: door.home.clone(),
+    };
+    let go = |claim: Claim, secret: &Secret, door: &OneDevice| {
+        meet(tapped().0, claim, secret, door.clone())
+    };
+    let (refused, _) = go(as_runner.clone(), &runner, &door);
+    assert!(matches!(refused, Err(AuthError::Refused(error)) if error.code == "no-runner"));
+
+    door.runner_digest = Some(runner_digest);
+    for (claim, right, wrong) in [
+        (door.claim(), &board, &runner),
+        (as_runner.clone(), &runner, &board),
+    ] {
+        let (proven, admitted) = go(claim.clone(), wrong, &door);
+        assert_eq!(proven.err(), Some(AuthError::HomeNotProven), "{claim:?}");
+        assert!(admitted.is_err(), "{claim:?}");
+        let (proven, admitted) = go(claim.clone(), right, &door);
+        let (_, _, welcome) = proven.expect("in");
+        let link = (claim == as_runner).then_some(7);
+        assert_eq!(welcome.link, link, "{claim:?}");
+        assert_eq!(admitted.expect("in").1, claim);
     }
 }

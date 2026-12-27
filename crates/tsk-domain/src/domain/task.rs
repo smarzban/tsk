@@ -308,10 +308,25 @@ pub struct Task {
     /// archived group of the done drawer. Human status is independent of it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub archived: bool,
+    /// Moves up with every change to what an agent would be launched with, and never back, not by
+    /// an undo either: an approval holds for one generation only.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub execution_generation: u64,
+    /// The prerequisite that would have started it, had the owner approved what its agent works by
+    /// on another machine. It is ready, and their approval starts it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paused_after: Option<u64>,
+    /// The owner's signature for a launch on another machine. It may be out of date.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval: Option<super::SignedManifest>,
     #[serde(with = "super::time_serde")]
     pub created_at: SystemTime,
     #[serde(with = "super::time_serde")]
     pub updated_at: SystemTime,
+}
+
+fn is_zero(number: &u64) -> bool {
+    *number == 0
 }
 
 /// What an assignee name stands for. Decided once, when the task is assigned, and never
@@ -712,7 +727,7 @@ fn opened_record_undo(
     let earlier = task.artifacts.clone();
     let events = attach(task, artifacts, round, by, at);
     if !events.is_empty() {
-        task.history.extend(events);
+        journal(task, events);
         entries.push(UndoEntry::Artifacts {
             id: task.id,
             previous: earlier,
@@ -741,7 +756,77 @@ pub(super) fn record_event(
     task.merge_base_revision = Some(task.revision);
     task.revision = Uuid::new_v4();
     task.updated_at = at;
-    task.history.push(event(kind, at, by, detail));
+    journal(task, [event(kind, at, by, detail)]);
+}
+
+/// Append `events` to the history of `task`. Nothing else may: this is where a change to what its
+/// agent would be launched with ends every approval given before.
+pub(super) fn journal(task: &mut Task, events: impl IntoIterator<Item = TaskEvent>) {
+    for event in events {
+        if changes_launch(&event) {
+            task.execution_generation = task.execution_generation.saturating_add(1);
+        }
+        if ends_pause(event.kind) {
+            task.paused_after = None;
+        }
+        task.history.push(event);
+    }
+}
+
+/// Whether what `kind` says was decided about the task since it was paused.
+fn ends_pause(kind: TaskEventKind) -> bool {
+    matches!(
+        kind,
+        TaskEventKind::StatusSet
+            | TaskEventKind::Completed
+            | TaskEventKind::Reopened
+            | TaskEventKind::SoftDeleted
+            | TaskEventKind::Dispatched
+    )
+}
+
+/// Whether `event` changed what an agent would be launched with, or where. When in doubt it did:
+/// the owner then approves once more.
+fn changes_launch(event: &TaskEvent) -> bool {
+    match event.kind {
+        TaskEventKind::Edited => event.detail.as_ref().is_none_or(|detail| {
+            detail.fields.iter().any(|field| match field {
+                EditedField::Title
+                | EditedField::Notes
+                | EditedField::Project
+                | EditedField::After => true,
+                EditedField::Thread | EditedField::Due => false,
+            })
+        }),
+        TaskEventKind::StepAdded
+        | TaskEventKind::StepChecked
+        | TaskEventKind::StepUnchecked
+        | TaskEventKind::StepRenamed
+        | TaskEventKind::StepRemoved
+        | TaskEventKind::ArtifactAdded
+        | TaskEventKind::ArtifactLabeled
+        | TaskEventKind::ArtifactRemoved
+        | TaskEventKind::Assigned
+        | TaskEventKind::BaseSet
+        | TaskEventKind::EnvSet => true,
+        TaskEventKind::Created
+        | TaskEventKind::StatusSet
+        | TaskEventKind::Completed
+        | TaskEventKind::Reopened
+        | TaskEventKind::SoftDeleted
+        | TaskEventKind::Restored
+        | TaskEventKind::Archived
+        | TaskEventKind::Unarchived
+        | TaskEventKind::Dispatched
+        | TaskEventKind::Cleaned
+        | TaskEventKind::BlockEdited
+        | TaskEventKind::Replied
+        | TaskEventKind::ReplyEdited
+        | TaskEventKind::ReplyDeleted
+        | TaskEventKind::ReviewEdited
+        | TaskEventKind::CheckSet
+        | TaskEventKind::OnSet => false,
+    }
 }
 
 /// One event by `by`, or by this thread's actor.
@@ -1051,6 +1136,9 @@ pub struct DomainState {
     /// kept with a failed save so Retry still launches them.
     #[serde(skip)]
     pub(super) pending_launches: Vec<(Uuid, u64)>,
+    /// The paused tasks that were approved since the last take.
+    #[serde(skip)]
+    pub(super) approved: Vec<Uuid>,
     /// The store's restore token when this state was loaded; `None` for a state never loaded
     /// from a store. Transient: a merge-save refuses a state loaded before a whole-store restore.
     #[serde(skip)]
@@ -1121,6 +1209,7 @@ impl DomainState {
             undo_stack: Vec::new(),
             completed: Vec::new(),
             pending_launches: Vec::new(),
+            approved: Vec::new(),
             restore_token: None,
             merge_saved: None,
             handles: Arc::default(),
@@ -2221,6 +2310,9 @@ impl DomainState {
             history: vec![event(TaskEventKind::Created, now, None, None)],
             steps: Vec::new(),
             artifacts: Vec::new(),
+            execution_generation: 0,
+            paused_after: None,
+            approval: None,
             soft_deleted: false,
             archived: false,
             created_at: now,
@@ -2843,7 +2935,6 @@ impl DomainState {
         text: &str,
     ) -> Result<bool, DomainError> {
         let task = self.task_mut(id)?;
-        let before = task.revision;
         let Some(reply) = task
             .block
             .as_mut()
@@ -2856,13 +2947,22 @@ impl DomainState {
             return Ok(false);
         };
         reply.sent = true;
-        task.merge_base_revision = Some(task.revision);
+        self.moved_on(id)?;
+        Ok(true)
+    }
+
+    /// Give task `id` a new revision for what was noted on it and is nobody's to undo: the undo
+    /// entries that expected the one before follow it.
+    pub(super) fn moved_on(&mut self, id: Uuid) -> Result<(), DomainError> {
+        let task = self.task_mut(id)?;
+        let before = task.revision;
+        task.merge_base_revision = Some(before);
         task.revision = Uuid::new_v4();
         let after = task.revision;
         for entry in &mut self.undo_stack {
             entry.retarget(id, before, after);
         }
-        Ok(true)
+        Ok(())
     }
 
     fn owner_reply_mut(&mut self, id: Uuid, index: usize) -> Result<&mut Reply, DomainError> {
@@ -3361,6 +3461,8 @@ impl DomainState {
             ..EventDetail::default()
         };
         task.dispatch = Some(dispatch);
+        // Used up, or given for something that is no more.
+        task.approval = None;
         record_event(task, TaskEventKind::Dispatched, at, Some(&by), Some(detail));
         Ok(())
     }
@@ -3557,8 +3659,7 @@ impl DomainState {
         let mut kinds = kinds.into_iter();
         record_mutation(task, kinds.next().unwrap_or(TaskEventKind::Edited));
         let at = task.updated_at;
-        task.history
-            .extend(kinds.map(|kind| event(kind, at, None, None)));
+        journal(task, kinds.map(|kind| event(kind, at, None, None)));
         Ok(())
     }
 
@@ -3572,6 +3673,7 @@ impl DomainState {
         let task = self.task_mut(id)?;
         let dispatch = task.dispatch.as_mut().ok_or(DomainError::UnknownId(id))?;
         dispatch.cleaned = true;
+        task.approval = None;
         record_event(
             task,
             TaskEventKind::Cleaned,
@@ -3773,26 +3875,20 @@ impl DomainState {
         let changed_assignee = task.assigned() != before.assigned();
         if changed_assignee {
             let detail = assigned_detail(&task.assignee);
-            task.history
-                .push(event(TaskEventKind::Assigned, at, None, detail));
+            journal(task, [event(TaskEventKind::Assigned, at, None, detail)]);
         }
         if task.base != before.base {
             let detail = base_detail(&task.base);
-            task.history
-                .push(event(TaskEventKind::BaseSet, at, None, detail));
+            journal(task, [event(TaskEventKind::BaseSet, at, None, detail)]);
         }
-        task.history.extend(
-            actual_renames
-                .iter()
-                .map(|_| event(TaskEventKind::StepRenamed, at, None, None)),
-        );
-        task.history.extend(
-            actual_removals
-                .iter()
-                .map(|_| event(TaskEventKind::StepRemoved, at, None, None)),
-        );
-        task.history
-            .extend((0..added_count).map(|_| event(TaskEventKind::StepAdded, at, None, None)));
+        let steps = [
+            (TaskEventKind::StepRenamed, actual_renames.len()),
+            (TaskEventKind::StepRemoved, actual_removals.len()),
+            (TaskEventKind::StepAdded, added_count),
+        ];
+        for (kind, count) in steps {
+            journal(task, (0..count).map(|_| event(kind, at, None, None)));
+        }
         let shown = task.assigned();
         if changed_assignee {
             self.show_assigned(shown.as_ref());

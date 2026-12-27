@@ -645,14 +645,40 @@ impl DomainState {
         std::mem::take(&mut self.completed)
     }
 
-    /// [`Self::take_completed`] without taking them.
-    pub fn completed_ids(&self) -> Vec<Uuid> {
-        self.completed.clone()
+    /// The tasks this process completed, and the paused ones it approved, without taking them.
+    pub fn completed_ids(&self) -> (Vec<Uuid>, Vec<Uuid>) {
+        (self.completed.clone(), self.approved.clone())
     }
 
-    /// Put back completions a failed save took, so a retry decides what they released again.
-    pub fn restore_completed(&mut self, completed: Vec<Uuid>) {
+    /// Put back what a failed save took, so a retry decides what that released again.
+    pub fn restore_completed(&mut self, (completed, approved): (Vec<Uuid>, Vec<Uuid>)) {
         self.completed = completed;
+        self.approved = approved;
+    }
+
+    /// Leave `id` ready although `after` released it: the owner has not approved it yet.
+    pub fn pause_released(&mut self, id: Uuid, after: u64) -> Result<(), DomainError> {
+        if self.task_mut(id)?.paused_after != Some(after) {
+            self.task_mut(id)?.paused_after = Some(after);
+            self.moved_on(id)?;
+        }
+        Ok(())
+    }
+
+    /// The paused tasks that were approved since the last take and wait for nothing else, each
+    /// with the prerequisite that would have started it.
+    pub fn take_approved(&mut self) -> Vec<(Uuid, u64)> {
+        let approved = std::mem::take(&mut self.approved);
+        let released = approved.into_iter().filter_map(|id| {
+            let task = self.get(id)?;
+            let still = task.status == HumanStatus::Ready
+                && !self.is_hidden(task)
+                && !task.soft_deleted
+                && self.waiting_on(task).is_empty()
+                && self.waiting_on_ids(task).is_empty();
+            task.paused_after.filter(|_| still).map(|after| (id, after))
+        });
+        released.collect()
     }
 
     /// The `ready` tasks whose last prerequisite is among `done` (and still done), each with the

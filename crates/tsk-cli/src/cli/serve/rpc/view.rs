@@ -17,8 +17,8 @@ use crate::devices::Device;
 use crate::dispatch::{released_message, Released, ReleasedStart};
 use crate::domain::{
     AgentHost, Artifact, AssigneeKind, Block, BlockOn, Checkout, Dispatch, DomainState, EnvId,
-    EnvRecord, HumanStatus, ProjectRecord, ProvenanceOrigin, RepositoryOrigin, Step, Task,
-    TaskEvent, TaskScope, UndoEntry,
+    EnvRecord, HumanStatus, ProjectRecord, ProvenanceOrigin, RepositoryOrigin, SignedManifest,
+    Step, Task, TaskEvent, TaskScope, UndoEntry,
 };
 
 /// Who looks: what they may see depends on nothing they say.
@@ -168,6 +168,8 @@ impl DeviceView {
             role,
             runner,
             digest: _,
+            runner_digest: _,
+            runner_link: _,
             generation: _,
             created: _,
             last_seen: _,
@@ -223,6 +225,15 @@ pub(crate) struct TaskView {
     pub(crate) steps: Vec<Step>,
     pub(crate) artifacts: Vec<Artifact>,
     pub(crate) archived: bool,
+    /// Moves up with every change to what an agent would be launched with.
+    #[serde(default)]
+    pub(crate) execution_generation: u64,
+    /// The prerequisite after which it waits for the owner's approval.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) paused_after: Option<u64>,
+    /// For the owner only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) approval: Option<SignedManifest>,
     #[serde(with = "crate::domain::time_serde")]
     pub(crate) created_at: SystemTime,
     #[serde(with = "crate::domain::time_serde")]
@@ -243,6 +254,7 @@ impl TaskView {
             return;
         }
         self.after.retain(|number| seen.has_number(*number));
+        self.paused_after = self.paused_after.filter(|number| seen.has_number(*number));
         self.after_ids.retain(|id| seen.has_id(state, *id));
         let details = self.history.iter_mut();
         let details = details.filter_map(|event| event.detail.as_mut());
@@ -291,6 +303,9 @@ impl TaskView {
             // A deleted task is not shown at all.
             soft_deleted: _,
             archived,
+            execution_generation,
+            paused_after,
+            approval,
             created_at,
             updated_at,
         } = task;
@@ -319,6 +334,9 @@ impl TaskView {
             steps: steps.clone(),
             artifacts: artifacts.clone(),
             archived: *archived,
+            execution_generation: *execution_generation,
+            paused_after: *paused_after,
+            approval: approval.clone().filter(|_| viewer.role == Role::Owner),
             created_at: *created_at,
             updated_at: *updated_at,
         }
@@ -361,6 +379,9 @@ pub(crate) struct DispatchView {
     /// For the machine it is on, and for the owner.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) worktree: Option<String>,
+    /// The request that launched it, by which the owner approves what is done to it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) operation_id: Option<Uuid>,
 }
 
 impl DispatchView {
@@ -380,7 +401,7 @@ impl DispatchView {
             at,
             cleaned,
             env,
-            operation_id: _,
+            operation_id,
         } = run;
         Self {
             branch: branch.clone(),
@@ -391,6 +412,7 @@ impl DispatchView {
             cleaned: *cleaned,
             machine: env.clone(),
             worktree: viewer.may_know(env.as_ref()).then(|| worktree.clone()),
+            operation_id: operation_id.filter(|_| viewer.role == Role::Owner),
         }
     }
 }

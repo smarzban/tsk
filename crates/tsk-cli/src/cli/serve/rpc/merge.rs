@@ -406,6 +406,7 @@ fn named(change: &Change) -> Option<TaskRef> {
         Change::Delete(one) => one.task,
         Change::EditReply(edit) => edit.task,
         Change::DeleteReply(old) => old.task,
+        Change::Approve(approve) => approve.task,
         Change::Add(_)
         | Change::Checkout(_)
         | Change::ProjectTitle(_)

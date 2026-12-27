@@ -1,0 +1,485 @@
+//! What a machine keeps that runs agents for a board on another one: how it proves who it is, whom
+//! and what it works for, which approvals are used up, and what it launched. Each in a private file
+//! of its own, and none of it is Home's to say.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::{self, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use uuid::Uuid;
+
+use crate::backup::with_lock_file;
+use crate::device::Secret;
+use crate::devices::{check_version, read, write, VERSION};
+use crate::domain::{Dispatch, EnvId, LaunchManifest};
+use crate::signing::{digest, OwnerPublicKey};
+
+/// On a runner: its credential, which is not the one of the board in `home.json`.
+pub const RUNNER_FILE: &str = "runner.json";
+
+/// On a runner: the owner keys it goes by, and where its projects are.
+pub const TRUST_FILE: &str = "runner-trust.json";
+
+/// On a runner: every approval that was ever used here.
+pub const APPROVALS_FILE: &str = "runner-approvals.jsonl";
+
+/// On a runner: the dispatches that are here.
+pub const RUNS_FILE: &str = "runner-dispatches.json";
+
+/// Held for every change of these files.
+const FILES_LOCK: &str = "runner-files.lock";
+
+/// Held by the one process that runs agents from here.
+const RUNNING_LOCK: &str = "runner.lock";
+
+/// On Home, with the id of the device: the way to a runner that is connected.
+const DOOR_PREFIX: &str = "runner-door-";
+
+pub(crate) fn is_private_state_name(name: &str) -> bool {
+    [
+        RUNNER_FILE,
+        TRUST_FILE,
+        APPROVALS_FILE,
+        RUNS_FILE,
+        FILES_LOCK,
+        RUNNING_LOCK,
+    ]
+    .contains(&name)
+        || name.starts_with(DOOR_PREFIX)
+}
+
+/// What proves that this machine is a runner. How to get to its Home is in `home.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RunnerCredentials {
+    pub version: u32,
+    pub home_id: EnvId,
+    pub board_generation: Uuid,
+    pub device_id: Uuid,
+    pub token: Secret,
+}
+
+impl RunnerCredentials {
+    pub const VERSION: u32 = VERSION;
+}
+
+pub fn read_runner(state_dir: &Path) -> io::Result<Option<RunnerCredentials>> {
+    let runner: Option<RunnerCredentials> = read(state_dir, RUNNER_FILE)?;
+    if let Some(runner) = &runner {
+        check_version(RUNNER_FILE, runner.version)?;
+    }
+    Ok(runner)
+}
+
+pub fn write_runner(state_dir: &Path, runner: &RunnerCredentials) -> io::Result<()> {
+    changing(state_dir, || write(state_dir, RUNNER_FILE, runner))
+}
+
+/// Run `body` as the only runner of this machine, or fail at once while another is.
+pub fn while_running<T>(state_dir: &Path, body: impl FnOnce() -> T) -> io::Result<T> {
+    with_lock_file(state_dir, RUNNING_LOCK, false, || Ok(body()))
+}
+
+fn changing<T>(state_dir: &Path, body: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
+    with_lock_file(state_dir, FILES_LOCK, true, body)
+}
+
+/// Whom and what this machine works for, as a person said it here.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Trust {
+    version: u32,
+    pub keys: Vec<OwnerPublicKey>,
+    /// The directory of each project, by what the board calls it.
+    pub projects: BTreeMap<String, PathBuf>,
+}
+
+impl Trust {
+    pub fn read(state_dir: &Path) -> io::Result<Self> {
+        let trust: Option<Self> = read(state_dir, TRUST_FILE)?;
+        let Some(trust) = trust else {
+            return Ok(Self {
+                version: VERSION,
+                keys: Vec::new(),
+                projects: BTreeMap::new(),
+            });
+        };
+        check_version(TRUST_FILE, trust.version)?;
+        Ok(trust)
+    }
+
+    /// Have `change` made to what is there.
+    pub fn change<T>(state_dir: &Path, change: impl FnOnce(&mut Self) -> T) -> io::Result<T> {
+        changing(state_dir, || {
+            let mut trust = Self::read(state_dir)?;
+            let done = change(&mut trust);
+            write(state_dir, TRUST_FILE, &trust)?;
+            Ok(done)
+        })
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Used {
+    approval: Uuid,
+    operation: Uuid,
+    /// Of the whole manifest.
+    digest: String,
+    /// What came of it, once that is known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    answer: Option<Value>,
+}
+
+/// Whether an approval may still be used.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Use {
+    /// It was not, and is used up from now on.
+    First,
+    /// By this very request, which came before. Its answer, when it got as far as one.
+    Again(Option<Value>),
+    /// By another request.
+    Spent,
+}
+
+/// Use up the approval `manifest`, before anything is done with it. It is on the disk once this
+/// returns, so neither a crash nor whoever sends it again gets a second use of it.
+pub fn use_approval(state_dir: &Path, manifest: &LaunchManifest) -> io::Result<Use> {
+    changing(state_dir, || {
+        let (used, end) = read_used(state_dir)?;
+        let digest = digest(&manifest.canonical());
+        let mut same = None;
+        for line in used {
+            let approval = line.approval == manifest.approval_id;
+            let operation = line.operation == manifest.operation_id;
+            match (approval, operation) {
+                (false, false) => {}
+                (true, true) if line.digest == digest => {
+                    same = Some(line.answer.or(same.flatten()));
+                }
+                _ => return Ok(Use::Spent),
+            }
+        }
+        if let Some(answer) = same {
+            return Ok(Use::Again(answer));
+        }
+        append(state_dir, end, manifest, digest, None)?;
+        Ok(Use::First)
+    })
+}
+
+/// Note what came of `manifest`, which was used up before.
+pub fn note_answer(state_dir: &Path, manifest: &LaunchManifest, answer: &Value) -> io::Result<()> {
+    changing(state_dir, || {
+        let (_, end) = read_used(state_dir)?;
+        let digest = digest(&manifest.canonical());
+        append(state_dir, end, manifest, digest, Some(answer.clone()))
+    })
+}
+
+/// Every line, and where the last whole one ends. A half line is of a use that was never told to
+/// have been noted, so nothing was done with it. Any other that does not read is an error: it may
+/// be an approval that is used up.
+fn read_used(state_dir: &Path) -> io::Result<(Vec<Used>, u64)> {
+    let path = state_dir.join(APPROVALS_FILE);
+    let content = match fs::read(&path) {
+        Ok(content) => content,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok((Vec::new(), 0)),
+        Err(error) => return Err(error),
+    };
+    let end = content.iter().rposition(|byte| *byte == b'\n');
+    let whole = &content[..end.map_or(0, |at| at + 1)];
+    let lines = whole.split_inclusive(|byte| *byte == b'\n').enumerate();
+    let used = lines.map(|(at, line)| {
+        serde_json::from_slice(line).map_err(|_| {
+            io::Error::other(format!("{APPROVALS_FILE} is malformed at line {}", at + 1))
+        })
+    });
+    Ok((used.collect::<io::Result<_>>()?, whole.len() as u64))
+}
+
+fn append(
+    state_dir: &Path,
+    end: u64,
+    manifest: &LaunchManifest,
+    digest: String,
+    answer: Option<Value>,
+) -> io::Result<()> {
+    let path = state_dir.join(APPROVALS_FILE);
+    let is_new = !path.exists();
+    let mut file = match is_new {
+        true => crate::fsperm::create_owner_only_file(&path)?,
+        false => fs::OpenOptions::new().write(true).open(&path)?,
+    };
+    file.set_len(end)?;
+    file.seek(SeekFrom::Start(end))?;
+    let mut line = serde_json::to_vec(&Used {
+        approval: manifest.approval_id,
+        operation: manifest.operation_id,
+        digest,
+        answer,
+    })?;
+    line.push(b'\n');
+    file.write_all(&line)?;
+    crate::fsperm::sync_file(&file)?;
+    if is_new {
+        crate::fsperm::sync_dir(state_dir)?;
+    }
+    Ok(())
+}
+
+/// A dispatch that this machine launched. Home names it by its request only.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Run {
+    pub operation_id: Uuid,
+    pub task_id: Uuid,
+    pub number: u64,
+    pub title: String,
+    pub project_id: String,
+    pub project: PathBuf,
+    pub profile_name: String,
+    pub record: Dispatch,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Runs {
+    version: u32,
+    runs: Vec<Run>,
+}
+
+fn read_runs(state_dir: &Path) -> io::Result<Vec<Run>> {
+    let runs: Option<Runs> = read(state_dir, RUNS_FILE)?;
+    let Some(runs) = runs else {
+        return Ok(Vec::new());
+    };
+    check_version(RUNS_FILE, runs.version)?;
+    Ok(runs.runs)
+}
+
+/// The dispatch that the request `operation` made here.
+pub fn run_of(state_dir: &Path, operation: Uuid) -> io::Result<Option<Run>> {
+    let mut runs = read_runs(state_dir)?.into_iter();
+    Ok(runs.find(|run| run.operation_id == operation))
+}
+
+/// Keep `run`, in place of what is known of the same request.
+pub fn keep_run(state_dir: &Path, run: Run) -> io::Result<()> {
+    change_runs(state_dir, |runs| {
+        runs.retain(|known| known.operation_id != run.operation_id);
+        runs.push(run);
+    })
+}
+
+/// Forget the dispatch of `operation`, which was taken back.
+pub fn forget_run(state_dir: &Path, operation: Uuid) -> io::Result<()> {
+    change_runs(state_dir, |runs| {
+        runs.retain(|known| known.operation_id != operation);
+    })
+}
+
+fn change_runs(state_dir: &Path, change: impl FnOnce(&mut Vec<Run>)) -> io::Result<()> {
+    changing(state_dir, || {
+        let mut runs = read_runs(state_dir)?;
+        change(&mut runs);
+        let version = VERSION;
+        write(state_dir, RUNS_FILE, &Runs { version, runs })
+    })
+}
+
+/// On Home: how another process of the owner's gets to a runner that is connected to this one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RunnerDoor {
+    pub version: u32,
+    /// Which connection of the runner it leads to. A later one has a higher number.
+    pub link: u64,
+    /// On loopback.
+    pub port: u16,
+    pub secret: Secret,
+}
+
+impl RunnerDoor {
+    pub const VERSION: u32 = VERSION;
+
+    fn file(device: Uuid) -> String {
+        format!("{DOOR_PREFIX}{}.json", device.simple())
+    }
+
+    pub fn read(state_dir: &Path, device: Uuid) -> io::Result<Option<Self>> {
+        let name = Self::file(device);
+        let door: Option<Self> = read(state_dir, &name)?;
+        if let Some(door) = &door {
+            check_version(&name, door.version)?;
+        }
+        Ok(door)
+    }
+
+    /// Put this one up, unless one to a later connection is there. False then.
+    pub fn open(&self, state_dir: &Path, device: Uuid) -> io::Result<bool> {
+        changing(state_dir, || {
+            let there = Self::read(state_dir, device)?;
+            if there.is_some_and(|there| there.link > self.link) {
+                return Ok(false);
+            }
+            write(state_dir, &Self::file(device), self)?;
+            Ok(true)
+        })
+    }
+
+    /// Take this one away, and no other that is there by now.
+    pub fn close(&self, state_dir: &Path, device: Uuid) -> io::Result<()> {
+        changing(state_dir, || {
+            if Self::read(state_dir, device)?.as_ref() == Some(self) {
+                fs::remove_file(state_dir.join(Self::file(device)))?;
+            }
+            Ok(())
+        })
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    use serde_json::json;
+
+    use super::*;
+    use crate::signing::tests::{every_action, manifest};
+
+    pub(crate) struct TempDir(pub(crate) PathBuf);
+
+    impl TempDir {
+        pub(crate) fn new(name: &str) -> Self {
+            static SEQ: AtomicU32 = AtomicU32::new(0);
+            let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+            let name = format!("tsk-runner-{name}-{}-{seq}", std::process::id());
+            let path = std::env::temp_dir().join(name);
+            let _ = fs::remove_dir_all(&path);
+            fs::create_dir_all(&path).expect("directory");
+            Self(path)
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn an_approval_is_used_once_by_one_request() {
+        let dir = TempDir::new("used");
+        for action in every_action() {
+            let approved = manifest(action);
+            let use_it = |manifest: &LaunchManifest| use_approval(&dir.0, manifest).expect("use");
+            assert_eq!(use_it(&approved), Use::First);
+            assert_eq!(
+                use_it(&approved),
+                Use::Again(None),
+                "cut off before its answer"
+            );
+            note_answer(&dir.0, &approved, &json!("sent")).expect("note");
+            assert_eq!(use_it(&approved), Use::Again(Some(json!("sent"))));
+
+            let mut other = approved.clone();
+            other.operation_id = Uuid::new_v4();
+            assert_eq!(use_it(&other), Use::Spent, "another request with it");
+            let mut other = approved.clone();
+            other.approval_id = Uuid::new_v4();
+            assert_eq!(
+                use_it(&other),
+                Use::Spent,
+                "another approval for the request"
+            );
+            let mut other = approved;
+            other.number += 1;
+            assert_eq!(use_it(&other), Use::Spent, "other words under the same ids");
+        }
+    }
+
+    #[test]
+    fn many_at_once_get_one_use() {
+        let dir = TempDir::new("race");
+        let approved = manifest(every_action()[0].clone());
+        let first = std::thread::scope(|scope| {
+            let tries: Vec<_> = (0..8)
+                .map(|_| scope.spawn(|| use_approval(&dir.0, &approved).expect("use")))
+                .collect();
+            let uses = tries.into_iter().map(|one| one.join().expect("join"));
+            uses.filter(|used| *used == Use::First).count()
+        });
+        assert_eq!(first, 1);
+    }
+
+    /// Half a line was never acted on. A whole one that does not read may be a used approval.
+    #[test]
+    fn a_damaged_journal_gives_nothing_back() {
+        let dir = TempDir::new("damaged");
+        let [one, two] = [0, 1].map(|at| manifest(every_action()[at].clone()));
+        assert_eq!(use_approval(&dir.0, &one).expect("use"), Use::First);
+        let path = dir.0.join(APPROVALS_FILE);
+        let whole = fs::read(&path).expect("journal");
+        fs::write(&path, [&whole[..], b"{\"approval\":\"7"].concat()).expect("tear");
+        assert_eq!(use_approval(&dir.0, &two).expect("use"), Use::First);
+        for used in [&one, &two] {
+            assert_eq!(use_approval(&dir.0, used).expect("use"), Use::Again(None));
+        }
+        fs::write(&path, [b"nonsense\n", &whole[..]].concat()).expect("damage");
+        assert!(use_approval(&dir.0, &one).is_err());
+        assert!(use_approval(&dir.0, &manifest(every_action()[2].clone())).is_err());
+    }
+
+    #[test]
+    fn a_door_to_an_earlier_connection_takes_no_place() {
+        let dir = TempDir::new("door");
+        let device = Uuid::new_v4();
+        let door = |link| RunnerDoor {
+            version: RunnerDoor::VERSION,
+            link,
+            port: 7,
+            secret: Secret::new([link as u8; 32]),
+        };
+        assert!(door(2).open(&dir.0, device).expect("open"));
+        assert!(!door(1).open(&dir.0, device).expect("too late"));
+        door(1).close(&dir.0, device).expect("not its own");
+        let there = |device| RunnerDoor::read(&dir.0, device).expect("read");
+        assert_eq!(there(device), Some(door(2)));
+        assert_eq!(there(Uuid::new_v4()), None);
+        door(2).close(&dir.0, device).expect("close");
+        assert_eq!(there(device), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn nobody_else_can_read_what_a_runner_keeps() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = TempDir::new("modes");
+        let approved = manifest(every_action()[0].clone());
+        use_approval(&dir.0, &approved).expect("use");
+        Trust::change(&dir.0, |_| ()).expect("trust");
+        forget_run(&dir.0, Uuid::new_v4()).expect("runs");
+        let runner = RunnerCredentials {
+            version: RunnerCredentials::VERSION,
+            home_id: EnvId::parse("home-1").expect("id"),
+            board_generation: Uuid::nil(),
+            device_id: Uuid::nil(),
+            token: Secret::new([7; 32]),
+        };
+        write_runner(&dir.0, &runner).expect("credential");
+        assert_eq!(read_runner(&dir.0).expect("read"), Some(runner));
+        let mut seen = 0;
+        for entry in fs::read_dir(&dir.0).expect("directory").flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            assert!(is_private_state_name(&name), "{name}");
+            let mode = entry.metadata().expect("file").permissions().mode();
+            assert_eq!(mode & 0o777, 0o600, "{name}");
+            seen += 1;
+        }
+        assert_eq!(seen, 5, "four files and the lock");
+    }
+}

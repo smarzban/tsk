@@ -26,6 +26,7 @@ fn told(task: &Task) -> Value {
         "created_at",
         "updated_at",
         "provenance",
+        "execution_generation",
     ] {
         fields.remove(own);
     }

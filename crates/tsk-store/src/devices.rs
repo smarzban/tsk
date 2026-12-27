@@ -42,10 +42,7 @@ pub const PAIRING_LIFETIME: Duration = Duration::from_secs(10 * 60);
 /// callers have one address.
 pub const PAIRING_ATTEMPTS: u32 = 5;
 
-const VERSION: u32 = 1;
-
-/// How the id of every device's machine begins.
-const MACHINE: &str = "device-";
+pub(crate) const VERSION: u32 = 1;
 
 pub(crate) fn is_private_state_name(name: &str) -> bool {
     [
@@ -67,8 +64,14 @@ pub struct Device {
     pub role: Role,
     /// Whether it may be asked to run agents.
     pub runner: bool,
-    /// The SHA-256 digest of its token.
+    /// The SHA-256 digest of its token, which is for the board alone.
     pub digest: Secret,
+    /// The same of the token it runs agents with, which opens no board.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runner_digest: Option<Secret>,
+    /// Which of its connections as a runner is the last one. Work goes over no other.
+    #[serde(default)]
+    pub runner_link: u64,
     /// The history of the board it was paired with. After a restore it is no device of the board
     /// any more, whatever it says it knows.
     pub generation: Uuid,
@@ -78,16 +81,10 @@ pub struct Device {
 }
 
 impl Device {
-    /// The machine it is on the board: in tasks, checkouts and dispatch records. Made from the id
-    /// that Home gave it, so no device can say that it is another one, or Home.
+    /// The machine it is on the board: in tasks, checkouts and dispatch records.
     pub fn machine(&self) -> EnvId {
-        machine_of(self.id)
+        EnvId::of_device(self.id)
     }
-}
-
-fn machine_of(device: Uuid) -> EnvId {
-    let id = format!("{MACHINE}{}", device.simple());
-    EnvId::parse(&id).expect("letters, digits and one hyphen")
 }
 
 #[derive(Serialize, Deserialize)]
@@ -107,10 +104,28 @@ pub struct Pairing {
     pub role: Role,
     /// The digest of the secret that the code stands for.
     pub digest: Secret,
+    /// The paired device that becomes a runner with it. Without one it lets in a new device.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runner_for: Option<Uuid>,
     expires: u64,
     /// Started ones, so that many at once are no way around the limit. Whichever does not end in
     /// a device was a failed one.
     attempts: u32,
+}
+
+impl Pairing {
+    fn new(name: &str, role: Role, digest: Secret, runner_for: Option<Uuid>, now: u64) -> Self {
+        Self {
+            version: VERSION,
+            id: Uuid::new_v4(),
+            name: name.to_string(),
+            role,
+            digest,
+            runner_for,
+            expires: now.saturating_add(PAIRING_LIFETIME.as_secs()),
+            attempts: 0,
+        }
+    }
 }
 
 /// What came of a proof that fitted.
@@ -184,15 +199,21 @@ impl Devices {
             if named(&self.all()?, name).is_some() {
                 return Ok(false);
             }
-            self.write_pairing(&Pairing {
-                version: VERSION,
-                id: Uuid::new_v4(),
-                name: name.to_string(),
-                role,
-                digest,
-                expires: now.saturating_add(PAIRING_LIFETIME.as_secs()),
-                attempts: 0,
-            })?;
+            self.write_pairing(&Pairing::new(name, role, digest, None, now))?;
+            Ok(true)
+        })
+    }
+
+    /// Open a pairing that makes the device `name` a runner, in place of an earlier one. False when
+    /// no such device is paired.
+    pub fn open_runner_pairing(&self, name: &str, digest: Secret, now: u64) -> io::Result<bool> {
+        self.locked(|| {
+            let devices = self.all()?;
+            let Some(device) = named(&devices, name) else {
+                return Ok(false);
+            };
+            let pairing = Pairing::new(name, device.role, digest, Some(device.id), now);
+            self.write_pairing(&pairing)?;
             Ok(true)
         })
     }
@@ -233,19 +254,37 @@ impl Devices {
             let Some(pairing) = self.open_now(now)?.filter(|open| open.id == id) else {
                 return Ok(Entered::Unknown);
             };
-            let device = Device {
-                id: Uuid::new_v4(),
-                name: pairing.name,
-                role: pairing.role,
-                runner: false,
-                digest,
-                generation,
-                created: now,
-                last_seen: Some(now),
-                revoked: None,
-            };
             let mut devices = self.all()?;
-            devices.push(device.clone());
+            let device = match pairing.runner_for {
+                Some(id) => {
+                    let Some(device) = live(&mut devices, id) else {
+                        return Ok(Entered::Unknown);
+                    };
+                    if device.generation != generation {
+                        return Ok(Entered::Restored);
+                    }
+                    device.runner = true;
+                    device.runner_digest = Some(digest);
+                    device.clone()
+                }
+                None => {
+                    let device = Device {
+                        id: Uuid::new_v4(),
+                        name: pairing.name,
+                        role: pairing.role,
+                        runner: false,
+                        digest,
+                        runner_digest: None,
+                        runner_link: 0,
+                        generation,
+                        created: now,
+                        last_seen: Some(now),
+                        revoked: None,
+                    };
+                    devices.push(device.clone());
+                    device
+                }
+            };
             may(commit)?;
             // Used up first: a code that stays after a failed write would let in another device.
             self.close_pairing()?;
@@ -264,16 +303,42 @@ impl Devices {
         now: impl FnOnce() -> u64,
         commit: impl FnOnce() -> bool,
     ) -> io::Result<Entered> {
+        self.entered(id, generation, now, commit, |_| true)
+    }
+
+    /// [`Self::seen`] for one that came in as a runner. Its connection is the last one from now on,
+    /// with a number that no earlier one had: whatever still comes over those is out of date.
+    pub fn seen_runner(
+        &self,
+        id: Uuid,
+        generation: Uuid,
+        now: impl FnOnce() -> u64,
+        commit: impl FnOnce() -> bool,
+    ) -> io::Result<Entered> {
+        self.entered(id, generation, now, commit, |device| {
+            device.runner_link += 1;
+            device.runner && device.runner_digest.is_some()
+        })
+    }
+
+    fn entered(
+        &self,
+        id: Uuid,
+        generation: Uuid,
+        now: impl FnOnce() -> u64,
+        commit: impl FnOnce() -> bool,
+        enter: impl FnOnce(&mut Device) -> bool,
+    ) -> io::Result<Entered> {
         self.locked_at(generation, || {
             let mut devices = self.all()?;
-            let device = devices
-                .iter_mut()
-                .find(|device| device.id == id && device.revoked.is_none());
-            let Some(device) = device else {
+            let Some(device) = live(&mut devices, id) else {
                 return Ok(Entered::Unknown);
             };
             if device.generation != generation {
                 return Ok(Entered::Restored);
+            }
+            if !enter(device) {
+                return Ok(Entered::Unknown);
             }
             device.last_seen = Some(now());
             let device = device.clone();
@@ -303,6 +368,24 @@ impl Devices {
                 self.write_devices(devices)?;
             }
             Ok(revoked)
+        })
+    }
+
+    /// Have the device `name` run no agents any more. It stays a device of the board. False when it
+    /// is no runner.
+    pub fn end_runner(&self, name: &str) -> io::Result<bool> {
+        self.locked(|| {
+            let mut devices = self.all()?;
+            let is_it = |device: &&mut Device| {
+                device.name == name && device.revoked.is_none() && device.runner
+            };
+            let Some(device) = devices.iter_mut().find(is_it) else {
+                return Ok(false);
+            };
+            device.runner = false;
+            device.runner_digest = None;
+            self.write_devices(devices)?;
+            Ok(true)
         })
     }
 
@@ -373,6 +456,12 @@ fn may(commit: impl FnOnce() -> bool) -> io::Result<()> {
     }
 }
 
+/// The device `id`, while it is one.
+fn live(devices: &mut [Device], id: Uuid) -> Option<&mut Device> {
+    let mut devices = devices.iter_mut();
+    devices.find(|device| device.id == id && device.revoked.is_none())
+}
+
 fn named<'a>(devices: &'a [Device], name: &str) -> Option<&'a Device> {
     devices
         .iter()
@@ -410,7 +499,7 @@ impl HomeCredentials {
 
     /// What the board calls this machine ([`Device::machine`]).
     pub fn machine(&self) -> EnvId {
-        machine_of(self.device_id)
+        EnvId::of_device(self.device_id)
     }
 }
 
@@ -433,7 +522,7 @@ pub fn write_home(state_dir: &Path, home: &HomeCredentials) -> io::Result<()> {
     write(state_dir, HOME_FILE, home)
 }
 
-fn read<T: DeserializeOwned>(state_dir: &Path, name: &str) -> io::Result<Option<T>> {
+pub(crate) fn read<T: DeserializeOwned>(state_dir: &Path, name: &str) -> io::Result<Option<T>> {
     let path = state_dir.join(name);
     let content = match fs::read(&path) {
         Ok(content) => content,
@@ -453,7 +542,7 @@ fn read<T: DeserializeOwned>(state_dir: &Path, name: &str) -> io::Result<Option<
         .map_err(malformed)
 }
 
-fn write(state_dir: &Path, name: &str, value: &impl Serialize) -> io::Result<()> {
+pub(crate) fn write(state_dir: &Path, name: &str, value: &impl Serialize) -> io::Result<()> {
     let mut content = serde_json::to_string_pretty(value)?;
     content.push('\n');
     write_secret_file(state_dir, name, &content)
@@ -466,7 +555,7 @@ fn remove(state_dir: &Path, name: &str) -> io::Result<()> {
     }
 }
 
-fn check_version(name: &str, version: u32) -> io::Result<()> {
+pub(crate) fn check_version(name: &str, version: u32) -> io::Result<()> {
     if version == VERSION {
         return Ok(());
     }

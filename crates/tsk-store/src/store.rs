@@ -1435,6 +1435,8 @@ fn is_private_state_name(name: &str) -> bool {
         || name == "update.json"
         || name == crate::delivery::DELIVERY_FILE
         || crate::devices::is_private_state_name(name)
+        || crate::runner::is_private_state_name(name)
+        || crate::signing::is_private_state_name(name)
         || crate::spool::is_private_state_name(name)
         || name.starts_with(&format!("{STATE_FILE}.v"))
         || name.starts_with(&format!(".{STATE_FILE}.tmp."))

@@ -246,6 +246,11 @@ impl Door for Entry {
                 Ok(pairing.digest)
             }
             Claim::Device { id, .. } => board.device(*id, home).map(|device| device.digest),
+            Claim::Runner { id, .. } => {
+                let device = board.device(*id, home)?;
+                let digest = device.runner_digest.filter(|_| device.runner);
+                digest.ok_or_else(no_runner)
+            }
         }
     }
 
@@ -271,13 +276,19 @@ impl Door for Entry {
                 let seen = devices.seen(*id, home.generation, unix_now, commit);
                 (seen, None, revoked())
             }
+            Claim::Runner { id, .. } => {
+                let seen = devices.seen_runner(*id, home.generation, unix_now, commit);
+                (seen, None, no_runner())
+            }
         };
         let device = match entered.map_err(|error| board.unreadable(error))? {
             Entered::Device(device) => device,
             Entered::Unknown => return Err(unknown),
             Entered::Restored => return Err(restored()),
         };
+        let link = matches!(claim, Claim::Runner { .. }).then_some(device.runner_link);
         Ok(Welcome {
+            link,
             device: device.id,
             name: device.name,
             role: device.role,
@@ -292,6 +303,11 @@ fn no_pairing() -> RpcError {
         "no-pairing",
         "no pairing code is open, or it is used up; make one with tsk serve pair",
     )
+}
+
+fn no_runner() -> RpcError {
+    let why = "this device runs no agents for the board; tsk serve pair --runner lets it";
+    RpcError::new("no-runner", why)
 }
 
 fn revoked() -> RpcError {
