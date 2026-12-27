@@ -30,6 +30,8 @@ Two rules keep your board and your approvals yours:
 
 You need tsk on both machines, at versions that fit together. For the tailnet way you also need [Tailscale](https://tailscale.com) on both, with HTTPS certificates turned on. For the other way, use [ssh](#over-ssh).
 
+Those certificates are public. The machine's tailnet name, such as `studio.example.ts.net`, then stands in certificate logs that anyone can search. If that matters, give the machine a neutral name first, or use ssh.
+
 1. On Home, offer the board to your devices. Leave this running, in a spare pane or as a service:
 
    ```sh
@@ -75,8 +77,9 @@ You choose a device's role when you make its code. Each role may do everything t
 
 - Give a machine that only runs agents the `worker` role, and your own laptop `owner`.
 - A worker changes nothing on a task that is done.
-- An editor cannot change what you wrote in a block or review, nor what you answered there. It also cannot set up a ready task whose agent starts by itself on another machine.
-- What a device may not do refuses with `role-refused`.
+- An editor cannot change what you wrote in a block or review, nor what you answered there. That refuses with `owners-words`.
+- An editor cannot set up a ready task whose agent starts by itself on another machine. That refuses with `armed-task`.
+- Anything else a device may not do refuses with `role-refused`. [Every code](/docs/cli/#codes-on-a-device).
 - Changes carry the name of the device, or of the device and the agent, such as `laptop/claude`. Only an `owner` device writes as you.
 
 To change a role, [revoke](#remove-a-device) the device and pair it again.
@@ -90,8 +93,16 @@ tsk join --ssh sam@studio
 ```
 
 - The login must ask for nothing: use a key, and a host you connected to before.
-- If ssh does not find `tsk` there, name it: `--tsk ~/.local/bin/tsk`.
-- The code and the role work the same way. An ssh login alone lets nobody in.
+- If ssh does not find `tsk` there, name it: `--tsk '~/.local/bin/tsk'`. The quotes keep your own shell from turning `~` into your home directory on this machine.
+- The code and the role work the same way. `tsk` on Home answers only a paired device.
+
+**Do not give a machine that runs agents an open ssh login to Home.** An agent there can use the same login to read `tsk.json` itself, past the `worker` role. Pair such a machine over Tailscale, or let its key run one command only. That is a line in `~/.ssh/authorized_keys` on Home:
+
+```text
+restrict,command="tsk serve --stdio" ssh-ed25519 AAAA… devbox
+```
+
+Write the full path of `tsk` there when the login does not find it.
 
 ### More than one way
 
@@ -99,23 +110,41 @@ Run `tsk join` again with another address, or with `--ssh`, to add a way to the 
 
 ### Remove a device
 
-On Home, `tsk serve devices` lists the devices. This ends one at once, open boards included:
+On Home, `tsk serve devices` lists the devices. This ends one:
 
 ```sh
 tsk serve revoke laptop
 ```
 
+- Home stops answering the device at once, open boards included.
+- The device closes its own copy of the board the next time it reaches Home and is told `revoked`. While it stays offline before that, the copy can still be read.
+- Once told, it refuses with `revoked`, also while Home is out of reach. Pair it again with `tsk join <address> --replace` and a new code.
 - Its tasks stay on the board. Tasks that ran there keep saying so.
-- The device then refuses with `revoked`, also while Home is out of reach. Pair it again with `tsk join <address> --replace` and a new code.
 - After [`tsk restore`](/docs/storage/#restore) on Home, every device refuses with `board-restored`. Revoke and pair each one again.
 
 ### A machine that has tasks
 
 A machine with its own board must give it up before it joins:
 
-1. Save its tasks: `tsk list --all --json > tasks.json`.
-2. Move `tsk.json` and `tsk.json.1` out of its [state directory](/docs/storage/#location).
-3. Join, then add the tasks you still want.
+1. Quit any open board there.
+2. Move `tsk.json` and `tsk.json.1` out of its [state directory](/docs/storage/#location), into a private directory outside any repository:
+
+   ```sh
+   mkdir -m 700 ~/tsk-before
+   mv ~/.tsk/tsk.json ~/.tsk/tsk.json.1 ~/tsk-before/
+   ```
+
+   These files are the complete backup: every task that is not in the [trash](/docs/storage/#deleted-tasks), with its notes, steps, and history.
+
+3. [Join](#pair-a-device).
+4. Read the old board, and add the tasks you still want:
+
+   ```sh
+   tsk list --all --state-dir ~/tsk-before
+   tsk list T12 T202 --json --state-dir ~/tsk-before
+   ```
+
+`--all` is a summary of the active tasks. `--done` and `--archived` show the others, and a task number shows one in full. If you save such output to a file, keep it in the private directory and delete it when you are done.
 
 ## Projects on several machines
 
@@ -137,7 +166,7 @@ tsk project link app      # this directory is the project app
 tsk project add Tools     # make a new project of it
 ```
 
-`add` refuses with `checkout-taken` when the directory has a project already, or is a clone of one. More: [`tsk project`](/docs/cli/#on-this-machine).
+`add` refuses with `checkout-taken` when the directory has a project already. On a device it also refuses a clone of a project the board has. More: [`tsk project`](/docs/cli/#on-this-machine).
 
 ## Work on a device
 
@@ -146,7 +175,7 @@ The commands and the board work as they do on Home. Every machine sees each chan
 | Command | Why |
 | --- | --- |
 | `tsk dispatch`, `tsk clean` | Home starts agents and cleans up after them |
-| `--again`, `--clean`, and `--merge` on `tsk status`, and `--send` on `tsk reply` | They reach an agent or a pull request |
+| `--again`, `--clean`, `--merge`, and `--send` on `tsk status`, and `--send` on `tsk reply` | They reach an agent or a pull request |
 | `tsk backup`, `tsk restore`, `tsk trash`, `tsk list --deleted` | They work on Home's own files |
 
 On the board:

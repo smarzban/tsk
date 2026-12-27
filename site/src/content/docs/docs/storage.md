@@ -67,8 +67,10 @@ Only your own user can read these files, and they are never in a backup. On Wind
 | `outbox-<device>.jsonl` | A device | Changes from before it was paired again. Never sent, and shown by [`tsk sync status`](/docs/cli/#sync). Safe to delete once you read them |
 | `owner-key.json` | Where you approve | Your key for [approvals](/docs/dispatch/#approve-a-launch). Anyone who has it can approve as you |
 | `runner.json`, `runner-trust.json` | A runner | Its own secret, the keys it trusts, and where its projects are |
-| `runner-approvals.jsonl`, `runner-dispatches.json` | A runner | The approvals it used up, and the agents it launched. Never delete them by hand |
+| `runner-approvals.jsonl` | A runner | Every approval it used up, with the text of the task or message you approved. Kept for good, also when the task is deleted and purged on Home. Never delete it by hand: it stops a used approval from working twice |
+| `runner-dispatches.json` | A runner | The agents it launched. Never delete it by hand |
 | `runner-door-<device>.json` | Home | The way to a runner while it is connected |
+| `mirror-revisions.json` | Home | For each device, the number of the last copy of the board made for it |
 
 ### A missing `tsk.json`
 
@@ -385,7 +387,7 @@ Once the store holds 10 tasks with no backup target set, the board shows `No bac
 | Values under `[agent.<name>.env]` | `"<not backed up>"` |
 | `url` of a backup target | Without its credentials |
 | `[runner]`, and `allowed_roots` in `[serve]` | As written |
-| An unknown key, or a value of the wrong type, in `[runner]` or `[serve]` | `"<not backed up>"` |
+| In `[runner]` or `[serve]`: an unknown key, or a value that is neither `true` or `false` nor a list of strings | `"<not backed up>"` |
 
 Everything else is pushed as you wrote it, the arguments of a profile's `command` included. Keep keys and tokens out of those: put them under `[agent.<name>.env]`. Fill in what was left out by hand after copying a table over.
 

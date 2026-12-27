@@ -528,10 +528,14 @@ fn a_conflict_is_settled_on_the_board() {
         ] {
             assert!(card.contains(told), "{told}: {card}");
         }
-        here.press(KeyCode::Esc);
-        here.shows("settles it");
-        assert_eq!(home.titles(), ["theirs"]);
-        open_card(&mut here);
+        for later in [KeyCode::Esc, KeyCode::Char('c')] {
+            here.press(later);
+            here.until("the card is closed and the change still waits", |screen| {
+                screen.contains("settles it") && !screen.contains("esc decide later")
+            });
+            assert_eq!(home.titles(), ["theirs"]);
+            open_card(&mut here);
+        }
         here.press(KeyCode::Char(key));
         until_settled(&laptop, &mut here);
         here.shows(title);

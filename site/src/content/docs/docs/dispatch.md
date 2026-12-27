@@ -188,13 +188,19 @@ Pair the machine first, as a `worker` or more. In these steps it is `devbox`.
    tsk runner trust <owner-key>
    ```
 
-5. On `devbox`, run this in each repository that agents may work in:
+5. Send `devbox` a task of each project that its agents may work in. A `worker` knows only the projects of its own tasks. Run `tsk list` on `devbox` once, so that the board knows its name, then on Home:
+
+   ```sh
+   tsk edit T12 --env devbox
+   ```
+
+6. On `devbox`, run this in the repository of each such project:
 
    ```sh
    tsk runner project app
    ```
 
-6. On `devbox`, turn the runner on in [`config.toml`](/docs/storage/#runner-settings), and add the agent's profile:
+7. On `devbox`, turn the runner on in [`config.toml`](/docs/storage/#runner-settings), and add the agent's profile:
 
    ```toml
    [runner]
@@ -207,7 +213,7 @@ Pair the machine first, as a `worker` or more. In these steps it is `devbox`.
    command = ["claude"]
    ```
 
-7. Start it in Herdr or Rex, and leave it running:
+8. Start it in Herdr or Rex, and leave it running:
 
    ```sh
    tsk runner start
@@ -224,18 +230,30 @@ An approval is your signature on one thing, for one machine, once. An agent cann
 | On Home | Start it on Home. That signs it. For a task that starts by itself later, run `tsk approve T12` |
 | On an `owner` device | Run `tsk approve T12` on that device, then start the task on Home |
 
-On the board, palette **approve launch** does the same as `tsk approve T12`. The task page's footer says `needs approval` or `approved` after the machine's name.
+The task page's footer says `needs approval` or `approved` after the machine's name. You can sign from the board or from the command line:
+
+| | Palette **approve launch** | `tsk approve T12` |
+| --- | --- | --- |
+| Signs | The selected task, as your board shows it | The task, as it is now |
+| Shows what you sign | No: read the task page first | On a device, all of it, with its digest |
+| Asks first | No | On a device: `Sign it? [y/N]`, or `--confirm <digest>` |
+| The task changed meanwhile | Shows the task as it is now, and signs nothing | Refuses with `task-changed` |
+| Pins the commit of the base | No | On Home, when the runner can tell it and the task waits on nothing |
+
+With a pinned commit, a base that moved on refuses the launch with `base-moved`. Approve it again.
 
 - An approval is for the task as it is. Changing what the agent goes by, such as the notes or the base, ends it. So does undoing that change.
 - A failed launch uses the approval up. The task then needs another one.
 - A ready task whose last [prerequisite](/docs/board/#after) is done starts only when it is approved. Otherwise it waits: `T205 left ready: it runs on devbox and needs your approval, tsk approve T205`. It starts as soon as you approve it.
 - `tsk approve T12 --withdraw` takes an approval back, and needs no key.
 
-On a device, `tsk approve` first shows all that you sign: the machine, the project, the agent, the base, and the full text the agent gets. Then it asks `Sign it? [y/N]`. Without a terminal, [confirm the digest](/docs/cli/#approve) of what you read.
+You sign the machine, the project, the agent's name, the base, and the task's title, notes, steps, artifacts, and prerequisites. Without a terminal, [confirm the digest](/docs/cli/#approve) of what you read.
+
+Your signature does not cover what that machine adds. The profile's command and prompt come from [its own `config.toml`](#after-the-launch), and the agent also reads the instructions in the repository there.
 
 ### The runner asks too
 
-Before each launch, message, cleanup, and merge, the runner shows the same text in its own terminal and waits for `y`. No answer counts as no.
+Before each launch, message, cleanup, and merge, the runner shows what you signed in its own terminal and waits for `y`. No answer counts as no.
 
 For a machine nobody sits at, set `confirm = false` under [`[runner]`](/docs/storage/#runner-settings). It then acts on your signature alone. Keep the question on where you sit. Whoever controls Home can hide that you withdrew an approval, and only this question stops that launch.
 
@@ -259,6 +277,7 @@ For a machine nobody sits at, set `confirm = false` under [`[runner]`](/docs/sto
 | Merge | `tsk approve T12 --merge --pr 42 --head <commit>` | `tsk clean T12 --merge` |
 | Clean up | `tsk approve T12 --clean` | `tsk clean T12` |
 
+- `tsk approve T12 --merge` signs a merge commit and does not read [`[merge]`](/docs/storage/#configuration) on Home. When that says `squash` or `rebase`, add the same `--method`. Otherwise `tsk clean T12 --merge` refuses with `merge-failed` and asks for your signature.
 - A merge and the cleanup after it take one approval each. When `--merge` stops after the merge, approve the cleanup and run `tsk clean T12`.
 - `--merge` needs `gh` logged in on that machine.
 - tsk launches no [reviewer](/docs/task-page/#launch-a-reviewer) for such a task. Start one by hand on that machine, in the task's worktree.

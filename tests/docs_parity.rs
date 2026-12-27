@@ -9,7 +9,9 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use tsk_tui::domain::{
     BlockDraft, Dispatch, DomainState, EnvId, HumanStatus, ProvenanceOrigin, TaskScope,
 };
-use tsk_tui::ui::board::{apply_intent, BoardInputMode, BoardModel, SyncTrouble};
+use tsk_tui::ui::board::{
+    apply_intent, BoardInputMode, BoardModel, CardChoice, SyncChoice, SyncTrouble,
+};
 use tsk_tui::ui::input::{map_key, BoardIntent};
 
 fn docs_dir() -> PathBuf {
@@ -161,7 +163,8 @@ fn joined_model() -> BoardModel {
 }
 
 /// One task, selected, whose agent is to launch on another machine without an approval so far.
-fn unapproved_model() -> BoardModel {
+/// With `marked` it is marked too.
+fn unapproved_model(marked: bool) -> BoardModel {
     let mut domain = DomainState::new();
     let env = EnvId::of_device(uuid::Uuid::from_u128(1));
     domain.register_environment(&env, "devbox").expect("join");
@@ -177,7 +180,13 @@ fn unapproved_model() -> BoardModel {
         )
         .expect("seed task");
     domain.set_task_env(id, Some(env)).expect("send it there");
-    let model = BoardModel::from_domain(&domain, Some(PathBuf::from("/w/app")));
+    let mut model = BoardModel::from_domain(&domain, Some(PathBuf::from("/w/app")));
+    if marked {
+        for intent in [BoardIntent::ToggleMarkMode, BoardIntent::MarkToggle] {
+            apply_intent(&mut domain, &mut model, intent, None).expect("mark");
+        }
+        assert_eq!(model.marked_count(), 1, "the task must be marked");
+    }
     assert!(model.selected_id().is_some(), "a task must be selected");
     model
 }
@@ -270,7 +279,8 @@ fn board_md_palette_table_matches_the_palette_catalog() {
     let with_block = labels(&blocked_model());
     let with_marks = labels(&marked_model());
     let on_joined_board = labels(&joined_model());
-    let with_unapproved = labels(&unapproved_model());
+    let with_unapproved = labels(&unapproved_model(false));
+    let with_unapproved_marked = labels(&unapproved_model(true));
     let with_conflict = labels(&conflict_model());
 
     model.begin_save_recovery("disk full");
@@ -319,7 +329,9 @@ fn board_md_palette_table_matches_the_palette_catalog() {
             "A task with an open block or review is selected or marked" => &with_block,
             "Two or more tasks are marked" => &with_marks,
             "A task is selected and other machines have joined" => &on_joined_board,
-            "The selected task needs your approval to launch" => &with_unapproved,
+            "The selected task needs your approval to launch, and no task is marked" => {
+                &with_unapproved
+            }
             "A change waits for you to settle it" => &with_conflict,
             "A save has failed" => &recovery,
             "A task-page step is selected" => &with_step,
@@ -355,10 +367,16 @@ fn board_md_palette_table_matches_the_palette_catalog() {
                 !with_selection.contains(label),
                 "{label:?} is documented for several machines but a board of one machine offers it"
             ),
-            "The selected task needs your approval to launch" => assert!(
+            "The selected task needs your approval to launch, and no task is marked" => {
+                assert!(
                 !on_joined_board.contains(label),
                 "{label:?} is documented for an unapproved launch but any task on a board with other machines offers it"
-            ),
+                );
+                assert!(
+                    !with_unapproved_marked.contains(label),
+                    "{label:?} is documented for no marked task but a marked one offers it"
+                );
+            }
             "A change waits for you to settle it" => assert!(
                 !always.contains(label),
                 "{label:?} is documented for a stopped change but a board without one offers it"
@@ -473,7 +491,7 @@ fn board_md_palette_table_matches_the_palette_catalog() {
                     "A task list has focus",
                     "A task is selected",
                     "A task is selected and other machines have joined",
-                    "The selected task needs your approval to launch",
+                    "The selected task needs your approval to launch, and no task is marked",
                     "A project tab or a Projects view row has focus"
                 ]
             ),
@@ -622,4 +640,170 @@ fn keys_md_step_editor_chords_match_the_edit_step_keymap() {
     assert_eq!(chord('x'), Some(BoardIntent::SoftDelete));
     assert_eq!(chord('a'), Some(BoardIntent::EditMoveLineStart));
     assert_eq!(chord('n'), None, "ctrl+n is not a step-editor chord");
+}
+
+/// The sync row of keys.md's card table names each key of the sync card with what it does, and the
+/// card has no other key.
+#[test]
+fn keys_md_sync_card_row_matches_the_card() {
+    let doc = read_doc("keys.md");
+    let rows = table_after(&doc, "### Decision cards");
+    let row = rows.iter().find(|row| row[0].starts_with("Sync:"));
+    let options = &row.expect("a row for the sync card")[1];
+    let press = |code| {
+        let key = KeyEvent::new(code, KeyModifiers::NONE);
+        map_key(BoardInputMode::SyncCard, key)
+    };
+    let mut documented = Vec::new();
+    for option in options.split(" · ") {
+        let (key, does) = option
+            .strip_prefix('`')
+            .and_then(|option| option.split_once("` "))
+            .unwrap_or_else(|| panic!("no key in {option:?}"));
+        let (choice, intent) = match does {
+            "keep mine or try again" => (SyncChoice::KeepMine, BoardIntent::SyncKeepMine),
+            "drop the change" => (SyncChoice::KeepHome, BoardIntent::SyncKeepHome),
+            "decide later" => (SyncChoice::Close, BoardIntent::CloseSyncCard),
+            other => panic!("keys.md gives the sync card an option {other:?} that is not known"),
+        };
+        assert_eq!(choice.key(), key, "the card shows another key for {does:?}");
+        assert_eq!(choice.intent(), intent, "the card does not {does:?}");
+        let letter = key.chars().next().expect("a letter");
+        assert_eq!(press(KeyCode::Char(letter)), Some(intent), "`{key}`");
+        documented.push(letter);
+    }
+    assert_eq!(documented, ['m', 'h', 'c'], "an option is not in keys.md");
+    let others = ('a'..='z').filter(|letter| !documented.contains(letter));
+    for letter in others {
+        assert_eq!(
+            press(KeyCode::Char(letter)),
+            None,
+            "`{letter}` is not in keys.md"
+        );
+    }
+    let rows = table_after(&doc, "| Sync:");
+    let cancel = rows.iter().find(|row| row[0].starts_with("Cancel"));
+    assert!(cancel.expect("a cancel row")[1].contains("`Esc`"));
+    assert_eq!(press(KeyCode::Esc), Some(BoardIntent::CloseSyncCard));
+}
+
+/// The part of `doc` under `heading`, up to the next heading of the same or a higher level.
+fn section<'a>(doc: &'a str, heading: &str) -> &'a str {
+    let start = doc
+        .find(&format!("\n{heading}\n"))
+        .unwrap_or_else(|| panic!("heading {heading:?} missing"));
+    let body = &doc[start + heading.len() + 2..];
+    let level = heading.bytes().take_while(|byte| *byte == b'#').count();
+    let end = (1..=level)
+        .filter_map(|level| body.find(&format!("\n{} ", "#".repeat(level))))
+        .min();
+    &body[..end.unwrap_or(body.len())]
+}
+
+/// Each `usage:` line that `tsk help <verb>` prints, with its wrapped parts joined.
+fn usage_of(verb: &str) -> Vec<String> {
+    let output = tsk_tui::cli::run_with(["tsk", "help", verb], std::io::empty(), true);
+    assert_eq!(output.code, 0, "{verb}: {}", output.stderr);
+    let mut usage: Vec<String> = Vec::new();
+    for line in output.stdout.lines().take_while(|line| !line.is_empty()) {
+        let line = line.trim_start_matches("usage:").trim();
+        match usage.last_mut() {
+            Some(last) if !line.starts_with("tsk ") => *last = format!("{last} {line}"),
+            _ => usage.push(line.to_string()),
+        }
+    }
+    usage
+}
+
+/// The commands for several machines take in cli.md exactly what `tsk help` says they take.
+#[test]
+fn cli_md_usage_of_the_machine_commands_matches_help() {
+    let doc = read_doc("cli.md");
+    for verb in ["serve", "join", "sync", "runner", "approve"] {
+        let section = section(&doc, &format!("## {verb}"));
+        let block = section.split("```text\n").nth(1).expect("a usage block");
+        let block = block.split("\n```").next().expect("its end");
+        let documented: Vec<&str> = block.lines().collect();
+        assert_eq!(documented, usage_of(verb), "tsk {verb}");
+        // And no flag is told of beside it that the usage does not have.
+        for flag in backticked(section).filter(|word| word.starts_with("--")) {
+            let flag = flag.split([' ', '=']).next().expect("a word");
+            let known = usage_of(verb).iter().any(|line| {
+                line.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
+                    .any(|word| word == flag)
+            });
+            assert!(known, "cli.md gives tsk {verb} a flag {flag}");
+        }
+    }
+}
+
+/// What stands between single backticks in `text`, outside its code blocks.
+fn backticked(text: &str) -> impl Iterator<Item = &str> {
+    let prose = text.split("```").step_by(2);
+    prose.flat_map(|part| part.split('`').skip(1).step_by(2))
+}
+
+/// The shipped Rust source: no test file, and of each other file what is before its tests.
+fn shipped_source() -> String {
+    fn read(dir: &Path, into: &mut String) {
+        let entries = std::fs::read_dir(dir).unwrap_or_else(|error| panic!("{dir:?}: {error}"));
+        for path in entries.map(|entry| entry.expect("entry").path()) {
+            let name = path.file_name().and_then(|name| name.to_str());
+            let name = name.expect("a name");
+            if path.is_dir() {
+                if name != "tests" {
+                    read(&path, into);
+                }
+            } else if name.ends_with(".rs") && !name.ends_with("tests.rs") {
+                let text = std::fs::read_to_string(&path).expect("read");
+                into.push_str(text.split("\nmod tests {").next().expect("a part"));
+            }
+        }
+    }
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut source = String::new();
+    read(&root.join("src"), &mut source);
+    for entry in std::fs::read_dir(root.join("crates")).expect("crates") {
+        read(&entry.expect("entry").path().join("src"), &mut source);
+    }
+    source
+}
+
+/// Scripts branch on refusal codes, so each one that cli.md lists for the commands about other
+/// machines is one that tsk has.
+#[test]
+fn cli_md_codes_about_other_machines_exist_in_the_source() {
+    let doc = read_doc("cli.md");
+    let source = shipped_source();
+    for (heading, at_least) in [
+        ("## approve", 10),
+        ("### On this machine", 5),
+        ("## serve", 11),
+        ("## join", 15),
+        ("## sync", 10),
+        ("## runner", 18),
+        ("### Codes about other machines", 15),
+        ("### Codes on a device", 15),
+    ] {
+        let mut codes = Vec::new();
+        let tables = section(&doc, heading).split("\n| Code |").skip(1);
+        for table in tables {
+            let rows = table.lines().skip(2).take_while(|row| row.starts_with('|'));
+            for row in rows {
+                let cell = row.trim_start_matches('|').split('|').next();
+                codes.extend(backticked(cell.expect("a cell")));
+            }
+        }
+        assert!(
+            codes.len() >= at_least,
+            "{heading}: only {} codes were found",
+            codes.len()
+        );
+        for code in codes {
+            assert!(
+                source.contains(&format!("\"{code}\"")),
+                "{heading} in cli.md has a code {code:?} that the source does not have"
+            );
+        }
+    }
 }

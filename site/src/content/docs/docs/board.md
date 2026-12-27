@@ -400,7 +400,7 @@ Press `:` on the board or a task page and type to find an action. Matching takes
 | Set open/ready/started/blocked/review, edit notes, move to project / desk, delete task | A task is selected |
 | Set assignee, set base, set after (wait for)… | A task is selected |
 | Set environment | A task is selected and other machines have joined |
-| Approve launch | The selected task needs your approval to launch |
+| Approve launch | The selected task needs your approval to launch, and no task is marked |
 | Settle sync conflict… | A change waits for you to settle it |
 | Set waiting on… | A task with an open block or review is selected or marked |
 | Dispatch again | A task with a dispatch record is selected |
@@ -415,7 +415,7 @@ A task list has focus unless the Projects view or a task page does:
 - **Set assignee**, **set environment**, **set waiting on…**, **set base**, and **set after** act on the marked set when there is one. **Set waiting on…** needs an open block or review on every targeted task.
 - **Set status: started** dispatches an assigned task and also moves `review` and `done` tasks to `started` (reopening `done` without launching).
 - **Set status: blocked** and **set status: review** always set that status rather than toggling back to `ready`.
-- **Approve launch** signs the launch of a task on [another machine](/docs/dispatch/#approve-a-launch).
+- **Approve launch** signs the launch of a task on [another machine](/docs/dispatch/#approve-a-launch) at once, without a question.
 - **Settle sync conflict…** opens the [sync card](/docs/keys/#decision-cards) on a [change Home did not take](/docs/environments/#settle-a-conflict).
 - **Dispatch again** clears the marks and [relaunches](/docs/dispatch/#relaunch) the cursor task. It is not offered for a task assigned to you or a person.
 

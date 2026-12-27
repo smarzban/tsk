@@ -336,6 +336,8 @@ A task waits while any `after` entry has `done: false`.
 | `past_blocks`, `past_reviews` | Closed blocks and rounds, oldest first. Each adds `closed_at` and `closed_by`. Absent when empty |
 | `activity` | Every event on the task, newest first, below |
 
+On a [paired device](/docs/environments/#work-on-a-device), part of `dispatch` stays on Home. `argv`, `session`, and `herdr_workspace_id` are empty, and `base_ref` and `base_remote` are left out. `worktree` is empty too, except on an `owner` device and on the machine the agent ran on.
+
 Times such as `at` are `[seconds, nanoseconds]` since the Unix epoch.
 
 **Block**
@@ -813,8 +815,9 @@ You were dispatched to T12 (Fix the parser) in worktree …
 Signs what an agent on another machine may do for a task, as the task is now. [Approve a launch](/docs/dispatch/#approve-a-launch) explains when you need it. An agent cannot approve anything.
 
 ```text
-tsk approve <task> [--again | --clean | --withdraw] [--confirm <digest>] [--state-dir <dir>]
+tsk approve <task> [--again | --clean] [--confirm <digest>] [--state-dir <dir>]
 tsk approve <task> --merge --pr <number> --head <commit> [--method merge|squash|rebase] [--confirm <digest>] [--state-dir <dir>]
+tsk approve <task> --withdraw [--state-dir <dir>]
 tsk approve --key [--state-dir <dir>]
 ```
 
@@ -823,7 +826,7 @@ tsk approve --key [--state-dir <dir>]
 | none | The first launch |
 | `--again` | Another launch of a task that was dispatched |
 | `--clean` | Removing its worktree there |
-| `--merge` | Merging pull request `--pr` at commit `--head`, all of its digits. `--method` is `merge` by default |
+| `--merge` | Merging pull request `--pr` at commit `--head`, all of its digits. `--method` is `merge` by default, whatever [`[merge]`](/docs/storage/#configuration) on Home says. Pass the method that is set there. With another one, and your key not on Home, `tsk clean --merge` refuses with `merge-failed` |
 
 | Flag | Meaning |
 | --- | --- |
@@ -970,7 +973,7 @@ Output is `linked project app (/home/sam/code/app)` or `added project Tools (/ho
 | Code | Cause |
 | --- | --- |
 | `invalid-path` | No directory is at that path |
-| `checkout-taken` | The directory has a project already. With `add`, also a clone of a project the board has |
+| `checkout-taken` | The directory has a project already. With `add` on a paired device, also a clone of a project the board has |
 | `unknown-project` | With `link`: no such project, or the name is ambiguous |
 | `title-taken`, `invalid-title` | With `add`: as for [title](#title) |
 
@@ -1157,7 +1160,8 @@ tsk runner status [--json] [--compact] [--state-dir <dir>]
 | `busy` | A runner runs here already |
 | `invalid-code`, `wrong-code`, `no-pairing` | As for [`tsk join`](#join) |
 | `other-code` | The code was for something else, and is used up now |
-| `unknown-project`, `needs-git-project` | No one project has that name, or the directory is in no Git repository |
+| `unknown-project` | No one project has that name. A `worker` knows only the projects of tasks [sent to it](/docs/environments/#choose-where-a-task-runs) |
+| `needs-git-project` | The directory is in no Git repository |
 | `home-unreachable`, `unreachable` | Home does not answer |
 | `revoked`, `board-restored`, `wrong-home`, `not-secure`, `protocol-mismatch`, `unsupported`, `not-let-in` | As for [`tsk join`](#join) |
 
@@ -1407,7 +1411,7 @@ These come from a dispatch, a start, or an edit of a task that runs [on another 
 
 | Code | Cause |
 | --- | --- |
-| `other-environment` | The task runs on a machine that has not joined, or that does not have this project |
+| `other-environment` | The task's machine is paired but may not run agents yet: `tsk serve pair --name <name> --runner` lets it. Or it has not joined, or was revoked |
 | `ambiguous-environment` | The project is on several other machines and nothing says which one runs the task. Choose with `tsk edit T12 --env <name>` |
 | `active-dispatch` | The task's dispatch is not cleaned up, so where it runs stays |
 | `unreachable` | No runner of that machine is connected, or it did not answer. After a launch it may still have started the agent: dispatch again, and tsk finds it |
