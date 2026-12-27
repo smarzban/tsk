@@ -74,6 +74,16 @@ impl RemoteExecutor {
             })
     }
 
+    /// The branch a dispatch of `project` there would start from, its remote fetched first.
+    pub fn resolve_base(
+        &self,
+        project: &Path,
+        explicit: Option<&str>,
+    ) -> Result<ResolvedBase, String> {
+        self.ask(wire::RESOLVE_BASE, named(project, explicit), NETWORK)
+            .map_err(|failure| failure.message())
+    }
+
     /// Whether `base` is a branch of `project` there, with the remote that it names fetched first.
     /// It holds up whoever types, so it gives up on a machine that takes long.
     pub fn knows_base(&self, project: &Path, base: &str) -> BaseWord {
@@ -196,15 +206,6 @@ impl EnvironmentExecutor for RemoteExecutor {
             .map_err(Self::dispatch_error)
     }
 
-    fn resolve_base(
-        &mut self,
-        project: &Path,
-        explicit: Option<&str>,
-    ) -> Result<ResolvedBase, String> {
-        self.ask(wire::RESOLVE_BASE, named(project, explicit), NETWORK)
-            .map_err(|failure| failure.message())
-    }
-
     fn find_agent(
         &mut self,
         record: &Dispatch,
@@ -239,11 +240,6 @@ impl EnvironmentExecutor for RemoteExecutor {
             LookupAnswer::Worktree(answer) => FoundLaunch::Worktree(launched(answer)),
             LookupAnswer::Nothing => FoundLaunch::Nothing,
         })
-    }
-
-    fn ack_launch(&mut self, query: &LaunchQuery) -> Result<(), DispatchError> {
-        self.ask(wire::ACK_LAUNCH, query.operation_id, QUERY)
-            .map_err(Self::dispatch_error)
     }
 
     fn undo_launch(&mut self, query: &LaunchQuery) -> Result<Option<LeftBehind>, DispatchError> {

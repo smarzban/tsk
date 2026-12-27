@@ -30,7 +30,6 @@ use uuid::Uuid;
 
 use crate::agents::MergeMethod;
 use crate::domain::{AgentHost, Dispatch};
-use crate::git_base::ResolvedBase;
 
 use super::{
     check::EligibleDispatch,
@@ -79,7 +78,7 @@ pub enum FoundLaunch {
     Launched(Box<Launched>),
     /// It stopped before its agent started, and its worktree is there. The request is over. The
     /// machine keeps its note of the worktree for the next launch, until the board says that it
-    /// has the worktree on record ([`EnvironmentExecutor::ack_launch`]) or takes it back.
+    /// has the worktree on record ([`LaunchClaim::clear`]) or takes it back.
     Worktree(Box<Launched>),
     /// It launched nothing and never will.
     Nothing,
@@ -118,13 +117,6 @@ pub trait EnvironmentExecutor {
     /// or a project it may not work in.
     fn ready(&mut self, project: &Path) -> Result<AgentHost, DispatchError>;
 
-    /// The branch a dispatch of `project` would start from, its remote fetched first.
-    fn resolve_base(
-        &mut self,
-        project: &Path,
-        explicit: Option<&str>,
-    ) -> Result<ResolvedBase, String>;
-
     /// The agent of the dispatch `record`, and what runs in its pane.
     fn find_agent(
         &mut self,
@@ -133,13 +125,11 @@ pub trait EnvironmentExecutor {
     ) -> Result<FoundAgent, RootPaneError>;
     fn deliver(&mut self, message: &AgentMessage) -> Delivery;
 
-    /// Launch the agent. It stays claimed where it runs until [`Self::ack_launch`] or
+    /// Launch the agent. It stays claimed where it runs until its record is saved, or
     /// [`Self::undo_launch`].
     fn launch(&mut self, launch: ClaimedLaunch<'_>) -> Result<Launched, DispatchError>;
     /// What became of a launch whose answer was lost. Fails while that is not certain.
     fn lookup_launch(&mut self, query: &LaunchQuery) -> Result<FoundLaunch, DispatchError>;
-    /// The launch's record is saved.
-    fn ack_launch(&mut self, query: &LaunchQuery) -> Result<(), DispatchError>;
     /// Take the launch back, and say what had to stay.
     fn undo_launch(&mut self, query: &LaunchQuery) -> Result<Option<LeftBehind>, DispatchError>;
 

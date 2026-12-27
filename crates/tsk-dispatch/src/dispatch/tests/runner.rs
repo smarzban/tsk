@@ -1169,7 +1169,7 @@ fn branches_and_bases_are_those_of_the_repository_there() {
     let rig = Rig::new("branches");
     git_ok(&rig.repo, &["branch", "release"]);
     let router = crate::dispatch::DispatchHost::router(&rig.board());
-    let (mut there, app) = (router.remote(&rig.env), Path::new(APP));
+    let (there, app) = (router.remote(&rig.env), Path::new(APP));
     let branches = there.branches(app).expect("branches");
     assert_eq!(branches.names, ["main", "release"]);
     assert_eq!(branches.default, None, "it has no origin");

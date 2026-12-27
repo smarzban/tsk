@@ -820,8 +820,8 @@ The mechanism is in the doc comments of `crates/tsk-dispatch/src/dispatch/exec/`
 - A released task for another machine launches only with an approval that holds under the lock of that
   save. Any other stays ready and says so (`ReleasedStart::NeedsApproval`), whoever finished the last
   prerequisite. It starts with the approval, not before (`paused_after`).
-- An agent gets the brief that was approved, out of the manifest, and is told which one it is. Never the
-  task as Home shows it.
+- An agent gets the brief that was approved, out of the manifest, at the end of its prompt (`approved_brief`), and is
+  told to go by that where the board says something else. Nothing else in the prompt is Home's word.
 - `OwnerApprovals` signs on the spot only for the owner in person on a machine with the key. A launch
   that nobody asks for right then, and any by an agent, needs the approval on the task.
 
@@ -863,7 +863,7 @@ The mechanism is in the doc comments of `crates/tsk-dispatch/src/dispatch/exec/`
   half a minute.
 - A relaunch in a pane that was there before cannot be taken back. Say that its agent may run, and
   keep its request open.
-- The other machine holds its claim until `ack_launch` or `undo_launch`. A lost ack is harmless:
+- The other machine holds its claim until `ack-launch` or `undo-launch`. A lost ack is harmless:
   its note names a dispatch the task has moved on from.
 - Never open a link on the event loop or under the store lock. The board's host has an
   `at_once` router there, and a `waiting` one in its workers.

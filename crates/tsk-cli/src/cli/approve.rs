@@ -9,7 +9,7 @@ use crate::cli::common;
 use crate::cli::context::InvocationContext;
 use crate::cli::parser::{parse_task_address, TaskAddress};
 use crate::cli::status::launch_released_after_done;
-use crate::dispatch::exec::{home_router, way_of, EnvironmentExecutor};
+use crate::dispatch::exec::{home_router, way_of};
 use crate::dispatch::{self, Released};
 use crate::domain::{ApprovedAction, Brief, DomainState, TargetEnv, Task, TaskScope, OWNER};
 use crate::signing::{OwnerKey, OwnerPublicKey};

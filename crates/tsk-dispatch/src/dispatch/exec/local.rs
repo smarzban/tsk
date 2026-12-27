@@ -4,7 +4,6 @@ use std::path::Path;
 
 use crate::agents::MergeMethod;
 use crate::domain::{AgentHost, Dispatch};
-use crate::git_base::ResolvedBase;
 
 use super::super::{
     claim::{leftover, LaunchClaim, LaunchNote, Leftover},
@@ -56,6 +55,15 @@ impl<'h, H: DispatchHost> LocalExecutor<'h, H> {
         self.host
             .end_operation(query.operation_id, launched)
             .map_err(DispatchError::Host)
+    }
+
+    /// The record of the launch is saved.
+    pub(super) fn ack_launch(&mut self, query: &LaunchQuery) -> Result<(), DispatchError> {
+        if let Journal::Interrupted(claim, note) = self.journal(query)? {
+            self.close_operation(query, Some(&note.record))?;
+            claim.clear();
+        }
+        Ok(())
     }
 
     /// [`EnvironmentExecutor::undo_launch`] for a launch whose claim this process holds. Its
@@ -145,14 +153,6 @@ impl<H: DispatchHost> EnvironmentExecutor for LocalExecutor<'_, H> {
         }
     }
 
-    fn resolve_base(
-        &mut self,
-        project: &Path,
-        explicit: Option<&str>,
-    ) -> Result<ResolvedBase, String> {
-        self.host.resolve_base_choice(project, explicit)
-    }
-
     fn find_agent(
         &mut self,
         record: &Dispatch,
@@ -210,14 +210,6 @@ impl<H: DispatchHost> EnvironmentExecutor for LocalExecutor<'_, H> {
                 FoundLaunch::Nothing
             }
         })
-    }
-
-    fn ack_launch(&mut self, query: &LaunchQuery) -> Result<(), DispatchError> {
-        if let Journal::Interrupted(claim, note) = self.journal(query)? {
-            self.close_operation(query, Some(&note.record))?;
-            claim.clear();
-        }
-        Ok(())
     }
 
     fn undo_launch(&mut self, query: &LaunchQuery) -> Result<Option<LeftBehind>, DispatchError> {

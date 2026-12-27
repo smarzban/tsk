@@ -36,8 +36,10 @@ impl Rig {
     fn with(role: &str) -> Self {
         let homes = Homes::new();
         let world = &homes.0;
-        let herdr = include_str!("support/herdr-machine.sh");
-        crate::stub::write_stub(&world.0.join("bin").join("herdr"), herdr, 0o755);
+        // A test may have it take its time.
+        let slow = "#!/bin/sh\nwhile [ -e \"$HOME/holds\" ]; do sleep 0.02; done\n";
+        let herdr = [slow, include_str!("support/herdr-machine.sh")].concat();
+        crate::stub::write_stub(&world.0.join("bin").join("herdr"), &herdr, 0o755);
         let agent = "echo \"$TSK_AGENT\" >>\"$HOME/starts\"\nfor last; do :; done\n\
                      printf '%s' \"$last\" >\"$HOME/prompt\"\n";
         std::fs::write(world.0.join("agent"), agent).expect("agent");
@@ -221,6 +223,42 @@ fn an_editor_moves_on_only_what_the_owner_approved_for_another_machine() {
     assert!(std::path::Path::new(&worktree).exists());
     world.ok(&["clean", "T3"]);
     assert!(!std::path::Path::new(&worktree).exists());
+}
+
+/// The process on Home that launches for an editor ends in the middle of it, as when that
+/// machine is turned off. One agent runs in the end, and only once somebody asks for it again.
+#[test]
+fn a_launch_that_home_did_not_see_the_end_of_is_picked_up_once() {
+    let rig = Rig::new();
+    rig.set_up();
+    let _runner = rig.start();
+    let world = &rig.homes.0;
+    world.ok(&["approve", "T2"]);
+    let holds = world.0.join("laptop/home/holds");
+    std::fs::write(&holds, "").expect("hold");
+    rig.laptop_ok(&["status", "T1", "done"]);
+    // It ended with the `ssh` of that command. Whatever is left of it ends here.
+    let server = std::fs::read_to_string(world.0.join("board-serves")).expect("a server");
+    let mut kill = std::process::Command::new("/bin/kill");
+    let _ = kill
+        .args(["-KILL", server.trim()])
+        .stderr(Stdio::null())
+        .status();
+    std::fs::remove_file(holds).expect("go on");
+    let record = || {
+        let board = world.load("board");
+        board.task_by_number(2).expect("task").dispatch.clone()
+    };
+    eventually("the laptop finishes the launch", || rig.starts() == 1);
+    assert_eq!((record(), rig.status(2)), (None, HumanStatus::Started));
+
+    // Refused for as long as the laptop is at it, and then it is the launch of before.
+    eventually("the launch is found", || {
+        world.tsk(&["dispatch", "T2"]).status.success()
+    });
+    let run = record().expect("on record");
+    assert!(std::path::Path::new(&run.worktree).exists());
+    assert_eq!((rig.starts(), rig.status(2)), (1, HumanStatus::Started));
 }
 
 /// The owner signs on a device of theirs. Home has no key, passes on what was signed, and launches it.
