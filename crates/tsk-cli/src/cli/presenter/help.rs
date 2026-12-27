@@ -134,8 +134,8 @@ pub(super) const DISPATCH_USAGE: &[&str] = &[
     "tsk dispatch <task> --show-prompt [--base <branch>] [--state-dir <dir>]",
 ];
 pub(super) const APPROVE_USAGE: &[&str] = &[
-    "tsk approve <task> [--again | --clean | --withdraw] [--state-dir <dir>]",
-    "tsk approve <task> --merge --pr <number> --head <commit> [--method merge|squash|rebase] [--state-dir <dir>]",
+    "tsk approve <task> [--again | --clean | --withdraw] [--yes] [--state-dir <dir>]",
+    "tsk approve <task> --merge --pr <number> --head <commit> [--method merge|squash|rebase] [--yes] [--state-dir <dir>]",
     "tsk approve --key [--state-dir <dir>]",
 ];
 pub(super) const CLEAN_USAGE: &[&str] =

@@ -7,6 +7,7 @@
 //! recorded, never started again.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use uuid::Uuid;
@@ -37,7 +38,36 @@ pub(in crate::dispatch) struct AskedLaunch {
     pub(in crate::dispatch) base_commit: Option<String>,
     /// Goes into the prompt as it is.
     pub(in crate::dispatch) brief: Brief,
+    pub(in crate::dispatch) starting: Starting,
 }
+
+/// Told right before the host is to run the launcher, with the record as far as it is known. Nothing
+/// is launched when it fails.
+#[derive(Clone)]
+pub(in crate::dispatch) struct Starting(pub(super) Arc<StartingNote>);
+
+type StartingNote = dyn Fn(&Dispatch) -> Result<(), String> + Send + Sync;
+
+impl Starting {
+    pub(in crate::dispatch) fn note(&self, record: &Dispatch) -> Result<(), String> {
+        (self.0)(record)
+    }
+}
+
+impl std::fmt::Debug for Starting {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("Starting")
+    }
+}
+
+/// It is part of how a launch is asked for, and says nothing about what is launched.
+impl PartialEq for Starting {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for Starting {}
 
 /// Tells the machine that launched an agent that its record is saved.
 #[derive(Clone)]

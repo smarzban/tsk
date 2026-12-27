@@ -122,6 +122,14 @@ pub fn board_idle_tick(
     Ok(poll)
 }
 
+/// `env` as a board of `store` runs in it: with a way to the runners that are connected to it.
+pub(in crate::app) fn board_session_env(
+    store: &dyn BoardBackend,
+    env: session::SessionEnv,
+) -> session::SessionEnv {
+    env.reaching_runners(store)
+}
+
 pub(in crate::app) fn run_board_loop(
     store: impl BoardBackend,
     domain: DomainState,
@@ -141,7 +149,7 @@ pub(in crate::app) fn run_board_loop(
     let mut terminal_session = TerminalSession::enter_live()?;
     let mut input = enable_terminal_input(keyboard_enhancement)?;
     let area = terminal_area(terminal_session.terminal_mut())?;
-    let env = session::SessionEnv::detect().reaching_runners(&store);
+    let env = board_session_env(&store, session::SessionEnv::detect());
     let mut session = session::BoardSession::new(store, domain, model, quick_capture, env, area);
     let mut events = session::TerminalEvents;
     while session.step(terminal_session.terminal_mut(), &mut input, &mut events)?

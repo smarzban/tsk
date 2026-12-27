@@ -25,7 +25,7 @@ use crate::dispatch::exec::{is_under, Confirm, ExecServer, RunnerLinks, ServedMa
 use crate::dispatch::{approved_brief, spawn_agent_naming, HostKind, SystemDispatchHost};
 use crate::domain::{AgentHost, ApprovedAction, DomainState, LaunchManifest, MergeWay, TaskScope};
 use crate::repository::repository_root;
-use crate::runner::{read_runner, while_running, write_runner, RunnerCredentials, Trust};
+use crate::runner::{read_runner, while_running, write_runner, Run, RunnerCredentials, Trust};
 use crate::signing::OwnerPublicKey;
 use crate::text::terminal_text;
 use crate::transport::{
@@ -509,9 +509,12 @@ fn run_once(
     say(&format!("connected to {} as {}", there.id, device.name));
     let ended = loop {
         if let Some(why) = link.ended_within(LOOK_EVERY) {
+            // At once: a question that is open is about this connection.
+            links.ended();
             break why;
         }
         if stop::asked() {
+            links.ended();
             link.peer().close();
             return Ok(());
         }
@@ -614,11 +617,29 @@ impl Person {
 
 fn confirm(person: &Arc<Person>) -> Confirm {
     let person = Arc::clone(person);
-    Box::new(move |manifest, until, live| person.agrees(&question(manifest), until, live))
+    Box::new(move |manifest, run, until, live| person.agrees(&question(manifest, run), until, live))
+}
+
+/// All that is approved, and the dispatch that it is done to as this machine has it on record. What
+/// the approval calls that is Home's word.
+fn question(manifest: &LaunchManifest, run: Option<&Run>) -> String {
+    let mut text = what_is_approved(manifest);
+    if let Some(run) = run {
+        let (number, agent, record) = (run.number, &run.profile_name, &run.record);
+        for line in [
+            format!("Here that is T{number}, launched with @{agent}"),
+            format!("Branch: {}", record.branch),
+            format!("Worktree: {}", record.worktree),
+        ] {
+            text.push('\n');
+            text.push_str(&terminal_text(&line));
+        }
+    }
+    text
 }
 
 /// All that is approved, as it is, so that whoever says yes has read it.
-fn question(manifest: &LaunchManifest) -> String {
+pub(super) fn what_is_approved(manifest: &LaunchManifest) -> String {
     let (number, agent) = (manifest.number, &manifest.profile_name);
     let mut lines = vec![match &manifest.action {
         ApprovedAction::Launch { base, .. } => {
@@ -640,6 +661,16 @@ fn question(manifest: &LaunchManifest) -> String {
         }
     }];
     lines.push(format!("Project: {}", manifest.project_id));
+    if manifest.action.brief().is_none() && !agent.is_empty() {
+        lines.push(format!("Agent: @{agent}"));
+    }
+    if let ApprovedAction::Launch { base_commit, .. } = &manifest.action {
+        let at = base_commit.as_deref();
+        lines.push(format!(
+            "Commit: {}",
+            at.unwrap_or("whatever that is at by then")
+        ));
+    }
     if let Some(brief) = manifest.action.brief() {
         // Word for word what the agent reads.
         lines.push(format!("\n{}\n", approved_brief(number, brief)));
@@ -740,27 +771,55 @@ mod tests {
             artifacts: Vec::new(),
             after: Vec::new(),
         };
-        let launch = question(&manifest(ApprovedAction::Launch {
-            base: None,
-            base_commit: None,
-            brief,
-        }));
+        let launch = question(
+            &manifest(ApprovedAction::Launch {
+                base: None,
+                base_commit: None,
+                brief,
+            }),
+            None,
+        );
         for part in ["@claude", "T12", "/w/app", "Say hello.\nThen wave."] {
             assert!(launch.contains(part), "{part}: {launch}");
         }
         assert!(!launch.contains('\u{1b}'), "{launch:?}");
         let dispatch = Uuid::nil();
         let head = "c".repeat(40);
-        let merge = question(&manifest(ApprovedAction::MergePr {
-            dispatch,
-            pr: 42,
-            head: head.clone(),
-            way: MergeWay::Merge,
-        }));
+        let merge = question(
+            &manifest(ApprovedAction::MergePr {
+                dispatch,
+                pr: 42,
+                head: head.clone(),
+                way: MergeWay::Merge,
+            }),
+            None,
+        );
         assert!(merge.contains("#42") && merge.contains(&head), "{merge}");
         let text = "Go on".to_string();
-        let deliver = question(&manifest(ApprovedAction::Deliver { dispatch, text }));
+        let deliver = question(&manifest(ApprovedAction::Deliver { dispatch, text }), None);
         assert!(deliver.contains("Go on"), "{deliver}");
+
+        // The dispatch as it is here, whatever the approval calls it.
+        let record = json!({
+            "argv": [], "worktree": "/src/app-t3", "branch": "tsk/t3-greet", "session": "w1",
+            "at": [1, 0], "host": "herdr", "cleaned": false,
+        });
+        let run = Run {
+            operation_id: dispatch,
+            task_id: Uuid::nil(),
+            number: 3,
+            title: "Greet".into(),
+            project_id: "/w/app".into(),
+            project: "/src/app".into(),
+            profile_name: "pi".into(),
+            record: serde_json::from_value(record).expect("record"),
+            launched: true,
+            acknowledged: true,
+        };
+        let clean = question(&manifest(ApprovedAction::Clean { dispatch }), Some(&run));
+        for part in ["T12", "@claude", "T3", "@pi", "/src/app-t3", "tsk/t3-greet"] {
+            assert!(clean.contains(part), "{part}: {clean}");
+        }
     }
 
     /// The very words, and all of them: what an artifact is called and what is done before too.
@@ -792,7 +851,7 @@ mod tests {
                 brief: brief.clone(),
             },
         ] {
-            let asked = question(&manifest(action));
+            let asked = question(&manifest(action), None);
             let words = approved_brief(12, &brief);
             assert!(asked.contains(words.trim()), "{asked}");
             for part in [
@@ -811,12 +870,15 @@ mod tests {
             (MergeWay::Squash, "squashed into one commit"),
             (MergeWay::Rebase, "rebased"),
         ] {
-            let merge = question(&manifest(ApprovedAction::MergePr {
-                dispatch: Uuid::nil(),
-                pr: 42,
-                head: "c".repeat(40),
-                way,
-            }));
+            let merge = question(
+                &manifest(ApprovedAction::MergePr {
+                    dispatch: Uuid::nil(),
+                    pr: 42,
+                    head: "c".repeat(40),
+                    way,
+                }),
+                None,
+            );
             assert!(merge.contains(says), "{merge}");
         }
     }

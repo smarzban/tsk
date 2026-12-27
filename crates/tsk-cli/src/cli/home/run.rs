@@ -134,9 +134,14 @@ fn on_home(
         let context = InvocationContext::at_home(&actor_from_env(), Rc::clone(&session));
         // The same path is another directory on the board's machine.
         let output = with_projects_elsewhere(true, || {
+            // It asks a person, and again when it is about another text by then.
+            let mut typed: Box<dyn Read + '_> = match verb {
+                "approve" => Box::new(&mut *stdin),
+                _ => Box::new(piped.as_slice()),
+            };
             run_in(
                 args.to_vec(),
-                &mut piped.as_slice(),
+                &mut typed,
                 stdin_is_tty,
                 terminal_width,
                 &context,

@@ -14,7 +14,7 @@ use uuid::Uuid;
 use super::kit::{git_ok, one_commit_repo};
 use crate::agents::AgentProfiles;
 use crate::devices::{write_home, HomeCredentials};
-use crate::dispatch::claim::{LaunchClaim, LaunchNote, LaunchStage};
+use crate::dispatch::claim::{LaunchClaim, LaunchNote, LaunchStage, REMEMBERED_NOTHING};
 use crate::dispatch::exec::{
     AgentMessage, Approved, Approver, BaseWord, Connector, EnvironmentExecutor, ExecServer,
     ExecutionRouter, FoundLaunch, LaunchQuery, LinkError, Linked, NotApproved, OwnerApprovals,
@@ -32,8 +32,8 @@ use crate::domain::{
     LaunchManifest, MergeWay, ProvenanceOrigin, SignedManifest, Task, TaskEdit, TaskScope,
 };
 use crate::runner::{
-    keep_run, known_use, read_runner, run_of, use_approval, write_runner, RunnerCredentials, Trust,
-    Use,
+    acknowledge_run, keep_run, known_use, read_runner, run_of, use_approval, write_runner, Run,
+    RunnerCredentials, Trust, Use,
 };
 use crate::signing::OwnerKey;
 use crate::store::TaskStore;
@@ -128,7 +128,7 @@ impl Connector for Machine {
                 state_dir: state.clone(),
                 link,
                 links: self.links.clone(),
-                confirm: Box::new(move |manifest, _, live| {
+                confirm: Box::new(move |manifest, _, _, live| {
                     let what = format!("{} T{}", manifest.action.name(), manifest.number);
                     asked.lock().expect("asked").push(what);
                     let happens = meanwhile.lock().expect("meanwhile").take();
@@ -180,7 +180,8 @@ impl Connector for Machine {
 /// A stand-in `gh` for one pull request. A test may script its nth look with `view-<n>`, which
 /// sets `number`, `head` or `state`, fails, or moves the branch. A merge waits while there is a
 /// `gate`.
-const GH: &str = r#"case "$1 $2" in
+const GH: &str = r#"set -e
+case "$1 $2" in
 'pr view')
   n=$(($(cat "$d/views" 2>/dev/null || echo 0) + 1))
   echo "$n" >"$d/views"
@@ -218,7 +219,7 @@ impl Drop for Rig {
 }
 
 /// What there is to see of what an agent, a person or GitHub got from the runner.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct Done {
     starts: usize,
     prompts: usize,
@@ -364,7 +365,8 @@ impl Rig {
 
     /// Keep the owner's word for `action` on the task, as `tsk approve` does.
     fn approve(&self, action: ApprovedAction) -> LaunchManifest {
-        let manifest = self.manifest(action);
+        let manifest = self.state().manifest_to_keep(self.task, action);
+        let manifest = manifest.expect("manifest");
         let signed = Some(self.key.sign(&manifest));
         self.change(|state| {
             state.set_approval(self.task, signed).expect("approve");
@@ -423,8 +425,8 @@ impl Rig {
         let profiles = AgentProfiles::load(self.store.path()).expect("profiles");
         let kind = HostKind::Standalone;
         let launched = run_with_host(&mut state, self.task, &profiles, again, kind, host)?;
+        // That it is on record was said by then. Said twice, the second would still be on its way.
         self.store.save(&state).expect("save");
-        launched.claim.recorded();
         eventually("the runner hears that it is on record", || {
             self.noted().is_none()
         });
@@ -1139,7 +1141,7 @@ fn a_launch_that_the_owner_did_not_ask_for_needs_an_approval_on_the_task() {
     assert!(text.contains("tsk approve T1"), "{text}");
     let approve = |state: &mut DomainState| {
         let manifest = state
-            .manifest_for(rig.task, rig.launch())
+            .manifest_to_keep(rig.task, rig.launch())
             .expect("manifest");
         let signed = Some(rig.key.sign(&manifest));
         state.set_approval(rig.task, signed).expect("approve");
@@ -1451,6 +1453,11 @@ impl Rig {
         }
     }
 
+    /// Whether the branch of `record` went on since it was made.
+    fn moved(&self, record: &Dispatch) -> bool {
+        Some(git_ok(&self.repo, &["rev-parse", &record.branch])) != record.base_commit
+    }
+
     fn script_gh(&self, look: usize, does: &str) {
         std::fs::write(self.root.join(format!("view-{look}")), does).expect("script");
     }
@@ -1474,7 +1481,10 @@ fn a_merge_is_of_the_signed_commit_or_not_at_all() {
         // What it says was true, and is not any more by the time it is read.
         ("the branch moves on right after", MOVES),
     ];
-    const MOVES: &str = "new=$(git -C \"$d/repo\" commit-tree -p \"$3\" -m more \"$3^{tree}\")\n\
+    // Whoever runs this may have no name in git, and what fails here must not go by unnoticed.
+    const MOVES: &str = "set -e\n\
+                         new=$(git -C \"$d/repo\" -c user.name=Test -c user.email=test@example.com \\\n\
+                         commit-tree -p \"$3\" -m more \"$3^{tree}\")\n\
                          git -C \"$d/repo\" update-ref \"refs/heads/$3\" \"$new\"";
     for (what, does) in looks {
         let rig = Rig::new("merge-looks");
@@ -1489,6 +1499,7 @@ fn a_merge_is_of_the_signed_commit_or_not_at_all() {
         let again = rig.ask("merge-pr", request);
         assert_eq!(code(&again), Some("approval-used"), "{what}: {again:?}");
         assert!(rig.is_used(&manifest) && !rig.root.join("merging").exists());
+        assert_eq!(rig.moved(&record), does == MOVES, "{what}");
     }
 
     // The board looks first, and signs for what it found. The branch goes on before the runner
@@ -1501,6 +1512,7 @@ fn a_merge_is_of_the_signed_commit_or_not_at_all() {
     let merged = router.remote(&rig.env).merge_pr(&rig.row(&record), squash);
     assert!(merged.is_err(), "{merged:?}");
     assert!(!rig.root.join("merging").exists());
+    assert!(rig.moved(&record), "the branch went on");
 }
 
 /// The answer to the first is on its way when it comes again, over another connection.
@@ -1784,8 +1796,8 @@ fn a_launch_that_started_its_agent_is_not_taken_back() {
     let found = rig.ask_next("lookup-launch", operation.clone());
     assert_eq!(found["launched"]["record"]["session"], "w1", "{found}");
     rig.ask_next("ack-launch", operation.clone());
-    let after = rig.ask("undo-launch", operation);
-    assert!(after.is_err(), "it is on record: {after:?}");
+    let after = rig.ask("undo-launch", operation).expect("an answer");
+    assert_eq!(after["worktree"], true, "it is on record: {after}");
     assert_eq!(rig.done(), before);
     assert!(agent(&rig));
 }
@@ -1796,8 +1808,19 @@ fn a_launch_that_started_its_agent_is_not_taken_back() {
 fn an_agent_that_could_not_be_noted_is_never_told_as_not_launched() {
     let rig = Rig::new("not-noted");
     let runs = rig.runner().join("runner-dispatches.json");
+    // It cannot be noted that it starts, so it does not.
     std::fs::create_dir(&runs).expect("in the way");
     let mut board = rig.board();
+    let answer = rig.dispatch(&mut board, false);
+    assert_eq!(refusal(answer), "host-failed");
+    let nothing = rig.done();
+    assert_eq!((nothing.starts, nothing.worktrees), (0, 0));
+    std::fs::remove_dir(&runs).expect("out of the way");
+
+    // It cannot be noted that it started.
+    let script = std::fs::read_to_string(rig.root.join("agent")).expect("agent");
+    let in_the_way = format!("rm '{0}'\nmkdir '{0}'\n{script}", runs.display());
+    std::fs::write(rig.root.join("agent"), in_the_way).expect("agent");
     let answer = rig.dispatch(&mut board, false);
     assert_eq!(refusal(answer), "unreachable");
     assert_eq!((rig.task().dispatch, rig.done().starts), (None, 1));
@@ -1928,7 +1951,9 @@ fn a_home_without_the_key_asks_only_for_what_was_approved() {
     let squash = crate::agents::MergeMethod::Squash;
     // As Home has it on the task, whoever put it there.
     let approve = |action: ApprovedAction| {
-        let mut manifest = rig.manifest(ApprovedAction::Clean { dispatch });
+        let clean = ApprovedAction::Clean { dispatch };
+        let manifest = rig.state().manifest_to_keep(rig.task, clean);
+        let mut manifest = manifest.expect("manifest");
         manifest.action = action;
         let signed = Some(rig.key.sign(&manifest));
         rig.change(|state| {
@@ -2039,4 +2064,415 @@ fn a_launch_that_the_board_could_not_save_is_found_by_the_next() {
         .is_some_and(|it| it.contains("had started the agent")));
     assert_eq!(rig.done().starts, 1);
     assert_eq!(rig.task().dispatch, Some(record));
+}
+
+impl Rig {
+    /// Ask over `linked`.
+    fn ask_over(&self, linked: &Linked, method: &str, ask: &Value) -> Result<Value, CallError> {
+        let params = json!({"link": linked.link, "ask": ask});
+        linked.connection.call(method, params, WAIT)
+    }
+
+    fn run(&self, manifest: &LaunchManifest) -> Option<Run> {
+        run_of(&self.runner(), manifest.operation_id).expect("read")
+    }
+
+    fn approvals(&self) -> u64 {
+        let file = self.runner().join("runner-approvals.jsonl");
+        std::fs::metadata(file).map_or(0, |file| file.len())
+    }
+
+    /// The requests that the runner remembers as over.
+    fn over(&self) -> PathBuf {
+        self.runner().join("launching/over")
+    }
+}
+
+/// Home has gone, and the runner has no other connection yet. Nothing that still comes over this one
+/// is begun, nor is a word taken that wants no answer.
+#[test]
+fn nothing_is_taken_over_a_connection_that_ended() {
+    let rig = Rig::new("ended");
+    let (manifest, request) = rig.signed(rig.launch());
+    let linked = rig.connect();
+    rig.ask_over(&linked, "launch", &request).expect("launched");
+    rig.machine.links.ended();
+    let ready = json!({"project": APP, "base": null});
+    for (method, ask) in [
+        ("launch-ready", ready),
+        ("undo-launch", json!(manifest.operation_id)),
+        ("launch", request),
+    ] {
+        let answer = rig.ask_over(&linked, method, &ask);
+        assert_eq!(code(&answer), Some("stale-link"), "{method}: {answer:?}");
+    }
+    let arrived = rig.machine.arrived.load(Ordering::SeqCst);
+    let operation = json!(manifest.operation_id);
+    let ack = json!({"link": linked.link, "ask": operation});
+    linked
+        .connection
+        .peer()
+        .notify("ack-launch", ack)
+        .expect("sent");
+    // The next request is looked at after it.
+    let _ = rig.ask_over(&linked, "launch-ready", &json!({}));
+    assert_eq!(rig.machine.arrived.load(Ordering::SeqCst), arrived + 1);
+    assert!(!rig.run(&manifest).expect("kept").acknowledged);
+    assert_eq!(rig.noted(), Some(manifest.operation_id));
+}
+
+/// It waits for the question before it, which is about something else. By the time that one is
+/// answered its own connection is gone.
+#[test]
+fn a_request_that_waited_for_another_question_is_not_for_a_later_connection() {
+    let rig = Rig::new("behind");
+    let record = rig.dispatched();
+    rig.settings("enabled = true", &rig.root);
+    let [.., (_, merge), (_, clean)] = rig.actions(&record);
+    let ((_, merge), (cut_off, clean)) = (rig.signed(merge), rig.signed(clean));
+    // It came before, and what came of it is not known. So nobody is asked about it again.
+    use_approval(&rig.runner(), &cut_off).expect("use");
+    let second = Arc::new(rig.connect());
+    let (answered, answer) = std::sync::mpsc::channel();
+    let (machine, request) = (rig.machine.clone(), clean.clone());
+    rig.meanwhile(move |_| {
+        let arrived = machine.arrived.load(Ordering::SeqCst);
+        std::thread::spawn(move || {
+            let params = json!({"link": second.link, "ask": request});
+            let _ = answered.send(second.connection.call("clean", params, WAIT));
+        });
+        eventually("it came", || {
+            machine.arrived.load(Ordering::SeqCst) == arrived + 1
+        });
+        // Long enough for it to wait for this question.
+        std::thread::sleep(Duration::from_millis(200));
+        machine.links.ended();
+    });
+    let first = rig.ask("merge-pr", merge);
+    assert_eq!(code(&first), Some("stale-link"), "{first:?}");
+    let second = answer.recv_timeout(WAIT).expect("an answer");
+    assert_eq!(code(&second), Some("stale-link"), "{second:?}");
+    let done = rig.done();
+    assert_eq!((done.worktrees, done.merged), (1, false));
+    // The same over the connection that there is now, which goes on with it.
+    let again = rig.ask("clean", clean).expect("an answer");
+    assert!(again.get("Ok").is_some(), "{again}");
+    assert_eq!(rig.done().worktrees, 0);
+}
+
+/// The connection ends while the approval is written down. It is used up then, and that is all.
+#[test]
+fn a_connection_that_ends_as_the_approval_is_used_up_does_nothing() {
+    let fresh = Rig::new("last-look-launch");
+    let rig = Rig::new("last-look");
+    let record = rig.dispatched();
+    let [_, _, _, merge, clean] = rig.actions(&record);
+    let cases = [
+        (&fresh, ("launch", fresh.launch())),
+        (&rig, merge),
+        (&rig, clean),
+    ];
+    for (rig, (method, action)) in cases {
+        rig.settings("enabled = true", &rig.root);
+        let (manifest, request) = rig.signed(action);
+        let before = rig.done();
+        // A machine that is busy may take longer to get to where it writes that down.
+        let mut answer = Ok(Value::Null);
+        for wait in [300, 1_000, 5_000] {
+            let (dir, links) = (rig.runner(), rig.machine.links.clone());
+            rig.meanwhile(move |_| {
+                let (holds, held) = std::sync::mpsc::channel();
+                std::thread::spawn(move || {
+                    // Nothing is written down there before this is done.
+                    let ends = |_: &mut Trust| {
+                        holds.send(()).expect("test");
+                        std::thread::sleep(Duration::from_millis(wait));
+                        links.ended();
+                    };
+                    Trust::change(&dir, ends).expect("trust");
+                });
+                held.recv_timeout(WAIT).expect("held");
+            });
+            answer = rig.ask(method, request.clone());
+            if rig.is_used(&manifest) {
+                break;
+            }
+            assert_eq!(code(&answer), Some("stale-link"), "{answer:?}");
+        }
+        assert_eq!(code(&answer), Some("spent:stale-link"), "{answer:?}");
+        assert!(rig.is_used(&manifest), "{method}");
+        let again = rig.ask(method, request);
+        assert_eq!(code(&again), Some("approval-used"), "{method}: {again:?}");
+        assert_eq!(rig.done(), before, "{method}");
+    }
+}
+
+/// The word that it is on record never came, and the agent has ended since: its workspace is closed,
+/// and nothing there tells of it any more. What it left in its worktree is not in git.
+#[test]
+fn a_worktree_that_an_agent_worked_in_is_not_taken_back_once_it_is_gone() {
+    let rig = Rig::new("ended-agent");
+    std::fs::write(rig.repo.join(".git/info/exclude"), "secrets\n").expect("exclude");
+    let (manifest, request) = rig.signed(rig.launch());
+    let launched = rig.ask("launch", request).expect("launched");
+    let worktree = launched["record"]["worktree"].as_str().expect("path");
+    let kept = Path::new(worktree).join("secrets");
+    std::fs::write(&kept, "all of an agent's work").expect("work");
+    std::fs::remove_dir_all(rig.root.join("home/herdr/w1")).expect("closed");
+    // A minute ago.
+    let note = rig.runner().join(format!("launching/{}.jsonl", rig.task));
+    let operation = json!(manifest.operation_id);
+    rig.ask_next("undo-launch", operation.clone());
+    let lines = std::fs::read_to_string(&note).expect("note");
+    let aged = lines.lines().filter(|line| !line.is_empty()).map(|line| {
+        let mut line: Value = serde_json::from_str(line).expect("json");
+        let at = &mut line["record"]["at"][0];
+        *at = json!(at.as_u64().expect("a time") - 60);
+        format!("{line}\n")
+    });
+    let aged: String = aged.collect();
+    std::fs::write(&note, aged).expect("note");
+
+    let run = || {
+        let run = rig.run(&manifest).expect("kept");
+        (run.launched, run.record.worktree)
+    };
+    let before = rig.done();
+    assert_eq!(run(), (true, worktree.to_string()));
+    for look in ["undo-launch", "lookup-launch", "undo-launch"] {
+        let answer = rig.ask_next(look, operation.clone());
+        if look == "undo-launch" {
+            assert_eq!(answer["worktree"], true, "{answer}");
+        }
+        assert!(kept.exists(), "{look}");
+        assert_eq!(run(), (true, worktree.to_string()), "{look}");
+        assert_eq!(rig.done(), before, "{look}");
+    }
+    // The owner's word is another thing.
+    let clean = LaunchManifest {
+        approval_id: Uuid::new_v4(),
+        operation_id: Uuid::new_v4(),
+        action: ApprovedAction::Clean {
+            dispatch: manifest.operation_id,
+        },
+        ..manifest
+    };
+    let clean = rig.request(&rig.key.sign(&clean));
+    let cleaned = rig.ask("clean", clean).expect("an answer");
+    assert!(cleaned.get("Ok").is_some(), "{cleaned}");
+    assert!(!kept.exists());
+}
+
+/// What it knows of a request is forgotten after a month. That the dispatch is on the board is not.
+#[test]
+fn a_dispatch_on_the_board_is_not_taken_back_once_its_request_is_forgotten() {
+    let rig = Rig::new("forgotten");
+    let record = rig.dispatched();
+    let operation = record.operation_id.expect("id");
+    std::fs::remove_dir_all(rig.over()).expect("forgotten");
+    let run = || run_of(&rig.runner(), operation).expect("read");
+    let (kept, before) = (run().expect("kept"), rig.done());
+    assert!(kept.launched && kept.acknowledged);
+    let found = rig.ask_next("lookup-launch", json!(operation));
+    let at = &found["launched"]["record"]["worktree"];
+    assert_eq!(at, &json!(record.worktree), "{found}");
+    let left = rig.ask_next("undo-launch", json!(operation));
+    assert_eq!(left["worktree"], true, "{left}");
+    assert_eq!((run(), rig.done()), (Some(kept), before));
+    let mut state = rig.state();
+    let kind = HostKind::Standalone;
+    clean_with_host(&mut state, rig.task, kind, &mut rig.board()).expect("clean");
+    assert!(!Path::new(&record.worktree).exists());
+}
+
+/// Cut off before its launcher ran: whoever asked for it may have it taken back, also after a look.
+#[test]
+fn a_worktree_that_no_agent_ran_in_is_taken_back_after_a_look() {
+    let rig = Rig::new("never-ran");
+    let (manifest, worktree) = rig.cut_off(LaunchStage::Creating, None);
+    let operation = json!(manifest.operation_id);
+    let found = rig.ask_next("lookup-launch", operation.clone());
+    assert!(found.get("worktree").is_some(), "{found}");
+    assert!(!rig.run(&manifest).expect("kept").launched);
+    assert_eq!(rig.ask_next("undo-launch", operation), Value::Null);
+    assert!(!worktree.exists());
+    assert_eq!(rig.run(&manifest), None);
+}
+
+/// A person reads the number and the agent. Both have to be those of the dispatch.
+#[test]
+fn an_approval_that_calls_a_dispatch_something_else_does_nothing() {
+    let rig = Rig::new("misnamed");
+    let record = rig.dispatched();
+    let before = rig.done();
+    for (method, action) in rig.actions(&record).into_iter().skip(1) {
+        let is_relaunch = action.brief().is_some();
+        let manifest = rig.manifest(action);
+        let mut wrong = vec![LaunchManifest {
+            number: 99,
+            ..manifest.clone()
+        }];
+        // Another agent may take it up again.
+        if !is_relaunch {
+            wrong.push(LaunchManifest {
+                profile_name: "reviewer".into(),
+                ..manifest
+            });
+        }
+        for wrong in wrong {
+            let answer = rig.ask(method, rig.request(&rig.key.sign(&wrong)));
+            assert_eq!(code(&answer), Some("not-approved"), "{method}: {answer:?}");
+            assert!(!rig.is_used(&wrong), "{method}");
+        }
+    }
+    assert_eq!(rig.done(), before);
+
+    // The task is the owner's by now. Its dispatch is still the agent's, and is cleaned as that.
+    rig.change(|state| {
+        state.assign(rig.task, None).expect("assign");
+    });
+    let mut state = rig.state();
+    let kind = HostKind::Standalone;
+    clean_with_host(&mut state, rig.task, kind, &mut rig.board()).expect("clean");
+    assert!(!Path::new(&record.worktree).exists());
+}
+
+/// Two approvals for one task are out there. Once the later one was used the other is over.
+#[test]
+fn an_approval_that_was_replaced_is_out_of_date_once_the_later_one_ran() {
+    for withdrawn in [false, true] {
+        let rig = Rig::new("replaced");
+        let earlier = rig.approve(rig.launch());
+        if withdrawn {
+            rig.change(|state| {
+                state.set_approval(rig.task, None).expect("withdraw");
+            });
+        }
+        let later = rig.approve(rig.launch());
+        assert_eq!(rig.state().approval_of(rig.task), Some(later.clone()));
+        rig.ask("launch", rig.request(&rig.key.sign(&later)))
+            .expect("launched");
+        rig.ask_next("ack-launch", json!(later.operation_id));
+        // By a Home that says nothing of the later one.
+        let request = json!({
+            "approval": rig.key.sign(&earlier),
+            "execution_generation": earlier.execution_generation,
+        });
+        let answer = rig.ask("launch", request);
+        assert_eq!(code(&answer), Some("approval-stale"), "{answer:?}");
+        assert_eq!(rig.done().starts, 1);
+    }
+}
+
+/// The word that a launch is on record wants no answer, and so may come after what is asked next.
+#[test]
+fn a_dispatch_that_is_acknowledged_meanwhile_is_still_the_same() {
+    let rig = Rig::new("late-ack");
+    let (manifest, request) = rig.signed(rig.launch());
+    let launched = rig.ask("launch", request).expect("launched");
+    let operation = manifest.operation_id;
+    rig.settings("enabled = true", &rig.root);
+    let dir = rig.runner();
+    rig.meanwhile(move |_| acknowledge_run(&dir, operation).expect("note"));
+    let clean = LaunchManifest {
+        approval_id: Uuid::new_v4(),
+        operation_id: Uuid::new_v4(),
+        action: ApprovedAction::Clean {
+            dispatch: operation,
+        },
+        ..manifest.clone()
+    };
+    let cleaned = rig.ask("clean", rig.request(&rig.key.sign(&clean)));
+    let cleaned = cleaned.expect("an answer");
+    assert!(cleaned.get("Ok").is_some(), "{cleaned}");
+    let worktree = launched["record"]["worktree"].as_str().expect("path");
+    assert!(!Path::new(worktree).exists());
+    let run = rig.run(&manifest).expect("kept");
+    assert!(run.acknowledged && run.record.cleaned);
+}
+
+/// Whoever is at the other end may ask as often as they like, and by any number.
+#[test]
+fn asking_after_requests_fills_no_disk() {
+    let rig = Rig::new("bounded");
+    let manifest = rig.manifest(rig.launch());
+    use_approval(&rig.runner(), &manifest).expect("use");
+    let linked = rig.connect();
+    let ask = |method: &str, operation: Uuid| {
+        let answer = rig.ask_over(&linked, method, &json!(operation));
+        answer.unwrap_or_else(|error| panic!("{method}: {error}"))
+    };
+    ask("lookup-launch", manifest.operation_id);
+    let size = rig.approvals();
+    for _ in 0..50 {
+        for method in ["lookup-launch", "undo-launch"] {
+            ask(method, manifest.operation_id);
+        }
+    }
+    assert_eq!(rig.approvals(), size);
+
+    // One that is on the board is no part of what is let go.
+    std::fs::write(rig.over().join("kept.json"), "{\"kept\": true}").expect("file");
+    for method in ["lookup-launch", "undo-launch"] {
+        for _ in 0..REMEMBERED_NOTHING / 2 + 25 {
+            ask(method, Uuid::new_v4());
+        }
+    }
+    let over = std::fs::read_dir(rig.over()).expect("directory").count();
+    assert_eq!(over, REMEMBERED_NOTHING + 1);
+    assert!(rig.over().join("kept.json").exists());
+    assert_eq!(rig.approvals(), size);
+    // The last one is remembered.
+    let (late, request) = rig.signed(rig.launch());
+    ask("lookup-launch", late.operation_id);
+    let refused = rig.ask_over(&linked, "launch", &request);
+    assert!(refused.is_err(), "{refused:?}");
+    assert_eq!(rig.done().starts, 0);
+}
+
+/// The runner used it up and then failed, for whatever reason. Nobody has to try it once more to
+/// learn that the owner has to approve another.
+#[test]
+fn an_approval_that_failed_after_it_was_used_leaves_the_task() {
+    let rig = Rig::new("failed-after");
+    rig.approve(rig.launch());
+    let script = std::fs::read_to_string(rig.root.join("herdr")).expect("herdr");
+    let broken = script.replacen(
+        "\"worktree create\" |",
+        "\"worktree create\") gone broken ;;\n",
+        1,
+    );
+    assert_ne!(broken, script);
+    crate::test_stub::write_stub(&rig.root.join("herdr"), broken, 0o755);
+    let failed = rig.dispatch(&mut rig.board_of(false), false);
+    assert_eq!(refusal(failed), "host-failed", "it says why, as before");
+    assert_eq!(rig.task().approval, None);
+    assert_eq!(rig.state().launch_approved(rig.task), Some(false));
+
+    crate::test_stub::write_stub(&rig.root.join("herdr"), script, 0o755);
+    rig.change(|state| {
+        state.set_base(rig.task, Some("gone".into())).expect("base");
+    });
+    rig.approve(ApprovedAction::Launch {
+        base: Some("gone".into()),
+        base_commit: None,
+        brief: Brief::of(&rig.task()),
+    });
+    let failed = rig.dispatch(&mut rig.board_of(false), false);
+    assert_eq!(refusal(failed), "unknown-base");
+    assert_eq!((rig.task().approval, rig.done().starts), (None, 0));
+
+    rig.change(|state| {
+        state.set_base(rig.task, Some("main".into())).expect("base");
+    });
+    let record = rig.dispatched();
+    let [.., (_, merge), _] = rig.actions(&record);
+    rig.approve(merge);
+    // The board's look is fine, and the runner's own is not.
+    rig.script_gh(2, "exit 1");
+    let router = crate::dispatch::DispatchHost::router(&rig.board_of(false));
+    let squash = crate::agents::MergeMethod::Squash;
+    let merged = router.remote(&rig.env).merge_pr(&rig.row(&record), squash);
+    assert!(merged.is_err(), "{merged:?}");
+    assert_eq!(rig.task().approval, None);
 }

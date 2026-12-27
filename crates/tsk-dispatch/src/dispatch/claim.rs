@@ -43,6 +43,10 @@ const OVER_DIR: &str = "over";
 /// connection that ended long ago.
 const REMEMBERED: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
+/// How many requests that launched nothing are remembered. Whoever is at the other end may name any
+/// number of them, and an approval that was used is over by the list of those as well.
+pub(super) const REMEMBERED_NOTHING: usize = 256;
+
 /// How long after its note the commands of an interrupted launch may go on unseen. They run in
 /// their own process group, so what stopped tsk did not stop them. Twice the time tsk itself
 /// gives a host to answer.
@@ -339,17 +343,29 @@ pub(super) fn end_operation(
         file.sync_all()?;
         drop(file);
         std::fs::rename(&part, &path)?;
+        let mut nothing = Vec::new();
         for entry in std::fs::read_dir(directory)?.flatten() {
-            let age = entry.metadata().and_then(|file| file.modified());
-            let age = age.ok().and_then(|at| at.elapsed().ok());
-            if age.is_some_and(|age| age > REMEMBERED) {
+            let Ok(file) = entry.metadata() else { continue };
+            let Ok(at) = file.modified() else { continue };
+            if at.elapsed().is_ok_and(|age| age > REMEMBERED) {
                 let _ = std::fs::remove_file(entry.path());
+            } else if file.len() == NOTHING.len() as u64 && entry.path() != path {
+                nothing.push((at, entry.path()));
             }
+        }
+        // This one is remembered in any case.
+        let too_many = (nothing.len() + 1).saturating_sub(REMEMBERED_NOTHING);
+        nothing.sort();
+        for (_, old) in nothing.into_iter().take(too_many) {
+            let _ = std::fs::remove_file(old);
         }
         Ok(())
     };
     write().map_err(|error| format!("could not note what became of the launch: {error}"))
 }
+
+/// What the file of a request says that launched nothing.
+const NOTHING: &str = "null";
 
 fn over_file(state_dir: &Path, operation: Uuid) -> PathBuf {
     let directory = state_dir.join(LAUNCHING_DIR).join(OVER_DIR);

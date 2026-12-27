@@ -791,7 +791,11 @@ pub(super) fn launch_here(
         (&agent, Path::new(&record.worktree)),
         // A relaunch's new tab goes back to the recorded tab's session while it is open.
         relaunched.map(|record| record.session.as_str()),
-        &|| claim.note(&note),
+        &|| {
+            claim.note(&note)?;
+            let asked = eligible.asked.as_ref();
+            asked.map_or(Ok(()), |asked| asked.starting.note(&note.record))
+        },
     );
     match launch {
         // Rex opens the tab with the launch: it replaces the provisional id. A replaced or

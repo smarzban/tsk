@@ -207,7 +207,7 @@ fn run_verb<R: Read>(
         Some("serve") => run_serve(args, stdin_is_tty),
         Some("join") => run_join(args, &mut stdin, stdin_is_tty),
         Some("runner") => run_runner(args, &mut stdin, stdin_is_tty),
-        Some("approve") => run_approve(args, context),
+        Some("approve") => run_approve(args, &mut stdin, context),
         Some("sync") => run_sync(args),
         verb @ (Some("archive") | Some("unarchive")) => {
             let (verb, archive) = if verb == Some("archive") {
@@ -998,7 +998,11 @@ fn run_serve(args: Vec<String>, stdin_is_tty: bool) -> CliOutput {
     done.unwrap_or_else(|error| presenter::home_rejected("serve", &error))
 }
 
-fn run_approve(args: Vec<String>, context: &InvocationContext) -> CliOutput {
+fn run_approve<R: Read>(
+    args: Vec<String>,
+    stdin: &mut R,
+    context: &InvocationContext,
+) -> CliOutput {
     let input = match approve::parse(&args) {
         Ok(input) => input,
         Err(reason) => return presenter::approve_usage(&reason),
@@ -1010,7 +1014,9 @@ fn run_approve(args: Vec<String>, context: &InvocationContext) -> CliOutput {
         None => approve::key(input.state_dir, context).map(|key| presenter::owner_key(&key)),
         Some(task) => {
             share_fetch_window(&input.state_dir);
-            approve::run(task, &input.what, input.state_dir, context).map(|approved| {
+            let mut agrees = |shown: &str| approve::ask(shown, input.yes, stdin);
+            let done = approve::run(task, &input.what, input.state_dir, context, &mut agrees);
+            done.map(|approved| {
                 status::name_released(&approved.released);
                 presenter::approved(&approved)
             })

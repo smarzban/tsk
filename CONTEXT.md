@@ -135,7 +135,8 @@ this file names things.
   trusted on each runner by hand (`tsk runner trust`).
 - **approval**: the owner's signature on one thing that one runner may do once: launch, launch again,
   deliver a message, clean up, or merge a pull request. It holds for the task as it was then.
-- **execution generation**: a task's count of the changes to what its launch goes by. It never goes down.
+- **execution generation**: a task's count of the changes to what its launch goes by, and of the approvals
+  that were taken off it. It never goes down.
 - **brief**: the title, notes, steps, artifacts and prerequisites that an approval was given for. The agent
   gets these.
 - **door**: the loopback port on Home that leads to one connected runner, for the owner's own processes.

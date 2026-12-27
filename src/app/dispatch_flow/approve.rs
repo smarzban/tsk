@@ -3,7 +3,7 @@
 use crate::app::backend::BoardBackend;
 use crate::app::dispatch_flow::{report_released, save_releasing, with_released};
 use crate::app::persistence::fail_board_save;
-use crate::cli::approve::{approve, What};
+use crate::cli::approve::{Draft, What};
 use crate::cli::parser::TaskAddress;
 use crate::dispatch::{self, DispatchHost, HostKind};
 use crate::domain::DomainState;
@@ -18,7 +18,8 @@ pub(in crate::app) const NO_KEY: &str =
 /// Said to an agent that opened the board.
 const OWNER_ONLY: &str = "an approval is the owner's own word, and no agent gives it";
 
-/// Approve the launch of the selected task as the board has it now. One that waited for this alone
+/// Approve the launch of the selected task as whoever sits here sees it. When the board has it
+/// otherwise by now they are shown that, and nothing is signed. One that waited for this alone
 /// starts, wherever the board is: on this machine with the save, elsewhere once Home has it.
 #[allow(clippy::too_many_arguments)]
 pub(in crate::app) fn approve_launch(
@@ -42,10 +43,23 @@ pub(in crate::app) fn approve_launch(
         Ok(None) => return model.set_message(NO_KEY),
         Err(error) => return model.set_message(crate::ui::terminal_text(&error.to_string())),
     };
-    // What is signed is what the board has, and never an older look at it.
+    let draft = |state: &DomainState| Draft::of(state, TaskAddress::Id(id), &What::Launch, None);
+    let (seen, there) = (draft(domain), draft(&baseline));
     domain.merge_tasks_from_disk(&baseline);
+    domain.take_task_from(&baseline, id);
     model.sync_from_domain(domain);
-    let approved = match approve(domain, TaskAddress::Id(id), &What::Launch, None, Some(&key)) {
+    let there = match there {
+        Ok(there) => there,
+        Err(error) => return model.set_message(crate::ui::terminal_text(error.message())),
+    };
+    // A generation is only a number that the board gives, and says nothing of what it stands for.
+    if !seen.is_ok_and(|seen| seen.is_of_the_same_work(&there)) {
+        let number = there.manifest.number;
+        return model.set_message(format!(
+            "T{number} changed meanwhile · read it again before approving"
+        ));
+    }
+    let approved = match there.sign(domain, &key) {
         Ok(approved) => approved,
         Err(error) => return model.set_message(crate::ui::terminal_text(error.message())),
     };

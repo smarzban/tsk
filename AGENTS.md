@@ -809,8 +809,13 @@ The mechanism is in the doc comments of `crates/tsk-dispatch/src/dispatch/exec/`
 - Whoever sits at the runner is asked for each one, unless its own `config.toml` has `confirm = false`.
   Nobody there to ask is a no. The answer has a deadline (`CONFIRM_TIMEOUT`), so none is acted on late.
   The question ends with the connection that asked it.
+- What they read is the approval, and beside it the dispatch as the runner has it on record. A number or
+  an agent in an approval that is not that of the dispatch is `not-approved` (`ExecServer::allowed`).
 - A person may take minutes. `ExecServer::use_up` looks at everything that allowed the request again
   right before the approval is used: the settings, the board, the key, the place and the connection.
+- A request over a connection that ended does nothing (`ExecServer::is_live`). That is asked as it
+  comes, also for one that wants no answer, once it has waited for its turn or for a person, and once
+  more right before anything is done. `tsk runner` says that a link ended before it does anything else.
 - A machine is a runner only as the device that its `home.json` says it is (`RunnerCredentials::is_of`).
   After `tsk join --replace` what is left in `runner.json` is for nothing.
 - A device has two tokens. The one for the board opens no session as a runner, and the other way round
@@ -829,6 +834,10 @@ The mechanism is in the doc comments of `crates/tsk-dispatch/src/dispatch/exec/`
 
 - `Task::execution_generation` goes up with every change to what a launch goes by, an undo and a restore
   included, and never down. A new field that a launch goes by has to move it, and belongs in `Brief`.
+- It also goes up when an approval leaves the task, for another one or for none (`Task::end_approval`): the
+  one before may be out there still. So one that is kept on the task is made by `manifest_to_keep`.
+- What is done to a dispatch is approved for the agent that was launched, which the `dispatched` event
+  names, whoever has the task by now.
 - An approval holds only for the generation that it names (`DomainState::approval_of`). Ask that and never
   `Task::approval`, which may be about an earlier one.
 - A released task for another machine launches only with an approval that holds under the lock of that
@@ -839,10 +848,15 @@ The mechanism is in the doc comments of `crates/tsk-dispatch/src/dispatch/exec/`
 - `OwnerApprovals` signs on the spot only for the owner in person on a machine with the key. A launch
   that nobody asks for right then, and any by an agent, needs the approval on the task. On a board
   `SessionEnv::actor` says who that is.
-- `tsk approve` signs only what it looked at: a task that moved on while its base was looked up is
-  `task-changed`. Taking an approval back signs nothing and needs no key.
-- An approval that the runner refuses for good (`wire::NEVER_TAKEN`), or whose request was given up, leaves
-  the task (`Approver::is_over`). The owner is asked for another then.
+- The owner signs only what they were shown. `Draft` is compared word for word with the board as it is
+  right before it is signed (`says_the_same`), never by generation or revision alone: those are Home's
+  word too. The CLI says `task-changed`, and the board shows what is there now and signs nothing.
+- On a joined device `tsk approve` shows all that is signed and asks. `--yes` leaves out the question and
+  never the text. Taking an approval back signs nothing and needs no key.
+- An approval that is good for nothing any more leaves the task (`Approver::is_over`), and the owner is
+  asked for another: one that the runner refuses for good (`wire::NEVER_TAKEN`), one that was used up by
+  what then failed (`wire::refuse_spent`, `RemoteExecutor::ask_done`), or one whose request was given up.
+  A board reads the store again once a launch failed, or it would not offer to approve the next.
 
 **Where it goes**
 
@@ -876,6 +890,8 @@ The mechanism is in the doc comments of `crates/tsk-dispatch/src/dispatch/exec/`
 - `lookup_launch` that finds nothing ends the request there (`launching/over/`), so one that
   arrives late launches nothing. Never answer "nothing" without ending it, nor for a worktree
   without an agent: `tsk clean` needs `FoundLaunch::Worktree` to be rid of it.
+- Whoever is at the other end may ask after any number of requests. At most `REMEMBERED_NOTHING` of those
+  that launched nothing are kept there, and an approval has one answer in `runner-approvals.jsonl`.
 - A launch goes on in the worktree of an interrupted one only while that is at the commit that was
   approved. Any other is `base-moved`, and `tsk clean` takes it away.
 - Once an agent was started, no failure after that may read as a refusal. It is `internal`, which keeps the
@@ -884,8 +900,12 @@ The mechanism is in the doc comments of `crates/tsk-dispatch/src/dispatch/exec/`
   (`reconcile`): an agent is recorded, a worktree without one is removed, or the launch refuses.
 - A launch asks the store for the task again once the other machine is ready: connecting may take
   half a minute.
-- `undo-launch` takes back only what never started its agent. It has no signature, so it ends no agent and
-  removes no worktree of one. The board says that the agent may run, and the request stays open.
+- `undo-launch` takes back only what was cut off before its launcher ran. It has no signature, so it ends no
+  agent and removes no worktree of one. The board says that the agent may run, and the request stays open.
+- Whether the launcher ran is `Run::launched` in `runner-dispatches.json`, written right before
+  the host is told to run it, and nothing launches when that cannot be written. `Run::acknowledged` says
+  that the board has it. Never go by what can be seen instead: an agent that ended left its work, and
+  `launching/over/` is forgotten after a month.
 - The other machine holds its claim until `ack-launch`, or `undo-launch` of a launch without an agent. A
   lost ack is harmless: its note names a dispatch the task has moved on from.
 - Never open a link on the event loop or under the store lock. The board's host has an

@@ -205,10 +205,15 @@ pub fn used_by(state_dir: &Path, operation: Uuid) -> io::Result<Option<LaunchMan
     })
 }
 
-/// Note what came of `manifest`, which was used up before. A `null` would read as nothing.
+/// Note what came of `manifest`, which was used up before. A `null` would read as nothing. The first
+/// answer stands, so the file grows by no more than one for each approval.
 pub fn note_answer(state_dir: &Path, manifest: &LaunchManifest, answer: &Value) -> io::Result<()> {
     changing(state_dir, || {
-        let (_, end) = read_used(state_dir)?;
+        let (used, end) = read_used(state_dir)?;
+        let mut answered = used.iter().filter(|line| line.answer.is_some());
+        if answered.any(|line| line.manifest == *manifest) {
+            return Ok(());
+        }
         append(state_dir, end, manifest, Some(answer.clone()))
     })
 }
@@ -268,6 +273,36 @@ pub struct Run {
     pub project: PathBuf,
     pub profile_name: String,
     pub record: Dispatch,
+    /// Its launcher was about to run, so an agent may have worked in its worktree. Never taken back:
+    /// it holds when the agent is gone, and everything else that told of it. One that does not say
+    /// is taken for launched.
+    #[serde(default = "launched")]
+    pub launched: bool,
+    /// The board has it on record.
+    #[serde(default)]
+    pub acknowledged: bool,
+}
+
+fn launched() -> bool {
+    true
+}
+
+impl Run {
+    /// Whether it is the owner's alone to remove.
+    pub fn is_kept(&self) -> bool {
+        self.launched || self.acknowledged
+    }
+
+    /// Whether `other` is the same dispatch in the same place. The board's word that it has it on
+    /// record may come at any time, and changes nothing about that.
+    pub fn is_still(&self, other: &Self) -> bool {
+        let acknowledged = self.acknowledged;
+        let other = Self {
+            acknowledged,
+            ..other.clone()
+        };
+        *self == other
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -292,18 +327,33 @@ pub fn run_of(state_dir: &Path, operation: Uuid) -> io::Result<Option<Run>> {
     Ok(runs.find(|run| run.operation_id == operation))
 }
 
-/// Keep `run`, in place of what is known of the same request.
-pub fn keep_run(state_dir: &Path, run: Run) -> io::Result<()> {
+/// Keep `run`, in place of what is known of the same request. That it was launched or acknowledged
+/// stays known.
+pub fn keep_run(state_dir: &Path, mut run: Run) -> io::Result<()> {
     change_runs(state_dir, |runs| {
-        runs.retain(|known| known.operation_id != run.operation_id);
+        runs.retain(|known| {
+            let same = known.operation_id == run.operation_id;
+            run.launched |= same && known.launched;
+            run.acknowledged |= same && known.acknowledged;
+            !same
+        });
         runs.push(run);
     })
 }
 
-/// Forget the dispatch of `operation`, which was taken back.
+/// The board has the dispatch of `operation` on record.
+pub fn acknowledge_run(state_dir: &Path, operation: Uuid) -> io::Result<()> {
+    change_runs(state_dir, |runs| {
+        for run in runs.iter_mut().filter(|run| run.operation_id == operation) {
+            run.acknowledged = true;
+        }
+    })
+}
+
+/// Forget the dispatch of `operation`, which was taken back. One that is kept stays.
 pub fn forget_run(state_dir: &Path, operation: Uuid) -> io::Result<()> {
     change_runs(state_dir, |runs| {
-        runs.retain(|known| known.operation_id != operation);
+        runs.retain(|known| known.operation_id != operation || known.is_kept());
     })
 }
 
@@ -525,6 +575,8 @@ pub(crate) mod tests {
             project: "/src/app".into(),
             profile_name: "claude".into(),
             record: serde_json::from_value(record).expect("record"),
+            launched: false,
+            acknowledged: false,
         };
         keep_run(state_dir, run).expect("run");
         let token = Secret::new([0xb7; 32]);
@@ -555,6 +607,74 @@ pub(crate) mod tests {
         ]
         .map(str::to_string)
         .into()
+    }
+
+    /// Whoever asks over and over what became of a request makes nothing grow.
+    #[test]
+    fn an_approval_has_one_answer() {
+        let dir = TempDir::new("one-answer");
+        let approved = manifest(every_action()[0].clone());
+        use_approval(&dir.0, &approved).expect("use");
+        note_answer(&dir.0, &approved, &json!("over")).expect("note");
+        let size = || {
+            fs::metadata(dir.0.join(APPROVALS_FILE))
+                .expect("file")
+                .len()
+        };
+        let first = size();
+        for answer in ["over", "sent"] {
+            note_answer(&dir.0, &approved, &json!(answer)).expect("note");
+        }
+        assert_eq!(size(), first);
+        let used = use_approval(&dir.0, &approved).expect("use");
+        assert_eq!(used, Use::Again(Some(json!("over"))));
+    }
+
+    /// What was launched, or is on the board, stays that whatever is noted of it later.
+    #[test]
+    fn a_dispatch_that_was_launched_is_not_forgotten() {
+        let dir = TempDir::new("kept");
+        every_private_file(&dir.0, "app");
+        let operation = read_runs(&dir.0).expect("read")[0].operation_id;
+        let there = || run_of(&dir.0, operation).expect("read");
+        let known = there().expect("kept");
+        assert!(!known.is_kept());
+        let file = dir.0.join(RUNS_FILE);
+        let written = fs::read_to_string(&file).expect("file");
+
+        for acknowledged in [false, true] {
+            fs::write(&file, &written).expect("file");
+            match acknowledged {
+                true => acknowledge_run(&dir.0, operation).expect("note"),
+                false => {
+                    let launched = true;
+                    let run = Run {
+                        launched,
+                        ..known.clone()
+                    };
+                    keep_run(&dir.0, run).expect("note");
+                }
+            }
+            keep_run(&dir.0, known.clone()).expect("note");
+            forget_run(&dir.0, operation).expect("forget");
+            let run = there().expect("still there");
+            assert_eq!(
+                (run.launched, run.acknowledged),
+                (!acknowledged, acknowledged)
+            );
+        }
+
+        // One from before that was noted may have been launched.
+        let mut old: Value = serde_json::from_str(&written).expect("json");
+        let run = old["runs"][0].as_object_mut().expect("a dispatch");
+        run.remove("launched");
+        run.remove("acknowledged");
+        fs::write(&file, old.to_string()).expect("file");
+        assert!(there().expect("read").is_kept());
+
+        fs::write(&file, &written).expect("file");
+        forget_run(&dir.0, operation).expect("forget");
+        assert_eq!(there(), None);
     }
 
     #[cfg(unix)]

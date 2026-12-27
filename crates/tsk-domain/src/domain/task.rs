@@ -3466,11 +3466,12 @@ impl DomainState {
                 .map(|commit| commit.chars().take(7).collect()),
             relaunch: task.dispatch.is_some(),
             env: dispatch.env.clone(),
+            assignee: task.agent_assignee().map(str::to_string),
             ..EventDetail::default()
         };
         task.dispatch = Some(dispatch);
         // Used up, or given for something that is no more.
-        task.approval = None;
+        task.end_approval();
         record_event(task, TaskEventKind::Dispatched, at, Some(&by), Some(detail));
         Ok(())
     }
@@ -3681,7 +3682,7 @@ impl DomainState {
         let task = self.task_mut(id)?;
         let dispatch = task.dispatch.as_mut().ok_or(DomainError::UnknownId(id))?;
         dispatch.cleaned = true;
-        task.approval = None;
+        task.end_approval();
         record_event(
             task,
             TaskEventKind::Cleaned,
@@ -4119,6 +4120,16 @@ impl DomainState {
         self.merge_environments(&other.environments);
         self.drop_tasks_trashed_elsewhere(other);
         self.merge_undo_entries(other);
+    }
+
+    /// Have task `id` as `other` has it, also where that says that it is no newer than this one. For
+    /// whoever has to read what is there before they put their name to it.
+    pub fn take_task_from(&mut self, other: &DomainState, id: Uuid) {
+        let incoming = other.tasks.iter().find(|task| task.id == id);
+        let mut tasks = self.tasks_mut().iter_mut();
+        if let (Some(incoming), Some(task)) = (incoming, tasks.find(|task| task.id == id)) {
+            *task = Arc::clone(incoming);
+        }
     }
 
     /// Merge one local save intent under the store lock without using wall-clock ordering.

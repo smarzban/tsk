@@ -138,6 +138,23 @@ pub(super) const NEVER_TAKEN: [&str; 4] = [
     "not-approved",
 ];
 
+/// Goes before the code of what failed once the approval was used up.
+const SPENT: &str = "spent:";
+
+/// Whether the approval of a request that was refused with `code` is good for nothing any more.
+pub(super) fn is_spent(code: &str) -> bool {
+    NEVER_TAKEN.contains(&code) || code.starts_with(SPENT)
+}
+
+/// [`refuse`], for what failed once the approval was used up.
+pub(super) fn refuse_spent(error: DispatchError) -> RpcError {
+    let refused = refuse(error);
+    match is_spent(&refused.code) {
+        true => refused,
+        false => RpcError::new(format!("{SPENT}{}", refused.code), refused.message),
+    }
+}
+
 pub(super) fn refuse(error: DispatchError) -> RpcError {
     match error {
         DispatchError::AlreadyLaunching => RpcError::new(ALREADY_LAUNCHING, error.to_string()),
@@ -147,10 +164,11 @@ pub(super) fn refuse(error: DispatchError) -> RpcError {
 
 /// The refusal of the machine `name`, as this side's own.
 pub(super) fn refused_there(name: &str, error: &RpcError) -> DispatchError {
-    if error.code == ALREADY_LAUNCHING {
+    let told = error.code.strip_prefix(SPENT).unwrap_or(&error.code);
+    if told == ALREADY_LAUNCHING {
         return DispatchError::AlreadyLaunching;
     }
-    let code = CODES.iter().find(|code| **code == error.code);
+    let code = CODES.iter().find(|code| **code == told);
     DispatchError::Elsewhere {
         code: code.copied().unwrap_or("host-failed"),
         message: format!("{name}: {}", error.message),

@@ -58,7 +58,7 @@ pub fn approved(approved: &Approved) -> CliOutput {
 pub fn approve_help() -> CliOutput {
     help(HelpDoc {
         usage: lines(APPROVE_USAGE),
-        purpose: "Sign what an agent on another machine may do for a task as it is now. It holds once, for one machine, and an edit of the task takes it back. Only you approve, never an agent. A ready task that waited for this alone starts.".into(),
+        purpose: "Sign what an agent on another machine may do for a task as it is now. It holds once, for one machine, and an edit of the task takes it back. Only you approve, never an agent. A ready task that waited for this alone starts. On a joined device it shows all that is signed and asks first.".into(),
         groups: vec![
             group("Arguments", &[("<task>", "a task number, L- name or UUID")]),
             group(
@@ -77,7 +77,16 @@ pub fn approve_help() -> CliOutput {
                     ),
                 ],
             ),
-            group("Options", &[("--state-dir <dir>", "use another board store")]),
+            group(
+                "Options",
+                &[
+                    (
+                        "--yes, -y",
+                        "sign without the question that a joined device asks",
+                    ),
+                    ("--state-dir <dir>", "use another board store"),
+                ],
+            ),
         ],
         examples: vec!["tsk approve --key".into(), "tsk approve T12".into()],
         refusals: vec![
@@ -85,6 +94,8 @@ pub fn approve_help() -> CliOutput {
             "no-key: tsk approve --key makes one on this machine".into(),
             "nothing-to-approve: it runs on no paired machine, or has no agent".into(),
             "unknown-task, already-dispatched, not-dispatched".into(),
+            "task-changed: it is not what was looked at any more; look at it again".into(),
+            "not-confirmed, needs-terminal: nobody said yes; --yes signs without asking".into(),
         ],
         exit: exit_line("approved", Some("refused"), true),
     })

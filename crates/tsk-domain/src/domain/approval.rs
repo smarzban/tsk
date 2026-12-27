@@ -10,7 +10,7 @@ use uuid::Uuid;
 
 use super::{
     Artifact, Dispatch, DomainError, DomainState, EnvId, HumanStatus, ProvenanceOrigin, Step,
-    TargetEnv, Task, TaskScope,
+    TargetEnv, Task, TaskEventKind, TaskScope,
 };
 
 /// Raised for a manifest that an older runner would misread.
@@ -206,6 +206,35 @@ fn project_id(task: &Task) -> Option<&str> {
     }
 }
 
+/// The agent that the dispatch of `task` was launched with, whoever the task was given to since.
+fn dispatched_agent(task: &Task) -> &str {
+    let mut history = task.history.iter().rev();
+    let launched = history.find(|event| event.kind == TaskEventKind::Dispatched);
+    let agent = launched.and_then(|event| event.detail.as_ref()?.assignee.as_deref());
+    agent.unwrap_or_else(|| task.agent_assignee().unwrap_or_default())
+}
+
+impl Task {
+    /// Take the approval away. What the owner signs from here on is of a later generation.
+    pub(super) fn end_approval(&mut self) {
+        if self.approval.take().is_some() {
+            self.execution_generation = self.execution_generation.saturating_add(1);
+        }
+    }
+}
+
+impl LaunchManifest {
+    /// Whether `other` approves the same in the same words. Each has ids of its own.
+    pub fn says_the_same(&self, other: &Self) -> bool {
+        let other = Self {
+            approval_id: self.approval_id,
+            operation_id: self.operation_id,
+            ..other.clone()
+        };
+        *self == other
+    }
+}
+
 impl DomainState {
     /// A manifest for `action` on task `id` as it is now, to be signed. Says why there is none.
     pub fn manifest_for(
@@ -218,7 +247,7 @@ impl DomainState {
         let project_id = project_id(task).ok_or("a desk task has no repository")?;
         let profile_name = match action.brief() {
             Some(_) => task.agent_assignee().ok_or("the task has no agent")?,
-            None => task.agent_assignee().unwrap_or_default(),
+            None => dispatched_agent(task),
         };
         let runner = self.runner_of(task, &action);
         let runner_device_id = runner.ok_or("the task does not run on a paired machine")?;
@@ -241,6 +270,20 @@ impl DomainState {
             profile_name: profile_name.to_string(),
             action,
         })
+    }
+
+    /// [`Self::manifest_for`], for an approval that [`Self::set_approval`] keeps on the task. In place
+    /// of another it is of the generation after that one.
+    pub fn manifest_to_keep(
+        &self,
+        id: Uuid,
+        action: ApprovedAction,
+    ) -> Result<LaunchManifest, &'static str> {
+        let mut manifest = self.manifest_for(id, action)?;
+        if self.get(id).is_some_and(|task| task.approval.is_some()) {
+            manifest.execution_generation = manifest.execution_generation.saturating_add(1);
+        }
+        Ok(manifest)
     }
 
     /// The paired machine that `action` on `task` is for: the one its dispatch is on, or for a
@@ -268,6 +311,10 @@ impl DomainState {
             other => other.dispatch() == dispatched,
         };
         let brief = manifest.action.brief();
+        let agent = match brief {
+            Some(_) => task.agent_assignee().unwrap_or_default(),
+            None => dispatched_agent(task),
+        };
         let holds = on_it
             && manifest.task_id == id
             && task.number == Some(manifest.number)
@@ -275,7 +322,7 @@ impl DomainState {
             && self.board_generation() == Some(manifest.board_generation)
             && self.runner_of(task, &manifest.action) == Some(manifest.runner_device_id)
             && project_id(task) == Some(&manifest.project_id)
-            && task.agent_assignee().unwrap_or_default() == manifest.profile_name
+            && agent == manifest.profile_name
             && task.after_ids.is_empty()
             && brief.is_none_or(|brief| *brief == Brief::of(task));
         holds.then_some(manifest)
@@ -303,6 +350,9 @@ impl DomainState {
 
     /// Keep `approval` on task `id`, in place of any other. It is no change to the task that could
     /// be undone: what the owner did last stays theirs to undo.
+    ///
+    /// One that goes, also for another, moves the task on: it may be out there still, and is out of
+    /// date for a machine that has seen a later one.
     pub fn set_approval(
         &mut self,
         id: Uuid,
@@ -312,6 +362,7 @@ impl DomainState {
         if task.approval == approval {
             return Ok(false);
         }
+        task.end_approval();
         task.approval = approval;
         self.moved_on(id)?;
         let task = self.get(id).ok_or(DomainError::UnknownId(id))?;
@@ -369,7 +420,8 @@ mod tests {
         }
 
         fn approve(&mut self, action: ApprovedAction) -> LaunchManifest {
-            let manifest = self.state.manifest_for(self.id, action).expect("manifest");
+            let manifest = self.state.manifest_to_keep(self.id, action);
+            let manifest = manifest.expect("manifest");
             let signed = SignedManifest {
                 manifest: manifest.canonical(),
                 signature: "00".repeat(64),
@@ -391,6 +443,60 @@ mod tests {
         let later = text.replacen("\"version\":1", "\"version\":2", 1);
         for other in [spaced, unknown, later, String::new()] {
             assert!(LaunchManifest::parse(&other).is_err(), "{other}");
+        }
+    }
+
+    /// The one before may be out there still. A machine that saw the later one takes it no more.
+    #[test]
+    fn an_approval_that_goes_is_of_an_earlier_generation_than_the_next() {
+        let mut rig = rig();
+        let first = rig.approve(rig.launch());
+        assert_eq!(rig.task().execution_generation, first.execution_generation);
+        let second = rig.approve(rig.launch());
+        assert!(second.execution_generation > first.execution_generation);
+        rig.state.set_approval(rig.id, None).expect("withdraw");
+        assert_eq!(rig.state.approval_of(rig.id), None);
+        let third = rig.approve(rig.launch());
+        assert!(third.execution_generation > second.execution_generation);
+        // Nothing went, so nothing is out of date.
+        let before = rig.task().execution_generation;
+        let same = rig.task().approval.clone();
+        assert_eq!(rig.state.set_approval(rig.id, same), Ok(false));
+        assert_eq!(rig.task().execution_generation, before);
+        // The owner launched it in person, and what was on the task was never used.
+        let run = dispatched(&rig);
+        rig.state.record_dispatch(rig.id, run).expect("dispatch");
+        assert!(rig.task().execution_generation > third.execution_generation);
+    }
+
+    /// Whoever has the task by now, what is done to a dispatch is approved for the agent it is of.
+    #[test]
+    fn an_approval_of_a_dispatch_names_the_agent_that_was_launched() {
+        let mut rig = rig();
+        let run = dispatched(&rig);
+        let dispatch = run.operation_id.expect("id");
+        rig.state.record_dispatch(rig.id, run).expect("dispatch");
+        for given_to in [Some(Assignee::agent("pi")), None] {
+            rig.state.assign(rig.id, given_to.clone()).expect("assign");
+            let clean = rig.approve(ApprovedAction::Clean { dispatch });
+            assert_eq!(clean.profile_name, "claude");
+            if given_to.is_some() {
+                let brief = Brief::of(rig.task());
+                let again = rig.approve(ApprovedAction::Relaunch { dispatch, brief });
+                assert_eq!(again.profile_name, "pi");
+            }
+        }
+    }
+
+    fn dispatched(rig: &Rig) -> Dispatch {
+        let record = serde_json::json!({
+            "argv": [], "worktree": "/src/tree", "branch": "tsk/t2", "session": "w1",
+            "at": [1, 0], "host": "herdr", "cleaned": false,
+        });
+        Dispatch {
+            env: Some(rig.runner.clone()),
+            operation_id: Some(Uuid::new_v4()),
+            ..serde_json::from_value(record).expect("record")
         }
     }
 

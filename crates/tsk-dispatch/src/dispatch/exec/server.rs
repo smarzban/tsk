@@ -23,8 +23,8 @@ use crate::domain::{
 use crate::git_base::{default_branch_name, list_branches_with_warning, validate_branch_fresh};
 use crate::repository::{git_directory, repository_root};
 use crate::runner::{
-    forget_run, keep_run, known_use, note_answer, read_runner, run_of, use_approval, used_by, Run,
-    RunnerCredentials, Trust, Use,
+    acknowledge_run, forget_run, keep_run, known_use, note_answer, read_runner, run_of,
+    use_approval, used_by, Run, RunnerCredentials, Trust, Use,
 };
 use crate::signing::verify;
 use crate::store::STATE_DIR_ENV;
@@ -40,17 +40,23 @@ use super::super::{
 };
 use super::link::json;
 use super::local::still_runs;
-use super::there::{local, AskedLaunch};
-use super::wire::{self, refuse, ApprovedRequest, DispatchRequest, LaunchAnswer, LookupAnswer};
+use super::there::{local, AskedLaunch, Starting};
+use super::wire::{
+    self, refuse, refuse_spent, ApprovedRequest, DispatchRequest, LaunchAnswer, LookupAnswer,
+};
 use super::{
     AgentMessage, Branches, EnvironmentExecutor, FoundLaunch, LaunchQuery, LocalExecutor,
     CONFIRM_TIMEOUT,
 };
 
 /// Asks whoever sits here whether it may be done, until the time given and only while the last
-/// argument says that somebody still waits for the answer. Says why not.
-pub type Confirm =
-    Box<dyn Fn(&LaunchManifest, Instant, &dyn Fn() -> bool) -> Result<(), String> + Send + Sync>;
+/// argument says that somebody still waits for the answer. The dispatch is the one that it is done to,
+/// as this machine knows it. Says why not.
+pub type Confirm = Box<
+    dyn Fn(&LaunchManifest, Option<&Run>, Instant, &dyn Fn() -> bool) -> Result<(), String>
+        + Send
+        + Sync,
+>;
 
 /// How soon someone who waits for another request notices that their own connection ended.
 const LOOK_EVERY: Duration = Duration::from_millis(100);
@@ -160,7 +166,8 @@ impl<H: DispatchHost + Send + 'static> ExecServer<H> {
     pub fn request(&self, board: &Peer, method: &str, params: Value) -> Option<Answer> {
         super::METHODS.contains(&method).then(|| {
             let wire::Asked { link, ask } = read(method, params)?;
-            if link != self.machine.link {
+            // Also for a word that wants no answer. One of an earlier connection is about what was then.
+            if link != self.machine.link || !self.is_live(board) {
                 return Err(refuse(stale_link()));
             }
             // Each time: this machine may have joined another board since it connected.
@@ -384,7 +391,12 @@ impl<H: DispatchHost + Send + 'static> ExecServer<H> {
             | ApprovedAction::Clean { dispatch }
             | ApprovedAction::MergePr { dispatch, .. } => {
                 let (run, project) = self.place(*dispatch)?;
-                if (run.task_id, &run.project_id) != (manifest.task_id, &manifest.project_id) {
+                let is_it = (run.task_id, run.number, &run.project_id)
+                    == (manifest.task_id, manifest.number, &manifest.project_id);
+                // Another agent may take a task up again. What is done to a dispatch is done to its own.
+                let same_agent =
+                    manifest.action.brief().is_some() || run.profile_name == manifest.profile_name;
+                if !is_it || !same_agent {
                     return Err(not_approved("the approval is about another dispatch"));
                 }
                 (project, Some(run))
@@ -415,23 +427,34 @@ impl<H: DispatchHost + Send + 'static> ExecServer<H> {
             .asking
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        let used = match known_use(state_dir, manifest).map_err(store)? {
+        let live = || self.is_live(board);
+        let known = known_use(state_dir, manifest).map_err(store)?;
+        // It may have waited for the question before.
+        if !live() {
+            return Err(stale_link());
+        }
+        let used = match known {
             Use::First => {
                 let settings = self.config().runner_settings();
                 let settings =
                     settings.map_err(|error| DispatchError::AgentConfig(error.to_string()))?;
-                let live = || self.is_live(board);
                 if settings.confirm {
                     // Home has stopped waiting by then, and would not hear what was done.
                     let asked = match Instant::now() < until {
-                        true => (self.machine.confirm)(manifest, until, &live),
+                        true => {
+                            (self.machine.confirm)(manifest, allowed.run.as_ref(), until, &live)
+                        }
                         false => Err("nobody at the machine answered in time".into()),
                     };
                     asked.map_err(|why| elsewhere("not-confirmed", &why))?;
                 }
                 self.works_for(board.machine_id())?;
                 let now = self.allowed(request)?;
-                if (&now.project, &now.run) != (&allowed.project, &allowed.run) {
+                let same_run = match (&now.run, &allowed.run) {
+                    (Some(now), Some(then)) => now.is_still(then),
+                    (now, then) => now.is_none() && then.is_none(),
+                };
+                if now.project != allowed.project || !same_run {
                     return Err(elsewhere(
                         "not-allowed",
                         "where the project is there was changed just now; try again",
@@ -476,6 +499,7 @@ impl<H: DispatchHost + Send + 'static> ExecServer<H> {
             }
             Used::Before(None) | Used::Now => {}
         }
+        self.still_live(board, &allowed.manifest)?;
         let answer = act();
         // What failed then may work by now, but that takes another approval.
         let noted = match done(&answer) {
@@ -485,6 +509,15 @@ impl<H: DispatchHost + Send + 'static> ExecServer<H> {
         // It is done, whatever becomes of this: a repeat is then told that it may be.
         let _ = note_answer(&self.machine.state_dir, &allowed.manifest, &noted);
         Ok(json(answer))
+    }
+
+    /// The last look before something is done for `manifest`, which is used up by now.
+    fn still_live(&self, board: &Peer, manifest: &LaunchManifest) -> Result<(), RpcError> {
+        if self.is_live(board) {
+            return Ok(());
+        }
+        let _ = self.is_over(manifest);
+        Err(refuse_spent(stale_link()))
     }
 
     fn launch(&self, board: &Peer, request: &ApprovedRequest) -> Answer {
@@ -515,6 +548,7 @@ impl<H: DispatchHost + Send + 'static> ExecServer<H> {
             base,
             mut host,
         } = ready;
+        self.still_live(board, &allowed.manifest)?;
         match launch_with_host(&eligible, base.as_deref(), &mut host) {
             Ok(launched) => {
                 let held = self.hold(&allowed.manifest, project, query, launched, host);
@@ -523,7 +557,7 @@ impl<H: DispatchHost + Send + 'static> ExecServer<H> {
             Err(error) => {
                 // It does not come back to life when what was in its way is gone.
                 let _ = self.is_over(&allowed.manifest);
-                Err(refuse(error))
+                Err(refuse_spent(error))
             }
         }
     }
@@ -589,6 +623,7 @@ impl<H: DispatchHost + Send + 'static> ExecServer<H> {
                 env: EnvId::of_device(manifest.runner_device_id),
                 base_commit,
                 brief: brief.clone(),
+                starting: self.starting(manifest, project),
             }),
             released: None,
             task: manifest.task(record),
@@ -598,6 +633,16 @@ impl<H: DispatchHost + Send + 'static> ExecServer<H> {
             base,
             host,
         })
+    }
+
+    /// Notes for good that the agent of `manifest` is about to run.
+    fn starting(&self, manifest: &LaunchManifest, project: &Path) -> Starting {
+        let state_dir = self.machine.state_dir.clone();
+        let (manifest, project) = (manifest.clone(), project.to_path_buf());
+        Starting(Arc::new(move |record| {
+            let run = run_with(&manifest, project.clone(), record, true);
+            keep_run(&state_dir, run).map_err(|error| error.to_string())
+        }))
     }
 
     /// Keep `launched` claimed until the board answers for it. The agent runs by now: when that
@@ -615,7 +660,7 @@ impl<H: DispatchHost + Send + 'static> ExecServer<H> {
         if let Some(naming) = &launched.naming {
             (self.name_agent)(naming);
         }
-        let run = run_with(manifest, project, &launched);
+        let run = run_with(manifest, project, &launched.record, true);
         let kept = keep_run(&self.machine.state_dir, run).map_err(store);
         kept.and_then(|()| self.is_over(manifest))
             .map_err(|error| uncertain(&format!("the agent was launched, and then: {error}")))?;
@@ -657,11 +702,17 @@ impl<H: DispatchHost + Send + 'static> ExecServer<H> {
             }
         }
         self.held().remove(&query.task);
-        let (mut host, kind) = self.noted(&query).map_err(refuse)?;
-        let found = LocalExecutor::new(&mut host, kind).lookup_launch(&query);
         // Where it was launched from, whatever is said of the project by now.
         let known =
             run_of(&self.machine.state_dir, operation).map_err(|error| refuse(store(error)))?;
+        if let Some(run) = known.as_ref().filter(|run| run.acknowledged) {
+            return Ok(LookupAnswer::Launched(LaunchAnswer {
+                record: without_command(&run.record),
+                warning: None,
+            }));
+        }
+        let (mut host, kind) = self.noted(&query).map_err(refuse)?;
+        let found = LocalExecutor::new(&mut host, kind).lookup_launch(&query);
         let from = |launched: &Launched| match known {
             Some(run) => run.project,
             None => launched.undo.project.clone(),
@@ -672,7 +723,7 @@ impl<H: DispatchHost + Send + 'static> ExecServer<H> {
                 LookupAnswer::Launched(self.hold(&manifest, project, query, *launched, host)?)
             }
             FoundLaunch::Worktree(launched) => {
-                let run = run_with(&manifest, from(&launched), &launched);
+                let run = run_with(&manifest, from(&launched), &launched.record, false);
                 let kept = keep_run(&self.machine.state_dir, run).map_err(store);
                 kept.and_then(|()| self.is_over(&manifest))
                     .map_err(refuse)?;
@@ -689,6 +740,8 @@ impl<H: DispatchHost + Send + 'static> ExecServer<H> {
         let Some(manifest) = self.asked(operation)? else {
             return Ok(());
         };
+        // For good. What else tells of it is cleared below, or forgotten one day.
+        acknowledge_run(&self.machine.state_dir, operation).map_err(store)?;
         let query = query_of(&manifest);
         if let Some(mut held) = self.take_held(&query) {
             let record = held.launched.record;
@@ -702,18 +755,20 @@ impl<H: DispatchHost + Send + 'static> ExecServer<H> {
         LocalExecutor::new(&mut host, kind).ack_launch(&query)
     }
 
-    /// Take back what a launch left that never started its agent. One that did takes the owner's
-    /// word for a cleanup: nobody signed this.
+    /// Take back what a launch left that was cut off before its launcher ran. Any other takes the
+    /// owner's word for a cleanup: nobody signed this. That goes by what was noted for good, and not by
+    /// whether the agent can still be seen: one that ended left its work.
     fn undo(&self, operation: Uuid) -> Answer {
         let Some(manifest) = self.asked(operation).map_err(refuse)? else {
             return self.lookup(operation).map(|_| Value::Null);
         };
-        let query = query_of(&manifest);
-        if let Some(held) = self.held().get(&query.task) {
-            if held.query.operation_id == query.operation_id {
-                return Ok(json(still_runs(&held.launched.record)));
+        let run = run_of(&self.machine.state_dir, operation);
+        if let Some(run) = run.map_err(|error| refuse(store(error)))? {
+            if run.is_kept() {
+                return Ok(json(still_runs(&run.record)));
             }
         }
+        let query = query_of(&manifest);
         said(self.noted(&query).and_then(|(mut host, kind)| {
             let left = LocalExecutor::new(&mut host, kind).undo_launch(&query)?;
             if left.is_none() {
@@ -902,7 +957,7 @@ fn query_of(manifest: &LaunchManifest) -> LaunchQuery {
     }
 }
 
-fn run_with(manifest: &LaunchManifest, project: PathBuf, launched: &Launched) -> Run {
+fn run_with(manifest: &LaunchManifest, project: PathBuf, record: &Dispatch, launched: bool) -> Run {
     let query = query_of(manifest);
     Run {
         operation_id: query.operation_id,
@@ -912,7 +967,9 @@ fn run_with(manifest: &LaunchManifest, project: PathBuf, launched: &Launched) ->
         project_id: manifest.project_id.clone(),
         project,
         profile_name: manifest.profile_name.clone(),
-        record: local(&launched.record),
+        record: local(record),
+        launched,
+        acknowledged: false,
     }
 }
 
@@ -938,11 +995,16 @@ fn method_of(way: MergeWay) -> MergeMethod {
 
 fn answer_of(launched: &Launched) -> LaunchAnswer {
     LaunchAnswer {
-        record: Dispatch {
-            argv: Vec::new(),
-            ..launched.record.clone()
-        },
+        record: without_command(&launched.record),
         warning: launched.warning.clone(),
+    }
+}
+
+/// How it is run here stays here.
+fn without_command(record: &Dispatch) -> Dispatch {
+    Dispatch {
+        argv: Vec::new(),
+        ..record.clone()
     }
 }
 
