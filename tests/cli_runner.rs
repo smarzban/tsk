@@ -30,6 +30,10 @@ impl Drop for Runner {
 
 impl Rig {
     fn new() -> Self {
+        Self::with("editor")
+    }
+
+    fn with(role: &str) -> Self {
         let homes = Homes::new();
         let world = &homes.0;
         let herdr = include_str!("support/herdr-machine.sh");
@@ -40,7 +44,7 @@ impl Rig {
         let app = world.repository("board", "app", None);
         let repo = world.repository("laptop", "app", None);
         world.git("laptop", &repo, &["branch", "trunk"]);
-        homes.paired("editor");
+        homes.paired(role);
         for title in ["first", "second", "third"] {
             world.ok(&["add", "-p", &app, "-t", title]);
         }
@@ -217,6 +221,37 @@ fn an_editor_moves_on_only_what_the_owner_approved_for_another_machine() {
     assert!(std::path::Path::new(&worktree).exists());
     world.ok(&["clean", "T3"]);
     assert!(!std::path::Path::new(&worktree).exists());
+}
+
+/// The owner signs on a device of theirs. Home has no key, passes on what was signed, and launches it.
+#[test]
+fn the_owner_approves_on_a_device_and_home_never_has_the_key() {
+    let rig = Rig::with("owner");
+    rig.set_up();
+    let world = &rig.homes.0;
+    // One that was made here, in place of the one on Home.
+    refused(&rig.laptop(&["approve", "T2"]), "no-key");
+    let key = rig.laptop_ok(&["approve", "--key"]);
+    rig.laptop_ok(&["runner", "trust", key.trim()]);
+    std::fs::remove_file(world.state("board").join("owner-key.json")).expect("no key on Home");
+    world.ok(&["edit", "T2", "--clear-after"]);
+    let _runner = rig.start();
+    // Nobody can sign it on Home, and an approval does not wait for Home.
+    let output = world.tsk(&["dispatch", "T2"]);
+    refused(&output, "not-approved");
+    world.reachable(false);
+    refused(&rig.laptop(&["approve", "T2"]), "home-unreachable");
+    world.reachable(true);
+    assert_eq!((rig.starts(), rig.approval("T2")), (0, json!("needed")));
+
+    let said = rig.laptop_ok(&["approve", "T2"]);
+    assert!(said.contains("approved T2 for laptop"), "{said}");
+    // It waited for nothing, so its start is a word of its own.
+    assert_eq!((rig.starts(), rig.status(2)), (0, HumanStatus::Ready));
+    world.ok(&["dispatch", "T2"]);
+    assert_eq!((rig.starts(), rig.status(2)), (1, HumanStatus::Started));
+    let shown = world.json(&["list", "T2"]);
+    assert_eq!(shown[0].get("approval"), None, "used up");
 }
 
 /// Nothing runs before a person on the laptop said all of it, and each step names the next.

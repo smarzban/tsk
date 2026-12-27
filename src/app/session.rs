@@ -2478,9 +2478,7 @@ mod tests {
     /// something reaches it. No hub runs here.
     #[test]
     fn a_machine_that_did_not_answer_reads_offline_on_the_open_board() {
-        use crate::dispatch::exec::{
-            Connector, EnvironmentExecutor, LinkError, Linked, OwnerApprovals,
-        };
+        use crate::dispatch::exec::{Connector, LinkError, Linked, OwnerApprovals};
         use crate::domain::EnvId;
         struct Away;
         impl Connector for Away {
@@ -2499,7 +2497,7 @@ mod tests {
             ExecutionRouter::through(Away, OwnerApprovals::new("/nonexistent", true));
         h.step();
         assert!(!h.screen().contains("offline"));
-        let mut there = h.session.env.router.remote(&vps);
+        let there = h.session.env.router.remote(&vps);
         assert!(there.branches(std::path::Path::new("/srv/app")).is_err());
         h.step();
         assert!(h.session.model.env_offline(&vps));

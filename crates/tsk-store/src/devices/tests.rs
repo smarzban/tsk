@@ -556,11 +556,11 @@ fn a_paired_device_becomes_a_runner_and_its_connections_are_numbered() {
         Entered::Device(device) => device.runner_link,
         other => panic!("{other:?}"),
     };
-    assert_eq!([link(come(laptop.id)), link(come(laptop.id))], [1, 2]);
+    assert_eq!([link(come(laptop.id)), link(come(laptop.id))], [2, 3]);
     let seen = devices
         .seen(laptop.id, BOARD, || NOW, || true)
         .expect("seen");
-    assert_eq!(link(seen), 2, "the board's own link is another thing");
+    assert_eq!(link(seen), 3, "the board's own link is another thing");
 
     assert!(devices.end_runner("laptop").expect("end"));
     assert!(!devices.end_runner("laptop").expect("ended"));
@@ -571,5 +571,5 @@ fn a_paired_device_becomes_a_runner_and_its_connections_are_numbered() {
         .expect("still a device");
     assert_eq!((device.runner, device.runner_digest), (false, None));
     // Numbers go on where they were.
-    assert_eq!(device.runner_link, 2);
+    assert_eq!(device.runner_link, 3);
 }

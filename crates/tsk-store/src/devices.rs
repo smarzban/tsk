@@ -265,6 +265,8 @@ impl Devices {
                     }
                     device.runner = true;
                     device.runner_digest = Some(digest);
+                    // What came in with the token before it is out of date.
+                    device.runner_link += 1;
                     device.clone()
                 }
                 None => {

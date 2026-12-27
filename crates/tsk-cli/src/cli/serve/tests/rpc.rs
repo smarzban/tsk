@@ -554,6 +554,16 @@ fn each_role_reads_and_none_reaches_what_is_not_served() {
         }
         let task = client.ask("task", json!({ "task": T1 }));
         assert_eq!(task.expect("own")["title"], "own", "{role:?}");
+        // The editor's machine runs no agents, and no git runs here instead.
+        let machine = four.client(Role::Editor).device.machine();
+        for env in [None, Some(machine)] {
+            let asked = json!({"project": "/w/app", "env": env, "base": "main"});
+            let expected = match role {
+                Role::ReadOnly | Role::Worker => Err("role-refused".to_string()),
+                Role::Editor | Role::Owner => Ok(json!("nobody")),
+            };
+            assert_eq!(client.ask("check-base", asked), expected, "{role:?}");
+        }
         for method in [
             "pair",
             "revoke",

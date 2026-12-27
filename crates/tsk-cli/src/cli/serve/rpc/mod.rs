@@ -317,10 +317,8 @@ impl Board {
     fn check_base(&self, caller: &Caller, asked: CheckBase) -> Result<BaseWord, RpcError> {
         let (state, device) = self.look(caller)?;
         if device.role < Role::Editor {
-            return Err(RpcError::new(
-                "role-forbidden",
-                "a worker sets no base on a task",
-            ));
+            let why = format!("a {} device may not set a base", device.role.key());
+            return Err(RpcError::new("role-refused", why));
         }
         if !is_valid_branch_ref(&asked.base) {
             return Ok(BaseWord::Unknown("that is no branch name".into()));

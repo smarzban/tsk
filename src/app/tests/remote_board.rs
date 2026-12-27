@@ -2110,3 +2110,72 @@ fn a_title_is_sent_again_only_for_the_board_that_was_looked_at() {
         }
     }
 }
+
+/// The owner signs with the key of the machine that they sit at, on Home and on a device alike. An
+/// edit after that takes the word back.
+#[test]
+fn a_launch_on_another_machine_is_approved_on_either_board() {
+    let home = HomeMachine::new(&[]);
+    let laptop = Laptop::new(&home);
+    // Its machine is on the board from now on.
+    let mut here = laptop.open(&home);
+    let id = home.change(|state| {
+        let origin = ProvenanceOrigin::Manual;
+        let created = state.create("greet", None, project("/w/app"), origin, None);
+        let id = created.expect("task");
+        let assigned = state.assign(id, Some(Assignee::agent("claude")));
+        assigned.expect("assign");
+        let machine = Some(laptop.own.machine());
+        state.set_task_env(id, machine).expect("env");
+        id
+    });
+    let offered = |model: &BoardModel| {
+        let commands = model.available_commands().into_iter();
+        commands
+            .filter(|command| command.label == "approve launch")
+            .count()
+    };
+
+    let app = || Some(PathBuf::from("/w/app"));
+    here.session.model.set_selected_project(app());
+    here.shows("greet");
+    here.select(id);
+    assert_eq!(offered(&here.session.model), 1);
+    let route = BoardDispatchRoute {
+        area: Rect::new(0, 0, 100, 30),
+        target: BoardIntentTarget::Focused,
+    };
+    let intent = BoardIntent::ApproveLaunch;
+    here.intent(route, intent.clone());
+    here.shows("you have no key on this machine");
+    assert_eq!(home.load().launch_approved(id), Some(false));
+    let theirs = crate::signing::OwnerKey::read_or_make(&laptop.dir).expect("key");
+    here.intent(route, intent.clone());
+    here.shows("approved T1 for laptop");
+    let kept = home.task(1).approval.expect("on the board");
+    let read = crate::signing::verify(&kept, &[theirs.public()]).expect("signed there");
+    assert_eq!(read.task_id, id);
+    assert_eq!(home.load().launch_approved(id), Some(true));
+    assert_eq!(offered(&here.session.model), 0, "nothing is missing");
+    assert_eq!(home.status(1), HumanStatus::Open, "it is no start");
+    laptop.has_no_store();
+
+    let title = crate::domain::TaskEdit {
+        title: Some("greet everyone".into()),
+        ..Default::default()
+    };
+    home.change(|state| state.edit_task(id, &title).expect("edit"));
+    assert_eq!(home.load().launch_approved(id), Some(false));
+    let own = crate::signing::OwnerKey::read_or_make(&home.dir).expect("key");
+    let mut there = at_home(&home);
+    there.session.model.set_selected_project(app());
+    there.shows("greet everyone");
+    there.select(id);
+    assert_eq!(offered(&there.session.model), 1);
+    there.intent(route, intent);
+    there.shows("approved T1 for laptop");
+    let kept = home.task(1).approval.expect("on the board");
+    let keys = [theirs.public(), own.public()];
+    assert!(crate::signing::verify(&kept, &keys[..1]).is_err());
+    assert!(crate::signing::verify(&kept, &keys).is_ok());
+}
