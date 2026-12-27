@@ -122,6 +122,9 @@ pub(in crate::ui::board) struct BoardForm {
     pub(in crate::ui::board) due_refusal: Option<String>,
     /// The tasks this one runs after, by number, as the task picker last set them.
     pub(in crate::ui::board) after: Vec<u64>,
+    /// The tasks a new one runs after that have no number, as its `!w` words said. No picker sets
+    /// them, and a stored task keeps its own beside the numbers.
+    pub(in crate::ui::board) after_ids: Vec<Uuid>,
     pub(in crate::ui::board) assignee_options: Vec<Option<Assignee>>,
     pub(in crate::ui::board) assignee_selected: usize,
     /// A task page starts view-only. Entering any field makes its steps selectable and editable
@@ -318,6 +321,7 @@ impl BoardForm {
             due: seeded_draft(""),
             due_refusal: None,
             after: Vec::new(),
+            after_ids: Vec::new(),
             assignee_options: vec![None],
             assignee_selected: 0,
             editing: false,

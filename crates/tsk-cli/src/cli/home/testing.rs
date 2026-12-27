@@ -44,6 +44,8 @@ struct Inner {
     meanwhile: Mutex<Option<Meanwhile>>,
     /// Every request for a change that left the device, as it was written.
     changes: Mutex<Vec<String>>,
+    /// All that any device sent here.
+    heard: Mutex<Vec<u8>>,
     /// Requests for the board that are kept back, each with where it goes. `None` lets them pass.
     held: Mutex<Option<Vec<Held>>>,
     /// Requests for the board that are refused from now on.
@@ -75,6 +77,7 @@ impl TestHome {
             cut: Mutex::default(),
             meanwhile: Mutex::default(),
             changes: Mutex::default(),
+            heard: Mutex::default(),
             held: Mutex::default(),
             refuses: AtomicUsize::new(0),
             dialled: AtomicUsize::new(0),
@@ -126,6 +129,11 @@ impl TestHome {
         lock(&self.0.changes).clone()
     }
 
+    /// All that was ever sent here, as text.
+    pub fn heard(&self) -> String {
+        String::from_utf8_lossy(&lock(&self.0.heard)).into_owned()
+    }
+
     /// Keep every request for the board back from now on.
     pub fn hold_boards(&self) {
         *lock(&self.0.held) = Some(Vec::new());
@@ -172,7 +180,7 @@ impl TestHome {
         Ok(Client::by(&route(), credentials, handler, open)?)
     }
 
-    fn opened(&self) -> Opened {
+    pub(super) fn opened(&self) -> Opened {
         let listener = TcpListener::bind(("127.0.0.1", 0)).expect("listen");
         let here = TcpStream::connect(listener.local_addr().expect("address")).expect("connect");
         let (there, _) = listener.accept().expect("accept");
@@ -209,7 +217,7 @@ impl TestHome {
     }
 }
 
-fn route() -> Route {
+pub(super) fn route() -> Route {
     Route::Https(LinkUrl::parse(URL).expect("a link"))
 }
 
@@ -252,6 +260,7 @@ impl Write for Writes {
         if self.number < self.home.0.asleep.load(Ordering::SeqCst) {
             return Ok(bytes.len());
         }
+        lock(&self.home.0.heard).extend_from_slice(bytes);
         let text = String::from_utf8_lossy(bytes);
         if text.contains("\"method\":\"change\"") {
             lock(&self.home.0.changes).push(text.to_string());

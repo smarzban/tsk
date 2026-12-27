@@ -26,6 +26,9 @@ use crate::transport::{Handler, Peer, RpcError};
 /// How long a watch waits before it looks for a Home that went away again.
 const AGAIN: Duration = Duration::from_secs(2);
 
+/// How long a command that is done waits for the board with what it did, which it only keeps.
+const KEEP: Duration = Duration::from_secs(10);
+
 /// How often a wait looks whether the link is still there.
 const LOOK: Duration = Duration::from_millis(200);
 
@@ -49,11 +52,12 @@ pub(crate) enum Waited {
 }
 
 /// Opens a link to Home.
-type OpenLink = Arc<dyn Fn(&HomeCredentials, Bell) -> Result<Client, Failure> + Send + Sync>;
+pub(super) type OpenLink =
+    Arc<dyn Fn(&HomeCredentials, Bell) -> Result<Client, Failure> + Send + Sync>;
 
 /// Rings when Home says that the board changed.
 #[derive(Clone, Default)]
-struct Bell(Arc<(Mutex<u64>, Condvar)>);
+pub(super) struct Bell(Arc<(Mutex<u64>, Condvar)>);
 
 impl Bell {
     fn rung(&self) -> u64 {
@@ -125,7 +129,7 @@ impl HomeSession {
         )
     }
 
-    fn open_by(
+    pub(super) fn open_by(
         dial: OpenLink,
         credentials: &HomeCredentials,
         state_dir: PathBuf,
@@ -317,7 +321,7 @@ impl HomeSession {
             failure => Setback::Failed(failure),
         })?;
         // With the whole board what was changed is also there once Home is out of reach.
-        let next = match self.keeper.board(client, ANSWER) {
+        let next = match self.keeper.board(client, KEEP) {
             Ok((board, _)) => board,
             Err(_) => self.board.borrow().with_tasks(done.tasks),
         };

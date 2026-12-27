@@ -14,7 +14,7 @@ pub fn steps_help() -> CliOutput {
             group(
                 "Arguments",
                 &[
-                    ("<task>", "a task number or UUID"),
+                    ("<task>", "a task number, L- name or UUID"),
                     (
                         "<step-short-id>",
                         "the step's short_id from tsk list <task> --json, or any prefix of its id that only it has",
@@ -85,7 +85,7 @@ pub fn artifacts_help() -> CliOutput {
             group(
                 "Arguments",
                 &[
-                    ("<task>", "a task number or UUID"),
+                    ("<task>", "a task number, L- name or UUID"),
                     (
                         "<url|path>",
                         "an http:// or https:// URL, or an absolute file path",
@@ -149,7 +149,7 @@ pub fn checks_help() -> CliOutput {
             group(
                 "Arguments",
                 &[
-                    ("<task>", "a task number or UUID"),
+                    ("<task>", "a task number, L- name or UUID"),
                     (
                         "<n>",
                         "the check's position, from 1, in tsk list <task> --json order",
@@ -195,7 +195,7 @@ pub fn dispatch_help() -> CliOutput {
         usage: lines(DISPATCH_USAGE),
         purpose: "Launch the task's assigned agent in its own worktree and a Herdr workspace or Rex tab, then set the task started.".into(),
         groups: vec![
-            group("Arguments", &[("<task>", "a task number or UUID")]),
+            group("Arguments", &[("<task>", "a task number, L- name or UUID")]),
             group(
                 "Options",
                 &[
@@ -269,7 +269,7 @@ pub fn clean_help() -> CliOutput {
         usage: lines(CLEAN_USAGE),
         purpose: "Remove a dispatched task's worktree, and inside Herdr or Rex its workspace or tab, without changing its status. The branch is deleted only when it is merged into the recorded base; with gh, a pull request merged at the branch tip counts.".into(),
         groups: vec![
-            group("Arguments", &[("<task>", "a task number or UUID")]),
+            group("Arguments", &[("<task>", "a task number, L- name or UUID")]),
             group(
                 "Options",
                 &[
@@ -320,7 +320,7 @@ pub fn status_help() -> CliOutput {
                 &[
                     (
                         "<task>...",
-                        "a task number or UUID; several change as one set",
+                        "a task number, L- name or UUID; several change as one set",
                     ),
                     (
                         "<status>",
@@ -436,7 +436,7 @@ pub fn reply_help() -> CliOutput {
             group(
                 "Arguments",
                 &[
-                    ("<task>", "a task number or UUID"),
+                    ("<task>", "a task number, L- name or UUID"),
                     ("<text>", "the reply; put -- before text that starts with -"),
                 ],
             ),
@@ -483,7 +483,7 @@ pub fn edit_help() -> CliOutput {
                 "Arguments",
                 &[(
                     "<task>...",
-                    "a task number or UUID; several take --assignee, --unassign, --base, --clear-base, --env, --clear-env, --after, --clear-after, and --on, as one set",
+                    "a task number, L- name or UUID; several take --assignee, --unassign, --base, --clear-base, --env, --clear-env, --after, --clear-after, and --on, as one set",
                 )],
             ),
             group(

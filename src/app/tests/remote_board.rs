@@ -348,6 +348,68 @@ fn a_board_goes_on_while_its_home_is_away_and_sends_it_once_it_is_back() {
     laptop.has_no_store();
 }
 
+/// All that a new task is made of, without a link: what it waits for, its words, its steps.
+#[test]
+fn a_task_without_a_number_is_worked_on_by_its_name() {
+    let home = HomeMachine::new(&["the first"]);
+    let laptop = Laptop::new(&home);
+    let mut here = laptop.open(&home);
+    here.shows("the first");
+    home.way.go_away();
+    here.shows(OFFLINE);
+
+    let add = |here: &mut Seat<RemoteBoardBackend>, line: &str| {
+        here.press(KeyCode::Char('+'));
+        here.write(line);
+        here.press(KeyCode::Enter);
+        let task = here.session.domain.tasks().last().expect("a task").clone();
+        (task.id, task.name().expect("a name").to_string())
+    };
+    let (dig, dug) = add(&mut here, "dig");
+    let (plant, planted) = add(&mut here, &format!("plant !w {dug}"));
+    here.select(dig);
+    here.ctrl('n');
+    here.select(plant);
+    here.ctrl('n');
+    // Why it does not start by itself.
+    here.shows(&format!("after {dug}"));
+    here.press(KeyCode::Enter);
+    here.shows(&format!("after {dug}"));
+    here.ctrl('a');
+    here.write("in rows");
+    here.press(KeyCode::Enter);
+    here.press(KeyCode::Esc);
+    here.press(KeyCode::Esc);
+    let step = |state: &DomainState| {
+        let steps = &state.get(plant).expect("task").steps;
+        steps.iter().map(|it| it.text.clone()).collect::<Vec<_>>()
+    };
+    assert_eq!(step(&here.session.domain), ["in rows"], "{}", here.screen());
+
+    // Another command here adds to it, and that shows.
+    let away = laptop.backend(&home);
+    let mut state = away.latest().expect("kept");
+    let deeper = crate::domain::TaskEdit {
+        title: Some("dig deep".into()),
+        ..Default::default()
+    };
+    state.edit_task(dig, &deeper).expect("edit");
+    away.merge_save(&mut state).expect("kept");
+    drop(away);
+    here.shows("dig deep");
+    assert_eq!(home.titles(), ["the first"]);
+
+    home.way.come_back();
+    here.until("it is live again", |screen| !screen.contains(OFFLINE));
+    here.shows("T3 plant");
+    assert!(!here.screen().contains(&planted), "{}", here.screen());
+    assert_eq!(home.titles(), ["the first", "dig deep", "plant"]);
+    let task = home.task(3);
+    assert_eq!((task.id, &task.after[..]), (plant, &[2][..]));
+    assert_eq!(step(&home.load()), ["in rows"]);
+    laptop.has_no_store();
+}
+
 /// Whether the board took the save before the link ended or not, nobody here can tell.
 #[test]
 fn a_save_whose_answer_is_lost_is_tried_again_and_applies_once() {

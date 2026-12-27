@@ -239,3 +239,6 @@ fn addresses(credentials: &HomeCredentials) -> (Vec<LinkUrl>, Option<HomeError>)
     }
     (urls, wrong)
 }
+
+#[cfg(test)]
+mod tests;

@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use super::error::list_usage;
 use super::human::status_name;
 use super::list_json::list_agent_json;
-use crate::cli::list::{ListFormat, ListOutput, ListResult, ListRow, ListView};
+use crate::cli::list::{AfterLink, ListFormat, ListOutput, ListResult, ListRow, ListView};
 use crate::cli::steps::StepLine;
 use crate::cli::CliOutput;
 use crate::domain::{HumanStatus, TaskName};
@@ -303,6 +303,15 @@ fn append_rows(
     }
 }
 
+/// `T2`, `T2 (done)`, or `L-a3f2 (pending)` for one that is not on the board yet.
+fn after_text(link: &AfterLink) -> String {
+    match (link.done, link.pending) {
+        (true, _) => format!("{} (done)", link.name),
+        (_, true) => format!("{} (pending)", link.name),
+        _ => link.name.to_string(),
+    }
+}
+
 /// One task row. `include_assignee` paints `@assignee` and `⎇ base`; `due` shows when either
 /// flag does. Both flags drop out for a direct listing (detail blocks carry them) and each
 /// drops out for the dimension a group names.
@@ -349,6 +358,15 @@ fn append_row(
             content.push_str(" · ");
             content.push_str(&progress);
         }
+    }
+    // Nobody can look up a task that Home has not numbered yet, so the row itself says that it is
+    // waited for.
+    let unnumbered = row.after.iter().filter(|link| !link.done);
+    let unnumbered = unnumbered.filter(|link| link.name.number().is_none());
+    let unnumbered: Vec<String> = unnumbered.map(after_text).collect();
+    if (include_thread || include_assignee) && !unnumbered.is_empty() {
+        content.push_str(" · after ");
+        content.push_str(&unnumbered.join(", "));
     }
     if let Some(scope) = scope {
         content.push_str(" · ");
@@ -468,14 +486,7 @@ fn append_direct_details(
     for (word, numbers) in [
         (
             "after",
-            row.after
-                .iter()
-                .map(|link| match (link.done, link.pending) {
-                    (true, _) => format!("{} (done)", link.name),
-                    (_, true) => format!("{} (pending)", link.name),
-                    _ => link.name.to_string(),
-                })
-                .collect::<Vec<_>>(),
+            row.after.iter().map(after_text).collect::<Vec<_>>(),
         ),
         (
             "before",

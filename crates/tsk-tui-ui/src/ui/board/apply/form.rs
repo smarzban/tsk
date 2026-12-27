@@ -732,7 +732,10 @@ pub(super) fn apply_form_edit(
                     }
                 };
                 let after = form.after.clone();
-                if let Err(error) = domain.check_new_after(&after) {
+                let after_ids = form.after_ids.clone();
+                let checked = domain.check_new_after(&after);
+                if let Err(error) = checked.and_then(|()| domain.check_after_ids(None, &after_ids))
+                {
                     model.set_message(error.to_string());
                     return Ok(ArmResult::Handled(IntentOutcome::None));
                 }
@@ -753,6 +756,7 @@ pub(super) fn apply_form_edit(
                 ) {
                     Ok(id) => {
                         domain.set_after_on_create(id, &after)?;
+                        domain.set_after_ids_on_create(id, &after_ids)?;
                         for text in &pending_adds {
                             domain.add_step(id, text)?;
                         }

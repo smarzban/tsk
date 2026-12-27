@@ -56,9 +56,9 @@ pub fn dedupe(numbers: &[u64]) -> Vec<u64> {
 }
 
 /// The prerequisites named by id that `task` keeps when its numbers become `after`. Whoever sets
-/// the numbers may not know of the others, so only taking every prerequisite away takes them.
+/// the numbers may not know of the others, so only taking every number away takes them.
 pub(super) fn ids_beside(after: &[u64], task: &Task) -> Vec<Uuid> {
-    if after.is_empty() {
+    if after.is_empty() && !task.after.is_empty() {
         Vec::new()
     } else {
         task.after_ids.clone()

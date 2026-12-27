@@ -309,15 +309,23 @@ pub(super) fn build_task_page_overlay<'a>(
     } else {
         bound_task.map_or(&[], |task| task.after.as_slice())
     };
-    let after_segment = if !shown_after.is_empty() {
-        Some(format!(
-            "after {}",
-            shown_after
-                .iter()
-                .map(|number| format!("T{number}"))
-                .collect::<Vec<_>>()
-                .join(", ")
-        ))
+    // The ones without a number, by their names. No picker changes those of a stored task.
+    let named: Vec<String> = match bound_task.filter(|_| !capture_form) {
+        Some(task) => {
+            let after = render::prerequisites(task, model.snapshot.tasks()).into_iter();
+            let named = after.filter(|(name, _)| name.number().is_none());
+            named.map(|(name, _)| name.to_string()).collect()
+        }
+        None => {
+            let tasks = model.snapshot.tasks().iter();
+            let chosen = tasks.filter(|task| form.after_ids.contains(&task.id));
+            chosen.filter_map(|task| task.board_identifier()).collect()
+        }
+    };
+    let after_segment = if !shown_after.is_empty() || !named.is_empty() {
+        let numbered = shown_after.iter().map(|number| format!("T{number}"));
+        let after: Vec<String> = numbered.chain(named).collect();
+        Some(format!("after {}", after.join(", ")))
     } else {
         editing_links.then(|| "after".to_string())
     };

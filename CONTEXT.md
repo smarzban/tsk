@@ -95,7 +95,7 @@ this file names things.
   hint for matching checkouts, never a permission.
 - **board generation**: which history of a board a store is. A restore begins another one.
 - **local handle**: `L-<hex>`, what a task is called before the board has numbered it: the start of
-  its id, longer where two tasks start alike.
+  its id, longer where two tasks start alike. On the device that gave it, it stays a name of the task.
 - **shared project**: a project of the board's own machine with a checkout on another. Its tasks run
   on the board's machine unless they name an environment.
 - **remote-only project**: a project that is on other environments and not on the board's machine.
@@ -103,7 +103,8 @@ this file names things.
   Ambiguous when the project is on several others and nothing says which. A live dispatch pins it.
 - **mirror**: a device's copy of the tasks it may see, for when Home is out of reach. Each has a
   **revision**, the order Home made them in.
-- **outbox**: the changes made on a device that Home has not confirmed, in order.
+- **outbox**: the changes made on a device that Home has not confirmed, in order. One that Home does
+  not take stays the first, and the others wait behind it.
 - **Home**: the machine that has the board and offers it to paired devices with `tsk serve`.
 - **device**: a machine paired with a Home. `tsk` there works on Home's board and keeps no store of its
   own. Home knows it by an id, a name and a role, and keeps only the digest of its token. One that is

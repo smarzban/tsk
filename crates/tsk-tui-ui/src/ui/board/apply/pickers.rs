@@ -486,6 +486,9 @@ pub(super) fn apply_list_pickers(
             model.close_after_picker();
             if target.edit_draft {
                 if let Some(form) = model.form.as_mut() {
+                    if after.is_empty() && !form.after.is_empty() {
+                        form.after_ids.clear();
+                    }
                     form.after = after;
                     form.focus = CaptureField::After;
                     form.editing = true;

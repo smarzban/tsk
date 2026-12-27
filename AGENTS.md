@@ -74,10 +74,10 @@ Do not add `crates/*/tests/` directories (`tests/cli_discovery.rs` keeps root ta
 | `src/open.rs` | the shell-free system opener for artifacts, behind the `Opener` seam in `SessionEnv` so tests never launch a browser |
 | `src/guides.rs`, `src/announcements.rs`, `src/announcements/catalog.toml` | seeded notice tasks (kept in root so only full board open seeds them, and `parity-pty-smoke.py` reads them directly) |
 | `crates/tsk-domain/src/` | pure core: `domain/` (`after`, `artifact`, `block`, `due`, `env`, `events`, `handle`, `index`, `made`, `origin`, `project`, `task`, `thread`, `time_serde`, `undo`), `scope`, `context`, `device` (a paired device's role, and the secret type that never shows), `text` (escaping, width, base64), `wrap` (the one wrap engine), `age`, `activity`, `queue` |
-| `crates/tsk-store/src/` | `store` (`tsk.json` format, migrations, trash), `fsperm`, `process`, `repository` (a worktree's main checkout, and `origin`), `delivery`, `devices` (Home's `devices.json` and `pairing.json`, a device's `home.json`), `backup/`, `agents` (`config.toml` profiles), `spool` (a device's `mirror.json` and `outbox.jsonl`), `update` (release check), `net` (shared HTTPS/PowerShell helpers), `worker_hub` |
+| `crates/tsk-store/src/` | `store` (`tsk.json` format, migrations, trash), `fsperm`, `process`, `repository` (a worktree's main checkout, and `origin`), `delivery`, `devices` (Home's `devices.json` and `pairing.json`, a device's `home.json`), `backup/`, `agents` (`config.toml` profiles), `spool` (a device's `mirror.json`, `outbox.jsonl` and `aliases.json`), `update` (release check), `net` (shared HTTPS/PowerShell helpers), `worker_hub` |
 | `crates/tsk-transport/src/` | the link to tsk on another machine: `frame` (JSON lines), `message` (hello, requests), `connection` (both ways at once, `heartbeat`), `child`, `ssh` (the one command line), `auth` (a device and its Home prove themselves), `upgrade/` (the link over HTTPS: `dial`, `listen`, `tls`, `head`) |
 | `crates/tsk-dispatch/src/` | `dispatch.rs` + `dispatch/` (host seam, `claim`, launch, `record`, launcher, naming, cleanup, `pr`, `review`, `rex`, `batch`, `released`, `reply`, `route`, `system/`, `exec/` for the machine an operation runs on), `git_base` |
-| `crates/tsk-cli/src/` | `cli/` (headless verbs, `context` for who runs one and where, `serve/` and `join` for paired devices, with `serve/rpc/` for what each role may ask, change and see, `home/` for the verbs on a device that has joined, `parser`, `router`, `presenter/`), `setup.rs` + `setup/` (`tsk setup herdr`, `tsk setup rex`, `rex.lua`), `setup_agent/` (skill install for `tsk-cli` and `tsk-coordinator`) |
+| `crates/tsk-cli/src/` | `cli/` (headless verbs, `context` for who runs one and where, `serve/` and `join` for paired devices, with `serve/rpc/` for what each role may ask, change and see, `home/` for the verbs on a device that has joined, with and without a link (`offline`), `parser`, `router`, `presenter/`), `setup.rs` + `setup/` (`tsk setup herdr`, `tsk setup rex`, `rex.lua`), `setup_agent/` (skill install for `tsk-cli` and `tsk-coordinator`) |
 | `crates/tsk-tui-ui/src/` | `ui/` (`input/`, `mouse`, `render/`, `edit` re-exporting `tsk_domain::wrap`, `markdown`, `tier`, `board/` with `model/`, `apply/`, `draw/`, cards, commands, selector), `capture`, `linked_branches` (branches of joined machines), `save_recovery` |
 | `scripts/open-board.sh`, `scripts/open-capture.sh`, `scripts/*.ps1` | Herdr launchers for a source checkout's `herdr plugin link .`; `tsk setup herdr` registers the native flags instead |
 | `scripts/release.py`, `.github/workflows/release.yml`, `packaging/` | native packaging |
@@ -361,8 +361,8 @@ migration or design work they imply. What the behaviour *is* lives in the docs
 - `env` is absent for the board's own machine, so a one-machine store carries no environment
   key. Reading the environment id (`backup::known_env_id`) never creates one; only a backup,
   `tsk serve` and `tsk serve pair` do.
-- `ssh` gets one fixed command line (`tsk_transport::ssh_home_command`): the destination after `--`,
-  and a checked, quoted path of `tsk`. Task text and every other value travel in messages.
+- `ssh` gets one fixed command line (`tsk_transport::ssh_home_command`): a connect timeout, the
+  destination after `--`, and a checked, quoted path of `tsk`. Task text and every other value travel in messages.
 - A connection sends and serves nothing before the other side's hello passed the version and
   machine-id check. The id of a machine that is gone stays on its tasks and checkouts: clearing it
   would run them here.
@@ -406,11 +406,28 @@ migration or design work they imply. What the behaviour *is* lives in the docs
   repository that has its project is refused.
 - Home asks git again for a project that had no `origin` (`serve/origins.rs`), once its `.git/config`
   is another one or a minute went by: nothing in the store says that a remote was added.
-- A device's queue (`spool.rs`) has no caller yet: offline work is to be built on it. A change is
-  written to `outbox.jsonl` before it is sent, and the oldest goes first (`with_send_lock`). The
-  board counts it (`EnvRecord.link` and `applied_seq`, `DomainState::admit`) in the save that applies
-  it, refusals too. Never send past an unanswered change, never count in a save of its own.
+- A device works without its Home only when every way there is out of reach (`Failure::may_pass`). A
+  Home that said no (`revoked`, `wrong-home`, `board-restored`) and a way that is not safe
+  (`redirected`, `not-secure`) end the command: the kept board would hide that.
+- The ways to Home are its `https://` addresses, which share `CONNECT_TIMEOUT` between them
+  (`tsk_transport::race`), then ssh. That time is for getting there only, never for what was sent.
+  An `http://` address is never dialled, and no address comes from what a server says.
+- What a device keeps belongs to one `spool::Link`: Home, history of its board, and device. A copy of
+  another link is never shown. An outbox of another one that still has changes is set aside.
+- `mirror.json` is the board exactly as Home sent it to this device, so the role filter of
+  `rpc/view.rs` is what keeps a worker's file to its own tasks. Never write a board put together here.
+- A change made without Home goes through `rpc::rehearse`, Home's own rules, and into `outbox.jsonl`
+  under one hold of `spool.lock` (`Keeper::queue`). `can_wait` names every `Change` that may wait.
+- The oldest change goes first (`with_send_lock`). One that Home refuses stays first and stops the
+  others. It is told each time, never dropped, forced or sent past.
+- Nothing is applied twice: a new task is known by its id (`id-taken`), and an edit names the revision
+  it was made on. `settle` turns revisions from here into Home's, and only for a task that still says
+  the same there. Home does not count changes yet (`DomainState::admit` has no caller).
+- A change leaves the outbox once a board shows it that was asked for after its answer
+  (`Mirror::applied_seq`, read before the request).
 - Outbox numbers only grow, also when a device is paired again.
+- `L-<hex>` is a name and never a key: `Task::handle` is not stored, and changes name a task by its id.
+  A name that was given stays that task's (`aliases.json`), also once it has a number.
 - Copies are ordered by a number given under the same lock as the read of the store
   (`spool::number_copy`), never by `applied_seq`: that one does not move for the board's own edits.
 - A board session reaches its tasks through `BoardBackend` (`src/app/backend/`). Whatever runs
@@ -518,13 +535,14 @@ migration or design work they imply. What the behaviour *is* lives in the docs
   tells of it, at each look for the new route and every 15 seconds.
 - An open board and a running `tsk watch` stay with the Home they began with, also when this machine
   joins another one: `HomeLink` keeps its credentials, and `HomeSession::watch` compares `home_id`.
-- A device's board takes no change while Home is away, and never writes a `tsk.json`. It goes on
-  showing what came last (`read-only`).
+- A device's board never writes a `tsk.json`. While Home is away it shows the board that is kept here,
+  and its thread sends what was made on that once there is a link. With a Home that said no, or
+  nothing kept, it is `read-only`.
 - Paths of a board on another machine are text (`scope::with_projects_elsewhere`): the same path
   on this disk is another directory. This machine's own project is found by its environment id.
 - The machine a board is looked at for (`BoardModel::view_machine`), where a task is sent (`Task::env`)
   and where its agent runs (`Dispatch::env`) are three things. Looking never writes one of the others.
-- How a link is doing is never in a store. Who is there is what `tsk serve` answers now, and what
+- How a link is doing is never in a file. Who is there is what `tsk serve` answers now, and what
   failed in a session is in that session's memory only.
 - Archive is a flag, never a move: archived tasks and projects stay in `tsk.json`.
 - A save drops a local task the disk no longer has only when it is unchanged here and was
