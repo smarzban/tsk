@@ -69,6 +69,12 @@ fn change(waiting: &Waiting) -> String {
     told
 }
 
+/// One that is never sent: nothing waits there, and nothing can be settled.
+fn kept_aside(waiting: &Waiting) -> String {
+    let about = waiting.about.iter().map(about);
+    format!("#{}\n{}", waiting.seq, about.collect::<String>())
+}
+
 fn count(changes: usize) -> String {
     match changes {
         1 => "1 change".into(),
@@ -112,9 +118,9 @@ pub fn synced(report: &Report, json: bool, asked: bool) -> CliOutput {
             Ok((_, changes)) => {
                 let changes_there = count(changes.len());
                 told.push_str(&format!(
-                    "{file}: {changes_there} made for another board, or this one before a restore; never sent\n"
+                    "{file}: {changes_there} from before this machine was paired again; never sent\n"
                 ));
-                told.extend(changes.iter().map(change));
+                told.extend(changes.iter().map(kept_aside));
             }
             Err(why) => told.push_str(&format!("{file}: {}\n", terminal_text(why))),
         }

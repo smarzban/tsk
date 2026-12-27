@@ -1076,6 +1076,37 @@ fn a_conflict_is_settled_by_hand() {
     joined.no_store_here();
 }
 
+/// What another role was given for is not sent in the new one, and is still there to read.
+#[test]
+fn what_waited_before_a_new_pairing_is_shown_and_never_sent() {
+    let joined = Joined::new("editor");
+    joined.ok(&["list"]);
+    joined.homes.0.reachable(false);
+    joined.ok(&["edit", "T1", "-t", "from here"]);
+    joined.homes.0.ok(&["edit", "T1", "-t", "from Home"]);
+    joined.homes.0.reachable(true);
+    let stuck = joined.at(&joined.worktree, &["sync"]);
+    assert!(text(&stuck.stdout).contains("tsk sync resolve 1"));
+
+    joined.homes.0.ok(&["serve", "revoke", "laptop"]);
+    let shut_out = joined.at(&joined.worktree, &["sync"]);
+    assert_eq!(shut_out.status.code(), Some(1));
+    assert!(text(&shut_out.stderr).contains("revoked"));
+    assert!(text(&shut_out.stdout).contains("from here"));
+
+    let code = joined.homes.code("laptop", "read-only");
+    let again = joined.homes.join(&["--ssh", "board", "--replace"], &code);
+    assert_eq!(again.status.code(), Some(0), "{}", text(&again.stderr));
+    let shown = joined.ok(&["sync"]);
+    assert!(shown.contains("1 change from before this machine was paired again; never sent"));
+    assert!(shown.contains("from here"), "{shown}");
+    // It is not in the outbox, so there is nothing to settle.
+    assert!(!shown.contains("tsk sync resolve"), "{shown}");
+    let status = joined.json(&["sync", "status"]);
+    assert_eq!(status["waiting"], serde_json::json!([]), "{status}");
+    assert_eq!(joined.task(1).title, "from Home");
+}
+
 /// Deleted at Home, it stays deleted, and the text is printed as it goes.
 #[test]
 fn a_task_that_was_deleted_at_home_stays_deleted() {
