@@ -8,7 +8,10 @@
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use super::{Artifact, DomainError, DomainState, EnvId, Step, TargetEnv, Task, TaskScope};
+use super::{
+    Artifact, Dispatch, DomainError, DomainState, EnvId, ProvenanceOrigin, Step, TargetEnv, Task,
+    TaskScope,
+};
 
 /// Raised for a manifest that an older runner would misread.
 pub const MANIFEST_VERSION: u32 = 1;
@@ -87,6 +90,17 @@ impl ApprovedAction {
         }
     }
 
+    /// The dispatch it is about, by the request that made it. A first launch has none.
+    pub fn dispatch(&self) -> Option<Uuid> {
+        match self {
+            Self::Launch { .. } => None,
+            Self::Relaunch { dispatch, .. }
+            | Self::Deliver { dispatch, .. }
+            | Self::Clean { dispatch }
+            | Self::MergePr { dispatch, .. } => Some(*dispatch),
+        }
+    }
+
     /// The task it launches an agent with, when it launches one.
     pub fn brief(&self) -> Option<&Brief> {
         match self {
@@ -122,6 +136,36 @@ impl LaunchManifest {
     /// the order they are declared in, and no maps.
     pub fn canonical(&self) -> String {
         serde_json::to_string(self).expect("a manifest is serializable")
+    }
+
+    /// The task that an agent is launched with, `dispatch` being the one it takes up again: what
+    /// was approved and nothing else.
+    pub fn task(&self, dispatch: Option<Dispatch>) -> Task {
+        let path = self.project_id.clone();
+        let mut board = DomainState::new();
+        let made = board.create(
+            "approved",
+            None,
+            TaskScope::Project { path },
+            ProvenanceOrigin::Manual,
+            None,
+        );
+        let made = made.expect("it has a title");
+        let mut task = board.get(made).expect("just made").clone();
+        task.id = self.task_id;
+        task.number = Some(self.number);
+        task.dispatch = dispatch;
+        if let Some(brief) = self.action.brief().cloned() {
+            task.title = brief.title;
+            task.notes = brief.notes;
+            task.steps = brief.steps;
+            task.artifacts = brief.artifacts;
+            task.after = brief.after;
+        }
+        if let ApprovedAction::Launch { base, .. } = &self.action {
+            task.base = base.clone();
+        }
+        task
     }
 
     /// Read a manifest back. Any other spelling of the same is refused, or two texts could pass
@@ -172,7 +216,10 @@ impl DomainState {
         let task = self.get(id).ok_or("no such task")?;
         let number = task.number.ok_or("the task has no number yet")?;
         let project_id = project_id(task).ok_or("a desk task has no repository")?;
-        let profile_name = task.agent_assignee().ok_or("the task has no agent")?;
+        let profile_name = match action.brief() {
+            Some(_) => task.agent_assignee().ok_or("the task has no agent")?,
+            None => task.agent_assignee().unwrap_or_default(),
+        };
         let runner = self.runner_of(task, &action);
         let runner_device_id = runner.ok_or("the task does not run on a paired machine")?;
         let board_generation = self
@@ -218,10 +265,7 @@ impl DomainState {
         let dispatched = task.dispatch.as_ref().and_then(|run| run.operation_id);
         let on_it = match &manifest.action {
             ApprovedAction::Launch { base, .. } => task.dispatch.is_none() && *base == task.base,
-            ApprovedAction::Relaunch { dispatch, .. }
-            | ApprovedAction::Deliver { dispatch, .. }
-            | ApprovedAction::Clean { dispatch }
-            | ApprovedAction::MergePr { dispatch, .. } => Some(*dispatch) == dispatched,
+            other => other.dispatch() == dispatched,
         };
         let brief = manifest.action.brief();
         let holds = on_it
@@ -231,7 +275,7 @@ impl DomainState {
             && self.board_generation() == Some(manifest.board_generation)
             && self.runner_of(task, &manifest.action) == Some(manifest.runner_device_id)
             && project_id(task) == Some(&manifest.project_id)
-            && task.agent_assignee() == Some(&manifest.profile_name)
+            && task.agent_assignee().unwrap_or_default() == manifest.profile_name
             && task.after_ids.is_empty()
             && brief.is_none_or(|brief| *brief == Brief::of(task));
         holds.then_some(manifest)

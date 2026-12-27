@@ -139,11 +139,6 @@ pub fn verify(
     }
 }
 
-/// The SHA-256 digest of a manifest, in hex: what tells two apart.
-pub fn digest(manifest: &str) -> String {
-    hex(Sha256::hash(manifest.as_bytes()).as_ref())
-}
-
 /// What is signed for `manifest`: its digest, and what for.
 fn message(manifest: &str) -> Vec<u8> {
     let digest = Sha256::hash(manifest.as_bytes());

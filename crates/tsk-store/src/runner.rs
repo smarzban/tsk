@@ -15,7 +15,7 @@ use crate::backup::with_lock_file;
 use crate::device::Secret;
 use crate::devices::{check_version, read, write, VERSION};
 use crate::domain::{Dispatch, EnvId, LaunchManifest};
-use crate::signing::{digest, OwnerPublicKey};
+use crate::signing::OwnerPublicKey;
 
 /// On a runner: its credential, which is not the one of the board in `home.json`.
 pub const RUNNER_FILE: &str = "runner.json";
@@ -125,10 +125,7 @@ impl Trust {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Used {
-    approval: Uuid,
-    operation: Uuid,
-    /// Of the whole manifest.
-    digest: String,
+    manifest: LaunchManifest,
     /// What came of it, once that is known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     answer: Option<Value>,
@@ -137,12 +134,22 @@ struct Used {
 /// Whether an approval may still be used.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Use {
-    /// It was not, and is used up from now on.
+    /// Nobody used it before.
     First,
     /// By this very request, which came before. Its answer, when it got as far as one.
     Again(Option<Value>),
     /// By another request.
     Spent,
+    /// Nobody did, and a later one for the task was used since: the task was changed in between.
+    Outdated,
+}
+
+/// What a use of `manifest` would be, without using it up.
+pub fn known_use(state_dir: &Path, manifest: &LaunchManifest) -> io::Result<Use> {
+    changing(state_dir, || {
+        let (used, _) = read_used(state_dir)?;
+        Ok(judge(used, manifest))
+    })
 }
 
 /// Use up the approval `manifest`, before anything is done with it. It is on the disk once this
@@ -150,33 +157,52 @@ pub enum Use {
 pub fn use_approval(state_dir: &Path, manifest: &LaunchManifest) -> io::Result<Use> {
     changing(state_dir, || {
         let (used, end) = read_used(state_dir)?;
-        let digest = digest(&manifest.canonical());
-        let mut same = None;
-        for line in used {
-            let approval = line.approval == manifest.approval_id;
-            let operation = line.operation == manifest.operation_id;
-            match (approval, operation) {
-                (false, false) => {}
-                (true, true) if line.digest == digest => {
-                    same = Some(line.answer.or(same.flatten()));
-                }
-                _ => return Ok(Use::Spent),
-            }
+        let judged = judge(used, manifest);
+        if judged == Use::First {
+            append(state_dir, end, manifest, None)?;
         }
-        if let Some(answer) = same {
-            return Ok(Use::Again(answer));
-        }
-        append(state_dir, end, manifest, digest, None)?;
-        Ok(Use::First)
+        Ok(judged)
     })
 }
 
-/// Note what came of `manifest`, which was used up before.
+fn judge(used: Vec<Used>, manifest: &LaunchManifest) -> Use {
+    let mut same = None;
+    let mut outdated = false;
+    for line in used {
+        let known = &line.manifest;
+        let approval = known.approval_id == manifest.approval_id;
+        let operation = known.operation_id == manifest.operation_id;
+        match (approval, operation) {
+            (false, false) => {
+                let same_task = (known.task_id, known.board_generation)
+                    == (manifest.task_id, manifest.board_generation);
+                outdated |= same_task && known.execution_generation > manifest.execution_generation;
+            }
+            (true, true) if known == manifest => same = Some(line.answer.or(same.flatten())),
+            _ => return Use::Spent,
+        }
+    }
+    match same {
+        Some(answer) => Use::Again(answer),
+        None if outdated => Use::Outdated,
+        None => Use::First,
+    }
+}
+
+/// The approval that the request `operation` came with, when one ever did.
+pub fn used_by(state_dir: &Path, operation: Uuid) -> io::Result<Option<LaunchManifest>> {
+    changing(state_dir, || {
+        let (used, _) = read_used(state_dir)?;
+        let mut used = used.into_iter().map(|line| line.manifest);
+        Ok(used.find(|manifest| manifest.operation_id == operation))
+    })
+}
+
+/// Note what came of `manifest`, which was used up before. A `null` would read as nothing.
 pub fn note_answer(state_dir: &Path, manifest: &LaunchManifest, answer: &Value) -> io::Result<()> {
     changing(state_dir, || {
         let (_, end) = read_used(state_dir)?;
-        let digest = digest(&manifest.canonical());
-        append(state_dir, end, manifest, digest, Some(answer.clone()))
+        append(state_dir, end, manifest, Some(answer.clone()))
     })
 }
 
@@ -205,7 +231,6 @@ fn append(
     state_dir: &Path,
     end: u64,
     manifest: &LaunchManifest,
-    digest: String,
     answer: Option<Value>,
 ) -> io::Result<()> {
     let path = state_dir.join(APPROVALS_FILE);
@@ -217,9 +242,7 @@ fn append(
     file.set_len(end)?;
     file.seek(SeekFrom::Start(end))?;
     let mut line = serde_json::to_vec(&Used {
-        approval: manifest.approval_id,
-        operation: manifest.operation_id,
-        digest,
+        manifest: manifest.clone(),
         answer,
     })?;
     line.push(b'\n');
@@ -403,6 +426,29 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn an_approval_from_before_a_later_one_is_out_of_date() {
+        let dir = TempDir::new("outdated");
+        let approved = manifest(every_action()[0].clone());
+        let mut later = approved.clone();
+        (later.approval_id, later.operation_id) = (Uuid::new_v4(), Uuid::new_v4());
+        later.execution_generation += 1;
+        assert_eq!(known_use(&dir.0, &later).expect("look"), Use::First);
+        assert_eq!(use_approval(&dir.0, &later).expect("use"), Use::First);
+        for look in [known_use, use_approval] {
+            assert_eq!(look(&dir.0, &approved).expect("late"), Use::Outdated);
+        }
+        let mut other_task = approved.clone();
+        other_task.task_id = Uuid::new_v4();
+        assert_eq!(use_approval(&dir.0, &other_task).expect("use"), Use::First);
+        let used =
+            |manifest: &LaunchManifest| used_by(&dir.0, manifest.operation_id).expect("read");
+        assert_eq!(used(&later), Some(later.clone()));
+        let mut never = approved;
+        never.operation_id = Uuid::new_v4();
+        assert_eq!(used(&never), None);
+    }
+
+    #[test]
     fn many_at_once_get_one_use() {
         let dir = TempDir::new("race");
         let approved = manifest(every_action()[0].clone());
@@ -424,7 +470,7 @@ pub(crate) mod tests {
         assert_eq!(use_approval(&dir.0, &one).expect("use"), Use::First);
         let path = dir.0.join(APPROVALS_FILE);
         let whole = fs::read(&path).expect("journal");
-        fs::write(&path, [&whole[..], b"{\"approval\":\"7"].concat()).expect("tear");
+        fs::write(&path, [&whole[..], b"{\"manifest\":{\"v"].concat()).expect("tear");
         assert_eq!(use_approval(&dir.0, &two).expect("use"), Use::First);
         for used in [&one, &two] {
             assert_eq!(use_approval(&dir.0, used).expect("use"), Use::Again(None));

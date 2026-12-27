@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use crate::domain::{DomainState, EnvId, TaskScope};
 
-use super::super::check::checkout_there;
+use super::super::check::project_there;
 use super::{EnvironmentExecutor, ExecutionRouter};
 
 /// The repository of a task on a joined machine.
@@ -28,7 +28,7 @@ impl BaseAt {
         let Some(env) = state.env_for(scope, env) else {
             return Ok(None);
         };
-        let project = checkout_there(state, scope, &env)?;
+        let project = project_there(state, scope, &env)?;
         Ok(Some(Self { env, project }))
     }
 }

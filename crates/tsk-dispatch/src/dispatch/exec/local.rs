@@ -137,15 +137,8 @@ pub(super) fn undo_without_agent(note: &LaunchNote) -> LaunchUndo {
 }
 
 impl<H: DispatchHost> EnvironmentExecutor for LocalExecutor<'_, H> {
-    fn ready(
-        &mut self,
-        project: &Path,
-        wanted: Option<AgentHost>,
-    ) -> Result<AgentHost, DispatchError> {
+    fn ready(&mut self, project: &Path) -> Result<AgentHost, DispatchError> {
         let host = self.kind.agent_host().ok_or(DispatchError::NoHost)?;
-        if wanted.is_some_and(|wanted| wanted != host) {
-            return Err(DispatchError::OtherHost(host));
-        }
         match self.host.is_git_repo(project) {
             Ok(true) => Ok(host),
             _ => Err(DispatchError::NeedsGitProject),
@@ -166,7 +159,7 @@ impl<H: DispatchHost> EnvironmentExecutor for LocalExecutor<'_, H> {
         project: &Path,
         explicit: Option<&str>,
     ) -> Result<ResolvedBase, String> {
-        self.host.resolve_base_cached(project, explicit)
+        self.host.resolve_base_choice(project, explicit)
     }
 
     fn validate_base(&mut self, project: &Path, base: &str) -> Result<(), String> {

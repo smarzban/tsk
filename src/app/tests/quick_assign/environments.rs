@@ -2,7 +2,9 @@
 
 use super::bulk_dispatch::{deferred, marked};
 use super::*;
-use crate::dispatch::exec::{Connector, ExecutionRouter, LinkError, Linked, METHODS};
+use crate::dispatch::exec::{
+    Connector, ExecutionRouter, LinkError, Linked, OwnerApprovals, METHODS,
+};
 use crate::dispatch::{FoundAgent, PaneAgent, RootPaneError};
 use crate::domain::{CleanupOutcome, Dispatch, DomainError, EnvId};
 use crate::transport::{connect, Handler, Hello, Peer, RefuseAll, RpcError, Streams};
@@ -101,7 +103,12 @@ fn a_start_that_could_go_to_two_machines_asks_and_goes_on_with_the_answer() {
     assert_eq!(jobs.len(), 1);
     assert_eq!(jobs[0].id, ids[0]);
     assert_eq!(jobs[0].env(), Some(&env("vps-1")));
-    assert_eq!(jobs[0].project(), Path::new("/srv/train"));
+    let key = "tsk-env://gpu-2/mnt/train";
+    assert_eq!(
+        jobs[0].project(),
+        Path::new(key),
+        "by its name, not by a place"
+    );
     let saved = temp.store.load().expect("load");
     let task = saved.get(ids[0]).expect("task");
     assert_eq!(task.env, Some(env("vps-1")), "saved before the launch");
@@ -300,7 +307,7 @@ impl Connector for NobodyRuns {
         let connection = connect(streams, &hello, Some(machine), RefuseAll, WAIT);
         Ok(Linked {
             name: "vps".into(),
-            host: None,
+            link: 1,
             connection: connection.expect("connect"),
         })
     }
@@ -314,6 +321,7 @@ fn a_start_whose_agent_is_gone_on_another_machine_asks_with_its_name() {
     let (mut domain, mut model, ids) = everywhere(&temp, &["train it"]);
     let run = Dispatch {
         env: Some(env("vps-1")),
+        operation_id: Some(uuid::Uuid::new_v4()),
         ..super::bulk_dispatch::earlier_dispatch()
     };
     domain.record_dispatch(ids[0], run).expect("dispatch");
@@ -326,7 +334,7 @@ fn a_start_whose_agent_is_gone_on_another_machine_asks_with_its_name() {
     model.sync_from_domain(&domain);
     select(&mut domain, &mut model, ids[0]);
     let mut host = deferred(&temp);
-    host.router = ExecutionRouter::through(NobodyRuns);
+    host.router = ExecutionRouter::through(NobodyRuns, OwnerApprovals::new(&temp.dir, true));
     let mut recovery = SaveRecovery::new();
     let mut act = |domain: &mut DomainState, model: &mut BoardModel, host: &mut _, intent| {
         act(&temp, (domain, model), &mut recovery, host, intent);

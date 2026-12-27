@@ -728,13 +728,11 @@ fn a_task_on_another_machine_never_launches_here() {
         let env = state.environment_named("devbox").cloned();
         state.set_task_env(id, env).map(drop).expect("send");
     };
-    let no_checkout = "the task runs on devbox, where its project has no checkout; tsk project \
-                       link <project> adds one, in its directory there";
     let no_way = "that is on another machine, and tsk works with agents only on its own";
-    for (label, change, again, reason) in [
-        ("sent", sent, false, no_checkout),
-        ("moved", moved, false, no_way),
-        ("ran here", ran_here, true, no_checkout),
+    for (label, change, again) in [
+        ("sent", sent, false),
+        ("moved", moved, false),
+        ("ran here", ran_here, true),
     ] {
         let (mut state, id) = task();
         state.register_environment(&env, "devbox").expect("env");
@@ -743,7 +741,7 @@ fn a_task_on_another_machine_never_launches_here() {
             git: true,
             ..FakeHost::default()
         };
-        let refused = Err(DispatchError::OtherEnvironment(reason.into()));
+        let refused = Err(DispatchError::OtherEnvironment(no_way.into()));
         // Whatever this machine's own terminal is.
         for kind in [HostKind::Herdr, HostKind::Rex, HostKind::Standalone] {
             let ran = run_with_host(&mut state, id, &profiles, again, kind, &mut host);

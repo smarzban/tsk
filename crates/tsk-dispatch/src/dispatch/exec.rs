@@ -3,12 +3,15 @@
 //! [`super::DispatchHost`] is a machine's own git and terminal host, call by call. An
 //! [`EnvironmentExecutor`] is one step up: whole operations (launch, reply, clean) that a
 //! machine carries out by itself. [`LocalExecutor`] runs them here, [`RemoteExecutor`] asks
-//! another machine, which runs them there through a [`LocalExecutor`] of its own ([`ExecServer`]). The [`ExecutionRouter`] picks one.
+//! another machine, which runs them there through a [`LocalExecutor`] of its own ([`ExecServer`]).
+//! The [`ExecutionRouter`] picks one. Whatever changes something there goes with the owner's
+//! signature ([`Approver`]).
 //!
 //! An operation on a dispatch goes to the machine its record names, wherever the task was sent
 //! since. A machine that cannot be reached is never taken for one whose agent or worktree is
 //! gone.
 
+mod approve;
 mod bases;
 mod link;
 mod local;
@@ -19,6 +22,7 @@ mod there;
 mod wire;
 
 use std::path::Path;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -35,12 +39,13 @@ use super::{
     FoundAgent, Launched, LeftBehind, MergeError, MergeOutcome, MergeRow, RootPaneError,
 };
 
+pub use approve::{Approved, Approver, NotApproved, OwnerApprovals};
 pub use bases::{BaseAt, BaseChecks};
 pub use link::{Connector, LinkError, Linked};
 pub use local::LocalExecutor;
-pub use remote::RemoteExecutor;
+pub use remote::{way_of, RemoteExecutor};
 pub use router::ExecutionRouter;
-pub use server::{is_under, ExecServer, ServedMachine};
+pub use server::{is_under, Confirm, ExecServer, ServedMachine};
 pub(super) use there::{look_up, reconcile, AskedLaunch, LaunchAck, Reconciled};
 pub use wire::METHODS;
 
@@ -78,8 +83,11 @@ pub enum FoundLaunch {
     Nothing,
 }
 
+/// How long whoever sits at a runner has to say that something may be done.
+pub const CONFIRM_TIMEOUT: Duration = Duration::from_secs(120);
+
 /// A message for the agent a start route found running.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentMessage {
     pub record: Dispatch,
     /// The agent's name in its host.
@@ -100,20 +108,17 @@ pub struct Branches {
     pub warning: Option<String>,
 }
 
-/// Whole operations on one machine. Each error is that operation's own, so callers treat every
+/// Whole operations on one machine. The project is its directory there, or for another machine what
+/// the board calls it: only that machine knows the directory. Each error is that operation's own, so callers treat every
 /// machine alike.
 pub trait EnvironmentExecutor {
-    /// The terminal host a launch in `project` would run in, `wanted` when that names one.
-    /// Refuses what a launch would: no host, or a project it may not work in.
-    fn ready(
-        &mut self,
-        project: &Path,
-        wanted: Option<AgentHost>,
-    ) -> Result<AgentHost, DispatchError>;
+    /// The terminal host a launch in `project` would run in. Refuses what a launch would: no host,
+    /// or a project it may not work in.
+    fn ready(&mut self, project: &Path) -> Result<AgentHost, DispatchError>;
 
     /// The branches of `project`, its remote fetched first.
     fn branches(&mut self, project: &Path) -> Result<Branches, String>;
-    /// The branch a dispatch of `project` would start from, from the refs already there.
+    /// The branch a dispatch of `project` would start from, its remote fetched first.
     fn resolve_base(
         &mut self,
         project: &Path,

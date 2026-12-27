@@ -14,6 +14,8 @@ mod relaunch;
 mod replies;
 mod review;
 mod rex;
+#[cfg(unix)]
+mod runner;
 mod windows;
 mod worker_hub;
 

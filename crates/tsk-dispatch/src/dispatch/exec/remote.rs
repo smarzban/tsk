@@ -5,23 +5,24 @@ use std::time::Duration;
 
 use serde::de::DeserializeOwned;
 use serde::Serialize;
-use serde_json::Value;
+use uuid::Uuid;
 
 use crate::agents::MergeMethod;
-use crate::domain::{AgentHost, Dispatch, EnvId};
+use crate::domain::{AgentHost, ApprovedAction, Dispatch, EnvId, MergeWay};
 use crate::git_base::ResolvedBase;
 
 use super::super::{
-    launch::LaunchUndo, pr::PrProbeResult, system::REMOVAL_TIMEOUT, CleanupError, CleanupPlanRow,
-    CleanupPreview, CleanupResult, Delivery, DispatchError, FoundAgent, Launched, LeftBehind,
-    MergeError, MergeOutcome, MergeRow, PrLookupError, RootPaneError, HERDR_WORKTREE_TIMEOUT,
+    launch::LaunchUndo, pr::mergeable, pr::PrProbeResult, system::REMOVAL_TIMEOUT, CleanupError,
+    CleanupPlanRow, CleanupPreview, CleanupRefs, CleanupResult, Delivery, DispatchError,
+    FoundAgent, Launched, LeftBehind, MergeError, MergeOutcome, MergeRow, PrLookupError,
+    RootPaneError, HERDR_WORKTREE_TIMEOUT,
 };
 use super::link::{json, CallFailure, LinkError, Linked};
 use super::there::LaunchAck;
 use super::wire::{self, refused_there, LaunchAnswer, LookupAnswer};
 use super::{
-    AgentMessage, Branches, ClaimedLaunch, EnvironmentExecutor, ExecutionRouter, FoundLaunch,
-    LaunchQuery,
+    AgentMessage, Approved, Branches, ClaimedLaunch, EnvironmentExecutor, ExecutionRouter,
+    FoundLaunch, LaunchQuery, CONFIRM_TIMEOUT,
 };
 
 /// For one git or terminal host query there.
@@ -55,23 +56,51 @@ impl RemoteExecutor {
     pub(super) fn call<T: DeserializeOwned>(
         &self,
         method: &str,
-        params: impl FnOnce(&Linked) -> Value,
+        ask: impl Serialize,
         timeout: Duration,
     ) -> Result<(T, std::sync::Arc<Linked>), CallFailure> {
         let Some((links, waits)) = self.router.links() else {
             return Err(CallFailure::NotSent(LinkError::NotSetUp(NO_LINKS.into())));
         };
-        links.call(&self.env, waits, method, params, timeout)
+        links.call(&self.env, waits, method, json(ask), timeout)
     }
 
-    fn ask<T: DeserializeOwned>(
+    pub(super) fn ask<T: DeserializeOwned>(
         &self,
         method: &str,
-        params: impl Serialize,
+        ask: impl Serialize,
         timeout: Duration,
     ) -> Result<T, CallFailure> {
-        self.call(method, |_| json(params), timeout)
-            .map(|(answer, _)| answer)
+        self.call(method, ask, timeout).map(|(answer, _)| answer)
+    }
+
+    /// The owner's word for `action`, on `task` or on the one that has the dispatch it is about.
+    pub(super) fn approve(
+        &self,
+        task: Option<Uuid>,
+        action: ApprovedAction,
+        in_person: bool,
+    ) -> Result<Approved, DispatchError> {
+        let approver = self.router.approver();
+        let approver = approver.ok_or_else(|| DispatchError::OtherEnvironment(NO_LINKS.into()))?;
+        Ok(approver.approve(task, action, in_person)?)
+    }
+
+    /// Ask for `action` with the owner's word for it.
+    fn ask_approved<T: DeserializeOwned>(
+        &self,
+        method: &str,
+        action: ApprovedAction,
+        timeout: Duration,
+    ) -> Result<T, String> {
+        let approved = self.approve(None, action, true);
+        let approved = approved.map_err(|error| error.to_string())?;
+        self.ask(
+            method,
+            approved_request(&approved),
+            CONFIRM_TIMEOUT + timeout,
+        )
+        .map_err(|failure| failure.message())
     }
 
     /// Nothing certain is known of what the machine did.
@@ -86,10 +115,6 @@ impl RemoteExecutor {
         }
     }
 
-    fn cleanup_error(failure: CallFailure) -> CleanupError {
-        CleanupError::Host(failure.message())
-    }
-
     /// `record` as the machine it ran on says it, with where it ran.
     pub(super) fn launched(
         &self,
@@ -97,7 +122,7 @@ impl RemoteExecutor {
         answer: LaunchAnswer,
         linked: &Linked,
     ) -> Launched {
-        let ack = LaunchAck::new(linked.connection.peer().clone(), query.clone());
+        let ack = LaunchAck::new(linked, query.operation_id);
         Launched {
             record: Dispatch {
                 env: Some(self.env.clone()),
@@ -113,26 +138,33 @@ impl RemoteExecutor {
     }
 }
 
+pub(super) fn approved_request(approved: &Approved) -> wire::ApprovedRequest {
+    wire::ApprovedRequest {
+        approval: approved.signed.clone(),
+        execution_generation: approved.manifest.execution_generation,
+    }
+}
+
+/// What the dispatch `record` is called where it runs.
+pub(super) fn dispatch_of(record: &Dispatch) -> Result<Uuid, String> {
+    record.operation_id.ok_or_else(|| {
+        "that dispatch is from before machines asked for approvals, and nothing on this board can reach it".into()
+    })
+}
+
+fn about(record: &Dispatch, fetch: bool) -> Result<wire::DispatchRequest, String> {
+    let dispatch = dispatch_of(record)?;
+    Ok(wire::DispatchRequest { dispatch, fetch })
+}
+
 impl EnvironmentExecutor for RemoteExecutor {
-    fn ready(
-        &mut self,
-        project: &Path,
-        wanted: Option<AgentHost>,
-    ) -> Result<AgentHost, DispatchError> {
-        let project = project.to_path_buf();
-        let request = |linked: &Linked| {
-            json(wire::ReadyRequest {
-                project,
-                host: wanted.or(linked.host),
-            })
-        };
-        self.call(wire::READY, request, QUERY)
-            .map(|(host, _)| host)
+    fn ready(&mut self, project: &Path) -> Result<AgentHost, DispatchError> {
+        self.ask(wire::READY, named(project, None), QUERY)
             .map_err(Self::dispatch_error)
     }
 
     fn branches(&mut self, project: &Path) -> Result<Branches, String> {
-        self.ask(wire::BRANCHES, base_request(project, None), NETWORK)
+        self.ask(wire::BRANCHES, named(project, None), NETWORK)
             .map_err(|failure| failure.message())
     }
 
@@ -141,45 +173,42 @@ impl EnvironmentExecutor for RemoteExecutor {
         project: &Path,
         explicit: Option<&str>,
     ) -> Result<ResolvedBase, String> {
-        self.ask(wire::RESOLVE_BASE, base_request(project, explicit), QUERY)
+        self.ask(wire::RESOLVE_BASE, named(project, explicit), NETWORK)
             .map_err(|failure| failure.message())
     }
 
     fn validate_base(&mut self, project: &Path, base: &str) -> Result<(), String> {
-        self.ask(
-            wire::VALIDATE_BASE,
-            base_request(project, Some(base)),
-            NETWORK,
-        )
-        .map_err(|failure| failure.message())
+        self.ask(wire::VALIDATE_BASE, named(project, Some(base)), NETWORK)
+            .map_err(|failure| failure.message())
     }
 
     fn find_agent(
         &mut self,
         record: &Dispatch,
-        agent: Option<&str>,
+        _agent: Option<&str>,
     ) -> Result<FoundAgent, RootPaneError> {
-        let request = wire::AgentRequest {
-            record: record.clone(),
-            agent: agent.map(str::to_string),
-        };
+        let request = about(record, false).map_err(RootPaneError::Failed)?;
         self.ask::<Result<_, _>>(wire::FIND_AGENT, request, QUERY)
             // Only the machine itself says that an agent is gone.
             .unwrap_or_else(|failure| Err(RootPaneError::Failed(failure.message())))
     }
 
     fn deliver(&mut self, message: &AgentMessage) -> Delivery {
-        self.ask(wire::DELIVER, message, QUERY)
-            .unwrap_or_else(|failure| Delivery::Unreachable(failure.message()))
+        let sent = dispatch_of(&message.record).and_then(|dispatch| {
+            let text = message.text.clone();
+            let action = ApprovedAction::Deliver { dispatch, text };
+            self.ask_approved(wire::DELIVER, action, QUERY)
+        });
+        sent.unwrap_or_else(Delivery::Unreachable)
     }
 
     fn launch(&mut self, launch: ClaimedLaunch<'_>) -> Result<Launched, DispatchError> {
-        super::there::launch_remotely(self, launch, LAUNCH)
+        super::there::launch_remotely(self, launch, CONFIRM_TIMEOUT + LAUNCH)
     }
 
     fn lookup_launch(&mut self, query: &LaunchQuery) -> Result<FoundLaunch, DispatchError> {
         let (answer, linked) = self
-            .call::<LookupAnswer>(wire::LOOKUP_LAUNCH, |_| json(query), NETWORK)
+            .call::<LookupAnswer>(wire::LOOKUP_LAUNCH, query.operation_id, NETWORK)
             .map_err(Self::dispatch_error)?;
         let launched = |answer| Box::new(self.launched(query, answer, &linked));
         Ok(match answer {
@@ -190,22 +219,23 @@ impl EnvironmentExecutor for RemoteExecutor {
     }
 
     fn ack_launch(&mut self, query: &LaunchQuery) -> Result<(), DispatchError> {
-        self.ask(wire::ACK_LAUNCH, query, QUERY)
+        self.ask(wire::ACK_LAUNCH, query.operation_id, QUERY)
             .map_err(Self::dispatch_error)
     }
 
     fn undo_launch(&mut self, query: &LaunchQuery) -> Result<Option<LeftBehind>, DispatchError> {
-        self.ask(wire::UNDO_LAUNCH, query, LAUNCH)
+        self.ask(wire::UNDO_LAUNCH, query.operation_id, LAUNCH)
             .map_err(Self::dispatch_error)
     }
 
     fn inspect_cleanup(&mut self, plan: &CleanupPlanRow) -> Result<CleanupPreview, CleanupError> {
         // A fetch takes longer than the event loop waits, so a look from there goes without.
         let waits = self.router.links().is_some_and(|(_, waits)| waits);
-        let request = wire::CleanupRequest::new(plan, waits);
+        let fetch = waits && plan.refs == CleanupRefs::Fetch;
+        let request = about(&plan.record, fetch).map_err(CleanupError::Host)?;
         let inspection = self
             .ask::<Result<_, CleanupError>>(wire::INSPECT_CLEANUP, request, NETWORK)
-            .map_err(Self::cleanup_error)??;
+            .map_err(|failure| CleanupError::Host(failure.message()))??;
         Ok(CleanupPreview {
             number: plan.number,
             title: plan.title.clone(),
@@ -216,27 +246,34 @@ impl EnvironmentExecutor for RemoteExecutor {
     }
 
     fn clean(&mut self, plan: &CleanupPlanRow) -> Result<CleanupResult, CleanupError> {
-        self.ask::<Result<_, _>>(wire::CLEAN, wire::CleanupRequest::new(plan, true), CLEAN)
-            .map_err(Self::cleanup_error)?
+        let dispatch = dispatch_of(&plan.record).map_err(CleanupError::Host)?;
+        let action = ApprovedAction::Clean { dispatch };
+        self.ask_approved::<Result<_, _>>(wire::CLEAN, action, CLEAN)
+            .map_err(CleanupError::Host)?
     }
 
-    fn close_workspace(&mut self, record: &Dispatch, number: u64) -> Result<(), String> {
-        let request = wire::WorkspaceRequest {
-            record: record.clone(),
-            number,
+    /// A cleanup there, which finds that the worktree is gone and closes what it left open.
+    fn close_workspace(&mut self, record: &Dispatch, _number: u64) -> Result<(), String> {
+        let action = ApprovedAction::Clean {
+            dispatch: dispatch_of(record)?,
         };
-        self.ask(wire::CLOSE_WORKSPACE, request, QUERY)
-            .map_err(|failure| failure.message())
+        let cleaned: Result<CleanupResult, CleanupError> =
+            self.ask_approved(wire::CLEAN, action, CLEAN)?;
+        let cleaned = cleaned.map_err(|error| error.to_string())?;
+        match cleaned.workspace_warning {
+            Some(warning) => Err(warning),
+            None => Ok(()),
+        }
     }
 
-    fn probe_pr(&mut self, project: &Path, record: &Dispatch) -> PrProbeResult {
-        let request = wire::PrRequest {
-            project: project.to_path_buf(),
-            record: record.clone(),
-        };
-        self.ask(wire::PROBE_PR, request, NETWORK)
-            .unwrap_or_else(|failure| PrProbeResult {
-                lookup: Err(PrLookupError::Failed(failure.message())),
+    fn probe_pr(&mut self, _project: &Path, record: &Dispatch) -> PrProbeResult {
+        about(record, false)
+            .and_then(|request| {
+                self.ask(wire::PROBE_PR, request, NETWORK)
+                    .map_err(|failure| failure.message())
+            })
+            .unwrap_or_else(|reason| PrProbeResult {
+                lookup: Err(PrLookupError::Failed(reason)),
                 tip: None,
             })
     }
@@ -246,15 +283,32 @@ impl EnvironmentExecutor for RemoteExecutor {
         row: &MergeRow,
         method: MergeMethod,
     ) -> Result<MergeOutcome, MergeError> {
-        let request = wire::MergeRequest::new(row, method);
-        self.ask::<Result<_, _>>(wire::MERGE_PR, request, NETWORK)
-            .map_err(|failure| MergeError::Failed(failure.message()))?
+        let dispatch = dispatch_of(&row.record).map_err(MergeError::Failed)?;
+        let found = self.probe_pr(&row.project, &row.record);
+        let pr = mergeable(&found.lookup, &row.record).map_err(MergeError::Refused)?;
+        let action = ApprovedAction::MergePr {
+            dispatch,
+            pr: pr.number,
+            head: pr.head_oid.clone(),
+            way: way_of(method),
+        };
+        self.ask_approved::<Result<_, _>>(wire::MERGE_PR, action, NETWORK)
+            .map_err(MergeError::Failed)?
     }
 }
 
-fn base_request(project: &Path, base: Option<&str>) -> wire::BaseRequest {
-    wire::BaseRequest {
-        project: project.to_path_buf(),
+/// How `method` is said in an approval.
+pub fn way_of(method: MergeMethod) -> MergeWay {
+    match method {
+        MergeMethod::Merge => MergeWay::Merge,
+        MergeMethod::Squash => MergeWay::Squash,
+        MergeMethod::Rebase => MergeWay::Rebase,
+    }
+}
+
+fn named(project: &Path, base: Option<&str>) -> wire::ProjectRequest {
+    wire::ProjectRequest {
+        project: project.to_string_lossy().into_owned(),
         base: base.map(str::to_string),
     }
 }

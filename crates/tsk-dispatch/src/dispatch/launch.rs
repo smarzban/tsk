@@ -23,7 +23,8 @@ use super::{
     host::worktree_path,
     launcher::{own_launcher, powershell_launch_line, sh_launch_line},
     naming::{
-        agent_name, free_branch, rendered_artifacts, rendered_steps, workspace_label, DispatchNames,
+        agent_name, approved_brief, free_branch, rendered_artifacts, rendered_steps,
+        workspace_label, DispatchNames,
     },
     AgentNaming, DispatchError, DispatchHost, DispatchResult, HostKind, HostPlatform,
     OpenSessionError, Reuse, RootPaneError, LONG_PATHS_OFF,
@@ -345,7 +346,7 @@ pub fn launch_with_host(
     let (kind, terminal) = match &eligible.on {
         LaunchOn::Here(host) => (HostKind::of(*host), None),
         LaunchOn::There { env, here, .. } => {
-            let terminal = router.remote(env).ready(&eligible.project, None)?;
+            let terminal = router.remote(env).ready(&eligible.project)?;
             // Reaching that machine may have taken half a minute.
             check_stored(eligible, host)?;
             (*here, Some(terminal))
@@ -628,6 +629,19 @@ pub(super) fn launch_here(
                         DispatchError::NoDefaultBase(reason)
                     }
                 })?;
+            let approved = eligible
+                .asked
+                .as_ref()
+                .and_then(|it| it.base_commit.as_ref());
+            if approved.is_some() && approved != choice.commit.as_ref() {
+                return Err(DispatchError::Elsewhere {
+                    code: "base-moved",
+                    message: format!(
+                        "{} moved on since the owner approved the launch; it has to be approved again",
+                        choice.reference
+                    ),
+                });
+            }
             let base = choice.reference;
             warning = join_warnings(warning, choice.warning);
             let root = host
@@ -681,7 +695,7 @@ pub(super) fn launch_here(
         .as_deref()
         .map(|base| crate::git_base::short_name_for_remote(base, base_remote.as_deref()))
         .unwrap_or_default();
-    let rendered = profile.render(
+    let mut rendered = profile.render(
         &RenderContext {
             number,
             title: &task.title,
@@ -695,6 +709,10 @@ pub(super) fn launch_here(
         settings.as_ref(),
         Some(&dispatch_settings),
     );
+    if let (Some(asked), Some(prompt)) = (&eligible.asked, rendered.argv.last_mut()) {
+        prompt.push_str("\n\n");
+        prompt.push_str(&approved_brief(number, &asked.brief));
+    }
     // Before the launch's time is taken: listing every tab may be slow, and an interrupted launch
     // is given its time from then on.
     let tabs_before = match made {

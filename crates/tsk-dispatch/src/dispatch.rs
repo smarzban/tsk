@@ -74,7 +74,7 @@ pub use record::{
 pub use released::{
     begin_released_launches, launch_released_with_host, pair_landed, plan_released,
     released_message, released_warnings, save_released, save_releasing_planned,
-    save_releasing_with_host, take_launches, PlannedRelease, Released, ReleasedLaunch,
+    save_releasing_with_host, take_launches, LaunchBlock, PlannedRelease, Released, ReleasedLaunch,
     ReleasedOutcome, ReleasedStart, NO_LAUNCH_DISPATCH_RUNNING,
 };
 pub use reply::{

@@ -20,8 +20,7 @@ const TIMEOUT: Duration = Duration::from_secs(5);
 /// (`git init --separate-git-dir`), is its Git directory: that is all its worktrees know of it.
 /// A submodule is its own repository, not the one it is in.
 pub fn repository_root(directory: &Path) -> Option<PathBuf> {
-    let common = git_path(directory, &["rev-parse", "--git-common-dir"])?;
-    let common = directory.join(common).canonicalize().ok()?;
+    let common = git_directory(directory)?;
     let root = if common.file_name().is_some_and(|name| name == ".git") {
         common.parent()?.to_path_buf()
     } else {
@@ -32,6 +31,13 @@ pub fn repository_root(directory: &Path) -> Option<PathBuf> {
             .unwrap_or(common)
     };
     Some(plain(root))
+}
+
+/// Where Git keeps the repository `directory` is in, links resolved: one place for all of its
+/// worktrees.
+pub fn git_directory(directory: &Path) -> Option<PathBuf> {
+    let common = git_path(directory, &["rev-parse", "--git-common-dir"])?;
+    directory.join(common).canonicalize().ok()
 }
 
 /// What the `origin` remote of the repository at `directory` says it is a clone of. No other

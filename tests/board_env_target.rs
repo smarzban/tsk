@@ -12,7 +12,9 @@ use uuid::Uuid;
 
 use super::board_envs::{add, env, linked, Board};
 use tsk_tui::context::InvocationSnapshot;
-use tsk_tui::dispatch::exec::{Connector, ExecutionRouter, LinkError, Linked, METHODS};
+use tsk_tui::dispatch::exec::{
+    Connector, ExecutionRouter, LinkError, Linked, OwnerApprovals, METHODS,
+};
 use tsk_tui::domain::{
     AgentHost, CleanupOutcome, Dispatch, DomainError, DomainState, EnvId, HumanStatus,
     ProvenanceOrigin, TargetEnv, TaskScope, UndoEntry,
@@ -474,7 +476,9 @@ struct HasRelease;
 impl Handler for HasRelease {
     fn request(&self, _: &Peer, method: &str, params: Value) -> Result<Value, RpcError> {
         assert_eq!(method, "branches");
-        assert_eq!(params["project"], "/srv/app");
+        // Called what the board calls it: where it is there is not the board's to say.
+        let project = params["ask"]["project"].as_str().expect("project");
+        assert!(project.contains("tsk-no-repository-"), "{project}");
         Ok(json!({"names": ["main", "release"], "default": "main", "warning": null}))
     }
 }
@@ -497,7 +501,7 @@ impl Connector for HasRelease {
         let connection = connect(streams, &hello, Some(machine), RefuseAll, WAIT);
         Ok(Linked {
             name: "vps".into(),
-            host: None,
+            link: 1,
             connection: connection.expect("connect"),
         })
     }
@@ -517,7 +521,7 @@ fn a_base_is_looked_up_on_the_machine_the_line_names() {
     checkout.expect("checkout");
     let mut board = Board::new(state);
     let hub = WorkerHub::new();
-    let router = ExecutionRouter::through(HasRelease);
+    let router = ExecutionRouter::through(HasRelease, OwnerApprovals::new("/nonexistent", true));
     let branches = LinkedBranches::new(router, hub.waker());
     board.model.attach_linked_branches(branches);
     let line = "ship it !e vps !b release";

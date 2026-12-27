@@ -21,7 +21,7 @@ use crate::fsperm;
 use crate::store::{StoreError, TaskStore};
 
 use super::{
-    check::{checkout_there, checkouts_here, status_touched, EligibleDispatch},
+    check::{checkouts_here, project_there, status_touched, EligibleDispatch},
     cleanup::CleanupError,
     exec::{look_up, FoundLaunch, LaunchAck},
     launch::LaunchUndo,
@@ -663,7 +663,7 @@ pub fn record_interrupted(
                 return Ok(());
             }
         };
-        if !checkout_there(local, &task.scope, env).is_ok_and(|now| now == note.project) {
+        if !project_there(local, &task.scope, env).is_ok_and(|now| now == note.project) {
             return Err(CleanupError::Host(format!(
                 "an interrupted launch left {} in {}, the task's project then; stop any agent \
                  there and remove it with git worktree remove on that machine",

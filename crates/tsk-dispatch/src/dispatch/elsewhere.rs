@@ -9,7 +9,7 @@ use uuid::Uuid;
 use crate::domain::{acting_as, DomainState, HumanStatus, StoreSignature};
 use crate::store::{StoreError, TaskStore};
 
-use super::released::plan_released;
+use super::released::{plan_released, LaunchBlock};
 use super::route::{route_without_host, KnownRoute, StartRoute};
 use super::seam::{CreatedWorktree, DispatchHost, RootPaneError};
 use super::{HostKind, Released};
@@ -60,8 +60,10 @@ pub struct SavedElsewhere {
 /// Save what such a board changed, as `make` puts it on the state of the store
 /// ([`TaskStore::make_and_save`]) with who made it, and start what its completions released in
 /// their name, all in the one save.
-/// Nothing launches, now or later: a task that would need an agent stays ready for the board's
-/// own machine to start, and no host is asked after the agents that run.
+/// Nothing launches on this machine, now or later: a task that would need an agent here stays ready
+/// for the board to start, and no host is asked after the agents that run. One that the owner
+/// approved for another machine is started, and its launch is held on the state
+/// ([`super::take_launches`]).
 pub fn save_releasing_elsewhere<E: From<StoreError>>(
     store: &TaskStore,
     make: impl FnOnce(&DomainState) -> Result<Option<(DomainState, String)>, E>,
@@ -79,8 +81,8 @@ pub fn save_releasing_elsewhere<E: From<StoreError>>(
     let (state, signature, planned) = store.make_and_save(make, |merged| {
         let actor = by.take();
         // As if a host were here, which tells a start that would launch from a plain one.
-        let plan =
-            |merged| plan_released(merged, &actor, HostKind::Herdr, Some(LAUNCHES_ELSEWHERE));
+        let blocked = Some(LaunchBlock::Here(LAUNCHES_ELSEWHERE));
+        let plan = |merged| plan_released(merged, &actor, HostKind::Herdr, blocked);
         acting_as(&actor, || plan(merged))
     })?;
     Ok(SavedElsewhere {

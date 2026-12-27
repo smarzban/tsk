@@ -1,87 +1,92 @@
-//! What a board asks of the [`super::ExecServer`] on another machine for its dispatches there.
-
-use std::path::PathBuf;
+//! What a board asks of the runner on another machine ([`super::ExecServer`]).
+//!
+//! No path, command, prompt or `env` value goes there: a project is named by what the board calls
+//! it, and a dispatch by the request that made it. Whatever changes something carries the owner's
+//! signature.
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use uuid::Uuid;
 
-use crate::agents::MergeMethod;
-use crate::domain::{AgentHost, Dispatch, Task};
+use crate::domain::{Dispatch, SignedManifest};
 use crate::transport::RpcError;
 
-use super::super::{CleanupPlanRow, DispatchError, MergeRow};
-use super::LaunchQuery;
+use super::super::DispatchError;
 
 pub(super) const READY: &str = "launch-ready";
 pub(super) const BRANCHES: &str = "branches";
 pub(super) const RESOLVE_BASE: &str = "resolve-base";
 pub(super) const VALIDATE_BASE: &str = "validate-base";
 pub(super) const FIND_AGENT: &str = "find-agent";
-pub(super) const DELIVER: &str = "deliver";
+pub(super) const INSPECT_CLEANUP: &str = "inspect-cleanup";
+pub(super) const PROBE_PR: &str = "probe-pr";
+/// These need an approval.
 pub(super) const LAUNCH: &str = "launch";
+pub(super) const DELIVER: &str = "deliver";
+pub(super) const CLEAN: &str = "clean";
+pub(super) const MERGE_PR: &str = "merge-pr";
+/// These are about a launch that was approved and is not on record yet.
 pub(super) const LOOKUP_LAUNCH: &str = "lookup-launch";
 /// Sent as a notification: a lost one only leaves a note behind that the next launch ignores.
 pub(super) const ACK_LAUNCH: &str = "ack-launch";
 pub(super) const UNDO_LAUNCH: &str = "undo-launch";
-pub(super) const INSPECT_CLEANUP: &str = "inspect-cleanup";
-pub(super) const CLEAN: &str = "clean";
-pub(super) const CLOSE_WORKSPACE: &str = "close-workspace";
-pub(super) const PROBE_PR: &str = "probe-pr";
-pub(super) const MERGE_PR: &str = "merge-pr";
 
 /// Everything [`super::ExecServer`] answers.
-pub const METHODS: [&str; 15] = [
+pub const METHODS: [&str; 14] = [
     READY,
     BRANCHES,
     RESOLVE_BASE,
     VALIDATE_BASE,
     FIND_AGENT,
-    DELIVER,
+    INSPECT_CLEANUP,
+    PROBE_PR,
     LAUNCH,
+    DELIVER,
+    CLEAN,
+    MERGE_PR,
     LOOKUP_LAUNCH,
     ACK_LAUNCH,
     UNDO_LAUNCH,
-    INSPECT_CLEANUP,
-    CLEAN,
-    CLOSE_WORKSPACE,
-    PROBE_PR,
-    MERGE_PR,
 ];
 
+/// Every request, with the connection of the runner it is meant for. One that was made for an
+/// earlier connection is out of date.
 #[derive(Serialize, Deserialize)]
-pub(super) struct ReadyRequest {
-    pub(super) project: PathBuf,
-    pub(super) host: Option<AgentHost>,
+#[serde(deny_unknown_fields)]
+pub(super) struct Asked {
+    pub(super) link: u64,
+    pub(super) ask: Value,
 }
 
 #[derive(Serialize, Deserialize)]
-pub(super) struct BaseRequest {
-    pub(super) project: PathBuf,
+#[serde(deny_unknown_fields)]
+pub(super) struct ProjectRequest {
+    /// What the board calls it.
+    pub(super) project: String,
     pub(super) base: Option<String>,
 }
 
+/// About a dispatch, by the request that made it.
 #[derive(Serialize, Deserialize)]
-pub(super) struct AgentRequest {
-    pub(super) record: Dispatch,
-    pub(super) agent: Option<String>,
-}
-
-/// A launch, in the words of the board. How to run the agent (its command, its environment, the
-/// prompt, where worktrees go) is the other machine's own `config.toml`: none of it is sent.
-#[derive(Serialize, Deserialize)]
-pub(super) struct LaunchRequest {
-    pub(super) query: LaunchQuery,
-    /// The task, without what happened to it so far but the dispatch this relaunches.
-    pub(super) task: Task,
-    pub(super) assignee: String,
-    pub(super) project: PathBuf,
-    pub(super) base: Option<String>,
-    pub(super) again: bool,
-    /// The host the board wants it on.
-    pub(super) host: Option<AgentHost>,
+#[serde(deny_unknown_fields)]
+pub(super) struct DispatchRequest {
+    pub(super) dispatch: Uuid,
+    /// Fetch first. Nothing on the board refreshes the refs there.
+    #[serde(default)]
+    pub(super) fetch: bool,
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ApprovedRequest {
+    pub(super) approval: SignedManifest,
+    /// The task's own as this is sent. An approval of an earlier one is out of date.
+    pub(super) execution_generation: u64,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
 pub(super) struct LaunchAnswer {
+    /// Without the command, which holds the prompt.
     pub(super) record: Dispatch,
     pub(super) warning: Option<String>,
 }
@@ -95,78 +100,29 @@ pub(super) enum LookupAnswer {
     Nothing,
 }
 
-#[derive(Serialize, Deserialize)]
-pub(super) struct CleanupRequest {
-    pub(super) task: uuid::Uuid,
-    pub(super) number: u64,
-    pub(super) title: String,
-    pub(super) project: PathBuf,
-    pub(super) record: Dispatch,
-    /// Fetch first. Nothing on the board refreshes the refs there.
-    pub(super) fetch: bool,
-}
-
-impl CleanupRequest {
-    pub(super) fn new(plan: &CleanupPlanRow, fetch: bool) -> Self {
-        Self {
-            task: plan.task_id,
-            number: plan.number,
-            title: plan.title.clone(),
-            project: plan.project.clone(),
-            record: plan.record.clone(),
-            fetch,
-        }
-    }
-}
-
-#[derive(Serialize, Deserialize)]
-pub(super) struct WorkspaceRequest {
-    pub(super) record: Dispatch,
-    pub(super) number: u64,
-}
-
-#[derive(Serialize, Deserialize)]
-pub(super) struct PrRequest {
-    pub(super) project: PathBuf,
-    pub(super) record: Dispatch,
-}
-
-#[derive(Serialize, Deserialize)]
-pub(super) struct MergeRequest {
-    pub(super) task: uuid::Uuid,
-    pub(super) number: u64,
-    pub(super) project: PathBuf,
-    pub(super) record: Dispatch,
-    pub(super) method: MergeMethod,
-}
-
-impl MergeRequest {
-    pub(super) fn new(row: &MergeRow, method: MergeMethod) -> Self {
-        Self {
-            task: row.task_id,
-            number: row.number,
-            project: row.project.clone(),
-            record: row.record.clone(),
-            method,
-        }
-    }
-}
-
 const ALREADY_LAUNCHING: &str = "already-launching";
 
 /// The codes a refusal keeps on its way back. A newer tsk there may have others.
-const CODES: [&str; 13] = [
+const CODES: [&str; 21] = [
     "agent-config",
+    "approval-stale",
+    "approval-used",
+    "base-moved",
     "host-failed",
     "needs-git-project",
     "no-default-base",
     "no-host",
     "not-allowed",
+    "not-approved",
+    "not-confirmed",
     "other-home",
     "other-host",
+    "runner-off",
+    "stale-link",
     "store-error",
     "unknown-agent",
     "unknown-base",
+    "unknown-project",
     "unsafe-state-dir",
     "unsupported-platform",
 ];
