@@ -2,6 +2,7 @@
 //! Markdown and compare it with the code, so a table row can no longer promise an action
 //! the board does not offer (the palette listed a `Set done` that never existed).
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -715,17 +716,25 @@ fn usage_of(verb: &str) -> Vec<String> {
     usage
 }
 
-/// The commands for several machines take in cli.md exactly what `tsk help` says they take.
+/// The commands for several machines, and `project`, which says where a project is on each.
+const MACHINE_COMMANDS: [&str; 6] = ["serve", "join", "sync", "runner", "approve", "project"];
+
+/// The lines of the usage block under `## <verb>` in cli.md.
+fn documented_usage<'a>(doc: &'a str, verb: &str) -> Vec<&'a str> {
+    let section = section(doc, &format!("## {verb}"));
+    let block = section.split("```text\n").nth(1).expect("a usage block");
+    let block = block.split("\n```").next().expect("its end");
+    block.lines().collect()
+}
+
+/// These commands take in cli.md exactly what `tsk help` says they take.
 #[test]
 fn cli_md_usage_of_the_machine_commands_matches_help() {
     let doc = read_doc("cli.md");
-    for verb in ["serve", "join", "sync", "runner", "approve"] {
-        let section = section(&doc, &format!("## {verb}"));
-        let block = section.split("```text\n").nth(1).expect("a usage block");
-        let block = block.split("\n```").next().expect("its end");
-        let documented: Vec<&str> = block.lines().collect();
-        assert_eq!(documented, usage_of(verb), "tsk {verb}");
+    for verb in MACHINE_COMMANDS {
+        assert_eq!(documented_usage(&doc, verb), usage_of(verb), "tsk {verb}");
         // And no flag is told of beside it that the usage does not have.
+        let section = section(&doc, &format!("## {verb}"));
         for flag in backticked(section).filter(|word| word.starts_with("--")) {
             let flag = flag.split([' ', '=']).next().expect("a word");
             let known = usage_of(verb).iter().any(|line| {
@@ -737,62 +746,165 @@ fn cli_md_usage_of_the_machine_commands_matches_help() {
     }
 }
 
-/// Each flag of a `usage` line, with a value of each kind that the line says it takes.
-fn flags_of(usage: &str) -> Vec<Vec<String>> {
-    let words: Vec<&str> = usage.split_whitespace().collect();
-    let mut flags = Vec::new();
-    for (at, word) in words.iter().enumerate() {
-        let flag = word.trim_matches(['[', ']']);
-        if !flag.starts_with("--") {
-            continue;
-        }
-        // `[--json]` is closed before what comes next, and `|` begins another flag.
-        let next = words.get(at + 1).filter(|_| !word.ends_with(']'));
-        let value = next.filter(|next| !next.starts_with(['[', '|', '-']));
-        match value.map(|value| value.trim_end_matches(']')) {
-            None => flags.push(vec![flag.to_string()]),
-            Some("<digest>") => flags.push(vec![flag.to_string(), "0".repeat(64)]),
-            Some(value) if value.starts_with('<') => {
-                flags.push(vec![flag.to_string(), "1".to_string()]);
-            }
-            Some(kinds) => {
-                let kinds = kinds.split('|');
-                flags.extend(kinds.map(|kind| vec![flag.to_string(), kind.to_string()]));
-            }
-        }
+/// The action tables name the actions of the usage block, all of them and no other.
+#[test]
+fn cli_md_action_tables_match_the_usage() {
+    let doc = read_doc("cli.md");
+    for verb in ["serve", "sync", "runner"] {
+        let first = |words: &str| words.split_whitespace().next().map(str::to_string);
+        let usage: BTreeSet<String> = documented_usage(&doc, verb)
+            .iter()
+            .filter_map(|line| first(line.strip_prefix(&format!("tsk {verb} "))?))
+            // `tsk sync [--json]` is the command without an action.
+            .filter(|word| !word.starts_with('['))
+            .collect();
+        let table = section(&doc, &format!("## {verb}"));
+        let table = table.split("\n| Action |").nth(1).expect("an action table");
+        let rows = table.lines().skip(2).take_while(|row| row.starts_with('|'));
+        let actions: BTreeSet<String> = rows
+            .filter_map(|row| first(backticked(row.split('|').nth(1)?).next()?))
+            .collect();
+        assert_eq!(actions, usage, "tsk {verb}");
     }
-    flags
 }
 
-/// The parser itself takes each flag that cli.md gives these commands, with a value where it says
-/// so. `--help` at the end has it read all of them, and do nothing.
-#[test]
-fn cli_md_flags_of_the_machine_commands_are_known_to_the_parser() {
-    let doc = read_doc("cli.md");
-    let is_taken = |verb: &str, flag: &[String]| {
-        let mut args = vec!["tsk".to_string(), verb.to_string()];
-        args.extend_from_slice(flag);
-        args.push("--help".into());
-        tsk_tui::cli::verb_help_requested(&args)
-    };
-    for (verb, at_least) in [
-        ("serve", 10),
-        ("join", 4),
-        ("sync", 5),
-        ("runner", 5),
-        ("approve", 10),
-    ] {
-        let section = section(&doc, &format!("## {verb}"));
-        let block = section.split("```text\n").nth(1).expect("a usage block");
-        let block = block.split("\n```").next().expect("its end");
-        let flags: Vec<_> = block.lines().flat_map(flags_of).collect();
-        let names: std::collections::BTreeSet<_> = flags.iter().map(|flag| &flag[0]).collect();
-        assert!(names.len() >= at_least, "tsk {verb}: only {names:?}");
-        for flag in &flags {
-            assert!(is_taken(verb, flag), "tsk {verb} does not take {flag:?}");
-        }
-        assert!(!is_taken(verb, &["--no-such-flag".to_string()]), "{verb}");
+/// A value that the parser takes where the usage has `<name>`.
+fn sample(name: &str) -> &'static str {
+    match name {
+        "<task>" => "T12",
+        "<number>" => "1",
+        "<n>" => "18443",
+        "<name>" => "laptop",
+        "<project>" => "app",
+        "<title>" => "Tools",
+        "<path>" => "/tmp/app",
+        "<dir>" => "/tmp/state",
+        "<https-url>" => "https://studio.example.ts.net:18443",
+        "<target>" => "sam@studio",
+        "<commit>" => "0123456789abcdef0123456789abcdef01234567",
+        "<digest>" => "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        // From RFC 8032, as not every 32 bytes are a key.
+        "<owner-key>" => "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+        other => panic!("cli.md has a placeholder {other} that this test does not know"),
     }
+}
+
+/// Every command that a usage line stands for: with and without each `[…]`, and with each side of
+/// each `|`.
+fn invocations(usage: &str) -> Vec<Vec<String>> {
+    /// Up to the `]` that ends this part, one list of alternatives for each place in it.
+    fn part<'a>(words: &mut impl Iterator<Item = &'a str>) -> Vec<Vec<String>> {
+        let mut places: Vec<Vec<Vec<String>>> = Vec::new();
+        let mut is_or = false;
+        while let Some(word) = words.next() {
+            let either = match word {
+                "]" => break,
+                "|" => {
+                    is_or = true;
+                    continue;
+                }
+                "[" => {
+                    let mut either = part(words);
+                    either.push(Vec::new());
+                    either
+                }
+                word if word.starts_with('<') => vec![vec![sample(word).to_string()]],
+                word => word.split('|').map(|word| vec![word.to_string()]).collect(),
+            };
+            match places.last_mut().filter(|_| is_or) {
+                Some(before) => before.extend(either),
+                None => places.push(either),
+            }
+            is_or = false;
+        }
+        places.iter().fold(vec![Vec::new()], |begun, either| {
+            let all = begun.iter().flat_map(|begin| {
+                let rest = either.iter();
+                rest.map(move |rest| [begin.as_slice(), rest].concat())
+            });
+            all.collect()
+        })
+    }
+    let spaced = usage.replace('[', " [ ").replace(']', " ] ");
+    part(&mut spaced.split_whitespace())
+}
+
+/// What the parser of the command in `args` says to it. Nothing is run.
+fn parse(args: &[String]) -> Result<(), String> {
+    use tsk_tui::cli::{approve, home, join, parser, runner, serve};
+    match args[1].as_str() {
+        "serve" => serve::parse(args).map(drop),
+        "join" => join::parse(args).map(drop),
+        "sync" => home::sync::parse(args).map(drop),
+        "runner" => runner::parse(args).map(drop),
+        "approve" => approve::parse(args).map(drop),
+        "project" => parser::parse_flag_project(args).map(drop),
+        other => panic!("no parser for {other}"),
+    }
+}
+
+/// The parsers themselves take every command that the usage in cli.md stands for.
+#[test]
+fn cli_md_usage_of_the_machine_commands_is_taken_by_the_parsers() {
+    let doc = read_doc("cli.md");
+    for verb in MACHINE_COMMANDS {
+        for line in documented_usage(&doc, verb) {
+            let has = |args: &[String], flag: &str| args.iter().any(|arg| arg == flag);
+            let all = invocations(line);
+            // `--compact` is told of as a flag that goes with `--json`.
+            let all = all
+                .iter()
+                .filter(|args| !has(args, "--compact") || has(args, "--json"));
+            for args in all {
+                assert_eq!(parse(args), Ok(()), "{line}\n{}", args.join(" "));
+            }
+        }
+    }
+}
+
+/// The test above would see a command that is not one: the parsers refuse what is not theirs.
+#[test]
+fn the_parsers_refuse_what_no_usage_has() {
+    let args = |line: &str| invocations(line).remove(0);
+    for line in [
+        "tsk serve share",
+        "tsk sync settle <number> --keep-mine",
+        "tsk runner share",
+        "tsk project rename <name> <title>",
+        "tsk serve devices --runner",
+        "tsk serve pair --name <name> --stdio",
+        "tsk serve revoke <name> --json",
+        "tsk sync status --keep-mine",
+        "tsk runner enroll --host herdr",
+        "tsk project link <name> --clear",
+        "tsk approve <task> --head <commit>",
+        "tsk approve <task> --withdraw --confirm <digest>",
+        "tsk serve pair --name <name> --role bogus",
+        "tsk approve <task> --merge --pr <number> --head <commit> --method bogus",
+        "tsk runner start --host bogus",
+    ] {
+        assert!(parse(&args(line)).is_err(), "{line}");
+    }
+    let doc = read_doc("cli.md");
+    for verb in MACHINE_COMMANDS {
+        for line in documented_usage(&doc, verb) {
+            let mut args = args(line);
+            args.push("--bogus".into());
+            assert!(parse(&args).is_err(), "{}", args.join(" "));
+        }
+    }
+    let of = |line| -> BTreeSet<String> {
+        let all = invocations(line).into_iter();
+        all.map(|args| args.join(" ")).collect()
+    };
+    assert_eq!(
+        of("x [--b c|d]"),
+        BTreeSet::from(["x --b c", "x --b d", "x"].map(str::to_string))
+    );
+    assert_eq!(
+        of("x --a | --b"),
+        BTreeSet::from(["x --a", "x --b"].map(str::to_string))
+    );
 }
 
 /// What stands between single backticks in `text`, outside its code blocks.
@@ -844,8 +956,62 @@ fn without_tests(text: &str) -> (String, Vec<String>) {
     (shipped, modules)
 }
 
-/// The Rust source that ships, without anything that is built for tests alone.
-fn shipped_source() -> String {
+/// `text` without its comments. What looks like one within a string or a character is none.
+fn without_comments(text: &str) -> String {
+    /// How long the string, character or comment at the start of `rest` is, and whether it is a
+    /// comment. `None` when none begins there.
+    fn token(rest: &str, after_word: bool) -> Option<(usize, bool)> {
+        let until = |end: &str, from: usize| {
+            let found = rest[from..].find(end);
+            found.map_or(rest.len(), |at| from + at + end.len())
+        };
+        if rest.starts_with("//") {
+            return Some((rest.find('\n').unwrap_or(rest.len()), true));
+        }
+        if rest.starts_with("/*") {
+            return Some((until("*/", 2), true));
+        }
+        if !after_word {
+            let raw = rest.strip_prefix('b').unwrap_or(rest);
+            if let Some(raw) = raw.strip_prefix('r') {
+                let hashes = raw.bytes().take_while(|byte| *byte == b'#').count();
+                if raw[hashes..].starts_with('"') {
+                    let begin = rest.len() - raw.len() + hashes + 1;
+                    return Some((until(&format!("\"{}", "#".repeat(hashes)), begin), false));
+                }
+            }
+        }
+        let quote = rest.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+        let mut inside = rest.char_indices().skip(1);
+        // `'a` is a lifetime and no character, unless a quote comes right after it.
+        if quote == '\'' && !rest[1..].starts_with('\\') && rest.chars().nth(2) != Some('\'') {
+            return None;
+        }
+        while let Some((at, c)) = inside.next() {
+            match c {
+                '\\' => drop(inside.next()),
+                c if c == quote => return Some((at + 1, false)),
+                _ => {}
+            }
+        }
+        Some((rest.len(), false))
+    }
+    let (mut kept, mut rest) = (String::new(), text);
+    while let Some(c) = rest.chars().next() {
+        let after_word = kept.ends_with(|c: char| c.is_alphanumeric() || c == '_');
+        let (length, is_comment) = token(rest, after_word).unwrap_or((c.len_utf8(), false));
+        if !is_comment {
+            kept.push_str(&rest[..length]);
+        }
+        rest = &rest[length..];
+    }
+    kept
+}
+
+/// The Rust source that ships: nothing that is built for tests alone, no comment, and not the
+/// help texts, which tell of a code and do not make it. One text for each module, named by its path
+/// in this repository.
+fn shipped_source() -> Vec<(PathBuf, String)> {
     fn rust_files(dir: &Path, into: &mut Vec<PathBuf>) {
         let entries = std::fs::read_dir(dir).unwrap_or_else(|error| panic!("{dir:?}: {error}"));
         for path in entries.map(|entry| entry.expect("entry").path()) {
@@ -875,11 +1041,25 @@ fn shipped_source() -> String {
         shipped.push((module, text));
     }
     shipped.retain(|(module, _)| !for_tests.iter().any(|test| module.starts_with(test)));
-    let source: String = shipped.into_iter().map(|(_, text)| text).collect();
-    assert!(
-        !source.contains("#[test]"),
-        "a test is taken for code that ships"
-    );
+    let help = root.join("crates/tsk-cli/src/cli/presenter");
+    shipped.retain(|(module, _)| {
+        let name = module.file_name().and_then(|name| name.to_str());
+        module.parent() != Some(&help) || !name.is_some_and(|name| name.starts_with("help"))
+    });
+    let at_home = |module: PathBuf| match module.strip_prefix(root) {
+        Ok(module) => module.to_path_buf(),
+        Err(_) => module,
+    };
+    let source: Vec<(PathBuf, String)> = shipped
+        .into_iter()
+        .map(|(module, text)| (at_home(module), without_comments(&text)))
+        .collect();
+    for (module, text) in &source {
+        assert!(
+            !text.contains("#[test]"),
+            "a test in {module:?} is taken for code that ships"
+        );
+    }
     source
 }
 
@@ -928,12 +1108,47 @@ const EITHER: &str = "either";
     }
 }
 
+/// A literal in a comment never stands in for one in the code, and `//` in a string is no comment.
+#[test]
+fn shipped_source_has_no_comments() {
+    let shipped = without_comments(
+        r##"
+/// "doc-comment-code"
+// "comment-only-code"
+const URL: &str = "https://a-url"; // "trailing-code"
+const RAW: &str = r#"a "quoted" // in-a-raw-string"#;
+/* "block-comment-code" */
+fn first<'a>(text: &'a str) -> bool { text.starts_with('"') } // "after-a-quote"
+const ESCAPED: &str = "\"// escaped"; const LAST: (char, &str) = ('\'', "last-code");
+"##,
+    );
+    for code in [
+        "https://a-url",
+        "// in-a-raw-string\"#",
+        "// escaped\"",
+        "starts_with('\"')",
+        "\"last-code\"",
+    ] {
+        assert!(shipped.contains(code), "{code}: {shipped}");
+    }
+    for comment in [
+        "doc-comment-code",
+        "comment-only-code",
+        "trailing-code",
+        "block-comment-code",
+        "after-a-quote",
+    ] {
+        assert!(!shipped.contains(comment), "{comment}: {shipped}");
+    }
+}
+
 /// Scripts branch on refusal codes, so each one that cli.md lists for the commands about other
 /// machines is one that tsk has.
 #[test]
 fn cli_md_codes_about_other_machines_exist_in_the_source() {
     let doc = read_doc("cli.md");
     let source = shipped_source();
+    let is_in = |text: &str, code: &str| text.contains(&format!("\"{code}\""));
     for (heading, at_least) in [
         ("## approve", 10),
         ("### Title", 3),
@@ -961,8 +1176,36 @@ fn cli_md_codes_about_other_machines_exist_in_the_source() {
         );
         for code in codes {
             assert!(
-                source.contains(&format!("\"{code}\"")),
+                source.iter().any(|(_, text)| is_in(text, code)),
                 "{heading} in cli.md has a code {code:?} that the source does not have"
+            );
+        }
+    }
+    // The table of all commands says the codes in prose, beside flags and names of commands. These
+    // two are looked for where they are made: other commands have some of the same.
+    let dispatch = "crates/tsk-dispatch/src/dispatch/error";
+    let status = "crates/tsk-cli/src/cli/status";
+    let rows = table_after(&doc, "Branch on the code");
+    for (command, made_in, at_least) in [
+        ("`status … started`", &[dispatch, status][..], 15),
+        ("`dispatch`", &[dispatch][..], 18),
+    ] {
+        let made_in: Vec<&str> = made_in
+            .iter()
+            .map(|place| {
+                let module = source.iter().find(|(module, _)| module == Path::new(place));
+                &*module.unwrap_or_else(|| panic!("no module {place}")).1
+            })
+            .collect();
+        let row = rows.iter().find(|row| row[0] == command);
+        let row = row.unwrap_or_else(|| panic!("no row for {command}"));
+        let codes = backticked(&row[1]).filter(|word| word.contains('-') && !word.starts_with('-'));
+        let codes: Vec<&str> = codes.collect();
+        assert!(codes.len() >= at_least, "{command}: only {codes:?}");
+        for code in codes {
+            assert!(
+                made_in.iter().any(|text| is_in(text, code)),
+                "cli.md gives {command} a code {code:?} that it does not refuse with"
             );
         }
     }
