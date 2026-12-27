@@ -310,8 +310,13 @@ pub(crate) struct NewCheckout {
     /// The address its repository was cloned from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) origin: Option<String>,
+    /// What a project is called that is made of it. Another one may have the name already: without
+    /// `new` it then gets a number after it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) title: Option<String>,
+    /// A person asked for a new project by the name `title`, and for no other.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) new: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -340,6 +345,9 @@ pub(crate) struct OldReply {
 #[serde(deny_unknown_fields)]
 pub(crate) struct ProjectTitle {
     pub(crate) project: String,
+    /// The title it was seen with. When it has another one by now, that stays.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) was: Option<String>,
     /// Absent takes the title away.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) title: Option<String>,
@@ -361,7 +369,11 @@ pub(crate) struct HideAssignee {
 /// Take back the last thing that can be. It goes alone.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Undo {}
+pub(crate) struct Undo {
+    /// The [`UndoView::entry`](super::view::UndoView) that was seen as the last one. When another
+    /// one is by now, nothing is taken back.
+    pub(crate) entry: String,
+}
 
 impl Change {
     /// What it is called in a message.

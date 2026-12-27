@@ -39,7 +39,7 @@ pub(in crate::cli) mod view;
 use apply::{Maker, Target};
 use change::{Change, Changes, TaskRef, MAX_CHANGES, MAX_ITEMS};
 pub(super) use live::Live;
-use view::{Beside, ReleasedView, Seen, TaskView, Viewer};
+use view::{Beside, PresentView, ReleasedView, Seen, TaskView, Viewer};
 
 /// Told to a device that watches: the board is another one than it was told of last.
 pub(in crate::cli) const BOARD_CHANGED: &str = "board-changed";
@@ -253,7 +253,10 @@ impl Board {
                 devices.retain(|known| known.revoked.is_none());
                 // Who else works on the board is no business of a worker's.
                 devices.retain(|known| device.role != Role::Worker || known.id == device.id);
-                Ok(json!(self.live.present(&devices)))
+                Ok(json!(PresentView {
+                    complete: !self.alone && device.role != Role::Worker,
+                    here: self.live.present(&devices),
+                }))
             }
             Operation::Watch {} => {
                 // Before the version: a save in between is told once more, never missed.

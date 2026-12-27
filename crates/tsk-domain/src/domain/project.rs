@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Deserializer, Serialize};
+use uuid::Uuid;
 
 use super::{EnvId, RepositoryOrigin};
 use crate::scope::{paths_equivalent, remote_project_key};
@@ -143,6 +144,10 @@ fn same_place(env: Option<&EnvId>, a: &str, b: &str) -> bool {
 pub(super) struct ProjectIntent {
     pub(super) archived: Option<bool>,
     pub(super) title: Option<Option<String>>,
+    /// What the title was before the first of its changes.
+    pub(super) title_was: Option<String>,
+    /// Which change of the title this is: a title has no revision that would tell.
+    pub(super) title_change: Option<Uuid>,
     /// In the order they were made, so two writers registering checkouts both keep theirs.
     pub(super) checkouts: Vec<(Option<EnvId>, String)>,
     pub(super) origin: Option<ProjectOrigin>,

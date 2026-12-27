@@ -1477,11 +1477,15 @@ impl DomainState {
     }
 
     fn write_project_title(&mut self, key: &str, title: Option<String>) {
+        let record = self.projects.get(key);
+        let was = record.and_then(|record| record.title.clone());
         self.update_project_record(key, |record| record.title = title.clone());
-        self.project_intents
-            .entry(key.to_string())
-            .or_default()
-            .title = Some(title);
+        let intent = self.project_intents.entry(key.to_string()).or_default();
+        if intent.title.is_none() {
+            intent.title_was = was;
+        }
+        intent.title = Some(title);
+        intent.title_change = Some(Uuid::new_v4());
     }
 
     /// The other machines this board knows, by id.
@@ -1993,6 +1997,8 @@ impl DomainState {
                 let change = super::ProjectChange {
                     archived: intent.archived,
                     title: title.map(Option::unwrap_or_default),
+                    title_was: intent.title_was.clone(),
+                    title_change: intent.title_change,
                 };
                 (key.clone(), change)
             })

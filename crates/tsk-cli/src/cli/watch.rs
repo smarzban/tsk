@@ -10,10 +10,11 @@ use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 use crate::cli::context::InvocationContext;
-use crate::cli::home::HomeSession;
+use crate::cli::home::{Failure, HomeSession};
 use crate::cli::list::{self, ListError, ListInput};
 use crate::cli::{args, common};
 use crate::domain::{DomainState, HumanStatus, Task, TaskScope};
+use crate::scope::parse_remote_project_key;
 use crate::store::{StoreSignature, TaskStore};
 
 /// The default `--timeout`: under the five-minute prompt cache, so an agent that waits on a
@@ -310,16 +311,23 @@ impl Watcher {
 
     /// [`Self::wait`] on the board of Home, which says when that changes. Out of reach, it is
     /// looked for until the timeout.
-    pub(crate) fn wait_at(mut self, home: &HomeSession) -> Result<WatchEvent, ListError> {
+    pub(crate) fn wait_at(
+        mut self,
+        home: &HomeSession,
+        context: &InvocationContext,
+    ) -> Result<WatchEvent, ListError> {
         if let Some(matched) = self.matched() {
             return Ok(matched);
         }
         let deadline = Instant::now() + self.timeout;
+        let mut away = None;
         loop {
+            let before = home.state();
             match home.wait_for_change(deadline) {
                 Ok(false) => return Ok(WatchEvent::Timeout),
                 Ok(true) => {
                     let board = home.state();
+                    self.find_project(&before, &board, context)?;
                     let seen = snapshot(&self.input, self.scope.as_ref(), &self.store, &board)?;
                     let changes = diff(&self.baseline, &seen, &board);
                     self.baseline = seen;
@@ -327,12 +335,46 @@ impl Watcher {
                         return Ok(WatchEvent::Changed(changes));
                     }
                 }
-                Err(failure) if Instant::now() >= deadline || !failure.may_pass() => {
+                Err(failure) if !failure.may_pass() => {
                     return Err(ListError::Store(home.fail(failure)));
                 }
-                Err(_) => {}
+                Err(failure) if Instant::now() >= deadline => {
+                    let cut_short = matches!(failure, Failure::Unanswered(_));
+                    return match away {
+                        Some(away) => Err(ListError::Store(home.fail(away))),
+                        // Home was there until then, and the time was up before its answer.
+                        None if cut_short => Ok(WatchEvent::Timeout),
+                        None => Err(ListError::Store(home.fail(failure))),
+                    };
+                }
+                Err(failure) => away = Some(failure),
             }
         }
+    }
+
+    /// Watch the project of the directory that this was started for, once `board` has one. Until
+    /// then no task can be in it.
+    fn find_project(
+        &mut self,
+        before: &DomainState,
+        board: &DomainState,
+        context: &InvocationContext,
+    ) -> Result<(), ListError> {
+        let unknown = |scope: &TaskScope| match scope {
+            TaskScope::Project { path } => parse_remote_project_key(path).is_some(),
+            TaskScope::Global => false,
+        };
+        if !self.scope.as_ref().is_some_and(unknown) {
+            return Ok(());
+        }
+        // A project that was named and has another name by now is still the one to watch.
+        let now = list::resolve_scope(&self.input, board, context);
+        if let Some(now) = now.ok().filter(|now| *now != self.scope) {
+            self.scope = now;
+            // What the project had before is no news.
+            self.baseline = snapshot(&self.input, self.scope.as_ref(), &self.store, before)?;
+        }
+        Ok(())
     }
 }
 

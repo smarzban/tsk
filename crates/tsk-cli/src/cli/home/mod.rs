@@ -9,11 +9,11 @@ use serde_json::{json, Value};
 
 use crate::cli::join::{enter, open, Opened, Route};
 use crate::cli::serve::rpc::change::Changes;
-use crate::cli::serve::rpc::view::PresenceView;
+use crate::cli::serve::rpc::view::PresentView;
 use crate::cli::serve::rpc::Changed;
 pub use crate::cli::serve::HomeError;
 use crate::devices::{read_home, HomeCredentials};
-use crate::domain::EnvId;
+use crate::domain::Present;
 use crate::transport::{connect, CallError, Connection, Handler, Hello, LinkUrl};
 
 mod copy;
@@ -182,12 +182,15 @@ impl Client {
     }
 
     /// The machines that are connected to Home now, as far as this device may know.
-    pub(crate) fn present(&self, timeout: Duration) -> Result<Vec<EnvId>, Failure> {
+    pub(crate) fn present(&self, timeout: Duration) -> Result<Present, Failure> {
         let answer = self.call("presence", json!({}), timeout)?;
-        let present: Vec<PresenceView> =
+        let PresentView { complete, here } =
             serde_json::from_value(answer).map_err(|_| copy::other_version())?;
-        let machines = present.into_iter().map(|here| here.device.machine);
-        Ok(machines.collect())
+        let machines = here.into_iter().map(|here| here.device.machine);
+        Ok(Present {
+            machines: machines.collect(),
+            complete,
+        })
     }
 }
 

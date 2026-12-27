@@ -5,17 +5,18 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::change::{
-    ArtifactChange, Change, EditTask, NewCheckout, NewTask, SetStatus, StepChange, TaskRef, Words,
+    ArtifactChange, Change, EditTask, NewCheckout, NewTask, SetStatus, StepChange, TaskRef, Undo,
+    Words,
 };
-use super::view::{Seen, Viewer};
+use super::view::{Seen, UndoView, Viewer};
 use crate::agents::AgentProfiles;
 use crate::cli::add::{existing_task, has_c0_control, shape_new_task, step_text};
 use crate::device::Role;
 use crate::domain::{
-    block_text, normalize_thread, parse_due, thread_refusal_message, ArtifactDraft, Assignee,
-    BlockDraft, BlockField, BlockKind, BlockOn, BlockPatch, DomainError, DomainState, EnvId,
-    EnvironmentWordError, HumanStatus, ProvenanceOrigin, RepositoryOrigin, ReviewDraft,
-    ReviewPatch, Task, TaskEdit, TaskScope,
+    block_text, normalize_project_title, normalize_thread, parse_due, thread_refusal_message,
+    ArtifactDraft, Assignee, BlockDraft, BlockField, BlockKind, BlockOn, BlockPatch, DomainError,
+    DomainState, EnvId, EnvironmentWordError, HumanStatus, ProvenanceOrigin, RepositoryOrigin,
+    ReviewDraft, ReviewPatch, Task, TaskEdit, TaskScope,
 };
 use crate::git_base::is_valid_branch_ref;
 use crate::transport::RpcError;
@@ -111,6 +112,14 @@ impl Maker<'_> {
             Change::ProjectTitle(set) => {
                 let key = project(state, &set.project)?;
                 let title = set.title.as_deref().unwrap_or_default();
+                let now = state.projects().get(&key);
+                let now = now.and_then(|record| record.title.clone());
+                // One that came through before, without its answer, is there.
+                if now != set.was && now != normalize_project_title(title) {
+                    let name = state.project_name(&key);
+                    let why = format!("the project is called {name} by now; look again");
+                    return Err(refused("title-changed", why));
+                }
                 let changed = state.set_project_title(&key, title).map_err(why_not)?;
                 Ok((Target::Project(key), changed))
             }
@@ -127,9 +136,14 @@ impl Maker<'_> {
                 let changed = state.hide_assignee(&name);
                 Ok((Target::Assignee(name), changed))
             }
-            Change::Undo(_) => {
-                if state.last_undo().is_none() {
+            Change::Undo(Undo { entry }) => {
+                let undoable = UndoView::all(state);
+                let Some(last) = undoable.last() else {
                     return Err(refused("nothing-to-undo", "there is nothing to undo"));
+                };
+                if last.entry != *entry {
+                    let why = "something else was done on the board meanwhile; look again";
+                    return Err(refused("undo-changed", why));
                 }
                 state.undo().map_err(why_not)?;
                 Ok((Target::Undone, true))
@@ -486,8 +500,10 @@ impl Maker<'_> {
             project: said,
             origin,
             title,
+            new: only_new,
         } = new;
         let here = &self.viewer.machine;
+        let taken = |why: String| Err(refused("checkout-taken", why));
         let mut changed = know_machine(state, here, self.device)?;
         let origin = origin.as_deref().and_then(|text| {
             RepositoryOrigin::parse(text).or_else(|| RepositoryOrigin::of_url(text))
@@ -501,9 +517,18 @@ impl Maker<'_> {
                 changed |= added.map_err(why_not)?;
                 key
             }
+            (Some(known), None) if *only_new => {
+                return taken(format!("{path} is {} already", state.project_name(&known)));
+            }
             (Some(known), None) => known,
             (None, None) => {
                 let key = match origin.as_ref().map(|it| state.projects_with_origin(it)) {
+                    Some(clones) if *only_new && !clones.is_empty() => {
+                        let name = state.project_name(clones[0]);
+                        return taken(format!(
+                            "{path} is a clone of {name} already; tsk project link says that it is one"
+                        ));
+                    }
                     Some(clones) if clones.len() == 1 => clones[0].to_string(),
                     Some(clones) if !clones.is_empty() => {
                         let names = clones.iter().map(|key| state.project_name(key));
@@ -518,7 +543,11 @@ impl Maker<'_> {
                         let title = title.as_deref().ok_or_else(|| {
                             refused("unknown-project", "the board has no project of that clone")
                         })?;
-                        state.add_neutral_project(title).map_err(why_not)?
+                        match *only_new {
+                            true => state.add_neutral_project(title),
+                            false => add_project_near(state, title),
+                        }
+                        .map_err(why_not)?
                     }
                 };
                 let added = state.add_checkout(&key, Some(here), path);
@@ -535,6 +564,21 @@ impl Maker<'_> {
             }
         }
         Ok((Target::Project(key), changed))
+    }
+}
+
+/// A new project called `title`, or `title-2` and so on while others have the name.
+fn add_project_near(state: &mut DomainState, title: &str) -> Result<String, DomainError> {
+    let mut number = 1;
+    loop {
+        let made = match number {
+            1 => state.add_neutral_project(title),
+            _ => state.add_neutral_project(&format!("{title}-{number}")),
+        };
+        match made {
+            Err(DomainError::ProjectTitleTaken { .. }) => number += 1,
+            made => return made,
+        }
     }
 }
 

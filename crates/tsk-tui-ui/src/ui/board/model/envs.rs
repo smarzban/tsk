@@ -1,11 +1,9 @@
 //! Board model submodule: `envs`. How the machines that joined the board are doing, and what
 //! its surfaces say about them.
 
-use std::collections::BTreeSet;
-
 use uuid::Uuid;
 
-use crate::domain::{EnvId, TargetEnv, Task, TaskScope};
+use crate::domain::{EnvId, Present, TargetEnv, Task, TaskScope};
 use crate::ui::envs::EnvPaint;
 use crate::ui::queue::EnvFilter;
 
@@ -106,7 +104,7 @@ impl BoardModel {
     }
 
     /// The machines that are connected to the board's own; `None` while nobody can say.
-    pub fn set_present(&mut self, present: Option<BTreeSet<EnvId>>) {
+    pub fn set_present(&mut self, present: Option<Present>) {
         if self.env_links.set_present(present) {
             self.request_repaint();
         }

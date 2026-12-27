@@ -98,12 +98,69 @@ export HOME="$root/$machine/home" TSK_STATE_DIR="$root/$machine/state"
 export PATH="$root/remote-bin:/usr/bin:/bin"
 mkdir -p "$HOME"
 cd "$HOME"
+echo $$ >"$root/$machine-serves"
+if [ -e "$root/$machine-is-heard" ]; then
+  while IFS= read -r line; do
+    printf '%s\n' "$line" >>"$root/$machine-heard"
+    while held=$(cat "$root/$machine-holds" 2>/dev/null); do
+      case $line in *"\"method\":\"$held\""*) sleep 0.05 ;; *) break ;; esac
+    done
+    printf '%s\n' "$line"
+  done | /bin/sh -c "exec $*"
+  exit
+fi
 exec /bin/sh -c "exec $*"
 "#,
             root = world.0.display()
         );
         crate::stub::write_stub(&bin.join("ssh"), script, 0o755);
         world
+    }
+
+    fn flag(&self, name: &str) -> PathBuf {
+        self.0.join(format!("board-{name}"))
+    }
+
+    /// Whether the board's machine can be reached.
+    pub(crate) fn reachable(&self, reachable: bool) {
+        match reachable {
+            true => std::fs::remove_file(self.flag("is-off")).expect("on"),
+            false => std::fs::write(self.flag("is-off"), "").expect("off"),
+        }
+    }
+
+    /// End the link to the board that was opened last, as a network does.
+    pub(crate) fn cut(&self) {
+        let server = std::fs::read_to_string(self.flag("serves")).expect("a link");
+        let mut kill = Command::new("/bin/kill");
+        assert!(kill.arg(server.trim()).status().expect("kill").success());
+    }
+
+    /// Note what the links to the board ask from now on, for [`Self::heard`].
+    pub(crate) fn listen(&self) {
+        std::fs::write(self.flag("is-heard"), "").expect("listen");
+    }
+
+    /// The methods that were asked for since [`Self::listen`].
+    pub(crate) fn heard(&self) -> Vec<String> {
+        let heard = std::fs::read_to_string(self.flag("heard")).unwrap_or_default();
+        let whole = heard.rsplit_once('\n').map_or("", |(whole, _)| whole);
+        let asked = whole.lines().filter_map(|line| {
+            let line: Value = serde_json::from_str(line).ok()?;
+            Some(line["method"].as_str()?.to_string())
+        });
+        asked.collect()
+    }
+
+    /// Let no request for `method` through to the board for now, on the links that are heard.
+    pub(crate) fn hold(&self, method: &str) {
+        let beside = self.flag("holds.new");
+        std::fs::write(&beside, method).expect("write");
+        std::fs::rename(&beside, self.flag("holds")).expect("hold");
+    }
+
+    pub(crate) fn let_go(&self) {
+        std::fs::remove_file(self.flag("holds")).expect("let go");
     }
 
     /// The state directory of `machine`.

@@ -2,7 +2,6 @@
 //! came last and takes no change: nothing is ever kept here to be saved later, and no store is
 //! made on this machine.
 
-use std::collections::BTreeSet;
 use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -14,9 +13,10 @@ use crate::cli::home::place::{Known, Place};
 use crate::cli::home::{name_of, Failure};
 use crate::context::InvocationSnapshot;
 use crate::devices::HomeCredentials;
-use crate::domain::{DomainState, EnvId, TaskScope};
+use crate::domain::{DomainState, EnvId, Present, TaskScope};
 use crate::scope::remote_project_key;
 use crate::store::StoreError;
+use crate::text::terminal_text;
 use crate::ui::board::BoardModel;
 use crate::worker_hub::WorkerWaker;
 
@@ -77,9 +77,8 @@ impl RemoteBoardBackend {
     fn read_only(&self, failure: Failure) -> StoreError {
         StoreError::Away(match failure {
             Failure::Refused { message, .. } => format!("read-only · {message}"),
-            Failure::Away(_) | Failure::Unanswered(_) => {
-                format!("read-only · Home {} offline", self.link.name())
-            }
+            Failure::Away(_) => format!("read-only · Home {} offline", self.link.name()),
+            Failure::Unanswered(_) => format!("read-only · Home {} is slow", self.link.name()),
         })
     }
 
@@ -144,7 +143,7 @@ impl BoardBackend for RemoteBoardBackend {
         Ok(note)
     }
 
-    fn present(&self) -> Option<BTreeSet<EnvId>> {
+    fn present(&self) -> Option<Present> {
         self.link.present()
     }
 
@@ -205,10 +204,27 @@ pub(in crate::app) fn open_elsewhere(
     let backend = RemoteBoardBackend::new(link, state_dir, here, directory.as_deref());
     match backend.latest() {
         Ok(domain) => Ok(BoardElsewhere { backend, domain }),
-        Err(_) => {
-            let why = failed.map(|failed| failed.message().to_string());
-            let why = why.unwrap_or_else(|| "it does not answer".into());
-            Err(format!("the board is on {name}, which cannot be reached: {why}").into())
-        }
+        Err(_) => Err(unreachable(&name, failed.as_ref()).into()),
+    }
+}
+
+/// Why no board opens. `ssh` and the other side have their words in it, and it goes to a terminal.
+fn unreachable(name: &str, failed: Option<&Failure>) -> String {
+    let why = failed.map_or("it does not answer", Failure::message);
+    let why = terminal_text(why);
+    format!("the board is on {name}, which cannot be reached: {why}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_ssh_says_does_nothing_to_the_terminal() {
+        let said = Failure::Away("\u{1b}]0;owned\u{7}\u{1b}[2Jno route".into());
+        let told = unreachable("box", Some(&said));
+        assert!(told.contains("no route"), "{told}");
+        assert!(!told.contains(['\u{1b}', '\u{7}']), "{told:?}");
+        assert!(unreachable("box", None).ends_with("it does not answer"));
     }
 }

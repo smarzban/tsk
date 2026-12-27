@@ -709,6 +709,20 @@ impl TaskStore {
         body().map(Some)
     }
 
+    /// Run `body` if this store holds no board, and let none be made meanwhile. `None`, and `body`
+    /// did not run, when there is one. `body` must not use this store: it would wait for itself.
+    pub fn while_there_is_no_board<T>(
+        &self,
+        body: impl FnOnce() -> io::Result<T>,
+    ) -> io::Result<Option<T>> {
+        let locked = self.lock_exclusive();
+        let _guard = locked.map_err(|error| io::Error::other(error.to_string()))?;
+        match self.has_board() {
+            true => Ok(None),
+            false => body().map(Some),
+        }
+    }
+
     /// Hold the exclusive store lock across a domain transition and a delivery-record
     /// read-modify-write, so a seeder's guide marks or watermark cannot be written from
     /// a record that went stale while the state transition ran, losing another process's

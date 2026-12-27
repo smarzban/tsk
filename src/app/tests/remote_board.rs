@@ -17,7 +17,10 @@ use crate::cli::home::testing::{temp_dir, Cut, TestHome};
 use crate::device::Role;
 use crate::devices::HomeCredentials;
 use crate::dispatch::LAUNCHES_ELSEWHERE;
-use crate::domain::{AgentHost, Artifact, Assignee, BlockDraft, Dispatch, EnvId, RepositoryOrigin};
+use crate::domain::{
+    AgentHost, Artifact, Assignee, BlockDraft, BlockOn, Dispatch, EnvId, RepositoryOrigin,
+    ReviewDraft, OWNER,
+};
 use crate::open::Opener;
 use crate::ui::mouse::{enable_terminal_input_on, TerminalInputGuard};
 use crate::ui::queue::NavTab;
@@ -766,4 +769,284 @@ fn a_board_does_not_open_while_its_home_is_away() {
     assert_eq!(away, OFFLINE);
     assert!(backend.present().is_none());
     laptop.has_no_store();
+}
+
+fn live_again(backend: &RemoteBoardBackend) -> DomainState {
+    let asked = Instant::now();
+    loop {
+        if let Ok(state) = backend.latest() {
+            return state;
+        }
+        assert!(asked.elapsed() < WAIT, "it never came back");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Wait until Home is no more as it was `before`: it may still be at a change whose sender is gone.
+fn landed(home: &HomeMachine, before: &DomainState) {
+    let asked = Instant::now();
+    let titles = |state: &DomainState| state.project_titles();
+    loop {
+        let now = home.load();
+        if now.tasks() != before.tasks() || titles(&now) != titles(before) {
+            return;
+        }
+        assert!(asked.elapsed() < WAIT, "it never got there");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Wait until the device shows the tasks as Home has them.
+fn caught_up(home: &HomeMachine, backend: &RemoteBoardBackend) -> DomainState {
+    let revisions = |state: &DomainState| -> Vec<_> {
+        let tasks = state.tasks().iter();
+        tasks.map(|task| (task.id, task.revision)).collect()
+    };
+    let asked = Instant::now();
+    loop {
+        let shown = live_again(backend);
+        if revisions(&shown) == revisions(&home.load()) {
+            return shown;
+        }
+        assert!(asked.elapsed() < WAIT, "it never caught up");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// An undo is of the one thing that the owner saw as the last, however often it is asked for.
+#[test]
+fn an_undo_whose_answer_is_lost_takes_back_one_thing() {
+    for cut in [Cut::BeforeTheAnswer, Cut::BeforeTheSave] {
+        let home = HomeMachine::new(&["the first", "the second"]);
+        let laptop = Laptop::new(&home);
+        let mut here = laptop.open(&home);
+        here.shows("the first");
+        for number in [1, 2] {
+            here.select(home.task(number).id);
+            here.ctrl('s');
+            assert_eq!(home.status(number), HumanStatus::Started);
+        }
+        let before = home.load();
+        let lost = |here: &mut Seat<RemoteBoardBackend>, before: &DomainState| {
+            home.way.cut(cut);
+            here.ctrl('u');
+            here.shows("no answer from box; retry is safe");
+            if cut == Cut::BeforeTheAnswer {
+                landed(&home, before);
+            }
+            caught_up(&home, &here.session.store);
+        };
+        lost(&mut here, &before);
+        here.ctrl('u');
+        let statuses = [1, 2].map(|number| home.status(number));
+        assert_eq!(
+            statuses,
+            [HumanStatus::Started, HumanStatus::Open],
+            "{cut:?}: {}",
+            here.screen()
+        );
+        // Asked for anew, it is the one before.
+        caught_up(&home, &here.session.store);
+        here.ctrl('u');
+        assert_eq!(home.status(1), HumanStatus::Open, "{cut:?}");
+
+        // What is done after a lost one is what the next is for.
+        here.ctrl('s');
+        let before = home.load();
+        lost(&mut here, &before);
+        here.select(home.task(2).id);
+        here.ctrl('s');
+        assert_eq!(home.status(2), HumanStatus::Started, "{}", here.screen());
+        here.ctrl('u');
+        assert_eq!(home.status(2), HumanStatus::Open, "{}", here.screen());
+    }
+}
+
+#[test]
+fn an_undo_never_takes_back_what_was_done_at_home_meanwhile() {
+    let home = HomeMachine::new(&["the first", "the second"]);
+    let laptop = Laptop::new(&home);
+    let backend = laptop.backend(&home);
+    let start = |state: &mut DomainState, number: u64| {
+        let id = state.task_by_number(number).expect("task").id;
+        state.set_status(id, HumanStatus::Started).expect("start");
+        let undo = state.push_start_undo(id, HumanStatus::Open);
+        undo.expect("undoable");
+    };
+    let mut state = backend.latest().expect("a live board");
+    start(&mut state, 1);
+    backend.merge_save(&mut state).expect("saved");
+
+    // The board with it is on its way when the key is pressed.
+    home.way.hold_boards();
+    home.change(|state| start(state, 2));
+    let refused = backend
+        .undo(&mut state)
+        .expect_err("another one is the last");
+    assert!(
+        refused.to_string().contains("meanwhile; look again"),
+        "{refused}"
+    );
+    assert_eq!(
+        [1, 2].map(|number| home.status(number)),
+        [HumanStatus::Started; 2]
+    );
+
+    home.way.let_boards_go();
+    let asked = Instant::now();
+    while backend
+        .latest()
+        .expect("live")
+        .task_by_number(2)
+        .expect("T2")
+        .status
+        != HumanStatus::Started
+    {
+        assert!(asked.elapsed() < WAIT, "the board never came");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    backend.undo(&mut state).expect("undone");
+    assert_eq!(home.status(1), HumanStatus::Started);
+    assert_eq!(home.status(2), HumanStatus::Open);
+}
+
+/// A project's title has no revision that tells whether it was changed since.
+#[test]
+fn a_title_whose_answer_was_lost_never_takes_the_place_of_a_later_one() {
+    let home = HomeMachine::new(&[]);
+    let app = "/w/app";
+    home.change(|state| {
+        let origin = ProvenanceOrigin::Manual;
+        state.create("one", None, project(app), origin, None)
+    })
+    .expect("task");
+    let laptop = Laptop::new(&home);
+    let title = || home.load().project_title(app).map(str::to_string);
+    // What the owner does at Home between the two tries, and the title that then stays.
+    let cases = [
+        (Cut::BeforeTheAnswer, None, "ours"),
+        (Cut::BeforeTheSave, None, "ours"),
+        (Cut::BeforeTheAnswer, Some("theirs"), "theirs"),
+        (Cut::BeforeTheSave, Some("theirs"), "theirs"),
+        // Back to what it was before. The title alone looks as if nothing had happened.
+        (Cut::BeforeTheAnswer, Some("before"), "before"),
+    ];
+    for (cut, meanwhile, stays) in cases {
+        let taken = meanwhile.is_none();
+        home.change(|state| state.set_project_title(app, "before").map(drop))
+            .expect("title");
+        let backend = laptop.backend(&home);
+        let mut state = backend.fresh().expect("a live board");
+        assert!(state.set_project_title(app, "ours").expect("title"));
+        let before = home.load();
+        home.way.cut(cut);
+        backend.merge_save(&mut state).expect_err("no answer");
+        if cut == Cut::BeforeTheAnswer {
+            landed(&home, &before);
+        }
+        if let Some(title) = meanwhile {
+            let changed = home.change(|state| state.set_project_title(app, title));
+            changed.expect("title");
+        }
+        live_again(&backend);
+        // Again and again: a refusal does not wear off.
+        for _ in 0..2 {
+            let saved = backend.merge_save(&mut state.clone());
+            assert_eq!(saved.is_ok(), taken, "{cut:?} {stays}: {saved:?}");
+            assert_eq!(title().as_deref(), Some(stays), "{cut:?}");
+        }
+        if !taken {
+            // Decided on anew, it is another change.
+            let mut state = backend.fresh().expect("a live board");
+            assert!(state.set_project_title(app, "ours").expect("title"));
+            backend.merge_save(&mut state).expect("a new try");
+            assert_eq!(title().as_deref(), Some("ours"));
+        }
+    }
+}
+
+/// The news came, and the board could not be read just then. No other news follows.
+#[test]
+fn a_board_that_could_not_be_loaded_is_asked_for_again() {
+    let home = HomeMachine::new(&["the first"]);
+    let laptop = Laptop::new(&home);
+    let mut here = laptop.open(&home);
+    here.shows("the first");
+    home.way.refuse_a_board();
+    home.change(|state| {
+        let id = state.task_by_number(1).expect("T1").id;
+        state.set_status(id, HumanStatus::Started).expect("start");
+    });
+    here.shows("read-only · the store is busy");
+    here.until_status(1, HumanStatus::Started);
+    here.until("it is live again", |screen| !screen.contains("read-only"));
+    assert_eq!(home.way.dialled(), 1, "over the same link");
+}
+
+/// Home signs what a device says in its own way and by its own clock. It is the same all the same.
+#[test]
+fn a_hand_back_whose_answer_is_lost_is_there_once() {
+    let home = HomeMachine::new(&["the first"]);
+    let laptop = Laptop::named(&home, "laptop", Role::Editor);
+    let backend = laptop.backend(&home);
+    let first = home.task(1).id;
+    let block = BlockDraft {
+        why: Some("which one?".into()),
+        ..BlockDraft::default()
+    };
+    let review = ReviewDraft::from_input(Some("all of it"), &["try it".into()], None, BlockOn::You)
+        .expect("draft");
+    type Step<'a> = (&'a str, &'a dyn Fn(&mut DomainState));
+    let steps: [Step<'_>; 5] = [
+        ("a block", &|state| {
+            state.block(first, block.clone(), OWNER).expect("block");
+        }),
+        ("a reply", &|state| {
+            state.reply(first, "the left one", OWNER).expect("reply");
+        }),
+        ("another reply", &|state| {
+            state.reply(first, "go on", OWNER).expect("reply");
+        }),
+        ("a start that closes it", &|state| {
+            let started = state.set_status_by(first, HumanStatus::Started, OWNER);
+            started.expect("start");
+        }),
+        ("a review", &|state| {
+            state.review(first, review.clone(), OWNER).expect("review");
+        }),
+    ];
+    for (what, change) in steps {
+        let mut state = caught_up(&home, &backend);
+        let before = home.load();
+        change(&mut state);
+        home.way.cut(Cut::BeforeTheAnswer);
+        let lost = backend.merge_save(&mut state).expect_err("no answer");
+        assert!(lost.to_string().contains("retry is safe"), "{what}: {lost}");
+        landed(&home, &before);
+        caught_up(&home, &backend);
+        let saved = home.load();
+        let sent = home.way.changes().len();
+        let again = backend.merge_save(&mut state);
+        assert!(again.is_ok(), "{what}: {again:?}");
+        assert_eq!(home.way.changes().len(), sent, "{what} was sent again");
+        assert_eq!(home.load().tasks(), saved.tasks(), "{what}");
+    }
+    let task = home.task(1);
+    let block = &task.past_blocks[0];
+    let replies: Vec<_> = block
+        .replies
+        .iter()
+        .map(|it| (&*it.by, &*it.text))
+        .collect();
+    assert_eq!(replies, [("laptop", "the left one"), ("laptop", "go on")]);
+    assert_eq!(task.block.expect("a review").by, "laptop");
+
+    // What someone else said meanwhile is not taken for it.
+    let mut state = caught_up(&home, &backend);
+    state.reply(first, "mine", OWNER).expect("reply");
+    home.change(|state| state.reply(first, "theirs", OWNER).map(drop))
+        .expect("reply");
+    backend.fresh().expect("a live board");
+    let refused = backend.merge_save(&mut state).expect_err("overtaken");
+    assert!(refused.to_string().contains("changed"), "{refused}");
 }

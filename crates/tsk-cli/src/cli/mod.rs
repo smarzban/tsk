@@ -1027,7 +1027,7 @@ fn run_watch(args: Vec<String>, context: &InvocationContext) -> CliOutput {
     let output = input.list.output.clone();
     let watched = watch::Watcher::start(input, context);
     let event = watched.and_then(|watch| match context.home_session() {
-        Some(home) => watch.wait_at(&home),
+        Some(home) => watch.wait_at(&home, context),
         None => watch.wait(),
     });
     match event {

@@ -111,8 +111,8 @@ this file names things.
 - **role**: what a device may do on the board: `read-only`, `worker`, `editor` or `owner`. Home sets it
   when it makes the pairing code. A worker changes only its own tasks,
   and reads those and the ones right before them.
-- **presence**: which paired devices are connected to one `tsk serve` now. It is in that server's
-  memory only.
+- **presence**: which paired devices are connected to one `tsk serve` now, and whether that is all of
+  them. It is in that server's memory only.
 - **viewed machine**: the machine a board is looked at for: the desk and the projects checked out
   there. It is of one open board, and says nothing of where a task runs.
 - **pairing code**: 28 letters and digits that let in one new device, once, within ten minutes and five

@@ -5,9 +5,11 @@
 //! the prompt), where it runs in the terminal host, and every value of `config.toml` but names.
 
 use std::collections::{BTreeSet, HashSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use uuid::Uuid;
 
 use crate::device::Role;
@@ -450,13 +452,28 @@ impl ProjectView {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct UndoView {
+    /// Names it for whoever takes it back.
+    pub(crate) entry: String,
     /// What was done, one word for each part of it.
     pub(crate) what: Vec<String>,
     pub(crate) tasks: Vec<Uuid>,
 }
 
 impl UndoView {
-    fn of(entry: &UndoEntry) -> Self {
+    /// All that can be undone, the latest last.
+    pub(super) fn all(state: &DomainState) -> Vec<Self> {
+        let entries = state.undo_entries();
+        let named = entries.iter().enumerate().map(|(at, entry)| {
+            // Which of several that are the same: a name hidden twice is hidden twice.
+            let same = entries[..at].iter().filter(|before| *before == entry);
+            let mut digest = DefaultHasher::new();
+            (json!(entry).to_string(), same.count()).hash(&mut digest);
+            Self::of(entry, format!("{:016x}", digest.finish()))
+        });
+        named.collect()
+    }
+
+    fn of(entry: &UndoEntry, name: String) -> Self {
         let word = |leaf: &UndoEntry| match leaf {
             UndoEntry::SoftDelete { .. } => "delete",
             UndoEntry::Complete { .. } => "done",
@@ -485,6 +502,7 @@ impl UndoView {
             }
         }
         Self {
+            entry: name,
             what: leaves.into_iter().map(|leaf| word(leaf).into()).collect(),
             tasks,
         }
@@ -506,7 +524,6 @@ pub(super) fn board(state: &DomainState, viewer: &Viewer, beside: Beside<'_>) ->
     let machines = state.environments().iter();
     let machines = machines.filter(|(id, _)| seen.is_whole_board() || **id == viewer.machine);
     let hidden = state.hidden_assignees().iter().filter(|_| is_owner);
-    let undo = state.undo_entries().iter().filter(|_| is_owner);
     BoardView {
         version: beside.version,
         generation: beside.generation,
@@ -538,7 +555,10 @@ pub(super) fn board(state: &DomainState, viewer: &Viewer, beside: Beside<'_>) ->
             false => Vec::new(),
         },
         hidden_assignees: hidden.cloned().collect(),
-        undo: undo.map(UndoView::of).collect(),
+        undo: match is_owner {
+            true => UndoView::all(state),
+            false => Vec::new(),
+        },
     }
 }
 
@@ -558,6 +578,16 @@ pub(super) fn projects(state: &DomainState, viewer: &Viewer) -> Vec<ProjectView>
     let keys = keys.into_iter();
     keys.map(|key| ProjectView::of(state, key, viewer))
         .collect()
+}
+
+/// Who is connected.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PresentView {
+    /// These are all of them. Not so where one is asked that knows of its own link only, or that
+    /// does not tell of the others.
+    pub(crate) complete: bool,
+    pub(crate) here: Vec<PresenceView>,
 }
 
 /// A device that is connected.

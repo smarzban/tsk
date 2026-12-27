@@ -64,10 +64,16 @@ pub(crate) fn translate(
         changes.append(&mut more.changes);
     }
     for (key, change) in &made.projects {
-        let ProjectChange { archived, title } = change;
+        let ProjectChange {
+            archived,
+            title,
+            title_was,
+            title_change: _,
+        } = change;
         if let Some(title) = title {
             changes.push(Change::ProjectTitle(ProjectTitle {
                 project: key.clone(),
+                was: title_was.clone(),
                 title: Some(title.clone()).filter(|title| !title.is_empty()),
             }));
         }
@@ -90,7 +96,7 @@ pub(crate) fn translate(
 }
 
 /// Whether `board` has all that was `made`, although not as a change of what it was made on: it
-/// was sent before, and its answer was lost.
+/// was sent before, and its answer was lost. Who and when are Home's words by then.
 pub(crate) fn is_there(board: &DomainState, made: &Made, here: &EnvId) -> bool {
     let mut made = made.clone();
     made.changed.append(&mut made.new);
@@ -99,9 +105,30 @@ pub(crate) fn is_there(board: &DomainState, made: &Made, here: &EnvId) -> bool {
             return false;
         };
         task.merge_base_revision = Some(there.revision);
+        let closed = task.past_blocks.iter_mut().zip(&there.past_blocks);
+        let open = task.block.as_mut().into_iter().zip(&there.block);
+        for (record, there) in closed.chain(open) {
+            signed_as(record, there);
+        }
     }
     !made.changed.is_empty()
         && translate(board, &made, OWNER, here).is_ok_and(|left| left.changes.is_empty())
+}
+
+/// Have `record` say of who made and closed it and its replies, and when, what the record `there`
+/// in its place does. What else is different about them stays so.
+fn signed_as(record: &mut Block, there: &Block) {
+    record.by.clone_from(&there.by);
+    record.at = there.at;
+    record.edited_at = there.edited_at;
+    record.closed_at = there.closed_at;
+    record.closed_by.clone_from(&there.closed_by);
+    record.resolution.clone_from(&there.resolution);
+    for (reply, there) in record.replies.iter_mut().zip(&there.replies) {
+        reply.by.clone_from(&there.by);
+        reply.at = there.at;
+        reply.edited = there.edited;
+    }
 }
 
 /// How to add `task`, and what Home has once it did.

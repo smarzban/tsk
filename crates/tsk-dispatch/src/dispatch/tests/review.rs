@@ -1613,3 +1613,57 @@ esac
         ))
     );
 }
+
+/// The real host starts it on a thread of its own, from what the request says and nothing else.
+#[cfg(unix)]
+#[test]
+fn the_real_host_hands_a_neutral_projects_review_back_to_whom_it_says() {
+    let dir = TempDir::new("neutral-real");
+    let [checkout, wt] = ["app", "wt"].map(|name| dir.path().join(name));
+    for made in [&checkout, &wt] {
+        fs::create_dir_all(made).expect("mkdir");
+    }
+    let stub = dir.path().join("herdr");
+    let script = r#"#!/bin/sh
+case "$1 $2" in
+  "pane list") echo '{"result":{"panes":[{"pane_id":"w9:p1","label":"t1-claude"}]}}' ;;
+  "pane split") echo '{"result":{"type":"pane_info","pane":{"pane_id":"w9:p2"}}}' ;;
+  *) echo '{"result":{}}' ;;
+esac
+"#;
+    crate::test_stub::write_stub(&stub, script, 0o755);
+    let checkout = checkout.to_str().expect("utf-8");
+    let mut state = DomainState::new();
+    let key = state.add_neutral_project("App").expect("project");
+    state.add_checkout(&key, None, checkout).expect("checkout");
+    let mut task = review_task(&wt, AgentHost::Herdr, BlockOn::Agent("pi".into()));
+    task.scope = TaskScope::Project { path: key };
+    let profs = profiles(&format!(
+        "[project.\"{checkout}\"]\nreview_on = \"coordinator\"\n[agent.pi]\ncommand = [\"pi\"]\n"
+    ));
+    let eligible = check_review_launch(&task, &profs, false, HostKind::Herdr).expect("eligible");
+    let request = ReviewLaunchRequest::new(&state, &task, &eligible, profs, HostKind::Herdr);
+    assert_eq!(request.project.as_deref(), Some(Path::new(checkout)));
+
+    let mut host = super::super::SystemDispatchHost::in_state_dir(dir.path()).with_herdr(&stub);
+    let job = host.begin_review_launch(request);
+    let asked = std::time::Instant::now();
+    let launched = loop {
+        if let Some(launched) = job.take() {
+            break launched.expect("launched");
+        }
+        assert!(asked.elapsed().as_secs() < 30, "it never lands");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    };
+    assert_eq!(launched.pane_id, "w9:p2");
+    let launchers = fs::read_dir(dir.path().join("launchers")).expect("launchers");
+    let scripts: Vec<String> = launchers
+        .map(|file| fs::read_to_string(file.expect("file").path()).expect("script"))
+        .collect();
+    assert_eq!(scripts.len(), 1);
+    assert!(
+        scripts[0].contains("tsk edit 1 --on coordinator"),
+        "{}",
+        scripts[0]
+    );
+}

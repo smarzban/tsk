@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use uuid::Uuid;
 
-use crate::domain::{EnvId, TargetEnv};
+use crate::domain::{EnvId, Present, TargetEnv};
 use crate::placement::{Placement, LOCAL};
 use crate::scope::parse_remote_project_key;
 use crate::ui::display_width;
@@ -16,7 +16,7 @@ use crate::ui::display_width;
 pub struct EnvLinks {
     /// The machines that are connected to the board's own. `None` while nobody can say: nothing
     /// reads as offline for it then.
-    present: Option<BTreeSet<EnvId>>,
+    present: Option<Present>,
     /// Machines something was asked of in vain, until one of them answers again.
     unreachable: BTreeSet<EnvId>,
     /// What people call the board's own machine where the board is shown on another one.
@@ -30,8 +30,8 @@ impl EnvLinks {
     }
 
     pub fn offline(&self, env: &EnvId) -> bool {
-        let away = |present: &BTreeSet<EnvId>| !present.contains(env);
-        self.unreachable.contains(env) || self.present.as_ref().is_some_and(away)
+        let away = self.present.as_ref().is_some_and(|there| there.lacks(env));
+        away || self.unreachable.contains(env)
     }
 }
 
@@ -53,15 +53,15 @@ impl SharedEnvLinks {
     }
 
     /// Take which machines are there, and whether that is news.
-    pub(crate) fn set_present(&self, present: Option<BTreeSet<EnvId>>) -> bool {
+    pub(crate) fn set_present(&self, present: Option<Present>) -> bool {
         let mut links = self.lock();
         if links.present == present {
             return false;
         }
         // A machine that came back answers again. One that was there all along may still have
         // failed at something.
-        let before = links.present.take().unwrap_or_default();
-        let came = present.iter().flatten();
+        let before = links.present.take().unwrap_or_default().machines;
+        let came = present.iter().flat_map(|there| &there.machines);
         for env in came.filter(|env| !before.contains(env)) {
             links.unreachable.remove(env);
         }
@@ -140,6 +140,7 @@ impl EnvPaint<'_> {
     fn connected(&self) -> Option<String> {
         let linked = self.placed()?.linked();
         let present = self.links.present.as_ref()?;
+        let present = present.complete.then_some(&present.machines)?;
         let up = linked.iter().filter(|env| present.contains(env)).count();
         (!linked.is_empty()).then(|| format!("{up}/{} connected", linked.len()))
     }
@@ -255,14 +256,22 @@ mod tests {
         let shared = SharedEnvLinks::default();
         let offline = || [&vps, &gpu].map(|env| shared.now().offline(env));
         assert_eq!(offline(), [false, false], "nobody can say, nothing failed");
-        assert!(shared.set_present(Some([vps.clone()].into())));
-        assert!(!shared.set_present(Some([vps.clone()].into())), "no news");
+        // Whoever answers for its own link only says nothing of the others.
+        let own = Present {
+            complete: false,
+            ..Present::only([vps.clone()])
+        };
+        assert!(shared.set_present(Some(own)));
+        assert_eq!(offline(), [false, false], "nobody said that gpu is away");
+        let only_vps = || Some(Present::only([vps.clone()]));
+        assert!(shared.set_present(only_vps()));
+        assert!(!shared.set_present(only_vps()), "no news");
         assert_eq!(offline(), [false, true]);
 
         // It failed while it was there, until it answers.
         assert!(shared.reached(&vps, false));
         assert_eq!(offline(), [true, true]);
-        shared.set_present(Some([vps.clone(), gpu.clone()].into()));
+        shared.set_present(Some(Present::only([vps.clone(), gpu.clone()])));
         assert_eq!(offline(), [true, false], "it was there all along");
         assert!(shared.reached(&vps, true));
         assert_eq!(offline(), [false, false]);
@@ -271,7 +280,7 @@ mod tests {
         shared.reached(&vps, false);
         shared.set_present(None);
         assert_eq!(offline(), [true, false]);
-        shared.set_present(Some([vps.clone()].into()));
+        shared.set_present(only_vps());
         assert_eq!(offline(), [false, true]);
     }
 
@@ -339,7 +348,14 @@ mod tests {
         let shared = SharedEnvLinks::default();
         assert_eq!(paint(&placement, shared.now()).connected(), None);
         // One that is no longer linked counts for nothing.
-        shared.set_present(Some([vps, env("old-3")].into()));
+        let here = Present::only([vps, env("old-3")]);
+        shared.set_present(Some(Present {
+            complete: false,
+            ..here.clone()
+        }));
+        let some = paint(&placement, shared.now()).links_status();
+        assert_eq!(some, None, "there may be more");
+        shared.set_present(Some(here));
         let said = paint(&placement, shared.now());
         assert_eq!(said.connected().as_deref(), Some("1/2 connected"));
         let status = said.links_status();

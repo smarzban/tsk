@@ -1,12 +1,13 @@
 //! Running a command on the board of Home: the same verbs as on Home itself, on a copy.
 
 use std::io::Read;
+use std::path::Path;
 use std::rc::Rc;
 
 use super::session::{HomeSession, Setback};
 use super::{joined, Failure};
 use crate::cli::context::InvocationContext;
-use crate::cli::{args, parser, presenter, run_in, verb_help_requested, CliOutput};
+use crate::cli::{args, list, parser, presenter, run_in, verb_help_requested, CliOutput};
 use crate::devices::HomeCredentials;
 use crate::domain::actor_from_env;
 use crate::scope::with_projects_elsewhere;
@@ -51,7 +52,7 @@ pub(crate) fn run(
         Ok(credentials) => credentials?,
         Err(error) => return Some(presenter::home_rejected(verb, &error)),
     };
-    if home_only || reaches_an_agent(args) {
+    if home_only || reaches_an_agent(args) || reads_the_trash(args) {
         return Some(refuse(
             verb,
             "home-only",
@@ -72,6 +73,13 @@ fn reaches_an_agent(args: &[String]) -> bool {
     }
 }
 
+/// Whether it lists the deleted tasks. Home shows them to nobody else, and a list without them
+/// would say that there are none.
+fn reads_the_trash(args: &[String]) -> bool {
+    args.get(1).is_some_and(|verb| verb == "list")
+        && list::parse(args).is_ok_and(|input| input.deleted)
+}
+
 fn refuse(verb: &str, code: &str, message: &str) -> CliOutput {
     presenter::home_failed(
         verb,
@@ -89,10 +97,17 @@ fn on_home(
     stdin_is_tty: bool,
     terminal_width: Option<usize>,
 ) -> Result<CliOutput, Failure> {
-    // Read once, as the command may run again. Only a plan is ever read from there.
+    // Read once, as the command may run again. Only a plan is ever read from there, and none when
+    // it is in a file: what stdin is then may never end.
     let mut piped = Vec::new();
-    let reads = parser::parse_flag_add(args).is_ok_and(|add| !add.has_item_flags);
-    if reads && !stdin_is_tty {
+    let reads = parser::parse_flag_add(args).is_ok_and(|add| {
+        !add.has_item_flags
+            && match &add.file {
+                Some(file) => file == Path::new("-"),
+                None => !stdin_is_tty,
+            }
+    });
+    if reads {
         let read = stdin.read_to_end(&mut piped);
         read.map_err(|error| Failure::Refused {
             code: "unreadable-plan".into(),

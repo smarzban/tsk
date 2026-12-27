@@ -3,7 +3,7 @@
 
 use std::cell::{Cell, Ref, RefCell};
 use std::path::PathBuf;
-use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::sync::{mpsc, Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
@@ -119,7 +119,11 @@ impl HomeSession {
 
     /// Get the board as it is now.
     pub(crate) fn refresh(&self) -> Result<(), Failure> {
-        let board = self.client.borrow().board(ANSWER)?;
+        self.refresh_within(ANSWER)
+    }
+
+    fn refresh_within(&self, patience: Duration) -> Result<(), Failure> {
+        let board = self.client.borrow().board(patience)?;
         self.board.replace(board);
         Ok(())
     }
@@ -179,7 +183,8 @@ impl HomeSession {
         let done = done.map_err(|failure| match failure {
             // A task may be gone by now, too. The verb says so itself on the board as it is.
             Failure::Refused { code, .. }
-                if ["task-changed", "unknown-task", "id-taken"].contains(&code.as_str()) =>
+                if ["task-changed", "unknown-task", "id-taken", "title-changed"]
+                    .contains(&code.as_str()) =>
             {
                 Setback::Overtaken
             }
@@ -246,22 +251,25 @@ impl HomeSession {
             return Ok(());
         }
         let title = Some(place.name().to_string());
-        self.check_out(&place, None, title).map(drop)
+        self.check_out(&place, None, title, false).map(drop)
     }
 
-    /// Tell Home that `place` is a checkout of `project`, or of a new one named `title`. Gives
-    /// back the project's key.
+    /// Tell Home that `place` is a checkout of `project`. Without one Home finds it, or makes one
+    /// that is called something like `title`: with `new` it only makes one, by that very name.
+    /// Gives back the project's key.
     pub(crate) fn check_out(
         &self,
         place: &Place,
         project: Option<String>,
         title: Option<String>,
+        new: bool,
     ) -> Result<String, String> {
         let made = Change::Checkout(NewCheckout {
             path: place.path.clone(),
             project,
             origin: place.origin.as_ref().map(ToString::to_string),
             title,
+            new,
         });
         self.send(&Changes {
             agent: None,
@@ -281,10 +289,14 @@ impl HomeSession {
     /// Wait until the board is another one than the copy, up to `deadline`. False when it is not
     /// by then. An error is why nobody can tell, which may pass.
     pub(crate) fn wait_for_change(&self, deadline: Instant) -> Result<bool, Failure> {
-        if !self.watches.get() {
-            self.watch(deadline)?;
-        }
         loop {
+            let Some(left) = left_until(deadline) else {
+                return Ok(false);
+            };
+            if !self.watches.get() {
+                self.watch(deadline)?;
+                continue;
+            }
             let rung = self.bell.rung();
             let version = self.board.borrow().version.clone();
             let connection_ended = {
@@ -295,17 +307,15 @@ impl HomeSession {
                 self.watches.set(false);
                 return Err(Failure::Away(why));
             }
-            let now = Instant::now();
             // Asked for each time it rings: what it rang for may be in the copy already.
-            self.refresh().inspect_err(|_| self.watches.set(false))?;
+            self.refresh_within(left.min(ANSWER))
+                .inspect_err(|_| self.watches.set(false))?;
             if self.board.borrow().version != version {
                 return Ok(true);
             }
-            if now >= deadline {
-                return Ok(false);
-            }
             // Woken now and then as well, to notice that the link ended.
-            self.bell.wait_after(rung, (deadline - now).min(ANSWER));
+            let left = deadline.saturating_duration_since(Instant::now());
+            self.bell.wait_after(rung, left.min(ANSWER));
         }
     }
 
@@ -316,20 +326,46 @@ impl HomeSession {
             .borrow()
             .connection()
             .ended_within(Duration::ZERO);
+        let late = || Failure::Unanswered("Home did not answer in time".into());
         if ended.is_some() {
-            let left = deadline.saturating_duration_since(Instant::now());
-            std::thread::sleep(AGAIN.min(left));
+            std::thread::sleep(AGAIN.min(left_until(deadline).unwrap_or_default()));
             let credentials = joined(&self.state_dir)?
                 .filter(|now| now.home_id == self.home)
                 .ok_or_else(|| HomeError::refused("not-joined", "this machine left its Home"))?;
-            let client = Client::open(&credentials, self.bell.clone())?;
+            let left = left_until(deadline).ok_or_else(late)?;
+            let client = open_within(credentials, self.bell.clone(), left)?;
             self.client.replace(client);
         }
-        let answer = self.client.borrow().call("watch", json!({}), ANSWER)?;
+        let left = left_until(deadline).ok_or_else(late)?;
+        let answer = self
+            .client
+            .borrow()
+            .call("watch", json!({}), left.min(ANSWER))?;
         let _: BoardState =
             serde_json::from_value(answer).map_err(|_| super::copy::other_version())?;
         self.watches.set(true);
         Ok(())
+    }
+}
+
+/// How long it is until `deadline`. `None` once it is there.
+fn left_until(deadline: Instant) -> Option<Duration> {
+    let left = deadline.saturating_duration_since(Instant::now());
+    (!left.is_zero()).then_some(left)
+}
+
+/// Open a link, and give up on it after `patience`. Each way there has a patience of its own, and
+/// there may be several.
+fn open_within(
+    credentials: HomeCredentials,
+    bell: Bell,
+    patience: Duration,
+) -> Result<Client, Failure> {
+    let (send, opened) = mpsc::channel();
+    std::thread::spawn(move || send.send(Client::open(&credentials, bell)));
+    match opened.recv_timeout(patience) {
+        Ok(opened) => Ok(opened?),
+        Err(_) => Err(Failure::Away("Home did not answer in time".into())),
     }
 }
 

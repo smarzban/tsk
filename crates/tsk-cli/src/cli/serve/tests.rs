@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use super::link::{receive, serve, Board, Entry, Patience};
 use super::log::Log;
@@ -918,4 +918,80 @@ fn serve_takes_one_action_with_its_own_flags() {
     ] {
         assert!(parse(line).is_err(), "{line}");
     }
+}
+
+/// The code may take minutes to type, and this machine is not joined yet.
+#[test]
+fn a_board_that_is_made_while_the_code_is_typed_is_not_hidden() {
+    let home = Dir::new();
+    let board = Board::open(&home.0, quiet()).expect("board");
+    let device = Dir::new();
+    let code = home.pair("laptop", Role::Editor);
+    let typed = format!("{}\n", code.shown());
+    let store = TaskStore::new(&device.0);
+    let code = || {
+        store
+            .locked_transition(|state| {
+                Ok(rpc::add(state, "mine", crate::domain::TaskScope::Global))
+            })
+            .expect("save");
+        read_code(&mut typed.as_bytes())
+    };
+    let open = |_: &Route| {
+        Ok(Opened {
+            streams: arrive(&board).0,
+            said: None,
+            timeout: WAIT,
+        })
+    };
+    match join(&route(URL), false, &device.0, code, open) {
+        Err(HomeError::Refused { code, message }) => {
+            assert_eq!(code, "has-a-board");
+            assert!(message.contains("tsk serve revoke laptop"), "{message}");
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(!device.0.join(HOME_FILE).exists());
+    assert_eq!(store.load().expect("load").tasks().len(), 1);
+}
+
+/// A project gets its address when it is pushed for the first time, long after it was looked at.
+#[test]
+fn a_clone_is_matched_to_a_project_that_got_its_address_later() {
+    let mut world = rpc::World::new();
+    let app = Dir::new();
+    fs::create_dir_all(&app.0).expect("directory");
+    let git = |args: &[&str]| {
+        let status = crate::process::git_command(&app.0).args(args).status();
+        assert!(status.expect("git").success(), "{args:?}");
+    };
+    git(&["init", "--quiet"]);
+    let key = app.0.to_string_lossy().into_owned();
+    world.at_home(|state| rpc::add(state, "work", rpc::project(&key)));
+    let first = world.client("phone", Role::Editor);
+    first.read("ping");
+    let origin = |world: &rpc::World| {
+        let state = world.state();
+        let record = state.projects().get(&key).cloned();
+        record.and_then(|record| record.origin)
+    };
+    assert_eq!(origin(&world), None);
+    let saved = world.state();
+
+    git(&["remote", "add", "origin", "git@example.com:@acme/app.git"]);
+    let clone = json!({"checkout": {
+        "path": "/src/app",
+        "origin": "example.com/@acme/app",
+        "title": "app",
+    }});
+    let laptop = world.client("laptop", Role::Editor);
+    assert!(origin(&world).is_some(), "with nothing else changed there");
+    assert_eq!(world.state().tasks(), saved.tasks());
+    let answer = laptop.ask("change", json!({ "changes": [clone] }));
+    let answer = answer.expect("a checkout");
+    assert_eq!(
+        answer["targets"][0]["project"],
+        json!(key),
+        "and no second one"
+    );
 }

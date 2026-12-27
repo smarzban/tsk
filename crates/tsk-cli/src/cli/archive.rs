@@ -272,12 +272,12 @@ fn check_out(
         path: place.path.clone(),
     };
     if let Some(home) = context.home() {
-        let (project, title) = match of {
-            Checkout::Of(name) => (Some(known(name, &home.state())?), None),
-            Checkout::OfNew(title) => (None, Some(title.to_string())),
+        let (project, title, new) = match of {
+            Checkout::Of(name) => (Some(known(name, &home.state())?), None, false),
+            Checkout::OfNew(title) => (None, Some(title.to_string()), true),
         };
         let project = home
-            .check_out(&place, project, title)
+            .check_out(&place, project, title, new)
             .map_err(ProjectCheckoutError::Store)?;
         return Ok(done(&home.state(), &project));
     }

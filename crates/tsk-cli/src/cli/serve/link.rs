@@ -45,6 +45,8 @@ pub(in crate::cli) struct Board {
     pub(super) devices: Devices,
     /// Who is connected.
     pub(super) live: Live,
+    /// Only one link is served, and others may be by other processes.
+    pub(super) alone: bool,
     origins: Origins,
     /// The board's generation, and the store it was read from.
     generation: Mutex<Option<(StoreSignature, Uuid)>>,
@@ -82,6 +84,15 @@ impl Board {
         Self::open_with(state_dir, log, patience)
     }
 
+    /// [`Self::open`] for one link, beside which other processes may serve others.
+    pub(in crate::cli) fn open_alone(state_dir: &Path, log: Log) -> Result<Arc<Self>, HomeError> {
+        let mut board = Self::open(state_dir, log)?;
+        if let Some(board) = Arc::get_mut(&mut board) {
+            board.alone = true;
+        }
+        Ok(board)
+    }
+
     pub(super) fn open_with(
         state_dir: &Path,
         log: Log,
@@ -94,6 +105,7 @@ impl Board {
             store: TaskStore::new(state_dir),
             devices: Devices::new(state_dir),
             live: Live::default(),
+            alone: false,
             origins: Origins::default(),
             generation: Mutex::default(),
             ending: AtomicBool::new(false),
@@ -430,7 +442,7 @@ pub(in crate::cli) fn serve(
 /// Whoever logged in over ssh is let in like anyone else: by proving to be a device.
 pub(super) fn over_stdio(state_dir: &Path) -> Result<(), HomeError> {
     // Nothing else may print to stdout meanwhile.
-    let board = Board::open(state_dir, Log::to_stderr())?;
+    let board = Board::open_alone(state_dir, Log::to_stderr())?;
     let served = serve(&board, Streams::stdio(), None, (), |_| {});
     board.log.finish();
     served

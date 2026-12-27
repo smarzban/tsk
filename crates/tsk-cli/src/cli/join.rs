@@ -167,13 +167,7 @@ pub(super) fn join(
 ) -> Result<Joined, HomeError> {
     // Its tasks would show nowhere once this machine is joined.
     if TaskStore::new(state_dir).has_board() {
-        return Err(HomeError::refused(
-            "has-a-board",
-            format!(
-                "this machine has a board of its own in {}; a joined one works on Home's, so move that away first",
-                state_dir.display()
-            ),
-        ));
+        return Err(has_a_board(state_dir, ""));
     }
     // Also shows, before a code is used up, that this directory can be written to.
     let joined = with_join_lock(state_dir, || {
@@ -188,6 +182,24 @@ pub(super) fn join(
         }
         _ => HomeError::store(error),
     })?
+}
+
+fn has_a_board(state_dir: &Path, more: &str) -> HomeError {
+    HomeError::refused(
+        "has-a-board",
+        format!(
+            "this machine has a board of its own in {}; a joined one works on Home's, so move that away first{more}",
+            state_dir.display()
+        ),
+    )
+}
+
+/// Keep `credentials`, unless a board was made here meanwhile: the code may take minutes to type.
+/// False when there is one.
+fn keep(state_dir: &Path, credentials: &HomeCredentials) -> std::io::Result<bool> {
+    let store = TaskStore::new(state_dir);
+    let kept = store.while_there_is_no_board(|| write_home(state_dir, credentials))?;
+    Ok(kept.is_some())
 }
 
 /// Become a device of the Home that made the code.
@@ -221,12 +233,16 @@ fn pair(
         token,
     };
     remember(&mut credentials, route);
-    write_home(state_dir, &credentials).map_err(|error| {
+    let revoke = format!("; end it on Home with tsk serve revoke {}", device.name);
+    let kept = keep(state_dir, &credentials).map_err(|error| {
         HomeError::Store(format!(
-            "this machine was paired, but could not keep its token: {error}; end it on Home with tsk serve revoke {}",
-            device.name
+            "this machine was paired, but could not keep its token: {error}{revoke}"
         ))
     })?;
+    if !kept {
+        let more = format!(". It was paired and keeps nothing of that{revoke}");
+        return Err(has_a_board(state_dir, &more));
+    }
     Ok(Joined {
         device,
         home: home.id,
@@ -247,7 +263,9 @@ fn add_route(
     streams.end();
     remember(&mut credentials, route);
     credentials.name.clone_from(&device.name);
-    write_home(state_dir, &credentials).map_err(HomeError::store)?;
+    if !keep(state_dir, &credentials).map_err(HomeError::store)? {
+        return Err(has_a_board(state_dir, ""));
+    }
     Ok(Joined {
         device,
         home: home.id,

@@ -4,7 +4,7 @@
 use std::io::{self, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::Duration;
@@ -40,7 +40,15 @@ struct Inner {
     cut: Mutex<Option<Cut>>,
     /// Every request for a change that left the device, as it was written.
     changes: Mutex<Vec<String>>,
+    /// Requests for the board that are kept back, each with where it goes. `None` lets them pass.
+    held: Mutex<Option<Vec<Held>>>,
+    /// Requests for the board that are refused from now on.
+    refuses: AtomicUsize,
+    dialled: AtomicUsize,
 }
+
+/// A request, and the way it was going.
+type Held = (TcpStream, Vec<u8>);
 
 fn lock<T>(of: &Mutex<T>) -> MutexGuard<'_, T> {
     of.lock().unwrap_or_else(PoisonError::into_inner)
@@ -59,6 +67,9 @@ impl TestHome {
             open: Mutex::default(),
             cut: Mutex::default(),
             changes: Mutex::default(),
+            held: Mutex::default(),
+            refuses: AtomicUsize::new(0),
+            dialled: AtomicUsize::new(0),
         }))
     }
 
@@ -100,6 +111,31 @@ impl TestHome {
         lock(&self.0.changes).clone()
     }
 
+    /// Keep every request for the board back from now on.
+    pub fn hold_boards(&self) {
+        *lock(&self.0.held) = Some(Vec::new());
+    }
+
+    pub fn held_boards(&self) -> usize {
+        lock(&self.0.held).as_ref().map_or(0, Vec::len)
+    }
+
+    pub fn let_boards_go(&self) {
+        for (mut there, request) in lock(&self.0.held).take().into_iter().flatten() {
+            let _ = there.write_all(&request);
+        }
+    }
+
+    /// Refuse the next request for the board, as a Home does whose store is busy.
+    pub fn refuse_a_board(&self) {
+        self.0.refuses.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// How often a device came by its [`Self::way`].
+    pub fn dialled(&self) -> usize {
+        self.0.dialled.load(Ordering::SeqCst)
+    }
+
     fn opened(&self) -> Opened {
         let listener = TcpListener::bind(("127.0.0.1", 0)).expect("listen");
         let here = TcpStream::connect(listener.local_addr().expect("address")).expect("connect");
@@ -108,6 +144,7 @@ impl TestHome {
         open.push(here.try_clone().expect("clone"));
         drop(open);
         let board = Arc::clone(&self.0.board);
+        let answers = there.try_clone().expect("clone");
         thread::spawn(move || {
             let at = route().authority();
             let _: Result<(), HomeError> =
@@ -120,6 +157,7 @@ impl TestHome {
         };
         let writes = Writes {
             socket: here.try_clone().expect("clone"),
+            answers,
             lost,
             home: self.clone(),
         };
@@ -164,6 +202,8 @@ impl Read for Reads {
 
 struct Writes {
     socket: TcpStream,
+    /// Where Home writes its answers.
+    answers: TcpStream,
     lost: Arc<AtomicBool>,
     home: TestHome,
 }
@@ -172,7 +212,7 @@ impl Write for Writes {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         let text = String::from_utf8_lossy(bytes);
         if text.contains("\"method\":\"change\"") {
-            lock(&self.home.0.changes).push(text.into_owned());
+            lock(&self.home.0.changes).push(text.to_string());
             match lock(&self.home.0.cut).take() {
                 Some(Cut::BeforeTheSave) => {
                     let _ = self.socket.shutdown(Shutdown::Both);
@@ -182,12 +222,38 @@ impl Write for Writes {
                 None => {}
             }
         }
+        if text.contains("\"method\":\"board\"") {
+            let refuses = &self.home.0.refuses;
+            let refused = refuses.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+                left.checked_sub(1)
+            });
+            if refused.is_ok() {
+                self.refuse(&text)?;
+                return Ok(bytes.len());
+            }
+            if let Some(held) = lock(&self.home.0.held).as_mut() {
+                held.push((self.socket.try_clone()?, bytes.to_vec()));
+                return Ok(bytes.len());
+            }
+        }
         self.socket.write_all(bytes)?;
         Ok(bytes.len())
     }
 
     fn flush(&mut self) -> io::Result<()> {
         self.socket.flush()
+    }
+}
+
+impl Writes {
+    /// Answer `request` as a Home does that cannot read its store.
+    fn refuse(&mut self, request: &str) -> io::Result<()> {
+        let request: serde_json::Value = serde_json::from_str(request)?;
+        let answer = serde_json::json!({
+            "id": request["id"],
+            "error": {"code": "store-error", "message": "the store is busy"},
+        });
+        self.answers.write_all(format!("{answer}\n").as_bytes())
     }
 }
 
@@ -201,6 +267,7 @@ impl Dial for Way {
         if self.home.0.off.load(Ordering::SeqCst) {
             return Err(Failure::Away("no route to host".into()));
         }
+        self.home.0.dialled.fetch_add(1, Ordering::SeqCst);
         let open = |_: &Route| Ok(self.home.opened());
         let client = Client::by(&route(), &self.credentials, news, open)?;
         Ok(Dialed(client))

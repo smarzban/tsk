@@ -25,6 +25,10 @@ pub struct ProjectChange {
     pub archived: Option<bool>,
     /// Empty when the title was taken away.
     pub title: Option<String>,
+    /// The title that was there before, when that changed.
+    pub title_was: Option<String>,
+    /// Which change of it this is. The same one made again is another.
+    pub title_change: Option<Uuid>,
 }
 
 impl DomainState {
@@ -120,7 +124,9 @@ mod tests {
         state.add_step(one, "a").expect("step");
         state.add_step(one, "b").expect("step");
         let new = add(&mut state, "three");
-        state.set_project_title("/w/app", "Atlas").expect("title");
+        for title in ["At", "Atlas"] {
+            state.set_project_title("/w/app", title).expect("title");
+        }
         let dana = Some(Assignee::person("dana"));
         state.assign(two, dana).expect("assign");
         assert!(state.hide_assignee("dana"));
@@ -130,6 +136,7 @@ mod tests {
             assert_eq!(ids(&made.new), [new]);
             assert_eq!(ids(&made.changed), [one, two]);
             assert_eq!(made.projects["/w/app"].title.as_deref(), Some("Atlas"));
+            assert_eq!(made.projects["/w/app"].title_was, None);
             assert_eq!(made.hidden, [("dana".to_string(), true)].into());
         }
         state.assign_numbers_for_persistence();
@@ -137,6 +144,13 @@ mod tests {
         assert_eq!(ids(&made.new), [new], "its number does not make it saved");
         let base = before.get(one).map(|task| task.revision);
         assert_eq!(made.changed[0].merge_base_revision, base);
+
+        saved(&mut state);
+        for title in ["Atla", "Atl"] {
+            state.set_project_title("/w/app", title).expect("title");
+        }
+        let was = state.made().projects["/w/app"].title_was.clone();
+        assert_eq!(was.as_deref(), Some("Atlas"), "as it was saved");
     }
 
     #[test]

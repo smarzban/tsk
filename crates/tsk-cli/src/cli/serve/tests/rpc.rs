@@ -66,6 +66,20 @@ impl Client {
         self.ask("change", json!({ "changes": [change] }))
     }
 
+    /// Take back what the board shows as the last thing.
+    fn undo(&self) -> Result<Value, String> {
+        let board = self.read("board");
+        let last = board["undo"].as_array().and_then(|undo| undo.last());
+        let entry = last.map_or("none", |last| last["entry"].as_str().expect("a name"));
+        self.change(json!({"undo": {"entry": entry}}))
+    }
+
+    /// Who is there, as this device is told.
+    fn present(&self) -> Vec<Value> {
+        let present = self.read("presence")["here"].clone();
+        present.as_array().expect("a list").clone()
+    }
+
     fn numbers(&self) -> BTreeSet<u64> {
         let board = self.read("board");
         let tasks = board["tasks"].as_array().expect("tasks").clone();
@@ -312,6 +326,12 @@ impl Four {
         &self.clients[&role]
     }
 
+    fn last_undo(&self) -> Value {
+        let board = self.client(Role::Owner).read("board");
+        let undo = board["undo"].as_array().expect("undo").last().cloned();
+        undo.expect("one")["entry"].clone()
+    }
+
     fn step(&self) -> Uuid {
         self.world.task(T1).steps[0].id
     }
@@ -467,7 +487,7 @@ fn matrix(four: &Four) -> Vec<(Value, [&'static str; 4])> {
             OWNER_ONLY,
         ),
         (json!({"hide-assignee": {"name": "sam"}}), OWNER_ONLY),
-        (json!({"undo": {}}), OWNER_ONLY),
+        (json!({"undo": {"entry": four.last_undo()}}), OWNER_ONLY),
     ]
 }
 
@@ -582,7 +602,11 @@ fn each_role_reads_and_none_reaches_what_is_not_served() {
             ),
             ("change", json!({"changes": [{"dispatch": {"task": T1}}]})),
             ("change", json!({"changes": [{"pair": {"name": "x"}}]})),
-            ("change", json!({"changes": [{"undo": {}}, {"undo": {}}]})),
+            ("change", json!({"changes": [{"undo": {}}]})),
+            (
+                "change",
+                json!({"changes": [{"undo": {"entry": "a"}}, {"undo": {"entry": "a"}}]}),
+            ),
         ] {
             let refused = client.ask(method, params.clone());
             assert_eq!(
@@ -1025,7 +1049,7 @@ fn a_dispatch_and_an_undo_show_these_fields_only() {
     let board = four.client(Role::Owner).read("board");
     let undo = board["undo"].as_array().expect("undo").last().cloned();
     let undo = undo.expect("one");
-    assert_eq!(fields(&undo), ["tasks", "what"]);
+    assert_eq!(fields(&undo), ["entry", "tasks", "what"]);
     assert_eq!(undo["what"], json!(["steps"]));
     // A device knows a path on its own machine.
     let machine = four.client(Role::Editor).device.machine();
@@ -1584,13 +1608,13 @@ fn changes_are_made_together_or_not_at_all() {
         ("new", Some("dev"))
     );
     // One thing for the owner to take back.
-    owner.change(json!({"undo": {}})).expect("undone");
+    owner.undo().expect("undone");
     assert_eq!(four.world.task(T1).base, None);
     assert_eq!(four.world.task(T2).status, HumanStatus::Open);
     let board = owner.read("board");
     let left = board["undo"].as_array().map_or(0, Vec::len);
     for _ in 0..left {
-        let _ = owner.change(json!({"undo": {}}));
+        let _ = owner.undo();
     }
 
     // Made on a task as it was.
@@ -1793,7 +1817,7 @@ fn one_edit_of_several_fields_is_undone_as_one() {
     assert_eq!(edited.base.as_deref(), Some("dev"));
     assert!(edited.assignee.is_some());
     assert_eq!(entries(), before + 1);
-    owner.change(json!({"undo": {}})).expect("undone");
+    owner.undo().expect("undone");
     let back = four.world.task(T1);
     assert_eq!((back.base, back.assignee), (None, None));
     assert_eq!(entries(), before);
@@ -1932,8 +1956,27 @@ fn a_checkout_is_matched_to_its_project() {
     let key = checkout(new).expect("a new project");
     assert!(key.starts_with("tsk-proj://"), "{key}");
     assert_eq!(checkout(json!({"path": "/src/new"})), Ok(key.clone()));
-    let taken = json!({"path": "/src/other", "title": "New"});
-    assert_eq!(checkout(taken), Err("title-taken".into()));
+    // A name that is only a guess gets out of the way of the one that is there. A person's does not.
+    let title = |key: &str| {
+        let state = four.world.state();
+        state.project_title(key).map(str::to_string)
+    };
+    for (path, called) in [("/oss/new", "new-2"), ("/tmp/new", "new-3")] {
+        let key = checkout(json!({"path": path, "title": "new"})).expect("a project");
+        assert_eq!(title(&key).as_deref(), Some(called));
+    }
+    let before = four.world.document();
+    let asked = |path: &str, origin: Value, title: &str| {
+        checkout(json!({"path": path, "origin": origin, "title": title, "new": true}))
+    };
+    let taken = asked("/src/other", Value::Null, "New");
+    assert_eq!(taken, Err("title-taken".into()));
+    // Nor is it another project's, by where it is or by what it is a clone of.
+    for (path, origin) in [("/src/app", Value::Null), ("/src/more", json!(origin))] {
+        let taken = asked(path, origin, "Free");
+        assert_eq!(taken, Err("checkout-taken".into()), "{path}");
+    }
+    assert!(four.world.document() == before, "nothing is saved for it");
     // What a person says goes first, but not over another project.
     let said = |path: &str, key: &str| json!({"path": path, "project": key});
     assert_eq!(
@@ -2187,7 +2230,7 @@ fn a_device_that_stopped_reading_holds_up_no_one() {
             assert_eq!(told(&first), answer["board"]);
         }
         assert!(asked.elapsed() < WAIT);
-        assert_eq!(first.read("presence").as_array().map(Vec::len), Some(2));
+        assert_eq!(first.present().len(), 2);
         assert!(
             sent.load(Ordering::SeqCst) <= full + 1,
             "it was full all along"
@@ -2205,8 +2248,7 @@ fn presence_is_who_is_connected_now() {
     let code = world.home.pair("laptop", Role::Editor);
     joins(&kept, &world.board, URL, false, &code.shown()).expect("joined");
     let names = |client: &Client| -> Vec<String> {
-        let present = client.read("presence");
-        let present = present.as_array().expect("a list").clone();
+        let present = client.present();
         let names = present.iter().map(|it| it["device"]["name"].as_str());
         names
             .map(|name| name.expect("a name").to_string())
@@ -2217,8 +2259,7 @@ fn presence_is_who_is_connected_now() {
     let laptop = world.connect(&kept, "0.16.0\u{1b}[31m");
     assert_eq!(names(&laptop), ["phone", "laptop"]);
     assert_eq!(names(&owner), ["phone", "laptop"]);
-    let present = owner.read("presence");
-    let entry = &present[1];
+    let entry = &owner.present()[1];
     assert_eq!(
         entry["tsk"], "0.16.031m",
         "without what a terminal would do"
@@ -2234,10 +2275,10 @@ fn presence_is_who_is_connected_now() {
     let again = world.connect(&kept, "0.17.0");
     again.read("ping");
     assert_eq!(names(&owner), ["phone", "laptop"]);
-    assert_eq!(owner.read("presence")[1]["tsk"], "0.17.0", "the latest");
+    assert_eq!(owner.present()[1]["tsk"], "0.17.0", "the latest");
     drop(again);
     eventually("one of its links ended", || {
-        owner.read("presence")[1]["tsk"] == "0.16.031m"
+        owner.present()[1]["tsk"] == "0.16.031m"
     });
     assert_eq!(names(&owner), ["phone", "laptop"]);
     drop(laptop);
@@ -2256,6 +2297,72 @@ fn presence_is_who_is_connected_now() {
     assert_eq!(names(&worker), ["box"]);
     let reader = world.client("tv", Role::ReadOnly);
     assert_eq!(names(&reader), ["phone", "box", "tv"]);
+    // Who is not named is not there, as far as those who are told of all of them can say.
+    let complete = [&owner, &worker, &reader].map(|it| it.read("presence")["complete"].clone());
+    assert_eq!(complete, [json!(true), json!(false), json!(true)]);
+}
+
+/// A server of one link knows of no other, and says so: another process may serve that.
+#[test]
+fn over_ssh_nobody_is_said_to_be_away() {
+    let mut world = World::new();
+    world.board = Board::open_alone(&world.home.0, quiet()).expect("board");
+    let owner = world.client("phone", Role::Owner);
+    let present = owner.read("presence");
+    assert_eq!(present["complete"], false);
+    assert_eq!(owner.present().len(), 1);
+}
+
+/// What is taken back is what the owner saw as the last thing, or nothing.
+#[test]
+fn an_undo_takes_back_what_was_seen_and_nothing_else() {
+    let four = Four::new();
+    let owner = four.client(Role::Owner);
+    let undo = |entry: &Value| owner.change(json!({"undo": {"entry": entry}}));
+    let bases = || [T1, T2, T3].map(|number| four.world.task(number).base);
+    let base = |number: u64| {
+        let edit = json!({"edit": {"task": number, "base": "dev"}});
+        owner.change(edit).expect("changed");
+        four.last_undo()
+    };
+    let dev = || Some("dev".to_string());
+    let first = base(T1);
+    let second = base(T2);
+    assert_ne!(first, second);
+
+    // Someone at Home did something after it was shown.
+    let t3 = four.world.task(T3).id;
+    let set = |state: &mut DomainState| state.set_base(t3, dev()).expect("base");
+    assert!(four.world.at_home(set));
+    assert_eq!(undo(&second), Err("undo-changed".into()));
+    assert_eq!(bases(), [dev(), dev(), dev()]);
+    owner.undo().expect("the one from Home");
+
+    // Sent again because its answer was lost.
+    undo(&second).expect("undone");
+    assert_eq!(undo(&second), Err("undo-changed".into()));
+    assert_eq!(bases(), [dev(), None, None]);
+}
+
+/// A title has no revision, so whoever sets one says which they saw.
+#[test]
+fn a_title_is_set_on_the_one_that_was_seen() {
+    let four = Four::new();
+    let owner = four.client(Role::Owner);
+    let title = |was: Value, to: &str| {
+        let set = json!({"project-title": {"project": "/w/app", "was": was, "title": to}});
+        let set = owner.change(set).map(drop);
+        let state = four.world.state();
+        (set, state.project_title("/w/app").map(str::to_string))
+    };
+    let is = |title: &str| Some(title.to_string());
+    let refused = || Err("title-changed".to_string());
+    assert_eq!(title(Value::Null, "One"), (Ok(()), is("One")));
+    assert_eq!(title(Value::Null, "Two"), (refused(), is("One")));
+    assert_eq!(title(json!("Other"), "Two"), (refused(), is("One")));
+    assert_eq!(title(json!("One"), "Two"), (Ok(()), is("Two")));
+    // It is there already, so nothing of anyone's is lost.
+    assert_eq!(title(json!("One"), " Two "), (Ok(()), is("Two")));
 }
 
 /// Also for one who asks before Home has noted that it is there.
@@ -2271,14 +2378,14 @@ fn a_device_is_there_from_its_first_question() {
         let _ = answered.recv_timeout(Duration::from_millis(300));
     });
     let client = world.connect(&kept, "0.16.0");
-    let present = client.read("presence");
+    let present = client.present();
     let _ = send.send(());
     assert!(world.was_there());
-    assert_eq!(present[0]["device"]["name"], "box", "{present}");
+    assert_eq!(present[0]["device"]["name"], "box", "{present:?}");
     drop(client);
     for _ in 0..20 {
         let client = world.connect(&kept, "0.16.0");
-        assert_eq!(client.read("presence")[0]["device"]["name"], "box");
+        assert_eq!(client.present()[0]["device"]["name"], "box");
     }
     world.kept.push(kept);
 }

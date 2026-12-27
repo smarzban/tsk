@@ -373,15 +373,29 @@ migration or design work they imply. What the behaviour *is* lives in the docs
   from the process.
 - `home.json` in the state directory is what makes a machine a joined device. With it no command and
   no board opens a store here, not even an empty one (`cli::home::joined` is asked first), and one
-  that cannot be read is an error. `backup`, `clean`, `dispatch`, `restore` and `trash` refuse there.
+  that cannot be read is an error. `backup`, `clean`, `dispatch`, `restore`, `trash` and
+  `list --deleted` refuse there.
 - A verb on a device is the verb of Home on a copy (`HomeSession`). `Made` is what it changed and
   `home/translate.rs` says it as typed changes. That file names every field of `Task`: a difference
   it has no word for refuses the whole change, which would otherwise seem saved and be lost.
 - A change that Home finds overtaken runs the verb again on the board as it is now, never the change
   itself: the verb decides on what is there.
+- `Change::Undo` names the entry that was seen as the last one, and `Change::ProjectTitle` the title
+  that was there. Home refuses when another one is by then: neither has a revision that would tell.
+- What is sent again after a lost answer has to be recognised (`translate::is_there`). By then who and
+  when are Home's words, so they are left out of the comparison and nothing else is.
+- An undo or a title whose answer was lost goes again only while Home still shows what it was made on
+  (`HomeLink`: `undoing`, `titling`). A title that was changed and changed back looks untouched.
+- `tsk join` writes `home.json` under the store's lock and only while there is no `tsk.json`
+  (`TaskStore::while_there_is_no_board`): the code may take minutes to type.
+- Whoever only ran out of time waiting for a board on its way never ends the link (`Shared::fetch`).
 - Where a command was given on a device leads to a project through `home/place.rs`: by its checkout,
   then by its `origin`, always from the main checkout of its worktree. The device says where it is,
-  and Home alone decides which project that is.
+  and Home alone decides which project that is. A new one is called after its directory, or `api-2`
+  when that name is taken. With `NewCheckout::new` a person chose the name, and a directory or a
+  repository that has its project is refused.
+- Home asks git again for a project that had no `origin` (`serve/origins.rs`), once its `.git/config`
+  is another one or a minute went by: nothing in the store says that a remote was added.
 - A device's queue (`spool.rs`) has no caller yet: offline work is to be built on it. A change is
   written to `outbox.jsonl` before it is sent, and the oldest goes first (`with_send_lock`). The
   board counts it (`EnvRecord.link` and `applied_seq`, `DomainState::admit`) in the save that applies
@@ -478,6 +492,8 @@ migration or design work they imply. What the behaviour *is* lives in the docs
   process saves is only seen by a look at the file every 250 ms: of several saves in between, the
   last one is told.
 - No request of a device is answered before it is among those that are here (`Session::arriving`).
+- Presence says whether it is `complete`. `tsk serve --stdio` knows of its own link only, and a worker
+  is told of itself only: whoever is missing there is not known to be offline.
 - `tsk serve` holds its route by a `tailscale serve` in the foreground: tailscaled keeps that apart
   from every other route and drops it with the command. Never `--bg`, `off` or `reset`. The route
   goes before the loopback port does. A `process::Leash` ends the command when tsk is killed.

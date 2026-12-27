@@ -2,7 +2,6 @@
 //! Projects view, its filters and its status row say about them, and that a board of one machine
 //! says none of it.
 
-use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -11,7 +10,7 @@ use ratatui_core::style::{Color, Modifier};
 use ratatui_core::terminal::Terminal;
 use uuid::Uuid;
 
-use tsk_tui::domain::{DomainState, EnvId, HumanStatus, ProvenanceOrigin, TaskScope};
+use tsk_tui::domain::{DomainState, EnvId, HumanStatus, Present, ProvenanceOrigin, TaskScope};
 use tsk_tui::ui::board::{apply_intent, draw_board, BoardInputMode, BoardModel, IntentOutcome};
 use tsk_tui::ui::input::{map_key, BoardIntent};
 
@@ -34,7 +33,7 @@ impl Board {
     }
 
     pub(crate) fn present(&mut self, connected: Option<&[&str]>) {
-        let connected = connected.map(|ids| ids.iter().map(|id| env(id)).collect::<BTreeSet<_>>());
+        let connected = connected.map(|ids| Present::only(ids.iter().map(|id| env(id))));
         self.model.set_present(connected);
     }
 

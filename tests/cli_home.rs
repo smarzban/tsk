@@ -1,15 +1,17 @@
 //! The board verbs on a machine that joined a Home, end to end: the real binary there, and the real
 //! `tsk serve --stdio` behind a stand-in `ssh`. What counts is what Home's own `tsk.json` says.
 
+use std::io::Write;
 use std::path::Path;
 use std::process::{Output, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 use tsk_tui::domain::{DomainState, HumanStatus, Task, TaskScope};
 
 use crate::cli_serve::Homes;
-use crate::machines::{add, project, refused, said, text, WAIT};
+use crate::machines::{add, eventually, project, refused, said, text, WAIT};
+use crate::pty::{scratch_root, Session};
 
 /// What the clone on the laptop is a clone of, and how Home's own clone spells it.
 const HERE: &str = "https://github.com/acme/app.git";
@@ -282,6 +284,9 @@ fn what_only_home_can_do_is_refused_by_name() {
         &["dispatch", "T1"][..],
         &["clean", "T1"],
         &["trash", "list"],
+        // Not an empty list: Home has some, and does not tell.
+        &["list", "--deleted"],
+        &["list", "--all", "--deleted", "--json"],
         &["backup"],
         &["restore"],
         &["status", "T1", "done", "--clean"],
@@ -317,7 +322,7 @@ fn a_worker_changes_only_what_is_its_own() {
 #[test]
 fn a_home_out_of_reach_is_said_and_nothing_is_saved() {
     let joined = Joined::new("editor");
-    std::fs::write(joined.homes.0 .0.join("board-is-off"), "").expect("off");
+    joined.homes.0.reachable(false);
     for args in [
         &["list"][..],
         &["add", "-t", "lost"],
@@ -329,33 +334,105 @@ fn a_home_out_of_reach_is_said_and_nothing_is_saved() {
     joined.no_store_here();
     assert_eq!(joined.home().tasks().len(), 2);
     joined.homes.0.ok(&["serve", "revoke", "laptop"]);
-    std::fs::remove_file(joined.homes.0 .0.join("board-is-off")).expect("on");
+    joined.homes.0.reachable(true);
     joined.refused(&["list"], "revoked");
+}
+
+/// Start a watch in `directory`, and come back once Home is to tell it of changes and it has its
+/// first copy of the board.
+fn watches(joined: &Joined, directory: &str, args: &[&str]) -> std::process::Child {
+    joined.homes.0.listen();
+    let before = joined.homes.0.heard().len();
+    let mut watch = joined.homes.0.ready("laptop", args);
+    let watch = watch
+        .current_dir(directory)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("watch");
+    eventually("it watches", || {
+        // The board once more, after it was told that it will hear of changes.
+        let heard = joined.homes.0.heard().split_off(before);
+        let told = heard.iter().position(|method| method == "watch");
+        told.is_some_and(|told| heard[told..].iter().any(|method| method == "board"))
+    });
+    watch
 }
 
 #[test]
 fn a_watch_hears_of_a_change_made_at_home() {
     let joined = Joined::new("editor");
-    let mut watch = joined.homes.0.ready("laptop", &["watch", "--once", "T1"]);
-    let mut watch = watch
-        .current_dir(&joined.worktree)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("watch");
-    std::thread::sleep(Duration::from_millis(700));
+    let args = ["watch", "--once", "T1", "--json", "--timeout", "60"];
+    let mut watch = watches(&joined, &joined.worktree, &args);
     assert_eq!(watch.try_wait().expect("running"), None, "it waits");
-    // What was changed before it had looked is no news to it. A loaded machine may take longer
-    // than that to start it, so there is another change until it ends.
-    let mut statuses = ["started", "ready"].into_iter().cycle();
-    crate::machines::eventually("the watch ends", || {
-        let status = statuses.next().expect("one of two");
-        joined.homes.0.ok(&["status", "T1", status]);
-        std::thread::sleep(Duration::from_millis(300));
-        watch.try_wait().expect("running").is_some()
-    });
+    joined.homes.0.ok(&["status", "T1", "started"]);
     let output = watch.wait_with_output().expect("output");
-    assert!(said(&output, &["watch"]).contains("T1"));
+    let event: Value = serde_json::from_str(&said(&output, &args)).expect("one JSON value");
+    assert_eq!(event["event"], "changed", "{event}");
+    let tasks = event["tasks"].as_array().expect("tasks");
+    assert_eq!(tasks.len(), 1);
+    assert_eq!(tasks[0]["change"], "changed");
+    assert_eq!(tasks[0]["number"], 1);
+    assert_eq!(tasks[0]["status"], "started");
+}
+
+/// No task can be in a project before there is one.
+#[test]
+fn a_watch_in_a_new_repository_sees_its_first_task() {
+    let joined = Joined::new("editor");
+    let new = joined.homes.0.repository("laptop", "new", None);
+    let args = ["watch", "--once", "--json", "--timeout", "60"];
+    let watch = watches(&joined, &new, &args);
+    // Somewhere else, which it does not wait for.
+    joined.ok(&["add", "-t", "not here"]);
+    let add = ["add", "-t", "the very first"];
+    said(&joined.at(&new, &add), &add);
+    let output = watch.wait_with_output().expect("output");
+    let event: Value = serde_json::from_str(&said(&output, &args)).expect("one JSON value");
+    assert_eq!(event["event"], "changed", "{event}");
+    let tasks = event["tasks"].as_array().expect("tasks");
+    assert_eq!(tasks.len(), 1, "{event}");
+    assert_eq!(tasks[0]["change"], "added");
+    assert_eq!(tasks[0]["title"], "the very first");
+}
+
+/// However much else happens on the board meanwhile.
+#[test]
+fn a_watch_ends_when_its_time_is_up() {
+    let joined = Joined::new("editor");
+    let args = ["watch", "--once", "T1", "--json", "--timeout", "2"];
+    let started = Instant::now();
+    let mut watch = watches(&joined, &joined.worktree, &args);
+    let mut others = 0;
+    while watch.try_wait().expect("running").is_none() {
+        assert!(started.elapsed() < WAIT, "it never ends");
+        others += 1;
+        joined.homes.0.change("board", |state| {
+            add(state, &format!("other {others}"), TaskScope::Global);
+        });
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let output = watch.wait_with_output().expect("output");
+    let event: Value = serde_json::from_str(&said(&output, &args)).expect("one JSON value");
+    assert_eq!(event["event"], "timeout", "{event}");
+    assert!(others > 1, "the board did change");
+}
+
+/// Nor does one question that Home takes its time for make it any longer.
+#[test]
+fn a_watch_whose_home_is_slow_ends_when_its_time_is_up() {
+    let joined = Joined::new("editor");
+    let args = ["watch", "--once", "T1", "--json", "--timeout", "3"];
+    let started = Instant::now();
+    let watch = watches(&joined, &joined.worktree, &args);
+    joined.homes.0.hold("board");
+    joined.homes.0.ok(&["status", "T2", "started"]);
+    let output = watch.wait_with_output().expect("output");
+    // One answer alone may take a minute otherwise.
+    assert!(started.elapsed() < WAIT, "{:?}", started.elapsed());
+    let event: Value = serde_json::from_str(&said(&output, &args)).expect("one JSON value");
+    assert_eq!(event["event"], "timeout", "{event}");
+    joined.homes.0.let_go();
 }
 
 /// Two boards on one machine would each show half of its tasks.
@@ -372,11 +449,8 @@ fn a_machine_with_a_board_of_its_own_does_not_join() {
     assert_eq!(homes.0.load("laptop").tasks().len(), 1);
 }
 
-/// The board itself, as a person has it: the real binary in a terminal of the laptop.
-#[test]
-fn the_board_in_a_terminal_of_a_joined_machine_is_the_one_of_home() {
-    use crate::pty::{scratch_root, Session};
-    let joined = Joined::new("editor");
+/// `tsk` in a terminal of the laptop, in the worktree there.
+fn in_a_terminal(joined: &Joined, args: &[&str]) -> Session {
     let there = joined.homes.0 .0.join("laptop");
     let (home, state) = (there.join("home"), there.join("state"));
     let path = format!("{}:/usr/bin:/bin", joined.homes.0 .0.join("bin").display());
@@ -385,14 +459,15 @@ fn the_board_in_a_terminal_of_a_joined_machine_is_the_one_of_home() {
         ("TSK_STATE_DIR", state.as_os_str()),
         ("PATH", path.as_ref()),
     ];
-    let mut board = Session::spawn(
-        scratch_root("joined"),
-        Path::new(&joined.worktree),
-        &[],
-        &envs,
-        30,
-        100,
-    );
+    let root = scratch_root("joined");
+    Session::spawn(root, Path::new(&joined.worktree), args, &envs, 30, 100)
+}
+
+/// The board itself, as a person has it: the real binary in a terminal of the laptop.
+#[test]
+fn the_board_in_a_terminal_of_a_joined_machine_is_the_one_of_home() {
+    let joined = Joined::new("editor");
+    let mut board = in_a_terminal(&joined, &[]);
     board.output_until("first");
     // Made at Home by another process, and here without a key.
     joined
@@ -412,7 +487,7 @@ fn the_board_in_a_terminal_of_a_joined_machine_is_the_one_of_home() {
             .find(|task| task.title == "typed on the laptop");
         task.map(|task| (task.scope.clone(), task.env.clone()))
     };
-    crate::machines::eventually("saved at Home", || made(&joined.home()).is_some());
+    eventually("saved at Home", || made(&joined.home()).is_some());
     let atlas = Some((project(&joined.atlas), None));
     assert_eq!(made(&joined.home()), atlas, "in the project of the clone");
     board.send(b"\x11");
@@ -452,4 +527,285 @@ fn a_command_given_again_succeeds_and_changes_nothing() {
         assert_eq!(again.tasks(), once.tasks(), "{args:?}");
         assert_eq!(again.projects(), once.projects(), "{args:?}");
     }
+}
+
+/// The popup keeps what was typed while Home is away, and saves it once.
+#[test]
+fn a_capture_on_a_joined_machine_waits_for_its_home() {
+    let joined = Joined::new("editor");
+    let titles = || -> Vec<String> {
+        let home = joined.home();
+        let titles = home.tasks().iter().map(|task| task.title.clone());
+        titles.collect()
+    };
+    let save = b"\x1b[13;2u";
+    let mut capture = in_a_terminal(&joined, &["capture"]);
+    capture.output_until("cancel");
+    capture.send(b"straight");
+    capture.output_until("straight");
+    capture.send(save);
+    assert!(capture.wait_exit(WAIT).success());
+    assert_eq!(titles(), ["first", "on the desk", "straight"]);
+    assert_eq!(joined.task(3).scope, project(&joined.atlas));
+    joined.no_store_here();
+
+    let mut capture = in_a_terminal(&joined, &["capture"]);
+    capture.output_until("cancel");
+    capture.send(b"a long thought");
+    capture.output_until("a long thought");
+    joined.homes.0.reachable(false);
+    joined.homes.0.cut();
+    capture.output_until("offline");
+    capture.send(save);
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(capture.is_running(), "it stays open");
+    assert_eq!(titles().len(), 3);
+    joined.no_store_here();
+
+    joined.homes.0.reachable(true);
+    // It looks for Home by itself. Until it is there, a save does nothing.
+    assert!(capture.send_until_exit(save).success());
+    assert_eq!(titles().last().map(String::as_str), Some("a long thought"));
+    assert_eq!(titles().len(), 4, "once");
+    joined.no_store_here();
+}
+
+/// Home knows which machine it was. Which agent, only that machine can say.
+#[test]
+fn an_agents_words_are_signed_by_the_machine_and_the_agent() {
+    let joined = Joined::new("editor");
+    let agent = |args: &[&str]| {
+        let mut command = joined.homes.0.ready("laptop", args);
+        command.env("TSK_AGENT", "claude");
+        let output = command.current_dir(&joined.worktree).output();
+        said(&output.expect("run tsk"), args);
+    };
+    agent(&["status", "T1", "blocked", "--why", "which one?"]);
+    agent(&["reply", "T1", "the left one"]);
+    let block = joined.task(1).block.expect("a block");
+    let by = Some("laptop/claude".to_string());
+    assert_eq!(Some(block.by), by);
+    let replies: Vec<_> = block
+        .replies
+        .iter()
+        .map(|it| (&*it.by, &*it.text))
+        .collect();
+    assert_eq!(replies, [("laptop/claude", "the left one")]);
+    agent(&["status", "T1", "review", "--done", "it"]);
+    let task = joined.task(1);
+    assert_eq!(Some(task.block.expect("a review").by), by);
+    assert_eq!(task.past_blocks[0].closed_by, by);
+}
+
+/// A path is one of the machine it was given on, and an address is the same everywhere.
+#[test]
+fn a_file_is_attached_with_the_machine_it_is_on() {
+    let joined = Joined::new("editor");
+    let file = joined.homes.0 .0.join("laptop/shot.png");
+    let file = file.to_str().expect("utf-8");
+    let url = "https://github.com/acme/app/pull/42";
+    joined.ok(&["artifacts", "T1", "add", file, "--label", "the screen"]);
+    joined.ok(&["artifacts", "T1", "add", url]);
+    let machine = joined.homes.credentials().machine();
+    let task = joined.task(1);
+    let there: Vec<_> = task
+        .artifacts
+        .iter()
+        .map(|it| (&*it.target, it.label.as_deref(), it.env.clone()))
+        .collect();
+    let expected = [(file, Some("the screen"), Some(machine)), (url, None, None)];
+    assert_eq!(there, expected);
+}
+
+/// What is left of a store there, whatever it is, is not looked at and stays as it is.
+#[test]
+fn a_store_beside_the_way_to_home_is_never_opened() {
+    let joined = Joined::new("editor");
+    let left = joined.homes.0.state("laptop").join("tsk.json");
+    std::fs::write(&left, "{ not a store").expect("write");
+    let listed = joined.ok(&["list"]);
+    assert!(listed.contains("first"), "{listed}");
+    joined.ok(&["add", "-t", "added"]);
+    joined.ok(&["edit", "T3", "--title", "edited"]);
+    joined.ok(&["status", "T3", "started"]);
+    let task = joined.task(3);
+    assert_eq!(
+        (&*task.title, task.status),
+        ("edited", HumanStatus::Started)
+    );
+    let now = std::fs::read_to_string(&left).expect("read");
+    assert_eq!(now, "{ not a store");
+}
+
+/// `tsk add` with `plan` on its stdin, or whatever `args` say.
+fn plans(joined: &Joined, args: &[&str]) -> std::process::Child {
+    let mut command = joined.homes.0.ready("laptop", args);
+    command
+        .current_dir(&joined.worktree)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    command.spawn().expect("run tsk")
+}
+
+const PLAN: &str = r#"[
+  {"title": "build it", "ref": "build"},
+  {"title": "ship it", "after": ["@build"]}
+]"#;
+
+/// It is read once, and all of it is added again on the board as it is by then.
+#[test]
+fn a_piped_plan_survives_a_change_that_comes_first() {
+    let joined = Joined::new("editor");
+    joined.ok(&["add", "-t", "warm"]);
+    joined.homes.0.listen();
+    joined.homes.0.hold("change");
+    let mut child = plans(&joined, &["add"]);
+    let mut stdin = child.stdin.take().expect("stdin");
+    stdin.write_all(PLAN.as_bytes()).expect("write");
+    drop(stdin);
+    let changes = || {
+        let heard = joined.homes.0.heard();
+        heard.iter().filter(|method| *method == "change").count()
+    };
+    eventually("it sends the plan", || changes() == 1);
+    // The numbers it counted on go to someone else.
+    joined.homes.0.ok(&["add", "-t", "in between", "--desk"]);
+    joined.homes.0.let_go();
+    let output = child.wait_with_output().expect("output");
+    let told: Value = serde_json::from_str(&said(&output, &["add"])).expect("one JSON value");
+    assert_eq!(changes(), 2, "refused once");
+    let home = joined.home();
+    let titles: Vec<_> = home.tasks().iter().map(|task| &*task.title).collect();
+    let expected = [
+        "first",
+        "on the desk",
+        "warm",
+        "in between",
+        "build it",
+        "ship it",
+    ];
+    assert_eq!(titles, expected);
+    assert_eq!(joined.task(5).title, "build it");
+    assert_eq!(joined.task(6).after, [5]);
+    let told = told.to_string();
+    assert!(told.contains("5") && told.contains("6"), "{told}");
+}
+
+/// Whoever started it may keep its stdin open for as long as they like.
+#[test]
+fn a_plan_in_a_file_never_waits_for_stdin() {
+    let joined = Joined::new("editor");
+    let file = joined.homes.0 .0.join("plan.json");
+    std::fs::write(&file, PLAN).expect("plan");
+    let args = ["add", "--file", file.to_str().expect("utf-8")];
+    let mut child = plans(&joined, &args);
+    let stdin = child.stdin.take().expect("stdin");
+    eventually("it ends", || child.try_wait().expect("running").is_some());
+    drop(stdin);
+    said(&child.wait_with_output().expect("output"), &args);
+    assert_eq!(joined.home().tasks().len(), 4);
+
+    let args = ["add", "--file", "-"];
+    let mut child = plans(&joined, &args);
+    let mut stdin = child.stdin.take().expect("stdin");
+    let plan = PLAN.replace(" it", " that");
+    stdin.write_all(plan.as_bytes()).expect("write");
+    drop(stdin);
+    said(&child.wait_with_output().expect("output"), &args);
+    assert_eq!(joined.task(5).title, "build that");
+    assert_eq!(joined.task(6).after, [5]);
+}
+
+/// Two repositories may well have the same name, and neither is in the way of the other.
+#[test]
+fn two_new_repositories_of_one_name_are_two_projects() {
+    let joined = Joined::new("editor");
+    for (at, directory) in ["work/api", "oss/api"].into_iter().enumerate() {
+        let repository = joined.homes.0.repository("laptop", directory, None);
+        let title = format!("in {directory}");
+        let args = ["add", "-t", &title];
+        said(&joined.at(&repository, &args), &args);
+        let listed = said(&joined.at(&repository, &["list"]), &["list"]);
+        assert!(listed.contains(&title), "{listed}");
+        assert_eq!(joined.task(3 + at as u64).title, title);
+    }
+    let home = joined.home();
+    let title = |number| {
+        let task = home.task_by_number(number).expect("task");
+        let TaskScope::Project { path } = &task.scope else {
+            panic!("T{number} is on the desk");
+        };
+        home.project_title(path).map(str::to_string)
+    };
+    assert_eq!(
+        [3, 4].map(title),
+        ["api", "api-2"].map(|it| Some(it.into()))
+    );
+}
+
+#[test]
+fn a_directory_that_has_its_project_is_no_new_one() {
+    let joined = Joined::new("editor");
+    // Home looks what its own clone is a clone of when a device comes.
+    joined.ok(&["list"]);
+    let before = joined.home();
+    let same = || {
+        let now = joined.home();
+        assert_eq!(now.projects(), before.projects());
+    };
+    // By what it is a clone of, and then by where it is.
+    let said = joined.refused(&["project", "add", "Beta"], "checkout-taken");
+    assert!(said.contains("atlas"), "{said}");
+    same();
+    joined.ok(&["project", "link", "atlas"]);
+    let before = joined.home();
+    let said = joined.refused(&["project", "add", "Beta"], "checkout-taken");
+    assert!(said.contains("atlas"), "{said}");
+    assert_eq!(joined.home().projects(), before.projects());
+}
+
+#[test]
+fn a_status_verb_does_all_that_it_does_at_home() {
+    let joined = Joined::new("editor");
+    joined.ok(&["status", "T1", "T2", "done"]);
+    assert_eq!(
+        [1, 2].map(|it| joined.task(it).status),
+        [HumanStatus::Done; 2]
+    );
+
+    joined.ok(&["add", "-t", "asks"]);
+    joined.ok(&["add", "-t", "waits", "--after", "T3"]);
+    joined.ok(&["status", "T3", "blocked", "--why", "which one?"]);
+    joined.ok(&["status", "T3", "started", "--reply", "the left one"]);
+    let task = joined.task(3);
+    assert_eq!(task.status, HumanStatus::Started);
+    let block = &task.past_blocks[0];
+    assert_eq!(block.replies[0].text, "the left one");
+    assert!(!block.replies[0].sent);
+
+    let before = joined.task(4);
+    joined.refused(&["status", "T4", "started"], "after-not-done");
+    assert_eq!(joined.task(4), before);
+    joined.ok(&["status", "T4", "started", "--force"]);
+    assert_eq!(joined.task(4).status, HumanStatus::Started);
+}
+
+/// Each way that is known is tried, the addresses first.
+#[test]
+fn a_home_that_is_not_at_its_address_is_reached_over_ssh() {
+    let joined = Joined::new("editor");
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listen");
+    let port = listener.local_addr().expect("address").port();
+    let tried = std::thread::spawn(move || listener.accept().map(drop));
+    let file = joined.homes.0.state("laptop").join("home.json");
+    let kept = std::fs::read(&file).expect("read");
+    let mut kept: Value = serde_json::from_slice(&kept).expect("json");
+    assert!(kept["ssh"].is_object(), "{kept}");
+    kept["urls"] = serde_json::json!([format!("https://localhost:{port}")]);
+    std::fs::write(&file, kept.to_string()).expect("write");
+    let listed = joined.ok(&["list"]);
+    assert!(listed.contains("first"), "{listed}");
+    let tried = tried.join().expect("listener");
+    tried.expect("the address came first");
 }
