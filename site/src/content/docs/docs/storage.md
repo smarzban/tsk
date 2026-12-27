@@ -57,7 +57,7 @@ Only your own user can read these files, and they are never in a backup. On Wind
 
 | File | On | Contains |
 | --- | --- | --- |
-| `devices.json`, `pairing.json` | Home | The paired devices with their roles, and the open code. Never a device's secret itself |
+| `devices.json`, `pairing.json` | Home | The paired devices with their roles, and the digest of an open code. Never a device's secret or the code itself |
 | `home.json` | A device | Its Home, and the secret that lets it in. With this file, `tsk` works on Home's board |
 | `mirror.json` | A device | The last board it saw, for when Home is out of reach |
 | `outbox.jsonl` | A device | Changes that wait for Home. Never delete it by hand |

@@ -66,7 +66,7 @@ Every flag: [`tsk serve`](/docs/cli/#serve) and [`tsk join`](/docs/cli/#join).
 
 ### Roles
 
-You choose a device's role when you make its code. Each role may do everything the one before it may.
+You choose a device's role when you make its code. Each role may make every change the one before it may; a `worker` sees only its own tasks and the ones they wait on.
 
 | Role | Sees | May |
 | --- | --- | --- |
@@ -130,8 +130,7 @@ A machine with its own board must give it up before it joins:
 2. Move `tsk.json` and `tsk.json.1` out of its [state directory](/docs/storage/#location), into a private directory outside any repository:
 
    ```sh
-   mkdir -m 700 ~/tsk-before
-   mv ~/.tsk/tsk.json ~/.tsk/tsk.json.1 ~/tsk-before/
+   mkdir -m 700 ~/tsk-before && mv ~/.tsk/tsk.json ~/.tsk/tsk.json.1 ~/tsk-before/
    ```
 
    These files are the complete backup: every task that is not in the [trash](/docs/storage/#deleted-tasks), with its notes, steps, and history.
