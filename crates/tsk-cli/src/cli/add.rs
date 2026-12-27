@@ -658,7 +658,7 @@ fn fail_ref_item(item: &ResolvedPlanItem, code: &'static str, error: impl Into<S
 
 /// Give a task created in this same mutation its prerequisites, its steps in order, and a
 /// `ready` status.
-fn shape_new_task(
+pub(super) fn shape_new_task(
     domain: &mut DomainState,
     id: Uuid,
     after: &[u64],
@@ -676,7 +676,7 @@ fn shape_new_task(
 }
 
 /// One step's text: a control character refuses before trimming, like a title; empty refuses.
-fn step_text(text: &str) -> Result<String, &'static str> {
+pub(super) fn step_text(text: &str) -> Result<String, &'static str> {
     if has_c0_control(text) {
         return Err("invalid-step-text");
     }
@@ -760,7 +760,7 @@ fn scope_title(domain: &DomainState, scope: &TaskScope) -> Option<String> {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn existing_task<'a>(
+pub(super) fn existing_task<'a>(
     domain: &'a DomainState,
     title: &str,
     scope: &TaskScope,

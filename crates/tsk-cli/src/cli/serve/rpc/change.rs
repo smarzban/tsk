@@ -1,0 +1,469 @@
+//! What can be changed from another machine, and by which role. A change is typed: a field or a
+//! kind of change that is not named here is refused before anything looks at the board.
+//!
+//! Nothing here launches an agent, prompts one or cleans up after one, whoever asks.
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Deserializer, Serialize};
+use uuid::Uuid;
+
+use crate::device::Role;
+use crate::domain::{CheckState, EnvId, HumanStatus};
+use crate::transport::RpcError;
+
+/// The most changes that are made at once, while the store waits for them.
+pub(crate) const MAX_CHANGES: usize = 256;
+
+/// Changes to make together: all of them in one save, or none.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Changes {
+    /// The agent that makes them, when it is not a person. Home adds which device it is on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) agent: Option<String>,
+    /// The revision each of these tasks must still have. A position among checks, say, means
+    /// something else once the task moved on.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) expect: BTreeMap<Uuid, Uuid>,
+    pub(crate) changes: Vec<Change>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum Change {
+    Add(NewTask),
+    Edit(EditTask),
+    Status(SetStatus),
+    Steps(ChangeSteps),
+    Checks(SetChecks),
+    Artifact(ChangeArtifact),
+    Reply(NewReply),
+    Archive(SetArchived),
+    /// Where this device has a project.
+    Checkout(NewCheckout),
+    Delete(OneTask),
+    EditReply(EditReply),
+    DeleteReply(OldReply),
+    ProjectTitle(ProjectTitle),
+    ProjectArchive(ProjectArchive),
+    HideAssignee(HideAssignee),
+    Undo(Undo),
+}
+
+/// A task by its number or its id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub(crate) enum TaskRef {
+    Number(u64),
+    Id(Uuid),
+}
+
+impl std::fmt::Display for TaskRef {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Number(number) => write!(f, "T{number}"),
+            Self::Id(id) => write!(f, "{id}"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub(crate) struct NewTask {
+    pub(crate) title: String,
+    pub(crate) notes: Option<String>,
+    /// The key of a project of the board. Without one it goes on the desk.
+    pub(crate) project: Option<String>,
+    pub(crate) thread: Option<String>,
+    pub(crate) assignee: Option<String>,
+    pub(crate) base: Option<String>,
+    /// The machine it is for, by its name or its id.
+    pub(crate) machine: Option<String>,
+    pub(crate) due: Option<String>,
+    pub(crate) after: Vec<u64>,
+    pub(crate) steps: Vec<String>,
+    /// Whether it is ready at once.
+    pub(crate) ready: bool,
+    /// Give back the task that says the same instead of adding another one.
+    pub(crate) once: bool,
+}
+
+/// A field that is absent stays as it is, and one that is `null` is cleared.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct EditTask {
+    pub(crate) task: TaskRef,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) title: Option<String>,
+    #[serde(
+        default,
+        deserialize_with = "given",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(crate) notes: Option<Option<String>>,
+    /// Goes below the notes there are.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) append_notes: Option<String>,
+    /// `null` is the desk.
+    #[serde(
+        default,
+        deserialize_with = "given",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(crate) project: Option<Option<String>>,
+    #[serde(
+        default,
+        deserialize_with = "given",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(crate) thread: Option<Option<String>>,
+    #[serde(
+        default,
+        deserialize_with = "given",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(crate) assignee: Option<Option<String>>,
+    #[serde(
+        default,
+        deserialize_with = "given",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(crate) base: Option<Option<String>>,
+    #[serde(
+        default,
+        deserialize_with = "given",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(crate) machine: Option<Option<String>>,
+    #[serde(
+        default,
+        deserialize_with = "given",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(crate) due: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) after: Option<Vec<u64>>,
+    /// Who its open block or review waits on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) on: Option<String>,
+}
+
+/// Tells `null` from a field that is not there.
+fn given<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+    from: D,
+) -> Result<Option<Option<T>>, D::Error> {
+    Option::deserialize(from).map(Some)
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SetStatus {
+    pub(crate) task: TaskRef,
+    pub(crate) status: HumanStatus,
+    /// Start it although it still waits for others.
+    #[serde(default)]
+    pub(crate) force: bool,
+    /// Why it is blocked, or what is up for review.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) words: Option<Words>,
+    /// These three would have Home work on the agent of the task. They are only here to be
+    /// refused by name.
+    #[serde(default)]
+    pub(crate) again: bool,
+    #[serde(default)]
+    pub(crate) clean: bool,
+    #[serde(default)]
+    pub(crate) merge: bool,
+}
+
+/// What is absent stays as it is on a record that is open already.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub(crate) struct Words {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) why: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) needs: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) options: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) done: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) checks: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) next: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) on: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) artifacts: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ChangeSteps {
+    pub(crate) task: TaskRef,
+    pub(crate) step: StepChange,
+}
+
+/// Steps go by their ids, positions count from 0.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub(crate) enum StepChange {
+    /// Tick them, or with `done` false untick them.
+    Check {
+        steps: Vec<Uuid>,
+        done: bool,
+    },
+    Toggle {
+        step: Uuid,
+    },
+    Add {
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<usize>,
+    },
+    Rename {
+        step: Uuid,
+        text: String,
+    },
+    Move {
+        step: Uuid,
+        to: usize,
+    },
+    Remove {
+        step: Uuid,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SetChecks {
+    pub(crate) task: TaskRef,
+    /// Each check by its position from 1, as people see it.
+    pub(crate) set: Vec<(usize, CheckState)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ChangeArtifact {
+    pub(crate) task: TaskRef,
+    pub(crate) artifact: ArtifactChange,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub(crate) enum ArtifactChange {
+    /// A path is one of the device that sends it.
+    Add {
+        target: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        label: Option<String>,
+    },
+    Remove {
+        target: String,
+        /// The machine a path is on, absent for Home.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        machine: Option<EnvId>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct NewReply {
+    pub(crate) task: TaskRef,
+    pub(crate) text: String,
+    /// Give it to the agent now. Only here to be refused by name.
+    #[serde(default)]
+    pub(crate) send: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SetArchived {
+    pub(crate) task: TaskRef,
+    pub(crate) archived: bool,
+}
+
+/// This device has a project at `path`. Which one it is comes from the first of these that says
+/// so: what the board knows of the path, `project`, `origin`, and last a new one named `title`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct NewCheckout {
+    pub(crate) path: String,
+    /// The key of a project, when a person said which.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) project: Option<String>,
+    /// The address its repository was cloned from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) origin: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) title: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct OneTask {
+    pub(crate) task: TaskRef,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct EditReply {
+    pub(crate) task: TaskRef,
+    /// Its place on the open record, from 0.
+    pub(crate) reply: usize,
+    pub(crate) text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct OldReply {
+    pub(crate) task: TaskRef,
+    pub(crate) reply: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProjectTitle {
+    pub(crate) project: String,
+    /// Absent takes the title away.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) title: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProjectArchive {
+    pub(crate) project: String,
+    pub(crate) archived: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct HideAssignee {
+    pub(crate) name: String,
+}
+
+/// Take back the last thing that can be. It goes alone.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Undo {}
+
+impl Change {
+    /// What it is called in a message.
+    pub(super) fn name(&self) -> &'static str {
+        match self {
+            Self::Add(_) => "add",
+            Self::Edit(_) => "edit",
+            Self::Status(_) => "status",
+            Self::Steps(_) => "steps",
+            Self::Checks(_) => "checks",
+            Self::Artifact(_) => "artifact",
+            Self::Reply(_) => "reply",
+            Self::Archive(_) => "archive",
+            Self::Checkout(_) => "checkout",
+            Self::Delete(_) => "delete",
+            Self::EditReply(_) => "edit-reply",
+            Self::DeleteReply(_) => "delete-reply",
+            Self::ProjectTitle(_) => "project-title",
+            Self::ProjectArchive(_) => "project-archive",
+            Self::HideAssignee(_) => "hide-assignee",
+            Self::Undo(_) => "undo",
+        }
+    }
+
+    /// The least role that may make it, whatever the task. No role below `Worker` changes
+    /// anything.
+    fn needs(&self) -> Role {
+        match self {
+            Self::Status(set) => match set.status {
+                HumanStatus::Blocked | HumanStatus::Review => Role::Worker,
+                HumanStatus::Open
+                | HumanStatus::Ready
+                | HumanStatus::Started
+                | HumanStatus::Done => Role::Editor,
+            },
+            Self::Steps(change) => match change.step {
+                StepChange::Check { .. } | StepChange::Toggle { .. } => Role::Worker,
+                StepChange::Add { .. }
+                | StepChange::Rename { .. }
+                | StepChange::Move { .. }
+                | StepChange::Remove { .. } => Role::Editor,
+            },
+            Self::Artifact(change) => match change.artifact {
+                ArtifactChange::Add { .. } => Role::Worker,
+                ArtifactChange::Remove { .. } => Role::Editor,
+            },
+            Self::Checks(_) | Self::Reply(_) => Role::Worker,
+            Self::Add(_) | Self::Edit(_) | Self::Archive(_) | Self::Checkout(_) => Role::Editor,
+            Self::Delete(_)
+            | Self::EditReply(_)
+            | Self::DeleteReply(_)
+            | Self::ProjectTitle(_)
+            | Self::ProjectArchive(_)
+            | Self::HideAssignee(_)
+            | Self::Undo(_) => Role::Owner,
+        }
+    }
+
+    /// Whether it would have Home reach for an agent.
+    fn reaches_an_agent(&self) -> bool {
+        match self {
+            Self::Status(set) => set.again || set.clean || set.merge,
+            Self::Reply(reply) => reply.send,
+            _ => false,
+        }
+    }
+
+    /// What it would attach.
+    fn attaches(&self) -> &[String] {
+        match self {
+            Self::Status(set) => set.words.as_ref().map_or(&[], |words| &words.artifacts),
+            Self::Artifact(ChangeArtifact {
+                artifact: ArtifactChange::Add { target, .. },
+                ..
+            }) => std::slice::from_ref(target),
+            _ => &[],
+        }
+    }
+
+    /// Whether a device with `role` may make it on a task it sees.
+    pub(super) fn allowed(&self, role: Role) -> Result<(), RpcError> {
+        let refused = |why: String| Err(RpcError::new("role-refused", why));
+        if role < Role::Worker || role < self.needs() {
+            return refused(format!("a {} device may not {}", role.key(), self.asks()));
+        }
+        if self.reaches_an_agent() {
+            let why = "an agent is reached only from the board's own machine";
+            return match role {
+                Role::Owner => Err(RpcError::new("home-only", why)),
+                _ => refused(why.into()),
+            };
+        }
+        if role == Role::Worker && !self.attaches().iter().all(|target| is_https(target)) {
+            return refused("a worker device attaches only https:// addresses".into());
+        }
+        Ok(())
+    }
+
+    /// The end of "may not …".
+    fn asks(&self) -> String {
+        match self {
+            Self::Status(set) => {
+                format!(
+                    "set a task {}",
+                    crate::domain::status_word(set.status).to_lowercase()
+                )
+            }
+            _ => format!("change this ({})", self.name()),
+        }
+    }
+}
+
+/// Whether `target` is an `https://` address. Nothing else will do: `http://` can be read and
+/// changed on the way, and a path is one of the worker's own disk.
+fn is_https(target: &str) -> bool {
+    let scheme = target.trim().get(.."https://".len());
+    scheme.is_some_and(|scheme| scheme.eq_ignore_ascii_case("https://"))
+}

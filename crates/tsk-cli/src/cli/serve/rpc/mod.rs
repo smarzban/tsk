@@ -1,0 +1,466 @@
+//! What a paired device may ask of the board, however it got here. Everything goes through
+//! [`Board::answer`], and every change through [`Board::change`]; whatever is not named in
+//! [`Operation`] is refused.
+//!
+//! Who asks is a [`Caller`]: the device that proved itself, and the board it proved itself to. Its
+//! role is read from the registry each time, before anything is done and again under the locks of
+//! the save. What it says of itself decides nothing.
+
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use uuid::Uuid;
+
+use super::link::{restored, Board};
+use crate::agents::{AgentProfiles, ConfigDocument};
+use crate::delivery::record_dismissed_notices;
+use crate::device::Role;
+use crate::devices::Device;
+use crate::dispatch::{save_releasing_elsewhere, SavedElsewhere};
+use crate::domain::{
+    acting_as, normalize_thread, with_owner_name, DomainState, EnvId, StoreSignature, OWNER,
+};
+use crate::store::StoreError;
+use crate::transport::{Connection, Home, RpcError};
+
+mod apply;
+mod change;
+mod judge;
+mod live;
+mod view;
+
+use apply::{Maker, Target};
+use change::{Change, Changes, TaskRef, MAX_CHANGES};
+pub(super) use live::Live;
+use view::{Beside, ReleasedView, TaskView, Viewer};
+
+/// Told to a device that watches: the board is another one than it was told of last.
+pub(super) const BOARD_CHANGED: &str = "board-changed";
+
+/// How long a change waits for the registry of devices.
+const REGISTRY_WAIT: Duration = Duration::from_secs(10);
+
+/// How often a link looks for a save that no one here made.
+const LOOK_EVERY: Duration = Duration::from_millis(250);
+
+/// The requests that are answered.
+pub(super) const METHODS: [&str; 7] = [
+    "ping", "board", "task", "projects", "presence", "watch", "change",
+];
+
+/// One request, by its method, with its params.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub(crate) enum Operation {
+    /// Whether the other side is there.
+    Ping {},
+    /// The board, as far as the device sees it.
+    Board {},
+    /// One task of it.
+    Task {
+        task: TaskRef,
+    },
+    Projects {},
+    /// Who is connected.
+    Presence {},
+    /// From now on tell this device when the board changes. Answers with where it is now.
+    Watch {},
+    Change(Changes),
+}
+
+impl Operation {
+    fn read(method: &str, params: Value) -> Result<Self, RpcError> {
+        if !METHODS.contains(&method) {
+            return Err(RpcError::unknown_method(method));
+        }
+        let params = match params {
+            Value::Null => json!({}),
+            params => params,
+        };
+        serde_json::from_value(json!({ method: params }))
+            .map_err(|error| RpcError::new("invalid-params", format!("{method}: {error}")))
+    }
+}
+
+/// Which state of which board, for whoever keeps a copy.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct BoardState {
+    /// Names this state of the board. It says nothing about which of two is newer.
+    pub(crate) version: String,
+    /// Which history of the board it is part of.
+    pub(crate) generation: Uuid,
+}
+
+/// What came of [`Changes`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Changed {
+    pub(crate) board: BoardState,
+    /// What each change was made to, in their order.
+    pub(crate) targets: Vec<Target>,
+    /// Those of them that are tasks, as they are now.
+    pub(crate) tasks: Vec<TaskView>,
+    /// The tasks that a completion moved on.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) released: Vec<ReleasedView>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) note: Option<String>,
+}
+
+/// A device that proved itself, and the board that it proved itself to.
+#[derive(Debug, Clone)]
+pub(super) struct Caller {
+    pub(super) device: Uuid,
+    pub(super) home: Home,
+}
+
+/// The state of the board that a link told its device of last, once it asked to be told.
+#[derive(Default)]
+pub(super) struct Watch(Mutex<Option<String>>);
+
+impl Watch {
+    /// Whether the device watches and was not told of `version`. It is taken as told from now on.
+    fn is_news(&self, version: &str) -> bool {
+        let mut told = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        match &mut *told {
+            Some(told) if told != version => {
+                *told = version.to_string();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn watches(&self) -> bool {
+        let told = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        told.is_some()
+    }
+}
+
+/// Why nothing was saved.
+enum Failure {
+    Refused(RpcError),
+    /// For whoever sits at Home. It may name a path there.
+    Store(String),
+}
+
+impl From<RpcError> for Failure {
+    fn from(error: RpcError) -> Self {
+        Self::Refused(error)
+    }
+}
+
+impl From<StoreError> for Failure {
+    fn from(error: StoreError) -> Self {
+        Self::Store(error.to_string())
+    }
+}
+
+/// What Home's `config.toml` says that a change goes by.
+struct Settings {
+    owner: Option<String>,
+    /// `None` when it does not read.
+    profiles: Option<AgentProfiles>,
+}
+
+impl Board {
+    /// Do what `caller` asks for, if their role goes that far. `watch` is their link's.
+    pub(super) fn answer(
+        &self,
+        caller: &Caller,
+        watch: &Watch,
+        method: &str,
+        params: Value,
+    ) -> Result<Value, RpcError> {
+        // Each time: a link lives on for a moment after its device was revoked.
+        let device = self.device(caller.device, &caller.home)?;
+        self.is_still(&caller.home)?;
+        let viewer = Viewer::of(&device);
+        match Operation::read(method, params)? {
+            Operation::Ping {} => Ok(Value::Null),
+            Operation::Board {} => {
+                // Before the board: a save in between then counts as another state of it.
+                let version = self.version();
+                let settings = self.settings();
+                let beside = Beside {
+                    version,
+                    generation: caller.home.generation,
+                    owner: settings.owner,
+                    agents: settings.profiles.map_or_else(Vec::new, |profiles| {
+                        profiles.names().map(str::to_string).collect()
+                    }),
+                    device: &device,
+                };
+                Ok(json!(view::board(&self.load(caller)?, &viewer, beside)))
+            }
+            Operation::Task { task } => {
+                let state = self.load(caller)?;
+                let id = apply::find(&state, &viewer.sees(&state), task)?;
+                let task = state.get(id).map(|task| TaskView::of(task, &viewer));
+                Ok(json!(task))
+            }
+            Operation::Projects {} => Ok(json!(view::projects(&self.load(caller)?, &viewer))),
+            Operation::Presence {} => {
+                let devices = self.devices.all();
+                let mut devices = devices.map_err(|error| self.unreadable(error))?;
+                devices.retain(|known| known.revoked.is_none());
+                // Who else works on the board is no business of a worker's.
+                devices.retain(|known| device.role != Role::Worker || known.id == device.id);
+                Ok(json!(self.live.present(&devices)))
+            }
+            Operation::Watch {} => {
+                let version = self.version();
+                let mut told = watch.0.lock().unwrap_or_else(PoisonError::into_inner);
+                *told = Some(version.clone());
+                Ok(json!(BoardState {
+                    version,
+                    generation: caller.home.generation,
+                }))
+            }
+            Operation::Change(changes) => self.change(caller, &changes).map(|done| json!(done)),
+        }
+    }
+
+    /// Make `changes` as `caller`, all of them in one save or none.
+    pub(super) fn change(&self, caller: &Caller, changes: &Changes) -> Result<Changed, RpcError> {
+        let device = self.device(caller.device, &caller.home)?;
+        may_make(&device, changes)?;
+        let settings = self.settings();
+        #[cfg(test)]
+        if let Some(then) = self.meanwhile.lock().unwrap().take() {
+            then();
+        }
+        let mut targets = Vec::new();
+        let saved = self.save(caller, |board, device| {
+            may_make(device, changes)?;
+            let viewer = Viewer::of(device);
+            let actor = signs(device, changes.agent.as_deref(), settings.owner.as_deref());
+            let maker = Maker {
+                viewer: &viewer,
+                device: &device.name,
+                actor: &actor,
+                profiles: settings.profiles.as_ref(),
+            };
+            for (id, revision) in &changes.expect {
+                let id = maker.find(board, TaskRef::Id(*id))?;
+                if board.get(id).map(|task| task.revision) != Some(*revision) {
+                    let why = "a task changed on the board meanwhile; look again";
+                    return Err(RpcError::new("task-changed", why));
+                }
+            }
+            let mut next = board.clone();
+            let owner = settings.owner.clone();
+            let made = acting_as(&actor, || {
+                with_owner_name(owner, || make_all(&maker, &mut next, &changes.changes))
+            });
+            let (made, changed) = made?;
+            targets = made;
+            if !changed {
+                return Ok(None);
+            }
+            judge::judge(board, &next, &viewer, &viewer.sees(board))?;
+            next.as_one_change_since(board);
+            Ok(Some((next, actor)))
+        })?;
+        if saved.released.is_some() {
+            // As after any board's save. The tasks are saved, whatever becomes of this.
+            let _ = record_dismissed_notices(&self.store, saved.state.tasks());
+        }
+        let viewer = Viewer::of(&device);
+        let seen = viewer.sees(&saved.state);
+        let tasks = targets.iter().filter_map(|target| match target {
+            Target::Task(id) => saved.state.get(*id).filter(|task| seen.has(task)),
+            _ => None,
+        });
+        let (released, note) = view::released(saved.released.as_deref().unwrap_or_default());
+        Ok(Changed {
+            board: BoardState {
+                version: self.version_of(saved.signature),
+                generation: caller.home.generation,
+            },
+            tasks: tasks.map(|task| TaskView::of(task, &viewer)).collect(),
+            targets,
+            released,
+            note,
+        })
+    }
+
+    /// Have the board know the machine of a device that may work on it, so that tasks can be sent
+    /// there.
+    pub(super) fn enroll(&self, caller: &Caller) -> Result<(), RpcError> {
+        let enrolled = self.save(caller, |board, device| {
+            let machine = device.machine();
+            let known = board.environments().get(&machine);
+            if device.role < Role::Worker || known.is_some_and(|known| known.name == device.name) {
+                return Ok(None);
+            }
+            let mut next = board.clone();
+            let named = next.register_environment(&machine, &device.name);
+            named.map_err(|error| RpcError::new("invalid-name", error.to_string()))?;
+            Ok(Some((next, device.name.clone())))
+        });
+        enrolled.map(drop)
+    }
+
+    /// Save what `make` makes of the board, as long as `caller` is a device of it. Both are read
+    /// under the locks that a revoke and a restore wait for, so neither comes between that and the
+    /// save. Always the registry first: nothing that holds the store may wait for it.
+    ///
+    /// Nothing is launched, now or later: a task that would need an agent stays ready.
+    fn save(
+        &self,
+        caller: &Caller,
+        make: impl FnOnce(&DomainState, &Device) -> Result<Option<(DomainState, String)>, RpcError>,
+    ) -> Result<SavedElsewhere, RpcError> {
+        let registry = self.devices.until(Instant::now() + REGISTRY_WAIT);
+        let saved = registry.while_unchanged(|| {
+            save_releasing_elsewhere(&self.store, |board| -> Result<_, Failure> {
+                let device = self.device(caller.device, &caller.home)?;
+                if board.board_generation() != Some(caller.home.generation) {
+                    return Err(restored().into());
+                }
+                Ok(make(board, &device)?)
+            })
+        });
+        let saved = saved.map_err(|error| self.unreadable(error))?;
+        let saved = saved.map_err(|failure| match failure {
+            Failure::Refused(error) => error,
+            Failure::Store(error) => self.unreadable(error),
+        })?;
+        if saved.released.is_some() {
+            self.live.wake();
+        }
+        Ok(saved)
+    }
+
+    /// The board that `caller` proved themselves to.
+    fn load(&self, caller: &Caller) -> Result<DomainState, RpcError> {
+        let state = self.store.load().map_err(|error| self.unreadable(error))?;
+        match state.board_generation() == Some(caller.home.generation) {
+            true => Ok(state),
+            false => Err(restored()),
+        }
+    }
+
+    fn settings(&self) -> Settings {
+        let config = ConfigDocument::read(self.store.path());
+        let profiles = config.agent_profiles();
+        if let Err(error) = &profiles {
+            self.log.warn(&error.to_string());
+        }
+        let profiles = profiles.ok();
+        let nobody = AgentProfiles::default();
+        Settings {
+            owner: config.owner_name(profiles.as_ref().unwrap_or(&nobody)).name,
+            profiles,
+        }
+    }
+
+    fn version(&self) -> String {
+        self.version_of(self.store.state_signature())
+    }
+
+    /// Names the store as `signature` has it with the settings beside it, and tells nothing else.
+    fn version_of(&self, signature: Option<StoreSignature>) -> String {
+        let settings = ConfigDocument::stamp(self.store.path());
+        let mut digest = DefaultHasher::new();
+        format!("{signature:?} {settings:?}").hash(&mut digest);
+        format!("{:016x}", digest.finish())
+    }
+
+    /// Tell the device at the other end of `link` each time the board changes, until it ends.
+    pub(super) fn tell(&self, link: &Connection, caller: &Caller, watch: &Watch) {
+        let mut last = 0;
+        while link.ended_within(Duration::ZERO).is_none() {
+            last = self.live.wait_after(last, LOOK_EVERY);
+            if !watch.watches() {
+                continue;
+            }
+            let version = self.version();
+            if !watch.is_news(&version) || !self.may_stay(caller.device, &caller.home) {
+                continue;
+            }
+            let state = BoardState {
+                version,
+                generation: caller.home.generation,
+            };
+            // One that is gone finds out by itself.
+            let _ = link.peer().notify(BOARD_CHANGED, json!(state));
+        }
+    }
+}
+
+/// Whether a device may make each of `changes`, as far as that shows without the board.
+fn may_make(device: &Device, changes: &Changes) -> Result<(), RpcError> {
+    let count = changes.changes.len();
+    if count == 0 || count > MAX_CHANGES {
+        let why = format!("1 to {MAX_CHANGES} changes can be made at once");
+        return Err(RpcError::new("invalid-params", why));
+    }
+    let undoes = |change: &Change| matches!(change, Change::Undo(_));
+    if count > 1 && changes.changes.iter().any(undoes) {
+        return Err(RpcError::new("invalid-params", "an undo goes alone"));
+    }
+    let mut changes = changes.changes.iter();
+    changes.try_for_each(|change| change.allowed(device.role))
+}
+
+/// Make each of `changes` on `state`. Together they are one thing that the owner can undo. Those of
+/// anyone else are none, or they would take the place of what the owner did last.
+fn make_all(
+    maker: &Maker<'_>,
+    state: &mut DomainState,
+    changes: &[Change],
+) -> Result<(Vec<Target>, bool), RpcError> {
+    let all = |state: &mut DomainState| {
+        let mut targets = Vec::with_capacity(changes.len());
+        let mut changed = false;
+        for change in changes {
+            let (target, is_new) = maker.make(state, change)?;
+            targets.push(target);
+            changed |= is_new;
+        }
+        Ok((targets, changed))
+    };
+    if apply::can_undo(maker.viewer.role) {
+        return match changes {
+            [_] => all(state),
+            _ => state.as_one_undo(all),
+        };
+    }
+    let undoable = state.undo_len();
+    let made = all(state);
+    while state.undo_len() > undoable {
+        state.pop_undo();
+    }
+    made
+}
+
+/// Who a change of `device` is recorded as made by. For the owner's own device that is the owner,
+/// or the agent that says so, as on Home. For any other it begins with the device, which is all
+/// that is known for sure, and is never a name of the owner's: their words go to agents as theirs.
+fn signs(device: &Device, agent: Option<&str>, owner: Option<&str>) -> String {
+    let agent = agent.and_then(|name| normalize_thread(name).ok());
+    let is_owner = |name: &str| {
+        name.eq_ignore_ascii_case(OWNER)
+            || owner.is_some_and(|owner| owner.eq_ignore_ascii_case(name))
+    };
+    if device.role == Role::Owner {
+        return agent
+            .filter(|name| !is_owner(name))
+            .unwrap_or_else(|| OWNER.to_string());
+    }
+    let machine: EnvId = device.machine();
+    let name = match is_owner(&device.name) {
+        true => machine.as_str(),
+        false => device.name.as_str(),
+    };
+    match agent {
+        Some(agent) => format!("{name}/{agent}"),
+        None => name.to_string(),
+    }
+}

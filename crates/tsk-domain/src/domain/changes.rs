@@ -84,6 +84,25 @@ impl DomainState {
         self.undo_stack = changes.undo;
         self.completed = changes.completed;
     }
+
+    /// Make all that was done to each task since `saved` one change of it. A merge-save takes a
+    /// task that changed several times only as a change of the revision the store has.
+    pub fn as_one_change_since(&mut self, saved: &DomainState) {
+        let several: Vec<(Uuid, Uuid)> = self
+            .tasks()
+            .iter()
+            .filter_map(|task| {
+                let before = saved.get(task.id)?.revision;
+                let base = task.merge_base_revision?;
+                (task.revision != before && base != before).then_some((task.id, before))
+            })
+            .collect();
+        for (id, before) in several {
+            if let Ok(task) = self.task_mut(id) {
+                task.merge_base_revision = Some(before);
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -176,6 +195,27 @@ mod tests {
         let there = sent(&state, &store);
         assert_eq!(there.get(id).expect("task").status, HumanStatus::Open);
         assert_eq!(there.undo_len(), 0);
+    }
+
+    #[test]
+    fn several_changes_of_one_task_are_saved_as_one() {
+        let mut state = DomainState::new();
+        let (id, other) = (add(&mut state, "one"), add(&mut state, "two"));
+        let store = saved(&mut state);
+        for _ in 0..2 {
+            state.add_step(id, "a step").expect("step");
+        }
+        let mut twice = state.clone();
+        twice.merge_for_save(&store).expect_err("two changes");
+        state.as_one_change_since(&store);
+        state.merge_for_save(&store).expect("one change");
+        assert_eq!(state.get(id).expect("task").steps.len(), 2);
+        assert_eq!(state.get(other), store.get(other));
+        // It is still refused where the task moved on.
+        let mut moved = store.clone();
+        moved.archive_task(id).expect("archive");
+        moved.clear_merge_bases();
+        state.merge_for_save(&moved).expect_err("changed meanwhile");
     }
 
     #[test]

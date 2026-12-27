@@ -74,6 +74,15 @@ pub struct Device {
     pub revoked: Option<u64>,
 }
 
+impl Device {
+    /// The machine it is on the board: in tasks, checkouts and dispatch records. Made from the id
+    /// that Home gave it, so no device can say that it is another one, or Home.
+    pub fn machine(&self) -> EnvId {
+        let id = format!("device-{}", self.id.simple());
+        EnvId::parse(&id).expect("letters, digits and one hyphen")
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Registry {
@@ -288,6 +297,13 @@ impl Devices {
             }
             Ok(revoked)
         })
+    }
+
+    /// Run `body` while nobody is let in or revoked: what a device changes on the board is saved
+    /// before its revoke, or not at all. `body` may lock the store, and must not change this
+    /// registry.
+    pub fn while_unchanged<T>(&self, body: impl FnOnce() -> T) -> io::Result<T> {
+        self.locked(|| Ok(body()))
     }
 
     fn locked<T>(&self, body: impl FnOnce() -> io::Result<T>) -> io::Result<T> {

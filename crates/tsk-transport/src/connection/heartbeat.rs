@@ -36,6 +36,11 @@ impl Connection {
 }
 
 impl Peer {
+    /// How long ago the other side last sent anything, an answer to a heartbeat included.
+    pub fn silent_for(&self) -> Duration {
+        lock(&self.shared.heard).elapsed()
+    }
+
     fn beat(&self, every: Duration) {
         let mut missed = 0;
         loop {

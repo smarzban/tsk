@@ -25,6 +25,8 @@ use crate::transport::{
 
 const WAIT: Duration = Duration::from_secs(20);
 
+mod rpc;
+
 struct Dir(PathBuf);
 
 impl Dir {
@@ -301,7 +303,7 @@ fn a_joined_machine_keeps_what_home_decided_and_every_way_there() {
     let (link, news) = goes_in(&laptop, &board);
     let link = link.expect("in");
     assert_eq!(link.call("ping", Value::Null, WAIT), Ok(Value::Null));
-    // Nothing of the board is served yet, not even to its owner.
+    // The document of the store is served to nobody.
     let refused = link.call("board-load", Value::Null, WAIT);
     assert!(matches!(refused, Err(CallError::Refused(error)) if error.code == "unknown-method"));
     drop(link);

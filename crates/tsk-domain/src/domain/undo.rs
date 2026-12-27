@@ -487,10 +487,10 @@ impl DomainState {
     /// one [`UndoEntry::Batch`] whose leaves expect each task's final revision, so one undo
     /// reverses all of it. A change that pushes nothing leaves the stack as it was. On error
     /// the state is restored and nothing is pushed.
-    pub fn as_one_undo<T>(
+    pub fn as_one_undo<T, E>(
         &mut self,
-        change: impl FnOnce(&mut Self) -> Result<T, DomainError>,
-    ) -> Result<T, DomainError> {
+        change: impl FnOnce(&mut Self) -> Result<T, E>,
+    ) -> Result<T, E> {
         let baseline = self.clone();
         let mark = self.undo_stack.len();
         match change(self) {
