@@ -69,6 +69,8 @@ impl Handler for Bell {
 /// The board of Home, for one command.
 pub(crate) struct HomeSession {
     state_dir: PathBuf,
+    /// The Home it began with. This machine may join another one meanwhile.
+    home: EnvId,
     bell: Bell,
     client: RefCell<Client>,
     board: RefCell<HomeBoard>,
@@ -92,6 +94,7 @@ impl HomeSession {
         let board = client.board(ANSWER)?;
         Ok(Self {
             state_dir,
+            home: credentials.home_id.clone(),
             bell,
             client: RefCell::new(client),
             board: RefCell::new(board),
@@ -317,6 +320,7 @@ impl HomeSession {
             let left = deadline.saturating_duration_since(Instant::now());
             std::thread::sleep(AGAIN.min(left));
             let credentials = joined(&self.state_dir)?
+                .filter(|now| now.home_id == self.home)
                 .ok_or_else(|| HomeError::refused("not-joined", "this machine left its Home"))?;
             let client = Client::open(&credentials, self.bell.clone())?;
             self.client.replace(client);

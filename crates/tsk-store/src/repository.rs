@@ -164,6 +164,12 @@ mod tests {
         }
     }
 
+    /// `path` as a project key has it, with the separators of this system throughout.
+    fn spelled(path: &Path) -> String {
+        let path: PathBuf = path.components().collect();
+        path.to_string_lossy().into_owned()
+    }
+
     /// A repository with a worktree in a hidden directory elsewhere, a bare clone with one, and a
     /// submodule with one.
     fn repositories() -> Scratch {
@@ -308,7 +314,7 @@ mod tests {
     #[test]
     fn a_worktree_in_a_hidden_directory_belongs_to_the_project_of_its_repository() {
         let there = repositories();
-        let text = |below: &str| there.path(below).to_string_lossy().into_owned();
+        let text = |below: &str| spelled(&there.path(below));
         let (main, worktree) = (text("code/repo"), text(".t3/worktrees/repo/wt"));
         let mut state = DomainState::new();
         let of = |state: &DomainState, path: &str| project_of_directory(path, state);
@@ -352,8 +358,8 @@ mod tests {
         };
         let (key, one) = add("App");
         let (_, two) = add("Again");
-        let [main, worktree] = [main, there.path(".t3/worktrees/repo/wt")]
-            .map(|path| path.to_string_lossy().into_owned());
+        let [main, worktree] =
+            [main, there.path(".t3/worktrees/repo/wt")].map(|path| spelled(&path));
         for path in [&main, &worktree] {
             assert_eq!(project_of_directory(path, &one).as_ref(), Some(&key));
         }

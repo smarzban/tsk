@@ -413,3 +413,37 @@ fn the_board_in_a_terminal_of_a_joined_machine_is_the_one_of_home() {
     assert!(board.wait_exit(WAIT).success());
     joined.no_store_here();
 }
+
+/// Nothing is left to change the second time, and that is no refusal.
+#[test]
+fn a_command_given_again_succeeds_and_changes_nothing() {
+    let joined = Joined::new("owner");
+    joined.ok(&["add", "-t", "work", "--step", "one"]);
+    joined.ok(&[
+        "status", "T3", "review", "--done", "it", "--check", "try it",
+    ]);
+    let step = joined.task(3).steps[0].id.to_string();
+    let url = "https://github.com/acme/app/pull/42";
+    for args in [
+        &["edit", "T3", "--title", "works"][..],
+        &["edit", "T3", "--thread", "ship", "--due", "2027-01-02"],
+        &["edit", "T3", "--assignee", "dana"],
+        &["edit", "T3", "--after", "T1"],
+        &["steps", "T3", "check", &step],
+        &["checks", "T3", "set", "1", "passed"],
+        &["artifacts", "T3", "add", url],
+        &["status", "T3", "review", "--done", "it all"],
+        &["project", "title", "atlas", "atlas"],
+        &["archive", "T3"],
+        &["unarchive", "T3"],
+        &["project", "archive", "atlas"],
+        &["project", "unarchive", "atlas"],
+    ] {
+        joined.ok(args);
+        let once = joined.home();
+        joined.ok(args);
+        let again = joined.home();
+        assert_eq!(again.tasks(), once.tasks(), "{args:?}");
+        assert_eq!(again.projects(), once.projects(), "{args:?}");
+    }
+}

@@ -392,6 +392,8 @@ migration or design work they imply. What the behaviour *is* lives in the docs
 - A board session reaches its tasks through `BoardBackend` (`src/app/backend/`). Whatever runs
   something for a task takes `local_store()`, a `TaskStore`, so a board shown on another machine
   cannot start it. Such a session has no terminal host, router or background work either.
+- The version of a served board names its store and its settings (`config.toml`), and is read before
+  the document. Read after it, a save in between would never show there.
 - TLS uses `rustls` with the `graviola` provider, named in every config and never the process's
   default. It needs only `rustc`. `ring` and `aws-lc-rs`, also as dev-dependencies, run a C
   compiler for each target and break the lint of all three from Linux.
@@ -488,8 +490,8 @@ migration or design work they imply. What the behaviour *is* lives in the docs
   A terminal that is held would otherwise keep a revoked device connected.
 - Raw TCP Funnel puts no header on what it passes on, so only `AllowFunnel` in the serve status
   tells of it, at each look for the new route and every 15 seconds.
-- An open board stays with the Home it was opened on, also when this machine joins another one: what
-  was shown of the first is none of the second's.
+- An open board and a running `tsk watch` stay with the Home they began with, also when this machine
+  joins another one: `HomeLink` keeps its credentials, and `HomeSession::watch` compares `home_id`.
 - A device's board takes no change while Home is away, and never writes a `tsk.json`. It goes on
   showing what came last (`read-only`).
 - Paths of a board on another machine are text (`scope::with_projects_elsewhere`): the same path
