@@ -388,6 +388,9 @@ pub(super) fn apply_verbs(
                 }
             }
             let Some(entry) = domain.last_undo().cloned() else {
+                if crate::scope::projects_elsewhere() {
+                    return Ok(ArmResult::Handled(IntentOutcome::UndoElsewhere));
+                }
                 model.set_message(NOTHING_TO_UNDO);
                 return Ok(ArmResult::Handled(IntentOutcome::None));
             };

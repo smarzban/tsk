@@ -1,5 +1,5 @@
 //! A board opened on another machine than its store: nothing it does may reach a terminal host,
-//! git or a linked machine, neither where it is shown nor where the store is.
+//! git or a joined machine, neither where it is shown nor where the store is.
 
 use std::cell::RefCell;
 use std::path::Path;

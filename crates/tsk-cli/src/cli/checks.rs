@@ -8,7 +8,6 @@ use crate::cli::common;
 use crate::cli::context::InvocationContext;
 use crate::cli::parser::TaskAddress;
 use crate::domain::{CheckState, DomainError, DomainState};
-use crate::spool::{Seen, SeenReview};
 
 /// The `checks` action parsed from argv.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -26,8 +25,6 @@ pub enum ChecksError {
     SoftDeletedTask,
     NotInReview,
     UnknownCheck,
-    /// The checks were of another review, or were rewritten since.
-    ReviewChanged,
     Store(String),
 }
 
@@ -38,7 +35,6 @@ impl ChecksError {
             Self::SoftDeletedTask => "soft-deleted-task",
             Self::NotInReview => "not-in-review",
             Self::UnknownCheck => "unknown-check",
-            Self::ReviewChanged => "review-changed",
             Self::Store(_) => "store-error",
         }
     }
@@ -70,7 +66,7 @@ pub fn run(
         .transition(&store, |domain| {
             let task_id = common::find_task_id(domain, task_address);
             let outcome = task_id.map_or(Err(ChecksError::UnknownTask), |task_id| {
-                apply(domain, task_id, action.clone(), context.seen.as_ref())
+                apply(domain, task_id, action.clone())
             });
             let changed = outcome.as_ref().is_ok_and(|(_, changed)| *changed);
             Ok((outcome.map(|(result, _)| result), changed))
@@ -82,7 +78,6 @@ fn apply(
     domain: &mut DomainState,
     task_id: Uuid,
     action: ChecksAction,
-    seen: Option<&Seen>,
 ) -> Result<(ChecksResult, bool), ChecksError> {
     let pairs = match action {
         ChecksAction::Set { position, state } => vec![(position, state)],
@@ -98,13 +93,6 @@ fn apply(
         .as_ref()
         .filter(|block| block.is_review())
         .ok_or(ChecksError::NotInReview)?;
-    // A position means what it meant to whoever looked: never pass a check nobody ran.
-    if let Some(seen) = seen {
-        let now = SeenReview::of(task, pairs.iter().map(|(position, _)| *position));
-        if now.is_none() || now != seen.review {
-            return Err(ChecksError::ReviewChanged);
-        }
-    }
     if pairs
         .iter()
         .any(|(position, _)| round.checks.get(position - 1).is_none())

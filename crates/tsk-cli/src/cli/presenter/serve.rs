@@ -7,6 +7,7 @@ use super::help::{exit_line, group, help, lines, HelpDoc, JOIN_USAGE, SERVE_USAG
 use super::json::receipt;
 use super::quiet;
 use crate::backup::human_time;
+use crate::cli::home::Failure;
 use crate::cli::join::Joined;
 use crate::cli::serve::{HomeError, NewPairing};
 use crate::cli::CliOutput;
@@ -26,6 +27,30 @@ pub fn home_rejected(verb: &str, error: &HomeError) -> CliOutput {
     let (detail, code) = match error {
         HomeError::Refused { code, message } => (format!("{code}: {}", human_reason(message)), 1),
         HomeError::Store(message) => (human_reason(message), 3),
+    };
+    CliOutput {
+        stderr: format!("tsk {verb}: {detail}\n"),
+        code,
+        ..quiet()
+    }
+}
+
+/// Why a command on the board of Home did not go through. Without an answer it may be saved, as
+/// when a store cannot be written: look before trying again.
+pub fn home_failed(verb: &str, failure: &Failure) -> CliOutput {
+    let (detail, code) = match failure {
+        Failure::Away(message) => (format!("home-unreachable: {}", human_reason(message)), 1),
+        Failure::Refused { code, message } => (
+            format!("{}: {}", human_reason(code), human_reason(message)),
+            if code == "store-error" { 3 } else { 1 },
+        ),
+        Failure::Unanswered(message) => (
+            format!(
+                "no-answer: {}; look at the board before you try again",
+                human_reason(message)
+            ),
+            3,
+        ),
     };
     CliOutput {
         stderr: format!("tsk {verb}: {detail}\n"),

@@ -74,6 +74,11 @@ impl std::fmt::Display for TaskRef {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub(crate) struct NewTask {
+    /// The id it has on the device, which may have named it already.
+    pub(crate) id: Option<Uuid>,
+    /// The number the device told people. Home gives numbers out: with another one it refuses,
+    /// and the device asks again.
+    pub(crate) number: Option<u64>,
     pub(crate) title: String,
     pub(crate) notes: Option<String>,
     /// The key of a project of the board. Without one it goes on the desk.
@@ -86,6 +91,8 @@ pub(crate) struct NewTask {
     pub(crate) due: Option<String>,
     pub(crate) after: Vec<u64>,
     pub(crate) steps: Vec<String>,
+    /// The ids of its steps on the device, one for each. None at all leaves them to Home.
+    pub(crate) step_ids: Vec<Uuid>,
     /// Whether it is ready at once.
     pub(crate) ready: bool,
     /// Give back the task that says the same instead of adding another one.
@@ -167,6 +174,9 @@ pub(crate) struct SetStatus {
     /// Start it although it still waits for others.
     #[serde(default)]
     pub(crate) force: bool,
+    /// The id that the block or review has on the device, when this opens one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) record: Option<Uuid>,
     /// Why it is blocked, or what is up for review.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) words: Option<Words>,
@@ -225,6 +235,9 @@ pub(crate) enum StepChange {
         text: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         at: Option<usize>,
+        /// The id it has on the device.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<Uuid>,
     },
     Rename {
         step: Uuid,
@@ -275,6 +288,9 @@ pub(crate) enum ArtifactChange {
 #[serde(deny_unknown_fields)]
 pub(crate) struct NewReply {
     pub(crate) task: TaskRef,
+    /// The id it has on the device.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) id: Option<Uuid>,
     pub(crate) text: String,
     /// Give it to the agent now. Only here to be refused by name.
     #[serde(default)]
@@ -300,8 +316,13 @@ pub(crate) struct NewCheckout {
     /// The address its repository was cloned from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) origin: Option<String>,
+    /// What a project is called that is made of it. Another one may have the name already: without
+    /// `new` it then gets a number after it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) title: Option<String>,
+    /// A person asked for a new project by the name `title`, and for no other.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) new: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -330,9 +351,17 @@ pub(crate) struct OldReply {
 #[serde(deny_unknown_fields)]
 pub(crate) struct ProjectTitle {
     pub(crate) project: String,
+    /// The title it was seen with. When it has another one by now, that stays.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) was: Option<String>,
     /// Absent takes the title away.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) title: Option<String>,
+    /// The [`BoardState::version`](super::BoardState) it was seen on, when it is sent again. A
+    /// title that was changed and changed back looks as if nothing had happened: once the board
+    /// is another one, it stays.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) board_version: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -351,7 +380,11 @@ pub(crate) struct HideAssignee {
 /// Take back the last thing that can be. It goes alone.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Undo {}
+pub(crate) struct Undo {
+    /// The [`UndoView::entry`](super::view::UndoView) that was seen as the last one. When another
+    /// one is by now, nothing is taken back.
+    pub(crate) entry: String,
+}
 
 impl Change {
     /// What it is called in a message.
@@ -435,7 +468,10 @@ impl Change {
     /// Every entry is an event on the task, which stays there.
     pub(super) fn is_bounded(&self) -> Result<(), RpcError> {
         let (longest, repeats) = match self {
-            Self::Add(new) => (new.after.len().max(new.steps.len()), false),
+            Self::Add(new) => {
+                let steps = new.steps.len().max(new.step_ids.len());
+                (new.after.len().max(steps), repeats(&new.step_ids))
+            }
             Self::Edit(edit) => (edit.after.as_ref().map_or(0, Vec::len), false),
             Self::Status(set) => {
                 let words = set.words.as_ref();

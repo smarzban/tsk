@@ -68,8 +68,8 @@ pub enum DispatchError {
     AlreadyLaunching,
     /// A relaunch of a dispatch another host owns: only that host can relaunch it.
     OtherHost(AgentHost),
-    /// The task runs on another machine, which this board has no way to: it is not linked, not
-    /// in `config.toml`, or has no checkout of the project. The text names it and says which.
+    /// The task runs on another machine, which this board has no way to: it has not joined,
+    /// it has no checkout of the project, or tsk works with no agents there. The text names it and says which.
     OtherEnvironment(String),
     /// The task's project is only on other machines, on more than one of them, and nothing says
     /// which one it runs on. The text names them and says how to choose.

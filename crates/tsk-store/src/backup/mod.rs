@@ -39,7 +39,7 @@ pub use self::schedule::{
 };
 pub(crate) use self::schedule::{
     after_save, is_private_state_name, lock_until, with_lock_file, with_lock_file_until,
-    with_run_lock, STATUS_TEMP_PREFIX,
+    STATUS_TEMP_PREFIX,
 };
 
 /// A git target is listed with this many versions per machine unless `--all` asks for more.

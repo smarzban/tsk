@@ -457,6 +457,12 @@ impl TaskStore {
             .store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
+    /// Whether a board was ever saved here, also when only the copy beside it is left.
+    pub fn has_board(&self) -> bool {
+        let is_there = |name: &str| self.path.join(name).symlink_metadata().is_ok();
+        [STATE_FILE, BACKUP_FILE].into_iter().any(is_there)
+    }
+
     pub fn path(&self) -> &Path {
         &self.path
     }
@@ -701,6 +707,20 @@ impl TaskStore {
             return Ok(None);
         }
         body().map(Some)
+    }
+
+    /// Run `body` if this store holds no board, and let none be made meanwhile. `None`, and `body`
+    /// did not run, when there is one. `body` must not use this store: it would wait for itself.
+    pub fn while_there_is_no_board<T>(
+        &self,
+        body: impl FnOnce() -> io::Result<T>,
+    ) -> io::Result<Option<T>> {
+        let locked = self.lock_exclusive();
+        let _guard = locked.map_err(|error| io::Error::other(error.to_string()))?;
+        match self.has_board() {
+            true => Ok(None),
+            false => body().map(Some),
+        }
     }
 
     /// Hold the exclusive store lock across a domain transition and a delivery-record
@@ -1414,10 +1434,6 @@ fn is_private_state_name(name: &str) -> bool {
         || crate::backup::is_private_state_name(name)
         || name == "update.json"
         || name == crate::delivery::DELIVERY_FILE
-        || name == crate::environments::PRIMARY_FILE
-        || name == crate::environments::LINK_LOCK_FILE
-        || name == crate::environments::HUB_LOCK_FILE
-        || name == crate::environments::HUB_STATUS_FILE
         || crate::devices::is_private_state_name(name)
         || crate::spool::is_private_state_name(name)
         || name.starts_with(&format!("{STATE_FILE}.v"))
@@ -1439,7 +1455,7 @@ pub fn check_document(document: &[u8]) -> Result<(), RestoreError> {
 
 /// The state `document` holds, migrated when an older tsk wrote it. Refuses what
 /// [`check_document`] refuses.
-pub fn parse_document(document: &[u8]) -> Result<DomainState, RestoreError> {
+fn parse_document(document: &[u8]) -> Result<DomainState, RestoreError> {
     let text = std::str::from_utf8(document)
         .map_err(|_| RestoreError::Invalid("not UTF-8 text".into()))?;
     let found = peek_format_version(text)

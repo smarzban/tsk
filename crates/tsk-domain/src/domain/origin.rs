@@ -63,6 +63,13 @@ impl RepositoryOrigin {
         }))
     }
 
+    /// Read what [`Self::as_str`] gave. `None` for any text it does not give.
+    pub fn parse(text: &str) -> Option<Self> {
+        // The one scheme whose own port no such text can have, with a user: only then may the
+        // first name of the path have an `@`, and an address with one gave such a text.
+        Self::of_url(&format!("ssh://git@{text}")).filter(|origin| origin.0 == text)
+    }
+
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -259,6 +266,33 @@ mod tests {
             read("https://github.com/Owner/Repo"),
             read("https://github.com/owner/repo")
         );
+    }
+
+    #[test]
+    fn what_an_origin_says_reads_as_that_origin_and_nothing_else_does() {
+        for url in [
+            "git@github.com:owner/repo.git",
+            "ssh://git@h.example:443/a/b",
+            "https://h.example:8022/a",
+            "git@example.com:@org/repo.git",
+            "ssh://git@example.com:2222/@org/repo@v2.git",
+            "https://example.com/Team/App@v2.git",
+        ] {
+            let origin = RepositoryOrigin::of_url(url).expect("an address");
+            assert_eq!(RepositoryOrigin::parse(origin.as_str()), Some(origin));
+        }
+        for text in [
+            "",
+            "github.com",
+            "GitHub.com/a/b",
+            "sam@h/a",
+            "git@h/a",
+            "h:22/a",
+            "h/a.git",
+            "h/a?b",
+        ] {
+            assert_eq!(RepositoryOrigin::parse(text), None, "{text}");
+        }
     }
 
     #[test]

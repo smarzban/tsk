@@ -110,21 +110,24 @@ pub fn run(args: impl IntoIterator<Item = impl AsRef<str>>) -> Result<(), Box<dy
         .into_iter()
         .map(|arg| arg.as_ref().to_owned())
         .collect();
-    if let Some(master) = crate::cli::env::remote_board::client::master(&args)? {
-        let quick_capture = resolve_mode(&args) == AppMode::Capture;
-        return run_elsewhere(master, quick_capture);
-    }
-    match resolve_mode(&args) {
-        AppMode::Board => run_board(),
-        AppMode::Capture => {
-            // The router already refused any other argument after `capture`.
+    let quick_capture = resolve_mode(&args) == AppMode::Capture;
+    let state_dir = match quick_capture {
+        // The router already refused any other argument after `capture`.
+        true => {
             let tail = args.iter().skip_while(|arg| *arg != "capture").skip(1);
-            let state_dir = crate::cli::router::capture_state_dir(tail)
-                .ok()
-                .flatten()
-                .unwrap_or_else(default_state_dir);
-            run_capture(state_dir)
+            let chosen = crate::cli::router::capture_state_dir(tail).ok().flatten();
+            chosen.unwrap_or_else(default_state_dir)
         }
+        false => default_state_dir(),
+    };
+    // A device of another machine's board opens no store of its own, not even an empty one.
+    let joined = crate::cli::home::joined(&state_dir);
+    if let Some(credentials) = joined.map_err(|error| error.message().to_string())? {
+        return run_elsewhere(credentials, state_dir, quick_capture);
+    }
+    match quick_capture {
+        true => run_capture(state_dir),
+        false => run_board(),
     }
 }
 
@@ -140,13 +143,14 @@ fn run_capture(state_dir: PathBuf) -> Result<(), Box<dyn Error>> {
     run_board_loop(store, domain, model, true)
 }
 
-/// The board of another machine, or a quick capture onto it.
+/// The board of Home, or a quick capture onto it.
 fn run_elsewhere(
-    master: crate::cli::env::remote_board::client::Master,
+    credentials: crate::devices::HomeCredentials,
+    state_dir: PathBuf,
     quick_capture: bool,
 ) -> Result<(), Box<dyn Error>> {
     crate::scope::with_projects_elsewhere(true, || {
-        let mut board = backend::open_elsewhere(master)?;
+        let mut board = backend::open_elsewhere(credentials, state_dir)?;
         let mut model = bootstrap::model_elsewhere(&board, !quick_capture);
         if quick_capture {
             let snapshot = board.backend.snapshot(&board.domain);

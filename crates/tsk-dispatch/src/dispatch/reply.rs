@@ -29,7 +29,7 @@ pub struct ReplyJob {
 }
 
 impl ReplyJob {
-    /// The linked machine the agent runs on, `None` for this one.
+    /// The joined machine the agent runs on, `None` for this one.
     pub fn env(&self) -> Option<&EnvId> {
         self.task.dispatch.as_ref()?.env.as_ref()
     }

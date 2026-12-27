@@ -30,7 +30,7 @@ use tsk_tui::ui::render::QueueHitTarget;
 use tsk_tui::worker_hub::{WorkerEvent, WorkerHub};
 
 const WIDTHS: [u16; 3] = [40, 80, 120];
-const NO_ENVIRONMENTS: &str = "no environments linked; tsk env link adds one";
+const NO_ENVIRONMENTS: &str = "no other machine has joined this board";
 const ACTIVE: &str = "clean up the active dispatch before changing where this task runs";
 
 fn project(path: &str) -> TaskScope {
@@ -94,7 +94,7 @@ fn record(env: Option<EnvId>) -> Dispatch {
 #[test]
 fn e_sends_the_selected_task_to_a_machine_and_ctrl_u_takes_it_back() {
     let (mut board, [here, _, far]) = linked();
-    board.hub(Some(&["vps-1"]));
+    board.present(Some(&["vps-1"]));
     board.select(here);
     board.keys("e");
     assert_eq!(board.model.list_picker_kind(), Some(ListPickerKind::Env));
@@ -278,7 +278,7 @@ fn a_dispatched_task_stays_where_its_agent_is() {
 #[test]
 fn the_page_footer_says_where_the_task_runs_and_changes_it() {
     let (mut board, [here, there, far]) = linked();
-    board.hub(Some(&["vps-1"]));
+    board.present(Some(&["vps-1"]));
     for (id, said) in [
         (here, "runs on local ·"),
         (there, "runs on vps ·"),
@@ -427,7 +427,7 @@ fn quick_add_keeps_a_line_that_names_no_machine() {
     quick_add(&mut board, line);
     for intent in [BoardIntent::QuickAddSave, BoardIntent::ExpandQuickAdd] {
         act(&mut board, intent);
-        let refusal = "no environment nas is linked; tsk env list shows them";
+        let refusal = "the board knows no environment nas";
         assert_eq!(board.model.message(), Some(refusal));
         assert_eq!(board.model.quick_add_title_value(), line);
         assert_eq!(board.model.input_mode(), BoardInputMode::QuickAdd);
@@ -513,7 +513,7 @@ fn a_base_is_looked_up_on_the_machine_the_line_names() {
     let mut state = DomainState::new();
     let vps = env("vps-1");
     state.register_environment(&vps, "vps").expect("env");
-    let checkout = state.register_checkout(&path, &vps, "/srv/app");
+    let checkout = state.add_checkout(&path, Some(&vps), "/srv/app");
     checkout.expect("checkout");
     let mut board = Board::new(state);
     let hub = WorkerHub::new();

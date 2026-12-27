@@ -143,6 +143,7 @@ fn the_system_host_lands_review_launches_and_wakes_the_hub() {
         .agent_profiles()
         .expect("profiles");
     let request = ReviewLaunchRequest {
+        project: None,
         number: task.number.expect("number"),
         task,
         profiles,
@@ -240,6 +241,7 @@ fn the_system_host_refuses_symlink_aliased_archived_projects_off_loop() {
     let mut archived_projects = std::collections::BTreeSet::new();
     archived_projects.insert(real_project.to_string_lossy().into_owned());
     let request = ReviewLaunchRequest {
+        project: None,
         number: task.number.expect("number"),
         task,
         profiles,

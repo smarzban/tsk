@@ -88,6 +88,29 @@ impl BoardModel {
     }
 
     /// Resolved invocation repository used for scope-changing task edits.
+    /// The directory this board was opened in was the project `from` and is `to` now: follow it
+    /// wherever the session stands on it.
+    pub fn project_became(&mut self, from: &str, to: &str) {
+        let moved = |path: &mut PathBuf| {
+            if path.as_os_str() == from {
+                *path = PathBuf::from(to);
+            }
+        };
+        self.this_repo.iter_mut().for_each(moved);
+        self.selected_project.iter_mut().for_each(moved);
+        if let BoardLocation::Project(path) = &mut self.board_location {
+            moved(path);
+        }
+        if let Some(TaskScope::Project { path }) = &mut self.session_default_scope {
+            if path == from {
+                *path = to.to_string();
+            }
+        }
+        if let Some(right) = self.right_seat.as_deref_mut() {
+            right.project_became(from, to);
+        }
+    }
+
     pub fn this_repo(&self) -> Option<&Path> {
         self.this_repo.as_deref()
     }
@@ -230,6 +253,7 @@ impl BoardModel {
         right.agent_names = self.agent_names.clone();
         right.set_layout_defaults(self.layout_defaults);
         right.messages_hidden = self.messages_hidden;
+        right.viewed = self.viewed.clone();
         right.board_location = BoardLocation::Project(path.clone());
         right.selected_project = Some(path);
         right.preview_seat = true;
@@ -599,12 +623,13 @@ impl BoardModel {
         self.reanchor_selection(previous, &previous_visible);
     }
 
-    /// Follow what the preview seat found out on its own: a `z` pressed there, and whether the
-    /// store could be read. The outer board and the next seat then say the same, and one read
+    /// Follow what the preview seat found out on its own: a `z` pressed there, a machine chosen
+    /// there, and whether the store could be read. The outer board and the next seat then say the same, and one read
     /// that succeeds clears every copy. The outer board's own changes already reached the seat.
     pub fn adopt_seat_messages(&mut self) {
         if let Some(right) = self.right_seat.as_deref() {
             self.messages_hidden = right.messages_hidden;
+            self.viewed.clone_from(&right.viewed);
             self.chrome
                 .store_trouble
                 .clone_from(&right.chrome.store_trouble);

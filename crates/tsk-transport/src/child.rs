@@ -1,4 +1,4 @@
-//! A connection to a child process, over its stdin and stdout.
+//! The streams of a child process, for a connection over its stdin and stdout.
 
 use std::io::Read;
 use std::process::{Child, Command, Stdio};
@@ -6,70 +6,13 @@ use std::sync::mpsc::{sync_channel, Receiver};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use tsk_domain::domain::EnvId;
-
-use crate::connection::{connect_unless, ConnectError, Connection, Handler, Streams};
-use crate::message::Hello;
+use crate::connection::Streams;
 
 /// How long a child has to end by itself once its stdin closed.
 const EXIT_GRACE: Duration = Duration::from_millis(500);
 
 /// How much of the end of a child's stderr is kept to explain a failure.
 const STDERR_KEPT: usize = 4 * 1024;
-
-/// Why no connection to a child was made, and what it printed to stderr: for `ssh`, its own
-/// reason (`Permission denied`) or the remote shell's (`tsk: command not found`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ConnectFailure {
-    pub error: ConnectError,
-    pub stderr: String,
-}
-
-impl std::fmt::Display for ConnectFailure {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}", self.error)?;
-        let said = self.stderr.lines().map(str::trim);
-        if let Some(last) = said.rev().find(|line| !line.is_empty()) {
-            write!(f, ": {last}")?;
-        }
-        Ok(())
-    }
-}
-
-impl std::error::Error for ConnectFailure {}
-
-/// Start `command` and connect to it. Closing the connection closes the child's stdin, and
-/// stops the child when it does not end by itself.
-pub fn connect_command(
-    command: &mut Command,
-    hello: &Hello,
-    expected: Option<&EnvId>,
-    handler: impl Handler,
-    timeout: Duration,
-) -> Result<Connection, ConnectFailure> {
-    connect_command_unless(command, hello, expected, handler, timeout, &|| false)
-}
-
-/// [`connect_command`], stopping the child early once `given_up` says that nobody waits for it
-/// any more.
-pub fn connect_command_unless(
-    command: &mut Command,
-    hello: &Hello,
-    expected: Option<&EnvId>,
-    handler: impl Handler,
-    timeout: Duration,
-    given_up: &dyn Fn() -> bool,
-) -> Result<Connection, ConnectFailure> {
-    let (streams, said) = open_command(command).map_err(|reason| ConnectFailure {
-        error: ConnectError::Closed(reason),
-        stderr: String::new(),
-    })?;
-    let open = connect_unless(streams, hello, expected, handler, timeout, given_up);
-    open.map_err(|error| ConnectFailure {
-        error,
-        stderr: said.after_the_end(),
-    })
-}
 
 /// What a child prints to stderr.
 pub struct Said(Receiver<String>);
@@ -136,9 +79,12 @@ fn end(mut child: Child) {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use crate::connection::RefuseAll;
+    use tsk_domain::domain::EnvId;
 
-    /// Ends the child when the test fails before `connect_command` did.
+    use crate::connection::{connect, ConnectError, RefuseAll};
+    use crate::message::Hello;
+
+    /// Ends the child when the test fails before `connect` did.
     struct Leftover(String);
 
     impl Leftover {
@@ -165,13 +111,13 @@ mod tests {
         command.args(["-c", "echo $$ >&2; echo $$; exec sleep 600"]);
         let hello = Hello::new(EnvId::parse("board-11111111").expect("id"), &[]);
         let wait = Duration::from_secs(20);
-        let refused =
-            connect_command(&mut command, &hello, None, RefuseAll, wait).expect_err("no hello");
-        let ConnectError::NotTsk(said) = &refused.error else {
+        let (streams, printed) = open_command(&mut command).expect("open");
+        let refused = connect(streams, &hello, None, RefuseAll, wait).expect_err("no hello");
+        let ConnectError::NotTsk(said) = &refused else {
             panic!("{refused:?}");
         };
         let child = Leftover(said.clone());
-        assert_eq!(refused.stderr.trim(), child.0);
+        assert_eq!(printed.after_the_end().trim(), child.0);
         assert!(child.0.parse::<u32>().is_ok(), "{said}");
         assert!(
             !child.signal("-0"),

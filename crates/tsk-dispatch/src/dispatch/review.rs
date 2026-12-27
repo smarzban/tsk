@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::agents::{AgentProfile, AgentProfiles, RenderContext};
-use crate::domain::{AgentHost, BlockOn, Dispatch, HumanStatus, Task, TaskScope};
+use crate::domain::{AgentHost, BlockOn, Dispatch, DomainState, HumanStatus, Task, TaskScope};
 
 use super::{
     launcher::{powershell_launch_line, sh_launch_line},
@@ -144,10 +144,43 @@ pub struct ReviewLaunchRequest {
     pub number: u64,
     pub task: Task,
     pub profiles: AgentProfiles,
+    /// Where the task's project is on this machine: its settings go by that.
+    pub project: Option<PathBuf>,
     pub project_archived: bool,
     pub archived_projects: BTreeSet<String>,
     pub host_kind: HostKind,
     pub reviewer: String,
+}
+
+impl ReviewLaunchRequest {
+    /// The launch that `eligible` says `task` of `board` may have.
+    pub fn new(
+        board: &DomainState,
+        task: &Task,
+        eligible: &EligibleReview,
+        profiles: AgentProfiles,
+        host_kind: HostKind,
+    ) -> Self {
+        let archived_projects = board.archived_projects();
+        Self {
+            number: eligible.number,
+            task: task.clone(),
+            profiles,
+            project: board.checkout_for(&task.scope, None).map(PathBuf::from),
+            project_archived: is_archived(&archived_projects, task),
+            archived_projects,
+            host_kind,
+            reviewer: eligible.reviewer.clone(),
+        }
+    }
+}
+
+/// Whether the project of `task` is one of `archived`, by its stored spelling alone.
+pub fn is_archived(archived: &BTreeSet<String>, task: &Task) -> bool {
+    match &task.scope {
+        TaskScope::Global => false,
+        TaskScope::Project { path } => archived.contains(path),
+    }
 }
 
 /// Check whether `request`'s project is archived, including canonical/symlink path equivalence.
@@ -374,11 +407,8 @@ pub fn check_review_launch(
 
 /// Who the reviewer should hand the round back to (`tsk edit <n> --on <on>`).
 /// Calls `profiles.project` (which may canonicalize paths), so only run off the event loop.
-fn review_hand_back_on(task: &Task, profiles: &AgentProfiles, reviewer: &str) -> String {
-    let project_settings = match &task.scope {
-        TaskScope::Project { path } => profiles.project(Path::new(path)),
-        TaskScope::Global => None,
-    };
+fn review_hand_back_on(project: Option<&Path>, profiles: &AgentProfiles, reviewer: &str) -> String {
+    let project_settings = project.and_then(|project| profiles.project(project));
     // Prevent an infinite self-handback loop when the project's review_on names this reviewer.
     match project_settings {
         Some(settings) if settings.review_on.as_deref() == Some(reviewer) => {
@@ -390,9 +420,11 @@ fn review_hand_back_on(task: &Task, profiles: &AgentProfiles, reviewer: &str) ->
 }
 
 /// Launch the waiting-on agent profile as an independent reviewer without mutating `tsk.json`.
+/// `project` is the directory of the task's project on this machine.
 pub fn launch_reviewer_with_host(
     task: &Task,
     profiles: &AgentProfiles,
+    project: Option<&Path>,
     project_archived: bool,
     host_kind: HostKind,
     host: &mut impl DispatchHost,
@@ -410,7 +442,7 @@ pub fn launch_reviewer_with_host(
     let base = review_base(&eligible.record);
     let steps = rendered_steps(task);
     let artifacts = rendered_artifacts(task);
-    let hand_back_on = review_hand_back_on(task, profiles, &eligible.reviewer);
+    let hand_back_on = review_hand_back_on(project, profiles, &eligible.reviewer);
     let template = review_prompt_template(base.is_some());
     let mut rendered = eligible.profile.render_with_prompt(
         &template,

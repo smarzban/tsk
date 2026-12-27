@@ -1,4 +1,4 @@
-//! What a board says about the other machines it is linked to. Every surface takes its words from
+//! What a board says about the other machines that joined it. Every surface takes its words from
 //! [`EnvPaint`], and a board of one machine gets none from it.
 
 use std::collections::BTreeSet;
@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use uuid::Uuid;
 
-use crate::domain::{EnvId, TargetEnv};
+use crate::domain::{EnvId, Present, TargetEnv};
 use crate::placement::{Placement, LOCAL};
 use crate::scope::parse_remote_project_key;
 use crate::ui::display_width;
@@ -14,16 +14,24 @@ use crate::ui::display_width;
 /// How the environments of a board are doing, as far as this session knows. Never in a store.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct EnvLinks {
-    /// What the running hub or bridge is connected to. `None` while none runs: nothing is known
-    /// then, and nothing reads as offline for it.
-    hub: Option<BTreeSet<EnvId>>,
+    /// The machines that are connected to the board's own. `None` while nobody can say: nothing
+    /// reads as offline for it then.
+    present: Option<Present>,
     /// Machines something was asked of in vain, until one of them answers again.
     unreachable: BTreeSet<EnvId>,
+    /// What people call the board's own machine where the board is shown on another one.
+    home: Option<String>,
 }
 
 impl EnvLinks {
+    /// The board's own machine: `local`, or its name where that would be this one's.
+    pub fn own(&self) -> &str {
+        self.home.as_deref().unwrap_or(LOCAL)
+    }
+
     pub fn offline(&self, env: &EnvId) -> bool {
-        self.unreachable.contains(env) || self.hub.as_ref().is_some_and(|hub| !hub.contains(env))
+        let away = self.present.as_ref().is_some_and(|there| there.lacks(env));
+        away || self.unreachable.contains(env)
     }
 }
 
@@ -40,19 +48,24 @@ impl SharedEnvLinks {
         self.lock().clone()
     }
 
-    /// Take what the hub says, and whether that is news.
-    pub(crate) fn set_hub(&self, hub: Option<BTreeSet<EnvId>>) -> bool {
+    pub(crate) fn set_home(&self, name: &str) {
+        self.lock().home = Some(name.to_string());
+    }
+
+    /// Take which machines are there, and whether that is news.
+    pub(crate) fn set_present(&self, present: Option<Present>) -> bool {
         let mut links = self.lock();
-        if links.hub == hub {
+        if links.present == present {
             return false;
         }
-        // A machine the hub got back to answers again. One it was connected to all along may
-        // still have failed at something.
-        let before = links.hub.take().unwrap_or_default();
-        for env in hub.iter().flatten().filter(|env| !before.contains(env)) {
+        // A machine that came back answers again. One that was there all along may still have
+        // failed at something.
+        let before = links.present.take().unwrap_or_default().machines;
+        let came = present.iter().flat_map(|there| &there.machines);
+        for env in came.filter(|env| !before.contains(env)) {
             links.unreachable.remove(env);
         }
-        links.hub = hub;
+        links.present = present;
         true
     }
 
@@ -73,8 +86,6 @@ pub struct EnvPaint<'a> {
     /// `None` on a board built without a store.
     pub placement: Option<&'a Placement>,
     pub links: EnvLinks,
-    /// Task rows name their machine: the filter does not already say it.
-    pub row_labels: bool,
     /// Where the project under an open picker's cursor is, for the idle status row, and the
     /// longest such text of its list.
     pub picked: Option<(String, String)>,
@@ -100,15 +111,10 @@ impl EnvPaint<'_> {
         }
     }
 
-    /// [`Self::label`] for `Some`, and `local` for the board's own machine.
-    pub fn label_or_local(&self, env: Option<&EnvId>) -> String {
-        env.map_or_else(|| LOCAL.to_string(), |env| self.label(env))
-    }
-
-    /// Where a task runs: `local`, `vps offline`, or `gpu or vps` while nothing says which.
+    /// Where a task runs: `local` on the board's own machine, `vps offline`, or `gpu or vps` while nothing says which.
     pub fn target(&self, target: &TargetEnv) -> String {
         match target {
-            TargetEnv::Local => LOCAL.to_string(),
+            TargetEnv::Local => self.links.own().to_string(),
             TargetEnv::Remote(env) => self.label(env),
             TargetEnv::Ambiguous(on) => {
                 let mut on: Vec<String> = on.iter().map(|env| self.label(env)).collect();
@@ -119,13 +125,10 @@ impl EnvPaint<'_> {
     }
 
     /// `label` with where the task `id` is at its end, for one that is not on the board's own
-    /// machine.
+    /// machine. Also where the board is looked at for one machine: its projects have tasks on
+    /// others.
     pub(crate) fn on_row(&self, id: Uuid, label: String) -> String {
-        let Some(target) = self
-            .placed()
-            .filter(|_| self.row_labels)
-            .and_then(|on| on.task_target(id))
-        else {
+        let Some(target) = self.placed().and_then(|on| on.task_target(id)) else {
             return label;
         };
         // A bare `· vps` never reads as a last word of the title.
@@ -133,11 +136,12 @@ impl EnvPaint<'_> {
         format!("{label}{separator}{}", self.target(target))
     }
 
-    /// `2/3 connected`, while a hub runs for a board with links.
+    /// `2/3 connected`, on a board that knows other machines, while anybody can say.
     fn connected(&self) -> Option<String> {
         let linked = self.placed()?.linked();
-        let hub = self.links.hub.as_ref()?;
-        let up = linked.iter().filter(|env| hub.contains(env)).count();
+        let present = self.links.present.as_ref()?;
+        let present = present.complete.then_some(&present.machines)?;
+        let up = linked.iter().filter(|env| present.contains(env)).count();
         (!linked.is_empty()).then(|| format!("{up}/{} connected", linked.len()))
     }
 
@@ -164,9 +168,9 @@ impl EnvPaint<'_> {
     fn on(&self, path: &str) -> Option<Vec<String>> {
         let placement = self.placed()?;
         let Some(places) = placement.places(path) else {
-            return Some(vec![LOCAL.to_string()]);
+            return Some(vec![self.links.own().to_string()]);
         };
-        let local = places.local.iter().map(|_| LOCAL.to_string());
+        let local = places.local.iter().map(|_| self.links.own().to_string());
         let mut envs: Vec<&EnvId> = places.on.keys().collect();
         envs.sort_by_key(|env| placement.name(env).to_lowercase());
         Some(
@@ -202,7 +206,8 @@ impl EnvPaint<'_> {
                 None => path.to_string(),
             };
         };
-        let local = places.local.iter().map(|path| format!("{LOCAL}: {path}"));
+        let own = self.links.own();
+        let local = places.local.iter().map(|path| format!("{own}: {path}"));
         let mut on: Vec<_> = places.on.iter().collect();
         on.sort_by_key(|(env, _)| self.label(env).to_lowercase());
         let on = on
@@ -213,16 +218,17 @@ impl EnvPaint<'_> {
 
     /// Whether `query`, in lowercase, names a machine the project at `path` is on.
     pub(crate) fn project_matches(&self, path: &str, query: &str) -> bool {
+        let own = self.links.own().to_lowercase();
         self.placed()
             .is_some_and(|placement| match placement.places(path) {
                 Some(places) => {
-                    (places.local.is_some() && LOCAL.contains(query))
+                    (places.local.is_some() && own.contains(query))
                         || places
                             .on
                             .keys()
                             .any(|env| placement.name(env).to_lowercase().contains(query))
                 }
-                None => LOCAL.contains(query),
+                None => own.contains(query),
             })
     }
 }
@@ -240,7 +246,6 @@ mod tests {
         EnvPaint {
             placement: Some(placement),
             links,
-            row_labels: true,
             picked: None,
         }
     }
@@ -250,24 +255,32 @@ mod tests {
         let (vps, gpu) = (env("vps-1"), env("gpu-2"));
         let shared = SharedEnvLinks::default();
         let offline = || [&vps, &gpu].map(|env| shared.now().offline(env));
-        assert_eq!(offline(), [false, false], "no hub, nothing failed");
-        assert!(shared.set_hub(Some([vps.clone()].into())));
-        assert!(!shared.set_hub(Some([vps.clone()].into())), "no news");
+        assert_eq!(offline(), [false, false], "nobody can say, nothing failed");
+        // Whoever answers for its own link only says nothing of the others.
+        let own = Present {
+            complete: false,
+            ..Present::only([vps.clone()])
+        };
+        assert!(shared.set_present(Some(own)));
+        assert_eq!(offline(), [false, false], "nobody said that gpu is away");
+        let only_vps = || Some(Present::only([vps.clone()]));
+        assert!(shared.set_present(only_vps()));
+        assert!(!shared.set_present(only_vps()), "no news");
         assert_eq!(offline(), [false, true]);
 
-        // It failed under a hub that is connected to it, until it answers.
+        // It failed while it was there, until it answers.
         assert!(shared.reached(&vps, false));
         assert_eq!(offline(), [true, true]);
-        shared.set_hub(Some([vps.clone(), gpu.clone()].into()));
-        assert_eq!(offline(), [true, false], "the hub never lost it");
+        shared.set_present(Some(Present::only([vps.clone(), gpu.clone()])));
+        assert_eq!(offline(), [true, false], "it was there all along");
         assert!(shared.reached(&vps, true));
         assert_eq!(offline(), [false, false]);
 
-        // The hub coming back to it is an answer too, and the hub ending is none.
+        // Coming back is an answer too, and nobody being able to say is none.
         shared.reached(&vps, false);
-        shared.set_hub(None);
+        shared.set_present(None);
         assert_eq!(offline(), [true, false]);
-        shared.set_hub(Some([vps.clone()].into()));
+        shared.set_present(only_vps());
         assert_eq!(offline(), [false, true]);
     }
 
@@ -278,11 +291,11 @@ mod tests {
         state.register_environment(&vps, "vps").expect("env");
         state.register_environment(&gpu, "gpu").expect("env");
         for (id, path) in [(&vps, "/srv/app"), (&gpu, "/mnt/app")] {
-            state.register_checkout("/w/app", id, path).expect("path");
+            state.add_checkout("/w/app", Some(id), path).expect("path");
         }
-        let (key, _) = state
-            .register_remote_project(&gpu, "/srv/train", "")
-            .expect("project");
+        let key = state.add_neutral_project("Train").expect("project");
+        let added = state.add_checkout(&key, Some(&gpu), "/srv/train");
+        added.expect("checkout");
         let placement = Placement::of(&state);
         let shared = SharedEnvLinks::default();
         shared.reached(&gpu, false);
@@ -302,6 +315,16 @@ mod tests {
         assert_eq!(paint.project_path("/w/other"), "/w/other");
         assert!(paint.project_matches("/w/app", "vp") && !paint.project_matches(&key, "vp"));
 
+        // Shown on another machine, where "local" would be that one.
+        shared.set_home("Box");
+        let paint = self::paint(&placement, shared.now());
+        assert_eq!(
+            paint.project_cell("/w/app", 40).as_deref(),
+            Some("Box · gpu offline · vps")
+        );
+        assert!(paint.project_path("/w/app").starts_with("Box: /w/app"));
+        assert!(paint.project_matches("/w/app", "bo") && !paint.project_matches("/w/app", "loc"));
+
         let one = Placement::default();
         let bare = EnvPaint {
             placement: Some(&one),
@@ -314,7 +337,7 @@ mod tests {
     }
 
     #[test]
-    fn the_count_shows_only_while_a_hub_runs() {
+    fn the_count_shows_only_while_somebody_can_say() {
         let vps = env("vps-1");
         let mut state = DomainState::new();
         state.register_environment(&vps, "vps").expect("env");
@@ -325,14 +348,21 @@ mod tests {
         let shared = SharedEnvLinks::default();
         assert_eq!(paint(&placement, shared.now()).connected(), None);
         // One that is no longer linked counts for nothing.
-        shared.set_hub(Some([vps, env("old-3")].into()));
+        let here = Present::only([vps, env("old-3")]);
+        shared.set_present(Some(Present {
+            complete: false,
+            ..here.clone()
+        }));
+        let some = paint(&placement, shared.now()).links_status();
+        assert_eq!(some, None, "there may be more");
+        shared.set_present(Some(here));
         let said = paint(&placement, shared.now());
         assert_eq!(said.connected().as_deref(), Some("1/2 connected"));
         let status = said.links_status();
         assert_eq!(status.as_deref(), Some("1/2 connected · gpu offline"));
 
-        // Without a hub only what failed is known.
-        shared.set_hub(None);
+        // While nobody can say, only what failed is known.
+        shared.set_present(None);
         assert_eq!(paint(&placement, shared.now()).links_status(), None);
         shared.reached(&env("gpu-2"), false);
         let status = paint(&placement, shared.now()).links_status();

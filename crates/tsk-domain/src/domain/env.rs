@@ -1,6 +1,8 @@
 //! Environments: the machines a board's tasks can run on, their stable ids, and the paths a
 //! project has on each.
 
+use std::collections::BTreeSet;
+
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -51,6 +53,29 @@ impl TryFrom<String> for EnvId {
 impl From<EnvId> for String {
     fn from(id: EnvId) -> Self {
         id.0
+    }
+}
+
+/// The machines that are connected to the board's own, as far as whoever is asked can say.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Present {
+    pub machines: BTreeSet<EnvId>,
+    /// Nobody else is connected. Without it one that is not named may still be there.
+    pub complete: bool,
+}
+
+impl Present {
+    /// These machines and no others.
+    pub fn only(machines: impl IntoIterator<Item = EnvId>) -> Self {
+        Self {
+            machines: machines.into_iter().collect(),
+            complete: true,
+        }
+    }
+
+    /// Whether `env` is known not to be there.
+    pub fn lacks(&self, env: &EnvId) -> bool {
+        self.complete && !self.machines.contains(env)
     }
 }
 

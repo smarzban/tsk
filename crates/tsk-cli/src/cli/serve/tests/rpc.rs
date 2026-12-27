@@ -30,10 +30,10 @@ const SECRETS: [&str; 7] = [
 const HOME_PATHS: [&str; 2] = ["/HOME-WORKTREE", "/HOME-CHECKOUT"];
 
 /// A device that hears what it is told.
-struct Client {
+pub(super) struct Client {
     link: Connection,
     told: Receiver<(String, Value)>,
-    device: Device,
+    pub(super) device: Device,
 }
 
 struct Listening(Mutex<std::sync::mpsc::Sender<(String, Value)>>);
@@ -49,7 +49,7 @@ impl Handler for Listening {
 }
 
 impl Client {
-    fn ask(&self, method: &str, params: Value) -> Result<Value, String> {
+    pub(super) fn ask(&self, method: &str, params: Value) -> Result<Value, String> {
         match self.link.call(method, params, WAIT) {
             Ok(answer) => Ok(answer),
             Err(CallError::Refused(error)) => Err(error.code),
@@ -57,13 +57,27 @@ impl Client {
         }
     }
 
-    fn read(&self, method: &str) -> Value {
+    pub(super) fn read(&self, method: &str) -> Value {
         let answer = self.ask(method, Value::Null);
         answer.unwrap_or_else(|code| panic!("{method}: {code}"))
     }
 
     fn change(&self, change: Value) -> Result<Value, String> {
         self.ask("change", json!({ "changes": [change] }))
+    }
+
+    /// Take back what the board shows as the last thing.
+    fn undo(&self) -> Result<Value, String> {
+        let board = self.read("board");
+        let last = board["undo"].as_array().and_then(|undo| undo.last());
+        let entry = last.map_or("none", |last| last["entry"].as_str().expect("a name"));
+        self.change(json!({"undo": {"entry": entry}}))
+    }
+
+    /// Who is there, as this device is told.
+    fn present(&self) -> Vec<Value> {
+        let present = self.read("presence")["here"].clone();
+        present.as_array().expect("a list").clone()
     }
 
     fn numbers(&self) -> BTreeSet<u64> {
@@ -77,7 +91,7 @@ impl Client {
 }
 
 /// A Home with a device of each role on its board.
-struct World {
+pub(super) struct World {
     home: Dir,
     board: Arc<Board>,
     /// What the devices keep.
@@ -85,7 +99,7 @@ struct World {
 }
 
 impl World {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let home = Dir::new();
         let board = Board::open(&home.0, quiet()).expect("board");
         Self {
@@ -99,11 +113,11 @@ impl World {
         TaskStore::new(&self.home.0)
     }
 
-    fn state(&self) -> DomainState {
+    pub(super) fn state(&self) -> DomainState {
         self.store().load().expect("load")
     }
 
-    fn task(&self, number: u64) -> Task {
+    pub(super) fn task(&self, number: u64) -> Task {
         let state = self.state();
         state.task_by_number(number).expect("task").clone()
     }
@@ -118,13 +132,13 @@ impl World {
     }
 
     /// Change the board as someone at Home does.
-    fn at_home<T>(&self, change: impl FnOnce(&mut DomainState) -> T) -> T {
+    pub(super) fn at_home<T>(&self, change: impl FnOnce(&mut DomainState) -> T) -> T {
         self.store()
             .locked_transition(|state| Ok(change(state)))
             .expect("save")
     }
 
-    fn client(&mut self, name: &str, role: Role) -> Client {
+    pub(super) fn client(&mut self, name: &str, role: Role) -> Client {
         let kept = Dir::new();
         let code = self.home.pair(name, role);
         joins(&kept, &self.board, URL, false, &code.shown()).expect("joined");
@@ -210,18 +224,18 @@ fn replace(file: &Path, content: &[u8]) {
     eventually("replaced", || fs::rename(&beside, file).is_ok());
 }
 
-fn project(path: &str) -> TaskScope {
+pub(super) fn project(path: &str) -> TaskScope {
     TaskScope::Project { path: path.into() }
 }
 
-fn add(state: &mut DomainState, title: &str, scope: TaskScope) -> Uuid {
+pub(super) fn add(state: &mut DomainState, title: &str, scope: TaskScope) -> Uuid {
     let id = state.create(title, None, scope, ProvenanceOrigin::Manual, None);
     let id = id.expect("create");
     state.assign_numbers_for_persistence();
     id
 }
 
-fn dispatched(on: Option<EnvId>) -> Dispatch {
+pub(super) fn dispatched(on: Option<EnvId>) -> Dispatch {
     Dispatch {
         argv: vec!["SECRET-ARGV".into(), "SECRET-PROMPT".into()],
         worktree: "/HOME-WORKTREE".into(),
@@ -258,7 +272,7 @@ const T4: u64 = 4;
 const T5: u64 = 5;
 
 impl Four {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let mut world = World::new();
         fs::write(
             world.home.0.join("config.toml"),
@@ -310,6 +324,12 @@ impl Four {
 
     fn client(&self, role: Role) -> &Client {
         &self.clients[&role]
+    }
+
+    fn last_undo(&self) -> Value {
+        let board = self.client(Role::Owner).read("board");
+        let undo = board["undo"].as_array().expect("undo").last().cloned();
+        undo.expect("one")["entry"].clone()
     }
 
     fn step(&self) -> Uuid {
@@ -467,7 +487,7 @@ fn matrix(four: &Four) -> Vec<(Value, [&'static str; 4])> {
             OWNER_ONLY,
         ),
         (json!({"hide-assignee": {"name": "sam"}}), OWNER_ONLY),
-        (json!({"undo": {}}), OWNER_ONLY),
+        (json!({"undo": {"entry": four.last_undo()}}), OWNER_ONLY),
     ]
 }
 
@@ -582,7 +602,11 @@ fn each_role_reads_and_none_reaches_what_is_not_served() {
             ),
             ("change", json!({"changes": [{"dispatch": {"task": T1}}]})),
             ("change", json!({"changes": [{"pair": {"name": "x"}}]})),
-            ("change", json!({"changes": [{"undo": {}}, {"undo": {}}]})),
+            ("change", json!({"changes": [{"undo": {}}]})),
+            (
+                "change",
+                json!({"changes": [{"undo": {"entry": "a"}}, {"undo": {"entry": "a"}}]}),
+            ),
         ] {
             let refused = client.ask(method, params.clone());
             assert_eq!(
@@ -886,7 +910,7 @@ fn a_task_is_the_workers_by_what_home_wrote_down() {
     // Only that machine has the project.
     let project_only = with(&|state| {
         state
-            .register_checkout("/w/other", &machine, "/src/other")
+            .add_checkout("/w/other", Some(&machine), "/src/other")
             .expect("checkout");
     });
     assert_eq!(project_only, BTreeSet::from([T1, T2]));
@@ -1025,7 +1049,7 @@ fn a_dispatch_and_an_undo_show_these_fields_only() {
     let board = four.client(Role::Owner).read("board");
     let undo = board["undo"].as_array().expect("undo").last().cloned();
     let undo = undo.expect("one");
-    assert_eq!(fields(&undo), ["tasks", "what"]);
+    assert_eq!(fields(&undo), ["entry", "tasks", "what"]);
     assert_eq!(undo["what"], json!(["steps"]));
     // A device knows a path on its own machine.
     let machine = four.client(Role::Editor).device.machine();
@@ -1584,13 +1608,13 @@ fn changes_are_made_together_or_not_at_all() {
         ("new", Some("dev"))
     );
     // One thing for the owner to take back.
-    owner.change(json!({"undo": {}})).expect("undone");
+    owner.undo().expect("undone");
     assert_eq!(four.world.task(T1).base, None);
     assert_eq!(four.world.task(T2).status, HumanStatus::Open);
     let board = owner.read("board");
     let left = board["undo"].as_array().map_or(0, Vec::len);
     for _ in 0..left {
-        let _ = owner.change(json!({"undo": {}}));
+        let _ = owner.undo();
     }
 
     // Made on a task as it was.
@@ -1793,7 +1817,7 @@ fn one_edit_of_several_fields_is_undone_as_one() {
     assert_eq!(edited.base.as_deref(), Some("dev"));
     assert!(edited.assignee.is_some());
     assert_eq!(entries(), before + 1);
-    owner.change(json!({"undo": {}})).expect("undone");
+    owner.undo().expect("undone");
     let back = four.world.task(T1);
     assert_eq!((back.base, back.assignee), (None, None));
     assert_eq!(entries(), before);
@@ -1932,8 +1956,27 @@ fn a_checkout_is_matched_to_its_project() {
     let key = checkout(new).expect("a new project");
     assert!(key.starts_with("tsk-proj://"), "{key}");
     assert_eq!(checkout(json!({"path": "/src/new"})), Ok(key.clone()));
-    let taken = json!({"path": "/src/other", "title": "New"});
-    assert_eq!(checkout(taken), Err("title-taken".into()));
+    // A name that is only a guess gets out of the way of the one that is there. A person's does not.
+    let title = |key: &str| {
+        let state = four.world.state();
+        state.project_title(key).map(str::to_string)
+    };
+    for (path, called) in [("/oss/new", "new-2"), ("/tmp/new", "new-3")] {
+        let key = checkout(json!({"path": path, "title": "new"})).expect("a project");
+        assert_eq!(title(&key).as_deref(), Some(called));
+    }
+    let before = four.world.document();
+    let asked = |path: &str, origin: Value, title: &str| {
+        checkout(json!({"path": path, "origin": origin, "title": title, "new": true}))
+    };
+    let taken = asked("/src/other", Value::Null, "New");
+    assert_eq!(taken, Err("title-taken".into()));
+    // Nor is it another project's, by where it is or by what it is a clone of.
+    for (path, origin) in [("/src/app", Value::Null), ("/src/more", json!(origin))] {
+        let taken = asked(path, origin, "Free");
+        assert_eq!(taken, Err("checkout-taken".into()), "{path}");
+    }
+    assert!(four.world.document() == before, "nothing is saved for it");
     // What a person says goes first, but not over another project.
     let said = |path: &str, key: &str| json!({"path": path, "project": key});
     assert_eq!(
@@ -1994,7 +2037,7 @@ fn a_device_is_a_machine_of_the_board_while_it_is_paired() {
     );
 }
 
-/// A name that a linked machine has keeps meaning that one.
+/// A name that another machine has keeps meaning that one.
 #[test]
 fn a_device_takes_no_machines_name() {
     let mut world = World::new();
@@ -2008,51 +2051,6 @@ fn a_device_takes_no_machines_name() {
     let state = world.state();
     assert_eq!(state.find_environment("laptop"), Ok(linked));
     assert_eq!(state.find_environment(short), Ok(machine));
-}
-
-/// `tsk env` is about the machines linked over ssh. It says the same with a device as without.
-#[test]
-fn tsk_env_takes_no_device_for_a_linked_machine() {
-    let mut world = World::new();
-    world.at_home(|state| add(state, "one", TaskScope::Global));
-    let run = |home: &Path, verb: &str| {
-        let home = home.to_string_lossy().into_owned();
-        let args = ["tsk", "env", verb, "--state-dir", &home].map(str::to_string);
-        let context = crate::cli::context::InvocationContext::of(OWNER);
-        let output = crate::cli::run_in(args.to_vec(), &mut io::empty(), false, None, &context);
-        (output.code, output.stdout, output.stderr)
-    };
-    let verbs = ["list", "sync"];
-    let before = verbs.map(|verb| run(&world.home.0, verb));
-    let laptop = world.client("laptop", Role::Editor);
-    let machine = laptop.device.machine();
-    assert!(world.state().environments().contains_key(&machine));
-    assert_eq!(verbs.map(|verb| run(&world.home.0, verb)), before);
-    // Beside one that is linked, which is there.
-    let linked = EnvId::parse("devbox-11111111").expect("id");
-    world.at_home(|state| state.register_environment(&linked, "devbox").expect("name"));
-    let board = crate::cli::env::Board::open(Some(world.home.0.clone())).expect("board");
-    let links: Vec<EnvId> = board.links().into_iter().map(|(id, _)| id).collect();
-    assert_eq!(links, [linked]);
-    // It is ended where it was paired.
-    let document = world.document();
-    for force in [false, true] {
-        let refused = crate::cli::env::link::unlink("laptop", force, Some(world.home.0.clone()));
-        match refused {
-            Err(crate::cli::env::EnvError::Refused { code, message }) => {
-                assert_eq!(code, "paired-device");
-                assert!(message.contains("tsk serve revoke"), "{message}");
-            }
-            other => panic!("{other:?}"),
-        }
-    }
-    assert!(
-        world.document() == document,
-        "it is a machine of the board yet"
-    );
-    for other in ["laptop-11111111", "device-1a2b3c4d", "device-"] {
-        assert!(EnvId::parse(other).map_or(true, |id| !Device::is_machine(&id)));
-    }
 }
 
 /// Wait until `client` is told of a change, and give back what it was told.
@@ -2232,7 +2230,7 @@ fn a_device_that_stopped_reading_holds_up_no_one() {
             assert_eq!(told(&first), answer["board"]);
         }
         assert!(asked.elapsed() < WAIT);
-        assert_eq!(first.read("presence").as_array().map(Vec::len), Some(2));
+        assert_eq!(first.present().len(), 2);
         assert!(
             sent.load(Ordering::SeqCst) <= full + 1,
             "it was full all along"
@@ -2250,8 +2248,7 @@ fn presence_is_who_is_connected_now() {
     let code = world.home.pair("laptop", Role::Editor);
     joins(&kept, &world.board, URL, false, &code.shown()).expect("joined");
     let names = |client: &Client| -> Vec<String> {
-        let present = client.read("presence");
-        let present = present.as_array().expect("a list").clone();
+        let present = client.present();
         let names = present.iter().map(|it| it["device"]["name"].as_str());
         names
             .map(|name| name.expect("a name").to_string())
@@ -2262,8 +2259,7 @@ fn presence_is_who_is_connected_now() {
     let laptop = world.connect(&kept, "0.16.0\u{1b}[31m");
     assert_eq!(names(&laptop), ["phone", "laptop"]);
     assert_eq!(names(&owner), ["phone", "laptop"]);
-    let present = owner.read("presence");
-    let entry = &present[1];
+    let entry = &owner.present()[1];
     assert_eq!(
         entry["tsk"], "0.16.031m",
         "without what a terminal would do"
@@ -2279,10 +2275,10 @@ fn presence_is_who_is_connected_now() {
     let again = world.connect(&kept, "0.17.0");
     again.read("ping");
     assert_eq!(names(&owner), ["phone", "laptop"]);
-    assert_eq!(owner.read("presence")[1]["tsk"], "0.17.0", "the latest");
+    assert_eq!(owner.present()[1]["tsk"], "0.17.0", "the latest");
     drop(again);
     eventually("one of its links ended", || {
-        owner.read("presence")[1]["tsk"] == "0.16.031m"
+        owner.present()[1]["tsk"] == "0.16.031m"
     });
     assert_eq!(names(&owner), ["phone", "laptop"]);
     drop(laptop);
@@ -2301,6 +2297,143 @@ fn presence_is_who_is_connected_now() {
     assert_eq!(names(&worker), ["box"]);
     let reader = world.client("tv", Role::ReadOnly);
     assert_eq!(names(&reader), ["phone", "box", "tv"]);
+    // Who is not named is not there, as far as those who are told of all of them can say.
+    let complete = [&owner, &worker, &reader].map(|it| it.read("presence")["complete"].clone());
+    assert_eq!(complete, [json!(true), json!(false), json!(true)]);
+}
+
+/// A server of one link knows of no other, and says so: another process may serve that.
+#[test]
+fn over_ssh_nobody_is_said_to_be_away() {
+    let mut world = World::new();
+    world.board = Board::open_alone(&world.home.0, quiet()).expect("board");
+    let owner = world.client("phone", Role::Owner);
+    let present = owner.read("presence");
+    assert_eq!(present["complete"], false);
+    assert_eq!(owner.present().len(), 1);
+}
+
+/// What is taken back is what the owner saw as the last thing, or nothing.
+#[test]
+fn an_undo_takes_back_what_was_seen_and_nothing_else() {
+    let four = Four::new();
+    let owner = four.client(Role::Owner);
+    let undo = |entry: &Value| owner.change(json!({"undo": {"entry": entry}}));
+    let bases = || [T1, T2, T3].map(|number| four.world.task(number).base);
+    let base = |number: u64| {
+        let edit = json!({"edit": {"task": number, "base": "dev"}});
+        owner.change(edit).expect("changed");
+        four.last_undo()
+    };
+    let dev = || Some("dev".to_string());
+    let first = base(T1);
+    let second = base(T2);
+    assert_ne!(first, second);
+
+    // Someone at Home did something after it was shown.
+    let t3 = four.world.task(T3).id;
+    let set = |state: &mut DomainState| state.set_base(t3, dev()).expect("base");
+    assert!(four.world.at_home(set));
+    assert_eq!(undo(&second), Err("undo-changed".into()));
+    assert_eq!(bases(), [dev(), dev(), dev()]);
+    owner.undo().expect("the one from Home");
+
+    // Sent again because its answer was lost.
+    undo(&second).expect("undone");
+    assert_eq!(undo(&second), Err("undo-changed".into()));
+    assert_eq!(bases(), [dev(), None, None]);
+}
+
+/// A title has no revision, so whoever sets one says which they saw.
+#[test]
+fn a_title_is_set_on_the_one_that_was_seen() {
+    let four = Four::new();
+    let owner = four.client(Role::Owner);
+    let title = |was: Value, to: &str| {
+        let set = json!({"project-title": {"project": "/w/app", "was": was, "title": to}});
+        let set = owner.change(set).map(drop);
+        let state = four.world.state();
+        (set, state.project_title("/w/app").map(str::to_string))
+    };
+    let is = |title: &str| Some(title.to_string());
+    let refused = || Err("title-changed".to_string());
+    assert_eq!(title(Value::Null, "One"), (Ok(()), is("One")));
+    assert_eq!(title(Value::Null, "Two"), (refused(), is("One")));
+    assert_eq!(title(json!("Other"), "Two"), (refused(), is("One")));
+    assert_eq!(title(json!("One"), "Two"), (Ok(()), is("Two")));
+    // It is there already, so nothing of anyone's is lost.
+    assert_eq!(title(json!("One"), " Two "), (Ok(()), is("Two")));
+
+    // One that is sent again says on which board too, for what was changed back since.
+    let version = || {
+        let watched = owner.ask("watch", Value::Null).expect("watched");
+        watched["version"].clone()
+    };
+    let set = |version: &Value, to: &str| {
+        let set = json!({
+            "project": "/w/app", "was": "Two", "title": to, "board_version": version,
+        });
+        let changes = json!({"changes": [{ "project-title": set }]});
+        four.world.directly(owner, changes).map(drop)
+    };
+    let now = || {
+        four.world
+            .state()
+            .project_title("/w/app")
+            .map(str::to_string)
+    };
+    let seen = version();
+    let home = four.world.home.0.clone();
+    // Not only when it is asked for: until it is saved.
+    four.world.meanwhile(Point::Change, move || {
+        let changed = TaskStore::new(&home).locked_transition(|state| {
+            for title in ["Three", "Two"] {
+                state.set_project_title("/w/app", title).expect("title");
+            }
+            Ok(())
+        });
+        changed.expect("save");
+    });
+    assert_eq!(set(&seen, "Four"), refused());
+    assert!(four.world.was_there());
+    assert_eq!(now(), is("Two"));
+    assert_eq!(set(&seen, "Two"), Ok(()), "it is there");
+    assert_eq!(set(&version(), "Four"), Ok(()));
+    assert_eq!(now(), is("Four"));
+}
+
+/// What a device says keeps the id it has there, and no id is there twice.
+#[test]
+fn a_reply_and_a_record_keep_the_ids_they_were_given() {
+    let four = Four::new();
+    let owner = four.client(Role::Owner);
+    let taken = || Err("id-taken".to_string());
+    let ids = [Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4()];
+    let status = |status: &str, record: Uuid| {
+        let set = json!({"task": T1, "status": status, "record": record});
+        owner.change(json!({ "status": set })).map(drop)
+    };
+    let reply = |id: Uuid| {
+        let reply = json!({"task": T1, "id": id, "text": "yes"});
+        owner.change(json!({ "reply": reply })).map(drop)
+    };
+    let open = || four.world.task(T1).block.expect("a record");
+    status("blocked", ids[0]).expect("blocked");
+    assert_eq!(open().id, Some(ids[0]));
+    status("blocked", ids[1]).expect("nothing new");
+    assert_eq!(open().id, Some(ids[0]), "it stays that one");
+    reply(ids[2]).expect("replied");
+    assert_eq!(reply(ids[2]), taken());
+    assert_eq!(open().replies.len(), 1);
+    assert_eq!(open().replies[0].id, Some(ids[2]));
+    assert_eq!(status("review", ids[0]), taken());
+    status("review", ids[1]).expect("a review");
+    assert_eq!(open().id, Some(ids[1]));
+    assert_eq!(reply(ids[2]), taken(), "of the record before");
+    // Without one Home gives it.
+    let plain = json!({"reply": {"task": T1, "text": "yes"}});
+    owner.change(plain).expect("replied");
+    assert!(open().replies[0].id.is_some());
 }
 
 /// Also for one who asks before Home has noted that it is there.
@@ -2316,14 +2449,14 @@ fn a_device_is_there_from_its_first_question() {
         let _ = answered.recv_timeout(Duration::from_millis(300));
     });
     let client = world.connect(&kept, "0.16.0");
-    let present = client.read("presence");
+    let present = client.present();
     let _ = send.send(());
     assert!(world.was_there());
-    assert_eq!(present[0]["device"]["name"], "box", "{present}");
+    assert_eq!(present[0]["device"]["name"], "box", "{present:?}");
     drop(client);
     for _ in 0..20 {
         let client = world.connect(&kept, "0.16.0");
-        assert_eq!(client.read("presence")[0]["device"]["name"], "box");
+        assert_eq!(client.present()[0]["device"]["name"], "box");
     }
     world.kept.push(kept);
 }

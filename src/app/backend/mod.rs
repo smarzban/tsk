@@ -3,12 +3,11 @@
 
 mod remote;
 
-use std::collections::BTreeSet;
 use std::path::Path;
 
 use crate::app::bootstrap::load_snapshot;
 use crate::context::InvocationSnapshot;
-use crate::domain::{DomainState, EnvId};
+use crate::domain::{DomainState, EnvId, Present};
 use crate::store::{StoreError, StoreSignature};
 use crate::ui::board::BoardModel;
 use crate::worker_hub::WorkerWaker;
@@ -53,9 +52,18 @@ pub trait BoardBackend {
     /// is what the save started, when the board's own machine decided on that.
     fn merge_save(&self, state: &mut DomainState) -> Result<Option<String>, StoreError>;
 
-    /// The environments the hub or bridge of the board is connected to, without asking anyone.
-    /// `None` while none runs, or nobody can say.
-    fn hub_status(&self) -> Option<BTreeSet<EnvId>>;
+    /// Take back what was done last at the machine that has the history of the board, and say
+    /// what that was. `state` holds the board as it is then. Only for a board that is elsewhere:
+    /// the history of a local one is in its state.
+    fn undo(&self, _state: &mut DomainState) -> Result<String, StoreError> {
+        Err(StoreError::NotTaken("nothing to undo".into()))
+    }
+
+    /// The machines that are connected to the board's own, without asking anyone. `None` while
+    /// nobody can say.
+    fn present(&self) -> Option<Present> {
+        None
+    }
 
     /// What this process was started from, with its project as the board knows it.
     fn snapshot(&self, state: &DomainState) -> InvocationSnapshot;
@@ -95,10 +103,6 @@ impl BoardBackend for LocalBoardBackend {
 
     fn merge_save(&self, state: &mut DomainState) -> Result<Option<String>, StoreError> {
         self.reload_merge_save(state).map(|()| None)
-    }
-
-    fn hub_status(&self) -> Option<BTreeSet<EnvId>> {
-        crate::environments::read_hub_status(self.path())
     }
 
     fn snapshot(&self, state: &DomainState) -> InvocationSnapshot {

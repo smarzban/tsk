@@ -13,20 +13,17 @@ use std::time::Duration;
 use serde_json::{json, Value};
 use tsk_tui::devices::{read_home, HomeCredentials};
 use tsk_tui::domain::EnvId;
-use tsk_tui::environments::{set_primary, Primary};
 use tsk_tui::transport::{
     connect, prove, AuthError, Claim, Connection, Hello, Home, RefuseAll, Streams, AUTH_TIMEOUT,
 };
 
-use crate::cli_env::over_ssh::appears;
-use crate::cli_env::{text, World, TSK, WAIT};
-use crate::cli_env_relay::eventually;
+use crate::machines::{appears, eventually, refused, text, World, TSK, WAIT};
 use crate::pty::run_with_tty_stdin_and_piped_output;
 
 const HOST: &str = "board.example.ts.net";
 
 /// Home is `board`, the device `laptop`.
-struct Homes(World);
+pub(crate) struct Homes(pub(crate) World);
 
 /// A server that is stopped with the test.
 struct Server {
@@ -74,8 +71,8 @@ impl Drop for Server {
 }
 
 impl Homes {
-    fn new() -> Self {
-        let world = World::with_ssh();
+    pub(crate) fn new() -> Self {
+        let world = World::new();
         std::fs::create_dir_all(world.0.join("board")).expect("board");
         let script = format!(
             r#"#!/bin/sh
@@ -147,7 +144,7 @@ esac
     }
 
     /// Someone at a terminal of Home makes a code.
-    fn code(&self, name: &str, role: &str) -> String {
+    pub(crate) fn code(&self, name: &str, role: &str) -> String {
         let args = ["serve", "pair", "--name", name, "--role", role];
         let root = self.0 .0.join("board");
         let output = run_with_tty_stdin_and_piped_output(&root, &root, &args, 24, 80);
@@ -157,7 +154,7 @@ esac
         code.unwrap_or_else(|| panic!("{shown}")).trim().to_string()
     }
 
-    fn join(&self, args: &[&str], typed: &str) -> Output {
+    pub(crate) fn join(&self, args: &[&str], typed: &str) -> Output {
         let args = [&["join"], args].concat();
         let mut command = self.0.ready("laptop", &args);
         command
@@ -172,14 +169,14 @@ esac
         child.wait_with_output().expect("end")
     }
 
-    fn paired(&self, role: &str) -> HomeCredentials {
+    pub(crate) fn paired(&self, role: &str) -> HomeCredentials {
         let code = self.code("laptop", role);
         let output = self.join(&["--ssh", "board"], &code);
         assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
         self.credentials()
     }
 
-    fn credentials(&self) -> HomeCredentials {
+    pub(crate) fn credentials(&self) -> HomeCredentials {
         let kept = read_home(&self.0.state("laptop")).expect("read");
         kept.expect("paired")
     }
@@ -259,13 +256,6 @@ fn goes_in(port: u16, own: &HomeCredentials) -> Result<Connection, AuthError> {
     let (streams, home, _) = prove(streams(socket), claim, token, Some(&at), AUTH_TIMEOUT)?;
     let hello = Hello::new(EnvId::parse("laptop-11111111").expect("id"), &[]);
     Ok(connect(streams, &hello, Some(&home.id), RefuseAll, WAIT).expect("hello"))
-}
-
-fn refused(output: &Output, code: &str) {
-    let stderr = text(&output.stderr);
-    assert_eq!(output.status.code(), Some(1), "{stderr}");
-    assert!(stderr.contains(&format!(": {code}: ")), "{stderr}");
-    assert!(output.stdout.is_empty());
 }
 
 #[test]
@@ -675,16 +665,11 @@ fn a_machine_that_ssh_cannot_reach_says_why() {
     assert!(!homes.0.state("laptop").join("home.json").exists());
 }
 
-/// Its tasks are elsewhere, so it has no board to serve, and must not come to have one.
+/// Its tasks are at its Home, so it has no board to serve, and must not come to have one.
 #[test]
-fn a_machine_that_works_for_another_board_is_no_home() {
+fn a_machine_that_joined_a_board_is_no_home() {
     let homes = Homes::new();
-    let state = homes.0.state("board");
-    std::fs::create_dir_all(&state).expect("state");
-    let id = EnvId::parse("mac-22222222").expect("id");
-    let primary = Primary::new(id, "mac".into(), "box".into());
-    let marked = set_primary(&state, &primary).expect("mark");
-    assert!(marked.is_ok());
+    homes.paired("owner");
     for args in [
         &["serve", "--stdio"][..],
         &["serve", "--tailscale-serve"],
@@ -692,7 +677,8 @@ fn a_machine_that_works_for_another_board_is_no_home() {
         &["serve", "revoke", "laptop"],
         &["serve", "pair", "--name", "a", "--role", "owner"],
     ] {
-        homes.0.refused(args, "not-the-home");
+        let output = homes.0.ready("laptop", args).output().expect("run tsk");
+        refused(&output, "not-the-home");
     }
-    assert!(!state.join("tsk.json").exists());
+    assert!(!homes.0.state("laptop").join("tsk.json").exists());
 }

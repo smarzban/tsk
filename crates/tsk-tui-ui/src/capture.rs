@@ -10,7 +10,7 @@ use crate::domain::{
     normalize_thread, resolve_assignee, thread_refusal_message, Assignee, DomainError, DomainState,
     EnvId, EnvironmentWordError, TaskScope,
 };
-use crate::linked_branches::{LinkedBranches, RUNS_ELSEWHERE};
+use crate::linked_branches::LinkedBranches;
 use crate::store::{StoreError, TaskStore};
 
 /// Task id returned by a successful capture (domain `Uuid`).
@@ -142,7 +142,7 @@ pub struct QuickAddTokens {
     pub scope: Option<TaskScope>,
     pub thread: Option<String>,
     pub assignee: Option<Assignee>,
-    /// `!e vps`: the linked machine the new task runs on.
+    /// `!e vps`: the joined machine the new task runs on.
     pub env: Option<EnvId>,
     pub base: Option<String>,
     /// `!d 2026-11-30`: the new task's due day, already checked to be a real day.
@@ -219,17 +219,14 @@ pub fn lift_quick_add_tokens(
                 };
                 index += usize::from(argument.is_some()) + 1;
             }
-            // `!e vps`: a linked machine, by name or id. Bare, the project says where.
+            // `!e vps`: another machine, by name or id. Bare, the project says where.
             "!e" => {
-                if crate::scope::projects_elsewhere() {
-                    return Err(RUNS_ELSEWHERE.to_string());
-                }
                 let argument = quick_add_token_argument(&words, index);
                 env = match argument {
                     Some(word) => {
                         Some(domain.find_environment(word).map_err(|error| match error {
                             EnvironmentWordError::Unknown => {
-                                format!("no environment {word} is linked; tsk env list shows them")
+                                format!("the board knows no environment {word}")
                             }
                             EnvironmentWordError::Ambiguous => {
                                 format!("more than one environment matches {word}")

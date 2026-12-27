@@ -1,13 +1,11 @@
-//! Board model submodule: `envs`. How the machines the board is linked to are doing, and what
+//! Board model submodule: `envs`. How the machines that joined the board are doing, and what
 //! its surfaces say about them.
-
-use std::collections::BTreeSet;
 
 use uuid::Uuid;
 
-use crate::domain::{EnvId, TargetEnv, Task, TaskScope};
+use crate::domain::{EnvId, Present, TargetEnv, Task, TaskScope};
 use crate::ui::envs::EnvPaint;
-use crate::ui::queue::{BoardLens, EnvFilter};
+use crate::ui::queue::EnvFilter;
 
 use super::*;
 
@@ -34,15 +32,9 @@ fn env_option(label: String, env: Option<EnvId>) -> ListPickerOption {
 impl BoardModel {
     /// What this board says about machines right now.
     pub(in crate::ui::board) fn env_paint(&self) -> EnvPaint<'_> {
-        let filter = match self.effective_lens() {
-            BoardLens::Desk => &self.desk_filter.env,
-            BoardLens::Project(_) => &self.filter.env,
-            _ => &EnvFilter::All,
-        };
         let mut paint = EnvPaint {
             placement: Some(self.snapshot.placement()),
             links: self.env_links.now(),
-            row_labels: !matches!(filter, EnvFilter::Env(_)),
             picked: None,
         };
         paint.picked = self.picked_project(&paint);
@@ -79,14 +71,41 @@ impl BoardModel {
         Some((text((*paths.get(selected)?)?), longest))
     }
 
-    /// The project board's filter, for its chip and the idle status row.
-    pub(in crate::ui::board) fn board_filter_label(&self) -> String {
-        self.filter.label_in(self.snapshot.placement())
+    /// The machine this board is looked at for.
+    pub fn viewed(&self) -> &EnvFilter {
+        &self.viewed
     }
 
-    /// The environments the hub or bridge of this board is connected to; `None` while none runs.
-    pub fn set_hub_status(&mut self, hub: Option<BTreeSet<EnvId>>) {
-        if self.env_links.set_hub(hub) {
+    /// Look at the board for `machine`, on every surface. No task is changed by it.
+    pub(super) fn view_machine(&mut self, machine: EnvFilter) {
+        if let Some(right) = self.right_seat.as_deref_mut() {
+            right.viewed = machine.clone();
+        }
+        self.viewed = machine;
+    }
+
+    /// What people call the machine this board is looked at for, unless that is all of them.
+    pub(in crate::ui::board) fn viewed_label(&self) -> Option<String> {
+        match &self.viewed {
+            EnvFilter::All => None,
+            EnvFilter::Local => Some(self.env_links.now().own().to_string()),
+            EnvFilter::Env(env) => Some(self.snapshot.placement().name(env).to_string()),
+        }
+    }
+
+    /// The project board's filter, for its chip and the idle status row.
+    pub(in crate::ui::board) fn board_filter_label(&self) -> String {
+        self.filter.label_on(self.viewed_label())
+    }
+
+    /// This board is the one of the machine that people call `name`, shown on another.
+    pub fn set_home(&mut self, name: &str) {
+        self.env_links.set_home(name);
+    }
+
+    /// The machines that are connected to the board's own; `None` while nobody can say.
+    pub fn set_present(&mut self, present: Option<Present>) {
+        if self.env_links.set_present(present) {
             self.request_repaint();
         }
     }
@@ -160,7 +179,7 @@ impl BoardModel {
         (linked || *target != TargetEnv::Local).then(|| self.env_paint().target(target))
     }
 
-    /// Whether there is a machine to choose for a task: the board is linked to one, or a target
+    /// Whether there is a machine to choose for a task: one joined the board, or a target
     /// is still sent to one.
     pub(in crate::ui::board) fn env_choice(&self, ids: &[Uuid]) -> bool {
         let sent = |id: &Uuid| {
@@ -170,7 +189,7 @@ impl BoardModel {
         !self.snapshot.placement().linked().is_empty() || ids.iter().any(sent)
     }
 
-    /// Open the environment picker: what clears the choice first, then every linked machine.
+    /// Open the environment picker: what clears the choice first, then every joined machine.
     /// `current` is under the cursor.
     pub(in crate::ui::board) fn open_env_picker(
         &mut self,
@@ -195,7 +214,7 @@ impl BoardModel {
         self.show_env_picker(target, options, selected);
     }
 
-    /// Ask which of `on` a launch of `id` is for. Only what the board is linked to is a choice;
+    /// Ask which of `on` a launch of `id` is for. Only what joined the board is a choice;
     /// `false` when that is none of them.
     pub fn ask_where_to_launch(&mut self, id: Uuid, again: bool, on: &[EnvId]) -> bool {
         let paint = self.env_paint();
@@ -241,7 +260,7 @@ impl BoardModel {
         );
     }
 
-    /// The machines a filter offers beside the board's own: those it is linked to, and any
+    /// The machines a filter offers beside the board's own: those that joined it, and any
     /// other a task is still on. None on a board without links.
     pub(super) fn filter_envs(&self) -> Vec<&EnvId> {
         let placement = self.snapshot.placement();
@@ -252,21 +271,17 @@ impl BoardModel {
         }
     }
 
-    /// A filter on a machine that is gone from the board would show nothing, and its tab is gone
-    /// with the last one.
-    pub(super) fn drop_stale_env_filters(&mut self) {
+    /// A view of a machine that is gone from the board would show no project, and the tab to
+    /// leave it by is gone with the last one.
+    pub(super) fn drop_stale_view(&mut self) {
         let known = self.filter_envs();
-        let stale = |filter: &EnvFilter| match filter {
+        let stale = match &self.viewed {
             EnvFilter::All => false,
             EnvFilter::Local => known.is_empty(),
             EnvFilter::Env(env) => !known.contains(&env),
         };
-        let (board, desk) = (stale(&self.filter.env), stale(&self.desk_filter.env));
-        if board {
-            self.filter.env = EnvFilter::All;
-        }
-        if desk {
-            self.desk_filter.env = EnvFilter::All;
+        if stale {
+            self.view_machine(EnvFilter::All);
         }
     }
 }

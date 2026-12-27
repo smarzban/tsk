@@ -426,7 +426,7 @@ pub(super) fn footer_context(model: &BoardModel, surface: BoardSurface) -> Strin
             let mut context = format!(" {name}");
             if model.focus_is_archived() {
                 context.push_str(" · archived");
-            } else if !model.board_filter().is_all() {
+            } else if !model.board_filter().is_all() || model.viewed_label().is_some() {
                 context.push_str(&format!(" · {}", model.board_filter_label()));
             }
             context
@@ -457,13 +457,18 @@ pub(super) fn nav_paint(model: &BoardModel) -> NavPaint {
             .map(|path| project_option_label(path, &names))
             .unwrap_or_else(|| "select project".to_string()),
     };
+    let viewed = model.viewed_label();
+    let on_machine = |label: String| match &viewed {
+        Some(machine) => format!("{label} {machine}"),
+        None => label,
+    };
     let chip = match (&model.board_location, model.projects_view()) {
         (BoardLocation::Desk, _) => Some(NavChipPaint {
             label: model
                 .desk_filter()
-                .label_in(&model.project_names(), model.snapshot.placement()),
+                .label_on(&model.project_names(), model.viewed_label()),
             kind: NavChipKind::ThreadFilter,
-            optional: model.desk_filter().is_all(),
+            optional: model.desk_filter().is_all() && model.viewed_label().is_none(),
         }),
         (BoardLocation::Project(_), _) => Some(NavChipPaint {
             label: model.board_filter_label(),
@@ -471,17 +476,17 @@ pub(super) fn nav_paint(model: &BoardModel) -> NavPaint {
             optional: false,
         }),
         (BoardLocation::Projects, ProjectsView::Overview) => Some(NavChipPaint {
-            label: "Overview".to_string(),
+            label: on_machine("Overview".to_string()),
             kind: NavChipKind::ProjectsView,
             optional: false,
         }),
         (BoardLocation::Projects, ProjectsView::Thread(name)) => Some(NavChipPaint {
-            label: format!("#{name}"),
+            label: on_machine(format!("#{name}")),
             kind: NavChipKind::ProjectsView,
             optional: false,
         }),
         (BoardLocation::Projects, ProjectsView::Assignee(name)) => Some(NavChipPaint {
-            label: render::assignee_handle(name),
+            label: on_machine(render::assignee_handle(name)),
             kind: NavChipKind::ProjectsView,
             optional: false,
         }),

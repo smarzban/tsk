@@ -5,9 +5,11 @@
 //! the prompt), where it runs in the terminal host, and every value of `config.toml` but names.
 
 use std::collections::{BTreeSet, HashSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use uuid::Uuid;
 
 use crate::device::Role;
@@ -15,8 +17,8 @@ use crate::devices::Device;
 use crate::dispatch::{released_message, Released, ReleasedStart};
 use crate::domain::{
     AgentHost, Artifact, AssigneeKind, Block, BlockOn, Checkout, Dispatch, DomainState, EnvId,
-    EnvRecord, HumanStatus, ProjectRecord, ProvenanceOrigin, Step, Task, TaskEvent, TaskScope,
-    UndoEntry,
+    EnvRecord, HumanStatus, ProjectRecord, ProvenanceOrigin, RepositoryOrigin, Step, Task,
+    TaskEvent, TaskScope, UndoEntry,
 };
 
 /// Who looks: what they may see depends on nothing they say.
@@ -63,14 +65,23 @@ impl Viewer {
             let waited_on = numbered.chain(named).filter(|task| is_live(task));
             seen.extend(waited_on.map(|task| task.id));
         }
-        Seen::Only(seen)
+        let shown = state.tasks().iter().filter(|task| seen.contains(&task.id));
+        Seen::Only {
+            numbers: shown.filter_map(|task| task.number).collect(),
+            ids: seen,
+        }
     }
 }
 
 /// Which tasks there are for someone.
 pub(super) enum Seen {
-    Board { notices: bool },
-    Only(HashSet<Uuid>),
+    Board {
+        notices: bool,
+    },
+    Only {
+        ids: HashSet<Uuid>,
+        numbers: HashSet<u64>,
+    },
 }
 
 impl Seen {
@@ -78,16 +89,16 @@ impl Seen {
         is_live(task)
             && match self {
                 Self::Board { notices } => *notices || !task.is_notice(),
-                Self::Only(seen) => seen.contains(&task.id),
+                Self::Only { ids, .. } => ids.contains(&task.id),
             }
     }
 
     /// Whether the task `number` may be named. One that is not on the board says nothing.
-    fn has_number(&self, state: &DomainState, number: u64) -> bool {
-        self.is_whole_board()
-            || state
-                .task_by_number(number)
-                .is_some_and(|task| self.has(task))
+    fn has_number(&self, number: u64) -> bool {
+        match self {
+            Self::Board { .. } => true,
+            Self::Only { numbers, .. } => numbers.contains(&number),
+        }
     }
 
     fn has_id(&self, state: &DomainState, id: Uuid) -> bool {
@@ -112,10 +123,15 @@ pub(crate) struct BoardView {
     /// Which history of the board it is part of.
     pub(crate) generation: Uuid,
     pub(crate) you: DeviceView,
+    /// Who a change of this device is recorded as made by, when no agent makes it.
+    pub(crate) signs: String,
     /// How the owner's handle reads. Absent for `you`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) owner: Option<String>,
     pub(crate) tasks: Vec<TaskView>,
+    /// The number the next new task gets. For whoever may add one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) next_number: Option<u64>,
     pub(crate) projects: Vec<ProjectView>,
     /// The machines the board knows.
     pub(crate) machines: Vec<MachineView>,
@@ -223,21 +239,19 @@ impl TaskView {
         if seen.is_whole_board() {
             return;
         }
-        self.after.retain(|number| seen.has_number(state, *number));
+        self.after.retain(|number| seen.has_number(*number));
         self.after_ids.retain(|id| seen.has_id(state, *id));
         let details = self.history.iter_mut();
         let details = details.filter_map(|event| event.detail.as_mut());
         let mut on: Vec<&mut BlockOn> = Vec::new();
         for detail in details {
-            detail.after = detail
-                .after
-                .filter(|number| seen.has_number(state, *number));
+            detail.after = detail.after.filter(|number| seen.has_number(*number));
             on.extend(detail.on_from.iter_mut().chain(&mut detail.on_to));
         }
         let records = self.past_blocks.iter_mut().chain(&mut self.block);
         on.extend(records.map(|record| &mut record.on));
         for on in on {
-            if matches!(on, BlockOn::Task(number) if !seen.has_number(state, *number)) {
+            if matches!(on, BlockOn::Task(number) if !seen.has_number(*number)) {
                 *on = BlockOn::Other("another task".into());
             }
         }
@@ -374,7 +388,7 @@ pub(crate) struct ProjectView {
     pub(crate) archived: bool,
     /// What it is a clone of.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) origin: Option<String>,
+    pub(crate) origin: Option<RepositoryOrigin>,
     /// Where its tasks run when they name no machine. Absent for Home.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) runs_on: Option<EnvId>,
@@ -429,7 +443,7 @@ impl ProjectView {
             name: state.project_name(key),
             title: title.clone(),
             archived: *archived,
-            origin: origin.as_ref().map(|it| it.repository.to_string()),
+            origin: origin.as_ref().map(|it| it.repository.clone()),
             runs_on: default_env.clone(),
             checkouts: shown,
         }
@@ -440,13 +454,28 @@ impl ProjectView {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct UndoView {
+    /// Names it for whoever takes it back.
+    pub(crate) entry: String,
     /// What was done, one word for each part of it.
     pub(crate) what: Vec<String>,
     pub(crate) tasks: Vec<Uuid>,
 }
 
 impl UndoView {
-    fn of(entry: &UndoEntry) -> Self {
+    /// All that can be undone, the latest last.
+    pub(super) fn all(state: &DomainState) -> Vec<Self> {
+        let entries = state.undo_entries();
+        let named = entries.iter().enumerate().map(|(at, entry)| {
+            // Which of several that are the same: a name hidden twice is hidden twice.
+            let same = entries[..at].iter().filter(|before| *before == entry);
+            let mut digest = DefaultHasher::new();
+            (json!(entry).to_string(), same.count()).hash(&mut digest);
+            Self::of(entry, format!("{:016x}", digest.finish()))
+        });
+        named.collect()
+    }
+
+    fn of(entry: &UndoEntry, name: String) -> Self {
         let word = |leaf: &UndoEntry| match leaf {
             UndoEntry::SoftDelete { .. } => "delete",
             UndoEntry::Complete { .. } => "done",
@@ -475,6 +504,7 @@ impl UndoView {
             }
         }
         Self {
+            entry: name,
             what: leaves.into_iter().map(|leaf| word(leaf).into()).collect(),
             tasks,
         }
@@ -485,6 +515,7 @@ impl UndoView {
 pub(super) struct Beside<'a> {
     pub(super) version: String,
     pub(super) generation: Uuid,
+    pub(super) signs: String,
     pub(super) owner: Option<String>,
     pub(super) agents: Vec<String>,
     pub(super) device: &'a Device,
@@ -496,11 +527,11 @@ pub(super) fn board(state: &DomainState, viewer: &Viewer, beside: Beside<'_>) ->
     let machines = state.environments().iter();
     let machines = machines.filter(|(id, _)| seen.is_whole_board() || **id == viewer.machine);
     let hidden = state.hidden_assignees().iter().filter(|_| is_owner);
-    let undo = state.undo_entries().iter().filter(|_| is_owner);
     BoardView {
         version: beside.version,
         generation: beside.generation,
         you: DeviceView::of(beside.device),
+        signs: beside.signs,
         owner: beside.owner,
         tasks: state
             .tasks()
@@ -508,6 +539,7 @@ pub(super) fn board(state: &DomainState, viewer: &Viewer, beside: Beside<'_>) ->
             .filter(|task| seen.has(task))
             .map(|task| TaskView::of(task, viewer, state, &seen))
             .collect(),
+        next_number: (viewer.role >= Role::Editor).then(|| state.next_task_number()),
         projects: projects(state, viewer),
         machines: machines
             .map(|(id, record)| {
@@ -527,7 +559,10 @@ pub(super) fn board(state: &DomainState, viewer: &Viewer, beside: Beside<'_>) ->
             false => Vec::new(),
         },
         hidden_assignees: hidden.cloned().collect(),
-        undo: undo.map(UndoView::of).collect(),
+        undo: match is_owner {
+            true => UndoView::all(state),
+            false => Vec::new(),
+        },
     }
 }
 
@@ -547,6 +582,16 @@ pub(super) fn projects(state: &DomainState, viewer: &Viewer) -> Vec<ProjectView>
     let keys = keys.into_iter();
     keys.map(|key| ProjectView::of(state, key, viewer))
         .collect()
+}
+
+/// Who is connected.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PresentView {
+    /// These are all of them. Not so where one is asked that knows of its own link only, or that
+    /// does not tell of the others.
+    pub(crate) complete: bool,
+    pub(crate) here: Vec<PresenceView>,
 }
 
 /// A device that is connected.

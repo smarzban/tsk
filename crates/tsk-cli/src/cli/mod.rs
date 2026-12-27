@@ -19,8 +19,8 @@ mod common;
 pub mod context;
 pub mod dispatch;
 pub mod edit;
-pub mod env;
 pub mod guide;
+pub mod home;
 pub mod join;
 pub mod list;
 pub mod parser;
@@ -70,8 +70,8 @@ where
             .map(|argument| argument.as_ref().to_owned())
             .collect::<Vec<_>>(),
     );
-    if let Some(endpoint) = env::relay::client::endpoint(&args) {
-        return env::relay::client::run(args, &endpoint, terminal_width);
+    if let Some(output) = home::run::run(&args, &mut stdin, stdin_is_tty, terminal_width) {
+        return output;
     }
     let context = InvocationContext::from_process();
     run_in(args, &mut stdin, stdin_is_tty, terminal_width, &context)
@@ -85,31 +85,22 @@ pub(crate) fn run_in<R: Read>(
     terminal_width: Option<usize>,
     context: &InvocationContext,
 ) -> CliOutput {
-    if context.env_id.is_some() {
-        if let env::relay::gate::Verdict::Refused(refusal) = env::relay::gate::check(&args) {
-            return refusal.output();
-        }
-    }
     // Every change a verb makes is recorded as made by the context's actor.
     // Your handle reads as the store's `[board] me`, which typed names also accept. It is read
     // the first time a verb needs it, and every setting a verb reads shares one read of
     // `config.toml`.
     let state_dir = context.state_dir(Some(args::scan_state_dir(&args)));
-    let verb = args.get(1).cloned().unwrap_or_default();
-    let output = crate::agents::with_config_cache(|| {
+    let known = context.home().map(|home| home.board().owner.clone());
+    crate::agents::with_config_cache(|| {
         crate::domain::with_owner_name_lazy(
-            move || owner_name(&state_dir),
+            move || known.unwrap_or_else(|| owner_name(&state_dir)),
             || {
                 crate::domain::acting_as(&context.actor, || {
                     run_verb(args, stdin, stdin_is_tty, terminal_width, context)
                 })
             },
         )
-    });
-    if let Some(reason) = context.take_relay_refusal() {
-        return env::relay::gate::refuse(&verb, "relay-refused", &reason);
-    }
-    output
+    })
 }
 
 /// The line a person at a terminal gets after a board verb when an installed agent skill is
@@ -162,7 +153,6 @@ pub fn verb_help_requested(args: &[String]) -> bool {
             parser::parse_flag_archive(args, verb).is_ok_and(|input| input.help)
         }
         Some("project") => parser::parse_flag_project(args).is_ok_and(|input| input.help),
-        Some("env") => env::parse(args).is_ok_and(|input| input.help),
         Some("serve") => serve::parse(args).is_ok_and(|input| input.help),
         Some("join") => join::parse(args).is_ok_and(|input| input.help),
         _ => false,
@@ -209,7 +199,6 @@ fn run_verb<R: Read>(
         Some("backup") => backup::run_backup(args),
         Some("restore") => backup::run_restore(args, &mut stdin, stdin_is_tty),
         Some("project") => run_project(args, context),
-        Some("env") => run_env(args),
         Some("serve") => run_serve(args, stdin_is_tty),
         Some("join") => run_join(args, &mut stdin, stdin_is_tty),
         verb @ (Some("archive") | Some("unarchive")) => {
@@ -221,7 +210,7 @@ fn run_verb<R: Read>(
             run_archive(args, verb, archive, context)
         }
         _ => presenter::usage(
-            "expected add, steps, checks, artifacts, list, watch, status, reply, dispatch, clean, edit, trash, backup, restore, archive, unarchive, project, env, serve, or join command",
+            "expected add, steps, checks, artifacts, list, watch, status, reply, dispatch, clean, edit, trash, backup, restore, archive, unarchive, project, serve, or join command",
         ),
     }
 }
@@ -263,7 +252,6 @@ fn run_help(args: Vec<String>) -> CliOutput {
             "archive" => presenter::archive_help("archive"),
             "unarchive" => presenter::archive_help("unarchive"),
             "project" => presenter::project_help(),
-            "env" => presenter::env_help(),
             "serve" => presenter::serve_help(),
             "join" => presenter::join_help(),
             "setup" => presenter::setup_help(),
@@ -939,15 +927,16 @@ fn run_project(args: Vec<String>, context: &InvocationContext) -> CliOutput {
                 Err(error) => presenter::project_title_rejected(error),
             };
         }
-        parser::ProjectAction::Link { name, env, path } => {
-            return match archive::link_project(&name, &env, &path, input.state_dir, context) {
+        parser::ProjectAction::Link { name, path } => {
+            let path = path.as_deref();
+            return match archive::link_project(&name, path, input.state_dir, context) {
                 Ok(result) => presenter::project_linked(&result),
                 Err(error) => presenter::project_checkout_rejected(&error),
             };
         }
-        parser::ProjectAction::Add { title, env, path } => {
-            return match archive::add_remote_project(&title, &env, &path, input.state_dir, context)
-            {
+        parser::ProjectAction::Add { title, path } => {
+            let path = path.as_deref();
+            return match archive::add_project(&title, path, input.state_dir, context) {
                 Ok(result) => presenter::project_added(&result),
                 Err(error) => presenter::project_checkout_rejected(&error),
             };
@@ -957,54 +946,6 @@ fn run_project(args: Vec<String>, context: &InvocationContext) -> CliOutput {
         Ok(result) => presenter::project_archived(result, verb),
         Err(error) => presenter::archive_rejected(error, verb),
     }
-}
-
-fn run_env(args: Vec<String>) -> CliOutput {
-    let input = match env::parse(&args) {
-        Ok(input) => input,
-        Err(reason) => return presenter::env_usage(&reason),
-    };
-    if input.help {
-        return presenter::env_help();
-    }
-    if input.compact && !input.json {
-        return presenter::env_usage("--compact needs --json");
-    }
-    let Some(action) = input.action else {
-        return presenter::env_usage("env action is required");
-    };
-    let shape = presenter::EnvShape {
-        json: input.json,
-        compact: input.compact,
-    };
-    let state_dir = input.state_dir;
-    let output = match action {
-        env::EnvAction::Link(link) => {
-            env::link::link(link, state_dir).map(|machine| presenter::env_linked(&machine, shape))
-        }
-        env::EnvAction::List => {
-            env::list(state_dir).map(|rows| presenter::env_listed(&rows, shape))
-        }
-        env::EnvAction::Inspect { name } => env::link::inspect(&name, state_dir)
-            .map(|machine| presenter::env_inspected(&machine, shape)),
-        env::EnvAction::Unlink { name, force } => env::link::unlink(&name, force, state_dir)
-            .map(|unlinked| presenter::env_unlinked(&unlinked, shape)),
-        env::EnvAction::Import { name } => env::import::import(&name, state_dir)
-            .map(|imported| presenter::env_imported(&imported, shape)),
-        env::EnvAction::Sync { name } => env::hub::sync(name.as_deref(), state_dir)
-            .map(|synced| presenter::env_synced(&synced, shape)),
-        // These talk on this process's own streams while they run.
-        env::EnvAction::Serve => env::serve::run(state_dir).map(|()| presenter::quiet()),
-        env::EnvAction::Hub | env::EnvAction::Bridge => {
-            if let Err(error) = env::stop::listen() {
-                // It works without: a signal then ends it as it ends any program.
-                eprintln!("tsk env: could not listen for signals: {error}");
-            }
-            env::hub::hub(state_dir, &mut std::io::stdout(), &env::stop::asked)
-                .map(|()| presenter::quiet())
-        }
-    };
-    output.unwrap_or_else(|error| presenter::env_rejected(&error))
 }
 
 fn run_serve(args: Vec<String>, stdin_is_tty: bool) -> CliOutput {
@@ -1021,7 +962,7 @@ fn run_serve(args: Vec<String>, stdin_is_tty: bool) -> CliOutput {
     let Some(action) = input.action else {
         return presenter::serve_usage("serve action is required");
     };
-    let done = serve::own_board(&args, input.state_dir).and_then(|state_dir| match action {
+    let done = serve::own_board(input.state_dir).and_then(|state_dir| match action {
         // These two talk on this process's own streams while they run.
         serve::ServeAction::Tailscale { https, port } => {
             serve::over_tailscale(&state_dir, https, port).map(|()| presenter::quiet())
@@ -1084,7 +1025,12 @@ fn run_watch(args: Vec<String>, context: &InvocationContext) -> CliOutput {
         return presenter::watch_help();
     }
     let output = input.list.output.clone();
-    match watch::Watcher::start(input, context).and_then(watch::Watcher::wait) {
+    let watched = watch::Watcher::start(input, context);
+    let event = watched.and_then(|watch| match context.home_session() {
+        Some(home) => watch.wait_at(&home, context),
+        None => watch.wait(),
+    });
+    match event {
         Ok(event) => presenter::watch_event(&event, &output),
         Err(error) => presenter::watch_rejected(error),
     }

@@ -4,7 +4,7 @@ use std::io;
 
 use crate::agents::AgentProfiles;
 use crate::dispatch::{self, DispatchHost, HostKind, ReviewLaunchRequest};
-use crate::domain::{DomainState, TaskScope};
+use crate::domain::DomainState;
 use crate::store::TaskStore;
 use crate::ui::board::{BoardModel, ReviewLaunchRun};
 
@@ -71,11 +71,7 @@ pub(in crate::app) fn launch_reviewer_from_board(
         }
     };
     // Pure in-memory exact check on the event loop; canonical symlink matching runs on the worker.
-    let archived_projects = baseline.archived_projects();
-    let project_archived = match &task.scope {
-        TaskScope::Global => false,
-        TaskScope::Project { path } => archived_projects.contains(path),
-    };
+    let project_archived = dispatch::is_archived(&baseline.archived_projects(), task);
     let eligible = match dispatch::check_review_launch(task, &profiles, project_archived, host_kind)
     {
         Ok(eligible) => eligible,
@@ -84,15 +80,7 @@ pub(in crate::app) fn launch_reviewer_from_board(
             return Ok(());
         }
     };
-    let request = ReviewLaunchRequest {
-        number: eligible.number,
-        task: task.clone(),
-        profiles,
-        project_archived,
-        archived_projects,
-        host_kind,
-        reviewer: eligible.reviewer.clone(),
-    };
+    let request = ReviewLaunchRequest::new(&baseline, task, &eligible, profiles, host_kind);
     model.input_target_mut().set_message(format!(
         "launching @{} to review T{}…",
         eligible.reviewer, eligible.number

@@ -2,7 +2,6 @@
 //! first needed and shared by everything the process does there.
 
 use std::collections::{BTreeMap, HashMap};
-use std::path::PathBuf;
 use std::sync::mpsc::{channel, RecvTimeoutError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
 use std::thread;
@@ -12,22 +11,14 @@ use serde::de::DeserializeOwned;
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::agents::{ConfigDocument, EnvironmentSettings};
 use crate::domain::{AgentHost, EnvId};
-use crate::store::TaskStore;
-use crate::transport::{
-    connect_command_unless, ssh_command, CallError, ConnectError, Connection, Handler, Hello,
-    RefuseAll, RpcError,
-};
-
-/// How long the other machine has to answer first, a slow ssh login included.
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+use crate::transport::{CallError, Connection, RpcError};
 
 /// How often the link is tried while a long call waits, and how long that try has. A machine
 /// that lost its network says nothing.
 const PING_EVERY: Duration = Duration::from_secs(15);
 const PING_TIMEOUT: Duration = Duration::from_secs(30);
-/// Answered by every `tsk env serve`, at once.
+/// Answered by the other machine at once.
 const PING: &str = "ping";
 
 /// The refusals the link itself makes of a request that may have been carried out.
@@ -43,9 +34,9 @@ const AT_ONCE: Duration = Duration::from_secs(5);
 /// Why there is no link to a machine.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LinkError {
-    /// Nothing says how to reach it: it is not linked, or `config.toml` does not fit.
+    /// Nothing says how to reach it.
     NotSetUp(String),
-    /// It is linked, and not there now.
+    /// It is known, and not there now.
     Unreachable(String),
 }
 
@@ -61,7 +52,7 @@ impl LinkError {
 pub struct Linked {
     /// What the board calls the machine.
     pub name: String,
-    /// The terminal host `[env.<name>]` picks there.
+    /// The terminal host for new launches there, when it has more than one.
     pub host: Option<AgentHost>,
     pub connection: Connection,
 }
@@ -69,116 +60,6 @@ pub struct Linked {
 /// Opens links. Tests bring their own.
 pub trait Connector: Send + Sync + 'static {
     fn connect(&self, env: &EnvId) -> Result<Linked, LinkError>;
-}
-
-/// Why no connection to an environment was made: a stable code, and a message for people.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Unconnected {
-    pub code: &'static str,
-    pub message: String,
-}
-
-/// Connect to `settings` over ssh as `own`, answering `methods` with `handler`. `expected` is
-/// the machine that must answer.
-pub fn connect_environment(
-    own: &EnvId,
-    name: &str,
-    settings: &EnvironmentSettings,
-    expected: Option<&EnvId>,
-    methods: &[&str],
-    handler: impl Handler,
-) -> Result<Connection, Unconnected> {
-    connect_environment_unless(own, name, settings, expected, methods, handler, &|| false)
-}
-
-/// [`connect_environment`], ending early once `given_up` says that nobody waits for it any more.
-pub fn connect_environment_unless(
-    own: &EnvId,
-    name: &str,
-    settings: &EnvironmentSettings,
-    expected: Option<&EnvId>,
-    methods: &[&str],
-    handler: impl Handler,
-    given_up: &dyn Fn() -> bool,
-) -> Result<Connection, Unconnected> {
-    let failed = |code, message| Unconnected { code, message };
-    let ssh = settings.ssh.as_deref().ok_or_else(|| {
-        failed(
-            "not-configured",
-            format!("[env.{name}] in config.toml has no ssh; link it again"),
-        )
-    })?;
-    let mut command = ssh_command(ssh, settings.tsk.as_deref()).map_err(|reason| {
-        failed(
-            "agent-config",
-            format!("config.toml: [env.{name}] {reason}"),
-        )
-    })?;
-    let hello = Hello::new(own.clone(), methods);
-    let timeout = CONNECT_TIMEOUT;
-    let open = connect_command_unless(&mut command, &hello, expected, handler, timeout, given_up);
-    open.map_err(|failure| {
-        match &failure.error {
-            ConnectError::Protocol { .. } => {
-                failed("protocol-mismatch", failure.error.to_string())
-            }
-            ConnectError::WrongMachine { expected, found } => failed(
-                "machine-mismatch",
-                format!(
-                    "{name} is machine {expected}, but {found} answered at {ssh}; to link that one, unlink {name} first or pick another name"
-                ),
-            ),
-            _ => failed("unreachable", format!("{name}: {failure}")),
-        }
-    })
-}
-
-/// The links the board in `state_dir` has, as its store and `config.toml` describe them.
-pub(super) struct Configured {
-    pub(super) state_dir: PathBuf,
-}
-
-impl Connector for Configured {
-    fn connect(&self, env: &EnvId) -> Result<Linked, LinkError> {
-        let not_set_up = |reason: String| LinkError::NotSetUp(reason);
-        let state = TaskStore::new(&self.state_dir)
-            .load()
-            .map_err(|error| LinkError::Unreachable(error.to_string()))?;
-        let name = &state
-            .environments()
-            .get(env)
-            .ok_or_else(|| not_set_up(format!("{env} is not linked; tsk env link adds it")))?
-            .name;
-        let tables = ConfigDocument::read(&self.state_dir)
-            .environments()
-            .map_err(|error| not_set_up(error.to_string()))?;
-        let settings = match tables.get(name) {
-            Some(Ok(settings)) => settings,
-            Some(Err(error)) => return Err(not_set_up(error.to_string())),
-            None => {
-                return Err(not_set_up(format!(
-                    "config.toml has no [env.{name}]; link it again to say how to reach it"
-                )))
-            }
-        };
-        if settings.id.as_ref().is_some_and(|pinned| pinned != env) {
-            return Err(not_set_up(format!(
-                "[env.{name}] in config.toml names another machine than the board's {env}"
-            )));
-        }
-        let board = crate::backup::known_env_id(&self.state_dir)
-            .ok_or_else(|| not_set_up("this board has no machine id; link it again".into()))?;
-        let connection = connect_environment(&board, name, settings, Some(env), &[], RefuseAll)
-            .map_err(|error| match error.code {
-                "not-configured" | "agent-config" => not_set_up(error.message),
-                _ => LinkError::Unreachable(error.message),
-            })?;
-        Ok(Linked {
-            name: name.clone(),
-            host: settings.host,
-            connection,
-        })
-    }
 }
 
 /// Why a request has no answer.

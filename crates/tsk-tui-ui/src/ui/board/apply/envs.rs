@@ -3,8 +3,6 @@
 use uuid::Uuid;
 
 use crate::domain::{DomainError, DomainState, ACTIVE_DISPATCH};
-use crate::linked_branches::RUNS_ELSEWHERE;
-use crate::scope::projects_elsewhere;
 use crate::ui::capture::CaptureField;
 
 use super::super::model::{
@@ -13,8 +11,8 @@ use super::super::model::{
 };
 use super::NO_SELECTION;
 
-/// `e` on a board that is linked to no other machine.
-pub const NO_ENVIRONMENTS: &str = "no environments linked; tsk env link adds one";
+/// `e` on a board that knows no other machine.
+pub const NO_ENVIRONMENTS: &str = "no other machine has joined this board";
 
 /// `e`, the page's `runs on` and palette **set environment**: choose where the selected task, the
 /// marked set, the page's task or the new task's draft runs.
@@ -30,10 +28,6 @@ pub(super) fn open_env_picker(domain: &DomainState, model: &mut BoardModel) {
     if !(on_page || draft || model.ui.base_mode() == BoardInputMode::Normal)
         || model.projects_overview()
     {
-        return;
-    }
-    if projects_elsewhere() {
-        model.set_message(RUNS_ELSEWHERE);
         return;
     }
     let ids: Vec<Uuid> = if draft {

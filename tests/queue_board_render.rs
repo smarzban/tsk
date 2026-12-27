@@ -7416,6 +7416,7 @@ fn live_line_tasks() -> Vec<Task> {
     let mut archived = blocked(11, "Archived block", "claude", BlockDraft::default(), 60);
     archived.archived = true;
     let reply = |by: &str, secs_ago: u64, text: &str| Reply {
+        id: None,
         by: by.into(),
         at: at_secs_ago(secs_ago),
         text: text.into(),

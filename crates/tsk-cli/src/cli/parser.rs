@@ -188,17 +188,16 @@ pub enum ProjectAction {
         name: String,
         title: Option<String>,
     },
-    /// Say where a project is on another machine.
+    /// Say that a directory of this machine is a project the board has. Without a path it is the
+    /// repository the command was given in.
     Link {
         name: String,
-        env: String,
-        path: String,
+        path: Option<String>,
     },
-    /// Add a project that is only on another machine.
+    /// Make a new project of such a directory.
     Add {
         title: String,
-        env: String,
-        path: String,
+        path: Option<String>,
     },
 }
 
@@ -221,19 +220,10 @@ pub fn parse_flag_project(args: &[String]) -> Result<FlagProject, String> {
         help: false,
     };
     let mut clear = false;
-    let (mut env, mut path) = (None, None);
     let mut positionals: Vec<&str> = Vec::new();
     while let Some(flag) = cursor.peek() {
         if let Some(dir) = cursor.take_state_dir()? {
             parsed.state_dir = Some(dir);
-            continue;
-        }
-        if let Some(value) = cursor.take_value_flag("--env")? {
-            env = Some(value);
-            continue;
-        }
-        if let Some(value) = cursor.take_value_flag("--path")? {
-            path = Some(value);
             continue;
         }
         match flag {
@@ -258,38 +248,24 @@ pub fn parse_flag_project(args: &[String]) -> Result<FlagProject, String> {
     if clear && positionals.first() != Some(&"title") {
         return Err("--clear goes with project title".into());
     }
-    if let Some(action @ ("link" | "add")) = positionals.first().copied() {
-        let name = match positionals.as_slice() {
-            [_, name] => name.to_string(),
-            [_, _, extra, ..] => return Err(format!("unexpected project argument {extra}")),
-            _ if action == "link" => return Err("project name is required".into()),
-            _ => return Err("project title is required".into()),
-        };
-        let (Some(env), Some(path)) = (env, path) else {
-            return Err(format!(
-                "project {action} needs --env <name> and --path <path>"
-            ));
-        };
-        parsed.action = Some(if action == "link" {
-            ProjectAction::Link { name, env, path }
-        } else {
-            ProjectAction::Add {
-                title: name,
-                env,
-                path,
-            }
-        });
-        return Ok(parsed);
-    }
-    if env.is_some() || path.is_some() {
-        return Err("--env and --path go with project link and project add".into());
-    }
     match positionals.as_slice() {
         [] => {}
         ["title", name, title] if !clear => {
             parsed.action = Some(ProjectAction::Title {
                 name: (*name).to_string(),
                 title: Some((*title).to_string()),
+            });
+        }
+        ["link", name, path @ ..] if !clear => {
+            parsed.action = Some(ProjectAction::Link {
+                name: (*name).to_string(),
+                path: path.first().map(|path| (*path).to_string()),
+            });
+        }
+        ["add", title, path @ ..] if !clear => {
+            parsed.action = Some(ProjectAction::Add {
+                title: (*title).to_string(),
+                path: path.first().map(|path| (*path).to_string()),
             });
         }
         ["title", _, _] => return Err("give a title or --clear, not both".into()),
@@ -317,7 +293,7 @@ pub fn parse_flag_project(args: &[String]) -> Result<FlagProject, String> {
         [action, _] => return Err(format!("unknown project action {action}")),
         [action] => {
             return Err(match *action {
-                "archive" | "unarchive" => "project name is required".into(),
+                "archive" | "unarchive" | "link" | "add" => "project name is required".into(),
                 other => format!("unknown project action {other}"),
             })
         }

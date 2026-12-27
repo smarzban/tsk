@@ -1,0 +1,797 @@
+//! The board of Home on an open screen: one link to it, opened again whenever it ends, and the
+//! newest copy of the board that came over it.
+//!
+//! A thread of its own opens the link and waits for word of changes. The event loop only reads the
+//! copy, or asks over a link that is open and gives up soon. Nothing about the link or the copy is
+//! ever written to a file.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use serde_json::{json, Value};
+use uuid::Uuid;
+
+use super::place::{Known, Place};
+use super::translate::{is_there, translate, Untranslated};
+use super::{copy, Client, Failure, HomeBoard};
+use crate::cli::serve::rpc::change::{Change, Changes, NewCheckout, Undo};
+use crate::cli::serve::rpc::view::UndoView;
+use crate::cli::serve::rpc::{BoardState, Changed, BOARD_CHANGED};
+use crate::device::Role;
+use crate::devices::HomeCredentials;
+use crate::domain::{Made, Present, Task, TaskScope, OWNER};
+use crate::scope::remote_project_key;
+use crate::transport::{Handler, Peer, RpcError};
+use crate::worker_hub::{WorkerEvent, WorkerWaker};
+
+/// How long the link's own thread waits for a whole board.
+const FETCH: Duration = Duration::from_secs(60);
+/// How long the event loop waits for an answer.
+const AT_ONCE: Duration = Duration::from_secs(8);
+/// How often an open link is tried, and how long that try has.
+const LOOK_EVERY: Duration = Duration::from_secs(5);
+const LOOK_TIMEOUT: Duration = Duration::from_secs(10);
+/// The waits between two tries to open the link: twice as long each time.
+const RETRY_FIRST: Duration = Duration::from_millis(500);
+const RETRY_MAX: Duration = Duration::from_secs(15);
+
+/// What Home refuses an undo with when something else is the last by then.
+const UNDO_CHANGED: &str = "undo-changed";
+
+/// Opens a link to Home. Tests bring their own.
+pub trait Dial: Send + Sync + 'static {
+    /// `news` answers what Home sends.
+    fn dial(&self, news: News) -> Result<Dialed, Failure>;
+}
+
+/// An open link.
+pub struct Dialed(pub(super) Client);
+
+impl Dialed {
+    /// Go in as the device of `credentials`.
+    pub fn to_home(credentials: &HomeCredentials, news: News) -> Result<Self, Failure> {
+        Ok(Self(Client::open(credentials, news)?))
+    }
+}
+
+impl Dial for HomeCredentials {
+    fn dial(&self, news: News) -> Result<Dialed, Failure> {
+        Dialed::to_home(self, news)
+    }
+}
+
+/// The link, shared by its thread and the board.
+pub struct HomeLink {
+    shared: Arc<Shared>,
+}
+
+struct Shared {
+    dial: Box<dyn Dial>,
+    /// [`AT_ONCE`], but for tests.
+    at_once: Duration,
+    name: String,
+    state: Mutex<State>,
+    changed: Condvar,
+}
+
+#[derive(Default)]
+struct State {
+    open: Option<Arc<Client>>,
+    copy: Option<Arc<HomeBoard>>,
+    /// The machines that are connected to Home.
+    present: Option<Present>,
+    /// The undo that was asked for last and never answered, by its entry.
+    undoing: Option<String>,
+    /// The changes of a project's title that were sent and never answered, each with the version
+    /// of the board it was made on.
+    titling: BTreeMap<Uuid, String>,
+    /// The tasks that were sent and never answered, each by the revision it has here: a change of it
+    /// made anew has another one.
+    unanswered: BTreeSet<Uuid>,
+    /// Moves with every new copy, and whenever the link opens or ends.
+    moves: u64,
+    /// Someone waits for a board. Two at a time could leave the older one behind.
+    asking: bool,
+    /// How the first try to open the link went is known.
+    tried: bool,
+    /// Why the last try to open the link, or to get the board over it, failed.
+    failed: Option<Failure>,
+    /// The board is closed.
+    over: bool,
+    waker: WorkerWaker,
+}
+
+impl State {
+    fn moved(&mut self, event: WorkerEvent) {
+        self.moves += 1;
+        self.waker.wake(event);
+    }
+
+    /// Why nothing can be asked.
+    fn away(&self) -> Failure {
+        let away = || Failure::Away("no link".into());
+        self.failed.clone().unwrap_or_else(away)
+    }
+}
+
+/// Hears that the board changed, and gets it.
+#[derive(Clone)]
+pub struct News(Weak<Shared>);
+
+impl Handler for News {
+    fn request(&self, _: &Peer, method: &str, _: Value) -> Result<Value, RpcError> {
+        // Nothing on this machine is Home's to ask for.
+        Err(RpcError::unknown_method(method))
+    }
+
+    fn notification(&self, _: &Peer, method: &str, params: Value) {
+        if method != BOARD_CHANGED {
+            return;
+        }
+        let Some(shared) = self.0.upgrade() else {
+            return;
+        };
+        let now = serde_json::from_value::<BoardState>(params).ok();
+        // Whoever watches the link looks again soon when this fails.
+        let _ = shared.fetch(now.map(|now| now.version), FETCH);
+    }
+}
+
+impl HomeLink {
+    /// Start opening a link through `dial` to a Home people call `name`.
+    pub fn through(dial: impl Dial, name: &str) -> Self {
+        Self::with(dial, name, AT_ONCE)
+    }
+
+    fn with(dial: impl Dial, name: &str, at_once: Duration) -> Self {
+        let shared = Arc::new(Shared {
+            at_once,
+            dial: Box::new(dial),
+            name: name.to_string(),
+            state: Mutex::default(),
+            changed: Condvar::new(),
+        });
+        let keeping = Arc::clone(&shared);
+        let started = thread::Builder::new()
+            .name("tsk-home-link".into())
+            .spawn(move || keeping.stay_linked());
+        if started.is_err() {
+            shared.lock().tried = true;
+        }
+        Self { shared }
+    }
+
+    /// [`Self::through`], with an event loop that waits for an answer up to `at_once`.
+    #[cfg(test)]
+    fn hurried(dial: impl Dial, at_once: Duration) -> Self {
+        Self::with(dial, "box", at_once)
+    }
+
+    /// What people call Home.
+    pub fn name(&self) -> &str {
+        &self.shared.name
+    }
+
+    /// Wake the board through `waker` from now on.
+    pub fn wake_through(&self, waker: WorkerWaker) {
+        self.shared.lock().waker = waker;
+    }
+
+    /// Wait up to `patience` for the first try to open the link, and say whether one is open.
+    pub fn opened_within(&self, patience: Duration) -> bool {
+        let shared = &self.shared;
+        let waited = shared
+            .changed
+            .wait_timeout_while(shared.lock(), patience, |state| !state.tried);
+        let state = waited.unwrap_or_else(PoisonError::into_inner).0;
+        state.open.is_some()
+    }
+
+    /// How the first try to open the link went is known.
+    pub fn tried(&self) -> bool {
+        self.shared.lock().tried
+    }
+
+    /// Moves with every new copy, and whenever the link opens or ends.
+    pub fn moves(&self) -> u64 {
+        self.shared.lock().moves
+    }
+
+    /// The newest copy that came, without asking for a newer one.
+    pub fn latest(&self) -> Result<Arc<HomeBoard>, Failure> {
+        let state = self.shared.lock();
+        match (&state.open, &state.copy) {
+            (Some(_), Some(copy)) if state.failed.is_none() => Ok(Arc::clone(copy)),
+            _ => Err(state.away()),
+        }
+    }
+
+    /// The machines that are connected to Home. `None` while nobody can say.
+    pub fn present(&self) -> Option<Present> {
+        let state = self.shared.lock();
+        state.present.clone().filter(|_| state.open.is_some())
+    }
+
+    /// Why the last try to open the link failed.
+    pub fn failed(&self) -> Option<Failure> {
+        self.shared.lock().failed.clone()
+    }
+
+    /// The board as it is at Home now. For the event loop: it gives up soon.
+    pub fn fresh(&self) -> Result<Arc<HomeBoard>, Failure> {
+        let client = self.shared.open()?;
+        let now = self.shared.look(&client, self.shared.at_once)?;
+        self.shared.fetch(Some(now), self.shared.at_once)
+    }
+
+    /// Save what was `made` on the copy. The board with it, and what it moved on. For the event
+    /// loop. After [`Failure::Unanswered`] the same may be sent again: it is made once.
+    pub fn save(&self, made: &Made) -> Result<(Arc<HomeBoard>, Option<String>), Failure> {
+        let mut copy = self.shared.copy()?;
+        let again = self.was_sent(made);
+        let titles_again = self.titles_before(made).next().is_some();
+        if again || titles_again {
+            // The copy may be from before the first try came through.
+            copy = self.fresh()?;
+        }
+        self.titles_may_go(&copy, made)?;
+        let mut changes = match translate(&copy.state, made, OWNER, copy.machine()) {
+            // It came through before, and only its answer was lost.
+            Err(Untranslated::Overtaken)
+                if again && is_there(&copy.state, made, copy.machine(), &copy.signs) =>
+            {
+                self.answered(made);
+                return Ok((copy, None));
+            }
+            Ok(changes) if changes.changes.is_empty() => {
+                // So it is with a title that came through.
+                if again || titles_again {
+                    self.answered(made);
+                }
+                return Ok((copy, None));
+            }
+            Err(Untranslated::Overtaken) => {
+                return Err(Failure::Refused {
+                    code: "task-changed".into(),
+                    message: "it changed on the board meanwhile".into(),
+                })
+            }
+            Err(Untranslated::Unsayable(what)) => {
+                return Err(Failure::Refused {
+                    code: "home-only".into(),
+                    message: format!("{what} is changed only on the board's own machine"),
+                })
+            }
+            Ok(changes) => changes,
+        };
+        // Home looks again: the title may be changed, and changed back, until this gets there.
+        for (project, _) in self.titles_before(made) {
+            for change in &mut changes.changes {
+                if let Change::ProjectTitle(set) = change {
+                    if set.project == project {
+                        set.board_version = Some(copy.version.clone());
+                    }
+                }
+            }
+        }
+        let saved = self.shared.change(&changes);
+        match &saved {
+            Ok(_) => self.answered(made),
+            Err(Failure::Unanswered(_)) => {
+                let mut state = self.shared.lock();
+                state.unanswered.extend(revisions(made));
+                for change in title_changes(made) {
+                    let on = || copy.version.clone();
+                    state.titling.entry(change).or_insert_with(on);
+                }
+            }
+            // Refused is refused also the next time, and what was sent before may still be there.
+            Err(_) => {}
+        }
+        saved
+    }
+
+    /// Whether all the tasks of `made` were sent as they are, and nobody said what came of it.
+    fn was_sent(&self, made: &Made) -> bool {
+        let state = self.shared.lock();
+        let mut sent = revisions(made).peekable();
+        sent.peek().is_some() && sent.all(|revision| state.unanswered.contains(&revision))
+    }
+
+    /// All that was `made` is on the board.
+    fn answered(&self, made: &Made) {
+        let mut state = self.shared.lock();
+        // An undo from now on is of this.
+        state.undoing = None;
+        for revision in revisions(made) {
+            state.unanswered.remove(&revision);
+        }
+        for change in title_changes(made) {
+            state.titling.remove(&change);
+        }
+    }
+
+    /// Whether the titles in `made` can be sent. One that was sent before may have been taken, and
+    /// have got a later one since, which may even be the one from before. Only a board where
+    /// nothing at all happened meanwhile, or that has the title, says that it is not so.
+    fn titles_may_go(&self, copy: &HomeBoard, made: &Made) -> Result<(), Failure> {
+        let moved = self.titles_before(made).any(|(project, before)| {
+            let there = copy.state.project_title(project).unwrap_or_default();
+            before != copy.version && made.projects[project].title.as_deref() != Some(there)
+        });
+        match moved {
+            false => Ok(()),
+            true => Err(Failure::Refused {
+                code: "title-changed".into(),
+                message: "the board changed meanwhile; look at the title again".into(),
+            }),
+        }
+    }
+
+    /// The projects whose title in `made` was sent before and never answered, each with the
+    /// version of the board that it was made on.
+    fn titles_before<'a>(&self, made: &'a Made) -> impl Iterator<Item = (&'a str, String)> {
+        let state = self.shared.lock();
+        let before = made.projects.iter().filter_map(|(project, change)| {
+            let version = state.titling.get(&change.title_change?)?;
+            Some((project.as_str(), version.clone()))
+        });
+        before.collect::<Vec<_>>().into_iter()
+    }
+
+    /// Have the tasks of `made` that are of the directory `place` go to its project at Home, and
+    /// have Home know that this device has it. It finds the project by where it is, then by what it
+    /// is a clone of, and makes one of it last. Only what is saved there makes it one.
+    pub fn settle(&self, place: &Place, made: &mut Made) -> Result<(), Failure> {
+        let copy = self.shared.copy()?;
+        let known = place.known(&copy.state, copy.machine());
+        let of = |task: &Task, project: Option<&str>| match &task.scope {
+            TaskScope::Project { path } => Some(path.as_str()) == project,
+            TaskScope::Global => false,
+        };
+        // What a board calls it that has no project of it.
+        let unknown = remote_project_key(copy.machine(), &place.path);
+        let unknown = unknown.as_deref();
+        let clone = match &known {
+            Known::Clone(project) => Some(project.as_str()),
+            _ => None,
+        };
+        let new = made.new.iter();
+        let concerned = new
+            .clone()
+            .chain(&made.changed)
+            .any(|task| of(task, unknown))
+            || clone.is_some() && new.clone().any(|task| of(task, clone));
+        if !concerned {
+            return Ok(());
+        }
+        let project = match known {
+            Known::Here(project) => project,
+            _ if copy.you.role < Role::Editor => return Ok(()),
+            _ => self.check_out(place)?,
+        };
+        for task in made.new.iter_mut().chain(&mut made.changed) {
+            if of(task, unknown) {
+                task.scope = TaskScope::Project {
+                    path: project.clone(),
+                };
+            }
+        }
+        Ok(())
+    }
+
+    fn check_out(&self, place: &Place) -> Result<String, Failure> {
+        let checkout = Change::Checkout(NewCheckout {
+            path: place.path.clone(),
+            project: None,
+            origin: place.origin.as_ref().map(ToString::to_string),
+            title: Some(place.name().to_string()),
+            new: false,
+        });
+        let (board, _) = self.shared.change(&Changes {
+            agent: None,
+            expect: Default::default(),
+            changes: vec![checkout],
+        })?;
+        // Known there by now, whether the board that says so came or not.
+        let project = board.state.project_at(board.machine(), &place.path);
+        project.ok_or_else(busy)
+    }
+
+    /// Take back what was done last, as the board shows it here. Only for a device of the owner's.
+    /// After [`Failure::Unanswered`] it can be asked for again: nothing else is taken back for it.
+    pub fn undo(&self) -> Result<(Arc<HomeBoard>, String), Failure> {
+        let asked = self.shared.lock().undoing.clone();
+        let board = match &asked {
+            None => self.shared.copy()?,
+            Some(entry) => {
+                let board = self.fresh()?;
+                self.shared.lock().undoing = None;
+                let is_it = |undo: &UndoView| undo.entry == *entry;
+                let there = board.undo.iter().any(is_it);
+                if there && !board.undo.last().is_some_and(is_it) {
+                    return Err(Failure::Refused {
+                        code: UNDO_CHANGED.into(),
+                        message: "something else was done on the board meanwhile; look again"
+                            .into(),
+                    });
+                }
+                if !there {
+                    // What it was for may also have changed since, which ends an undo too.
+                    let note = format!(
+                        "nothing more undone: {} did that undo, or its task changed since",
+                        self.name()
+                    );
+                    return Ok((board, note));
+                }
+                board
+            }
+        };
+        if board.you.role != Role::Owner {
+            return Err(Failure::Refused {
+                code: "role-refused".into(),
+                message: format!(
+                    "undo works on {}, or on a device of the owner's",
+                    self.name()
+                ),
+            });
+        }
+        let last = board.undo.last().ok_or_else(|| Failure::Refused {
+            code: "nothing-to-undo".into(),
+            message: "nothing to undo".into(),
+        })?;
+        let mut what = last.what.clone();
+        what.dedup();
+        let of = last.tasks.iter().filter_map(|id| board.state.get(*id));
+        let of: Vec<String> = of.filter_map(|task| task.board_identifier()).collect();
+        let note = match of.is_empty() {
+            true => format!("undone: {}", what.join(", ")),
+            false => format!("undone: {} of {}", what.join(", "), of.join(", ")),
+        };
+        let undo = Changes {
+            agent: None,
+            expect: Default::default(),
+            changes: vec![Change::Undo(Undo {
+                entry: last.entry.clone(),
+            })],
+        };
+        let undone = self.shared.change(&undo);
+        match &undone {
+            Err(Failure::Unanswered(_)) => {
+                self.shared.lock().undoing = Some(last.entry.clone());
+            }
+            // Before the key is pressed again, what it would take back has to show.
+            Err(Failure::Refused { code, .. }) if code == UNDO_CHANGED => {
+                let _ = self.fresh();
+            }
+            _ => {}
+        }
+        undone.map(|(board, _)| (board, note))
+    }
+}
+
+impl Drop for HomeLink {
+    fn drop(&mut self) {
+        let open = {
+            let mut state = self.shared.lock();
+            state.over = true;
+            state.open.take()
+        };
+        self.shared.changed.notify_all();
+        if let Some(client) = open {
+            client.connection().peer().close();
+        }
+    }
+}
+
+impl Shared {
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Open the link, and again each time it ends, until the board is closed.
+    fn stay_linked(self: Arc<Self>) {
+        let mut wait = RETRY_FIRST;
+        while !self.lock().over {
+            if self.link_once() {
+                wait = RETRY_FIRST;
+            }
+            self.lock().tried = true;
+            self.changed.notify_all();
+            let waited = self
+                .changed
+                .wait_timeout_while(self.lock(), wait, |state| !state.over);
+            drop(waited);
+            wait = (wait * 2).min(RETRY_MAX);
+        }
+    }
+
+    /// Open the link and stay with it until it ends. False when it never opened.
+    fn link_once(self: &Arc<Self>) -> bool {
+        let opened = self.dial.dial(News(Arc::downgrade(self)));
+        let client = match opened {
+            Ok(Dialed(client)) => Arc::new(client),
+            Err(failure) => {
+                self.failed(failure);
+                return false;
+            }
+        };
+        // Told of changes first: one between that and the board is then heard of. Open means that
+        // the board came over it.
+        let got = self.look(&client, FETCH).and_then(|_| {
+            let _turn = self.turn(FETCH).ok_or_else(busy)?;
+            self.fetch_over(&client, None, FETCH)
+        });
+        if let Err(failure) = got {
+            self.failed(failure);
+            return false;
+        }
+        {
+            let mut state = self.lock();
+            if state.over {
+                client.connection().peer().close();
+                return true;
+            }
+            state.open = Some(Arc::clone(&client));
+            state.tried = true;
+            state.failed = None;
+            state.moved(WorkerEvent::EnvLink);
+        }
+        self.changed.notify_all();
+        loop {
+            if let Ok(present) = client.present(LOOK_TIMEOUT) {
+                self.present(present);
+            }
+            if client.connection().ended_within(LOOK_EVERY).is_some() {
+                break;
+            }
+            // Makes good for news whose board could not be had, or that never came.
+            let looked = self.look(&client, LOOK_TIMEOUT);
+            if looked.as_ref().is_err_and(Failure::may_pass) {
+                break;
+            }
+            let fetched = looked.and_then(|now| self.fetch(Some(now), FETCH));
+            if let Err(Failure::Away(_)) = fetched {
+                break;
+            }
+        }
+        self.let_go(&client);
+        true
+    }
+
+    fn present(&self, present: Present) {
+        let mut state = self.lock();
+        if state.present.as_ref() != Some(&present) {
+            state.present = Some(present);
+            state.moved(WorkerEvent::EnvLink);
+        }
+    }
+
+    /// The link did not open, or brings no board, and why.
+    fn failed(&self, failure: Failure) {
+        let mut state = self.lock();
+        if state.failed.as_ref() != Some(&failure) {
+            state.failed = Some(failure);
+            state.moved(WorkerEvent::EnvLink);
+        }
+    }
+
+    /// `client` is of no more use. Never waits for the other side.
+    fn let_go(&self, client: &Arc<Client>) {
+        {
+            let mut state = self.lock();
+            if state
+                .open
+                .as_ref()
+                .is_some_and(|now| Arc::ptr_eq(now, client))
+            {
+                state.open = None;
+                state.present = None;
+                state.moved(WorkerEvent::EnvLink);
+            }
+        }
+        let client = Arc::clone(client);
+        // Closing gives the other side a moment, which the event loop does not have. Without a
+        // thread, the last holder of the connection closes it.
+        let _ = thread::Builder::new().spawn(move || client.connection().peer().close());
+    }
+
+    /// The newest copy, however old it is.
+    fn copy(&self) -> Result<Arc<HomeBoard>, Failure> {
+        let state = self.lock();
+        state.copy.clone().ok_or_else(|| state.away())
+    }
+
+    fn open(&self) -> Result<Arc<Client>, Failure> {
+        let state = self.lock();
+        state.open.clone().ok_or_else(|| state.away())
+    }
+
+    /// Which board there is now, and be told of any other.
+    fn look(&self, client: &Client, timeout: Duration) -> Result<String, Failure> {
+        let answer = client.call("watch", json!({}), timeout)?;
+        let now: BoardState = serde_json::from_value(answer).map_err(|_| copy::other_version())?;
+        Ok(now.version)
+    }
+
+    /// The board, as `now` names it when that is known. The copy will do when it is that one.
+    /// [`Failure::Unanswered`] says that someone else still waits for it: the link may be slow and
+    /// is as good as it was.
+    fn fetch(&self, now: Option<String>, timeout: Duration) -> Result<Arc<HomeBoard>, Failure> {
+        let client = self.open()?;
+        let asked = Instant::now();
+        let _turn = self.turn(timeout).ok_or_else(busy)?;
+        let left = timeout.saturating_sub(asked.elapsed());
+        match self.fetch_over(&client, now, left) {
+            Err(Failure::Away(why) | Failure::Unanswered(why)) => {
+                self.let_go(&client);
+                // Asking changed nothing there.
+                Err(Failure::Away(why))
+            }
+            Err(refused) => {
+                // The copy here may be an old one until the next board comes.
+                self.failed(refused.clone());
+                Err(refused)
+            }
+            Ok(board) => {
+                let mut state = self.lock();
+                if state.failed.take().is_some() {
+                    state.moved(WorkerEvent::EnvLink);
+                }
+                Ok(board)
+            }
+        }
+    }
+
+    /// [`Self::fetch`] for whoever has the [`Turn`].
+    fn fetch_over(
+        &self,
+        client: &Client,
+        now: Option<String>,
+        timeout: Duration,
+    ) -> Result<Arc<HomeBoard>, Failure> {
+        if let Some(copy) = self.lock().copy.clone() {
+            if now.as_ref() == Some(&copy.version) {
+                return Ok(copy);
+            }
+        }
+        let board = client.board(timeout)?;
+        Ok(self.take(board))
+    }
+
+    /// Make `changes` at Home. The board with them, and what they moved on.
+    fn change(&self, changes: &Changes) -> Result<(Arc<HomeBoard>, Option<String>), Failure> {
+        let asked = Instant::now();
+        let client = self.open()?;
+        let done: Changed = client
+            .change(changes, self.at_once)
+            .inspect_err(|failure| {
+                if failure.may_pass() {
+                    self.let_go(&client);
+                }
+            })?;
+        let Changed {
+            board,
+            targets: _,
+            tasks,
+            released: _,
+            note,
+        } = done;
+        // It is saved. Whether the whole board comes as well only says how much of it shows now.
+        let left = self.at_once.saturating_sub(asked.elapsed());
+        let board = match self.fetch(Some(board.version), left) {
+            Ok(board) => board,
+            Err(_) => {
+                let copy = self.copy()?;
+                self.take(copy.with_tasks(tasks))
+            }
+        };
+        Ok((board, note))
+    }
+
+    /// Make `board` the newest copy.
+    fn take(&self, board: HomeBoard) -> Arc<HomeBoard> {
+        let copy = Arc::new(board);
+        let mut state = self.lock();
+        state.copy = Some(Arc::clone(&copy));
+        state.moved(WorkerEvent::RemoteState);
+        copy
+    }
+
+    /// Be the one who asks for a board, waiting up to `timeout` for the one before.
+    fn turn(&self, timeout: Duration) -> Option<Turn<'_>> {
+        let waited = self
+            .changed
+            .wait_timeout_while(self.lock(), timeout, |state| state.asking);
+        let (mut state, _) = waited.unwrap_or_else(PoisonError::into_inner);
+        if state.asking {
+            return None;
+        }
+        state.asking = true;
+        Some(Turn(self))
+    }
+}
+
+/// The revisions that the tasks of `made` have here.
+fn revisions(made: &Made) -> impl Iterator<Item = Uuid> + '_ {
+    let tasks = made.new.iter().chain(&made.changed);
+    tasks.map(|task| task.revision)
+}
+
+/// Which changes of a project's title are in `made`.
+fn title_changes(made: &Made) -> impl Iterator<Item = Uuid> + '_ {
+    made.projects.values().filter_map(|it| it.title_change)
+}
+
+fn busy() -> Failure {
+    Failure::Unanswered("the board is slow to come".into())
+}
+
+struct Turn<'a>(&'a Shared);
+
+impl Drop for Turn<'_> {
+    fn drop(&mut self) {
+        self.0.lock().asking = false;
+        self.0.changed.notify_all();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::testing::{temp_dir, TestHome};
+    use super::*;
+    use crate::domain::ProvenanceOrigin;
+    use crate::store::TaskStore;
+
+    const WAIT: Duration = Duration::from_secs(20);
+
+    fn eventually(what: &str, done: impl Fn() -> bool) {
+        let asked = Instant::now();
+        while !done() {
+            assert!(asked.elapsed() < WAIT, "never: {what}");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Whoever has no time only stops waiting. The board that is on its way still comes, over the
+    /// link that was there all along.
+    #[test]
+    fn a_board_that_takes_long_ends_no_link() {
+        let (home, device) = (temp_dir("home"), temp_dir("laptop"));
+        let store = TaskStore::new(&home);
+        let add = |title: &str| {
+            let added = store.locked_transition(|state| {
+                let origin = ProvenanceOrigin::Manual;
+                let made = state.create(title, None, TaskScope::Global, origin, None);
+                made.map_err(|error| error.to_string())
+            });
+            added.expect("task");
+        };
+        add("the first");
+        let way = TestHome::open(&home);
+        let own = way.join(&home, "laptop", Role::Owner, &device);
+        let link = HomeLink::hurried(way.way(own), Duration::from_millis(300));
+        assert!(link.opened_within(WAIT));
+
+        way.hold_boards();
+        add("the second");
+        eventually("it is asked for", || way.held_boards() == 1);
+        let late = link.fresh().expect_err("too slow");
+        assert!(matches!(late, Failure::Unanswered(_)), "{late:?}");
+        let copy = link.latest().expect("the link is as good as it was");
+        assert_eq!(copy.state.tasks().len(), 1);
+
+        way.let_boards_go();
+        eventually("it came", || {
+            let copy = link.latest().expect("the same link");
+            copy.state.tasks().len() == 2
+        });
+        assert_eq!(way.dialled(), 1);
+        drop(link);
+        for dir in [home, device] {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+}

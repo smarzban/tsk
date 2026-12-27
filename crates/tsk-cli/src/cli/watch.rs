@@ -10,9 +10,11 @@ use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 use crate::cli::context::InvocationContext;
+use crate::cli::home::{HomeSession, Waited};
 use crate::cli::list::{self, ListError, ListInput};
 use crate::cli::{args, common};
 use crate::domain::{DomainState, HumanStatus, Task, TaskScope};
+use crate::scope::parse_remote_project_key;
 use crate::store::{StoreSignature, TaskStore};
 
 /// The default `--timeout`: under the five-minute prompt cache, so an agent that waits on a
@@ -196,7 +198,6 @@ struct Seen {
 
 /// A watch with its baseline taken. [`Watcher::start`] reads the store and refuses a bad
 /// task, project, or store before any wait; [`Watcher::wait`] blocks.
-#[derive(Debug)]
 pub struct Watcher {
     input: ListInput,
     scope: Option<TaskScope>,
@@ -213,10 +214,11 @@ impl Watcher {
     pub fn start(input: WatchInput, context: &InvocationContext) -> Result<Self, ListError> {
         let store = context.store(input.list.state_dir.clone());
         // Stat before the load: a save between the two shows as a new signature next check.
-        let signature = store.state_signature();
-        let domain = store
-            .load()
-            .map_err(|error| ListError::Store(error.to_string()))?;
+        let signature = match context.home_session() {
+            Some(_) => None,
+            None => store.state_signature(),
+        };
+        let domain = context.load(&store).map_err(ListError::Store)?;
         if let Some(missing) = input
             .list
             .tasks
@@ -242,17 +244,8 @@ impl Watcher {
     /// Wait for a change to a matching task, or the timeout. With `--immediate`, tasks that
     /// already match end the wait at once.
     pub fn wait(mut self) -> Result<WatchEvent, ListError> {
-        if self.immediate && !self.baseline.is_empty() {
-            let mut matched: Vec<Change> = self
-                .baseline
-                .values()
-                .map(|seen| Change {
-                    kind: ChangeKind::Matched,
-                    ..seen.change.clone()
-                })
-                .collect();
-            matched.sort_by_key(|change| change.number);
-            return Ok(WatchEvent::Matched(matched));
+        if let Some(matched) = self.matched() {
+            return Ok(matched);
         }
         let deadline = Instant::now() + self.timeout;
         let first = self
@@ -298,6 +291,89 @@ impl Watcher {
                 Err(error) => failed = Some(error),
             }
         }
+    }
+}
+
+impl Watcher {
+    /// What an `--immediate` watch says at once.
+    fn matched(&self) -> Option<WatchEvent> {
+        if !self.immediate || self.baseline.is_empty() {
+            return None;
+        }
+        let matched = self.baseline.values().map(|seen| Change {
+            kind: ChangeKind::Matched,
+            ..seen.change.clone()
+        });
+        let mut matched: Vec<Change> = matched.collect();
+        matched.sort_by_key(|change| change.number);
+        Some(WatchEvent::Matched(matched))
+    }
+
+    /// [`Self::wait`] on the board of Home, which says when that changes. Out of reach, it is
+    /// looked for until the timeout.
+    pub(crate) fn wait_at(
+        mut self,
+        home: &HomeSession,
+        context: &InvocationContext,
+    ) -> Result<WatchEvent, ListError> {
+        if let Some(matched) = self.matched() {
+            return Ok(matched);
+        }
+        let deadline = Instant::now() + self.timeout;
+        let mut away = None;
+        loop {
+            let before = home.state();
+            match home.wait_for_change(deadline) {
+                Ok(Waited::Quiet) => return Ok(WatchEvent::Timeout),
+                Ok(Waited::CutShort) => {
+                    return match away {
+                        // It went away before, and nobody knows that it is back.
+                        Some(away) => Err(ListError::Store(home.fail(away))),
+                        None => Ok(WatchEvent::Timeout),
+                    };
+                }
+                Ok(Waited::Changed) => {
+                    away = None;
+                    let board = home.state();
+                    self.find_project(&before, &board, context)?;
+                    let seen = snapshot(&self.input, self.scope.as_ref(), &self.store, &board)?;
+                    let changes = diff(&self.baseline, &seen, &board);
+                    self.baseline = seen;
+                    if !changes.is_empty() {
+                        return Ok(WatchEvent::Changed(changes));
+                    }
+                }
+                Err(failure) if !failure.may_pass() => {
+                    return Err(ListError::Store(home.fail(failure)));
+                }
+                Err(failure) => away = Some(failure),
+            }
+        }
+    }
+
+    /// Watch the project of the directory that this was started for, once `board` has one. Until
+    /// then no task can be in it.
+    fn find_project(
+        &mut self,
+        before: &DomainState,
+        board: &DomainState,
+        context: &InvocationContext,
+    ) -> Result<(), ListError> {
+        let unknown = |scope: &TaskScope| match scope {
+            TaskScope::Project { path } => parse_remote_project_key(path).is_some(),
+            TaskScope::Global => false,
+        };
+        if !self.scope.as_ref().is_some_and(unknown) {
+            return Ok(());
+        }
+        // A project that was named and has another name by now is still the one to watch.
+        let now = list::resolve_scope(&self.input, board, context);
+        if let Some(now) = now.ok().filter(|now| *now != self.scope) {
+            self.scope = now;
+            // What the project had before is no news.
+            self.baseline = snapshot(&self.input, self.scope.as_ref(), &self.store, before)?;
+        }
+        Ok(())
     }
 }
 

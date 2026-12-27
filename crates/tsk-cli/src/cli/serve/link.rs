@@ -10,6 +10,7 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use super::log::Log;
+use super::origins::Origins;
 use super::rpc::{Caller, Live, Watch, METHODS};
 use super::{home_id, unix_now, HomeError};
 use crate::device::Secret;
@@ -38,12 +39,15 @@ pub(super) struct Patience {
 }
 
 /// The board that is served, and who is let in.
-pub(super) struct Board {
+pub(in crate::cli) struct Board {
     id: EnvId,
     pub(super) store: TaskStore,
     pub(super) devices: Devices,
     /// Who is connected.
     pub(super) live: Live,
+    /// Only one link is served, and others may be by other processes.
+    pub(super) alone: bool,
+    origins: Origins,
     /// The board's generation, and the store it was read from.
     generation: Mutex<Option<(StoreSignature, Uuid)>>,
     ending: AtomicBool,
@@ -72,12 +76,21 @@ pub(super) enum Point {
 }
 
 impl Board {
-    pub(super) fn open(state_dir: &Path, log: Log) -> Result<Arc<Self>, HomeError> {
+    pub(in crate::cli) fn open(state_dir: &Path, log: Log) -> Result<Arc<Self>, HomeError> {
         let patience = Patience {
             auth: AUTH_TIMEOUT,
             beat: HEARTBEAT,
         };
         Self::open_with(state_dir, log, patience)
+    }
+
+    /// [`Self::open`] for one link, beside which other processes may serve others.
+    pub(in crate::cli) fn open_alone(state_dir: &Path, log: Log) -> Result<Arc<Self>, HomeError> {
+        let mut board = Self::open(state_dir, log)?;
+        if let Some(board) = Arc::get_mut(&mut board) {
+            board.alone = true;
+        }
+        Ok(board)
     }
 
     pub(super) fn open_with(
@@ -92,6 +105,8 @@ impl Board {
             store: TaskStore::new(state_dir),
             devices: Devices::new(state_dir),
             live: Live::default(),
+            alone: false,
+            origins: Origins::default(),
             generation: Mutex::default(),
             ending: AtomicBool::new(false),
             links: AtomicUsize::new(0),
@@ -324,7 +339,7 @@ impl Drop for Counted<'_> {
 }
 
 /// What happened to someone who came.
-pub(super) enum News<'a> {
+pub(in crate::cli) enum News<'a> {
     Paired(&'a Welcome),
     Connected(&'a Welcome),
     Gone(&'a Welcome),
@@ -359,7 +374,7 @@ pub(super) fn receive(
 /// serve them for as long as they are one. `authority` is the `https://` address they came to,
 /// `None` over ssh. `held` is given back once they did, or once nothing is
 /// done for them any more.
-pub(super) fn serve(
+pub(in crate::cli) fn serve(
     board: &Arc<Board>,
     streams: Streams,
     authority: Option<&str>,
@@ -389,6 +404,10 @@ pub(super) fn serve(
         watch: Arc::clone(&watch),
         arriving: Arc::clone(&arriving),
     };
+    // It may have a clone of a project that is here. It can look at the board without that.
+    if let Err(error) = board.origins.note(&board.store) {
+        board.log.warn(&error);
+    }
     // Tasks can be sent to its machine from now on. It can look at the board without that.
     if let Err(error) = board.enroll(&caller) {
         board.log.warn(&error.message);
@@ -423,7 +442,7 @@ pub(super) fn serve(
 /// Whoever logged in over ssh is let in like anyone else: by proving to be a device.
 pub(super) fn over_stdio(state_dir: &Path) -> Result<(), HomeError> {
     // Nothing else may print to stdout meanwhile.
-    let board = Board::open(state_dir, Log::to_stderr())?;
+    let board = Board::open_alone(state_dir, Log::to_stderr())?;
     let served = serve(&board, Streams::stdio(), None, (), |_| {});
     board.log.finish();
     served

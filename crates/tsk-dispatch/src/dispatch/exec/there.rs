@@ -1,4 +1,4 @@
-//! The board's half of a launch on a linked machine.
+//! The board's half of a launch on a joined machine.
 //!
 //! The answer to a launch can be lost while the agent starts. So the board numbers each request
 //! and notes the number under its own claim on the task before it sends it. The machine keeps

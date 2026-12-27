@@ -19,7 +19,7 @@ enum Line {
     Failed(String),
 }
 
-pub(super) struct Log {
+pub(in crate::cli) struct Log {
     /// `None` once it is finished.
     lines: Mutex<Option<SyncSender<Line>>>,
     printed: Mutex<Receiver<()>>,
@@ -36,7 +36,7 @@ impl Log {
         Self::to(io::sink(), io::stderr())
     }
 
-    pub(super) fn to(
+    pub(in crate::cli) fn to(
         mut out: impl Write + Send + 'static,
         mut err: impl Write + Send + 'static,
     ) -> Self {

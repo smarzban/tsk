@@ -164,7 +164,7 @@ pub struct CreatedWorktree {
 
 /// Process seam for git and Herdr. Tests implement this without spawning either binary.
 pub trait DispatchHost {
-    /// The way to the machines this board is linked to. The operations on a task or a dispatch
+    /// The way to the machines that joined this board. The operations on a task or a dispatch
     /// that is on one of them go there instead of to this host. The default knows none.
     fn router(&self) -> ExecutionRouter {
         ExecutionRouter::default()
@@ -743,6 +743,7 @@ pub trait DispatchHost {
         job.finish(launch_reviewer_with_host(
             &request.task,
             &request.profiles,
+            request.project.as_deref(),
             project_archived,
             request.host_kind,
             self,

@@ -255,8 +255,8 @@ pub(in crate::app) fn run_board_dispatch(
     let _ = land_bulk_dispatch_with_host(store, domain, model, save_recovery, name_agent);
 }
 
-/// A project that is only on machines the board is no longer linked to.
-const NO_MACHINE_LINKED: &str = "no environment with this project is linked; tsk env link adds one";
+/// A project that is only on machines that are gone from the board.
+const NO_MACHINE_LINKED: &str = "no machine that has joined this board has this project";
 
 /// What is still landing, for a refusal that waits on it.
 pub(in crate::app) fn dispatch_running(model: &BoardModel) -> &'static str {

@@ -6,8 +6,8 @@ pub(crate) use tsk_dispatch::{dispatch, git_base};
 pub(crate) use tsk_domain::{activity, age, context, device, domain, queue, scope, text, wrap};
 #[allow(unused_imports)]
 pub(crate) use tsk_store::{
-    agents, backup, delivery, devices, environments, fsperm, net, process, repository, spool,
-    store, update, worker_hub,
+    agents, backup, delivery, devices, fsperm, net, process, repository, spool, store, update,
+    worker_hub,
 };
 pub(crate) use tsk_transport as transport;
 

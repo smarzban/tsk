@@ -1,4 +1,4 @@
-//! A linked machine's side: what `tsk env serve` does for its board's dispatches.
+//! The side of a machine that joined a board: what it does for that board's dispatches.
 //!
 //! It works with this machine's own git, terminal host and `config.toml`, and only in
 //! repositories under `[serve] allowed_roots`. It never reads tasks from a store: they are the
@@ -13,8 +13,8 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use crate::agents::{AgentProfiles, ConfigDocument};
+use crate::devices::read_home;
 use crate::domain::{AgentHost, Dispatch, EnvId, AGENT_ENV};
-use crate::environments::read_primary;
 use crate::store::STATE_DIR_ENV;
 use crate::transport::RpcError;
 
@@ -30,17 +30,11 @@ use super::there::{local, AskedLaunch};
 use super::wire::{self, refuse, LaunchAnswer, LaunchRequest, LookupAnswer};
 use super::{AgentMessage, EnvironmentExecutor, FoundLaunch, LaunchQuery, LocalExecutor};
 
-/// Names the socket of the `tsk env serve` to use, for a process whose state directory is not
-/// the linked one.
-pub const ENDPOINT_ENV: &str = "TSK_ENDPOINT";
-
 /// What a server needs to know of the machine it runs on.
 pub struct ServedMachine {
     pub state_dir: PathBuf,
-    /// This machine's id.
+    /// What the board calls this machine.
     pub env: EnvId,
-    /// Where agents launched here reach the board.
-    pub endpoint: PathBuf,
     /// The terminal hosts found here.
     pub hosts: Vec<AgentHost>,
 }
@@ -83,8 +77,8 @@ impl<H: DispatchHost + Send + 'static> ExecServer<H> {
     /// `params` does. `None` when it is not one of [`super::METHODS`].
     pub fn request(&self, board: &EnvId, method: &str, params: Value) -> Option<Answer> {
         super::METHODS.contains(&method).then(|| {
-            // Each time: this machine may have been linked to another board since it connected.
-            self.linked_to(board).map_err(refuse)?;
+            // Each time: this machine may have joined another board since it connected.
+            self.works_for(board).map_err(refuse)?;
             self.answer(method, params)
         })
     }
@@ -153,15 +147,15 @@ impl<H: DispatchHost + Send + 'static> ExecServer<H> {
     }
 
     /// Whether this machine is `board`'s to work on.
-    fn linked_to(&self, board: &EnvId) -> Result<(), DispatchError> {
-        let primary = read_primary(&self.machine.state_dir)
+    fn works_for(&self, board: &EnvId) -> Result<(), DispatchError> {
+        let home = read_home(&self.machine.state_dir)
             .map_err(|error| DispatchError::Store(error.to_string()))?;
-        if primary.is_some_and(|primary| primary.id == *board) {
+        if home.is_some_and(|home| home.home_id == *board) {
             return Ok(());
         }
         Err(DispatchError::Elsewhere {
-            code: "not-linked",
-            message: "this machine is not linked to that board any more; link it again".into(),
+            code: "other-home",
+            message: "this machine has not joined that board, or joined another one since".into(),
         })
     }
 
@@ -176,9 +170,7 @@ impl<H: DispatchHost + Send + 'static> ExecServer<H> {
         match (wanted, self.machine.hosts.as_slice()) {
             (Some(host), _) | (None, &[host]) => Ok(HostKind::of(host)),
             (None, []) => no_host("neither Herdr nor Rex is installed there"),
-            (None, _) => {
-                no_host("Herdr and Rex are both there; set host in its [env.<name>] table")
-            }
+            (None, _) => no_host("Herdr and Rex are both there, and nothing says which one to use"),
         }
     }
 
@@ -273,10 +265,6 @@ impl<H: DispatchHost + Send + 'static> ExecServer<H> {
         for (name, value) in [
             (AGENT_ENV, request.assignee.clone()),
             (STATE_DIR_ENV, state_dir.to_string_lossy().into_owned()),
-            (
-                ENDPOINT_ENV,
-                self.machine.endpoint.to_string_lossy().into_owned(),
-            ),
         ] {
             profile.env.insert(name.into(), value);
         }

@@ -5,6 +5,10 @@ edition.workspace = true
 license.workspace = true
 publish = false
 
+[features]
+# A Home in the same process, for the tests of the crates above.
+test-support = []
+
 [dependencies]
 tsk-domain.workspace = true
 tsk-store.workspace = true

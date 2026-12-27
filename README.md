@@ -44,8 +44,8 @@ Rex; on Windows it is a preview. [Dispatch](https://gettsk.sh/docs/dispatch/).
 
 ### One board, several machines
 
-Link a server to the board on your laptop, or the other way round. Agents on every linked
-machine work on the same tasks, and their updates wait while the board is out of reach.
+Pair your laptop with the machine that has the board. `tsk` there, its commands and its board
+alike, then works on the same tasks, over your tailnet or ssh.
 [Environments](https://gettsk.sh/docs/environments/).
 
 ## Quickstart

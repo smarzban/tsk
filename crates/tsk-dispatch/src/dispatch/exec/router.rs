@@ -1,13 +1,12 @@
 //! Which machine carries out an operation.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::domain::EnvId;
 
 use super::super::{DispatchHost, HostKind};
-use super::link::{Configured, Connector, Links};
+use super::link::{Connector, Links};
 use super::{EnvironmentExecutor, LocalExecutor, RemoteExecutor};
 
 /// The way to every machine a board's dispatches run on. Clones share the open links. The
@@ -30,14 +29,6 @@ impl std::fmt::Debug for ExecutionRouter {
 }
 
 impl ExecutionRouter {
-    /// The machines the board in `state_dir` is linked to. Nothing is read or opened before an
-    /// operation needs one.
-    pub fn linked(state_dir: impl Into<PathBuf>) -> Self {
-        Self::through(Configured {
-            state_dir: state_dir.into(),
-        })
-    }
-
     pub fn through(connector: impl Connector) -> Self {
         Self {
             links: Some(Arc::new(Links::new(connector))),

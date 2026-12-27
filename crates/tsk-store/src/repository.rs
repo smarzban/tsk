@@ -3,8 +3,12 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::domain::RepositoryOrigin;
+use crate::context::InvocationSnapshot;
+use crate::domain::{DomainState, RepositoryOrigin, TaskScope};
 use crate::process;
+use crate::scope::{
+    adopt_stored_identity, is_local_project_path, is_neutral_project_key, stored_spelling,
+};
 
 const TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -42,6 +46,54 @@ pub fn repository_origin(directory: &Path) -> Option<RepositoryOrigin> {
     RepositoryOrigin::of_url(std::str::from_utf8(&urls).ok()?.lines().next()?)
 }
 
+/// The project that the directory at `path` belongs to, when it is none of its own: the one of the
+/// repository it is a worktree of, else the one project of no single machine that is a clone of
+/// the same address. `None` leaves `path` as it is.
+pub fn project_of_directory(path: &str, domain: &DomainState) -> Option<String> {
+    if stored_spelling(domain, path).is_some() {
+        return None;
+    }
+    // Only a worktree and a submodule have a file there. Git is asked for no other directory.
+    let directory = Path::new(path);
+    let root = match directory.join(".git").is_file() {
+        true => repository_root(directory)?.to_string_lossy().into_owned(),
+        false => path.to_string(),
+    };
+    if let Some(stored) = stored_spelling(domain, &root) {
+        return Some(stored);
+    }
+    let neutral = |key: &str| is_neutral_project_key(key);
+    let clones = domain.projects().iter();
+    if clones
+        .into_iter()
+        .any(|(key, it)| neutral(key) && it.origin.is_some())
+    {
+        let origin = repository_origin(Path::new(&root));
+        let clones = origin.map(|origin| domain.projects_with_origin(&origin));
+        if let Some([only]) = clones
+            .as_deref()
+            .filter(|only| only.iter().all(|key| neutral(key)))
+        {
+            return Some(only.to_string());
+        }
+    }
+    (root != path).then_some(root)
+}
+
+/// Rewrite the default destination of an invocation to the project its directory belongs to.
+pub fn adopt_project(snapshot: &mut InvocationSnapshot, domain: &DomainState) {
+    let TaskScope::Project { path } = &mut snapshot.default_scope else {
+        return;
+    };
+    if let Some(project) = project_of_directory(path, domain) {
+        if is_local_project_path(&project) {
+            snapshot.this_repo = Some(PathBuf::from(&project));
+        }
+        *path = project;
+    }
+    adopt_stored_identity(snapshot, domain);
+}
+
 fn git_path(directory: &Path, args: &[&str]) -> Option<PathBuf> {
     let mut path = git_output(directory, args)?;
     if path.last() == Some(&b'\n') {
@@ -66,7 +118,7 @@ fn git_output(directory: &Path, args: &[&str]) -> Option<Vec<u8>> {
 }
 
 /// `path` without the `\\?\` that Windows puts before a canonical one, as people and Git write it.
-fn plain(path: PathBuf) -> PathBuf {
+pub fn plain(path: PathBuf) -> PathBuf {
     if !cfg!(windows) {
         return path;
     }
@@ -82,6 +134,7 @@ fn plain(path: PathBuf) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::ProvenanceOrigin;
     use crate::git_fixture::Fixture;
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -109,6 +162,12 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    /// `path` as a project key has it, with the separators of this system throughout.
+    fn spelled(path: &Path) -> String {
+        let path: PathBuf = path.components().collect();
+        path.to_string_lossy().into_owned()
     }
 
     /// A repository with a worktree in a hidden directory elsewhere, a bare clone with one, and a
@@ -249,5 +308,63 @@ mod tests {
         let worktree = repository_origin(&there.path(".t3/worktrees/repo/wt"));
         assert_eq!(worktree.map(|origin| origin.to_string()), first);
         assert_eq!(repository_origin(&there.path("code")), None);
+    }
+
+    /// A worktree is in the project of its repository, wherever it is, also before that has a task.
+    #[test]
+    fn a_worktree_in_a_hidden_directory_belongs_to_the_project_of_its_repository() {
+        let there = repositories();
+        let text = |below: &str| spelled(&there.path(below));
+        let (main, worktree) = (text("code/repo"), text(".t3/worktrees/repo/wt"));
+        let mut state = DomainState::new();
+        let of = |state: &DomainState, path: &str| project_of_directory(path, state);
+        assert_eq!(of(&state, &worktree), Some(main.clone()));
+        assert_eq!(of(&state, &main), None, "its own project");
+        assert_eq!(of(&state, &text("code")), None, "no repository");
+
+        let scope = |path: &str| TaskScope::Project { path: path.into() };
+        let mut snapshot = InvocationSnapshot {
+            default_scope: scope(&worktree),
+            this_repo: Some(worktree.clone().into()),
+            title_prefill: None,
+            provenance: ProvenanceOrigin::Capture,
+        };
+        adopt_project(&mut snapshot, &state);
+        assert_eq!(snapshot.default_scope, scope(&main));
+        assert_eq!(snapshot.this_repo, Some(main.clone().into()));
+
+        // One that is on the board by itself stays what it is there.
+        let origin = ProvenanceOrigin::Manual;
+        let task = state.create("t", None, scope(&worktree), origin, None);
+        task.expect("task");
+        assert_eq!(of(&state, &worktree), None);
+    }
+
+    #[test]
+    fn a_clone_belongs_to_the_one_neutral_project_of_its_address() {
+        let there = repositories();
+        let main = there.path("code/repo");
+        let url = "https://example.com/sam/app.git";
+        let mut command = process::git_command(&main);
+        command.args(["config", "remote.origin.url", url]);
+        let run = process::output(&mut command, "git", TIMEOUT).expect("git");
+        assert!(run.status.success());
+        let mut state = DomainState::new();
+        let mut add = |title: &str| {
+            let key = state.add_neutral_project(title).expect("project");
+            let origin = RepositoryOrigin::of_url(url).expect("origin");
+            state.set_project_origin(&key, origin, false).expect("set");
+            (key, state.clone())
+        };
+        let (key, one) = add("App");
+        let (_, two) = add("Again");
+        let [main, worktree] =
+            [main, there.path(".t3/worktrees/repo/wt")].map(|path| spelled(&path));
+        for path in [&main, &worktree] {
+            assert_eq!(project_of_directory(path, &one).as_ref(), Some(&key));
+        }
+        // Two say nothing. The directory is then a project of its own.
+        assert_eq!(project_of_directory(&main, &two), None);
+        assert_eq!(project_of_directory(&worktree, &two), Some(main));
     }
 }

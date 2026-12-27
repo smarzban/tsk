@@ -1011,7 +1011,7 @@ fn a_base_is_checked_in_its_project_from_inside_another_repositorys_hook() {
 /// nothing here knows them.
 #[test]
 fn the_branches_of_a_neutral_project_are_those_of_its_checkout_here() {
-    use tsk_tui::dispatch::exec::{BaseChecks, ExecutionRouter};
+    use tsk_tui::dispatch::exec::BaseChecks;
     use tsk_tui::domain::{DomainState, EnvId, TaskScope};
     use tsk_tui::linked_branches::LinkedBranches;
     use tsk_tui::ui::BoardModel;
@@ -1019,7 +1019,7 @@ fn the_branches_of_a_neutral_project_are_those_of_its_checkout_here() {
     let mut state = DomainState::new();
     let key = state.add_neutral_project("App").unwrap();
     let scope = TaskScope::Project { path: key.clone() };
-    let mut cli = BaseChecks::through(ExecutionRouter::default());
+    let mut cli = BaseChecks::default();
     let board = LinkedBranches::default();
     let nowhere = "its branches are not known here";
     let refused = cli.check(&state, &scope, None, "main").unwrap_err();

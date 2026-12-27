@@ -5,9 +5,8 @@ use std::path::Path;
 
 use uuid::Uuid;
 
+use crate::domain::EnvId;
 use crate::domain::{Assignee, BlockKey, BlockKind, BlockOn, HumanStatus, Task, TaskScope};
-use crate::domain::{EnvId, TargetEnv};
-use crate::placement::LOCAL;
 use crate::scope::PathIdentityCache;
 use crate::ui::queue::{
     AssigneeFilter, EnvFilter, GroupBy, ProjectFilter, ProjectSort, SortBy, ThreadFilter,
@@ -140,7 +139,7 @@ impl OnPickerTarget {
     }
 }
 
-/// The filter an `environments` tab choice sets.
+/// The machine an `environments` tab choice looks at.
 fn env_filter(value: &ListPickerValue) -> EnvFilter {
     match value {
         ListPickerValue::EnvFilterLocal => EnvFilter::Local,
@@ -366,7 +365,7 @@ impl BoardModel {
             active: assignee_active,
         }];
         if !self.filter_envs().is_empty() {
-            let (options, active) = self.env_filter_options(in_project, &self.filter.env);
+            let (options, active) = self.env_filter_options(in_project);
             others.push(ListPickerTab {
                 tab: FilterTab::Environments,
                 options,
@@ -415,8 +414,9 @@ impl BoardModel {
     }
 
     /// Open the projects index's tabbed View picker (bare `v`): `Overview` and the
-    /// cross-project threads, then one `@name` view per assignee. One view applies at a
-    /// time, so only one tab carries the active mark.
+    /// cross-project threads, then one `@name` view per assignee, then the environments of a
+    /// board that has any. One view applies at a time, so only one of the first two tabs
+    /// carries the active mark.
     pub(in crate::ui::board) fn open_projects_view_picker(&mut self) {
         if !matches!(self.board_location, BoardLocation::Projects) {
             return;
@@ -477,24 +477,36 @@ impl BoardModel {
                     FilterTab::Assignees,
                     assignee_options,
                     assignee_active,
-                    ListPickerTab {
+                    [ListPickerTab {
                         tab: FilterTab::Threads,
                         options,
                         active: thread_active,
-                    },
+                    }],
                 )
             } else {
                 (
                     FilterTab::Threads,
                     options,
                     thread_active,
-                    ListPickerTab {
+                    [ListPickerTab {
                         tab: FilterTab::Assignees,
                         options: assignee_options,
                         active: assignee_active,
-                    },
+                    }],
                 )
             };
+        let mut others = Vec::from(other);
+        if !self.filter_envs().is_empty() {
+            let (options, active) = self.env_filter_options(|_| true);
+            let machines = ListPickerTab {
+                tab: FilterTab::Environments,
+                options,
+                active,
+            };
+            // Last of the three, whichever the ring begins with.
+            let at = usize::from(tab == FilterTab::Threads);
+            others.insert(at, machines);
+        }
         self.ui.open_picker(
             ListPickerState {
                 kind: ListPickerKind::ProjectsView,
@@ -510,7 +522,7 @@ impl BoardModel {
                 active,
                 tabs: Some(ListPickerTabs {
                     active_tab: tab,
-                    others: vec![other],
+                    others,
                 }),
             },
             PickerReturn::Board,
@@ -631,7 +643,7 @@ impl BoardModel {
                 }));
                 options
             }
-            FilterTab::Environments => self.env_filter_options(|_| true, &self.desk_filter.env).0,
+            FilterTab::Environments => self.env_filter_options(|_| true).0,
         };
         let filter = &self.desk_filter;
         let selected = options
@@ -654,9 +666,9 @@ impl BoardModel {
                 ListPickerValue::AssigneeFilterUnassigned => {
                     filter.assignee == AssigneeFilter::Unassigned
                 }
-                ListPickerValue::EnvFilterAll => filter.env == EnvFilter::All,
-                ListPickerValue::EnvFilterLocal => filter.env == EnvFilter::Local,
-                ListPickerValue::EnvFilterOn(env) => filter.env == EnvFilter::Env(env.clone()),
+                ListPickerValue::EnvFilterAll
+                | ListPickerValue::EnvFilterLocal
+                | ListPickerValue::EnvFilterOn(_) => env_filter(&option.value) == self.viewed,
                 _ => false,
             })
             .unwrap_or(0);
@@ -686,21 +698,18 @@ impl BoardModel {
         let (Some(kind), Some(tab)) = (self.list_picker_kind(), self.list_picker_tab()) else {
             return;
         };
-        let on_desk = kind == ListPickerKind::DeskFilter;
-        if !on_desk && kind != ListPickerKind::ThreadFilter {
-            return;
-        }
         let query = self.list_picker_query().unwrap_or_default().to_string();
         let position = self.list_picker_selected();
         let choice = self.selected_list_picker_option();
         let gone = tab == FilterTab::Environments && self.filter_envs().is_empty();
         let shown = if gone { FilterTab::Threads } else { tab };
-        if on_desk {
-            self.open_desk_filter_picker(shown);
-        } else {
-            self.open_thread_filter_picker();
-            self.switch_list_picker_tab(Some(shown), true);
+        match kind {
+            ListPickerKind::DeskFilter => self.open_desk_filter_picker(shown),
+            ListPickerKind::ThreadFilter => self.open_thread_filter_picker(),
+            ListPickerKind::ProjectsView => self.open_projects_view_picker(),
+            _ => return,
         }
+        self.switch_list_picker_tab(Some(shown), true);
         if gone {
             return;
         }
@@ -719,19 +728,34 @@ impl BoardModel {
         }
     }
 
-    /// The `environments` tab of a filter picker: every machine with its open tasks among
-    /// those `counted` takes, and the row of the choice in force.
+    /// The `environments` tab of a filter picker: every machine with the open tasks it would
+    /// show among those `counted` takes, and the row of the choice in force.
     fn env_filter_options(
         &self,
         counted: impl Fn(&Task) -> bool,
-        current: &EnvFilter,
     ) -> (Vec<ListPickerOption>, Option<usize>) {
         let placement = self.snapshot.placement();
         let paint = self.env_paint();
         let archived = self.archived_projects();
-        let mut open = 0usize;
-        let mut here = 0usize;
-        let mut on: BTreeMap<&EnvId, usize> = BTreeMap::new();
+        let mut choices = vec![
+            (
+                "all".to_string(),
+                ListPickerValue::EnvFilterAll,
+                EnvFilter::All,
+                0,
+            ),
+            (
+                terminal_text(paint.links.own()),
+                ListPickerValue::EnvFilterLocal,
+                EnvFilter::Local,
+                0,
+            ),
+        ];
+        choices.extend(self.filter_envs().into_iter().map(|env| {
+            let label = terminal_text(&paint.label(env));
+            let value = ListPickerValue::EnvFilterOn(env.clone());
+            (label, value, EnvFilter::Env(env.clone()), 0)
+        }));
         for task in self.snapshot.tasks() {
             if task.soft_deleted
                 || task.status == HumanStatus::Done
@@ -740,36 +764,21 @@ impl BoardModel {
             {
                 continue;
             }
-            open += 1;
-            // As the filter has it: one that may go to several machines is under `all` alone.
-            match placement.task_target(task.id) {
-                None | Some(TargetEnv::Local) => here += 1,
-                Some(TargetEnv::Remote(env)) => *on.entry(env).or_default() += 1,
-                Some(TargetEnv::Ambiguous(_)) => {}
+            for (.., machine, count) in &mut choices {
+                *count += usize::from(machine.shows(task, placement));
             }
         }
-        let mut options = vec![
-            ListPickerOption {
-                label: "all".to_string(),
-                count: Some(open),
-                value: ListPickerValue::EnvFilterAll,
-            },
-            ListPickerOption {
-                label: LOCAL.to_string(),
-                count: Some(here),
-                value: ListPickerValue::EnvFilterLocal,
-            },
-        ];
-        options.extend(self.filter_envs().into_iter().map(|env| ListPickerOption {
-            label: terminal_text(&paint.label(env)),
-            count: Some(on.get(env).copied().unwrap_or(0)),
-            value: ListPickerValue::EnvFilterOn(env.clone()),
-        }));
-        let active = options.iter().position(|option| match &option.value {
-            ListPickerValue::EnvFilterLocal => *current == EnvFilter::Local,
-            ListPickerValue::EnvFilterOn(env) => *current == EnvFilter::Env(env.clone()),
-            _ => *current == EnvFilter::All,
-        });
+        let active = choices
+            .iter()
+            .position(|(.., machine, _)| *machine == self.viewed);
+        let options = choices.into_iter();
+        let options = options
+            .map(|(label, value, _, count)| ListPickerOption {
+                label,
+                count: Some(count),
+                value,
+            })
+            .collect();
         (options, active)
     }
 
@@ -1165,21 +1174,15 @@ impl BoardModel {
                 true
             }
             (
-                ListPickerKind::ThreadFilter,
+                ListPickerKind::ThreadFilter
+                | ListPickerKind::DeskFilter
+                | ListPickerKind::ProjectsView,
                 ListPickerValue::EnvFilterAll
                 | ListPickerValue::EnvFilterLocal
                 | ListPickerValue::EnvFilterOn(_),
             ) => {
-                self.filter.env = env_filter(&value);
-                true
-            }
-            (
-                ListPickerKind::DeskFilter,
-                ListPickerValue::EnvFilterAll
-                | ListPickerValue::EnvFilterLocal
-                | ListPickerValue::EnvFilterOn(_),
-            ) => {
-                self.desk_filter.env = env_filter(&value);
+                self.view_machine(env_filter(&value));
+                self.projects_selected = 0;
                 true
             }
             (ListPickerKind::ProjectsView, ListPickerValue::ProjectsOverview) => {

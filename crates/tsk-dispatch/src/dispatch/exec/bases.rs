@@ -7,7 +7,7 @@ use crate::domain::{DomainState, EnvId, TaskScope};
 use super::super::check::checkout_there;
 use super::{EnvironmentExecutor, ExecutionRouter};
 
-/// The repository of a task on a linked machine.
+/// The repository of a task on a joined machine.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct BaseAt {
     pub env: EnvId,
@@ -41,12 +41,22 @@ pub struct BaseChecks {
     /// The bases whose refs on this machine's disk were refreshed.
     refreshed: Vec<(TaskScope, String)>,
     answers: Vec<(BaseAt, String, Result<(), String>)>,
+    /// Nothing here can tell: the board is on another machine.
+    unchecked: bool,
 }
 
 impl BaseChecks {
     pub fn through(router: ExecutionRouter) -> Self {
         Self {
             router,
+            ..Self::default()
+        }
+    }
+
+    /// Takes every base, for a board on another machine, which looks at it there.
+    pub fn unchecked() -> Self {
+        Self {
+            unchecked: true,
             ..Self::default()
         }
     }
@@ -60,6 +70,9 @@ impl BaseChecks {
         env: Option<&EnvId>,
         base: &str,
     ) {
+        if self.unchecked {
+            return;
+        }
         match BaseAt::of(state, scope, env) {
             Ok(None) => {
                 let refresh = (scope.clone(), base.to_string());
@@ -95,6 +108,9 @@ impl BaseChecks {
         env: Option<&EnvId>,
         base: &str,
     ) -> Result<(), String> {
+        if self.unchecked {
+            return Ok(());
+        }
         match BaseAt::of(state, scope, env)? {
             None => crate::git_base::validate_task_base(state, scope, base),
             Some(at) => self.answer(&at, base).cloned().unwrap_or_else(|| {

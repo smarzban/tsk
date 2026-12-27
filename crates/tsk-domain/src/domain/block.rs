@@ -8,6 +8,7 @@
 use std::time::SystemTime;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use uuid::Uuid;
 
 use super::ArtifactDraft;
 
@@ -309,6 +310,9 @@ impl<'de> Deserialize<'de> for BlockOn {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Reply {
+    /// Tells it from another one that says the same. Absent on one of an older store.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<Uuid>,
     pub by: String,
     #[serde(with = "super::time_serde")]
     pub at: SystemTime,
@@ -333,6 +337,9 @@ impl Reply {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Block {
+    /// As on a [`Reply`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<Uuid>,
     #[serde(default, skip_serializing_if = "BlockKind::is_blocked")]
     pub kind: BlockKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -380,6 +387,7 @@ impl Block {
     /// A fresh open block from validated draft fields.
     pub fn open(draft: BlockDraft, by: &str, at: SystemTime) -> Self {
         Self {
+            id: Some(Uuid::new_v4()),
             kind: BlockKind::Blocked,
             why: draft.why,
             needs: draft.needs,
@@ -744,6 +752,7 @@ mod tests {
     fn owner_entries_skip_deleted_and_agent_replies() {
         let at = std::time::SystemTime::UNIX_EPOCH;
         let reply = |by: &str, text: &str, deleted: bool| Reply {
+            id: None,
             by: by.into(),
             at,
             text: text.into(),
@@ -765,6 +774,7 @@ mod tests {
     fn send_back_entries_include_owner_and_reviewer_skip_builder_deleted_and_sent() {
         let at = std::time::SystemTime::UNIX_EPOCH;
         let reply = |by: &str, text: &str, deleted: bool, sent: bool| Reply {
+            id: None,
             by: by.into(),
             at,
             text: text.into(),
@@ -877,6 +887,7 @@ mod tests {
         let mut block = Block::open(BlockDraft::default(), "claude", SystemTime::now());
         assert!(!block.answered());
         let reply = |by: &str, deleted| Reply {
+            id: None,
             by: by.into(),
             at: SystemTime::now(),
             text: "x".into(),
@@ -896,7 +907,11 @@ mod tests {
 
     #[test]
     fn minimal_block_wire_omits_defaults_and_refuses_unknown_fields() {
-        let block = Block::open(BlockDraft::default(), OWNER, SystemTime::UNIX_EPOCH);
+        // One from before records had an id.
+        let block = Block {
+            id: None,
+            ..Block::open(BlockDraft::default(), OWNER, SystemTime::UNIX_EPOCH)
+        };
         let value = serde_json::to_value(&block).expect("encode");
         assert_eq!(value, serde_json::json!({"by": "you", "at": [0, 0]}));
         let mut extra = value.clone();
@@ -1412,10 +1427,12 @@ mod review_tests {
         );
         block.checks[0].state = CheckState::Failed;
         block.resolution = Some(Resolution::SentBack);
+        let id = block.id.expect("a new one has an id").to_string();
         let value = serde_json::to_value(&block).expect("encode");
         assert_eq!(
             value,
             serde_json::json!({
+                "id": id,
                 "kind": "review",
                 "done": "done",
                 "checks": [{"text": "a", "state": "failed"}],

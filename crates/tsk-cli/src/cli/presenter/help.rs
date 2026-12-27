@@ -140,19 +140,8 @@ pub(super) const PROJECT_USAGE: &[&str] = &[
     "tsk project unarchive <name> [--state-dir <dir>]",
     "tsk project title <name> <title> [--state-dir <dir>]",
     "tsk project title <name> --clear [--state-dir <dir>]",
-    "tsk project link <name> --env <env> --path <path> [--state-dir <dir>]",
-    "tsk project add <title> --env <env> --path <path> [--state-dir <dir>]",
-];
-pub(super) const ENV_USAGE: &[&str] = &[
-    "tsk env link <name> --ssh <target> [--tsk <path>] [--host herdr|rex] [--json] [--compact] [--state-dir <dir>]",
-    "tsk env list [--json] [--compact] [--state-dir <dir>]",
-    "tsk env inspect <name> [--json] [--compact] [--state-dir <dir>]",
-    "tsk env unlink <name> [--force] [--json] [--compact] [--state-dir <dir>]",
-    "tsk env import <name> [--json] [--compact] [--state-dir <dir>]",
-    "tsk env sync [<name>] [--json] [--compact] [--state-dir <dir>]",
-    "tsk env hub [--state-dir <dir>]",
-    "tsk env bridge [--state-dir <dir>]",
-    "tsk env serve --stdio [--state-dir <dir>]",
+    "tsk project link <name> [<path>] [--state-dir <dir>]",
+    "tsk project add <title> [<path>] [--state-dir <dir>]",
 ];
 pub(super) const SERVE_USAGE: &[&str] = &[
     "tsk serve --tailscale-serve [--https-port <n>] [--port <n>] [--state-dir <dir>]",
@@ -189,7 +178,7 @@ fn list_refusals() -> Vec<String> {
     vec![
         "unknown-task: a task address that is not on the board".into(),
         "unknown-project: a -p name shared by two or more projects".into(),
-        "unknown-environment: an --env name nothing is linked as".into(),
+        "unknown-environment: an --env name no machine joined as".into(),
     ]
 }
 
@@ -224,7 +213,6 @@ pub fn top_level_help() -> String {
         "  archive    hide a task from the working views\n",
         "  unarchive  put an archived task back\n",
         "  project    archive or unarchive a project\n",
-        "  env        link another machine to the board\n",
         "  serve      serve the board to the devices you paired with it\n",
         "  join       pair this machine with a board served elsewhere\n",
         "  trash      restore a deleted task\n",
@@ -278,7 +266,7 @@ pub fn add_help() -> CliOutput {
                         "dispatch from this existing branch of the project",
                     ),
                     ("--clear-base", "dispatch from the project's default branch"),
-                    ("--env <name>", "run on this linked machine, see tsk env"),
+                    ("--env <name>", "run on this joined machine, by its name on the board"),
                     ("--clear-env", "run where the project does"),
                     (
                         "--due <date>",
@@ -382,7 +370,7 @@ pub fn list_help(_terminal_width: Option<usize>) -> CliOutput {
                     ),
                     (
                         "--env <name>",
-                        "only tasks that run on this linked machine, see tsk env",
+                        "only tasks that run on this joined machine, by its name on the board",
                     ),
                     ("--open, --ready", "only open, or only ready, tasks"),
                     ("--on-deck", "the same as --ready"),

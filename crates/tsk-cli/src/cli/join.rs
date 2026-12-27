@@ -9,6 +9,7 @@ use crate::cli::common;
 use crate::cli::serve::HomeError;
 use crate::devices::{read_home, with_join_lock, write_home, HomeCredentials, SshRoute};
 use crate::domain::EnvId;
+use crate::store::TaskStore;
 use crate::transport::{
     check_destination, check_remote_tsk, dial, open_command, prove, ssh_home_command, AuthError,
     Claim, DialError, Home, LinkUrl, PairingCode, Said, Streams, Tls, Welcome, AUTH_TIMEOUT,
@@ -32,7 +33,7 @@ pub enum Route {
 
 impl Route {
     /// What both sides bind their proofs to ([`prove`]). ssh has checked the host itself.
-    fn authority(&self) -> Option<String> {
+    pub(super) fn authority(&self) -> Option<String> {
         match self {
             Self::Https(url) => Some(url.authority()),
             Self::Ssh(_) => None,
@@ -164,6 +165,10 @@ pub(super) fn join(
     code: impl FnOnce() -> Result<PairingCode, HomeError>,
     open: impl FnOnce(&Route) -> Result<Opened, HomeError>,
 ) -> Result<Joined, HomeError> {
+    // Its tasks would show nowhere once this machine is joined.
+    if TaskStore::new(state_dir).has_board() {
+        return Err(has_a_board(state_dir, ""));
+    }
     // Also shows, before a code is used up, that this directory can be written to.
     let joined = with_join_lock(state_dir, || {
         match read_home(state_dir).map_err(HomeError::store)? {
@@ -177,6 +182,24 @@ pub(super) fn join(
         }
         _ => HomeError::store(error),
     })?
+}
+
+fn has_a_board(state_dir: &Path, more: &str) -> HomeError {
+    HomeError::refused(
+        "has-a-board",
+        format!(
+            "this machine has a board of its own in {}; a joined one works on Home's, so move that away first{more}",
+            state_dir.display()
+        ),
+    )
+}
+
+/// Keep `credentials`, unless a board was made here meanwhile: the code may take minutes to type.
+/// False when there is one.
+fn keep(state_dir: &Path, credentials: &HomeCredentials) -> std::io::Result<bool> {
+    let store = TaskStore::new(state_dir);
+    let kept = store.while_there_is_no_board(|| write_home(state_dir, credentials))?;
+    Ok(kept.is_some())
 }
 
 /// Become a device of the Home that made the code.
@@ -210,12 +233,16 @@ fn pair(
         token,
     };
     remember(&mut credentials, route);
-    write_home(state_dir, &credentials).map_err(|error| {
+    let revoke = format!("; end it on Home with tsk serve revoke {}", device.name);
+    let kept = keep(state_dir, &credentials).map_err(|error| {
         HomeError::Store(format!(
-            "this machine was paired, but could not keep its token: {error}; end it on Home with tsk serve revoke {}",
-            device.name
+            "this machine was paired, but could not keep its token: {error}{revoke}"
         ))
     })?;
+    if !kept {
+        let more = format!(". It was paired and keeps nothing of that{revoke}");
+        return Err(has_a_board(state_dir, &more));
+    }
     Ok(Joined {
         device,
         home: home.id,
@@ -232,6 +259,27 @@ fn add_route(
     state_dir: &Path,
     open: impl FnOnce(&Route) -> Result<Opened, HomeError>,
 ) -> Result<Joined, HomeError> {
+    let (streams, home, device) = enter(route, &credentials, open)?;
+    streams.end();
+    remember(&mut credentials, route);
+    credentials.name.clone_from(&device.name);
+    if !keep(state_dir, &credentials).map_err(HomeError::store)? {
+        return Err(has_a_board(state_dir, ""));
+    }
+    Ok(Joined {
+        device,
+        home: home.id,
+        route: route.to_string(),
+        paired: false,
+    })
+}
+
+/// Go to the Home of `credentials` by `route`, and prove to be its device there.
+pub(super) fn enter(
+    route: &Route,
+    credentials: &HomeCredentials,
+    open: impl FnOnce(&Route) -> Result<Opened, HomeError>,
+) -> Result<(Streams, Home, Welcome), HomeError> {
     let opened = open(route)?;
     let claim = Claim::Device {
         id: credentials.device_id,
@@ -242,18 +290,7 @@ fn add_route(
     };
     let (at, token) = (route.authority(), credentials.token.clone());
     let proven = prove(opened.streams, claim, token, at.as_deref(), opened.timeout);
-    let (streams, home, device) =
-        proven.map_err(|error| refusal(&error, false, opened.said.as_ref()))?;
-    streams.end();
-    remember(&mut credentials, route);
-    credentials.name.clone_from(&device.name);
-    write_home(state_dir, &credentials).map_err(HomeError::store)?;
-    Ok(Joined {
-        device,
-        home: home.id,
-        route: route.to_string(),
-        paired: false,
-    })
+    proven.map_err(|error| refusal(&error, false, opened.said.as_ref()))
 }
 
 fn remember(credentials: &mut HomeCredentials, route: &Route) {

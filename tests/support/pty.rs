@@ -501,33 +501,6 @@ impl Session {
         self.tty().write_all(bytes).unwrap();
     }
 
-    /// Read what is there, so a board that repaints meanwhile never waits for its terminal.
-    #[allow(dead_code)]
-    pub fn drain(&mut self) {
-        while self.read_tty(&mut [0; 8192]) > 0 {}
-    }
-
-    /// The whole screen as it is now, after reading what is there.
-    #[allow(dead_code)]
-    pub fn shown(&mut self) -> String {
-        self.drain();
-        let rows = self.screen.rows.iter();
-        let row = |row: &Vec<char>| row.iter().filter(|cell| **cell != COVERED).collect();
-        rows.map(row).collect::<Vec<String>>().join("\n")
-    }
-
-    /// What it painted since the last look.
-    #[allow(dead_code)]
-    pub fn painted(&mut self) -> String {
-        let (mut painted, mut bytes) = (Vec::new(), [0; 8192]);
-        loop {
-            match self.read_tty(&mut bytes) {
-                0 => return String::from_utf8_lossy(&painted).into_owned(),
-                n => painted.extend_from_slice(&bytes[..n]),
-            }
-        }
-    }
-
     /// What the child still prints until it exits.
     #[allow(dead_code)]
     pub fn rest(&mut self) -> String {
@@ -546,6 +519,11 @@ impl Session {
                 std::thread::sleep(Duration::from_millis(5));
             }
         }
+    }
+
+    #[allow(dead_code)]
+    pub fn is_running(&mut self) -> bool {
+        self.child.try_wait().unwrap().is_none()
     }
 
     /// Drain output until the child exits, panicking after `timeout`.

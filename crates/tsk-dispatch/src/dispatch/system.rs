@@ -105,9 +105,9 @@ pub struct SystemDispatchHost {
     probes: Option<RepoProbeCache>,
     /// Tells the board that work this host runs off its event loop landed.
     waker: WorkerWaker,
-    /// The way to the machines this board is linked to.
+    /// The way to the machines that joined this board.
     router: ExecutionRouter,
-    /// Works for a linked machine's board: the tasks are not in this machine's store, and tsk
+    /// Works for a joined machine's board: the tasks are not in this machine's store, and tsk
     /// runs in no terminal.
     serving: bool,
 }
@@ -135,13 +135,13 @@ impl SystemDispatchHost {
         }
     }
 
-    /// Reach the machines this board is linked to through `router`.
+    /// Reach the machines that joined this board through `router`.
     pub fn routing(mut self, router: ExecutionRouter) -> Self {
         self.router = router;
         self
     }
 
-    /// Work for the board of a linked machine.
+    /// Work for the board of a joined machine.
     pub fn serving(mut self) -> Self {
         self.serving = true;
         self
@@ -172,12 +172,9 @@ impl SystemDispatchHost {
     /// The host of this process: the one [`HostKind::detect`] names, opening Rex dispatch tabs
     /// in the session tsk runs in.
     pub fn detected(state_dir: impl Into<PathBuf>) -> Self {
-        let state_dir = state_dir.into();
-        let router = ExecutionRouter::linked(&state_dir);
         Self::in_state_dir(state_dir)
             .on(HostKind::detect())
             .in_rex(HostKind::rex_here())
-            .routing(router)
     }
 
     /// Open Rex dispatch tabs in the session `here` names. Tests name the stub's.

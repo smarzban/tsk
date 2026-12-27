@@ -5,17 +5,18 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::change::{
-    ArtifactChange, Change, EditTask, NewCheckout, NewTask, SetStatus, StepChange, TaskRef, Words,
+    ArtifactChange, Change, EditTask, NewCheckout, NewTask, SetStatus, StepChange, TaskRef, Undo,
+    Words,
 };
-use super::view::{Seen, Viewer};
+use super::view::{Seen, UndoView, Viewer};
 use crate::agents::AgentProfiles;
 use crate::cli::add::{existing_task, has_c0_control, shape_new_task, step_text};
 use crate::device::Role;
 use crate::domain::{
-    block_text, normalize_thread, parse_due, thread_refusal_message, ArtifactDraft, Assignee,
-    BlockDraft, BlockField, BlockKind, BlockOn, BlockPatch, DomainError, DomainState, EnvId,
-    EnvironmentWordError, HumanStatus, ProvenanceOrigin, RepositoryOrigin, ReviewDraft,
-    ReviewPatch, Task, TaskEdit, TaskScope,
+    block_text, normalize_project_title, normalize_thread, parse_due, thread_refusal_message,
+    ArtifactDraft, Assignee, BlockDraft, BlockField, BlockKind, BlockOn, BlockPatch, DomainError,
+    DomainState, EnvId, EnvironmentWordError, HumanStatus, ProvenanceOrigin, RepositoryOrigin,
+    ReviewDraft, ReviewPatch, Task, TaskEdit, TaskScope,
 };
 use crate::git_base::is_valid_branch_ref;
 use crate::transport::RpcError;
@@ -39,6 +40,8 @@ pub(super) struct Maker<'a> {
     pub(super) device: &'a str,
     /// Who the changes are recorded as made by.
     pub(super) actor: &'a str,
+    /// The version of the board that they are made on.
+    pub(super) version: String,
     /// `None` when `config.toml` does not read.
     pub(super) profiles: Option<&'a AgentProfiles>,
 }
@@ -80,7 +83,13 @@ impl Maker<'_> {
             Change::Reply(reply) => {
                 let id = self.to_change(state, reply.task)?;
                 let index = state.reply(id, &reply.text, self.actor);
-                index.map_err(why_not)?;
+                let index = index.map_err(why_not)?;
+                if let Some(known_as) = reply.id {
+                    let named = state.identify_new_reply(id, index, known_as);
+                    if !named.map_err(why_not)? {
+                        return Err(id_taken());
+                    }
+                }
                 Ok((Target::Task(id), true))
             }
             Change::Archive(set) => {
@@ -111,6 +120,17 @@ impl Maker<'_> {
             Change::ProjectTitle(set) => {
                 let key = project(state, &set.project)?;
                 let title = set.title.as_deref().unwrap_or_default();
+                let now = state.projects().get(&key);
+                let now = now.and_then(|record| record.title.clone());
+                // One that came through before, without its answer, is there.
+                let there = now == normalize_project_title(title);
+                let seen = set.board_version.as_ref();
+                let moved = seen.is_some_and(|seen| *seen != self.version);
+                if !there && (now != set.was || moved) {
+                    let name = state.project_name(&key);
+                    let why = format!("the project is called {name} by now; look again");
+                    return Err(refused("title-changed", why));
+                }
                 let changed = state.set_project_title(&key, title).map_err(why_not)?;
                 Ok((Target::Project(key), changed))
             }
@@ -127,9 +147,14 @@ impl Maker<'_> {
                 let changed = state.hide_assignee(&name);
                 Ok((Target::Assignee(name), changed))
             }
-            Change::Undo(_) => {
-                if state.last_undo().is_none() {
+            Change::Undo(Undo { entry }) => {
+                let undoable = UndoView::all(state);
+                let Some(last) = undoable.last() else {
                     return Err(refused("nothing-to-undo", "there is nothing to undo"));
+                };
+                if last.entry != *entry {
+                    let why = "something else was done on the board meanwhile; look again";
+                    return Err(refused("undo-changed", why));
                 }
                 state.undo().map_err(why_not)?;
                 Ok((Target::Undone, true))
@@ -173,6 +198,8 @@ impl Maker<'_> {
 
     fn add(&self, state: &mut DomainState, new: &NewTask) -> Made {
         let NewTask {
+            id: known_as,
+            number,
             title,
             notes,
             project: key,
@@ -183,6 +210,7 @@ impl Maker<'_> {
             due,
             after,
             steps,
+            step_ids,
             ready,
             once,
         } = new;
@@ -197,6 +225,10 @@ impl Maker<'_> {
         let due = due.as_deref().map(day).transpose()?;
         let steps = steps.iter().map(|text| step(text));
         let steps: Vec<String> = steps.collect::<Result<_, _>>()?;
+        if !step_ids.is_empty() && step_ids.len() != steps.len() {
+            let why = "each step has an id, or none has";
+            return Err(refused("invalid-params", why));
+        }
         if *once {
             let there = existing_task(
                 state,
@@ -221,11 +253,29 @@ impl Maker<'_> {
         let id = state
             .create_configured(title, notes, scope, origin, thread, assignee, base)
             .map_err(why_not)?;
+        let id = match known_as {
+            None => id,
+            Some(known_as) => {
+                let named = state.identify_new_task(id, *known_as);
+                if !named.map_err(why_not)? {
+                    return Err(id_taken());
+                }
+                *known_as
+            }
+        };
         state.set_env_on_create(id, on).map_err(why_not)?;
         state.set_due_on_create(id, due).map_err(why_not)?;
         // The number is the board's from here on: the store is locked.
         state.assign_numbers_for_persistence();
+        if number.is_some() && found(state, id)?.number != *number {
+            let why = "another task was added meanwhile; look again";
+            return Err(refused("task-changed", why));
+        }
         shape_new_task(state, id, after, &steps, status).map_err(why_not)?;
+        let added: Vec<Uuid> = found(state, id)?.steps.iter().map(|step| step.id).collect();
+        for (step, known_as) in added.into_iter().zip(step_ids) {
+            identify_step(state, id, step, *known_as)?;
+        }
         Ok((Target::Task(id), true))
     }
 
@@ -370,7 +420,15 @@ impl Maker<'_> {
             }
             (status, None) => state.change_status(&[id], status, false),
         };
-        Ok((Target::Task(id), changed.map_err(why_not)?))
+        let changed = changed.map_err(why_not)?;
+        let opens = BlockKind::for_status(set.status).filter(|kind| record != Some(*kind));
+        if let (Some(known_as), Some(_)) = (set.record, opens) {
+            let named = state.identify_new_record(id, known_as);
+            if !named.map_err(why_not)? {
+                return Err(id_taken());
+            }
+        }
+        Ok((Target::Task(id), changed))
     }
 
     fn block(&self, state: &DomainState, id: Uuid, words: &Words) -> Result<BlockDraft, RpcError> {
@@ -461,21 +519,35 @@ impl Maker<'_> {
             project: said,
             origin,
             title,
+            new: only_new,
         } = new;
         let here = &self.viewer.machine;
+        let taken = |why: String| Err(refused("checkout-taken", why));
         let mut changed = know_machine(state, here, self.device)?;
-        let origin = origin.as_deref().and_then(RepositoryOrigin::of_url);
+        let origin = origin.as_deref().and_then(|text| {
+            RepositoryOrigin::parse(text).or_else(|| RepositoryOrigin::of_url(text))
+        });
         let known = state.project_at(here, path);
         let key = match (known, said) {
             // A person's word, also when it is that the path is another project's: that is refused.
             (_, Some(said)) => {
                 let key = project(state, said)?;
-                changed |= state.register_checkout(&key, here, path).map_err(why_not)?;
+                let added = state.add_checkout(&key, Some(here), path);
+                changed |= added.map_err(why_not)?;
                 key
+            }
+            (Some(known), None) if *only_new => {
+                return taken(format!("{path} is {} already", state.project_name(&known)));
             }
             (Some(known), None) => known,
             (None, None) => {
                 let key = match origin.as_ref().map(|it| state.projects_with_origin(it)) {
+                    Some(clones) if *only_new && !clones.is_empty() => {
+                        let name = state.project_name(clones[0]);
+                        return taken(format!(
+                            "{path} is a clone of {name} already; tsk project link says that it is one"
+                        ));
+                    }
                     Some(clones) if clones.len() == 1 => clones[0].to_string(),
                     Some(clones) if !clones.is_empty() => {
                         let names = clones.iter().map(|key| state.project_name(key));
@@ -490,7 +562,11 @@ impl Maker<'_> {
                         let title = title.as_deref().ok_or_else(|| {
                             refused("unknown-project", "the board has no project of that clone")
                         })?;
-                        state.add_neutral_project(title).map_err(why_not)?
+                        match *only_new {
+                            true => state.add_neutral_project(title),
+                            false => add_project_near(state, title),
+                        }
+                        .map_err(why_not)?
                     }
                 };
                 let added = state.add_checkout(&key, Some(here), path);
@@ -507,6 +583,21 @@ impl Maker<'_> {
             }
         }
         Ok((Target::Project(key), changed))
+    }
+}
+
+/// A new project called `title`, or `title-2` and so on while others have the name.
+fn add_project_near(state: &mut DomainState, title: &str) -> Result<String, DomainError> {
+    let mut number = 1;
+    loop {
+        let made = match number {
+            1 => state.add_neutral_project(title),
+            _ => state.add_neutral_project(&format!("{title}-{number}")),
+        };
+        match made {
+            Err(DomainError::ProjectTitleTaken { .. }) => number += 1,
+            made => return made,
+        }
     }
 }
 
@@ -532,6 +623,12 @@ fn steps(state: &mut DomainState, id: Uuid, change: &StepChange) -> Result<bool,
         _ => None,
     };
     let text = text.unwrap_or_default();
+    if let StepChange::Add { id: Some(new), .. } = change {
+        if before.iter().any(|step| step.id == *new) {
+            return Err(id_taken());
+        }
+    }
+    let mut added = None;
     let done = state.with_steps_undo(id, |state| match change {
         StepChange::Check { steps, done } => {
             for step in steps {
@@ -548,9 +645,10 @@ fn steps(state: &mut DomainState, id: Uuid, change: &StepChange) -> Result<bool,
             Ok(())
         }
         StepChange::Toggle { step } => state.toggle_step(id, *step),
-        StepChange::Add { at, .. } => state
-            .insert_step(id, &text, at.unwrap_or(usize::MAX))
-            .map(drop),
+        StepChange::Add { at, .. } => {
+            added = Some(state.insert_step(id, &text, at.unwrap_or(usize::MAX))?);
+            Ok(())
+        }
         StepChange::Rename { step, .. } => {
             let same = |known: &&crate::domain::Step| known.id == *step && known.text == text;
             match before.iter().find(same) {
@@ -562,7 +660,28 @@ fn steps(state: &mut DomainState, id: Uuid, change: &StepChange) -> Result<bool,
         StepChange::Remove { step } => state.remove_step(id, *step),
     });
     done.map_err(why_not)?;
+    if let (StepChange::Add { id: Some(new), .. }, Some(step)) = (change, added) {
+        identify_step(state, id, step, *new)?;
+    }
     Ok(found(state, id)?.steps != before)
+}
+
+fn identify_step(
+    state: &mut DomainState,
+    task: Uuid,
+    step: Uuid,
+    known_as: Uuid,
+) -> Result<(), RpcError> {
+    let named = state.identify_new_step(task, step, known_as);
+    match named.map_err(why_not)? {
+        true => Ok(()),
+        false => Err(id_taken()),
+    }
+}
+
+/// An id is made once. One that is here came with a request whose answer was lost, as a rule.
+pub(super) fn id_taken() -> RpcError {
+    refused("id-taken", "that is on the board already")
 }
 
 fn block_patch(words: &Words, draft: BlockDraft) -> BlockPatch {

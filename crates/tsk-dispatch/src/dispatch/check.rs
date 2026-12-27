@@ -35,7 +35,7 @@ pub struct EligibleDispatch {
     pub(super) settings: Option<crate::agents::ProjectSettings>,
     pub(super) again: bool,
     pub(super) on: LaunchOn,
-    /// Set when a linked machine's board asked for the launch.
+    /// Set when a joined machine's board asked for the launch.
     pub(super) asked: Option<AskedLaunch>,
     /// Set when a done started the task, not a person.
     pub(super) released: Option<Box<ReleasedTurn>>,
@@ -46,7 +46,7 @@ pub struct EligibleDispatch {
 pub(super) enum LaunchOn {
     /// On this machine, in this terminal host, which the dispatch records.
     Here(AgentHost),
-    /// On a linked machine, in the terminal host it picks. `here` is the one this process is in,
+    /// On a joined machine, in the terminal host it picks. `here` is the one this process is in,
     /// and `checkouts_here` is where the project is on this machine.
     There {
         env: EnvId,
@@ -75,7 +75,7 @@ impl EligibleDispatch {
         &self.project
     }
 
-    /// The linked machine it launches on, `None` for this one.
+    /// The joined machine it launches on, `None` for this one.
     pub fn env(&self) -> Option<&EnvId> {
         match &self.on {
             LaunchOn::Here(_) => None,
@@ -205,7 +205,7 @@ fn ambiguous(state: &DomainState, number: u64, on: &[EnvId]) -> DispatchError {
         .iter()
         .map(|env| {
             let name = state.environment_name(env);
-            let away = if linked(&env) { "" } else { " (not linked)" };
+            let away = if linked(&env) { "" } else { " (gone)" };
             format!("{name}{away}")
         })
         .collect();
@@ -214,7 +214,7 @@ fn ambiguous(state: &DomainState, number: u64, on: &[EnvId]) -> DispatchError {
     let choose = if on.iter().any(|env| linked(&env)) {
         format!("tsk edit T{number} --env <name> chooses")
     } else {
-        "tsk env link adds one".to_string()
+        "none of them has joined this board".to_string()
     };
     DispatchError::AmbiguousEnvironment(format!(
         "nothing says whether T{number} runs on {which}; {choose}"
@@ -227,7 +227,7 @@ pub(super) fn checkouts_here(state: &DomainState, scope: &TaskScope) -> Vec<Path
     here.map(PathBuf::from).collect()
 }
 
-/// Where the repository of `scope` is on the linked machine `env`.
+/// Where the repository of `scope` is on the joined machine `env`.
 pub(super) fn checkout_there(
     state: &DomainState,
     scope: &TaskScope,
@@ -236,7 +236,7 @@ pub(super) fn checkout_there(
     let name = state.environment_name(env);
     if !state.environments().contains_key(env) {
         return Err(format!(
-            "the task runs on {name}, which is not linked; tsk env link adds it"
+            "the task runs on {name}, which has not joined this board"
         ));
     }
     state
@@ -245,7 +245,7 @@ pub(super) fn checkout_there(
         .ok_or_else(|| {
             format!(
                 "the task runs on {name}, where its project has no checkout; tsk project link \
-                 <project> --env {name} --path <path> adds one"
+                 <project> adds one, in its directory there"
             )
         })
 }

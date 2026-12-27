@@ -109,6 +109,7 @@ impl BoardModel {
             drawer_open: self.drawer_open,
             filter: &self.filter,
             desk_filter: &self.desk_filter,
+            viewed: &self.viewed,
             search_query: &self.search_query,
             group: layout.group,
             sort: layout.sort,
@@ -141,6 +142,7 @@ impl BoardModel {
                 &DeskFilter::default(),
                 "",
                 self.snapshot.placement(),
+                &self.viewed,
             )
         } else {
             queue::query_board_in(
@@ -153,6 +155,7 @@ impl BoardModel {
                 &self.desk_filter,
                 &self.search_query,
                 self.snapshot.placement(),
+                &self.viewed,
             )
         };
         let layout = self.layout();

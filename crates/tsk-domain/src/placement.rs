@@ -205,12 +205,12 @@ impl Placement {
         on.iter().map(|env| self.name(env)).collect()
     }
 
-    /// Every environment the board is linked to, by name.
+    /// Every environment that joined the board, by name.
     pub fn linked(&self) -> Vec<&EnvId> {
         self.by_name(|env| env.linked)
     }
 
-    /// Every environment the board is linked to or has a task on, by name.
+    /// Every environment that joined the board or has a task of it, by name.
     pub fn envs(&self) -> Vec<&EnvId> {
         self.by_name(|_| true)
     }
@@ -264,11 +264,9 @@ mod tests {
         let [vps, gpu] = ["vps-1", "gpu-2"].map(|id| EnvId::parse(id).expect("id"));
         state.register_environment(&vps, "vps").expect("env");
         state.register_environment(&gpu, "alpha").expect("env");
-        let checkout = state.register_checkout("/w/app", &vps, "/srv/app");
+        let checkout = state.add_checkout("/w/app", Some(&vps), "/srv/app");
         checkout.expect("checkout");
-        let (key, _) = state
-            .register_remote_project(&gpu, "/srv/train", "")
-            .expect("project");
+        let key = crate::scope::remote_project_key(&gpu, "/srv/train").expect("key");
         let here = add(&mut state, project("/w/app"));
         let there = add(&mut state, project(&key));
         let sent = add(&mut state, TaskScope::Global);
@@ -281,7 +279,6 @@ mod tests {
         assert_eq!(placement.env(sent), Some(&vps));
         for id in [here, there, sent] {
             let task = state.get(id).expect("task");
-            assert_eq!(placement.env(id), state.effective_env(task).as_ref());
             let own = task.env.as_ref();
             let target = placement.target(&task.scope, own);
             assert_eq!(target, state.target_for(&task.scope, own));
@@ -310,7 +307,7 @@ mod tests {
         state.register_environment(&gpu, "gpu").expect("env");
         let key = crate::scope::remote_project_key(&gpu, "/srv/train").expect("key");
         let task = add(&mut state, project(&key));
-        let checkout = state.register_checkout(&key, &vps, "/home/train");
+        let checkout = state.add_checkout(&key, Some(&vps), "/home/train");
         checkout.expect("checkout");
         let placement = Placement::of(&state);
         let both = TargetEnv::Ambiguous(vec![gpu.clone(), vps.clone()]);
@@ -340,10 +337,10 @@ mod tests {
             std::os::unix::fs::symlink(&real, &link).expect("link");
             let [real, link] = [real, link].map(|path| path.to_string_lossy().into_owned());
             let there = format!("/srv/{number}");
-            state.register_checkout(&real, &vps, &there).expect("path");
+            state.add_checkout(&real, Some(&vps), &there).expect("path");
             // The odd ones run there by default.
             if number % 2 == 1 {
-                state.settle_remote_project(&real, &vps, None);
+                state.run_project_on(&real, &vps);
             }
             linked.push((add(&mut state, project(&link)), real, link));
         }

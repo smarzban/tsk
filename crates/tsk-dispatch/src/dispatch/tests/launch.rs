@@ -729,10 +729,11 @@ fn a_task_on_another_machine_never_launches_here() {
         state.set_task_env(id, env).map(drop).expect("send");
     };
     let no_checkout = "the task runs on devbox, where its project has no checkout; tsk project \
-                       link <project> --env devbox --path <path> adds one";
+                       link <project> adds one, in its directory there";
+    let no_way = "that is on another machine, and tsk works with agents only on its own";
     for (label, change, again, reason) in [
         ("sent", sent, false, no_checkout),
-        ("moved", moved, false, "devbox-664a1c4a is not linked here"),
+        ("moved", moved, false, no_way),
         ("ran here", ran_here, true, no_checkout),
     ] {
         let (mut state, id) = task();
@@ -765,7 +766,7 @@ fn on_two_machines() -> (DomainState, Uuid) {
     let scope = TaskScope::Project { path: path.into() };
     state.edit(id, &title, None, scope, None).expect("move");
     let vps = crate::domain::EnvId::parse("vps").expect("id");
-    let checkout = state.register_checkout(path, &vps, "/srv/train");
+    let checkout = state.add_checkout(path, Some(&vps), "/srv/train");
     checkout.expect("checkout");
     (state, id)
 }
@@ -784,13 +785,13 @@ fn a_task_that_may_run_on_two_machines_launches_on_neither() {
         ),
         (
             vec![&gpu],
-            "nothing says whether T1 runs on gpu (not linked) or vps; tsk edit T1 --env <name> \
+            "nothing says whether T1 runs on gpu (gone) or vps; tsk edit T1 --env <name> \
              chooses",
         ),
         (
             vec![&gpu, &vps],
-            "nothing says whether T1 runs on gpu (not linked) or vps (not linked); tsk env link \
-             adds one",
+            "nothing says whether T1 runs on gpu (gone) or vps (gone); none of them has joined \
+             this board",
         ),
     ] {
         let (mut state, id) = on_two_machines();

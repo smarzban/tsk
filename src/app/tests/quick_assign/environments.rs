@@ -22,7 +22,7 @@ fn everywhere(temp: &Temp, titles: &[&str]) -> (DomainState, BoardModel, Vec<uui
         .register_environment(&env("nas-3"), "nas")
         .expect("env");
     let path = crate::scope::remote_project_key(&gpu, "/mnt/train").expect("key");
-    let checkout = domain.register_checkout(&path, &vps, "/srv/train");
+    let checkout = domain.add_checkout(&path, Some(&vps), "/srv/train");
     checkout.expect("checkout");
     let mut ids = Vec::new();
     for title in titles {
@@ -224,7 +224,7 @@ fn a_start_offers_the_machine_that_is_left_when_the_first_one_is_unlinked() {
     let state = (&mut domain, &mut model);
     super::environments::act(&temp, state, &mut SaveRecovery::new(), &mut host, start);
     assert!(!model.list_picker_open() && host.batch.is_none());
-    let said = "no environment with this project is linked; tsk env link adds one";
+    let said = "no machine that has joined this board has this project";
     assert_eq!(model.message(), Some(said));
 }
 

@@ -8,13 +8,11 @@ use crate::agents::AgentProfiles;
 use crate::cli::common;
 use crate::cli::context::InvocationContext;
 use crate::cli::parser::FlagAdd;
-use crate::dispatch::exec::{BaseChecks, ExecutionRouter};
+use crate::dispatch::exec::BaseChecks;
 use crate::domain::{
     normalize_thread, thread_refusal_message, Assignee, DomainState, HumanStatus, ProvenanceOrigin,
     TaskScope,
 };
-use crate::scope::{adopt_stored_identity, resolve_flag_scope, resolve_project_path};
-use crate::store::TaskStore;
 
 /// A flag-add failure after parsing and before presenting an output.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -234,38 +232,38 @@ pub fn run(input: FlagAdd, context: &InvocationContext) -> Result<FlagAddResult,
     // The name rule: you, an agent profile, or any other name for a person. Broken profiles
     // refuse rather than guess, so a profile's name never becomes a person by accident.
     let assignee = match input.assignee.as_deref() {
-        Some(name) => {
-            Some(common::resolve_assignee(&state_dir, name).map_err(AddError::AgentConfig)?)
-        }
+        Some(name) => Some(
+            context
+                .assignee(&state_dir, name)
+                .map_err(AddError::AgentConfig)?,
+        ),
         None => None,
     };
-    let mut bases = BaseChecks::through(ExecutionRouter::linked(&state_dir));
-    let store = TaskStore::new(state_dir);
-    let snapshot = context.snapshot();
+    let mut bases = context.base_checks();
+    let store = context.store(Some(state_dir));
     let project = input.project;
     let global = input.global;
+    if let Some(home) = context.home().filter(|_| !global) {
+        home.settle(project.as_deref()).map_err(AddError::Store)?;
+    }
     let notes = input.notes.filter(|notes| !notes.trim().is_empty());
     let thread = input.thread;
     let base = input.base;
     let env = input.env;
     // Before the lock; the transaction below refuses in its own order, from what this finds.
     if let Some(base) = base.as_deref() {
-        if let Ok(domain) = store.load() {
-            let mut snapshot = snapshot.clone();
-            adopt_stored_identity(&mut snapshot, &domain);
+        if let Ok(domain) = context.load(&store) {
             let env = env
                 .as_deref()
                 .and_then(|word| common::find_environment(&domain, word).ok());
-            if let Ok(scope) = resolve_flag_scope(project.as_deref(), global, &domain, &snapshot) {
+            if let Ok(scope) = context.new_task_scope(project.as_deref(), global, &domain) {
                 bases.prepare(&domain, &scope, env.as_ref(), base);
             }
         }
     }
-    store
-        .locked_transition_if_changed(|domain| {
-            let mut snapshot = snapshot.clone();
-            adopt_stored_identity(&mut snapshot, domain);
-            let scope = match resolve_flag_scope(project.as_deref(), global, domain, &snapshot) {
+    context
+        .transition(&store, |domain| {
+            let scope = match context.new_task_scope(project.as_deref(), global, domain) {
                 Ok(scope) => scope,
                 Err(error) => {
                     return Ok((
@@ -430,19 +428,28 @@ pub fn run_plan(
 
     let state_dir = context.state_dir(state_dir);
     let profiles = if valid.iter().any(|item| item.assignee.is_some()) {
-        AgentProfiles::load(&state_dir).map_err(|error| AddError::AgentConfig(error.to_string()))?
+        context
+            .profiles(&state_dir)
+            .map_err(|error| AddError::AgentConfig(error.to_string()))?
     } else {
         AgentProfiles::default()
     };
-    let mut bases = BaseChecks::through(ExecutionRouter::linked(&state_dir));
-    let store = TaskStore::new(state_dir);
-    let snapshot = context.snapshot();
+    let mut bases = context.base_checks();
+    let store = context.store(Some(state_dir));
+    if let Some(home) = context.home() {
+        let named = valid.iter().filter_map(|item| match &item.project {
+            Some(project) => project.as_deref().map(Some),
+            None => Some(None),
+        });
+        let named: std::collections::BTreeSet<Option<&str>> = named.collect();
+        for project in named {
+            home.settle(project).map_err(AddError::Store)?;
+        }
+    }
     // Before the lock; the transaction below refuses in its own order, from what this finds.
     if valid.iter().any(|item| item.base.is_some()) {
-        if let Ok(domain) = store.load() {
-            let mut snapshot = snapshot.clone();
-            adopt_stored_identity(&mut snapshot, &domain);
-            let (resolved, _) = resolve_plan_items(valid.clone(), &domain, &snapshot, &profiles);
+        if let Ok(domain) = context.load(&store) {
+            let (resolved, _) = resolve_plan_items(valid.clone(), &domain, context, &profiles);
             for item in resolved {
                 if let Some(base) = &item.base {
                     bases.prepare(&domain, &item.scope, None, base);
@@ -450,12 +457,10 @@ pub fn run_plan(
             }
         }
     }
-    store
-        .locked_transition_if_changed(|domain| {
-            let mut snapshot = snapshot.clone();
-            adopt_stored_identity(&mut snapshot, domain);
+    context
+        .transition(&store, |domain| {
             let (resolved, resolution_failures) =
-                resolve_plan_items(valid, domain, &snapshot, &profiles);
+                resolve_plan_items(valid, domain, context, &profiles);
             failed.extend(resolution_failures);
             let mut failed_refs: Vec<String> = failed
                 .iter()
@@ -690,16 +695,19 @@ pub(super) fn step_text(text: &str) -> Result<String, &'static str> {
 fn resolve_plan_items(
     items: Vec<PlanItem>,
     domain: &DomainState,
-    snapshot: &crate::context::InvocationSnapshot,
+    context: &InvocationContext,
     profiles: &AgentProfiles,
 ) -> (Vec<ResolvedPlanItem>, Vec<Failed>) {
+    // `None` names no project, so nothing can be wrong with it.
+    let here = context.new_task_scope(None, false, domain);
+    let here = here.unwrap_or(TaskScope::Global);
     let mut resolved = Vec::with_capacity(items.len());
     let mut failed = Vec::new();
     for item in items {
         let scope = match item.project.as_ref() {
             Some(None) => TaskScope::Global,
-            Some(Some(project)) => match resolve_project_path(project, domain, Some(snapshot)) {
-                Ok(path) => TaskScope::Project { path },
+            Some(Some(project)) => match context.new_task_scope(Some(project), false, domain) {
+                Ok(scope) => scope,
                 Err(error) => {
                     let mut failure = fail_item(
                         item.i,
@@ -712,7 +720,7 @@ fn resolve_plan_items(
                     continue;
                 }
             },
-            None => snapshot.default_scope.clone(),
+            None => here.clone(),
         };
         let assignee = match item.assignee.as_deref() {
             Some(name) => match profiles.resolve_assignee(name) {
