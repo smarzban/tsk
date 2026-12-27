@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
+use crate::agents::write_secret_file;
 use crate::backup::with_lock_file;
 use crate::device::Secret;
 use crate::devices::{check_version, read, write, VERSION};
@@ -234,11 +235,10 @@ fn append(
     answer: Option<Value>,
 ) -> io::Result<()> {
     let path = state_dir.join(APPROVALS_FILE);
-    let is_new = !path.exists();
-    let mut file = match is_new {
-        true => crate::fsperm::create_owner_only_file(&path)?,
-        false => fs::OpenOptions::new().write(true).open(&path)?,
-    };
+    if !path.try_exists()? {
+        write_secret_file(state_dir, APPROVALS_FILE, "")?;
+    }
+    let mut file = fs::OpenOptions::new().write(true).open(&path)?;
     file.set_len(end)?;
     file.seek(SeekFrom::Start(end))?;
     let mut line = serde_json::to_vec(&Used {
@@ -247,11 +247,7 @@ fn append(
     })?;
     line.push(b'\n');
     file.write_all(&line)?;
-    crate::fsperm::sync_file(&file)?;
-    if is_new {
-        crate::fsperm::sync_dir(state_dir)?;
-    }
-    Ok(())
+    crate::fsperm::sync_file(&file)
 }
 
 /// A dispatch that this machine launched. Home names it by its request only.

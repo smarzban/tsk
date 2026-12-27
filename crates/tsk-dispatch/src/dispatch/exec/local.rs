@@ -40,7 +40,7 @@ impl<'h, H: DispatchHost> LocalExecutor<'h, H> {
         let asked = Some(query.operation_id);
         let note = note.filter(|note| note.record.operation_id == asked);
         Ok(match (over, note) {
-            (Some(Some(record)), _) => Journal::Recorded(record),
+            (Some(Some(record)), _) => Journal::Recorded(Box::new(record)),
             (_, Some(note)) => Journal::Interrupted(claim, Box::new(note)),
             // Never begun here, given up for a later one, or taken back.
             (_, None) => Journal::Nothing(claim),
@@ -97,7 +97,7 @@ impl<'h, H: DispatchHost> LocalExecutor<'h, H> {
 /// What this machine knows of a launch request.
 enum Journal {
     /// The board has it on record.
-    Recorded(Dispatch),
+    Recorded(Box<Dispatch>),
     Nothing(LaunchClaim),
     Interrupted(LaunchClaim, Box<LaunchNote>),
 }
@@ -174,7 +174,7 @@ impl<H: DispatchHost> EnvironmentExecutor for LocalExecutor<'_, H> {
             Journal::Recorded(record) => {
                 return Ok(FoundLaunch::Launched(Box::new(Launched {
                     undo: LaunchUndo::nothing(Path::new(&record.worktree)),
-                    record,
+                    record: *record,
                     naming: None,
                     warning: None,
                     claim: LaunchClaim::default(),

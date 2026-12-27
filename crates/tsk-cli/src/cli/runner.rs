@@ -645,7 +645,7 @@ mod tests {
         let host = Some(AgentHost::Rex);
         assert_eq!(action("start --host rex"), RunnerAction::Start { host });
         let hex = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a";
-        let key = OwnerPublicKey::parse(&hex).expect("key");
+        let key = OwnerPublicKey::parse(hex).expect("key");
         let remove = true;
         assert_eq!(
             action(&format!("trust {hex} --remove")),

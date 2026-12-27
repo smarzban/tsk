@@ -886,7 +886,7 @@ fn whoever_sits_at_the_runner_is_asked_unless_the_config_says_otherwise() {
         let _ = rig.ask(method, request);
         assert!(asked().is_empty(), "{name}");
     }
-    let config = crate::agents::ConfigDocument::read(&rig.runner());
+    let config = crate::agents::ConfigDocument::read(rig.runner());
     assert!(config.runner_settings().expect("settings").confirm);
 }
 
