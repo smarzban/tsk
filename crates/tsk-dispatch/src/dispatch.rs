@@ -80,9 +80,9 @@ pub use reply::{
     ClosingMessage, Delivery, ReplyJob, ReplyOutcome,
 };
 pub use review::{
-    check_review_launch, is_review_label, launch_reviewer_with_host, review_label, EligibleReview,
-    ReviewLaunch, ReviewLaunchError, ReviewLaunchJob, ReviewLaunchRequest, ReviewPane,
-    ReviewPaneState,
+    check_review_launch, is_archived, is_review_label, launch_reviewer_with_host, review_label,
+    EligibleReview, ReviewLaunch, ReviewLaunchError, ReviewLaunchJob, ReviewLaunchRequest,
+    ReviewPane, ReviewPaneState,
 };
 pub use route::{
     ask_after_agent, launch_unavailable, no_launch_message, other_host, owned_elsewhere,

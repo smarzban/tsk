@@ -7,8 +7,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::SystemTime;
 
 use super::super::review::{
-    check_review_launch, is_review_label, launch_reviewer_with_host, review_label,
-    same_worktree_dir_on, ReviewLaunchError, ReviewPane, ReviewPaneState,
+    check_review_launch, is_review_label, review_label, same_worktree_dir_on, ReviewLaunch,
+    ReviewLaunchError, ReviewLaunchRequest, ReviewPane, ReviewPaneState,
 };
 use super::super::rex;
 use super::super::{
@@ -19,6 +19,28 @@ use crate::domain::{
     AgentHost, BlockOn, Dispatch, DomainState, HumanStatus, ProvenanceOrigin, ReviewDraft, Task,
     TaskScope,
 };
+
+/// The launch of a task whose project is the directory its scope names.
+fn launch_reviewer_with_host(
+    task: &Task,
+    profiles: &AgentProfiles,
+    project_archived: bool,
+    host_kind: HostKind,
+    host: &mut impl DispatchHost,
+) -> Result<ReviewLaunch, ReviewLaunchError> {
+    let project = match &task.scope {
+        TaskScope::Project { path } => Some(Path::new(path)),
+        TaskScope::Global => None,
+    };
+    super::super::review::launch_reviewer_with_host(
+        task,
+        profiles,
+        project,
+        project_archived,
+        host_kind,
+        host,
+    )
+}
 
 static SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -472,6 +494,28 @@ prompt = "AGENT BUILDER PROMPT"
             "/bin/sh \"/tsk/launchers/dispatch-review-w9--pi.sh\"".into()
         )
     );
+}
+
+/// Its settings are under a directory, and its key is none.
+#[test]
+fn a_neutral_projects_review_on_is_the_one_of_its_checkout_here() {
+    let wt = TempDir::new("neutral");
+    let mut state = DomainState::new();
+    let key = state.add_neutral_project("App").expect("project");
+    let checkout = state.add_checkout(&key, None, "/repos/app");
+    checkout.expect("checkout");
+    let mut task = review_task(wt.path(), AgentHost::Herdr, BlockOn::Agent("pi".into()));
+    task.scope = TaskScope::Project { path: key };
+    let profs = profiles(
+        "[project.\"/repos/app\"]\nreview_on = \"coordinator\"\n[agent.pi]\ncommand = [\"pi\"]\n",
+    );
+    let eligible = check_review_launch(&task, &profs, false, HostKind::Herdr).expect("eligible");
+    let request = ReviewLaunchRequest::new(&state, &task, &eligible, profs, HostKind::Herdr);
+    let mut host = ReviewHost::default();
+    let job = host.begin_review_launch(request);
+    job.take().expect("landed").expect("launched");
+    let script = &host.launchers[0].1;
+    assert!(script.contains("tsk edit 1 --on coordinator"), "{script}");
 }
 
 #[test]

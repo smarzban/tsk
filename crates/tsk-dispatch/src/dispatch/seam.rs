@@ -743,6 +743,7 @@ pub trait DispatchHost {
         job.finish(launch_reviewer_with_host(
             &request.task,
             &request.profiles,
+            request.project.as_deref(),
             project_archived,
             request.host_kind,
             self,
