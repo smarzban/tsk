@@ -50,9 +50,25 @@ pub(super) struct Board {
     links: AtomicUsize,
     patience: Patience,
     pub(super) log: Log,
-    /// What comes between the first look at a change and the locks of its save.
+    /// What comes in between, for a test.
     #[cfg(test)]
-    pub(super) meanwhile: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    pub(super) meanwhile: Mutex<Option<Meanwhile>>,
+}
+
+/// What is done once the server gets there.
+#[cfg(test)]
+pub(super) type Meanwhile = (Point, Box<dyn FnOnce() + Send>);
+
+/// Where something may come in between.
+#[cfg(test)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Point {
+    /// Between the first look at a change and the locks of its save.
+    Change,
+    /// Between the first look at who asks and the board that they are shown.
+    Look,
+    /// Between the hello of a device and its place among those that are here.
+    Arrival,
 }
 
 impl Board {
@@ -87,6 +103,16 @@ impl Board {
         board.devices.all().map_err(HomeError::store)?;
         board.home().map_err(HomeError::Store)?;
         Ok(Arc::new(board))
+    }
+
+    #[cfg(test)]
+    pub(super) fn reached(&self, point: Point) {
+        let mut waiting = self.meanwhile.lock().unwrap();
+        let then = waiting.take_if(|(at, _)| *at == point);
+        drop(waiting);
+        if let Some((_, then)) = then {
+            then();
+        }
     }
 
     /// Which board this is now. A restore makes it another one. The store is read again only when
@@ -269,10 +295,14 @@ struct Session {
     board: Arc<Board>,
     caller: Caller,
     watch: Arc<Watch>,
+    /// Held until the device is among those that are here.
+    arriving: Arc<Mutex<()>>,
 }
 
 impl Handler for Session {
     fn request(&self, _: &Peer, method: &str, params: Value) -> Result<Value, RpcError> {
+        // It may ask at once who is here, and is one of them.
+        drop(self.arriving.lock());
         self.board.answer(&self.caller, &self.watch, method, params)
     }
 }
@@ -352,19 +382,25 @@ pub(super) fn serve(
         home,
     };
     let watch = Arc::new(Watch::default());
+    let arriving = Arc::new(Mutex::new(()));
     let session = Session {
         board: Arc::clone(board),
         caller: caller.clone(),
         watch: Arc::clone(&watch),
+        arriving: Arc::clone(&arriving),
     };
     // Tasks can be sent to its machine from now on. It can look at the board without that.
     if let Err(error) = board.enroll(&caller) {
         board.log.warn(&error.message);
     }
     let hello = Hello::new(board.id.clone(), &METHODS);
+    let entering = arriving.lock();
     let link = connect(streams, &hello, None, session, HELLO_TIMEOUT)
         .map_err(|error| HomeError::refused("no-link", error.to_string()))?;
+    #[cfg(test)]
+    board.reached(Point::Arrival);
     let here = board.live.enter(caller.device, link.hello(), link.peer());
+    drop(entering);
     news(News::Connected(&device));
     // Without it a device that went away without a word would stay for ever. It still works.
     let _ = link.keep_alive_every(board.patience.beat);

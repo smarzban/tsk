@@ -474,11 +474,19 @@ migration or design work they imply. What the behaviour *is* lives in the docs
 - A change holds `devices.lock` and then the store's lock until it is saved (`Board::save`). A revoke
   that has returned is then never followed by a change of that device, and a restore never comes
   between the look at `board_generation` and the save.
+- What a device reads is loaded first, and then the device is read from `devices.json`
+  (`Board::look`), role included. The other way round, a revoke and a save in between would show it
+  what was saved after. In this order no lock is needed: it was still a device after the board was
+  read.
+- An answer to a change is measured before the save (`fits`), and has each task once. One that is too
+  long for a frame would tell the device of a failure after its change is saved.
 - A device's machine on the board is `Device::machine`, made from the id that Home gave it. The
-  `machine_id` of its hello is its own word and decides nothing. `tsk env` skips these ids.
+  `machine_id` of its hello is its own word and decides nothing. `tsk env` skips these ids, and
+  `tsk env unlink` refuses them: only `tsk serve revoke` ends a device.
 - A worker has the tasks that Home wrote down as its own: a live dispatch on its machine, else the
-  task's own `env`. A project that is only there makes nothing its own. It also has the tasks right
-  before those. Any other task answers `unknown-task`, like one that never was.
+  task's own `env`. A project that is only there makes nothing its own. Only those does it change
+  (`Viewer::works_on`), and one that is done it does not open again. The tasks right before them it
+  reads. Any other task answers `unknown-task`, like one that never was.
 - Nothing in `serve/rpc/` reaches an agent, a terminal host or git, for the owner's role too. A
   start is a plain status change, and a released task with an agent stays ready
   (`save_releasing_elsewhere`).
@@ -488,8 +496,13 @@ migration or design work they imply. What the behaviour *is* lives in the docs
   out on purpose. Never send a `Task`, a `Dispatch`, an `UndoEntry` or the document itself.
 - A worker's or an editor's change is signed `<device>` or `<device>/<agent>`, never with a name of
   the owner's, and leaves no undo entry: `ctrl+u` at Home stays the owner's.
-- Whoever saves only wakes the links (`Live::wake`). Each link tells its own device on a thread of its
-  own: `Peer::notify` waits for a device that stopped reading.
+- Whoever saves only notes the new version and wakes the links (`Live::saved`), under `devices.lock`,
+  so that versions are noted in the order of their saves. Each link tells its own device on a thread
+  of its own: `Peer::notify` waits for a device that stopped reading.
+- A device that watches is told each version that this server saved, up to the last 64. What another
+  process saves is only seen by a look at the file every 250 ms: of several saves in between, the
+  last one is told.
+- No request of a device is answered before it is among those that are here (`Session::arriving`).
 - `tsk serve` holds its route by a `tailscale serve` in the foreground: tailscaled keeps that apart
   from every other route and drops it with the command. Never `--bg`, `off` or `reset`. The route
   goes before the loopback port does. A `process::Leash` ends the command when tsk is killed.

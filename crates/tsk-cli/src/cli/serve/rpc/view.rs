@@ -36,7 +36,7 @@ impl Viewer {
 
     /// Whether `task` is this device's to work on: its agent runs there, or it is sent there. A
     /// project that is only on that machine does not make its tasks the device's.
-    fn works_on(&self, task: &Task) -> bool {
+    pub(super) fn works_on(&self, task: &Task) -> bool {
         let on = match &task.dispatch {
             Some(run) if !run.cleaned => &run.env,
             _ => &task.env,
@@ -44,7 +44,7 @@ impl Viewer {
         on.as_ref() == Some(&self.machine)
     }
 
-    /// The tasks it may see, and as far as its role goes change.
+    /// The tasks it may see. A worker sees what its own wait for as well, and changes only its own.
     pub(super) fn sees(&self, state: &DomainState) -> Seen {
         if self.role != Role::Worker {
             return Seen::Board {

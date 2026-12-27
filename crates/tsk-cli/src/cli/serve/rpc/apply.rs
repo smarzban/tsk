@@ -10,6 +10,7 @@ use super::change::{
 use super::view::{Seen, Viewer};
 use crate::agents::AgentProfiles;
 use crate::cli::add::{existing_task, has_c0_control, shape_new_task, step_text};
+use crate::device::Role;
 use crate::domain::{
     block_text, normalize_thread, parse_due, thread_refusal_message, ArtifactDraft, Assignee,
     BlockDraft, BlockField, BlockKind, BlockOn, BlockPatch, DomainError, DomainState, EnvId,
@@ -56,12 +57,12 @@ impl Maker<'_> {
             Change::Edit(edit) => self.edit(state, edit),
             Change::Status(set) => self.status(state, set),
             Change::Steps(change) => {
-                let id = self.find(state, change.task)?;
+                let id = self.to_change(state, change.task)?;
                 let changed = steps(state, id, &change.step)?;
                 Ok((Target::Task(id), changed))
             }
             Change::Checks(checks) => {
-                let id = self.find(state, checks.task)?;
+                let id = self.to_change(state, checks.task)?;
                 let mut changed = false;
                 for (position, to) in &checks.set {
                     let index = position
@@ -72,18 +73,18 @@ impl Maker<'_> {
                 Ok((Target::Task(id), changed))
             }
             Change::Artifact(change) => {
-                let id = self.find(state, change.task)?;
+                let id = self.to_change(state, change.task)?;
                 let changed = self.artifact(state, id, &change.artifact)?;
                 Ok((Target::Task(id), changed))
             }
             Change::Reply(reply) => {
-                let id = self.find(state, reply.task)?;
+                let id = self.to_change(state, reply.task)?;
                 let index = state.reply(id, &reply.text, self.actor);
                 index.map_err(why_not)?;
                 Ok((Target::Task(id), true))
             }
             Change::Archive(set) => {
-                let id = self.find(state, set.task)?;
+                let id = self.to_change(state, set.task)?;
                 let changed = found(state, id)?.archived != set.archived;
                 if changed {
                     state.file_tasks(&[id], false).map_err(why_not)?;
@@ -92,18 +93,18 @@ impl Maker<'_> {
             }
             Change::Checkout(new) => self.checkout(state, new),
             Change::Delete(one) => {
-                let id = self.find(state, one.task)?;
+                let id = self.to_change(state, one.task)?;
                 state.soft_delete(id).map_err(why_not)?;
                 Ok((Target::Task(id), true))
             }
             Change::EditReply(edit) => {
-                let id = self.find(state, edit.task)?;
+                let id = self.to_change(state, edit.task)?;
                 let edited = state.edit_reply(id, edit.reply, &edit.text);
                 edited.map_err(why_not)?;
                 Ok((Target::Task(id), true))
             }
             Change::DeleteReply(old) => {
-                let id = self.find(state, old.task)?;
+                let id = self.to_change(state, old.task)?;
                 state.delete_reply(id, old.reply).map_err(why_not)?;
                 Ok((Target::Task(id), true))
             }
@@ -139,6 +140,16 @@ impl Maker<'_> {
     /// The task that `named` is for this device. One it may not see is one that is not there.
     pub(super) fn find(&self, state: &DomainState, named: TaskRef) -> Result<Uuid, RpcError> {
         find(state, &self.viewer.sees(state), named)
+    }
+
+    /// [`Self::find`] for a change. What a worker's tasks wait for is there to be read only.
+    fn to_change(&self, state: &DomainState, named: TaskRef) -> Result<Uuid, RpcError> {
+        let id = self.find(state, named)?;
+        if self.viewer.role == Role::Worker && !self.viewer.works_on(found(state, id)?) {
+            let why = "a worker device changes only the tasks that are its own";
+            return Err(refused("role-refused", why));
+        }
+        Ok(id)
     }
 
     fn assignee(&self, name: &str) -> Result<Assignee, RpcError> {
@@ -226,7 +237,7 @@ impl Maker<'_> {
             after,
             on: waits_on,
         } = edit;
-        let id = self.find(state, *task)?;
+        let id = self.to_change(state, *task)?;
         let now = found(state, id)?.clone();
         // Only what is different, so that repeating an edit is none.
         let mut fields = TaskEdit::default();
@@ -319,7 +330,7 @@ impl Maker<'_> {
     /// A plain change of status: nothing is launched or told, on any machine. What a done releases
     /// is settled by the save.
     fn status(&self, state: &mut DomainState, set: &SetStatus) -> Made {
-        let id = self.find(state, set.task)?;
+        let id = self.to_change(state, set.task)?;
         let now = found(state, id)?;
         let (was, record) = (now.status, now.block.as_ref().map(|record| record.kind));
         let changed = match (set.status, &set.words) {

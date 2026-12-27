@@ -3,17 +3,16 @@
 
 use std::sync::Arc;
 
-use super::view::{Seen, Viewer};
+use super::view::Viewer;
 use crate::device::Role;
 use crate::domain::{Block, DomainState, HumanStatus, Reply, TargetEnv, Task, OWNER};
 use crate::transport::RpcError;
 
-/// Whether `viewer`, who `seen` is for, may turn `before` into `after`.
+/// Whether `viewer` may turn `before` into `after`.
 pub(super) fn judge(
     before: &DomainState,
     after: &DomainState,
     viewer: &Viewer,
-    seen: &Seen,
 ) -> Result<(), RpcError> {
     if viewer.role == Role::Owner {
         return Ok(());
@@ -50,7 +49,7 @@ pub(super) fn judge(
             ));
         }
         if viewer.role == Role::Worker {
-            let own = stored.filter(|stored| seen.has(stored));
+            let own = stored.filter(|stored| viewer.works_on(stored));
             if !own.is_some_and(|stored| is_work_on(stored, task)) {
                 return Err(refused("a worker device does not change that"));
             }
@@ -79,7 +78,9 @@ fn is_work_on(stored: &Task, task: &Task) -> bool {
     for (step, done) in expected.steps.iter_mut().zip(ticks) {
         step.done = done;
     }
-    let hands_back = matches!(task.status, HumanStatus::Blocked | HumanStatus::Review);
+    // What is done stays done until someone else says otherwise.
+    let hands_back = matches!(task.status, HumanStatus::Blocked | HumanStatus::Review)
+        && stored.status != HumanStatus::Done;
     expected == *task
         && (hands_back || task.status == stored.status)
         && task.artifacts.starts_with(&stored.artifacts)

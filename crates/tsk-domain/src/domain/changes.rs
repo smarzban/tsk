@@ -1,6 +1,6 @@
 //! What a board changed and has not saved, on its way to the machine that holds the store.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -88,20 +88,25 @@ impl DomainState {
     /// Make all that was done to each task since `saved` one change of it. A merge-save takes a
     /// task that changed several times only as a change of the revision the store has.
     pub fn as_one_change_since(&mut self, saved: &DomainState) {
-        let several: Vec<(Uuid, Uuid)> = self
-            .tasks()
-            .iter()
-            .filter_map(|task| {
-                let before = saved.get(task.id)?.revision;
-                let base = task.merge_base_revision?;
-                (task.revision != before && base != before).then_some((task.id, before))
-            })
-            .collect();
-        for (id, before) in several {
-            if let Ok(task) = self.task_mut(id) {
-                task.merge_base_revision = Some(before);
-            }
+        // Each board is gone through once, however many tasks it has: few of them changed.
+        let changed = self.tasks().iter().filter_map(|task| {
+            let base = task.merge_base_revision?;
+            Some((task.id, (task.revision, base)))
+        });
+        let changed: HashMap<Uuid, (Uuid, Uuid)> = changed.collect();
+        if changed.is_empty() {
+            return;
         }
+        let several = saved.tasks().iter().filter_map(|task| {
+            let (now, base) = changed.get(&task.id)?;
+            let before = task.revision;
+            (*now != before && *base != before).then_some((task.id, before))
+        });
+        let several: HashMap<Uuid, Uuid> = several.collect();
+        self.update_tasks_where(
+            |task| several.contains_key(&task.id),
+            |task| task.merge_base_revision = several.get(&task.id).copied(),
+        );
     }
 }
 

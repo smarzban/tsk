@@ -230,7 +230,7 @@ pub(crate) struct Board {
 }
 
 impl Board {
-    fn open(state_dir: Option<PathBuf>) -> Result<Self, EnvError> {
+    pub(in crate::cli) fn open(state_dir: Option<PathBuf>) -> Result<Self, EnvError> {
         let state_dir = common::state_dir_or_default(state_dir);
         let store = TaskStore::new(&state_dir);
         let domain = store
@@ -313,7 +313,7 @@ impl Board {
     }
 
     /// [`Self::all_linked`], by the machine's id.
-    fn links(&self) -> Vec<(EnvId, Target)> {
+    pub(in crate::cli) fn links(&self) -> Vec<(EnvId, Target)> {
         self.linkable()
             .map(|(id, record)| {
                 let linked = self.linked(&record.name);

@@ -6,6 +6,7 @@
 //! role is read from the registry each time, before anything is done and again under the locks of
 //! the save. What it says of itself decides nothing.
 
+use std::collections::HashSet;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -14,6 +15,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
+#[cfg(test)]
+use super::link::Point;
 use super::link::{restored, Board};
 use crate::agents::{AgentProfiles, ConfigDocument};
 use crate::delivery::record_dismissed_notices;
@@ -24,7 +27,7 @@ use crate::domain::{
     acting_as, normalize_thread, with_owner_name, DomainState, EnvId, StoreSignature, OWNER,
 };
 use crate::store::StoreError;
-use crate::transport::{Connection, Home, RpcError};
+use crate::transport::{Connection, Home, RpcError, MAX_FRAME};
 
 mod apply;
 mod change;
@@ -35,7 +38,7 @@ mod view;
 use apply::{Maker, Target};
 use change::{Change, Changes, TaskRef, MAX_CHANGES};
 pub(super) use live::Live;
-use view::{Beside, ReleasedView, TaskView, Viewer};
+use view::{Beside, ReleasedView, Seen, TaskView, Viewer};
 
 /// Told to a device that watches: the board is another one than it was told of last.
 pub(super) const BOARD_CHANGED: &str = "board-changed";
@@ -45,6 +48,10 @@ const REGISTRY_WAIT: Duration = Duration::from_secs(10);
 
 /// How often a link looks for a save that no one here made.
 const LOOK_EVERY: Duration = Duration::from_millis(250);
+
+/// The most that the tasks in the answer to a change may take. An answer that does not fit into a
+/// frame would say no to what is saved, so there is room for what a save adds.
+const ANSWER_MAX: usize = MAX_FRAME / 2;
 
 /// The requests that are answered.
 pub(super) const METHODS: [&str; 7] = [
@@ -102,7 +109,7 @@ pub(crate) struct Changed {
     pub(crate) board: BoardState,
     /// What each change was made to, in their order.
     pub(crate) targets: Vec<Target>,
-    /// Those of them that are tasks, as they are now.
+    /// Those of them that are tasks, each once, as they are now.
     pub(crate) tasks: Vec<TaskView>,
     /// The tasks that a completion moved on.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -118,21 +125,47 @@ pub(super) struct Caller {
     pub(super) home: Home,
 }
 
-/// The state of the board that a link told its device of last, once it asked to be told.
+/// What a link told its device of last, once it asked to be told.
 #[derive(Default)]
-pub(super) struct Watch(Mutex<Option<String>>);
+pub(super) struct Watch(Mutex<Option<Told>>);
+
+struct Told {
+    /// The state of the board.
+    version: String,
+    /// The wake up to which the saves of this server are told.
+    wake: u64,
+}
 
 impl Watch {
-    /// Whether the device watches and was not told of `version`. It is taken as told from now on.
-    fn is_news(&self, version: &str) -> bool {
+    fn start(&self, version: String, wake: u64) {
         let mut told = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        match &mut *told {
-            Some(told) if told != version => {
-                *told = version.to_string();
-                true
-            }
-            _ => false,
+        *told = Some(Told { version, wake });
+    }
+
+    /// The states that the device was not told of, oldest first: each that this server saved, and
+    /// then `now`, the one that the board was seen in after the wake `seen`. They are taken as
+    /// told from now on.
+    fn news(&self, live: &Live, now: String, seen: u64) -> Vec<String> {
+        let mut told = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(told) = &mut *told else {
+            return Vec::new();
+        };
+        let (wake, mut news) = live.saved_since(told.wake);
+        told.wake = wake;
+        // Seen before it was noted here.
+        if let Some(known) = news.iter().rposition(|version| *version == told.version) {
+            news.drain(..=known);
         }
+        // Whether a save since then came before or after `now` is not known. The next look tells.
+        if wake == seen {
+            news.push(now);
+        }
+        news.dedup();
+        news.retain(|version| *version != told.version);
+        if let Some(last) = news.last() {
+            told.version.clone_from(last);
+        }
+        news
     }
 
     fn watches(&self) -> bool {
@@ -177,15 +210,15 @@ impl Board {
         params: Value,
     ) -> Result<Value, RpcError> {
         // Each time: a link lives on for a moment after its device was revoked.
-        let device = self.device(caller.device, &caller.home)?;
+        self.device(caller.device, &caller.home)?;
         self.is_still(&caller.home)?;
-        let viewer = Viewer::of(&device);
         match Operation::read(method, params)? {
             Operation::Ping {} => Ok(Value::Null),
             Operation::Board {} => {
                 // Before the board: a save in between then counts as another state of it.
                 let version = self.version();
                 let settings = self.settings();
+                let (state, device) = self.look(caller)?;
                 let beside = Beside {
                     version,
                     generation: caller.home.generation,
@@ -195,27 +228,34 @@ impl Board {
                     }),
                     device: &device,
                 };
-                Ok(json!(view::board(&self.load(caller)?, &viewer, beside)))
+                Ok(json!(view::board(&state, &Viewer::of(&device), beside)))
             }
             Operation::Task { task } => {
-                let state = self.load(caller)?;
+                let (state, device) = self.look(caller)?;
+                let viewer = Viewer::of(&device);
                 let id = apply::find(&state, &viewer.sees(&state), task)?;
                 let task = state.get(id).map(|task| TaskView::of(task, &viewer));
                 Ok(json!(task))
             }
-            Operation::Projects {} => Ok(json!(view::projects(&self.load(caller)?, &viewer))),
+            Operation::Projects {} => {
+                let (state, device) = self.look(caller)?;
+                Ok(json!(view::projects(&state, &Viewer::of(&device))))
+            }
             Operation::Presence {} => {
                 let devices = self.devices.all();
                 let mut devices = devices.map_err(|error| self.unreadable(error))?;
+                // After them, as in [`Self::look`].
+                let device = self.device(caller.device, &caller.home)?;
                 devices.retain(|known| known.revoked.is_none());
                 // Who else works on the board is no business of a worker's.
                 devices.retain(|known| device.role != Role::Worker || known.id == device.id);
                 Ok(json!(self.live.present(&devices)))
             }
             Operation::Watch {} => {
+                // Before the version: a save in between is told once more, never missed.
+                let (wake, _) = self.live.saved_since(u64::MAX);
                 let version = self.version();
-                let mut told = watch.0.lock().unwrap_or_else(PoisonError::into_inner);
-                *told = Some(version.clone());
+                watch.start(version.clone(), wake);
                 Ok(json!(BoardState {
                     version,
                     generation: caller.home.generation,
@@ -231,9 +271,7 @@ impl Board {
         may_make(&device, changes)?;
         let settings = self.settings();
         #[cfg(test)]
-        if let Some(then) = self.meanwhile.lock().unwrap().take() {
-            then();
-        }
+        self.reached(Point::Change);
         let mut targets = Vec::new();
         // As it was judged: the role may have changed since the first look.
         let mut viewer = Viewer::of(&device);
@@ -264,7 +302,8 @@ impl Board {
             if !changed {
                 return Ok(None);
             }
-            judge::judge(board, &next, &viewer, &viewer.sees(board))?;
+            judge::judge(board, &next, &viewer)?;
+            fits(&touched(&targets, &next, &viewer.sees(&next), &viewer))?;
             next.as_one_change_since(board);
             Ok(Some((next, actor)))
         })?;
@@ -273,17 +312,13 @@ impl Board {
             let _ = record_dismissed_notices(&self.store, saved.state.tasks());
         }
         let seen = viewer.sees(&saved.state);
-        let tasks = targets.iter().filter_map(|target| match target {
-            Target::Task(id) => saved.state.get(*id).filter(|task| seen.has(task)),
-            _ => None,
-        });
         let (released, note) = view::released(saved.released.as_deref().unwrap_or_default());
         Ok(Changed {
             board: BoardState {
                 version: self.version_of(saved.signature),
                 generation: caller.home.generation,
             },
-            tasks: tasks.map(|task| TaskView::of(task, &viewer)).collect(),
+            tasks: touched(&targets, &saved.state, &seen, &viewer),
             targets,
             released,
             note,
@@ -316,23 +351,34 @@ impl Board {
     ) -> Result<SavedElsewhere, RpcError> {
         let registry = self.devices.until(Instant::now() + REGISTRY_WAIT);
         let saved = registry.while_unchanged(|| {
-            save_releasing_elsewhere(&self.store, |board| -> Result<_, Failure> {
+            let saved = save_releasing_elsewhere(&self.store, |board| -> Result<_, Failure> {
                 let device = self.device(caller.device, &caller.home)?;
                 if board.board_generation() != Some(caller.home.generation) {
                     return Err(restored().into());
                 }
                 Ok(make(board, &device)?)
-            })
+            })?;
+            if saved.released.is_some() {
+                // Before the next one can save, so that they are noted in their order.
+                self.live.saved(self.version_of(saved.signature));
+            }
+            Ok(saved)
         });
         let saved = saved.map_err(|error| self.unreadable(error))?;
-        let saved = saved.map_err(|failure| match failure {
+        saved.map_err(|failure| match failure {
             Failure::Refused(error) => error,
             Failure::Store(error) => self.unreadable(error),
-        })?;
-        if saved.released.is_some() {
-            self.live.wake();
-        }
-        Ok(saved)
+        })
+    }
+
+    /// The board, and `caller` as Home has them once it was read. In this order: one who was
+    /// revoked or given another role before a save gets nothing of what that saved.
+    fn look(&self, caller: &Caller) -> Result<(DomainState, Device), RpcError> {
+        #[cfg(test)]
+        self.reached(Point::Look);
+        let state = self.load(caller)?;
+        let device = self.device(caller.device, &caller.home)?;
+        Ok((state, device))
     }
 
     /// The board that `caller` proved themselves to.
@@ -378,16 +424,18 @@ impl Board {
             if !watch.watches() {
                 continue;
             }
-            let version = self.version();
-            if !watch.is_news(&version) || !self.may_stay(caller.device, &caller.home) {
+            let news = watch.news(&self.live, self.version(), last);
+            if news.is_empty() || !self.may_stay(caller.device, &caller.home) {
                 continue;
             }
-            let state = BoardState {
-                version,
-                generation: caller.home.generation,
-            };
-            // One that is gone finds out by itself.
-            let _ = link.peer().notify(BOARD_CHANGED, json!(state));
+            for version in news {
+                let state = BoardState {
+                    version,
+                    generation: caller.home.generation,
+                };
+                // One that is gone finds out by itself.
+                let _ = link.peer().notify(BOARD_CHANGED, json!(state));
+            }
         }
     }
 }
@@ -405,6 +453,29 @@ fn may_make(device: &Device, changes: &Changes) -> Result<(), RpcError> {
     }
     let mut changes = changes.changes.iter();
     changes.try_for_each(|change| change.allowed(device.role))
+}
+
+/// The tasks among `targets`, each once, as they are in `state`.
+fn touched(targets: &[Target], state: &DomainState, seen: &Seen, viewer: &Viewer) -> Vec<TaskView> {
+    let mut once = HashSet::new();
+    let tasks = targets.iter().filter_map(|target| match target {
+        Target::Task(id) if once.insert(*id) => state.get(*id).filter(|task| seen.has(task)),
+        _ => None,
+    });
+    tasks.map(|task| TaskView::of(task, viewer)).collect()
+}
+
+/// Whether an answer with `tasks` can be sent. Asked while nothing is saved yet.
+fn fits(tasks: &[TaskView]) -> Result<(), RpcError> {
+    let mut size = 0;
+    for task in tasks {
+        size += json!(task).to_string().len();
+        if size > ANSWER_MAX {
+            let why = "these tasks are too long for one answer; change fewer of them at once";
+            return Err(RpcError::new("answer-too-long", why));
+        }
+    }
+    Ok(())
 }
 
 /// Make each of `changes` on `state`. Together they are one thing that the owner can undo. Those of
@@ -426,7 +497,8 @@ fn make_all(
     };
     if maker.viewer.role == Role::Owner {
         return match changes {
-            [_] => all(state),
+            [Change::Undo(_)] => all(state),
+            // One edit of several fields is several things to undo as well.
             _ => state.as_one_undo(all),
         };
     }

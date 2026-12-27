@@ -6,6 +6,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::json;
 use uuid::Uuid;
 
+use super::super::link::Point;
+use super::super::rpc::{Caller, Watch};
 use super::*;
 use crate::dispatch::take_launches;
 use crate::domain::{
@@ -154,6 +156,38 @@ impl World {
             told,
             device: device.expect("read").expect("device"),
         }
+    }
+
+    /// What a request of `client` comes to right here: no link is there to end first.
+    fn directly(&self, client: &Client, params: Value) -> Result<Value, String> {
+        let changes = serde_json::from_value(params).expect("changes");
+        let caller = self.caller(&client.device);
+        let done = self.board.change(&caller, &changes);
+        done.map(|done| json!(done)).map_err(|error| error.code)
+    }
+
+    fn caller(&self, device: &Device) -> Caller {
+        Caller {
+            device: device.id,
+            home: Home {
+                id: home_id(&self.home.0).expect("id"),
+                generation: device.generation,
+            },
+        }
+    }
+
+    /// Have `then` run once the server gets to `point`.
+    fn meanwhile(&self, point: Point, then: impl FnOnce() + Send + 'static) {
+        *self.board.meanwhile.lock().unwrap() = Some((point, Box::new(then)));
+    }
+
+    fn was_there(&self) -> bool {
+        self.board.meanwhile.lock().unwrap().is_none()
+    }
+
+    /// How often the links were woken so far.
+    fn wakes(&self) -> u64 {
+        self.board.live.wait_after(u64::MAX, Duration::ZERO)
     }
 
     /// Give the device `id` another role, as nothing in tsk does yet.
@@ -565,10 +599,10 @@ fn each_role_reads_and_none_reaches_what_is_not_served() {
     assert!(before == after, "nothing was saved");
 }
 
-/// A worker has its own tasks and the ones right before them. Any other is not there for it: it
-/// hears the same as of one that never was.
+/// A worker changes its own tasks, and reads the ones right before them. Any other is not there for
+/// it: it hears the same as of one that never was.
 #[test]
-fn a_worker_sees_and_changes_its_own_tasks_and_what_they_wait_for() {
+fn a_worker_changes_its_own_tasks_and_reads_what_they_wait_for() {
     let four = Four::new();
     let worker = four.client(Role::Worker);
     assert_eq!(worker.numbers(), BTreeSet::from([T1, T2]));
@@ -630,10 +664,127 @@ fn a_worker_sees_and_changes_its_own_tasks_and_what_they_wait_for() {
     assert_eq!(worker.ask("change", mixed), Err("unknown-task".into()));
     assert!(four.world.document() == before, "nothing was saved");
 
-    // What it waits for is its business too.
-    let blocked = json!({"status": {"task": T2, "status": "blocked", "words": {"why": "x"}}});
-    worker.change(blocked).expect("a prerequisite");
-    assert_eq!(four.world.task(T2).status, HumanStatus::Blocked);
+    // What it waits for is there to be read, whatever could be done to it.
+    let step = four.world.at_home(|state| {
+        let id = state.task_by_number(T2).expect("task").id;
+        let step = state.add_step(id, "a step").expect("step");
+        let draft = ReviewDraft::from_input(None, &["it works".into()], None, BlockOn::You);
+        let draft = draft.expect("draft");
+        state.review(id, draft, "claude").expect("review");
+        step
+    });
+    let before = four.world.document();
+    let there = worker.ask("task", json!({ "task": T2 })).expect("read");
+    assert_eq!(there["title"], "before it");
+    for change in [
+        json!({"status": {"task": T2, "status": "blocked"}}),
+        json!({"status": {"task": T2, "status": "blocked", "words": {"why": "x"}}}),
+        json!({"status": {"task": T2, "status": "review", "words": {"done": "x"}}}),
+        json!({"steps": {"task": T2, "step": {"toggle": {"step": step}}}}),
+        json!({"steps": {"task": T2, "step": {"check": {"steps": [step], "done": true}}}}),
+        json!({"checks": {"task": T2, "set": [[1, "passed"]]}}),
+        json!({"artifact": {"task": T2, "artifact": {"add": {"target": "https://a.dev"}}}}),
+        json!({"reply": {"task": T2, "text": "x"}}),
+    ] {
+        let refused = worker.change(change.clone());
+        assert_eq!(refused, Err("role-refused".into()), "{change}");
+    }
+    assert!(four.world.document() == before, "nothing was saved");
+    // It may still say that it waits for it.
+    let words = json!({"why": "not there yet", "on": "T2"});
+    let block = json!({"status": {"task": T1, "status": "blocked", "words": words}});
+    worker.change(block).expect("its own");
+
+    // Its own is not opened again by it once that is done. A link still goes with it.
+    four.world.at_home(|state| {
+        let id = state.task_by_number(T1).expect("task").id;
+        state.complete(id).expect("done");
+        let _ = state.take_completed();
+    });
+    let before = four.world.document();
+    for change in [
+        json!({"status": {"task": T1, "status": "blocked"}}),
+        json!({"status": {"task": T1, "status": "review"}}),
+        json!({"status": {"task": T1, "status": "blocked", "words": {"why": "x"}}}),
+        json!({"status": {"task": T1, "status": "review", "words": {"done": "x"}}}),
+    ] {
+        let refused = worker.change(change.clone());
+        assert_eq!(refused, Err("role-refused".into()), "{change}");
+    }
+    assert!(four.world.document() == before, "nothing was saved");
+    let link = json!({"artifact": {"task": T1, "artifact": {"add": {"target": "https://a.dev"}}}});
+    worker.change(link).expect("beside what is done");
+}
+
+/// Whoever is revoked, or given a lesser role, gets nothing of what is saved after that, also when
+/// they asked before.
+#[test]
+fn a_look_shows_nothing_that_was_saved_after_a_revoke() {
+    let four = Four::new();
+    let home = four.world.home.0.clone();
+    let owner = &four.client(Role::Owner).device;
+    let before = four.world.document();
+    let look = |what: Box<dyn FnOnce() + Send>, method: &str| {
+        let at = home.clone();
+        four.world.meanwhile(Point::Look, move || {
+            what();
+            let saved = TaskStore::new(&at).locked_transition(|state| {
+                let id = state.task_by_number(T1).expect("task").id;
+                state
+                    .edit(id, "saved after", None, project("/w/later"), None)
+                    .expect("edit");
+                Ok(state
+                    .assign(id, Some(Assignee::person("sam")))
+                    .expect("assign"))
+            });
+            assert_eq!(saved, Ok(true));
+        });
+        let params = match method {
+            "task" => json!({ "task": T1 }),
+            _ => Value::Null,
+        };
+        let caller = four.world.caller(owner);
+        let board = &four.world.board;
+        let answer = board.answer(&caller, &Watch::default(), method, params);
+        assert!(four.world.was_there(), "{method}: it got that far");
+        four.world.put_back(&before);
+        answer.map_err(|error| error.code)
+    };
+    let id = owner.id;
+    let as_role = |role: Role| -> Box<dyn FnOnce() + Send> {
+        let at = home.clone();
+        Box::new(move || World::set_role(&at, id, role))
+    };
+    // It is the owner's yet, who sees it all.
+    let board = look(as_role(Role::Owner), "board").expect("the owner's");
+    assert!(board.to_string().contains("saved after") && !board["undo"].is_null());
+    // The owner's undo is not for someone who was only a reader when that was saved.
+    let board = look(as_role(Role::ReadOnly), "board").expect("a reader's");
+    assert_eq!(board["you"]["role"], "read-only");
+    assert!(board["undo"].is_null() && !board.to_string().contains("/HOME-"));
+    for (method, there) in [
+        ("board", Ok(())),
+        ("projects", Ok(())),
+        ("task", Err("unknown-task")),
+    ] {
+        World::set_role(&home, id, Role::Owner);
+        let answer = look(as_role(Role::Worker), method);
+        // None of the tasks is that machine's.
+        let text = answer.as_ref().map(Value::to_string).unwrap_or_default();
+        assert!(
+            !text.contains("saved after") && !text.contains("/w/"),
+            "{text}"
+        );
+        assert_eq!(answer.map(drop), there.map_err(String::from), "{method}");
+    }
+    World::set_role(&home, id, Role::Owner);
+    let registry = fs::read(home.join(DEVICES_FILE)).expect("read");
+    for method in ["board", "projects", "task"] {
+        let at = home.clone();
+        let revoked = Box::new(move || drop(revoke(&at, "owner").expect("revoked")));
+        assert_eq!(look(revoked, method), Err("revoked".into()), "{method}");
+        replace(&home.join(DEVICES_FILE), &registry);
+    }
 }
 
 /// Whose task it is goes by where its agent runs, else by where it was sent. Not by which machine
@@ -732,8 +883,15 @@ fn no_message_holds_a_command_line_a_prompt_or_a_value_of_the_environment() {
         client.read("board");
     }
     let assign = json!({"edit": {"task": T1, "assignee": "claude"}});
-    let editor = four.client(Role::Editor);
-    assert_eq!(editor.change(assign), Err("agent-config".into()));
+    for role in [Role::Editor, Role::Owner] {
+        let changes = json!({ "changes": [&assign] });
+        let answer = four.client(role).link.call("change", changes, WAIT);
+        match &answer {
+            Err(CallError::Refused(error)) => assert_eq!(error.code, "agent-config"),
+            other => panic!("{other:?}"),
+        }
+        sent.push((role, format!("{answer:?}")));
+    }
     four.world.put_back(b"{\"format_version\": \"SECRET-ARGV\"");
     for (role, client) in &four.clients {
         for method in ["board", "projects"] {
@@ -946,7 +1104,12 @@ fn what_starts_by_itself_is_set_up_by_the_owner_alone() {
         refused(editor, changes);
     }
     let tick = json!([{"steps": {"task": 6, "step": {"toggle": {"step": step}}}}]);
-    refused(four.client(Role::Worker), tick);
+    // A worker only reads what its own waits for, whatever would start.
+    let ticked = four
+        .client(Role::Worker)
+        .ask("change", json!({ "changes": tick }));
+    assert_eq!(ticked, Err("role-refused".into()));
+    refused(editor, tick);
 
     // What starts nothing is as free as on any other task, and so is one on its own machine.
     for change in [
@@ -1118,30 +1281,56 @@ fn a_change_is_judged_again_under_the_locks() {
     let editor = four.client(Role::Editor);
     let (home, id) = (four.world.home.0.clone(), editor.device.id);
     let edit = json!({"edit": {"task": T1, "title": "other"}});
-    let meanwhile = |then: Box<dyn FnOnce() + Send>, code: &str| {
-        let title = || four.world.task(T1).title;
-        *four.world.board.meanwhile.lock().unwrap() = Some(then);
-        assert_eq!(editor.change(edit.clone()), Err(code.to_string()));
-        let ran = four.world.board.meanwhile.lock().unwrap().is_none();
-        assert!(ran, "it got that far");
-        assert_eq!(title(), "own", "{code}: nothing was saved");
+    // Without a link, which ends by itself once its device is revoked.
+    let makes = |change: &Value| {
+        let changes = json!({ "changes": [change] });
+        four.world.directly(editor, changes).map(drop)
+    };
+    let before = four.world.document();
+    let meanwhile = |then: Box<dyn FnOnce() + Send>, change: &Value, code: &str| {
+        four.world.meanwhile(Point::Change, then);
+        assert_eq!(makes(change), Err(code.to_string()), "{change}");
+        assert!(four.world.was_there(), "it got that far");
+        assert!(
+            four.world.document() == before,
+            "{code}: something was saved"
+        );
     };
     for role in [Role::ReadOnly, Role::Worker] {
         World::set_role(&home, id, Role::Editor);
         let at = home.clone();
         meanwhile(
             Box::new(move || World::set_role(&at, id, role)),
+            &edit,
             "role-refused",
         );
     }
+    // What a worker may do as well, it may do to its own tasks only. An editor sees all of them.
+    let block = |task: u64| json!({"status": {"task": task, "status": "blocked"}});
+    let demoted = || {
+        World::set_role(&home, id, Role::Editor);
+        let at = home.clone();
+        Box::new(move || World::set_role(&at, id, Role::Worker))
+    };
+    for others in [T1, T3, T4] {
+        meanwhile(demoted(), &block(others), "unknown-task");
+    }
+    four.world.meanwhile(Point::Change, demoted());
+    makes(&block(T5)).expect("its own");
+    assert!(four.world.was_there());
+    four.world.put_back(&before);
     World::set_role(&home, id, Role::Editor);
     // It works again, so what was refused was the role.
-    editor.change(edit.clone()).expect("an editor's");
-    let back = json!({"edit": {"task": T1, "title": "own"}});
-    editor.change(back).expect("an editor's");
+    makes(&edit).expect("an editor's");
+    four.world.put_back(&before);
+    // A revoke takes its machine off the board too, so only the registry says so here.
     let at = home.clone();
     meanwhile(
-        Box::new(move || drop(revoke(&at, "editor").expect("revoked"))),
+        Box::new(move || {
+            let revoked = Devices::new(&at).revoke("editor", unix_now());
+            assert!(revoked.expect("revoked").device.is_some());
+        }),
+        &edit,
         "revoked",
     );
 }
@@ -1151,9 +1340,12 @@ fn a_restore_before_the_locks_leaves_the_restored_board_alone() {
     let four = Four::new();
     let owner = four.client(Role::Owner);
     let home = four.world.home.0.clone();
-    *four.world.board.meanwhile.lock().unwrap() = Some(Box::new(move || restore(&home)));
-    let edit = json!({"edit": {"task": T1, "title": "other"}});
-    assert_eq!(owner.change(edit), Err("board-restored".into()));
+    four.world.meanwhile(Point::Change, move || restore(&home));
+    let edit = json!({"changes": [{"edit": {"task": T1, "title": "other"}}]});
+    // Without a link, which ends by itself after a restore.
+    let refused = four.world.directly(owner, edit);
+    assert_eq!(refused, Err("board-restored".into()));
+    assert!(four.world.was_there());
     assert_eq!(four.world.task(T1).title, "own");
 }
 
@@ -1171,31 +1363,35 @@ fn a_revoke_waits_for_a_change_that_has_the_locks() {
     // Home reads the store again after a change, and must not wait for it here.
     editor.read("ping");
     lock.lock().expect("lock");
-    let done = AtomicBool::new(false);
     let link = &editor.link;
+    // Whether the registry is someone's just now.
+    let taken = || {
+        let registry = fs::File::options()
+            .write(true)
+            .open(four.world.home.0.join("devices.lock"))
+            .expect("the lock");
+        matches!(registry.try_lock(), Err(fs::TryLockError::WouldBlock))
+    };
+    let (send, tried) = channel();
     thread::scope(|scope| {
         let edit = json!({"changes": [{"edit": {"task": T1, "title": "other"}}]});
         let change = scope.spawn(|| link.call("change", edit, WAIT));
         // It has the registry now, and waits for the store.
-        eventually("the change has the registry", || {
-            let registry = fs::File::options()
-                .write(true)
-                .open(four.world.home.0.join("devices.lock"))
-                .expect("the lock");
-            registry.try_lock().is_err()
-        });
+        eventually("the change has the registry", taken);
         let revoking = scope.spawn(|| {
-            let revoked = revoke(&four.world.home.0, "editor");
-            done.store(true, Ordering::SeqCst);
-            revoked
+            send.send(taken()).expect("heard");
+            let revoked = Devices::new(&four.world.home.0).revoke("editor", unix_now());
+            // Once that is done, so is the change.
+            (revoked, four.world.task(T1).title)
         });
-        thread::sleep(Duration::from_millis(200));
-        assert!(!done.load(Ordering::SeqCst), "revoked in the middle of it");
+        let in_the_way = tried.recv_timeout(WAIT).expect("tried");
+        assert!(in_the_way, "it could be revoked in the middle of it");
         lock.unlock().expect("unlock");
         change.join().expect("ends").expect("saved");
-        revoking.join().expect("ends").expect("revoked");
+        let (revoked, title) = revoking.join().expect("ends");
+        assert!(revoked.expect("revoked").device.is_some());
+        assert_eq!(title, "other", "saved after the revoke");
     });
-    assert_eq!(four.world.task(T1).title, "other");
 }
 
 #[test]
@@ -1218,8 +1414,16 @@ fn changes_are_made_together_or_not_at_all() {
     let saves = four.world.board.store.durable_saves();
     let answer = owner.ask("change", good).expect("all of them");
     assert_eq!(four.world.board.store.durable_saves() - saves, 1);
-    assert_eq!(answer["tasks"].as_array().map(Vec::len), Some(4));
-    assert_eq!(answer["tasks"][3]["number"], 6);
+    // Two of them were made to one task.
+    assert_eq!(answer["targets"].as_array().map(Vec::len), Some(4));
+    assert_eq!(answer["targets"][0], answer["targets"][1]);
+    let tasks = answer["tasks"].as_array().expect("tasks").iter();
+    let tasks: Vec<&Value> = tasks.map(|task| &task["number"]).collect();
+    assert_eq!(tasks, [T1, T2, 6]);
+    assert_eq!(
+        answer["tasks"][0]["base"], "dev",
+        "as it is after all of them"
+    );
     let one = four.world.task(T1);
     assert_eq!(
         (one.title.as_str(), one.base.as_deref()),
@@ -1250,6 +1454,181 @@ fn changes_are_made_together_or_not_at_all() {
     let once = json!({"add": {"title": "and one more", "once": true}});
     let answer = owner.change(once).expect("already there");
     assert_eq!(answer["tasks"][0]["number"], 6);
+    assert!(four.world.document() == before);
+}
+
+/// One that is not allowed takes the ones that are with it.
+#[test]
+fn an_editors_changes_go_with_one_that_only_the_owner_makes() {
+    let four = Four::new();
+    let editor = four.client(Role::Editor);
+    let before = four.world.document();
+    let edit = json!({"edit": {"task": T1, "title": "other"}});
+    let delete = json!({"delete": {"task": T2}});
+    for changes in [json!([&edit, &delete]), json!([&delete, &edit])] {
+        let refused = editor.ask("change", json!({ "changes": changes }));
+        assert_eq!(refused, Err("role-refused".into()));
+        assert!(four.world.document() == before, "something was saved");
+    }
+    editor.change(edit).expect("by itself");
+}
+
+/// However many changes are made to a task, the answer has it once. All of them together would not
+/// fit into a frame, and the device would hear of a failure after the save.
+#[test]
+fn many_changes_of_a_long_task_are_answered_with_it_once() {
+    let mut world = World::new();
+    world.at_home(|state| {
+        let notes = Some("long ".repeat(60_000));
+        let made = state.create(
+            "one",
+            notes,
+            TaskScope::Global,
+            ProvenanceOrigin::Manual,
+            None,
+        );
+        made.expect("create");
+    });
+    let editor = world.client("laptop", Role::Editor);
+    let edits: Vec<Value> = (0..256)
+        .map(|at| json!({"edit": {"task": 1, "title": format!("title {at}")}}))
+        .collect();
+    assert!(edits.len() * world.document().len() > crate::transport::MAX_FRAME);
+    let answer = editor.ask("change", json!({ "changes": edits }));
+    let answer = answer.expect("an answer");
+    assert_eq!(answer["targets"].as_array().map(Vec::len), Some(256));
+    let tasks = answer["tasks"].as_array().expect("tasks");
+    assert_eq!(tasks.len(), 1);
+    assert_eq!(tasks[0]["title"], "title 255");
+    assert_eq!(world.task(1).title, "title 255");
+}
+
+/// What could not be answered is not saved.
+#[test]
+fn a_change_whose_answer_is_too_long_is_not_saved() {
+    let mut world = World::new();
+    // While the board is small: getting in waits for no slow machine.
+    let editor = world.client("laptop", Role::Editor);
+    let half = "x".repeat(crate::transport::MAX_FRAME / 4);
+    world.at_home(|state| {
+        for title in ["one", "two"] {
+            let scope = TaskScope::Global;
+            let made = state.create(
+                title,
+                Some(half.clone()),
+                scope,
+                ProvenanceOrigin::Manual,
+                None,
+            );
+            made.expect("create");
+        }
+    });
+    let before = world.document();
+    let edit = |task: u64| json!({"edit": {"task": task, "title": "other"}});
+    let both = json!({"changes": [edit(1), edit(2)]});
+    assert_eq!(world.directly(&editor, both), Err("answer-too-long".into()));
+    assert!(world.document() == before, "it was saved");
+    let one = json!({"changes": [edit(1)]});
+    world.directly(&editor, one).expect("one at a time");
+}
+
+/// Two fields of one edit are one thing to take back, also after a save.
+#[test]
+fn one_edit_of_several_fields_is_undone_as_one() {
+    let four = Four::new();
+    let owner = four.client(Role::Owner);
+    let entries = || four.world.state().undo_len();
+    let before = entries();
+    let edit = json!({"edit": {"task": T1, "assignee": "sam", "base": "dev"}});
+    owner.change(edit).expect("changed");
+    let edited = four.world.task(T1);
+    assert_eq!(edited.base.as_deref(), Some("dev"));
+    assert!(edited.assignee.is_some());
+    assert_eq!(entries(), before + 1);
+    owner.change(json!({"undo": {}})).expect("undone");
+    let back = four.world.task(T1);
+    assert_eq!((back.base, back.assignee), (None, None));
+    assert_eq!(entries(), before);
+}
+
+/// A task that waits for another is started only by someone who says so.
+#[test]
+fn a_task_that_waits_is_started_by_force_only() {
+    let four = Four::new();
+    let editor = four.client(Role::Editor);
+    let before = four.world.document();
+    let start = |force: Value| {
+        let mut change = json!({"status": {"task": T1, "status": "started"}});
+        if !force.is_null() {
+            change["status"]["force"] = force;
+        }
+        editor.change(change)
+    };
+    for unsaid in [Value::Null, json!(false)] {
+        assert_eq!(start(unsaid), Err("after-not-done".into()));
+        assert!(four.world.document() == before, "something was saved");
+    }
+    start(json!(true)).expect("by force");
+    assert_eq!(four.world.task(T1).status, HumanStatus::Started);
+}
+
+#[test]
+fn notes_are_added_after_the_ones_there_are() {
+    let four = Four::new();
+    let editor = four.client(Role::Editor);
+    let append = |more: &str| {
+        let edit = json!({"edit": {"task": T1, "append_notes": more}});
+        editor.change(edit).expect("added");
+        four.world.task(T1).notes.expect("notes")
+    };
+    assert_eq!(append("first line\nsecond line"), "first line\nsecond line");
+    assert_eq!(append("and more"), "first line\nsecond line\n\nand more");
+}
+
+/// The one that is named, and none beside it.
+#[test]
+fn one_of_several_artifacts_and_replies_is_changed() {
+    let four = Four::new();
+    four.world.at_home(|state| {
+        let id = state.task_by_number(T1).expect("task").id;
+        for target in ["https://a.dev/1", "https://a.dev/2", "https://a.dev/3"] {
+            state
+                .add_artifact(id, target, None, 0, OWNER)
+                .expect("artifact");
+        }
+        for text in ["one", "two", "three"] {
+            state.reply(id, text, OWNER).expect("reply");
+        }
+    });
+    let owner = four.client(Role::Owner);
+    let remove =
+        json!({"artifact": {"task": T1, "artifact": {"remove": {"target": "https://a.dev/2"}}}});
+    four.client(Role::Editor).change(remove).expect("removed");
+    let left = four.world.task(T1).artifacts;
+    let left: Vec<&str> = left
+        .iter()
+        .map(|artifact| artifact.target.as_str())
+        .collect();
+    assert_eq!(left, ["https://a.dev/1", "https://a.dev/3"]);
+    let edit = |at: usize| json!({"edit-reply": {"task": T1, "reply": at, "text": "other"}});
+    let delete = |at: usize| json!({"delete-reply": {"task": T1, "reply": at}});
+    owner.change(edit(1)).expect("edited");
+    owner.change(delete(0)).expect("deleted");
+    let replies = four.world.task(T1).block.expect("a round").replies;
+    let replies: Vec<(&str, bool, bool)> = replies
+        .iter()
+        .map(|reply| (reply.text.as_str(), reply.edited, reply.deleted))
+        .collect();
+    let expected = [
+        ("one", false, true),
+        ("other", true, false),
+        ("three", false, false),
+    ];
+    assert_eq!(replies, expected);
+    let before = four.world.document();
+    for change in [edit(3), delete(3)] {
+        assert_eq!(owner.change(change), Err("unknown-reply".into()));
+    }
     assert!(four.world.document() == before);
 }
 
@@ -1401,6 +1780,28 @@ fn tsk_env_takes_no_device_for_a_linked_machine() {
     let machine = laptop.device.machine();
     assert!(world.state().environments().contains_key(&machine));
     assert_eq!(verbs.map(|verb| run(&world.home.0, verb)), before);
+    // Beside one that is linked, which is there.
+    let linked = EnvId::parse("devbox-11111111").expect("id");
+    world.at_home(|state| state.register_environment(&linked, "devbox").expect("name"));
+    let board = crate::cli::env::Board::open(Some(world.home.0.clone())).expect("board");
+    let links: Vec<EnvId> = board.links().into_iter().map(|(id, _)| id).collect();
+    assert_eq!(links, [linked]);
+    // It is ended where it was paired.
+    let document = world.document();
+    for force in [false, true] {
+        let refused = crate::cli::env::link::unlink("laptop", force, Some(world.home.0.clone()));
+        match refused {
+            Err(crate::cli::env::EnvError::Refused { code, message }) => {
+                assert_eq!(code, "paired-device");
+                assert!(message.contains("tsk serve revoke"), "{message}");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+    assert!(
+        world.document() == document,
+        "it is a machine of the board yet"
+    );
     for other in ["laptop-11111111", "device-1a2b3c4d", "device-"] {
         assert!(EnvId::parse(other).map_or(true, |id| !Device::is_machine(&id)));
     }
@@ -1448,10 +1849,71 @@ fn a_save_is_told_to_every_device_that_watches() {
     told(&first);
     assert_eq!(first.read("board")["agents"], json!(["pi"]));
     // One that never asked hears nothing, and no one hears of nothing.
+    told(&second);
+    let wakes = world.wakes();
     first.change(edit("two")).expect("the same");
-    thread::sleep(Duration::from_millis(700));
-    assert!(deaf.told.try_recv().is_err());
-    assert!(first.told.try_recv().is_err());
+    assert_eq!(world.wakes(), wakes, "nothing was saved");
+    // What a device is told comes in its order, so the next real one is next.
+    let answer = second.change(edit("three")).expect("changed");
+    for client in [&first, &second] {
+        assert_eq!(told(client), answer["board"]);
+    }
+    deaf.read("watch");
+    let answer = second.change(edit("four")).expect("changed");
+    assert_eq!(told(&deaf), answer["board"], "the first that it hears of");
+}
+
+/// Two saves before a link gets to look are two things to tell of.
+#[test]
+fn each_of_several_quick_saves_is_told() {
+    let mut world = World::new();
+    world.at_home(|state| add(state, "one", TaskScope::Global));
+    let device = world.client("laptop", Role::Editor);
+    let caller = world.caller(&device.device);
+    let board = &world.board;
+    let watch = Watch::default();
+    let start = board.answer(&caller, &watch, "watch", Value::Null);
+    let start = start.expect("watches")["version"].clone();
+    let saves = |titles: &[&str]| -> Vec<Value> {
+        let saved = titles.iter().map(|title| {
+            let wakes = world.wakes();
+            let edit = json!({"changes": [{"edit": {"task": 1, "title": title}}]});
+            let answer = world.directly(&device, edit).expect("changed");
+            assert!(world.wakes() > wakes, "no one was woken");
+            answer["board"].clone()
+        });
+        saved.collect()
+    };
+    let mut expected = saves(&["two", "three"]);
+    assert!(expected[0] != expected[1] && expected[0]["version"] != start);
+    // Only now does its link look.
+    let (theirs, ours) = (pipe().expect("pipe"), pipe().expect("pipe"));
+    let (send, heard) = channel();
+    let listening = Listening(Mutex::new(send));
+    let hello = Hello::new(EnvId::parse("laptop-11111111").expect("id"), &[]);
+    let (link, end) = thread::scope(|scope| {
+        let end = scope.spawn(|| {
+            let streams = Streams::new(theirs.0, ours.1, || {});
+            connect(streams, &hello, None, listening, WAIT).expect("hello")
+        });
+        let streams = Streams::new(ours.0, theirs.1, || {});
+        let link = connect(streams, &hello, None, RefuseAll, WAIT).expect("hello");
+        (link, end.join().expect("connected"))
+    });
+    thread::scope(|scope| {
+        // Goes with what is asserted here, and ends the other thread.
+        let end = end;
+        scope.spawn(|| board.tell(&link, &caller, &watch));
+        let next = || heard.recv_timeout(WAIT).expect("told").1;
+        assert_eq!([next(), next()].as_slice(), expected);
+        // And it goes on from there, each once and in its order.
+        expected = saves(&["four", "five", "six", "seven", "eight", "nine"]);
+        for state in &expected {
+            assert_eq!(next(), *state);
+        }
+        end.peer().close();
+    });
+    assert!(heard.try_recv().is_err());
 }
 
 /// Reads until it is told to stop.
@@ -1499,18 +1961,36 @@ fn a_device_that_stopped_reading_holds_up_no_one() {
     stuck.call("watch", Value::Null, WAIT).expect("watches");
     told(&first);
     stop.store(true, Ordering::SeqCst);
-    let asked = Instant::now();
     // The answer fills the way to it, and what it is told waits behind that.
     let unread = stuck.call("board", Value::Null, Duration::from_millis(300));
     assert_eq!(unread, Err(CallError::TimedOut));
-    for at in 0..20 {
-        let edit = json!({"edit": {"task": 1, "title": format!("title {at}")}});
-        first.change(edit).expect("changed");
-        told(&first);
-    }
-    assert!(asked.elapsed() < WAIT);
-    assert_eq!(first.read("presence").as_array().map(Vec::len), Some(2));
-    drop((stuck, release));
+    // Until there is no more room, and whoever would tell it something has to wait.
+    let id = read_home(&kept.0).expect("read").expect("paired").device_id;
+    let peer = world.board.live.peer(id).expect("it is here");
+    let sent = AtomicUsize::new(0);
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            while peer.notify("x", Value::Null).is_ok() {
+                sent.fetch_add(1, Ordering::SeqCst);
+            }
+        });
+        // The most frames that wait on a connection.
+        eventually("full", || sent.load(Ordering::SeqCst) >= 1024);
+        let asked = Instant::now();
+        let full = sent.load(Ordering::SeqCst);
+        for at in 0..20 {
+            let edit = json!({"edit": {"task": 1, "title": format!("title {at}")}});
+            let answer = first.change(edit).expect("changed");
+            assert_eq!(told(&first), answer["board"]);
+        }
+        assert!(asked.elapsed() < WAIT);
+        assert_eq!(first.read("presence").as_array().map(Vec::len), Some(2));
+        assert!(
+            sent.load(Ordering::SeqCst) <= full + 1,
+            "it was full all along"
+        );
+        drop((stuck, release));
+    });
     serving.join().expect("ends");
 }
 
@@ -1532,7 +2012,7 @@ fn presence_is_who_is_connected_now() {
     // Paired is not connected.
     assert_eq!(names(&owner), ["phone"]);
     let laptop = world.connect(&kept, "0.16.0\u{1b}[31m");
-    laptop.read("ping");
+    assert_eq!(names(&laptop), ["phone", "laptop"]);
     assert_eq!(names(&owner), ["phone", "laptop"]);
     let present = owner.read("presence");
     let entry = &present[1];
@@ -1573,6 +2053,31 @@ fn presence_is_who_is_connected_now() {
     assert_eq!(names(&worker), ["box"]);
     let reader = world.client("tv", Role::ReadOnly);
     assert_eq!(names(&reader), ["phone", "box", "tv"]);
+}
+
+/// Also for one who asks before Home has noted that it is there.
+#[test]
+fn a_device_is_there_from_its_first_question() {
+    let mut world = World::new();
+    let kept = Dir::new();
+    let code = world.home.pair("box", Role::Worker);
+    joins(&kept, &world.board, URL, false, &code.shown()).expect("joined");
+    let (send, answered) = channel::<()>();
+    // Home takes its time, unless the answer is there without that.
+    world.meanwhile(Point::Arrival, move || {
+        let _ = answered.recv_timeout(Duration::from_millis(300));
+    });
+    let client = world.connect(&kept, "0.16.0");
+    let present = client.read("presence");
+    let _ = send.send(());
+    assert!(world.was_there());
+    assert_eq!(present[0]["device"]["name"], "box", "{present}");
+    drop(client);
+    for _ in 0..20 {
+        let client = world.connect(&kept, "0.16.0");
+        assert_eq!(client.read("presence")[0]["device"]["name"], "box");
+    }
+    world.kept.push(kept);
 }
 
 /// The one way in over ssh leads to the same place, with the same role.
