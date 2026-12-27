@@ -127,10 +127,10 @@ tsk serve revoke laptop
 A machine with its own board must give it up before it joins:
 
 1. Quit any open board there.
-2. Move `tsk.json` and `tsk.json.1` out of its [state directory](/docs/storage/#location), into a private directory outside any repository:
+2. Move `tsk.json`, and `tsk.json.1` when it is there, out of its [state directory](/docs/storage/#location) into a private directory outside any repository:
 
    ```sh
-   mkdir -m 700 ~/tsk-before && mv ~/.tsk/tsk.json ~/.tsk/tsk.json.1 ~/tsk-before/
+   mkdir -m 700 ~/tsk-before && mv ~/.tsk/tsk.json ~/tsk-before/ && if [ -e ~/.tsk/tsk.json.1 ]; then mv ~/.tsk/tsk.json.1 ~/tsk-before/; fi
    ```
 
    These files are the complete backup: every task that is not in the [trash](/docs/storage/#deleted-tasks), with its notes, steps, and history.
