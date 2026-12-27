@@ -117,11 +117,9 @@ impl World {
 
     /// Change the board as someone at Home does.
     fn at_home<T>(&self, change: impl FnOnce(&mut DomainState) -> T) -> T {
-        let changed = self
-            .store()
+        self.store()
             .locked_transition(|state| Ok(change(state)))
-            .expect("save");
-        changed
+            .expect("save")
     }
 
     fn client(&mut self, name: &str, role: Role) -> Client {
@@ -975,17 +973,22 @@ fn what_starts_by_itself_is_set_up_by_the_owner_alone() {
 #[test]
 fn a_change_is_signed_by_the_device_and_never_by_the_owner() {
     let mut world = World::new();
-    fs::write(world.home.0.join("config.toml"), "[board]\nme = \"Sam\"\n").expect("config");
+    fs::write(
+        world.home.0.join("config.toml"),
+        "[board]\nme = \"Sam\"\n[agent.pi]\ncommand = [\"pi\"]\n",
+    )
+    .expect("config");
     world.at_home(|state| {
         for title in ["one", "two"] {
             let id = add(state, title, TaskScope::Global);
             state.set_status(id, HumanStatus::Blocked).expect("blocked");
         }
     });
-    let [laptop, you, sam, own] = [
+    let [laptop, you, sam, pi, own] = [
         ("laptop", Role::Editor),
         ("you", Role::Editor),
         ("sam", Role::Editor),
+        ("pi", Role::Editor),
         ("phone", Role::Owner),
     ]
     .map(|(name, role)| world.client(name, role));
@@ -1015,8 +1018,8 @@ fn a_change_is_signed_by_the_device_and_never_by_the_owner() {
     ] {
         assert_eq!(reply(&laptop, json!(said)), by, "{said:?}");
     }
-    // A device that has the owner's name goes by its id.
-    for device in [&you, &sam] {
+    // A device that has the name of the owner or of an agent goes by its id.
+    for device in [&you, &sam, &pi] {
         let machine = device.device.machine().to_string();
         assert_eq!(reply(device, Value::Null), machine);
         assert_eq!(reply(device, json!("claude")), format!("{machine}/claude"));
@@ -1362,6 +1365,22 @@ fn a_device_is_a_machine_of_the_board_while_it_is_paired() {
         Some(machine(Role::Worker)),
         "it is sent nowhere else"
     );
+}
+
+/// A name that a linked machine has keeps meaning that one.
+#[test]
+fn a_device_takes_no_machines_name() {
+    let mut world = World::new();
+    let linked = EnvId::parse("laptop-11111111").expect("id");
+    world.at_home(|state| state.register_environment(&linked, "laptop").expect("name"));
+    let device = world.client("laptop", Role::Editor);
+    let machine = device.device.machine();
+    let short = &machine.as_str()[..15];
+    let checkout = json!({"checkout": {"path": "/src/app", "title": "App"}});
+    device.change(checkout).expect("registered");
+    let state = world.state();
+    assert_eq!(state.find_environment("laptop"), Ok(linked));
+    assert_eq!(state.find_environment(short), Ok(machine));
 }
 
 /// `tsk env` is about the machines linked over ssh. It says the same with a device as without.

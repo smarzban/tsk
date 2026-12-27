@@ -10,7 +10,6 @@ use super::change::{
 use super::view::{Seen, Viewer};
 use crate::agents::AgentProfiles;
 use crate::cli::add::{existing_task, has_c0_control, shape_new_task, step_text};
-use crate::device::Role;
 use crate::domain::{
     block_text, normalize_thread, parse_due, thread_refusal_message, ArtifactDraft, Assignee,
     BlockDraft, BlockField, BlockKind, BlockOn, BlockPatch, DomainError, DomainState, EnvId,
@@ -446,8 +445,7 @@ impl Maker<'_> {
             title,
         } = new;
         let here = &self.viewer.machine;
-        let named = state.register_environment(here, self.device);
-        let mut changed = named.map_err(why_not)?;
+        let mut changed = know_machine(state, here, self.device)?;
         let origin = origin.as_deref().and_then(RepositoryOrigin::of_url);
         let known = state.project_at(here, path);
         let key = match (known, said) {
@@ -683,7 +681,17 @@ fn why_not(error: DomainError) -> RpcError {
     refused(code, error.to_string())
 }
 
-/// Whether the role is one whose changes an undo takes back: only the owner has one.
-pub(super) fn can_undo(role: Role) -> bool {
-    role == Role::Owner
+/// Have the board know the machine of a device by its name, or by the start of its id when another
+/// machine has that name already: a name that means two is of no use for either.
+pub(super) fn know_machine(
+    state: &mut DomainState,
+    machine: &EnvId,
+    name: &str,
+) -> Result<bool, RpcError> {
+    let other = state
+        .environment_named(name)
+        .is_some_and(|id| id != machine);
+    let own: String = machine.as_str().chars().take("device-".len() + 8).collect();
+    let name = if other { own.as_str() } else { name };
+    state.register_environment(machine, name).map_err(why_not)
 }

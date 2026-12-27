@@ -235,10 +235,12 @@ impl Board {
             then();
         }
         let mut targets = Vec::new();
+        // As it was judged: the role may have changed since the first look.
+        let mut viewer = Viewer::of(&device);
         let saved = self.save(caller, |board, device| {
             may_make(device, changes)?;
-            let viewer = Viewer::of(device);
-            let actor = signs(device, changes.agent.as_deref(), settings.owner.as_deref());
+            viewer = Viewer::of(device);
+            let actor = signs(device, changes.agent.as_deref(), &settings);
             let maker = Maker {
                 viewer: &viewer,
                 device: &device.name,
@@ -270,7 +272,6 @@ impl Board {
             // As after any board's save. The tasks are saved, whatever becomes of this.
             let _ = record_dismissed_notices(&self.store, saved.state.tasks());
         }
-        let viewer = Viewer::of(&device);
         let seen = viewer.sees(&saved.state);
         let tasks = targets.iter().filter_map(|target| match target {
             Target::Task(id) => saved.state.get(*id).filter(|task| seen.has(task)),
@@ -293,15 +294,12 @@ impl Board {
     /// there.
     pub(super) fn enroll(&self, caller: &Caller) -> Result<(), RpcError> {
         let enrolled = self.save(caller, |board, device| {
-            let machine = device.machine();
-            let known = board.environments().get(&machine);
-            if device.role < Role::Worker || known.is_some_and(|known| known.name == device.name) {
+            if device.role < Role::Worker {
                 return Ok(None);
             }
             let mut next = board.clone();
-            let named = next.register_environment(&machine, &device.name);
-            named.map_err(|error| RpcError::new("invalid-name", error.to_string()))?;
-            Ok(Some((next, device.name.clone())))
+            let is_new = apply::know_machine(&mut next, &device.machine(), &device.name)?;
+            Ok(is_new.then(|| (next, device.name.clone())))
         });
         enrolled.map(drop)
     }
@@ -426,7 +424,7 @@ fn make_all(
         }
         Ok((targets, changed))
     };
-    if apply::can_undo(maker.viewer.role) {
+    if maker.viewer.role == Role::Owner {
         return match changes {
             [_] => all(state),
             _ => state.as_one_undo(all),
@@ -442,8 +440,10 @@ fn make_all(
 
 /// Who a change of `device` is recorded as made by. For the owner's own device that is the owner,
 /// or the agent that says so, as on Home. For any other it begins with the device, which is all
-/// that is known for sure, and is never a name of the owner's: their words go to agents as theirs.
-fn signs(device: &Device, agent: Option<&str>, owner: Option<&str>) -> String {
+/// that is known for sure, and is never a name of the owner's, whose words go to agents as theirs,
+/// nor one of an agent's of Home.
+fn signs(device: &Device, agent: Option<&str>, settings: &Settings) -> String {
+    let owner = settings.owner.as_deref();
     let agent = agent.and_then(|name| normalize_thread(name).ok());
     let is_owner = |name: &str| {
         name.eq_ignore_ascii_case(OWNER)
@@ -455,7 +455,9 @@ fn signs(device: &Device, agent: Option<&str>, owner: Option<&str>) -> String {
             .unwrap_or_else(|| OWNER.to_string());
     }
     let machine: EnvId = device.machine();
-    let name = match is_owner(&device.name) {
+    let mut agents = settings.profiles.iter().flat_map(AgentProfiles::names);
+    let is_agent = agents.any(|name| name == device.name);
+    let name = match is_agent || is_owner(&device.name) {
         true => machine.as_str(),
         false => device.name.as_str(),
     };
