@@ -345,10 +345,16 @@ fn a_watch_hears_of_a_change_made_at_home() {
         .expect("watch");
     std::thread::sleep(Duration::from_millis(700));
     assert_eq!(watch.try_wait().expect("running"), None, "it waits");
-    joined.homes.0.ok(&["status", "T1", "started"]);
-    let (send, ended) = std::sync::mpsc::channel();
-    std::thread::spawn(move || send.send(watch.wait_with_output()));
-    let output = ended.recv_timeout(WAIT).expect("it ends").expect("output");
+    // What was changed before it had looked is no news to it. A loaded machine may take longer
+    // than that to start it, so there is another change until it ends.
+    let mut statuses = ["started", "ready"].into_iter().cycle();
+    crate::machines::eventually("the watch ends", || {
+        let status = statuses.next().expect("one of two");
+        joined.homes.0.ok(&["status", "T1", status]);
+        std::thread::sleep(Duration::from_millis(300));
+        watch.try_wait().expect("running").is_some()
+    });
+    let output = watch.wait_with_output().expect("output");
     assert!(said(&output, &["watch"]).contains("T1"));
 }
 

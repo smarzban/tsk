@@ -359,7 +359,8 @@ fn what_home_has_no_word_for_is_refused() {
         state.record_dispatch(id, run).expect("dispatch");
     });
     refused(&|state| {
-        let draft = ArtifactDraft::on(None, "/etc/hosts", None).expect("draft");
+        let file = std::env::temp_dir().join("a.png");
+        let draft = ArtifactDraft::on(None, &file.to_string_lossy(), None).expect("draft");
         state.add_artifact_draft(id, draft, 0, OWNER).expect("add");
     });
 }
