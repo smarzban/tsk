@@ -7,12 +7,11 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::Value;
-use uuid::Uuid;
 
-use super::link::{receive, serve, Board, Patience};
+use super::link::{receive, serve, Board, Entry, Patience};
 use super::log::Log;
 use super::*;
 use crate::cli::join::{self, join, open_with, read_code, Joined, Opened, Route};
@@ -20,7 +19,8 @@ use crate::devices::{
     read_home, with_join_lock, write_home, DEVICES_FILE, HOME_FILE, PAIRING_FILE,
 };
 use crate::transport::{
-    connect, prove, CallError, Claim, Connection, DialError, Hello, Home, RefuseAll, Streams,
+    connect, prove, CallError, Claim, Connection, DialError, Door, ExchangeGate, Hello, Home,
+    RefuseAll, Streams,
 };
 
 const WAIT: Duration = Duration::from_secs(20);
@@ -74,6 +74,16 @@ fn arrive_by<W: Write + Send + 'static>(
     board: &Arc<Board>,
     by: impl FnOnce(PipeWriter) -> W,
 ) -> (Streams, Receiver<String>) {
+    arrive_at(board, Some(AT), by)
+}
+
+/// [`arrive_by`], at a server that has another address, or none.
+fn arrive_at<W: Write + Send + 'static>(
+    board: &Arc<Board>,
+    served: Option<&str>,
+    by: impl FnOnce(PipeWriter) -> W,
+) -> (Streams, Receiver<String>) {
+    let served = served.map(str::to_string);
     let (caller_reads, home_writes) = pipe().expect("pipe");
     let (home_reads, caller_writes) = pipe().expect("pipe");
     let (send, news) = channel();
@@ -81,7 +91,7 @@ fn arrive_by<W: Write + Send + 'static>(
     thread::spawn(move || {
         let streams = Streams::new(home_reads, home_writes, || {});
         let told = Mutex::new(send.clone());
-        let result = serve(&board, streams, (), |news| {
+        let result = serve(&board, streams, served.as_deref(), (), |news| {
             let _ = told.lock().unwrap().send(news.line());
         });
         if let Err(HomeError::Refused { code, .. }) = result {
@@ -156,13 +166,12 @@ fn eventually(what: &str, done: impl Fn() -> bool) {
     }
 }
 
-/// What a restore does to the board at `home`.
+/// Restore the board at `home` as it is, which gives it another history.
 fn restore(home: &Path) {
-    let saved = TaskStore::new(home).locked_transition(|state| {
-        state.set_board_generation(Uuid::new_v4());
-        Ok(())
-    });
-    saved.expect("save");
+    let store = TaskStore::new(home);
+    let document = fs::read(store.state_file()).expect("read");
+    let restored = store.restore_document(&document, SystemTime::now());
+    restored.expect("restore");
 }
 
 /// `tsk join` from `device`, over a line to `board`.
@@ -173,7 +182,13 @@ fn joins(
     replace: bool,
     code: &str,
 ) -> Result<Joined, HomeError> {
-    joins_over(device, &route(url), replace, code, || arrive(board).0)
+    let route = route(url);
+    let Route::Https(there) = &route else {
+        panic!("{url}");
+    };
+    let at = there.authority();
+    let streams = || arrive_at(board, Some(&at), |writer| writer).0;
+    joins_over(device, &route, replace, code, streams)
 }
 
 fn joins_over(
@@ -217,7 +232,7 @@ fn goes_in_over(device: &Dir, streams: Streams) -> Result<Connection, AuthError>
             generation: own.board_generation,
         },
     };
-    let (streams, home, _) = prove(streams, claim, own.token, WAIT)?;
+    let (streams, home, _) = prove(streams, claim, own.token, Some(AT), WAIT)?;
     let hello = Hello::new(EnvId::parse("laptop-11111111").expect("id"), &[]);
     Ok(connect(streams, &hello, Some(&home.id), RefuseAll, WAIT).expect("hello"))
 }
@@ -231,6 +246,7 @@ fn turned_away(result: Result<Connection, AuthError>) -> String {
 }
 
 const URL: &str = "https://home.example.ts.net:18443";
+const AT: &str = "home.example.ts.net:18443";
 
 #[test]
 fn a_joined_machine_keeps_what_home_decided_and_every_way_there() {
@@ -270,17 +286,17 @@ fn a_joined_machine_keeps_what_home_decided_and_every_way_there() {
     // Nor does it cost the way over ssh, or that one the others.
     let ssh = words("tsk join --ssh sam@box --tsk ~/bin/tsk");
     let ssh = join::parse(&ssh).expect("parse").route.expect("route");
-    let over = |route: &Route| joins_over(&laptop, route, false, "", || arrive(&board).0);
-    over(&ssh).expect("the same Home");
-    let third = route("https://third.example.net");
-    over(&third).expect("the same Home");
+    let line = || arrive_at(&board, None, |writer| writer).0;
+    joins_over(&laptop, &ssh, false, "", line).expect("the same Home");
+    let third = "https://third.example.net";
+    joins(&laptop, &board, third, false, "").expect("the same Home");
     let now = read_home(&laptop.0).expect("read").expect("kept");
     let kept_ssh = now.ssh.expect("the way over ssh");
     assert_eq!(
         (kept_ssh.destination.as_str(), kept_ssh.tsk.as_deref()),
         ("sam@box", Some("~/bin/tsk"))
     );
-    assert_eq!(now.urls, [URL, second, "https://third.example.net"]);
+    assert_eq!(now.urls, [URL, second, third]);
 
     let (link, news) = goes_in(&laptop, &board);
     let link = link.expect("in");
@@ -453,6 +469,64 @@ fn a_restore_during_the_proof_lets_nobody_in() {
     goes_in(&laptop, &board).0.expect("in");
 }
 
+/// The address leads to someone else, who passes it all on to the real Home. It is not kept, and
+/// so nothing later goes through them either.
+#[test]
+fn the_address_of_a_relay_is_never_kept() {
+    let (home, laptop) = (Dir::new(), Dir::new());
+    let board = Board::open(&home.0, quiet()).expect("board");
+    let code = home.pair("laptop", Role::Editor).shown();
+    let evil = route("https://evil.example.ts.net:18443");
+    let through = |route: &Route| joins_over(&laptop, route, false, &code, || arrive(&board).0);
+    assert_eq!(code_of(through(&evil)), "wrong-code");
+    assert!(!laptop.0.join(HOME_FILE).exists());
+    assert!(devices(&home.0).expect("read").is_empty());
+    joins(&laptop, &board, URL, false, &code).expect("joined");
+    let before = fs::read(laptop.0.join(HOME_FILE)).expect("read");
+    let ssh = words("tsk join --ssh sam@evil");
+    let ssh = join::parse(&ssh).expect("parse").route.expect("route");
+    for route in [&evil, &ssh] {
+        assert_eq!(code_of(through(route)), "wrong-home", "{route}");
+        let after = fs::read(laptop.0.join(HOME_FILE)).expect("read");
+        assert_eq!(after, before, "{route}");
+    }
+}
+
+/// Its caller was hung up on while Home looked at the registry.
+#[test]
+fn whoever_ran_out_of_time_uses_up_no_code_and_becomes_no_device() {
+    let (home, laptop) = (Dir::new(), Dir::new());
+    let board = Board::open(&home.0, quiet()).expect("board");
+    let known = home.pair("laptop", Role::Editor);
+    let known = joins(&laptop, &board, URL, false, &known.shown()).expect("joined");
+    let code = home.pair("phone", Role::Editor);
+    let later = || ExchangeGate::new(Instant::now() + WAIT);
+    let at_home = Entry::new(&board).home().expect("home");
+    let device = Claim::Device {
+        id: known.device.device,
+        home: at_home.clone(),
+    };
+    for claim in [Claim::Pairing, device] {
+        let mut entry = Entry::new(&board);
+        let digest = entry.digest(&claim, &at_home, Instant::now() + WAIT);
+        let digest = digest.expect("asked");
+        if claim == Claim::Pairing {
+            assert_eq!(digest, code.digest().expect("digest"));
+        }
+        let before = registry(&home);
+        let gate = later();
+        assert!(gate.time_out());
+        let refused = entry.admit(&claim, &at_home, &gate).expect_err("too late");
+        assert_eq!(refused.code, "store-error");
+        assert_eq!(registry(&home), before, "{claim:?}");
+        // The same proof, had it been in time.
+        let gate = later();
+        entry.admit(&claim, &at_home, &gate).expect("in time");
+        assert!(!gate.time_out());
+    }
+    assert_eq!(devices(&home.0).expect("read").len(), 2);
+}
+
 /// Another process has the registry and does not let go. Whoever waits for it is given up on, and
 /// what they take up is free again while it still has it.
 #[test]
@@ -475,7 +549,7 @@ fn a_registry_that_is_held_uses_up_no_code_and_no_place() {
     let serving = {
         let (board, held) = (Arc::clone(&board), Held(Arc::clone(&gone)));
         let streams = Streams::new(home_reads, home_writes, || {});
-        thread::spawn(move || serve(&board, streams, held, |_| {}))
+        thread::spawn(move || serve(&board, streams, Some(AT), held, |_| {}))
     };
     let held = Arc::new(AtomicBool::new(false));
     let taken = {
@@ -488,7 +562,7 @@ fn a_registry_that_is_held_uses_up_no_code_and_no_place() {
     let writer = BeforeProof(caller_writes, Some(taken));
     let streams = Streams::new(caller_reads, writer, || {});
     let secret = code.secret().expect("secret");
-    assert!(prove(streams, Claim::Pairing, secret, WAIT).is_err());
+    assert!(prove(streams, Claim::Pairing, secret, Some(AT), WAIT).is_err());
     assert!(held.load(Ordering::SeqCst), "it got as far as the proof");
     assert_eq!(code_of(serving.join().expect("ends")), "not-let-in");
     eventually("its place is free", || gone.load(Ordering::SeqCst));
@@ -513,7 +587,10 @@ fn a_terminal_that_is_held_keeps_no_link_waiting() {
     let come = |streams: Streams| {
         let gone = Arc::new(AtomicBool::new(false));
         let (board, held) = (Arc::clone(&board), Held(Arc::clone(&gone)));
-        (thread::spawn(move || receive(&board, streams, held)), gone)
+        (
+            thread::spawn(move || receive(&board, streams, AT, held)),
+            gone,
+        )
     };
     let (serving, _) = come(Streams::new(home_reads, home_writes, || {}));
     let link = goes_in_over(&laptop, Streams::new(caller_reads, caller_writes, || {}));

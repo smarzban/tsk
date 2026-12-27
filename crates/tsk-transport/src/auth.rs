@@ -2,7 +2,7 @@
 //! to a board goes through here: HTTPS, and the pipe of `tsk serve --stdio`.
 //!
 //! A device holds a secret and Home only its SHA-256 digest. Both put the claim, a nonce from
-//! each side and Home's identity into one transcript. Then
+//! each side, Home's identity and the address it was reached at into one transcript. Then
 //!
 //! 1. Home shows that it has the digest, by an HMAC of the transcript keyed with it;
 //! 2. the device, only once that fits, sends its secret under a mask that takes the digest to
@@ -10,6 +10,11 @@
 //! 3. Home welcomes it, with an HMAC of the welcome keyed with that secret, and a new token under
 //!    a mask made with it. Whoever only passes the frames on has neither the digest nor the
 //!    secret: it can read no token and change no word of the welcome.
+//!
+//! The address is the `https://` authority: the one the device dialled, and the one Home serves.
+//! Someone who passes the frames on from an address of their own is noticed at step 1. Over ssh
+//! there is none, and ssh itself has checked the host. What follows the exchange is not protected
+//! by it, but by TLS or ssh, up to where that ends on Home.
 //!
 //! This is SCRAM (RFC 5802) without the password hashing that 256 random bits do not need. The
 //! secret never crosses in the clear, whoever has no digest learns nothing from any of it, and a
@@ -19,6 +24,7 @@
 
 use std::io::{self, BufReader, Read, Write};
 use std::sync::mpsc::{sync_channel, RecvTimeoutError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -41,6 +47,10 @@ const MAX_AUTH_FRAME: usize = 4 * 1024;
 
 /// How long the whole exchange may take.
 pub const AUTH_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How much longer Home's answer may take when it had begun to let the caller in just in time.
+/// The caller waits for it too.
+const COMMIT_GRACE: Duration = Duration::from_secs(1);
 
 /// Which board this is: its machine, and which history of its tasks.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -80,10 +90,66 @@ pub trait Door: Send + 'static {
     fn digest(&mut self, claim: &Claim, home: &Home, deadline: Instant)
         -> Result<Secret, RpcError>;
 
-    /// `claim` was proven to `home`. The last word on it, asked again on what is stored now. After
-    /// `deadline` nobody waits for it any more, and nothing may come of it.
-    fn admit(&mut self, claim: &Claim, home: &Home, deadline: Instant)
-        -> Result<Welcome, RpcError>;
+    /// `claim` was proven to `home`. The last word on it, asked again on what is stored now. It
+    /// has to pass `gate` before it changes anything, or whoever it lets in may be gone.
+    fn admit(
+        &mut self,
+        claim: &Claim,
+        home: &Home,
+        gate: &ExchangeGate,
+    ) -> Result<Welcome, RpcError>;
+}
+
+/// Settles whether an exchange ran out of time or let its caller in. Only one of the two can
+/// happen: a caller that was hung up on must not have used up a code, and one that was let in must
+/// hear of it.
+#[derive(Debug)]
+pub struct ExchangeGate {
+    deadline: Instant,
+    state: Mutex<GateState>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GateState {
+    Open,
+    TimedOut,
+    Committed,
+}
+
+impl ExchangeGate {
+    pub fn new(deadline: Instant) -> Self {
+        Self {
+            deadline,
+            state: Mutex::new(GateState::Open),
+        }
+    }
+
+    pub fn deadline(&self) -> Instant {
+        self.deadline
+    }
+
+    /// To be asked right before the first change is written. False when it is too late for one.
+    /// After true the caller is waited for, so what is left must not take long.
+    pub fn commit(&self) -> bool {
+        self.settle(match Instant::now() < self.deadline {
+            true => GateState::Committed,
+            false => GateState::TimedOut,
+        }) == GateState::Committed
+    }
+
+    /// Nobody waits any more. False when a change was begun before.
+    pub fn time_out(&self) -> bool {
+        self.settle(GateState::TimedOut) == GateState::TimedOut
+    }
+
+    /// Whoever comes first decides.
+    fn settle(&self, to: GateState) -> GateState {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if *state == GateState::Open {
+            *state = to;
+        }
+        *state
+    }
 }
 
 /// Why nobody was let in, or this side would not go in.
@@ -267,6 +333,8 @@ enum Verdict {
 
 /// What both sides have to agree on, or no proof fits.
 struct Transcript<'a> {
+    /// The `https://` address of Home, as each side knows it by itself. `None` over ssh.
+    authority: Option<&'a str>,
     claim: &'a Claim,
     home: &'a Home,
     caller: &'a Secret,
@@ -285,6 +353,8 @@ impl Transcript<'_> {
             b"tsk-auth".as_slice(),
             &VERSION.to_be_bytes(),
             what.as_bytes(),
+            &[u8::from(self.authority.is_some())],
+            self.authority.unwrap_or_default().as_bytes(),
             &device,
             self.home.id.as_str().as_bytes(),
             self.home.generation.as_bytes(),
@@ -334,15 +404,20 @@ fn xor(a: &Secret, b: &Secret) -> Secret {
 }
 
 /// Go in as `claim`, which `secret` proves, over a new stream. Nothing but the claim is sent
-/// before the other side proved to be Home.
+/// before the other side proved to be Home. `authority` is the address that was dialled
+/// ([`crate::LinkUrl::authority`]), `None` over ssh.
 pub fn prove(
     streams: Streams,
     claim: Claim,
     secret: Secret,
+    authority: Option<&str>,
     timeout: Duration,
 ) -> Result<(Streams, Home, Welcome), AuthError> {
     let nonce = Secret::new(random()?);
-    let (streams, (home, welcome)) = within(streams, timeout, (), move |line, _| {
+    let authority = authority.map(str::to_string);
+    // Home may let this side in at its very last moment. Not to hear of it would lose the token.
+    let patience = timeout + COMMIT_GRACE;
+    let (streams, (home, welcome)) = within(streams, patience, (), move |line, _| {
         line.send(&Opening {
             tsk_auth: VERSION,
             claim: claim.clone(),
@@ -358,6 +433,7 @@ pub fn prove(
             Claim::Pairing => told.ok_or(AuthError::NotTsk)?,
         };
         let transcript = Transcript {
+            authority: authority.as_deref(),
             claim: &claim,
             home: &home,
             caller: &nonce,
@@ -388,16 +464,21 @@ pub fn prove(
 /// Let in whoever is at the other end of a new stream, if `door` knows it. There is no other
 /// way in: being on this machine, or logged in to it, proves nothing here.
 ///
+/// `authority` is the address that Home serves for this stream, `None` when it came over ssh. Never
+/// what the caller says it is.
+///
 /// `held` is what the caller takes up until it has proven who it is. It goes only once nothing
 /// works for that caller any more, which may be after this gave up on it.
 pub fn admit(
     streams: Streams,
     mut door: impl Door,
+    authority: Option<&str>,
     timeout: Duration,
     held: impl Send + 'static,
 ) -> Result<(Streams, Claim, Welcome), AuthError> {
     let nonce = Secret::new(random()?);
-    let (streams, (claim, welcome)) = within(streams, timeout, held, move |line, deadline| {
+    let authority = authority.map(str::to_string);
+    let (streams, (claim, welcome)) = within(streams, timeout, held, move |line, gate| {
         let opening = line.frame()?;
         let any: AnyOpening = decode(&opening)?;
         if any.tsk_auth != VERSION {
@@ -419,13 +500,14 @@ pub fn admit(
             if let Claim::Device { home: theirs, .. } = &claim {
                 check_home(&home, theirs)?;
             }
-            Ok((door.digest(&claim, &home, deadline)?, home))
+            Ok((door.digest(&claim, &home, gate.deadline())?, home))
         });
         let (digest, home) = match asked {
             Ok(asked) => asked,
             Err(error) => return line.refuse(Challenge::Refused, error),
         };
         let transcript = Transcript {
+            authority: authority.as_deref(),
             claim: &claim,
             home: &home,
             caller: &caller,
@@ -443,7 +525,7 @@ pub fn admit(
             let _ = line.send(&Verdict::Refused(error));
             return Err(AuthError::CallerNotProven);
         }
-        let mut welcome = match door.admit(&claim, &home, deadline) {
+        let mut welcome = match door.admit(&claim, &home, gate) {
             Ok(welcome) => welcome,
             Err(error) => return line.refuse(Verdict::Refused, error),
         };
@@ -527,21 +609,23 @@ fn closed(error: io::Error) -> AuthError {
 }
 
 /// Run `exchange` on `streams` and give them back, or end them when it fails or takes longer than
-/// `timeout`. However slowly the other side sends, all of it together may take no longer. `held`
-/// is let go of when `exchange` is over, also when that is after the timeout.
+/// `timeout`. However slowly the other side sends, all of it together may take no longer. Only one
+/// that passed its gate in time gets [`COMMIT_GRACE`] to say so. `held` is let go of when
+/// `exchange` is over, also when that is after the timeout.
 fn within<T: Send + 'static>(
     streams: Streams,
     timeout: Duration,
     held: impl Send + 'static,
-    exchange: impl FnOnce(&mut Line, Instant) -> Result<T, AuthError> + Send + 'static,
+    exchange: impl FnOnce(&mut Line, &ExchangeGate) -> Result<T, AuthError> + Send + 'static,
 ) -> Result<(Streams, T), AuthError> {
     let Streams {
         reader,
         writer,
         close,
     } = streams;
-    let deadline = Instant::now() + timeout;
+    let gate = Arc::new(ExchangeGate::new(Instant::now() + timeout));
     let (send, done) = sync_channel(1);
+    let passed = Arc::clone(&gate);
     let started = thread::Builder::new()
         .name("tsk-link-auth".into())
         .spawn(move || {
@@ -549,7 +633,7 @@ fn within<T: Send + 'static>(
                 reader: BufReader::new(reader),
                 writer,
             };
-            let result = exchange(&mut line, deadline);
+            let result = exchange(&mut line, &passed);
             drop(held);
             // Without the streams a failure ends them, and what was said last still goes out.
             let _ = send.send(result.map(|value| (line, value)));
@@ -558,13 +642,23 @@ fn within<T: Send + 'static>(
         Err(error) => Err(AuthError::System(format!(
             "could not start a thread: {error}"
         ))),
-        Ok(_) => match done.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-            Ok(result) => result,
-            Err(RecvTimeoutError::Timeout) => Err(AuthError::TimedOut(timeout)),
-            Err(RecvTimeoutError::Disconnected) => {
-                Err(AuthError::System("the exchange failed".into()))
-            }
-        },
+        Ok(_) => {
+            let left = gate.deadline().saturating_duration_since(Instant::now());
+            let result = match done.recv_timeout(left) {
+                Err(RecvTimeoutError::Timeout) if !gate.time_out() => {
+                    done.recv_timeout(COMMIT_GRACE)
+                }
+                result => result,
+            };
+            result.unwrap_or_else(|error| {
+                Err(match error {
+                    RecvTimeoutError::Timeout => AuthError::TimedOut(timeout),
+                    RecvTimeoutError::Disconnected => {
+                        AuthError::System("the exchange failed".into())
+                    }
+                })
+            })
+        }
     };
     match result {
         Ok((line, value)) => {

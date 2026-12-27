@@ -17,6 +17,7 @@ use crate::agents::write_secret_file;
 use crate::backup::{with_lock_file, with_lock_file_until};
 use crate::device::{Role, Secret};
 use crate::domain::EnvId;
+use crate::store::TaskStore;
 
 /// On Home: who was paired.
 pub const DEVICES_FILE: &str = "devices.json";
@@ -94,6 +95,17 @@ pub struct Pairing {
     /// Started ones, so that many at once are no way around the limit. Whichever does not end in
     /// a device was a failed one.
     attempts: u32,
+}
+
+/// What came of a proof that fitted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Entered {
+    /// It is in, as this device.
+    Device(Device),
+    /// There is no such code or device, or not any more.
+    Unknown,
+    /// The board has another history than the one it was proven to.
+    Restored,
 }
 
 /// What `tsk serve revoke` ended.
@@ -187,25 +199,23 @@ impl Devices {
     }
 
     /// The code of the pairing `id` was proven to the board `generation`: add its device, with the
-    /// token behind `digest`, and use the code up. `None`, and nothing changes, when the code was
-    /// used, replaced or revoked meanwhile, when it is too old, or when `still` says no: whether
-    /// this is the same board yet, asked right before the change.
+    /// token behind `digest`, and use the code up. [`Entered::Unknown`], and nothing changes, when
+    /// the code was used, replaced or revoked meanwhile, or is too old.
+    ///
+    /// `commit` is asked last, with everything else settled and nothing written. When it says no
+    /// this fails with `TimedOut`.
     pub fn complete_pairing(
         &self,
         id: Uuid,
         digest: Secret,
         generation: Uuid,
         now: impl FnOnce() -> u64,
-        still: impl FnOnce() -> bool,
-    ) -> io::Result<Option<Device>> {
-        self.locked(|| {
-            if !still() {
-                return Ok(None);
-            }
-            self.in_time()?;
+        commit: impl FnOnce() -> bool,
+    ) -> io::Result<Entered> {
+        self.locked_at(generation, || {
             let now = now();
             let Some(pairing) = self.open_now(now)?.filter(|open| open.id == id) else {
-                return Ok(None);
+                return Ok(Entered::Unknown);
             };
             let device = Device {
                 id: Uuid::new_v4(),
@@ -220,37 +230,40 @@ impl Devices {
             };
             let mut devices = self.all()?;
             devices.push(device.clone());
+            may(commit)?;
             // Used up first: a code that stays after a failed write would let in another device.
             self.close_pairing()?;
             self.write_devices(devices)?;
-            Ok(Some(device))
+            Ok(Entered::Device(device))
         })
     }
 
-    /// Note that the device `id` came in at `now`, and give it back as it is stored then. `None`
-    /// when it is unknown or revoked, or when `still` says no ([`Self::complete_pairing`]).
+    /// Note that the device `id` came in to the board `generation`, and give it back as it is
+    /// stored then. [`Entered::Unknown`] when nobody has that id or it is revoked. `commit` is as
+    /// for [`Self::complete_pairing`].
     pub fn seen(
         &self,
         id: Uuid,
+        generation: Uuid,
         now: impl FnOnce() -> u64,
-        still: impl FnOnce() -> bool,
-    ) -> io::Result<Option<Device>> {
-        self.locked(|| {
-            if !still() {
-                return Ok(None);
-            }
-            self.in_time()?;
+        commit: impl FnOnce() -> bool,
+    ) -> io::Result<Entered> {
+        self.locked_at(generation, || {
             let mut devices = self.all()?;
             let device = devices
                 .iter_mut()
                 .find(|device| device.id == id && device.revoked.is_none());
             let Some(device) = device else {
-                return Ok(None);
+                return Ok(Entered::Unknown);
             };
+            if device.generation != generation {
+                return Ok(Entered::Restored);
+            }
             device.last_seen = Some(now());
             let device = device.clone();
+            may(commit)?;
             self.write_devices(devices)?;
-            Ok(Some(device))
+            Ok(Entered::Device(device))
         })
     }
 
@@ -284,12 +297,18 @@ impl Devices {
         }
     }
 
-    /// Nobody waits for a change after the deadline, so none may be made.
-    fn in_time(&self) -> io::Result<()> {
-        match self.deadline {
-            Some(deadline) if Instant::now() >= deadline => Err(io::ErrorKind::TimedOut.into()),
-            _ => Ok(()),
-        }
+    /// The same while the board is the one `generation` names, which no restore can change before
+    /// `body` is done. Always in this order: nothing that holds the store's lock takes this one.
+    fn locked_at(
+        &self,
+        generation: Uuid,
+        body: impl FnOnce() -> io::Result<Entered>,
+    ) -> io::Result<Entered> {
+        self.locked(|| {
+            let store = TaskStore::new(&self.state_dir);
+            let done = store.while_generation_is(generation, self.deadline, body)?;
+            Ok(done.unwrap_or(Entered::Restored))
+        })
     }
 
     /// The pairing that is open at `now`.
@@ -320,6 +339,14 @@ impl Devices {
             devices,
         };
         write(&self.state_dir, DEVICES_FILE, &registry)
+    }
+}
+
+/// Whether a change may be written now, asked right before it is.
+fn may(commit: impl FnOnce() -> bool) -> io::Result<()> {
+    match commit() {
+        true => Ok(()),
+        false => Err(io::ErrorKind::TimedOut.into()),
     }
 }
 

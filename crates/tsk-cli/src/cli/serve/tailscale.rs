@@ -140,6 +140,8 @@ pub(super) struct Route {
 }
 
 impl Route {
+    /// To be called on the thread that then keeps the route ([`Leash::prepare`]).
+    ///
     /// `port` must be free. Give up early once `stop` says so, and at once when Funnel comes on.
     pub(super) fn open(
         name: &str,
@@ -156,7 +158,7 @@ impl Route {
             .stderr(Stdio::piped());
         // Ctrl+C at the terminal is for tsk, which takes the route back itself.
         #[cfg(unix)]
-        std::os::unix::process::CommandExt::process_group(&mut command, 0);
+        Leash::prepare(&mut command);
         #[cfg(windows)]
         std::os::windows::process::CommandExt::creation_flags(
             &mut command,

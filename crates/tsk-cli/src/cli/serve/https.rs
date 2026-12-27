@@ -64,9 +64,11 @@ fn run_board(board: &Arc<Board>, https: u16, port: u16) -> Result<(), HomeError>
     // Only now: whoever came while the route was made waits in the socket until Funnel was seen
     // to be off with the route in place, and is hung up on when it was not.
     let accepting = {
-        let board = Arc::clone(board);
+        let (board, authority) = (Arc::clone(board), url.authority());
         thread::spawn(move || {
-            listener.run(move |arrival| receive(&board, arrival.streams, arrival.slot))
+            listener.run(move |arrival| {
+                receive(&board, arrival.streams, &authority, arrival.slot);
+            })
         })
     };
     board.log.say(format!("serving {url}"));

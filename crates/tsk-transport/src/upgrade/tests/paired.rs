@@ -15,6 +15,7 @@ fn home_behind_a_front(door: OneDevice) -> (Front, Receiver<Result<Connection, A
     let listener = Listener::bind(0, [format!("localhost:{port}")]).expect("bind");
     let behind = listener.local_addr().expect("address").port();
     let config = server_config(LOCALHOST, b"http/1.1");
+    let authority = format!("localhost:{port}");
     thread::spawn(move || {
         for socket in front.incoming() {
             let (mut socket, config) = (socket.expect("accept"), Arc::clone(&config));
@@ -34,7 +35,13 @@ fn home_behind_a_front(door: OneDevice) -> (Front, Receiver<Result<Connection, A
     let send = Mutex::new(send);
     thread::spawn(move || {
         listener.run(move |arrival| {
-            let admitted = admit(arrival.streams, door.clone(), WAIT, arrival.slot);
+            let admitted = admit(
+                arrival.streams,
+                door.clone(),
+                Some(&authority),
+                WAIT,
+                arrival.slot,
+            );
             let link = admitted.map(|(streams, ..)| {
                 connect(streams, &hello("board"), None, RefuseAll, WAIT).expect("hello")
             });
@@ -50,7 +57,9 @@ fn a_device_proves_itself_over_https_and_then_talks() {
     let door = OneDevice::new(digest);
     let (front, arrived) = home_behind_a_front(door.clone());
     let dialled = || dial(&front.url(), &Tls::for_tests(), WAIT).expect("dial");
-    let (streams, home, welcome) = prove(dialled(), door.claim(), token, WAIT).expect("let in");
+    let authority = front.url().authority();
+    let proves = |token| prove(dialled(), door.claim(), token, Some(&authority), WAIT);
+    let (streams, home, welcome) = proves(token).expect("let in");
     assert_eq!((&home, welcome.name.as_str()), (&door.home, "laptop"));
     let link = connect(streams, &hello("laptop"), None, RefuseAll, WAIT).expect("hello");
     let there = arrived.recv_timeout(WAIT).expect("arrives").expect("in");
@@ -60,7 +69,7 @@ fn a_device_proves_itself_over_https_and_then_talks() {
     assert!(link.ended_within(WAIT).is_some());
 
     let (other, _) = new_token().expect("token");
-    let refused = prove(dialled(), door.claim(), other, WAIT).err();
+    let refused = proves(other).err();
     assert_eq!(refused, Some(AuthError::HomeNotProven));
     assert!(arrived.recv_timeout(WAIT).expect("ends").is_err());
 }

@@ -677,6 +677,32 @@ impl TaskStore {
         })
     }
 
+    /// Run `body` if this store holds the history `generation`, and keep it so meanwhile: a restore
+    /// takes the same lock exclusively. `None`, and `body` did not run, when it holds another.
+    /// Reads the document itself, not what a signature says of it, and waits for the lock until
+    /// `deadline` at most, when there is one.
+    ///
+    /// `body` must not use this store: it would wait for itself.
+    pub fn while_generation_is<T>(
+        &self,
+        generation: Uuid,
+        deadline: Option<std::time::Instant>,
+        body: impl FnOnce() -> io::Result<T>,
+    ) -> io::Result<Option<T>> {
+        let other = |error: StoreError| io::Error::other(error.to_string());
+        let file = self.open_lock().map_err(other)?;
+        match deadline {
+            None => file.lock_shared()?,
+            Some(deadline) => crate::backup::lock_until(deadline, || file.try_lock_shared())?,
+        }
+        let _guard = StoreLockGuard::new(file, &self.path);
+        let loaded = self.load_document(STORE_FORMAT_VERSION, migrate);
+        if loaded.map_err(other)?.0.board_generation() != Some(generation) {
+            return Ok(None);
+        }
+        body().map(Some)
+    }
+
     /// Hold the exclusive store lock across a domain transition and a delivery-record
     /// read-modify-write, so a seeder's guide marks or watermark cannot be written from
     /// a record that went stale while the state transition ran, losing another process's

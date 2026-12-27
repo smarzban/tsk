@@ -16,7 +16,8 @@ mod ssh;
 mod upgrade;
 
 pub use auth::{
-    admit, new_token, prove, AuthError, Claim, Door, Home, PairingCode, Welcome, AUTH_TIMEOUT,
+    admit, new_token, prove, AuthError, Claim, Door, ExchangeGate, Home, PairingCode, Welcome,
+    AUTH_TIMEOUT,
 };
 pub use child::{connect_command, connect_command_unless, open_command, ConnectFailure, Said};
 pub use connection::{

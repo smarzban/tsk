@@ -442,13 +442,22 @@ migration or design work they imply. What the behaviour *is* lives in the docs
 - In that exchange Home proves first that it has the digest of the secret, and only then the device
   sends the secret, under a mask that takes the digest to make. The other way round, whoever got
   the port of a stopped server would learn something.
+- Both sides bind the exchange to Home's `https://` authority, each as it knows it by itself: what
+  was dialled, and what is served. Someone who passes the frames on from an address of their own
+  fails there, so that address is never kept. Over ssh it is `None`: ssh has checked the host.
 - Home's welcome is proven with the secret, and a new token crosses under a mask made with it.
-  Someone in the middle who passes every frame on has neither, and gets nothing to use or change.
+  Whoever is in the middle at Home's own address can neither read the token nor change the welcome.
+- The exchange protects no more than itself. What follows is protected by TLS or ssh, up to Home's
+  loopback port: a process that takes that port's place can read and change it.
 - What a device proved holds for the board it proved it to. Its `generation` in `devices.json` is
-  Home's word, never the caller's, and is compared at every step. A restore in between is noticed
-  under `devices.lock`, in the save that takes the device in.
-- Whoever is on the way in waits for `devices.lock` until the deadline of the exchange, and the time
-  is read once the lock is there. After it nothing is written: no one waits for the answer.
+  Home's word, never the caller's, and is compared at every step. The save that takes a device in
+  holds the store's lock as well (`TaskStore::while_generation_is`), so no restore comes between the
+  last look at the board and the change. Always `devices.lock` first, then the store's: nothing that
+  holds the store's may wait for `devices.lock`.
+- Whoever is on the way in waits for both locks until the deadline of the exchange, and the time is
+  read once they are there. The change then has to pass the `ExchangeGate` right before it is
+  written, and the timeout has to pass it before it hangs up. Only one of them can: a caller that is
+  gone uses up no code, and one that is let in still gets its token.
 - `devices.json` has the digest of a token and never the token. It is written, like `pairing.json`
   and `home.json`, through `write_secret_file`, which gives it an access list of its own on Windows
   and refuses a volume that keeps none.
@@ -460,6 +469,9 @@ migration or design work they imply. What the behaviour *is* lives in the docs
 - `tsk serve` holds its route by a `tailscale serve` in the foreground: tailscaled keeps that apart
   from every other route and drops it with the command. Never `--bg`, `off` or `reset`. The route
   goes before the loopback port does. A `process::Leash` ends the command when tsk is killed.
+  On Linux the system does as well, when the thread that started it ends: `Route::open` and `keep`
+  stay on one thread. The watchdog is run by any `sh`, so signals are sent with `kill -s NAME --`:
+  `dash` takes no `--` after `-INT`.
 - The listener takes its first caller only after the route is there and Funnel was seen to be off
   with it. Whoever came earlier waits in the socket.
 - No link of `tsk serve` prints: it leaves a line in `serve/log.rs`, which drops what does not fit.

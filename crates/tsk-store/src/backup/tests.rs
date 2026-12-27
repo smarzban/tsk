@@ -1232,7 +1232,7 @@ fn a_backup_carries_config_toml() {
 #[test]
 fn paired_devices_and_credentials_never_leave_the_machine() {
     use crate::device::{Role, Secret};
-    use crate::devices::{write_home, Devices, HomeCredentials, DEVICES_FILE, HOME_FILE};
+    use crate::devices::{write_home, Devices, Entered, HomeCredentials, DEVICES_FILE, HOME_FILE};
     use uuid::Uuid;
 
     let root = TempDir::new("devices");
@@ -1247,9 +1247,12 @@ fn paired_devices_and_credentials_never_leave_the_machine() {
     };
     open("laptop");
     let pairing = devices.attempt_pairing(|| 1).expect("read").expect("open");
-    let device =
-        devices.complete_pairing(pairing.id, secret(0xa2), Uuid::from_u128(1), || 1, || true);
-    let device = device.expect("write").expect("paired");
+    let generation = crate::store::TaskStore::new(&state).ensure_board_generation();
+    let generation = generation.expect("a generation");
+    let device = devices.complete_pairing(pairing.id, secret(0xa2), generation, || 1, || true);
+    let Entered::Device(device) = device.expect("write") else {
+        panic!("not paired");
+    };
     open("phone");
     let home = HomeCredentials {
         version: HomeCredentials::VERSION,

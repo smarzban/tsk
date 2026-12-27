@@ -12,12 +12,12 @@ use uuid::Uuid;
 use super::log::Log;
 use super::{home_id, unix_now, HomeError};
 use crate::device::Secret;
-use crate::devices::{Device, Devices};
+use crate::devices::{Device, Devices, Entered};
 use crate::domain::EnvId;
 use crate::store::{StoreSignature, TaskStore};
 use crate::transport::{
-    admit, connect, new_token, AuthError, Claim, Door, Handler, Hello, Home, Peer, RpcError,
-    Streams, Welcome, AUTH_TIMEOUT, HEARTBEAT,
+    admit, connect, new_token, AuthError, Claim, Door, ExchangeGate, Handler, Hello, Home, Peer,
+    RpcError, Streams, Welcome, AUTH_TIMEOUT, HEARTBEAT,
 };
 
 /// Whether the other side is there. What a device may do with the board comes on top of this.
@@ -162,10 +162,19 @@ impl Board {
 }
 
 /// [`Board`] as one caller finds it.
-struct Entry {
+pub(super) struct Entry {
     board: Arc<Board>,
     /// The pairing that this caller makes an attempt at.
     pairing: Option<Uuid>,
+}
+
+impl Entry {
+    pub(super) fn new(board: &Arc<Board>) -> Self {
+        Self {
+            board: Arc::clone(board),
+            pairing: None,
+        }
+    }
 }
 
 impl Door for Entry {
@@ -197,35 +206,29 @@ impl Door for Entry {
         &mut self,
         claim: &Claim,
         home: &Home,
-        deadline: Instant,
+        gate: &ExchangeGate,
     ) -> Result<Welcome, RpcError> {
         let board = &self.board;
-        let devices = board.devices.until(deadline);
-        // The proof was for `home`. A restore since then makes this another board, which the
-        // device would not find again, so it is asked once more under the lock of the change.
-        let mut other = None;
-        let still = || {
-            other = board.is_still(home).err();
-            other.is_none()
-        };
-        let (device, token) = match claim {
+        let devices = board.devices.until(gate.deadline());
+        let commit = || gate.commit();
+        // The proof was for `home`. Whether that is still the board is settled by the change itself.
+        let (entered, token, unknown) = match claim {
             Claim::Pairing => {
                 let pairing = self.pairing.ok_or_else(no_pairing)?;
                 let (token, digest) = new_token().map_err(|error| board.unreadable(error))?;
                 let generation = home.generation;
-                let made = devices.complete_pairing(pairing, digest, generation, unix_now, still);
-                let made = made.map_err(|error| board.unreadable(error))?;
-                (
-                    made.ok_or_else(|| other.unwrap_or_else(no_pairing))?,
-                    Some(token),
-                )
+                let made = devices.complete_pairing(pairing, digest, generation, unix_now, commit);
+                (made, Some(token), no_pairing())
             }
             Claim::Device { id, .. } => {
-                board.device(*id, home)?;
-                let seen = devices.seen(*id, unix_now, still);
-                let seen = seen.map_err(|error| board.unreadable(error))?;
-                (seen.ok_or_else(|| other.unwrap_or_else(revoked))?, None)
+                let seen = devices.seen(*id, home.generation, unix_now, commit);
+                (seen, None, revoked())
             }
+        };
+        let device = match entered.map_err(|error| board.unreadable(error))? {
+            Entered::Device(device) => device,
+            Entered::Unknown => return Err(unknown),
+            Entered::Restored => return Err(restored()),
         };
         Ok(Welcome {
             device: device.id,
@@ -308,8 +311,14 @@ impl News<'_> {
 }
 
 /// [`serve`] one who came to a server that runs for many, and leave word of it in its log.
-pub(super) fn receive(board: &Arc<Board>, streams: Streams, held: impl Send + 'static) {
-    let came = serve(board, streams, held, |news| board.log.say(news.line()));
+pub(super) fn receive(
+    board: &Arc<Board>,
+    streams: Streams,
+    authority: &str,
+    held: impl Send + 'static,
+) {
+    let say = |news: News<'_>| board.log.say(news.line());
+    let came = serve(board, streams, Some(authority), held, say);
     if let Err(HomeError::Refused { message, .. }) = came {
         let line = format!("turned a caller away: {message}");
         board.log.warn(&line);
@@ -317,22 +326,21 @@ pub(super) fn receive(board: &Arc<Board>, streams: Streams, held: impl Send + 's
 }
 
 /// Let in whoever is at the other end of `streams`, if they prove to be a device of `board`, and
-/// serve them for as long as they are one. `held` is given back once they did, or once nothing is
+/// serve them for as long as they are one. `authority` is the `https://` address they came to,
+/// `None` over ssh. `held` is given back once they did, or once nothing is
 /// done for them any more.
 pub(super) fn serve(
     board: &Arc<Board>,
     streams: Streams,
+    authority: Option<&str>,
     held: impl Send + 'static,
     news: impl Fn(News<'_>),
 ) -> Result<(), HomeError> {
     let _counted = Counted::new(&board.links);
-    let entry = Entry {
-        board: Arc::clone(board),
-        pairing: None,
-    };
+    let entry = Entry::new(board);
     let refused = |error: AuthError| HomeError::refused("not-let-in", error.to_string());
     let (streams, claim, device) =
-        admit(streams, entry, board.patience.auth, held).map_err(refused)?;
+        admit(streams, entry, authority, board.patience.auth, held).map_err(refused)?;
     let Claim::Device { home, .. } = claim else {
         news(News::Paired(&device));
         // It comes back with its token.
@@ -364,7 +372,7 @@ pub(super) fn serve(
 pub(super) fn over_stdio(state_dir: &Path) -> Result<(), HomeError> {
     // Nothing else may print to stdout meanwhile.
     let board = Board::open(state_dir, Log::to_stderr())?;
-    let served = serve(&board, Streams::stdio(), (), |_| {});
+    let served = serve(&board, Streams::stdio(), None, (), |_| {});
     board.log.finish();
     served
 }

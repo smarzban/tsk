@@ -13,6 +13,11 @@ impl Dir {
             SEQ.fetch_add(1, Ordering::Relaxed)
         ));
         let _ = fs::remove_dir_all(&dir);
+        let made = TaskStore::new(&dir).locked_transition(|state| {
+            state.set_board_generation(BOARD);
+            Ok(())
+        });
+        made.expect("a board");
         Self(dir)
     }
 
@@ -36,6 +41,16 @@ const NOW: u64 = 1_800_000_000;
 /// The history of the board that everyone pairs with here.
 const BOARD: Uuid = Uuid::from_u128(1);
 
+impl Entered {
+    /// The device that is in, if any is.
+    fn device(self) -> Option<Device> {
+        match self {
+            Self::Device(device) => Some(device),
+            Self::Unknown | Self::Restored => None,
+        }
+    }
+}
+
 fn paired(devices: &Devices, name: &str) -> Device {
     let opened = devices.open_pairing(name, Role::Editor, secret(1), NOW);
     assert!(opened.expect("open"), "{name}");
@@ -44,7 +59,7 @@ fn paired(devices: &Devices, name: &str) -> Device {
         .expect("read")
         .expect("open");
     let device = devices.complete_pairing(pairing.id, secret(2), BOARD, || NOW, || true);
-    device.expect("write").expect("paired")
+    device.expect("write").device().expect("paired")
 }
 
 fn credentials() -> HomeCredentials {
@@ -110,7 +125,7 @@ fn two_that_prove_one_code_make_one_device() {
             })
             .collect();
         let done = running.into_iter().map(|one| one.join().expect("thread"));
-        done.map(|one| one.expect("written")).collect()
+        done.map(|one| one.expect("written").device()).collect()
     });
     assert_eq!(completed.iter().flatten().count(), 1);
     assert_eq!(devices.all().expect("read").len(), 1);
@@ -126,7 +141,7 @@ fn a_code_ends_after_ten_minutes_also_for_an_attempt_under_way() {
     let pairing = devices.attempt_pairing(|| end - 1).expect("read");
     let pairing = pairing.expect("still open");
     let late = devices.complete_pairing(pairing.id, secret(2), BOARD, || end, || true);
-    assert_eq!(late.expect("read"), None);
+    assert_eq!(late.expect("read"), Entered::Unknown);
     assert!(open().expect("open"));
     assert_eq!(devices.attempt_pairing(|| end).expect("read"), None);
     assert!(!dir.0.join(PAIRING_FILE).exists(), "gone from the disk");
@@ -154,7 +169,7 @@ fn a_code_takes_five_attempts_from_everyone_together() {
     // The next code starts anew, and an attempt at the old one does nothing to it.
     assert!(open().expect("open"));
     let old = devices.complete_pairing(attempts[0].id, secret(2), BOARD, || NOW, || true);
-    assert_eq!(old.expect("read"), None);
+    assert_eq!(old.expect("read"), Entered::Unknown);
     for _ in 1..PAIRING_ATTEMPTS {
         assert!(devices.attempt_pairing(|| NOW).expect("read").is_some());
     }
@@ -163,7 +178,23 @@ fn a_code_takes_five_attempts_from_everyone_together() {
         .expect("read")
         .expect("fifth");
     let device = devices.complete_pairing(fifth.id, secret(2), BOARD, || NOW, || true);
-    assert!(device.expect("write").is_some(), "the fifth may be right");
+    let device = device.expect("write").device();
+    assert!(device.is_some(), "the fifth may be right");
+}
+
+/// Do `body` while someone else holds the lock file `name`. They let go after ten seconds, so that
+/// one who waits for them without end fails the test and does not hang it.
+fn while_held(dir: &Dir, name: &str, body: impl FnOnce()) {
+    let lock = crate::fsperm::open_lock_file(&dir.0.join(name)).expect("lock file");
+    lock.lock().expect("lock");
+    let (done, waits) = std::sync::mpsc::channel::<()>();
+    let holder = std::thread::spawn(move || {
+        let _ = waits.recv_timeout(Duration::from_secs(10));
+        drop(lock);
+    });
+    body();
+    drop(done);
+    holder.join().expect("holder");
 }
 
 /// Whoever waited for that long has gone, and must not have become a device.
@@ -185,44 +216,35 @@ fn a_change_that_comes_too_late_is_not_made() {
     };
     let soon = || devices.until(Instant::now() + Duration::from_millis(50));
 
-    // Another process has the registry, and does not let go.
-    let lock = crate::fsperm::open_lock_file(&dir.0.join(DEVICES_LOCK)).expect("lock file");
-    lock.lock().expect("lock");
     let started = Instant::now();
-    late(
-        soon().attempt_pairing(|| NOW).map(|x| x.is_some()),
-        "attempt",
-    );
-    let complete = |devices: Devices, still: fn() -> bool| {
-        let made = devices.complete_pairing(pairing.id, secret(2), BOARD, || NOW, still);
-        made.map(|device| device.is_some())
+    let complete = |devices: Devices, commit: fn() -> bool| {
+        let made = devices.complete_pairing(pairing.id, secret(2), BOARD, || NOW, commit);
+        made.map(|entered| entered.device().is_some())
     };
-    late(complete(soon(), || true), "complete");
-    let seen = |devices: Devices, still: fn() -> bool| {
-        let seen = devices.seen(known.id, || NOW + 9, still);
-        seen.map(|device| device.is_some())
+    let seen = |devices: Devices, commit: fn() -> bool| {
+        let seen = devices.seen(known.id, BOARD, || NOW + 9, commit);
+        seen.map(|entered| entered.device().is_some())
     };
-    late(seen(soon(), || true), "seen");
-    assert!(started.elapsed() < Duration::from_secs(10));
-    lock.unlock().expect("unlock");
+    // Another process has the registry, and does not let go.
+    while_held(&dir, DEVICES_LOCK, || {
+        let attempt = soon().attempt_pairing(|| NOW);
+        late(attempt.map(|pairing| pairing.is_some()), "attempt");
+        late(complete(soon(), || true), "complete");
+        late(seen(soon(), || true), "seen");
+    });
+    // The registry is free, but a save of the board goes on.
+    while_held(&dir, "tsk.json.lock", || {
+        late(complete(soon(), || true), "complete, with the board held");
+        late(seen(soon(), || true), "seen, with the board held");
+    });
 
-    // It let go in time, and then something else took the rest.
-    let slow = || {
-        std::thread::sleep(Duration::from_millis(100));
-        true
-    };
-    late(complete(soon(), slow), "complete, slowly");
-    late(seen(soon(), slow), "seen, slowly");
-    // Too late from the start, with the lock free.
+    // Too late from the start, with both free.
     late(complete(devices.until(started), || true), "complete, late");
 
     let in_time = || devices.until(Instant::now() + Duration::from_secs(20));
-    assert!(
-        !complete(in_time(), || false).expect("read"),
-        "another board"
-    );
-    assert!(!seen(in_time(), || false).expect("read"), "another board");
-    assert_eq!(before(), files);
+    // Whoever waited gave up at the last moment.
+    late(complete(in_time(), || false), "complete, for nobody");
+    late(seen(in_time(), || false), "seen, for nobody");
     let made = complete(in_time(), || true);
     assert!(made.expect("write"), "the code is good yet");
 }
@@ -235,15 +257,108 @@ fn a_codes_age_is_that_when_the_registry_is_free() {
     let opened = devices.open_pairing("laptop", Role::Editor, secret(1), NOW);
     assert!(opened.expect("open"));
     let pairing = devices.attempt_pairing(|| NOW).expect("read");
+    let id = pairing.expect("open").id;
     let clock = AtomicUsize::new(NOW as usize);
     let now = || clock.load(Ordering::SeqCst) as u64;
-    let expires = || {
+    let lock = crate::fsperm::open_lock_file(&dir.0.join(DEVICES_LOCK)).expect("lock file");
+    lock.lock().expect("lock");
+    let late = std::thread::scope(|scope| {
+        let waiting = scope.spawn(|| devices.complete_pairing(id, secret(2), BOARD, now, || true));
+        std::thread::sleep(Duration::from_millis(200));
         clock.store(NOW as usize + 600, Ordering::SeqCst);
+        lock.unlock().expect("unlock");
+        waiting.join().expect("thread")
+    });
+    assert_eq!(late.expect("read"), Entered::Unknown);
+}
+
+/// A restore of the board as it is, which gives it another history.
+fn restore(dir: &Path) {
+    let store = TaskStore::new(dir);
+    let document = fs::read(store.state_file()).expect("read");
+    let restored = store.restore_document(&document, std::time::SystemTime::now());
+    restored.expect("restore");
+}
+
+/// What a device proved holds for one history of the board. A restore waits until it is in, or
+/// comes first, and then it is not let in.
+#[test]
+fn no_restore_comes_between_the_last_look_at_the_board_and_the_change() {
+    let dir = Dir::new();
+    let devices = dir.devices();
+    let open = |name| {
+        let opened = devices.open_pairing(name, Role::Editor, secret(1), NOW);
+        assert!(opened.expect("open"));
+        let attempt = devices.attempt_pairing(|| NOW).expect("read");
+        attempt.expect("open").id
+    };
+    let phone = paired(&devices, "phone");
+    let laptop = open("laptop");
+    // The registry as the restore found it when it was through.
+    let (send, restored) = std::sync::mpsc::channel();
+    let registry = || fs::read(dir.0.join(DEVICES_FILE)).expect("read");
+    let restores = || {
+        let (send, dir, path) = (send.clone(), dir.0.clone(), dir.0.join(DEVICES_FILE));
+        std::thread::spawn(move || {
+            restore(&dir);
+            send.send(fs::read(path).expect("read")).expect("the test");
+        });
+        // It has every chance to come in between.
+        let early = restored.recv_timeout(Duration::from_millis(400));
+        assert!(early.is_err(), "it did not wait");
         true
     };
+    let entered = devices.complete_pairing(laptop, secret(2), BOARD, || NOW, restores);
+    assert!(entered.expect("write").device().is_some());
+    let found = restored.recv_timeout(Duration::from_secs(20));
+    assert_eq!(found.expect("restored"), registry(), "after the change");
+
+    // From here on the board is another one, whoever says what.
+    let tablet = open("tablet");
+    let files = || [DEVICES_FILE, PAIRING_FILE].map(|name| fs::read(dir.0.join(name)).ok());
+    let before = files();
+    let never = || -> bool { panic!("asked to write") };
+    let refused = devices.complete_pairing(tablet, secret(2), BOARD, || NOW, never);
+    assert_eq!(refused.expect("read"), Entered::Restored);
+    let refused = devices.seen(phone.id, BOARD, || NOW, never);
+    assert_eq!(refused.expect("read"), Entered::Restored);
+    let now = TaskStore::new(&dir.0).ensure_board_generation();
+    let now = now.expect("a generation");
+    let refused = devices.seen(phone.id, now, || NOW, never);
+    assert_eq!(refused.expect("read"), Entered::Restored, "paired before");
+    assert_eq!(files(), before);
+    let entered = devices.complete_pairing(tablet, secret(2), now, || NOW, || true);
+    assert!(entered.expect("write").device().is_some(), "for this board");
+}
+
+/// The other way round: the restore has the board, and whoever is on the way in waits for it.
+#[test]
+fn a_restore_under_way_is_waited_for() {
+    let dir = Dir::new();
+    let devices = dir.devices();
+    let opened = devices.open_pairing("laptop", Role::Editor, secret(1), NOW);
+    assert!(opened.expect("open"));
+    let pairing = devices.attempt_pairing(|| NOW).expect("read");
     let id = pairing.expect("open").id;
-    let late = devices.complete_pairing(id, secret(2), BOARD, now, expires);
-    assert_eq!(late.expect("read"), None);
+    let (holds, held) = std::sync::mpsc::channel();
+    let entered = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let changed = TaskStore::new(&dir.0).locked_transition(|state| {
+                holds.send(()).expect("the test");
+                std::thread::sleep(Duration::from_millis(300));
+                state.set_board_generation(Uuid::from_u128(2));
+                Ok(())
+            });
+            changed.expect("save");
+        });
+        held.recv().expect("the lock");
+        let in_time = devices.until(Instant::now() + Duration::from_secs(20));
+        in_time.complete_pairing(id, secret(2), BOARD, || NOW, || panic!("asked to write"))
+    });
+    assert_eq!(entered.expect("read"), Entered::Restored);
+    assert!(devices.all().expect("read").is_empty());
+    let again = devices.attempt_pairing(|| NOW).expect("read");
+    assert_eq!(again.map(|pairing| pairing.id), Some(id), "not used up");
 }
 
 #[test]
@@ -252,13 +367,12 @@ fn a_revoked_device_is_never_seen_again() {
     let devices = dir.devices();
     let device = paired(&devices, "laptop");
     let other = paired(&devices, "phone");
-    let seen = devices.seen(device.id, || NOW + 9, || true).expect("write");
-    assert_eq!(seen.and_then(|device| device.last_seen), Some(NOW + 9));
+    let seen = |device: &Device, now| devices.seen(device.id, BOARD, || now, || true);
+    let first = seen(&device, NOW + 9).expect("write").device();
+    assert_eq!(first.and_then(|device| device.last_seen), Some(NOW + 9));
     assert!(!devices.revoke("laptop", NOW + 10).expect("revoke").code);
-    assert_eq!(
-        devices.seen(device.id, || NOW + 11, || true).expect("read"),
-        None
-    );
+    let late = seen(&device, NOW + 11).expect("read");
+    assert_eq!(late, Entered::Unknown);
     let kept = devices.get(device.id).expect("read").expect("kept");
     assert_eq!(
         (kept.last_seen, kept.revoked),
@@ -266,10 +380,7 @@ fn a_revoked_device_is_never_seen_again() {
     );
     let again = devices.revoke("laptop", NOW + 12).expect("read");
     assert_eq!(again, Revoked::default());
-    assert!(devices
-        .seen(other.id, || NOW, || true)
-        .expect("write")
-        .is_some());
+    assert!(seen(&other, NOW).expect("write").device().is_some());
 
     // A code that is still open goes too, and so does an attempt at it.
     let opened = devices.open_pairing("laptop", Role::Editor, secret(1), NOW);
@@ -280,7 +391,7 @@ fn a_revoked_device_is_never_seen_again() {
         .expect("open");
     assert!(devices.revoke("laptop", NOW).expect("revoke").code);
     let late = devices.complete_pairing(pairing.id, secret(2), BOARD, || NOW, || true);
-    assert_eq!(late.expect("read"), None);
+    assert_eq!(late.expect("read"), Entered::Unknown);
 }
 
 #[test]

@@ -34,7 +34,7 @@ struct Server {
     lines: Receiver<String>,
 }
 
-/// Whether `signal` could be sent to `pid`. `-0` only asks whether it is there.
+/// Whether `signal` could be sent to `pid`.
 fn kill(signal: &str, pid: &str) -> bool {
     let mut command = Command::new("/bin/kill");
     command.args([signal, pid]).stderr(Stdio::null());
@@ -91,7 +91,7 @@ case "$*" in
   port=${{2#--https=}}
   echo $$ >"$root/tailscale-pid"
   cp "$served" "$root/before.json"
-  trap 'mv "$root/before.json" "$served"; exit 0' INT TERM
+  trap 'mv "$root/before.json" "$served"; rm "$root/tailscale-pid"; exit 0' INT TERM
   funnel=
   if [ -e "$root/funnel-comes" ]; then
     echo "$3" >"$root/leads-to.new"
@@ -139,10 +139,11 @@ esac
         serde_json::from_slice(&served).expect("json")
     }
 
-    /// The `tailscale serve` that holds the route.
-    fn holder(&self) -> String {
-        let pid = std::fs::read_to_string(self.0 .0.join("tailscale-pid")).expect("it runs");
-        pid.trim().to_string()
+    /// The `tailscale serve` that holds the route. `None` once it took the route back: whether its
+    /// process is still listed says nothing, when nobody collects it.
+    fn holder(&self) -> Option<String> {
+        let pid = std::fs::read_to_string(self.0 .0.join("tailscale-pid")).ok()?;
+        Some(pid.trim().to_string())
     }
 
     /// Someone at a terminal of Home makes a code.
@@ -254,7 +255,8 @@ fn goes_in(port: u16, own: &HomeCredentials) -> Result<Connection, AuthError> {
             generation: own.board_generation,
         },
     };
-    let (streams, home, _) = prove(streams(socket), claim, own.token.clone(), AUTH_TIMEOUT)?;
+    let (at, token) = (format!("{HOST}:18443"), own.token.clone());
+    let (streams, home, _) = prove(streams(socket), claim, token, Some(&at), AUTH_TIMEOUT)?;
     let hello = Hello::new(EnvId::parse("laptop-11111111").expect("id"), &[]);
     Ok(connect(streams, &hello, Some(&home.id), RefuseAll, WAIT).expect("hello"))
 }
@@ -594,7 +596,7 @@ fn a_server_ends_with_its_route_and_with_nothing_left_behind() {
     let homes = Homes::new();
     let (server, port) = homes.serve(18443);
     // As when tailscaled restarts.
-    assert!(kill("-TERM", &homes.holder()));
+    assert!(kill("-TERM", &homes.holder().expect("it runs")));
     let (code, said) = server.end();
     assert_eq!(code, Some(1), "{said}");
     assert!(said.contains("tailscale serve ended"), "{said}");
@@ -610,13 +612,12 @@ fn a_server_that_is_killed_leaves_no_route() {
     let homes = Homes::new();
     let before = homes.served();
     let (server, _) = homes.serve(18443);
-    let holder = homes.holder();
-    assert!(kill("-0", &holder));
+    assert!(homes.holder().is_some());
     assert_ne!(homes.served(), before);
     server.signal("-KILL");
     let (code, _) = server.end();
     assert_eq!(code, None);
-    eventually("its tailscale is gone", || !kill("-0", &holder));
+    eventually("its tailscale ended", || homes.holder().is_none());
     assert_eq!(homes.served(), before);
 }
 

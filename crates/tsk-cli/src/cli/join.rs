@@ -30,6 +30,16 @@ pub enum Route {
     Ssh(SshRoute),
 }
 
+impl Route {
+    /// What both sides bind their proofs to ([`prove`]). ssh has checked the host itself.
+    fn authority(&self) -> Option<String> {
+        match self {
+            Self::Https(url) => Some(url.authority()),
+            Self::Ssh(_) => None,
+        }
+    }
+}
+
 impl std::fmt::Display for Route {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -178,7 +188,8 @@ fn pair(
 ) -> Result<Joined, HomeError> {
     let secret = code()?.secret().map_err(HomeError::crypto)?;
     let opened = open(route)?;
-    let proven = prove(opened.streams, Claim::Pairing, secret, opened.timeout);
+    let (at, claim) = (route.authority(), Claim::Pairing);
+    let proven = prove(opened.streams, claim, secret, at.as_deref(), opened.timeout);
     let (streams, home, mut device) =
         proven.map_err(|error| refusal(&error, true, opened.said.as_ref()))?;
     streams.end();
@@ -229,9 +240,10 @@ fn add_route(
             generation: credentials.board_generation,
         },
     };
-    let token = credentials.token.clone();
-    let (streams, home, device) = prove(opened.streams, claim, token, opened.timeout)
-        .map_err(|error| refusal(&error, false, opened.said.as_ref()))?;
+    let (at, token) = (route.authority(), credentials.token.clone());
+    let proven = prove(opened.streams, claim, token, at.as_deref(), opened.timeout);
+    let (streams, home, device) =
+        proven.map_err(|error| refusal(&error, false, opened.said.as_ref()))?;
     streams.end();
     remember(&mut credentials, route);
     credentials.name.clone_from(&device.name);
