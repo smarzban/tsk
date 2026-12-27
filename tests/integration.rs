@@ -12,6 +12,9 @@ pub(crate) mod stub;
 #[cfg(unix)]
 #[path = "support/lock_probe.rs"]
 pub(crate) mod lock_probe;
+#[cfg(unix)]
+#[path = "support/machines.rs"]
+pub(crate) mod machines;
 
 mod archive_launch_card;
 mod artifact_opener_process;
@@ -43,6 +46,8 @@ mod cli_env_dispatch;
 mod cli_env_relay;
 mod cli_guide;
 mod cli_help;
+#[cfg(unix)]
+mod cli_home;
 mod cli_list_agent;
 mod cli_receipts;
 mod cli_router_process;

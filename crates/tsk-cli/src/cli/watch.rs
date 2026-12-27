@@ -5,7 +5,6 @@
 //! load and a diff, and only a change to a matching task ends the watch.
 
 use std::collections::BTreeMap;
-use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use uuid::Uuid;
@@ -199,8 +198,6 @@ struct Seen {
 /// A watch with its baseline taken. [`Watcher::start`] reads the store and refuses a bad
 /// task, project, or store before any wait; [`Watcher::wait`] blocks.
 pub struct Watcher {
-    /// Set on a machine that works on the board of its Home, which says when that changes.
-    home: Option<Rc<HomeSession>>,
     input: ListInput,
     scope: Option<TaskScope>,
     store: TaskStore,
@@ -216,8 +213,7 @@ impl Watcher {
     pub fn start(input: WatchInput, context: &InvocationContext) -> Result<Self, ListError> {
         let store = context.store(input.list.state_dir.clone());
         // Stat before the load: a save between the two shows as a new signature next check.
-        let home = context.home_session();
-        let signature = match home {
+        let signature = match context.home_session() {
             Some(_) => None,
             None => store.state_signature(),
         };
@@ -233,7 +229,6 @@ impl Watcher {
         let scope = list::resolve_scope(&input.list, &domain, context)?;
         let baseline = snapshot(&input.list, scope.as_ref(), &store, &domain)?;
         Ok(Self {
-            home,
             input: input.list,
             scope,
             store,
@@ -248,22 +243,10 @@ impl Watcher {
     /// Wait for a change to a matching task, or the timeout. With `--immediate`, tasks that
     /// already match end the wait at once.
     pub fn wait(mut self) -> Result<WatchEvent, ListError> {
-        if self.immediate && !self.baseline.is_empty() {
-            let mut matched: Vec<Change> = self
-                .baseline
-                .values()
-                .map(|seen| Change {
-                    kind: ChangeKind::Matched,
-                    ..seen.change.clone()
-                })
-                .collect();
-            matched.sort_by_key(|change| change.number);
-            return Ok(WatchEvent::Matched(matched));
+        if let Some(matched) = self.matched() {
+            return Ok(matched);
         }
         let deadline = Instant::now() + self.timeout;
-        if let Some(home) = self.home.take() {
-            return self.wait_for_home(&home, deadline);
-        }
         let first = self
             .interval
             .unwrap_or(Duration::from_millis(FIRST_INTERVAL_MS));
@@ -311,12 +294,27 @@ impl Watcher {
 }
 
 impl Watcher {
-    /// [`Self::wait`] on the board of Home. Out of reach, it is looked for until `deadline`.
-    fn wait_for_home(
-        mut self,
-        home: &HomeSession,
-        deadline: Instant,
-    ) -> Result<WatchEvent, ListError> {
+    /// What an `--immediate` watch says at once.
+    fn matched(&self) -> Option<WatchEvent> {
+        if !self.immediate || self.baseline.is_empty() {
+            return None;
+        }
+        let matched = self.baseline.values().map(|seen| Change {
+            kind: ChangeKind::Matched,
+            ..seen.change.clone()
+        });
+        let mut matched: Vec<Change> = matched.collect();
+        matched.sort_by_key(|change| change.number);
+        Some(WatchEvent::Matched(matched))
+    }
+
+    /// [`Self::wait`] on the board of Home, which says when that changes. Out of reach, it is
+    /// looked for until the timeout.
+    pub(crate) fn wait_at(mut self, home: &HomeSession) -> Result<WatchEvent, ListError> {
+        if let Some(matched) = self.matched() {
+            return Ok(matched);
+        }
+        let deadline = Instant::now() + self.timeout;
         loop {
             match home.wait_for_change(deadline) {
                 Ok(false) => return Ok(WatchEvent::Timeout),

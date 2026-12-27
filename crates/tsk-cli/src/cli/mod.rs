@@ -1090,7 +1090,12 @@ fn run_watch(args: Vec<String>, context: &InvocationContext) -> CliOutput {
         return presenter::watch_help();
     }
     let output = input.list.output.clone();
-    match watch::Watcher::start(input, context).and_then(watch::Watcher::wait) {
+    let watched = watch::Watcher::start(input, context);
+    let event = watched.and_then(|watch| match context.home_session() {
+        Some(home) => watch.wait_at(&home),
+        None => watch.wait(),
+    });
+    match event {
         Ok(event) => presenter::watch_event(&event, &output),
         Err(error) => presenter::watch_rejected(error),
     }

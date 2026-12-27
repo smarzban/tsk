@@ -489,13 +489,16 @@ impl Maker<'_> {
         } = new;
         let here = &self.viewer.machine;
         let mut changed = know_machine(state, here, self.device)?;
-        let origin = origin.as_deref().and_then(RepositoryOrigin::of_url);
+        let origin = origin.as_deref().and_then(|text| {
+            RepositoryOrigin::parse(text).or_else(|| RepositoryOrigin::of_url(text))
+        });
         let known = state.project_at(here, path);
         let key = match (known, said) {
             // A person's word, also when it is that the path is another project's: that is refused.
             (_, Some(said)) => {
                 let key = project(state, said)?;
-                changed |= state.register_checkout(&key, here, path).map_err(why_not)?;
+                let added = state.add_checkout(&key, Some(here), path);
+                changed |= added.map_err(why_not)?;
                 key
             }
             (Some(known), None) => known,
